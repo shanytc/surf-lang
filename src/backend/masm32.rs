@@ -1,4 +1,4 @@
-use crate::shared::VAR_NAME_EXTENSION;
+use crate::shared::{size_of_type, VAR_NAME_EXTENSION};
 use std::collections::{HashMap, HashSet};
 use crate::frontend::{IRNode, Literal, Type};
 use crate::frontend::{Expr, PrintArg, Token};
@@ -361,6 +361,7 @@ fn collect_libs(
                 walk_expr(right, defined, libs, extrns);
             }
             Expr::Literal(_) | Expr::Variable(_) => {}
+            _ => {}
         }
     }
 
@@ -436,6 +437,7 @@ fn scan_expr(expr: &Expr, pool: &mut HashMap<String, String>) {
         Expr::Unary { expr, .. } => {
             scan_expr(expr, pool);
         }
+        _ => {}
     }
 }
 
@@ -746,6 +748,7 @@ pub fn masm_generator(
         lit_table: &mut HashMap<String, String>,
         ptr_vars: &HashSet<String>,
     ){
+        // Generate MASM code for the given expression
         match expr {
             Expr::Literal(Literal::Int(i)) => {
                 out.push_str(&format!("    mov eax, {}\n",i));
@@ -775,7 +778,7 @@ pub fn masm_generator(
             Expr::Binary { left, op , right } => {
                 masm_generator(out, left, var_decls, functions, lit_table, ptr_vars); // generate code for the left expression
                 out.push_str("    push eax\n"); // push a left result onto the stack
-                masm_generator(out, right, var_decls, functions, lit_table, ptr_vars); // generate code for right expression
+                masm_generator(out, right, var_decls, functions, lit_table, ptr_vars); // generate code for the right expression
                 out.push_str("    pop ebx\n"); // pop left a result into ebx
 
                 /* ---- optional pointer scaling ---- */
@@ -918,6 +921,10 @@ pub fn masm_generator(
                     out.push_str(&format!("    add esp, {}\n", cleanup_bytes));
                 }
                 // At this point, EAX holds the returned integer (or 0 if void).
+            }
+            Expr::Sizeof(t) => {
+                let size = size_of_type(t); // 4, 8, …
+                out.push_str(&format!("    mov eax, {}\n", size));
             }
             _ => panic!("Unsupported expression type for MASM generation: {:?}", expr)
         }

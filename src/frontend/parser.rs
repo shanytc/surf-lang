@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use crate::shared::VAR_NAME_EXTENSION;
+use crate::shared::{size_of_type, VAR_NAME_EXTENSION};
 use super::{
     token::Token,
     lexer::Lexer,
@@ -16,6 +16,7 @@ pub struct Parser {
     current_func: Option<String>, // the current function being parsed
     pub ptr_vars: HashSet<String>,
 }
+
 
 impl Parser {
     pub fn new(mut lexer: Lexer) -> Self {
@@ -643,6 +644,8 @@ impl Parser {
                     .unwrap_or_else(|| panic!("Variable '{}' is not declared!", var_name))
             }
 
+            Expr::Sizeof(t) => Literal::Int(size_of_type(t)),
+
             _ => panic!("Only constant numeric expressions are allowed in a let declaration!"),
         }
     }
@@ -749,9 +752,9 @@ impl Parser {
     }
 
     /// Parse one “factor”:
-    ///     * primary (literal / ident / call / (...))
-    ///     * any leading unary * & operators
-    ///     * zero or more “[index]” postfixes
+    /// primary (literal / ident / call / (...))
+    /// any leading unary * & operators
+    /// zero or more "[indexes]" postfixes
     pub fn parse_factor(&mut self) -> Expr {
         let mut expr = match &self.cur_token {
             Token::Ampersand => {
@@ -829,6 +832,22 @@ impl Parser {
                            "Expected ')' to close expression");
                 self.advance();  // consume ')'
                 inner
+            }
+            Token::Sizeof => {
+                self.advance(); // consume 'sizeof'
+                assert_eq!(self.cur_token, Token::LParen, "Expected '(' after 'sizeof'");
+                self.advance(); // consume '('
+                let ty = match &self.cur_token {
+                    Token::Identifier(id) if id == "int" => Type::Int,
+                    Token::Identifier(id) if id == "float" => Type::Float,
+                    Token::Identifier(id) if id == "string" => Type::String,
+                    _ => panic!("Unknown type in sizeof: {:?}", self.cur_token),
+                };
+
+                self.advance(); // consument the type identifier
+                assert_eq!(self.cur_token, Token::RParen, "Expected ')' after type in sizeof");
+                self.advance(); // consume ')'
+                Expr::Sizeof(ty)
             }
             _ => panic!("Expected a factor, found: {:?}", self.cur_token),
         };

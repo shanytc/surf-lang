@@ -23,7 +23,8 @@ pub enum Expr {
     Call {
         name: String,           // function name
         args: Vec<Expr>,        // arguments to the function
-    }
+    },
+    Sizeof(Type),               // e.g. sizeof(int)
 }
 
 #[derive(Debug)]

@@ -29,5 +29,6 @@ pub enum Token {
     AndAnd,         // &&
     OrOr,           // ||
     Arrow,          // ->
+    Sizeof,         // sizeof
     EOF,
 }

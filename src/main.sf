@@ -1,3 +1,6 @@
 fn main() {
-    print("🏄 Hello, World!\n");
+    let a;
+    a = malloc(1 * sizeof(int));
+    a[0] = 42;
+    print(a[0]);
 }

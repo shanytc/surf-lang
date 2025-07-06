@@ -158,7 +158,11 @@ impl Lexer {
                 while self.peek().is_alphanumeric() || self.peek() == '_' {
                     ident.push(self.next_char());
                 }
-                Token::Identifier(ident)
+                
+                match ident.as_str() {
+                    "sizeof" => Token::Sizeof,
+                    _ => Token::Identifier(ident)
+                }
             }
             '<' => {
                 self.next_char();
