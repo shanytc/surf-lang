@@ -954,28 +954,33 @@ impl Parser {
         loop {
             // must be string literal
             if first {
-                match &self.cur_token {
-                    Token::StringLiteral(s) => {
-                        args.push(PrintArg::Literal(Literal::String(s.clone())));
-                        self.advance(); // consume the string literal
-                    }
-                    Token::Identifier(id) if {
-                        let v = self.scoped(id);
-                        self.constants.contains_key(&v)
-                    } => {
-                        let var_name = self.scoped(id); // append _var to the variable name
-                        args.push(PrintArg::Variable(var_name.clone()));
-                        self.advance(); // consume the identifier
-                    }
-                    _ => {
+                if let Token::StringLiteral(s) = &self.cur_token {
+                    // template string – keep as is
+                    args.push(PrintArg::Literal(Literal::String(s.clone())));
+                    self.advance();
+                } else if let Token::Identifier(id) = &self.cur_token {
+                    // NEW: peek one char *after* the identifier
+                    let next_ch = self.lexer.input.get(self.lexer.pos)
+                        .cloned()
+                        .unwrap_or('\0');
+                    if next_ch != '[' && next_ch != '(' {
+                        // plain variable name → treat as PrintArg::Variable
+                        let var_name = self.scoped(id);
+                        args.push(PrintArg::Variable(var_name));
+                        self.advance();
+                    } else {
+                        // a[0]  or  foo(bar) – fall through to full expression parsing
                         let expr = self.parse_logic();
                         args.push(PrintArg::Expr(expr));
                     }
+                } else {
+                    // any other expression
+                    let expr = self.parse_logic();
+                    args.push(PrintArg::Expr(expr));
                 }
-
                 first = false;
             } else {
-                // any other ordinary expression
+                // subsequent arguments – always parse full expression
                 let expr = self.parse_logic();
                 args.push(PrintArg::Expr(expr));
             }
