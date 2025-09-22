@@ -444,7 +444,7 @@ impl Parser {
                     }
                 }
                 Token::Star => {
-                    self.advance();                              // consume the leading '*'
+                    self.advance();  // consume the leading '*'
 
                     // first (required) dereference
                     // Parse the expression after '*', then wrap it in a single Unary Star.
