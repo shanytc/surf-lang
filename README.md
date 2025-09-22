@@ -369,3 +369,13 @@ fn main() {
 after flip: -1
 sum = 98
 ```
+
+## Sizeof()
+```c
+fn main() {
+    let a;
+    a = malloc(1 * sizeof(int));
+    a[0] = 42;
+    print(*a);
+}
+```
