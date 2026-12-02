@@ -109,6 +109,70 @@ Fizz
 1
 ```
 
+### Recursion
+Every call gets its own stack frame, so functions can call themselves.
+```c
+fn fib(n) -> int {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn fact(n) -> int {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+
+fn main() {
+    let i = 0;
+    while (i < 10) {
+        print("fib({}) = {}\n", i, fib(i));
+        i += 1;
+    }
+    print("10! = {}\n", fact(10));
+}
+```
+
+```bash
+fib(0) = 0
+fib(1) = 1
+fib(2) = 1
+fib(3) = 2
+fib(4) = 3
+fib(5) = 5
+fib(6) = 8
+fib(7) = 13
+fib(8) = 21
+fib(9) = 34
+10! = 3628800
+```
+
+### Local variables
+Locals live on the stack: a nested call can't overwrite them, and `let` re-initialises them every time it runs.
+```c
+fn countdown(n) {
+    let label = n * 10;     // each call gets its own `label`
+    if (n > 0) {
+        countdown(n - 1);   // ...so this call can't overwrite ours
+    }
+    print("{}\n", label);
+}
+
+fn main() {
+    countdown(3);
+}
+```
+
+```bash
+0
+10
+20
+30
+```
+
 ### Pointers (and arrays)
 ```c
 fn main() {

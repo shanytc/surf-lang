@@ -15,6 +15,79 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("CloseHandle", "kernel32.lib"),
 ];
 
+#[derive(Debug, Clone, Copy)]
+enum VarKind {
+    Int,   // 4 bytes (ints and pointers)
+    Float, // 8 bytes (real8)
+    Str,   // 4 bytes, holds the address of a string literal
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    offset: i32, // relative to EBP: params are positive, locals negative
+    kind: VarKind,
+}
+
+impl Slot {
+    /// memory operand for this slot, e.g. `[ebp-4]`; `extra` addresses inside the slot
+    fn at(&self, extra: i32) -> String {
+        let off = self.offset + extra;
+        if off < 0 { format!("[ebp-{}]", -off) } else { format!("[ebp+{}]", off) }
+    }
+}
+
+/// Stack frame layout of one function.
+///
+/// ```text
+/// [ebp+12]  param 1
+/// [ebp+8]   param 0
+/// [ebp+4]   return address
+/// [ebp]     saved ebp
+/// [ebp-4]   local 0
+/// ...       (`size` bytes reserved with `sub esp, size`)
+/// ```
+pub struct Frame {
+    slots: HashMap<String, Slot>,
+    size: u32,
+}
+
+impl Frame {
+    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode]) -> Frame {
+        let mut slots = HashMap::new();
+
+        // cdecl: caller pushes args right-to-left, so param i lives at ebp+8+4*i
+        for (idx, (param, _)) in params.iter().enumerate() {
+            let name = format!("{func_name}_{param}{VAR_NAME_EXTENSION}");
+            slots.insert(name, Slot { offset: 8 + 4 * idx as i32, kind: VarKind::Int });
+        }
+
+        // every `let` anywhere in the body gets its own slot below ebp
+        let mut locals = Vec::new();
+        for stmt in body {
+            collect_vars(stmt, &mut locals);
+        }
+
+        let mut size: u32 = 0;
+        for (name, lit) in locals {
+            let (kind, bytes) = match lit {
+                Literal::Int(_)    => (VarKind::Int, 4),
+                Literal::Float(_)  => (VarKind::Float, 8),
+                Literal::String(_) => (VarKind::Str, 4),
+            };
+            size += bytes;
+            slots.insert(name, Slot { offset: -(size as i32), kind });
+        }
+
+        Frame { slots, size }
+    }
+
+    fn slot(&self, name: &str) -> Slot {
+        *self.slots
+            .get(name)
+            .unwrap_or_else(|| panic!("Variable '{}' not found in declarations", name))
+    }
+}
+
 pub fn lit_label(idx: usize) -> String {
     format!("lit{}", idx)
 }
@@ -80,7 +153,7 @@ pub fn gen_ptr_add(out: &mut String, op: &Token) {
 pub fn emit_stmt(
     out: &mut String,
     stmt: &IRNode,
-    var_decls: &Vec<(String, &Literal)>,
+    frame: &Frame,
     lbl_counter: &mut usize,
     tail: &String,
     functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
@@ -93,13 +166,13 @@ pub fn emit_stmt(
             let end_label = gen_label(lbl_counter);
 
             // Evaluate condition
-            masm_generator(out, cond, var_decls, functions, lit_table, ptr_vars);
+            masm_generator(out, cond, frame, functions, lit_table, ptr_vars);
             out.push_str("    cmp eax, 0\n");
             out.push_str(&format!("    je {}\n", else_label));
 
             // Then branch
             for inner in then_branch {
-                emit_stmt(out, inner, var_decls, lbl_counter, tail, functions, lit_table, ptr_vars);
+                emit_stmt(out, inner, frame, lbl_counter, tail, functions, lit_table, ptr_vars);
             }
             out.push_str(&format!("    jmp {}\n", end_label));
 
@@ -107,7 +180,7 @@ pub fn emit_stmt(
             out.push_str(&format!("{}:\n", else_label));
             if let Some(else_branch) = else_branch {
                 for inner in else_branch {
-                    emit_stmt(out, inner, var_decls, lbl_counter, tail, functions, lit_table, ptr_vars);
+                    emit_stmt(out, inner, frame, lbl_counter, tail, functions, lit_table, ptr_vars);
                 }
             }
             out.push_str(&format!("{}:\n", end_label));
@@ -119,12 +192,12 @@ pub fn emit_stmt(
             let exit_label = gen_label(lbl_counter);
 
             out.push_str(&format!("{}:\n", start_label));
-            masm_generator(out, cond, var_decls, functions, lit_table, ptr_vars);
+            masm_generator(out, cond, frame, functions, lit_table, ptr_vars);
             out.push_str("    cmp eax, 0\n");
             out.push_str(&format!("    je {}\n", exit_label));
 
             for inner in body {
-                emit_stmt(out, inner, var_decls, lbl_counter, &body_end_label, functions, lit_table, ptr_vars);
+                emit_stmt(out, inner, frame, lbl_counter, &body_end_label, functions, lit_table, ptr_vars);
             }
 
             out.push_str(&format!("{}:\n", body_end_label));
@@ -132,10 +205,31 @@ pub fn emit_stmt(
             out.push_str(&format!("{}:\n", exit_label));
         }
 
+        // (re)initialise locals every time the `let` executes
+        IRNode::VarDecl(decls) => {
+            for (name, init) in decls {
+                let slot = frame.slot(name);
+                match init {
+                    None => out.push_str(&format!("    mov dword ptr {}, 0\n", slot.at(0))),
+                    Some(Literal::Int(i)) => {
+                        out.push_str(&format!("    mov dword ptr {}, {}\n", slot.at(0), i));
+                    }
+                    Some(Literal::Float(f)) => {
+                        let bits = f.to_bits();
+                        out.push_str(&format!("    mov dword ptr {}, 0{:X}h\n", slot.at(0), bits as u32));
+                        out.push_str(&format!("    mov dword ptr {}, 0{:X}h\n", slot.at(4), (bits >> 32) as u32));
+                    }
+                    Some(Literal::String(s)) => {
+                        let lbl = intern_literal(lit_table, &masm_encode_string(s));
+                        out.push_str(&format!("    mov dword ptr {}, offset {}\n", slot.at(0), lbl));
+                    }
+                }
+            }
+        }
+
         IRNode::Assign { name, value } => {
-            // let's add labels
-            masm_generator(out, value, var_decls, functions, lit_table, ptr_vars);
-            out.push_str(&format!("    mov dword ptr [{}], eax\n", name));
+            masm_generator(out, value, frame, functions, lit_table, ptr_vars);
+            out.push_str(&format!("    mov dword ptr {}, eax\n", frame.slot(name).at(0)));
         }
 
         // Handle Print statements
@@ -173,30 +267,29 @@ pub fn emit_stmt(
                         specs.push("%s");
                         pushes += 1;
                     },
-                    PrintArg::Variable(name) => match var_decls.iter().find(|(n, _)| n == name) {
-                        Some((_, Literal::Int(_))) => {
-                            out.push_str(&format!("    push dword ptr [{}]\n", name));
-                            specs.push("%d");
-                            pushes += 1;
-                        },
-                        Some((_, Literal::Float(_))) => {
-                            out.push_str(&format!("    push dword ptr [{}+4]\n", name));
-                            out.push_str(&format!("    push dword ptr [{}]\n", name));
-                            specs.push("%f");
-                            pushes += 2;
-                        },
-                        Some((_, Literal::String(_))) => {
-                            out.push_str(&format!("    lea eax, {}\n", name));
-                            out.push_str("    push eax\n");
-                            specs.push("%s");
-                            pushes += 1;
-                        },
-                        _  => {
-                            panic!("Variable '{}' not found in declarations", name);
+                    PrintArg::Variable(name) => {
+                        let slot = frame.slot(name);
+                        match slot.kind {
+                            VarKind::Int => {
+                                out.push_str(&format!("    push dword ptr {}\n", slot.at(0)));
+                                specs.push("%d");
+                                pushes += 1;
+                            },
+                            VarKind::Float => {
+                                out.push_str(&format!("    push dword ptr {}\n", slot.at(4)));
+                                out.push_str(&format!("    push dword ptr {}\n", slot.at(0)));
+                                specs.push("%f");
+                                pushes += 2;
+                            },
+                            VarKind::Str => {
+                                out.push_str(&format!("    push dword ptr {}\n", slot.at(0)));
+                                specs.push("%s");
+                                pushes += 1;
+                            },
                         }
                     },
                     PrintArg::Expr(e) => {
-                        masm_generator(out, e, var_decls, functions, lit_table, ptr_vars);
+                        masm_generator(out, e, frame, functions, lit_table, ptr_vars);
                         out.push_str("    push eax\n");
                         specs.push("%d");
                         pushes += 1;
@@ -259,7 +352,7 @@ pub fn emit_stmt(
         }
         IRNode::Store { dst, value} => {
             /* ---------- RHS → EDX ---------------------------------- */
-            masm_generator(out, value, var_decls, functions, lit_table, ptr_vars);
+            masm_generator(out, value, frame, functions, lit_table, ptr_vars);
             out.push_str("    mov edx, eax\n");          // ← put value in EDX
 
             // DST address -> eax
@@ -271,24 +364,24 @@ pub fn emit_stmt(
                         Expr::Binary { left, op, right }
                         if matches!(op, Token::Plus | Token::Minus) =>
                             {
-                                masm_generator(out, left, var_decls, functions, lit_table, ptr_vars);
+                                masm_generator(out, left, frame, functions, lit_table, ptr_vars);
                                 out.push_str("    push eax\n");        // base
-                                masm_generator(out, right, var_decls, functions, lit_table, ptr_vars);
+                                masm_generator(out, right, frame, functions, lit_table, ptr_vars);
                                 out.push_str("    pop ebx\n");
                                 gen_ptr_add(out, op);                  // idx*4  add/sub
                             }
                         //  *ptr => just compute ptr (no dereference!)
                         _ => {
-                            masm_generator(out, inner, var_decls, functions, lit_table, ptr_vars);
+                            masm_generator(out, inner, frame, functions, lit_table, ptr_vars);
                         }
                     }
                 }
 
                 // ptr ± idx (no leading *)
                 Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                    masm_generator(out, left, var_decls, functions, lit_table, ptr_vars);
+                    masm_generator(out, left, frame, functions, lit_table, ptr_vars);
                     out.push_str("    push eax\n");
-                    masm_generator(out, right, var_decls, functions, lit_table, ptr_vars);
+                    masm_generator(out, right, frame, functions, lit_table, ptr_vars);
                     out.push_str("    pop ebx\n");
                     gen_ptr_add(out, op);
                 }
@@ -296,7 +389,7 @@ pub fn emit_stmt(
                 //  anything else – fall back to normal generator
                 _ => {
                     masm_generator(out, dst,
-                                   var_decls, functions, lit_table, ptr_vars);
+                                   frame, functions, lit_table, ptr_vars);
                 }
             }
 
@@ -305,7 +398,7 @@ pub fn emit_stmt(
         IRNode::Call { name, args } => {
             // generate code for function call
             for arg in args.iter().rev() {
-                masm_generator(out, arg, var_decls, functions, lit_table, ptr_vars);
+                masm_generator(out, arg, frame, functions, lit_table, ptr_vars);
                 out.push_str("    push eax\n"); // push argument onto stack
             }
             out.push_str(&format!("    call {}\n", name));
@@ -314,7 +407,7 @@ pub fn emit_stmt(
         }
         IRNode::Return(opt_expr) => {
             if let Some(expr) = opt_expr {
-                masm_generator(out, expr, var_decls, functions, lit_table, ptr_vars);
+                masm_generator(out, expr, frame, functions, lit_table, ptr_vars);
             } else {
                 out.push_str("    xor eax, eax\n"); // return 0 if no expression
             }
@@ -416,109 +509,11 @@ fn collect_libs(
 }
 
 
-fn scan_expr(expr: &Expr, pool: &mut HashMap<String, String>) {
-    match expr {
-        Expr::Literal(Literal::String(s)) => {
-            let enc = masm_encode_string(s);
-            intern_literal(pool, &enc);
-        }
-        Expr::Binary { left, right, .. } => {
-            scan_expr(left, pool);
-            scan_expr(right, pool);
-        }
-        Expr::Call { args, .. } => {
-            for arg in args {
-                scan_expr(arg, pool);
-            }
-        }
-        Expr::Literal(_) | Expr::Variable(_) => {
-            // no literals to collect in these nodes
-        }
-        Expr::Unary { expr, .. } => {
-            scan_expr(expr, pool);
-        }
-        _ => {}
-    }
-}
-
 fn intern_literal(pool: &mut HashMap<String, String>, s: &str) -> String {
     let idx = pool.len();
     pool.entry(s.to_owned())
         .or_insert_with(|| lit_label(idx))
         .clone()
-}
-
-fn collect_literals(stmt: &IRNode, pool: &mut HashMap<String, String>) {
-    match stmt {
-        IRNode::Print { args} => {
-            let Some(PrintArg::Literal(Literal::String(tmpl))) = args.first() else {
-                // “auto-format” case (user did not give a template string)
-                let mut auto_specs = String::new();
-                for p in args {
-                    match p {
-                        PrintArg::Literal(Literal::Float(_))          => auto_specs.push_str("%f"),
-                        PrintArg::Literal(Literal::String(_))         => auto_specs.push_str("%s"),
-                        _                                             => auto_specs.push_str("%d"),
-                    }
-                }
-                let raw  = with_trailing_nl(auto_specs);
-                let enc  = masm_encode_string(&raw);
-                intern_literal(pool, &enc);
-                return;
-            };
-
-            let mut specs = Vec::new();
-            for p in args.iter().skip(1) {
-                specs.push(match p {
-                    PrintArg::Literal(Literal::Float(_))          => "%f",
-                    PrintArg::Literal(Literal::String(_))         => "%s",
-                    _                                             => "%d",
-                });
-            }
-
-            let brace_cnt = tmpl.matches("{}").count();
-            let raw = if brace_cnt > 0 {
-                with_trailing_nl(fill_placeholders(tmpl, &specs))
-            } else if specs.is_empty() || tmpl.contains('%') {
-                with_trailing_nl(tmpl.clone())
-            } else {
-                let mut s = tmpl.clone();
-                for sp in &specs { s.push_str(sp); }
-                with_trailing_nl(s)
-            };
-            // ------------------------------------------------------------------------
-
-            let enc = masm_encode_string(&raw);
-            intern_literal(pool, &enc);            // only ONE canonical entry
-        }
-        IRNode::Assign {value, ..} | IRNode::Return(Some(value)) => scan_expr(value, pool),
-        IRNode::If { cond, then_branch, else_branch } => {
-            scan_expr(cond, pool);
-            for inner in then_branch {
-                collect_literals(inner, pool);
-            }
-            if let Some(else_branch) = else_branch {
-                for inner in else_branch {
-                    collect_literals(inner, pool);
-                }
-            }
-        },
-        IRNode::While { cond, body} => {
-            scan_expr(cond, pool);
-            for inner in body {
-                collect_literals(inner, pool);
-            }
-        }
-        IRNode::Call { args, ..} => {
-            for arg in args {
-                scan_expr(arg, pool);
-            }
-        },
-        IRNode::VarDecl(_) | IRNode::Function {..} => {
-            // no literals to collect in these nodes
-        }
-        _ => {}
-    }
 }
 
 fn collect_vars<'a>(stmt: &'a IRNode, out: &mut Vec<(String, &'a Literal)>) {
@@ -586,99 +581,60 @@ pub fn generate(
         out.push('\n');
     }
 
-    // collect variables
-    let mut var_decls = Vec::new();
-    for n in nodes {
-        if let IRNode::Function { body, params, name: func_name, .. } = n {
-            // parameters
-            for (_name, _) in params {
-                let v = format!("{func_name}_{_name}{VAR_NAME_EXTENSION}");
-                var_decls.push((v, &Literal::Int(0)));
-            }
-            // every VarDecl anywhere in the body
-            for stmt in body {
-                collect_vars(stmt, &mut var_decls);
-            }
-        }
-    }
-
-    // data section
-    out.push_str(".data\n");
-
-    // declare variables
-    for (name, value) in &var_decls {
-        match value {
-            Literal::Int(i) => out.push_str(&format!("{} dd {}\n", name, i)),
-            Literal::Float(f) => out.push_str(&format!("{} real8 {}\n", name, f)),
-            Literal::String(s) => {
-                // escape \n as 13, 10
-                out.push_str(&format!("{} db \"{}\",0\n", name, s))
-            },
-        }
-    }
-
-    // collect literals from all functions
-    for n in nodes {
-        if let IRNode::Function { name: _, params: _, return_type: _, body } = n {
-            for stmt in body {
-                collect_literals(stmt, &mut lit_table);
-            }
-        }
-    }
-
-    // declare literals
-    for (src, lbl) in &lit_table {
-        out.push_str(&format!("{} db {},0\n", lbl, src));
-    }
-
-    // code section
-    out.push_str("\n.code\n");
-
+    // code section first: codegen interns every literal it uses, so .data is complete afterwards
+    let mut code = String::from("\n.code\n");
     let mut lbl_counter = 0;
 
     for n in nodes {
         if let IRNode::Function { name: func_name, params, return_type, body } = n {
             // Generate function header (prologue)
-            out.push_str(&format!("{} proc\n", func_name));
-            out.push_str("    push ebp\n");
-            out.push_str("    mov ebp, esp\n");
+            code.push_str(&format!("{} proc\n", func_name));
+            code.push_str("    push ebp\n");
+            code.push_str("    mov ebp, esp\n");
 
-            // copy each parameter to local variable
-            for (idx, (_name, _ptype)) in params.iter().enumerate() {
-                let var_name = format!("{}_{}{VAR_NAME_EXTENSION}",func_name, _name.clone()); // append _var to the variable name
-                out.push_str(&format!("    mov eax, dword ptr [ebp+{}]\n", 8 + idx * 4));
-                out.push_str(&format!("    mov dword ptr [{}], eax\n", var_name));
+            // params are read in place at [ebp+8+4*i]; reserve room for locals
+            let frame = Frame::new(func_name, params, body);
+            if frame.size > 0 {
+                code.push_str(&format!("    sub esp, {}\n", frame.size));
             }
 
             // set up a "return label" for returns
             let func_tail = gen_label(&mut lbl_counter);
 
             for stmt in body.iter() {
-                emit_stmt(&mut out, stmt, &var_decls, &mut lbl_counter, &func_tail, functions, &mut lit_table, &ptr_vars );
+                emit_stmt(&mut code, stmt, &frame, &mut lbl_counter, &func_tail, functions, &mut lit_table, ptr_vars);
             }
 
             // remove 'jmp func_tail' if it is the last statement
             {
                 let needle = format!("    jmp {}\n", func_tail);
-                if out.ends_with(&needle) {
-                    let new_len = out.len() - needle.len();
-                    out.truncate(new_len); // remove the last jump to the tail
+                if code.ends_with(&needle) {
+                    let new_len = code.len() - needle.len();
+                    code.truncate(new_len); // remove the last jump to the tail
                 }
             }
 
-            out.push_str(&format!("{}:\n", func_tail));
+            code.push_str(&format!("{}:\n", func_tail));
 
             // Generate function epilogue
             // If the return type is void, we don't need to return anything
             if matches!(return_type, Type::Void) {
-                out.push_str("    xor eax, eax\n");
+                code.push_str("    xor eax, eax\n");
             }
-            out.push_str("    mov esp, ebp\n");
-            out.push_str("    pop ebp\n");
-            out.push_str("    ret\n");
-            out.push_str(&format!("{} endp\n\n", func_name));
+            code.push_str("    mov esp, ebp\n");
+            code.push_str("    pop ebp\n");
+            code.push_str("    ret\n");
+            code.push_str(&format!("{} endp\n\n", func_name));
         }
     }
+
+    // data section (string literals only; variables live on the stack)
+    out.push_str(".data\n");
+    for (src, lbl) in &lit_table {
+        out.push_str(&format!("{} db {},0\n", lbl, src));
+    }
+
+    out.push_str(&code);
     out.push_str("end main\n");
     (out, libraries)
 }
@@ -743,7 +699,7 @@ fn is_integer_like(expr: &Expr) -> bool {
 pub fn masm_generator(
         out: &mut String,
         expr: &Expr,
-        var_decls: &Vec<(String, &Literal)>,
+        frame: &Frame,
         functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
         lit_table: &mut HashMap<String, String>,
         ptr_vars: &HashSet<String>,
@@ -759,26 +715,26 @@ pub fn masm_generator(
                 out.push_str(&format!("    lea eax, {}\n", lbl));
             }
             Expr::Variable(name) => {
-                let name = name.to_owned(); // append _var to the variable name
-                if let Some((_, Literal::Int(_))) = var_decls.iter().find(|(n, _)| *n == name) {
-                    out.push_str(&format!("    mov eax, dword ptr [{}]\n", name));
-                } else if let Some((_, Literal::Float(_))) = var_decls.iter().find(|(n, _)| *n == name) {
-                    out.push_str(&format!("    fld qword ptr [{}]\n", name)); // load float variable
-                    out.push_str("    fistp dword ptr [eax]\n"); // convert to int and store in eax
-                } else if let Some((_, Literal::String(_))) = var_decls.iter().find(|(n, _)| *n == name) {
-                    out.push_str(&format!("    lea eax, {}\n", name)); // load address of string variable
-                } else {
-                    panic!("Variable '{}' not found in declarations", name);
+                let slot = frame.slot(name);
+                match slot.kind {
+                    // ints/pointers hold their value; string vars hold the literal's address
+                    VarKind::Int | VarKind::Str => {
+                        out.push_str(&format!("    mov eax, dword ptr {}\n", slot.at(0)));
+                    }
+                    VarKind::Float => {
+                        out.push_str(&format!("    fld qword ptr {}\n", slot.at(0))); // load float variable
+                        out.push_str("    fistp dword ptr [eax]\n"); // convert to int and store in eax
+                    }
                 }
             }
             Expr::Unary { op: Token::Minus, expr } => {
-                masm_generator(out, expr, var_decls, functions, lit_table, ptr_vars); // generate code for the inner expression
+                masm_generator(out, expr, frame, functions, lit_table, ptr_vars); // generate code for the inner expression
                 out.push_str("    neg eax\n");        // arithmetic negate
             }
             Expr::Binary { left, op , right } => {
-                masm_generator(out, left, var_decls, functions, lit_table, ptr_vars); // generate code for the left expression
+                masm_generator(out, left, frame, functions, lit_table, ptr_vars); // generate code for the left expression
                 out.push_str("    push eax\n"); // push a left result onto the stack
-                masm_generator(out, right, var_decls, functions, lit_table, ptr_vars); // generate code for the right expression
+                masm_generator(out, right, frame, functions, lit_table, ptr_vars); // generate code for the right expression
                 out.push_str("    pop ebx\n"); // pop left a result into ebx
 
                 /* ---- optional pointer scaling ---- */
@@ -859,9 +815,9 @@ pub fn masm_generator(
                 // *(ptr +- idx)
                 if let Expr::Binary { left, op, right } = &**expr {
                     if matches!(op, Token::Plus | Token::Minus) {
-                        masm_generator(out, left, var_decls, functions, lit_table, ptr_vars); // evaluate pointer base
+                        masm_generator(out, left, frame, functions, lit_table, ptr_vars); // evaluate pointer base
                         out.push_str("    push eax\n");
-                        masm_generator(out, right, var_decls, functions, lit_table, ptr_vars); // evaluate index
+                        masm_generator(out, right, frame, functions, lit_table, ptr_vars); // evaluate index
                         out.push_str("    pop ebx\n"); // pop pointer base into EBX
                         gen_ptr_add(out, op); // calculate pointer address in EAX
                         out.push_str("    mov eax, dword ptr [eax]\n"); // dereference pointer
@@ -870,14 +826,14 @@ pub fn masm_generator(
                 }
 
                 // fallback
-                masm_generator(out, expr, var_decls, functions, lit_table, ptr_vars);
+                masm_generator(out, expr, frame, functions, lit_table, ptr_vars);
                 out.push_str("    mov eax, dword ptr [eax]\n"); // dereference pointer
             }
             Expr::Unary { op: Token::Ampersand, expr } => {
                 match &**expr {
                     // &variable
                     Expr::Variable(var_name) => {
-                        out.push_str(&format!("    lea eax, {}\n", var_name));
+                        out.push_str(&format!("    lea eax, {}\n", frame.slot(var_name).at(0)));
                     }
 
                     /* &*ptr → just “ptr”  */
@@ -886,17 +842,17 @@ pub fn masm_generator(
                             // &*(ptr ± idx) - needs scaled addition
                             Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
                                 // eax = left   (base pointer)
-                                masm_generator(out, left, var_decls, functions, lit_table, ptr_vars);
+                                masm_generator(out, left, frame, functions, lit_table, ptr_vars);
                                 out.push_str("    push eax\n");
                                 // eax = right  (index)
-                                masm_generator(out, right, var_decls, functions, lit_table, ptr_vars);
+                                masm_generator(out, right, frame, functions, lit_table, ptr_vars);
                                 out.push_str("    pop ebx\n");
                                 gen_ptr_add(out, op);                 // index *= 4; add / sub
                             }
 
                             // plain &*ptr - just forward the inner pointer
                             _ => {
-                                masm_generator(out, inner, var_decls, functions, lit_table, ptr_vars);
+                                masm_generator(out, inner, frame, functions, lit_table, ptr_vars);
                             }
                         }
                     }
@@ -909,7 +865,7 @@ pub fn masm_generator(
                 // Evaluate args right-to-left, push them on the stack
                 // We assume each argument fits in EAX after evaluating its expression.
                 for arg in args.iter().rev() {
-                    masm_generator(out, arg, var_decls, functions, lit_table, ptr_vars);
+                    masm_generator(out, arg, frame, functions, lit_table, ptr_vars);
                     out.push_str("    push eax\n");
                 }
                 // Now call the function
