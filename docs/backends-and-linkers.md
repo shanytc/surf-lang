@@ -39,7 +39,11 @@ Conventions:
   Windows (`rcx`, `rdx`, `r8`, `r9`, 32-byte shadow space) and System V AMD64 on Linux and macOS
   (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`; doubles in `xmm0`-`xmm7`). The stack is 16-byte aligned at
   every 64-bit call.
-- **Entry point** `main`; Sulfur's `main` returns the program's exit code.
+- **Entry point** `main`; Sulfur's `main` returns the program's exit code. On Windows `main` is the
+  process's entry point itself (there's no C startup code), so it ends by calling `exit(code)`:
+  just returning would end only the main thread, leaving the process waiting on Windows' loader
+  threads with its output still unflushed. On Linux and macOS, C's startup code calls `main` and
+  then `exit`.
 - **Names:** Sulfur functions get an `sf_` prefix in the assembly (`fn add` becomes `sf_add`), so
   names like `add`, `push` or `label` never clash with instructions or directives. C symbols get a
   leading underscore where the platform expects one (32-bit Windows and macOS: `_printf`, `_main`).

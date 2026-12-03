@@ -1,6 +1,7 @@
 //! Pieces shared by the 32-bit (`x86.rs`) and 64-bit (`x64.rs`) code generators.
 
 use crate::backend::dialect::Dialect;
+use crate::backend::target::{Os, Target};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Type};
 use std::collections::{HashMap, HashSet};
 
@@ -75,9 +76,25 @@ pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind)> {
 
 /// The C functions a program calls (sorted) and the Windows libraries providing them
 /// (in first-use order).
-pub fn externs_and_libraries(nodes: &[IRNode], functions: &Functions) -> (Vec<String>, Vec<String>) {
+/// Whether `main` ends the program by calling the C runtime's `exit` instead of returning.
+///
+/// On Windows `main` is the process's entry point itself, with no C runtime startup code around
+/// it. Returning from it only ends the main thread: the process lives on while any other thread
+/// does (the Windows loader keeps worker threads around for a while), its exit code comes from
+/// whichever thread ends last, and msvcrt's buffered output is only written when the process
+/// finally ends. Calling `exit(code)`, as C's startup code does, flushes the output and ends the
+/// process with `main`'s result. On Linux and macOS, C's startup code calls `main` and does this.
+pub fn main_calls_exit(target: Target) -> bool {
+    target.os == Os::Windows
+}
+
+pub fn externs_and_libraries(nodes: &[IRNode], functions: &Functions, target: Target) -> (Vec<String>, Vec<String>) {
     let mut libraries = Vec::new();
     let mut externs = HashSet::new();
+    if main_calls_exit(target) && functions.contains_key("main") {
+        externs.insert("exit".to_string());
+        libraries.push(library_for("exit").to_string());
+    }
     for n in nodes {
         if let IRNode::Function { body, .. } = n {
             for stmt in body {

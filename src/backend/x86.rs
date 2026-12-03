@@ -77,7 +77,7 @@ pub fn generate(
     ptr_vars:  &HashSet<String>,
     dialect:   Dialect,
 ) -> (String, Vec<String>) {
-    let (externs, libraries) = common::externs_and_libraries(nodes, functions);
+    let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect.target);
 
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
     let mut cg = CodeGen {
@@ -190,6 +190,14 @@ impl CodeGen<'_> {
         // a void function returns 0
         if matches!(return_type, Type::Void) {
             self.emit("xor eax, eax");
+        }
+        if name == "main" && common::main_calls_exit(self.d.target) {
+            // exit(eax): see main_calls_exit
+            self.align_call(4);
+            self.emit("push eax");
+            self.emit(&format!("call {}", self.d.extern_symbol("exit")));
+            self.out.push_str(&self.d.function_end(&symbol));
+            return;
         }
         let saved_ebx = self.d.dword("[ebp-4]");
         self.emit(&format!("mov ebx, {saved_ebx}"));

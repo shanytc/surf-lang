@@ -92,7 +92,7 @@ pub fn generate(
     ptr_vars:  &HashSet<String>,
     dialect:   Dialect,
 ) -> (String, Vec<String>) {
-    let (externs, libraries) = common::externs_and_libraries(nodes, functions);
+    let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect.target);
     let types = Types::infer(nodes, ptr_vars);
 
     let mut cg = CodeGen {
@@ -235,6 +235,15 @@ impl CodeGen<'_> {
         self.place_label(&tail);
         if matches!(return_type, Type::Void) {
             self.emit("xor eax, eax");
+        }
+        if name == "main" && common::main_calls_exit(self.d.target) {
+            // exit(eax), Microsoft x64 ABI: see main_calls_exit. rsp is 16-byte aligned here
+            // (depth 0); the 32 bytes are exit's shadow space.
+            self.emit("mov ecx, eax");
+            self.emit("sub rsp, 32");
+            self.emit(&format!("call {}", self.d.extern_symbol("exit")));
+            self.out.push_str(&self.d.function_end(&symbol));
+            return;
         }
         self.emit("mov rsp, rbp");
         self.emit("pop rbp");
