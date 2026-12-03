@@ -85,13 +85,14 @@ error: mismatched types
    |            `t` is declared as `*int` here
 
 error: mismatched types
-  --> type_mismatches.sf:23:20
+  --> type_mismatches.sf:23:13
    |
-23 |     let f: float = x;
-   |            -----   ^ expected `float`, found `int`
-   |            |
-   |            `f` is declared as `float` here
+23 |     int f = x / 2;
+   |     ---     ^^^^^ expected `int`, found `float`
+   |     |
+   |     `f` is declared as `int` here
    |
-   = note: ints can't be turned into floats yet
+   = note: `/` divides exactly, so this is a float
+   = help: for an int, write `x div 2` (or `x ~/ 2`)
 
 error: could not compile `type_mismatches.sf` due to 10 previous errors

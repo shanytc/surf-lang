@@ -15,7 +15,7 @@ fn main() {
     let i = *'a';
     let j = "abc" as char;
     let k = 'x' as *int;
-    let l = 1 as float;
+    let l = "x" as float;
     let m = ord(1, 2);
     let n = 'ab';
     let o = '';

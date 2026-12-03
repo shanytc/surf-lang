@@ -1,6 +1,96 @@
+// Floats: `/` dividing exactly (Python 3), `div` and `~/` for ints, mixing ints and floats,
+// comparisons, conversions, `f32`, C's math functions, floats as parameters and in memory; shown
+// as Python shows them (`{}`) or with C's and Rust's formats.
+fn area(r: float) -> float {
+    return 3.14159 * r * r;
+}
+
+fn half(x) -> float {
+    return x / 2;
+}
+
+f32 third(f32 x) {
+    return x / 3;
+}
+
+// more float parameters than registers (4 on Windows)
+fn mean(a: float, b: float, c: float, d: float, e: float) -> float {
+    return (a + b + c + d + e) / 5;
+}
+
+// ints and floats taking turns, some on the stack
+fn mix(a: int, x: float, b: int, y: float, c: int, z: float, d: int, w: float, e: int, v: float) -> float {
+    return a + x + b + y + c + z + d + w + e + v;
+}
+
 fn main() {
-    let x = 2.5, y = 0.1 + 0.2, z = 10.0 / 4.0;
-    print(x);
-    print(y);
-    print(z);
+    // `/` divides exactly; `div`, `~/` and `int()` give ints, toward zero
+    print("{} {} {} {}", 7 / 2, 7 div 2, 7 ~/ 2, int(7 / 2));
+    print("{} {} {} {}", -7 / 2, -7 div 2, -7 ~/ 2, -7 % 2);
+    print("{} {}", 1 / 3, 2 / 3);
+
+    // shown as Python shows them
+    print("{} {} {} {}", 0.1 + 0.2, 2.5, 3.0, -0.0);
+    print("{} {} {} {}", 1e16, 1.5e-7, 123456789.0, 0.0001);
+    print("{} {} {}", 1e300 * 1e10, -1e300 * 1e10, sqrt(-1.0));
+    print("{} {} {} {}", 1e15, 1e-4, 123456789012345680.0, 5e-324);
+    // 1e23 is halfway between two doubles: it reads back as the even one, which is shown as 1e+23
+    print("{} {}", 1e23, 1e22 * 10);
+
+    // NaN equals nothing, itself included, and counts as true
+    let nan = sqrt(-1.0);
+    print("{} {} {} {}", nan == nan, nan != nan, nan < 1, nan ? 1 : 0);
+
+    // ints and floats mix
+    let x = 3;
+    float y = x;
+    y += 0.5;
+    print("{} {} {}", y, x * 1.5, y > x);
+    let total = 0.0;
+    for i in 0..10 {
+        total += 0.1;
+    }
+    print("{} {} {}", total, total == 1.0, 0.99 < total < 1.01);
+
+    // conversions
+    print("{} {} {} {} {} {}", int(2.9), int(-2.9), 2.9 as int, (int)7.99, float(5), f64(1) / 4);
+
+    // f32 takes 4 bytes
+    f32 s = 0.1;
+    print("{} {} {} {} {}", s, s * 3, third(1), sizeof(f32), sizeof(float));
+    let ss: f32 = 16777216.0;
+    print("{} {}", ss + 1, ss + 2);
+    // each f32 operation is rounded to 4 bytes: 16777216 + 1 is 16777216 again
+    print("{} {}", ss + 1 + 1, ss * f32(1.0000001) * f32(1.0000001));
+
+    // C's math functions
+    print("{} {} {} {} {}", sqrt(2), pow(2, 10), floor(-2.5), ceil(2.1), fabs(-3.5));
+    print("%.4f %.4f %.4f %.6f %.6f", sin(1), cos(0), atan2(1, 1) * 4, exp(1), log(10));
+    print("{} {} {}", fmod(7.5, 2), -7.5 % 2.0, 7.5 % -2.0);
+
+    // formats: C's and Rust's
+    print("%.2f|%8.3f|%-8.1f|%e|%g|", area(2), 1.0 / 7, 2.5, 12345.678, 0.0001);
+    print("{:.2}|{:8.3}|{:.0}|{:6}|{:.1}|", area(2), 1.0 / 7, 2.5, 1.5, 7);
+    print("{} {}", mean(1, 2, 3, 4, 5), mix(1, 0.5, 2, 0.25, 3, 0.125, 4, 0.0625, 5, 0.03125));
+
+    // floats in memory
+    let fs: *float = malloc(3 * sizeof(float));
+    fs[0] = 1.5;
+    fs[1] = fs[0] * 2;
+    fs[2] = half(fs[1]);
+    print("{} {}", fs[0] + fs[1] + fs[2], *(fs + 2));
+    let gs: *f32 = malloc(2 * sizeof(f32));
+    gs[0] = 0.1;
+    gs[1] = gs[0] + 0.2;
+    print("{} {}", gs[1], gs[1] - gs[0]);
+
+    // conditions: 0.0 is false
+    if 0.0 {
+        print("never");
+    }
+    if 0.5 and not 0.0 {
+        print("0.5 is true");
+    }
+    let t = 2.5;
+    print("{} {} {}", t ? 1 : 0, !t, t < 3 ? "small" : "big");
 }

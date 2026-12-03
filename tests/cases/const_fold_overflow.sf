@@ -1,4 +1,4 @@
 fn main() {
-    let q = 50000 * 50000 / 7;
+    let q = 50000 * 50000 div 7;
     print(q);
 }

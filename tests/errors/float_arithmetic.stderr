@@ -1,9 +1,67 @@
-error: floating-point arithmetic isn't supported yet
- --> float_arithmetic.sf:4:20
+error: mismatched types
+ --> float_arithmetic.sf:4:16
   |
-4 |     let half = x * 0.5;
-  |                    ^^^ a float can't be used here yet
+4 |     int half = 9 / 2;
+  |     ---        ^^^^^ expected `int`, found `float`
+  |     |
+  |     `half` is declared as `int` here
   |
-  = help: for now a float can be stored with `let` (`let f = 1.5;`) and printed (`print(f);`)
+  = note: `/` divides exactly, so this is a float
+  = help: for an int, write `9 div 2` (or `9 ~/ 2`)
 
-error: could not compile `float_arithmetic.sf` due to 1 previous error
+error: `&` works on ints, not floats
+ --> float_arithmetic.sf:5:16
+  |
+5 |     let bits = x & 1;
+  |                ^ this is a float
+  |
+  = help: to drop the fraction, write `int(x)`
+
+error: `div` works on ints, not floats
+ --> float_arithmetic.sf:6:13
+  |
+6 |     let i = 2.5 div 2;
+  |             ^^^ this is a float
+  |
+  = help: for a float, divide with `/`; to drop the fraction first, write `int(x)`
+
+error: an index must be an int
+ --> float_arithmetic.sf:8:15
+  |
+8 |     let y = a[5 / 2];
+  |               ^^^^^ this is `float`
+  |
+  = note: `/` divides exactly, so this is a float
+  = help: for an int, write `5 div 2` (or `5 ~/ 2`)
+
+error: division by zero
+ --> float_arithmetic.sf:9:13
+  |
+9 |     let z = 1.0 / 0.0;
+  |             ^^^^^^^^^ this divides by zero
+
+error: division by zero
+  --> float_arithmetic.sf:10:13
+   |
+10 |     let w = 7 % 0;
+   |             ^^^^^ this divides by zero
+
+error: `<<` works on ints, not floats
+  --> float_arithmetic.sf:11:19
+   |
+11 |     let shifted = 1.5 << 2;
+   |                   ^^^ this is a float
+   |
+   = help: to drop the fraction, write `int(x)`
+
+error: mismatched types
+  --> float_arithmetic.sf:12:18
+   |
+12 |     let n: int = 2.5;
+   |            ---   ^^^ expected `int`, found `float`
+   |            |
+   |            `n` is declared as `int` here
+   |
+   = help: to drop the fraction, write `int(2.5)` (or `(2.5) as int`)
+
+error: could not compile `float_arithmetic.sf` due to 8 previous errors

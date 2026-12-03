@@ -30,6 +30,10 @@ pub enum Token {
     SlashAssign,    // /=
     Percent,        // %
     PercentAssign,  // %=
+    /// integer division, `div` (Pascal) or `~/` (Dart): `7 div 2` is 3 (`/` gives 3.5)
+    IntDiv,
+    /// `div=`, `~/=`
+    IntDivAssign,
     LParen, RParen, LBrace, RBrace, // (, ), {, }
     LBracket, RBracket, // [, ]
     Comma,
@@ -85,6 +89,8 @@ impl Token {
             Token::SlashAssign => "/=",
             Token::Percent => "%",
             Token::PercentAssign => "%=",
+            Token::IntDiv => "div",
+            Token::IntDivAssign => "div=",
             Token::LParen => "(",
             Token::RParen => ")",
             Token::LBrace => "{",

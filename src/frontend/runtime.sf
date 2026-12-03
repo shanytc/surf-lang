@@ -1,0 +1,607 @@
+// Sulfur's runtime: functions that compiled programs use (see src/frontend/runtime.rs). They're
+// added to every program and compiled only when something calls them. Their names start with
+// __sf_, which programs can't use.
+
+// `error: division by zero at prog.sf:12:9` on stderr, then exit code 1; what was printed
+// before comes first.
+fn __sf_division_by_zero(message: *u8) {
+    fflush(0);
+    write(2, message, strlen(message));
+    exit(1);
+}
+
+// C's fabs (whose name is an x87 instruction's): -0.0 becomes 0.0, as in C.
+fn __sf_fabs(x: float) -> float {
+    return x <= 0.0 ? 0.0 - x : x;
+}
+
+// ---------------------------------------------------------------------------------- float text
+//
+// Floats are turned into text here, not by the C library, so every system prints the same:
+// Windows' C runtime rounds `%.0f` of 2.5 to 3 (C, Python and Rust give 2) and prints `1.#INF`.
+// The text comes from a float's exact value in decimal: a double is m * 2^e with whole m and e,
+// and m * 2^e has a finite decimal expansion, worked out digit by digit. Digits are kept in u8
+// arrays, least significant first.
+
+// The text of `x`, `width` wide, written into `out` (big enough: see the code generators), which
+// is returned. `conversion` is 0 for Python's shortest text (`2.5`, `0.1`, `1e+16`; for an f32's
+// value if `single`), or C's `f`, `e`, `g` (or `F`, `E`, `G`) with `precision` digits (-1: 6).
+// `flags`: 1 `+`, 2 `0` (pad with zeros), 4 `#`, 8 `-` (left-aligned).
+fn __sf_float_text(x: float, single: int, conversion: int, precision: int, flags: int, width: int, out: *u8) -> *u8 {
+    let text: *u8 = malloc(1400);
+    let size = __sf_float_body(x, single, conversion, precision, flags, text);
+    // the sign (or `+`) comes before zeros used as padding, and after spaces
+    let sign = text[0] == b'-' or text[0] == b'+' ? 1 : 0;
+    let pad = width > size ? width - size : 0;
+    let o = 0;
+    let zeros = (flags & 2) != 0 and (flags & 8) == 0 and text[size - 1] >= b'0' and text[size - 1] <= b'9';
+    if (flags & 8) == 0 and not zeros {
+        for i in 0..pad {
+            out[o] = b' ';
+            o++;
+        }
+    }
+    for i in 0..size {
+        if zeros and i == sign {
+            for j in 0..pad {
+                out[o] = b'0';
+                o++;
+            }
+        }
+        out[o] = text[i];
+        o++;
+    }
+    if (flags & 8) != 0 {
+        for i in 0..pad {
+            out[o] = b' ';
+            o++;
+        }
+    }
+    out[o] = 0;
+    free(text);
+    return out;
+}
+
+// The text of `x` without padding, into `out`; returns its length.
+fn __sf_float_body(x: float, single: int, conversion: int, precision: int, flags: int, out: *u8) -> int {
+    let upper = conversion == b'F' or conversion == b'E' or conversion == b'G';
+    let value = x;
+    let words: *int = (&value) as *int;
+    let low = words[0];
+    let high = words[1];
+    let o = 0;
+    if high < 0 and not (__sf_is_nan(high, low)) {
+        out[0] = b'-';
+        o = 1;
+    } else if (flags & 1) != 0 {
+        out[0] = b'+';
+        o = 1;
+    }
+    let exponent = (high >> 20) & 2047;
+    if exponent == 2047 {
+        let name = __sf_is_nan(high, low) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        for i in 0..3 {
+            out[o + i] = name[i];
+        }
+        return o + 3;
+    }
+
+    // x = m * 2^e: m is `mantissa` * 2^32 + `low` (unsigned)
+    let mantissa = high & 1048575;
+    let e = -1074;
+    if exponent != 0 {
+        mantissa = mantissa | 1048576;
+        e = exponent - 1075;
+    }
+    if conversion == 0 {
+        return o + __sf_shortest(x, mantissa, low, e, exponent, single, out + o);
+    }
+
+    // the exact digits: the last `fraction` of them are after the point, with at least one before
+    let digits: *u8 = malloc(1200);
+    let n = __sf_exact(mantissa, low, e, 0, digits);
+    let fraction = e < 0 ? -e : 0;
+    while n < fraction + 1 {
+        digits[n] = 0;
+        n++;
+    }
+    let p = precision < 0 ? 6 : precision;
+    let kind = conversion | 32; // lower case
+    let size = 0;
+    if kind == b'f' {
+        size = __sf_fixed(digits, n, fraction, p, flags, out + o);
+    } else if kind == b'e' {
+        size = __sf_scientific(digits, n, fraction, p, flags, upper, out + o);
+    } else {
+        // %g: scientific when the exponent (after rounding to p digits) is below -4 or p or more
+        let g = p == 0 ? 1 : p;
+        let copy: *u8 = malloc(1200);
+        for i in 0..n {
+            copy[i] = digits[i];
+        }
+        let power = __sf_rounded_power(copy, n, fraction, g);
+        free(copy);
+        if g > power and power >= -4 {
+            size = __sf_fixed(digits, n, fraction, g - 1 - power, flags, out + o);
+        } else {
+            size = __sf_scientific(digits, n, fraction, g - 1, flags, upper, out + o);
+        }
+        if (flags & 4) == 0 {
+            size = __sf_strip_zeros(out + o, size);
+        }
+    }
+    free(digits);
+    return o + size;
+}
+
+fn __sf_is_nan(high: int, low: int) -> int {
+    return ((high >> 20) & 2047) == 2047 and ((high & 1048575) != 0 or low != 0);
+}
+
+// a = a * factor + add, for the n digits in `a`; returns how many there are now. factor * 9 +
+// add must fit in an int.
+fn __sf_mul_add(a: *u8, n: int, factor: int, add: int) -> int {
+    let carry = add;
+    for i in 0..n {
+        let v = a[i] * factor + carry;
+        a[i] = v % 10;
+        carry = v div 10;
+    }
+    while carry > 0 {
+        a[n] = carry % 10;
+        carry = carry div 10;
+        n++;
+    }
+    return n;
+}
+
+// The digits of (`high` * 2^32 + `low` + `add`) * 2^e, with `low` unsigned, into `a`; returns
+// how many. The last max(0, -e) of them are after the point.
+fn __sf_exact(high: int, low: int, e: int, add: int, a: *u8) -> int {
+    let n = __sf_mul_add(a, 0, 1, high);
+    n = __sf_mul_add(a, n, 65536, (low >> 16) & 65535);
+    n = __sf_mul_add(a, n, 65536, (low & 65535) + add);
+    if n == 0 {
+        a[0] = 0;
+        n = 1;
+    }
+    return __sf_scale(a, n, e);
+}
+
+// The n digits of `a` times 2^e as __sf_exact keeps them: times 2^e, or times 5^-e with the
+// point -e digits from the end. Returns the new count.
+fn __sf_scale(a: *u8, n: int, e: int) -> int {
+    let k = e;
+    while k > 0 {
+        let step = k < 13 ? k : 13;
+        n = __sf_mul_add(a, n, 1 << step, 0);
+        k -= step;
+    }
+    while k < 0 {
+        let step = -k < 9 ? -k : 9;
+        let factor = 1;
+        for j in 0..step {
+            factor *= 5;
+        }
+        n = __sf_mul_add(a, n, factor, 0);
+        k += step;
+    }
+    return n;
+}
+
+// Round the n digits in `a` to their `keep` most significant ones, halves to even; the others
+// become 0. Returns 1 if a new digit was carried in (a[n] is now 1), else 0.
+fn __sf_round(a: *u8, n: int, keep: int) -> int {
+    if keep >= n {
+        return 0;
+    }
+    let cut = n - keep;
+    let first = a[cut - 1];
+    let rest = 0;
+    for i in 0..cut - 1 {
+        if a[i] != 0 {
+            rest = 1;
+        }
+    }
+    let odd = keep > 0 and a[cut] % 2 == 1;
+    let up = first > 5 or (first == 5 and (rest == 1 or odd));
+    for i in 0..cut {
+        a[i] = 0;
+    }
+    if not up {
+        return 0;
+    }
+    let i = cut;
+    while i < n and a[i] == 9 {
+        a[i] = 0;
+        i++;
+    }
+    if i == n {
+        a[n] = 1;
+        return 1;
+    }
+    a[i] = a[i] + 1;
+    return 0;
+}
+
+// C's %.Nf: the digits (n of them, `fraction` after the point) with `places` decimals, into
+// `out`; returns the length.
+fn __sf_fixed(a: *u8, n: int, fraction: int, places: int, flags: int, out: *u8) -> int {
+    if places < fraction {
+        n += __sf_round(a, n, n - fraction + places);
+    }
+    let whole = n - fraction;
+    let o = 0;
+    // no leading zeros, but at least one digit
+    let start = whole - 1;
+    while start > 0 and a[fraction + start] == 0 {
+        start--;
+    }
+    let i = start;
+    while i >= 0 {
+        out[o] = b'0' + a[fraction + i];
+        o++;
+        i--;
+    }
+    if places > 0 or (flags & 4) != 0 {
+        out[o] = b'.';
+        o++;
+    }
+    for j in 0..places {
+        out[o] = j < fraction ? b'0' + a[fraction - 1 - j] : b'0';
+        o++;
+    }
+    return o;
+}
+
+// The power of ten of the most significant digit, once rounded to `keep` significant digits
+// (0 for 0); rounds `a`.
+fn __sf_rounded_power(a: *u8, n: int, fraction: int, keep: int) -> int {
+    let top = n - 1;
+    while top > 0 and a[top] == 0 {
+        top--;
+    }
+    if a[top] == 0 {
+        return 0;
+    }
+    if __sf_round(a, top + 1, keep) == 1 {
+        top++;
+    }
+    return top - fraction;
+}
+
+// C's %.Ne: d.ddde+XX with `places` decimals, into `out`; returns the length.
+fn __sf_scientific(a: *u8, n: int, fraction: int, places: int, flags: int, upper: int, out: *u8) -> int {
+    let top = n - 1;
+    while top > 0 and a[top] == 0 {
+        top--;
+    }
+    let power = 0;
+    if a[top] != 0 {
+        if __sf_round(a, top + 1, places + 1) == 1 {
+            top++;
+        }
+        power = top - fraction;
+    }
+    let o = 0;
+    out[o] = b'0' + a[top];
+    o++;
+    if places > 0 or (flags & 4) != 0 {
+        out[o] = b'.';
+        o++;
+    }
+    for j in 1..places + 1 {
+        out[o] = top - j >= 0 ? b'0' + a[top - j] : b'0';
+        o++;
+    }
+    return o + __sf_power_text(power, upper, out + o);
+}
+
+// e+XX (at least two digits) into `out`; returns the length.
+fn __sf_power_text(power: int, upper: int, out: *u8) -> int {
+    out[0] = upper ? b'E' : b'e';
+    out[1] = power < 0 ? b'-' : b'+';
+    let p = power < 0 ? -power : power;
+    let o = 2;
+    if p >= 100 {
+        out[o] = b'0' + p div 100;
+        o++;
+    }
+    out[o] = b'0' + (p div 10) % 10;
+    out[o + 1] = b'0' + p % 10;
+    return o + 2;
+}
+
+// %g without `#`: no zeros at the end of the decimals, and no point without decimals.
+fn __sf_strip_zeros(text: *u8, size: int) -> int {
+    let point = -1;
+    let end = size; // where an exponent starts
+    for i in 0..size {
+        if text[i] == b'.' {
+            point = i;
+        }
+        if (text[i] == b'e' or text[i] == b'E') and end == size {
+            end = i;
+        }
+    }
+    if point < 0 {
+        return size;
+    }
+    let cut = end;
+    while cut > point + 1 and text[cut - 1] == b'0' {
+        cut--;
+    }
+    if cut == point + 1 {
+        cut = point;
+    }
+    // move the exponent back
+    let o = cut;
+    for i in end..size {
+        text[o] = text[i];
+        o++;
+    }
+    return o;
+}
+
+// Python's text for m * 2^e (m = `high` * 2^32 + `low`; `exponent` is the stored exponent, 0 for
+// a subnormal): the fewest significant digits that read back as the same double (or f32, if
+// `single`), the one nearest x if several; plain for powers of ten -4 to 15, else d.ddde+XX;
+// whole numbers end in .0. Into `out`; returns the length.
+fn __sf_shortest(value: float, high: int, low: int, e: int, exponent: int, single: int, out: *u8) -> int {
+    if high == 0 and low == 0 {
+        out[0] = b'0';
+        out[1] = b'.';
+        out[2] = b'0';
+        return 3;
+    }
+    if single != 0 {
+        // the same value as an f32: m has 24 bits
+        let s: f32 = value;
+        let bits = ((&s) as *int)[0];
+        let field = (bits >> 23) & 255;
+        high = 0;
+        low = bits & 8388607;
+        e = -149;
+        exponent = field;
+        if field != 0 {
+            low = low | 8388608;
+            e = field - 150;
+        }
+    }
+    // the values halfway to the neighbours, low and high, all as (4m + k) * 2^(e-2); below a
+    // power of two the gap down is half the gap up
+    let boundary = single != 0 ? (low == 8388608 and exponent > 1) : (high == 1048576 and low == 0 and exponent > 1);
+    let x: *u8 = malloc(1200);
+    let below: *u8 = malloc(1200);
+    let above: *u8 = malloc(1200);
+    let candidate: *u8 = malloc(1200);
+    let n = __sf_times_four(high, low, e, 0, x);
+    let nb = __sf_times_four(high, low, e, boundary ? -1 : -2, below);
+    let na = __sf_times_four(high, low, e, 2, above);
+    let size = n > nb ? n : nb;
+    size = na > size ? na : size;
+    size = __sf_pad(x, n, size + 1);
+    __sf_pad(below, nb, size);
+    __sf_pad(above, na, size);
+    let fraction = e - 2 < 0 ? 2 - e : 0;
+    // even m reads back from a halfway point too
+    let even = (low & 1) == 0;
+    let top = size - 1;
+    while x[top] == 0 {
+        top--;
+    }
+    let length = 0;
+    let carried = 0;
+    for k in 1..18 {
+        for i in 0..size {
+            candidate[i] = x[i];
+        }
+        carried = __sf_round(candidate, top + 1, k);
+        let over = __sf_compare(candidate, below, size);
+        let under = __sf_compare(candidate, above, size);
+        if (over > 0 or (even and over == 0)) and (under < 0 or (even and under == 0)) {
+            length = k;
+            break;
+        }
+    }
+    // the significant digits, most significant first
+    let first = top + carried;
+    let digits: *u8 = malloc(32);
+    for i in 0..length {
+        digits[i] = b'0' + candidate[first - i];
+    }
+    let count = length;
+    while count > 1 and digits[count - 1] == b'0' {
+        count--;
+    }
+    let size_out = __sf_python_text(digits, count, first - fraction, out);
+    free(digits);
+    free(x);
+    free(below);
+    free(above);
+    free(candidate);
+    return size_out;
+}
+
+// The digits of (4m + add) * 2^(e-2) into `a`; returns how many.
+fn __sf_times_four(high: int, low: int, e: int, add: int, a: *u8) -> int {
+    let n = __sf_mul_add(a, 0, 1, high);
+    n = __sf_mul_add(a, n, 65536, (low >> 16) & 65535);
+    n = __sf_mul_add(a, n, 65536, low & 65535);
+    n = __sf_mul_add(a, n, 4, 0);
+    if add >= 0 {
+        n = __sf_mul_add(a, n, 1, add);
+    } else {
+        // subtract: m >= 1, so 4m + add stays positive
+        let i = 0;
+        let borrow = -add;
+        while borrow > 0 {
+            let v = a[i] - borrow;
+            borrow = 0;
+            while v < 0 {
+                v += 10;
+                borrow++;
+            }
+            a[i] = v;
+            i++;
+        }
+        while n > 1 and a[n - 1] == 0 {
+            n--;
+        }
+    }
+    return __sf_scale(a, n, e - 2);
+}
+
+// Zeros above the n digits of `a`, up to `size`; returns `size`.
+fn __sf_pad(a: *u8, n: int, size: int) -> int {
+    for i in n..size {
+        a[i] = 0;
+    }
+    return size;
+}
+
+// -1, 0 or 1 as the n digits of `a` are below, equal to or above those of `b`.
+fn __sf_compare(a: *u8, b: *u8, n: int) -> int {
+    let i = n - 1;
+    while i >= 0 {
+        if a[i] != b[i] {
+            return a[i] < b[i] ? -1 : 1;
+        }
+        i--;
+    }
+    return 0;
+}
+
+// Python's layout of significant digits `digits` (count of them, most significant first) whose
+// first is at power of ten `power`: 0.00ddd, ddd.ddd and ddd00.0 for powers -4 to 15, else
+// d.ddde+XX. Into `out`; returns the length.
+fn __sf_python_text(digits: *u8, count: int, power: int, out: *u8) -> int {
+    let o = 0;
+    if -4 <= power < 16 {
+        if power < 0 {
+            out[o] = b'0';
+            out[o + 1] = b'.';
+            o += 2;
+            for z in 0..-power - 1 {
+                out[o] = b'0';
+                o++;
+            }
+            for d in 0..count {
+                out[o] = digits[d];
+                o++;
+            }
+            return o;
+        }
+        for d in 0..power + 1 {
+            out[o] = d < count ? digits[d] : b'0';
+            o++;
+        }
+        out[o] = b'.';
+        o++;
+        if count > power + 1 {
+            for d in power + 1..count {
+                out[o] = digits[d];
+                o++;
+            }
+        } else {
+            out[o] = b'0';
+            o++;
+        }
+        return o;
+    }
+    out[o] = digits[0];
+    o++;
+    if count > 1 {
+        out[o] = b'.';
+        o++;
+        for d in 1..count {
+            out[o] = digits[d];
+            o++;
+        }
+    }
+    return o + __sf_power_text(power, 0, out + o);
+}
+
+// ------------------------------------------------------------------------------------ built-ins
+
+// Python's abs, min and max, on ints and on floats (abs on a float is __sf_fabs). min and max
+// give the first of equal values, as Python does.
+fn __sf_abs_int(x: int) -> int {
+    return x < 0 ? -x : x;
+}
+
+fn __sf_min_int(a: int, b: int) -> int {
+    return b < a ? b : a;
+}
+
+fn __sf_max_int(a: int, b: int) -> int {
+    return b > a ? b : a;
+}
+
+fn __sf_min_float(a: float, b: float) -> float {
+    return b < a ? b : a;
+}
+
+fn __sf_max_float(a: float, b: float) -> float {
+    return b > a ? b : a;
+}
+
+// Python's round(x): the nearest int, halves to the even one (round(2.5) is 2).
+fn __sf_round_even(x: float) -> int {
+    let whole = floor(x);
+    let rest = x - whole;
+    if rest > 0.5 or (rest == 0.5 and fmod(whole, 2.0) != 0.0) {
+        whole += 1;
+    }
+    return int(whole);
+}
+
+// Rust's x.round(): halves away from zero (2.5 is 3.0, -2.5 is -3.0).
+fn __sf_round_away(x: float) -> float {
+    let whole = __sf_trunc(x);
+    if __sf_fabs(x - whole) >= 0.5 {
+        return whole + (x < 0.0 ? -1.0 : 1.0);
+    }
+    return whole;
+}
+
+// C's trunc (Windows' C runtime has none): toward zero, keeping -0.0.
+fn __sf_trunc(x: float) -> float {
+    let whole = 0.0;
+    modf(x, &whole);
+    return whole;
+}
+
+fn __sf_is_nan_float(x: float) -> int {
+    return x != x;
+}
+
+fn __sf_is_inf(x: float) -> int {
+    return x == x and x - x != 0.0;
+}
+
+// C's hypot: the length of (x, y), without overflowing for big x and y (Windows' C runtime
+// calls it _hypot, which GoLink can't import on 32-bit).
+fn __sf_hypot(x: float, y: float) -> float {
+    let a = __sf_fabs(x);
+    let b = __sf_fabs(y);
+    if a < b {
+        let t = a;
+        a = b;
+        b = t;
+    }
+    if a == 0.0 {
+        return 0.0;
+    }
+    let r = b / a;
+    return a * sqrt(1.0 + r * r);
+}
+
+// POSIX's write(fd, text, length) for stdout (1) and stderr (2) on Windows, through kernel32:
+// msvcrt's _write can't be imported by GoLink on 32-bit, which drops the underscore.
+fn __sf_write_windows(fd: int, text: *u8, length: int) -> int {
+    let handle = GetStdHandle(fd == 2 ? -12 : -11);
+    let written = 0;
+    WriteFile(handle, text, length, &written, 0);
+    return written;
+}

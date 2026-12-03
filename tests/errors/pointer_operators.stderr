@@ -80,10 +80,12 @@ error: `nothing` doesn't return a value
    |
    = help: to return a value, declare its type: `fn nothing(...) -> int`
 
-error: floating-point arithmetic isn't supported yet
-  --> pointer_operators.sf:20:11
+error: a pointer moves by an int, not a float
+  --> pointer_operators.sf:20:21
    |
-20 |     print(half + 1);
-   |           ^^^^ a float can't be used here yet
+20 |     let moved = p + half;
+   |                     ^^^^ this is a float
+   |
+   = help: to drop the fraction, write `int(x)`
 
 error: could not compile `pointer_operators.sf` due to 10 previous errors

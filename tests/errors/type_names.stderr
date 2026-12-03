@@ -14,13 +14,13 @@ error: a parameter can't be `void`
   |
   = help: `void` is for functions that return nothing; `*void` is a pointer to anything
 
-error: `float` parameters aren't supported yet
+error: the type `f16` isn't supported yet
  --> type_names.sf:8:9
   |
-8 | fn h(y: float) {
-  |         ^^^^^ this type
+8 | fn h(y: f16) {
+  |         ^^^ not supported yet
   |
-  = help: pass an `int` for now
+  = help: floats are `float` (8 bytes, also `f64`, `double`) and `f32` (4 bytes)
 
 error: the type `wchar_t` isn't supported yet
   --> type_names.sf:12:5

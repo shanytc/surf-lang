@@ -20,6 +20,6 @@ fn main() {
     *q = q;
     let s: string = 5;
     let t: *int = s;
-    let f: float = x;
+    int f = x / 2;
     print(n + a + make(1));
 }

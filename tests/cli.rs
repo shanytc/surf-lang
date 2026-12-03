@@ -202,6 +202,24 @@ fn run_returns_the_programs_exit_code() {
 }
 
 #[test]
+fn division_by_zero_stops_the_program_with_its_location() {
+    let cases = [
+        ("int", "fn half(a, b) -> int {\n    return a div b;\n}\n\nfn main() {\n    print(\"before\");\n    print(half(1, 0));\n}\n", "prog.sf:2:14"),
+        ("float", "fn main() {\n    let zero = 0.0;\n    print(\"before\");\n    print(1.5 / zero);\n}\n", "prog.sf:4:15"),
+        ("remainder", "fn main() {\n    let n = 0;\n    print(\"before\");\n    print(7 % n);\n}\n", "prog.sf:4:13"),
+    ];
+    for (name, source, at) in cases {
+        let dir = workspace(&format!("division-{name}"), source);
+        for config in common::configs() {
+            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "--run"], &dir);
+            let label = format!("{name} on {}", config.label());
+            assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
+            assert!(r.stderr.contains(&format!("error: division by zero at {at}\n")), "{label}: {}", r.stderr);
+        }
+    }
+}
+
+#[test]
 fn verbose_shows_ir_assembly_and_tools() {
     let config = common::configs()[0];
     let dir = workspace("verbose", PROGRAM);

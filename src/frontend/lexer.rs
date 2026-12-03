@@ -122,6 +122,11 @@ impl Lexer {
                 '=' => { self.next_char(); Token::GreaterEqual }
                 _ => Token::Greater,
             },
+            // `~/` (Dart): integer division
+            '~' if self.peek() == '/' => {
+                self.next_char();
+                self.either('=', Token::IntDivAssign, Token::IntDiv)
+            }
             '~' => Token::Tilde,
             '?' => Token::Question,
             '=' => self.either('=', Token::EqualEqual, Token::Assign),
@@ -333,20 +338,34 @@ impl Lexer {
         }
     }
 
-    /// A number: digits with at most one `.` (`42`, `3.14`). Letters right after it (`12px`,
-    /// `0x1F`) or a second `.` are an error.
+    /// A number: digits with at most one `.` and maybe an exponent (`42`, `3.14`, `1e9`,
+    /// `2.5e-3`). Letters right after it (`12px`, `0x1F`) or a second `.` are an error.
     fn number(&mut self, start: usize) -> Token {
         while self.peek().is_ascii_digit() {
             self.next_char();
         }
-        if self.peek() == '.' && self.peek_next() != '.' {
+        // a `.` and a letter is a method call (`2.0.sqrt()`), not part of the number
+        let method = |c: char| c.is_alphabetic() || c == '_';
+        if self.peek() == '.' && self.peek_next() != '.' && !method(self.peek_next()) {
             self.next_char();
             while self.peek().is_ascii_digit() {
                 self.next_char();
             }
         }
+        // an exponent: e or E, maybe a sign, then digits
+        if matches!(self.peek(), 'e' | 'E') {
+            let digit_at = if matches!(self.peek_next(), '+' | '-') { self.pos + 2 } else { self.pos + 1 };
+            if self.input.get(digit_at).is_some_and(|c| c.is_ascii_digit()) {
+                while self.pos < digit_at {
+                    self.next_char();
+                }
+                while self.peek().is_ascii_digit() {
+                    self.next_char();
+                }
+            }
+        }
         let number_end = self.pos;
-        while self.peek().is_alphanumeric() || self.peek() == '_' || (self.peek() == '.' && self.peek_next() != '.') {
+        while self.peek().is_alphanumeric() || self.peek() == '_' || (self.peek() == '.' && self.peek_next() != '.' && !method(self.peek_next())) {
             self.next_char();
         }
         let text: String = self.input[start..number_end].iter().collect();

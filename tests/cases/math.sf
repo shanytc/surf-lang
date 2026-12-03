@@ -1,0 +1,36 @@
+// Math in C's, Rust's and Python's styles, each with its own meaning: Python's math.floor and
+// round() give ints (round() halves to even), Rust's x.round() rounds halves away from zero.
+// Exact results are shown in full; others with six decimals, since C libraries can differ in the
+// last digit of sin, log, ...
+fn hypotenuse(a: float, b: float) -> float {
+    return (a * a + b * b).sqrt();
+}
+
+fn main() {
+    let a = 3.0, b = 4.0;
+    // C
+    print("{} {} {} {} {} {}", sqrt(a * a + b * b), pow(2, 10), floor(-2.5), ceil(-2.5), fabs(-0.0), fmod(-7.5, 2));
+    print("%.6f %.6f %.6f %.6f %.6f %.6f", sin(0.5), cos(0.5), tan(0.5), atan2(1, 2), exp(1.5), log(2));
+    print("{} {}", trunc(-2.7), trunc(2.7));
+
+    // Rust
+    print("{} {} {} {}", hypotenuse(a, b), 9.0.sqrt(), 2.0.powf(10.0), 2.0.powi(3));
+    print("{} {} {} {} {}", (-2.5).floor(), (-2.5).ceil(), (-2.5).round(), 2.5.round(), (-0.3).round());
+    print("{} {} {} {}", (-2.7).trunc(), (-7.5).abs(), 3.0.min(1.5), 3.0.max(1.5));
+    print("%.6f %.6f %.6f", 1.0.exp(), 10.0.ln(), 100.0.log10());
+    print("{} {}", 8.0.log(2.0) > 2.99, 180.0.to_radians() > 3.14);
+
+    // Python
+    print("{} {} {} {}", math.sqrt(2), math.pow(3, 2), math.floor(-2.5), math.ceil(-2.5));
+    print("{} {}", math.trunc(-2.7), math.fabs(-1.25));
+    print("%.6f %.6f %.6f %.6f", math.pi, math.e, math.tau, math.log(100, 10));
+    print("{} {} {} {}", math.inf, -math.inf, math.isnan(math.nan), math.isinf(-math.inf));
+    print("%.6f %.6f", math.degrees(1), math.radians(90));
+
+    // Python's built-ins
+    print("{} {} {} {}", abs(-7), abs(-2.5), abs(7), abs(0));
+    print("{} {} {} {}", min(3, 1, 2), max(3, 1, 2), min(2.5, 1.5), max(-1.0, -2.0));
+    print("{} {} {} {} {} {}", round(0.5), round(1.5), round(2.5), round(-2.5), round(2.6), round(-2.6));
+    let r = round(7.5) + 1;
+    print("{}", r);
+}

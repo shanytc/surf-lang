@@ -46,6 +46,14 @@ impl Dialect {
         }
     }
 
+    /// A 16-bit memory operand: `word ptr [x]` (MASM) or `word [x]`.
+    pub fn word(self, mem: &str) -> String {
+        match self.syntax {
+            Syntax::Masm => format!("word ptr {mem}"),
+            _ => format!("word {mem}"),
+        }
+    }
+
     /// An 8-bit memory operand: `byte ptr [x]` (MASM) or `byte [x]`.
     pub fn byte(self, mem: &str) -> String {
         match self.syntax {
@@ -104,7 +112,8 @@ impl Dialect {
                 }
             }
             Syntax::Masm => {
-                s.push_str(".386\n.model flat, c\noption casemap:none\n\n");
+                // .686: the Pentium Pro's instructions, with the x87 FPU that floats use
+                s.push_str(".686\n.model flat, c\noption casemap:none\n\n");
                 for e in externs {
                     s.push_str(&format!("extrn {}:PROC\n", self.extern_symbol(e)));
                 }

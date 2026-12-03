@@ -27,6 +27,12 @@ pub enum Expr {
         args: Vec<Expr>,        // arguments to the function
     },
     Sizeof(Type),               // e.g. sizeof(int)
+    /// A division (`/`, `div`, `~/`, `%`) and where it's written (`prog.sf:12:9`), for the error
+    /// when it divides by zero while the program runs.
+    At {
+        expr: Box<Expr>,
+        at: String,
+    },
     /// `x as u8` (Rust), `(char)x` (C), `char(x)` (Go, Python), `chr(x)`, `ord(c)` (Python):
     /// the value as type `ty`
     Cast {
@@ -58,6 +64,8 @@ pub enum PrintArg {
 pub enum Type {
     Int,
     Float,
+    /// a 4-byte float (`f32`, `Single`); `float` is 8 bytes
+    F32,
     String,
     /// a Unicode character (Rust's `char`, Go's `rune`): 4 bytes
     Char,
@@ -82,6 +90,7 @@ impl Type {
         match self {
             Type::Int => "int".to_string(),
             Type::Float => "float".to_string(),
+            Type::F32 => "f32".to_string(),
             Type::String => "string".to_string(),
             Type::Char => "char".to_string(),
             Type::I8 => "i8".to_string(),

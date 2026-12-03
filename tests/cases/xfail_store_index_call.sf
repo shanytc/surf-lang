@@ -1,6 +1,6 @@
 // xfail: a store keeps its value in EDX while computing the address; a call or a `/`/`%` in the index clobbers EDX
 fn one() -> int {
-    return 7 / 7;
+    return 7 div 7;
 }
 
 fn main() {

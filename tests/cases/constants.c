@@ -17,7 +17,7 @@ int main(void) {
     const char *s = "vb";
     p += q;
     printf("%d %d %s\n", m, p + q, s);
-    printf("%f\n", r);
+    printf("%.1f\n", r);
 
     const int limit = m * 3;
     for (int x = 0; x < limit; x += 5) {

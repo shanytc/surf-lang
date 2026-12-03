@@ -57,6 +57,8 @@ pub(crate) enum Check {
     Operator { op: Token, left: (Expr, Span), right: (Expr, Span) },
     /// `value as ty` (and the other ways to write it); `span` is the value's
     Cast { value: Expr, ty: Type, span: Span },
+    /// `a[index]`: the index must be an int
+    Index { index: Expr, span: Span },
 }
 
 /// Run `checks` on the program `nodes`: one error for each that fails.
@@ -131,6 +133,7 @@ impl Checker<'_> {
             Check::Deref { pointer, span, index } => self.deref(pointer, *span, *index),
             Check::Operator { op, left, right } => self.operator(op, left, right),
             Check::Cast { value, ty, span } => self.cast(value, ty, *span),
+            Check::Index { index, span } => self.index(index, *span),
         }
     }
 
@@ -170,18 +173,6 @@ impl Checker<'_> {
 
     /// The error for `value` (at `span`) going where `expected` is needed, if it doesn't fit.
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
-        if *expected == Ty::Float {
-            if matches!(value, Expr::Literal(Literal::Float(_))) {
-                return None;
-            }
-            let found = self.types.of(value);
-            if matches!(found, Ty::Float | Ty::Unknown) {
-                return Some(
-                    Diagnostic::error("floating-point arithmetic isn't supported yet")
-                        .label(span, "a `float` can only be given a number written in the code, for now"),
-                );
-            }
-        }
         let found = self.types.of(value);
         let text = self.text(span);
         if expected.is_byte()
@@ -215,6 +206,14 @@ impl Checker<'_> {
             (Ty::I8 | Ty::U8, Ty::Char, Expr::Literal(Literal::Char(c))) => {
                 error.note(format!("a byte holds an ASCII character; this one is number {c}, which needs more than one byte"))
             }
+            // `int half = n / 2`: `/` divides exactly
+            (e, f, _) if e.is_integer() && f.is_float() && text.matches('/').count() == 1 && !text.contains("//") => error
+                .note("`/` divides exactly, so this is a float")
+                .help(format!("for an int, write `{}` (or `{}`)", text.replacen('/', "div", 1), text.replacen('/', "~/", 1))),
+            (e, f, _) if e.is_integer() && f.is_float() => error.help(format!(
+                "to drop the fraction, write `int({text})` (or `{} as int`)",
+                parenthesized(&text)
+            )),
             (Ty::I8 | Ty::U8, Ty::Char, _) => error.help(format!(
                 "to keep the lowest byte of its number, write `{} as {}`",
                 parenthesized(&text),
@@ -231,7 +230,6 @@ impl Checker<'_> {
                 error.help(format!("to point to it, write `&{text}`"))
             }
             (Ty::Ptr(_), Ty::Int, _) => error.help("a pointer is `0` (null) or an address, such as `&x` or what `malloc` returns"),
-            (Ty::Float, Ty::Int, _) => error.note("ints can't be turned into floats yet"),
             _ => error,
         })
     }
@@ -241,7 +239,7 @@ impl Checker<'_> {
         let ty = self.types.of(pointer);
         let what = if index { "index" } else { "dereference" };
         let error = match &ty {
-            Ty::Int | Ty::Float | Ty::Char | Ty::I8 | Ty::U8 => {
+            Ty::Int | Ty::Float | Ty::F32 | Ty::Char | Ty::I8 | Ty::U8 => {
                 Diagnostic::error(format!("can't {what} a value of type `{}`", ty.name())).label(span, "not a pointer")
             }
             Ty::Ptr(inner) if **inner == Ty::Void => Diagnostic::error(format!("can't {what} a `*void`"))
@@ -285,6 +283,23 @@ impl Checker<'_> {
                         .help("to move it by the character's number, write `c as int`"),
                 )
             }
+            Token::Plus | Token::Minus if (lt.is_ptr() && rt.is_float()) || (rt.is_ptr() && lt.is_float()) => {
+                let span = if lt.is_float() { *left_span } else { *right_span };
+                let error = Diagnostic::error("a pointer moves by an int, not a float").label(span, "this is a float");
+                Some(if is_division(if lt.is_float() { left } else { right }) {
+                    error.help("`/` divides exactly; for an int index, divide with `div` (or `~/`): `a[n div 2]`")
+                } else {
+                    error.help("to drop the fraction, write `int(x)`")
+                })
+            }
+            Token::Plus | Token::Minus if (lt == Ty::Char && rt.is_float()) || (rt == Ty::Char && lt.is_float()) => {
+                let span = if lt == Ty::Char { *left_span } else { *right_span };
+                Some(
+                    Diagnostic::error("can't move a character by a float")
+                        .label(span, "this is `char`")
+                        .help("characters move by whole numbers (`c + 1`); for a character's number as a float, write `float(c as int)`"),
+                )
+            }
             Token::Plus if lt == Ty::Char && rt == Ty::Char => {
                 let (l, r) = (named(*left_span, &lt), named(*right_span, &rt));
                 Some(
@@ -299,7 +314,7 @@ impl Checker<'_> {
                     .label(*right_span, "this is `char`")
                     .help("a number can be subtracted from a character (`c - 1`); for the character's number, write `c as int`"),
             ),
-            Token::Star | Token::Slash | Token::Percent | Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret
+            Token::Star | Token::Slash | Token::Percent | Token::IntDiv | Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret
                 if lt == Ty::Char || rt == Ty::Char =>
             {
                 let span = if lt == Ty::Char { *left_span } else { *right_span };
@@ -310,7 +325,7 @@ impl Checker<'_> {
                         .help("for a character's number, write `c as int`"),
                 )
             }
-            Token::Minus if rt.is_ptr() && matches!(lt, Ty::Int | Ty::Float) => Some(
+            Token::Minus if rt.is_ptr() && lt.is_number() => Some(
                 Diagnostic::error("can't subtract a pointer from a number")
                     .label(*right_span, format!("`{}`", rt.name()))
                     .help("a number can be subtracted from a pointer (`p - 1`), not the other way around"),
@@ -319,7 +334,7 @@ impl Checker<'_> {
                 let (l, r) = (named(*left_span, &lt), named(*right_span, &rt));
                 Some(Diagnostic::error("can't subtract pointers to different types").label(l.0, l.1).label(r.0, r.1))
             }
-            Token::Star | Token::Slash | Token::Percent | Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret
+            Token::Star | Token::Slash | Token::Percent | Token::IntDiv | Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret
                 if lt.is_ptr() || rt.is_ptr() =>
             {
                 let (span, ty) = if lt.is_ptr() { (*left_span, &lt) } else { (*right_span, &rt) };
@@ -329,11 +344,37 @@ impl Checker<'_> {
                         .note("pointers can be compared, and moved by adding or subtracting a number"),
                 )
             }
-            // float literals are reported by the parser
-            _ if lt == Ty::Float && !matches!(left, Expr::Literal(_)) => Some(float_operand(*left_span)),
-            _ if rt == Ty::Float && !matches!(right, Expr::Literal(_)) => Some(float_operand(*right_span)),
+            // whole numbers only: `div`, and the operators on bits
+            Token::IntDiv | Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret if lt.is_float() || rt.is_float() => {
+                let (span, side) = if lt.is_float() { (*left_span, left) } else { (*right_span, right) };
+                let error = Diagnostic::error(format!("`{}` works on ints, not floats", op.symbol())).label(span, "this is a float");
+                Some(match op {
+                    Token::IntDiv => error.help("for a float, divide with `/`; to drop the fraction first, write `int(x)`"),
+                    _ if is_division(side) => error.help("`/` divides exactly, so this is a float; for an int, divide with `div` (or `~/`)"),
+                    _ => error.help("to drop the fraction, write `int(x)`"),
+                })
+            }
             _ => None,
         }
+    }
+
+    /// `a[index]`: an int (or a byte or character), not a float or a pointer.
+    fn index(&self, index: &Expr, span: Span) -> Option<Diagnostic> {
+        let ty = self.types.of(index);
+        if ty.is_integer() || ty == Ty::Char {
+            return None;
+        }
+        let error = Diagnostic::error("an index must be an int").label(span, format!("this is `{}`", ty.name()));
+        let text = self.text(span);
+        Some(if ty.is_float() && text.matches('/').count() == 1 {
+            error
+                .note("`/` divides exactly, so this is a float")
+                .help(format!("for an int, write `{}` (or `{}`)", text.replacen('/', "div", 1), text.replacen('/', "~/", 1)))
+        } else if ty.is_float() {
+            error.help(format!("to drop the fraction, write `int({text})`"))
+        } else {
+            error
+        })
     }
 
     /// `value as ty`: numbers become other numbers, pointers other pointers (or ints).
@@ -342,17 +383,14 @@ impl Checker<'_> {
         let number = |t: &Ty| t.is_integer() || *t == Ty::Char;
         let error = |message: String| Diagnostic::error(message).label(span, format!("this is `{}`", found.name()));
         match (&found, &to) {
-            (_, Ty::Float) => Some(
-                Diagnostic::error("conversions to `float` aren't supported yet")
-                    .label(span, "can't become a float yet")
-                    .note("floating-point arithmetic comes later"),
-            ),
+            (f, t) if f.is_ptr() && t.is_float() => Some(error(format!("can't turn a pointer into a `{}`", to.name()))),
+            (f, t) if f.is_float() && t.is_ptr() => Some(error("can't turn a float into a pointer".to_string())),
             (f, t) if f.is_ptr() && (*t == Ty::Char || t.is_byte()) => {
                 let error = error(format!("can't turn a pointer into a `{}`", to.name()));
                 Some(if *f == Ty::Str { error.help("`s[i]` is a string's byte number `i`") } else { error })
             }
             (f, t) if (*f == Ty::Char || f.is_byte()) && t.is_ptr() => Some(error(format!("can't turn a `{}` into a pointer", found.name()))),
-            (f, t) if (number(f) || *f == Ty::Float) && number(t) => None,
+            (f, t) if (number(f) || f.is_float()) && (number(t) || t.is_float()) => None,
             _ => None,
         }
     }
@@ -362,8 +400,13 @@ impl Checker<'_> {
     }
 }
 
-fn float_operand(span: Span) -> Diagnostic {
-    Diagnostic::error("floating-point arithmetic isn't supported yet").label(span, "a float can't be used here yet")
+/// Whether `value` is a `/` division (whose result is a float).
+fn is_division(value: &Expr) -> bool {
+    match value {
+        Expr::At { expr, .. } => is_division(expr),
+        Expr::Binary { op: Token::Slash, .. } => true,
+        _ => false,
+    }
 }
 
 /// `text`, in parentheses unless it's a single name or number.
@@ -386,6 +429,8 @@ fn fits(expected: &Ty, found: &Ty, value: &Expr) -> bool {
         (Ty::Ptr(a), Ty::Ptr(b)) => pointees_fit(a, b),
         (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
         (e, f) if e.is_integer() && f.is_integer() => true,
+        // an int becomes a float; floats of either size go into each other
+        (e, f) if e.is_float() && f.is_number() => true,
         (Ty::Int, Ty::Char) => true,
         (Ty::I8 | Ty::U8, Ty::Char) => matches!(value, Expr::Literal(Literal::Char(c)) if *c < 0x80),
         (e, f) => e == f,

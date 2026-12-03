@@ -2,6 +2,8 @@
 
 use crate::backend::dialect::Dialect;
 use crate::backend::target::{Os, Target};
+use crate::frontend::format::{self, Hole, Piece};
+use crate::frontend::runtime;
 use crate::frontend::types::Ty;
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use std::collections::{HashMap, HashSet};
@@ -19,9 +21,39 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     // Win32 kernel (examples)
     ("CreateFileA", "kernel32.lib"),
     ("GetConsoleOutputCP", "kernel32.lib"),
+    ("GetStdHandle", "kernel32.lib"),
+    ("WriteFile", "kernel32.lib"),
     ("SetConsoleOutputCP", "kernel32.lib"),
     ("CloseHandle", "kernel32.lib"),
 ];
+
+/// The function called `name` among `nodes` (the program and the runtime).
+pub fn function_named<'a>(nodes: &'a [IRNode], name: &str) -> &'a IRNode {
+    nodes
+        .iter()
+        .find(|n| matches!(n, IRNode::Function { name: f, .. } if f == name))
+        .unwrap_or_else(|| panic!("the runtime has no function `{name}`"))
+}
+
+/// The name of C function `name` on `target`: POSIX's `write` is `_write` in Windows' C runtime.
+pub fn c_function(name: &str, target: Target) -> &str {
+    match name {
+        "write" if target.os == Os::Windows => "_write",
+        _ => name,
+    }
+}
+
+/// Add C function `name` to the program's `externs`, and its library to `libraries`.
+pub fn add_extern(name: &str, target: Target, externs: &mut Vec<String>, libraries: &mut Vec<String>) {
+    let name = c_function(name, target).to_string();
+    if !libraries.iter().any(|l| l == library_for(&name)) {
+        libraries.push(library_for(&name).to_string());
+    }
+    if !externs.contains(&name) {
+        externs.push(name);
+        externs.sort();
+    }
+}
 
 /// The Windows import library that provides a C runtime / Win32 function (default `msvcrt.lib`).
 pub fn library_for(sym: &str) -> &'static str {
@@ -129,7 +161,10 @@ pub fn main_calls_exit(target: Target) -> bool {
 /// as `├⌐`. So `main` switches the console to UTF-8 (65001) as it starts and, before it ends,
 /// writes out everything printed and switches it back, leaving the shell as it was.
 pub const UTF8_CODE_PAGE: u32 = 65001;
-pub const CONSOLE_CODE_PAGE_SLOT: &str = "sf_console_code_page";
+/// The runtime's global that keeps the console's code page, and the function that gives it back
+/// (registered with `atexit`, so it runs however the program ends).
+pub const CODE_PAGE_GLOBAL: &str = "__sf_code_page";
+pub const RESTORE_CONSOLE: &str = "__sf_restore_console";
 
 /// Whether `main` sets the console to UTF-8 (see [`UTF8_CODE_PAGE`]).
 pub fn main_sets_utf8(target: Target) -> bool {
@@ -142,7 +177,7 @@ pub fn main_sets_utf8(target: Target) -> bool {
 pub const GET_CODE_PAGE: &str = "GetConsoleOutputCP";
 pub const SET_CODE_PAGE: &str = "SetConsoleOutputCP";
 
-pub fn externs_and_libraries(nodes: &[IRNode], functions: &Functions, dialect: Dialect) -> (Vec<String>, Vec<String>) {
+pub fn externs_and_libraries(nodes: &[&IRNode], functions: &Functions, dialect: Dialect) -> (Vec<String>, Vec<String>) {
     let target = dialect.target;
     let mut libraries = Vec::new();
     let mut externs = HashSet::new();
@@ -151,7 +186,7 @@ pub fn externs_and_libraries(nodes: &[IRNode], functions: &Functions, dialect: D
         libraries.push(library_for("exit").to_string());
     }
     if main_sets_utf8(target) && functions.contains_key("main") {
-        for f in ["fflush", GET_CODE_PAGE, SET_CODE_PAGE] {
+        for f in ["fflush", "atexit", GET_CODE_PAGE, SET_CODE_PAGE] {
             if !libraries.iter().any(|l| l == library_for(f)) {
                 libraries.push(library_for(f).to_string());
             }
@@ -161,16 +196,16 @@ pub fn externs_and_libraries(nodes: &[IRNode], functions: &Functions, dialect: D
     for n in nodes {
         if let IRNode::Function { body, .. } = n {
             for stmt in body {
-                collect_libs(stmt, functions, &mut libraries, &mut externs);
+                collect_libs(stmt, functions, target, &mut libraries, &mut externs);
             }
         }
     }
-    let mut externs: Vec<String> = externs.into_iter().collect();
+    let mut externs: Vec<String> = externs.into_iter().map(|e| c_function(&e, target).to_string()).collect();
     externs.sort();
     (externs, libraries)
 }
 
-fn collect_libs(stmt: &IRNode, defined: &Functions, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
+fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
     fn add(name: &str, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
         extrns.insert(name.to_string());
         let lib = library_for(name);
@@ -178,29 +213,29 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, libs: &mut Vec<String>, extr
             libs.push(lib.to_string());
         }
     }
-    fn walk_expr(e: &Expr, defined: &Functions, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
+    fn walk_expr(e: &Expr, defined: &Functions, target: Target, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
         match e {
             Expr::Call { name, args } => {
-                if !defined.contains_key(name) {
+                if !defined.contains_key(name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
                     add(name, libs, extrns);
                 }
                 for a in args {
-                    walk_expr(a, defined, libs, extrns);
+                    walk_expr(a, defined, target, libs, extrns);
                 }
             }
-            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => walk_expr(expr, defined, libs, extrns),
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } => walk_expr(expr, defined, target, libs, extrns),
             Expr::Binary { left, right, .. } => {
-                walk_expr(left, defined, libs, extrns);
-                walk_expr(right, defined, libs, extrns);
+                walk_expr(left, defined, target, libs, extrns);
+                walk_expr(right, defined, target, libs, extrns);
             }
             Expr::Ternary { cond, then, otherwise } => {
                 for e in [cond, then, otherwise] {
-                    walk_expr(e, defined, libs, extrns);
+                    walk_expr(e, defined, target, libs, extrns);
                 }
             }
             Expr::Chain { operands, .. } => {
                 for e in operands {
-                    walk_expr(e, defined, libs, extrns);
+                    walk_expr(e, defined, target, libs, extrns);
                 }
             }
             _ => {}
@@ -208,35 +243,35 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, libs: &mut Vec<String>, extr
     }
 
     match stmt {
-        IRNode::Assign { value, .. } | IRNode::Return(Some(value)) => walk_expr(value, defined, libs, extrns),
+        IRNode::Assign { value, .. } | IRNode::Return(Some(value)) => walk_expr(value, defined, target, libs, extrns),
         IRNode::Print { args } => {
             add("printf", libs, extrns);
             for p in args {
                 if let PrintArg::Expr(e) = p {
-                    walk_expr(e, defined, libs, extrns);
+                    walk_expr(e, defined, target, libs, extrns);
                 }
             }
         }
         IRNode::Store { dst, value } => {
-            walk_expr(dst, defined, libs, extrns);
-            walk_expr(value, defined, libs, extrns);
+            walk_expr(dst, defined, target, libs, extrns);
+            walk_expr(value, defined, target, libs, extrns);
         }
         IRNode::Call { name, args } => {
             let call = Expr::Call { name: name.clone(), args: args.clone() };
-            walk_expr(&call, defined, libs, extrns);
+            walk_expr(&call, defined, target, libs, extrns);
         }
         IRNode::If { cond, then_branch, else_branch } => {
-            walk_expr(cond, defined, libs, extrns);
+            walk_expr(cond, defined, target, libs, extrns);
             for n in then_branch.iter().chain(else_branch.iter().flatten()) {
-                collect_libs(n, defined, libs, extrns);
+                collect_libs(n, defined, target, libs, extrns);
             }
         }
         IRNode::Loop { cond, body, step } => {
             if let Some(cond) = cond {
-                walk_expr(cond, defined, libs, extrns);
+                walk_expr(cond, defined, target, libs, extrns);
             }
             for n in body.iter().chain(step) {
-                collect_libs(n, defined, libs, extrns);
+                collect_libs(n, defined, target, libs, extrns);
             }
         }
         IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Function { .. } | IRNode::Break(_) | IRNode::Continue(_) => {}
@@ -319,56 +354,142 @@ pub fn encode_string(src: &str) -> String {
 /// How `print` shows one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
-    /// a number (`%d`)
+    /// an int, by printf (`%d`, or the placeholder's own: `%5d`, `%x`)
     Number,
     /// text a pointer points to (`%s`): strings and pointers to bytes
     Text,
     /// a character, as UTF-8 text made at run time (`%s`)
     Char,
-    /// a double (`%f`)
-    Float,
+    /// a float, as text made at run time by the runtime's `__sf_float_text` (`%s`), not by the C
+    /// library, so every system prints the same: Python's shortest text (`2.5`, `0.1`, `3.0`)
+    /// for `conversion` 0, else C's `f`, `e`, `g`, `F`, `E` or `G` with `precision` digits (-1:
+    /// C's 6). `flags`: 1 `+`, 2 `0`, 4 `#`, 8 `-`; the text is padded to `width`.
+    FloatText { conversion: u8, precision: i32, flags: i32, width: i32 },
 }
 
 impl Shown {
-    /// How a value of type `ty` is shown: by its type, unless the format's `%` placeholder for it
-    /// (`spec`: `d`, `s`, `c` or `f`) says otherwise.
-    pub fn of(ty: &Ty, spec: Option<char>) -> Shown {
-        match spec {
-            Some('d') => Shown::Number,
-            Some('c') => Shown::Char,
-            Some('s') if *ty == Ty::Char => Shown::Char,
-            Some('s') => Shown::Text,
-            Some('f') => Shown::Float,
-            _ if *ty == Ty::Char => Shown::Char,
-            _ if ty.is_text() => Shown::Text,
-            _ if *ty == Ty::Float => Shown::Float,
+    /// How a value of type `ty` is shown when nothing says otherwise.
+    fn of(ty: &Ty) -> Shown {
+        match ty {
+            Ty::Char => Shown::Char,
+            t if t.is_float() => Shown::FloatText { conversion: 0, precision: -1, flags: 0, width: 0 },
+            t if t.is_text() => Shown::Text,
             _ => Shown::Number,
         }
     }
 
-    /// Its printf conversion.
-    pub fn spec(self) -> &'static str {
+    /// The bytes of stack `print` reserves for this value's text (a multiple of 8): a character's
+    /// UTF-8, or a float's text with the runtime's room to work (a `%f` of 1e308 has 309 digits).
+    pub fn text_room(self) -> u32 {
         match self {
-            Shown::Number => "%d",
-            Shown::Text | Shown::Char => "%s",
-            Shown::Float => "%f",
+            Shown::Char => 8,
+            Shown::FloatText { conversion, precision, width, .. } => {
+                let longest = if conversion == 0 { 32 } else { 336 + precision.max(0) as u32 };
+                (longest + width.max(0) as u32).div_ceil(8) * 8
+            }
+            _ => 0,
+        }
+    }
+
+    /// Its printf conversion, `width` wide (numbers right-aligned, text left-aligned).
+    fn conversion(self, width: &str) -> String {
+        match self {
+            Shown::Number => format!("%{width}d"),
+            Shown::FloatText { .. } => "%s".to_string(),
+            Shown::Text | Shown::Char if width.is_empty() => "%s".to_string(),
+            Shown::Text | Shown::Char => format!("%-{width}s"),
         }
     }
 }
 
-/// The `%d`/`%s`/`%c`/`%f` placeholders of a C-style `print` format, in order (the letter of
-/// each); `None` for a format with `{}` placeholders or none.
-pub fn percent_specs(template: Option<&String>) -> Vec<Option<char>> {
-    let Some(t) = template.filter(|t| !t.contains("{}") && t.contains('%')) else { return Vec::new() };
-    let mut specs = Vec::new();
-    let mut chars = t.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '%' && let Some(&next) = chars.peek() && matches!(next, 'd' | 's' | 'c' | 'f') {
-            specs.push(Some(next));
-            chars.next();
+/// How a `print` shows each of its values (of types `types`), and the printf format that does it:
+/// the template's placeholders (see `frontend::format`) filled in, or, without placeholders, its
+/// text followed by the values. The line is ended unless it already ends with `\n`.
+pub fn print_plan(template: Option<&str>, types: &[Ty]) -> (Vec<Shown>, String) {
+    let pieces = template.map(format::parse).unwrap_or_default();
+    let holes = pieces.iter().any(|p| matches!(p, Piece::Hole(_)));
+    let mut shown = Vec::new();
+    let mut printf = String::new();
+    let mut types = types.iter();
+    if holes {
+        for piece in &pieces {
+            match piece {
+                Piece::Text(text) => printf.push_str(&text.replace('%', "%%")),
+                Piece::Hole(hole) => {
+                    let (how, conversion) = hole_conversion(hole, types.next().unwrap_or(&Ty::Int));
+                    shown.push(how);
+                    printf.push_str(&conversion);
+                }
+            }
+        }
+    } else {
+        // plain text (`%%` is a percent sign there too, as in C)
+        for piece in &pieces {
+            if let Piece::Text(text) = piece {
+                printf.push_str(&text.replace('%', "%%"));
+            }
         }
     }
-    specs
+    // values without a placeholder follow
+    for ty in types {
+        let how = Shown::of(ty);
+        shown.push(how);
+        printf.push_str(&how.conversion(""));
+    }
+    // (the format is still source text: `\n` is a backslash and an n)
+    if !printf.ends_with(r"\n") {
+        printf.push_str(r"\n");
+    }
+    (shown, printf)
+}
+
+/// How a value of type `ty` fills `hole`, and the printf conversion for it.
+fn hole_conversion(hole: &Hole, ty: &Ty) -> (Shown, String) {
+    let width = hole.width.map(|w| w.to_string()).unwrap_or_default();
+    let precision = hole.precision.map(|p| format!(".{p}")).unwrap_or_default();
+    // a float's text is padded by the runtime
+    let float_text = |conversion: char, digits: Option<usize>| Shown::FloatText {
+        conversion: conversion as u8,
+        precision: digits.map_or(-1, |p| p as i32),
+        flags: hole.flags.chars().map(|f| match f {
+            '+' => 1,
+            '0' => 2,
+            '#' => 4,
+            _ => 8, // '-'
+        }).fold(0, |all, f| all | f),
+        width: hole.width.unwrap_or(0) as i32,
+    };
+    if hole.percent {
+        let c = hole.conversion.unwrap_or('d');
+        let how = match c {
+            'd' | 'i' | 'u' | 'x' | 'X' | 'o' => Shown::Number,
+            'c' => Shown::Char,
+            's' if ty.is_float() => float_text(char::from(0), None),
+            's' => match Shown::of(ty) {
+                Shown::Number => Shown::Number, // an int shown by `%s`: its digits
+                how => how,
+            },
+            c => float_text(c, hole.precision),
+        };
+        let c = match (how, c) {
+            (Shown::Char | Shown::FloatText { .. } | Shown::Text, _) => 's',
+            (Shown::Number, 's') => 'd',
+            (_, c) => c,
+        };
+        let layout = if matches!(how, Shown::FloatText { .. }) { String::new() } else { format!("{}{width}{precision}", hole.flags) };
+        (how, format!("%{layout}{c}"))
+    } else if (hole.precision.is_some() || hole.conversion == Some('f')) && ty.is_number() {
+        // `{:.2}`: a number with that many decimals, right-aligned
+        let how = Shown::FloatText { conversion: b'f', precision: hole.precision.map_or(6, |p| p as i32), flags: 0, width: hole.width.unwrap_or(0) as i32 };
+        (how, "%s".to_string())
+    } else if ty.is_float() {
+        // `{:8}`: Python's text, right-aligned
+        let how = Shown::FloatText { conversion: 0, precision: -1, flags: 0, width: hole.width.unwrap_or(0) as i32 };
+        (how, "%s".to_string())
+    } else {
+        let how = Shown::of(ty);
+        (how, how.conversion(&width))
+    }
 }
 
 /// Instructions that write character `value` (a 32-bit register) as UTF-8, with a 0 after it,
@@ -431,13 +552,17 @@ pub fn utf8_encode(value: &str, value8: &str, buf: &str, tmp: &str, tmp8: &str, 
     code
 }
 
-/// The data section holding every literal (`lit<i> db ...,0`); empty if there are none
-/// (FASM would otherwise write an empty PE section, which Windows rejects).
-pub fn data_section(dialect: Dialect, literals: &[String]) -> String {
-    if literals.is_empty() {
+/// The data section holding every literal (`lit<i> db ...,0`) and the 4-byte `globals` (0 at
+/// first); empty if there are none (FASM would otherwise write an empty PE section, which
+/// Windows rejects).
+pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String]) -> String {
+    if literals.is_empty() && globals.is_empty() {
         return String::new();
     }
     let mut s = dialect.data_section().to_string();
+    for global in globals {
+        s.push_str(&format!("{global} dd 0\n"));
+    }
     for (i, operands) in literals.iter().enumerate() {
         if operands.is_empty() {
             s.push_str(&format!("lit{i} db 0\n"));
@@ -448,62 +573,3 @@ pub fn data_section(dialect: Dialect, literals: &[String]) -> String {
     s
 }
 
-/// The printf format for a `print`: its template (if the first argument is a string) and the
-/// conversion of each value argument (`%d`, `%f`, `%s`). Panics on a placeholder count mismatch.
-pub fn printf_format(template: Option<&String>, specs: &[&str]) -> String {
-    match template {
-        Some(tmpl) => {
-            let brace_cnt = tmpl.matches("{}").count();
-            if brace_cnt > 0 {
-                if brace_cnt != specs.len() {
-                    panic!("{} placeholders but {} argument(s) given", brace_cnt, specs.len());
-                }
-                with_trailing_nl(fill_placeholders(tmpl, specs))
-            } else if tmpl.contains('%') {
-                let count = tmpl.matches("%d").count() + tmpl.matches("%f").count() + tmpl.matches("%s").count() + tmpl.matches("%c").count();
-                if count != specs.len() {
-                    panic!("{} '%-style' specifier(s) but {} argument(s) given", count, specs.len());
-                }
-                // characters are passed as UTF-8 text
-                with_trailing_nl(tmpl.replace("%c", "%s"))
-            } else {
-                // plain text, plus a spec per extra argument
-                with_trailing_nl(format!("{tmpl}{}", specs.concat()))
-            }
-        }
-        // no template: one spec per argument (a lone literal prints as %d)
-        None if specs.is_empty() => with_trailing_nl("%d".to_string()),
-        None => with_trailing_nl(specs.concat()),
-    }
-}
-
-fn fill_placeholders(tmpl: &str, specs: &[&str]) -> String {
-    let mut out = String::new();
-    let mut it = specs.iter();
-    let mut chars = tmpl.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '{' && chars.peek() == Some(&'}') {
-            chars.next(); // skip the '}'
-            match it.next() {
-                Some(s) => out.push_str(s),
-                None => out.push_str("{}"), // too many `{}`: keep literally
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-
-    // left-over specs are appended, like the "no {}" case
-    for s in it {
-        out.push_str(s);
-    }
-    out
-}
-
-fn with_trailing_nl(mut s: String) -> String {
-    if !s.ends_with("\\n") {
-        s.push_str("\\n");
-    }
-    s
-}

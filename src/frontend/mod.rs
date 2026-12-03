@@ -5,6 +5,8 @@ mod ir;
 mod parser;
 mod typecheck;
 pub mod types;
+pub mod format;
+pub mod runtime;
 
 pub use lexer::Lexer;
 pub use parser::Parser;

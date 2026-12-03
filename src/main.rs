@@ -354,7 +354,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
 /// Errors in the program come back rendered with their source lines (`file` names the source).
 fn compile(source: &str, file: &str, backend: Backend, target: Target, format: Format, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
-    let mut parser = Parser::new(Lexer::new(source));
+    let mut parser = Parser::new(Lexer::new(source)).named(file);
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::new(source, errors).render(file)))?;
     if need_main && !parser.functions.contains_key("main") {
         let error = Diagnostic::error(format!("`main` function not found in `{file}`")).help("add `fn main() { ... }`: the program starts there");

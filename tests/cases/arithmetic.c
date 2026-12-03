@@ -19,5 +19,7 @@ int main(void) {
     printf("%d\n", -(a + b) * 2);
     int max = 2147483647;
     printf("%d\n", max + 1); /* wraps (compiled with -fwrapv) */
+    /* Sulfur defines INT_MIN / -1 as INT_MIN (C leaves it undefined) */
+    printf("%d %d %d\n", -2147483647 - 1, -2147483647 - 1, 0);
     return 0;
 }

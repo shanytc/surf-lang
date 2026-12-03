@@ -105,13 +105,11 @@ error: can't turn a `char` into a pointer
 17 |     let k = 'x' as *int;
    |             ^^^ this is `char`
 
-error: conversions to `float` aren't supported yet
+error: can't turn a pointer into a `float`
   --> chars.sf:18:13
    |
-18 |     let l = 1 as float;
-   |             ^ can't become a float yet
-   |
-   = note: floating-point arithmetic comes later
+18 |     let l = "x" as float;
+   |             ^^^ this is `string`
 
 error: `ord(...)` takes one value
   --> chars.sf:19:18

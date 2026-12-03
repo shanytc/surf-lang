@@ -62,8 +62,8 @@ int main(void) {
     printf("%d\n", y);
 
     double half = 0.5, two = 2, zero = 0;
-    printf("%f\n", half);
-    printf("%f\n", two);
-    printf("%f\n", zero);
+    printf("%.1f\n", half);
+    printf("%.1f\n", two);
+    printf("%.1f\n", zero);
     return 0;
 }

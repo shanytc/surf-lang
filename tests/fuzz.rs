@@ -123,8 +123,12 @@ impl Rng {
     }
 }
 
-const ARITH: &[&str] = &["+", "-", "*", "/", "%"];
+const ARITH: &[&str] = &["+", "-", "*", "div", "~/", "%"];
 const ARITH_NO_DIV: &[&str] = &["+", "-", "*"];
+
+/// The C side's start: headers, and repr(), Python's text for a double (Sulfur's `{}`): the fewest
+/// digits that read back as the same number, plain for powers of ten -4 to 15.
+const C_PRELUDE: &str = include_str!("fuzz_prelude.c");
 const COMPARE: &[&str] = &["<", "<=", ">", ">=", "==", "!="];
 const LOGIC: &[&str] = &["&&", "||", "and", "or"];
 const BITS: &[&str] = &["&", "|", "^", "<<", ">>"];
@@ -199,7 +203,7 @@ impl Generator {
     }
 
     fn program(mut self) -> Program {
-        self.c.push_str("#include <stdio.h>\n#include <stdlib.h>\n\n");
+        self.c.push_str(C_PRELUDE);
 
         // leaf helpers call nothing; mid helpers call only leaves: call depth stays bounded
         let mut leaves = Vec::new();
@@ -431,7 +435,20 @@ impl Generator {
                 let e = self.root_expr(&reads, 3, opts);
                 out.line(indent, &format!("print(\"%d\\n\", {});", e.sf), &format!("printf(\"%d\\n\", {});", e.c));
             }
-            28..=35 if !scope.helper => {
+            // a float, shown as Python shows it (the C side's repr() works it out the same way,
+            // with the C library's exact printf and strtod)
+            28..=31 if !scope.helper => {
+                let a = self.expr(&reads, 2, opts);
+                let b = self.expr(&reads, 2, opts).map(safe_divisor);
+                let (sf, c) = match self.rng.below(4) {
+                    0 => (format!("{} / {}", a.sf, b.sf), format!("(double)({}) / {}", a.c, b.c)),
+                    1 => (format!("{} * 0.5 - 0.25", a.sf), format!("({}) * 0.5 - 0.25", a.c)),
+                    2 => (format!("sqrt(fabs(float({})))", a.sf), format!("sqrt(fabs((double)({})))", a.c)),
+                    _ => (format!("({} + 0.1) * {}", a.sf, b.sf), format!("((double)({}) + 0.1) * {}", a.c, b.c)),
+                };
+                out.line(indent, &format!("print(\"{{}}\", {sf});"), &format!("printf(\"%s\\n\", repr({c}));"));
+            }
+            32..=35 if !scope.helper => {
                 let (a, b) = (self.root_expr(&reads, 2, opts), self.expr(&reads, 2, opts));
                 out.line(
                     indent,
@@ -485,14 +502,16 @@ impl Generator {
             }
             63..=69 => {
                 let v = self.rng.pick(&scope.vars).clone();
-                let op = *self.rng.pick(&["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]);
+                let op = *self.rng.pick(&["+=", "-=", "*=", "div=", "~/=", "%=", "&=", "|=", "^=", "<<=", ">>="]);
                 let e = self.expr(&reads, 2, opts);
                 let rhs = match op {
-                    "/=" | "%=" => e.map(safe_divisor),
+                    "div=" | "~/=" | "%=" => e.map(safe_divisor),
                     "<<=" | ">>=" => e.map(|e| format!("({e} & 31)")),
                     _ => e,
                 };
-                out.line(indent, &format!("{v} {op} {};", rhs.sf), &format!("{v} {op} {};", rhs.c));
+                // integer division: `div` (Pascal) or `~/` (Dart); `/` divides exactly
+                let c_op = if op == "div=" || op == "~/=" { "/=" } else { op };
+                out.line(indent, &format!("{v} {op} {};", rhs.sf), &format!("{v} {c_op} {};", rhs.c));
             }
             _ => {
                 let v = self.rng.pick(&scope.vars).clone();
@@ -708,15 +727,16 @@ impl Generator {
         let l = self.expr(vars, depth.saturating_sub(1), opts);
         let r = self.expr(vars, depth.saturating_sub(1), opts);
         let r = match op {
-            "/" | "%" => r.map(safe_divisor),
+            "div" | "~/" | "%" => r.map(safe_divisor),
             // the count stays in 0..=31 (C leaves bigger counts undefined)
             "<<" | ">>" => r.map(|e| format!("({e} & 31)")),
             _ => r,
         };
-        // Python's `and`/`or` are C's `&&`/`||`
+        // Python's `and`/`or` are C's `&&`/`||`; `div` and `~/` are C's `/` on ints
         let c_op = match op {
             "and" => "&&",
             "or" => "||",
+            "div" | "~/" => "/",
             op => op,
         };
         Code { sf: format!("({} {op} {})", l.sf, r.sf), c: format!("({} {c_op} {})", l.c, r.c) }
@@ -773,17 +793,18 @@ impl Generator {
         if self.rng.chance(10) {
             return self.chain(&[], depth, Opts { calls: false, division: false, array: false });
         }
-        let op = *self.rng.pick(&["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "&&", "||", "and", "or", "<", "<=", "==", "!="]);
+        let op = *self.rng.pick(&["+", "-", "*", "div", "~/", "%", "&", "|", "^", "<<", ">>", "&&", "||", "and", "or", "<", "<=", "==", "!="]);
         let l = self.const_expr(depth - 1);
         let r = self.const_expr(depth - 1);
         let r = match op {
-            "/" | "%" => r.map(safe_divisor),
+            "div" | "~/" | "%" => r.map(safe_divisor),
             "<<" | ">>" => r.map(|e| format!("({e} & 31)")),
             _ => r,
         };
         let c_op = match op {
             "and" => "&&",
             "or" => "||",
+            "div" | "~/" => "/",
             op => op,
         };
         Code { sf: format!("({} {op} {})", l.sf, r.sf), c: format!("({} {c_op} {})", l.c, r.c) }

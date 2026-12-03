@@ -37,6 +37,7 @@ What works today:
 - [Types](#types) written the way C, Rust or Python writes them, or worked out for you
 - [Loops](#loops) from C, Rust, Python and Go, with [ranges](#ranges), [labels, `loop` and `do`-`while`](#break-continue-loop-and-do-while)
 - [Operators](#conditions) from C, plus Python's `and`/`or`/`not` and chained comparisons (`0 < x < 10`)
+- [Floats](#floats): `/` divides exactly as in Python 3 (`div` and `~/` for ints), printed as Python prints them, with math in C's, Rust's and Python's styles
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
 - [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
@@ -44,8 +45,7 @@ What works today:
 - [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
 - Windows, Linux and macOS, 32- and 64-bit, with MASM, NASM or FASM
 
-Not there yet: arithmetic on floats (they can be stored and printed), structs, global variables
-and fixed-size arrays.
+Not there yet: structs, global variables and fixed-size arrays.
 
 # Using the compiler
 `sulfur-lang` compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
@@ -96,8 +96,9 @@ Comment added above!
 ```
 
 ### Printing
-`print` takes Rust and Python's `{}` placeholders or C's `%d`, `%s` and `%c`. It ends the line for
-you, unless the text already ends with `\n`.
+`print` takes Rust and Python's `{}` placeholders (`{:.2}` for 2 decimals, `{:8}` for 8 columns)
+or C's `%d`, `%s`, `%c`, `%.2f`, `%e`, ... It ends the line for you, unless the text already ends
+with `\n`.
 ```c
 fn main() {
     let lang = "Surf", version = 1;
@@ -483,7 +484,8 @@ The type names come from several languages:
 | Type | Also written | |
 |---|---|---|
 | `int` | `i32`, `Integer` | a 32-bit integer |
-| `float` | `f64`, `double`, `Double` | a 64-bit floating-point number (only constants for now) |
+| `float` | `f64`, `double`, `Double` | a 64-bit floating-point number, as Python's float and C's double |
+| `f32` | `float32`, `Single` | a 32-bit floating-point number, as C's float |
 | `char` | `rune`, `Char` | a Unicode character, as in Rust (4 bytes) |
 | `u8` | `byte`, `Byte`, `uint8`, `uint8_t` | a byte, 0 to 255 |
 | `i8` | `sbyte`, `SByte`, `int8`, `int8_t` | a signed byte, -128 to 127 |
@@ -507,6 +509,56 @@ error: mismatched types
   |            `n` is declared as `int` here
   |
   = help: remove the `&` to use the value itself
+```
+
+### Floats
+`/` divides exactly, as in Python 3: `7 / 2` is 3.5. For an int, divide with `div` (Pascal) or `~/`
+(Dart), or drop the fraction with `int(x)`; all three round toward zero, as C does. Ints and floats
+mix freely (`2 * 1.5`), and an int goes where a float is needed, but a float only becomes an int
+when you say so: `int x = 7 / 2;` is an error that suggests `7 div 2`.
+
+`print` shows a float as Python does (`0.1`, `3.0`, `1e+16`), and with C's and Rust's formats
+(`%.2f`, `{:.2}`). Sulfur works the digits out itself, so every system prints the same.
+Math comes in each language's style, each with its own meaning: C's `sqrt(x)` and `floor(x)`,
+Rust's `x.sqrt()` and `x.round()` (halves away from zero), Python's `math.sqrt(x)`, `math.pi`,
+`math.floor(x)` (an int) and `round(x)` (halves to even, an int), plus `abs`, `min` and `max`.
+```c
+fn area(r: float) -> float {
+    return math.pi * r * r;           // Python's math
+}
+
+fn main() {
+    // `/` divides exactly (Python 3); `div` and `~/` give ints
+    print("{} {} {} {}", 7 / 2, 7 div 2, 7 ~/ 2, int(7 / 2));
+    print("{} {} {}", 0.1 + 0.2, 1 / 3, 2.0 * 1e16);
+
+    let r = 2;                        // an int goes where a float is needed
+    print("area: {:.2}", area(r));
+    print("C: %.3f %e", sqrt(2), 12345.678);
+
+    // C's, Rust's and Python's math
+    print("{} {} {}", sqrt(2), 2.0.powf(10.0), math.floor(-2.5));
+    print("{} {} {}", round(2.5), 2.5.round(), abs(-3.5));
+
+    f32 single = 0.1;                 // 4 bytes
+    print("{} {}", single, single * 3);
+}
+```
+
+```bash
+3.5 3 3 3
+0.30000000000000004 0.3333333333333333 2e+16
+area: 12.57
+C: 1.414 1.234568e+04
+1.4142135623730951 1024.0 -3
+2 3.0 3.5
+0.1 0.3
+```
+
+Dividing by zero is an error: `1.0 / 0.0` doesn't compile, and while the program runs, any `/`,
+`div`, `~/` or `%` by zero stops it with exit code 1, after what it printed so far:
+```text
+error: division by zero at prog.sf:4:15
 ```
 
 ### Characters and bytes
@@ -902,7 +954,7 @@ sum = 98
 ```
 
 ### sizeof
-`sizeof(T)` is the size of a type in bytes: 4 for an `int` or a `char`, 1 for a `u8`, 8 for a
+`sizeof(T)` is the size of a type in bytes: 4 for an `int`, a `char` or an `f32`, 1 for a `u8`, 8 for a
 `float`, and 8 for a pointer on 64-bit targets (4 on 32-bit).
 ```c
 fn main() {

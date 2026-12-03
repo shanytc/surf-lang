@@ -6,7 +6,7 @@ pub fn size_of_type(t: &Type) -> i64 {
     match t {
         Type::Int    => 4,
         Type::Float  => 8,
-        Type::Char   => 4,
+        Type::Char | Type::F32 => 4,
         Type::I8 | Type::U8 => 1,
         Type::String => 4,   // pointer size—adjust if you prefer
         Type::Void | Type::Infer | Type::Auto => 0, // rejected by the parser

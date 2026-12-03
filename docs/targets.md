@@ -93,6 +93,12 @@ On 32-bit targets ints and pointers are both 4 bytes. On 64-bit targets:
   pointer to ints.
 - `sizeof(string)` (a pointer) is 4 on 32-bit targets and 8 on 64-bit ones; `sizeof(int)` is 4 and
   `sizeof(float)` 8 everywhere.
+- **Floats** are doubles (an `f32` is stored in 4 bytes and rounded to that precision after each
+  operation, as C does). 64-bit targets compute with SSE2; 32-bit ones with the x87 FPU, which
+  MASM32's assembler knows (it has no SSE2), set to 53-bit precision so results are the same.
+  Floats are turned into text by Sulfur's runtime, not by the C library, so `{}`, `{:.2}`,
+  `%.2f` and `%e` print the same digits everywhere (Windows' C runtime rounds `%.0f` of 2.5 to 3,
+  where the others give 2).
 
 The same test suite runs on every target and checks each against C, so a program prints the same
 thing whichever target builds it.
@@ -101,8 +107,9 @@ thing whichever target builds it.
 
 Strings and characters are UTF-8, but a Windows console reads a program's output in its code page,
 an old one by default (437 in the US), where `é` would show as `├⌐`. So on Windows, `main` switches
-the console to UTF-8 as it starts and, before it ends, writes out everything printed and switches
-the console back to the code page it had. Text beyond ASCII shows correctly in any console without
+the console to UTF-8 as it starts, and a function registered with `atexit` writes out everything
+printed and switches the console back to the code page it had, however the program ends (a
+division by zero included). Text beyond ASCII shows correctly in any console without
 `chcp 65001`, and the shell is left as it was. Output sent to a file or a pipe is UTF-8 either way.
 `tests/console.rs` checks this on a real console for every Windows target, backend and linker.
 

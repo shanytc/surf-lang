@@ -1,6 +1,13 @@
+// `/` divides exactly, so its result is a float; ints and floats don't go everywhere
 fn main() {
-    let ok = 1.5;
-    let x = 2;
-    let half = x * 0.5;
-    print(ok);
+    let x = 7 / 2;
+    int half = 9 / 2;
+    let bits = x & 1;
+    let i = 2.5 div 2;
+    let a = malloc(16);
+    let y = a[5 / 2];
+    let z = 1.0 / 0.0;
+    let w = 7 % 0;
+    let shifted = 1.5 << 2;
+    let n: int = 2.5;
 }

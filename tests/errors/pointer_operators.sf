@@ -17,5 +17,5 @@ fn main() {
     p += p;
     let r = nothing();
     float half = 0.5;
-    print(half + 1);
+    let moved = p + half;
 }

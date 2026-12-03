@@ -21,6 +21,7 @@ use super::{
     ast::{Expr, PrintArg, Literal, Type},
     ir::{IRNode, Local},
     typecheck::{self, Check, Declared, FuncInfo, VarInfo},
+    runtime,
 };
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -28,7 +29,7 @@ type PResult<T> = Result<T, Diagnostic>;
 /// Reserved words; they can't name variables or functions.
 const KEYWORDS: &[&str] = &[
     "fn", "let", "if", "else", "while", "for", "in", "loop", "do", "break", "continue", "return", "print", "true", "false",
-    "True", "False", "and", "or", "not", "const", "mut", "imut", "enum", "dim", "Dim",
+    "True", "False", "and", "or", "not", "const", "mut", "imut", "enum", "dim", "Dim", "div",
 ];
 
 /// The keywords that start a declaration (see `parse_declaration`).
@@ -41,6 +42,7 @@ fn type_named(name: &str) -> Option<Type> {
     Some(match name {
         "int" | "i32" | "Integer" => Type::Int,
         "float" | "f64" | "double" | "Double" => Type::Float,
+        "f32" | "float32" | "Single" => Type::F32,
         "string" | "str" | "String" => Type::String,
         "char" | "Char" | "rune" => Type::Char,
         "i8" | "int8" | "int8_t" | "sbyte" | "SByte" => Type::I8,
@@ -59,22 +61,23 @@ fn missing_type(name: &str) -> Option<&'static str> {
         "bool" | "Boolean" => "use `int`: `true` is 1 and `false` is 0",
         "long" | "short" | "unsigned" | "signed" | "i16" | "i64" | "i128" | "u16" | "u32" | "u64" | "usize" | "isize" | "size_t" | "Long"
         | "Short" | "UInteger" | "ULong" | "UShort" => "ints are 32-bit: use `int` (or `i32`, `Integer`); bytes are `u8` and `i8`",
-        "f32" | "Single" => "floats are 64-bit: use `float` (or `f64`, `double`, `Double`)",
+        "f16" | "f128" | "Decimal" => "floats are `float` (8 bytes, also `f64`, `double`) and `f32` (4 bytes)",
         _ => return None,
     })
 }
 
 const TYPES_HELP: &str =
-    "the types are `int`, `float`, `char`, `u8`, `i8`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
+    "the types are `int`, `float`, `f32`, `char`, `u8`, `i8`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
 
 /// A type values can have (not `_`, `auto` or `void`): what a conversion can turn a value into.
 fn is_value_type(name: &str) -> bool {
     type_named(name).is_some_and(|t| !matches!(t, Type::Infer | Type::Auto | Type::Void))
 }
 
-/// Types a value can be turned into with `T(x)` (Go, Python): `int(c)`, `char(65)`, `u8(x)`.
+/// Types a value can be turned into with `T(x)` (Go, Python): `int(c)`, `char(65)`, `u8(x)`,
+/// `float(n)`.
 fn conversion_type(name: &str) -> Option<Type> {
-    type_named(name).filter(|ty| matches!(ty, Type::Int | Type::Char | Type::I8 | Type::U8))
+    type_named(name).filter(|ty| matches!(ty, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::Float | Type::F32))
 }
 
 /// Where statements start: after an error the parser skips ahead to one of these.
@@ -215,8 +218,10 @@ pub struct Parser {
     /// uses of names that weren't declared (yet): (function, name, where), checked at the end
     undeclared: Vec<(String, String, Span)>,
     calls: Vec<CallSite>,
-    /// float literals in the current statement: floats only work as `let` constants so far
-    floats: Vec<Span>,
+    /// the source file's name, for the locations of run-time errors (`prog.sf:12:9`)
+    file: String,
+    /// this is the runtime itself (see `runtime`), whose names start with `__sf_`
+    is_runtime: bool,
     errors: Vec<Diagnostic>,
     /// an unclosed `{` was reported; the blocks around it shouldn't report it again
     unclosed_reported: bool,
@@ -252,11 +257,45 @@ impl Parser {
             nesting: 0,
             undeclared: Vec::new(),
             calls: Vec::new(),
-            floats: Vec::new(),
+            file: "input.sf".to_string(),
+            is_runtime: false,
             errors: Vec::new(),
             unclosed_reported: false,
             misaligned: None,
         }
+    }
+
+    /// Name the source file, for the locations in run-time errors (`prog.sf:12:9`); `input.sf`
+    /// if not named.
+    pub fn named(mut self, file: &str) -> Self {
+        self.file = file.to_string();
+        self
+    }
+
+    /// `file:line:column` of the character at `offset`, for run-time errors.
+    fn location(&self, offset: usize) -> String {
+        let before = &self.lexer.input[..offset.min(self.lexer.input.len())];
+        let line = before.iter().filter(|&&c| c == '\n').count() + 1;
+        let column = before.iter().rev().take_while(|&&c| c != '\n').count() + 1;
+        format!("{}:{line}:{column}", self.file)
+    }
+
+    /// `left op right`; a division (`/`, `div`, `~/`, `%`) keeps where its operator is (at
+    /// `op_span`), for the error when it divides by zero while the program runs.
+    fn binary(&self, left: Expr, op: Token, right: Expr, op_span: Span) -> Expr {
+        let divides = matches!(op, Token::Slash | Token::IntDiv | Token::Percent);
+        let expr = bin(left, op, right);
+        if divides { Expr::At { expr: Box::new(expr), at: self.location(op_span.start) } } else { expr }
+    }
+
+    /// The operator at the current token, if it's one of `ops`: `div` (a word) is integer
+    /// division, like `~/`.
+    fn operator_here(&mut self, ops: &[Token]) -> Option<Token> {
+        if ops.contains(&Token::IntDiv) && self.at_keyword("div") {
+            // `x div= 2` is an assignment
+            return (*self.peek() != Token::Assign).then_some(Token::IntDiv);
+        }
+        ops.contains(&self.cur_token).then(|| self.cur_token.clone())
     }
 
     /// Parse a whole source file: the IR, or every error found, in source order.
@@ -290,7 +329,31 @@ impl Parser {
         let mut errors = std::mem::take(&mut self.lexer.errors);
         errors.append(&mut self.errors);
         errors.sort_by_key(|e| e.span().map_or(usize::MAX, |s| s.start));
-        if errors.is_empty() { Ok(nodes) } else { Err(errors) }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        if !self.is_runtime {
+            // the runtime's functions, which the code generators emit only if they're used
+            let mut runtime = Parser::new(Lexer::new(runtime::SOURCE)).named("runtime.sf");
+            runtime.is_runtime = true;
+            let functions = runtime.parse_program().unwrap_or_else(|errors| {
+                panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(runtime::SOURCE, errors).render("runtime.sf"))
+            });
+            nodes.extend(functions);
+            self.functions.extend(runtime.functions);
+        }
+        Ok(nodes)
+    }
+
+    /// An error if `name` (written at `span`) is one of the runtime's (see `runtime`).
+    fn check_reserved(&mut self, name: &str, span: Span) {
+        if runtime::is_runtime(name) && !self.is_runtime {
+            self.report(
+                Diagnostic::error(format!("names starting with `{}` are reserved", runtime::PREFIX))
+                    .label(span, "Sulfur's runtime uses these names")
+                    .help("give it another name"),
+            );
+        }
     }
 
     // ---------------------------------------------------------------- tokens
@@ -545,6 +608,7 @@ impl Parser {
     /// variable of a function with a name is `<function>_<name>_var` (parameters always are);
     /// later ones in inner blocks get `.1`, `.2`, ... so each has its own place on the stack.
     fn declare(&mut self, source: &str, span: Span) -> String {
+        self.check_reserved(source, span);
         let func = self.current_func.clone().unwrap_or_default();
         let base = format!("{func}_{source}{VAR_NAME_EXTENSION}");
         let count = self.name_counts.entry(source.to_string()).or_insert(0);
@@ -642,7 +706,26 @@ impl Parser {
     /// (Other names are C library functions, which aren't checked.)
     fn check_calls(&mut self) {
         for call in std::mem::take(&mut self.calls) {
-            let Some((params, returns)) = self.functions.get(&call.name) else { continue };
+            let Some((params, returns)) = self.functions.get(&call.name) else {
+                // Python's built-ins and C's math functions take so many values
+                if let Some((least, most)) = runtime::builtin_arity(&call.name)
+                    && (call.args < least || call.args > most)
+                {
+                    let expected = if most == usize::MAX {
+                        format!("at least {}", count(least, "value"))
+                    } else {
+                        count(least, "value")
+                    };
+                    let error = Diagnostic::error(format!("`{}` takes {expected} but {}", call.name, given(call.args)))
+                        .label(call.span, format!("{} given", call.args));
+                    self.errors.push(if call.name == "round" && call.args == 2 {
+                        error.note("Python's round(x, digits) isn't supported yet").help("to show a number with 2 decimals, write `{:.2}` (or `%.2f`)")
+                    } else {
+                        error
+                    });
+                }
+                continue;
+            };
             if call.used && *returns == Type::Void {
                 let name = &call.name;
                 self.errors.push(
@@ -700,6 +783,7 @@ impl Parser {
     /// A function after its name: parameters, return type (unless C style gave it before the
     /// name) and body.
     fn function_rest(&mut self, name: String, name_span: Span, c_returns: Option<(Type, Span)>) -> PResult<IRNode> {
+        self.check_reserved(&name, name_span);
         if let Some(builtin) = builtin_conversion(&name).or_else(|| conversion_type(&name).map(|ty| (ty, "a type"))) {
             let (ty, what) = builtin;
             self.report(
@@ -857,7 +941,6 @@ impl Parser {
             let problem = match &ty {
                 Type::Auto => Some(("a parameter can't be `auto`", "leave the type out (`fn f(x)`), or write `_`, to have it worked out")),
                 Type::Void => Some(("a parameter can't be `void`", "`void` is for functions that return nothing; `*void` is a pointer to anything")),
-                Type::Float => Some(("`float` parameters aren't supported yet", "pass an `int` for now")),
                 _ => None,
             };
             if let Some((message, help)) = problem {
@@ -928,7 +1011,8 @@ impl Parser {
         }
         let error = Diagnostic::error(format!("unknown type `{name}`")).label(span, "not a type");
         let known: Vec<String> = [
-            "int", "float", "string", "char", "u8", "i8", "byte", "rune", "void", "auto", "i32", "f64", "double", "str", "Integer", "Double", "String",
+            "int", "float", "f32", "string", "char", "u8", "i8", "byte", "rune", "void", "auto", "i32", "f64", "double", "str", "Integer", "Double",
+            "String", "Single",
         ]
         .iter()
         .map(|t| t.to_string())
@@ -976,18 +1060,12 @@ impl Parser {
                 _ => {}
             }
             match self.parse_statement() {
-                Ok(mut nodes) => {
-                    stmts.append(&mut nodes);
-                    if let Some(&span) = self.floats.first() {
-                        self.report(float_error(span));
-                    }
-                }
+                Ok(mut nodes) => stmts.append(&mut nodes),
                 Err(error) => {
                     self.report(error);
                     self.synchronize();
                 }
             }
-            self.floats.clear();
         }
     }
 
@@ -1082,13 +1160,20 @@ impl Parser {
     /// The rest of a simple statement whose first expression, `target`, has been read.
     fn parse_simple_from(&mut self, target: Expr, target_span: Span) -> PResult<IRNode> {
         let op_span = self.cur_span;
+        // `x div= 2`: the `=` is skipped below, like `+=`
+        let div_assign = self.at_keyword("div") && *self.peek() == Token::Assign;
+        if div_assign {
+            self.advance();
+        }
         let operator = match self.cur_token {
+            _ if div_assign => Some(Token::IntDiv),
             Token::Assign => None,
             Token::PlusAssign => Some(Token::Plus),
             Token::MinusAssign => Some(Token::Minus),
             Token::StarAssign => Some(Token::Star),
             Token::SlashAssign => Some(Token::Slash),
             Token::PercentAssign => Some(Token::Percent),
+            Token::IntDivAssign => Some(Token::IntDiv),
             Token::AmpersandAssign => Some(Token::Ampersand),
             Token::PipeAssign => Some(Token::Pipe),
             Token::CaretAssign => Some(Token::Caret),
@@ -1135,9 +1220,9 @@ impl Parser {
     fn assignment(&mut self, target: Expr, target_span: Span, operator: Option<(Token, Span)>, value: Expr, value_span: Span) -> IRNode {
         let value = match operator {
             None => value,
-            Some((op, _)) => {
+            Some((op, op_span)) => {
                 self.checks.push(Check::Operator { op: op.clone(), left: (target.clone(), target_span), right: (value.clone(), value_span) });
-                bin(target.clone(), op, value)
+                self.binary(target.clone(), op, value, op_span)
             }
         };
         match target {
@@ -1383,7 +1468,6 @@ impl Parser {
         let mut checked = None;
         if self.cur_token == Token::Assign {
             self.advance(); // `=`
-            let floats_before = self.floats.len();
             let start = self.cur_span.start;
             let expr = match self.parse_logic() {
                 Ok(expr) => expr,
@@ -1404,7 +1488,6 @@ impl Parser {
             // a constant initialiser is computed now; anything else at run time
             match is_const_expr(&expr).then(|| const_eval(&expr)) {
                 Some(Ok(literal)) => {
-                    self.floats.truncate(floats_before);
                     // a `float` set to an int constant gets the same number as a float
                     let literal = match literal {
                         Literal::Int(i) if ty == Type::Float => Literal::Float(i as f64),
@@ -1917,11 +2000,11 @@ impl Parser {
                 // counting up: (stop - start - 1) / step + 1 rounds, if start < stop; down: the mirror
                 let up = if_then(
                     bin(v(&e), Token::Greater, v(&s)),
-                    vec![assign(&n, bin(bin(bin(bin(v(&e), Token::Minus, v(&s)), Token::Minus, int(1)), Token::Slash, v(&st)), Token::Plus, int(1)))],
+                    vec![assign(&n, bin(bin(bin(bin(v(&e), Token::Minus, v(&s)), Token::Minus, int(1)), Token::IntDiv, v(&st)), Token::Plus, int(1)))],
                 );
                 let down = if_then(
                     bin(v(&s), Token::Greater, v(&e)),
-                    vec![assign(&n, bin(bin(bin(bin(v(&s), Token::Minus, v(&e)), Token::Minus, int(1)), Token::Slash, bin(int(0), Token::Minus, v(&st))), Token::Plus, int(1)))],
+                    vec![assign(&n, bin(bin(bin(bin(v(&s), Token::Minus, v(&e)), Token::Minus, int(1)), Token::IntDiv, bin(int(0), Token::Minus, v(&st))), Token::Plus, int(1)))],
                 );
                 match step {
                     None => out.push(up),
@@ -1964,7 +2047,7 @@ impl Parser {
                 out.push(IRNode::If {
                     cond: bin(v(&k), Token::Greater, int(0)),
                     then_branch: vec![
-                        if_then(bin(v(&n), Token::Greater, int(0)), vec![assign(&n, bin(bin(bin(v(&n), Token::Minus, int(1)), Token::Slash, v(&k)), Token::Plus, int(1)))]),
+                        if_then(bin(v(&n), Token::Greater, int(0)), vec![assign(&n, bin(bin(bin(v(&n), Token::Minus, int(1)), Token::IntDiv, v(&k)), Token::Plus, int(1)))]),
                         assign(&step, bin(v(&step), Token::Star, v(&k))),
                     ],
                     else_branch: Some(vec![assign(&n, int(0))]),
@@ -2156,7 +2239,7 @@ impl Parser {
     }
 
     fn parse_term(&mut self) -> PResult<Expr> {
-        self.binary_level(&[Token::Star, Token::Slash, Token::Percent], Self::parse_cast)
+        self.binary_level(&[Token::Star, Token::Slash, Token::Percent, Token::IntDiv], Self::parse_cast)
     }
 
     /// An operand followed by any number of `as T` (Rust): `x as u8`, `n as char`. As in Rust,
@@ -2199,15 +2282,18 @@ impl Parser {
     fn binary_level(&mut self, ops: &[Token], operand: fn(&mut Self) -> PResult<Expr>) -> PResult<Expr> {
         let start = self.cur_span.start;
         let mut expr = operand(self)?;
-        while ops.contains(&self.cur_token) && !self.star_starts_statement() {
+        while let Some(op) = self.operator_here(ops) {
+            if self.star_starts_statement() {
+                break;
+            }
             let left_span = Span::new(start, self.prev_end);
-            let op = self.cur_token.clone();
+            let op_span = self.cur_span;
             self.advance();
             let right_start = self.cur_span.start;
             let rhs = operand(self)?;
             let right_span = Span::new(right_start, self.prev_end);
             self.checks.push(Check::Operator { op: op.clone(), left: (expr.clone(), left_span), right: (rhs.clone(), right_span) });
-            expr = bin(expr, op, rhs);
+            expr = self.binary(expr, op, rhs, op_span);
         }
         Ok(expr)
     }
@@ -2298,6 +2384,8 @@ impl Parser {
                     _ => error,
                 });
             }
+            // Python's math module
+            Token::Identifier(id) if id == "math" && *self.peek() == Token::Dot && self.lookup("math").is_none() => self.parse_math()?,
             Token::Identifier(id) => {
                 let span = self.cur_span;
                 if *self.peek() == Token::LParen {
@@ -2344,21 +2432,43 @@ impl Parser {
             _ => return Err(self.unexpected("an expression")),
         };
 
-        // zero or more `[index]`s: a[i] is *(a + i)
-        while self.cur_token == Token::LBracket {
+        // zero or more `[index]`s (a[i] is *(a + i)) and Rust's methods (x.sqrt())
+        loop {
+            if self.at_method() {
+                expr = self.parse_method(expr)?;
+                continue;
+            }
+            if self.cur_token != Token::LBracket {
+                break;
+            }
             self.checks.push(Check::Deref { pointer: expr.clone(), span: Span::new(factor_start, self.prev_end), index: true });
             let open = self.cur_span;
             self.advance(); // `[`
+            let index_start = self.cur_span.start;
             let index = self.nested(Self::parse_logic)?;
+            self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end) });
             self.expect_closing(Token::RBracket, open, "`]`")?;
             expr = Expr::Unary { op: Token::Star, expr: Box::new(bin(expr, Token::Plus, index)) };
         }
         Ok(expr)
     }
 
-    /// `name(args)`; the current token is the name and the next one `(`.
+    /// `name(args)`; the current token is the name and the next one `(`. Python's `min(a, b, c)`
+    /// and `max` with more than two values become `min(min(a, b), c)`.
     fn parse_call(&mut self, name: String, name_span: Span) -> PResult<Expr> {
         self.advance(); // the name
+        let args = self.arguments(&name)?;
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true });
+        if (name == "min" || name == "max") && args.len() > 2 {
+            let mut args = args.into_iter();
+            let first = args.next().unwrap();
+            return Ok(args.fold(first, |all, next| Expr::Call { name: name.clone(), args: vec![all, next] }));
+        }
+        Ok(Expr::Call { name, args })
+    }
+
+    /// `(a, b, ...)`, the arguments of a call to `func`; the current token is `(`.
+    fn arguments(&mut self, func: &str) -> PResult<Vec<Expr>> {
         let open = self.cur_span;
         self.advance(); // `(`
         let mut args = Vec::new();
@@ -2367,7 +2477,7 @@ impl Parser {
                 let start = self.cur_span.start;
                 let arg = self.nested(Self::parse_logic)?;
                 let span = Span::new(start, self.prev_end);
-                self.checks.push(Check::Arg { func: name.clone(), index: args.len(), value: arg.clone(), span });
+                self.checks.push(Check::Arg { func: func.to_string(), index: args.len(), value: arg.clone(), span });
                 args.push(arg);
                 if self.cur_token == Token::Comma {
                     self.advance();
@@ -2377,14 +2487,110 @@ impl Parser {
             }
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true });
-        Ok(Expr::Call { name, args })
+        Ok(args)
+    }
+
+    /// Python's `math` module: `math.sqrt(x)`, `math.floor(x)` (an int, as in Python),
+    /// `math.log(x, base)`, `math.pi`, `math.inf`, ...; the current token is `math`.
+    fn parse_math(&mut self) -> PResult<Expr> {
+        let start = self.cur_span.start;
+        self.advance(); // `math`
+        self.advance(); // `.`
+        let Token::Identifier(member) = self.cur_token.clone() else {
+            return Err(self.unexpected("a name after `math.`"));
+        };
+        let constant = match member.as_str() {
+            "pi" => Some(std::f64::consts::PI),
+            "e" => Some(std::f64::consts::E),
+            "tau" => Some(std::f64::consts::TAU),
+            "inf" => Some(f64::INFINITY),
+            "nan" => Some(f64::NAN),
+            _ => None,
+        };
+        if let Some(value) = constant {
+            self.advance();
+            return Ok(Expr::Literal(Literal::Float(value)));
+        }
+        let span = Span::new(start, self.cur_span.end);
+        let unknown = || {
+            Diagnostic::error(format!("`math.{member}` isn't supported"))
+                .label(span, "not in Sulfur's math")
+                .help("math has sqrt, pow, exp, log, log10, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, floor, ceil, trunc, fabs, fmod, hypot, isnan, isinf, degrees, radians, pi, e, tau, inf and nan")
+        };
+        if *self.peek() != Token::LParen {
+            return Err(unknown());
+        }
+        self.advance(); // the name
+        let mut args = self.arguments(&member)?;
+        let call_span = Span::new(start, self.prev_end);
+        let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+        let one = |args: &mut Vec<Expr>| args.remove(0);
+        let wanted = match member.as_str() {
+            "log" => (1, 2),
+            "floor" | "ceil" | "trunc" | "isnan" | "isinf" | "degrees" | "radians" => (1, 1),
+            other => match runtime::builtin_arity(other) {
+                Some(arity) => arity,
+                None => return Err(unknown()),
+            },
+        };
+        if args.len() < wanted.0 || args.len() > wanted.1 {
+            return Err(Diagnostic::error(format!("`math.{member}` takes {} but {}", count(wanted.0, "value"), given(args.len())))
+                .label(call_span, format!("{} given", args.len())));
+        }
+        Ok(match member.as_str() {
+            "log" if args.len() == 2 => {
+                let base = args.pop().unwrap();
+                bin(call("log", args), Token::Slash, call("log", vec![base]))
+            }
+            // Python's floor, ceil and trunc give ints
+            "floor" | "ceil" | "trunc" => Expr::Cast { expr: Box::new(call(&member, args)), ty: Type::Int },
+            "isnan" => call("__sf_is_nan_float", args),
+            "isinf" => call("__sf_is_inf", args),
+            "degrees" => bin(one(&mut args), Token::Star, Expr::Literal(Literal::Float(180.0 / std::f64::consts::PI))),
+            "radians" => bin(one(&mut args), Token::Star, Expr::Literal(Literal::Float(std::f64::consts::PI / 180.0))),
+            _ => call(&member, args),
+        })
+    }
+
+    /// At `.method(` with one of Rust's float methods (see `rust_method`).
+    fn at_method(&mut self) -> bool {
+        if self.cur_token != Token::Dot {
+            return false;
+        }
+        let known = matches!(self.peek(), Token::Identifier(m) if rust_method(m).is_some());
+        known && *self.peek_nth(1) == Token::LParen
+    }
+
+    /// `receiver.method(args)`, Rust's style; the current token is `.`.
+    fn parse_method(&mut self, receiver: Expr) -> PResult<Expr> {
+        self.advance(); // `.`
+        let (method, start) = match &self.cur_token {
+            Token::Identifier(m) => (m.clone(), self.cur_span.start),
+            _ => unreachable!("at_method checked"),
+        };
+        let (function, extra) = rust_method(&method).unwrap();
+        self.advance(); // the name
+        let mut args = self.arguments(function)?;
+        if args.len() != extra {
+            return Err(Diagnostic::error(format!("`.{method}()` takes {} but {}", count(extra, "value"), given(args.len())))
+                .label(Span::new(start, self.prev_end), format!("{} given", args.len())));
+        }
+        let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+        Ok(match function {
+            "to_degrees" => bin(receiver, Token::Star, Expr::Literal(Literal::Float(180.0 / std::f64::consts::PI))),
+            "to_radians" => bin(receiver, Token::Star, Expr::Literal(Literal::Float(std::f64::consts::PI / 180.0))),
+            // x.log(base)
+            "log_base" => bin(call("log", vec![receiver]), Token::Slash, call("log", args)),
+            _ => {
+                args.insert(0, receiver);
+                call(function, args)
+            }
+        })
     }
 
     /// A number literal. Ints are 32-bit (`2147483648` is allowed so `-2147483648` can be written).
     fn number(&mut self, text: &str, span: Span) -> PResult<Literal> {
-        if text.contains('.') {
-            self.floats.push(span);
+        if text.contains(['.', 'e', 'E']) {
             return Ok(Literal::Float(text.parse().unwrap_or(0.0)));
         }
         match text.parse::<u64>() {
@@ -2398,6 +2604,43 @@ impl Parser {
 
 fn int(value: i64) -> Expr {
     Expr::Literal(Literal::Int(value))
+}
+
+/// Rust's float methods: `x.sqrt()` is `sqrt(x)`. The function each one is (a few are written
+/// out by `parse_method`), and how many values it takes besides `x`. Each keeps Rust's meaning:
+/// `x.round()` rounds halves away from zero, `x.ln()` is the natural log.
+fn rust_method(name: &str) -> Option<(&'static str, usize)> {
+    Some(match name {
+        "sqrt" => ("sqrt", 0),
+        "sin" => ("sin", 0),
+        "cos" => ("cos", 0),
+        "tan" => ("tan", 0),
+        "asin" => ("asin", 0),
+        "acos" => ("acos", 0),
+        "atan" => ("atan", 0),
+        "sinh" => ("sinh", 0),
+        "cosh" => ("cosh", 0),
+        "tanh" => ("tanh", 0),
+        "exp" => ("exp", 0),
+        "ln" => ("log", 0),
+        "log10" => ("log10", 0),
+        "log" => ("log_base", 1),
+        "floor" => ("floor", 0),
+        "ceil" => ("ceil", 0),
+        "trunc" => ("trunc", 0),
+        "round" => ("__sf_round_away", 0),
+        "abs" => ("abs", 0),
+        "powf" | "powi" => ("pow", 1),
+        "atan2" => ("atan2", 1),
+        "hypot" => ("hypot", 1),
+        "min" => ("min", 1),
+        "max" => ("max", 1),
+        "is_nan" => ("__sf_is_nan_float", 0),
+        "is_infinite" => ("__sf_is_inf", 0),
+        "to_degrees" => ("to_degrees", 0),
+        "to_radians" => ("to_radians", 0),
+        _ => return None,
+    })
 }
 
 /// Python's conversion functions: `chr(65)` is `'A'`, `ord('A')` is 65.
@@ -2426,19 +2669,14 @@ fn if_then(cond: Expr, then_branch: Vec<IRNode>) -> IRNode {
     IRNode::If { cond, then_branch, else_branch: None }
 }
 
-/// `print`'s format string must have a value for each `{}` (or `%d`/`%f`/`%s`).
+/// `print`'s format string must have a value for each placeholder (`{}`, `{:.2}`, `%d`, `%5.1f`,
+/// ...; see `format`).
 fn check_format(text: &str, span: Span, values: usize) -> PResult<()> {
-    let braces = text.matches("{}").count();
-    let (placeholders, kind) = if braces > 0 {
-        (braces, "`{}`")
-    } else if text.contains('%') {
-        (text.matches("%d").count() + text.matches("%f").count() + text.matches("%s").count() + text.matches("%c").count(), "`%`")
-    } else {
+    let placeholders = super::format::holes(text);
+    if placeholders == 0 || placeholders == values {
         return Ok(()); // plain text: any values are printed after it
-    };
-    if placeholders == values {
-        return Ok(());
     }
+    let kind = if text.contains("{}") || text.contains("{:") { "`{}`" } else { "`%`" };
     let error = Diagnostic::error(format!(
         "`print` has {} {kind} placeholder{} but {} {}",
         placeholders,
@@ -2454,10 +2692,10 @@ fn check_format(text: &str, span: Span, values: usize) -> PResult<()> {
     })
 }
 
-fn float_error(span: Span) -> Diagnostic {
-    Diagnostic::error("floating-point arithmetic isn't supported yet")
-        .label(span, "a float can't be used here yet")
-        .help("for now a float can be stored with `let` (`let f = 1.5;`) and printed (`print(f);`)")
+
+/// "1 was given", "2 were given".
+fn given(n: usize) -> String {
+    format!("{n} {} given", if n == 1 { "was" } else { "were" })
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -2505,6 +2743,7 @@ enum ConstError {
 fn is_const_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(_) => true,
+        Expr::At { expr, .. } => is_const_expr(expr),
         Expr::Cast { expr, ty: Type::Int | Type::Char } => is_const_expr(expr),
         Expr::Unary { op: Token::Minus | Token::Bang | Token::Tilde, expr } => is_const_expr(expr),
         Expr::Binary { left, right, .. } => is_const_expr(left) && is_const_expr(right),
@@ -2558,6 +2797,7 @@ fn const_eval(expr: &Expr) -> Result<Literal, ConstError> {
             Ok(Literal::Int(1))
         }
         Expr::Binary { left, op, right } => compare(&const_eval(left)?, op, &const_eval(right)?),
+        Expr::At { expr, .. } => const_eval(expr),
         _ => Err(ConstError::NotConstant),
     }
 }
@@ -2576,6 +2816,8 @@ fn compare(left: &Literal, op: &Token, right: &Literal) -> Result<Literal, Const
             int_op(*a as i32, op, *b as i32).map(|v| Literal::Char(v as u32))
         }
         (Literal::Int(a), Literal::Char(b)) if *op == Token::Plus => int_op(*a as i32, op, *b as i32).map(|v| Literal::Char(v as u32)),
+        // `/` divides exactly, as in Python 3: `7 / 2` is 3.5
+        (a, b) if *op == Token::Slash => float_op(as_f64(a), op, as_f64(b)),
         (a, b) if number(a).is_some() && number(b).is_some() => {
             int_op(number(a).unwrap(), op, number(b).unwrap()).map(|v| Literal::Int(v as i64))
         }
@@ -2606,8 +2848,9 @@ fn int_op(a: i32, op: &Token, b: i32) -> Result<i32, ConstError> {
         Token::Plus => a.wrapping_add(b),
         Token::Minus => a.wrapping_sub(b),
         Token::Star => a.wrapping_mul(b),
-        Token::Slash | Token::Percent if b == 0 => return Err(ConstError::DivideByZero),
-        Token::Slash => a.wrapping_div(b),
+        Token::IntDiv | Token::Percent if b == 0 => return Err(ConstError::DivideByZero),
+        // toward zero, as in C
+        Token::IntDiv => a.wrapping_div(b),
         Token::Percent => a.wrapping_rem(b),
         Token::Ampersand => a & b,
         Token::Pipe => a | b,

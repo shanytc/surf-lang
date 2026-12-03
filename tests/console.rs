@@ -35,6 +35,10 @@ const PROGRAM: &str = r#"fn main() {
 /// two cells, differently on different Windows versions.)
 const SHOWN: &[&str] = &["é € Ω", "ö", "ñ ò", "Ωé"];
 
+/// A program that ends with an error (exit code 1): the console gets its code page back then too.
+const STOPPED: &str = "fn main() {\n    print(\"é {}\", 2.5);\n    let zero = 0;\n    print(1 div zero);\n}\n";
+const STOPPED_SHOWN: &[&str] = &["é 2.5", "error: division by zero at input.sf:4:13"];
+
 /// The console's code page before each program, which it must have again afterwards.
 const OLD_CODE_PAGE: u32 = 437;
 
@@ -63,9 +67,14 @@ fn every_backend_shows_utf8_text_on_a_console() {
     }
     assert!(!configs.is_empty(), "no Windows target can be built here");
 
-    let exes: Vec<PathBuf> = configs
+    // each program with every configuration: (program, its exit code, what it shows)
+    let programs = [(PROGRAM, "0", SHOWN), (STOPPED, "1", STOPPED_SHOWN)];
+    let runs: Vec<(usize, usize)> = (0..programs.len()).flat_map(|p| (0..configs.len()).map(move |c| (p, c))).collect();
+    let exes: Vec<PathBuf> = runs
         .iter()
-        .map(|c| common::build_sulfur("console", PROGRAM, c).unwrap_or_else(|e| panic!("{}: {e}", c.label())))
+        .map(|&(p, c)| {
+            common::build_sulfur(&format!("console{p}"), programs[p].0, &configs[c]).unwrap_or_else(|e| panic!("{}: {e}", configs[c].label()))
+        })
         .collect();
     let list: Vec<String> = exes.iter().map(|e| e.display().to_string()).collect();
 
@@ -80,7 +89,7 @@ fn every_backend_shows_utf8_text_on_a_console() {
         .expect("cannot start the console helper");
     let started = Instant::now();
     while helper.try_wait().unwrap().is_none() {
-        if started.elapsed() > common::RUN_TIMEOUT * (configs.len() as u32 + 1) {
+        if started.elapsed() > common::RUN_TIMEOUT * (runs.len() as u32 + 1) {
             let _ = helper.kill();
             panic!("the console helper hung");
         }
@@ -96,20 +105,22 @@ fn every_backend_shows_utf8_text_on_a_console() {
     let mut seen = 0;
     for line in stdout.lines().filter_map(|l| l.find("RESULT\t").map(|at| &l[at + "RESULT\t".len()..])) {
         let fields: Vec<&str> = line.splitn(4, '\t').collect();
-        let config = &configs[fields[0].parse::<usize>().unwrap()];
+        let (program, config) = runs[fields[0].parse::<usize>().unwrap()];
+        let (_, code, shown) = programs[program];
+        let config = &configs[config];
         let rows: Vec<&str> = fields[3].split('\x1f').collect();
         seen += 1;
-        if fields[1] != "0" {
-            failures.push(format!("{}: exited with {}", config.label(), fields[1]));
+        if fields[1] != code {
+            failures.push(format!("{}: exited with {} (expected {code})", config.label(), fields[1]));
         }
-        if rows != SHOWN {
-            failures.push(format!("{}: the console shows\n    {}\nexpected\n    {}", config.label(), rows.join("\n    "), SHOWN.join("\n    ")));
+        if rows != shown {
+            failures.push(format!("{}: the console shows\n    {}\nexpected\n    {}", config.label(), rows.join("\n    "), shown.join("\n    ")));
         }
         if fields[2] != OLD_CODE_PAGE.to_string() {
             failures.push(format!("{}: left the console on code page {} (it was {OLD_CODE_PAGE})", config.label(), fields[2]));
         }
     }
-    assert_eq!(seen, configs.len(), "the helper reported {seen} of {} programs:\n{stdout}", configs.len());
+    assert_eq!(seen, runs.len(), "the helper reported {seen} of {} programs:\n{stdout}", runs.len());
     assert!(failures.is_empty(), "{} problems:\n\n{}", failures.len(), failures.join("\n\n"));
 }
 

@@ -1,0 +1,14 @@
+// math functions and built-ins take so many values; `math.` has what Python's math has
+fn __sf_mine() {
+}
+
+fn main() {
+    let a = sqrt(1, 2);
+    let b = math.cbrt(8);
+    let c = math.log(1, 2, 3);
+    let d = 2.0.powf();
+    let e = min(1);
+    let f = round(2.5, 1);
+    let g = abs();
+    let __sf_x = 1;
+}

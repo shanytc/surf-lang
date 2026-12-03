@@ -15,6 +15,20 @@ use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{HashMap, HashSet};
 
+/// C library functions that give a double, and what they take: `d` a double (an int passed to
+/// one becomes a double, as C's prototypes make it), `p` a pointer. `sqrt` takes `"d"`, `pow`
+/// `"dd"`, `strtod` (a string and a pointer) `"pp"`.
+pub fn c_double_function(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "log" | "log10" | "floor"
+        | "ceil" | "fabs" | "trunc" => "d",
+        "pow" | "atan2" | "fmod" | "hypot" => "dd",
+        "modf" => "dp",
+        "strtod" => "pp",
+        _ => return None,
+    })
+}
+
 /// Nested pointers deeper than this are treated as pointers to ints (keeps inference finite).
 const MAX_DEPTH: usize = 6;
 
@@ -23,7 +37,10 @@ pub enum Ty {
     /// nothing known: an int, as far as code generation is concerned
     Unknown,
     Int,
+    /// an 8-byte float (`float`, `f64`)
     Float,
+    /// a 4-byte float (`f32`)
+    F32,
     /// a Unicode character (4 bytes)
     Char,
     /// a signed byte
@@ -51,6 +68,16 @@ impl Ty {
             Ty::Str => Ty::U8,
             _ => Ty::Int,
         }
+    }
+
+    /// Floats (`float`, `f32`).
+    pub fn is_float(&self) -> bool {
+        matches!(self, Ty::Float | Ty::F32)
+    }
+
+    /// Numbers that arithmetic works on: ints, bytes and floats.
+    pub fn is_number(&self) -> bool {
+        self.is_integer() || self.is_float()
     }
 
     /// Bytes (`i8`, `u8`).
@@ -87,6 +114,7 @@ impl Ty {
             Ty::Unknown => "_".to_string(),
             Ty::Int => "int".to_string(),
             Ty::Float => "float".to_string(),
+            Ty::F32 => "f32".to_string(),
             Ty::Char => "char".to_string(),
             Ty::I8 => "i8".to_string(),
             Ty::U8 => "u8".to_string(),
@@ -100,6 +128,7 @@ impl Ty {
         match t {
             Type::Int => Ty::Int,
             Type::Float => Ty::Float,
+            Type::F32 => Ty::F32,
             Type::String => Ty::Str,
             Type::Char => Ty::Char,
             Type::I8 => Ty::I8,
@@ -107,6 +136,18 @@ impl Ty {
             Type::Void => Ty::Void,
             Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
             Type::Infer | Type::Auto => Ty::Unknown,
+        }
+    }
+
+    /// The type of arithmetic on two numbers, as in C: a `float` if either is one, else an `f32`
+    /// if either is one, else an int (bytes and characters count as ints).
+    pub fn arith(a: &Ty, b: &Ty) -> Ty {
+        if *a == Ty::Float || *b == Ty::Float {
+            Ty::Float
+        } else if *a == Ty::F32 || *b == Ty::F32 {
+            Ty::F32
+        } else {
+            Ty::Int
         }
     }
 
@@ -131,7 +172,7 @@ impl Ty {
             (Ty::Str, _) | (_, Ty::Str) => Ty::Str,
             (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
             (Ty::Void, t) | (t, Ty::Void) => t.clone(),
-            (Ty::Float, _) | (_, Ty::Float) => Ty::Float,
+            (a, b) if a.is_float() || b.is_float() => Ty::arith(a, b),
             _ => Ty::Int,
         }
     }
@@ -231,16 +272,25 @@ impl Types {
         }
     }
 
+    /// The types of a Sulfur function's parameters, in order (`None` for a C function).
+    pub fn param_types(&self, func: &str) -> Option<Vec<Ty>> {
+        self.params.get(func).map(|params| params.iter().map(|p| self.var(p).resolved()).collect())
+    }
+
     /// Type of a variable (IR name).
     pub fn var(&self, name: &str) -> Ty {
         self.vars.get(name).cloned().unwrap_or(Ty::Unknown)
     }
 
-    /// Type of a function's result (`Ty::Int` for C functions other than `malloc`).
+    /// Type of a function's result (`Ty::Int` for C functions other than `malloc` and those
+    /// that give a double, see [`c_double_function`]).
     pub fn returns(&self, func: &str) -> Ty {
         match self.returns.get(func) {
             Some(t) => t.clone(),
             None if func == "malloc" => Ty::ptr_to(Ty::Unknown),
+            // Python's round() gives an int
+            None if func == "round" => Ty::Int,
+            None if c_double_function(func).is_some() => Ty::Float,
             None => Ty::Int,
         }
     }
@@ -253,6 +303,7 @@ impl Types {
             Expr::Literal(Literal::Int(_)) | Expr::Sizeof(_) => Ty::Int,
             Expr::Literal(Literal::Char(_)) => Ty::Char,
             Expr::Cast { ty, .. } => Ty::from_declared(ty),
+            Expr::At { expr, .. } => self.of(expr),
             Expr::Variable(v) => self.var(v),
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(v) => Ty::ptr_to(self.var(v)),
@@ -261,16 +312,22 @@ impl Types {
                 _ => Ty::ptr_to(Ty::Unknown),
             },
             Expr::Unary { op: Token::Star, expr } => self.of(expr).pointee(),
-            Expr::Unary { op: Token::Minus, expr } if self.of(expr) == Ty::Float => Ty::Float,
+            Expr::Unary { op: Token::Minus, expr } if self.of(expr).is_float() => self.of(expr),
             Expr::Unary { .. } => Ty::Int,
-            Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent) => {
+            Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent | Token::IntDiv) => {
                 let (l, r) = (self.of(left), self.of(right));
                 match op {
                     // the distance between two pointers, in elements
                     Token::Minus if l.is_ptr() && r.is_ptr() => Ty::Int,
                     Token::Plus | Token::Minus if l.is_ptr() => l,
                     Token::Plus if r.is_ptr() => r,
-                    _ if l == Ty::Float || r == Ty::Float => Ty::Float,
+                    // `/` divides exactly, as in Python 3: `7 / 2` is 3.5; `div` gives an int
+                    Token::Slash => match Ty::arith(&l, &r) {
+                        Ty::F32 => Ty::F32,
+                        _ => Ty::Float,
+                    },
+                    Token::IntDiv => Ty::Int,
+                    _ if l.is_float() || r.is_float() => Ty::arith(&l, &r),
                     // the distance between two characters
                     Token::Minus if l == Ty::Char && r == Ty::Char => Ty::Int,
                     // a character moved by a number: 'a' + 2 is 'c'
@@ -282,6 +339,10 @@ impl Types {
             }
             Expr::Binary { .. } | Expr::Chain { .. } => Ty::Int,
             Expr::Ternary { then, otherwise, .. } => self.of(then).join(&self.of(otherwise)),
+            // abs(), min() and max() give their arguments' type
+            Expr::Call { name, args } if super::runtime::typed_builtin(name) && !self.returns.contains_key(name) => {
+                args.iter().map(|a| self.of(a)).fold(Ty::Unknown, |all, t| if all == Ty::Unknown { t } else { Ty::arith(&all, &t) }).resolved()
+            }
             Expr::Call { name, .. } => self.returns(name),
         }
     }
@@ -341,7 +402,7 @@ impl Types {
                 self.points_to(expr, Ty::Unknown);
                 self.expr(expr);
             }
-            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => self.expr(expr),
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } => self.expr(expr),
             Expr::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);

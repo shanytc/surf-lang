@@ -189,7 +189,7 @@ pub fn run_c(name: &str, src: &str) -> Result<String, String> {
     // -fwrapv: signed overflow wraps around, like Sulfur's 32-bit x86 arithmetic
     let out = Command::new(&cc)
         .current_dir(&dir)
-        .args(["-O0", "-fwrapv", "-w", "-o", REF_EXE, "ref.c"])
+        .args(["-O0", "-fwrapv", "-w", "-o", REF_EXE, "ref.c", "-lm"])
         .output()
         .unwrap_or_else(|e| {
             panic!("cannot start C compiler `{cc}` ({e}); put gcc or clang on PATH or set SULFUR_CC")

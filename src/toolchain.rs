@@ -28,8 +28,8 @@ const MAX_LINES: usize = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Linker {
-    /// MASM32's link.exe (Microsoft LINK 5.12) with MASM32's import libraries, and one made by
-    /// MASM32's lib.exe for Windows functions (32-bit Windows)
+    /// MASM32's link.exe (Microsoft LINK 5.12) with import libraries made by MASM32's lib.exe
+    /// (32-bit Windows)
     Masm,
     /// Visual Studio's link.exe, with import libraries made by its lib.exe
     Msvc,
@@ -300,15 +300,15 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
         Linker::Masm => {
             let lib_dir = tools.lib_dir.clone().unwrap_or_else(|| masm32_dir().join("lib"));
             cmd.arg("/nologo").arg(file_name(&obj));
-            // MASM32's kernel32.lib names Windows functions the stdcall way
-            // (`_SetConsoleOutputCP@4`), but Sulfur imports them by their plain names, as C
-            // functions are: those come from an import library made here, ahead of MASM32's
+            // import libraries made here with MASM32's lib.exe, ahead of MASM32's own: its
+            // kernel32.lib names Windows functions the stdcall way (`_SetConsoleOutputCP@4`) while
+            // Sulfur imports them by their plain names, as C functions are, and its msvcrt.lib
+            // predates some functions (`_set_output_format`)
             let info = read_coff(&obj)?;
-            let windows: Vec<String> = info.imports.into_iter().filter(|f| library_for(f) != "msvcrt.lib").collect();
-            if !windows.is_empty() {
+            if !info.imports.is_empty() {
                 let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
                 let dir = unique_temp_dir("sulfur-implib")?;
-                let implibs = import_libraries(librarian, &windows, false, &dir);
+                let implibs = import_libraries(librarian, &info.imports, false, &dir);
                 temp_dir = Some(dir);
                 cmd.args(implibs?);
             }
@@ -350,7 +350,8 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
                 (Os::MacOs, _) => cmd.args(["-arch", "x86_64"]),
                 (Os::Windows, _) => return Err("the cc linker is for Linux and macOS targets".to_string()),
             };
-            cmd.arg(file_name(&obj)).arg("-o").arg(&exe);
+            // -lm: C's math functions (sqrt, ...) are in their own library on Linux
+            cmd.arg(file_name(&obj)).arg("-o").arg(&exe).arg("-lm");
         }
         Linker::Direct => return Err("nothing to link: with the direct linker FASM writes the executable itself".to_string()),
     }
