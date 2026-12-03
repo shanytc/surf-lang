@@ -1,0 +1,56 @@
+// Rust-style ranges: a..b, a..=b, .rev(), .step_by(n), chained in either order
+fn main() {
+    for i in 0..4 {
+        print("a {}\n", i);
+    }
+    for i in -2..=2 {
+        print("b {}\n", i);
+    }
+    let n = 3;
+    for i in (1..n + 2).rev() {
+        print("c {}\n", i);
+    }
+    for i in (0..10).step_by(4) {
+        print("d {}\n", i);
+    }
+    for i in (0..=10).step_by(5) {
+        print("e {}\n", i);
+    }
+    // keep every 3rd of 0..10 (0 3 6 9), then reverse: 9 6 3 0
+    for i in (0..10).step_by(3).rev() {
+        print("f {}\n", i);
+    }
+    // reverse first (9 8 ... 0), then every 4th: 9 5 1
+    for i in (0..10).rev().step_by(4) {
+        print("g {}\n", i);
+    }
+    // empty ranges don't run
+    for i in 5..5 {
+        print("never {}\n", i);
+    }
+    for i in 5..2 {
+        print("never {}\n", i);
+    }
+    for i in (5..2).rev() {
+        print("never {}\n", i);
+    }
+    // the range is worked out once, before the loop
+    let end = 3;
+    for i in 0..end {
+        end = 100;
+        print("h {}\n", i);
+    }
+    // the loop variable is the loop's own: an outer `i` is untouched, and can be in the range
+    let i = 2;
+    for i in i..i + 2 {
+        print("inner {}\n", i);
+    }
+    print("outer {}\n", i);
+    let total = 0;
+    for a in 1..=4 {
+        for b in a..=4 {
+            total += a * b;
+        }
+    }
+    print("total {}\n", total);
+}

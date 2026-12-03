@@ -1,0 +1,23 @@
+// Go-style `for`: no parentheses; `for cond`, `for` forever, three parts
+fn main() {
+    let x = 5;
+    for x > 0 {
+        print("x {}\n", x);
+        x -= 2;
+    }
+    for let i = 0; i < 3; i++ {
+        print("i {}\n", i);
+    }
+    let count = 0;
+    for {
+        count++;
+        if count >= 4 {
+            break;
+        }
+    }
+    print("count {}\n", count);
+    for (x < 3) {
+        x++;
+    }
+    print("x {}\n", x);
+}

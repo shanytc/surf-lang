@@ -1,0 +1,42 @@
+error: expected a range, found `{`
+ --> range_errors.sf:3:16
+  |
+3 |     for x in a {
+  |                ^ expected `..` or `..=`
+  |
+  = help: loop over a range: `for i in 0..n`, `for i in 0..=n` or `for i in range(n)`
+  = note: arrays don't know their length, so loop over the indexes: `for i in 0..len { ... a[i] ... }`
+
+error: `range()` takes 1 to 3 values
+ --> range_errors.sf:6:14
+  |
+6 |     for i in range() {
+  |              ^^^^^^^ wrong number of values
+  |
+  = help: `range(stop)`, `range(start, stop)` or `range(start, stop, step)`
+
+error: `range()` can't have a step of 0
+ --> range_errors.sf:8:27
+  |
+8 |     for i in range(0, 10, 0) {
+  |                           ^ this is 0
+  |
+  = help: count up with a positive step, down with a negative one
+
+error: `step_by()` needs a step of 1 or more
+  --> range_errors.sf:10:30
+   |
+10 |     for i in (0..10).step_by(0) {
+   |                              ^ this is 0
+   |
+   = help: to count down, use `.rev()`
+
+error: a range has no `.backwards()`
+  --> range_errors.sf:12:22
+   |
+12 |     for i in (0..10).backwards() {
+   |                      ^^^^^^^^^ unknown method
+   |
+   = help: ranges have `.rev()` and `.step_by(n)`
+
+error: could not compile `range_errors.sf` due to 5 previous errors

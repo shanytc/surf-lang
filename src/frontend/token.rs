@@ -30,7 +30,14 @@ pub enum Token {
     OrOr,           // ||
     Arrow,          // ->
     Sizeof,         // sizeof
-    DotDot,         // .. (ranges, not used yet)
+    DotDot,         // ..  (ranges: 0..10)
+    DotDotEq,       // ..= (inclusive ranges: 0..=10)
+    Dot,            // .   (methods on ranges: .rev())
+    PlusPlus,       // ++
+    MinusMinus,     // --
+    Colon,          // :   (after a loop label)
+    /// `'outer`: a Rust-style loop label
+    Label(String),
     /// something the lexer couldn't read (already reported as an error)
     Invalid,
     EOF,
@@ -72,7 +79,12 @@ impl Token {
             Token::Arrow => "->",
             Token::Sizeof => "sizeof",
             Token::DotDot => "..",
-            Token::Identifier(_) | Token::StringLiteral(_) | Token::NumberLiteral(_) | Token::Invalid | Token::EOF => "",
+            Token::DotDotEq => "..=",
+            Token::Dot => ".",
+            Token::PlusPlus => "++",
+            Token::MinusMinus => "--",
+            Token::Colon => ":",
+            Token::Identifier(_) | Token::StringLiteral(_) | Token::NumberLiteral(_) | Token::Label(_) | Token::Invalid | Token::EOF => "",
         }
     }
 
@@ -81,6 +93,7 @@ impl Token {
         match self {
             Token::Identifier(name) => format!("`{name}`"),
             Token::NumberLiteral(text) => format!("`{text}`"),
+            Token::Label(name) => format!("`'{name}`"),
             Token::StringLiteral(_) => "a string".to_string(),
             Token::Invalid => "an invalid character".to_string(),
             Token::EOF => "the end of the file".to_string(),

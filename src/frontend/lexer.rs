@@ -86,12 +86,18 @@ impl Lexer {
             '}' => Token::RBrace,
             ';' => Token::SemiColon,
             ',' => Token::Comma,
-            '+' => self.either('=', Token::PlusAssign, Token::Plus),
+            '+' => match self.peek() {
+                '=' => { self.next_char(); Token::PlusAssign }
+                '+' => { self.next_char(); Token::PlusPlus }
+                _ => Token::Plus,
+            },
             '-' => match self.peek() {
                 '=' => { self.next_char(); Token::MinusAssign }
                 '>' => { self.next_char(); Token::Arrow }
+                '-' => { self.next_char(); Token::MinusMinus }
                 _ => Token::Minus,
             },
+            ':' => Token::Colon,
             '*' => self.either('=', Token::StarAssign, Token::Star),
             '/' => self.either('=', Token::SlashAssign, Token::Slash),
             '%' => self.either('=', Token::PercentAssign, Token::Percent),
@@ -106,8 +112,10 @@ impl Lexer {
             }
             '.' if self.peek() == '.' => {
                 self.next_char();
-                Token::DotDot
+                self.either('=', Token::DotDotEq, Token::DotDot)
             }
+            '.' => Token::Dot,
+            '\'' => self.label(start),
             '"' => self.string(start),
             c if c.is_ascii_digit() => self.number(start),
             c if c.is_alphabetic() || c == '_' => {
@@ -130,6 +138,28 @@ impl Lexer {
                 )
             }
         }
+    }
+
+    /// `'outer` (a loop label). `'a'` would be a character, which Sulfur doesn't have yet.
+    fn label(&mut self, start: usize) -> Token {
+        while self.peek().is_alphanumeric() || self.peek() == '_' {
+            self.next_char();
+        }
+        let name: String = self.input[start + 1..self.pos].iter().collect();
+        if self.peek() == '\'' || name.is_empty() {
+            while !self.at_end() && self.peek() != '\'' && self.peek() != '\n' {
+                self.next_char();
+            }
+            if self.peek() == '\'' {
+                self.next_char();
+            }
+            return self.invalid(
+                Diagnostic::error("character literals aren't supported yet")
+                    .label(Span::new(start, self.pos), "a character")
+                    .help("use a string (\"a\") or the character's number (97 for 'a')"),
+            );
+        }
+        Token::Label(name)
     }
 
     fn invalid(&mut self, error: Diagnostic) -> Token {

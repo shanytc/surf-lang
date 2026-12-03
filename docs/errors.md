@@ -77,15 +77,16 @@ error: could not compile `count.sf` due to 4 previous errors
 |---|---|
 | Structure | code outside a function; `fn` without a name or `(`; a missing `{` after `if`, `while` or `else` (with "use `==`" when it's `if x = 5`); `else` without `if`; an unclosed `{`, `(` or `[` |
 | Semicolons | a missing `;` after `let` or `return` (other statements may leave it out) |
-| Names | variables that aren't declared, with the closest name when it looks like a typo; a variable used before its `let`, or in its own initial value; a variable declared twice in a function; a function defined twice; two parameters with one name; keywords used as names |
+| Names | variables that aren't declared, with the closest name when it looks like a typo; a variable used before its `let`, in its own initial value, or after the block (or `for` loop) it belongs to; a variable declared twice in one block; a function defined twice; two parameters with one name; keywords used as names |
+| Loops | `break`/`continue` outside a loop; a label no loop has, or a label on something that isn't a loop; assigning to a `for ... in` variable; `for x in` something that isn't a range; `range()` with no values or more than 3, or a step of 0; `.step_by(0)`; range methods other than `.rev()` and `.step_by()`; `do { }` without `while`; Python's `:` instead of braces |
 | Calls | calling a Sulfur function with the wrong number of arguments (C library functions such as `malloc` aren't checked) |
 | `print` | a format string whose `{}` (or `%d`/`%f`/`%s`) placeholders don't match the values; `print()` with nothing to print |
 | `return` | a value returned from a function without `-> type`; `return;` in a function with one |
-| Assignments | assigning to something that isn't a variable, `*pointer` or `a[i]`; `&` of a value; an expression whose value isn't used (`x + 1;`) |
+| Assignments | assigning to something that isn't a variable, `*pointer` or `a[i]`; `&` of a value; an expression whose value isn't used (`x + 1;`); `++`/`--` inside an expression; `*p++`, which C reads as moving `p` (write `(*p)++` or `p++`) |
 | Numbers | ints too big for 32 bits; `0x1F`, `1.2.3`, `12px` |
 | Text | characters Sulfur doesn't use (`@`, `$`, ...); a string without its closing `"` |
 | Constants | `let x = 10 / 0;` |
-| Not supported yet | `for`, `break`, `continue`, `!`, and arithmetic on floats, each with what to use instead |
+| Not supported yet | `!`, character literals (`'a'`) and arithmetic on floats, each with what to use instead |
 | Programs | no `fn main` when building a program (`--emit asm` and `--emit obj` don't need one) |
 
 A missing `}` is reported at the `{` that's left open. If a `}` earlier in the function is

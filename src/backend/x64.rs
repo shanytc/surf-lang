@@ -104,6 +104,7 @@ pub fn generate(
         labels: 0,
         out: String::new(),
         depth: 0,
+        loops: Vec::new(),
     };
     for n in nodes {
         if let IRNode::Function { name, params, return_type, body } = n {
@@ -139,6 +140,8 @@ struct CodeGen<'a> {
     out: String,
     /// 8-byte values pushed since the frame was set up (the frame itself is 16-byte aligned)
     depth: usize,
+    /// the loops around the current statement, innermost last: (`continue` label, `break` label)
+    loops: Vec<(String, String)>,
 }
 
 impl CodeGen<'_> {
@@ -306,19 +309,40 @@ impl CodeGen<'_> {
                 self.place_label(&end_label);
             }
 
-            IRNode::While { cond, body } => {
-                let start_label = self.new_label();
-                let exit_label = self.new_label();
-                self.place_label(&start_label);
-                self.expr(cond, frame);
-                self.emit("cmp rax, 0");
-                self.emit(&format!("je {exit_label}"));
-                // `tail` is the function's return label: a `return` in the body leaves the function
+            IRNode::Loop { cond, body, step } => {
+                let top = self.new_label();
+                let next = self.new_label();
+                let exit = self.new_label();
+                self.place_label(&top);
+                if let Some(cond) = cond {
+                    self.expr(cond, frame);
+                    self.emit("cmp rax, 0");
+                    self.emit(&format!("je {exit}"));
+                }
+                // `continue` goes to `next`, `break` to `exit`; `tail` is the function's return
+                // label (a `return` in the body leaves the function). The step can `break` too
+                // (`do ... while` tests its condition there).
+                self.loops.push((next.clone(), exit.clone()));
                 for inner in body {
                     self.stmt(inner, frame, tail);
                 }
-                self.emit(&format!("jmp {start_label}"));
-                self.place_label(&exit_label);
+                self.place_label(&next);
+                for inner in step {
+                    self.stmt(inner, frame, tail);
+                }
+                self.loops.pop();
+                self.emit(&format!("jmp {top}"));
+                self.place_label(&exit);
+            }
+
+            IRNode::Break(depth) => {
+                let exit = self.loops[self.loops.len() - 1 - depth].1.clone();
+                self.emit(&format!("jmp {exit}"));
+            }
+
+            IRNode::Continue(depth) => {
+                let next = self.loops[self.loops.len() - 1 - depth].0.clone();
+                self.emit(&format!("jmp {next}"));
             }
 
             // (re)initialise locals every time the `let` executes

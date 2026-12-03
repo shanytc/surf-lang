@@ -253,9 +253,11 @@ impl Types {
                     self.stmt(func, s);
                 }
             }
-            IRNode::While { cond, body } => {
-                self.expr(cond);
-                for s in body {
+            IRNode::Loop { cond, body, step } => {
+                if let Some(cond) = cond {
+                    self.expr(cond);
+                }
+                for s in body.iter().chain(step) {
                     self.stmt(func, s);
                 }
             }
@@ -265,7 +267,7 @@ impl Types {
                 let t = self.of(e);
                 self.set_return(func, t);
             }
-            IRNode::Return(None) | IRNode::Function { .. } => {}
+            IRNode::Return(None) | IRNode::Function { .. } | IRNode::Break(_) | IRNode::Continue(_) => {}
         }
     }
 }

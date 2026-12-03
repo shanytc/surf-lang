@@ -1,0 +1,37 @@
+error: `break` outside of a loop
+ --> loop_errors.sf:2:5
+  |
+2 |     break;
+  |     ^^^^^ can't `break` here
+
+error: `continue` outside of a loop
+ --> loop_errors.sf:6:5
+  |
+6 |     continue;
+  |     ^^^^^^^^ can't `continue` here
+
+error: no loop labelled `'inner` around this `break`
+ --> loop_errors.sf:8:15
+  |
+8 |         break 'inner;
+  |               ^^^^^^ unknown label
+  |
+  = help: label the loop to break: `'inner: for ... { ... }`
+
+error: the label `'nowhere` isn't on a loop
+  --> loop_errors.sf:10:5
+   |
+10 |     'nowhere: print("hi\n");
+   |     ^^^^^^^^ label
+   |
+   = help: a label names a loop for `break` and `continue`: `'nowhere: for i in 0..n { ... break 'nowhere; ... }`
+
+error: expected `while` after the `do` block, found `}`
+  --> loop_errors.sf:14:1
+   |
+14 | }
+   | ^ expected `while`
+   |
+   = help: a `do` loop ends with its condition: `do { ... } while (x < 10);`
+
+error: could not compile `loop_errors.sf` due to 5 previous errors

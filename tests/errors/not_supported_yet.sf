@@ -1,12 +1,7 @@
 fn main() {
     let done = 0;
-    for i in 0..10 {
-        print(i);
-    }
-    while (1) {
-        break;
-    }
     if (!done) {
         print("not done\n");
     }
+    let letter = 'a';
 }

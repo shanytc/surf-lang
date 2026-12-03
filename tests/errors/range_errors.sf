@@ -1,0 +1,14 @@
+fn main() {
+    let a = malloc(4 * 4);
+    for x in a {
+        print(x);
+    }
+    for i in range() {
+    }
+    for i in range(0, 10, 0) {
+    }
+    for i in (0..10).step_by(0) {
+    }
+    for i in (0..10).backwards() {
+    }
+}

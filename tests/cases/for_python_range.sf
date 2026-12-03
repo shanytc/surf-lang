@@ -1,0 +1,44 @@
+// Python-style range(): 1, 2 or 3 values, negative steps, steps known only at run time
+fn main() {
+    for i in range(3) {
+        print("a {}\n", i);
+    }
+    for i in range(2, 5) {
+        print("b {}\n", i);
+    }
+    for i in range(0, 10, 3) {
+        print("c {}\n", i);
+    }
+    for i in range(10, 0, -4) {
+        print("d {}\n", i);
+    }
+    for i in reversed(range(4)) {
+        print("e {}\n", i);
+    }
+    for i in reversed(range(1, 10, 4)) {
+        print("f {}\n", i);
+    }
+    let up = 2, down = -2;
+    for i in range(0, 5, up) {
+        print("g {}\n", i);
+    }
+    for i in range(5, 0, down) {
+        print("h {}\n", i);
+    }
+    // a step pointing away from the end, or 0 at run time, makes no rounds
+    let zero = 0;
+    for i in range(0, 5, down) {
+        print("never {}\n", i);
+    }
+    for i in range(0, 5, zero) {
+        print("never {}\n", i);
+    }
+    for i in range(3, 3) {
+        print("never {}\n", i);
+    }
+    let sum = 0;
+    for i in range(1, 101) {
+        sum += i;
+    }
+    print("sum {}\n", sum);
+}

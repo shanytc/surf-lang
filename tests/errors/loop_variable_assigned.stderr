@@ -1,0 +1,11 @@
+error: can't assign to `i`, the variable of a `for ... in` loop
+ --> loop_variable_assigned.sf:3:9
+  |
+2 |     for i in 0..10 {
+  |         - the loop sets it each time round
+3 |         i += 1;
+  |         ^^^^ assigned here
+  |
+  = help: to change `i` yourself, use a C-style loop: `for (let i = 0; i < n; i++) { ... }`
+
+error: could not compile `loop_variable_assigned.sf` due to 1 previous error

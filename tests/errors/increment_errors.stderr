@@ -1,0 +1,26 @@
+error: `*p++` is ambiguous
+ --> increment_errors.sf:3:5
+  |
+3 |     *p++;
+  |     ^^^^ change the value, or move the pointer?
+  |
+  = help: write `(*p)++` to change the value it points to, or `p++` to move the pointer
+
+error: expected `;`, found `++`
+ --> increment_errors.sf:5:14
+  |
+5 |     let y = x++ + 1;
+  |              ^ add `;` here
+  |              -- unexpected here
+  |
+  = help: `++` and `--` are statements of their own (`i++;`); inside an expression write `i + 1`
+
+error: can't assign to this expression
+ --> increment_errors.sf:6:5
+  |
+6 |     5++;
+  |     ^ not a variable or a place in memory
+  |
+  = help: assign to a variable (`x = ...`), through a pointer (`*p = ...`) or to an element (`a[i] = ...`)
+
+error: could not compile `increment_errors.sf` due to 3 previous errors

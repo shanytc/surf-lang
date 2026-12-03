@@ -1,0 +1,32 @@
+// each block has its own variables: inner ones can reuse (shadow) outer names
+fn main() {
+    let x = 1;
+    if (x == 1) {
+        let x = x + 10;
+        print("inner {}\n", x);
+        if (true) {
+            let x = x * 2;
+            print("innermost {}\n", x);
+        }
+        print("inner again {}\n", x);
+    }
+    print("outer {}\n", x);
+    for i in 0..2 {
+        let y = i * 5;
+        print("y {}\n", y);
+    }
+    for i in 10..12 {
+        let y = i;
+        print("y {}\n", y);
+    }
+    let i = 7;
+    for (let i = 0; i < 2; i++) {
+        print("c-style {}\n", i);
+    }
+    print("i {}\n", i);
+    while (i < 9) {
+        let step = 1;
+        i += step;
+    }
+    print("i {}\n", i);
+}

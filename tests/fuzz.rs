@@ -8,7 +8,11 @@
 //! - leaf helpers: loops, locals and early `return`s, or bounded recursion
 //! - mid helpers that may call the leaf helpers (call depth is capped so programs stay fast)
 //! - `main` with int variables, an optional heap array (`arr[i]` and `*(arr + i)`), nested
-//!   `if`/`while`, assignments, compound assignments, array stores and `print`s
+//!   `if`s and loops, assignments, compound assignments, `++`/`--`, array stores and `print`s
+//! - loops in every style Sulfur accepts: C `for (;;)`, Rust `a..b`/`a..=b`/`.rev()`/
+//!   `.step_by()`, Python `range()`/`reversed()`, `while`, Go `for cond`, `loop`, `do ... while`;
+//!   `break`/`continue`, sometimes to an outer labelled loop (`'L3:` or `L3:`; `goto` in C)
+//! - block-local `let`s, some hiding an outer variable of the same name
 //!
 //! Helpers have no side effects, so C's unspecified argument order and its short-circuiting
 //! `&&`/`||` can't change the output. Expressions are fully parenthesised (precedence is
@@ -146,15 +150,41 @@ struct Func {
 struct Scope {
     /// assignable int variables
     vars: Vec<String>,
+    /// variables that can be read but not assigned (loop variables and counters)
+    reads: Vec<String>,
+    /// variables declared in the current block (a block can't declare a name twice)
+    declared_here: Vec<String>,
     /// loop counters `i0..` used so far; declared up front
     counters: usize,
     /// helpers are pure (no print, no array) and may `return` early
     helper: bool,
     opts: Opts,
+    /// the loops around the current statement, innermost last
+    loops: Vec<LoopCtx>,
+}
+
+impl Scope {
+    fn new(vars: Vec<String>, helper: bool, opts: Opts) -> Scope {
+        Scope { vars, reads: Vec::new(), declared_here: Vec::new(), counters: 0, helper, opts, loops: Vec::new() }
+    }
+
+    /// Everything an expression may read.
+    fn readable(&self) -> Vec<String> {
+        self.vars.iter().chain(&self.reads).cloned().collect()
+    }
+}
+
+struct LoopCtx {
+    /// `L<id>`: Sulfur's label, and the prefix of C's `goto` targets `L<id>_next`/`L<id>_end`
+    label: Option<String>,
+    /// `continue` is safe: the loop's step isn't in its body (`for` loops)
+    continue_ok: bool,
 }
 
 struct Generator {
     rng: Rng,
+    /// numbers loops and block-local variables, so their names are unique in the program
+    ids: usize,
     /// functions the code being generated may call
     callable: Vec<Func>,
     sulfur: String,
@@ -163,7 +193,7 @@ struct Generator {
 
 impl Generator {
     fn new(seed: u64) -> Self {
-        Generator { rng: Rng(seed), callable: Vec::new(), sulfur: String::new(), c: String::new() }
+        Generator { rng: Rng(seed), ids: 0, callable: Vec::new(), sulfur: String::new(), c: String::new() }
     }
 
     fn program(mut self) -> Program {
@@ -207,7 +237,7 @@ impl Generator {
 
         let mut vars = params.clone();
         vars.extend(decls.iter().map(|(name, _)| name.clone()));
-        let mut scope = Scope { vars, counters: 0, helper: true, opts };
+        let mut scope = Scope::new(vars, true, opts);
         let mut body = Body::default();
         let count = 1 + self.rng.below(5);
         self.block(&mut scope, &mut body, 1, 2, count);
@@ -262,7 +292,7 @@ impl Generator {
 
         let array = self.rng.chance(60);
         let opts = Opts { calls: true, division: true, array };
-        let mut scope = Scope { vars, counters: 0, helper: false, opts };
+        let mut scope = Scope::new(vars, false, opts);
         let mut body = Body::default();
         if array {
             for i in 0..ARRAY_LEN {
@@ -305,20 +335,43 @@ impl Generator {
     }
 
     fn block(&mut self, scope: &mut Scope, out: &mut Body, indent: usize, depth: u32, count: u64) {
+        // variables declared in the block end with it
+        let (vars, declared) = (scope.vars.len(), std::mem::take(&mut scope.declared_here));
         for _ in 0..count {
             self.statement(scope, out, indent, depth);
         }
+        scope.vars.truncate(vars);
+        scope.declared_here = declared;
     }
 
     fn statement(&mut self, scope: &mut Scope, out: &mut Body, indent: usize, depth: u32) {
         let opts = scope.opts;
+        let reads = scope.readable();
         match self.rng.below(100) {
+            44..=49 if !scope.loops.is_empty() => self.break_or_continue(scope, out, indent),
+            50..=53 if indent > 1 => {
+                // a block-local variable, sometimes hiding an outer one with the same name; its
+                // initial value doesn't read that name (C would read the new, uninitialised one)
+                let hide = self.rng.chance(50) && !scope.vars.is_empty();
+                let mut name = if hide { self.rng.pick(&scope.vars).clone() } else { String::new() };
+                if name.is_empty() || scope.declared_here.contains(&name) {
+                    self.ids += 1;
+                    name = format!("w{}", self.ids);
+                }
+                let others: Vec<String> = reads.iter().filter(|v| **v != name).cloned().collect();
+                let init = self.expr(&others, 2, opts);
+                out.line(indent, &format!("let {name} = {init};"), &format!("int {name} = {init};"));
+                scope.declared_here.push(name.clone());
+                if !scope.vars.contains(&name) {
+                    scope.vars.push(name);
+                }
+            }
             0..=27 if !scope.helper => {
-                let e = self.root_expr(&scope.vars, 3, opts);
+                let e = self.root_expr(&reads, 3, opts);
                 out.line(indent, &format!("print(\"%d\\n\", {e});"), &format!("printf(\"%d\\n\", {e});"));
             }
             28..=35 if !scope.helper => {
-                let (a, b) = (self.root_expr(&scope.vars, 2, opts), self.expr(&scope.vars, 2, opts));
+                let (a, b) = (self.root_expr(&reads, 2, opts), self.expr(&reads, 2, opts));
                 out.line(
                     indent,
                     &format!("print(\"%d %d\\n\", {a}, {b});"),
@@ -329,8 +382,8 @@ impl Generator {
                 // the value is computed first and held in EDX while the address is computed,
                 // so the index must not divide or call (known bug: tests/cases/xfail_store_index_call)
                 let index_opts = Opts { calls: false, division: false, array: true };
-                let index = format!("({} & {})", self.expr(&scope.vars, 2, index_opts), ARRAY_LEN - 1);
-                let value = self.expr(&scope.vars, 3, opts);
+                let index = format!("({} & {})", self.expr(&reads, 2, index_opts), ARRAY_LEN - 1);
+                let value = self.expr(&reads, 3, opts);
                 let s = if self.rng.chance(50) {
                     format!("arr[{index}] = {value};")
                 } else {
@@ -339,7 +392,7 @@ impl Generator {
                 out.line(indent, &s, &s);
             }
             70..=78 if depth > 0 => {
-                let cond = self.expr(&scope.vars, 2, opts);
+                let cond = self.expr(&reads, 2, opts);
                 let s = format!("if ({cond}) {{");
                 out.line(indent, &s, &s);
                 let n = 1 + self.rng.below(3);
@@ -351,46 +404,182 @@ impl Generator {
                 }
                 out.line(indent, "}", "}");
             }
-            79..=88 if depth > 0 => {
-                // bounded loop with its own counter; the body never assigns the counter
-                let i = format!("i{}", scope.counters);
-                scope.counters += 1;
-                let times = 1 + self.rng.below(4);
-                let init = format!("{i} = 0;");
-                out.line(indent, &init, &init);
-                let head = format!("while ({i} < {times}) {{");
-                out.line(indent, &head, &head);
-                let n = 1 + self.rng.below(3);
-                self.block(scope, out, indent + 1, depth - 1, n);
-                let step = format!("{i} += 1;");
-                out.line(indent + 1, &step, &step);
-                out.line(indent, "}", "}");
-            }
+            79..=88 if depth > 0 => self.loop_statement(scope, out, indent, depth),
             89..=99 if scope.helper => {
                 // early return, possibly from inside a loop
-                let cond = self.expr(&scope.vars, 2, opts);
-                let value = self.expr(&scope.vars, 2, opts);
+                let cond = self.expr(&reads, 2, opts);
+                let value = self.expr(&reads, 2, opts);
                 let head = format!("if ({cond}) {{");
                 out.line(indent, &head, &head);
                 let ret = format!("return {value};");
                 out.line(indent + 1, &ret, &ret);
                 out.line(indent, "}", "}");
             }
-            60..=69 => {
+            60..=62 => {
+                let v = self.rng.pick(&scope.vars).clone();
+                let s = match self.rng.below(4) {
+                    0 => format!("{v}++;"),
+                    1 => format!("{v}--;"),
+                    2 => format!("++{v};"),
+                    _ => format!("--{v};"),
+                };
+                out.line(indent, &s, &s);
+            }
+            63..=69 => {
                 let v = self.rng.pick(&scope.vars).clone();
                 let op = *self.rng.pick(&["+=", "-=", "*=", "/=", "%="]);
-                let e = self.expr(&scope.vars, 2, opts);
+                let e = self.expr(&reads, 2, opts);
                 let rhs = if op == "/=" || op == "%=" { safe_divisor(&e) } else { e };
                 let s = format!("{v} {op} {rhs};");
                 out.line(indent, &s, &s);
             }
             _ => {
                 let v = self.rng.pick(&scope.vars).clone();
-                let e = self.expr(&scope.vars, 3, opts);
+                let e = self.expr(&reads, 3, opts);
                 let s = format!("{v} = {e};");
                 out.line(indent, &s, &s);
             }
         }
+    }
+
+    /// A loop in one of Sulfur's styles, with the same loop in C. It runs a bounded number of
+    /// times: the body never assigns the loop variable or counter.
+    fn loop_statement(&mut self, scope: &mut Scope, out: &mut Body, indent: usize, depth: u32) {
+        self.ids += 1;
+        let id = self.ids;
+        let label = self.rng.chance(50).then(|| format!("L{id}"));
+        let prefix = match &label {
+            Some(l) if self.rng.chance(50) => format!("'{l}: "),
+            Some(l) => format!("{l}: "),
+            None => String::new(),
+        };
+        let reads = scope.readable();
+        let opts = Opts { calls: false, division: false, array: false };
+
+        let form = self.rng.below(12);
+        if form < 8 {
+            // a `for` loop over a range; C works the bounds out first, as Sulfur does
+            let k = format!("k{id}");
+            let (lo, hi) = if self.rng.chance(50) {
+                let lo = self.rng.range(-3, 3);
+                (lo.to_string(), (lo + self.rng.range(0, 4)).to_string())
+            } else {
+                (format!("(({} & 3) - 2)", self.expr(&reads, 1, opts)), format!("(({} & 7) - 2)", self.expr(&reads, 1, opts)))
+            };
+            let s = 1 + self.rng.below(3);
+            let up = format!("for (int {k} = lo{id}; {k} < hi{id}; {k}++) {{");
+            let down = format!("for (int {k} = hi{id} - 1; {k} >= lo{id}; {k}--) {{");
+            let (sulfur, c) = match form {
+                0 => (format!("for (let {k} = lo{id}; {k} < hi{id}; {k}++) {{"), up.clone()),
+                1 => (format!("for {k} in {lo}..{hi} {{"), up.clone()),
+                2 => (format!("for {k} in {lo}..={hi} {{"), format!("for (int {k} = lo{id}; {k} <= hi{id}; {k}++) {{")),
+                3 => (format!("for {k} in ({lo}..{hi}).rev() {{"), down.clone()),
+                4 => (format!("for {k} in range({lo}, {hi}) {{"), up.clone()),
+                5 => (format!("for {k} in range({hi}, {lo}, -{s}) {{"), format!("for (int {k} = hi{id}; {k} > lo{id}; {k} -= {s}) {{")),
+                6 => (format!("for {k} in ({lo}..{hi}).step_by({s}) {{"), format!("for (int {k} = lo{id}; {k} < hi{id}; {k} += {s}) {{")),
+                _ => (format!("for {k} in reversed(range({lo}, {hi})) {{"), down.clone()),
+            };
+            if form == 0 {
+                // a C-style loop reads its bounds every round in both languages: keep them in variables
+                let decl = format!("let lo{id} = {lo};");
+                out.line(indent, &decl, &format!("int lo{id} = {lo};"));
+                let decl = format!("let hi{id} = {hi};");
+                out.line(indent, &decl, &format!("int hi{id} = {hi};"));
+                out.line(indent, "", "{");
+            } else {
+                out.line(indent, "", "{");
+                out.line(indent, "", &format!("int lo{id} = {lo}, hi{id} = {hi};"));
+            }
+            out.line(indent, &format!("{prefix}{sulfur}"), &c);
+            scope.reads.push(k);
+            self.loop_body(scope, out, indent, depth, label.clone(), true);
+            scope.reads.pop();
+            out.line(indent, "}", "}");
+            out.line(indent, "", "}");
+        } else {
+            // a counted loop whose counter is stepped in the body: `continue` would skip the step
+            let i = format!("i{}", scope.counters);
+            scope.counters += 1;
+            let times = 1 + self.rng.below(4);
+            let init = format!("{i} = 0;");
+            out.line(indent, &init, &init);
+            let step = if self.rng.chance(50) { format!("{i}++;") } else { format!("{i} += 1;") };
+            scope.reads.push(i.clone());
+            match form {
+                8 => {
+                    let head = format!("while ({i} < {times}) {{");
+                    out.line(indent, &format!("{prefix}{head}"), &head);
+                    self.loop_body(scope, out, indent, depth, label.clone(), false);
+                    out.line(indent + 1, &step, &step);
+                    out.line(indent, "}", "}");
+                }
+                9 => {
+                    out.line(indent, &format!("{prefix}for {i} < {times} {{"), &format!("while ({i} < {times}) {{"));
+                    self.loop_body(scope, out, indent, depth, label.clone(), false);
+                    out.line(indent + 1, &step, &step);
+                    out.line(indent, "}", "}");
+                }
+                10 => {
+                    out.line(indent, &format!("{prefix}loop {{"), "for (;;) {");
+                    out.line(indent + 1, &format!("if ({i} >= {times}) {{ break; }}"), &format!("if ({i} >= {times}) break;"));
+                    self.loop_body(scope, out, indent, depth, label.clone(), false);
+                    out.line(indent + 1, &step, &step);
+                    out.line(indent, "}", "}");
+                }
+                _ => {
+                    out.line(indent, &format!("{prefix}do {{"), "do {");
+                    self.loop_body(scope, out, indent, depth, label.clone(), false);
+                    out.line(indent + 1, &step, &step);
+                    let tail = format!("}} while ({i} < {times});");
+                    out.line(indent, &tail, &tail);
+                }
+            }
+            scope.reads.pop();
+        }
+        if let Some(l) = &label {
+            out.line(indent, "", &format!("{l}_end:;"));
+        }
+    }
+
+    /// A loop's body; C gets the target of `continue L<id>` at its end.
+    fn loop_body(&mut self, scope: &mut Scope, out: &mut Body, indent: usize, depth: u32, label: Option<String>, continue_ok: bool) {
+        scope.loops.push(LoopCtx { label: label.clone(), continue_ok });
+        let n = 1 + self.rng.below(3);
+        self.block(scope, out, indent + 1, depth - 1, n);
+        // nested loops, so `break`/`continue` can target an outer, labelled one
+        if depth >= 2 && self.rng.chance(40) {
+            self.loop_statement(scope, out, indent + 1, depth - 1);
+        }
+        if self.rng.chance(40) {
+            self.break_or_continue(scope, out, indent + 1);
+        }
+        scope.loops.pop();
+        if let (Some(l), true) = (&label, continue_ok) {
+            out.line(indent + 1, "", &format!("{l}_next:;"));
+        }
+    }
+
+    /// `if (cond) { break; }` or `continue`, for the innermost loop or a labelled outer one.
+    fn break_or_continue(&mut self, scope: &mut Scope, out: &mut Body, indent: usize) {
+        let reads = scope.readable();
+        let cond = self.expr(&reads, 2, Opts { calls: false, division: false, array: false });
+        let labelled: Vec<usize> = (0..scope.loops.len()).filter(|&i| scope.loops[i].label.is_some()).collect();
+        let innermost = scope.loops.len() - 1;
+        let target = if !labelled.is_empty() && self.rng.chance(60) { *self.rng.pick(&labelled) } else { innermost };
+        let is_continue = scope.loops[target].continue_ok && self.rng.chance(40);
+        let word = if is_continue { "continue" } else { "break" };
+        let (sulfur, c) = match &scope.loops[target].label {
+            Some(l) if target != innermost || self.rng.chance(50) => {
+                let quote = if self.rng.chance(50) { "'" } else { "" };
+                let c = if target == innermost { format!("{word};") } else { format!("goto {l}_{};", if is_continue { "next" } else { "end" }) };
+                (format!("{word} {quote}{l};"), c)
+            }
+            _ => (format!("{word};"), format!("{word};")),
+        };
+        let head = format!("if ({cond}) {{");
+        out.line(indent, &head, &head);
+        out.line(indent + 1, &sulfur, &c);
+        out.line(indent, "}", "}");
     }
 
     /// An expression with at least one operator at the top (worth printing).

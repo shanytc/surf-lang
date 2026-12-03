@@ -1,0 +1,37 @@
+// C-style `for`: every part optional, ++/--, compound and comma steps
+fn main() {
+    for (let i = 0; i < 4; i++) {
+        print("up {}\n", i);
+    }
+    for (let i = 3; i >= 0; i--) {
+        print("down {}\n", i);
+    }
+    for (let i = 1; i <= 100; i *= 3) {
+        print("times3 {}\n", i);
+    }
+    let a = 0, b = 10;
+    for (a = 0; a < b; a++, b--) {
+        print("ab {} {}\n", a, b);
+    }
+    let n = 0;
+    for (;;) {
+        n += 1;
+        if (n == 5) {
+            break;
+        }
+    }
+    print("n {}\n", n);
+    let k = 0;
+    for (; k < 3;) {
+        k++;
+    }
+    print("k {}\n", k);
+    for (let i = 0; i < 3; ++i) {
+        for (let j = 0; j < 3; j++) {
+            if (j == i) {
+                continue;
+            }
+            print("pair {} {}\n", i, j);
+        }
+    }
+}

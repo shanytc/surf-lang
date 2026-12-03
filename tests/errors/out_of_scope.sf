@@ -1,0 +1,9 @@
+fn main() {
+    if (1) {
+        let inside = 1;
+    }
+    print(inside);
+    for i in 0..3 {
+    }
+    print(i);
+}

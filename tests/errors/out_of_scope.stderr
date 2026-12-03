@@ -1,0 +1,23 @@
+error: cannot find variable `inside` in this scope
+ --> out_of_scope.sf:5:11
+  |
+3 |         let inside = 1;
+  |             ------ `inside` is declared here, but only exists until the end of its block
+...
+5 |     print(inside);
+  |           ^^^^^^ not found in this scope
+  |
+  = help: to use `inside` after the block, declare it before the block
+
+error: cannot find variable `i` in this scope
+ --> out_of_scope.sf:8:11
+  |
+6 |     for i in 0..3 {
+  |         - `i` belongs to this loop, and ends with it
+...
+8 |     print(i);
+  |           ^ not found in this scope
+  |
+  = help: to keep a value after the loop, declare a variable before the loop and assign `i` to it
+
+error: could not compile `out_of_scope.sf` due to 2 previous errors

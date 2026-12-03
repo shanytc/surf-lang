@@ -1,7 +1,11 @@
-//! Parser: tokens -> IR, checking names, calls and `print` formats on the way.
+//! Parser: tokens -> IR, checking names, scopes, calls and `print` formats on the way.
 //!
 //! Every problem becomes a [`Diagnostic`] pointing at the source. After an error the parser skips
 //! to the next statement (or function) and carries on, so one run reports every mistake it can.
+//!
+//! Loops are written the way C, Go, Rust or Python write them (`for (;;)`, `for x > 0 {}`,
+//! `for i in 0..n`, `for i in range(n)`, `loop`, `do ... while`, ...); they all become one IR
+//! [`IRNode::Loop`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,11 +20,13 @@ use super::{
 
 type PResult<T> = Result<T, Diagnostic>;
 
-/// Words that start definitions and statements; they can't name variables or functions.
-const KEYWORDS: &[&str] = &["fn", "let", "if", "else", "while", "return", "print"];
+/// Reserved words; they can't name variables or functions.
+const KEYWORDS: &[&str] = &[
+    "fn", "let", "if", "else", "while", "for", "in", "loop", "do", "break", "continue", "return", "print", "true", "false",
+];
 
 /// Where statements start: after an error the parser skips ahead to one of these.
-const STATEMENT_STARTS: &[&str] = &["fn", "let", "if", "while", "return", "print"];
+const STATEMENT_STARTS: &[&str] = &["fn", "let", "if", "while", "for", "loop", "do", "break", "continue", "return", "print"];
 
 /// A call, kept until every function is known so its argument count can be checked.
 #[derive(Debug, Clone)]
@@ -28,6 +34,46 @@ struct CallSite {
     name: String,
     args: usize,
     span: Span,
+}
+
+/// A variable in scope: its IR name and where it was declared.
+#[derive(Debug, Clone)]
+struct Var {
+    ir: String,
+    span: Span,
+}
+
+/// A `{ ... }` block (or a function's top level, or a `for` header): the variables declared in it.
+#[derive(Debug, Clone, Default)]
+struct Scope {
+    vars: HashMap<String, Var>,
+    /// indexes into `Parser::decls`
+    decls: Vec<usize>,
+}
+
+/// A declaration in the current function, kept to explain uses that can't see it.
+#[derive(Debug, Clone)]
+struct Decl {
+    name: String,
+    span: Span,
+    /// where its block ends (`usize::MAX` while the block is open)
+    scope_end: usize,
+    /// declared by a `for` loop's header: it ends with the loop
+    for_loop: bool,
+    /// declared by a statement that had an error: uses of it aren't reported again
+    poisoned: bool,
+}
+
+/// What a `for ... in` loop goes over.
+enum Iterable {
+    /// `a..b` or `a..=b`
+    Range { start: Expr, end: Expr, inclusive: bool },
+    /// Python's `range(stop)`, `range(start, stop)` and `range(start, stop, step)`
+    PyRange { start: Expr, stop: Expr, step: Option<(Expr, Span)> },
+    /// `.rev()` or `reversed(...)`
+    Rev(Box<Iterable>),
+    /// `.step_by(n)`
+    StepBy(Box<Iterable>, Expr, Span),
 }
 
 #[derive(Debug, Clone)]
@@ -45,10 +91,22 @@ pub struct Parser {
     current_func: Option<String>, // the current function being parsed
     /// the return type of the current function
     return_type: Type,
-    /// every variable (by scoped name) and where it was declared
-    declared_at: HashMap<String, Span>,
-    /// each function's variables as written, and where: for "a variable with a similar name exists"
-    locals: HashMap<String, Vec<(String, Span)>>,
+    /// the scopes open at this point of the current function, innermost last
+    scopes: Vec<Scope>,
+    /// every declaration in the current function
+    decls: Vec<Decl>,
+    /// each function's declarations, once it's parsed
+    func_decls: HashMap<String, Vec<Decl>>,
+    /// how many variables of the current function have each name (to give each its own IR name)
+    name_counts: HashMap<String, usize>,
+    /// hidden variables made for `for ... in` loops in the current function
+    hidden_count: usize,
+    /// `for ... in` loop variables (by IR name): their name as written and where; they can't be assigned
+    loop_vars: HashMap<String, (String, Span)>,
+    /// the loops around the current statement, innermost last, with their labels
+    loops: Vec<Option<String>>,
+    /// set while a `for` header's `let` is parsed
+    in_for_header: bool,
     /// uses of names that weren't declared (yet): (function, name, where), checked at the end
     undeclared: Vec<(String, String, Span)>,
     calls: Vec<CallSite>,
@@ -76,8 +134,14 @@ impl Parser {
             function_spans: HashMap::new(),
             current_func: None,
             return_type: Type::Void,
-            declared_at: HashMap::new(),
-            locals: HashMap::new(),
+            scopes: Vec::new(),
+            decls: Vec::new(),
+            func_decls: HashMap::new(),
+            name_counts: HashMap::new(),
+            hidden_count: 0,
+            loop_vars: HashMap::new(),
+            loops: Vec::new(),
+            in_for_header: false,
             undeclared: Vec::new(),
             calls: Vec::new(),
             floats: Vec::new(),
@@ -93,6 +157,10 @@ impl Parser {
         let mut nodes = Vec::new();
         while self.cur_token != Token::EOF {
             let function = if self.at_keyword("fn") { self.parse_function() } else { Err(self.top_level_error()) };
+            if let Some(func) = self.current_func.take() {
+                let decls = std::mem::take(&mut self.decls);
+                self.func_decls.entry(func).or_default().extend(decls);
+            }
             match function {
                 Ok(function) => nodes.push(function),
                 Err(error) => {
@@ -151,7 +219,13 @@ impl Parser {
             Token::Identifier(id) if KEYWORDS.contains(&id.as_str()) => format!("keyword `{id}`"),
             other => other.describe(),
         };
-        Diagnostic::error(format!("expected {expected}, found {found}")).label(self.cur_span, label)
+        let error = Diagnostic::error(format!("expected {expected}, found {found}")).label(self.cur_span, label);
+        match self.cur_token {
+            Token::PlusPlus | Token::MinusMinus => {
+                error.help("`++` and `--` are statements of their own (`i++;`); inside an expression write `i + 1`")
+            }
+            _ => error,
+        }
     }
 
     /// A missing `;` (or `,`): pointed at right after the previous token, where it goes.
@@ -161,7 +235,13 @@ impl Parser {
         }
         let here = if expected == "`;`" { "add `;` here".to_string() } else { format!("expected {expected}") };
         let error = Diagnostic::error(format!("expected {expected}, found {}", self.cur_token.describe())).label(Span::at(self.prev_end), here);
-        if self.cur_token == Token::EOF { error } else { error.secondary(self.cur_span, "unexpected here") }
+        match self.cur_token {
+            Token::EOF => error,
+            Token::PlusPlus | Token::MinusMinus => error
+                .secondary(self.cur_span, "unexpected here")
+                .help("`++` and `--` are statements of their own (`i++;`); inside an expression write `i + 1`"),
+            _ => error.secondary(self.cur_span, "unexpected here"),
+        }
     }
 
     fn expect(&mut self, token: Token, expected: &str) -> PResult<Span> {
@@ -241,6 +321,7 @@ impl Parser {
                 }
                 Token::RBrace if depth == 0 => return,
                 Token::Identifier(id) if depth == 0 && STATEMENT_STARTS.contains(&id.as_str()) => return,
+                Token::Label(_) if depth == 0 => return,
                 Token::LBrace => depth += 1,
                 Token::RBrace => {
                     depth -= 1;
@@ -294,60 +375,112 @@ impl Parser {
         }
     }
 
-    // ---------------------------------------------------------------- names
+    // ---------------------------------------------------------------- scopes and names
 
-    /// The IR name of a variable of the current function: `x` in `main` is `main_x_var`.
-    fn scoped(&self, base: &str) -> String {
-        match self.current_func {
-            Some(ref func_name) => format!("{}_{}{}", func_name, base, VAR_NAME_EXTENSION),
-            None => format!("{}{}", base, VAR_NAME_EXTENSION),
+    fn push_scope(&mut self) {
+        self.scopes.push(Scope::default());
+    }
+
+    /// Close the innermost scope; its block ends at `end`.
+    fn pop_scope(&mut self, end: usize) {
+        if let Some(scope) = self.scopes.pop() {
+            for i in scope.decls {
+                self.decls[i].scope_end = end;
+            }
         }
     }
 
-    fn declare(&mut self, source: &str, span: Span) {
-        let name = self.scoped(source);
-        self.declared_at.insert(name, span);
+    /// Declare `source` (as written) in the innermost scope; returns its IR name. The first
+    /// variable of a function with a name is `<function>_<name>_var` (parameters always are);
+    /// later ones in inner blocks get `.1`, `.2`, ... so each has its own place on the stack.
+    fn declare(&mut self, source: &str, span: Span) -> String {
         let func = self.current_func.clone().unwrap_or_default();
-        self.locals.entry(func).or_default().push((source.to_string(), span));
+        let base = format!("{func}_{source}{VAR_NAME_EXTENSION}");
+        let count = self.name_counts.entry(source.to_string()).or_insert(0);
+        let ir = if *count == 0 { base } else { format!("{base}.{count}") };
+        *count += 1;
+
+        self.decls.push(Decl { name: source.to_string(), span, scope_end: usize::MAX, for_loop: self.in_for_header, poisoned: false });
+        let index = self.decls.len() - 1;
+        if self.scopes.is_empty() {
+            self.push_scope();
+        }
+        let scope = self.scopes.last_mut().unwrap();
+        scope.vars.insert(source.to_string(), Var { ir: ir.clone(), span });
+        scope.decls.push(index);
+        ir
     }
 
-    /// A use of variable `source` (as written): its IR name. Names that aren't declared (yet)
-    /// are reported once the whole file is read, when it's known whether they come later, are
-    /// functions or are typos (see `check_undeclared`); parsing goes on meanwhile.
+    /// A variable for the compiler's own use (`for ... in` bookkeeping): a name no program can write.
+    fn hidden(&mut self, what: &str) -> String {
+        self.hidden_count += 1;
+        let func = self.current_func.clone().unwrap_or_default();
+        format!("{func}_.{what}{}{VAR_NAME_EXTENSION}", self.hidden_count)
+    }
+
+    fn lookup(&self, source: &str) -> Option<&Var> {
+        self.scopes.iter().rev().find_map(|scope| scope.vars.get(source))
+    }
+
+    /// A use of variable `source` (as written): its IR name. Names that can't be seen here are
+    /// reported once the whole file is read, when it's known whether they're declared later, in
+    /// a block that has ended, are functions or are typos (see `check_undeclared`).
     fn variable(&mut self, source: &str, span: Span) -> String {
-        let name = self.scoped(source);
-        if !self.declared_at.contains_key(&name) {
-            self.undeclared.push((self.current_func.clone().unwrap_or_default(), source.to_string(), span));
+        if let Some(var) = self.lookup(source) {
+            return var.ir.clone();
         }
-        name
+        let func = self.current_func.clone().unwrap_or_default();
+        self.undeclared.push((func.clone(), source.to_string(), span));
+        format!("{func}_{source}{VAR_NAME_EXTENSION}")
     }
 
     fn check_undeclared(&mut self) {
         for (func, source, span) in std::mem::take(&mut self.undeclared) {
-            let name = format!("{func}_{source}{VAR_NAME_EXTENSION}");
-            let error = match self.declared_at.get(&name) {
-                Some(&declared) if declared.start > span.start => Diagnostic::error(format!("`{source}` is used before it's declared"))
+            let decls = self.func_decls.get(&func).map(Vec::as_slice).unwrap_or(&[]);
+            let same_name: Vec<&Decl> = decls.iter().filter(|d| d.name == source).collect();
+            // declared before the use, and its block still open: the use is in its own initial value
+            let unfinished = same_name.iter().find(|d| d.span.start < span.start && d.scope_end > span.start);
+            let later = same_name.iter().filter(|d| d.span.start > span.start).min_by_key(|d| d.span.start);
+            let ended = same_name.iter().filter(|d| d.scope_end <= span.start).max_by_key(|d| d.span.start);
+
+            if same_name.iter().any(|d| d.poisoned) {
+                continue; // the statement declaring it already has an error
+            }
+            let error = if let Some(decl) = unfinished {
+                Diagnostic::error(format!("`{source}` can't be used in its own initial value"))
                     .label(span, "used here")
-                    .secondary(declared, "declared here, later")
-                    .help("move the `let` above the first use"),
-                Some(&declared) => Diagnostic::error(format!("`{source}` can't be used in its own initial value"))
+                    .secondary(decl.span, "while declaring it here")
+                    .help(format!("give `{source}` a value that doesn't use it, then change it: `{source} = {source} + ...;`"))
+            } else if let Some(decl) = later {
+                Diagnostic::error(format!("`{source}` is used before it's declared"))
                     .label(span, "used here")
-                    .secondary(declared, "while declaring it here")
-                    .help(format!("give `{source}` a value that doesn't use it, then change it: `{source} = {source} + ...;`")),
-                None => {
-                    let error = Diagnostic::error(format!("cannot find variable `{source}` in this scope")).label(span, "not found in this scope");
-                    // names declared before this use, in this function
-                    let earlier: Vec<String> = self.locals.get(&func).into_iter().flatten()
-                        .filter(|(_, at)| at.start < span.start)
-                        .map(|(n, _)| n.clone())
-                        .collect();
-                    if self.functions.contains_key(&source) {
-                        error.help(format!("`{source}` is a function; call it with `{source}(...)`"))
-                    } else if let Some(similar) = closest(&source, &earlier) {
-                        error.help(format!("a variable with a similar name exists: `{similar}`"))
-                    } else {
-                        error.help(format!("declare it first: `let {source} = ...;`"))
-                    }
+                    .secondary(decl.span, "declared here, later")
+                    .help("move the `let` above the first use")
+            } else if let Some(decl) = ended {
+                let error = Diagnostic::error(format!("cannot find variable `{source}` in this scope")).label(span, "not found in this scope");
+                if decl.for_loop {
+                    error
+                        .secondary(decl.span, format!("`{source}` belongs to this loop, and ends with it"))
+                        .help(format!("to keep a value after the loop, declare a variable before the loop and assign `{source}` to it"))
+                } else {
+                    error
+                        .secondary(decl.span, format!("`{source}` is declared here, but only exists until the end of its block"))
+                        .help(format!("to use `{source}` after the block, declare it before the block"))
+                }
+            } else {
+                let error = Diagnostic::error(format!("cannot find variable `{source}` in this scope")).label(span, "not found in this scope");
+                // names visible at the use
+                let visible: Vec<String> = decls
+                    .iter()
+                    .filter(|d| d.span.start < span.start && d.scope_end > span.start)
+                    .map(|d| d.name.clone())
+                    .collect();
+                if self.functions.contains_key(&source) {
+                    error.help(format!("`{source}` is a function; call it with `{source}(...)`"))
+                } else if let Some(similar) = closest(&source, &visible) {
+                    error.help(format!("a variable with a similar name exists: `{similar}`"))
+                } else {
+                    error.help(format!("declare it first: `let {source} = ...;`"))
                 }
             };
             self.errors.push(error);
@@ -401,6 +534,10 @@ impl Parser {
             );
         }
         self.current_func = Some(name.clone());
+        self.scopes = vec![Scope::default()]; // parameters and the body's top level
+        self.name_counts.clear();
+        self.hidden_count = 0;
+        self.loops.clear();
         self.unclosed_reported = false;
         self.misaligned = None;
 
@@ -471,14 +608,23 @@ impl Parser {
             return Err(self.unexpected_labelled(&format!("`{{` to start the body of `{name}`"), "expected `{`"));
         }
         self.advance();
-        let body = self.parse_block(open)?;
-        self.current_func = None;
+        // the body's top level shares the parameters' scope: `let x` can't hide parameter `x`
+        let body = self.parse_block_in_scope(open)?;
+        self.pop_scope(self.prev_end);
         Ok(IRNode::Function { name, params, return_type, body })
+    }
+
+    /// A block whose `{` (at `open`) was just read, in a scope of its own.
+    fn parse_block(&mut self, open: Span) -> PResult<Vec<IRNode>> {
+        self.push_scope();
+        let block = self.parse_block_in_scope(open);
+        self.pop_scope(self.prev_end);
+        block
     }
 
     /// The statements of a block whose `{` (at `open`) was just read, up to and including its `}`.
     /// A statement with an error is reported and skipped, and the rest of the block still checked.
-    fn parse_block(&mut self, open: Span) -> PResult<Vec<IRNode>> {
+    fn parse_block_in_scope(&mut self, open: Span) -> PResult<Vec<IRNode>> {
         let mut stmts = Vec::new();
         loop {
             match &self.cur_token {
@@ -537,57 +683,67 @@ impl Parser {
             return Ok(span);
         }
         let error = self.unexpected_labelled(&format!("`{{` after {after}"), "expected `{`");
-        Err(if self.cur_token == Token::Assign {
-            error.help("to compare two values, use `==`")
-        } else {
-            error.help("a block needs braces, even for one statement: `if x > 0 { ... }`")
+        Err(match self.cur_token {
+            Token::Assign => error.help("to compare two values, use `==`"),
+            Token::Colon => error.help("blocks go in braces, not after a `:`: `for i in range(3) { ... }`"),
+            _ => error.help("a block needs braces, even for one statement: `if x > 0 { ... }`"),
         })
     }
 
     // ---------------------------------------------------------------- statements
 
     fn parse_statement(&mut self) -> PResult<Vec<IRNode>> {
-        let word = match &self.cur_token {
+        let java_label = matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str())) && *self.peek() == Token::Colon;
+        match &self.cur_token {
             Token::SemiColon => {
                 self.advance(); // an empty statement
                 return Ok(Vec::new());
             }
+            Token::Label(_) => return self.parse_labelled(),
+            Token::Identifier(_) if java_label => return self.parse_labelled(),
+            _ => {}
+        }
+        let word = match &self.cur_token {
             Token::Identifier(id) => id.clone(),
             _ => String::new(),
         };
         match word.as_str() {
             "let" => self.parse_let(),
             "print" => Ok(vec![self.parse_print()?]),
-            "while" => Ok(vec![self.parse_while()?]),
             "if" => Ok(vec![self.parse_if()?]),
             "return" => Ok(vec![self.parse_return()?]),
+            "while" | "for" | "loop" | "do" => self.parse_loop(None),
+            "break" | "continue" => Ok(vec![self.parse_break()?]),
             "else" => Err(Diagnostic::error("`else` without an `if`").label(self.cur_span, "this `else` doesn't follow an `if` block")),
-            "for" | "break" | "continue" if !self.peek_is_assignment() => Err(self.not_supported_yet(&word)),
-            _ => self.parse_expression_statement(),
+            _ => {
+                let node = self.parse_simple()?;
+                self.optional_semicolon();
+                Ok(vec![node])
+            }
         }
     }
 
-    fn peek_is_assignment(&mut self) -> bool {
-        matches!(
-            self.peek(),
-            Token::Assign | Token::PlusAssign | Token::MinusAssign | Token::StarAssign | Token::SlashAssign | Token::PercentAssign
-        )
-    }
-
-    fn not_supported_yet(&self, word: &str) -> Diagnostic {
-        let (what, instead) = match word {
-            "for" => ("`for` loops aren't", "use a `while` loop for now"),
-            "break" => ("`break` isn't", "end the loop through its condition, or `return` from the function"),
-            _ => ("`continue` isn't", "put the rest of the loop body in an `if`"),
-        };
-        Diagnostic::error(format!("{what} supported yet")).label(self.cur_span, "not supported yet").help(instead)
-    }
-
-    /// `x = ...`, `x += ...`, `*p = ...`, `a[i] = ...`, or a function call.
-    fn parse_expression_statement(&mut self) -> PResult<Vec<IRNode>> {
+    /// An assignment (`x = 1`, `x += 1`, `*p = 1`, `a[i] = 1`), an increment (`i++`, `--i`) or a
+    /// call, without a `;` after it.
+    fn parse_simple(&mut self) -> PResult<IRNode> {
+        if matches!(self.cur_token, Token::PlusPlus | Token::MinusMinus) {
+            // ++x, --x
+            let op_span = self.cur_span;
+            let op = if self.cur_token == Token::PlusPlus { Token::Plus } else { Token::Minus };
+            self.advance();
+            let start = self.cur_span.start;
+            let target = self.parse_factor()?;
+            self.check_assignable(&target, Span::new(start, self.prev_end), op_span)?;
+            return Ok(self.assignment(target, Some(op), int(1)));
+        }
         let start = self.cur_span.start;
         let target = self.parse_logic()?;
-        let target_span = Span::new(start, self.prev_end);
+        self.parse_simple_from(target, Span::new(start, self.prev_end))
+    }
+
+    /// The rest of a simple statement whose first expression, `target`, has been read.
+    fn parse_simple_from(&mut self, target: Expr, target_span: Span) -> PResult<IRNode> {
+        let op_span = self.cur_span;
         let operator = match self.cur_token {
             Token::Assign => None,
             Token::PlusAssign => Some(Token::Plus),
@@ -595,12 +751,23 @@ impl Parser {
             Token::StarAssign => Some(Token::Star),
             Token::SlashAssign => Some(Token::Slash),
             Token::PercentAssign => Some(Token::Percent),
+            Token::PlusPlus | Token::MinusMinus => {
+                // x++, x--. In C `*p++` moves the pointer (it's `*(p++)`); make the meaning explicit
+                if matches!(target, Expr::Unary { op: Token::Star, .. }) && self.lexer.input.get(target_span.start) == Some(&'*') {
+                    let op = self.cur_token.symbol();
+                    let pointer: String = self.lexer.input[target_span.start + 1..target_span.end].iter().collect();
+                    return Err(Diagnostic::error(format!("`*{pointer}{op}` is ambiguous"))
+                        .label(Span::new(target_span.start, op_span.end), "change the value, or move the pointer?")
+                        .help(format!("write `(*{pointer}){op}` to change the value it points to, or `{pointer}{op}` to move the pointer")));
+                }
+                self.check_assignable(&target, target_span, op_span)?;
+                let op = if self.cur_token == Token::PlusPlus { Token::Plus } else { Token::Minus };
+                self.advance();
+                return Ok(self.assignment(target, Some(op), int(1)));
+            }
             _ => {
                 return match target {
-                    Expr::Call { name, args } => {
-                        self.optional_semicolon();
-                        Ok(vec![IRNode::Call { name, args }])
-                    }
+                    Expr::Call { name, args } => Ok(IRNode::Call { name, args }),
                     _ if matches!(self.cur_token, Token::SemiColon | Token::RBrace | Token::EOF) => Err(Diagnostic::error("this value isn't used")
                         .label(target_span, "computed, then thrown away")
                         .help("assign it (`x = ...;`), print it (`print(...);`) or remove it")),
@@ -608,21 +775,20 @@ impl Parser {
                 };
             }
         };
-        if !matches!(target, Expr::Variable(_) | Expr::Unary { op: Token::Star, .. }) {
-            return Err(Diagnostic::error("can't assign to this expression")
-                .label(target_span, "not a variable or a place in memory")
-                .help("assign to a variable (`x = ...`), through a pointer (`*p = ...`) or to an element (`a[i] = ...`)"));
-        }
+        self.check_assignable(&target, target_span, op_span)?;
         self.advance(); // the `=` or `+=`, ...
         let value = self.parse_logic()?;
-        self.optional_semicolon();
+        Ok(self.assignment(target, operator, value))
+    }
 
+    /// `target op= value` (or `target = value` without `op`) as IR.
+    fn assignment(&mut self, target: Expr, operator: Option<Token>, value: Expr) -> IRNode {
         let plain = operator.is_none();
         let value = match operator {
             None => value,
-            Some(op) => Expr::Binary { left: Box::new(target.clone()), op, right: Box::new(value) },
+            Some(op) => bin(target.clone(), op, value),
         };
-        Ok(vec![match target {
+        match target {
             Expr::Variable(name) => {
                 if plain {
                     self.maybe_mark_pointer(&name, &value);
@@ -630,7 +796,24 @@ impl Parser {
                 IRNode::Assign { name, value }
             }
             _ => IRNode::Store { dst: target, value },
-        }])
+        }
+    }
+
+    /// Only variables, `*pointer` and `a[i]` can be assigned, and not `for ... in` loop variables.
+    fn check_assignable(&self, target: &Expr, span: Span, op_span: Span) -> PResult<()> {
+        match target {
+            Expr::Variable(name) => match self.loop_vars.get(name) {
+                Some((source, declared)) => Err(Diagnostic::error(format!("can't assign to `{source}`, the variable of a `for ... in` loop"))
+                    .label(Span::new(span.start.min(op_span.start), span.end.max(op_span.end)), "assigned here")
+                    .secondary(*declared, "the loop sets it each time round")
+                    .help(format!("to change `{source}` yourself, use a C-style loop: `for (let {source} = 0; {source} < n; {source}++) {{ ... }}`"))),
+                None => Ok(()),
+            },
+            Expr::Unary { op: Token::Star, .. } => Ok(()),
+            _ => Err(Diagnostic::error("can't assign to this expression")
+                .label(span, "not a variable or a place in memory")
+                .help("assign to a variable (`x = ...`), through a pointer (`*p = ...`) or to an element (`a[i] = ...`)")),
+        }
     }
 
     fn parse_let(&mut self) -> PResult<Vec<IRNode>> {
@@ -640,16 +823,22 @@ impl Parser {
 
         loop {
             let (source, span) = self.identifier("a variable name")?;
-            let name = self.scoped(&source);
-            if let Some(&first) = self.declared_at.get(&name) {
-                let func = self.current_func.clone().unwrap_or_default();
-                return Err(Diagnostic::error(format!("`{source}` is already declared in `{func}`"))
+            if let Some(first) = self.scopes.last().and_then(|scope| scope.vars.get(&source)) {
+                let place = if self.scopes.len() == 1 {
+                    format!("`{}`", self.current_func.clone().unwrap_or_default())
+                } else {
+                    "this block".to_string()
+                };
+                return Err(Diagnostic::error(format!("`{source}` is already declared in {place}"))
                     .label(span, "declared again here")
-                    .secondary(first, "first declared here")
+                    .secondary(first.span, "first declared here")
                     .help(format!("to change its value, assign it: `{source} = ...;`")));
             }
 
+            // the initial value is read before the new variable exists: `let x = x + 1` in an inner
+            // block uses the outer `x`
             let mut value = None;
+            let mut runtime = None;
             if self.cur_token == Token::Assign {
                 self.advance(); // `=`
                 let floats_before = self.floats.len();
@@ -662,7 +851,6 @@ impl Parser {
                     }
                 };
                 let expr_span = Span::new(start, self.prev_end);
-                self.maybe_mark_pointer(&name, &expr);
 
                 // a constant initialiser is computed now; anything else at run time
                 match is_const_expr(&expr).then(|| const_eval(&expr)) {
@@ -678,12 +866,14 @@ impl Parser {
                         self.declare(&source, span);
                         return Err(Diagnostic::error("strings can't be used in arithmetic").label(expr_span, "arithmetic on a string"));
                     }
-                    Some(Err(ConstError::NotConstant)) | None => {
-                        init_stmts.push(IRNode::Assign { name: name.clone(), value: expr });
-                    }
+                    Some(Err(ConstError::NotConstant)) | None => runtime = Some(expr),
                 }
             }
-            self.declare(&source, span);
+            let name = self.declare(&source, span);
+            if let Some(expr) = runtime {
+                self.maybe_mark_pointer(&name, &expr);
+                init_stmts.push(IRNode::Assign { name: name.clone(), value: expr });
+            }
             declarations.push((name, value));
 
             match self.cur_token {
@@ -746,14 +936,6 @@ impl Parser {
         Ok(IRNode::If { cond, then_branch, else_branch })
     }
 
-    fn parse_while(&mut self) -> PResult<IRNode> {
-        self.advance(); // `while`
-        let cond = self.parse_logic()?;
-        let open = self.block_start("the `while` condition")?;
-        let body = self.parse_block(open)?;
-        Ok(IRNode::While { cond, body })
-    }
-
     /// `print(...)`: a format string and values, or just values.
     fn parse_print(&mut self) -> PResult<IRNode> {
         let start = self.cur_span.start;
@@ -797,6 +979,457 @@ impl Parser {
         Ok(IRNode::Print { args })
     }
 
+    // ---------------------------------------------------------------- loops
+
+    /// `'outer: for ...` (Rust) or `outer: for ...` (C, Java, Go): a loop with a name that
+    /// `break` and `continue` can use.
+    fn parse_labelled(&mut self) -> PResult<Vec<IRNode>> {
+        let span = self.cur_span;
+        let (name, written) = match &self.cur_token {
+            Token::Label(name) => (name.clone(), format!("'{name}")),
+            Token::Identifier(name) => (name.clone(), name.clone()),
+            _ => unreachable!("parse_labelled is called at a label"),
+        };
+        self.advance(); // the label
+        self.expect(Token::Colon, "`:` after the label")?;
+        if !matches!(&self.cur_token, Token::Identifier(id) if matches!(id.as_str(), "while" | "for" | "loop" | "do")) {
+            return Err(Diagnostic::error(format!("the label `{written}` isn't on a loop"))
+                .label(span, "label")
+                .help(format!("a label names a loop for `break` and `continue`: `{written}: for i in 0..n {{ ... break {written}; ... }}`")));
+        }
+        self.parse_loop(Some(name))
+    }
+
+    fn parse_loop(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+        if self.at_keyword("while") {
+            // while cond { ... }
+            self.advance();
+            let cond = self.parse_logic()?;
+            let body = self.loop_body("the `while` condition", label)?;
+            Ok(vec![IRNode::Loop { cond: Some(cond), body, step: Vec::new() }])
+        } else if self.at_keyword("loop") {
+            // loop { ... } (Rust): forever, until `break` or `return`
+            self.advance();
+            let body = self.loop_body("`loop`", label)?;
+            Ok(vec![IRNode::Loop { cond: None, body, step: Vec::new() }])
+        } else if self.at_keyword("do") {
+            self.parse_do_while(label)
+        } else {
+            self.advance(); // `for`
+            self.push_scope(); // for the variables the header declares
+            let first_decl = self.decls.len();
+            let result = self.parse_for(label);
+            self.pop_scope(self.prev_end);
+            if result.is_err() {
+                for decl in &mut self.decls[first_decl..] {
+                    decl.poisoned = true;
+                }
+            }
+            result
+        }
+    }
+
+    /// A loop's `{ body }`, in which `break` and `continue` refer to this loop (or, by `label`, to it).
+    fn loop_body(&mut self, after: &str, label: Option<String>) -> PResult<Vec<IRNode>> {
+        let open = self.block_start(after)?;
+        self.loops.push(label);
+        let body = self.parse_block(open);
+        self.loops.pop();
+        body
+    }
+
+    /// `do { ... } while (cond);` (C): the body runs once before the condition is checked.
+    fn parse_do_while(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+        self.advance(); // `do`
+        let body = self.loop_body("`do`", label)?;
+        if !self.at_keyword("while") {
+            return Err(self
+                .unexpected_labelled("`while` after the `do` block", "expected `while`")
+                .help("a `do` loop ends with its condition: `do { ... } while (x < 10);`"));
+        }
+        self.advance(); // `while`
+        let cond = self.parse_logic()?;
+        self.optional_semicolon();
+        // the condition is checked where `continue` goes, after the body
+        let stop = IRNode::If { cond: bin(cond, Token::EqualEqual, int(0)), then_branch: vec![IRNode::Break(0)], else_branch: None };
+        Ok(vec![IRNode::Loop { cond: None, body, step: vec![stop] }])
+    }
+
+    /// Everything after `for`:
+    ///
+    /// - `for { ... }`: forever (Go)
+    /// - `for cond { ... }` and `for (cond) { ... }`: a `while` (Go)
+    /// - `for (init; cond; step) { ... }` (C) and `for init; cond; step { ... }` (Go); each part
+    ///   can be empty
+    /// - `for x in ... { ... }` and `for (x in ...) { ... }`: see `parse_for_in`
+    fn parse_for(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+        if self.cur_token == Token::LBrace {
+            let body = self.loop_body("`for`", label)?;
+            return Ok(vec![IRNode::Loop { cond: None, body, step: Vec::new() }]);
+        }
+        let paren = if self.cur_token == Token::LParen {
+            let span = self.cur_span;
+            self.advance();
+            Some(span)
+        } else {
+            None
+        };
+        let in_loop = matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()))
+            && matches!(self.peek(), Token::Identifier(word) if word == "in");
+        if in_loop {
+            return self.parse_for_in(label, paren);
+        }
+        // the header ends with `)` in C, `{` in Go
+        let header_end = if paren.is_some() { Token::RParen } else { Token::LBrace };
+
+        let mut init = Vec::new();
+        let mut cond = None;
+        let mut step = Vec::new();
+        let three_parts = if self.cur_token == Token::SemiColon {
+            self.advance();
+            true
+        } else if self.at_keyword("let") {
+            self.in_for_header = true;
+            let decls = self.parse_let(); // reads the `;` too
+            self.in_for_header = false;
+            init = decls?;
+            true
+        } else {
+            let first_start = self.cur_span.start;
+            let first = self.parse_logic()?;
+            if self.cur_token == header_end {
+                cond = Some(first); // `for cond {`: a while loop
+                false
+            } else {
+                init.push(self.parse_simple_from(first, Span::new(first_start, self.prev_end))?);
+                while self.cur_token == Token::Comma {
+                    self.advance();
+                    init.push(self.parse_simple()?);
+                }
+                self.expect(Token::SemiColon, "`;` after the loop's first part")?;
+                true
+            }
+        };
+        if three_parts {
+            if self.cur_token != Token::SemiColon {
+                cond = Some(self.parse_logic()?);
+            }
+            self.expect(Token::SemiColon, "`;` after the loop condition")?;
+            if self.cur_token != header_end {
+                loop {
+                    step.push(self.parse_simple()?);
+                    if self.cur_token != Token::Comma {
+                        break;
+                    }
+                    self.advance();
+                }
+            }
+        }
+        if let Some(open) = paren {
+            self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
+        }
+        let body = self.loop_body("the `for` header", label)?;
+        init.push(IRNode::Loop { cond, body, step });
+        Ok(init)
+    }
+
+    /// `for x in <iterable> { ... }` (Rust, Python), `for (x in <iterable>) { ... }`. The iterable is
+    /// a range (`a..b`, `a..=b`, `range(...)`) with any `.rev()`/`.step_by(n)`, or `reversed(...)`.
+    ///
+    /// It becomes a counted loop: the start, step and number of rounds are worked out once, before
+    /// the loop, and `x` is set from them each round, so `x` can't be assigned in the body.
+    fn parse_for_in(&mut self, label: Option<String>, paren: Option<Span>) -> PResult<Vec<IRNode>> {
+        let (name, name_span) = self.identifier("a loop variable")?;
+        self.advance(); // `in`
+        let iterable = self.parse_iterable()?;
+        if let Some(open) = paren {
+            self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
+        }
+
+        let mut nodes = Vec::new();
+        let (start, step, rounds) = self.lower_iterable(iterable, &mut nodes)?;
+
+        // the loop variable belongs to the loop; the iterable was read before it existed
+        self.in_for_header = true;
+        let var = self.declare(&name, name_span);
+        self.in_for_header = false;
+        self.loop_vars.insert(var.clone(), (name, name_span));
+        nodes.push(IRNode::VarDecl(vec![(var.clone(), None)]));
+        nodes.push(assign(&var, Expr::Variable(start)));
+
+        let body = self.loop_body("the `for` header", label)?;
+        nodes.push(IRNode::Loop {
+            cond: Some(bin(Expr::Variable(rounds.clone()), Token::Greater, int(0))),
+            body,
+            step: vec![
+                assign(&rounds, bin(Expr::Variable(rounds.clone()), Token::Minus, int(1))),
+                assign(&var, bin(Expr::Variable(var.clone()), Token::Plus, Expr::Variable(step))),
+            ],
+        });
+        Ok(nodes)
+    }
+
+    fn parse_iterable(&mut self) -> PResult<Iterable> {
+        let peek_is_paren = *self.peek() == Token::LParen;
+        let mut iterable = match &self.cur_token {
+            Token::Identifier(id) if id == "range" && peek_is_paren => self.parse_py_range()?,
+            Token::Identifier(id) if id == "reversed" && peek_is_paren => {
+                self.advance(); // `reversed`
+                let open = self.cur_span;
+                self.advance(); // `(`
+                let inner = self.parse_iterable()?;
+                self.expect_closing(Token::RParen, open, "`)`")?;
+                Iterable::Rev(Box::new(inner))
+            }
+            Token::LParen if self.parenthesized_range() => {
+                let open = self.cur_span;
+                self.advance();
+                let inner = self.parse_iterable()?;
+                self.expect_closing(Token::RParen, open, "`)`")?;
+                inner
+            }
+            _ => {
+                let start = self.parse_logic()?;
+                let inclusive = match self.cur_token {
+                    Token::DotDot => false,
+                    Token::DotDotEq => true,
+                    _ => return Err(self.not_a_range()),
+                };
+                self.advance();
+                let end = self.parse_logic()?;
+                Iterable::Range { start, end, inclusive }
+            }
+        };
+
+        // .rev() and .step_by(n), any number, in any order
+        while self.cur_token == Token::Dot {
+            self.advance();
+            let span = self.cur_span;
+            let method = match &self.cur_token {
+                Token::Identifier(name) => name.clone(),
+                _ => return Err(self.unexpected("a method name after `.`")),
+            };
+            self.advance();
+            let open = self.expect(Token::LParen, &format!("`(` after `.{method}`"))?;
+            iterable = match method.as_str() {
+                "rev" => {
+                    self.expect_closing(Token::RParen, open, "`)`")?;
+                    Iterable::Rev(Box::new(iterable))
+                }
+                "step_by" => {
+                    let start = self.cur_span.start;
+                    let by = self.parse_logic()?;
+                    let by_span = Span::new(start, self.prev_end);
+                    self.expect_closing(Token::RParen, open, "`)`")?;
+                    Iterable::StepBy(Box::new(iterable), by, by_span)
+                }
+                other => {
+                    return Err(Diagnostic::error(format!("a range has no `.{other}()`"))
+                        .label(span, "unknown method")
+                        .help("ranges have `.rev()` and `.step_by(n)`"));
+                }
+            };
+        }
+        Ok(iterable)
+    }
+
+    /// `range(stop)`, `range(start, stop)`, `range(start, stop, step)` (Python).
+    fn parse_py_range(&mut self) -> PResult<Iterable> {
+        let start = self.cur_span.start;
+        self.advance(); // `range`
+        let open = self.cur_span;
+        self.advance(); // `(`
+        let mut args = Vec::new();
+        if self.cur_token != Token::RParen {
+            loop {
+                let arg_start = self.cur_span.start;
+                let arg = self.parse_logic()?;
+                args.push((arg, Span::new(arg_start, self.prev_end)));
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+        }
+        self.expect_closing(Token::RParen, open, "`,` or `)`")?;
+        let mut args = args.into_iter();
+        Ok(match (args.next(), args.next(), args.next(), args.next()) {
+            (Some((stop, _)), None, None, None) => Iterable::PyRange { start: int(0), stop, step: None },
+            (Some((start, _)), Some((stop, _)), None, None) => Iterable::PyRange { start, stop, step: None },
+            (Some((start, _)), Some((stop, _)), Some(step), None) => Iterable::PyRange { start, stop, step: Some(step) },
+            _ => {
+                return Err(Diagnostic::error("`range()` takes 1 to 3 values")
+                    .label(Span::new(start, self.prev_end), "wrong number of values")
+                    .help("`range(stop)`, `range(start, stop)` or `range(start, stop, step)`"));
+            }
+        })
+    }
+
+    fn not_a_range(&self) -> Diagnostic {
+        if self.cur_token == Token::Invalid {
+            return Diagnostic::silent();
+        }
+        Diagnostic::error(format!("expected a range, found {}", self.cur_token.describe()))
+            .label(self.cur_span, "expected `..` or `..=`")
+            .help("loop over a range: `for i in 0..n`, `for i in 0..=n` or `for i in range(n)`")
+            .note("arrays don't know their length, so loop over the indexes: `for i in 0..len { ... a[i] ... }`")
+    }
+
+    /// Whether the `(` here holds a range (`(0..n).rev()`) rather than starting an expression
+    /// (`(a + b)..c`).
+    fn parenthesized_range(&self) -> bool {
+        let input = &self.lexer.input;
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut i = self.cur_span.start;
+        while i < input.len() {
+            let c = input[i];
+            if in_string {
+                match c {
+                    '\\' => i += 1,
+                    '"' => in_string = false,
+                    _ => {}
+                }
+            } else {
+                match c {
+                    '"' => in_string = true,
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return false;
+                        }
+                    }
+                    '.' if depth == 1 && input.get(i + 1) == Some(&'.') => return true,
+                    '{' | ';' => return false,
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Statements (appended to `out`) that work out where a `for ... in` loop starts, its step and
+    /// how many rounds it makes; returns the hidden variables holding them: (start, step, rounds).
+    fn lower_iterable(&mut self, iterable: Iterable, out: &mut Vec<IRNode>) -> PResult<(String, String, String)> {
+        let v = |name: &str| Expr::Variable(name.to_string());
+        match iterable {
+            Iterable::Range { start, end, inclusive } => {
+                let (s, e, step, n) = (self.hidden("start"), self.hidden("end"), self.hidden("step"), self.hidden("rounds"));
+                out.push(IRNode::VarDecl(vec![(s.clone(), None), (e.clone(), None), (step.clone(), Some(Literal::Int(1))), (n.clone(), None)]));
+                out.push(assign(&s, start));
+                out.push(assign(&e, end));
+                // a..b: b - a rounds; a..=b: one more
+                let (nonempty, rounds) = if inclusive {
+                    (bin(v(&e), Token::GreaterEqual, v(&s)), bin(bin(v(&e), Token::Minus, v(&s)), Token::Plus, int(1)))
+                } else {
+                    (bin(v(&e), Token::Greater, v(&s)), bin(v(&e), Token::Minus, v(&s)))
+                };
+                out.push(if_then(nonempty, vec![assign(&n, rounds)]));
+                Ok((s, step, n))
+            }
+            Iterable::PyRange { start, stop, step } => {
+                let (s, e, st, n) = (self.hidden("start"), self.hidden("stop"), self.hidden("step"), self.hidden("rounds"));
+                out.push(IRNode::VarDecl(vec![(s.clone(), None), (e.clone(), None), (st.clone(), Some(Literal::Int(1))), (n.clone(), None)]));
+                out.push(assign(&s, start));
+                out.push(assign(&e, stop));
+                // counting up: (stop - start - 1) / step + 1 rounds, if start < stop; down: the mirror
+                let up = if_then(
+                    bin(v(&e), Token::Greater, v(&s)),
+                    vec![assign(&n, bin(bin(bin(bin(v(&e), Token::Minus, v(&s)), Token::Minus, int(1)), Token::Slash, v(&st)), Token::Plus, int(1)))],
+                );
+                let down = if_then(
+                    bin(v(&s), Token::Greater, v(&e)),
+                    vec![assign(&n, bin(bin(bin(bin(v(&s), Token::Minus, v(&e)), Token::Minus, int(1)), Token::Slash, bin(int(0), Token::Minus, v(&st))), Token::Plus, int(1)))],
+                );
+                match step {
+                    None => out.push(up),
+                    Some((step, span)) => match is_const_expr(&step).then(|| const_eval(&step)) {
+                        Some(Ok(Literal::Int(0))) => {
+                            return Err(Diagnostic::error("`range()` can't have a step of 0").label(span, "this is 0").help("count up with a positive step, down with a negative one"));
+                        }
+                        Some(Ok(Literal::Int(c))) => {
+                            out.push(assign(&st, int(c)));
+                            out.push(if c > 0 { up } else { down });
+                        }
+                        _ => {
+                            // known only when the program runs: a step of 0 makes no rounds
+                            out.push(assign(&st, step));
+                            out.push(if_then(bin(v(&st), Token::Greater, int(0)), vec![up]));
+                            out.push(if_then(bin(v(&st), Token::Less, int(0)), vec![down]));
+                        }
+                    },
+                }
+                Ok((s, st, n))
+            }
+            Iterable::Rev(inner) => {
+                let (s, step, n) = self.lower_iterable(*inner, out)?;
+                // start at the last value and go the other way
+                out.push(assign(&s, bin(v(&s), Token::Plus, bin(bin(v(&n), Token::Minus, int(1)), Token::Star, v(&step)))));
+                out.push(assign(&step, bin(int(0), Token::Minus, v(&step))));
+                Ok((s, step, n))
+            }
+            Iterable::StepBy(inner, by, span) => {
+                if let Some(Ok(Literal::Int(c))) = is_const_expr(&by).then(|| const_eval(&by))
+                    && c < 1
+                {
+                    return Err(Diagnostic::error("`step_by()` needs a step of 1 or more").label(span, format!("this is {c}")).help("to count down, use `.rev()`"));
+                }
+                let (s, step, n) = self.lower_iterable(*inner, out)?;
+                let k = self.hidden("by");
+                out.push(IRNode::VarDecl(vec![(k.clone(), None)]));
+                out.push(assign(&k, by));
+                // every k-th value: (rounds - 1) / k + 1 of them; a step below 1 makes no rounds
+                out.push(IRNode::If {
+                    cond: bin(v(&k), Token::Greater, int(0)),
+                    then_branch: vec![
+                        if_then(bin(v(&n), Token::Greater, int(0)), vec![assign(&n, bin(bin(bin(v(&n), Token::Minus, int(1)), Token::Slash, v(&k)), Token::Plus, int(1)))]),
+                        assign(&step, bin(v(&step), Token::Star, v(&k))),
+                    ],
+                    else_branch: Some(vec![assign(&n, int(0))]),
+                });
+                Ok((s, step, n))
+            }
+        }
+    }
+
+    /// `break` / `continue`, optionally with a label: `break 'outer;` or `break outer;`.
+    fn parse_break(&mut self) -> PResult<IRNode> {
+        let is_break = self.at_keyword("break");
+        let word = if is_break { "break" } else { "continue" };
+        let span = self.cur_span;
+        self.advance();
+
+        let label = match &self.cur_token {
+            Token::Label(name) => Some((name.clone(), format!("'{name}"), self.cur_span)),
+            // `break outer`: only if a loop around has that label (otherwise it's the next statement)
+            Token::Identifier(name) if self.loops.iter().any(|l| l.as_deref() == Some(name.as_str())) => {
+                Some((name.clone(), name.clone(), self.cur_span))
+            }
+            _ => None,
+        };
+        if label.is_some() {
+            self.advance();
+        }
+        if self.loops.is_empty() {
+            return Err(Diagnostic::error(format!("`{word}` outside of a loop")).label(span, format!("can't `{word}` here")));
+        }
+        let depth = match label {
+            None => 0,
+            Some((name, written, label_span)) => match self.loops.iter().rev().position(|l| l.as_deref() == Some(name.as_str())) {
+                Some(depth) => depth,
+                None => {
+                    return Err(Diagnostic::error(format!("no loop labelled `{written}` around this `{word}`"))
+                        .label(label_span, "unknown label")
+                        .help(format!("label the loop to {word}: `{written}: for ... {{ ... }}`")));
+                }
+            },
+        };
+        self.optional_semicolon();
+        Ok(if is_break { IRNode::Break(depth) } else { IRNode::Continue(depth) })
+    }
+
     // ---------------------------------------------------------------- expressions
 
     fn parse_logic(&mut self) -> PResult<Expr> {
@@ -805,7 +1438,7 @@ impl Parser {
             let op = self.cur_token.clone();
             self.advance();
             let rhs = self.parse_bitwise()?;
-            expr = Expr::Binary { left: Box::new(expr), op, right: Box::new(rhs) };
+            expr = bin(expr, op, rhs);
         }
         Ok(expr)
     }
@@ -816,7 +1449,7 @@ impl Parser {
             let op = self.cur_token.clone();
             self.advance();
             let rhs = self.parse_comparison()?;
-            expr = Expr::Binary { left: Box::new(expr), op, right: Box::new(rhs) };
+            expr = bin(expr, op, rhs);
         }
         Ok(expr)
     }
@@ -830,7 +1463,7 @@ impl Parser {
             let op = self.cur_token.clone();
             self.advance();
             let rhs = self.parse_expression()?;
-            expr = Expr::Binary { left: Box::new(expr), op, right: Box::new(rhs) };
+            expr = bin(expr, op, rhs);
         }
         Ok(expr)
     }
@@ -841,7 +1474,7 @@ impl Parser {
             let op = self.cur_token.clone();
             self.advance();
             let rhs = self.parse_term()?;
-            expr = Expr::Binary { left: Box::new(expr), op, right: Box::new(rhs) };
+            expr = bin(expr, op, rhs);
         }
         Ok(expr)
     }
@@ -852,7 +1485,7 @@ impl Parser {
             let op = self.cur_token.clone();
             self.advance();
             let rhs = self.parse_factor()?;
-            expr = Expr::Binary { left: Box::new(expr), op, right: Box::new(rhs) };
+            expr = bin(expr, op, rhs);
         }
         Ok(expr)
     }
@@ -893,6 +1526,10 @@ impl Parser {
             Token::StringLiteral(text) => {
                 self.advance();
                 Expr::Literal(Literal::String(text))
+            }
+            Token::Identifier(id) if id == "true" || id == "false" => {
+                self.advance();
+                int(i64::from(id == "true"))
             }
             Token::Identifier(id) if KEYWORDS.contains(&id.as_str()) => {
                 let error = self.unexpected("an expression");
@@ -939,10 +1576,7 @@ impl Parser {
             self.advance(); // `[`
             let index = self.parse_logic()?;
             self.expect_closing(Token::RBracket, open, "`]`")?;
-            expr = Expr::Unary {
-                op: Token::Star,
-                expr: Box::new(Expr::Binary { left: Box::new(expr), op: Token::Plus, right: Box::new(index) }),
-            };
+            expr = Expr::Unary { op: Token::Star, expr: Box::new(bin(expr, Token::Plus, index)) };
         }
         Ok(expr)
     }
@@ -981,6 +1615,22 @@ impl Parser {
                 .note("an `int` holds -2147483648 to 2147483647")),
         }
     }
+}
+
+fn int(value: i64) -> Expr {
+    Expr::Literal(Literal::Int(value))
+}
+
+fn bin(left: Expr, op: Token, right: Expr) -> Expr {
+    Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+}
+
+fn assign(name: &str, value: Expr) -> IRNode {
+    IRNode::Assign { name: name.to_string(), value }
+}
+
+fn if_then(cond: Expr, then_branch: Vec<IRNode>) -> IRNode {
+    IRNode::If { cond, then_branch, else_branch: None }
 }
 
 /// `print`'s format string must have a value for each `{}` (or `%d`/`%f`/`%s`).

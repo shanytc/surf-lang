@@ -59,8 +59,8 @@ pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind)> {
                     walk(s, out);
                 }
             }
-            IRNode::While { body, .. } => {
-                for s in body {
+            IRNode::Loop { body, step, .. } => {
+                for s in body.iter().chain(step) {
                     walk(s, out);
                 }
             }
@@ -158,13 +158,15 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, libs: &mut Vec<String>, extr
                 collect_libs(n, defined, libs, extrns);
             }
         }
-        IRNode::While { cond, body } => {
-            walk_expr(cond, defined, libs, extrns);
-            for n in body {
+        IRNode::Loop { cond, body, step } => {
+            if let Some(cond) = cond {
+                walk_expr(cond, defined, libs, extrns);
+            }
+            for n in body.iter().chain(step) {
                 collect_libs(n, defined, libs, extrns);
             }
         }
-        IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Function { .. } => {}
+        IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Function { .. } | IRNode::Break(_) | IRNode::Continue(_) => {}
     }
 }
 

@@ -1,0 +1,77 @@
+// loop, do-while, while with break/continue, and labels (Rust 'outer and C/Java outer:)
+fn main() {
+    let n = 0;
+    loop {
+        n++;
+        if (n % 2 == 0) {
+            continue;
+        }
+        if (n > 7) {
+            break;
+        }
+        print("odd {}\n", n);
+    }
+    // the body runs once even though the condition is false
+    let d = 10;
+    do {
+        print("do {}\n", d);
+        d++;
+    } while (d < 5);
+    // `continue` in a do-while goes to the condition
+    let c = 0;
+    do {
+        c++;
+        if (c == 2) {
+            continue;
+        }
+        print("c {}\n", c);
+    } while (c < 4);
+    let w = 0;
+    while (w < 10) {
+        w++;
+        if (w == 3) {
+            continue;
+        }
+        if (w == 6) {
+            break;
+        }
+        print("w {}\n", w);
+    }
+    'outer: for i in 0..4 {
+        for j in 0..4 {
+            if (j > i) {
+                continue 'outer;
+            }
+            if (i == 3) {
+                break 'outer;
+            }
+            print("tri {} {}\n", i, j);
+        }
+    }
+    grid: for (let y = 0; y < 3; y++) {
+        let x = 0;
+        while true {
+            x++;
+            if (x + y == 4) {
+                break grid;
+            }
+            if (x > 2) {
+                continue grid;
+            }
+            print("cell {} {}\n", x, y);
+        }
+    }
+    // break out of three loops at once
+    let found = 0;
+    'search: loop {
+        for a in 1..10 {
+            for b in 1..10 {
+                if (a * b == 42) {
+                    found = a * 100 + b;
+                    break 'search;
+                }
+            }
+        }
+    }
+    print("found {}\n", found);
+}

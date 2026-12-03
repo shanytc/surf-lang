@@ -136,6 +136,123 @@ Fizz
 1
 ```
 
+### Loops
+Sulfur has the loops of C, Rust, Python and Go. Use whichever reads best, and mix them freely:
+```c
+fn main() {
+    // C
+    for (let i = 0; i < 3; i++) {
+        print("C {}\n", i);
+    }
+    // Rust
+    for i in 0..3 {
+        print("Rust {}\n", i);
+    }
+    // Python
+    for i in range(3) {
+        print("Python {}\n", i);
+    }
+    // Go
+    let n = 3;
+    for n > 0 {
+        print("Go {}\n", n);
+        n--;
+    }
+}
+```
+
+```bash
+C 0
+C 1
+C 2
+Rust 0
+Rust 1
+Rust 2
+Python 0
+Python 1
+Python 2
+Go 3
+Go 2
+Go 1
+```
+
+### Ranges
+`a..b` stops before `b`, `a..=b` includes it; `.rev()` and `.step_by(n)` chain in any order. Python's `range()` and `reversed()` work too.
+```c
+fn main() {
+    for i in 1..=3 {
+        print("1..=3 gives {}\n", i);
+    }
+    for i in (0..3).rev() {
+        print("(0..3).rev() gives {}\n", i);
+    }
+    for i in (0..10).step_by(4) {
+        print("(0..10).step_by(4) gives {}\n", i);
+    }
+    for i in range(10, 0, -4) {
+        print("range(10, 0, -4) gives {}\n", i);
+    }
+    for i in reversed(range(2)) {
+        print("reversed(range(2)) gives {}\n", i);
+    }
+}
+```
+
+```bash
+1..=3 gives 1
+1..=3 gives 2
+1..=3 gives 3
+(0..3).rev() gives 2
+(0..3).rev() gives 1
+(0..3).rev() gives 0
+(0..10).step_by(4) gives 0
+(0..10).step_by(4) gives 4
+(0..10).step_by(4) gives 8
+range(10, 0, -4) gives 10
+range(10, 0, -4) gives 6
+range(10, 0, -4) gives 2
+reversed(range(2)) gives 1
+reversed(range(2)) gives 0
+```
+
+### break, continue, loop and do-while
+`break` and `continue` work in every loop. A label (`'rows:` as in Rust, or `rows:` as in C, Java and Go) lets them reach an outer loop.
+```c
+fn main() {
+    'rows: for y in 0..3 {
+        for x in 0..3 {
+            if x == y {
+                continue 'rows;   // next row
+            }
+            if y == 2 {
+                break 'rows;      // leave both loops
+            }
+            print("({}, {})\n", x, y);
+        }
+    }
+
+    let tries = 0;
+    loop {
+        tries++;
+        if tries == 3 {
+            break;
+        }
+    }
+    print("gave up after {} tries\n", tries);
+
+    let i = 10;
+    do {
+        print("a do-while body runs at least once: i = {}\n", i);
+    } while (i < 5);
+}
+```
+
+```bash
+(0, 1)
+gave up after 3 tries
+a do-while body runs at least once: i = 10
+```
+
 ### Recursion
 Every call gets its own stack frame, so functions can call themselves.
 ```c
