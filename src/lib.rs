@@ -2,6 +2,7 @@
 
 pub mod frontend;      // Lexer / Parser / IR definitions (exact code you already have)
 pub mod backend;
+pub mod toolchain;     // assemblers + linker, shared by the CLI and the tests
 mod shared;
 
 use frontend::{Lexer, Parser};

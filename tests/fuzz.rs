@@ -68,7 +68,7 @@ fn check_seed(seed: u64) -> Option<String> {
     };
     let mut problems = Vec::new();
     for backend in common::BACKENDS {
-        let label = common::backend_name(backend);
+        let label = backend.name();
         match common::run_sulfur(&name, &program.sulfur, backend) {
             Ok(actual) if actual == expected => {}
             Ok(actual) => problems.push(format!("{label}: {}", common::diff_report(&expected, &actual))),

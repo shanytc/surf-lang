@@ -462,7 +462,15 @@ fasm prog.asm prog.obj                        # FASM  (Backend::FASM)
 link /nologo prog.obj C:\masm32\lib\msvcrt.lib /SUBSYSTEM:CONSOLE /ENTRY:main /NODEFAULTLIB /OUT:prog.exe
 ```
 
-From Rust: `sulfur_lang::compile(source, Backend::NASM)` returns the assembly and the libraries to link.
+The CLI compiles `src/main.sf`, then assembles, links and runs it; pick the backend with `--backend` (MASM is the default):
+
+```bash
+cargo run                          # MASM
+cargo run -- --backend nasm        # also: -b nasm, --backend=nasm
+cargo run -- -b fasm
+```
+
+From Rust: `sulfur_lang::compile(source, Backend::NASM)` returns the assembly and the libraries to link, and `sulfur_lang::toolchain` assembles and links it. Tool locations can be overridden with `SULFUR_ML`, `SULFUR_NASM` and `SULFUR_FASM`.
 
 # Tests
 The test suite checks Sulfur against C: the same program is written in both languages, the C version is compiled and run once, the Sulfur version once per backend, and every output must match C's. It needs the [MASM32 SDK](https://www.masm32.com/) in `C:\masm32` (its linker is used for all backends), [NASM](https://www.nasm.us/) (the winget install location or `C:\Program Files\NASM`; or set `SULFUR_NASM`), [FASM](https://flatassembler.net/) in `C:\fasm` (or set `SULFUR_FASM`), and a C compiler on `PATH` (`gcc` by default; set `SULFUR_CC` to use another, e.g. `clang`).

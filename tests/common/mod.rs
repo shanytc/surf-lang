@@ -4,11 +4,8 @@
 //! and C reference programs (gcc/clang). Every run has a timeout, and a crash or non-zero exit is
 //! an error, so a broken program fails its test instead of hanging the suite or passing by accident.
 //!
-//! Tools (override with environment variables):
-//!   MASM32 SDK  C:\masm32 (ml.exe, link.exe, libs)              SULFUR_ML
-//!   NASM        %LOCALAPPDATA%\bin\NASM or C:\Program Files\NASM  SULFUR_NASM
-//!   FASM        C:\fasm                                          SULFUR_FASM
-//!   C compiler  gcc on PATH                                      SULFUR_CC
+//! Assemblers and the linker are found and run by `sulfur_lang::toolchain` (the same code the
+//! CLI uses; see there for tool locations). The C compiler is gcc on PATH, or `SULFUR_CC`.
 #![allow(dead_code)] // each test binary uses a different subset
 
 use std::io::Read;
@@ -16,21 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 use sulfur_lang::backend::Backend;
-
-const LINK: &str = r"C:\masm32\bin\link.exe";
-const MASM_LIB_DIR: &str = r"C:\masm32\lib";
+use sulfur_lang::toolchain;
 
 /// Every assembler backend; differential tests run each program through all of them.
 pub const BACKENDS: [Backend; 3] = [Backend::MASM32, Backend::NASM, Backend::FASM];
-
-pub fn backend_name(backend: Backend) -> &'static str {
-    match backend {
-        Backend::MASM32 => "masm",
-        Backend::NASM => "nasm",
-        Backend::FASM => "fasm",
-        Backend::JavaScript => "javascript",
-    }
-}
 
 /// How long a compiled program may run before it counts as hung.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,65 +46,19 @@ pub fn run_sulfur(name: &str, src: &str, backend: Backend) -> Result<String, Str
 
 /// Assemble (with `backend`'s assembler), link and run generated assembly; returns its stdout.
 pub fn run_asm(name: &str, asm: &str, libs: &[String], backend: Backend) -> Result<String, String> {
-    assert!(
-        Path::new(LINK).exists(),
-        "{LINK} not found: execution tests need the MASM32 SDK installed in C:\\masm32"
-    );
-
-    let dir = scratch_dir(&format!("{name}/{}", backend_name(backend)));
-    std::fs::write(dir.join("prog.asm"), asm).map_err(|e| format!("cannot write prog.asm: {e}"))?;
-
-    let (assembler, args): (PathBuf, &[&str]) = match backend {
-        Backend::MASM32 => (find_tool("SULFUR_ML", &[r"C:\masm32\bin\ml.exe".into()], "MASM32 ml.exe"),
-                            &["/nologo", "/c", "/coff", "/Foprog.obj", "prog.asm"]),
-        Backend::NASM => (find_tool("SULFUR_NASM", &nasm_locations(), "NASM"),
-                          &["-f", "win32", "-o", "prog.obj", "prog.asm"]),
-        Backend::FASM => (find_tool("SULFUR_FASM", &[r"C:\fasm\FASM.EXE".into()], "FASM"),
-                          &["prog.asm", "prog.obj"]),
-        Backend::JavaScript => panic!("the JavaScript backend is not implemented"),
-    };
-    let assembled = Command::new(&assembler)
-        .current_dir(&dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("cannot start {}: {e}", assembler.display()))?;
-    if !assembled.status.success() {
-        return Err(format!("{} assembler failed:\n{}", backend_name(backend), tool_output(&assembled)));
+    // a missing tool stops the whole test with one clear message instead of failing every case
+    if let Err(e) = toolchain::assembler(backend) {
+        panic!("{e}");
     }
 
-    let link = Command::new(LINK)
-        .current_dir(&dir)
-        .args(["/nologo", "prog.obj"])
-        .args(libs.iter().map(|lib| format!(r"{MASM_LIB_DIR}\{lib}")))
-        .args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB", "/OUT:prog.exe"])
-        .output()
-        .map_err(|e| format!("cannot start link.exe: {e}"))?;
-    if !link.status.success() {
-        return Err(format!("linker failed:\n{}", tool_output(&link)));
-    }
+    let dir = scratch_dir(&format!("{name}/{}", backend.name()));
+    let asm_path = dir.join("prog.asm");
+    std::fs::write(&asm_path, asm).map_err(|e| format!("cannot write prog.asm: {e}"))?;
 
-    run_exe(&dir.join("prog.exe"), &dir)
-}
-
-/// An assembler: `$env_var` if set, otherwise the first existing default location.
-fn find_tool(env_var: &str, locations: &[String], what: &str) -> PathBuf {
-    if let Ok(path) = std::env::var(env_var) {
-        return PathBuf::from(path);
-    }
-    locations
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.exists())
-        .unwrap_or_else(|| panic!("{what} not found in {locations:?}: install it there or set {env_var}"))
-}
-
-fn nasm_locations() -> Vec<String> {
-    let mut locations = Vec::new();
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        locations.push(format!(r"{local}\bin\NASM\nasm.exe")); // winget per-user install
-    }
-    locations.push(r"C:\Program Files\NASM\nasm.exe".to_string());
-    locations
+    let obj = toolchain::assemble(backend, &asm_path)?;
+    let exe = dir.join("prog.exe");
+    toolchain::link(&obj, libs, &exe)?;
+    run_exe(&exe, &dir)
 }
 
 /// The C compiler used for reference programs: `SULFUR_CC` if set, otherwise `gcc`.

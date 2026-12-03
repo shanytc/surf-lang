@@ -27,7 +27,7 @@ fn readme_examples_print_their_documented_output() {
         let problems: Vec<String> = common::BACKENDS
             .iter()
             .filter_map(|&backend| {
-                let label = common::backend_name(backend);
+                let label = backend.name();
                 match common::run_sulfur(&format!("readme/{i}"), &ex.code, backend) {
                     Ok(actual) if loose(&actual) == loose(documented) => None,
                     Ok(actual) => Some(format!("{label}: output differs from the README\n{}", common::diff_report(&loose(documented), &loose(&actual)))),

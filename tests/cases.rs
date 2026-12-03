@@ -80,7 +80,7 @@ fn check_case(dir: &Path, name: &str) -> Outcome {
     let mut diverging = Vec::new();
     let mut matching = Vec::new();
     for backend in common::BACKENDS {
-        let label = common::backend_name(backend);
+        let label = backend.name();
         match common::run_sulfur(&format!("cases/{name}"), &sulfur, backend) {
             Ok(actual) if actual == expected => matching.push(label),
             Ok(actual) => diverging.push(format!("{label}: output differs from C\n{}", common::diff_report(&expected, &actual))),

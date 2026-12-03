@@ -13,6 +13,32 @@ pub enum Backend {
     FASM,
 }
 
+impl Backend {
+    /// Short lowercase name, as accepted by `--backend`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::MASM32 => "masm",
+            Backend::NASM => "nasm",
+            Backend::FASM => "fasm",
+            Backend::JavaScript => "javascript",
+        }
+    }
+}
+
+impl std::str::FromStr for Backend {
+    type Err = String;
+
+    /// Parse a backend name (case-insensitive): `masm` (or `masm32`), `nasm`, `fasm`.
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "masm" | "masm32" => Ok(Backend::MASM32),
+            "nasm" => Ok(Backend::NASM),
+            "fasm" => Ok(Backend::FASM),
+            _ => Err(format!("unknown backend `{name}` (expected masm, nasm or fasm)")),
+        }
+    }
+}
+
 pub struct IRTranslator;
 
 impl IRTranslator {
