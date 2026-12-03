@@ -55,6 +55,8 @@ pub(crate) enum Check {
     Deref { pointer: Expr, span: Span, index: bool },
     /// `left op right`, each with where it's written
     Operator { op: Token, left: (Expr, Span), right: (Expr, Span) },
+    /// `value as ty` (and the other ways to write it); `span` is the value's
+    Cast { value: Expr, ty: Type, span: Span },
 }
 
 /// Run `checks` on the program `nodes`: one error for each that fails.
@@ -128,6 +130,7 @@ impl Checker<'_> {
             }
             Check::Deref { pointer, span, index } => self.deref(pointer, *span, *index),
             Check::Operator { op, left, right } => self.operator(op, left, right),
+            Check::Cast { value, ty, span } => self.cast(value, ty, *span),
         }
     }
 
@@ -180,12 +183,43 @@ impl Checker<'_> {
             }
         }
         let found = self.types.of(value);
+        let text = self.text(span);
+        if expected.is_byte()
+            && let Some(n) = int_constant(value)
+            && !byte_holds(expected, n)
+        {
+            let (a, range) = if *expected == Ty::U8 { ("a", "a `u8` holds 0 to 255") } else { ("an", "an `i8` holds -128 to 127") };
+            return Some(
+                Diagnostic::error(format!("`{n}` doesn't fit in {a} `{}`", expected.name()))
+                    .label(span, "out of range")
+                    .note(range)
+                    .help(format!("to keep only its lowest byte, write `{} as {}`", parenthesized(&text), expected.name())),
+            );
+        }
         if fits(expected, &found, value) {
             return None;
         }
         let error = Diagnostic::error("mismatched types").label(span, format!("expected `{}`, found `{}`", expected.name(), found.name()));
-        let text = self.text(span);
         Some(match (expected, &found, value) {
+            // "a" where a character is needed
+            (Ty::Char, Ty::Str, Expr::Literal(Literal::String(s))) if s.chars().count() == 1 => {
+                error.help(format!("a character is written in single quotes: `'{s}'`"))
+            }
+            (Ty::Str, Ty::Char, Expr::Literal(Literal::Char(c))) => error.help(format!(
+                "a string is written in double quotes: `\"{}\"`",
+                char::from_u32(*c).map(String::from).unwrap_or_default()
+            )),
+            (Ty::Char, f, _) if f.is_integer() => {
+                error.help(format!("to turn a number into a character, write `{} as char` (or `chr({text})`)", parenthesized(&text)))
+            }
+            (Ty::I8 | Ty::U8, Ty::Char, Expr::Literal(Literal::Char(c))) => {
+                error.note(format!("a byte holds an ASCII character; this one is number {c}, which needs more than one byte"))
+            }
+            (Ty::I8 | Ty::U8, Ty::Char, _) => error.help(format!(
+                "to keep the lowest byte of its number, write `{} as {}`",
+                parenthesized(&text),
+                expected.name()
+            )),
             // `let x: int = &y`: the value itself was meant
             (_, Ty::Ptr(inner), Expr::Unary { op: Token::Ampersand, .. }) if fits(expected, inner, value) => {
                 error.help("remove the `&` to use the value itself")
@@ -207,7 +241,9 @@ impl Checker<'_> {
         let ty = self.types.of(pointer);
         let what = if index { "index" } else { "dereference" };
         let error = match &ty {
-            Ty::Int | Ty::Float => Diagnostic::error(format!("can't {what} a value of type `{}`", ty.name())).label(span, "not a pointer"),
+            Ty::Int | Ty::Float | Ty::Char | Ty::I8 | Ty::U8 => {
+                Diagnostic::error(format!("can't {what} a value of type `{}`", ty.name())).label(span, "not a pointer")
+            }
             Ty::Ptr(inner) if **inner == Ty::Void => Diagnostic::error(format!("can't {what} a `*void`"))
                 .label(span, "points to something of unknown type")
                 .help("give the pointer the type of what it points to, such as `*int`"),
@@ -241,6 +277,39 @@ impl Checker<'_> {
                         .help("subtracting one from the other (`q - p`) counts the elements between them"),
                 )
             }
+            Token::Plus | Token::Minus if (lt.is_ptr() && rt == Ty::Char) || (rt.is_ptr() && lt == Ty::Char) => {
+                let span = if lt == Ty::Char { *left_span } else { *right_span };
+                Some(
+                    Diagnostic::error("can't move a pointer by a character")
+                        .label(span, "this is `char`")
+                        .help("to move it by the character's number, write `c as int`"),
+                )
+            }
+            Token::Plus if lt == Ty::Char && rt == Ty::Char => {
+                let (l, r) = (named(*left_span, &lt), named(*right_span, &rt));
+                Some(
+                    Diagnostic::error("can't add two characters")
+                        .label(l.0, l.1)
+                        .label(r.0, r.1)
+                        .help("subtracting one from the other (`c - 'a'`) gives the distance between them; `c as int` gives a character's number"),
+                )
+            }
+            Token::Minus if rt == Ty::Char && lt.is_integer() => Some(
+                Diagnostic::error("can't subtract a character from a number")
+                    .label(*right_span, "this is `char`")
+                    .help("a number can be subtracted from a character (`c - 1`); for the character's number, write `c as int`"),
+            ),
+            Token::Star | Token::Slash | Token::Percent | Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret
+                if lt == Ty::Char || rt == Ty::Char =>
+            {
+                let span = if lt == Ty::Char { *left_span } else { *right_span };
+                Some(
+                    Diagnostic::error(format!("`{}` doesn't work on characters", op.symbol()))
+                        .label(span, "this is `char`")
+                        .note("characters can be compared, moved by adding or subtracting a number (`c + 1`), and subtracted from each other (`c - 'a'`)")
+                        .help("for a character's number, write `c as int`"),
+                )
+            }
             Token::Minus if rt.is_ptr() && matches!(lt, Ty::Int | Ty::Float) => Some(
                 Diagnostic::error("can't subtract a pointer from a number")
                     .label(*right_span, format!("`{}`", rt.name()))
@@ -267,6 +336,27 @@ impl Checker<'_> {
         }
     }
 
+    /// `value as ty`: numbers become other numbers, pointers other pointers (or ints).
+    fn cast(&self, value: &Expr, ty: &Type, span: Span) -> Option<Diagnostic> {
+        let (found, to) = (self.types.of(value), Ty::from_declared(ty));
+        let number = |t: &Ty| t.is_integer() || *t == Ty::Char;
+        let error = |message: String| Diagnostic::error(message).label(span, format!("this is `{}`", found.name()));
+        match (&found, &to) {
+            (_, Ty::Float) => Some(
+                Diagnostic::error("conversions to `float` aren't supported yet")
+                    .label(span, "can't become a float yet")
+                    .note("floating-point arithmetic comes later"),
+            ),
+            (f, t) if f.is_ptr() && (*t == Ty::Char || t.is_byte()) => {
+                let error = error(format!("can't turn a pointer into a `{}`", to.name()));
+                Some(if *f == Ty::Str { error.help("`s[i]` is a string's byte number `i`") } else { error })
+            }
+            (f, t) if (*f == Ty::Char || f.is_byte()) && t.is_ptr() => Some(error(format!("can't turn a `{}` into a pointer", found.name()))),
+            (f, t) if (number(f) || *f == Ty::Float) && number(t) => None,
+            _ => None,
+        }
+    }
+
     fn text(&self, span: Span) -> String {
         self.source.get(span.start..span.end).map(|chars| chars.iter().collect()).unwrap_or_default()
     }
@@ -283,13 +373,21 @@ fn parenthesized(text: &str) -> String {
 
 /// Whether a value of type `found` can go where `expected` is needed. Unknown types fit
 /// anything; `0` is a null pointer; `*void` (and a pointer to something unknown) fits any pointer.
+///
+/// Ints and bytes go into each other (as in C; constants must fit, see `byte_holds`), and a
+/// character into an int, but only a character goes into a `char` (as in Rust): a number becomes
+/// one with `as char`. An ASCII character written in the code goes into a byte. A string is a
+/// `*u8` (or `*i8`, C's `char*`).
 fn fits(expected: &Ty, found: &Ty, value: &Expr) -> bool {
     match (expected, found) {
         // a function without a value is reported where it's called
         (Ty::Unknown, _) | (_, Ty::Unknown) | (_, Ty::Void) => true,
         (Ty::Ptr(_) | Ty::Str, Ty::Int) => matches!(value, Expr::Literal(Literal::Int(0))),
         (Ty::Ptr(a), Ty::Ptr(b)) => pointees_fit(a, b),
-        (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void),
+        (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
+        (e, f) if e.is_integer() && f.is_integer() => true,
+        (Ty::Int, Ty::Char) => true,
+        (Ty::I8 | Ty::U8, Ty::Char) => matches!(value, Expr::Literal(Literal::Char(c)) if *c < 0x80),
         (e, f) => e == f,
     }
 }
@@ -298,7 +396,21 @@ fn pointees_fit(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Unknown | Ty::Void, _) | (_, Ty::Unknown | Ty::Void) => true,
         (Ty::Ptr(x), Ty::Ptr(y)) => pointees_fit(x, y),
-        (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void),
+        (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
         (x, y) => x == y,
     }
+}
+
+/// The value of an int written in the code (`5`, `-5`).
+fn int_constant(value: &Expr) -> Option<i64> {
+    match value {
+        Expr::Literal(Literal::Int(n)) => Some(*n),
+        Expr::Unary { op: Token::Minus, expr } => int_constant(expr).map(|n| -n),
+        _ => None,
+    }
+}
+
+/// Whether byte type `ty` holds `n`.
+fn byte_holds(ty: &Ty, n: i64) -> bool {
+    if *ty == Ty::U8 { (0..=255).contains(&n) } else { (-128..=127).contains(&n) }
 }

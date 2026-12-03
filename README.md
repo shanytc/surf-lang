@@ -38,13 +38,14 @@ What works today:
 - [Loops](#loops) from C, Rust, Python and Go, with [ranges](#ranges), [labels, `loop` and `do`-`while`](#break-continue-loop-and-do-while)
 - [Operators](#conditions) from C, plus Python's `and`/`or`/`not` and chained comparisons (`0 < x < 10`)
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
+- [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
 - Functions, recursion and stack-allocated locals
 - [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
 - Windows, Linux and macOS, 32- and 64-bit, with MASM, NASM or FASM
 
-Not there yet: `char` and byte-sized strings, arithmetic on floats (they can be stored and
-printed), structs, global variables and fixed-size arrays.
+Not there yet: arithmetic on floats (they can be stored and printed), structs, global variables
+and fixed-size arrays.
 
 # Using the compiler
 `sulfur-lang` compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
@@ -95,8 +96,8 @@ Comment added above!
 ```
 
 ### Printing
-`print` takes Rust and Python's `{}` placeholders or C's `%d` and `%s`. It ends the line for you,
-unless the text already ends with `\n`.
+`print` takes Rust and Python's `{}` placeholders or C's `%d`, `%s` and `%c`. It ends the line for
+you, unless the text already ends with `\n`.
 ```c
 fn main() {
     let lang = "Surf", version = 1;
@@ -431,7 +432,7 @@ fn main() {
 ```
 
 ### Types
-Every value has a type: `int`, `float`, `string`, or a pointer such as `*int`. Write types the way C,
+Every value has a type: `int`, `float`, `char`, `u8`, `string`, or a pointer such as `*int`. Write types the way C,
 Rust or Python does, or leave them out and Sulfur works them out. The more you write, the stronger
 the type:
 
@@ -483,7 +484,10 @@ The type names come from several languages:
 |---|---|---|
 | `int` | `i32`, `Integer` | a 32-bit integer |
 | `float` | `f64`, `double`, `Double` | a 64-bit floating-point number (only constants for now) |
-| `string` | `str`, `String` | text |
+| `char` | `rune`, `Char` | a Unicode character, as in Rust (4 bytes) |
+| `u8` | `byte`, `Byte`, `uint8`, `uint8_t` | a byte, 0 to 255 |
+| `i8` | `sbyte`, `SByte`, `int8`, `int8_t` | a signed byte, -128 to 127 |
+| `string` | `str`, `String` | text: the address of its bytes (UTF-8), so `s[i]` is a `u8` |
 | `*int` | `int*` | a pointer to an `int`; `**int` (or `int**`) points to a `*int`, and so on |
 | `*void` | `void*` | a pointer to anything; give it a type before reading through it |
 | `void` | | what a function without a return type returns |
@@ -503,6 +507,56 @@ error: mismatched types
   |            `n` is declared as `int` here
   |
   = help: remove the `&` to use the value itself
+```
+
+### Characters and bytes
+A `char` holds any Unicode character, as in Rust: `'a'`, `'é'`, `'\n'`, `'\u{1F600}'`, and `print`
+shows it as that character. A character moved by a number is a character (`'a' + 2` is `'c'`), and
+the distance between two is a number (`'7' - '0'` is 7).
+
+A string is an array of bytes (its text in UTF-8): `s[i]` is a `u8`, which prints as a number.
+Bytes (`u8`: 0 to 255, `i8`: -128 to 127) wrap around when they overflow, and are ints in
+arithmetic, as in C. `b'A'` (Rust) is the byte 65.
+
+Convert with whichever spelling you know: `x as char` (Rust), `(char)x` (C), `char(x)` (Go,
+Python), `chr(x)` and `ord(c)` (Python).
+
+On Windows, a program switches the console to UTF-8 while it runs, so these characters show in any
+console without `chcp 65001` ([more](docs/targets.md#text-on-a-windows-console)).
+```c
+fn upper(c: char) -> char {
+    if 'a' <= c <= 'z' {
+        return c - ('a' - 'A');
+    }
+    return c;
+}
+
+fn main() {
+    let c = 'a';
+    print("{} {} {}\n", c, c + 2, '7' - '0');
+    print("{} {} {}\n", '\u{1F600}', ord('A'), 66 as char);
+
+    let s = "surf";
+    print("{} is byte {}\n", s[0] as char, s[0]);
+    let loud: *u8 = malloc(5);
+    for i in 0..4 {
+        loud[i] = upper(s[i] as char) as u8;
+    }
+    loud[4] = 0;
+    print(loud);
+
+    let b: u8 = 250;
+    b += 10;                          // wraps around: 260 - 256
+    print("{} {}\n", b, b'A');
+}
+```
+
+```bash
+a c 7
+😀 65 B
+s is byte 115
+SURF
+4 65
 ```
 
 ### Read-only variables, `mut` and `dim`
@@ -848,8 +902,8 @@ sum = 98
 ```
 
 ### sizeof
-`sizeof(T)` is the size of a type in bytes: 4 for an `int`, 8 for a `float`, and 8 for a pointer
-on 64-bit targets (4 on 32-bit).
+`sizeof(T)` is the size of a type in bytes: 4 for an `int` or a `char`, 1 for a `u8`, 8 for a
+`float`, and 8 for a pointer on 64-bit targets (4 on 32-bit).
 ```c
 fn main() {
     let a;

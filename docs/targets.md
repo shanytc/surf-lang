@@ -97,6 +97,15 @@ On 32-bit targets ints and pointers are both 4 bytes. On 64-bit targets:
 The same test suite runs on every target and checks each against C, so a program prints the same
 thing whichever target builds it.
 
+## Text on a Windows console
+
+Strings and characters are UTF-8, but a Windows console reads a program's output in its code page,
+an old one by default (437 in the US), where `é` would show as `├⌐`. So on Windows, `main` switches
+the console to UTF-8 as it starts and, before it ends, writes out everything printed and switches
+the console back to the code page it had. Text beyond ASCII shows correctly in any console without
+`chcp 65001`, and the shell is left as it was. Output sent to a file or a pipe is UTF-8 either way.
+`tests/console.rs` checks this on a real console for every Windows target, backend and linker.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs the whole test suite on every push, on Windows (`windows-x86`,

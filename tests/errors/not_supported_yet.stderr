@@ -1,9 +1,9 @@
-error: character literals aren't supported yet
- --> not_supported_yet.sf:2:18
+error: invalid number `0x1F`
+ --> not_supported_yet.sf:2:16
   |
-2 |     let letter = 'a';
-  |                  ^^^ a character
+2 |     let mask = 0x1F;
+  |                ^^^^ not a number
   |
-  = help: use a string ("a") or the character's number (97 for 'a')
+  = help: hexadecimal and binary numbers aren't supported yet; write it in decimal
 
 error: could not compile `not_supported_yet.sf` due to 1 previous error

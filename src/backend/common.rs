@@ -2,6 +2,7 @@
 
 use crate::backend::dialect::Dialect;
 use crate::backend::target::{Os, Target};
+use crate::frontend::types::Ty;
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use std::collections::{HashMap, HashSet};
 
@@ -17,6 +18,8 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("memcpy", "msvcrt.lib"),
     // Win32 kernel (examples)
     ("CreateFileA", "kernel32.lib"),
+    ("GetConsoleOutputCP", "kernel32.lib"),
+    ("SetConsoleOutputCP", "kernel32.lib"),
     ("CloseHandle", "kernel32.lib"),
 ];
 
@@ -118,12 +121,42 @@ pub fn main_calls_exit(target: Target) -> bool {
     target.os == Os::Windows
 }
 
-pub fn externs_and_libraries(nodes: &[IRNode], functions: &Functions, target: Target) -> (Vec<String>, Vec<String>) {
+/// The Windows console's code page while `main` runs (UTF-8), and the slot that keeps the one it
+/// had before.
+///
+/// Sulfur's strings and characters are UTF-8, but a Windows console reads a program's bytes in
+/// its code page, which is an old one (437 in the US) unless someone changed it: `é` would show
+/// as `├⌐`. So `main` switches the console to UTF-8 (65001) as it starts and, before it ends,
+/// writes out everything printed and switches it back, leaving the shell as it was.
+pub const UTF8_CODE_PAGE: u32 = 65001;
+pub const CONSOLE_CODE_PAGE_SLOT: &str = "sf_console_code_page";
+
+/// Whether `main` sets the console to UTF-8 (see [`UTF8_CODE_PAGE`]).
+pub fn main_sets_utf8(target: Target) -> bool {
+    target.os == Os::Windows
+}
+
+/// The Windows functions `main` calls for [`UTF8_CODE_PAGE`]. They're imported by their plain
+/// names, like C functions; on 32-bit Windows they remove their own arguments from the stack
+/// (stdcall). See `toolchain::link` for MASM32's linker, whose kernel32.lib names them otherwise.
+pub const GET_CODE_PAGE: &str = "GetConsoleOutputCP";
+pub const SET_CODE_PAGE: &str = "SetConsoleOutputCP";
+
+pub fn externs_and_libraries(nodes: &[IRNode], functions: &Functions, dialect: Dialect) -> (Vec<String>, Vec<String>) {
+    let target = dialect.target;
     let mut libraries = Vec::new();
     let mut externs = HashSet::new();
     if main_calls_exit(target) && functions.contains_key("main") {
         externs.insert("exit".to_string());
         libraries.push(library_for("exit").to_string());
+    }
+    if main_sets_utf8(target) && functions.contains_key("main") {
+        for f in ["fflush", GET_CODE_PAGE, SET_CODE_PAGE] {
+            if !libraries.iter().any(|l| l == library_for(f)) {
+                libraries.push(library_for(f).to_string());
+            }
+            externs.insert(f.to_string());
+        }
     }
     for n in nodes {
         if let IRNode::Function { body, .. } = n {
@@ -155,7 +188,7 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, libs: &mut Vec<String>, extr
                     walk_expr(a, defined, libs, extrns);
                 }
             }
-            Expr::Unary { expr, .. } => walk_expr(expr, defined, libs, extrns),
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => walk_expr(expr, defined, libs, extrns),
             Expr::Binary { left, right, .. } => {
                 walk_expr(left, defined, libs, extrns);
                 walk_expr(right, defined, libs, extrns);
@@ -210,43 +243,192 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, libs: &mut Vec<String>, extr
     }
 }
 
-/// Encode a Sulfur string literal as `db` operands, e.g. `"hi",10`.
-/// Printable text goes in double quotes; quotes and control characters become byte values,
-/// which MASM, NASM and FASM all accept without dialect-specific escaping. `\n` is a single
-/// line feed: C's stdio on Windows turns it into CR LF itself.
-pub fn encode_string(src: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let mut text = String::new();
+/// The bytes of a Sulfur string literal: its text in UTF-8, with escapes replaced. `\n` is a
+/// single line feed (C's stdio on Windows turns it into CR LF itself); `\x41` is a byte and
+/// `\u{1F600}` a character. An unknown escape keeps its backslash.
+pub fn string_bytes(src: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
     let mut chars = src.chars().peekable();
-
     while let Some(ch) = chars.next() {
         let ch = if ch == '\\' {
             match chars.peek().copied() {
                 Some('n') => { chars.next(); '\n' }
                 Some('r') => { chars.next(); '\r' }
                 Some('t') => { chars.next(); '\t' }
+                Some('0') => { chars.next(); '\0' }
                 Some('\\') => { chars.next(); '\\' }
                 Some('"') => { chars.next(); '"' }
-                _ => '\\', // unknown escape: keep the backslash
+                Some('\'') => { chars.next(); '\'' }
+                Some('x') => {
+                    let digits: String = chars.clone().skip(1).take(2).collect();
+                    match u8::from_str_radix(&digits, 16) {
+                        Ok(byte) if digits.len() == 2 => {
+                            chars.nth(2);
+                            bytes.push(byte);
+                            continue;
+                        }
+                        _ => '\\',
+                    }
+                }
+                Some('u') => {
+                    let rest: String = chars.clone().skip(1).take_while(|&c| c != '}').collect();
+                    let code = rest.strip_prefix('{').and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32);
+                    match code {
+                        Some(c) => {
+                            chars.nth(rest.chars().count() + 1); // `u`, `{` and the digits, then `}`
+                            c
+                        }
+                        None => '\\',
+                    }
+                }
+                _ => '\\',
             }
         } else {
             ch
         };
+        let mut buf = [0; 4];
+        bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+    }
+    bytes
+}
 
-        if ch == '"' || (ch as u32) < 32 {
+/// Encode a Sulfur string literal as `db` operands, e.g. `"hi",10`.
+/// Printable ASCII goes in double quotes; quotes, control characters and the bytes of other
+/// characters become numbers, which MASM, NASM and FASM all accept without dialect-specific
+/// escaping.
+pub fn encode_string(src: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut text = String::new();
+    for byte in string_bytes(src) {
+        if byte == b'"' || !(32..127).contains(&byte) {
             if !text.is_empty() {
                 parts.push(format!("\"{text}\""));
                 text.clear();
             }
-            parts.push((ch as u32).to_string());
+            parts.push(byte.to_string());
         } else {
-            text.push(ch);
+            text.push(char::from(byte));
         }
     }
     if !text.is_empty() {
         parts.push(format!("\"{text}\""));
     }
     parts.join(",")
+}
+
+/// How `print` shows one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// a number (`%d`)
+    Number,
+    /// text a pointer points to (`%s`): strings and pointers to bytes
+    Text,
+    /// a character, as UTF-8 text made at run time (`%s`)
+    Char,
+    /// a double (`%f`)
+    Float,
+}
+
+impl Shown {
+    /// How a value of type `ty` is shown: by its type, unless the format's `%` placeholder for it
+    /// (`spec`: `d`, `s`, `c` or `f`) says otherwise.
+    pub fn of(ty: &Ty, spec: Option<char>) -> Shown {
+        match spec {
+            Some('d') => Shown::Number,
+            Some('c') => Shown::Char,
+            Some('s') if *ty == Ty::Char => Shown::Char,
+            Some('s') => Shown::Text,
+            Some('f') => Shown::Float,
+            _ if *ty == Ty::Char => Shown::Char,
+            _ if ty.is_text() => Shown::Text,
+            _ if *ty == Ty::Float => Shown::Float,
+            _ => Shown::Number,
+        }
+    }
+
+    /// Its printf conversion.
+    pub fn spec(self) -> &'static str {
+        match self {
+            Shown::Number => "%d",
+            Shown::Text | Shown::Char => "%s",
+            Shown::Float => "%f",
+        }
+    }
+}
+
+/// The `%d`/`%s`/`%c`/`%f` placeholders of a C-style `print` format, in order (the letter of
+/// each); `None` for a format with `{}` placeholders or none.
+pub fn percent_specs(template: Option<&String>) -> Vec<Option<char>> {
+    let Some(t) = template.filter(|t| !t.contains("{}") && t.contains('%')) else { return Vec::new() };
+    let mut specs = Vec::new();
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' && let Some(&next) = chars.peek() && matches!(next, 'd' | 's' | 'c' | 'f') {
+            specs.push(Some(next));
+            chars.next();
+        }
+    }
+    specs
+}
+
+/// Instructions that write character `value` (a 32-bit register) as UTF-8, with a 0 after it,
+/// to the 5 bytes at register `buf`. A value that isn't a character becomes U+FFFD (�).
+/// `tmp` is a scratch register and `tmp8` its low byte; `byte` makes a byte memory operand, and
+/// `labels` are five fresh labels. Lines ending in `:` are labels. Leaves `value` changed.
+pub fn utf8_encode(value: &str, value8: &str, buf: &str, tmp: &str, tmp8: &str, byte: impl Fn(&str) -> String, labels: [String; 5]) -> Vec<String> {
+    let [valid, two, three, four, done] = labels;
+    let at = |i: usize| byte(&if i == 0 { format!("[{buf}]") } else { format!("[{buf}+{i}]") });
+    let mut code = vec![
+        // above U+10FFFF (or negative): U+FFFD
+        format!("cmp {value}, 1114112"),
+        format!("jb {valid}"),
+        format!("mov {value}, 65533"),
+        format!("{valid}:"),
+        format!("cmp {value}, 128"),
+        format!("jae {two}"),
+        format!("mov {}, {value8}", at(0)),
+        format!("mov {}, 0", at(1)),
+        format!("jmp {done}"),
+        format!("{two}:"),
+        format!("cmp {value}, 2048"),
+        format!("jae {three}"),
+    ];
+    // the lead byte, then 6 bits per continuation byte
+    let lead = |code: &mut Vec<String>, shift: u32, mark: u32| {
+        code.push(format!("mov {tmp}, {value}"));
+        code.push(format!("shr {tmp}, {shift}"));
+        code.push(format!("or {tmp}, {mark}"));
+        code.push(format!("mov {}, {tmp8}", at(0)));
+    };
+    let continuation = |code: &mut Vec<String>, shift: u32, i: usize| {
+        code.push(format!("mov {tmp}, {value}"));
+        if shift > 0 {
+            code.push(format!("shr {tmp}, {shift}"));
+        }
+        code.push(format!("and {tmp}, 63"));
+        code.push(format!("or {tmp}, 128"));
+        code.push(format!("mov {}, {tmp8}", at(i)));
+    };
+    lead(&mut code, 6, 192);
+    continuation(&mut code, 0, 1);
+    code.push(format!("mov {}, 0", at(2)));
+    code.push(format!("jmp {done}"));
+    code.push(format!("{three}:"));
+    code.push(format!("cmp {value}, 65536"));
+    code.push(format!("jae {four}"));
+    lead(&mut code, 12, 224);
+    continuation(&mut code, 6, 1);
+    continuation(&mut code, 0, 2);
+    code.push(format!("mov {}, 0", at(3)));
+    code.push(format!("jmp {done}"));
+    code.push(format!("{four}:"));
+    lead(&mut code, 18, 240);
+    continuation(&mut code, 12, 1);
+    continuation(&mut code, 6, 2);
+    continuation(&mut code, 0, 3);
+    code.push(format!("mov {}, 0", at(4)));
+    code.push(format!("{done}:"));
+    code
 }
 
 /// The data section holding every literal (`lit<i> db ...,0`); empty if there are none
@@ -278,11 +460,12 @@ pub fn printf_format(template: Option<&String>, specs: &[&str]) -> String {
                 }
                 with_trailing_nl(fill_placeholders(tmpl, specs))
             } else if tmpl.contains('%') {
-                let count = tmpl.matches("%d").count() + tmpl.matches("%f").count() + tmpl.matches("%s").count();
+                let count = tmpl.matches("%d").count() + tmpl.matches("%f").count() + tmpl.matches("%s").count() + tmpl.matches("%c").count();
                 if count != specs.len() {
                     panic!("{} '%-style' specifier(s) but {} argument(s) given", count, specs.len());
                 }
-                with_trailing_nl(tmpl.clone())
+                // characters are passed as UTF-8 text
+                with_trailing_nl(tmpl.replace("%c", "%s"))
             } else {
                 // plain text, plus a spec per extra argument
                 with_trailing_nl(format!("{tmpl}{}", specs.concat()))

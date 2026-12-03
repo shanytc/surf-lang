@@ -659,7 +659,27 @@ impl Generator {
         if depth == 0 || self.rng.chance(20) {
             return self.leaf(vars, depth, opts);
         }
-        match self.rng.below(18) {
+        match self.rng.below(20) {
+            // a byte, in every spelling; in arithmetic it's an int again, as in C
+            18 => {
+                let x = self.expr(vars, depth - 1, opts);
+                let (sf_type, c_type) = *self.rng.pick(&[("u8", "unsigned char"), ("byte", "unsigned char"), ("i8", "signed char"), ("sbyte", "signed char")]);
+                let sf = match self.rng.below(3) {
+                    0 => format!("({} as {sf_type})", x.sf),
+                    1 => format!("(({sf_type}){})", x.sf),
+                    _ => format!("{sf_type}({})", x.sf),
+                };
+                Code { sf, c: format!("(({c_type})({}))", x.c) }
+            }
+            // a character made from a number and back: 'a' + n is a character n letters on
+            19 => {
+                let x = self.expr(vars, depth - 1, opts);
+                match self.rng.below(3) {
+                    0 => Code { sf: format!("ord(chr({} & 65535))", x.sf), c: format!("({} & 65535)", x.c) },
+                    1 => Code { sf: format!("(('a' + ({} & 15)) - 'a')", x.sf), c: format!("({} & 15)", x.c) },
+                    _ => Code { sf: format!("((({} & 127) as char) as int)", x.sf), c: format!("({} & 127)", x.c) },
+                }
+            }
             0 | 1 => {
                 let x = self.expr(vars, depth - 1, opts);
                 match *self.rng.pick(&["-", "!", "~", "not"]) {

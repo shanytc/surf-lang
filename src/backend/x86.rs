@@ -4,7 +4,7 @@
 //! OS-specific (operand syntax, directives, symbol names, object format) goes through
 //! `Dialect`, so every backend gets each feature and fix at the same time.
 
-use crate::backend::common::{self, Functions, VarKind};
+use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::frontend::types::{Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
@@ -44,7 +44,8 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode]) -> Frame {
+    /// `utf8`: `main` keeps the console's code page in a slot (see common::UTF8_CODE_PAGE).
+    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], utf8: bool) -> Frame {
         let mut slots = HashMap::new();
 
         // cdecl: caller pushes args right-to-left, so param i lives at ebp+8+4*i
@@ -59,6 +60,10 @@ impl Frame {
             let bytes = if kind == VarKind::Float { 8 } else { 4 };
             size += bytes;
             slots.insert(name, Slot { offset: -(size as i32), kind });
+        }
+        if utf8 {
+            size += 4;
+            slots.insert(common::CONSOLE_CODE_PAGE_SLOT.to_string(), Slot { offset: -(size as i32), kind: VarKind::Int });
         }
 
         Frame { slots, size }
@@ -77,7 +82,7 @@ pub fn generate(
     functions: &Functions,
     dialect:   Dialect,
 ) -> (String, Vec<String>) {
-    let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect.target);
+    let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect);
     let types = Types::infer(nodes);
 
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
@@ -91,6 +96,7 @@ pub fn generate(
         out: String::new(),
         depth: 0,
         loops: Vec::new(),
+        returns: Type::Void,
     };
     for n in nodes {
         if let IRNode::Function { name, params, return_type, body } = n {
@@ -119,6 +125,8 @@ struct CodeGen<'a> {
     depth: u32,
     /// the loops around the current statement, innermost last: (`continue` label, `break` label)
     loops: Vec<(String, String)>,
+    /// the current function's return type
+    returns: Type,
 }
 
 impl CodeGen<'_> {
@@ -172,11 +180,21 @@ impl CodeGen<'_> {
 
         // params are read in place at [ebp+8+4*i]; reserve room for locals, padded so that
         // return address + ebp + ebx + locals is a multiple of 16
-        let frame = Frame::new(name, params, body);
+        let utf8 = name == "main" && common::main_sets_utf8(self.d.target);
+        let frame = Frame::new(name, params, body, utf8);
+        self.returns = return_type.clone();
         let locals = frame.size - 4;
         let reserve = locals + (4 + 16 - locals % 16) % 16;
         self.emit(&format!("sub esp, {reserve}"));
         self.depth = 0;
+        if utf8 {
+            // the console reads what's printed as UTF-8 (see common::UTF8_CODE_PAGE); Windows
+            // functions remove their own arguments from the stack
+            let saved = self.d.dword(&frame.slot(common::CONSOLE_CODE_PAGE_SLOT).at(0));
+            self.emit(&format!("call {}", self.d.extern_symbol(common::GET_CODE_PAGE)));
+            self.emit(&format!("mov {saved}, eax"));
+            self.winapi_call(common::SET_CODE_PAGE, &format!("{}", common::UTF8_CODE_PAGE));
+        }
 
         // every `return` jumps to the epilogue
         let tail = self.new_label();
@@ -196,6 +214,19 @@ impl CodeGen<'_> {
             self.emit("xor eax, eax");
         }
         if name == "main" && common::main_calls_exit(self.d.target) {
+            if utf8 {
+                // write out what was printed while the console reads UTF-8, then give it back its
+                // code page; ebx keeps the exit code (main never returns, so nothing needs ebx)
+                self.emit("mov ebx, eax");
+                let pad = self.align_call(4);
+                self.emit("push 0");
+                self.emit(&format!("call {}", self.d.extern_symbol("fflush")));
+                self.emit(&format!("add esp, {}", 4 + pad));
+                self.depth -= pad;
+                let saved = self.d.dword(&frame.slot(common::CONSOLE_CODE_PAGE_SLOT).at(0));
+                self.winapi_call(common::SET_CODE_PAGE, &saved);
+                self.emit("mov eax, ebx");
+            }
             // exit(eax): see main_calls_exit
             self.align_call(4);
             self.emit("push eax");
@@ -209,6 +240,18 @@ impl CodeGen<'_> {
         self.emit("pop ebp");
         self.emit("ret");
         self.out.push_str(&self.d.function_end(&symbol));
+    }
+
+    /// Call the Windows function `symbol` with one 4-byte argument; it removes the argument itself
+    /// (stdcall).
+    fn winapi_call(&mut self, symbol: &str, arg: &str) {
+        let pad = self.align_call(4);
+        self.emit(&format!("push {arg}"));
+        self.emit(&format!("call {}", self.d.extern_symbol(symbol)));
+        if pad > 0 {
+            self.emit(&format!("add esp, {pad}"));
+        }
+        self.depth -= pad;
     }
 
     /// `eax = ebx ± eax * size`: a pointer plus an index scaled by the size of its elements
@@ -226,15 +269,57 @@ impl CodeGen<'_> {
 
     /// eax = the address `left ± right` (for `*(left ± right)` and `left[right]`): the pointer
     /// plus the index scaled by its element size. A base whose type isn't known points to ints.
-    fn index_address(&mut self, left: &Expr, op: &Token, right: &Expr, frame: &Frame) {
+    /// Returns the type stored there.
+    fn index_address(&mut self, left: &Expr, op: &Token, right: &Expr, frame: &Frame) -> Ty {
         let (lt, rt) = (self.types.of(left), self.types.of(right));
         self.operands(left, right, frame); // ebx = left, eax = right
         if *op == Token::Plus && rt.is_ptr() && !lt.is_ptr() {
             // index + pointer
             self.emit(&format!("imul ebx, {}", element_size(&rt)));
             self.emit("add eax, ebx");
+            rt.pointee()
         } else {
             self.ptr_add(op, element_size(&lt));
+            lt.pointee()
+        }
+    }
+
+    /// eax = the address `*expr` refers to; returns the type stored there.
+    fn address_of_deref(&mut self, expr: &Expr, frame: &Frame) -> Ty {
+        match expr {
+            // *(ptr ± idx): scaled address, no dereference
+            Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => self.index_address(left, op, right, frame),
+            // *ptr: the pointer itself
+            _ => {
+                self.expr(expr, frame);
+                self.types.of(expr).pointee()
+            }
+        }
+    }
+
+    /// eax = variable `name`: bytes are read at their size, so a store through a pointer to
+    /// the variable (which writes only one byte) is seen whole.
+    fn load_var(&mut self, name: &str, frame: &Frame) {
+        let d = self.d;
+        let slot = frame.slot(name);
+        match (slot.kind, self.types.var(name).resolved()) {
+            (VarKind::Float, _) => {
+                self.emit(&format!("fld {}", d.qword(&slot.at(0))));
+                self.emit(&format!("fistp {}", d.dword("[eax]"))); // known bug: stores through eax
+            }
+            (_, Ty::U8) => self.emit(&format!("movzx eax, {}", d.byte(&slot.at(0)))),
+            (_, Ty::I8) => self.emit(&format!("movsx eax, {}", d.byte(&slot.at(0)))),
+            // ints/pointers hold their value; string vars hold the literal's address
+            _ => self.emit(&format!("mov eax, {}", d.dword(&slot.at(0)))),
+        }
+    }
+
+    /// Make eax a value of type `ty`: a byte keeps only its low 8 bits.
+    fn narrow(&mut self, ty: &Type) {
+        match ty {
+            Type::U8 => self.emit("movzx eax, al"),
+            Type::I8 => self.emit("movsx eax, al"),
+            _ => {}
         }
     }
 
@@ -393,6 +478,7 @@ impl CodeGen<'_> {
                             }
                         }
                         Some(Literal::Int(i)) => self.emit(&format!("mov {}, {i}", d.dword(&slot.at(0)))),
+                        Some(Literal::Char(c)) => self.emit(&format!("mov {}, {c}", d.dword(&slot.at(0)))),
                         Some(Literal::Float(f)) => {
                             let bits = f.to_bits();
                             self.emit(&format!("mov {}, {}", d.dword(&slot.at(0)), bits as u32));
@@ -420,26 +506,26 @@ impl CodeGen<'_> {
                 self.emit("mov edx, eax");
 
                 // address -> eax
-                match dst {
-                    Expr::Unary { op: Token::Star, expr: inner } => match &**inner {
-                        // *(ptr ± idx): scaled address, no dereference
-                        Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                            self.index_address(left, op, right, frame);
-                        }
-                        // *ptr: the pointer itself
-                        _ => self.expr(inner, frame),
-                    },
-                    _ => self.expr(dst, frame),
+                let stored = match dst {
+                    Expr::Unary { op: Token::Star, expr: inner } => self.address_of_deref(inner, frame),
+                    _ => self.address_of_deref(dst, frame),
+                };
+                if stored.is_byte() {
+                    self.emit(&format!("mov {}, dl", d.byte("[eax]")));
+                } else {
+                    self.emit(&format!("mov {}, edx", d.dword("[eax]")));
                 }
-
-                self.emit(&format!("mov {}, edx", d.dword("[eax]")));
             }
 
             IRNode::Call { name, args } => self.call(name, args, frame),
 
             IRNode::Return(value) => {
                 match value {
-                    Some(expr) => self.expr(expr, frame),
+                    Some(expr) => {
+                        self.expr(expr, frame);
+                        let returns = self.returns.clone();
+                        self.narrow(&returns);
+                    }
                     None => self.emit("xor eax, eax"),
                 }
                 self.emit(&format!("jmp {tail}"));
@@ -459,75 +545,93 @@ impl CodeGen<'_> {
             _ => None,
         };
         let values = if template.is_some() { &args[1..] } else { args };
+        let percent = common::percent_specs(template);
+        let shown: Vec<Shown> = values
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let ty = match arg {
+                    PrintArg::Literal(Literal::Int(_)) => Ty::Int,
+                    PrintArg::Literal(Literal::Float(_)) => Ty::Float,
+                    PrintArg::Literal(Literal::String(_)) => Ty::Str,
+                    PrintArg::Literal(Literal::Char(_)) => Ty::Char,
+                    PrintArg::Variable(name) => match frame.slot(name).kind {
+                        VarKind::Float => Ty::Float,
+                        VarKind::Str => Ty::Str,
+                        VarKind::Int => self.types.var(name).resolved(),
+                    },
+                    PrintArg::Expr(e) => self.types.of(e).resolved(),
+                };
+                match (Shown::of(&ty, percent.get(i).copied().flatten()), arg) {
+                    // a float only prints as one from a variable or a literal, for now
+                    (Shown::Float, PrintArg::Expr(_)) => Shown::Number,
+                    (shown, _) => shown,
+                }
+            })
+            .collect();
+
+        // characters are printed as text: 8 bytes of stack for each one's UTF-8, below the values
+        let chars = shown.iter().filter(|s| **s == Shown::Char).count() as u32;
+        if chars > 0 {
+            self.emit(&format!("sub esp, {}", 8 * chars));
+            self.depth += 8 * chars;
+        }
+        let buffers = self.depth; // the depth at which buffer 0 is at [esp]
+        let mut buffer = chars;
 
         // align for the call: the format (4 bytes) plus every value (doubles take 8)
-        let bytes: u32 = 4 + values
-            .iter()
-            .map(|a| match a {
-                PrintArg::Literal(Literal::Float(_)) => 8,
-                PrintArg::Variable(name) if frame.slot(name).kind == VarKind::Float => 8,
-                _ => 4,
-            })
-            .sum::<u32>();
+        let bytes: u32 = 4 + shown.iter().map(|s| if *s == Shown::Float { 8 } else { 4 }).sum::<u32>();
         let pad = self.align_call(bytes);
 
         let mut specs: Vec<&'static str> = Vec::new();
-        for arg in values.iter().rev() {
-            match arg {
-                PrintArg::Literal(Literal::Int(i)) => {
-                    self.emit(&format!("push {i}"));
-                    specs.push("%d");
-                    pushes += 1;
-                    self.depth += 4;
-                }
-                PrintArg::Literal(Literal::Float(f)) => {
+        for (arg, how) in values.iter().zip(&shown).rev() {
+            match (arg, how) {
+                (PrintArg::Literal(Literal::Float(f)), _) => {
                     let lbl = self.literal(&format!("{f}"));
                     self.emit(&format!("fld {}", d.qword(&format!("[{lbl}]"))));
                     self.emit(&format!("push {}", d.dword(&format!("[{lbl}+4]"))));
                     self.emit(&format!("push {}", d.dword(&format!("[{lbl}]"))));
-                    specs.push("%f");
                     pushes += 2;
                     self.depth += 8;
                 }
-                PrintArg::Literal(Literal::String(s)) => {
-                    let lbl = self.string_literal(s);
-                    self.emit(&format!("push {}", d.address_of(&lbl)));
-                    specs.push("%s");
-                    pushes += 1;
-                    self.depth += 4;
-                }
-                PrintArg::Variable(name) => {
+                (PrintArg::Variable(name), Shown::Float) => {
                     let slot = frame.slot(name);
-                    match self.print_kind(name, slot.kind) {
-                        VarKind::Int => {
-                            self.emit(&format!("push {}", d.dword(&slot.at(0))));
-                            specs.push("%d");
-                            pushes += 1;
-                    self.depth += 4;
-                        }
-                        VarKind::Float => {
-                            self.emit(&format!("push {}", d.dword(&slot.at(4))));
-                            self.emit(&format!("push {}", d.dword(&slot.at(0))));
-                            specs.push("%f");
-                            pushes += 2;
+                    self.emit(&format!("push {}", d.dword(&slot.at(4))));
+                    self.emit(&format!("push {}", d.dword(&slot.at(0))));
+                    pushes += 2;
                     self.depth += 8;
-                        }
-                        VarKind::Str => {
-                            self.emit(&format!("push {}", d.dword(&slot.at(0))));
-                            specs.push("%s");
-                            pushes += 1;
-                    self.depth += 4;
-                        }
-                    }
                 }
-                PrintArg::Expr(e) => {
-                    self.expr(e, frame);
+                _ => {
+                    match arg {
+                        PrintArg::Literal(Literal::Int(i)) => self.emit(&format!("mov eax, {i}")),
+                        PrintArg::Literal(Literal::Char(c)) => self.emit(&format!("mov eax, {c}")),
+                        PrintArg::Literal(Literal::String(s)) => {
+                            let lbl = self.string_literal(s);
+                            self.emit(&format!("mov eax, {}", d.address_of(&lbl)));
+                        }
+                        PrintArg::Variable(name) => self.load_var(name, frame),
+                        PrintArg::Expr(e) => self.expr(e, frame),
+                        PrintArg::Literal(Literal::Float(_)) => unreachable!(),
+                    }
+                    if *how == Shown::Char {
+                        buffer -= 1;
+                        let offset = self.depth - buffers + 8 * buffer;
+                        self.emit(&format!("lea ecx, [esp+{offset}]"));
+                        let labels = [(); 5].map(|_| self.new_label());
+                        for line in common::utf8_encode("eax", "al", "ecx", "edx", "dl", |m| d.byte(m), labels) {
+                            match line.strip_suffix(':') {
+                                Some(label) => self.place_label(label),
+                                None => self.emit(&line),
+                            }
+                        }
+                        self.emit("mov eax, ecx");
+                    }
                     self.emit("push eax");
-                    specs.push(if self.types.of(e) == Ty::Str { "%s" } else { "%d" });
                     pushes += 1;
                     self.depth += 4;
                 }
             }
+            specs.push(how.spec());
         }
         specs.reverse();
 
@@ -536,16 +640,15 @@ impl CodeGen<'_> {
         let fmt_lbl = self.string_literal(&format);
         self.emit(&format!("push {}", d.address_of(&fmt_lbl)));
         pushes += 1;
-                    self.depth += 4;
+        self.depth += 4;
         let printf = d.extern_symbol("printf");
         self.emit(&format!("call {printf}"));
         self.emit(&format!("add esp, {}", pushes * 4 + pad));
         self.depth -= pushes * 4 + pad;
-    }
-
-    /// How variable `name` is printed: as declared, or as a string if that's what it holds.
-    fn print_kind(&self, name: &str, kind: VarKind) -> VarKind {
-        if kind == VarKind::Int && self.types.var(name) == Ty::Str { VarKind::Str } else { kind }
+        if chars > 0 {
+            self.emit(&format!("add esp, {}", 8 * chars));
+            self.depth -= 8 * chars;
+        }
     }
 
     /// Evaluate `expr` into eax.
@@ -557,16 +660,11 @@ impl CodeGen<'_> {
                 let lbl = self.string_literal(s);
                 self.emit(&format!("mov eax, {}", d.address_of(&lbl)));
             }
-            Expr::Variable(name) => {
-                let slot = frame.slot(name);
-                match slot.kind {
-                    // ints/pointers hold their value; string vars hold the literal's address
-                    VarKind::Int | VarKind::Str => self.emit(&format!("mov eax, {}", d.dword(&slot.at(0)))),
-                    VarKind::Float => {
-                        self.emit(&format!("fld {}", d.qword(&slot.at(0))));
-                        self.emit(&format!("fistp {}", d.dword("[eax]"))); // known bug: stores through eax
-                    }
-                }
+            Expr::Literal(Literal::Char(c)) => self.emit(&format!("mov eax, {c}")),
+            Expr::Variable(name) => self.load_var(name, frame),
+            Expr::Cast { expr, ty } => {
+                self.expr(expr, frame);
+                self.narrow(ty);
             }
             Expr::Unary { op: Token::Minus, expr } => {
                 self.expr(expr, frame);
@@ -611,7 +709,7 @@ impl CodeGen<'_> {
                     Token::Minus => {
                         self.emit("sub ebx, eax");
                         self.emit("mov eax, ebx");
-                        if lt.is_ptr() && rt.is_ptr() {
+                        if lt.is_ptr() && rt.is_ptr() && element_size(&lt) > 1 {
                             // pointer - pointer: the number of elements between them
                             self.emit(&format!("sar eax, {}", element_size(&lt).trailing_zeros()));
                         }
@@ -649,16 +747,11 @@ impl CodeGen<'_> {
                     _ => unreachable!("Unsupported operator generation: {:?}", op),
                 }
             }
-            Expr::Unary { op: Token::Star, expr } => {
-                match &**expr {
-                    // *(ptr ± idx)
-                    Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                        self.index_address(left, op, right, frame);
-                    }
-                    _ => self.expr(expr, frame),
-                }
-                self.emit(&format!("mov eax, {}", d.dword("[eax]")));
-            }
+            Expr::Unary { op: Token::Star, expr } => match self.address_of_deref(expr, frame) {
+                Ty::U8 => self.emit(&format!("movzx eax, {}", d.byte("[eax]"))),
+                Ty::I8 => self.emit(&format!("movsx eax, {}", d.byte("[eax]"))),
+                _ => self.emit(&format!("mov eax, {}", d.dword("[eax]"))),
+            },
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 // &variable
                 Expr::Variable(var_name) => self.emit(&format!("lea eax, {}", frame.slot(var_name).at(0))),
@@ -679,7 +772,12 @@ impl CodeGen<'_> {
     }
 }
 
-/// Bytes per element of what a pointer of type `t` points to: 4 for ints and (32-bit) pointers.
+/// Bytes per element of what a pointer of type `t` points to: 4 for ints, characters and
+/// (32-bit) pointers, 1 for bytes (and a string's).
 fn element_size(t: &Ty) -> i64 {
-    if t.pointee() == Ty::Float { 8 } else { 4 }
+    match t.pointee() {
+        Ty::Float => 8,
+        p if p.is_byte() => 1,
+        _ => 4,
+    }
 }

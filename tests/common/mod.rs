@@ -40,7 +40,8 @@ impl Config {
     }
 
     /// Why this configuration can't be built here, if it can't.
-    fn missing(&self) -> Option<String> {
+    /// Why this can't be built here (a missing assembler, linker or C library), if it can't.
+    pub fn missing(&self) -> Option<String> {
         if let Err(e) = toolchain::find_assembler(self.backend, self.target) {
             return Some(e);
         }
@@ -140,6 +141,19 @@ pub fn run_asm(name: &str, asm: &str, libs: &[String], backend: Backend) -> Resu
 /// Assemble generated assembly, link it with `linker` (or, for `direct`, let FASM write the
 /// executable) and run it; returns its stdout.
 pub fn run_asm_with(name: &str, asm: &str, libs: &[String], target: Target, backend: Backend, linker: Linker) -> Result<String, String> {
+    let exe = build_asm_with(name, asm, libs, target, backend, linker)?;
+    run_exe(&exe, exe.parent().unwrap())
+}
+
+/// Compile a Sulfur program with `config` into an executable; returns its path.
+pub fn build_sulfur(name: &str, src: &str, config: &Config) -> Result<PathBuf, String> {
+    let (asm, libs) = compile_sulfur(src, config.backend, config.target, config.linker.input_format())?;
+    build_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
+}
+
+/// Assemble generated assembly and link it with `linker` (or, for `direct`, let FASM write the
+/// executable); returns the executable's path.
+pub fn build_asm_with(name: &str, asm: &str, libs: &[String], target: Target, backend: Backend, linker: Linker) -> Result<PathBuf, String> {
     // a missing tool stops the whole test with one clear message instead of failing every case
     let assembler = toolchain::find_assembler(backend, target).unwrap_or_else(|e| panic!("{e}"));
 
@@ -156,7 +170,7 @@ pub fn run_asm_with(name: &str, asm: &str, libs: &[String], target: Target, back
         let tools = toolchain::find_linker(linker, target).unwrap_or_else(|e| panic!("{e}"));
         toolchain::link(linker, target, &tools, &obj, libs, &exe)?;
     }
-    run_exe(&exe, &dir)
+    Ok(exe)
 }
 
 /// The C compiler used for reference programs: `SULFUR_CC`, else gcc on Windows and cc elsewhere.

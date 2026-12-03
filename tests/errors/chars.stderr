@@ -1,0 +1,174 @@
+error: `chr` is built in, so it can't name a function
+ --> chars.sf:2:4
+  |
+2 | fn chr(n) -> int {
+  |    ^^^ `chr(x)` turns a value into `char`
+  |
+  = help: give the function another name
+
+error: mismatched types
+ --> chars.sf:7:19
+  |
+7 |     let a: char = 65;
+  |            ----   ^^ expected `char`, found `int`
+  |            |
+  |            `a` is declared as `char` here
+  |
+  = help: to turn a number into a character, write `65 as char` (or `chr(65)`)
+
+error: mismatched types
+ --> chars.sf:8:19
+  |
+8 |     let b: char = "x";
+  |            ----   ^^^ expected `char`, found `string`
+  |            |
+  |            `b` is declared as `char` here
+  |
+  = help: a character is written in single quotes: `'x'`
+
+error: `300` doesn't fit in a `u8`
+ --> chars.sf:9:17
+  |
+9 |     let c: u8 = 300;
+  |            --   ^^^ out of range
+  |            |
+  |            `c` is declared as `u8` here
+  |
+  = note: a `u8` holds 0 to 255
+  = help: to keep only its lowest byte, write `300 as u8`
+
+error: `-129` doesn't fit in an `i8`
+  --> chars.sf:10:17
+   |
+10 |     let d: i8 = -129;
+   |            --   ^^^^ out of range
+   |            |
+   |            `d` is declared as `i8` here
+   |
+   = note: an `i8` holds -128 to 127
+   = help: to keep only its lowest byte, write `(-129) as i8`
+
+error: mismatched types
+  --> chars.sf:11:17
+   |
+11 |     let e: u8 = 'é';
+   |            --   ^^^ expected `u8`, found `char`
+   |            |
+   |            `e` is declared as `u8` here
+   |
+   = note: a byte holds an ASCII character; this one is number 233, which needs more than one byte
+
+error: can't add two characters
+  --> chars.sf:12:13
+   |
+12 |     let f = 'a' + 'b';
+   |             ^^^   ^^^ `char`
+   |             |
+   |             `char`
+   |
+   = help: subtracting one from the other (`c - 'a'`) gives the distance between them; `c as int` gives a character's number
+
+error: `*` doesn't work on characters
+  --> chars.sf:13:13
+   |
+13 |     let g = 'a' * 2;
+   |             ^^^ this is `char`
+   |
+   = note: characters can be compared, moved by adding or subtracting a number (`c + 1`), and subtracted from each other (`c - 'a'`)
+   = help: for a character's number, write `c as int`
+
+error: can't subtract a character from a number
+  --> chars.sf:14:17
+   |
+14 |     let h = 1 - 'a';
+   |                 ^^^ this is `char`
+   |
+   = help: a number can be subtracted from a character (`c - 1`); for the character's number, write `c as int`
+
+error: can't dereference a value of type `char`
+  --> chars.sf:15:14
+   |
+15 |     let i = *'a';
+   |              ^^^ not a pointer
+
+error: can't turn a pointer into a `char`
+  --> chars.sf:16:13
+   |
+16 |     let j = "abc" as char;
+   |             ^^^^^ this is `string`
+   |
+   = help: `s[i]` is a string's byte number `i`
+
+error: can't turn a `char` into a pointer
+  --> chars.sf:17:13
+   |
+17 |     let k = 'x' as *int;
+   |             ^^^ this is `char`
+
+error: conversions to `float` aren't supported yet
+  --> chars.sf:18:13
+   |
+18 |     let l = 1 as float;
+   |             ^ can't become a float yet
+   |
+   = note: floating-point arithmetic comes later
+
+error: `ord(...)` takes one value
+  --> chars.sf:19:18
+   |
+19 |     let m = ord(1, 2);
+   |                  ^ a second value
+   |
+   = help: for example `ord(x)`
+
+error: a character literal holds one character
+  --> chars.sf:20:13
+   |
+20 |     let n = 'ab';
+   |             ^^^^ 2 characters
+   |
+   = help: for text, use a string: "ab"
+
+error: empty character literal
+  --> chars.sf:21:13
+   |
+21 |     let o = '';
+   |             ^^ no character between the quotes
+   |
+   = help: for a space, write `' '`; for the character numbered 0, `'\0'`
+
+error: unknown escape `\q`
+  --> chars.sf:22:14
+   |
+22 |     let p = '\q';
+   |              ^^ not an escape
+   |
+   = help: the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\x41` and `\u{1F600}`
+
+error: `\u{110000}` isn't a Unicode character
+  --> chars.sf:23:14
+   |
+23 |     let q = '\u{110000}';
+   |              ^^^^^^^^^^ not a character
+   |
+   = note: characters go up to `\u{10FFFF}`, leaving out `\u{D800}` to `\u{DFFF}`
+
+error: a byte literal holds an ASCII character
+  --> chars.sf:24:13
+   |
+24 |     let r = b'é';
+   |             ^^^^ not ASCII
+   |
+   = help: for its number, write `'é' as int` (233); for a byte, `b'\xNN'`
+
+error: mismatched types
+  --> chars.sf:25:21
+   |
+25 |     let s: string = 'x';
+   |            ------   ^^^ expected `string`, found `char`
+   |            |
+   |            `s` is declared as `string` here
+   |
+   = help: a string is written in double quotes: `"x"`
+
+error: could not compile `chars.sf` due to 20 previous errors

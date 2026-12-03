@@ -24,7 +24,13 @@ pub enum Ty {
     Unknown,
     Int,
     Float,
-    /// a string: the address of its first character
+    /// a Unicode character (4 bytes)
+    Char,
+    /// a signed byte
+    I8,
+    /// an unsigned byte
+    U8,
+    /// a string: the address of its first byte (a `*u8` that `print` shows as text)
     Str,
     /// what a function without a return type gives, or what a `*void` points to
     Void,
@@ -37,12 +43,32 @@ impl Ty {
         matches!(self, Ty::Ptr(_) | Ty::Str)
     }
 
-    /// What a value of this type points to (an int if unknown or not a pointer; a string is read
-    /// 4 bytes at a time until Sulfur has characters).
+    /// What a value of this type points to: a string's bytes, or an int if unknown or not a
+    /// pointer.
     pub fn pointee(&self) -> Ty {
         match self {
             Ty::Ptr(t) => (**t).clone(),
+            Ty::Str => Ty::U8,
             _ => Ty::Int,
+        }
+    }
+
+    /// Bytes (`i8`, `u8`).
+    pub fn is_byte(&self) -> bool {
+        matches!(self, Ty::I8 | Ty::U8)
+    }
+
+    /// Whole numbers: ints and bytes (and what isn't known, which is an int).
+    pub fn is_integer(&self) -> bool {
+        matches!(self, Ty::Int | Ty::I8 | Ty::U8 | Ty::Unknown)
+    }
+
+    /// Pointers that `print` shows as text: strings and pointers to bytes (C's `char*`).
+    pub fn is_text(&self) -> bool {
+        match self {
+            Ty::Str => true,
+            Ty::Ptr(t) => t.is_byte(),
+            _ => false,
         }
     }
 
@@ -61,6 +87,9 @@ impl Ty {
             Ty::Unknown => "_".to_string(),
             Ty::Int => "int".to_string(),
             Ty::Float => "float".to_string(),
+            Ty::Char => "char".to_string(),
+            Ty::I8 => "i8".to_string(),
+            Ty::U8 => "u8".to_string(),
             Ty::Str => "string".to_string(),
             Ty::Void => "void".to_string(),
             Ty::Ptr(t) => format!("*{}", t.name()),
@@ -72,6 +101,9 @@ impl Ty {
             Type::Int => Ty::Int,
             Type::Float => Ty::Float,
             Type::String => Ty::Str,
+            Type::Char => Ty::Char,
+            Type::I8 => Ty::I8,
+            Type::U8 => Ty::U8,
             Type::Void => Ty::Void,
             Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
             Type::Infer | Type::Auto => Ty::Unknown,
@@ -89,7 +121,8 @@ impl Ty {
         }
     }
 
-    /// The least type that is both: pointers win over numbers, and nested pointers merge.
+    /// The least type that is both: pointers win over numbers, and nested pointers merge. Two
+    /// different kinds of number make an int (a float wins).
     fn join(&self, other: &Ty) -> Ty {
         match (self, other) {
             (Ty::Unknown, t) | (t, Ty::Unknown) => t.clone(),
@@ -218,6 +251,8 @@ impl Types {
             Expr::Literal(Literal::String(_)) => Ty::Str,
             Expr::Literal(Literal::Float(_)) => Ty::Float,
             Expr::Literal(Literal::Int(_)) | Expr::Sizeof(_) => Ty::Int,
+            Expr::Literal(Literal::Char(_)) => Ty::Char,
+            Expr::Cast { ty, .. } => Ty::from_declared(ty),
             Expr::Variable(v) => self.var(v),
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(v) => Ty::ptr_to(self.var(v)),
@@ -236,6 +271,12 @@ impl Types {
                     Token::Plus | Token::Minus if l.is_ptr() => l,
                     Token::Plus if r.is_ptr() => r,
                     _ if l == Ty::Float || r == Ty::Float => Ty::Float,
+                    // the distance between two characters
+                    Token::Minus if l == Ty::Char && r == Ty::Char => Ty::Int,
+                    // a character moved by a number: 'a' + 2 is 'c'
+                    Token::Plus | Token::Minus if l == Ty::Char && r.is_integer() => Ty::Char,
+                    Token::Plus if r == Ty::Char && l.is_integer() => Ty::Char,
+                    // bytes take part in arithmetic as ints (as in C)
                     _ => Ty::Int,
                 }
             }
@@ -300,7 +341,7 @@ impl Types {
                 self.points_to(expr, Ty::Unknown);
                 self.expr(expr);
             }
-            Expr::Unary { expr, .. } => self.expr(expr),
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => self.expr(expr),
             Expr::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);
@@ -330,7 +371,10 @@ impl Types {
                     let t = match local.init {
                         Some(Literal::String(_)) => Ty::Str,
                         Some(Literal::Float(_)) => Ty::Float,
-                        _ => Ty::Int, // no initial value means 0
+                        Some(Literal::Char(_)) => Ty::Char,
+                        Some(Literal::Int(_)) => Ty::Int,
+                        // no initial value: whatever is assigned later (0 is just a start)
+                        None => continue,
                     };
                     self.set(&local.name, t);
                 }

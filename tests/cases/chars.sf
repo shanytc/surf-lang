@@ -1,0 +1,118 @@
+// Characters (`char`: any Unicode character, 4 bytes, as in Rust) and bytes (`u8`, `i8`).
+// A string is an array of bytes; `print` shows a character as itself and a byte as a number.
+fn upper(c: char) -> char {
+    if 'a' <= c <= 'z' {
+        return c - ('a' - 'A');
+    }
+    return c;
+}
+
+// the number of bytes before the 0 that ends a string
+fn length(s: *u8) -> int {
+    let n = 0;
+    while s[n] != 0 {
+        n++;
+    }
+    return n;
+}
+
+fn digit_value(c: char) -> int {
+    return c - '0';
+}
+
+u8 low_byte(int n) {
+    return n;
+}
+
+fn main() {
+    // characters
+    let c = 'a';
+    char d = c + 2;
+    rune e = 'e';
+    print("{} {} {} {}\n", c, d, e, d - c);
+    print("%c%c%c\n", 'S', 'u', 'r');
+    print(upper('q'));
+    print("{} {}\n", digit_value('7'), '9' - '0');
+    let later = 'y' > 'b' and 'A' < 'a';
+    print("{}\n", later);
+
+    // every way to convert
+    print("{} {} {} {} {}\n", 65 as char, (char)66, char(67), chr(68), ord('E'));
+    print("{} {}\n", int('F'), 'G' as int);
+
+    // escapes, and characters beyond ASCII
+    print("[{}][{}][{}]\n", '\t', '\'', '\\');
+    print("{} {} {}\n", 'é', '\u{20AC}', '\u{1F600}');
+    print("{} {}\n", ord('é'), ord('\u{1F600}'));
+    print("caf\u{E9} \x41\n");
+
+    // a string is bytes
+    let s = "Surf";
+    print("{} {} {}\n", s[0], s[1] as char, length(s));
+    for i in 0..length(s) {
+        print("%c", upper(s[i] as char));
+    }
+
+    // bytes wrap around; in arithmetic they are ints
+    let b: u8 = 250;
+    b += 10;
+    let i: i8 = 127;
+    i++;
+    byte big = 255;
+    sbyte small = -128;
+    print("{} {} {} {}\n", b, i, big + 1, small - 1);
+    print("{} {}\n", low_byte(300), 300 as u8);
+    print("{} {}\n", -1 as u8, 200 as i8);
+    print("{}\n", b'A' + 1);
+    // `(byte(x) & 15)` is a conversion in parentheses, `(u8)x` a C cast
+    print("{}\n", (byte(300) & 15) + (u8)(-1));
+
+    // a buffer of bytes
+    let buf: *u8 = malloc(8);
+    buf[0] = 'H';
+    buf[1] = b'i';
+    buf[2] = '!' as u8;
+    buf[3] = 0;
+    print(buf);
+    print("{} has {} bytes\n", buf, length(buf));
+    let copy: *u8 = malloc(8);
+    for (let k = 0; k <= length(s); k++) {
+        copy[k] = s[k];
+    }
+    copy[0] = 's';
+    print(copy);
+    let p = copy + 2;
+    print("{} {}\n", *p as char, p - copy);
+    let sb: *i8 = malloc(2);
+    sb[0] = 100;
+    sb[0] += 100;
+    print("{}\n", sb[0]);
+
+    // bytes above 127, read through a pointer
+    let accent = "é";
+    let hi: *u8 = malloc(2);
+    hi[0] = 200;
+    print("{} {} {}\n", accent[0], accent[1], hi[0]);
+
+    // constants the compiler computes keep their types; C's %c prints a number as a character
+    let next = 'a' + 1;
+    let gap = 'z' - 'a';
+    print("{} {}\n", next, gap);
+    print("%c%c\n", 72, 105);
+
+    // characters in memory take 4 bytes
+    let text: *char = malloc(3 * sizeof(char));
+    text[0] = 'ö';
+    text[1] = 'k';
+    text[2] = '\u{1F600}';
+    print("{}{}{} {}\n", text[0], text[1], text[2], sizeof(char) * 3);
+
+    // writing through a pointer to a variable changes only its own bytes
+    let v: u8 = 7;
+    let pv = &v;
+    *pv = 255;
+    let x = -1;
+    let px = &x;
+    *px = 5;
+    print("{} {}\n", v, x == 5);
+}

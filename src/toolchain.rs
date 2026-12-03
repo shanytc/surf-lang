@@ -28,7 +28,8 @@ const MAX_LINES: usize = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Linker {
-    /// MASM32's link.exe (Microsoft LINK 5.12) with MASM32's import libraries (32-bit Windows)
+    /// MASM32's link.exe (Microsoft LINK 5.12) with MASM32's import libraries, and one made by
+    /// MASM32's lib.exe for Windows functions (32-bit Windows)
     Masm,
     /// Visual Studio's link.exe, with import libraries made by its lib.exe
     Msvc,
@@ -200,7 +201,7 @@ impl LinkerTools {
     pub fn at(linker: Linker, path: PathBuf) -> LinkerTools {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         match linker {
-            Linker::Masm => LinkerTools { lib_dir: dir.parent().map(|d| d.join("lib")), linker: path, librarian: None },
+            Linker::Masm => LinkerTools { lib_dir: dir.parent().map(|d| d.join("lib")), librarian: Some(dir.join("lib.exe")), linker: path },
             Linker::Msvc => LinkerTools { librarian: Some(dir.join("lib.exe")), linker: path, lib_dir: None },
             Linker::Lld => LinkerTools { librarian: Some(dir.join("llvm-lib.exe")), linker: path, lib_dir: None },
             Linker::GoLink | Linker::Direct | Linker::Cc => LinkerTools { linker: path, librarian: None, lib_dir: None },
@@ -299,6 +300,18 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
         Linker::Masm => {
             let lib_dir = tools.lib_dir.clone().unwrap_or_else(|| masm32_dir().join("lib"));
             cmd.arg("/nologo").arg(file_name(&obj));
+            // MASM32's kernel32.lib names Windows functions the stdcall way
+            // (`_SetConsoleOutputCP@4`), but Sulfur imports them by their plain names, as C
+            // functions are: those come from an import library made here, ahead of MASM32's
+            let info = read_coff(&obj)?;
+            let windows: Vec<String> = info.imports.into_iter().filter(|f| library_for(f) != "msvcrt.lib").collect();
+            if !windows.is_empty() {
+                let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
+                let dir = unique_temp_dir("sulfur-implib")?;
+                let implibs = import_libraries(librarian, &windows, false, &dir);
+                temp_dir = Some(dir);
+                cmd.args(implibs?);
+            }
             cmd.args(libs.iter().map(|lib| lib_dir.join(lib)));
             cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"]);
             cmd.arg(format!("/OUT:{}", exe.display()));
@@ -437,11 +450,13 @@ fn import_libraries(librarian: &Path, imports: &[String], x64: bool, dir: &Path)
             text.push_str(&format!("    {f}\n"));
         }
         std::fs::write(&def, text).map_err(|e| format!("cannot write {}: {e}", def.display()))?;
+        // file names relative to `dir`: MASM32's old lib.exe fails on long paths
         let out = Command::new(librarian)
+            .current_dir(dir)
             .arg("/nologo")
-            .arg(format!("/def:{}", def.display()))
+            .arg(format!("/def:{stem}.def"))
             .arg(if x64 { "/machine:x64" } else { "/machine:x86" })
-            .arg(format!("/out:{}", lib.display()))
+            .arg(format!("/out:{stem}.lib"))
             .output()
             .map_err(|e| format!("cannot start {}: {e}", librarian.display()))?;
         if !out.status.success() {

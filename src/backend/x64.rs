@@ -13,7 +13,7 @@
 //! aligned at every call. Temporaries use rax, r11, rcx and rdx; no callee-saved register is
 //! touched, so nothing needs saving.
 
-use crate::backend::common::{self, Functions, VarKind};
+use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::target::Os;
 use crate::frontend::types::{Ty, Types};
@@ -76,6 +76,10 @@ impl Frame {
             size += 8;
             slots.insert(name, Slot { offset: -(size as i32), kind });
         }
+        if func_name == "main" && os == Os::Windows {
+            size += 8;
+            slots.insert(common::CONSOLE_CODE_PAGE_SLOT.to_string(), Slot { offset: -(size as i32), kind: VarKind::Int });
+        }
         Frame { slots, size: size.div_ceil(16) * 16, spills }
     }
 
@@ -92,7 +96,7 @@ pub fn generate(
     functions: &Functions,
     dialect:   Dialect,
 ) -> (String, Vec<String>) {
-    let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect.target);
+    let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect);
     let types = Types::infer(nodes);
 
     let mut cg = CodeGen {
@@ -105,6 +109,7 @@ pub fn generate(
         out: String::new(),
         depth: 0,
         loops: Vec::new(),
+        returns: Type::Void,
     };
     for n in nodes {
         if let IRNode::Function { name, params, return_type, body } = n {
@@ -142,6 +147,8 @@ struct CodeGen<'a> {
     depth: usize,
     /// the loops around the current statement, innermost last: (`continue` label, `break` label)
     loops: Vec<(String, String)>,
+    /// the current function's return type
+    returns: Type,
 }
 
 impl CodeGen<'_> {
@@ -204,10 +211,62 @@ impl CodeGen<'_> {
     }
 
     /// Bytes per element a pointer of type `t` steps over: 8 for pointers to pointers (and
-    /// floats), else 4.
+    /// floats), 1 for bytes (and a string's), else 4.
     fn element_size(t: &Ty) -> i64 {
         let pointee = t.pointee();
-        if pointee.is_ptr() || pointee == Ty::Float { 8 } else { 4 }
+        if pointee.is_ptr() || pointee == Ty::Float {
+            8
+        } else if pointee.is_byte() {
+            1
+        } else {
+            4
+        }
+    }
+
+    fn byte(&self, mem: &str) -> String {
+        self.d.byte(mem)
+    }
+
+    /// rax = the value of type `ty` at the address in rax: pointers whole, ints and characters
+    /// sign-extended from 4 bytes, bytes from 1.
+    fn load(&mut self, ty: &Ty) {
+        let mem = if ty.is_ptr() { self.qword("[rax]") } else if ty.is_byte() { self.byte("[rax]") } else { self.dword("[rax]") };
+        match ty {
+            t if t.is_ptr() => self.emit(&format!("mov rax, {mem}")),
+            Ty::U8 => self.emit(&format!("movzx eax, {mem}")),
+            Ty::I8 => self.emit(&format!("movsx rax, {mem}")),
+            _ => self.emit(&format!("movsxd rax, {mem}")),
+        }
+    }
+
+    /// rax = variable `name`. Ints, characters and bytes are read at their size, so a store
+    /// through a pointer to the variable (which writes only that many bytes) is seen whole.
+    fn load_var(&mut self, name: &str, frame: &Frame) {
+        let slot = frame.slot(name);
+        let ty = self.types.var(name).resolved();
+        if slot.kind == VarKind::Float {
+            let mem = self.qword(&slot.at());
+            self.emit(&format!("cvttsd2si eax, {mem}")); // truncate the double to an int
+            self.sign_extend();
+        } else if ty.is_ptr() || slot.kind == VarKind::Str {
+            let mem = self.qword(&slot.at());
+            self.emit(&format!("mov rax, {mem}"));
+        } else if ty.is_byte() {
+            let mem = self.byte(&slot.at());
+            self.emit(&format!("{} {}, {mem}", if ty == Ty::U8 { "movzx" } else { "movsx" }, if ty == Ty::U8 { "eax" } else { "rax" }));
+        } else {
+            let mem = self.dword(&slot.at());
+            self.emit(&format!("movsxd rax, {mem}"));
+        }
+    }
+
+    /// Make rax a value of type `ty`: a byte keeps only its low 8 bits.
+    fn narrow(&mut self, ty: &Type) {
+        match ty {
+            Type::U8 => self.emit("movzx eax, al"),
+            Type::I8 => self.emit("movsx rax, al"),
+            _ => {}
+        }
     }
 
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
@@ -217,6 +276,7 @@ impl CodeGen<'_> {
         self.emit("mov rbp, rsp");
 
         let frame = Frame::new(name, params, body, self.d.target.os);
+        self.returns = return_type.clone();
         if frame.size > 0 {
             self.emit(&format!("sub rsp, {}", frame.size));
         }
@@ -225,6 +285,18 @@ impl CodeGen<'_> {
             self.emit(&format!("mov {slot}, {reg}"));
         }
         self.depth = 0;
+        let utf8 = name == "main" && common::main_sets_utf8(self.d.target);
+        if utf8 {
+            // the console reads what's printed as UTF-8 (see common::UTF8_CODE_PAGE); 32 bytes of
+            // shadow space for each call, keeping rsp 16-byte aligned
+            let saved = self.dword(&frame.slot(common::CONSOLE_CODE_PAGE_SLOT).at());
+            self.emit("sub rsp, 32");
+            self.emit(&format!("call {}", self.d.extern_symbol(common::GET_CODE_PAGE)));
+            self.emit(&format!("mov {saved}, eax"));
+            self.emit(&format!("mov ecx, {}", common::UTF8_CODE_PAGE));
+            self.emit(&format!("call {}", self.d.extern_symbol(common::SET_CODE_PAGE)));
+            self.emit("add rsp, 32");
+        }
 
         let tail = self.new_label();
         for stmt in body {
@@ -243,9 +315,20 @@ impl CodeGen<'_> {
         }
         if name == "main" && common::main_calls_exit(self.d.target) {
             // exit(eax), Microsoft x64 ABI: see main_calls_exit. rsp is 16-byte aligned here
-            // (depth 0); the 32 bytes are exit's shadow space.
-            self.emit("mov ecx, eax");
+            // (depth 0); the 32 bytes are the calls' shadow space.
             self.emit("sub rsp, 32");
+            if utf8 {
+                // write out what was printed while the console reads UTF-8, then give it back its
+                // code page; ebx keeps the exit code (main never returns, so nothing needs rbx)
+                let saved = self.dword(&frame.slot(common::CONSOLE_CODE_PAGE_SLOT).at());
+                self.emit("mov ebx, eax");
+                self.emit("xor ecx, ecx");
+                self.emit(&format!("call {}", self.d.extern_symbol("fflush")));
+                self.emit(&format!("mov ecx, {saved}"));
+                self.emit(&format!("call {}", self.d.extern_symbol(common::SET_CODE_PAGE)));
+                self.emit("mov eax, ebx");
+            }
+            self.emit("mov ecx, eax");
             self.emit(&format!("call {}", self.d.extern_symbol("exit")));
             self.out.push_str(&self.d.function_end(&symbol));
             return;
@@ -403,6 +486,7 @@ impl CodeGen<'_> {
                     match &local.init {
                         None => self.emit(&format!("mov {slot}, 0")),
                         Some(Literal::Int(i)) => self.emit(&format!("mov {slot}, {}", Self::int(*i))),
+                        Some(Literal::Char(c)) => self.emit(&format!("mov {slot}, {c}")),
                         Some(Literal::Float(f)) => {
                             self.emit(&format!("mov rax, {}", f.to_bits() as i64));
                             self.emit(&format!("mov {slot}, rax"));
@@ -437,6 +521,9 @@ impl CodeGen<'_> {
                 if stored.is_ptr() {
                     let mem = self.qword("[rax]");
                     self.emit(&format!("mov {mem}, rdx"));
+                } else if stored.is_byte() {
+                    let mem = self.byte("[rax]");
+                    self.emit(&format!("mov {mem}, dl"));
                 } else {
                     let mem = self.dword("[rax]");
                     self.emit(&format!("mov {mem}, edx"));
@@ -447,7 +534,11 @@ impl CodeGen<'_> {
 
             IRNode::Return(value) => {
                 match value {
-                    Some(expr) => self.expr(expr, frame),
+                    Some(expr) => {
+                        self.expr(expr, frame);
+                        let returns = self.returns.clone();
+                        self.narrow(&returns);
+                    }
                     None => self.emit("xor eax, eax"),
                 }
                 self.emit(&format!("jmp {tail}"));
@@ -455,6 +546,35 @@ impl CodeGen<'_> {
 
             IRNode::Function { .. } => {}
         }
+    }
+
+    /// How each value of a `print` is shown, by its type and the format's `%` placeholders.
+    fn shown(&self, values: &[PrintArg], template: Option<&String>, frame: &Frame) -> Vec<Shown> {
+        let percent = common::percent_specs(template);
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let spec = percent.get(i).copied().flatten();
+                let ty = match arg {
+                    PrintArg::Literal(Literal::Int(_)) => Ty::Int,
+                    PrintArg::Literal(Literal::Float(_)) => Ty::Float,
+                    PrintArg::Literal(Literal::String(_)) => Ty::Str,
+                    PrintArg::Literal(Literal::Char(_)) => Ty::Char,
+                    PrintArg::Variable(name) => match frame.slot(name).kind {
+                        VarKind::Float => Ty::Float,
+                        VarKind::Str => Ty::Str,
+                        VarKind::Int => self.types.var(name).resolved(),
+                    },
+                    PrintArg::Expr(e) => self.types.of(e).resolved(),
+                };
+                match (Shown::of(&ty, spec), arg) {
+                    // a float only prints as one from a variable, for now
+                    (Shown::Float, PrintArg::Expr(_)) => Shown::Number,
+                    (shown, _) => shown,
+                }
+            })
+            .collect()
     }
 
     fn print(&mut self, args: &[PrintArg], frame: &Frame) {
@@ -465,40 +585,65 @@ impl CodeGen<'_> {
             _ => None,
         };
         let values = if template.is_some() { &args[1..] } else { args };
+        let shown = self.shown(values, template, frame);
+
+        // characters are printed as text: 8 bytes of stack for each one's UTF-8, below the values
+        let chars = shown.iter().filter(|s| **s == Shown::Char).count();
+        if chars > 0 {
+            self.emit(&format!("sub rsp, {}", 8 * chars));
+            self.depth += chars;
+        }
+        let buffers = self.depth; // the depth at which buffer 0 is at [rsp]
+        let mut buffer = chars;
 
         let mut specs: Vec<&'static str> = Vec::new();
         let mut classes = Vec::new();
-        for arg in values.iter().rev() {
-            let (spec, class) = match arg {
+        for (arg, how) in values.iter().zip(&shown).rev() {
+            let class = match arg {
                 PrintArg::Literal(Literal::Int(i)) => {
                     self.emit(&format!("mov rax, {}", Self::int(*i)));
-                    ("%d", ArgClass::Int)
+                    ArgClass::Int
+                }
+                PrintArg::Literal(Literal::Char(c)) => {
+                    self.emit(&format!("mov rax, {c}"));
+                    ArgClass::Int
                 }
                 PrintArg::Literal(Literal::Float(_)) => panic!("printing a float literal is not supported yet"),
                 PrintArg::Literal(Literal::String(s)) => {
                     let lbl = self.string_literal(s);
                     self.emit(&format!("lea rax, [{lbl}]"));
-                    ("%s", ArgClass::Int)
+                    ArgClass::Int
+                }
+                PrintArg::Variable(name) if *how == Shown::Float => {
+                    let mem = self.qword(&frame.slot(name).at());
+                    self.emit(&format!("mov rax, {mem}"));
+                    ArgClass::Float
                 }
                 PrintArg::Variable(name) => {
-                    let slot = frame.slot(name);
-                    let mem = self.qword(&slot.at());
-                    self.emit(&format!("mov rax, {mem}"));
-                    // as declared, or as a string if that's what it holds
-                    let kind = if slot.kind == VarKind::Int && self.types.var(name) == Ty::Str { VarKind::Str } else { slot.kind };
-                    match kind {
-                        VarKind::Int => ("%d", ArgClass::Int),
-                        VarKind::Float => ("%f", ArgClass::Float),
-                        VarKind::Str => ("%s", ArgClass::Int),
-                    }
+                    self.load_var(name, frame);
+                    ArgClass::Int
                 }
                 PrintArg::Expr(e) => {
                     self.expr(e, frame);
-                    (if self.types.of(e) == Ty::Str { "%s" } else { "%d" }, ArgClass::Int)
+                    ArgClass::Int
                 }
             };
+            if *how == Shown::Char {
+                buffer -= 1;
+                let offset = 8 * (self.depth - buffers + buffer);
+                self.emit(&format!("lea r11, [rsp+{offset}]"));
+                let labels = [(); 5].map(|_| self.new_label());
+                let d = self.d;
+                for line in common::utf8_encode("eax", "al", "r11", "ecx", "cl", |m| d.byte(m), labels) {
+                    match line.strip_suffix(':') {
+                        Some(label) => self.place_label(label),
+                        None => self.emit(&line),
+                    }
+                }
+                self.emit("mov rax, r11");
+            }
             self.push("rax");
-            specs.push(spec);
+            specs.push(how.spec());
             classes.push(class);
         }
         specs.reverse();
@@ -512,6 +657,10 @@ impl CodeGen<'_> {
 
         let printf = self.d.extern_symbol("printf");
         self.emit_call(&printf, &classes, true);
+        if chars > 0 {
+            self.emit(&format!("add rsp, {}", 8 * chars));
+            self.depth -= chars;
+        }
     }
 
     /// Call `name` with `args` (evaluated right to left); the result is left in rax.
@@ -612,15 +761,15 @@ impl CodeGen<'_> {
                 let lbl = self.string_literal(s);
                 self.emit(&format!("lea rax, [{lbl}]"));
             }
-            Expr::Variable(name) => {
-                let slot = frame.slot(name);
-                let mem = self.qword(&slot.at());
-                if slot.kind == VarKind::Float {
-                    self.emit(&format!("cvttsd2si eax, {mem}")); // truncate the double to an int
-                    self.sign_extend();
-                } else {
-                    self.emit(&format!("mov rax, {mem}"));
+            Expr::Literal(Literal::Char(c)) => self.emit(&format!("mov rax, {c}")),
+            Expr::Variable(name) => self.load_var(name, frame),
+            Expr::Cast { expr, ty } => {
+                let from = self.types.of(expr);
+                self.expr(expr, frame);
+                if from.is_ptr() && !matches!(ty, Type::Pointer(_) | Type::String) {
+                    self.sign_extend(); // a pointer as an int: its low 32 bits
                 }
+                self.narrow(ty);
             }
             Expr::Unary { op: Token::Minus, expr } => {
                 self.expr(expr, frame);
@@ -654,13 +803,7 @@ impl CodeGen<'_> {
             Expr::Binary { left, op, right } => self.binary(left, op, right, frame),
             Expr::Unary { op: Token::Star, expr } => {
                 let loaded = self.address_of_deref(expr, frame);
-                if loaded.is_ptr() {
-                    let mem = self.qword("[rax]");
-                    self.emit(&format!("mov rax, {mem}"));
-                } else {
-                    let mem = self.dword("[rax]");
-                    self.emit(&format!("movsxd rax, {mem}"));
-                }
+                self.load(&loaded);
             }
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(var) => {
@@ -676,7 +819,8 @@ impl CodeGen<'_> {
             Expr::Call { name, args } => self.call(name, args, frame),
             Expr::Sizeof(t) => {
                 let size = match t {
-                    Type::Int => 4,
+                    Type::Int | Type::Char => 4,
+                    Type::I8 | Type::U8 => 1,
                     Type::Float => 8,
                     // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser
                     Type::Void | Type::Infer | Type::Auto => 0,
@@ -704,7 +848,10 @@ impl CodeGen<'_> {
             Token::Minus if lt.is_ptr() && rt.is_ptr() => {
                 self.emit("sub r11, rax");
                 self.emit("mov rax, r11");
-                self.emit(&format!("sar rax, {}", Self::element_size(&lt).trailing_zeros()));
+                let shift = Self::element_size(&lt).trailing_zeros();
+                if shift > 0 {
+                    self.emit(&format!("sar rax, {shift}"));
+                }
                 self.sign_extend();
             }
             // (the type checker rejects pointer + pointer and int - pointer)

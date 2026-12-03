@@ -131,9 +131,23 @@ impl Lexer {
                 self.either('=', Token::DotDotEq, Token::DotDot)
             }
             '.' => Token::Dot,
-            '\'' => self.label(start),
+            '\'' => self.quote(start),
             '"' => self.string(start),
             c if c.is_ascii_digit() => self.number(start),
+            // b'a' (Rust): a byte
+            'b' if self.peek() == '\'' => {
+                self.next_char(); // `'`
+                match self.char_literal(start, true) {
+                    // escapes can give any byte: b'\xFF'
+                    Ok(c) if (c as u32) < 0x80 || (self.input[start + 2] == '\\' && (c as u32) <= 0xFF) => Token::ByteLiteral(c as u32 as u8),
+                    Ok(c) => self.invalid(
+                        Diagnostic::error("a byte literal holds an ASCII character")
+                            .label(Span::new(start, self.pos), "not ASCII")
+                            .help(format!("for its number, write `'{c}' as int` ({}); for a byte, `b'\\xNN'`", c as u32)),
+                    ),
+                    Err(error) => self.invalid(error),
+                }
+            }
             c if c.is_alphabetic() || c == '_' => {
                 while self.peek().is_alphanumeric() || self.peek() == '_' {
                     self.next_char();
@@ -151,26 +165,144 @@ impl Lexer {
         }
     }
 
-    /// `'outer` (a loop label). `'a'` would be a character, which Sulfur doesn't have yet.
-    fn label(&mut self, start: usize) -> Token {
+    /// After a `'`: a character (`'a'`, `'\n'`) or a loop label (`'outer`). As in Rust, a `'`
+    /// right after the first character makes it a character.
+    fn quote(&mut self, start: usize) -> Token {
+        if self.peek() == '\\' || (self.peek_next() == '\'' && !matches!(self.peek(), '\'' | '\n') && !self.at_end()) {
+            return match self.char_literal(start, false) {
+                Ok(c) => Token::CharLiteral(c),
+                Err(error) => self.invalid(error),
+            };
+        }
         while self.peek().is_alphanumeric() || self.peek() == '_' {
             self.next_char();
         }
         let name: String = self.input[start + 1..self.pos].iter().collect();
-        if self.peek() == '\'' || name.is_empty() {
-            while !self.at_end() && self.peek() != '\'' && self.peek() != '\n' {
+        if self.peek() == '\'' && !name.is_empty() {
+            // 'ab'
+            self.next_char();
+            let text: String = self.input[start..self.pos].iter().collect();
+            return self.invalid(
+                Diagnostic::error("a character literal holds one character")
+                    .label(Span::new(start, self.pos), format!("{} characters", name.chars().count()))
+                    .help(format!("for text, use a string: \"{}\"", &text[1..text.len() - 1])),
+            );
+        }
+        if name.is_empty() {
+            let error = if self.peek() == '\'' {
+                self.next_char();
+                Diagnostic::error("empty character literal")
+                    .label(Span::new(start, self.pos), "no character between the quotes")
+                    .help("for a space, write `' '`; for the character numbered 0, `'\\0'`")
+            } else {
+                Diagnostic::error("a `'` starts a character (`'a'`) or a loop label (`'outer:`)")
+                    .label(Span::new(start, self.pos), "neither follows it")
+            };
+            return self.invalid(error);
+        }
+        Token::Label(name)
+    }
+
+    /// A character literal whose opening `'` (at `start`, or after the `b` of a byte literal) was
+    /// just read: one character or an escape, then `'`.
+    fn char_literal(&mut self, start: usize, byte: bool) -> Result<char, Diagnostic> {
+        let c = match self.next_char() {
+            '\\' => match self.escape(byte) {
+                Ok(c) => c,
+                Err(error) => {
+                    // skip the rest, so its `'` isn't read as another one
+                    while !self.at_end() && !matches!(self.peek(), '\'' | '\n') {
+                        self.next_char();
+                    }
+                    if self.peek() == '\'' {
+                        self.next_char();
+                    }
+                    return Err(error);
+                }
+            },
+            '\'' => {
+                return Err(Diagnostic::error("empty character literal")
+                    .label(Span::new(start, self.pos), "no character between the quotes")
+                    .help("for a space, write `' '`; for the character numbered 0, `'\\0'`"));
+            }
+            c => c,
+        };
+        if self.peek() != '\'' {
+            let end = self.pos;
+            while !self.at_end() && !matches!(self.peek(), '\'' | '\n' | ';' | ')' | ',') {
                 self.next_char();
             }
             if self.peek() == '\'' {
                 self.next_char();
+                return Err(Diagnostic::error("a character literal holds one character")
+                    .label(Span::new(start, self.pos), "more than one character")
+                    .help("for text, use a string (\"...\")"));
             }
-            return self.invalid(
-                Diagnostic::error("character literals aren't supported yet")
-                    .label(Span::new(start, self.pos), "a character")
-                    .help("use a string (\"a\") or the character's number (97 for 'a')"),
-            );
+            return Err(Diagnostic::error("unterminated character literal")
+                .label(Span::new(start, end), "this character is never closed")
+                .help("end it with a `'`"));
         }
-        Token::Label(name)
+        self.next_char(); // the closing `'`
+        Ok(c)
+    }
+
+    /// The character an escape stands for; the `\` was just read. `\n`, `\r`, `\t`, `\0`, `\\`,
+    /// `\'`, `\"`, `\x41` (a number in hex: up to 7F, or FF in a byte literal) and `\u{1F600}`.
+    fn escape(&mut self, byte: bool) -> Result<char, Diagnostic> {
+        let start = self.pos - 1;
+        let c = match self.next_char() {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            '\\' => '\\',
+            '\'' => '\'',
+            '"' => '"',
+            'x' => {
+                let digits: String = (0..2).map_while(|_| self.peek().is_ascii_hexdigit().then(|| self.next_char())).collect();
+                let value = u32::from_str_radix(&digits, 16).ok().filter(|_| digits.len() == 2);
+                let limit = if byte { 0xFF } else { 0x7F };
+                match value {
+                    Some(v) if v <= limit => char::from(v as u8),
+                    Some(v) => {
+                        return Err(Diagnostic::error(format!("`\\x{digits}` is out of range"))
+                            .label(Span::new(start, self.pos), "above `\\x7F`")
+                            .help(format!("for the character numbered {v}, write `\\u{{{digits}}}`")));
+                    }
+                    None => {
+                        return Err(Diagnostic::error("`\\x` needs two hex digits")
+                            .label(Span::new(start, self.pos), "for example `\\x41`"));
+                    }
+                }
+            }
+            'u' if self.peek() == '{' => {
+                self.next_char();
+                let digits: String = std::iter::from_fn(|| self.peek().is_ascii_hexdigit().then(|| self.next_char())).collect();
+                let closed = self.peek() == '}';
+                if closed {
+                    self.next_char();
+                }
+                let value = u32::from_str_radix(&digits, 16).ok().filter(|_| closed && (1..=6).contains(&digits.len()));
+                match value.and_then(char::from_u32) {
+                    Some(c) => c,
+                    None if value.is_some() => {
+                        return Err(Diagnostic::error(format!("`\\u{{{digits}}}` isn't a Unicode character"))
+                            .label(Span::new(start, self.pos), "not a character")
+                            .note("characters go up to `\\u{10FFFF}`, leaving out `\\u{D800}` to `\\u{DFFF}`"));
+                    }
+                    None => {
+                        return Err(Diagnostic::error("`\\u` needs a number in braces")
+                            .label(Span::new(start, self.pos), "for example `\\u{1F600}`"));
+                    }
+                }
+            }
+            other => {
+                return Err(Diagnostic::error(format!("unknown escape `\\{other}`"))
+                    .label(Span::new(start, self.pos), "not an escape")
+                    .help(r"the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\x41` and `\u{1F600}`"));
+            }
+        };
+        Ok(c)
     }
 
     fn invalid(&mut self, error: Diagnostic) -> Token {

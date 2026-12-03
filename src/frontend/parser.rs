@@ -34,13 +34,17 @@ const KEYWORDS: &[&str] = &[
 /// The keywords that start a declaration (see `parse_declaration`).
 const DECLARATION_KEYWORDS: &[&str] = &["let", "const", "imut", "enum", "mut", "dim", "Dim"];
 
-/// The type names, from C (`int`, `double`), Rust (`i32`, `f64`) and Python (`str`), plus
-/// `auto` (C++) and `_` (Rust), whose types are worked out.
+/// The type names, from C (`int`, `double`), Rust (`i32`, `f64`, `u8`), Go (`rune`, `byte`),
+/// Python (`str`) and Visual Basic (`Integer`, `Byte`), plus `auto` (C++) and `_` (Rust), whose
+/// types are worked out.
 fn type_named(name: &str) -> Option<Type> {
     Some(match name {
         "int" | "i32" | "Integer" => Type::Int,
         "float" | "f64" | "double" | "Double" => Type::Float,
         "string" | "str" | "String" => Type::String,
+        "char" | "Char" | "rune" => Type::Char,
+        "i8" | "int8" | "int8_t" | "sbyte" | "SByte" => Type::I8,
+        "u8" | "uint8" | "uint8_t" | "byte" | "Byte" => Type::U8,
         "void" => Type::Void,
         "auto" => Type::Auto,
         "_" => Type::Infer,
@@ -51,16 +55,27 @@ fn type_named(name: &str) -> Option<Type> {
 /// Types other languages have that Sulfur doesn't (yet): what to use instead.
 fn missing_type(name: &str) -> Option<&'static str> {
     Some(match name {
-        "char" | "u8" | "i8" | "Char" | "Byte" | "SByte" => "use `int` for a character's number, or `string` for text",
+        "wchar_t" | "char16_t" | "char32_t" => "use `char`: it holds any Unicode character",
         "bool" | "Boolean" => "use `int`: `true` is 1 and `false` is 0",
         "long" | "short" | "unsigned" | "signed" | "i16" | "i64" | "i128" | "u16" | "u32" | "u64" | "usize" | "isize" | "size_t" | "Long"
-        | "Short" | "UInteger" | "ULong" | "UShort" => "ints are 32-bit: use `int` (or `i32`, `Integer`)",
+        | "Short" | "UInteger" | "ULong" | "UShort" => "ints are 32-bit: use `int` (or `i32`, `Integer`); bytes are `u8` and `i8`",
         "f32" | "Single" => "floats are 64-bit: use `float` (or `f64`, `double`, `Double`)",
         _ => return None,
     })
 }
 
-const TYPES_HELP: &str = "the types are `int`, `float`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
+const TYPES_HELP: &str =
+    "the types are `int`, `float`, `char`, `u8`, `i8`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
+
+/// A type values can have (not `_`, `auto` or `void`): what a conversion can turn a value into.
+fn is_value_type(name: &str) -> bool {
+    type_named(name).is_some_and(|t| !matches!(t, Type::Infer | Type::Auto | Type::Void))
+}
+
+/// Types a value can be turned into with `T(x)` (Go, Python): `int(c)`, `char(65)`, `u8(x)`.
+fn conversion_type(name: &str) -> Option<Type> {
+    type_named(name).filter(|ty| matches!(ty, Type::Int | Type::Char | Type::I8 | Type::U8))
+}
 
 /// Where statements start: after an error the parser skips ahead to one of these.
 const STATEMENT_STARTS: &[&str] = &[
@@ -685,6 +700,14 @@ impl Parser {
     /// A function after its name: parameters, return type (unless C style gave it before the
     /// name) and body.
     fn function_rest(&mut self, name: String, name_span: Span, c_returns: Option<(Type, Span)>) -> PResult<IRNode> {
+        if let Some(builtin) = builtin_conversion(&name).or_else(|| conversion_type(&name).map(|ty| (ty, "a type"))) {
+            let (ty, what) = builtin;
+            self.report(
+                Diagnostic::error(format!("`{name}` is {what}, so it can't name a function"))
+                    .label(name_span, format!("`{name}(x)` turns a value into `{}`", ty.name()))
+                    .help("give the function another name"),
+            );
+        }
         let first = self.function_spans.get(&name).copied();
         if let Some(first) = first {
             self.report(
@@ -904,8 +927,12 @@ impl Parser {
             return Err(Diagnostic::error(format!("the type `{name}` isn't supported yet")).label(span, "not supported yet").help(help));
         }
         let error = Diagnostic::error(format!("unknown type `{name}`")).label(span, "not a type");
-        let known: Vec<String> =
-            ["int", "float", "string", "void", "auto", "i32", "f64", "double", "str", "Integer", "Double", "String"].iter().map(|t| t.to_string()).collect();
+        let known: Vec<String> = [
+            "int", "float", "string", "char", "u8", "i8", "byte", "rune", "void", "auto", "i32", "f64", "double", "str", "Integer", "Double", "String",
+        ]
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
         Err(match closest(&name, &known) {
             Some(similar) => error.help(format!("a type with a similar name exists: `{similar}`")),
             None => error.help(TYPES_HELP),
@@ -2129,7 +2156,42 @@ impl Parser {
     }
 
     fn parse_term(&mut self) -> PResult<Expr> {
-        self.binary_level(&[Token::Star, Token::Slash, Token::Percent], Self::parse_factor)
+        self.binary_level(&[Token::Star, Token::Slash, Token::Percent], Self::parse_cast)
+    }
+
+    /// An operand followed by any number of `as T` (Rust): `x as u8`, `n as char`. As in Rust,
+    /// `as` comes after `-`, `*` and `&` (`-x as u8` is `(-x) as u8`) and before `*` and `/`.
+    fn parse_cast(&mut self) -> PResult<Expr> {
+        let start = self.cur_span.start;
+        let mut expr = self.parse_factor()?;
+        // `as const` is TypeScript's read-only declaration, handled by the declaration
+        while self.at_as() && (*self.peek() == Token::Star || matches!(self.peek(), Token::Identifier(word) if is_value_type(word))) {
+            let span = Span::new(start, self.prev_end);
+            self.advance(); // `as`
+            let (ty, _) = self.parse_type()?;
+            expr = self.cast(expr, ty, span);
+        }
+        Ok(expr)
+    }
+
+    /// At `(` of a C cast, `(char)x` or `(u8*)p`: a type name (one that isn't also a variable
+    /// here), maybe `*`s, then `)`. (`(byte(x) & 15)` is a Go-style conversion in parentheses.)
+    fn at_c_cast(&mut self) -> bool {
+        let name = match self.peek() {
+            Token::Identifier(word) if is_value_type(word) => word.clone(),
+            _ => return false,
+        };
+        let mut n = 1;
+        while *self.peek_nth(n) == Token::Star {
+            n += 1;
+        }
+        *self.peek_nth(n) == Token::RParen && self.lookup(&name).is_none()
+    }
+
+    /// `expr` (written at `span`) turned into `ty`; checked once types are known.
+    fn cast(&mut self, expr: Expr, ty: Type, span: Span) -> Expr {
+        self.checks.push(Check::Cast { value: expr.clone(), ty: ty.clone(), span });
+        Expr::Cast { expr: Box::new(expr), ty }
     }
 
     /// Operands read by `operand`, joined left to right by any of `ops`; each pair's types are
@@ -2196,6 +2258,34 @@ impl Parser {
                 self.advance();
                 Expr::Literal(Literal::String(text))
             }
+            Token::CharLiteral(c) => {
+                self.advance();
+                Expr::Literal(Literal::Char(c as u32))
+            }
+            // b'a' (Rust): a byte
+            Token::ByteLiteral(b) => {
+                self.advance();
+                Expr::Cast { expr: Box::new(int(i64::from(b))), ty: Type::U8 }
+            }
+            // `char(65)`, `int(c)` (Go, Python), `chr(65)`, `ord(c)` (Python)
+            Token::Identifier(id)
+                if *self.peek() == Token::LParen && self.lookup(&id).is_none() && (conversion_type(&id).is_some() || builtin_conversion(&id).is_some()) =>
+            {
+                let ty = conversion_type(&id).or_else(|| builtin_conversion(&id).map(|(ty, _)| ty)).unwrap();
+                self.advance(); // the name
+                let open = self.cur_span;
+                self.advance(); // `(`
+                let start = self.cur_span.start;
+                let value = self.nested(Self::parse_logic)?;
+                let span = Span::new(start, self.prev_end);
+                if self.cur_token == Token::Comma {
+                    return Err(Diagnostic::error(format!("`{id}(...)` takes one value"))
+                        .label(self.cur_span, "a second value")
+                        .help(format!("for example `{id}(x)`")));
+                }
+                self.expect_closing(Token::RParen, open, "`)`")?;
+                self.cast(value, ty, span)
+            }
             Token::Identifier(id) if matches!(id.as_str(), "true" | "false" | "True" | "False") => {
                 self.advance();
                 int(i64::from(id.eq_ignore_ascii_case("true")))
@@ -2217,6 +2307,17 @@ impl Parser {
                     self.advance();
                     Expr::Variable(name)
                 }
+            }
+            // `(char)x` (C): a type name (not a variable) in parentheses
+            Token::LParen if self.at_c_cast() => {
+                let open = self.cur_span;
+                self.advance(); // `(`
+                let (ty, _) = self.parse_type()?;
+                self.expect_closing(Token::RParen, open, "`)` after the type")?;
+                let start = self.cur_span.start;
+                let value = self.parse_factor()?;
+                let span = Span::new(start, self.prev_end);
+                self.cast(value, ty, span)
             }
             Token::LParen => {
                 let open = self.cur_span;
@@ -2299,6 +2400,15 @@ fn int(value: i64) -> Expr {
     Expr::Literal(Literal::Int(value))
 }
 
+/// Python's conversion functions: `chr(65)` is `'A'`, `ord('A')` is 65.
+fn builtin_conversion(name: &str) -> Option<(Type, &'static str)> {
+    match name {
+        "chr" => Some((Type::Char, "built in")),
+        "ord" => Some((Type::Int, "built in")),
+        _ => None,
+    }
+}
+
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
     Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
 }
@@ -2322,7 +2432,7 @@ fn check_format(text: &str, span: Span, values: usize) -> PResult<()> {
     let (placeholders, kind) = if braces > 0 {
         (braces, "`{}`")
     } else if text.contains('%') {
-        (text.matches("%d").count() + text.matches("%f").count() + text.matches("%s").count(), "`%`")
+        (text.matches("%d").count() + text.matches("%f").count() + text.matches("%s").count() + text.matches("%c").count(), "`%`")
     } else {
         return Ok(()); // plain text: any values are printed after it
     };
@@ -2390,10 +2500,12 @@ enum ConstError {
     String,
 }
 
-/// `let` initialisers made only of literals are computed by the compiler.
+/// `let` initialisers made only of literals are computed by the compiler. Conversions to bytes
+/// are left to run time, so the variable gets the byte type.
 fn is_const_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(_) => true,
+        Expr::Cast { expr, ty: Type::Int | Type::Char } => is_const_expr(expr),
         Expr::Unary { op: Token::Minus | Token::Bang | Token::Tilde, expr } => is_const_expr(expr),
         Expr::Binary { left, right, .. } => is_const_expr(left) && is_const_expr(right),
         Expr::Ternary { cond, then, otherwise } => is_const_expr(cond) && is_const_expr(then) && is_const_expr(otherwise),
@@ -2408,18 +2520,28 @@ fn const_eval(expr: &Expr) -> Result<Literal, ConstError> {
         Expr::Literal(lit) => Ok(lit.clone()),
         Expr::Unary { op: Token::Minus, expr } => match const_eval(expr)? {
             Literal::Int(i) => Ok(Literal::Int((i as i32).wrapping_neg() as i64)),
+            Literal::Char(c) => Ok(Literal::Int((c as i32).wrapping_neg() as i64)),
             Literal::Float(f) => Ok(Literal::Float(-f)),
             Literal::String(_) => Err(ConstError::String),
         },
         Expr::Unary { op: Token::Bang, expr } => match const_eval(expr)? {
             Literal::Int(i) => Ok(Literal::Int(i64::from(i as i32 == 0))),
+            Literal::Char(c) => Ok(Literal::Int(i64::from(c == 0))),
             Literal::Float(f) => Ok(Literal::Int(i64::from(f == 0.0))),
             Literal::String(_) => Err(ConstError::String),
         },
         Expr::Unary { op: Token::Tilde, expr } => match const_eval(expr)? {
             Literal::Int(i) => Ok(Literal::Int(!(i as i32) as i64)),
+            Literal::Char(c) => Ok(Literal::Int(!(c as i32) as i64)),
             Literal::Float(_) => Err(ConstError::NotConstant),
             Literal::String(_) => Err(ConstError::String),
+        },
+        Expr::Cast { expr, ty } => match (const_eval(expr)?, ty) {
+            (Literal::Int(i), Type::Char) => Ok(Literal::Char(i as i32 as u32)),
+            (Literal::Char(c), Type::Int) => Ok(Literal::Int(i64::from(c as i32))),
+            (Literal::Float(f), Type::Int) => Ok(Literal::Int(f as i32 as i64)),
+            (lit @ (Literal::Int(_) | Literal::Char(_)), Type::Int | Type::Char) => Ok(lit),
+            _ => Err(ConstError::NotConstant),
         },
         Expr::Ternary { cond, then, otherwise } => {
             if is_true(&const_eval(cond)?)? { const_eval(then) } else { const_eval(otherwise) }
@@ -2440,11 +2562,23 @@ fn const_eval(expr: &Expr) -> Result<Literal, ConstError> {
     }
 }
 
-/// `left op right` for two constants.
+/// `left op right` for two constants. A character moved by a number is a character (`'a' + 1`
+/// is `'b'`); otherwise characters take part as their numbers.
 fn compare(left: &Literal, op: &Token, right: &Literal) -> Result<Literal, ConstError> {
+    let number = |lit: &Literal| match lit {
+        Literal::Int(i) => Some(*i as i32),
+        Literal::Char(c) => Some(*c as i32),
+        _ => None,
+    };
     match (left, right) {
         (Literal::String(_), _) | (_, Literal::String(_)) => Err(ConstError::String),
-        (Literal::Int(a), Literal::Int(b)) => int_op(*a as i32, op, *b as i32).map(|v| Literal::Int(v as i64)),
+        (Literal::Char(a), Literal::Int(b)) if matches!(op, Token::Plus | Token::Minus) => {
+            int_op(*a as i32, op, *b as i32).map(|v| Literal::Char(v as u32))
+        }
+        (Literal::Int(a), Literal::Char(b)) if *op == Token::Plus => int_op(*a as i32, op, *b as i32).map(|v| Literal::Char(v as u32)),
+        (a, b) if number(a).is_some() && number(b).is_some() => {
+            int_op(number(a).unwrap(), op, number(b).unwrap()).map(|v| Literal::Int(v as i64))
+        }
         (a, b) => float_op(as_f64(a), op, as_f64(b)),
     }
 }
@@ -2452,6 +2586,7 @@ fn compare(left: &Literal, op: &Token, right: &Literal) -> Result<Literal, Const
 fn is_true(lit: &Literal) -> Result<bool, ConstError> {
     match lit {
         Literal::Int(i) => Ok(*i as i32 != 0),
+        Literal::Char(c) => Ok(*c != 0),
         Literal::Float(f) => Ok(*f != 0.0),
         Literal::String(_) => Err(ConstError::String),
     }
@@ -2460,6 +2595,7 @@ fn is_true(lit: &Literal) -> Result<bool, ConstError> {
 fn as_f64(lit: &Literal) -> f64 {
     match lit {
         Literal::Int(i) => *i as f64,
+        Literal::Char(c) => f64::from(*c),
         Literal::Float(f) => *f,
         Literal::String(_) => 0.0,
     }

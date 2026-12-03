@@ -54,7 +54,7 @@ Conventions:
 
 | Linker | Tool | Import libraries | Targets |
 |---|---|---|---|
-| `masm` | MASM32's `link.exe` (Microsoft LINK 5.12) | MASM32's ready-made `msvcrt.lib` | `windows-x86` |
+| `masm` | MASM32's `link.exe` (Microsoft LINK 5.12) | MASM32's ready-made `msvcrt.lib`; for Windows functions (`kernel32.dll`), one made on the fly with MASM32's `lib.exe` | `windows-x86` |
 | `msvc` | Visual Studio's `link.exe` | made on the fly with Visual Studio's `lib.exe` | Windows |
 | `lld` | LLVM's `lld-link.exe` | made on the fly with `llvm-lib.exe` | Windows |
 | `golink` | GoLink | none: GoLink reads the DLLs directly | Windows |
@@ -64,6 +64,11 @@ Conventions:
 For `msvc` and `lld`, the compiler reads the object file's symbol table to see which C functions it
 calls, writes a `.def` file per DLL and has the librarian turn it into an import library (in a
 temporary folder that is removed afterwards). Nothing from MASM32 is needed.
+
+Generated code calls Windows functions such as `SetConsoleOutputCP` by their plain names, as it
+calls C functions, on every target. MASM32's ready-made `kernel32.lib` only has the 32-bit stdcall
+names (`_SetConsoleOutputCP@4`), so the `masm` linker gets an import library for the Windows
+functions a program uses, made the same way with MASM32's own `lib.exe`.
 
 `cc` links Linux programs as non-PIE executables (`-no-pie`, plus `-m32` for `linux-x86`) and macOS
 programs with `-arch x86_64`.

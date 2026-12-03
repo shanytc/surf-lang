@@ -46,6 +46,14 @@ impl Dialect {
         }
     }
 
+    /// An 8-bit memory operand: `byte ptr [x]` (MASM) or `byte [x]`.
+    pub fn byte(self, mem: &str) -> String {
+        match self.syntax {
+            Syntax::Masm => format!("byte ptr {mem}"),
+            _ => format!("byte {mem}"),
+        }
+    }
+
     /// A 64-bit memory operand: `qword ptr [x]` (MASM) or `qword [x]`.
     pub fn qword(self, mem: &str) -> String {
         match self.syntax {

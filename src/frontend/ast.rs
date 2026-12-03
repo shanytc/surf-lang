@@ -5,6 +5,8 @@ pub enum Literal {
     Int(i64),
     Float(f64),
     String(String),
+    /// `'a'`: a Unicode character, as its number (code point)
+    Char(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +27,12 @@ pub enum Expr {
         args: Vec<Expr>,        // arguments to the function
     },
     Sizeof(Type),               // e.g. sizeof(int)
+    /// `x as u8` (Rust), `(char)x` (C), `char(x)` (Go, Python), `chr(x)`, `ord(c)` (Python):
+    /// the value as type `ty`
+    Cast {
+        expr: Box<Expr>,
+        ty: Type,
+    },
     /// `cond ? then : otherwise` (C)
     Ternary {
         cond: Box<Expr>,
@@ -51,6 +59,12 @@ pub enum Type {
     Int,
     Float,
     String,
+    /// a Unicode character (Rust's `char`, Go's `rune`): 4 bytes
+    Char,
+    /// a signed byte, -128 to 127 (`i8`)
+    I8,
+    /// an unsigned byte, 0 to 255 (`u8`, `byte`)
+    U8,
     /// a function that returns nothing; `*void` is a pointer to anything (C's `void*`)
     Void,
     /// `*int` (Rust, Go) or `int*` (C)
@@ -69,6 +83,9 @@ impl Type {
             Type::Int => "int".to_string(),
             Type::Float => "float".to_string(),
             Type::String => "string".to_string(),
+            Type::Char => "char".to_string(),
+            Type::I8 => "i8".to_string(),
+            Type::U8 => "u8".to_string(),
             Type::Void => "void".to_string(),
             Type::Pointer(inner) => format!("*{}", inner.name()),
             Type::Infer => "_".to_string(),

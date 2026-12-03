@@ -9,7 +9,7 @@ fn h(y: float) {
 }
 
 fn main() {
-    char c = 1;
+    wchar_t c = 1;
     bool done = false;
     let big: i64 = 1;
     let w: integer = 2;

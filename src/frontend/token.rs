@@ -3,7 +3,11 @@ pub enum Token {
     Identifier(String),
     StringLiteral(String),
     NumberLiteral(String),
-    Plus,           // +
+    /// `'a'`, `'\n'`, `'\u{1F600}'`
+    CharLiteral(char),
+    /// `b'a'` (Rust): a byte
+    ByteLiteral(u8),
+    Plus,          // +
     PlusAssign,     // +=
     Minus,          // -
     MinusAssign,    // -=
@@ -106,7 +110,12 @@ impl Token {
             Token::PlusPlus => "++",
             Token::MinusMinus => "--",
             Token::Colon => ":",
-            Token::Identifier(_) | Token::StringLiteral(_) | Token::NumberLiteral(_) | Token::Label(_) | Token::Invalid | Token::EOF => "",
+            Token::Identifier(_)
+            | Token::StringLiteral(_)
+            | Token::NumberLiteral(_)
+            | Token::CharLiteral(_)
+            | Token::ByteLiteral(_)
+            | Token::Label(_) | Token::Invalid | Token::EOF => "",
         }
     }
 
@@ -117,9 +126,25 @@ impl Token {
             Token::NumberLiteral(text) => format!("`{text}`"),
             Token::Label(name) => format!("`'{name}`"),
             Token::StringLiteral(_) => "a string".to_string(),
+            Token::CharLiteral(c) => format!("`{}`", char_literal(*c)),
+            Token::ByteLiteral(b) => format!("`b{}`", char_literal(char::from(*b))),
             Token::Invalid => "an invalid character".to_string(),
             Token::EOF => "the end of the file".to_string(),
             other => format!("`{}`", other.symbol()),
         }
+    }
+}
+
+/// A character as Sulfur writes it: `'a'`, or with an escape (`'\n'`, `'\u{7F}'`) if it can't be seen.
+pub fn char_literal(c: char) -> String {
+    match c {
+        '\n' => r"'\n'".to_string(),
+        '\r' => r"'\r'".to_string(),
+        '\t' => r"'\t'".to_string(),
+        '\0' => r"'\0'".to_string(),
+        '\\' => r"'\\'".to_string(),
+        '\'' => r"'\''".to_string(),
+        c if c.is_control() => format!(r"'\u{{{:X}}}'", c as u32),
+        c => format!("'{c}'"),
     }
 }

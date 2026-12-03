@@ -56,6 +56,7 @@ Sulfur's 32-bit ints.
 | `tests/errors.rs` | every `tests/errors/<name>.sf` fails to compile with exactly the errors in `<name>.stderr` |
 | `tests/cli.rs` | the command line: every target × backend × linker combination that is installed, objects for every target, `--emit`, `-o`, `--run` exit codes, error messages, `--setup` |
 | `tests/masm32.rs` | MASM-specific checks of the generated 32-bit assembly |
+| `tests/console.rs` | Windows only: text beyond ASCII shows correctly on a real console set to code page 437, with every Windows target × backend × linker installed, and the console gets its code page back (the other suites read output through pipes, which a console's code page doesn't affect) |
 | unit tests | targets, type inference (written types, `*_`, pointer differences), argument parsing, SHA-256, setup targets and checksum refusal |
 
 Every program runs with a 10-second timeout, and a crash or non-zero exit counts as a failure, so a
