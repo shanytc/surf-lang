@@ -23,7 +23,8 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("CloseHandle", "kernel32.lib"),
 ];
 
-fn lib_for(sym: &str) -> &'static str {
+/// The import library that provides a C runtime / Win32 function (default `msvcrt.lib`).
+pub fn library_for(sym: &str) -> &'static str {
     RUNTIME_LOOKUP
         .iter()
         .find(|(s, _)| *s == sym)
@@ -168,7 +169,7 @@ pub fn generate(
             }
         }
     }
-    let mut externs: Vec<String> = externs.iter().map(|e| dialect.extern_symbol(e)).collect();
+    let mut externs: Vec<String> = externs.into_iter().collect();
     externs.sort();
 
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
@@ -188,7 +189,10 @@ pub fn generate(
     }
 
     let mut asm = dialect.file_header(&externs, &libraries);
-    asm.push_str(dialect.data_section());
+    // no data section without data: FASM would write an empty PE section, which Windows rejects
+    if !cg.literals.is_empty() {
+        asm.push_str(dialect.data_section());
+    }
     for (i, operands) in cg.literals.iter().enumerate() {
         if operands.is_empty() {
             asm.push_str(&format!("lit{i} db 0\n"));
@@ -198,7 +202,7 @@ pub fn generate(
     }
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
-    asm.push_str(dialect.file_footer());
+    asm.push_str(&dialect.file_footer(&externs));
     (asm, libraries)
 }
 
@@ -654,7 +658,7 @@ fn collect_libs(
             Expr::Call { name, args } => {
                 if !defined.contains_key(name) {
                     extrns.insert(name.clone());
-                    let lib = lib_for(name);
+                    let lib = library_for(name);
                     if !libs.iter().any(|l| l == lib) {
                         libs.push(lib.to_string());
                     }
@@ -677,7 +681,7 @@ fn collect_libs(
 
         IRNode::Print { args } => {
             extrns.insert("printf".into());
-            let lib = lib_for("printf");
+            let lib = library_for("printf");
             if !libs.iter().any(|l| l == lib) {
                 libs.push(lib.to_string());
             }

@@ -1,14 +1,20 @@
 //! Assembler syntax for the x86 code generator.
 //!
 //! `x86.rs` decides *what* to emit; a `Dialect` decides how MASM, NASM or FASM spell it.
-//! All three produce 32-bit COFF objects with the same symbol names, so they link the same
-//! way (`link.exe ... msvcrt.lib /ENTRY:main`).
+//! Masm, Nasm and Fasm produce 32-bit COFF objects with the same symbol names, so any
+//! COFF linker can link them (`/ENTRY:main` against msvcrt). FasmPe makes FASM write the
+//! finished PE executable itself, with its own import table, so no linker is needed.
+
+use crate::backend::library_for;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Masm,
     Nasm,
+    /// FASM, `format MS COFF` (an object file for a linker)
     Fasm,
+    /// FASM, `format PE console` (a complete executable, no linker)
+    FasmPe,
 }
 
 impl Dialect {
@@ -16,7 +22,7 @@ impl Dialect {
     pub fn dword(self, mem: &str) -> String {
         match self {
             Dialect::Masm => format!("dword ptr {mem}"),
-            Dialect::Nasm | Dialect::Fasm => format!("dword {mem}"),
+            _ => format!("dword {mem}"),
         }
     }
 
@@ -24,7 +30,7 @@ impl Dialect {
     pub fn qword(self, mem: &str) -> String {
         match self {
             Dialect::Masm => format!("qword ptr {mem}"),
-            Dialect::Nasm | Dialect::Fasm => format!("qword {mem}"),
+            _ => format!("qword {mem}"),
         }
     }
 
@@ -32,16 +38,17 @@ impl Dialect {
     pub fn address_of(self, label: &str) -> String {
         match self {
             Dialect::Masm => format!("offset {label}"),
-            Dialect::Nasm | Dialect::Fasm => label.to_string(),
+            _ => label.to_string(),
         }
     }
 
     /// The source-level name of a C runtime function. 32-bit C symbols carry a leading
     /// underscore: MASM's `.model flat, c` adds it, NASM and FASM need it spelled out.
+    /// (For FasmPe, `_printf` is a local stub that jumps through the import table.)
     pub fn extern_symbol(self, name: &str) -> String {
         match self {
             Dialect::Masm => name.to_string(),
-            Dialect::Nasm | Dialect::Fasm => format!("_{name}"),
+            _ => format!("_{name}"),
         }
     }
 
@@ -57,13 +64,14 @@ impl Dialect {
     }
 
     /// Everything before the data section: target, external symbols, libraries.
+    /// `externs` are C runtime function names (undecorated, e.g. `printf`).
     pub fn file_header(self, externs: &[String], libraries: &[String]) -> String {
         let mut s = String::new();
         match self {
             Dialect::Masm => {
                 s.push_str(".386\n.model flat, c\noption casemap:none\n\n");
                 for e in externs {
-                    s.push_str(&format!("extrn {e}:PROC\n"));
+                    s.push_str(&format!("extrn {}:PROC\n", self.extern_symbol(e)));
                 }
                 for lib in libraries {
                     s.push_str(&format!("includelib lib\\{lib}\n"));
@@ -72,16 +80,22 @@ impl Dialect {
             Dialect::Nasm => {
                 s.push_str("bits 32\n\n");
                 for e in externs {
-                    s.push_str(&format!("extern {e}\n"));
+                    s.push_str(&format!("extern {}\n", self.extern_symbol(e)));
                 }
                 s.push_str(&format!("global {}\n", self.function_symbol("main")));
             }
             Dialect::Fasm => {
                 s.push_str("format MS COFF\n\n");
                 for e in externs {
-                    s.push_str(&format!("extrn {e}\n"));
+                    s.push_str(&format!("extrn {}\n", self.extern_symbol(e)));
                 }
                 s.push_str(&format!("public {}\n", self.function_symbol("main")));
+                // mark the object SafeSEH-compatible (it registers no exception handlers),
+                // so linkers can keep SafeSEH on
+                s.push_str("feat_00 = 1\npublic feat_00 as '@feat.00'\n");
+            }
+            Dialect::FasmPe => {
+                s.push_str(&format!("format PE console\nentry {}\n", self.function_symbol("main")));
             }
         }
         s.push('\n');
@@ -92,7 +106,7 @@ impl Dialect {
         match self {
             Dialect::Masm => ".data\n",
             Dialect::Nasm => "section .data\n",
-            Dialect::Fasm => "section '.data' data readable writeable\n",
+            Dialect::Fasm | Dialect::FasmPe => "section '.data' data readable writeable\n",
         }
     }
 
@@ -100,28 +114,72 @@ impl Dialect {
         match self {
             Dialect::Masm => "\n.code\n",
             Dialect::Nasm => "\nsection .text\n",
-            Dialect::Fasm => "\nsection '.text' code readable executable\n",
+            Dialect::Fasm | Dialect::FasmPe => "\nsection '.text' code readable executable\n",
         }
     }
 
     pub fn function_start(self, symbol: &str) -> String {
         match self {
             Dialect::Masm => format!("{symbol} proc\n"),
-            Dialect::Nasm | Dialect::Fasm => format!("{symbol}:\n"),
+            _ => format!("{symbol}:\n"),
         }
     }
 
     pub fn function_end(self, symbol: &str) -> String {
         match self {
             Dialect::Masm => format!("{symbol} endp\n\n"),
-            Dialect::Nasm | Dialect::Fasm => "\n".to_string(),
+            _ => "\n".to_string(),
         }
     }
 
-    pub fn file_footer(self) -> &'static str {
+    /// Everything after the last function. For FasmPe: a stub per imported function
+    /// (`_printf: jmp dword [__imp__printf]`) and the import section, grouped by DLL.
+    pub fn file_footer(self, externs: &[String]) -> String {
         match self {
-            Dialect::Masm => "end main\n",
-            Dialect::Nasm | Dialect::Fasm => "",
+            Dialect::Masm => "end main\n".to_string(),
+            Dialect::Nasm | Dialect::Fasm => String::new(),
+            Dialect::FasmPe => fasm_pe_imports(externs),
         }
     }
+}
+
+fn fasm_pe_imports(externs: &[String]) -> String {
+    if externs.is_empty() {
+        return String::new();
+    }
+
+    // group functions by the DLL that exports them (msvcrt.lib -> msvcrt.dll)
+    let mut dlls: Vec<(String, Vec<&String>)> = Vec::new();
+    for e in externs {
+        let dll = library_for(e).trim_end_matches(".lib").to_string() + ".dll";
+        match dlls.iter_mut().find(|(d, _)| *d == dll) {
+            Some((_, funcs)) => funcs.push(e),
+            None => dlls.push((dll, vec![e])),
+        }
+    }
+
+    let mut s = String::from("; imported functions: call the stub, which jumps through the import table\n");
+    for e in externs {
+        s.push_str(&format!("_{e}: jmp dword [__imp__{e}]\n"));
+    }
+
+    s.push_str("\nsection '.idata' import data readable writeable\n");
+    for (i, _) in dlls.iter().enumerate() {
+        s.push_str(&format!("    dd 0,0,0,RVA __dll_{i},RVA __iat_{i}\n"));
+    }
+    s.push_str("    dd 0,0,0,0,0\n");
+    for (i, (_, funcs)) in dlls.iter().enumerate() {
+        s.push_str(&format!("__iat_{i}:\n"));
+        for f in funcs {
+            s.push_str(&format!("__imp__{f} dd RVA __name_{f}\n"));
+        }
+        s.push_str("    dd 0\n");
+    }
+    for (i, (dll, funcs)) in dlls.iter().enumerate() {
+        s.push_str(&format!("__dll_{i} db '{dll}',0\n"));
+        for f in funcs {
+            s.push_str(&format!("align 2\n__name_{f} dw 0\n    db '{f}',0\n"));
+        }
+    }
+    s
 }

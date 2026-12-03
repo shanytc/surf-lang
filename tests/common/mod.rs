@@ -12,11 +12,17 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
-use sulfur_lang::backend::Backend;
-use sulfur_lang::toolchain;
+use sulfur_lang::backend::{Backend, Format};
+use sulfur_lang::toolchain::{self, Linker};
 
-/// Every assembler backend; differential tests run each program through all of them.
+/// Every assembler backend; differential tests run each program through all of them, each
+/// with its default toolchain (`toolchain::default_linker`).
 pub const BACKENDS: [Backend; 3] = [Backend::MASM32, Backend::NASM, Backend::FASM];
+
+/// `backend+linker`, e.g. `fasm+direct`, for test messages.
+pub fn label(backend: Backend) -> String {
+    format!("{}+{}", backend.name(), toolchain::default_linker(backend).name())
+}
 
 /// How long a compiled program may run before it counts as hung.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,32 +38,47 @@ pub fn scratch_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Compile Sulfur for `backend`; a compiler panic becomes an `Err` carrying its message.
-pub fn compile_sulfur(src: &str, backend: Backend) -> Result<(String, Vec<String>), String> {
-    std::panic::catch_unwind(|| sulfur_lang::compile(src, backend))
+/// Compile Sulfur for `backend` into `format`; a compiler panic becomes an `Err` with its message.
+pub fn compile_sulfur(src: &str, backend: Backend, format: Format) -> Result<(String, Vec<String>), String> {
+    std::panic::catch_unwind(|| sulfur_lang::compile_to(src, backend, format))
         .map_err(|payload| format!("Sulfur compiler panicked: {}", panic_message(payload.as_ref())))
 }
 
-/// Compile and run a Sulfur program through `backend`; returns its stdout.
+/// Compile and run a Sulfur program with `backend` and its default linker; returns its stdout.
 pub fn run_sulfur(name: &str, src: &str, backend: Backend) -> Result<String, String> {
-    let (asm, libs) = compile_sulfur(src, backend)?;
-    run_asm(name, &asm, &libs, backend)
+    run_sulfur_with(name, src, backend, toolchain::default_linker(backend))
 }
 
-/// Assemble (with `backend`'s assembler), link and run generated assembly; returns its stdout.
-pub fn run_asm(name: &str, asm: &str, libs: &[String], backend: Backend) -> Result<String, String> {
-    // a missing tool stops the whole test with one clear message instead of failing every case
-    if let Err(e) = toolchain::assembler(backend) {
-        panic!("{e}");
-    }
+/// Compile and run a Sulfur program with `backend` and `linker`; returns its stdout.
+pub fn run_sulfur_with(name: &str, src: &str, backend: Backend, linker: Linker) -> Result<String, String> {
+    let (asm, libs) = compile_sulfur(src, backend, linker.input_format())?;
+    run_asm_with(name, &asm, &libs, backend, linker)
+}
 
-    let dir = scratch_dir(&format!("{name}/{}", backend.name()));
+/// Assemble generated object-format assembly, link it with MASM32's linker and run it.
+pub fn run_asm(name: &str, asm: &str, libs: &[String], backend: Backend) -> Result<String, String> {
+    run_asm_with(name, asm, libs, backend, Linker::Masm)
+}
+
+/// Assemble generated assembly, link it with `linker` (or, for `direct`, let FASM write the
+/// executable) and run it; returns its stdout.
+pub fn run_asm_with(name: &str, asm: &str, libs: &[String], backend: Backend, linker: Linker) -> Result<String, String> {
+    // a missing tool stops the whole test with one clear message instead of failing every case
+    let assembler = toolchain::find_assembler(backend).unwrap_or_else(|e| panic!("{e}"));
+
+    let dir = scratch_dir(&format!("{name}/{}-{}", backend.name(), linker.name()));
     let asm_path = dir.join("prog.asm");
     std::fs::write(&asm_path, asm).map_err(|e| format!("cannot write prog.asm: {e}"))?;
-
-    let obj = toolchain::assemble(backend, &asm_path)?;
     let exe = dir.join("prog.exe");
-    toolchain::link(&obj, libs, &exe)?;
+
+    if linker == Linker::Direct {
+        toolchain::assemble(backend, &assembler, &asm_path, &exe)?;
+    } else {
+        let obj = dir.join("prog.obj");
+        toolchain::assemble(backend, &assembler, &asm_path, &obj)?;
+        let tools = toolchain::find_linker(linker).unwrap_or_else(|e| panic!("{e}"));
+        toolchain::link(linker, &tools, &obj, libs, &exe)?;
+    }
     run_exe(&exe, &dir)
 }
 

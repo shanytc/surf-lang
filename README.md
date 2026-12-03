@@ -6,6 +6,8 @@
   <img alt="Sulfur" src="https://github.com/user-attachments/assets/4e7cfd9d-b0b7-4d3e-b99e-743672514e03" />
 </p>
 
+**Documentation:** [docs/](docs/README.md): getting started, the `sulfur-lang` command line, backends and linkers, tool setup, testing.
+
 # Code Examples
 
 ### Hello World
@@ -452,36 +454,22 @@ fn main() {
 42
 ```
 
-# Backends
-Sulfur compiles to 32-bit x86 assembly for **MASM**, **NASM** or **FASM**. All three share one code generator (`src/backend/x86.rs`) and differ only in syntax (`src/backend/dialect.rs`), so every feature and fix reaches all of them at once. Each produces a 32-bit COFF object that links the same way:
+# Using the compiler
+`sulfur-lang` compiles a `.sf` file to a Windows executable with your choice of assembler backend (MASM, NASM or FASM) and linker:
 
-```bash
-ml /nologo /c /coff prog.asm                  # MASM  (Backend::MASM32)
-nasm -f win32 -o prog.obj prog.asm            # NASM  (Backend::NASM)
-fasm prog.asm prog.obj                        # FASM  (Backend::FASM)
-link /nologo prog.obj C:\masm32\lib\msvcrt.lib /SUBSYSTEM:CONSOLE /ENTRY:main /NODEFAULTLIB /OUT:prog.exe
+```console
+> cargo install --path .              # put sulfur-lang on PATH
+> sulfur-lang --setup                 # install MASM32, NASM and FASM if missing
+> sulfur-lang hello.sf --run          # build hello.exe with MASM and run it
+> sulfur-lang hello.sf -b nasm -l lld # NASM, linked with LLVM's lld-link
+> sulfur-lang hello.sf -b fasm        # FASM writes the .exe itself, no linker
+> sulfur-lang hello.sf --emit asm     # just the generated assembly
 ```
 
-The CLI compiles `src/main.sf`, then assembles, links and runs it; pick the backend with `--backend` (MASM is the default):
+Full documentation is in [docs/](docs/README.md):
 
-```bash
-cargo run                          # MASM
-cargo run -- --backend nasm        # also: -b nasm, --backend=nasm
-cargo run -- -b fasm
-```
-
-From Rust: `sulfur_lang::compile(source, Backend::NASM)` returns the assembly and the libraries to link, and `sulfur_lang::toolchain` assembles and links it. Tool locations can be overridden with `SULFUR_ML`, `SULFUR_NASM` and `SULFUR_FASM`.
-
-# Tests
-The test suite checks Sulfur against C: the same program is written in both languages, the C version is compiled and run once, the Sulfur version once per backend, and every output must match C's. It needs the [MASM32 SDK](https://www.masm32.com/) in `C:\masm32` (its linker is used for all backends), [NASM](https://www.nasm.us/) (the winget install location or `C:\Program Files\NASM`; or set `SULFUR_NASM`), [FASM](https://flatassembler.net/) in `C:\fasm` (or set `SULFUR_FASM`), and a C compiler on `PATH` (`gcc` by default; set `SULFUR_CC` to use another, e.g. `clang`).
-
-```bash
-cargo test                                  # everything
-cargo test --test cases                     # hand-written programs in tests/cases vs their C twins
-cargo test --test fuzz                      # 60 random programs vs C
-cargo test --test readme                    # every example above prints its documented output
-SULFUR_FUZZ_COUNT=2000 cargo test --test fuzz   # a longer random run
-SULFUR_FUZZ_SEED=17 cargo test --test fuzz      # reproduce one random program
-```
-
-To add a test, put `name.sf` and its C equivalent `name.c` in `tests/cases/`. A known bug is recorded by adding a `// xfail: <reason>` line to the `.sf` file: the test then expects the outputs to differ, and fails as soon as they match so the marker can be removed.
+- [Getting started](docs/getting-started.md): install, first program
+- [Command line](docs/cli.md): every option, output files, exit codes
+- [Backends and linkers](docs/backends-and-linkers.md): MASM/NASM/FASM, the `masm`/`msvc`/`lld`/`golink`/`direct` linkers, defaults
+- [Installing tools](docs/setup.md): what `--setup` downloads and how it's verified
+- [Testing](docs/testing.md): the test suite that compares Sulfur against C

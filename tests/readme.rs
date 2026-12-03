@@ -1,11 +1,12 @@
-//! The README is the language's de facto spec: every ```c example must be followed by a
-//! ```bash block holding its output, and compiling and running the example with every backend
-//! must print that output (compared line by line, ignoring trailing whitespace and trailing
-//! blank lines).
+//! The README and the docs are the language's de facto spec: every ```c example in README.md
+//! and docs/*.md must be followed by a ```bash block holding its output, and compiling and
+//! running the example with every backend must print that output (compared line by line,
+//! ignoring trailing whitespace and trailing blank lines).
 
 mod common;
 
 struct Example {
+    file: String,
     title: String,
     line: usize,
     code: String,
@@ -15,22 +16,35 @@ struct Example {
 #[cfg(windows)]
 #[test]
 fn readme_examples_print_their_documented_output() {
-    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
-    let examples = extract_examples(&readme);
-    assert!(!examples.is_empty(), "no ```c examples found in README.md");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![root.join("README.md")];
+    let mut docs: Vec<_> = std::fs::read_dir(root.join("docs"))
+        .map(|entries| entries.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default();
+    docs.retain(|p| p.extension().is_some_and(|e| e == "md"));
+    docs.sort();
+    files.extend(docs);
+
+    let mut examples = Vec::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        let name = path.strip_prefix(root).unwrap().display().to_string().replace('\\', "/");
+        examples.extend(extract_examples(&text, &name));
+    }
+    assert!(!examples.is_empty(), "no ```c examples found in README.md or docs/");
 
     let failures: Vec<String> = common::parallel_map(&examples.iter().enumerate().collect::<Vec<_>>(), |(i, ex)| {
-        let at = format!("\"{}\" (README.md line {})", ex.title, ex.line);
+        let at = format!("\"{}\" ({} line {})", ex.title, ex.file, ex.line);
         let Some(documented) = &ex.output else {
             return Some(format!("{at}: no ```bash output block follows this example"));
         };
         let problems: Vec<String> = common::BACKENDS
             .iter()
             .filter_map(|&backend| {
-                let label = backend.name();
+                let label = common::label(backend);
                 match common::run_sulfur(&format!("readme/{i}"), &ex.code, backend) {
                     Ok(actual) if loose(&actual) == loose(documented) => None,
-                    Ok(actual) => Some(format!("{label}: output differs from the README\n{}", common::diff_report(&loose(documented), &loose(&actual)))),
+                    Ok(actual) => Some(format!("{label}: output differs from the documented output\n{}", common::diff_report(&loose(documented), &loose(&actual)))),
                     Err(e) => Some(format!("{label}: {e}")),
                 }
             })
@@ -42,13 +56,13 @@ fn readme_examples_print_their_documented_output() {
     .collect();
 
     if !failures.is_empty() {
-        panic!("{} of {} README examples are wrong:\n\n{}\n", failures.len(), examples.len(), failures.join("\n\n"));
+        panic!("{} of {} documented examples are wrong:\n\n{}\n", failures.len(), examples.len(), failures.join("\n\n"));
     }
 }
 
 /// Pair each ```c block with the ```bash block right after it (blank lines allowed between).
-fn extract_examples(readme: &str) -> Vec<Example> {
-    let lines: Vec<&str> = readme.lines().collect();
+fn extract_examples(text: &str, file: &str) -> Vec<Example> {
+    let lines: Vec<&str> = text.lines().collect();
     let mut examples = Vec::new();
     let mut title = String::from("(top)");
     let mut i = 0;
@@ -73,7 +87,7 @@ fn extract_examples(readme: &str) -> Vec<Example> {
                 i = next;
                 None
             };
-            examples.push(Example { title: title.clone(), line: start, code, output });
+            examples.push(Example { file: file.to_string(), title: title.clone(), line: start, code, output });
             continue;
         }
         i += 1;

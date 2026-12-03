@@ -1,0 +1,12 @@
+// calls nothing from the C runtime: no data section and no import table at all
+fn square(x) -> int {
+    return x * x;
+}
+
+fn main() {
+    let total = 0, i = 0;
+    while (i < 10) {
+        total += square(i);
+        i += 1;
+    }
+}

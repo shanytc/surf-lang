@@ -1,0 +1,13 @@
+// no print: no string literals, so no data section (FASM must not emit an empty one)
+fn work(n) -> int {
+    let p = malloc(4 * n);
+    p[0] = n * 2;
+    let v = p[0];
+    free(p);
+    return v;
+}
+
+fn main() {
+    let x = work(21);
+    x += 1;
+}
