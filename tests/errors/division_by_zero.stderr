@@ -1,0 +1,7 @@
+error: division by zero
+ --> division_by_zero.sf:2:13
+  |
+2 |     let x = 10 / (5 - 5);
+  |             ^^^^^^^^^^^^ this divides by zero
+
+error: could not compile `division_by_zero.sf` due to 1 previous error

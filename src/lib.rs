@@ -4,19 +4,25 @@ pub mod frontend;      // Lexer / Parser / IR definitions (exact code you alread
 pub mod backend;
 pub mod toolchain;     // assemblers + linkers, shared by the CLI and the tests
 pub mod setup;         // `--setup`: download and install assemblers/linkers
+pub mod diagnostics;   // compile errors with source locations, rendered like rustc's
 mod sha256;
 mod shared;
 
 use frontend::{Lexer, Parser};
 use backend::{ir_translator::IRTranslator as IR, Backend, Format, Target};
+pub use diagnostics::{CompileError, Diagnostic, Span};
 
-/// Parse Sulfur source and return `(assembly_source, libraries)` for `backend` on `target`, in
-/// `format` (see `Backend::supports`). Panics on a compile error.
+/// Check Sulfur source and return `(assembly_source, libraries)` for `backend` on `target`, in
+/// `format` (see `Backend::supports`), or every error found in the source.
+pub fn try_compile_for(src: &str, backend: Backend, target: Target, format: Format) -> Result<(String, Vec<String>), CompileError> {
+    let mut p = Parser::new(Lexer::new(src));
+    let ir = p.parse_program().map_err(|errors| CompileError::new(src, errors))?;
+    Ok(IR::translate_for(&ir, &p.functions, &p.ptr_vars, backend, target, format))
+}
+
+/// Like `try_compile_for`, but panics with the rendered errors if the source has any.
 pub fn compile_for(src: &str, backend: Backend, target: Target, format: Format) -> (String, Vec<String>) {
-    let lexer  = Lexer::new(src);
-    let mut p  = Parser::new(lexer);
-    let ir     = p.parse_program(); // build IR
-    IR::translate_for(&ir, &p.functions, &p.ptr_vars, backend, target, format)
+    try_compile_for(src, backend, target, format).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Like `compile_for`, for the machine the compiler runs on (`Target::host()`).

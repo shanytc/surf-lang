@@ -1,0 +1,34 @@
+error: `add` takes 2 arguments but 1 was given
+  --> many_errors.sf:10:18
+   |
+ 2 | fn add(a, b) -> int {
+   |    --- `add` is defined here
+...
+10 |         total += add(i);
+   |                  ^^^^^^ expected 2 arguments
+
+error: `print` has 2 `{}` placeholders but 1 value
+  --> many_errors.sf:13:11
+   |
+13 |     print("{} {}\n", total);
+   |           ^^^^^^^^^ 2 placeholders
+   |
+   = help: give a value for each `{}`
+
+error: expected `{` after the `if` condition, found `=`
+  --> many_errors.sf:14:14
+   |
+14 |     if total = 5 {
+   |              ^ expected `{`
+   |
+   = help: to compare two values, use `==`
+
+error: cannot find variable `totl` in this scope
+  --> many_errors.sf:17:11
+   |
+17 |     print(totl);
+   |           ^^^^ not found in this scope
+   |
+   = help: a variable with a similar name exists: `total`
+
+error: could not compile `many_errors.sf` due to 4 previous errors

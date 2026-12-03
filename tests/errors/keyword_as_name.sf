@@ -1,0 +1,4 @@
+fn main() {
+    let if = 1;
+    let while = 2;
+}

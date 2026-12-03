@@ -1,0 +1,6 @@
+fn main() {
+    let ok = 1.5;
+    let x = 2;
+    let half = x * 0.5;
+    print(ok);
+}

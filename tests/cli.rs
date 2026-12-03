@@ -215,12 +215,31 @@ fn verbose_shows_ir_assembly_and_tools() {
 
 #[test]
 fn errors_are_reported_cleanly() {
-    let dir = workspace("errors", "fn main() {\n    y = 1;\n}\n");
+    let dir = workspace("errors", "fn main() {\n    let x = 1;\n    y = 1;\n}\n");
 
+    // errors in the program: rustc-style, with the file, line, column and source line
     let r = sulfur(&["prog.sf"], &dir);
     assert_eq!(r.code, 1);
-    assert!(r.stderr.contains("error: Variable 'main_y_var' hasn't been declared!"), "{}", r.stderr);
-    assert!(!r.stderr.contains("panicked"), "raw panic output leaked:\n{}", r.stderr);
+    assert_eq!(
+        r.stderr.replace("\r\n", "\n"),
+        "error: cannot find variable `y` in this scope\n \
+         --> prog.sf:3:5\n  \
+          |\n\
+         3 |     y = 1;\n  \
+          |     ^ not found in this scope\n  \
+          |\n  \
+          = help: a variable with a similar name exists: `x`\n\
+         \n\
+         error: could not compile `prog.sf` due to 1 previous error\n"
+    );
+    assert!(!dir.join("prog.asm").exists(), "nothing is written when the program has errors");
+
+    // no `main`: an error only when building a program
+    std::fs::write(dir.join("lib.sf"), "fn helper() {\n}\n").unwrap();
+    let r = sulfur(&["lib.sf"], &dir);
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.starts_with("error: `main` function not found in `lib.sf`"), "{}", r.stderr);
+    assert_eq!(sulfur(&["lib.sf", "--emit", "asm"], &dir).code, 0);
 
     let r = sulfur(&["missing.sf"], &dir);
     assert_eq!(r.code, 1);

@@ -127,4 +127,5 @@ All backends share a code generator per word size, so a program behaves the same
 ## Next
 
 - [Command line](cli.md): output names, `--emit asm` to read the generated assembly, linkers, exit codes.
+- [Error messages](errors.md): what a mistake in your program looks like, and what the compiler checks.
 - [Backends and linkers](backends-and-linkers.md): how the pieces fit together and how to pick them.

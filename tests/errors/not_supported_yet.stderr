@@ -1,0 +1,25 @@
+error: `for` loops aren't supported yet
+ --> not_supported_yet.sf:3:5
+  |
+3 |     for i in 0..10 {
+  |     ^^^ not supported yet
+  |
+  = help: use a `while` loop for now
+
+error: `break` isn't supported yet
+ --> not_supported_yet.sf:7:9
+  |
+7 |         break;
+  |         ^^^^^ not supported yet
+  |
+  = help: end the loop through its condition, or `return` from the function
+
+error: `!` isn't supported yet
+ --> not_supported_yet.sf:9:9
+  |
+9 |     if (!done) {
+  |         ^ not supported yet
+  |
+  = help: write `x == 0` for "not x"
+
+error: could not compile `not_supported_yet.sf` due to 3 previous errors

@@ -277,7 +277,7 @@ mod tests {
 
     fn infer(src: &str) -> Types {
         let mut p = Parser::new(Lexer::new(src));
-        let ir = p.parse_program();
+        let ir = p.parse_program().expect("test program parses");
         Types::infer(&ir, &p.ptr_vars)
     }
 

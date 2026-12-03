@@ -1,0 +1,7 @@
+error: `else` without an `if`
+ --> else_without_if.sf:4:5
+  |
+4 |     else {
+  |     ^^^^ this `else` doesn't follow an `if` block
+
+error: could not compile `else_without_if.sf` due to 1 previous error

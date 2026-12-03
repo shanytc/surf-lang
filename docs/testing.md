@@ -53,6 +53,7 @@ Sulfur's 32-bit ints.
 | `tests/cases.rs` | every `tests/cases/<name>.sf` against its C twin `<name>.c`, in every configuration |
 | `tests/fuzz.rs` | random programs (helper functions with loops, early returns and recursion; heap arrays; nested `if`/`while`), generated from a seed in both languages |
 | `tests/readme.rs` | every ```` ```c ```` example in `README.md` and `docs/*.md` is followed by a ```` ```bash ```` block with its output, and prints it in every configuration |
+| `tests/errors.rs` | every `tests/errors/<name>.sf` fails to compile with exactly the errors in `<name>.stderr` |
 | `tests/cli.rs` | the command line: every target × backend × linker combination that is installed, objects for every target, `--emit`, `-o`, `--run` exit codes, error messages, `--setup` |
 | `tests/masm32.rs` | MASM-specific checks of the generated 32-bit assembly |
 | unit tests | targets, pointer inference, argument parsing, SHA-256, setup targets and checksum refusal |
@@ -68,6 +69,26 @@ Put `name.sf` and an equivalent `name.c` in `tests/cases/`:
 - Sulfur ints are 32-bit on every target; don't print pointer sizes or addresses, which differ
   between 32- and 64-bit targets.
 
+## Error messages
+
+Each file in `tests/errors/` is a program with one kind of mistake (or several, to show that the
+compiler carries on after an error), next to the exact output `sulfur-lang` must print for it:
+
+```text
+tests/errors/undeclared_variable.sf       the program
+tests/errors/undeclared_variable.stderr   its errors, as `sulfur-lang undeclared_variable.sf` prints them
+```
+
+After changing a message on purpose, regenerate the `.stderr` files and review the diff:
+
+```console
+$ SULFUR_BLESS=1 cargo test --test errors                  # Linux / macOS
+PS> $env:SULFUR_BLESS=1; cargo test --test errors; Remove-Item Env:SULFUR_BLESS
+```
+
+To add one, write `tests/errors/<name>.sf`, bless, and check the new `.stderr` points at the right
+place and says how to fix the mistake.
+
 ## Known bugs: `xfail`
 
 A known bug is recorded by adding a line to the `.sf` file:
@@ -77,7 +98,8 @@ A known bug is recorded by adding a line to the `.sf` file:
 ```
 
 The case must then still differ from C in every configuration. When a fix makes it match, the suite
-fails and asks you to remove the line, so fixed bugs are noticed and stay fixed. List the open ones
+fails and asks you to remove the line (and the `xfail_` from the file names), so fixed bugs are
+noticed and stay fixed. List the open ones
 with `dir tests\cases\xfail_*.sf` (or `cargo test --test cases -- --nocapture`, which prints how each
 one fails).
 

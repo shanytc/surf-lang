@@ -1,0 +1,13 @@
+error: unknown character `$`
+ --> unknown_characters.sf:2:19
+  |
+2 |     let price = 5 $ 3;
+  |                   ^ Sulfur doesn't use this character
+
+error: unknown character `@`
+ --> unknown_characters.sf:4:14
+  |
+4 |     print(ok @ 2);
+  |              ^ Sulfur doesn't use this character
+
+error: could not compile `unknown_characters.sf` due to 2 previous errors

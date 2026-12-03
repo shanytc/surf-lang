@@ -1,0 +1,8 @@
+fn main() {
+    if (1) {
+        print("one\n");
+    print("two\n");
+}
+
+fn helper() {
+}

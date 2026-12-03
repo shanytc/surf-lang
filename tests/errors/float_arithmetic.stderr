@@ -1,0 +1,9 @@
+error: floating-point arithmetic isn't supported yet
+ --> float_arithmetic.sf:4:20
+  |
+4 |     let half = x * 0.5;
+  |                    ^^^ a float can't be used here yet
+  |
+  = help: for now a float can be stored with `let` (`let f = 1.5;`) and printed (`print(f);`)
+
+error: could not compile `float_arithmetic.sf` due to 1 previous error

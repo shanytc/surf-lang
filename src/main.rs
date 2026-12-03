@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use sulfur_lang::backend::{Backend, Format, IRTranslator as IR, Target};
+use sulfur_lang::diagnostics::{CompileError, Diagnostic};
 use sulfur_lang::frontend::{Lexer, Parser};
 use sulfur_lang::setup;
 use sulfur_lang::toolchain::{self, Linker, LinkerTools};
@@ -110,8 +111,12 @@ fn main() -> ExitCode {
         Ok(Action::Build(options)) => match build(&options) {
             Ok(Some(exe)) if options.run => run(&exe),
             Ok(_) => ExitCode::SUCCESS,
-            Err(e) => {
+            Err(BuildError::Message(e)) => {
                 eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+            Err(BuildError::Compile(errors)) => {
+                eprint!("{errors}");
                 ExitCode::FAILURE
             }
         },
@@ -257,13 +262,27 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
     Ok(Action::Build(options))
 }
 
+/// Why a build failed.
+enum BuildError {
+    /// a problem outside the program (a missing tool, a file that can't be written...)
+    Message(String),
+    /// errors in the program, already rendered with their source lines
+    Compile(String),
+}
+
+impl From<String> for BuildError {
+    fn from(message: String) -> Self {
+        BuildError::Message(message)
+    }
+}
+
 /// Build the program; returns the executable's path if one was made.
-fn build(o: &Options) -> Result<Option<PathBuf>, String> {
+fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     let source = std::fs::read_to_string(&o.input).map_err(|e| format!("cannot read {}: {e}", o.input.display()))?;
     let (target, backend) = (o.target, o.backend());
     let linker = o.linker.unwrap_or_else(|| toolchain::default_linker(backend, target));
     if !linker.supports(backend, target) {
-        return Err(format!("the {} linker doesn't work with the {} backend for {target}", linker.name(), backend.name()));
+        return Err(format!("the {} linker doesn't work with the {} backend for {target}", linker.name(), backend.name()).into());
     }
     // an object file is linked; with the direct linker FASM assembles straight to an executable
     let format = if o.emit == Emit::Obj { Format::Object } else { linker.input_format() };
@@ -278,16 +297,17 @@ fn build(o: &Options) -> Result<Option<PathBuf>, String> {
     let asm_path = if o.emit == Emit::Asm { output.clone() } else { output.with_extension("asm") };
     let obj_path = if o.emit == Emit::Obj { output.clone() } else { output.with_extension(target.obj_extension()) };
     if o.emit != Emit::Asm && asm_path == output {
-        return Err(format!("the output {} would be overwritten by the generated assembly; use another extension", output.display()));
+        return Err(format!("the output {} would be overwritten by the generated assembly; use another extension", output.display()).into());
     }
     if o.emit == Emit::Exe && format == Format::Object && obj_path == output {
-        return Err(format!("the output {} would be overwritten by the object file; use another extension", output.display()));
+        return Err(format!("the output {} would be overwritten by the object file; use another extension", output.display()).into());
     }
     if let Some(dir) = output.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
 
-    let (ir, asm, libs) = compile(&source, backend, target, format)?;
+    let file = o.input.display().to_string();
+    let (ir, asm, libs) = compile(&source, &file, backend, target, format, o.emit == Emit::Exe)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -331,24 +351,33 @@ fn build(o: &Options) -> Result<Option<PathBuf>, String> {
     Ok(Some(output))
 }
 
-/// Parse and generate code; a compiler panic becomes an error message.
-fn compile(source: &str, backend: Backend, target: Target, format: Format) -> Result<(String, String, Vec<String>), String> {
+/// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
+/// Errors in the program come back rendered with their source lines (`file` names the source).
+fn compile(source: &str, file: &str, backend: Backend, target: Target, format: Format, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
+    let mut parser = Parser::new(Lexer::new(source));
+    let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::new(source, errors).render(file)))?;
+    if need_main && !parser.functions.contains_key("main") {
+        let error = Diagnostic::error(format!("`main` function not found in `{file}`")).help("add `fn main() { ... }`: the program starts there");
+        return Err(BuildError::Compile(CompileError::new(source, vec![error]).render(file)));
+    }
+
+    // the program is valid, so a panic in code generation is a compiler bug (or an unsupported feature)
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
-    let result = std::panic::catch_unwind(|| {
-        let mut parser = Parser::new(Lexer::new(source));
-        let ir = parser.parse_program();
-        let (asm, libs) = IR::translate_for(&ir, &parser.functions, &parser.ptr_vars, backend, target, format);
-        (format!("{ir:?}"), asm, libs)
-    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        IR::translate_for(&ir, &parser.functions, &parser.ptr_vars, backend, target, format)
+    }));
     std::panic::set_hook(previous_hook);
-    result.map_err(|payload| {
-        payload
+    let (asm, libs) = result.map_err(|payload| {
+        let message = payload
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
             .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "the compiler failed".to_string())
-    })
+            .unwrap_or_else(|| "code generation failed".to_string());
+        BuildError::Message(format!("internal compiler error: {message}
+  = note: this is a bug in sulfur-lang, or something it doesn't support yet"))
+    })?;
+    Ok((format!("{ir:?}"), asm, libs))
 }
 
 /// Run the built program with the console attached; exit with its exit code.

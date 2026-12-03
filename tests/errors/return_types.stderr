@@ -1,0 +1,15 @@
+error: `main` doesn't return a value, but this `return` has one
+ --> return_types.sf:2:5
+  |
+2 |     return 1;
+  |     ^^^^^^^^ returns a value
+  |
+  = help: declare what `main` returns: `fn main(...) -> int`
+
+error: `answer` returns `int`, but this `return` has no value
+ --> return_types.sf:6:5
+  |
+6 |     return;
+  |     ^^^^^^ needs a value
+
+error: could not compile `return_types.sf` due to 2 previous errors

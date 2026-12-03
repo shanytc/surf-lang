@@ -1,0 +1,114 @@
+# Error messages
+
+When a program has mistakes, `sulfur-lang` reports them the way Rust's compiler does: what's
+wrong, where, the line with the spot underlined, and how to fix it. Nothing is written and the exit
+code is `1`.
+
+```console
+> sulfur-lang sum.sf
+error: cannot find variable `totl` in this scope
+ --> sum.sf:8:24
+  |
+8 |     print("sum: {}\n", totl);
+  |                        ^^^^ not found in this scope
+  |
+  = help: a variable with a similar name exists: `total`
+
+error: could not compile `sum.sf` due to 1 previous error
+```
+
+## Reading an error
+
+| Part | Meaning |
+|---|---|
+| `error: ...` | what's wrong |
+| `--> sum.sf:8:24` | where: file, line, column |
+| `^^^^` | the spot the error is about, with a short label |
+| `----` | related places, e.g. where a function is defined, or the `{` that isn't closed |
+| `= help: ...` | how to fix it |
+| `= note: ...` | a fact that explains the error |
+
+## Every mistake at once
+
+After an error the compiler skips to the next statement and keeps checking, so one run reports
+everything it can find:
+
+```console
+> sulfur-lang count.sf
+error: `add` takes 2 arguments but 1 was given
+ --> count.sf:9:18
+  |
+1 | fn add(a, b) -> int {
+  |    --- `add` is defined here
+...
+9 |         total += add(i);
+  |                  ^^^^^^ expected 2 arguments
+
+error: `print` has 2 `{}` placeholders but 1 value
+  --> count.sf:12:11
+   |
+12 |     print("{} {}\n", total);
+   |           ^^^^^^^^^ 2 placeholders
+   |
+   = help: give a value for each `{}`
+
+error: expected `{` after the `if` condition, found `=`
+  --> count.sf:13:14
+   |
+13 |     if total = 5 {
+   |              ^ expected `{`
+   |
+   = help: to compare two values, use `==`
+
+error: cannot find variable `totl` in this scope
+  --> count.sf:16:11
+   |
+16 |     print(totl);
+   |           ^^^^ not found in this scope
+   |
+   = help: a variable with a similar name exists: `total`
+
+error: could not compile `count.sf` due to 4 previous errors
+```
+
+## What is checked
+
+| Area | Mistakes reported |
+|---|---|
+| Structure | code outside a function; `fn` without a name or `(`; a missing `{` after `if`, `while` or `else` (with "use `==`" when it's `if x = 5`); `else` without `if`; an unclosed `{`, `(` or `[` |
+| Semicolons | a missing `;` after `let` or `return` (other statements may leave it out) |
+| Names | variables that aren't declared, with the closest name when it looks like a typo; a variable used before its `let`, or in its own initial value; a variable declared twice in a function; a function defined twice; two parameters with one name; keywords used as names |
+| Calls | calling a Sulfur function with the wrong number of arguments (C library functions such as `malloc` aren't checked) |
+| `print` | a format string whose `{}` (or `%d`/`%f`/`%s`) placeholders don't match the values; `print()` with nothing to print |
+| `return` | a value returned from a function without `-> type`; `return;` in a function with one |
+| Assignments | assigning to something that isn't a variable, `*pointer` or `a[i]`; `&` of a value; an expression whose value isn't used (`x + 1;`) |
+| Numbers | ints too big for 32 bits; `0x1F`, `1.2.3`, `12px` |
+| Text | characters Sulfur doesn't use (`@`, `$`, ...); a string without its closing `"` |
+| Constants | `let x = 10 / 0;` |
+| Not supported yet | `for`, `break`, `continue`, `!`, and arithmetic on floats, each with what to use instead |
+| Programs | no `fn main` when building a program (`--emit asm` and `--emit obj` don't need one) |
+
+A missing `}` is reported at the `{` that's left open. If a `}` earlier in the function is
+indented differently from its `{`, that block is pointed out as the likely culprit:
+
+```text
+error: unclosed `{` in `main`
+ --> loop.sf:1:11
+  |
+1 | fn main() {
+  |           ^ this `{` is never closed
+...
+3 |     while (i < 3) {
+  |                   - this `{` might be the one missing its `}`...
+...
+6 | }
+  | - ...since this `}` is indented differently
+  |
+  = help: add a `}` where the block should end
+```
+
+## Every message is tested
+
+`tests/errors/` has a program for each kind of mistake next to the exact output it must produce
+(`<name>.sf` and `<name>.stderr`); see [Testing](testing.md#error-messages). The examples on this
+page come from there.

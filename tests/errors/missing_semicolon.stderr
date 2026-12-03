@@ -1,0 +1,17 @@
+error: expected `;`, found `let`
+ --> missing_semicolon.sf:2:14
+  |
+2 |     let a = 1
+  |              ^ add `;` here
+3 |     let b = 2;
+  |     --- unexpected here
+
+error: expected `;`, found `}`
+ --> missing_semicolon.sf:8:17
+  |
+8 |     return n * 2
+  |                 ^ add `;` here
+9 | }
+  | - unexpected here
+
+error: could not compile `missing_semicolon.sf` due to 2 previous errors

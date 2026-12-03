@@ -1,0 +1,13 @@
+error: expected a variable name, found keyword `if`
+ --> keyword_as_name.sf:2:9
+  |
+2 |     let if = 1;
+  |         ^^ this is a keyword, so it can't be used as a name
+
+error: expected a variable name, found keyword `while`
+ --> keyword_as_name.sf:3:9
+  |
+3 |     let while = 2;
+  |         ^^^^^ this is a keyword, so it can't be used as a name
+
+error: could not compile `keyword_as_name.sf` due to 2 previous errors

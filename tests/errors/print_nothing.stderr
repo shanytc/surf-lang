@@ -1,0 +1,9 @@
+error: `print` needs something to print
+ --> print_nothing.sf:2:5
+  |
+2 |     print();
+  |     ^^^^^^^ nothing to print
+  |
+  = help: for example `print("hello\n");` or `print("x is {}\n", x);`
+
+error: could not compile `print_nothing.sf` due to 1 previous error

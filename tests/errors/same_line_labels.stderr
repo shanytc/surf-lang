@@ -1,0 +1,18 @@
+error: `a` is already declared in `main`
+ --> same_line_labels.sf:2:16
+  |
+2 |     let a = 1, a = 2;
+  |         -      ^ declared again here
+  |         |
+  |         first declared here
+  |
+  = help: to change its value, assign it: `a = ...;`
+
+error: expected `;`, found `let`
+ --> same_line_labels.sf:3:14
+  |
+3 |     let b = 1 let c = 2;
+  |              ^ add `;` here
+  |               --- unexpected here
+
+error: could not compile `same_line_labels.sf` due to 2 previous errors

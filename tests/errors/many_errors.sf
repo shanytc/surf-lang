@@ -1,0 +1,18 @@
+// one run reports every mistake it can find
+fn add(a, b) -> int {
+    return a + b;
+}
+
+fn main() {
+    let total = 0;
+    let i = 0;
+    while i < 10 {
+        total += add(i);
+        i += 1;
+    }
+    print("{} {}\n", total);
+    if total = 5 {
+        print("five\n");
+    }
+    print(totl);
+}

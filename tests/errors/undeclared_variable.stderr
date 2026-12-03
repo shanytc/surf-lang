@@ -1,0 +1,9 @@
+error: cannot find variable `totl` in this scope
+ --> undeclared_variable.sf:8:24
+  |
+8 |     print("sum: {}\n", totl);
+  |                        ^^^^ not found in this scope
+  |
+  = help: a variable with a similar name exists: `total`
+
+error: could not compile `undeclared_variable.sf` due to 1 previous error

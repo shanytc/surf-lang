@@ -1,0 +1,362 @@
+//! Compile errors, reported the way Rust's compiler reports them: what went wrong, where
+//! (`file:line:column`), the source line with the spot underlined, and a hint when there is one.
+//!
+//! ```text
+//! error: cannot find variable `totl` in this scope
+//!  --> sum.sf:4:11
+//!   |
+//! 4 |     print(totl);
+//!   |           ^^^^ not found in this scope
+//!   |
+//!   = help: a variable with a similar name exists: `total`
+//! ```
+
+use std::fmt;
+
+/// A piece of the source: character offsets, `end` exclusive. An empty span is a position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    pub fn new(start: usize, end: usize) -> Span {
+        Span { start, end: end.max(start) }
+    }
+
+    /// A single position (reported as one character).
+    pub fn at(pos: usize) -> Span {
+        Span { start: pos, end: pos }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Label {
+    span: Span,
+    message: String,
+    /// the spot the error is about (`^^^`); other labels add context (`---`)
+    primary: bool,
+}
+
+/// One error: a message, the places in the source it's about, and help.
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    message: String,
+    labels: Vec<Label>,
+    notes: Vec<String>,
+    /// already reported in another form (e.g. a bad character the lexer flagged): not shown
+    silent: bool,
+}
+
+impl Diagnostic {
+    pub fn error(message: impl Into<String>) -> Diagnostic {
+        Diagnostic { message: message.into(), labels: Vec::new(), notes: Vec::new(), silent: false }
+    }
+
+    /// An error that was already reported some other way; parsing still has to stop and recover.
+    pub fn silent() -> Diagnostic {
+        Diagnostic { silent: true, ..Diagnostic::error("") }
+    }
+
+    /// Underline `span` with `^^^` and `message`: the place the error is about.
+    pub fn label(mut self, span: Span, message: impl Into<String>) -> Diagnostic {
+        self.labels.push(Label { span, message: message.into(), primary: true });
+        self
+    }
+
+    /// Underline `span` with `---` and `message`: a related place, for context.
+    pub fn secondary(mut self, span: Span, message: impl Into<String>) -> Diagnostic {
+        self.labels.push(Label { span, message: message.into(), primary: false });
+        self
+    }
+
+    pub fn help(mut self, message: impl Into<String>) -> Diagnostic {
+        self.notes.push(format!("help: {}", message.into()));
+        self
+    }
+
+    pub fn note(mut self, message: impl Into<String>) -> Diagnostic {
+        self.notes.push(format!("note: {}", message.into()));
+        self
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.silent
+    }
+
+    /// Where the error is (its first `^^^` label), if it has a place in the source.
+    pub fn span(&self) -> Option<Span> {
+        self.labels.iter().find(|l| l.primary).or(self.labels.first()).map(|l| l.span)
+    }
+
+    /// The error as text, with source lines from `source`, which `file` names.
+    pub fn render(&self, file: &str, source: &str) -> String {
+        let src = Source::new(source);
+        let mut labels: Vec<&Label> = self.labels.iter().collect();
+        labels.sort_by_key(|l| (l.span.start, !l.primary));
+        let width = labels.iter().map(|l| src.line_of(l.span.start).to_string().len()).max().unwrap_or(1);
+        let pad = " ".repeat(width);
+
+        let mut out = format!("error: {}\n", self.message);
+        if let Some(at) = self.span() {
+            let line = src.line_of(at.start);
+            let column = at.start - src.line_start(line) + 1;
+            out.push_str(&format!("{pad}--> {file}:{line}:{column}\n"));
+            out.push_str(&format!("{pad} |\n"));
+
+            let mut previous: Option<usize> = None;
+            let mut i = 0;
+            while i < labels.len() {
+                let line = src.line_of(labels[i].span.start);
+                if previous.is_some_and(|p| line > p + 1) {
+                    out.push_str("...\n");
+                }
+                push_line(&mut out, format!("{line:>width$} | {}", expand_tabs(src.line_text(line))));
+                let first = i;
+                while i < labels.len() && src.line_of(labels[i].span.start) == line {
+                    i += 1;
+                }
+                for row in underlines(&labels[first..i], src.line_text(line), src.line_start(line)) {
+                    push_line(&mut out, format!("{pad} | {row}"));
+                }
+                previous = Some(line);
+            }
+        }
+        if !self.notes.is_empty() {
+            out.push_str(&format!("{pad} |\n"));
+            for note in &self.notes {
+                out.push_str(&format!("{pad} = {note}\n"));
+            }
+        }
+        out
+    }
+}
+
+/// The rows under one source line: `^^^`/`---` under each label, with its message. Labels that
+/// don't overlap share the first row, and the earlier ones hang their messages below it:
+///
+/// ```text
+/// fn add(a, a) -> int {
+///        -  ^ used again here
+///        |
+///        first used here
+/// ```
+fn underlines(labels: &[&Label], text: &[char], line_start: usize) -> Vec<String> {
+    // (column, width) of each label on the displayed line
+    let marks: Vec<(usize, usize)> = labels
+        .iter()
+        .map(|label| {
+            let start = (label.span.start - line_start).min(text.len());
+            let end = (label.span.end.saturating_sub(line_start)).min(text.len()).max(start);
+            (display_width(&text[..start]), display_width(&text[start..end]).max(1))
+        })
+        .collect();
+    let mark = |label: &Label| if label.primary { "^" } else { "-" };
+    let pad_to = |row: &mut String, column: usize| {
+        while row.chars().count() < column {
+            row.push(' ');
+        }
+    };
+
+    let apart = marks.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0);
+    if labels.len() == 1 || !apart {
+        return labels
+            .iter()
+            .zip(&marks)
+            .map(|(label, &(column, width))| format!("{}{} {}", " ".repeat(column), mark(label).repeat(width), label.message))
+            .collect();
+    }
+
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for (label, &(column, width)) in labels.iter().zip(&marks) {
+        pad_to(&mut row, column);
+        row.push_str(&mark(label).repeat(width));
+    }
+    row.push(' ');
+    row.push_str(&labels[labels.len() - 1].message);
+    rows.push(row);
+
+    let hanging = labels.len() - 1;
+    let pipes = |count: usize| {
+        let mut row = String::new();
+        for &(column, _) in &marks[..count] {
+            pad_to(&mut row, column);
+            row.push('|');
+        }
+        row
+    };
+    rows.push(pipes(hanging));
+    for k in (0..hanging).rev() {
+        let mut row = pipes(k);
+        pad_to(&mut row, marks[k].0);
+        row.push_str(&labels[k].message);
+        rows.push(row);
+    }
+    rows
+}
+
+fn push_line(out: &mut String, line: String) {
+    out.push_str(line.trim_end());
+    out.push('\n');
+}
+
+/// Tabs are shown as 4 spaces, so underlines line up.
+fn expand_tabs(text: &[char]) -> String {
+    text.iter().map(|&c| if c == '\t' { "    ".to_string() } else { c.to_string() }).collect()
+}
+
+fn display_width(text: &[char]) -> usize {
+    text.iter().map(|&c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+/// The source split into lines (1-based), by character offset.
+struct Source {
+    chars: Vec<char>,
+    line_starts: Vec<usize>,
+}
+
+impl Source {
+    fn new(source: &str) -> Source {
+        let chars: Vec<char> = source.chars().collect();
+        let mut line_starts = vec![0];
+        line_starts.extend(chars.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i + 1));
+        Source { chars, line_starts }
+    }
+
+    fn line_of(&self, pos: usize) -> usize {
+        self.line_starts.partition_point(|&start| start <= pos).max(1)
+    }
+
+    fn line_start(&self, line: usize) -> usize {
+        self.line_starts[line - 1]
+    }
+
+    /// The line's characters, without its line ending.
+    fn line_text(&self, line: usize) -> &[char] {
+        let start = self.line_start(line);
+        let mut end = self.line_starts.get(line).map(|next| next - 1).unwrap_or(self.chars.len());
+        if end > start && self.chars.get(end - 1) == Some(&'\r') {
+            end -= 1;
+        }
+        &self.chars[start..end.max(start)]
+    }
+}
+
+/// Everything wrong with one source file.
+#[derive(Debug, Clone)]
+pub struct CompileError {
+    source: String,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl CompileError {
+    pub fn new(source: &str, diagnostics: Vec<Diagnostic>) -> CompileError {
+        CompileError { source: source.to_string(), diagnostics }
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// Every error, then a summary line, naming the source `file`.
+    pub fn render(&self, file: &str) -> String {
+        let mut out = String::new();
+        for d in &self.diagnostics {
+            out.push_str(&d.render(file, &self.source));
+            out.push('\n');
+        }
+        let n = self.diagnostics.len();
+        out.push_str(&format!("error: could not compile `{file}` due to {n} previous error{}\n", if n == 1 { "" } else { "s" }));
+        out
+    }
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.render("input.sf"))
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_like_rustc() {
+        let src = "fn main() {\n    let total = 1;\n    print(totl);\n}\n";
+        let at = src.find("totl").unwrap();
+        let d = Diagnostic::error("cannot find variable `totl` in this scope")
+            .label(Span::new(at, at + 4), "not found in this scope")
+            .help("a variable with a similar name exists: `total`");
+        assert_eq!(
+            d.render("sum.sf", src),
+            "error: cannot find variable `totl` in this scope\n \
+             --> sum.sf:3:11\n  \
+              |\n\
+             3 |     print(totl);\n  \
+              |           ^^^^ not found in this scope\n  \
+              |\n  \
+              = help: a variable with a similar name exists: `total`\n"
+        );
+    }
+
+    #[test]
+    fn secondary_labels_tabs_and_crlf() {
+        let src = "fn f() {}\r\n\r\n\r\nfn f() {}\r\n\tx\r\n";
+        let second = src.rfind("f()").unwrap();
+        let d = Diagnostic::error("the function `f` is defined twice")
+            .label(Span::new(second, second + 1), "defined again here")
+            .secondary(Span::new(3, 4), "first defined here");
+        assert_eq!(
+            d.render("t.sf", src),
+            "error: the function `f` is defined twice\n \
+             --> t.sf:4:4\n  \
+              |\n\
+             1 | fn f() {}\n  \
+              |    - first defined here\n\
+             ...\n\
+             4 | fn f() {}\n  \
+              |    ^ defined again here\n"
+        );
+        let x = src.find('x').unwrap();
+        let d = Diagnostic::error("e").label(Span::at(x), "");
+        assert!(d.render("t.sf", src).contains("5 |     x\n  |     ^\n"));
+    }
+
+    #[test]
+    fn labels_on_one_line_share_a_row() {
+        let src = "f(aa, bb, cc)\n";
+        let d = Diagnostic::error("e")
+            .secondary(Span::new(2, 4), "one")
+            .secondary(Span::new(6, 8), "two")
+            .label(Span::new(10, 12), "three");
+        assert_eq!(
+            d.render("t.sf", src),
+            "error: e\n \
+             --> t.sf:1:11\n  \
+              |\n\
+             1 | f(aa, bb, cc)\n  \
+              |   --  --  ^^ three\n  \
+              |   |   |\n  \
+              |   |   two\n  \
+              |   one\n"
+        );
+    }
+
+    #[test]
+    fn end_of_file_and_no_location() {
+        let src = "fn main() {";
+        let d = Diagnostic::error("eof").label(Span::at(src.len()), "here");
+        assert!(d.render("t.sf", src).contains("1 | fn main() {\n  |            ^ here\n"));
+        let d = Diagnostic::error("`main` function not found").help("add one");
+        assert_eq!(d.render("t.sf", src), "error: `main` function not found\n  |\n  = help: add one\n");
+    }
+}

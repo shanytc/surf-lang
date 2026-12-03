@@ -30,5 +30,61 @@ pub enum Token {
     OrOr,           // ||
     Arrow,          // ->
     Sizeof,         // sizeof
+    DotDot,         // .. (ranges, not used yet)
+    /// something the lexer couldn't read (already reported as an error)
+    Invalid,
     EOF,
+}
+
+impl Token {
+    /// How the token is written in source, for punctuation and keywords.
+    pub fn symbol(&self) -> &'static str {
+        match self {
+            Token::Plus => "+",
+            Token::PlusAssign => "+=",
+            Token::Minus => "-",
+            Token::MinusAssign => "-=",
+            Token::Star => "*",
+            Token::Ampersand => "&",
+            Token::Pipe => "|",
+            Token::StarAssign => "*=",
+            Token::Slash => "/",
+            Token::SlashAssign => "/=",
+            Token::Percent => "%",
+            Token::PercentAssign => "%=",
+            Token::LParen => "(",
+            Token::RParen => ")",
+            Token::LBrace => "{",
+            Token::RBrace => "}",
+            Token::LBracket => "[",
+            Token::RBracket => "]",
+            Token::Comma => ",",
+            Token::Assign => "=",
+            Token::SemiColon => ";",
+            Token::Less => "<",
+            Token::LessEqual => "<=",
+            Token::Greater => ">",
+            Token::GreaterEqual => ">=",
+            Token::EqualEqual => "==",
+            Token::BangEqual => "!=",
+            Token::AndAnd => "&&",
+            Token::OrOr => "||",
+            Token::Arrow => "->",
+            Token::Sizeof => "sizeof",
+            Token::DotDot => "..",
+            Token::Identifier(_) | Token::StringLiteral(_) | Token::NumberLiteral(_) | Token::Invalid | Token::EOF => "",
+        }
+    }
+
+    /// The token as an error message names it: "`;`", "`count`", "a string", "the end of the file".
+    pub fn describe(&self) -> String {
+        match self {
+            Token::Identifier(name) => format!("`{name}`"),
+            Token::NumberLiteral(text) => format!("`{text}`"),
+            Token::StringLiteral(_) => "a string".to_string(),
+            Token::Invalid => "an invalid character".to_string(),
+            Token::EOF => "the end of the file".to_string(),
+            other => format!("`{}`", other.symbol()),
+        }
+    }
 }

@@ -238,12 +238,27 @@ The same can be set for every build with environment variables:
 | `2` | bad arguments (the usage text is printed too) |
 | anything | with `--run`, the program's own exit code |
 
-Errors are one line, prefixed with `error:`:
+Mistakes in the program are shown with the file, line and column, the source line and a hint,
+like Rust's compiler shows them; one run reports all of them. Nothing is written. See
+[Error messages](errors.md).
 
 ```console
-> sulfur-lang broken.sf
-error: Variable 'main_y_var' hasn't been declared!
+> sulfur-lang sum.sf
+error: cannot find variable `totl` in this scope
+ --> sum.sf:8:24
+  |
+8 |     print("sum: {}
+", totl);
+  |                        ^^^^ not found in this scope
+  |
+  = help: a variable with a similar name exists: `total`
 
+error: could not compile `sum.sf` due to 1 previous error
+```
+
+Other errors are one line, prefixed with `error:`:
+
+```console
 > sulfur-lang nope.sf
 error: cannot read nope.sf: The system cannot find the file specified. (os error 2)
 

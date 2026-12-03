@@ -1,0 +1,11 @@
+error: `x` can't be used in its own initial value
+ --> let_uses_itself.sf:2:13
+  |
+2 |     let x = x + 1;
+  |         -   ^ used here
+  |         |
+  |         while declaring it here
+  |
+  = help: give `x` a value that doesn't use it, then change it: `x = x + ...;`
+
+error: could not compile `let_uses_itself.sf` due to 1 previous error

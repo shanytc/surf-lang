@@ -1,0 +1,12 @@
+error: `x` is already declared in `main`
+ --> already_declared.sf:4:9
+  |
+2 |     let x = 1;
+  |         - first declared here
+...
+4 |     let x = 2;
+  |         ^ declared again here
+  |
+  = help: to change its value, assign it: `x = ...;`
+
+error: could not compile `already_declared.sf` due to 1 previous error

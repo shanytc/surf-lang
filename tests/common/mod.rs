@@ -110,10 +110,14 @@ pub fn scratch_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Compile Sulfur; a compiler panic becomes an `Err` with its message.
+/// Compile Sulfur; compile errors (rendered) and compiler panics become an `Err`.
 pub fn compile_sulfur(src: &str, backend: Backend, target: Target, format: Format) -> Result<(String, Vec<String>), String> {
-    std::panic::catch_unwind(|| sulfur_lang::compile_for(src, backend, target, format))
-        .map_err(|payload| format!("Sulfur compiler panicked: {}", panic_message(payload.as_ref())))
+    match std::panic::catch_unwind(|| sulfur_lang::try_compile_for(src, backend, target, format)) {
+        Ok(Ok(compiled)) => Ok(compiled),
+        Ok(Err(errors)) => Err(format!("Sulfur reported errors:
+{}", errors.render("input.sf"))),
+        Err(payload) => Err(format!("Sulfur compiler panicked: {}", panic_message(payload.as_ref()))),
+    }
 }
 
 /// Compile and run a Sulfur program with `config`; returns its stdout.

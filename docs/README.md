@@ -6,6 +6,7 @@ How to build, run and test Sulfur programs with the `sulfur-lang` compiler, on W
 |---|---|
 | [Getting started](getting-started.md) | Install the compiler and its tools, then build and run a first program |
 | [Command line](cli.md) | Every `sulfur-lang` option, with examples and real output |
+| [Error messages](errors.md) | How mistakes are reported (file, line, column, the source line, a hint), and what is checked |
 | [Targets](targets.md) | Windows, Linux and macOS, 32- and 64-bit; what each needs; building for another system |
 | [Backends and linkers](backends-and-linkers.md) | MASM, NASM and FASM; the `masm`, `msvc`, `lld`, `golink`, `direct` and `cc` linkers; defaults; where tools are found |
 | [Installing tools (`--setup`)](setup.md) | What `--setup` downloads, from where, how it is verified and where it goes |

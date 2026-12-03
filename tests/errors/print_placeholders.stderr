@@ -1,0 +1,25 @@
+error: `print` has 2 `{}` placeholders but 1 value
+ --> print_placeholders.sf:3:11
+  |
+3 |     print("{} and {}\n", x);
+  |           ^^^^^^^^^^^^^ 2 placeholders
+  |
+  = help: give a value for each `{}`
+
+error: `print` has 1 `{}` placeholder but 2 values
+ --> print_placeholders.sf:4:11
+  |
+4 |     print("{}\n", x, y);
+  |           ^^^^^^ 1 placeholder
+  |
+  = help: add a `{}` for each value, or remove the extra values
+
+error: `print` has 2 `%` placeholders but 1 value
+ --> print_placeholders.sf:5:11
+  |
+5 |     print("%d %d\n", x);
+  |           ^^^^^^^^^ 2 placeholders
+  |
+  = help: give a value for each `%`
+
+error: could not compile `print_placeholders.sf` due to 3 previous errors

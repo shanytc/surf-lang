@@ -1,0 +1,5 @@
+fn main() {
+    let price = 5 $ 3;
+    let ok = 1;
+    print(ok @ 2);
+}

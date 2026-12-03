@@ -23,6 +23,7 @@ Full documentation is in [docs/](docs/README.md):
 
 - [Getting started](docs/getting-started.md): install, first program
 - [Command line](docs/cli.md): every option, output files, exit codes
+- [Error messages](docs/errors.md): mistakes reported Rust-style, with the line, the spot and a hint
 - [Targets](docs/targets.md): Windows, Linux and macOS, 32- and 64-bit
 - [Backends and linkers](docs/backends-and-linkers.md): MASM/NASM/FASM, the `masm`/`msvc`/`lld`/`golink`/`direct`/`cc` linkers, defaults
 - [Installing tools](docs/setup.md): what `--setup` downloads and how it's verified

@@ -1,0 +1,9 @@
+error: unterminated string
+ --> unterminated_string.sf:2:11
+  |
+2 |     print("hello);
+  |           ^ this string is never closed
+  |
+  = help: end it with a `"`
+
+error: could not compile `unterminated_string.sf` due to 1 previous error

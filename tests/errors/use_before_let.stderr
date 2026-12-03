@@ -1,0 +1,11 @@
+error: `count` is used before it's declared
+ --> use_before_let.sf:2:5
+  |
+2 |     count = 3;
+  |     ^^^^^ used here
+3 |     let count = 0;
+  |         ----- declared here, later
+  |
+  = help: move the `let` above the first use
+
+error: could not compile `use_before_let.sf` due to 1 previous error

@@ -1,0 +1,4 @@
+fn main() {
+    count = 3;
+    let count = 0;
+}

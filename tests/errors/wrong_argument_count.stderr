@@ -1,0 +1,19 @@
+error: `add` takes 2 arguments but 1 was given
+ --> wrong_argument_count.sf:6:11
+  |
+1 | fn add(a, b) -> int {
+  |    --- `add` is defined here
+...
+6 |     print(add(1));
+  |           ^^^^^^ expected 2 arguments
+
+error: `add` takes 2 arguments but 3 were given
+ --> wrong_argument_count.sf:7:11
+  |
+1 | fn add(a, b) -> int {
+  |    --- `add` is defined here
+...
+7 |     print(add(1, 2, 3));
+  |           ^^^^^^^^^^^^ expected 2 arguments
+
+error: could not compile `wrong_argument_count.sf` due to 2 previous errors

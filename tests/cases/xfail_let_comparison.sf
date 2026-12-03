@@ -1,5 +1,0 @@
-// xfail: constant-folding a `let` initialiser panics on comparison operators
-fn main() {
-    let t = 1 < 2;
-    print(t);
-}

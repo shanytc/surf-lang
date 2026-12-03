@@ -1,0 +1,9 @@
+error: this value isn't used
+ --> unused_value.sf:3:5
+  |
+3 |     x + 1;
+  |     ^^^^^ computed, then thrown away
+  |
+  = help: assign it (`x = ...;`), print it (`print(...);`) or remove it
+
+error: could not compile `unused_value.sf` due to 1 previous error

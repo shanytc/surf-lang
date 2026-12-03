@@ -1,0 +1,15 @@
+error: unclosed `{` in `main`
+ --> unclosed_brace_at_end.sf:1:11
+  |
+1 | fn main() {
+  |           ^ this `{` is never closed
+...
+3 |     while (i < 3) {
+  |                   - this `{` might be the one missing its `}`...
+...
+6 | }
+  | - ...since this `}` is indented differently
+  |
+  = help: add a `}` where the block should end
+
+error: could not compile `unclosed_brace_at_end.sf` due to 1 previous error

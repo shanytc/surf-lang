@@ -1,0 +1,9 @@
+error: cannot find variable `square` in this scope
+ --> function_used_as_variable.sf:6:11
+  |
+6 |     print(square);
+  |           ^^^^^^ not found in this scope
+  |
+  = help: `square` is a function; call it with `square(...)`
+
+error: could not compile `function_used_as_variable.sf` due to 1 previous error

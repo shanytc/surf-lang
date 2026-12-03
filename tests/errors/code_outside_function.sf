@@ -1,0 +1,5 @@
+let greeting = "hi";
+
+fn main() {
+    print("hello\n");
+}

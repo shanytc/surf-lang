@@ -1,5 +1,0 @@
-// xfail: print(x + 1) prints just x; the parser treats an identifier first argument as a bare variable
-fn main() {
-    let x = 5;
-    print(x + 1);
-}

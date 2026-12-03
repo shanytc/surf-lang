@@ -1,0 +1,6 @@
+fn add(a, a) -> integer {
+    return a;
+}
+
+fn main() {
+}

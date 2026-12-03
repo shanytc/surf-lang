@@ -1,0 +1,7 @@
+error: expected `)`, found `;`
+ --> unclosed_paren.sf:2:19
+  |
+2 |     let x = (1 + 2;
+  |                   ^ expected `)`
+
+error: could not compile `unclosed_paren.sf` due to 1 previous error

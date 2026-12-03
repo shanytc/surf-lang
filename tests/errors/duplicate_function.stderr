@@ -1,0 +1,10 @@
+error: the function `helper` is defined twice
+ --> duplicate_function.sf:8:4
+  |
+1 | fn helper() {
+  |    ------ first defined here
+...
+8 | fn helper() {
+  |    ^^^^^^ defined again here
+
+error: could not compile `duplicate_function.sf` due to 1 previous error

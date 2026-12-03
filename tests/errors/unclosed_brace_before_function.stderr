@@ -1,0 +1,17 @@
+error: unclosed `{` in `main`
+ --> unclosed_brace_before_function.sf:1:11
+  |
+1 | fn main() {
+  |           ^ this `{` is never closed
+2 |     if (1) {
+  |            - this `{` might be the one missing its `}`...
+...
+5 | }
+  | - ...since this `}` is indented differently
+...
+7 | fn helper() {
+  | -- the next function starts here, inside `main`
+  |
+  = help: add a `}` where the block should end; functions can't be defined inside other functions
+
+error: could not compile `unclosed_brace_before_function.sf` due to 1 previous error

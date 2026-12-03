@@ -1,0 +1,17 @@
+error: expected `{` after the `if` condition, found keyword `print`
+ --> if_without_braces.sf:3:17
+  |
+3 |     if (x == 1) print("one\n");
+  |                 ^^^^^ expected `{`
+  |
+  = help: a block needs braces, even for one statement: `if x > 0 { ... }`
+
+error: expected `{` after the `if` condition, found `=`
+ --> if_without_braces.sf:4:10
+  |
+4 |     if x = 2 {
+  |          ^ expected `{`
+  |
+  = help: to compare two values, use `==`
+
+error: could not compile `if_without_braces.sf` due to 2 previous errors

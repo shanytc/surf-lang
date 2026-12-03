@@ -1,0 +1,17 @@
+error: `add` has two parameters named `a`
+ --> function_header.sf:1:11
+  |
+1 | fn add(a, a) -> integer {
+  |        -  ^ used again here
+  |        |
+  |        first used here
+
+error: unknown type `integer`
+ --> function_header.sf:1:17
+  |
+1 | fn add(a, a) -> integer {
+  |                 ^^^^^^^ not a type
+  |
+  = help: the types are `int`, `float`, `string` and `void`
+
+error: could not compile `function_header.sf` due to 2 previous errors

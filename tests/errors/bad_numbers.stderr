@@ -1,0 +1,33 @@
+error: the number `3000000000` is too big for an `int`
+ --> bad_numbers.sf:2:15
+  |
+2 |     let big = 3000000000;
+  |               ^^^^^^^^^^ doesn't fit in 32 bits
+  |
+  = note: an `int` holds -2147483648 to 2147483647
+
+error: invalid number `0x1F`
+ --> bad_numbers.sf:3:15
+  |
+3 |     let hex = 0x1F;
+  |               ^^^^ not a number
+  |
+  = help: hexadecimal and binary numbers aren't supported yet; write it in decimal
+
+error: invalid number `1.2.3`
+ --> bad_numbers.sf:4:19
+  |
+4 |     let version = 1.2.3;
+  |                   ^^^^^ not a number
+  |
+  = help: a number can have only one `.`
+
+error: invalid number `12px`
+ --> bad_numbers.sf:5:17
+  |
+5 |     let width = 12px;
+  |                 ^^^^ not a number
+  |
+  = help: put a space or an operator between `12` and `px`
+
+error: could not compile `bad_numbers.sf` due to 4 previous errors
