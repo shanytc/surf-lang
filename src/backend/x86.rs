@@ -244,6 +244,50 @@ impl CodeGen<'_> {
         pad
     }
 
+    /// `left && right` / `left || right`: `right` is only evaluated when `left` doesn't decide.
+    fn logical(&mut self, left: &Expr, op: &Token, right: &Expr, frame: &Frame) {
+        let (decided, end) = (self.new_label(), self.new_label());
+        let and = *op == Token::AndAnd;
+        // && stops at the first false operand, || at the first true one
+        let jump = if and { "je" } else { "jne" };
+        self.expr(left, frame);
+        self.emit("cmp eax, 0");
+        self.emit(&format!("{jump} {decided}"));
+        self.expr(right, frame);
+        self.emit("cmp eax, 0");
+        self.emit(&format!("{jump} {decided}"));
+        self.emit(&format!("mov eax, {}", u8::from(and)));
+        self.emit(&format!("jmp {end}"));
+        self.place_label(&decided);
+        self.emit(&format!("mov eax, {}", u8::from(!and)));
+        self.place_label(&end);
+    }
+
+    /// `a < b < c`: each comparison in turn; the first that fails makes the result 0.
+    fn chain(&mut self, operands: &[Expr], ops: &[Token], frame: &Frame) {
+        let (fail, end) = (self.new_label(), self.new_label());
+        self.expr(&operands[0], frame);
+        for (i, op) in ops.iter().enumerate() {
+            self.emit("push eax");
+            self.depth += 4;
+            self.expr(&operands[i + 1], frame);
+            self.emit("pop ebx");
+            self.depth -= 4;
+            self.emit("cmp ebx, eax");
+            if i + 1 < ops.len() {
+                // eax keeps this operand: it's the left side of the next comparison
+                self.emit(&format!("{} {fail}", common::jump_unless(op)));
+            } else {
+                self.emit("mov eax, 0");
+                self.emit(common::set_if(op));
+                self.emit(&format!("jmp {end}"));
+            }
+        }
+        self.place_label(&fail);
+        self.emit("xor eax, eax");
+        self.place_label(&end);
+    }
+
     /// Push the arguments right to left and call `target`; the result is in eax.
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
         let bytes = 4 * args.len() as u32;
@@ -509,6 +553,29 @@ impl CodeGen<'_> {
                 self.expr(expr, frame);
                 self.emit("neg eax");
             }
+            Expr::Unary { op: Token::Bang, expr } => {
+                self.expr(expr, frame);
+                self.emit("cmp eax, 0");
+                self.emit("mov eax, 0");
+                self.emit("sete al");
+            }
+            Expr::Unary { op: Token::Tilde, expr } => {
+                self.expr(expr, frame);
+                self.emit("not eax");
+            }
+            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => self.logical(left, op, right, frame),
+            Expr::Ternary { cond, then, otherwise } => {
+                let (other, end) = (self.new_label(), self.new_label());
+                self.expr(cond, frame);
+                self.emit("cmp eax, 0");
+                self.emit(&format!("je {other}"));
+                self.expr(then, frame);
+                self.emit(&format!("jmp {end}"));
+                self.place_label(&other);
+                self.expr(otherwise, frame);
+                self.place_label(&end);
+            }
+            Expr::Chain { operands, ops } => self.chain(operands, ops, frame),
             Expr::Binary { left, op, right } => {
                 self.operands(left, right, frame); // ebx = left, eax = right
 
@@ -545,17 +612,14 @@ impl CodeGen<'_> {
                             _ => "setne al",
                         });
                     }
-                    Token::AndAnd | Token::OrOr => {
-                        // both sides are evaluated (no short-circuit)
-                        self.emit("cmp ebx, 0");
-                        self.emit("setne bl"); // bl = (left != 0)
-                        self.emit("cmp eax, 0");
-                        self.emit("setne al"); // al = (right != 0)
-                        self.emit(if *op == Token::AndAnd { "and al, bl" } else { "or al, bl" });
-                        self.emit("movzx eax, al");
-                    }
                     Token::Ampersand => self.emit("and eax, ebx"),
                     Token::Pipe => self.emit("or eax, ebx"),
+                    Token::Caret => self.emit("xor eax, ebx"),
+                    Token::Shl | Token::Shr => {
+                        self.emit("mov ecx, eax"); // the count
+                        self.emit("mov eax, ebx");
+                        self.emit(if *op == Token::Shl { "shl eax, cl" } else { "sar eax, cl" });
+                    }
                     _ => unreachable!("Unsupported operator generation: {:?}", op),
                 }
             }
@@ -595,6 +659,7 @@ fn is_pointer_like(expr: &Expr, ptr_vars: &HashSet<String>) -> bool {
     match expr {
         // a variable previously marked as a pointer
         Expr::Variable(name) => ptr_vars.contains(name),
+        Expr::Ternary { then, otherwise, .. } => is_pointer_like(then, ptr_vars) || is_pointer_like(otherwise, ptr_vars),
         // taking an address always yields a pointer
         Expr::Unary { op: Token::Ampersand, .. } => true,
         // pointer ± integer is still a pointer

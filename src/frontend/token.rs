@@ -9,7 +9,18 @@ pub enum Token {
     MinusAssign,    // -=
     Star,           // *
     Ampersand,      // & // for dereferencing and bitwise AND
+    AmpersandAssign, // &=
     Pipe,           // | // for bitwise OR
+    PipeAssign,     // |=
+    Caret,          // ^ (bitwise XOR)
+    CaretAssign,    // ^=
+    Shl,            // <<
+    ShlAssign,      // <<=
+    Shr,            // >> (arithmetic: keeps the sign)
+    ShrAssign,      // >>=
+    Bang,           // ! (logical NOT)
+    Tilde,          // ~ (bitwise NOT)
+    Question,       // ? (in `cond ? a : b`)
     StarAssign,     // *=
     Slash,          // /
     SlashAssign,    // /=
@@ -53,7 +64,18 @@ impl Token {
             Token::MinusAssign => "-=",
             Token::Star => "*",
             Token::Ampersand => "&",
+            Token::AmpersandAssign => "&=",
             Token::Pipe => "|",
+            Token::PipeAssign => "|=",
+            Token::Caret => "^",
+            Token::CaretAssign => "^=",
+            Token::Shl => "<<",
+            Token::ShlAssign => "<<=",
+            Token::Shr => ">>",
+            Token::ShrAssign => ">>=",
+            Token::Bang => "!",
+            Token::Tilde => "~",
+            Token::Question => "?",
             Token::StarAssign => "*=",
             Token::Slash => "/",
             Token::SlashAssign => "/=",

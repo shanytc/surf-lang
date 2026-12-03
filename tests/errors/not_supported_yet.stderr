@@ -1,17 +1,9 @@
-error: `!` isn't supported yet
- --> not_supported_yet.sf:3:9
-  |
-3 |     if (!done) {
-  |         ^ not supported yet
-  |
-  = help: write `x == 0` for "not x"
-
 error: character literals aren't supported yet
- --> not_supported_yet.sf:6:18
+ --> not_supported_yet.sf:2:18
   |
-6 |     let letter = 'a';
+2 |     let letter = 'a';
   |                  ^^^ a character
   |
   = help: use a string ("a") or the character's number (97 for 'a')
 
-error: could not compile `not_supported_yet.sf` due to 2 previous errors
+error: could not compile `not_supported_yet.sf` due to 1 previous error

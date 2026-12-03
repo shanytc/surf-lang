@@ -254,6 +254,48 @@ impl CodeGen<'_> {
         self.out.push_str(&self.d.function_end(&symbol));
     }
 
+    /// `left && right` / `left || right`: `right` is only evaluated when `left` doesn't decide.
+    fn logical(&mut self, left: &Expr, op: &Token, right: &Expr, frame: &Frame) {
+        let (decided, end) = (self.new_label(), self.new_label());
+        let and = *op == Token::AndAnd;
+        // && stops at the first false operand, || at the first true one
+        let jump = if and { "je" } else { "jne" };
+        self.expr(left, frame);
+        self.emit("cmp rax, 0");
+        self.emit(&format!("{jump} {decided}"));
+        self.expr(right, frame);
+        self.emit("cmp rax, 0");
+        self.emit(&format!("{jump} {decided}"));
+        self.emit(&format!("mov eax, {}", u8::from(and)));
+        self.emit(&format!("jmp {end}"));
+        self.place_label(&decided);
+        self.emit(&format!("mov eax, {}", u8::from(!and)));
+        self.place_label(&end);
+    }
+
+    /// `a < b < c`: each comparison in turn; the first that fails makes the result 0.
+    fn chain(&mut self, operands: &[Expr], ops: &[Token], frame: &Frame) {
+        let (fail, end) = (self.new_label(), self.new_label());
+        self.expr(&operands[0], frame);
+        for (i, op) in ops.iter().enumerate() {
+            self.push("rax");
+            self.expr(&operands[i + 1], frame);
+            self.pop("r11");
+            self.emit("cmp r11, rax");
+            if i + 1 < ops.len() {
+                // rax keeps this operand: it's the left side of the next comparison
+                self.emit(&format!("{} {fail}", common::jump_unless(op)));
+            } else {
+                self.emit("mov eax, 0");
+                self.emit(common::set_if(op));
+                self.emit(&format!("jmp {end}"));
+            }
+        }
+        self.place_label(&fail);
+        self.emit("xor eax, eax");
+        self.place_label(&end);
+    }
+
     /// `left` into r11 and `right` into rax.
     fn operands(&mut self, left: &Expr, right: &Expr, frame: &Frame) {
         self.expr(left, frame);
@@ -574,6 +616,30 @@ impl CodeGen<'_> {
                 self.emit("neg eax");
                 self.sign_extend();
             }
+            Expr::Unary { op: Token::Bang, expr } => {
+                self.expr(expr, frame);
+                self.emit("cmp rax, 0");
+                self.emit("mov eax, 0");
+                self.emit("sete al");
+            }
+            Expr::Unary { op: Token::Tilde, expr } => {
+                self.expr(expr, frame);
+                self.emit("not eax");
+                self.sign_extend();
+            }
+            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => self.logical(left, op, right, frame),
+            Expr::Ternary { cond, then, otherwise } => {
+                let (other, end) = (self.new_label(), self.new_label());
+                self.expr(cond, frame);
+                self.emit("cmp rax, 0");
+                self.emit(&format!("je {other}"));
+                self.expr(then, frame);
+                self.emit(&format!("jmp {end}"));
+                self.place_label(&other);
+                self.expr(otherwise, frame);
+                self.place_label(&end);
+            }
+            Expr::Chain { operands, ops } => self.chain(operands, ops, frame),
             Expr::Binary { left, op, right } => self.binary(left, op, right, frame),
             Expr::Unary { op: Token::Star, expr } => {
                 let loaded = self.address_of_deref(expr, frame);
@@ -655,26 +721,17 @@ impl CodeGen<'_> {
             Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual => {
                 self.emit("cmp r11, rax");
                 self.emit("mov eax, 0");
-                self.emit(match op {
-                    Token::Less => "setl al",
-                    Token::LessEqual => "setle al",
-                    Token::Greater => "setg al",
-                    Token::GreaterEqual => "setge al",
-                    Token::EqualEqual => "sete al",
-                    _ => "setne al",
-                });
-            }
-            Token::AndAnd | Token::OrOr => {
-                // both sides are evaluated (no short-circuit), as on 32-bit
-                self.emit("cmp r11, 0");
-                self.emit("setne r11b");
-                self.emit("cmp rax, 0");
-                self.emit("setne al");
-                self.emit(if *op == Token::AndAnd { "and al, r11b" } else { "or al, r11b" });
-                self.emit("movzx eax, al");
+                self.emit(common::set_if(op));
             }
             Token::Ampersand => self.emit("and rax, r11"),
             Token::Pipe => self.emit("or rax, r11"),
+            Token::Caret => self.emit("xor rax, r11"),
+            Token::Shl | Token::Shr => {
+                self.emit("mov ecx, eax"); // the count
+                self.emit("mov eax, r11d");
+                self.emit(if *op == Token::Shl { "shl eax, cl" } else { "sar eax, cl" });
+                self.sign_extend();
+            }
             _ => unreachable!("Unsupported operator generation: {:?}", op),
         }
     }

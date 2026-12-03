@@ -144,7 +144,8 @@ impl Types {
                 let r = self.of(right);
                 if *op == Token::Plus && r.is_ptr() { r } else { Ty::Int }
             }
-            Expr::Binary { .. } => Ty::Int,
+            Expr::Binary { .. } | Expr::Chain { .. } => Ty::Int,
+            Expr::Ternary { then, otherwise, .. } => self.of(then).join(&self.of(otherwise)),
             Expr::Call { name, .. } => match self.returns.get(name) {
                 Some(t) => t.clone(),
                 None if name == "malloc" => Ty::ptr_to(Ty::Unknown),
@@ -206,6 +207,16 @@ impl Types {
             Expr::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);
+            }
+            Expr::Ternary { cond, then, otherwise } => {
+                self.expr(cond);
+                self.expr(then);
+                self.expr(otherwise);
+            }
+            Expr::Chain { operands, .. } => {
+                for e in operands {
+                    self.expr(e);
+                }
             }
             Expr::Call { name, args } => self.call(name, args),
             _ => {}

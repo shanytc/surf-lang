@@ -136,6 +136,59 @@ Fizz
 1
 ```
 
+### Conditions
+`&&`/`||`/`!` and Python's `and`/`or`/`not` mean the same thing; `&&` and `||` stop as soon as the answer is known. Comparisons chain as in Python, and C's `cond ? a : b` picks a value.
+```c
+fn main() {
+    let age = 25, member = true;
+
+    // C, Rust and Python spellings mean the same
+    if age >= 18 && member {
+        print("C: welcome\n");
+    }
+    if age >= 18 and not (age > 65) {
+        print("Python: welcome\n");
+    }
+
+    // chained comparisons, as in Python
+    if 18 <= age < 30 {
+        print("{} is in their twenties\n", age);
+    }
+
+    // C's conditional expression
+    let price = member ? 8 : 10;
+    print("price: {}\n", price);
+}
+```
+
+```bash
+C: welcome
+Python: welcome
+25 is in their twenties
+price: 8
+```
+
+### Bit operators
+`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Sulfur asks for parentheses there.
+```c
+fn main() {
+    let flags = 5;
+    print("{} {} {}\n", flags & 4, flags | 2, flags ^ 1);
+    print("{} {}\n", 1 << 4, -32 >> 2);
+    print("{} {}\n", ~flags, !flags);
+    if (flags & 4) != 0 {
+        print("bit 2 is set\n");
+    }
+}
+```
+
+```bash
+4 7 4
+16 -8
+-6 0
+bit 2 is set
+```
+
 ### Loops
 Sulfur has the loops of C, Rust, Python and Go. Use whichever reads best, and mix them freely:
 ```c

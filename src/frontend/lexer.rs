@@ -101,15 +101,31 @@ impl Lexer {
             '*' => self.either('=', Token::StarAssign, Token::Star),
             '/' => self.either('=', Token::SlashAssign, Token::Slash),
             '%' => self.either('=', Token::PercentAssign, Token::Percent),
-            '&' => self.either('&', Token::AndAnd, Token::Ampersand),
-            '|' => self.either('|', Token::OrOr, Token::Pipe),
-            '<' => self.either('=', Token::LessEqual, Token::Less),
-            '>' => self.either('=', Token::GreaterEqual, Token::Greater),
+            '&' => match self.peek() {
+                '&' => { self.next_char(); Token::AndAnd }
+                '=' => { self.next_char(); Token::AmpersandAssign }
+                _ => Token::Ampersand,
+            },
+            '|' => match self.peek() {
+                '|' => { self.next_char(); Token::OrOr }
+                '=' => { self.next_char(); Token::PipeAssign }
+                _ => Token::Pipe,
+            },
+            '^' => self.either('=', Token::CaretAssign, Token::Caret),
+            '<' => match self.peek() {
+                '<' => { self.next_char(); self.either('=', Token::ShlAssign, Token::Shl) }
+                '=' => { self.next_char(); Token::LessEqual }
+                _ => Token::Less,
+            },
+            '>' => match self.peek() {
+                '>' => { self.next_char(); self.either('=', Token::ShrAssign, Token::Shr) }
+                '=' => { self.next_char(); Token::GreaterEqual }
+                _ => Token::Greater,
+            },
+            '~' => Token::Tilde,
+            '?' => Token::Question,
             '=' => self.either('=', Token::EqualEqual, Token::Assign),
-            '!' if self.peek() == '=' => {
-                self.next_char();
-                Token::BangEqual
-            }
+            '!' => self.either('=', Token::BangEqual, Token::Bang),
             '.' if self.peek() == '.' => {
                 self.next_char();
                 self.either('=', Token::DotDotEq, Token::DotDot)
@@ -125,11 +141,6 @@ impl Lexer {
                 let word: String = self.input[start..self.pos].iter().collect();
                 if word == "sizeof" { Token::Sizeof } else { Token::Identifier(word) }
             }
-            '!' => self.invalid(
-                Diagnostic::error("`!` isn't supported yet")
-                    .label(Span::new(start, self.pos), "not supported yet")
-                    .help("write `x == 0` for \"not x\""),
-            ),
             other => {
                 let shown = if other.is_control() { format!("U+{:04X}", other as u32) } else { format!("`{other}`") };
                 self.invalid(

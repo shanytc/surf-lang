@@ -1,0 +1,31 @@
+// every operator, and C's precedence between them
+fn main() {
+    let a = 12, b = 10, n = -12;
+    print("{} {} {}\n", a & b, a | b, a ^ b);
+    print("{} {} {} {}\n", a << 3, a >> 2, n >> 2, n << 4);
+    print("{} {} {} {}\n", ~a, ~n, ~0, ~(-1));
+    print("{} {} {} {}\n", !a, !0, !!a, !(a - 12));
+    print("{} {}\n", 1 << 31, (1 << 31) >> 31);
+    // precedence: * before +, + before <<, << before comparisons, & before ^ before |, && before ||
+    print("{}\n", 1 + 2 * 3 << 1);
+    print("{}\n", 1 << 2 + 1);
+    print("{}\n", 1 << 2 < 5);
+    print("{}\n", 6 | 3 & 1 ^ 4);
+    print("{}\n", 1 || 0 && 0);
+    print("{}\n", -a >> 1 + 1);
+    print("{}\n", !a + 1);
+    print("{}\n", ~a * 2);
+    let x = 5;
+    x &= 6;
+    print("{}\n", x);
+    x |= 9;
+    print("{}\n", x);
+    x ^= 15;
+    print("{}\n", x);
+    x <<= 3;
+    print("{}\n", x);
+    x >>= 2;
+    print("{}\n", x);
+    let c = (a & 4) == 4, d = (a == 12) & (b == 10);
+    print("{} {}\n", c, d);
+}

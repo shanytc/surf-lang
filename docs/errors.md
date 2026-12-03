@@ -82,11 +82,12 @@ error: could not compile `count.sf` due to 4 previous errors
 | Calls | calling a Sulfur function with the wrong number of arguments (C library functions such as `malloc` aren't checked) |
 | `print` | a format string whose `{}` (or `%d`/`%f`/`%s`) placeholders don't match the values; `print()` with nothing to print |
 | `return` | a value returned from a function without `-> type`; `return;` in a function with one |
+| Operators | `&`, `|` or `^` next to a comparison without parentheses (C and Rust/Python group them differently; the hint shows both); `?` without `:`; Python's `not` inside arithmetic; Python's `a if cond else b` (use `cond ? a : b`) |
 | Assignments | assigning to something that isn't a variable, `*pointer` or `a[i]`; `&` of a value; an expression whose value isn't used (`x + 1;`); `++`/`--` inside an expression; `*p++`, which C reads as moving `p` (write `(*p)++` or `p++`) |
 | Numbers | ints too big for 32 bits; `0x1F`, `1.2.3`, `12px` |
 | Text | characters Sulfur doesn't use (`@`, `$`, ...); a string without its closing `"` |
 | Constants | `let x = 10 / 0;` |
-| Not supported yet | `!`, character literals (`'a'`) and arithmetic on floats, each with what to use instead |
+| Not supported yet | character literals (`'a'`) and arithmetic on floats, each with what to use instead |
 | Programs | no `fn main` when building a program (`--emit asm` and `--emit obj` don't need one) |
 
 A missing `}` is reported at the `{` that's left open. If a `}` earlier in the function is

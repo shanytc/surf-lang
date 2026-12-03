@@ -9,6 +9,8 @@
 //! - mid helpers that may call the leaf helpers (call depth is capped so programs stay fast)
 //! - `main` with int variables, an optional heap array (`arr[i]` and `*(arr + i)`), nested
 //!   `if`s and loops, assignments, compound assignments, `++`/`--`, array stores and `print`s
+//! - every operator: arithmetic, comparisons (also chained, Python-style: C gets them as `&&`s),
+//!   `&&`/`||` and Python's `and`/`or`/`not`, `& | ^ << >>`, `! ~ -`, `?:`, `true`/`True`
 //! - loops in every style Sulfur accepts: C `for (;;)`, Rust `a..b`/`a..=b`/`.rev()`/
 //!   `.step_by()`, Python `range()`/`reversed()`, `while`, Go `for cond`, `loop`, `do ... while`;
 //!   `break`/`continue`, sometimes to an outer labelled loop (`'L3:` or `L3:`; `goto` in C)
@@ -78,13 +80,12 @@ fn check_seed(seed: u64) -> Option<String> {
             Err(e) => problems.push(format!("{label}: {e}")),
         }
     }
-    if problems.is_empty() {
-        return None;
-    }
-
     // keep the Sulfur source next to the C one for inspection
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
     let _ = std::fs::write(dir.join("prog.sf"), &program.sulfur);
+    if problems.is_empty() {
+        return None;
+    }
     Some(format!("[seed {seed}] {}\n  sources: {}", problems.join("\n"), dir.display()))
 }
 
@@ -125,7 +126,8 @@ impl Rng {
 const ARITH: &[&str] = &["+", "-", "*", "/", "%"];
 const ARITH_NO_DIV: &[&str] = &["+", "-", "*"];
 const COMPARE: &[&str] = &["<", "<=", ">", ">=", "==", "!="];
-const LOGIC: &[&str] = &["&&", "||", "&", "|"];
+const LOGIC: &[&str] = &["&&", "||", "and", "or"];
+const BITS: &[&str] = &["&", "|", "^", "<<", ">>"];
 
 /// Length of `main`'s heap array; indexes are masked with `& (ARRAY_LEN - 1)`.
 const ARRAY_LEN: usize = 8;
@@ -225,13 +227,11 @@ impl Generator {
         let params: Vec<String> = (0..arity).map(|i| format!("p{i}")).collect();
         let opts = Opts { calls: may_call, division: true, array: false };
 
-        // locals start from the params only (C forbids using a later local in an initialiser);
-        // a parameter in every initialiser keeps it from being all literals, which `let`
-        // constant-folds and can't fold comparisons (known bug: tests/cases/xfail_let_comparison)
+        // locals start from the params only (C forbids using a later local in an initialiser)
         let mut decls = Vec::new();
         for i in 0..self.rng.below(3) {
             let param = self.rng.pick(&params).clone();
-            let init = format!("({param} + {})", self.expr(&params, 2, opts));
+            let init = self.expr(&params, 2, opts).map(|e| format!("({param} + {e})"));
             decls.push((format!("l{i}"), init));
         }
 
@@ -242,10 +242,10 @@ impl Generator {
         let count = 1 + self.rng.below(5);
         self.block(&mut scope, &mut body, 1, 2, count);
         let ret = self.root_expr(&scope.vars, 3, opts);
-        body.line(1, &format!("return {ret};"), &format!("return {ret};"));
+        body.line(1, &format!("return {};", ret.sf), &format!("return {};", ret.c));
 
         for i in 0..scope.counters {
-            decls.push((format!("i{i}"), "0".to_string()));
+            decls.push((format!("i{i}"), Code::same("0")));
         }
         let c_params: Vec<String> = params.iter().map(|p| format!("int {p}")).collect();
         self.function(
@@ -266,16 +266,19 @@ impl Generator {
 
         let mut body = Body::default();
         body.line(1, "if (n <= 0) {", "if (n <= 0) {");
-        body.line(2, &format!("return {base};"), &format!("return {base};"));
+        body.line(2, &format!("return {};", base.sf), &format!("return {};", base.c));
         body.line(1, "}", "}");
-        body.line(1, &format!("t = {step};"), &format!("t = {step};"));
-        let ret = format!("return ({combine} + {name}((n - 1), t));");
-        body.line(1, &ret, &ret);
+        body.line(1, &format!("t = {};", step.sf), &format!("t = {};", step.c));
+        body.line(
+            1,
+            &format!("return ({} + {name}((n - 1), t));", combine.sf),
+            &format!("return ({} + {name}((n - 1), t));", combine.c),
+        );
 
         self.function(
             &format!("fn {name}(n, a) -> int {{"),
             &format!("int {name}(int n, int a) {{"),
-            &[("t".to_string(), "0".to_string())],
+            &[("t".to_string(), Code::same("0"))],
             &body,
         );
         Func { name, arity: 2, recursive: true }
@@ -286,7 +289,7 @@ impl Generator {
         let mut decls = Vec::new();
         for v in &vars {
             // half literal, half literal-only expression (exercises `let` constant folding)
-            let init = if self.rng.chance(50) { self.literal() } else { self.const_expr(2) };
+            let init = if self.rng.chance(50) { Code::same(&self.literal()) } else { self.const_expr(2) };
             decls.push((v.clone(), init));
         }
 
@@ -307,7 +310,7 @@ impl Generator {
         }
 
         for i in 0..scope.counters {
-            decls.push((format!("i{i}"), "0".to_string()));
+            decls.push((format!("i{i}"), Code::same("0")));
         }
         let mut header_sf = String::from("fn main() {");
         let mut header_c = String::from("int main(void) {");
@@ -321,12 +324,12 @@ impl Generator {
     }
 
     /// Emit a function: header line, `let`/`int` declarations, then the body.
-    fn function(&mut self, header_sf: &str, header_c: &str, decls: &[(String, String)], body: &Body) {
+    fn function(&mut self, header_sf: &str, header_c: &str, decls: &[(String, Code)], body: &Body) {
         let _ = writeln!(self.sulfur, "{header_sf}");
         let _ = writeln!(self.c, "{header_c}");
         for (name, init) in decls {
-            let _ = writeln!(self.sulfur, "    let {name} = {init};");
-            let _ = writeln!(self.c, "    int {name} = {init};");
+            let _ = writeln!(self.sulfur, "    let {name} = {};", init.sf);
+            let _ = writeln!(self.c, "    int {name} = {};", init.c);
         }
         self.sulfur.push_str(&body.sulfur);
         self.c.push_str(&body.c);
@@ -360,7 +363,7 @@ impl Generator {
                 }
                 let others: Vec<String> = reads.iter().filter(|v| **v != name).cloned().collect();
                 let init = self.expr(&others, 2, opts);
-                out.line(indent, &format!("let {name} = {init};"), &format!("int {name} = {init};"));
+                out.line(indent, &format!("let {name} = {};", init.sf), &format!("int {name} = {};", init.c));
                 scope.declared_here.push(name.clone());
                 if !scope.vars.contains(&name) {
                     scope.vars.push(name);
@@ -368,33 +371,32 @@ impl Generator {
             }
             0..=27 if !scope.helper => {
                 let e = self.root_expr(&reads, 3, opts);
-                out.line(indent, &format!("print(\"%d\\n\", {e});"), &format!("printf(\"%d\\n\", {e});"));
+                out.line(indent, &format!("print(\"%d\\n\", {});", e.sf), &format!("printf(\"%d\\n\", {});", e.c));
             }
             28..=35 if !scope.helper => {
                 let (a, b) = (self.root_expr(&reads, 2, opts), self.expr(&reads, 2, opts));
                 out.line(
                     indent,
-                    &format!("print(\"%d %d\\n\", {a}, {b});"),
-                    &format!("printf(\"%d %d\\n\", {a}, {b});"),
+                    &format!("print(\"%d %d\\n\", {}, {});", a.sf, b.sf),
+                    &format!("printf(\"%d %d\\n\", {}, {});", a.c, b.c),
                 );
             }
             36..=43 if opts.array => {
                 // the value is computed first and held in EDX while the address is computed,
                 // so the index must not divide or call (known bug: tests/cases/xfail_store_index_call)
                 let index_opts = Opts { calls: false, division: false, array: true };
-                let index = format!("({} & {})", self.expr(&reads, 2, index_opts), ARRAY_LEN - 1);
+                let index = self.expr(&reads, 2, index_opts).map(|e| format!("({e} & {})", ARRAY_LEN - 1));
                 let value = self.expr(&reads, 3, opts);
                 let s = if self.rng.chance(50) {
-                    format!("arr[{index}] = {value};")
+                    Code { sf: format!("arr[{}] = {};", index.sf, value.sf), c: format!("arr[{}] = {};", index.c, value.c) }
                 } else {
-                    format!("*(arr + {index}) = {value};")
+                    Code { sf: format!("*(arr + {}) = {};", index.sf, value.sf), c: format!("*(arr + {}) = {};", index.c, value.c) }
                 };
-                out.line(indent, &s, &s);
+                out.line(indent, &s.sf, &s.c);
             }
             70..=78 if depth > 0 => {
                 let cond = self.expr(&reads, 2, opts);
-                let s = format!("if ({cond}) {{");
-                out.line(indent, &s, &s);
+                out.line(indent, &format!("if ({}) {{", cond.sf), &format!("if ({}) {{", cond.c));
                 let n = 1 + self.rng.below(3);
                 self.block(scope, out, indent + 1, depth - 1, n);
                 if self.rng.chance(50) {
@@ -409,10 +411,8 @@ impl Generator {
                 // early return, possibly from inside a loop
                 let cond = self.expr(&reads, 2, opts);
                 let value = self.expr(&reads, 2, opts);
-                let head = format!("if ({cond}) {{");
-                out.line(indent, &head, &head);
-                let ret = format!("return {value};");
-                out.line(indent + 1, &ret, &ret);
+                out.line(indent, &format!("if ({}) {{", cond.sf), &format!("if ({}) {{", cond.c));
+                out.line(indent + 1, &format!("return {};", value.sf), &format!("return {};", value.c));
                 out.line(indent, "}", "}");
             }
             60..=62 => {
@@ -427,17 +427,19 @@ impl Generator {
             }
             63..=69 => {
                 let v = self.rng.pick(&scope.vars).clone();
-                let op = *self.rng.pick(&["+=", "-=", "*=", "/=", "%="]);
+                let op = *self.rng.pick(&["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]);
                 let e = self.expr(&reads, 2, opts);
-                let rhs = if op == "/=" || op == "%=" { safe_divisor(&e) } else { e };
-                let s = format!("{v} {op} {rhs};");
-                out.line(indent, &s, &s);
+                let rhs = match op {
+                    "/=" | "%=" => e.map(safe_divisor),
+                    "<<=" | ">>=" => e.map(|e| format!("({e} & 31)")),
+                    _ => e,
+                };
+                out.line(indent, &format!("{v} {op} {};", rhs.sf), &format!("{v} {op} {};", rhs.c));
             }
             _ => {
                 let v = self.rng.pick(&scope.vars).clone();
                 let e = self.expr(&reads, 3, opts);
-                let s = format!("{v} = {e};");
-                out.line(indent, &s, &s);
+                out.line(indent, &format!("{v} = {};", e.sf), &format!("{v} = {};", e.c));
             }
         }
     }
@@ -462,33 +464,35 @@ impl Generator {
             let k = format!("k{id}");
             let (lo, hi) = if self.rng.chance(50) {
                 let lo = self.rng.range(-3, 3);
-                (lo.to_string(), (lo + self.rng.range(0, 4)).to_string())
+                (Code::same(&lo.to_string()), Code::same(&(lo + self.rng.range(0, 4)).to_string()))
             } else {
-                (format!("(({} & 3) - 2)", self.expr(&reads, 1, opts)), format!("(({} & 7) - 2)", self.expr(&reads, 1, opts)))
+                (
+                    self.expr(&reads, 1, opts).map(|e| format!("(({e} & 3) - 2)")),
+                    self.expr(&reads, 1, opts).map(|e| format!("(({e} & 7) - 2)")),
+                )
             };
+            let (lo_sf, hi_sf) = (&lo.sf, &hi.sf);
             let s = 1 + self.rng.below(3);
             let up = format!("for (int {k} = lo{id}; {k} < hi{id}; {k}++) {{");
             let down = format!("for (int {k} = hi{id} - 1; {k} >= lo{id}; {k}--) {{");
             let (sulfur, c) = match form {
                 0 => (format!("for (let {k} = lo{id}; {k} < hi{id}; {k}++) {{"), up.clone()),
-                1 => (format!("for {k} in {lo}..{hi} {{"), up.clone()),
-                2 => (format!("for {k} in {lo}..={hi} {{"), format!("for (int {k} = lo{id}; {k} <= hi{id}; {k}++) {{")),
-                3 => (format!("for {k} in ({lo}..{hi}).rev() {{"), down.clone()),
-                4 => (format!("for {k} in range({lo}, {hi}) {{"), up.clone()),
-                5 => (format!("for {k} in range({hi}, {lo}, -{s}) {{"), format!("for (int {k} = hi{id}; {k} > lo{id}; {k} -= {s}) {{")),
-                6 => (format!("for {k} in ({lo}..{hi}).step_by({s}) {{"), format!("for (int {k} = lo{id}; {k} < hi{id}; {k} += {s}) {{")),
-                _ => (format!("for {k} in reversed(range({lo}, {hi})) {{"), down.clone()),
+                1 => (format!("for {k} in {lo_sf}..{hi_sf} {{"), up.clone()),
+                2 => (format!("for {k} in {lo_sf}..={hi_sf} {{"), format!("for (int {k} = lo{id}; {k} <= hi{id}; {k}++) {{")),
+                3 => (format!("for {k} in ({lo_sf}..{hi_sf}).rev() {{"), down.clone()),
+                4 => (format!("for {k} in range({lo_sf}, {hi_sf}) {{"), up.clone()),
+                5 => (format!("for {k} in range({hi_sf}, {lo_sf}, -{s}) {{"), format!("for (int {k} = hi{id}; {k} > lo{id}; {k} -= {s}) {{")),
+                6 => (format!("for {k} in ({lo_sf}..{hi_sf}).step_by({s}) {{"), format!("for (int {k} = lo{id}; {k} < hi{id}; {k} += {s}) {{")),
+                _ => (format!("for {k} in reversed(range({lo_sf}, {hi_sf})) {{"), down.clone()),
             };
             if form == 0 {
                 // a C-style loop reads its bounds every round in both languages: keep them in variables
-                let decl = format!("let lo{id} = {lo};");
-                out.line(indent, &decl, &format!("int lo{id} = {lo};"));
-                let decl = format!("let hi{id} = {hi};");
-                out.line(indent, &decl, &format!("int hi{id} = {hi};"));
+                out.line(indent, &format!("let lo{id} = {};", lo.sf), &format!("int lo{id} = {};", lo.c));
+                out.line(indent, &format!("let hi{id} = {};", hi.sf), &format!("int hi{id} = {};", hi.c));
                 out.line(indent, "", "{");
             } else {
                 out.line(indent, "", "{");
-                out.line(indent, "", &format!("int lo{id} = {lo}, hi{id} = {hi};"));
+                out.line(indent, "", &format!("int lo{id} = {}, hi{id} = {};", lo.c, hi.c));
             }
             out.line(indent, &format!("{prefix}{sulfur}"), &c);
             scope.reads.push(k);
@@ -576,82 +580,135 @@ impl Generator {
             }
             _ => (format!("{word};"), format!("{word};")),
         };
-        let head = format!("if ({cond}) {{");
-        out.line(indent, &head, &head);
+        out.line(indent, &format!("if ({}) {{", cond.sf), &format!("if ({}) {{", cond.c));
         out.line(indent + 1, &sulfur, &c);
         out.line(indent, "}", "}");
     }
 
     /// An expression with at least one operator at the top (worth printing).
-    fn root_expr(&mut self, vars: &[String], depth: u32, opts: Opts) -> String {
-        match self.rng.below(3) {
+    fn root_expr(&mut self, vars: &[String], depth: u32, opts: Opts) -> Code {
+        match self.rng.below(5) {
             0 => self.binary(ARITH, vars, depth, opts),
             1 => self.binary(COMPARE, vars, depth, opts),
-            _ => self.binary(LOGIC, vars, depth, opts),
+            2 => self.binary(LOGIC, vars, depth, opts),
+            3 => self.binary(BITS, vars, depth, opts),
+            _ => self.chain(vars, depth, opts),
         }
     }
 
-    /// A random int expression, fully parenthesised; the same text in Sulfur and C.
-    fn expr(&mut self, vars: &[String], depth: u32, opts: Opts) -> String {
+    /// A random int expression, fully parenthesised.
+    fn expr(&mut self, vars: &[String], depth: u32, opts: Opts) -> Code {
         if depth == 0 || self.rng.chance(20) {
             return self.leaf(vars, depth, opts);
         }
-        match self.rng.below(13) {
-            0 => format!("(-{})", self.expr(vars, depth - 1, opts)),
-            1 | 2 if opts.calls && !self.callable.is_empty() => self.call(vars, depth, opts),
-            3..=6 => self.binary(ARITH, vars, depth, opts),
-            7..=9 => self.binary(COMPARE, vars, depth, opts),
-            _ => self.binary(LOGIC, vars, depth, opts),
+        match self.rng.below(18) {
+            0 | 1 => {
+                let x = self.expr(vars, depth - 1, opts);
+                match *self.rng.pick(&["-", "!", "~", "not"]) {
+                    // Python's `not`; in parentheses it means the same as C's `!`
+                    "not" => Code { sf: format!("(not {})", x.sf), c: format!("(!{})", x.c) },
+                    op => x.map(|e| format!("({op}{e})")),
+                }
+            }
+            2 | 3 if opts.calls && !self.callable.is_empty() => self.call(vars, depth, opts),
+            4..=7 => self.binary(ARITH, vars, depth, opts),
+            8 | 9 => self.binary(COMPARE, vars, depth, opts),
+            10 => self.chain(vars, depth, opts),
+            11 | 12 => self.binary(LOGIC, vars, depth, opts),
+            13 | 14 => self.binary(BITS, vars, depth, opts),
+            15 => {
+                let (cond, a, b) = (self.expr(vars, depth - 1, opts), self.expr(vars, depth - 1, opts), self.expr(vars, depth - 1, opts));
+                Code { sf: format!("({} ? {} : {})", cond.sf, a.sf, b.sf), c: format!("({} ? {} : {})", cond.c, a.c, b.c) }
+            }
+            _ => self.binary(ARITH, vars, depth, opts),
         }
     }
 
-    fn binary(&mut self, ops: &[&str], vars: &[String], depth: u32, opts: Opts) -> String {
+    fn binary(&mut self, ops: &[&str], vars: &[String], depth: u32, opts: Opts) -> Code {
         let ops = if ops == ARITH && !opts.division { ARITH_NO_DIV } else { ops };
         let op = *self.rng.pick(ops);
         let l = self.expr(vars, depth.saturating_sub(1), opts);
         let r = self.expr(vars, depth.saturating_sub(1), opts);
-        match op {
-            "/" | "%" => format!("({l} {op} {})", safe_divisor(&r)),
-            _ => format!("({l} {op} {r})"),
-        }
+        let r = match op {
+            "/" | "%" => r.map(safe_divisor),
+            // the count stays in 0..=31 (C leaves bigger counts undefined)
+            "<<" | ">>" => r.map(|e| format!("({e} & 31)")),
+            _ => r,
+        };
+        // Python's `and`/`or` are C's `&&`/`||`
+        let c_op = match op {
+            "and" => "&&",
+            "or" => "||",
+            op => op,
+        };
+        Code { sf: format!("({} {op} {})", l.sf, r.sf), c: format!("({} {c_op} {})", l.c, r.c) }
     }
 
-    fn call(&mut self, vars: &[String], depth: u32, opts: Opts) -> String {
+    /// `(a < b <= c)` (Python); in C `((a < b) && (b <= c))`.
+    fn chain(&mut self, vars: &[String], depth: u32, opts: Opts) -> Code {
+        let count = 2 + self.rng.below(2) as usize;
+        let operands: Vec<Code> = (0..=count).map(|_| self.expr(vars, depth.saturating_sub(1), opts)).collect();
+        let ops: Vec<&str> = (0..count).map(|_| *self.rng.pick(COMPARE)).collect();
+        let mut sf = operands[0].sf.clone();
+        let mut c = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            sf.push_str(&format!(" {op} {}", operands[i + 1].sf));
+            c.push(format!("({} {op} {})", operands[i].c, operands[i + 1].c));
+        }
+        Code { sf: format!("({sf})"), c: format!("({})", c.join(" && ")) }
+    }
+
+    fn call(&mut self, vars: &[String], depth: u32, opts: Opts) -> Code {
         let f = self.rng.pick(&self.callable).clone();
-        let args: Vec<String> = (0..f.arity)
+        let args: Vec<Code> = (0..f.arity)
             .map(|i| {
                 let arg = self.expr(vars, depth - 1, opts);
-                if f.recursive && i == 0 { format!("({arg} & 7)") } else { arg }
+                if f.recursive && i == 0 { arg.map(|e| format!("({e} & 7)")) } else { arg }
             })
             .collect();
-        format!("{}({})", f.name, args.join(", "))
+        let join = |pick: fn(&Code) -> &String| args.iter().map(pick).cloned().collect::<Vec<_>>().join(", ");
+        Code { sf: format!("{}({})", f.name, join(|a| &a.sf)), c: format!("{}({})", f.name, join(|a| &a.c)) }
     }
 
-    fn leaf(&mut self, vars: &[String], depth: u32, opts: Opts) -> String {
+    fn leaf(&mut self, vars: &[String], depth: u32, opts: Opts) -> Code {
         let roll = self.rng.below(100);
         if opts.array && roll < 15 {
-            let index = format!("({} & {})", self.expr(vars, depth.min(1), opts), ARRAY_LEN - 1);
-            return if self.rng.chance(50) { format!("arr[{index}]") } else { format!("*(arr + {index})") };
+            let index = self.expr(vars, depth.min(1), opts).map(|e| format!("({e} & {})", ARRAY_LEN - 1));
+            return if self.rng.chance(50) { index.map(|i| format!("arr[{i}]")) } else { index.map(|i| format!("*(arr + {i})")) };
         }
         if !vars.is_empty() && roll < 70 {
-            self.rng.pick(vars).clone()
+            Code::same(&self.rng.pick(vars).clone())
+        } else if roll < 74 {
+            // Rust's and Python's booleans; C has 1 and 0
+            let (word, value) = *self.rng.pick(&[("true", "1"), ("false", "0"), ("True", "1"), ("False", "0")]);
+            Code { sf: word.to_string(), c: value.to_string() }
         } else {
-            self.literal()
+            Code::same(&self.literal())
         }
     }
 
-    /// Literal-only expression using the operators `let` constant folding supports.
-    fn const_expr(&mut self, depth: u32) -> String {
+    /// Literal-only expression for a `let`, which the compiler computes itself.
+    fn const_expr(&mut self, depth: u32) -> Code {
         if depth == 0 || self.rng.chance(25) {
-            return self.rng.range(0, 50).to_string();
+            return Code::same(&self.rng.range(0, 50).to_string());
         }
-        let op = *self.rng.pick(&["+", "-", "*", "/", "%", "&", "|", "&&", "||"]);
+        if self.rng.chance(10) {
+            return self.chain(&[], depth, Opts { calls: false, division: false, array: false });
+        }
+        let op = *self.rng.pick(&["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "&&", "||", "and", "or", "<", "<=", "==", "!="]);
         let l = self.const_expr(depth - 1);
         let r = self.const_expr(depth - 1);
-        match op {
-            "/" | "%" => format!("({l} {op} {})", safe_divisor(&r)),
-            _ => format!("({l} {op} {r})"),
-        }
+        let r = match op {
+            "/" | "%" => r.map(safe_divisor),
+            "<<" | ">>" => r.map(|e| format!("({e} & 31)")),
+            _ => r,
+        };
+        let c_op = match op {
+            "and" => "&&",
+            "or" => "||",
+            op => op,
+        };
+        Code { sf: format!("({} {op} {})", l.sf, r.sf), c: format!("({} {c_op} {})", l.c, r.c) }
     }
 
     fn literal(&mut self) -> String {
@@ -665,6 +722,25 @@ impl Generator {
 /// Always in 1..=16: no division by zero and never -1 (so no INT_MIN / -1 trap).
 fn safe_divisor(e: &str) -> String {
     format!("(({e} & 15) + 1)")
+}
+
+/// An expression in both languages: the same text, except where Sulfur has syntax C lacks
+/// (`and`, `or`, `not`, chained comparisons, `true`/`True`).
+#[derive(Clone)]
+struct Code {
+    sf: String,
+    c: String,
+}
+
+impl Code {
+    fn same(text: &str) -> Code {
+        Code { sf: text.to_string(), c: text.to_string() }
+    }
+
+    /// The same change to both texts.
+    fn map(&self, f: impl Fn(&str) -> String) -> Code {
+        Code { sf: f(&self.sf), c: f(&self.c) }
+    }
 }
 
 #[derive(Default)]

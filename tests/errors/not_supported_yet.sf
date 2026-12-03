@@ -1,7 +1,3 @@
 fn main() {
-    let done = 0;
-    if (!done) {
-        print("not done\n");
-    }
     let letter = 'a';
 }

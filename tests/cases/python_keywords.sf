@@ -1,0 +1,20 @@
+// Python's `and`, `or`, `not`, `True`, `False`: the same as &&, ||, ! and 1, 0, but `not`
+// covers a whole comparison, as in Python
+fn main() {
+    let a = 3, b = 0;
+    print("{} {} {}\n", a and b, a or b, not b);
+    print("{}\n", not a == 3);
+    print("{}\n", !a == 3);
+    print("{}\n", not a > 5 and b == 0);
+    print("{} {}\n", True, False);
+    let flag = True;
+    if flag and not b {
+        print("yes\n");
+    }
+    while not (a == 0) {
+        a -= 1;
+    }
+    print("a {}\n", a);
+    // mixed freely with C's spellings
+    print("{}\n", (a == 0 && b == 0) or false);
+}

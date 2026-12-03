@@ -1,0 +1,24 @@
+// && and || stop as soon as the answer is known: the right side may never run
+fn say(v) -> int {
+    print("say {}\n", v);
+    return v;
+}
+
+fn main() {
+    print("a {}\n", say(0) && say(1));
+    print("b {}\n", say(2) && say(3));
+    print("c {}\n", say(4) || say(5));
+    print("d {}\n", say(0) || say(6));
+    print("e {}\n", say(0) || say(0) && say(7));
+    print("f {}\n", say(8) and say(9) or say(10));
+    let p = 0;
+    // the null check guards the dereference
+    if p != 0 && *p == 1 {
+        print("never\n");
+    }
+    let i = 5, a = malloc(4 * 4);
+    if i < 4 && a[i] == 0 {
+        print("never\n");
+    }
+    print("done\n");
+}

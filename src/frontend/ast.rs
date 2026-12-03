@@ -25,6 +25,18 @@ pub enum Expr {
         args: Vec<Expr>,        // arguments to the function
     },
     Sizeof(Type),               // e.g. sizeof(int)
+    /// `cond ? then : otherwise` (C)
+    Ternary {
+        cond: Box<Expr>,
+        then: Box<Expr>,
+        otherwise: Box<Expr>,
+    },
+    /// `a < b <= c` (Python): true if every comparison holds. Each operand is evaluated once, left
+    /// to right, stopping at the first comparison that fails.
+    Chain {
+        operands: Vec<Expr>,
+        ops: Vec<Token>,
+    },
 }
 
 #[derive(Debug)]

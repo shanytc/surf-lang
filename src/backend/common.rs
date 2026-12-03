@@ -2,7 +2,7 @@
 
 use crate::backend::dialect::Dialect;
 use crate::backend::target::{Os, Target};
-use crate::frontend::{Expr, IRNode, Literal, PrintArg, Type};
+use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Function name -> (parameters, return type).
@@ -38,6 +38,30 @@ pub enum VarKind {
     Float,
     /// the address of a string literal
     Str,
+}
+
+/// `setl al` etc.: al = 1 if the last `cmp` found `op` true (signed).
+pub fn set_if(op: &Token) -> &'static str {
+    match op {
+        Token::Less => "setl al",
+        Token::LessEqual => "setle al",
+        Token::Greater => "setg al",
+        Token::GreaterEqual => "setge al",
+        Token::EqualEqual => "sete al",
+        _ => "setne al",
+    }
+}
+
+/// `jge` etc.: the jump taken when the last `cmp` found `op` false (signed).
+pub fn jump_unless(op: &Token) -> &'static str {
+    match op {
+        Token::Less => "jge",
+        Token::LessEqual => "jg",
+        Token::Greater => "jle",
+        Token::GreaterEqual => "jl",
+        Token::EqualEqual => "jne",
+        _ => "je",
+    }
 }
 
 /// Every local declared anywhere in a function body, in declaration order.
@@ -129,6 +153,16 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, libs: &mut Vec<String>, extr
             Expr::Binary { left, right, .. } => {
                 walk_expr(left, defined, libs, extrns);
                 walk_expr(right, defined, libs, extrns);
+            }
+            Expr::Ternary { cond, then, otherwise } => {
+                for e in [cond, then, otherwise] {
+                    walk_expr(e, defined, libs, extrns);
+                }
+            }
+            Expr::Chain { operands, .. } => {
+                for e in operands {
+                    walk_expr(e, defined, libs, extrns);
+                }
             }
             _ => {}
         }

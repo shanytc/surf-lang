@@ -1,0 +1,33 @@
+error: expected `:`, found `;`
+ --> operator_errors.sf:3:22
+  |
+3 |     let y = x > 0 ? 1;
+  |                   -  ^ expected `:`
+  |                   |
+  |                   this `?` needs a `:` and a value for when the condition is false
+
+error: expected an expression, found keyword `not`
+ --> operator_errors.sf:4:17
+  |
+4 |     let z = 1 + not x;
+  |                 ^^^ expected an expression
+  |
+  = help: `not` applies to a whole condition; inside arithmetic use `!`, e.g. `1 + !x`
+
+error: expected `;`, found `if`
+ --> operator_errors.sf:5:14
+  |
+5 |     let w = 1 if x else 2;
+  |              ^ add `;` here
+  |
+  = help: for a value that depends on a condition, use `cond ? a : b`
+
+error: expected `{` after the `if` condition, found keyword `else`
+ --> operator_errors.sf:6:16
+  |
+6 |     y = 1 if x else 2;
+  |                ^^^^ expected `{`
+  |
+  = help: for a value that depends on a condition, use `cond ? a : b` (Python's `a if cond else b` isn't supported)
+
+error: could not compile `operator_errors.sf` due to 4 previous errors

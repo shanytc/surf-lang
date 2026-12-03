@@ -23,6 +23,7 @@ type PResult<T> = Result<T, Diagnostic>;
 /// Reserved words; they can't name variables or functions.
 const KEYWORDS: &[&str] = &[
     "fn", "let", "if", "else", "while", "for", "in", "loop", "do", "break", "continue", "return", "print", "true", "false",
+    "True", "False", "and", "or", "not",
 ];
 
 /// Where statements start: after an error the parser skips ahead to one of these.
@@ -62,6 +63,26 @@ struct Decl {
     for_loop: bool,
     /// declared by a statement that had an error: uses of it aren't reported again
     poisoned: bool,
+}
+
+/// An expression with what the `|`/`^`/`&`-next-to-a-comparison rule needs to know about it.
+struct Operand {
+    expr: Expr,
+    span: Span,
+    /// set if it's a comparison not in parentheses
+    comparison: Option<Comparison>,
+}
+
+struct Comparison {
+    /// the first comparison operator
+    op: Token,
+    /// where its first and last operands are
+    first: Span,
+    last: Span,
+}
+
+fn is_comparison(token: &Token) -> bool {
+    matches!(token, Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual)
 }
 
 /// What a `for ... in` loop goes over.
@@ -235,6 +256,10 @@ impl Parser {
         }
         let here = if expected == "`;`" { "add `;` here".to_string() } else { format!("expected {expected}") };
         let error = Diagnostic::error(format!("expected {expected}, found {}", self.cur_token.describe())).label(Span::at(self.prev_end), here);
+        if self.at_keyword("if") {
+            // Python's `a if cond else b`
+            return error.help("for a value that depends on a condition, use `cond ? a : b`");
+        }
         match self.cur_token {
             Token::EOF => error,
             Token::PlusPlus | Token::MinusMinus => error
@@ -683,6 +708,10 @@ impl Parser {
             return Ok(span);
         }
         let error = self.unexpected_labelled(&format!("`{{` after {after}"), "expected `{`");
+        if self.at_keyword("else") {
+            // `x = a if cond else b` (Python) reads as `x = a` and then an `if` statement
+            return Err(error.help("for a value that depends on a condition, use `cond ? a : b` (Python's `a if cond else b` isn't supported)"));
+        }
         Err(match self.cur_token {
             Token::Assign => error.help("to compare two values, use `==`"),
             Token::Colon => error.help("blocks go in braces, not after a `:`: `for i in range(3) { ... }`"),
@@ -751,6 +780,11 @@ impl Parser {
             Token::StarAssign => Some(Token::Star),
             Token::SlashAssign => Some(Token::Slash),
             Token::PercentAssign => Some(Token::Percent),
+            Token::AmpersandAssign => Some(Token::Ampersand),
+            Token::PipeAssign => Some(Token::Pipe),
+            Token::CaretAssign => Some(Token::Caret),
+            Token::ShlAssign => Some(Token::Shl),
+            Token::ShrAssign => Some(Token::Shr),
             Token::PlusPlus | Token::MinusMinus => {
                 // x++, x--. In C `*p++` moves the pointer (it's `*(p++)`); make the meaning explicit
                 if matches!(target, Expr::Unary { op: Token::Star, .. }) && self.lexer.input.get(target_span.start) == Some(&'*') {
@@ -882,7 +916,16 @@ impl Parser {
                     self.advance();
                     break;
                 }
-                _ => return Err(self.missing_separator("`;`")),
+                _ => {
+                    let error = self.missing_separator("`;`");
+                    if self.at_keyword("if") {
+                        // Python's `a if cond else b`: one error is enough
+                        while !matches!(self.cur_token, Token::SemiColon | Token::RBrace | Token::EOF) {
+                            self.advance();
+                        }
+                    }
+                    return Err(error);
+                }
             }
         }
 
@@ -1432,34 +1475,143 @@ impl Parser {
 
     // ---------------------------------------------------------------- expressions
 
+    // Precedence, loosest first (C's order; Python's `and`/`or`/`not` and chained comparisons):
+    //
+    //   ?:          cond ? a : b               right to left
+    //   || or
+    //   && and
+    //   not         Python's: `not a == b` is `not (a == b)`
+    //   |  ^  &     can't be mixed with comparisons without parentheses (see `parse_bits`)
+    //   == != < <= > >=                        chained like Python: `a < b < c`
+    //   << >>
+    //   + -
+    //   * / %
+    //   - ! ~ * &   prefix, and `[i]` after
+
+    /// A whole expression.
     fn parse_logic(&mut self) -> PResult<Expr> {
-        let mut expr = self.parse_bitwise()?;
-        while matches!(self.cur_token, Token::AndAnd | Token::OrOr) {
-            let op = self.cur_token.clone();
+        let cond = self.parse_or()?;
+        if self.cur_token != Token::Question {
+            return Ok(cond);
+        }
+        let question = self.cur_span;
+        self.advance(); // `?`
+        let then = self.parse_logic()?;
+        if self.cur_token != Token::Colon {
+            return Err(self.unexpected("`:`").secondary(question, "this `?` needs a `:` and a value for when the condition is false"));
+        }
+        self.advance(); // `:`
+        let otherwise = self.parse_logic()?;
+        Ok(Expr::Ternary { cond: Box::new(cond), then: Box::new(then), otherwise: Box::new(otherwise) })
+    }
+
+    fn parse_or(&mut self) -> PResult<Expr> {
+        let mut expr = self.parse_and()?;
+        while self.cur_token == Token::OrOr || self.at_keyword("or") {
             self.advance();
-            let rhs = self.parse_bitwise()?;
-            expr = bin(expr, op, rhs);
+            let rhs = self.parse_and()?;
+            expr = bin(expr, Token::OrOr, rhs);
         }
         Ok(expr)
     }
 
-    fn parse_bitwise(&mut self) -> PResult<Expr> {
-        let mut expr = self.parse_comparison()?;
-        while matches!(self.cur_token, Token::Ampersand | Token::Pipe) {
-            let op = self.cur_token.clone();
+    fn parse_and(&mut self) -> PResult<Expr> {
+        let mut expr = self.parse_not()?;
+        while self.cur_token == Token::AndAnd || self.at_keyword("and") {
             self.advance();
-            let rhs = self.parse_comparison()?;
-            expr = bin(expr, op, rhs);
+            let rhs = self.parse_not()?;
+            expr = bin(expr, Token::AndAnd, rhs);
         }
         Ok(expr)
     }
 
-    fn parse_comparison(&mut self) -> PResult<Expr> {
+    /// Python's `not`, which covers a whole comparison (`!` binds tightly, like in C).
+    fn parse_not(&mut self) -> PResult<Expr> {
+        if self.at_keyword("not") {
+            self.advance();
+            let inner = self.parse_not()?;
+            return Ok(Expr::Unary { op: Token::Bang, expr: Box::new(inner) });
+        }
+        Ok(self.parse_bits(0)?.expr)
+    }
+
+    /// `|` (level 0), `^` (1) and `&` (2), each binding tighter than the one before.
+    ///
+    /// Their operands can't be comparisons without parentheses: C reads `a & b == c` as
+    /// `a & (b == c)`, Rust and Python as `(a & b) == c`, so Sulfur asks which one is meant.
+    fn parse_bits(&mut self, level: usize) -> PResult<Operand> {
+        if level == 3 {
+            return self.parse_comparison();
+        }
+        let op = [Token::Pipe, Token::Caret, Token::Ampersand][level].clone();
+        let mut left = self.parse_bits(level + 1)?;
+        while self.cur_token == op {
+            self.advance();
+            let right = self.parse_bits(level + 1)?;
+            if left.comparison.is_some() || right.comparison.is_some() {
+                return Err(self.mixed_bits_and_comparison(&left, &op, &right));
+            }
+            let span = Span::new(left.span.start, right.span.end);
+            left = Operand { expr: bin(left.expr, op.clone(), right.expr), span, comparison: None };
+        }
+        Ok(left)
+    }
+
+    fn mixed_bits_and_comparison(&self, left: &Operand, op: &Token, right: &Operand) -> Diagnostic {
+        let text = |from: usize, to: usize| -> String { self.lexer.input[from..to].iter().collect() };
+        let whole = Span::new(left.span.start, right.span.end);
+        let (cmp, c_reading, other_reading) = match (&left.comparison, &right.comparison) {
+            // `x == y & r`: C groups `(x == y) & r`, Rust and Python `x == (y & r)`
+            (Some(cmp), _) => (
+                cmp,
+                format!("({}){}", text(left.span.start, left.span.end), text(left.span.end, whole.end)),
+                format!("{}({})", text(whole.start, cmp.last.start), text(cmp.last.start, whole.end)),
+            ),
+            // `l & x == y`: C groups `l & (x == y)`, Rust and Python `(l & x) == y`
+            (None, Some(cmp)) => (
+                cmp,
+                format!("{}({})", text(whole.start, right.span.start), text(right.span.start, right.span.end)),
+                format!("({}){}", text(whole.start, cmp.first.end), text(cmp.first.end, whole.end)),
+            ),
+            (None, None) => unreachable!("only called when an operand is a comparison"),
+        };
+        Diagnostic::error(format!("`{}` next to `{}` needs parentheses", op.symbol(), cmp.op.symbol()))
+            .label(whole, "C and Rust/Python group this differently")
+            .help(format!("write `{other_reading}` (as Rust and Python read it) or `{c_reading}` (as C does)"))
+    }
+
+    /// Comparisons. Several in a row are chained, as in Python: `a < b <= c` means `a < b` and
+    /// `b <= c`, with `b` evaluated once.
+    fn parse_comparison(&mut self) -> PResult<Operand> {
+        let start = self.cur_span.start;
+        let first = self.parse_shift()?;
+        let first_span = Span::new(start, self.prev_end);
+        if !is_comparison(&self.cur_token) {
+            return Ok(Operand { expr: first, span: first_span, comparison: None });
+        }
+        let op = self.cur_token.clone();
+        let mut operands = vec![first];
+        let mut ops = Vec::new();
+        let mut last = first_span;
+        while is_comparison(&self.cur_token) {
+            ops.push(self.cur_token.clone());
+            self.advance();
+            let operand_start = self.cur_span.start;
+            operands.push(self.parse_shift()?);
+            last = Span::new(operand_start, self.prev_end);
+        }
+        let expr = if ops.len() == 1 {
+            let right = operands.pop().unwrap();
+            bin(operands.pop().unwrap(), ops.pop().unwrap(), right)
+        } else {
+            Expr::Chain { operands, ops }
+        };
+        Ok(Operand { expr, span: Span::new(start, self.prev_end), comparison: Some(Comparison { op, first: first_span, last }) })
+    }
+
+    fn parse_shift(&mut self) -> PResult<Expr> {
         let mut expr = self.parse_expression()?;
-        while matches!(
-            self.cur_token,
-            Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual
-        ) {
+        while matches!(self.cur_token, Token::Shl | Token::Shr) {
             let op = self.cur_token.clone();
             self.advance();
             let rhs = self.parse_expression()?;
@@ -1514,9 +1666,11 @@ impl Parser {
                 }
                 Expr::Unary { op: Token::Star, expr: Box::new(inner) }
             }
-            Token::Minus => {
-                self.advance(); // `-`
-                Expr::Unary { op: Token::Minus, expr: Box::new(self.parse_factor()?) }
+            Token::Minus | Token::Bang | Token::Tilde => {
+                // -x, !x (logical not), ~x (bitwise not)
+                let op = self.cur_token.clone();
+                self.advance();
+                Expr::Unary { op, expr: Box::new(self.parse_factor()?) }
             }
             Token::NumberLiteral(text) => {
                 let span = self.cur_span;
@@ -1527,13 +1681,17 @@ impl Parser {
                 self.advance();
                 Expr::Literal(Literal::String(text))
             }
-            Token::Identifier(id) if id == "true" || id == "false" => {
+            Token::Identifier(id) if matches!(id.as_str(), "true" | "false" | "True" | "False") => {
                 self.advance();
-                int(i64::from(id == "true"))
+                int(i64::from(id.eq_ignore_ascii_case("true")))
             }
             Token::Identifier(id) if KEYWORDS.contains(&id.as_str()) => {
                 let error = self.unexpected("an expression");
-                return Err(if id == "print" { error.help("`print` is a statement; it can't be part of an expression") } else { error });
+                return Err(match id.as_str() {
+                    "print" => error.help("`print` is a statement; it can't be part of an expression"),
+                    "not" => error.help("`not` applies to a whole condition; inside arithmetic use `!`, e.g. `1 + !x`"),
+                    _ => error,
+                });
             }
             Token::Identifier(id) => {
                 let span = self.cur_span;
@@ -1721,8 +1879,10 @@ enum ConstError {
 fn is_const_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(_) => true,
-        Expr::Unary { op: Token::Minus, expr } => is_const_expr(expr),
+        Expr::Unary { op: Token::Minus | Token::Bang | Token::Tilde, expr } => is_const_expr(expr),
         Expr::Binary { left, right, .. } => is_const_expr(left) && is_const_expr(right),
+        Expr::Ternary { cond, then, otherwise } => is_const_expr(cond) && is_const_expr(then) && is_const_expr(otherwise),
+        Expr::Chain { operands, .. } => operands.iter().all(is_const_expr),
         _ => false,
     }
 }
@@ -1736,12 +1896,49 @@ fn const_eval(expr: &Expr) -> Result<Literal, ConstError> {
             Literal::Float(f) => Ok(Literal::Float(-f)),
             Literal::String(_) => Err(ConstError::String),
         },
-        Expr::Binary { left, op, right } => match (const_eval(left)?, const_eval(right)?) {
-            (Literal::String(_), _) | (_, Literal::String(_)) => Err(ConstError::String),
-            (Literal::Int(a), Literal::Int(b)) => int_op(a as i32, op, b as i32).map(|v| Literal::Int(v as i64)),
-            (a, b) => float_op(as_f64(&a), op, as_f64(&b)),
+        Expr::Unary { op: Token::Bang, expr } => match const_eval(expr)? {
+            Literal::Int(i) => Ok(Literal::Int(i64::from(i as i32 == 0))),
+            Literal::Float(f) => Ok(Literal::Int(i64::from(f == 0.0))),
+            Literal::String(_) => Err(ConstError::String),
         },
+        Expr::Unary { op: Token::Tilde, expr } => match const_eval(expr)? {
+            Literal::Int(i) => Ok(Literal::Int(!(i as i32) as i64)),
+            Literal::Float(_) => Err(ConstError::NotConstant),
+            Literal::String(_) => Err(ConstError::String),
+        },
+        Expr::Ternary { cond, then, otherwise } => {
+            if is_true(&const_eval(cond)?)? { const_eval(then) } else { const_eval(otherwise) }
+        }
+        Expr::Chain { operands, ops } => {
+            let mut left = const_eval(&operands[0])?;
+            for (op, operand) in ops.iter().zip(&operands[1..]) {
+                let right = const_eval(operand)?;
+                if !is_true(&compare(&left, op, &right)?)? {
+                    return Ok(Literal::Int(0));
+                }
+                left = right;
+            }
+            Ok(Literal::Int(1))
+        }
+        Expr::Binary { left, op, right } => compare(&const_eval(left)?, op, &const_eval(right)?),
         _ => Err(ConstError::NotConstant),
+    }
+}
+
+/// `left op right` for two constants.
+fn compare(left: &Literal, op: &Token, right: &Literal) -> Result<Literal, ConstError> {
+    match (left, right) {
+        (Literal::String(_), _) | (_, Literal::String(_)) => Err(ConstError::String),
+        (Literal::Int(a), Literal::Int(b)) => int_op(*a as i32, op, *b as i32).map(|v| Literal::Int(v as i64)),
+        (a, b) => float_op(as_f64(a), op, as_f64(b)),
+    }
+}
+
+fn is_true(lit: &Literal) -> Result<bool, ConstError> {
+    match lit {
+        Literal::Int(i) => Ok(*i as i32 != 0),
+        Literal::Float(f) => Ok(*f != 0.0),
+        Literal::String(_) => Err(ConstError::String),
     }
 }
 
@@ -1763,6 +1960,10 @@ fn int_op(a: i32, op: &Token, b: i32) -> Result<i32, ConstError> {
         Token::Percent => a.wrapping_rem(b),
         Token::Ampersand => a & b,
         Token::Pipe => a | b,
+        Token::Caret => a ^ b,
+        // like x86, the count is taken modulo 32
+        Token::Shl => a.wrapping_shl(b as u32),
+        Token::Shr => a.wrapping_shr(b as u32),
         Token::AndAnd => (a != 0 && b != 0) as i32,
         Token::OrOr => (a != 0 || b != 0) as i32,
         Token::Less => (a < b) as i32,
@@ -1787,6 +1988,12 @@ fn float_op(a: f64, op: &Token, b: f64) -> Result<Literal, ConstError> {
         Token::Pipe => Literal::Int((a as i64) | (b as i64)),
         Token::AndAnd => Literal::Int((a != 0.0 && b != 0.0) as i64),
         Token::OrOr => Literal::Int((a != 0.0 || b != 0.0) as i64),
+        Token::Less => Literal::Int((a < b) as i64),
+        Token::LessEqual => Literal::Int((a <= b) as i64),
+        Token::Greater => Literal::Int((a > b) as i64),
+        Token::GreaterEqual => Literal::Int((a >= b) as i64),
+        Token::EqualEqual => Literal::Int((a == b) as i64),
+        Token::BangEqual => Literal::Int((a != b) as i64),
         _ => return Err(ConstError::NotConstant),
     })
 }

@@ -1,0 +1,11 @@
+fn main() {
+    let a = 6, b = 2, c = 2, flags = 5;
+    if a & b == c {
+        print("which?\n");
+    }
+    let x = flags == 1 | 4;
+    let y = a ^ b < c;
+    // with parentheses it's clear, in every language
+    let ok = (a & b) == c;
+    let also_ok = a & (b == c);
+}

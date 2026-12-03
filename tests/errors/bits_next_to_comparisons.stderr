@@ -1,0 +1,25 @@
+error: `&` next to `==` needs parentheses
+ --> bits_next_to_comparisons.sf:3:8
+  |
+3 |     if a & b == c {
+  |        ^^^^^^^^^^ C and Rust/Python group this differently
+  |
+  = help: write `(a & b) == c` (as Rust and Python read it) or `a & (b == c)` (as C does)
+
+error: `|` next to `==` needs parentheses
+ --> bits_next_to_comparisons.sf:6:13
+  |
+6 |     let x = flags == 1 | 4;
+  |             ^^^^^^^^^^^^^^ C and Rust/Python group this differently
+  |
+  = help: write `flags == (1 | 4)` (as Rust and Python read it) or `(flags == 1) | 4` (as C does)
+
+error: `^` next to `<` needs parentheses
+ --> bits_next_to_comparisons.sf:7:13
+  |
+7 |     let y = a ^ b < c;
+  |             ^^^^^^^^^ C and Rust/Python group this differently
+  |
+  = help: write `(a ^ b) < c` (as Rust and Python read it) or `a ^ (b < c)` (as C does)
+
+error: could not compile `bits_next_to_comparisons.sf` due to 3 previous errors

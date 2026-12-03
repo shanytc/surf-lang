@@ -1,0 +1,22 @@
+// Python's chained comparisons: `a < b < c` means `a < b and b < c`, with b evaluated once
+fn say(v) -> int {
+    print("say {}\n", v);
+    return v;
+}
+
+fn main() {
+    let x = 5;
+    print("{} {} {}\n", 0 < x < 10, 0 < x < 3, 10 > x > 0);
+    print("{} {}\n", 1 == 1 == 1, 2 == 2 != 3);
+    print("{}\n", 5 == 5 > 0);
+    print("{}\n", 0 <= x <= 5 < 6);
+    if 0 <= x < 10 {
+        print("in range\n");
+    }
+    // the middle value is computed once
+    print("mid {}\n", 0 < say(5) < 10);
+    // the first comparison that fails stops the rest
+    print("stop {}\n", 10 < say(1) < say(2));
+    // in parentheses it's a plain comparison again: (1 < 2) is 1, and 1 < 0 is false
+    print("{}\n", (1 < 2) < 0);
+}
