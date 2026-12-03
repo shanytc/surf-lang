@@ -1,0 +1,37 @@
+// Sulfur function names that are instructions or directives in MASM, NASM or FASM
+fn add(a, b) -> int {
+    return a + b;
+}
+
+fn sub(a, b) -> int {
+    return a - b;
+}
+
+fn mul(a, b) -> int {
+    return a * b;
+}
+
+fn push(x) -> int {
+    return x + 1;
+}
+
+fn label(x) -> int {
+    return x * 10;
+}
+
+fn offset(x) -> int {
+    return x - 1;
+}
+
+fn dword(x) -> int {
+    return x + 100;
+}
+
+fn section(x) -> int {
+    return x + 1000;
+}
+
+fn main() {
+    print("{} {} {}\n", add(2, 3), sub(9, 4), mul(6, 7));
+    print("{} {} {} {} {}\n", push(1), label(2), offset(3), dword(4), section(5));
+}

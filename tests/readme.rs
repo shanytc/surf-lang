@@ -1,6 +1,7 @@
 //! The README is the language's de facto spec: every ```c example must be followed by a
-//! ```bash block holding its output, and compiling and running the example must print that
-//! output (compared line by line, ignoring trailing whitespace and trailing blank lines).
+//! ```bash block holding its output, and compiling and running the example with every backend
+//! must print that output (compared line by line, ignoring trailing whitespace and trailing
+//! blank lines).
 
 mod common;
 
@@ -23,11 +24,18 @@ fn readme_examples_print_their_documented_output() {
         let Some(documented) = &ex.output else {
             return Some(format!("{at}: no ```bash output block follows this example"));
         };
-        match common::run_sulfur(&format!("readme/{i}"), &ex.code) {
-            Ok(actual) if loose(&actual) == loose(documented) => None,
-            Ok(actual) => Some(format!("{at}: output differs from the README\n{}", common::diff_report(&loose(documented), &loose(&actual)))),
-            Err(e) => Some(format!("{at}: {e}")),
-        }
+        let problems: Vec<String> = common::BACKENDS
+            .iter()
+            .filter_map(|&backend| {
+                let label = common::backend_name(backend);
+                match common::run_sulfur(&format!("readme/{i}"), &ex.code, backend) {
+                    Ok(actual) if loose(&actual) == loose(documented) => None,
+                    Ok(actual) => Some(format!("{label}: output differs from the README\n{}", common::diff_report(&loose(documented), &loose(&actual)))),
+                    Err(e) => Some(format!("{label}: {e}")),
+                }
+            })
+            .collect();
+        (!problems.is_empty()).then(|| format!("{at}:\n{}", problems.join("\n")))
     })
     .into_iter()
     .flatten()

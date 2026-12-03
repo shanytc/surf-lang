@@ -452,8 +452,20 @@ fn main() {
 42
 ```
 
+# Backends
+Sulfur compiles to 32-bit x86 assembly for **MASM**, **NASM** or **FASM**. All three share one code generator (`src/backend/x86.rs`) and differ only in syntax (`src/backend/dialect.rs`), so every feature and fix reaches all of them at once. Each produces a 32-bit COFF object that links the same way:
+
+```bash
+ml /nologo /c /coff prog.asm                  # MASM  (Backend::MASM32)
+nasm -f win32 -o prog.obj prog.asm            # NASM  (Backend::NASM)
+fasm prog.asm prog.obj                        # FASM  (Backend::FASM)
+link /nologo prog.obj C:\masm32\lib\msvcrt.lib /SUBSYSTEM:CONSOLE /ENTRY:main /NODEFAULTLIB /OUT:prog.exe
+```
+
+From Rust: `sulfur_lang::compile(source, Backend::NASM)` returns the assembly and the libraries to link.
+
 # Tests
-The test suite checks Sulfur against C: the same program is written in both languages, both are compiled and run, and their output must match. It needs the [MASM32 SDK](https://www.masm32.com/) in `C:\masm32` and a C compiler on `PATH` (`gcc` by default; set `SULFUR_CC` to use another, e.g. `clang`).
+The test suite checks Sulfur against C: the same program is written in both languages, the C version is compiled and run once, the Sulfur version once per backend, and every output must match C's. It needs the [MASM32 SDK](https://www.masm32.com/) in `C:\masm32` (its linker is used for all backends), [NASM](https://www.nasm.us/) (the winget install location or `C:\Program Files\NASM`; or set `SULFUR_NASM`), [FASM](https://flatassembler.net/) in `C:\fasm` (or set `SULFUR_FASM`), and a C compiler on `PATH` (`gcc` by default; set `SULFUR_CC` to use another, e.g. `clang`).
 
 ```bash
 cargo test                                  # everything

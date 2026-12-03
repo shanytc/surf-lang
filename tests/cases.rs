@@ -1,9 +1,9 @@
 //! Differential tests against C.
 //!
 //! Every `tests/cases/<name>.sf` has a C twin `tests/cases/<name>.c` that does the same thing.
-//! Both are compiled and run, and the Sulfur program must print exactly what the C program
-//! prints, so the expected output always comes from a real compiler, never from hand-written
-//! expectations.
+//! The C program is compiled and run once, the Sulfur program once per backend (MASM, NASM,
+//! FASM), and every backend must print exactly what the C program prints. The expected output
+//! always comes from a real compiler, never from hand-written expectations.
 //!
 //! Known divergences are marked with a `// xfail: <reason>` line in the `.sf` file. Such a
 //! case must still differ from C; once it matches, the suite fails so the marker gets removed.
@@ -76,18 +76,26 @@ fn check_case(dir: &Path, name: &str) -> Outcome {
         Ok(out) => out,
         Err(e) => return Outcome::Fail(format!("[{name}] the C reference itself failed:\n{e}")),
     };
-    let divergence = match common::run_sulfur(&format!("cases/{name}"), &sulfur) {
-        Ok(actual) if actual == expected => None,
-        Ok(actual) => Some(format!("output differs from C\n{}", common::diff_report(&expected, &actual))),
-        Err(e) => Some(e),
-    };
+    // every backend must match C on its own
+    let mut diverging = Vec::new();
+    let mut matching = Vec::new();
+    for backend in common::BACKENDS {
+        let label = common::backend_name(backend);
+        match common::run_sulfur(&format!("cases/{name}"), &sulfur, backend) {
+            Ok(actual) if actual == expected => matching.push(label),
+            Ok(actual) => diverging.push(format!("{label}: output differs from C\n{}", common::diff_report(&expected, &actual))),
+            Err(e) => diverging.push(format!("{label}: {e}")),
+        }
+    }
 
-    match (xfail_reason(&sulfur), divergence) {
-        (None, None) => Outcome::Pass,
-        (None, Some(how)) => Outcome::Fail(format!("[{name}] {how}")),
-        (Some(_), Some(how)) => Outcome::KnownBug(how.replace('\n', " ")),
-        (Some(reason), None) => Outcome::Fail(format!(
-            "[{name}] is marked `xfail: {reason}` but now matches C: remove the xfail line"
+    match xfail_reason(&sulfur) {
+        None if diverging.is_empty() => Outcome::Pass,
+        None => Outcome::Fail(format!("[{name}] {}", diverging.join("\n"))),
+        Some(_) if matching.is_empty() => Outcome::KnownBug(diverging[0].replace('\n', " ")),
+        Some(reason) => Outcome::Fail(format!(
+            "[{name}] is marked `xfail: {reason}` but now matches C on {}: remove the xfail line{}",
+            matching.join(", "),
+            if diverging.is_empty() { String::new() } else { format!(" once these match too:\n{}", diverging.join("\n")) }
         )),
     }
 }

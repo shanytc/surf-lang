@@ -1,7 +1,8 @@
 //! Differential fuzzing against C.
 //!
 //! Each seed deterministically generates a random program and writes it out twice, once in
-//! Sulfur and once in C. Both are compiled and run, and their outputs must be identical.
+//! Sulfur and once in C. The C program is compiled and run once, the Sulfur program once per
+//! backend (MASM, NASM, FASM), and every output must be identical to C's.
 //!
 //! A program has:
 //! - leaf helpers: loops, locals and early `return`s, or bounded recursion
@@ -65,18 +66,23 @@ fn check_seed(seed: u64) -> Option<String> {
         Ok(out) => out,
         Err(e) => return Some(format!("[seed {seed}] generated C program failed (generator bug?):\n{e}")),
     };
-    let actual = common::run_sulfur(&name, &program.sulfur);
-
-    let problem = match actual {
-        Ok(actual) if actual == expected => return None,
-        Ok(actual) => common::diff_report(&expected, &actual),
-        Err(e) => e,
-    };
+    let mut problems = Vec::new();
+    for backend in common::BACKENDS {
+        let label = common::backend_name(backend);
+        match common::run_sulfur(&name, &program.sulfur, backend) {
+            Ok(actual) if actual == expected => {}
+            Ok(actual) => problems.push(format!("{label}: {}", common::diff_report(&expected, &actual))),
+            Err(e) => problems.push(format!("{label}: {e}")),
+        }
+    }
+    if problems.is_empty() {
+        return None;
+    }
 
     // keep the Sulfur source next to the C one for inspection
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
     let _ = std::fs::write(dir.join("prog.sf"), &program.sulfur);
-    Some(format!("[seed {seed}] {problem}\n  sources: {}", dir.display()))
+    Some(format!("[seed {seed}] {}\n  sources: {}", problems.join("\n"), dir.display()))
 }
 
 struct Program {

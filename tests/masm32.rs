@@ -21,7 +21,8 @@ mod masm32 {
     // Assemble, link and run via the shared runner, which fails the test on assembler/linker
     // errors, crashes, non-zero exits and hangs (instead of skipping or waiting forever).
     fn execute_code(asm: String, libs: Vec<String>) -> std::io::Result<String> {
-        let out = crate::common::run_masm("masm32_exec", &asm, &libs).unwrap_or_else(|e| panic!("{e}"));
+        let out = crate::common::run_asm("masm32_exec", &asm, &libs, sulfur_lang::backend::Backend::MASM32)
+            .unwrap_or_else(|e| panic!("{e}"));
         Ok(out.trim_end().to_string())
     }
 
