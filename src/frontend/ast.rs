@@ -51,7 +51,37 @@ pub enum Type {
     Int,
     Float,
     String,
-    Void, // function returns nothing
-    /// a pointer parameter: `*p` is a pointer to int, `**pp` a pointer to a pointer
+    /// a function that returns nothing; `*void` is a pointer to anything (C's `void*`)
+    Void,
+    /// `*int` (Rust, Go) or `int*` (C)
     Pointer(Box<Type>),
+    /// not written (`let x`, a parameter without a type) or `_` (Rust): worked out from how the
+    /// value is used
+    Infer,
+    /// `auto x = ...` (C++): the type of the initial value, fixed from then on
+    Auto,
+}
+
+impl Type {
+    /// The type as Sulfur writes it: `int`, `*int`, `_`.
+    pub fn name(&self) -> String {
+        match self {
+            Type::Int => "int".to_string(),
+            Type::Float => "float".to_string(),
+            Type::String => "string".to_string(),
+            Type::Void => "void".to_string(),
+            Type::Pointer(inner) => format!("*{}", inner.name()),
+            Type::Infer => "_".to_string(),
+            Type::Auto => "auto".to_string(),
+        }
+    }
+
+    /// Whether some part of it is left to inference (`_`, `*_`, `auto`).
+    pub fn has_holes(&self) -> bool {
+        match self {
+            Type::Infer | Type::Auto => true,
+            Type::Pointer(inner) => inner.has_holes(),
+            _ => false,
+        }
+    }
 }

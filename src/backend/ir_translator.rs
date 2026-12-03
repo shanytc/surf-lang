@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use crate::backend::dialect::{Dialect, Syntax};
 use crate::backend::target::{Os, Target};
 use crate::backend::{x64, x86};
@@ -94,9 +94,8 @@ impl IRTranslator {
     pub fn translate(
         nodes: &[IRNode],
         functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
-        ptr_vars: &HashSet<String>,
         backend: Backend) -> (String, Vec<String>) {
-        Self::translate_for(nodes, functions, ptr_vars, backend, Target::WINDOWS_X86, Format::Object)
+        Self::translate_for(nodes, functions, backend, Target::WINDOWS_X86, Format::Object)
     }
 
     /// Generate assembly for `backend` and `target` that assembles into `format`.
@@ -104,7 +103,6 @@ impl IRTranslator {
     pub fn translate_for(
         nodes: &[IRNode],
         functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
-        ptr_vars: &HashSet<String>,
         backend: Backend,
         target: Target,
         format: Format) -> (String, Vec<String>) {
@@ -117,9 +115,9 @@ impl IRTranslator {
         );
         let dialect = Dialect::new(backend.syntax(), target, format);
         if target.is_64_bit() {
-            x64::generate(nodes, functions, ptr_vars, dialect)
+            x64::generate(nodes, functions, dialect)
         } else {
-            x86::generate(nodes, functions, ptr_vars, dialect)
+            x86::generate(nodes, functions, dialect)
         }
     }
 }

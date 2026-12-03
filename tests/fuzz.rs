@@ -248,12 +248,8 @@ impl Generator {
             decls.push((format!("i{i}"), Code::same("0")));
         }
         let c_params: Vec<String> = params.iter().map(|p| format!("int {p}")).collect();
-        self.function(
-            &format!("fn {name}({}) -> int {{", params.join(", ")),
-            &format!("int {name}({}) {{", c_params.join(", ")),
-            &decls,
-            &body,
-        );
+        let header = self.int_function_header(&name, &params);
+        self.function(&header, &format!("int {name}({}) {{", c_params.join(", ")), &decls, &body);
         Func { name, arity, recursive: false }
     }
 
@@ -275,12 +271,8 @@ impl Generator {
             &format!("return ({} + {name}((n - 1), t));", combine.c),
         );
 
-        self.function(
-            &format!("fn {name}(n, a) -> int {{"),
-            &format!("int {name}(int n, int a) {{"),
-            &[("t".to_string(), Code::same("0"))],
-            &body,
-        );
+        let header = self.int_function_header(&name, &["n".to_string(), "a".to_string()]);
+        self.function(&header, &format!("int {name}(int n, int a) {{"), &[("t".to_string(), Code::same("0"))], &body);
         Func { name, arity: 2, recursive: true }
     }
 
@@ -312,11 +304,12 @@ impl Generator {
         for i in 0..scope.counters {
             decls.push((format!("i{i}"), Code::same("0")));
         }
-        let mut header_sf = String::from("fn main() {");
+        let mut header_sf = String::from(if self.rng.chance(70) { "fn main() {" } else { "void main() {" });
         let mut header_c = String::from("int main(void) {");
         if array {
             let alloc = format!("malloc({ARRAY_LEN} * sizeof(int));");
-            header_sf.push_str(&format!("\n    let arr = {alloc}"));
+            let arr = *self.rng.pick(&["let arr", "let arr: *int", "int* arr", "int *arr", "auto arr", "arr: *int", "let arr: *_", "let arr: i32*"]);
+            header_sf.push_str(&format!("\n    {arr} = {alloc}"));
             header_c.push_str(&format!("\n    int *arr = {alloc}"));
         }
         body.line(1, "", "return 0;");
@@ -328,7 +321,8 @@ impl Generator {
         let _ = writeln!(self.sulfur, "{header_sf}");
         let _ = writeln!(self.c, "{header_c}");
         for (name, init) in decls {
-            let _ = writeln!(self.sulfur, "    let {name} = {};", init.sf);
+            let declaration = self.declaration(name, &init.sf);
+            let _ = writeln!(self.sulfur, "    {declaration}");
             let _ = writeln!(self.c, "    int {name} = {};", init.c);
         }
         self.sulfur.push_str(&body.sulfur);
@@ -337,13 +331,69 @@ impl Generator {
         self.c.push_str("}\n\n");
     }
 
+    /// Declare int variable `name`, set to `init`, in one of the ways Sulfur allows: `let`, `auto`
+    /// (C++), `mut` (Rust), `dim` (Visual Basic), or with the type written C, Rust or Python style.
+    fn declaration(&mut self, name: &str, init: &str) -> String {
+        match self.rng.below(14) {
+            0..=2 => format!("let {name} = {init};"),
+            3 => format!("let {name}: int = {init};"),
+            4 => format!("let {name}: i32 = {init};"),
+            5 => format!("int {name} = {init};"),
+            6 => format!("let int {name} = {init};"),
+            7 => format!("auto {name} = {init};"),
+            8 => format!("let auto {name} = {init};"),
+            9 => format!("mut {name} = {init};"),
+            10 => format!("let mut {name}: int = {init};"),
+            11 => format!("dim {name} = {init};"),
+            12 => format!("Dim {name} As Integer = {init}"),
+            _ => format!("{name}: int = {init};"),
+        }
+    }
+
+    /// Declare read-only int `name`, set to `init`, in one of the ways Sulfur allows.
+    fn constant(&mut self, name: &str, init: &str) -> String {
+        match self.rng.below(10) {
+            0 => format!("const {name} = {init};"),
+            1 => format!("let const {name} = {init};"),
+            2 => format!("let {name}: const = {init};"),
+            3 => format!("let {name} = {init} as const;"),
+            4 => format!("enum {name} = {init};"),
+            5 => format!("imut {name} = {init};"),
+            6 => format!("const {name}: int = {init};"),
+            7 => format!("const int {name} = {init};"),
+            8 => format!("let {name}: const i32 = {init};"),
+            _ => format!("{name}: const = {init};"),
+        }
+    }
+
+    /// The first line of a function returning an int, with its parameters' types written or not:
+    /// `fn f(a, b: int) -> int {`, `int f(int a, b) {`, ...
+    fn int_function_header(&mut self, name: &str, params: &[String]) -> String {
+        let params: Vec<String> = params
+            .iter()
+            .map(|p| match self.rng.below(4) {
+                0 => p.clone(),
+                1 => format!("{p}: int"),
+                2 => format!("int {p}"),
+                _ => format!("{p}: i32"),
+            })
+            .collect();
+        let params = params.join(", ");
+        match self.rng.below(4) {
+            0 | 1 => format!("fn {name}({params}) -> int {{"),
+            2 => format!("int {name}({params}) {{"),
+            _ => format!("fn {name}({params}) -> i32 {{"),
+        }
+    }
+
     fn block(&mut self, scope: &mut Scope, out: &mut Body, indent: usize, depth: u32, count: u64) {
         // variables declared in the block end with it
-        let (vars, declared) = (scope.vars.len(), std::mem::take(&mut scope.declared_here));
+        let (vars, reads, declared) = (scope.vars.len(), scope.reads.len(), std::mem::take(&mut scope.declared_here));
         for _ in 0..count {
             self.statement(scope, out, indent, depth);
         }
         scope.vars.truncate(vars);
+        scope.reads.truncate(reads);
         scope.declared_here = declared;
     }
 
@@ -363,10 +413,18 @@ impl Generator {
                 }
                 let others: Vec<String> = reads.iter().filter(|v| **v != name).cloned().collect();
                 let init = self.expr(&others, 2, opts);
-                out.line(indent, &format!("let {name} = {};", init.sf), &format!("int {name} = {};", init.c));
                 scope.declared_here.push(name.clone());
-                if !scope.vars.contains(&name) {
-                    scope.vars.push(name);
+                if !hide && self.rng.chance(35) {
+                    // a read-only one, which is only ever read
+                    let constant = self.constant(&name, &init.sf);
+                    out.line(indent, &constant, &format!("const int {name} = {};", init.c));
+                    scope.reads.push(name);
+                } else {
+                    let declaration = self.declaration(&name, &init.sf);
+                    out.line(indent, &declaration, &format!("int {name} = {};", init.c));
+                    if !scope.vars.contains(&name) {
+                        scope.vars.push(name);
+                    }
                 }
             }
             0..=27 if !scope.helper => {

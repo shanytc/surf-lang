@@ -81,16 +81,16 @@ $ cc -arch x86_64 hello.o -o hello            # macos-x64
 
 ## How 64-bit code works
 
-Sulfur values have no declared types yet. On 32-bit targets that never mattered: ints and pointers
-are both 4 bytes. On 64-bit targets:
+On 32-bit targets ints and pointers are both 4 bytes. On 64-bit targets:
 
 - **Ints stay 32-bit.** Arithmetic is done on 32 bits and sign-extended, so `2147483647 + 1` wraps to
   `-2147483648` on every target, and `malloc(n * 4)` arrays of ints work everywhere.
-- **Pointers are 64-bit.** The compiler works out which values are pointers, and what they point to,
-  from how they are made and used: `&x`, `malloc(...)`, `*p`/`**pp` parameters, `*p` and `p[i]`,
-  stores through pointers, values passed to and returned from functions. So `(*pp)[0]` loads an
-  8-byte pointer and then a 4-byte int, and `p + 1` steps 8 bytes for a pointer to pointers but 4 for
-  a pointer to ints.
+- **Pointers are 64-bit.** The compiler knows which values are pointers, and what they point to, from
+  their [types](../README.md#types): written ones (`p: **int`, `int* q`), and for variables declared
+  without one, from how values are made and used (`&x`, `malloc(...)`, `*p` and `p[i]`, stores
+  through pointers, values passed to and returned from functions). So `(*pp)[0]` loads an 8-byte
+  pointer and then a 4-byte int, and `p + 1` steps 8 bytes for a pointer to pointers but 4 for a
+  pointer to ints.
 - `sizeof(string)` (a pointer) is 4 on 32-bit targets and 8 on 64-bit ones; `sizeof(int)` is 4 and
   `sizeof(float)` 8 everywhere.
 

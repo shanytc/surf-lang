@@ -1,0 +1,142 @@
+error: can't assign to `n`: it's read-only
+ --> read_only.sf:3:5
+  |
+2 | fn bump(const n: int) -> int {
+  |         ----- `n` is read-only because of this `const`
+3 |     n += 1;
+  |     ^^^^ assigned here
+  |
+  = help: to change `n`, remove the `const` from the parameter
+
+error: pointers to read-only values aren't supported yet
+ --> read_only.sf:7:17
+  |
+7 | int first(const int *p) {
+  |                 ^^^^^ in C, this `const` makes what the pointer points to read-only
+  |
+  = help: to make the parameter itself read-only, write `const p: *int`
+
+error: can't assign to `a`: it's read-only
+  --> read_only.sf:13:5
+   |
+12 |     const a = 1;
+   |     ----- `a` is read-only because of this `const`
+13 |     a = 2;
+   |     ^^^ assigned here
+   |
+   = help: to change `a`, declare it as a variable: `let a = ...;` (or `mut a = ...;`)
+
+error: can't assign to `b`: it's read-only
+  --> read_only.sf:15:5
+   |
+14 |     let b = 3 as const;
+   |               -------- `b` is read-only because of this `as const`
+15 |     b++;
+   |     ^^^ assigned here
+   |
+   = help: to change `b`, declare it as a variable: `let b = ...;` (or `mut b = ...;`)
+
+error: can't take the address of `c`: it's read-only
+  --> read_only.sf:17:14
+   |
+16 |     enum c = 4;
+   |     ---- read-only because of this `enum`
+17 |     let p = &c;
+   |              ^ a pointer to it could be used to change it
+   |
+   = help: copy it into a variable, and point to that: `let copy = c;`
+
+error: read-only `d` needs a value
+  --> read_only.sf:18:5
+   |
+18 |     imut d;
+   |     ^^^^ it can't be set later
+   |
+   = help: give it one: `imut d = 0;`
+
+error: a variable can't be both `mut` and `const`
+  --> read_only.sf:19:5
+   |
+19 |     mut const e = 5;
+   |     ^^^ ^^^^^ read-only
+   |     |
+   |     can change
+   |
+   = help: variables can change unless they're declared read-only; `mut` just says so
+
+error: a variable can't be both `mut` and `const`
+  --> read_only.sf:20:9
+   |
+20 |     let mut f: const = 6;
+   |         ^^^    ^^^^^ read-only
+   |         |
+   |         can change
+   |
+   = help: variables can change unless they're declared read-only; `mut` just says so
+
+error: pointers to read-only values aren't supported yet
+  --> read_only.sf:21:11
+   |
+21 |     const int *q = &a;
+   |           ^^^^^ in C, this `const` makes what the pointer points to read-only
+   |
+   = help: to make the pointer itself read-only, write `const p: *int = ...;`
+
+error: enum types aren't supported yet
+  --> read_only.sf:22:10
+   |
+22 |     enum Color { Red }
+   |          ^^^^^ an enum type
+   |
+   = help: for a named constant, write `enum x = 5;` (or `const x = 5;`)
+
+error: `let` is written twice
+  --> read_only.sf:23:9
+   |
+23 |     let let g = 1;
+   |     --- ^^^ again
+   |     |
+   |     first here
+
+error: can't assign to `h`: it's read-only
+  --> read_only.sf:25:5
+   |
+24 |     let h: const = 1;
+   |            ----- `h` is read-only because of this `const`
+25 |     h += 1;
+   |     ^^^^ assigned here
+   |
+   = help: to change `h`, declare it as a variable: `let h = ...;` (or `mut h = ...;`)
+
+error: can't assign to `k`: it's read-only
+  --> read_only.sf:27:5
+   |
+26 |     k: const = 7;
+   |        ----- `k` is read-only because of this `const`
+27 |     k = 8;
+   |     ^^^ assigned here
+   |
+   = help: to change `k`, declare it as a variable: `let k = ...;` (or `mut k = ...;`)
+
+error: can't assign to `c`: it's read-only
+  --> read_only.sf:28:5
+   |
+16 |     enum c = 4;
+   |     ---- `c` is read-only because of this `enum`
+...
+28 |     --c;
+   |     ^^^ assigned here
+   |
+   = help: to change `c`, declare it as a variable: `let c = ...;` (or `mut c = ...;`)
+
+error: can't assign to `i`: it's read-only
+  --> read_only.sf:29:30
+   |
+29 |     for (const i = 0; i < 3; i++) {
+   |          -----               ^^^ assigned here
+   |          |
+   |          `i` is read-only because of this `const`
+   |
+   = help: to change `i`, declare it as a variable: `let i = ...;` (or `mut i = ...;`)
+
+error: could not compile `read_only.sf` due to 15 previous errors

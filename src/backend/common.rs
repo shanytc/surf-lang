@@ -64,18 +64,24 @@ pub fn jump_unless(op: &Token) -> &'static str {
     }
 }
 
+impl VarKind {
+    /// How a variable of type `ty` (as written) with initial value `init` is printed.
+    pub fn of(ty: &Type, init: Option<&Literal>) -> VarKind {
+        match (ty, init) {
+            (Type::Float, _) | (_, Some(Literal::Float(_))) => VarKind::Float,
+            (Type::String, _) | (_, Some(Literal::String(_))) => VarKind::Str,
+            _ => VarKind::Int,
+        }
+    }
+}
+
 /// Every local declared anywhere in a function body, in declaration order.
 pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind)> {
     fn walk(stmt: &IRNode, out: &mut Vec<(String, VarKind)>) {
         match stmt {
-            IRNode::VarDecl(decls) => {
-                for (name, value) in decls {
-                    let kind = match value {
-                        Some(Literal::Float(_)) => VarKind::Float,
-                        Some(Literal::String(_)) => VarKind::Str,
-                        _ => VarKind::Int, // no initialiser means 0
-                    };
-                    out.push((name.clone(), kind));
+            IRNode::VarDecl(locals) => {
+                for local in locals {
+                    out.push((local.name.clone(), VarKind::of(&local.ty, local.init.as_ref())));
                 }
             }
             IRNode::If { then_branch, else_branch, .. } => {

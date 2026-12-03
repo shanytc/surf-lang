@@ -51,12 +51,12 @@ Sulfur's 32-bit ints.
 | Suite | What it checks |
 |---|---|
 | `tests/cases.rs` | every `tests/cases/<name>.sf` against its C twin `<name>.c`, in every configuration |
-| `tests/fuzz.rs` | random programs (helper functions with early returns and recursion; heap arrays; nested `if`s; loops in every style, with `break`/`continue` to labelled outer loops; `++`/`--`; block-local variables hiding outer ones), generated from a seed in both languages |
+| `tests/fuzz.rs` | random programs (helper functions with early returns and recursion; heap arrays; nested `if`s; loops in every style, with `break`/`continue` to labelled outer loops; `++`/`--`; block-local variables hiding outer ones; variables, parameters and functions declared in every style: `let`, `auto`, `int x`, `let x: int`, `x: int`, `fn f(a: int) -> int`, `int f(int a)`), generated from a seed in both languages |
 | `tests/readme.rs` | every ```` ```c ```` example in `README.md` and `docs/*.md` is followed by a ```` ```bash ```` block with its output, and prints it in every configuration |
 | `tests/errors.rs` | every `tests/errors/<name>.sf` fails to compile with exactly the errors in `<name>.stderr` |
 | `tests/cli.rs` | the command line: every target × backend × linker combination that is installed, objects for every target, `--emit`, `-o`, `--run` exit codes, error messages, `--setup` |
 | `tests/masm32.rs` | MASM-specific checks of the generated 32-bit assembly |
-| unit tests | targets, pointer inference, argument parsing, SHA-256, setup targets and checksum refusal |
+| unit tests | targets, type inference (written types, `*_`, pointer differences), argument parsing, SHA-256, setup targets and checksum refusal |
 
 Every program runs with a 10-second timeout, and a crash or non-zero exit counts as a failure, so a
 broken compiler fails the tests instead of hanging them.

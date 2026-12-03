@@ -1,0 +1,27 @@
+// types that don't exist, can't be used there, or are written twice
+fn f(d: auto) {
+}
+
+fn g(x: void) {
+}
+
+fn h(y: float) {
+}
+
+fn main() {
+    char c = 1;
+    bool done = false;
+    let big: i64 = 1;
+    let w: integer = 2;
+    auto none;
+    auto *ap = &c;
+    let nothing: void;
+    int twice: int = 1;
+    let z = sizeof(_);
+    let m = z
+        * 2;
+}
+
+int one() -> int {
+    return 1;
+}

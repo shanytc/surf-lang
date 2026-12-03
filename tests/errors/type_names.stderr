@@ -1,0 +1,117 @@
+error: a parameter can't be `auto`
+ --> type_names.sf:2:9
+  |
+2 | fn f(d: auto) {
+  |         ^^^^ this type
+  |
+  = help: leave the type out (`fn f(x)`), or write `_`, to have it worked out
+
+error: a parameter can't be `void`
+ --> type_names.sf:5:9
+  |
+5 | fn g(x: void) {
+  |         ^^^^ this type
+  |
+  = help: `void` is for functions that return nothing; `*void` is a pointer to anything
+
+error: `float` parameters aren't supported yet
+ --> type_names.sf:8:9
+  |
+8 | fn h(y: float) {
+  |         ^^^^^ this type
+  |
+  = help: pass an `int` for now
+
+error: the type `char` isn't supported yet
+  --> type_names.sf:12:5
+   |
+12 |     char c = 1;
+   |     ^^^^ not supported yet
+   |
+   = help: use `int` for a character's number, or `string` for text
+
+error: the type `bool` isn't supported yet
+  --> type_names.sf:13:5
+   |
+13 |     bool done = false;
+   |     ^^^^ not supported yet
+   |
+   = help: use `int`: `true` is 1 and `false` is 0
+
+error: the type `i64` isn't supported yet
+  --> type_names.sf:14:14
+   |
+14 |     let big: i64 = 1;
+   |              ^^^ not supported yet
+   |
+   = help: ints are 32-bit: use `int` (or `i32`, `Integer`)
+
+error: unknown type `integer`
+  --> type_names.sf:15:12
+   |
+15 |     let w: integer = 2;
+   |            ^^^^^^^ not a type
+   |
+   = help: a type with a similar name exists: `Integer`
+
+error: `auto` needs an initial value: `none` has none
+  --> type_names.sf:16:5
+   |
+16 |     auto none;
+   |     ^^^^ takes its type from the initial value
+   |
+   = help: give it one (`auto none = 0;`), or write its type (`int none;`)
+
+error: `auto` can't be part of another type
+  --> type_names.sf:17:5
+   |
+17 |     auto *ap = &c;
+   |     ^^^^^^ a pointer to `auto`
+   |
+   = help: leave out the `*`: `auto` takes the type of the value, pointer or not
+
+error: a variable can't be `void`
+  --> type_names.sf:18:18
+   |
+18 |     let nothing: void;
+   |                  ^^^^ no values have this type
+   |
+   = help: `void` is for functions that return nothing; `*void` is a pointer to anything
+
+error: the type of `twice` is written twice
+  --> type_names.sf:19:16
+   |
+19 |     int twice: int = 1;
+   |     ---        ^^^ second type
+   |     |
+   |     first type
+   |
+   = help: write it once: `let twice: int` or `int twice`
+
+error: `_` has no size
+  --> type_names.sf:20:20
+   |
+20 |     let z = sizeof(_);
+   |                    ^ not a type with a size
+   |
+   = help: for example `sizeof(int)` or `sizeof(*int)`
+
+error: expected `;`, found `*`
+  --> type_names.sf:21:14
+   |
+21 |     let m = z
+   |              ^ add `;` here
+   |
+   = help: a line that starts with `*` starts a new statement; to multiply, end this line with the `*`
+
+error: the return type of `one` is written twice
+  --> type_names.sf:25:11
+   |
+25 | int one() -> int {
+   | ---       ^^ a second return type
+   | |
+   | first return type
+   |
+   = help: write it once: `fn one(...) -> type` or `type one(...)`
+
+error: could not compile `type_names.sf` due to 14 previous errors

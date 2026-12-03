@@ -5,7 +5,7 @@
 //! the low 32 bits and the result is sign-extended (`movsxd`), so values wrap exactly as on the
 //! 32-bit targets and every int in a 64-bit register is the sign extension of its 32-bit value.
 //! Pointers are full 64-bit. Which values are pointers, and what they point to, comes from
-//! `types::Types`: ints on the heap take 4 bytes, pointers 8.
+//! `frontend::types::Types`: ints on the heap take 4 bytes, pointers 8.
 //!
 //! Calls follow the target's ABI: Microsoft x64 on Windows (rcx, rdx, r8, r9, then the stack
 //! after a 32-byte shadow area), System V AMD64 on Linux and macOS (rdi, rsi, rdx, rcx, r8, r9,
@@ -16,10 +16,10 @@
 use crate::backend::common::{self, Functions, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::target::Os;
-use crate::backend::types::{Ty, Types};
+use crate::frontend::types::{Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const SYSV_ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 const WIN_ARGS: [&str; 4] = ["rcx", "rdx", "r8", "r9"];
@@ -53,21 +53,22 @@ impl Frame {
         let mut slots = HashMap::new();
         let mut spills = Vec::new();
         let mut size: u32 = 0;
-        for (i, (param, _)) in params.iter().enumerate() {
+        for (i, (param, ty)) in params.iter().enumerate() {
             let name = format!("{func_name}_{param}{VAR_NAME_EXTENSION}");
+            let kind = VarKind::of(ty, None);
             let slot = if os == Os::Windows {
-                let slot = Slot { offset: 16 + 8 * i as i32, kind: VarKind::Int };
+                let slot = Slot { offset: 16 + 8 * i as i32, kind };
                 if i < WIN_ARGS.len() {
                     spills.push((WIN_ARGS[i], slot));
                 }
                 slot
             } else if i < SYSV_ARGS.len() {
                 size += 8;
-                let slot = Slot { offset: -(size as i32), kind: VarKind::Int };
+                let slot = Slot { offset: -(size as i32), kind };
                 spills.push((SYSV_ARGS[i], slot));
                 slot
             } else {
-                Slot { offset: 16 + 8 * (i - SYSV_ARGS.len()) as i32, kind: VarKind::Int }
+                Slot { offset: 16 + 8 * (i - SYSV_ARGS.len()) as i32, kind }
             };
             slots.insert(name, slot);
         }
@@ -89,11 +90,10 @@ impl Frame {
 pub fn generate(
     nodes:     &[IRNode],
     functions: &Functions,
-    ptr_vars:  &HashSet<String>,
     dialect:   Dialect,
 ) -> (String, Vec<String>) {
     let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect.target);
-    let types = Types::infer(nodes, ptr_vars);
+    let types = Types::infer(nodes);
 
     let mut cg = CodeGen {
         d: dialect,
@@ -203,9 +203,11 @@ impl CodeGen<'_> {
         i as i32 as i64
     }
 
-    /// Bytes per element a pointer of type `t` steps over: 8 for pointers to pointers, else 4.
+    /// Bytes per element a pointer of type `t` steps over: 8 for pointers to pointers (and
+    /// floats), else 4.
     fn element_size(t: &Ty) -> i64 {
-        if t.pointee().is_ptr() { 8 } else { 4 }
+        let pointee = t.pointee();
+        if pointee.is_ptr() || pointee == Ty::Float { 8 } else { 4 }
     }
 
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
@@ -316,14 +318,21 @@ impl CodeGen<'_> {
         }
     }
 
-    /// Compute the address `*expr` refers to into rax; returns the type stored there.
+    /// Compute the address `*expr` refers to into rax; returns the type stored there. A base
+    /// whose type isn't known points to ints.
     fn address_of_deref(&mut self, expr: &Expr, frame: &Frame) -> Ty {
         match expr {
             Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                let base = self.types.of(left);
+                let (lt, rt) = (self.types.of(left), self.types.of(right));
                 self.operands(left, right, frame);
-                self.ptr_add(op, Self::element_size(&base));
-                base.pointee()
+                if *op == Token::Plus && rt.is_ptr() && !lt.is_ptr() {
+                    // index + pointer
+                    self.emit(&format!("imul r11, r11, {}", Self::element_size(&rt)));
+                    self.emit("add rax, r11");
+                    return rt.pointee();
+                }
+                self.ptr_add(op, Self::element_size(&lt));
+                lt.pointee()
             }
             _ => {
                 self.expr(expr, frame);
@@ -388,10 +397,10 @@ impl CodeGen<'_> {
             }
 
             // (re)initialise locals every time the `let` executes
-            IRNode::VarDecl(decls) => {
-                for (name, init) in decls {
-                    let slot = self.qword(&frame.slot(name).at());
-                    match init {
+            IRNode::VarDecl(locals) => {
+                for local in locals {
+                    let slot = self.qword(&frame.slot(&local.name).at());
+                    match &local.init {
                         None => self.emit(&format!("mov {slot}, 0")),
                         Some(Literal::Int(i)) => self.emit(&format!("mov {slot}, {}", Self::int(*i))),
                         Some(Literal::Float(f)) => {
@@ -475,7 +484,9 @@ impl CodeGen<'_> {
                     let slot = frame.slot(name);
                     let mem = self.qword(&slot.at());
                     self.emit(&format!("mov rax, {mem}"));
-                    match slot.kind {
+                    // as declared, or as a string if that's what it holds
+                    let kind = if slot.kind == VarKind::Int && self.types.var(name) == Ty::Str { VarKind::Str } else { slot.kind };
+                    match kind {
                         VarKind::Int => ("%d", ArgClass::Int),
                         VarKind::Float => ("%f", ArgClass::Float),
                         VarKind::Str => ("%s", ArgClass::Int),
@@ -483,7 +494,7 @@ impl CodeGen<'_> {
                 }
                 PrintArg::Expr(e) => {
                     self.expr(e, frame);
-                    ("%d", ArgClass::Int)
+                    (if self.types.of(e) == Ty::Str { "%s" } else { "%d" }, ArgClass::Int)
                 }
             };
             self.push("rax");
@@ -667,7 +678,8 @@ impl CodeGen<'_> {
                 let size = match t {
                     Type::Int => 4,
                     Type::Float => 8,
-                    Type::Void => 0,
+                    // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser
+                    Type::Void | Type::Infer | Type::Auto => 0,
                     Type::String | Type::Pointer(_) => self.d.target.pointer_size(),
                 };
                 self.emit(&format!("mov rax, {size}"));
@@ -688,9 +700,16 @@ impl CodeGen<'_> {
                 self.emit(&format!("imul r11, r11, {}", Self::element_size(&rt)));
                 self.emit("add rax, r11");
             }
-            // pointer ± pointer: plain 64-bit arithmetic
+            // pointer - pointer: the number of elements between them
+            Token::Minus if lt.is_ptr() && rt.is_ptr() => {
+                self.emit("sub r11, rax");
+                self.emit("mov rax, r11");
+                self.emit(&format!("sar rax, {}", Self::element_size(&lt).trailing_zeros()));
+                self.sign_extend();
+            }
+            // (the type checker rejects pointer + pointer and int - pointer)
             Token::Plus if lt.is_ptr() => self.emit("add rax, r11"),
-            Token::Minus if lt.is_ptr() || rt.is_ptr() => {
+            Token::Minus if rt.is_ptr() => {
                 self.emit("sub r11, rax");
                 self.emit("mov rax, r11");
             }

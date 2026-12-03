@@ -1,0 +1,25 @@
+// values that don't fit the type written for where they go
+fn make(n) -> int {
+    let p = malloc(n * 4);
+    return p;
+}
+
+fn first(p: *int) -> int {
+    return *p;
+}
+
+fn main() {
+    let x = 5;
+    let n: int = &x;
+    int *p = 5;
+    auto a = 1;
+    a = &x;
+    let pp: **int = &x;
+    first(x);
+    let q: *int = &x;
+    *q = q;
+    let s: string = 5;
+    let t: *int = s;
+    let f: float = x;
+    print(n + a + make(1));
+}

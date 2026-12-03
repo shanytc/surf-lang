@@ -1,0 +1,83 @@
+// Every way to declare a variable and a function. `let` takes its type from what's assigned to
+// it, `auto` from its initial value; the others write it (C, Rust and Python style).
+fn area(w: int, h: int) -> int {
+    return w * h;
+}
+
+int perimeter(int w, int h) {
+    return 2 * (w + h);
+}
+
+fn scale(int k, n: i32, m) -> i32 {
+    return k * n + m;
+}
+
+string plural(int n) {
+    return n == 1 ? "box" : "boxes";
+}
+
+void show(string label, int value) {
+    print("{}: {}\n", label, value);
+}
+
+auto twice(x) {
+    return x * 2;
+}
+
+fn main() {
+    let a = 3;
+    auto b = 4;
+    let auto c = 5;
+    int d = 6;
+    let int e = 7, e2 = 70;
+    let f: int = 8, f2: i32 = 80;
+    g: int = 9
+    h: i32 = -1;
+    let i: _ = 10;
+    print("{} {} {} {} {}\n", a, b, c, d, i);
+    print("{} {} {} {} {} {}\n", e, e2, f, f2, g, h);
+
+    show("area", area(a, b));
+    show("perimeter", perimeter(c, d));
+    show("scale", scale(e, f, g));
+    show("twice", twice(21));
+    print("{} {}\n", 1, plural(1));
+    print("{} {}\n", 2, plural(2));
+    str s = plural(3);
+    let t: string = "text";
+    string u;
+    u = s;
+    print("{} {} {}\n", s, t, u);
+
+    // declarations in loop headers
+    let int total = 0;
+    for (int k = 0; k < 3; k++) {
+        total += k;
+    }
+    for (auto k = 10; k > 7; k--) {
+        total += k;
+    }
+    for (let k: int = 0; k < 4; k += 1) {
+        total += k * 100;
+    }
+    print(total);
+
+    // a `let` variable can start as a number and later hold an address
+    let x = 0;
+    x = &d;
+    *x = 60;
+    print(d);
+
+    // Python style needs no `;`; a line that starts with `*` is a new statement
+    y: int = 3
+    py: *int = &y
+    *py += 1
+    print(y);
+
+    double half = 0.5;
+    float two = 2;
+    f64 zero;
+    print(half);
+    print(two);
+    print(zero);
+}

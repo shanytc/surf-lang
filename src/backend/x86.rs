@@ -6,9 +6,10 @@
 
 use crate::backend::common::{self, Functions, VarKind};
 use crate::backend::dialect::Dialect;
+use crate::frontend::types::{Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::{size_of_type, VAR_NAME_EXTENSION};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy)]
 struct Slot {
@@ -47,9 +48,9 @@ impl Frame {
         let mut slots = HashMap::new();
 
         // cdecl: caller pushes args right-to-left, so param i lives at ebp+8+4*i
-        for (idx, (param, _)) in params.iter().enumerate() {
+        for (idx, (param, ty)) in params.iter().enumerate() {
             let name = format!("{func_name}_{param}{VAR_NAME_EXTENSION}");
-            slots.insert(name, Slot { offset: 8 + 4 * idx as i32, kind: VarKind::Int });
+            slots.insert(name, Slot { offset: 8 + 4 * idx as i32, kind: VarKind::of(ty, None) });
         }
 
         // every `let` anywhere in the body gets its own slot below the saved ebx
@@ -74,16 +75,16 @@ impl Frame {
 pub fn generate(
     nodes:     &[IRNode],
     functions: &Functions,
-    ptr_vars:  &HashSet<String>,
     dialect:   Dialect,
 ) -> (String, Vec<String>) {
     let (externs, libraries) = common::externs_and_libraries(nodes, functions, dialect.target);
+    let types = Types::infer(nodes);
 
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
     let mut cg = CodeGen {
         d: dialect,
         functions,
-        ptr_vars,
+        types: &types,
         literals: Vec::new(),
         literal_ids: HashMap::new(),
         labels: 0,
@@ -108,7 +109,7 @@ pub fn generate(
 struct CodeGen<'a> {
     d: Dialect,
     functions: &'a Functions,
-    ptr_vars: &'a HashSet<String>,
+    types: &'a Types,
     /// `db` operands of each literal; literal `i` is labelled `lit{i}`
     literals: Vec<String>,
     literal_ids: HashMap<String, usize>,
@@ -210,9 +211,9 @@ impl CodeGen<'_> {
         self.out.push_str(&self.d.function_end(&symbol));
     }
 
-    /// `eax = ebx ± eax * 4`: pointer plus a scaled int index
-    fn ptr_add(&mut self, op: &Token) {
-        self.emit("imul eax, 4"); // index *= 4 (sizeof i32)
+    /// `eax = ebx ± eax * size`: a pointer plus an index scaled by the size of its elements
+    fn ptr_add(&mut self, op: &Token, size: i64) {
+        self.emit(&format!("imul eax, {size}"));
         match op {
             Token::Plus => self.emit("add eax, ebx"),
             Token::Minus => {
@@ -220,6 +221,20 @@ impl CodeGen<'_> {
                 self.emit("mov eax, ebx");
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// eax = the address `left ± right` (for `*(left ± right)` and `left[right]`): the pointer
+    /// plus the index scaled by its element size. A base whose type isn't known points to ints.
+    fn index_address(&mut self, left: &Expr, op: &Token, right: &Expr, frame: &Frame) {
+        let (lt, rt) = (self.types.of(left), self.types.of(right));
+        self.operands(left, right, frame); // ebx = left, eax = right
+        if *op == Token::Plus && rt.is_ptr() && !lt.is_ptr() {
+            // index + pointer
+            self.emit(&format!("imul ebx, {}", element_size(&rt)));
+            self.emit("add eax, ebx");
+        } else {
+            self.ptr_add(op, element_size(&lt));
         }
     }
 
@@ -367,11 +382,16 @@ impl CodeGen<'_> {
             }
 
             // (re)initialise locals every time the `let` executes
-            IRNode::VarDecl(decls) => {
-                for (name, init) in decls {
-                    let slot = frame.slot(name);
-                    match init {
-                        None => self.emit(&format!("mov {}, 0", d.dword(&slot.at(0)))),
+            IRNode::VarDecl(locals) => {
+                for local in locals {
+                    let slot = frame.slot(&local.name);
+                    match &local.init {
+                        None => {
+                            self.emit(&format!("mov {}, 0", d.dword(&slot.at(0))));
+                            if slot.kind == VarKind::Float {
+                                self.emit(&format!("mov {}, 0", d.dword(&slot.at(4)))); // 0.0
+                            }
+                        }
                         Some(Literal::Int(i)) => self.emit(&format!("mov {}, {i}", d.dword(&slot.at(0)))),
                         Some(Literal::Float(f)) => {
                             let bits = f.to_bits();
@@ -404,17 +424,11 @@ impl CodeGen<'_> {
                     Expr::Unary { op: Token::Star, expr: inner } => match &**inner {
                         // *(ptr ± idx): scaled address, no dereference
                         Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                            self.operands(left, right, frame);
-                            self.ptr_add(op);
+                            self.index_address(left, op, right, frame);
                         }
                         // *ptr: the pointer itself
                         _ => self.expr(inner, frame),
                     },
-                    // ptr ± idx (from `ptr[idx] = ...`)
-                    Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                        self.operands(left, right, frame);
-                        self.ptr_add(op);
-                    }
                     _ => self.expr(dst, frame),
                 }
 
@@ -484,7 +498,7 @@ impl CodeGen<'_> {
                 }
                 PrintArg::Variable(name) => {
                     let slot = frame.slot(name);
-                    match slot.kind {
+                    match self.print_kind(name, slot.kind) {
                         VarKind::Int => {
                             self.emit(&format!("push {}", d.dword(&slot.at(0))));
                             specs.push("%d");
@@ -509,7 +523,7 @@ impl CodeGen<'_> {
                 PrintArg::Expr(e) => {
                     self.expr(e, frame);
                     self.emit("push eax");
-                    specs.push("%d");
+                    specs.push(if self.types.of(e) == Ty::Str { "%s" } else { "%d" });
                     pushes += 1;
                     self.depth += 4;
                 }
@@ -527,6 +541,11 @@ impl CodeGen<'_> {
         self.emit(&format!("call {printf}"));
         self.emit(&format!("add esp, {}", pushes * 4 + pad));
         self.depth -= pushes * 4 + pad;
+    }
+
+    /// How variable `name` is printed: as declared, or as a string if that's what it holds.
+    fn print_kind(&self, name: &str, kind: VarKind) -> VarKind {
+        if kind == VarKind::Int && self.types.var(name) == Ty::Str { VarKind::Str } else { kind }
     }
 
     /// Evaluate `expr` into eax.
@@ -577,11 +596,14 @@ impl CodeGen<'_> {
             }
             Expr::Chain { operands, ops } => self.chain(operands, ops, frame),
             Expr::Binary { left, op, right } => {
+                let (lt, rt) = (self.types.of(left), self.types.of(right));
                 self.operands(left, right, frame); // ebx = left, eax = right
 
-                // pointer ± int: scale the int
-                if matches!(op, Token::Plus | Token::Minus) && is_pointer_like(left, self.ptr_vars) && !is_pointer_like(right, self.ptr_vars) {
-                    self.emit("imul eax, 4"); // sizeof(int)
+                // pointer ± int: scale the int by the size of what the pointer points to
+                if matches!(op, Token::Plus | Token::Minus) && lt.is_ptr() && !rt.is_ptr() {
+                    self.emit(&format!("imul eax, {}", element_size(&lt)));
+                } else if *op == Token::Plus && rt.is_ptr() && !lt.is_ptr() {
+                    self.emit(&format!("imul ebx, {}", element_size(&rt)));
                 }
 
                 match op {
@@ -589,6 +611,10 @@ impl CodeGen<'_> {
                     Token::Minus => {
                         self.emit("sub ebx, eax");
                         self.emit("mov eax, ebx");
+                        if lt.is_ptr() && rt.is_ptr() {
+                            // pointer - pointer: the number of elements between them
+                            self.emit(&format!("sar eax, {}", element_size(&lt).trailing_zeros()));
+                        }
                     }
                     Token::Star => self.emit("imul eax, ebx"),
                     Token::Slash | Token::Percent => {
@@ -627,8 +653,7 @@ impl CodeGen<'_> {
                 match &**expr {
                     // *(ptr ± idx)
                     Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                        self.operands(left, right, frame);
-                        self.ptr_add(op);
+                        self.index_address(left, op, right, frame);
                     }
                     _ => self.expr(expr, frame),
                 }
@@ -640,8 +665,7 @@ impl CodeGen<'_> {
                 // &*ptr and &*(ptr ± idx): the address itself
                 Expr::Unary { op: Token::Star, expr: inner } => match &**inner {
                     Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                        self.operands(left, right, frame);
-                        self.ptr_add(op);
+                        self.index_address(left, op, right, frame);
                     }
                     _ => self.expr(inner, frame),
                 },
@@ -655,18 +679,7 @@ impl CodeGen<'_> {
     }
 }
 
-fn is_pointer_like(expr: &Expr, ptr_vars: &HashSet<String>) -> bool {
-    match expr {
-        // a variable previously marked as a pointer
-        Expr::Variable(name) => ptr_vars.contains(name),
-        Expr::Ternary { then, otherwise, .. } => is_pointer_like(then, ptr_vars) || is_pointer_like(otherwise, ptr_vars),
-        // taking an address always yields a pointer
-        Expr::Unary { op: Token::Ampersand, .. } => true,
-        // pointer ± integer is still a pointer
-        Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-            is_pointer_like(left, ptr_vars) && !is_pointer_like(right, ptr_vars)
-        }
-        // everything else (including *ptr) is not a pointer
-        _ => false,
-    }
+/// Bytes per element of what a pointer of type `t` points to: 4 for ints and (32-bit) pointers.
+fn element_size(t: &Ty) -> i64 {
+    if t.pointee() == Ty::Float { 8 } else { 4 }
 }

@@ -1,0 +1,31 @@
+// read-only variables can't change, and need a value
+fn bump(const n: int) -> int {
+    n += 1;
+    return n;
+}
+
+int first(const int *p) {
+    return *p;
+}
+
+fn main() {
+    const a = 1;
+    a = 2;
+    let b = 3 as const;
+    b++;
+    enum c = 4;
+    let p = &c;
+    imut d;
+    mut const e = 5;
+    let mut f: const = 6;
+    const int *q = &a;
+    enum Color { Red }
+    let let g = 1;
+    let h: const = 1;
+    h += 1;
+    k: const = 7;
+    k = 8;
+    --c;
+    for (const i = 0; i < 3; i++) {
+    }
+}

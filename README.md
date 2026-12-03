@@ -6,6 +6,46 @@
   <img alt="Sulfur" src="https://github.com/user-attachments/assets/4e7cfd9d-b0b7-4d3e-b99e-743672514e03" />
 </p>
 
+Surf (Sulfur, `.sf` files) is a compiled language that mixes C, Rust and Python: C's pointers and
+control over memory, Rust's `let`, ranges and error messages, and Python's readability. Where the
+three spell something differently, Surf accepts every spelling, so you can write in the style you
+know and mix styles in one program. The compiler turns your program into assembly, then into a
+native program.
+
+```c
+int square(int n) {                   // C
+    return n * n;
+}
+
+fn main() {
+    const limit = 5;                  // read-only
+    for i in 1..=limit {              // Rust
+        if i % 2 == 1 and i > 1 {     // Python
+            print("{} squared is {}", i, square(i));
+        }
+    }
+}
+```
+
+```bash
+3 squared is 9
+5 squared is 25
+```
+
+What works today:
+
+- [Types](#types) written the way C, Rust or Python writes them, or worked out for you
+- [Loops](#loops) from C, Rust, Python and Go, with [ranges](#ranges), [labels, `loop` and `do`-`while`](#break-continue-loop-and-do-while)
+- [Operators](#conditions) from C, plus Python's `and`/`or`/`not` and chained comparisons (`0 < x < 10`)
+- [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
+- [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
+- Functions, recursion and stack-allocated locals
+- [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
+- Windows, Linux and macOS, 32- and 64-bit, with MASM, NASM or FASM
+
+Not there yet: `char` and byte-sized strings, arithmetic on floats (they can be stored and
+printed), structs, global variables and fixed-size arrays.
+
 # Using the compiler
 `sulfur-lang` compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
 
@@ -52,6 +92,26 @@ fn main() {
 
 ```bash
 Comment added above!
+```
+
+### Printing
+`print` takes Rust and Python's `{}` placeholders or C's `%d` and `%s`. It ends the line for you,
+unless the text already ends with `\n`.
+```c
+fn main() {
+    let lang = "Surf", version = 1;
+    print("Hello from {} {}", lang, version);    // Rust, Python
+    print("%s has %d types\n", lang, 4);         // C
+    print("no newline needed");
+    print(version + 1);                         // just a value
+}
+```
+
+```bash
+Hello from Surf 1
+Surf has 4 types
+no newline needed
+2
 ```
 
 ### Fib sequence
@@ -370,7 +430,131 @@ fn main() {
 30
 ```
 
-### Pointers (and arrays)
+### Types
+Every value has a type: `int`, `float`, `string`, or a pointer such as `*int`. Write types the way C,
+Rust or Python does, or leave them out and Sulfur works them out. The more you write, the stronger
+the type:
+
+| Declaration | The variable's type |
+|---|---|
+| `let x = 0;`, `dim x = 0` (Visual Basic) | worked out from everything assigned to it: it can start as `0` and later hold an address |
+| `auto x = 0;`, `let auto x = 0;` (C++) | the type of its initial value; later values must have it too |
+| `int x = 0;`, `let int x = 0;` (C), `let x: int = 0;` (Rust), `x: int = 0` (Python) | as written |
+
+Functions are written `fn area(w: int, h: int) -> int` (Rust) or `int area(int w, int h)` (C).
+Any parameter can leave its type out, and the styles can be mixed.
+```c
+fn area(w: int, h: int) -> int {      // Rust
+    return w * h;
+}
+
+int perimeter(int w, int h) {         // C
+    return 2 * (w + h);
+}
+
+string size(int n) {
+    return n > 10 ? "big" : "small";
+}
+
+fn main() {
+    let a = 3;                        // worked out: an int
+    auto b = 4;                       // C++
+    int c = 5;                        // C
+    let d: int = 6;                   // Rust
+    e: int = 7                        // Python
+    print("{} {}\n", area(a, b), perimeter(c, d));
+    print("{} is {}\n", e, size(e));
+    for (int i = 0; i < 2; i++) {
+        print(i);
+    }
+}
+```
+
+```bash
+12 22
+7 is small
+0
+1
+```
+
+The type names come from several languages:
+
+| Type | Also written | |
+|---|---|---|
+| `int` | `i32`, `Integer` | a 32-bit integer |
+| `float` | `f64`, `double`, `Double` | a 64-bit floating-point number (only constants for now) |
+| `string` | `str`, `String` | text |
+| `*int` | `int*` | a pointer to an `int`; `**int` (or `int**`) points to a `*int`, and so on |
+| `*void` | `void*` | a pointer to anything; give it a type before reading through it |
+| `void` | | what a function without a return type returns |
+| `_` | | worked out by Sulfur: `let p: *_ = malloc(8);` is a pointer to something |
+
+As in C, each `*` in a C-style declaration belongs to the name after it: `int *p, n;` declares a
+pointer `p` and an int `n`.
+
+Values must fit the types written for them, and the compiler says so the way Rust does:
+```text
+error: mismatched types
+ --> types.sf:3:18
+  |
+3 |     let n: int = &x;
+  |            ---   ^^ expected `int`, found `*int`
+  |            |
+  |            `n` is declared as `int` here
+  |
+  = help: remove the `&` to use the value itself
+```
+
+### Read-only variables, `mut` and `dim`
+Variables can change unless they're declared read-only, which every language's way does:
+
+| Read-only | Style |
+|---|---|
+| `const x = 5;`, `const x: int = 5;`, `const int x = 5;` | C, C++, JavaScript, Rust |
+| `let const x = 5;`, `let x: const = 5;`, `let x: const int = 5;`, `x: const = 5` | |
+| `let x = 5 as const;` | TypeScript |
+| `enum x = 5;` | D |
+| `imut x = 5;` | |
+
+A read-only variable needs a value, which can be computed while the program runs
+(`const limit = n * 2;`). It can't be assigned, and its address can't be taken, since a pointer
+could change it. A read-only pointer can't move, but what it points to can still change.
+
+`mut x = 5;` and `let mut x = 5;` (Rust) say that `x` can change, as any other variable can.
+`dim x = 5` and `dim x as Integer = 5` declare variables the Visual Basic way, without a `;`.
+Parameters can be read-only too: `fn area(const w: int, const int h)`.
+```c
+fn main() {
+    const limit = 3;
+    mut total = 0;
+    dim step as Integer = 2
+    for (let i = 0; i < limit; i++) {
+        total += step;
+    }
+    print("{} {}\n", limit, total);
+}
+```
+
+```bash
+3 6
+```
+
+```text
+error: can't assign to `limit`: it's read-only
+ --> loop.sf:6:9
+  |
+2 |     const limit = 3;
+  |     ----- `limit` is read-only because of this `const`
+...
+6 |         limit = 10;
+  |         ^^^^^^^ assigned here
+  |
+  = help: to change `limit`, declare it as a variable: `let limit = ...;` (or `mut limit = ...;`)
+```
+
+## Pointers
+### Pointers and arrays
+`malloc` hands back memory, and `a[i]` is the same as `*(a + i)`.
 ```c
 fn main() {
     let a, idx = 0;
@@ -402,8 +586,8 @@ fn main() {
 8
 9
 ```
-## Pointers
-### 1. Basic “pointer out, dereference in 
+
+### Taking an address and writing through it
 ```c
 fn main() {
     let x, p;
@@ -439,7 +623,7 @@ value = 11
 
 ### Function that returns a pointer
 ```c
-fn make_array(n) -> int {     // returns a raw int (pointer value)
+fn make_array(n) -> *int {    // returns a pointer to ints
     let p;
     p = malloc(n * 4);        // n × i32
     return p;                 // implicit & not needed
@@ -447,7 +631,7 @@ fn make_array(n) -> int {     // returns a raw int (pointer value)
 
 fn main() {
     let nums;
-    nums = make_array(3);     // pointer comes back in EAX
+    nums = make_array(3);     // the pointer comes back in a register
     nums[0] = 5;
     nums[1] = 8;
     nums[2] = 13;
@@ -457,6 +641,38 @@ fn main() {
 
 ```bash
 Value is: 8
+```
+
+### Pointers with types
+A pointer steps over whole elements: `p + 1` is the next `int`, and `q - p` counts the elements
+between two pointers.
+```c
+int* squares(int n) {                 // returns a pointer to n ints
+    int* p = malloc(n * sizeof(int));
+    for i in 0..n {
+        p[i] = i * i;
+    }
+    return p;
+}
+
+fn swap(a: *int, b: *int) {
+    let t = *a;
+    *a = *b;
+    *b = t;
+}
+
+fn main() {
+    let sq: *int = squares(5);
+    let last: *int = sq + 4;
+    print("{} {}\n", *last, last - sq);
+    swap(sq, last);
+    print("{} {}\n", sq[0], sq[4]);
+}
+```
+
+```bash
+16 4
+16 0
 ```
 
 ### Pointer-to-pointer (**)
@@ -527,7 +743,7 @@ fn main() {
 
     while (i < 4) {
         print("{}", *ptr);   // dereference
-        ptr = ptr + 1;       // advance by 1 (scaled later by backend)
+        ptr = ptr + 1;       // the next int, 4 bytes further
         i = i + 1;
     }
 }
@@ -631,7 +847,9 @@ after flip: -1
 sum = 98
 ```
 
-## Sizeof()
+### sizeof
+`sizeof(T)` is the size of a type in bytes: 4 for an `int`, 8 for a `float`, and 8 for a pointer
+on 64-bit targets (4 on 32-bit).
 ```c
 fn main() {
     let a;

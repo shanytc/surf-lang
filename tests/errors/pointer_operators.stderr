@@ -1,0 +1,89 @@
+error: can't dereference a value of type `int`
+ --> pointer_operators.sf:7:12
+  |
+6 |     let k: int = 3;
+  |            --- `k` is declared as `int` here
+7 |     print(*k);
+  |            ^ not a pointer
+
+error: can't index a value of type `int`
+ --> pointer_operators.sf:8:11
+  |
+6 |     let k: int = 3;
+  |            --- `k` is declared as `int` here
+...
+8 |     print(k[0]);
+  |           ^ not a pointer
+
+error: can't dereference a `*void`
+  --> pointer_operators.sf:10:12
+   |
+ 9 |     void *v = malloc(4);
+   |     ------ `v` is declared as `*void` here
+10 |     print(*v);
+   |            ^ points to something of unknown type
+   |
+   = help: give the pointer the type of what it points to, such as `*int`
+
+error: can't add two pointers
+  --> pointer_operators.sf:13:11
+   |
+13 |     print(p + p);
+   |           ^   ^ `*int`
+   |           |
+   |           `*int`
+   |
+   = help: subtracting one from the other (`q - p`) counts the elements between them
+
+error: can't subtract a pointer from a number
+  --> pointer_operators.sf:14:15
+   |
+14 |     print(1 - p);
+   |               ^ `*int`
+   |
+   = help: a number can be subtracted from a pointer (`p - 1`), not the other way around
+
+error: `*` doesn't work on pointers
+  --> pointer_operators.sf:15:11
+   |
+15 |     print(p * 2);
+   |           ^ this is `*int`
+   |
+   = note: pointers can be compared, and moved by adding or subtracting a number
+
+error: can't subtract pointers to different types
+  --> pointer_operators.sf:16:11
+   |
+16 |     print(pp - p);
+   |           ^^   ^ `*int`
+   |           |
+   |           `**int`
+
+error: can't add two pointers
+  --> pointer_operators.sf:17:5
+   |
+17 |     p += p;
+   |     ^    ^ `*int`
+   |     |
+   |     `*int`
+   |
+   = help: subtracting one from the other (`q - p`) counts the elements between them
+
+error: `nothing` doesn't return a value
+  --> pointer_operators.sf:18:13
+   |
+ 2 | fn nothing() {
+   |    ------- `nothing` has no return type
+...
+18 |     let r = nothing();
+   |             ^^^^^^^^^ used as a value here
+   |
+   = help: to return a value, declare its type: `fn nothing(...) -> int`
+
+error: floating-point arithmetic isn't supported yet
+  --> pointer_operators.sf:20:11
+   |
+20 |     print(half + 1);
+   |           ^^^^ a float can't be used here yet
+
+error: could not compile `pointer_operators.sf` due to 10 previous errors

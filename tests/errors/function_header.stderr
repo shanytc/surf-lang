@@ -12,6 +12,6 @@ error: unknown type `integer`
 1 | fn add(a, a) -> integer {
   |                 ^^^^^^^ not a type
   |
-  = help: the types are `int`, `float`, `string` and `void`
+  = help: a type with a similar name exists: `Integer`
 
 error: could not compile `function_header.sf` due to 2 previous errors

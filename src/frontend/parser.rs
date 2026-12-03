@@ -5,9 +5,13 @@
 //!
 //! Loops are written the way C, Go, Rust or Python write them (`for (;;)`, `for x > 0 {}`,
 //! `for i in 0..n`, `for i in range(n)`, `loop`, `do ... while`, ...); they all become one IR
-//! [`IRNode::Loop`].
+//! [`IRNode::Loop`]. So are declarations (`let x`, `let x: int`, `int x`, `auto x`, `x: int`,
+//! `dim x as Integer`; read-only with `const`, `imut`, `enum` or `as const`) and functions
+//! (`fn add(a: int, b: int) -> int`, `int add(int a, int b)`).
+//!
+//! Types are checked once the whole program is read (see `typecheck`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 
 use crate::diagnostics::{Diagnostic, Span};
 use crate::shared::VAR_NAME_EXTENSION;
@@ -15,7 +19,8 @@ use super::{
     token::Token,
     lexer::Lexer,
     ast::{Expr, PrintArg, Literal, Type},
-    ir::IRNode,
+    ir::{IRNode, Local},
+    typecheck::{self, Check, Declared, FuncInfo, VarInfo},
 };
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -23,11 +28,44 @@ type PResult<T> = Result<T, Diagnostic>;
 /// Reserved words; they can't name variables or functions.
 const KEYWORDS: &[&str] = &[
     "fn", "let", "if", "else", "while", "for", "in", "loop", "do", "break", "continue", "return", "print", "true", "false",
-    "True", "False", "and", "or", "not",
+    "True", "False", "and", "or", "not", "const", "mut", "imut", "enum", "dim", "Dim",
 ];
 
+/// The keywords that start a declaration (see `parse_declaration`).
+const DECLARATION_KEYWORDS: &[&str] = &["let", "const", "imut", "enum", "mut", "dim", "Dim"];
+
+/// The type names, from C (`int`, `double`), Rust (`i32`, `f64`) and Python (`str`), plus
+/// `auto` (C++) and `_` (Rust), whose types are worked out.
+fn type_named(name: &str) -> Option<Type> {
+    Some(match name {
+        "int" | "i32" | "Integer" => Type::Int,
+        "float" | "f64" | "double" | "Double" => Type::Float,
+        "string" | "str" | "String" => Type::String,
+        "void" => Type::Void,
+        "auto" => Type::Auto,
+        "_" => Type::Infer,
+        _ => return None,
+    })
+}
+
+/// Types other languages have that Sulfur doesn't (yet): what to use instead.
+fn missing_type(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "char" | "u8" | "i8" | "Char" | "Byte" | "SByte" => "use `int` for a character's number, or `string` for text",
+        "bool" | "Boolean" => "use `int`: `true` is 1 and `false` is 0",
+        "long" | "short" | "unsigned" | "signed" | "i16" | "i64" | "i128" | "u16" | "u32" | "u64" | "usize" | "isize" | "size_t" | "Long"
+        | "Short" | "UInteger" | "ULong" | "UShort" => "ints are 32-bit: use `int` (or `i32`, `Integer`)",
+        "f32" | "Single" => "floats are 64-bit: use `float` (or `f64`, `double`, `Double`)",
+        _ => return None,
+    })
+}
+
+const TYPES_HELP: &str = "the types are `int`, `float`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
+
 /// Where statements start: after an error the parser skips ahead to one of these.
-const STATEMENT_STARTS: &[&str] = &["fn", "let", "if", "while", "for", "loop", "do", "break", "continue", "return", "print"];
+const STATEMENT_STARTS: &[&str] = &[
+    "fn", "let", "if", "while", "for", "loop", "do", "break", "continue", "return", "print", "const", "mut", "imut", "enum", "dim", "Dim",
+];
 
 /// A call, kept until every function is known so its argument count can be checked.
 #[derive(Debug, Clone)]
@@ -35,6 +73,8 @@ struct CallSite {
     name: String,
     args: usize,
     span: Span,
+    /// its result is used (it's not a statement of its own)
+    used: bool,
 }
 
 /// A variable in scope: its IR name and where it was declared.
@@ -97,18 +137,45 @@ enum Iterable {
     StepBy(Box<Iterable>, Expr, Span),
 }
 
+/// What a declaration says about whether its variables can change.
+#[derive(Debug, Clone, Default)]
+struct Mutability {
+    /// read-only (`const`, `imut`, `enum`, `: const`, `as const`): where that's written, and how
+    readonly: Option<(Span, String)>,
+    /// `mut`: can change (as every variable can by default)
+    mutable: Option<Span>,
+}
+
+impl Mutability {
+    /// The error for `mut` together with read-only, if both are given.
+    fn conflict(&self) -> Option<Diagnostic> {
+        let ((readonly, word), mutable) = (self.readonly.as_ref()?, self.mutable?);
+        Some(
+            Diagnostic::error(format!("a variable can't be both `mut` and `{word}`"))
+                .label(mutable, "can change")
+                .label(*readonly, "read-only")
+                .help("variables can change unless they're declared read-only; `mut` just says so"),
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Parser {
     lexer: Lexer,
     cur_token: Token,
     cur_span: Span,
-    /// one token of lookahead (see `peek`)
-    peeked: Option<(Token, Span)>,
+    /// tokens read ahead (see `peek_nth`)
+    peeked: VecDeque<(Token, Span)>,
     /// where the previous token ended (a missing `;` goes there)
     prev_end: usize,
     pub functions: HashMap<String, (Vec<(String, Type)>, Type)>, // function name -> (params, return type)
     /// where each function's name is written in its definition
     function_spans: HashMap<String, Span>,
+    function_info: HashMap<String, FuncInfo>,
+    /// every variable (by IR name): its name as written and how its type is given
+    vars: HashMap<String, VarInfo>,
+    /// type checks, run once the whole program is read
+    checks: Vec<Check>,
     current_func: Option<String>, // the current function being parsed
     /// the return type of the current function
     return_type: Type,
@@ -128,12 +195,13 @@ pub struct Parser {
     loops: Vec<Option<String>>,
     /// set while a `for` header's `let` is parsed
     in_for_header: bool,
+    /// how many brackets (`(`, `[`) the current expression is inside
+    nesting: usize,
     /// uses of names that weren't declared (yet): (function, name, where), checked at the end
     undeclared: Vec<(String, String, Span)>,
     calls: Vec<CallSite>,
     /// float literals in the current statement: floats only work as `let` constants so far
     floats: Vec<Span>,
-    pub ptr_vars: HashSet<String>,
     errors: Vec<Diagnostic>,
     /// an unclosed `{` was reported; the blocks around it shouldn't report it again
     unclosed_reported: bool,
@@ -149,10 +217,13 @@ impl Parser {
             lexer,
             cur_token,
             cur_span,
-            peeked: None,
+            peeked: VecDeque::new(),
             prev_end: 0,
             functions: HashMap::new(),
             function_spans: HashMap::new(),
+            function_info: HashMap::new(),
+            vars: HashMap::new(),
+            checks: Vec::new(),
             current_func: None,
             return_type: Type::Void,
             scopes: Vec::new(),
@@ -163,10 +234,10 @@ impl Parser {
             loop_vars: HashMap::new(),
             loops: Vec::new(),
             in_for_header: false,
+            nesting: 0,
             undeclared: Vec::new(),
             calls: Vec::new(),
             floats: Vec::new(),
-            ptr_vars: HashSet::new(),
             errors: Vec::new(),
             unclosed_reported: false,
             misaligned: None,
@@ -177,7 +248,13 @@ impl Parser {
     pub fn parse_program(&mut self) -> Result<Vec<IRNode>, Vec<Diagnostic>> {
         let mut nodes = Vec::new();
         while self.cur_token != Token::EOF {
-            let function = if self.at_keyword("fn") { self.parse_function() } else { Err(self.top_level_error()) };
+            let function = if self.at_keyword("fn") {
+                self.parse_function()
+            } else if self.at_c_function() {
+                self.parse_c_function()
+            } else {
+                Err(self.top_level_error())
+            };
             if let Some(func) = self.current_func.take() {
                 let decls = std::mem::take(&mut self.decls);
                 self.func_decls.entry(func).or_default().extend(decls);
@@ -192,6 +269,8 @@ impl Parser {
         }
         self.check_undeclared();
         self.check_calls();
+        let type_errors = typecheck::check(&nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &self.lexer.input);
+        self.errors.extend(type_errors);
 
         let mut errors = std::mem::take(&mut self.lexer.errors);
         errors.append(&mut self.errors);
@@ -203,17 +282,43 @@ impl Parser {
 
     fn advance(&mut self) {
         self.prev_end = self.cur_span.end;
-        let (token, span) = self.peeked.take().unwrap_or_else(|| self.lexer.next_token());
+        let (token, span) = self.peeked.pop_front().unwrap_or_else(|| self.lexer.next_token());
         self.cur_token = token;
         self.cur_span = span;
     }
 
+    /// Parse something inside brackets.
+    fn nested<T>(&mut self, parse: fn(&mut Self) -> PResult<T>) -> PResult<T> {
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        result
+    }
+
+    /// Whether a line break comes right before the current token.
+    fn on_new_line(&self) -> bool {
+        self.lexer.input.get(self.prev_end..self.cur_span.start).is_some_and(|gap| gap.contains(&'\n'))
+    }
+
+    /// A `*` at the start of a line, outside brackets, starts the next statement (`*p = 1`) rather
+    /// than multiplying: statements other than `let` and `return` can leave out their `;`
+    /// (`x: int = 5` in Python style).
+    fn star_starts_statement(&self) -> bool {
+        self.cur_token == Token::Star && self.nesting == 0 && self.on_new_line()
+    }
+
     /// The token after the current one.
     fn peek(&mut self) -> &Token {
-        if self.peeked.is_none() {
-            self.peeked = Some(self.lexer.next_token());
+        self.peek_nth(0)
+    }
+
+    /// The token `n + 1` places after the current one.
+    fn peek_nth(&mut self, n: usize) -> &Token {
+        while self.peeked.len() <= n {
+            let next = self.lexer.next_token();
+            self.peeked.push_back(next);
         }
-        &self.peeked.as_ref().unwrap().0
+        &self.peeked[n].0
     }
 
     fn at_keyword(&self, keyword: &str) -> bool {
@@ -256,6 +361,9 @@ impl Parser {
         }
         let here = if expected == "`;`" { "add `;` here".to_string() } else { format!("expected {expected}") };
         let error = Diagnostic::error(format!("expected {expected}, found {}", self.cur_token.describe())).label(Span::at(self.prev_end), here);
+        if self.star_starts_statement() {
+            return error.help("a line that starts with `*` starts a new statement; to multiply, end this line with the `*`");
+        }
         if self.at_keyword("if") {
             // Python's `a if cond else b`
             return error.help("for a value that depends on a condition, use `cond ? a : b`");
@@ -322,6 +430,9 @@ impl Parser {
     fn skip_to_next_function(&mut self) {
         let mut depth = 0usize;
         loop {
+            if depth == 0 && self.at_c_function() {
+                return;
+            }
             match &self.cur_token {
                 Token::EOF => return,
                 Token::Identifier(id) if id == "fn" && depth == 0 => return,
@@ -512,24 +623,21 @@ impl Parser {
         }
     }
 
-    fn mark_pointer(&mut self, name: &str) {
-        self.ptr_vars.insert(name.to_string());
-    }
-
-    fn maybe_mark_pointer(&mut self, lhs: &str, rhs: &Expr) {
-        match rhs {
-            Expr::Call { name, .. } if name == "malloc" => self.mark_pointer(lhs),
-            Expr::Unary { op: Token::Ampersand, .. }    => self.mark_pointer(lhs),
-            Expr::Variable(src) if self.ptr_vars.contains(src) => self.mark_pointer(lhs),
-            _ => {}
-        }
-    }
-
     /// Calls to Sulfur functions must pass as many arguments as the function has parameters.
     /// (Other names are C library functions, which aren't checked.)
     fn check_calls(&mut self) {
         for call in std::mem::take(&mut self.calls) {
-            let Some((params, _)) = self.functions.get(&call.name) else { continue };
+            let Some((params, returns)) = self.functions.get(&call.name) else { continue };
+            if call.used && *returns == Type::Void {
+                let name = &call.name;
+                self.errors.push(
+                    Diagnostic::error(format!("`{name}` doesn't return a value"))
+                        .label(call.span, "used as a value here")
+                        .secondary(self.function_spans[name], format!("`{name}` has no return type"))
+                        .help(format!("to return a value, declare its type: `fn {name}(...) -> int`")),
+                );
+                continue;
+            }
             if params.len() != call.args {
                 let expected = count(params.len(), "argument");
                 let error = Diagnostic::error(format!(
@@ -547,9 +655,36 @@ impl Parser {
 
     // ---------------------------------------------------------------- functions and blocks
 
+    /// `fn add(a: int, b: int) -> int { ... }` (Rust); the parameters' and result's types can be
+    /// left out.
     fn parse_function(&mut self) -> PResult<IRNode> {
         self.advance(); // `fn`
         let (name, name_span) = self.identifier("a function name after `fn`")?;
+        self.function_rest(name, name_span, None)
+    }
+
+    /// `int add(int a, int b) { ... }` (C).
+    fn parse_c_function(&mut self) -> PResult<IRNode> {
+        let (returns, span) = self.parse_type()?;
+        let (name, name_span) = self.identifier("a function name")?;
+        self.function_rest(name, name_span, Some((returns, span)))
+    }
+
+    /// Whether a C-style function starts here: a type, a name and `(` (`int add(`, `int* make(`).
+    fn at_c_function(&mut self) -> bool {
+        if !matches!(&self.cur_token, Token::Identifier(word) if word != "_" && (type_named(word).is_some() || missing_type(word).is_some())) {
+            return false;
+        }
+        let mut n = 0;
+        while *self.peek_nth(n) == Token::Star {
+            n += 1;
+        }
+        matches!(self.peek_nth(n), Token::Identifier(name) if !KEYWORDS.contains(&name.as_str())) && *self.peek_nth(n + 1) == Token::LParen
+    }
+
+    /// A function after its name: parameters, return type (unless C style gave it before the
+    /// name) and body.
+    fn function_rest(&mut self, name: String, name_span: Span, c_returns: Option<(Type, Span)>) -> PResult<IRNode> {
         let first = self.function_spans.get(&name).copied();
         if let Some(first) = first {
             self.report(
@@ -566,20 +701,16 @@ impl Parser {
         self.unclosed_reported = false;
         self.misaligned = None;
 
-        let open = self.expect(Token::LParen, &format!("`(` after `fn {name}`"))?;
+        let open = self.expect(Token::LParen, &format!("`(` after `{name}`"))?;
         let mut params: Vec<(String, Type)> = Vec::new();
         let mut param_spans: Vec<Span> = Vec::new();
+        let mut param_vars = Vec::new();
+        if self.at_keyword("void") && *self.peek() == Token::RParen {
+            self.advance(); // C's `(void)`: no parameters
+        }
         if self.cur_token != Token::RParen {
             loop {
-                // `*p` is a pointer, `**pp` a pointer to a pointer; `&` is accepted and ignored
-                let mut ty = Type::Int;
-                while matches!(self.cur_token, Token::Star | Token::Ampersand) {
-                    if self.cur_token == Token::Star {
-                        ty = Type::Pointer(Box::new(ty));
-                    }
-                    self.advance();
-                }
-                let (param, span) = self.identifier("a parameter name")?;
+                let (param, span, ty, ty_span, how) = self.parameter()?;
                 if let Some(i) = params.iter().position(|(p, _)| *p == param) {
                     self.report(
                         Diagnostic::error(format!("`{name}` has two parameters named `{param}`"))
@@ -587,7 +718,13 @@ impl Parser {
                             .secondary(param_spans[i], "first used here"),
                     );
                 } else {
-                    self.declare(&param, span);
+                    let var = self.declare(&param, span);
+                    let declared = match ty_span {
+                        Some(at) => Declared::Type(ty.clone(), at),
+                        None => Declared::No,
+                    };
+                    self.vars.insert(var.clone(), VarInfo { source: param.clone(), declared, readonly: how.readonly });
+                    param_vars.push(var);
                 }
                 params.push((param, ty));
                 param_spans.push(span);
@@ -600,31 +737,31 @@ impl Parser {
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
 
-        let return_type = if self.cur_token == Token::Arrow {
-            self.advance();
-            let ty = match &self.cur_token {
-                Token::Identifier(t) => match t.as_str() {
-                    "int" => Type::Int,
-                    "float" => Type::Float,
-                    "string" => Type::String,
-                    "void" => Type::Void,
-                    other => {
-                        return Err(Diagnostic::error(format!("unknown type `{other}`"))
-                            .label(self.cur_span, "not a type")
-                            .help("the types are `int`, `float`, `string` and `void`"));
-                    }
-                },
-                _ => return Err(self.unexpected("a return type after `->`").help("for example `fn add(a, b) -> int { ... }`")),
-            };
-            self.advance();
-            ty
-        } else {
-            Type::Void
+        let (return_type, returns_span) = match c_returns {
+            Some((_, span)) if self.cur_token == Token::Arrow => {
+                return Err(Diagnostic::error(format!("the return type of `{name}` is written twice"))
+                    .label(self.cur_span, "a second return type")
+                    .secondary(span, "first return type")
+                    .help(format!("write it once: `fn {name}(...) -> type` or `type {name}(...)`")));
+            }
+            Some((ty, span)) => (ty, Some(span)),
+            None if self.cur_token == Token::Arrow => {
+                self.advance();
+                if !self.maybe_type() {
+                    return Err(self.unexpected("a return type after `->`").help("for example `fn add(a: int, b: int) -> int { ... }`"));
+                }
+                let (ty, span) = self.parse_type()?;
+                (ty, Some(span))
+            }
+            None => (Type::Void, None),
         };
+        // `auto f()` (C++): worked out from the `return`s, like `-> _`
+        let return_type = if return_type == Type::Auto { Type::Infer } else { return_type };
 
         if first.is_none() {
             self.functions.insert(name.clone(), (params.clone(), return_type.clone()));
             self.function_spans.insert(name.clone(), name_span);
+            self.function_info.insert(name.clone(), FuncInfo { params: param_vars, returns_span });
         }
         self.return_type = return_type.clone();
 
@@ -637,6 +774,142 @@ impl Parser {
         let body = self.parse_block_in_scope(open)?;
         self.pop_scope(self.prev_end);
         Ok(IRNode::Function { name, params, return_type, body })
+    }
+
+    /// One parameter: `x`, `x: int` (Rust), `x as Integer` (Visual Basic), `int x` or `int *p`
+    /// (C), or `*p` (a pointer to something worked out), maybe after `mut`, `const` or `imut`.
+    /// Returns its name and where, its type ([`Type::Infer`] if none), where that's written, and
+    /// whether it's read-only.
+    fn parameter(&mut self) -> PResult<(String, Span, Type, Option<Span>, Mutability)> {
+        let mut how = Mutability::default();
+        loop {
+            match &self.cur_token {
+                Token::Identifier(word) if word == "const" || word == "imut" => how.readonly = Some((self.cur_span, word.clone())),
+                Token::Identifier(word) if word == "mut" => how.mutable = Some(self.cur_span),
+                _ => break,
+            }
+            self.advance();
+        }
+        if let Some(error) = how.conflict() {
+            return Err(error);
+        }
+        let start = self.cur_span.start;
+        let c_style = self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star);
+        let mut ty = if c_style { self.base_type()?.0 } else { Type::Infer };
+        // `*p`, `**pp`; `&` is accepted and ignored
+        let stars_start = self.cur_span.start;
+        while matches!(self.cur_token, Token::Star | Token::Ampersand) {
+            if self.cur_token == Token::Star {
+                ty = Type::Pointer(Box::new(ty));
+            }
+            self.advance();
+        }
+        let mut ty_span = if c_style {
+            Some(Span::new(start, self.prev_end))
+        } else if ty != Type::Infer {
+            Some(Span::new(stars_start, self.prev_end))
+        } else {
+            None
+        };
+        if c_style && matches!(ty, Type::Pointer(_)) && matches!(&how.readonly, Some((_, word)) if word == "const") {
+            // C's `const int *p` makes what `p` points to read-only, not `p`
+            return Err(Diagnostic::error("pointers to read-only values aren't supported yet")
+                .label(Span::new(start, self.prev_end), "in C, this `const` makes what the pointer points to read-only")
+                .help("to make the parameter itself read-only, write `const p: *int`"));
+        }
+        let (name, span) = self.identifier("a parameter name")?;
+        if self.cur_token == Token::Colon || self.at_as() {
+            self.advance();
+            let (written, at) = self.parse_type()?;
+            if let Some(first) = ty_span {
+                return Err(Diagnostic::error(format!("the type of `{name}` is written twice"))
+                    .label(at, "second type")
+                    .secondary(first, "first type")
+                    .help(format!("write it once: `{name}: {}` or `{} {name}`", written.name(), written.name())));
+            }
+            ty = written;
+            ty_span = Some(at);
+        }
+        if let Some(at) = ty_span {
+            let problem = match &ty {
+                Type::Auto => Some(("a parameter can't be `auto`", "leave the type out (`fn f(x)`), or write `_`, to have it worked out")),
+                Type::Void => Some(("a parameter can't be `void`", "`void` is for functions that return nothing; `*void` is a pointer to anything")),
+                Type::Float => Some(("`float` parameters aren't supported yet", "pass an `int` for now")),
+                _ => None,
+            };
+            if let Some((message, help)) = problem {
+                return Err(Diagnostic::error(message).label(at, "this type").help(help));
+            }
+        }
+        Ok((name, span, ty, ty_span, how))
+    }
+
+    // ---------------------------------------------------------------- types
+
+    /// Whether the current token is a type name (`int`, `auto`, `char`, ...), not counting `_`.
+    fn at_type_name(&self) -> bool {
+        matches!(&self.cur_token, Token::Identifier(word) if word != "_" && (type_named(word).is_some() || missing_type(word).is_some()))
+    }
+
+    /// Whether a type starts here: a type name, `_` or `*`.
+    fn at_type_start(&self) -> bool {
+        self.at_type_name() || self.at_keyword("_") || self.cur_token == Token::Star
+    }
+
+    /// Where a type is expected: whether this could be one (any name that isn't a keyword, or
+    /// `*`), so that an unknown name is reported as an unknown type.
+    fn maybe_type(&self) -> bool {
+        self.cur_token == Token::Star || matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()))
+    }
+
+    /// A type: a name with `*`s before it (Rust, Go: `*int`, `**int`) or after it (C: `int*`),
+    /// each making a pointer.
+    fn parse_type(&mut self) -> PResult<(Type, Span)> {
+        let start = self.cur_span.start;
+        let mut stars = 0;
+        while self.cur_token == Token::Star {
+            stars += 1;
+            self.advance();
+        }
+        let (base, _) = self.base_type()?;
+        while self.cur_token == Token::Star {
+            stars += 1;
+            self.advance();
+        }
+        let span = Span::new(start, self.prev_end);
+        if base == Type::Auto && stars > 0 {
+            return Err(Diagnostic::error("`auto` can't be part of another type")
+                .label(span, "a pointer to `auto`")
+                .help("write `_` for a type to be worked out: `*_`"));
+        }
+        let ty = (0..stars).fold(base, |ty, _| Type::Pointer(Box::new(ty)));
+        Ok((ty, span))
+    }
+
+    /// A type name: `int`, `i32`, `float`, `f64`, `double`, `string`, `str`, `void`, `auto`, `_`.
+    fn base_type(&mut self) -> PResult<(Type, Span)> {
+        let span = self.cur_span;
+        let Token::Identifier(name) = &self.cur_token else {
+            return Err(self.unexpected("a type").help(TYPES_HELP));
+        };
+        if KEYWORDS.contains(&name.as_str()) {
+            return Err(self.unexpected("a type").help(TYPES_HELP));
+        }
+        let name = name.clone();
+        self.advance();
+        if let Some(ty) = type_named(&name) {
+            return Ok((ty, span));
+        }
+        if let Some(help) = missing_type(&name) {
+            return Err(Diagnostic::error(format!("the type `{name}` isn't supported yet")).label(span, "not supported yet").help(help));
+        }
+        let error = Diagnostic::error(format!("unknown type `{name}`")).label(span, "not a type");
+        let known: Vec<String> =
+            ["int", "float", "string", "void", "auto", "i32", "f64", "double", "str", "Integer", "Double", "String"].iter().map(|t| t.to_string()).collect();
+        Err(match closest(&name, &known) {
+            Some(similar) => error.help(format!("a type with a similar name exists: `{similar}`")),
+            None => error.help(TYPES_HELP),
+        })
     }
 
     /// A block whose `{` (at `open`) was just read, in a scope of its own.
@@ -652,6 +925,12 @@ impl Parser {
     fn parse_block_in_scope(&mut self, open: Span) -> PResult<Vec<IRNode>> {
         let mut stmts = Vec::new();
         loop {
+            if self.at_c_function() {
+                // `int f(...) {` inside a function: most likely a missing `}`, as with `fn`
+                let error = self.unclosed(open, Some(self.cur_span));
+                self.report(error);
+                return Ok(stmts);
+            }
             match &self.cur_token {
                 Token::RBrace => {
                     if self.misaligned.is_none() && !self.same_indentation(open, self.cur_span) {
@@ -732,12 +1011,14 @@ impl Parser {
             Token::Identifier(_) if java_label => return self.parse_labelled(),
             _ => {}
         }
+        if self.at_declaration_start() {
+            return self.parse_declaration(); // `let x = 1;`, `int x = 1;`, `const x = 1;`, ...
+        }
         let word = match &self.cur_token {
             Token::Identifier(id) => id.clone(),
             _ => String::new(),
         };
         match word.as_str() {
-            "let" => self.parse_let(),
             "print" => Ok(vec![self.parse_print()?]),
             "if" => Ok(vec![self.parse_if()?]),
             "return" => Ok(vec![self.parse_return()?]),
@@ -762,8 +1043,9 @@ impl Parser {
             self.advance();
             let start = self.cur_span.start;
             let target = self.parse_factor()?;
-            self.check_assignable(&target, Span::new(start, self.prev_end), op_span)?;
-            return Ok(self.assignment(target, Some(op), int(1)));
+            let target_span = Span::new(start, self.prev_end);
+            self.check_assignable(&target, target_span, op_span)?;
+            return Ok(self.assignment(target, target_span, Some((op, op_span)), int(1), op_span));
         }
         let start = self.cur_span.start;
         let target = self.parse_logic()?;
@@ -797,11 +1079,16 @@ impl Parser {
                 self.check_assignable(&target, target_span, op_span)?;
                 let op = if self.cur_token == Token::PlusPlus { Token::Plus } else { Token::Minus };
                 self.advance();
-                return Ok(self.assignment(target, Some(op), int(1)));
+                return Ok(self.assignment(target, target_span, Some((op, op_span)), int(1), op_span));
             }
             _ => {
                 return match target {
-                    Expr::Call { name, args } => Ok(IRNode::Call { name, args }),
+                    Expr::Call { name, args } => {
+                        if let Some(call) = self.calls.last_mut() {
+                            call.used = false; // a statement of its own
+                        }
+                        Ok(IRNode::Call { name, args })
+                    }
                     _ if matches!(self.cur_token, Token::SemiColon | Token::RBrace | Token::EOF) => Err(Diagnostic::error("this value isn't used")
                         .label(target_span, "computed, then thrown away")
                         .help("assign it (`x = ...;`), print it (`print(...);`) or remove it")),
@@ -811,25 +1098,32 @@ impl Parser {
         };
         self.check_assignable(&target, target_span, op_span)?;
         self.advance(); // the `=` or `+=`, ...
+        let start = self.cur_span.start;
         let value = self.parse_logic()?;
-        Ok(self.assignment(target, operator, value))
+        let value_span = Span::new(start, self.prev_end);
+        Ok(self.assignment(target, target_span, operator.map(|op| (op, op_span)), value, value_span))
     }
 
-    /// `target op= value` (or `target = value` without `op`) as IR.
-    fn assignment(&mut self, target: Expr, operator: Option<Token>, value: Expr) -> IRNode {
-        let plain = operator.is_none();
+    /// `target op= value` (or `target = value` without `op`) as IR, with its type checks.
+    fn assignment(&mut self, target: Expr, target_span: Span, operator: Option<(Token, Span)>, value: Expr, value_span: Span) -> IRNode {
         let value = match operator {
             None => value,
-            Some(op) => bin(target.clone(), op, value),
+            Some((op, _)) => {
+                self.checks.push(Check::Operator { op: op.clone(), left: (target.clone(), target_span), right: (value.clone(), value_span) });
+                bin(target.clone(), op, value)
+            }
         };
         match target {
             Expr::Variable(name) => {
-                if plain {
-                    self.maybe_mark_pointer(&name, &value);
+                if self.vars.get(&name).is_some_and(|v| !matches!(v.declared, Declared::No)) {
+                    self.checks.push(Check::IntoVar { var: name.clone(), value: value.clone(), span: value_span });
                 }
                 IRNode::Assign { name, value }
             }
-            _ => IRNode::Store { dst: target, value },
+            _ => {
+                self.checks.push(Check::IntoPlace { place: target.clone(), value: value.clone(), span: value_span });
+                IRNode::Store { dst: target, value }
+            }
         }
     }
 
@@ -841,7 +1135,21 @@ impl Parser {
                     .label(Span::new(span.start.min(op_span.start), span.end.max(op_span.end)), "assigned here")
                     .secondary(*declared, "the loop sets it each time round")
                     .help(format!("to change `{source}` yourself, use a C-style loop: `for (let {source} = 0; {source} < n; {source}++) {{ ... }}`"))),
-                None => Ok(()),
+                None => match self.vars.get(name) {
+                    Some(VarInfo { source, readonly: Some((at, word)), .. }) => {
+                        let func = self.current_func.as_ref().and_then(|f| self.function_info.get(f));
+                        let help = if func.is_some_and(|f| f.params.contains(name)) {
+                            format!("to change `{source}`, remove the `{word}` from the parameter")
+                        } else {
+                            format!("to change `{source}`, declare it as a variable: `let {source} = ...;` (or `mut {source} = ...;`)")
+                        };
+                        Err(Diagnostic::error(format!("can't assign to `{source}`: it's read-only"))
+                            .label(Span::new(span.start.min(op_span.start), span.end.max(op_span.end)), "assigned here")
+                            .secondary(*at, format!("`{source}` is read-only because of this `{word}`"))
+                            .help(help))
+                    }
+                    _ => Ok(()),
+                },
             },
             Expr::Unary { op: Token::Star, .. } => Ok(()),
             _ => Err(Diagnostic::error("can't assign to this expression")
@@ -850,65 +1158,134 @@ impl Parser {
         }
     }
 
-    fn parse_let(&mut self) -> PResult<Vec<IRNode>> {
-        self.advance(); // `let`
-        let mut declarations = Vec::new();
-        let mut init_stmts = Vec::new();
-
-        loop {
-            let (source, span) = self.identifier("a variable name")?;
-            if let Some(first) = self.scopes.last().and_then(|scope| scope.vars.get(&source)) {
-                let place = if self.scopes.len() == 1 {
-                    format!("`{}`", self.current_func.clone().unwrap_or_default())
-                } else {
-                    "this block".to_string()
-                };
-                return Err(Diagnostic::error(format!("`{source}` is already declared in {place}"))
-                    .label(span, "declared again here")
-                    .secondary(first.span, "first declared here")
-                    .help(format!("to change its value, assign it: `{source} = ...;`")));
+    /// A declaration: keywords saying whether its variables can change, then either a C type and
+    /// its variables (`int x = 1, *p;`) or variables with optional types (`x: int = 1`,
+    /// `x as Integer = 1`). The keywords, alone or together:
+    ///
+    /// - `let` (Rust, JavaScript), `dim` (Visual Basic), `mut` (Rust's `let mut`): variables, which
+    ///   can change (as every variable can, unless declared read-only)
+    /// - `const` (C, JavaScript, Rust), `imut`, `enum` (D): read-only
+    ///
+    /// A C type alone starts a declaration too: `int x = 1;`, `auto x = ...;` (C++).
+    fn parse_declaration(&mut self) -> PResult<Vec<IRNode>> {
+        let mut how = Mutability::default();
+        let mut visual_basic = false;
+        let mut seen: Vec<(String, Span)> = Vec::new();
+        while let Token::Identifier(word) = &self.cur_token {
+            if !DECLARATION_KEYWORDS.contains(&word.as_str()) {
+                break;
             }
+            let (word, span) = (word.clone(), self.cur_span);
+            if let Some((_, first)) = seen.iter().find(|(w, _)| *w == word) {
+                return Err(Diagnostic::error(format!("`{word}` is written twice")).label(span, "again").secondary(*first, "first here"));
+            }
+            match word.as_str() {
+                "const" | "imut" | "enum" => how.readonly = Some((span, word.clone())),
+                "mut" => how.mutable = Some(span),
+                "dim" | "Dim" => visual_basic = true,
+                _ => {} // `let`
+            }
+            seen.push((word, span));
+            self.advance();
+        }
+        if let Some(error) = how.conflict() {
+            return Err(error);
+        }
+        let enum_type = matches!(&how.readonly, Some((_, word)) if word == "enum")
+            && matches!(self.cur_token, Token::Identifier(_))
+            && *self.peek() == Token::LBrace;
+        if enum_type {
+            return Err(Diagnostic::error("enum types aren't supported yet")
+                .label(self.cur_span, "an enum type")
+                .help("for a named constant, write `enum x = 5;` (or `const x = 5;`)"));
+        }
+        let c_base = if self.at_c_declaration() { Some(self.base_type()?) } else { None };
+        self.declarators(c_base, how, visual_basic)
+    }
 
-            // the initial value is read before the new variable exists: `let x = x + 1` in an inner
-            // block uses the outer `x`
-            let mut value = None;
-            let mut runtime = None;
-            if self.cur_token == Token::Assign {
-                self.advance(); // `=`
-                let floats_before = self.floats.len();
-                let start = self.cur_span.start;
-                let expr = match self.parse_logic() {
-                    Ok(expr) => expr,
-                    Err(error) => {
-                        self.declare(&source, span); // so later uses aren't reported too
-                        return Err(error);
-                    }
+    /// Whether a declaration starts here: a declaration keyword or a C type.
+    fn at_declaration_start(&mut self) -> bool {
+        matches!(&self.cur_token, Token::Identifier(word) if DECLARATION_KEYWORDS.contains(&word.as_str())) || self.at_c_declaration()
+    }
+
+    /// Whether a C-style declaration starts here: a type name and then a name or `*` (`int x`,
+    /// `int *p`, `auto x`), unless the type name is a variable here.
+    fn at_c_declaration(&mut self) -> bool {
+        let Token::Identifier(word) = &self.cur_token else { return false };
+        if !self.at_type_name() || self.lookup(word).is_some() {
+            return false;
+        }
+        match self.peek() {
+            Token::Star => true,
+            Token::Identifier(name) => !KEYWORDS.contains(&name.as_str()),
+            _ => false,
+        }
+    }
+
+    /// `as` (Visual Basic's `Dim x As Integer`, TypeScript's `as const`).
+    fn at_as(&self) -> bool {
+        self.at_keyword("as") || self.at_keyword("As")
+    }
+
+    /// The variables of a declaration, after its keywords and (`c_base`) C type: each a name,
+    /// maybe a type and maybe `= value`, separated by `,` and ended by `;` (or, in Visual Basic
+    /// style, by the end of the line). As in C, each `*` belongs to the name after it: in
+    /// `int* p, q` only `p` is a pointer.
+    fn declarators(&mut self, c_base: Option<(Type, Span)>, how: Mutability, visual_basic: bool) -> PResult<Vec<IRNode>> {
+        let mut locals = Vec::new();
+        let mut init_stmts = Vec::new();
+        loop {
+            let mut written = None;
+            if let Some((base, base_span)) = &c_base {
+                let stars_start = self.cur_span.start;
+                let mut ty = base.clone();
+                while self.cur_token == Token::Star {
+                    ty = Type::Pointer(Box::new(ty));
+                    self.advance();
+                }
+                let span = if ty == *base {
+                    *base_span
+                } else if locals.is_empty() {
+                    Span::new(base_span.start, self.prev_end) // `int *` in `int *p`
+                } else {
+                    Span::new(stars_start, self.prev_end) // `*` in `int a, *p`
                 };
-                let expr_span = Span::new(start, self.prev_end);
-
-                // a constant initialiser is computed now; anything else at run time
-                match is_const_expr(&expr).then(|| const_eval(&expr)) {
-                    Some(Ok(literal)) => {
-                        self.floats.truncate(floats_before);
-                        value = Some(literal);
-                    }
-                    Some(Err(ConstError::DivideByZero)) => {
+                if *base == Type::Auto && ty != Type::Auto {
+                    return Err(Diagnostic::error("`auto` can't be part of another type")
+                        .label(span, "a pointer to `auto`")
+                        .help("leave out the `*`: `auto` takes the type of the value, pointer or not"));
+                }
+                if ty != *base && matches!(&how.readonly, Some((_, word)) if word == "const") {
+                    // C's `const int *p` makes what `p` points to read-only, not `p`
+                    return Err(Diagnostic::error("pointers to read-only values aren't supported yet")
+                        .label(span, "in C, this `const` makes what the pointer points to read-only")
+                        .help("to make the pointer itself read-only, write `const p: *int = ...;`"));
+                }
+                written = Some((ty, span));
+            }
+            let (source, span) = self.identifier("a variable name")?;
+            let mut how = how.clone();
+            // `x: int` (Rust, TypeScript), `x as Integer` (Visual Basic), `x: const`
+            if self.cur_token == Token::Colon || self.at_as() {
+                self.advance(); // `:` or `as`
+                let (ty, readonly) = self.parse_annotation()?;
+                if let Some((ty, at)) = ty {
+                    if let Some((_, first)) = written {
                         self.declare(&source, span);
-                        return Err(Diagnostic::error("division by zero").label(expr_span, "this divides by zero"));
+                        return Err(Diagnostic::error(format!("the type of `{source}` is written twice"))
+                            .label(at, "second type")
+                            .secondary(first, "first type")
+                            .help(format!("write it once: `let {source}: {}` or `{} {source}`", ty.name(), ty.name())));
                     }
-                    Some(Err(ConstError::String)) => {
-                        self.declare(&source, span);
-                        return Err(Diagnostic::error("strings can't be used in arithmetic").label(expr_span, "arithmetic on a string"));
-                    }
-                    Some(Err(ConstError::NotConstant)) | None => runtime = Some(expr),
+                    written = Some((ty, at));
+                }
+                if readonly.is_some() {
+                    how.readonly = readonly;
                 }
             }
-            let name = self.declare(&source, span);
-            if let Some(expr) = runtime {
-                self.maybe_mark_pointer(&name, &expr);
-                init_stmts.push(IRNode::Assign { name: name.clone(), value: expr });
-            }
-            declarations.push((name, value));
+            let (local, init) = self.declarator(source, span, written, how)?;
+            locals.push(local);
+            init_stmts.extend(init);
 
             match self.cur_token {
                 Token::Comma => self.advance(),
@@ -916,6 +1293,8 @@ impl Parser {
                     self.advance();
                     break;
                 }
+                // Visual Basic has no `;`: the line ends the declaration
+                _ if visual_basic && (self.on_new_line() || matches!(self.cur_token, Token::RBrace | Token::EOF)) => break,
                 _ => {
                     let error = self.missing_separator("`;`");
                     if self.at_keyword("if") {
@@ -928,15 +1307,132 @@ impl Parser {
                 }
             }
         }
-
-        let mut nodes = vec![IRNode::VarDecl(declarations)];
+        let mut nodes = vec![IRNode::VarDecl(locals)];
         nodes.extend(init_stmts);
         Ok(nodes)
+    }
+
+    /// A variable's type after `:` or `as`: a type, `const` (read-only, its type worked out), or
+    /// both (`const int`). Returns the type and where it's written, and where `const` is.
+    fn parse_annotation(&mut self) -> PResult<(Option<(Type, Span)>, Option<(Span, String)>)> {
+        let mut readonly = None;
+        if self.at_keyword("const") {
+            readonly = Some((self.cur_span, "const".to_string()));
+            self.advance();
+            if !self.maybe_type() {
+                return Ok((None, readonly));
+            }
+        }
+        Ok((Some(self.parse_type()?), readonly))
+    }
+
+    /// One variable of a declaration, after its name (`source`, at `span`) and type (if written):
+    /// `= value` (maybe followed by `as const`), or nothing. Returns the variable, and the
+    /// statement setting it if its value is computed at run time.
+    fn declarator(&mut self, source: String, span: Span, written: Option<(Type, Span)>, mut how: Mutability) -> PResult<(Local, Option<IRNode>)> {
+        if let Some(first) = self.scopes.last().and_then(|scope| scope.vars.get(&source)) {
+            let place = if self.scopes.len() == 1 {
+                format!("`{}`", self.current_func.clone().unwrap_or_default())
+            } else {
+                "this block".to_string()
+            };
+            return Err(Diagnostic::error(format!("`{source}` is already declared in {place}"))
+                .label(span, "declared again here")
+                .secondary(first.span, "first declared here")
+                .help(format!("to change its value, assign it: `{source} = ...;`")));
+        }
+        let ty = written.as_ref().map_or(Type::Infer, |(ty, _)| ty.clone());
+        if let Some((Type::Void, at)) = &written {
+            self.declare(&source, span);
+            return Err(Diagnostic::error("a variable can't be `void`")
+                .label(*at, "no values have this type")
+                .help("`void` is for functions that return nothing; `*void` is a pointer to anything"));
+        }
+
+        // the initial value is read before the new variable exists: `let x = x + 1` in an inner
+        // block uses the outer `x`
+        let mut value = None;
+        let mut runtime = None;
+        let mut checked = None;
+        if self.cur_token == Token::Assign {
+            self.advance(); // `=`
+            let floats_before = self.floats.len();
+            let start = self.cur_span.start;
+            let expr = match self.parse_logic() {
+                Ok(expr) => expr,
+                Err(error) => {
+                    self.declare(&source, span); // so later uses aren't reported too
+                    return Err(error);
+                }
+            };
+            let expr_span = Span::new(start, self.prev_end);
+            // `= value as const` (TypeScript): read-only
+            if self.at_as() && matches!(self.peek(), Token::Identifier(word) if word == "const") {
+                let start = self.cur_span.start;
+                self.advance(); // `as`
+                self.advance(); // `const`
+                how.readonly = Some((Span::new(start, self.prev_end), "as const".to_string()));
+            }
+
+            // a constant initialiser is computed now; anything else at run time
+            match is_const_expr(&expr).then(|| const_eval(&expr)) {
+                Some(Ok(literal)) => {
+                    self.floats.truncate(floats_before);
+                    // a `float` set to an int constant gets the same number as a float
+                    let literal = match literal {
+                        Literal::Int(i) if ty == Type::Float => Literal::Float(i as f64),
+                        other => other,
+                    };
+                    checked = Some((Expr::Literal(literal.clone()), expr_span));
+                    value = Some(literal);
+                }
+                Some(Err(ConstError::DivideByZero)) => {
+                    self.declare(&source, span);
+                    return Err(Diagnostic::error("division by zero").label(expr_span, "this divides by zero"));
+                }
+                Some(Err(ConstError::String)) => {
+                    self.declare(&source, span);
+                    return Err(Diagnostic::error("strings can't be used in arithmetic").label(expr_span, "arithmetic on a string"));
+                }
+                Some(Err(ConstError::NotConstant)) | None => {
+                    checked = Some((expr.clone(), expr_span));
+                    runtime = Some(expr);
+                }
+            }
+        } else if let Some((Type::Auto, at)) = &written {
+            self.declare(&source, span);
+            return Err(Diagnostic::error(format!("`auto` needs an initial value: `{source}` has none"))
+                .label(*at, "takes its type from the initial value")
+                .help(format!("give it one (`auto {source} = 0;`), or write its type (`int {source};`)")));
+        } else if let Some((at, word)) = &how.readonly {
+            self.declare(&source, span);
+            return Err(Diagnostic::error(format!("read-only `{source}` needs a value"))
+                .label(*at, "it can't be set later")
+                .help(format!("give it one: `{word} {source} = 0;`")));
+        }
+        if let Some(error) = how.conflict() {
+            self.declare(&source, span);
+            return Err(error);
+        }
+
+        let name = self.declare(&source, span);
+        let declared = match (written, &checked) {
+            (Some((Type::Auto, _)), Some((value, at))) => Declared::Auto(value.clone(), *at),
+            (Some((ty, at)), _) => Declared::Type(ty, at),
+            (None, _) => Declared::No,
+        };
+        if let (Declared::Type(..), Some((value, at))) = (&declared, checked) {
+            self.checks.push(Check::IntoVar { var: name.clone(), value, span: at });
+        }
+        self.vars.insert(name.clone(), VarInfo { source, declared, readonly: how.readonly });
+        let init = runtime.map(|expr| IRNode::Assign { name: name.clone(), value: expr });
+        Ok((Local { name, ty, init: value }, init))
     }
 
     fn parse_return(&mut self) -> PResult<IRNode> {
         let start = self.cur_span.start;
         self.advance(); // `return`
+        let value_start = self.cur_span.start;
         let value = if matches!(self.cur_token, Token::SemiColon | Token::RBrace) { None } else { Some(self.parse_logic()?) };
         let span = Span::new(start, self.prev_end);
         let func = self.current_func.clone().unwrap_or_default();
@@ -947,8 +1443,11 @@ impl Parser {
                     .help(format!("declare what `{func}` returns: `fn {func}(...) -> int`")));
             }
             (None, ty) if *ty != Type::Void => {
-                return Err(Diagnostic::error(format!("`{func}` returns `{}`, but this `return` has no value", type_name(ty)))
+                return Err(Diagnostic::error(format!("`{func}` returns `{}`, but this `return` has no value", ty.name()))
                     .label(span, "needs a value"));
+            }
+            (Some(value), _) => {
+                self.checks.push(Check::Return { func, value: value.clone(), span: Span::new(value_start, self.prev_end) });
             }
             _ => {}
         }
@@ -1005,12 +1504,12 @@ impl Parser {
                 args.push(PrintArg::Variable(name));
                 self.advance();
             }
-            _ => args.push(PrintArg::Expr(self.parse_logic()?)),
+            _ => args.push(PrintArg::Expr(self.nested(Self::parse_logic)?)),
         }
         let mut values = 0;
         while self.cur_token == Token::Comma {
             self.advance();
-            args.push(PrintArg::Expr(self.parse_logic()?));
+            args.push(PrintArg::Expr(self.nested(Self::parse_logic)?));
             values += 1;
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
@@ -1025,7 +1524,7 @@ impl Parser {
     // ---------------------------------------------------------------- loops
 
     /// `'outer: for ...` (Rust) or `outer: for ...` (C, Java, Go): a loop with a name that
-    /// `break` and `continue` can use.
+    /// `break` and `continue` can use. A name, `:` and a type is a declaration (Python's `x: int = 5`).
     fn parse_labelled(&mut self) -> PResult<Vec<IRNode>> {
         let span = self.cur_span;
         let (name, written) = match &self.cur_token {
@@ -1035,6 +1534,15 @@ impl Parser {
         };
         self.advance(); // the label
         self.expect(Token::Colon, "`:` after the label")?;
+        if written == name && (self.at_type_start() || self.at_keyword("const")) {
+            // `x: int = 5` (Python), `x: const = 5`: a declaration, not a label
+            let (ty, readonly) = self.parse_annotation()?;
+            let (local, init) = self.declarator(name, span, ty, Mutability { readonly, mutable: None })?;
+            self.optional_semicolon();
+            let mut nodes = vec![IRNode::VarDecl(vec![local])];
+            nodes.extend(init);
+            return Ok(nodes);
+        }
         if !matches!(&self.cur_token, Token::Identifier(id) if matches!(id.as_str(), "while" | "for" | "loop" | "do")) {
             return Err(Diagnostic::error(format!("the label `{written}` isn't on a loop"))
                 .label(span, "label")
@@ -1131,9 +1639,10 @@ impl Parser {
         let three_parts = if self.cur_token == Token::SemiColon {
             self.advance();
             true
-        } else if self.at_keyword("let") {
+        } else if self.at_declaration_start() {
+            // `let i = 0;`, `int i = 0;`, ...
             self.in_for_header = true;
-            let decls = self.parse_let(); // reads the `;` too
+            let decls = self.parse_declaration(); // reads the `;` too
             self.in_for_header = false;
             init = decls?;
             true
@@ -1196,8 +1705,9 @@ impl Parser {
         self.in_for_header = true;
         let var = self.declare(&name, name_span);
         self.in_for_header = false;
-        self.loop_vars.insert(var.clone(), (name, name_span));
-        nodes.push(IRNode::VarDecl(vec![(var.clone(), None)]));
+        self.loop_vars.insert(var.clone(), (name.clone(), name_span));
+        self.vars.insert(var.clone(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None });
+        nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
         nodes.push(assign(&var, Expr::Variable(start)));
 
         let body = self.loop_body("the `for` header", label)?;
@@ -1360,7 +1870,7 @@ impl Parser {
         match iterable {
             Iterable::Range { start, end, inclusive } => {
                 let (s, e, step, n) = (self.hidden("start"), self.hidden("end"), self.hidden("step"), self.hidden("rounds"));
-                out.push(IRNode::VarDecl(vec![(s.clone(), None), (e.clone(), None), (step.clone(), Some(Literal::Int(1))), (n.clone(), None)]));
+                out.push(IRNode::VarDecl(vec![local(&s, None), local(&e, None), local(&step, Some(1)), local(&n, None)]));
                 out.push(assign(&s, start));
                 out.push(assign(&e, end));
                 // a..b: b - a rounds; a..=b: one more
@@ -1374,7 +1884,7 @@ impl Parser {
             }
             Iterable::PyRange { start, stop, step } => {
                 let (s, e, st, n) = (self.hidden("start"), self.hidden("stop"), self.hidden("step"), self.hidden("rounds"));
-                out.push(IRNode::VarDecl(vec![(s.clone(), None), (e.clone(), None), (st.clone(), Some(Literal::Int(1))), (n.clone(), None)]));
+                out.push(IRNode::VarDecl(vec![local(&s, None), local(&e, None), local(&st, Some(1)), local(&n, None)]));
                 out.push(assign(&s, start));
                 out.push(assign(&e, stop));
                 // counting up: (stop - start - 1) / step + 1 rounds, if start < stop; down: the mirror
@@ -1421,7 +1931,7 @@ impl Parser {
                 }
                 let (s, step, n) = self.lower_iterable(*inner, out)?;
                 let k = self.hidden("by");
-                out.push(IRNode::VarDecl(vec![(k.clone(), None)]));
+                out.push(IRNode::VarDecl(vec![local(&k, None)]));
                 out.push(assign(&k, by));
                 // every k-th value: (rounds - 1) / k + 1 of them; a step below 1 makes no rounds
                 out.push(IRNode::If {
@@ -1551,6 +2061,7 @@ impl Parser {
             if left.comparison.is_some() || right.comparison.is_some() {
                 return Err(self.mixed_bits_and_comparison(&left, &op, &right));
             }
+            self.checks.push(Check::Operator { op: op.clone(), left: (left.expr.clone(), left.span), right: (right.expr.clone(), right.span) });
             let span = Span::new(left.span.start, right.span.end);
             left = Operand { expr: bin(left.expr, op.clone(), right.expr), span, comparison: None };
         }
@@ -1610,33 +2121,30 @@ impl Parser {
     }
 
     fn parse_shift(&mut self) -> PResult<Expr> {
-        let mut expr = self.parse_expression()?;
-        while matches!(self.cur_token, Token::Shl | Token::Shr) {
-            let op = self.cur_token.clone();
-            self.advance();
-            let rhs = self.parse_expression()?;
-            expr = bin(expr, op, rhs);
-        }
-        Ok(expr)
+        self.binary_level(&[Token::Shl, Token::Shr], Self::parse_expression)
     }
 
     fn parse_expression(&mut self) -> PResult<Expr> {
-        let mut expr = self.parse_term()?;
-        while matches!(self.cur_token, Token::Plus | Token::Minus) {
-            let op = self.cur_token.clone();
-            self.advance();
-            let rhs = self.parse_term()?;
-            expr = bin(expr, op, rhs);
-        }
-        Ok(expr)
+        self.binary_level(&[Token::Plus, Token::Minus], Self::parse_term)
     }
 
     fn parse_term(&mut self) -> PResult<Expr> {
-        let mut expr = self.parse_factor()?;
-        while matches!(self.cur_token, Token::Star | Token::Slash | Token::Percent) {
+        self.binary_level(&[Token::Star, Token::Slash, Token::Percent], Self::parse_factor)
+    }
+
+    /// Operands read by `operand`, joined left to right by any of `ops`; each pair's types are
+    /// checked later.
+    fn binary_level(&mut self, ops: &[Token], operand: fn(&mut Self) -> PResult<Expr>) -> PResult<Expr> {
+        let start = self.cur_span.start;
+        let mut expr = operand(self)?;
+        while ops.contains(&self.cur_token) && !self.star_starts_statement() {
+            let left_span = Span::new(start, self.prev_end);
             let op = self.cur_token.clone();
             self.advance();
-            let rhs = self.parse_factor()?;
+            let right_start = self.cur_span.start;
+            let rhs = operand(self)?;
+            let right_span = Span::new(right_start, self.prev_end);
+            self.checks.push(Check::Operator { op: op.clone(), left: (expr.clone(), left_span), right: (rhs.clone(), right_span) });
             expr = bin(expr, op, rhs);
         }
         Ok(expr)
@@ -1645,11 +2153,20 @@ impl Parser {
     /// One operand: a literal, variable, call, `(...)`, `sizeof(...)`, or `&`/`*`/`-` applied to
     /// one, followed by any `[index]`es.
     fn parse_factor(&mut self) -> PResult<Expr> {
+        let factor_start = self.cur_span.start;
         let mut expr = match self.cur_token.clone() {
             Token::Ampersand => {
                 self.advance(); // `&`
                 let start = self.cur_span.start;
                 let inner = self.parse_factor()?;
+                if let Expr::Variable(name) = &inner
+                    && let Some(VarInfo { source, readonly: Some((at, word)), .. }) = self.vars.get(name)
+                {
+                    return Err(Diagnostic::error(format!("can't take the address of `{source}`: it's read-only"))
+                        .label(Span::new(start, self.prev_end), "a pointer to it could be used to change it")
+                        .secondary(*at, format!("read-only because of this `{word}`"))
+                        .help(format!("copy it into a variable, and point to that: `let copy = {source};`")));
+                }
                 if !matches!(inner, Expr::Variable(_) | Expr::Unary { op: Token::Star, .. }) {
                     return Err(Diagnostic::error("can't take the address of this expression")
                         .label(Span::new(start, self.prev_end), "a value, not a place in memory")
@@ -1659,11 +2176,9 @@ impl Parser {
             }
             Token::Star => {
                 self.advance(); // `*`
+                let start = self.cur_span.start;
                 let inner = self.parse_factor()?;
-                // `*p` or `*(p + ...)`: p is a pointer
-                if let Expr::Variable(name) = &inner {
-                    self.mark_pointer(name);
-                }
+                self.checks.push(Check::Deref { pointer: inner.clone(), span: Span::new(start, self.prev_end), index: false });
                 Expr::Unary { op: Token::Star, expr: Box::new(inner) }
             }
             Token::Minus | Token::Bang | Token::Tilde => {
@@ -1706,22 +2221,22 @@ impl Parser {
             Token::LParen => {
                 let open = self.cur_span;
                 self.advance(); // `(`
-                let inner = self.parse_logic()?;
+                let inner = self.nested(Self::parse_logic)?;
                 self.expect_closing(Token::RParen, open, "`)`")?;
                 inner
             }
             Token::Sizeof => {
                 self.advance(); // `sizeof`
                 let open = self.expect(Token::LParen, "`(` after `sizeof`")?;
-                let ty = match &self.cur_token {
-                    Token::Identifier(id) if id == "int" => Type::Int,
-                    Token::Identifier(id) if id == "float" => Type::Float,
-                    Token::Identifier(id) if id == "string" => Type::String,
-                    _ => {
-                        return Err(self.unexpected("a type").help("`sizeof` takes `int`, `float` or `string`"));
-                    }
-                };
-                self.advance(); // the type
+                if !self.maybe_type() {
+                    return Err(self.unexpected("a type").help("for example `sizeof(int)` or `sizeof(*int)`"));
+                }
+                let (ty, span) = self.parse_type()?;
+                if matches!(ty, Type::Infer | Type::Auto | Type::Void) {
+                    return Err(Diagnostic::error(format!("`{}` has no size", ty.name()))
+                        .label(span, "not a type with a size")
+                        .help("for example `sizeof(int)` or `sizeof(*int)`"));
+                }
                 self.expect_closing(Token::RParen, open, "`)`")?;
                 Expr::Sizeof(ty)
             }
@@ -1730,9 +2245,10 @@ impl Parser {
 
         // zero or more `[index]`s: a[i] is *(a + i)
         while self.cur_token == Token::LBracket {
+            self.checks.push(Check::Deref { pointer: expr.clone(), span: Span::new(factor_start, self.prev_end), index: true });
             let open = self.cur_span;
             self.advance(); // `[`
-            let index = self.parse_logic()?;
+            let index = self.nested(Self::parse_logic)?;
             self.expect_closing(Token::RBracket, open, "`]`")?;
             expr = Expr::Unary { op: Token::Star, expr: Box::new(bin(expr, Token::Plus, index)) };
         }
@@ -1747,7 +2263,11 @@ impl Parser {
         let mut args = Vec::new();
         if self.cur_token != Token::RParen {
             loop {
-                args.push(self.parse_logic()?);
+                let start = self.cur_span.start;
+                let arg = self.nested(Self::parse_logic)?;
+                let span = Span::new(start, self.prev_end);
+                self.checks.push(Check::Arg { func: name.clone(), index: args.len(), value: arg.clone(), span });
+                args.push(arg);
                 if self.cur_token == Token::Comma {
                     self.advance();
                     continue;
@@ -1756,7 +2276,7 @@ impl Parser {
             }
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end) });
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true });
         Ok(Expr::Call { name, args })
     }
 
@@ -1781,6 +2301,11 @@ fn int(value: i64) -> Expr {
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
     Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+}
+
+/// A variable without a written type, set to the constant `init` (or 0).
+fn local(name: &str, init: Option<i64>) -> Local {
+    Local { name: name.to_string(), ty: Type::Infer, init: init.map(Literal::Int) }
 }
 
 fn assign(name: &str, value: Expr) -> IRNode {
@@ -1823,16 +2348,6 @@ fn float_error(span: Span) -> Diagnostic {
     Diagnostic::error("floating-point arithmetic isn't supported yet")
         .label(span, "a float can't be used here yet")
         .help("for now a float can be stored with `let` (`let f = 1.5;`) and printed (`print(f);`)")
-}
-
-fn type_name(ty: &Type) -> String {
-    match ty {
-        Type::Int => "int".to_string(),
-        Type::Float => "float".to_string(),
-        Type::String => "string".to_string(),
-        Type::Void => "void".to_string(),
-        Type::Pointer(inner) => format!("*{}", type_name(inner)),
-    }
 }
 
 fn count(n: usize, what: &str) -> String {

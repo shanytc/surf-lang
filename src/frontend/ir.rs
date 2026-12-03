@@ -1,4 +1,12 @@
 use super::{ast::{Expr, Literal, PrintArg, Type}};
+
+/// A variable declared by a [`IRNode::VarDecl`].
+#[derive(Debug, Clone)]
+pub struct Local {
+    pub name: String,
+    pub ty: Type,
+    pub init: Option<Literal>,
+}
 #[derive(Debug)]
 pub enum IRNode {
     Function {
@@ -7,7 +15,10 @@ pub enum IRNode {
         return_type: Type,              // e.g Type::Int
         body: Vec<IRNode>
     },
-    VarDecl(Vec<(String, Option<Literal>)>),
+    /// `let` (or `int x`, `auto x`, ...): each variable's IR name, its type as written
+    /// ([`Type::Infer`] if none) and its constant initial value (0 if none; values computed at
+    /// run time are assigned by the [`IRNode::Assign`]s that follow).
+    VarDecl(Vec<Local>),
     Assign { name: String, value: Expr },
     Print { args: Vec<PrintArg> },
     /// Every loop (`while`, each kind of `for`, `loop`, `do ... while`): while `cond` holds (or

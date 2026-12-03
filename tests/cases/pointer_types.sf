@@ -1,0 +1,74 @@
+// Pointers with written types: `*int` (Rust, Go) and `int*` (C), pointers to pointers, pointer
+// arithmetic in both orders, the distance between two pointers, and functions taking and
+// returning pointers.
+fn fill(p: *int, n: int) {
+    for i in 0..n {
+        p[i] = (i + 1) * 10;
+    }
+}
+
+int* alloc_ints(int n) {
+    return malloc(n * sizeof(int));
+}
+
+fn swap(a: *int, b: *int) {
+    int t = *a;
+    *a = *b;
+    *b = t;
+}
+
+fn sum(int *from, int *to) -> int {
+    let total = 0;
+    while from < to {
+        total += *from;
+        from = from + 1;
+    }
+    return total;
+}
+
+fn biggest_row(rows: **int, count: int) -> *int {
+    let best: *int = rows[0];
+    for r in 1..count {
+        if rows[r][0] > best[0] {
+            best = rows[r];
+        }
+    }
+    return best;
+}
+
+fn main() {
+    int* a = alloc_ints(5);
+    fill(a, 5);
+    let end: *int = a + 5;
+    print("{} {}\n", sum(a, end), end - a);
+
+    // untyped copies of typed pointers keep stepping over whole ints
+    let p = a;
+    let q = 2 + p;
+    print("{} {} {} {}\n", *q, q[1], q - p, p - q);
+    swap(a, a + 4);
+    print("{} {}\n", a[0], a[4]);
+
+    int x = 1, y = 2;
+    int *px = &x, *py = &y;
+    swap(px, py);
+    print("{} {}\n", x, y);
+
+    // a table: a pointer to pointers to ints
+    let rows: **int = malloc(3 * sizeof(*int));
+    for r in 0..3 {
+        rows[r] = alloc_ints(2);
+        rows[r][0] = r * 7 % 5;
+        rows[r][1] = r * r;
+    }
+    int** second = rows + 1;
+    print("{} {} {}\n", (*second)[0], (*second)[1], rows[2][1]);
+    print(biggest_row(rows, 3)[0]);
+    let any: *_ = rows[2];
+    print(any[1]);
+
+    let none: *int = 0;
+    print(none == 0);
+    print(sizeof(*int) == sizeof(int*));
+    print(sizeof(**int) == sizeof(string));
+}

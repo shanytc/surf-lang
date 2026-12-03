@@ -2,7 +2,6 @@ pub mod ir_translator;
 mod common;
 mod dialect;
 pub mod target;
-pub mod types;
 mod x64;
 mod x86;
 

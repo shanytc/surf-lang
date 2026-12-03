@@ -79,7 +79,9 @@ error: could not compile `count.sf` due to 4 previous errors
 | Semicolons | a missing `;` after `let` or `return` (other statements may leave it out) |
 | Names | variables that aren't declared, with the closest name when it looks like a typo; a variable used before its `let`, in its own initial value, or after the block (or `for` loop) it belongs to; a variable declared twice in one block; a function defined twice; two parameters with one name; keywords used as names |
 | Loops | `break`/`continue` outside a loop; a label no loop has, or a label on something that isn't a loop; assigning to a `for ... in` variable; `for x in` something that isn't a range; `range()` with no values or more than 3, or a step of 0; `.step_by(0)`; range methods other than `.rev()` and `.step_by()`; `do { }` without `while`; Python's `:` instead of braces |
-| Calls | calling a Sulfur function with the wrong number of arguments (C library functions such as `malloc` aren't checked) |
+| Calls | calling a Sulfur function with the wrong number of arguments (C library functions such as `malloc` aren't checked); using the result of a function that returns nothing |
+| Read-only | assigning to a read-only variable or parameter (`const`, `imut`, `enum`, `as const`, `: const`), including `x++` and `x += 1`; taking its address; a read-only variable without a value; `mut` together with read-only; C's `const int *p`, whose `const` would apply to what `p` points to (not supported yet); `enum Name { ... }` types (not supported yet); a keyword written twice (`let let x`) |
+| Types | a value that doesn't fit the type written for where it goes: a variable (`int x`, `let x: int`, `x: int`), an `auto` variable (the type of its initial value), a parameter, a `return`, or `*p` for a typed `p`, with hints such as "remove the `&`" or "write `*p`"; `*` or `[i]` on something that isn't a pointer (or is a `*void`); adding two pointers, subtracting a pointer from a number or pointers to different types, and `*`, `/`, `%`, `<<`, `>>`, `&`, `|`, `^` on pointers; unknown type names (with the closest one); `auto` without an initial value or behind a `*`; `void` variables; `auto`, `void` or `float` parameters; a type written twice (`int x: int`); `sizeof(_)` |
 | `print` | a format string whose `{}` (or `%d`/`%f`/`%s`) placeholders don't match the values; `print()` with nothing to print |
 | `return` | a value returned from a function without `-> type`; `return;` in a function with one |
 | Operators | `&`, `|` or `^` next to a comparison without parentheses (C and Rust/Python group them differently; the hint shows both); `?` without `:`; Python's `not` inside arithmetic; Python's `a if cond else b` (use `cond ? a : b`) |
@@ -87,7 +89,7 @@ error: could not compile `count.sf` due to 4 previous errors
 | Numbers | ints too big for 32 bits; `0x1F`, `1.2.3`, `12px` |
 | Text | characters Sulfur doesn't use (`@`, `$`, ...); a string without its closing `"` |
 | Constants | `let x = 10 / 0;` |
-| Not supported yet | character literals (`'a'`) and arithmetic on floats, each with what to use instead |
+| Not supported yet | character literals (`'a'`), arithmetic on floats, and types from other languages Sulfur doesn't have (`char`, `bool`, `i64`, `long`, `u32`, `f32`, ...), each with what to use instead |
 | Programs | no `fn main` when building a program (`--emit asm` and `--emit obj` don't need one) |
 
 A missing `}` is reported at the `{` that's left open. If a `}` earlier in the function is

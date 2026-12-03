@@ -1,15 +1,17 @@
-//! Pointer inference for 64-bit code.
+//! Types of values: written in the source (`let x: int`, `int* p`) or inferred.
 //!
-//! Sulfur values are untyped. On 32-bit targets that doesn't matter: ints and pointers are both
-//! 4 bytes. On 64-bit targets pointers are 8 bytes while ints stay 32-bit, so the code generator
-//! must know which values are pointers, and what they point to (`*pp` loads 8 bytes when `pp`
-//! points to a pointer, 4 when it points to an int; `p + 1` steps 8 or 4 bytes).
+//! A variable without a written type (`let x`, a parameter without one) gets one from how values
+//! are made and used, repeated until nothing changes: `&x`, `malloc(...)`, dereferences, stores
+//! through pointers, arguments passed to functions and values returned from them. Anything never
+//! seen as a pointer is an int. A written type is never changed by this; the `_` parts of one
+//! (`*_`) are filled in the same way.
 //!
-//! The types are inferred from how values are made and used, repeated until nothing changes:
-//! `&x`, `malloc(...)`, `*`/`**` parameters, dereferences, stores through pointers, arguments
-//! passed to functions and values returned from them. Anything never seen as a pointer is an int.
+//! The code generators need to know which values are pointers, and what they point to: pointer
+//! arithmetic steps over whole elements (`p + 1`), and on 64-bit targets pointers take 8 bytes
+//! while ints stay 4 (`*pp` loads 8 bytes when `pp` points to a pointer). The type checker
+//! compares values with the types written for them.
 
-use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
+use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{HashMap, HashSet};
 
@@ -18,17 +20,25 @@ const MAX_DEPTH: usize = 6;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
+    /// nothing known: an int, as far as code generation is concerned
     Unknown,
     Int,
+    Float,
+    /// a string: the address of its first character
+    Str,
+    /// what a function without a return type gives, or what a `*void` points to
+    Void,
     Ptr(Box<Ty>),
 }
 
 impl Ty {
+    /// Pointers and strings: addresses.
     pub fn is_ptr(&self) -> bool {
-        matches!(self, Ty::Ptr(_))
+        matches!(self, Ty::Ptr(_) | Ty::Str)
     }
 
-    /// What a value of this type points to (an int if unknown or not a pointer).
+    /// What a value of this type points to (an int if unknown or not a pointer; a string is read
+    /// 4 bytes at a time until Sulfur has characters).
     pub fn pointee(&self) -> Ty {
         match self {
             Ty::Ptr(t) => (**t).clone(),
@@ -39,8 +49,32 @@ impl Ty {
     /// The type the code generator uses: anything still unknown is an int.
     pub fn resolved(&self) -> Ty {
         match self {
-            Ty::Unknown | Ty::Int => Ty::Int,
+            Ty::Unknown => Ty::Int,
             Ty::Ptr(t) => Ty::Ptr(Box::new(t.resolved())),
+            t => t.clone(),
+        }
+    }
+
+    /// The type as Sulfur writes it, `_` for what isn't known: `int`, `*int`, `*_`.
+    pub fn name(&self) -> String {
+        match self {
+            Ty::Unknown => "_".to_string(),
+            Ty::Int => "int".to_string(),
+            Ty::Float => "float".to_string(),
+            Ty::Str => "string".to_string(),
+            Ty::Void => "void".to_string(),
+            Ty::Ptr(t) => format!("*{}", t.name()),
+        }
+    }
+
+    pub fn from_declared(t: &Type) -> Ty {
+        match t {
+            Type::Int => Ty::Int,
+            Type::Float => Ty::Float,
+            Type::String => Ty::Str,
+            Type::Void => Ty::Void,
+            Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
+            Type::Infer | Type::Auto => Ty::Unknown,
         }
     }
 
@@ -55,54 +89,70 @@ impl Ty {
         }
     }
 
-    /// The least type that is both: pointers win over ints, and nested pointers merge.
+    /// The least type that is both: pointers win over numbers, and nested pointers merge.
     fn join(&self, other: &Ty) -> Ty {
         match (self, other) {
             (Ty::Unknown, t) | (t, Ty::Unknown) => t.clone(),
-            (Ty::Int, Ty::Int) => Ty::Int,
+            (a, b) if a == b => a.clone(),
             (Ty::Ptr(a), Ty::Ptr(b)) => Ty::ptr_to(a.join(b)),
-            (Ty::Ptr(p), Ty::Int) | (Ty::Int, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
-        }
-    }
-
-    fn from_declared(t: &Type) -> Ty {
-        match t {
-            Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
-            _ => Ty::Unknown,
+            (Ty::Str, _) | (_, Ty::Str) => Ty::Str,
+            (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
+            (Ty::Void, t) | (t, Ty::Void) => t.clone(),
+            (Ty::Float, _) | (_, Ty::Float) => Ty::Float,
+            _ => Ty::Int,
         }
     }
 }
 
-/// Inferred types of every variable (by scoped name) and every function's result.
+/// Inferred types of every variable (by IR name) and every function's result.
 #[derive(Debug, Default)]
 pub struct Types {
     vars: HashMap<String, Ty>,
+    /// variables whose whole type is written: inference leaves them alone
+    fixed: HashSet<String>,
     returns: HashMap<String, Ty>,
-    /// scoped parameter names of each function, in order
+    /// functions whose whole return type is written
+    fixed_returns: HashSet<String>,
+    /// IR names of each function's parameters, in order
     params: HashMap<String, Vec<String>>,
+    /// `auto` variables and their initial values
+    autos: HashMap<String, Expr>,
     changed: bool,
 }
 
 impl Types {
-    pub fn infer(nodes: &[IRNode], ptr_vars: &HashSet<String>) -> Types {
-        let mut t = Types::default();
+    pub fn infer(nodes: &[IRNode]) -> Types {
+        Types::infer_with_autos(nodes, HashMap::new())
+    }
+
+    /// Like `infer`, but each `auto` variable (in `autos`, with its initial value) gets the type
+    /// of its initial value, whatever is assigned to it later; the type checker sees them this
+    /// way. (Code generation can use `infer`: in a program that passes the checker, everything
+    /// assigned to an `auto` variable has its type anyway.)
+    pub fn infer_with_autos(nodes: &[IRNode], autos: HashMap<String, Expr>) -> Types {
+        let mut t = Types { autos, ..Types::default() };
         for n in nodes {
-            if let IRNode::Function { name, params, .. } = n {
+            if let IRNode::Function { name, params, return_type, body } = n {
                 let scoped: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect();
                 for ((_, declared), var) in params.iter().zip(&scoped) {
-                    t.set(var, Ty::from_declared(declared));
+                    t.declare(var, declared);
                 }
                 t.params.insert(name.clone(), scoped);
-                t.returns.insert(name.clone(), Ty::Unknown);
+                t.returns.insert(name.clone(), Ty::from_declared(return_type));
+                if !return_type.has_holes() {
+                    t.fixed_returns.insert(name.clone());
+                }
+                t.declare_locals(body);
             }
         }
-        // the parser already saw some variables dereferenced
-        for v in ptr_vars {
-            t.set(v, Ty::Ptr(Box::new(Ty::Unknown)));
-        }
 
+        let autos: Vec<(String, Expr)> = t.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
         for _ in 0..64 {
             t.changed = false;
+            for (var, init) in &autos {
+                let ty = t.of(init);
+                t.set(var, ty);
+            }
             for n in nodes {
                 if let IRNode::Function { name, body, .. } = n {
                     for stmt in body {
@@ -117,16 +167,57 @@ impl Types {
         t
     }
 
-    /// Type of a variable (scoped name).
+    fn declare(&mut self, var: &str, declared: &Type) {
+        let ty = Ty::from_declared(declared);
+        if ty != Ty::Unknown {
+            self.vars.insert(var.to_string(), ty);
+        }
+        if !declared.has_holes() {
+            self.fixed.insert(var.to_string());
+        }
+    }
+
+    fn declare_locals(&mut self, body: &[IRNode]) {
+        for stmt in body {
+            match stmt {
+                IRNode::VarDecl(locals) => {
+                    for local in locals {
+                        self.declare(&local.name, &local.ty);
+                    }
+                }
+                IRNode::If { then_branch, else_branch, .. } => {
+                    self.declare_locals(then_branch);
+                    self.declare_locals(else_branch.as_deref().unwrap_or(&[]));
+                }
+                IRNode::Loop { body, step, .. } => {
+                    self.declare_locals(body);
+                    self.declare_locals(step);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Type of a variable (IR name).
     pub fn var(&self, name: &str) -> Ty {
         self.vars.get(name).cloned().unwrap_or(Ty::Unknown)
+    }
+
+    /// Type of a function's result (`Ty::Int` for C functions other than `malloc`).
+    pub fn returns(&self, func: &str) -> Ty {
+        match self.returns.get(func) {
+            Some(t) => t.clone(),
+            None if func == "malloc" => Ty::ptr_to(Ty::Unknown),
+            None => Ty::Int,
+        }
     }
 
     /// Type of an expression.
     pub fn of(&self, e: &Expr) -> Ty {
         match e {
-            Expr::Literal(Literal::String(_)) => Ty::ptr_to(Ty::Int),
-            Expr::Literal(_) | Expr::Sizeof(_) => Ty::Int,
+            Expr::Literal(Literal::String(_)) => Ty::Str,
+            Expr::Literal(Literal::Float(_)) => Ty::Float,
+            Expr::Literal(Literal::Int(_)) | Expr::Sizeof(_) => Ty::Int,
             Expr::Variable(v) => self.var(v),
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(v) => Ty::ptr_to(self.var(v)),
@@ -135,26 +226,29 @@ impl Types {
                 _ => Ty::ptr_to(Ty::Unknown),
             },
             Expr::Unary { op: Token::Star, expr } => self.of(expr).pointee(),
+            Expr::Unary { op: Token::Minus, expr } if self.of(expr) == Ty::Float => Ty::Float,
             Expr::Unary { .. } => Ty::Int,
-            Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-                let l = self.of(left);
-                if l.is_ptr() {
-                    return l;
+            Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent) => {
+                let (l, r) = (self.of(left), self.of(right));
+                match op {
+                    // the distance between two pointers, in elements
+                    Token::Minus if l.is_ptr() && r.is_ptr() => Ty::Int,
+                    Token::Plus | Token::Minus if l.is_ptr() => l,
+                    Token::Plus if r.is_ptr() => r,
+                    _ if l == Ty::Float || r == Ty::Float => Ty::Float,
+                    _ => Ty::Int,
                 }
-                let r = self.of(right);
-                if *op == Token::Plus && r.is_ptr() { r } else { Ty::Int }
             }
             Expr::Binary { .. } | Expr::Chain { .. } => Ty::Int,
             Expr::Ternary { then, otherwise, .. } => self.of(then).join(&self.of(otherwise)),
-            Expr::Call { name, .. } => match self.returns.get(name) {
-                Some(t) => t.clone(),
-                None if name == "malloc" => Ty::ptr_to(Ty::Unknown),
-                None => Ty::Int,
-            },
+            Expr::Call { name, .. } => self.returns(name),
         }
     }
 
     fn set(&mut self, var: &str, t: Ty) {
+        if self.fixed.contains(var) {
+            return;
+        }
         let old = self.var(var);
         let new = old.join(&t);
         if new != old {
@@ -164,6 +258,9 @@ impl Types {
     }
 
     fn set_return(&mut self, func: &str, t: Ty) {
+        if self.fixed_returns.contains(func) {
+            return;
+        }
         let old = self.returns.get(func).cloned().unwrap_or(Ty::Unknown);
         let new = old.join(&t);
         if new != old {
@@ -225,19 +322,25 @@ impl Types {
 
     fn stmt(&mut self, func: &str, stmt: &IRNode) {
         match stmt {
-            IRNode::VarDecl(decls) => {
-                for (name, init) in decls {
-                    let t = match init {
-                        Some(Literal::String(_)) => Ty::ptr_to(Ty::Int),
-                        _ => Ty::Int,
+            IRNode::VarDecl(locals) => {
+                for local in locals {
+                    if self.autos.contains_key(&local.name) {
+                        continue; // typed by its initial value
+                    }
+                    let t = match local.init {
+                        Some(Literal::String(_)) => Ty::Str,
+                        Some(Literal::Float(_)) => Ty::Float,
+                        _ => Ty::Int, // no initial value means 0
                     };
-                    self.set(name, t);
+                    self.set(&local.name, t);
                 }
             }
             IRNode::Assign { name, value } => {
                 self.expr(value);
-                let t = self.of(value);
-                self.set(name, t);
+                if !self.autos.contains_key(name) {
+                    let t = self.of(value);
+                    self.set(name, t);
+                }
             }
             IRNode::Store { dst, value } => {
                 self.expr(value);
@@ -290,8 +393,8 @@ mod tests {
 
     fn infer(src: &str) -> Types {
         let mut p = Parser::new(Lexer::new(src));
-        let ir = p.parse_program().expect("test program parses");
-        Types::infer(&ir, &p.ptr_vars)
+        let ir = p.parse_program().unwrap_or_else(|e| panic!("test program doesn't parse: {e:?}"));
+        Types::infer(&ir)
     }
 
     impl Types {
@@ -308,7 +411,7 @@ mod tests {
     fn pointers_and_what_they_point_to() {
         let t = infer(
             "fn flip(**pp) { (*pp)[0] = -(*pp)[0]; }
-             fn make(n) -> int { let p; p = malloc(n * 4); return p; }
+             fn make(n) -> *int { let p; p = malloc(n * 4); return p; }
              fn main() {
                  let x = 1, px, a, pa, q, n, s = \"hi\";
                  px = &x;
@@ -327,7 +430,7 @@ mod tests {
         assert_eq!(t.resolved_var("flip_pp_var"), ptr(ptr(Ty::Int)));
         assert_eq!(t.resolved_var("main_q_var"), ptr(Ty::Int));
         assert_eq!(t.resolved_var("main_n_var"), Ty::Int);
-        assert_eq!(t.resolved_var("main_s_var"), ptr(Ty::Int));
+        assert_eq!(t.resolved_var("main_s_var"), Ty::Str);
         assert!(t.of(&Expr::Call { name: "make".into(), args: vec![] }).is_ptr());
     }
 
@@ -347,5 +450,33 @@ mod tests {
         let t = infer("fn main() { let rows = malloc(16), r; rows[0] = malloc(8); r = rows[0]; r[1] = 7; }");
         assert_eq!(t.resolved_var("main_rows_var"), ptr(ptr(Ty::Int)));
         assert_eq!(t.resolved_var("main_r_var"), ptr(Ty::Int));
+    }
+
+    #[test]
+    fn written_types_stay_as_written() {
+        let t = infer(
+            "fn get(pp: **int) -> *int { return *pp; }
+             fn main() {
+                 let a: *int = malloc(8), n: int = 0, any: *_ = malloc(8), s: string = \"x\";
+                 int* p = a;
+                 any[0] = &n;
+                 n = 5;
+             }",
+        );
+        assert_eq!(t.resolved_var("main_a_var"), ptr(Ty::Int));
+        assert_eq!(t.resolved_var("main_n_var"), Ty::Int);
+        assert_eq!(t.resolved_var("main_p_var"), ptr(Ty::Int));
+        assert_eq!(t.resolved_var("main_s_var"), Ty::Str);
+        assert_eq!(t.resolved_var("get_pp_var"), ptr(ptr(Ty::Int)));
+        // `*_`: a pointer, to what is worked out
+        assert_eq!(t.resolved_var("main_any_var"), ptr(ptr(Ty::Int)));
+        assert_eq!(t.returns("get"), ptr(Ty::Int));
+    }
+
+    #[test]
+    fn pointer_difference_is_an_int() {
+        let t = infer("fn main() { let a = malloc(8), b = a + 1, d = b - a; }");
+        assert_eq!(t.resolved_var("main_b_var"), ptr(Ty::Int));
+        assert_eq!(t.resolved_var("main_d_var"), Ty::Int);
     }
 }

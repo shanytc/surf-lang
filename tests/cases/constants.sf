@@ -1,0 +1,45 @@
+// Read-only variables in every style (`const`, `imut`, `enum`, `as const`, `: const`), `mut`
+// (Rust's explicit "can change", which every other variable can too) and Visual Basic's `dim`.
+fn volume(const w: int, const int h, mut d) -> int {
+    d = d + 1;
+    return w * h * d;
+}
+
+fn main() {
+    let const a = 1;
+    let b: const = 2;
+    let c = 3 as const;
+    const d = 4;
+    enum e = 5;
+    imut f = 6;
+    const g: int = 7;
+    const int h = 8;
+    let i: const int = 9;
+    const auto j = 10;
+    k: const = 11
+    print("{} {} {} {} {} {} {} {} {} {} {}\n", a, b, c, d, e, f, g, h, i, j, k);
+
+    mut m = 1;
+    let mut n = 2;
+    mut int o = 3;
+    m += n + o;
+    dim p = 4
+    dim q as Integer = 5
+    Dim r As Double = 0.5
+    dim s as String = "vb"
+    p += q;
+    print("{} {} {}\n", m, p + q, s);
+    print(r);
+
+    // a constant computed at run time
+    const limit = m * 3;
+    for (let x = 0; x < limit; x += 5) {
+        print(x);
+    }
+    // a read-only pointer: it can't move, but what it points to can change
+    const ptr = malloc(2 * sizeof(int));
+    ptr[0] = 42;
+    ptr[1] = ptr[0] + 1;
+    print("{} {}\n", ptr[0], ptr[1]);
+    print(volume(2, 3, 4));
+}

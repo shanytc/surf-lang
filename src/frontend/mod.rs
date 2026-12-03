@@ -3,9 +3,11 @@ mod lexer;
 mod ast;
 mod ir;
 mod parser;
+mod typecheck;
+pub mod types;
 
 pub use lexer::Lexer;
 pub use parser::Parser;
-pub use ir::IRNode;
+pub use ir::{IRNode, Local};
 pub use ast::{Type, Expr, Literal, PrintArg};
 pub use token::Token;

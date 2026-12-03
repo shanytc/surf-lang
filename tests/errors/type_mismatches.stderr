@@ -1,0 +1,97 @@
+error: mismatched types
+ --> type_mismatches.sf:4:12
+  |
+2 | fn make(n) -> int {
+  |               --- `make` is declared to return `int`
+...
+4 |     return p;
+  |            ^ expected `int`, found `*_`
+  |
+  = help: if `make` returns a pointer, declare it: `-> *int`
+
+error: mismatched types
+  --> type_mismatches.sf:13:18
+   |
+13 |     let n: int = &x;
+   |            ---   ^^ expected `int`, found `*int`
+   |            |
+   |            `n` is declared as `int` here
+   |
+   = help: remove the `&` to use the value itself
+
+error: mismatched types
+  --> type_mismatches.sf:14:14
+   |
+14 |     int *p = 5;
+   |     -----    ^ expected `*int`, found `int`
+   |     |
+   |     `p` is declared as `*int` here
+   |
+   = help: a pointer is `0` (null) or an address, such as `&x` or what `malloc` returns
+
+error: mismatched types
+  --> type_mismatches.sf:16:9
+   |
+15 |     auto a = 1;
+   |              - `a` gets its type, `int`, from this value
+16 |     a = &x;
+   |         ^^ expected `int`, found `*int`
+   |
+   = help: remove the `&` to use the value itself
+
+error: mismatched types
+  --> type_mismatches.sf:17:21
+   |
+17 |     let pp: **int = &x;
+   |             -----   ^^ expected `**int`, found `*int`
+   |             |
+   |             `pp` is declared as `**int` here
+
+error: mismatched types
+  --> type_mismatches.sf:18:11
+   |
+ 7 | fn first(p: *int) -> int {
+   |             ---- `p` is declared as `*int` here
+...
+18 |     first(x);
+   |           ^ expected `*int`, found `int`
+   |
+   = help: to point to it, write `&x`
+
+error: mismatched types
+  --> type_mismatches.sf:20:10
+   |
+19 |     let q: *int = &x;
+   |            ---- `q` is declared as `*int` here
+20 |     *q = q;
+   |          ^ expected `int`, found `*int`
+   |
+   = help: to use the value it points to, write `*q`
+
+error: mismatched types
+  --> type_mismatches.sf:21:21
+   |
+21 |     let s: string = 5;
+   |            ------   ^ expected `string`, found `int`
+   |            |
+   |            `s` is declared as `string` here
+
+error: mismatched types
+  --> type_mismatches.sf:22:19
+   |
+22 |     let t: *int = s;
+   |            ----   ^ expected `*int`, found `string`
+   |            |
+   |            `t` is declared as `*int` here
+
+error: mismatched types
+  --> type_mismatches.sf:23:20
+   |
+23 |     let f: float = x;
+   |            -----   ^ expected `float`, found `int`
+   |            |
+   |            `f` is declared as `float` here
+   |
+   = note: ints can't be turned into floats yet
+
+error: could not compile `type_mismatches.sf` due to 10 previous errors

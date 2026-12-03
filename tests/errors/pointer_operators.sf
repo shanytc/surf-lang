@@ -1,0 +1,21 @@
+// operators that don't work on (or with) these types
+fn nothing() {
+}
+
+fn main() {
+    let k: int = 3;
+    print(*k);
+    print(k[0]);
+    void *v = malloc(4);
+    print(*v);
+    let p: *int = malloc(8);
+    let pp: **int = &p;
+    print(p + p);
+    print(1 - p);
+    print(p * 2);
+    print(pp - p);
+    p += p;
+    let r = nothing();
+    float half = 0.5;
+    print(half + 1);
+}
