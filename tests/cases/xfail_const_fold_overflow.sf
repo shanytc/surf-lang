@@ -1,0 +1,5 @@
+// xfail: `let` constant folding uses 64-bit math, but runtime ints are 32-bit and wrap
+fn main() {
+    let q = 50000 * 50000 / 7;
+    print(q);
+}

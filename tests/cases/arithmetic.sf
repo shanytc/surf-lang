@@ -1,0 +1,20 @@
+// + - * / % with precedence, parentheses, unary minus and signed division
+fn main() {
+    let a = 7, b = 2, n;
+    print("{}\n", a + b);
+    print("{}\n", a - b);
+    print("{}\n", a * b);
+    print("{}\n", a / b);
+    print("{}\n", a % b);
+    print("{}\n", 2 + 3 * 4);
+    print("{}\n", (2 + 3) * 4);
+    print("{}\n", 20 - 4 - 3);
+    print("{}\n", 100 / 10 / 5);
+    print("{}\n", 7 * 3 % 4);
+    n = -a;
+    print("{}\n", n);
+    print("{}\n", n / b);
+    print("{}\n", n % b);
+    print("{}\n", -(a + b) * 2);
+    print("{}\n", 2147483647 + 1);
+}

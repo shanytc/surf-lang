@@ -1,0 +1,7 @@
+fn main() {
+    print("{} {} {}\n", sizeof(int), sizeof(float), sizeof(string));
+    let a = malloc(3 * sizeof(int));
+    a[2] = 7;
+    print(a[2]);
+    free(a);
+}

@@ -1,0 +1,10 @@
+fn main() {
+    let a = 3, b = 5;
+    print("{} {} {}\n", a < b, a < a, b < a);
+    print("{} {} {}\n", a <= b, a <= a, b <= a);
+    print("{} {} {}\n", a > b, a > a, b > a);
+    print("{} {} {}\n", a >= b, a >= a, b >= a);
+    print("{} {}\n", a == a, a == b);
+    print("{} {}\n", a != a, a != b);
+    print("{}\n", -1 < 1);
+}

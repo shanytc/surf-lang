@@ -5,10 +5,9 @@
 //  The crate root (lib.rs) must expose `compile_to_masm()` exactly
 //  as shown earlier.
 
+mod common;
+
 mod masm32 {
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
-    use std::fs::write;
     use sulfur_lang::compile_to_masm;
     use std::sync::Mutex;
 
@@ -19,62 +18,10 @@ mod masm32 {
         compile_to_masm(src)
     }
 
+    // Assemble, link and run via the shared runner, which fails the test on assembler/linker
+    // errors, crashes, non-zero exits and hangs (instead of skipping or waiting forever).
     fn execute_code(asm: String, libs: Vec<String>) -> std::io::Result<String> {
-        let ml = r"C:\masm32\bin\ml.exe";
-        let link = r"C:\masm32\bin\link.exe";
-        if !Path::new(ml).exists() || !Path::new(link).exists() {
-            eprintln!("ML/LINK not found – skipping execution test");
-            return Ok(String::new());
-        }
-
-        // scratch dir under target/ so `cargo clean` wipes it
-        let scratch: PathBuf = {
-            let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sulfur_exec");
-            std::fs::create_dir_all(&p)?;
-            p
-        };
-
-        let asm_path = scratch.join("test.asm");
-        let obj_path = scratch.join("test.obj");
-        let exe_path = scratch.join("test.exe");
-        write(&asm_path, asm)?;
-
-        // assemble
-        let ok = Command::new(ml)
-            .args(["/nologo", "/c", "/coff"])
-            .arg(format!("/Fo{}", obj_path.display()))
-            .arg(&asm_path)
-            .stdout(Stdio::null())  // ← throw away “Assembling: …” (stdout)
-            .status()?
-            .success();
-        assert!(ok, "ML.EXE failed");
-
-        // link
-        let full_libs: Vec<_> = libs.iter()
-            .map(|l| format!(r"C:\masm32\lib\{l}"))
-            .collect();
-        let ok = Command::new(link)
-            .arg("/nologo")
-            .arg(&obj_path)
-            .args(&full_libs)
-            .args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"])
-            .arg(format!("/OUT:{}", exe_path.display()))
-            .status()?
-            .success();
-        assert!(ok, "LINK.EXE failed");
-
-        // run exe, capture stdout
-        let out = Command::new(&exe_path)
-            .current_dir(&scratch)
-            .output()?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-
-        if !out.status.success() {
-            eprintln!("Executable failed with status: {}", out.status);
-        }
-
-        let out = stdout.to_string().replace("\r\r\n", "\n");
-        // remove last \n
+        let out = crate::common::run_masm("masm32_exec", &asm, &libs).unwrap_or_else(|e| panic!("{e}"));
         Ok(out.trim_end().to_string())
     }
 

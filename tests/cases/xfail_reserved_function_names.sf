@@ -1,0 +1,8 @@
+// xfail: function names are emitted verbatim as MASM labels, so names like `add` or `sub` (x86 instructions) fail to assemble
+fn add(a, b) -> int {
+    return a + b;
+}
+
+fn main() {
+    print(add(2, 3));
+}

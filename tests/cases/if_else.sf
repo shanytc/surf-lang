@@ -1,0 +1,28 @@
+fn classify(n) {
+    if (n < 0) {
+        print("negative\n");
+    } else if (n == 0) {
+        print("zero\n");
+    } else if (n < 10) {
+        print("small\n");
+    } else {
+        print("large\n");
+    }
+}
+
+fn main() {
+    classify(-5);
+    classify(0);
+    classify(7);
+    classify(42);
+    if (1) {
+        print("no else\n");
+    }
+    if (0) {
+        print("never\n");
+    }
+    if (3 > 2 && 2 > 1) {
+        print("both\n");
+    }
+    print("done\n");
+}

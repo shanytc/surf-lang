@@ -1,0 +1,49 @@
+fn fib(n) -> int {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn fact(n) -> int {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+
+fn gcd(a, b) -> int {
+    if (b == 0) {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+
+fn is_even(n) -> int {
+    if (n == 0) {
+        return 1;
+    }
+    return is_odd(n - 1);
+}
+
+fn is_odd(n) -> int {
+    if (n == 0) {
+        return 0;
+    }
+    return is_even(n - 1);
+}
+
+fn sum_to(n) -> int {
+    if (n == 0) {
+        return 0;
+    }
+    return n + sum_to(n - 1);
+}
+
+fn main() {
+    print("{}\n", fib(15));
+    print("{}\n", fact(10));
+    print("{}\n", gcd(1071, 462));
+    print("{} {}\n", is_even(10), is_odd(10));
+    print("{}\n", sum_to(10000));
+}

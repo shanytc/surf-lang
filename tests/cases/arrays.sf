@@ -1,0 +1,50 @@
+// heap arrays: indexing, pointer walking and an in-place bubble sort
+fn fill(*arr, n) {
+    let i = 0;
+    while (i < n) {
+        arr[i] = (i * 7) % 10;
+        i += 1;
+    }
+}
+
+fn sort(*arr, n) {
+    let i = 0;
+    while (i < n) {
+        let j = 0;
+        while (j < n - 1 - i) {
+            if (arr[j] > arr[j + 1]) {
+                let t = arr[j];
+                arr[j] = arr[j + 1];
+                arr[j + 1] = t;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+fn sum(*arr, n) -> int {
+    let total = 0, p = arr, i = 0;
+    while (i < n) {
+        total += *p;
+        p = p + 1;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let n = 8;
+    let a = malloc(n * sizeof(int));
+    fill(a, n);
+    print("{} {}\n", a[0], a[7]);
+    sort(a, n);
+    let i = 0;
+    while (i < n) {
+        print(a[i]);
+        i += 1;
+    }
+    print("{}\n", sum(a, n));
+    print("{}\n", *(a + 3));
+    free(a);
+}

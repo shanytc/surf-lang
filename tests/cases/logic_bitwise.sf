@@ -1,0 +1,10 @@
+fn main() {
+    let t = 1, f = 0;
+    print("{} {} {} {}\n", t && t, t && f, f && t, f && f);
+    print("{} {} {} {}\n", t || t, t || f, f || t, f || f);
+    print("{}\n", 5 && 7);
+    print("{} {}\n", 12 & 10, 12 | 10);
+    let mask = 6;
+    print("{}\n", mask & 3);
+    print("{}\n", -1 & 255);
+}

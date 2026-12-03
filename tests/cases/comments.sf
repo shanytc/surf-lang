@@ -1,0 +1,8 @@
+// a comment before any code
+fn main() {
+    // full-line comment
+    let x = 1; // trailing comment
+    print(x); // another one
+    // print(999);
+}
+// comment at the end of the file

@@ -1,0 +1,34 @@
+// every call gets fresh locals, and `let` re-initialises each time it runs
+fn counter() {
+    let c = 0;
+    c += 1;
+    print(c);
+}
+
+fn countdown(n) {
+    let label = n * 10;
+    if (n > 0) {
+        countdown(n - 1);
+    }
+    print(label);
+}
+
+fn bump(n) -> int {
+    n += 100;
+    return n;
+}
+
+fn main() {
+    counter();
+    counter();
+    let i = 0;
+    while (i < 3) {
+        let k = 100;
+        k += i;
+        print(k);
+        i += 1;
+    }
+    countdown(3);
+    let x = 1;
+    print("{} {}\n", bump(x), x);
+}

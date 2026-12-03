@@ -27,9 +27,13 @@ fn main() {
 }
 ```
 
+```bash
+Comment added above!
+```
+
 ### Fib sequence
 ```c
-main() {
+fn main() {
     let a, b, c;
     b = 1;
     while (a < 1000000) {
@@ -443,3 +447,21 @@ fn main() {
     print(*a);
 }
 ```
+
+```bash
+42
+```
+
+# Tests
+The test suite checks Sulfur against C: the same program is written in both languages, both are compiled and run, and their output must match. It needs the [MASM32 SDK](https://www.masm32.com/) in `C:\masm32` and a C compiler on `PATH` (`gcc` by default; set `SULFUR_CC` to use another, e.g. `clang`).
+
+```bash
+cargo test                                  # everything
+cargo test --test cases                     # hand-written programs in tests/cases vs their C twins
+cargo test --test fuzz                      # 60 random programs vs C
+cargo test --test readme                    # every example above prints its documented output
+SULFUR_FUZZ_COUNT=2000 cargo test --test fuzz   # a longer random run
+SULFUR_FUZZ_SEED=17 cargo test --test fuzz      # reproduce one random program
+```
+
+To add a test, put `name.sf` and its C equivalent `name.c` in `tests/cases/`. A known bug is recorded by adding a `// xfail: <reason>` line to the `.sf` file: the test then expects the outputs to differ, and fails as soon as they match so the marker can be removed.
