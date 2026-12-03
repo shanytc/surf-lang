@@ -6,7 +6,25 @@
   <img alt="Sulfur" src="https://github.com/user-attachments/assets/4e7cfd9d-b0b7-4d3e-b99e-743672514e03" />
 </p>
 
-**Documentation:** [docs/](docs/README.md): getting started, the `sulfur-lang` command line, backends and linkers, tool setup, testing.
+# Using the compiler
+`sulfur-lang` compiles a `.sf` file to a Windows executable with your choice of assembler backend (MASM, NASM or FASM) and linker:
+
+```console
+> cargo install --path .               # put sulfur-lang on PATH
+> sulfur-lang --setup                  # install MASM32, NASM and FASM if missing
+> sulfur-lang hello.sf --run           # build hello.exe with MASM and run it
+> sulfur-lang hello.sf -b nasm -l lld  # NASM, linked with LLVM's lld-link
+> sulfur-lang hello.sf -b fasm         # FASM writes the .exe itself, no linker
+> sulfur-lang hello.sf --emit asm      # just the generated assembly
+```
+
+Full documentation is in [docs/](docs/README.md):
+
+- [Getting started](docs/getting-started.md): install, first program
+- [Command line](docs/cli.md): every option, output files, exit codes
+- [Backends and linkers](docs/backends-and-linkers.md): MASM/NASM/FASM, the `masm`/`msvc`/`lld`/`golink`/`direct` linkers, defaults
+- [Installing tools](docs/setup.md): what `--setup` downloads and how it's verified
+- [Testing](docs/testing.md): the test suite that compares Sulfur against C
 
 # Code Examples
 
@@ -453,23 +471,3 @@ fn main() {
 ```bash
 42
 ```
-
-# Using the compiler
-`sulfur-lang` compiles a `.sf` file to a Windows executable with your choice of assembler backend (MASM, NASM or FASM) and linker:
-
-```console
-> cargo install --path .              # put sulfur-lang on PATH
-> sulfur-lang --setup                 # install MASM32, NASM and FASM if missing
-> sulfur-lang hello.sf --run          # build hello.exe with MASM and run it
-> sulfur-lang hello.sf -b nasm -l lld # NASM, linked with LLVM's lld-link
-> sulfur-lang hello.sf -b fasm        # FASM writes the .exe itself, no linker
-> sulfur-lang hello.sf --emit asm     # just the generated assembly
-```
-
-Full documentation is in [docs/](docs/README.md):
-
-- [Getting started](docs/getting-started.md): install, first program
-- [Command line](docs/cli.md): every option, output files, exit codes
-- [Backends and linkers](docs/backends-and-linkers.md): MASM/NASM/FASM, the `masm`/`msvc`/`lld`/`golink`/`direct` linkers, defaults
-- [Installing tools](docs/setup.md): what `--setup` downloads and how it's verified
-- [Testing](docs/testing.md): the test suite that compares Sulfur against C
