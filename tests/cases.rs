@@ -16,7 +16,6 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-#[cfg(windows)]
 #[test]
 fn sulfur_matches_c_reference() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("cases");

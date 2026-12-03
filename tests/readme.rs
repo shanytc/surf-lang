@@ -13,7 +13,6 @@ struct Example {
     output: Option<String>,
 }
 
-#[cfg(windows)]
 #[test]
 fn readme_examples_print_their_documented_output() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

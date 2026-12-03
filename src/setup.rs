@@ -285,12 +285,25 @@ fn install_llvm() -> Result<(), String> {
 /// Download `download.url` to `dest` and check its SHA-256.
 fn fetch(name: &str, download: &Download, dest: &Path) -> Result<(), String> {
     println!("{name}: downloading {}", download.url);
-    let out = Command::new(system_tool("curl"))
-        .args(["--fail", "--location", "--silent", "--show-error", "--retry", "2", "--output"])
-        .arg(dest)
-        .arg(download.url)
-        .output()
-        .map_err(|e| format!("cannot start curl: {e}"))?;
+    let curl = |url: &str| {
+        Command::new(system_tool("curl"))
+            .args(["--fail", "--location", "--silent", "--show-error", "--retry", "2", "--output"])
+            .arg(dest)
+            .arg(url)
+            .output()
+            .map_err(|e| format!("cannot start curl: {e}"))
+    };
+    let mut out = curl(download.url)?;
+    // Some Windows TLS stacks can't talk to some sites (flatassembler.net fails on Windows Server 2025
+    // with SEC_E_ILLEGAL_MESSAGE). The pinned checksum below is what makes a download trustworthy, so
+    // after a TLS failure it is safe to fetch the same file over plain HTTP.
+    if !out.status.success() && out.status.code().is_some_and(is_tls_failure) {
+        if let Some(rest) = download.url.strip_prefix("https://") {
+            let http = format!("http://{rest}");
+            println!("{name}: TLS failed ({}); retrying over HTTP, the checksum still applies", String::from_utf8_lossy(&out.stderr).trim());
+            out = curl(&http)?;
+        }
+    }
     if !out.status.success() {
         return Err(format!("{name}: download failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -308,6 +321,11 @@ fn fetch(name: &str, download: &Download, dest: &Path) -> Result<(), String> {
     }
     println!("{name}: checksum ok ({actual})");
     Ok(())
+}
+
+/// curl exit codes for TLS problems: handshake (35), certificates (51, 58, 59, 60, 77, 80, 83, 90, 91).
+fn is_tls_failure(code: i32) -> bool {
+    matches!(code, 35 | 51 | 58 | 59 | 60 | 77 | 80 | 83 | 90 | 91)
 }
 
 /// Unpack a .zip or .tgz archive (tar detects the format).

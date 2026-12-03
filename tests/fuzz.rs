@@ -28,7 +28,6 @@ use std::fmt::Write as _;
 
 const DEFAULT_COUNT: u64 = 60;
 
-#[cfg(windows)]
 #[test]
 fn sulfur_matches_c_on_random_programs() {
     let env = |key: &str| {
