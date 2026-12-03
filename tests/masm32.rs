@@ -110,8 +110,9 @@ mod masm32 {
         }
     "#;
         let (asm, libs) = masm32(src);
-        assert!(asm.contains("a_var dd 5"), "const-folding failed");
-        assert!(asm.contains("b_var dd 3"), "const-folding failed");
+        // folded values are stored straight into a's and b's stack slots
+        assert!(asm.contains("mov dword ptr [ebp-4], 5"), "const-folding failed");
+        assert!(asm.contains("mov dword ptr [ebp-8], 3"), "const-folding failed");
         assert!(asm.contains("extrn printf:PROC"), "printf extrn missing");
         let output = execute_code(asm, libs).expect("Execution failed");
         assert_eq!(output, "5,3,8", "Output mismatch");
@@ -348,5 +349,96 @@ mod masm32 {
             .collect::<Vec<_>>()
             .join("\n");          // newline-separated, no trailing \n
         assert_eq!(output, expected, "Pointer arithmetic failed");
+    }
+
+    // stack-allocated locals
+    #[cfg(windows)]
+    #[test]
+    fn test_masm32_recursion() {
+        let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
+        // fib(n - 2) reads n after fib(n - 1) returned, so n must survive the inner calls
+        let src = r#"
+            fn fib(n) -> int {
+                if (n < 2) { return n; }
+                return fib(n - 1) + fib(n - 2);
+            }
+
+            fn fact(n) -> int {
+                let below;
+                if (n <= 1) { return 1; }
+                below = fact(n - 1);
+                return below * n;
+            }
+
+            fn main() {
+                print("{},{}\n", fib(10), fact(6));
+            }
+        "#;
+        let (asm, libs) = masm32(src);
+        let output = execute_code(asm, libs).expect("Execution failed");
+        assert_eq!(output, "55,720", "Recursion output mismatch");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_masm32_let_reinitialized_per_call() {
+        let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
+        let src = r#"
+            fn counter() {
+                let c = 0;
+                c += 1;
+                print(c);
+            }
+
+            fn main() {
+                counter();
+                counter();
+                counter();
+            }
+        "#;
+        let (asm, libs) = masm32(src);
+        let output = execute_code(asm, libs).expect("Execution failed");
+        assert_eq!(output, "1\n1\n1", "let must re-initialise on every call");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_masm32_pointer_to_local_across_calls() {
+        let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
+        let src = r#"
+            fn set(*p, v) {
+                *p = v;
+            }
+
+            fn main() {
+                let x = 1, y = 2;
+                set(&x, 10);
+                set(&y, 20);
+                print("{},{}\n", x, y);
+            }
+        "#;
+        let (asm, libs) = masm32(src);
+        let output = execute_code(asm, libs).expect("Execution failed");
+        assert_eq!(output, "10,20", "writing through a pointer to a local failed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_masm32_string_local() {
+        let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
+        let src = r#"
+            fn greet() {
+                let s = "sulfur";
+                print(s);
+            }
+
+            fn main() {
+                greet();
+                greet();
+            }
+        "#;
+        let (asm, libs) = masm32(src);
+        let output = execute_code(asm, libs).expect("Execution failed");
+        assert_eq!(output, "sulfur\nsulfur", "string local output mismatch");
     }
 }
