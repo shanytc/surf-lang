@@ -5,10 +5,9 @@
 //  The crate root (lib.rs) must expose `compile_to_masm()` exactly
 //  as shown earlier.
 
+mod common;
+
 mod masm32 {
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
-    use std::fs::write;
     use sulfur_lang::compile_to_masm;
     use std::sync::Mutex;
 
@@ -19,62 +18,11 @@ mod masm32 {
         compile_to_masm(src)
     }
 
+    // Assemble, link and run via the shared runner, which fails the test on assembler/linker
+    // errors, crashes, non-zero exits and hangs (instead of skipping or waiting forever).
     fn execute_code(asm: String, libs: Vec<String>) -> std::io::Result<String> {
-        let ml = r"C:\masm32\bin\ml.exe";
-        let link = r"C:\masm32\bin\link.exe";
-        if !Path::new(ml).exists() || !Path::new(link).exists() {
-            eprintln!("ML/LINK not found – skipping execution test");
-            return Ok(String::new());
-        }
-
-        // scratch dir under target/ so `cargo clean` wipes it
-        let scratch: PathBuf = {
-            let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sulfur_exec");
-            std::fs::create_dir_all(&p)?;
-            p
-        };
-
-        let asm_path = scratch.join("test.asm");
-        let obj_path = scratch.join("test.obj");
-        let exe_path = scratch.join("test.exe");
-        write(&asm_path, asm)?;
-
-        // assemble
-        let ok = Command::new(ml)
-            .args(["/nologo", "/c", "/coff"])
-            .arg(format!("/Fo{}", obj_path.display()))
-            .arg(&asm_path)
-            .stdout(Stdio::null())  // ← throw away “Assembling: …” (stdout)
-            .status()?
-            .success();
-        assert!(ok, "ML.EXE failed");
-
-        // link
-        let full_libs: Vec<_> = libs.iter()
-            .map(|l| format!(r"C:\masm32\lib\{l}"))
-            .collect();
-        let ok = Command::new(link)
-            .arg("/nologo")
-            .arg(&obj_path)
-            .args(&full_libs)
-            .args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"])
-            .arg(format!("/OUT:{}", exe_path.display()))
-            .status()?
-            .success();
-        assert!(ok, "LINK.EXE failed");
-
-        // run exe, capture stdout
-        let out = Command::new(&exe_path)
-            .current_dir(&scratch)
-            .output()?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-
-        if !out.status.success() {
-            eprintln!("Executable failed with status: {}", out.status);
-        }
-
-        let out = stdout.to_string().replace("\r\r\n", "\n");
-        // remove last \n
+        let out = crate::common::run_asm("masm32_exec", &asm, &libs, sulfur_lang::backend::Backend::MASM32)
+            .unwrap_or_else(|e| panic!("{e}"));
         Ok(out.trim_end().to_string())
     }
 
@@ -377,6 +325,54 @@ mod masm32 {
         let (asm, libs) = masm32(src);
         let output = execute_code(asm, libs).expect("Execution failed");
         assert_eq!(output, "55,720", "Recursion output mismatch");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_masm32_return_inside_while() {
+        let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
+        // `return` inside a loop used to jump back to the loop start (infinite loop)
+        let src = r#"
+            fn find(target) -> int {
+                let i = 0;
+                while (i < 10) {
+                    if (i == target) {
+                        return i * 100;
+                    }
+                    i += 1;
+                }
+                return -1;
+            }
+
+            fn first_pair(sum) -> int {
+                let a = 0;
+                while (a < 10) {
+                    let b = 0;
+                    while (b < 10) {
+                        if (a + b == sum && a * b == 12) {
+                            return a * 10 + b;
+                        }
+                        b += 1;
+                    }
+                    a += 1;
+                }
+                return -1;
+            }
+
+            fn count_down(n) -> int {
+                while (n > 0) {
+                    return count_down(n - 1) + 1;
+                }
+                return 0;
+            }
+
+            fn main() {
+                print("{},{},{},{}\n", find(3), find(42), first_pair(7), count_down(5));
+            }
+        "#;
+        let (asm, libs) = masm32(src);
+        let output = execute_code(asm, libs).expect("Execution failed");
+        assert_eq!(output, "300,-1,34,5", "return inside while mismatch");
     }
 
     #[cfg(windows)]

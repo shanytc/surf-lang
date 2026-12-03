@@ -1,0 +1,4 @@
+// xfail: `==`/`!=` share a level with `<`/`>` (C: relational binds tighter), so this parses as (5 == 5) > 0
+fn main() {
+    print("%d\n", 5 == 5 > 0);
+}

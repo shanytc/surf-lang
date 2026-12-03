@@ -1,0 +1,12 @@
+fn main() {
+    let n = 42, s = "text";
+    print("plain\n");
+    print(n);
+    print("{} and {}\n", n, n + 1);
+    print("%d-%d\n", 1, 2);
+    print("value: ", n);
+    print(s);
+    print("100%% done\n");
+    print("say \"hi\"\n");
+    print("%s|%s\n", "a", "b");
+}

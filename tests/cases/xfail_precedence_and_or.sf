@@ -1,0 +1,4 @@
+// xfail: `&&` and `||` share one precedence level (C: `&&` binds tighter), so this parses as (1 || 0) && 0
+fn main() {
+    print("%d\n", 1 || 0 && 0);
+}

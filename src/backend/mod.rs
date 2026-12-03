@@ -1,5 +1,7 @@
 pub mod ir_translator;
-mod masm32;
+mod dialect;
+mod x86;
 
-pub use ir_translator::{IRTranslator, Backend};
-pub use masm32::{generate};
+pub use dialect::Dialect;
+pub use ir_translator::{IRTranslator, Backend, Format};
+pub use x86::{generate, library_for};

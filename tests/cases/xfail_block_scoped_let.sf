@@ -1,0 +1,11 @@
+// xfail: `let` is scoped to the whole function, so two blocks can't declare the same name
+fn main() {
+    if (1) {
+        let x = 1;
+        print(x);
+    }
+    if (1) {
+        let x = 2;
+        print(x);
+    }
+}
