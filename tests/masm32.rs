@@ -381,6 +381,54 @@ mod masm32 {
 
     #[cfg(windows)]
     #[test]
+    fn test_masm32_return_inside_while() {
+        let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
+        // `return` inside a loop used to jump back to the loop start (infinite loop)
+        let src = r#"
+            fn find(target) -> int {
+                let i = 0;
+                while (i < 10) {
+                    if (i == target) {
+                        return i * 100;
+                    }
+                    i += 1;
+                }
+                return -1;
+            }
+
+            fn first_pair(sum) -> int {
+                let a = 0;
+                while (a < 10) {
+                    let b = 0;
+                    while (b < 10) {
+                        if (a + b == sum && a * b == 12) {
+                            return a * 10 + b;
+                        }
+                        b += 1;
+                    }
+                    a += 1;
+                }
+                return -1;
+            }
+
+            fn count_down(n) -> int {
+                while (n > 0) {
+                    return count_down(n - 1) + 1;
+                }
+                return 0;
+            }
+
+            fn main() {
+                print("{},{},{},{}\n", find(3), find(42), first_pair(7), count_down(5));
+            }
+        "#;
+        let (asm, libs) = masm32(src);
+        let output = execute_code(asm, libs).expect("Execution failed");
+        assert_eq!(output, "300,-1,34,5", "return inside while mismatch");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn test_masm32_let_reinitialized_per_call() {
         let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
         let src = r#"

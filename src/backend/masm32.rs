@@ -188,7 +188,6 @@ pub fn emit_stmt(
 
         IRNode::While { cond, body } => {
             let start_label = gen_label(lbl_counter);
-            let body_end_label = gen_label(lbl_counter); // End of loop body
             let exit_label = gen_label(lbl_counter);
 
             out.push_str(&format!("{}:\n", start_label));
@@ -196,11 +195,11 @@ pub fn emit_stmt(
             out.push_str("    cmp eax, 0\n");
             out.push_str(&format!("    je {}\n", exit_label));
 
+            // `tail` is the function's return label: a `return` in the body must leave the function
             for inner in body {
-                emit_stmt(out, inner, frame, lbl_counter, &body_end_label, functions, lit_table, ptr_vars);
+                emit_stmt(out, inner, frame, lbl_counter, tail, functions, lit_table, ptr_vars);
             }
 
-            out.push_str(&format!("{}:\n", body_end_label));
             out.push_str(&format!("    jmp {}\n", start_label));
             out.push_str(&format!("{}:\n", exit_label));
         }
