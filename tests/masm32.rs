@@ -58,9 +58,9 @@ mod masm32 {
         }
     "#;
         let (asm, libs) = masm32(src);
-        // folded values are stored straight into a's and b's stack slots
-        assert!(asm.contains("mov dword ptr [ebp-4], 5"), "const-folding failed");
-        assert!(asm.contains("mov dword ptr [ebp-8], 3"), "const-folding failed");
+        // folded values are stored straight into a's and b's stack slots (below the saved ebx)
+        assert!(asm.contains("mov dword ptr [ebp-8], 5"), "const-folding failed");
+        assert!(asm.contains("mov dword ptr [ebp-12], 3"), "const-folding failed");
         assert!(asm.contains("extrn printf:PROC"), "printf extrn missing");
         let output = execute_code(asm, libs).expect("Execution failed");
         assert_eq!(output, "5,3,8", "Output mismatch");

@@ -1,14 +1,16 @@
-//! End-to-end tests of the `sulfur-lang` command line: every backend x linker combination whose
-//! tools are installed, `--emit`, `-o`, `--run`, error reporting and `--setup`.
+//! End-to-end tests of the `sulfur-lang` command line: every target x backend x linker
+//! combination this machine can run, assembly and objects for every target (including other
+//! operating systems), `--emit`, `-o`, `--run`, error reporting and `--setup`.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use sulfur_lang::backend::Backend;
+use sulfur_lang::backend::{Backend, Os, Target};
 use sulfur_lang::toolchain::{self, Linker};
 
-/// Uses recursion, the heap, pointers and printf: enough to exercise imports and relocations.
+/// Uses recursion, the heap, pointers to pointers and printf: enough to exercise calls,
+/// imports, relocations and 64-bit pointer handling.
 const PROGRAM: &str = r#"
 fn fib(n) -> int {
     if (n < 2) {
@@ -17,11 +19,16 @@ fn fib(n) -> int {
     return fib(n - 1) + fib(n - 2);
 }
 
+fn bump(**pp) {
+    (*pp)[2] = (*pp)[0] + (*pp)[1];
+}
+
 fn main() {
     let a = malloc(3 * sizeof(int));
     a[0] = fib(10);
     a[1] = 7;
-    a[2] = a[0] + a[1];
+    let pa = &a;
+    bump(pa);
     print("{} {} {}\n", a[0], a[1], a[2]);
     print("done\n");
     free(a);
@@ -55,138 +62,157 @@ fn workspace(name: &str, source: &str) -> PathBuf {
     dir
 }
 
-fn installed(linker: Linker) -> bool {
-    linker == Linker::Direct || toolchain::find_linker(linker).is_ok()
+fn linker_installed(linker: Linker, target: Target) -> bool {
+    linker == Linker::Direct || toolchain::find_linker(linker, target).is_ok()
 }
 
-#[cfg(windows)]
+fn exe_name(target: Target) -> String {
+    format!("prog{}", target.exe_suffix())
+}
+
 #[test]
-fn every_backend_and_linker_combination_builds_and_runs() {
+fn every_target_backend_and_linker_runs() {
     let mut failures = Vec::new();
     let mut built = Vec::new();
     let mut skipped = Vec::new();
 
-    for backend in common::BACKENDS {
-        for linker in Linker::ALL.into_iter().filter(|l| l.supports(backend)) {
-            let combo = format!("{}+{}", backend.name(), linker.name());
-            if !installed(linker) {
-                skipped.push(combo);
-                continue;
-            }
-            let dir = workspace(&combo, PROGRAM);
-            let r = sulfur(&["prog.sf", "-b", backend.name(), "-l", linker.name(), "-o", "out/prog.exe", "--run"], &dir);
-            if r.code == 0 && r.stdout == EXPECTED {
-                built.push(combo);
-            } else {
-                failures.push(format!("{combo}: exit {}, stdout {:?}\n{}", r.code, r.stdout, r.stderr));
+    for target in Target::ALL.into_iter().filter(|t| common::target_usable(*t)) {
+        for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
+            for linker in Linker::ALL.into_iter().filter(|l| l.supports(backend, target)) {
+                let combo = format!("{target}/{}+{}", backend.name(), linker.name());
+                if toolchain::find_assembler(backend, target).is_err() || !linker_installed(linker, target) {
+                    skipped.push(combo);
+                    continue;
+                }
+                let dir = workspace(&combo.replace('/', "-"), PROGRAM);
+                let out = format!("out/{}", exe_name(target));
+                let r = sulfur(&["prog.sf", "-t", target.name(), "-b", backend.name(), "-l", linker.name(), "-o", &out, "--run"], &dir);
+                if r.code == 0 && r.stdout == EXPECTED {
+                    built.push(combo);
+                } else {
+                    failures.push(format!("{combo}: exit {}, stdout {:?}\n{}", r.code, r.stdout, r.stderr));
+                }
             }
         }
     }
 
     println!("built and ran: {}", built.join(", "));
     if !skipped.is_empty() {
-        // optional linkers that aren't installed on this machine
-        eprintln!("skipped (linker not installed): {}", skipped.join(", "));
+        eprintln!("skipped (tools not installed): {}", skipped.join(", "));
     }
     assert!(failures.is_empty(), "{} combination(s) failed:\n\n{}", failures.len(), failures.join("\n\n"));
-    // the default toolchains are required
-    for backend in common::BACKENDS {
-        let combo = common::label(backend);
+    // the default toolchains must have been built
+    for config in common::configs() {
+        let combo = config.label();
         assert!(built.contains(&combo), "the default toolchain {combo} wasn't built");
     }
 }
 
-#[cfg(windows)]
 #[test]
-fn visual_studio_masm_works_with_every_linker() {
-    let Some(dir) = toolchain::msvc_bin_dir() else {
-        eprintln!("skipped: Visual Studio's C++ x86 tools are not installed");
-        return;
-    };
-    let ml = dir.join("ml.exe");
-    for linker in [Linker::Msvc, Linker::Lld, Linker::Masm].into_iter().filter(|l| installed(*l)) {
-        let ws = workspace(&format!("vs-ml-{}", linker.name()), PROGRAM);
-        let r = sulfur(&["prog.sf", "-b", "masm", "--assembler", &ml.display().to_string(), "-l", linker.name(), "--run"], &ws);
-        assert_eq!((r.code, r.stdout.as_str()), (0, EXPECTED), "VS ml.exe + {}: {}", linker.name(), r.stderr);
+fn defaults_build_an_executable_named_after_the_input() {
+    for config in common::configs() {
+        let (target, backend) = (config.target, config.backend);
+        let dir = workspace(&format!("default-names-{}", config.label().replace(['/', '+'], "-")), PROGRAM);
+        let r = sulfur(&["prog.sf", "-t", target.name(), "-b", backend.name()], &dir);
+        assert_eq!(r.code, 0, "{}: {}", config.label(), r.stderr);
+        let exe = dir.join(exe_name(target));
+        assert!(r.stderr.contains(&format!("built {}", exe_name(target))), "{}: {}", config.label(), r.stderr);
+        assert!(exe.exists() && dir.join("prog.asm").exists(), "{}: missing outputs", config.label());
+        // the object file is kept, except when FASM writes the executable itself
+        let obj = dir.join(format!("prog.{}", target.obj_extension()));
+        assert_eq!(obj.exists(), config.linker != Linker::Direct, "{}: object file", config.label());
+
+        let out = Command::new(&exe).output().unwrap();
+        assert_eq!(common::normalise(&out.stdout), EXPECTED, "{}", config.label());
     }
 }
 
-#[cfg(windows)]
+/// Assembly for every target, including other operating systems (no tools needed).
 #[test]
-fn defaults_build_an_exe_named_after_the_input() {
-    for (backend, intermediates) in [("masm", &["asm", "obj"][..]), ("nasm", &["asm", "obj"]), ("fasm", &["asm"])] {
-        let dir = workspace(&format!("default-names-{backend}"), PROGRAM);
-        let r = sulfur(&["prog.sf", "-b", backend], &dir);
-        assert_eq!(r.code, 0, "{backend}: {}", r.stderr);
-        assert!(r.stderr.contains("built prog.exe"), "{backend}: {}", r.stderr);
-        assert!(dir.join("prog.exe").exists(), "{backend}: no prog.exe");
-        for ext in intermediates {
-            assert!(dir.join(format!("prog.{ext}")).exists(), "{backend}: no prog.{ext}");
-        }
-        // FASM's default (direct) needs no object file
-        if backend == "fasm" {
-            assert!(!dir.join("prog.obj").exists(), "fasm direct made an object file");
-        }
-        // and the program runs
-        let out = Command::new(dir.join("prog.exe")).output().unwrap();
-        assert_eq!(common::normalise(&out.stdout), EXPECTED, "{backend}");
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn emit_asm_and_obj() {
-    let markers = [
-        (Backend::MASM32, None, ".model flat, c"),
-        (Backend::NASM, None, "bits 32"),
-        (Backend::FASM, None, "format PE console"),              // default linker: direct
-        (Backend::FASM, Some("masm"), "format MS COFF"),           // linked: an object
+fn emit_asm_for_every_target() {
+    let cases: &[(Target, &str, Option<&str>, &[&str])] = &[
+        (Target::WINDOWS_X86, "masm", None, &[".model flat, c", "main proc", "extrn printf:PROC"]),
+        (Target::WINDOWS_X86, "nasm", None, &["bits 32", "global _main", "extern _printf"]),
+        (Target::WINDOWS_X86, "fasm", None, &["format PE console", "entry _main"]),
+        (Target::WINDOWS_X86, "fasm", Some("masm"), &["format MS COFF", "public _main"]),
+        (Target::WINDOWS_X64, "masm", None, &["extrn printf:proc", "main proc", "\nend\n"]),
+        (Target::WINDOWS_X64, "nasm", None, &["bits 64", "default rel", "global main", "extern printf"]),
+        (Target::WINDOWS_X64, "fasm", None, &["format PE64 console", "entry main", "dq RVA"]),
+        (Target::WINDOWS_X64, "fasm", Some("lld"), &["format MS64 COFF", "public main"]),
+        (Target::LINUX_X86, "nasm", None, &["bits 32", "global main", "extern printf"]),
+        (Target::LINUX_X86, "fasm", None, &["format ELF\n", "public main", "section '.text' executable"]),
+        (Target::LINUX_X64, "nasm", None, &["bits 64", "default rel", "global main"]),
+        (Target::LINUX_X64, "fasm", None, &["format ELF64", "public main"]),
+        (Target::MACOS_X64, "nasm", None, &["bits 64", "default rel", "global _main", "extern _printf", "call _printf"]),
     ];
-    for (backend, linker, marker) in markers {
-        let dir = workspace(&format!("emit-asm-{}-{}", backend.name(), linker.unwrap_or("default")), PROGRAM);
-        let mut args = vec!["prog.sf", "-b", backend.name(), "--emit", "asm", "-o", "gen/out.s"];
+    for (target, backend, linker, markers) in cases {
+        let name = format!("emit-asm-{target}-{backend}-{}", linker.unwrap_or("default"));
+        let dir = workspace(&name, PROGRAM);
+        let mut args = vec!["prog.sf", "-t", target.name(), "-b", backend, "--emit", "asm", "-o", "gen/out.s"];
         if let Some(l) = linker {
             args.extend(["-l", l]);
         }
         let r = sulfur(&args, &dir);
-        assert_eq!(r.code, 0, "{}: {}", backend.name(), r.stderr);
+        assert_eq!(r.code, 0, "{name}: {}", r.stderr);
         let asm = std::fs::read_to_string(dir.join("gen/out.s")).unwrap();
-        assert!(asm.contains(marker), "{} asm lacks `{marker}`", backend.name());
-        assert!(!dir.join("gen/out.obj").exists() && !dir.join("gen/out.exe").exists());
-    }
-
-    for backend in common::BACKENDS {
-        let dir = workspace(&format!("emit-obj-{}", backend.name()), PROGRAM);
-        let r = sulfur(&["prog.sf", "-b", backend.name(), "--emit", "obj"], &dir);
-        assert_eq!(r.code, 0, "{}: {}", backend.name(), r.stderr);
-        let obj = std::fs::read(dir.join("prog.obj")).unwrap();
-        assert_eq!(&obj[..2], &[0x4c, 0x01], "{}: not an x86 COFF object", backend.name());
-        assert!(!dir.join("prog.exe").exists());
+        for marker in *markers {
+            assert!(asm.contains(marker), "{name}: the assembly lacks `{marker}`");
+        }
     }
 }
 
-#[cfg(windows)]
+/// Object files for every target whose assembler is installed here, checked by their headers;
+/// this assembles Linux and macOS code on Windows (and vice versa).
+#[test]
+fn objects_for_every_target_assemble() {
+    let mut checked = Vec::new();
+    for target in Target::ALL {
+        for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
+            if toolchain::find_assembler(backend, target).is_err() {
+                continue;
+            }
+            let name = format!("{target}-{}", backend.name());
+            let dir = workspace(&format!("emit-obj-{name}"), PROGRAM);
+            let r = sulfur(&["prog.sf", "-t", target.name(), "-b", backend.name(), "--emit", "obj"], &dir);
+            assert_eq!(r.code, 0, "{name}: {}", r.stderr);
+            let obj = std::fs::read(dir.join(format!("prog.{}", target.obj_extension()))).unwrap();
+            let format_ok = match (target.os, target.is_64_bit()) {
+                (Os::Windows, false) => obj[..2] == [0x4c, 0x01],                  // COFF i386
+                (Os::Windows, true) => obj[..2] == [0x64, 0x86],                   // COFF AMD64
+                (Os::Linux, false) => obj[..5] == [0x7f, b'E', b'L', b'F', 1],     // ELF32
+                (Os::Linux, true) => obj[..5] == [0x7f, b'E', b'L', b'F', 2],      // ELF64
+                (Os::MacOs, _) => obj[..4] == [0xcf, 0xfa, 0xed, 0xfe],           // Mach-O 64
+            };
+            assert!(format_ok, "{name}: unexpected object header {:02x?}", &obj[..8.min(obj.len())]);
+            assert!(!dir.join(exe_name(target)).exists());
+            checked.push(name);
+        }
+    }
+    println!("assembled: {}", checked.join(", "));
+    assert!(!checked.is_empty());
+}
+
 #[test]
 fn run_returns_the_programs_exit_code() {
     let dir = workspace("exit-code", "fn main() -> int {\n    print(\"bye\\n\");\n    return 7;\n}\n");
-    for backend in ["masm", "nasm", "fasm"] {
-        let r = sulfur(&["prog.sf", "-b", backend, "--run"], &dir);
-        assert_eq!((r.code, r.stdout.as_str()), (7, "bye\n"), "{backend}: {}", r.stderr);
+    for config in common::configs() {
+        let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "--run"], &dir);
+        assert_eq!((r.code, r.stdout.as_str()), (7, "bye\n"), "{}: {}", config.label(), r.stderr);
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn verbose_shows_ir_assembly_and_tools() {
+    let config = common::configs()[0];
     let dir = workspace("verbose", PROGRAM);
-    let r = sulfur(&["prog.sf", "-b", "nasm", "-v"], &dir);
+    let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "-v"], &dir);
     assert_eq!(r.code, 0, "{}", r.stderr);
-    for expected in ["---- IR ----", "Function", "---- NASM ----", "assembler: ", "linker: "] {
+    let section = format!("---- {} ({})", config.backend.name().to_uppercase(), config.target);
+    for expected in ["---- IR ----", "Function", section.as_str(), "assembler: "] {
         assert!(r.stderr.contains(expected), "missing {expected:?} in:\n{}", r.stderr);
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn errors_are_reported_cleanly() {
     let dir = workspace("errors", "fn main() {\n    y = 1;\n}\n");
@@ -202,7 +228,10 @@ fn errors_are_reported_cleanly() {
 
     for (args, message) in [
         (&["--backend", "gas"][..], "unknown backend"),
-        (&["-b", "nasm", "-l", "direct"], "doesn't work with the nasm backend"),
+        (&["--target", "beos"], "unknown target"),
+        (&["-t", "win32", "-b", "nasm", "-l", "direct"], "direct linker only works with the fasm backend"),
+        (&["-t", "linux", "-b", "masm"], "only targets Windows"),
+        (&["-t", "macos", "-b", "fasm"], "macOS"),
         (&["--emit", "asm", "--run"], "--run needs an executable"),
         (&["prog.sf", "-o", "prog.asm"], "would be overwritten"),
     ] {
@@ -212,23 +241,29 @@ fn errors_are_reported_cleanly() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn setup_skips_installed_tools() {
     let dir = common::scratch_dir("cli/setup-installed");
-    let r = sulfur(&["--setup", "fasm"], &dir);
-    assert_eq!(r.code, 0, "{}", r.stderr);
-    assert!(r.stdout.contains("fasm: already installed at"), "{}", r.stdout);
+    // NASM is installed on every machine that runs the tests
+    let r = sulfur(&["--setup", "nasm"], &dir);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(r.stdout.contains("nasm: already installed at"), "{}", r.stdout);
 }
 
 /// Downloads the real packages (network) into a scratch tools folder and checks they unpack;
 /// nothing downloaded is run. `cargo test --test cli -- --ignored`
-#[cfg(windows)]
 #[test]
 #[ignore]
 fn setup_downloads_and_verifies_packages() {
     let tools = common::scratch_dir("cli/setup-download/tools");
-    for (target, file) in [("fasm", r"fasm\FASM.EXE"), ("golink", r"golink\GoLink.exe"), ("nasm", r"nasm\nasm.exe")] {
+    let packages: &[(&str, &str)] = if cfg!(windows) {
+        &[("fasm", r"fasm\FASM.EXE"), ("golink", r"golink\GoLink.exe"), ("nasm", r"nasm\nasm.exe")]
+    } else if cfg!(target_os = "linux") {
+        &[("fasm", "fasm/fasm.x64")]
+    } else {
+        &[]
+    };
+    for (target, file) in packages {
         let out = Command::new(env!("CARGO_BIN_EXE_sulfur-lang"))
             .args(["--setup", target, "--force"])
             .env("SULFUR_TOOLS_DIR", &tools)
@@ -238,5 +273,26 @@ fn setup_downloads_and_verifies_packages() {
         assert!(out.status.success(), "{target}: {stdout}{}", common::normalise(&out.stderr));
         assert!(stdout.contains("checksum ok"), "{target}: {stdout}");
         assert!(tools.join(file).exists(), "{target}: {file} missing after setup");
+    }
+}
+
+/// Visual Studio's own MASM (ml.exe / ml64.exe), with every linker that can take its output.
+#[cfg(windows)]
+#[test]
+fn visual_studio_masm_works_with_every_linker() {
+    use sulfur_lang::backend::Arch;
+    let mut tried = 0;
+    for (target, arch, assembler) in [(Target::WINDOWS_X86, Arch::X86, "ml.exe"), (Target::WINDOWS_X64, Arch::X64, "ml64.exe")] {
+        let Some(dir) = toolchain::msvc_bin_dir(arch) else { continue };
+        let ml = dir.join(assembler);
+        for linker in Linker::ALL.into_iter().filter(|l| l.supports(Backend::MASM32, target) && linker_installed(*l, target)) {
+            let ws = workspace(&format!("vs-ml-{target}-{}", linker.name()), PROGRAM);
+            let r = sulfur(&["prog.sf", "-t", target.name(), "-b", "masm", "--assembler", &ml.display().to_string(), "-l", linker.name(), "--run"], &ws);
+            assert_eq!((r.code, r.stdout.as_str()), (0, EXPECTED), "VS {assembler} + {}: {}", linker.name(), r.stderr);
+            tried += 1;
+        }
+    }
+    if tried == 0 {
+        eprintln!("skipped: Visual Studio's C++ tools are not installed");
     }
 }

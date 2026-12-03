@@ -1,0 +1,58 @@
+name: CI
+
+# Builds Sulfur programs for every target each runner can execute and checks them against C:
+#   Windows: windows-x86 + windows-x64 with MASM (Visual Studio's ml/ml64), NASM and FASM
+#   Linux:   linux-x86 + linux-x64 with NASM and FASM, linked by cc
+#   macOS:   macos-x64 with NASM (Apple Silicon runners run it through Rosetta 2)
+# SULFUR_REQUIRE_ALL makes a missing tool fail the tests instead of skipping that target.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      SULFUR_REQUIRE_ALL: "1"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm fasm gcc-multilib
+
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install nasm
+          if [ "$(uname -m)" = "arm64" ]; then
+            sudo softwareupdate --install-rosetta --agree-to-license || true
+          fi
+
+      - name: Install tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          cargo run --quiet -- --setup fasm
+
+      - name: Show tools
+        shell: bash
+        run: |
+          cargo run --quiet -- --setup nasm || true
+          cc --version || gcc --version || true
+
+      - name: Test
+        run: cargo test --no-fail-fast

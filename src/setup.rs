@@ -1,19 +1,21 @@
 //! `sulfur-lang --setup [target]`: download and install the tools the backends need.
 //!
 //! Targets:
-//!   all (default)  masm + nasm + fasm
-//!   masm           the MASM32 SDK (ml.exe, link.exe, import libraries); runs its installer
-//!   nasm           NASM, plus GoLink if no linker for NASM is installed yet
-//!   fasm           FASM (it needs no linker)
-//!   golink         GoLink, a standalone linker
-//!   llvm           LLVM (lld-link), via winget
+//!   all (default)  every backend this OS supports: masm, nasm, fasm on Windows; nasm, fasm on
+//!                  Linux; nasm on macOS
+//!   masm           the MASM32 SDK (Windows; runs its installer)
+//!   nasm           NASM (Windows: plus GoLink if no linker is installed; Linux: prints the
+//!                  package-manager command; macOS: `brew install nasm`)
+//!   fasm           FASM (Windows and Linux)
+//!   golink         GoLink, a standalone linker (Windows)
+//!   llvm           LLVM (lld-link), via winget (Windows)
 //!
 //! Every download comes from the project's official site and must match a pinned SHA-256
-//! before anything is extracted or run; a mismatch aborts the install. NASM, FASM and GoLink
-//! are unpacked into the tools folder (`toolchain::tools_dir()`); MASM32's own installer puts
-//! it in C:\masm32. Downloads use Windows' built-in curl.exe and tar.exe.
+//! before anything is extracted or run; a mismatch aborts the install. Archives are unpacked
+//! into the tools folder (`toolchain::tools_dir()`); MASM32's own installer puts it in
+//! C:\masm32. Downloads use curl and tar (built into Windows 10+, standard elsewhere).
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Target};
 use crate::sha256;
 use crate::toolchain::{self, Linker};
 use std::path::{Path, PathBuf};
@@ -37,17 +39,24 @@ struct Download {
     folder: &'static str,
 }
 
-const NASM: Download = Download {
+const NASM_WINDOWS: Download = Download {
     url: "https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip",
     sha256: "161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7",
     program: "nasm.exe",
     folder: "nasm",
 };
 
-const FASM: Download = Download {
+const FASM_WINDOWS: Download = Download {
     url: "https://flatassembler.net/fasmw17332.zip",
     sha256: "57cbffd990908b7526de48fb642937887bf9298f463c2f4039c8c19534406baa",
     program: "FASM.EXE",
+    folder: "fasm",
+};
+
+const FASM_LINUX: Download = Download {
+    url: "https://flatassembler.net/fasm-1.73.32.tgz",
+    sha256: "5955cbe143565daf5eecadcc492d025cade573382883d5785d4a180a1befca6f",
+    program: "fasm",
     folder: "fasm",
 };
 
@@ -80,23 +89,26 @@ impl Package {
 
     /// Where it is installed, if it is.
     fn installed(self) -> Option<PathBuf> {
+        let host = Target::host();
         match self {
-            Package::Masm32 => toolchain::find_linker(Linker::Masm)
+            Package::Masm32 => toolchain::find_linker(Linker::Masm, Target::WINDOWS_X86)
                 .ok()
                 .filter(|_| toolchain::masm32_dir().join(r"bin\ml.exe").exists())
                 .map(|_| toolchain::masm32_dir()),
-            Package::Nasm => toolchain::find_assembler(Backend::NASM).ok(),
-            Package::Fasm => toolchain::find_assembler(Backend::FASM).ok(),
-            Package::GoLink => toolchain::find_linker(Linker::GoLink).ok().map(|t| t.linker),
-            Package::Llvm => toolchain::find_linker(Linker::Lld).ok().map(|t| t.linker),
+            Package::Nasm => toolchain::find_assembler(Backend::NASM, host).ok(),
+            Package::Fasm => toolchain::find_assembler(Backend::FASM, host).ok(),
+            Package::GoLink => toolchain::find_linker(Linker::GoLink, Target::WINDOWS_X86).ok().map(|t| t.linker),
+            Package::Llvm => toolchain::find_linker(Linker::Lld, Target::WINDOWS_X86).ok().map(|t| t.linker),
         }
     }
 }
 
-/// The packages a `--setup` target installs, in order.
+/// The packages a `--setup` target installs on this OS, in order.
 pub fn packages(target: &str) -> Result<Vec<Package>, String> {
     Ok(match target.to_ascii_lowercase().as_str() {
-        "all" => vec![Package::Masm32, Package::Nasm, Package::Fasm],
+        "all" if cfg!(windows) => vec![Package::Masm32, Package::Nasm, Package::Fasm],
+        "all" if cfg!(target_os = "macos") => vec![Package::Nasm],
+        "all" => vec![Package::Nasm, Package::Fasm],
         "masm" | "masm32" => vec![Package::Masm32],
         "nasm" => vec![Package::Nasm],
         "fasm" => vec![Package::Fasm],
@@ -110,11 +122,14 @@ pub fn packages(target: &str) -> Result<Vec<Package>, String> {
 pub fn setup(target: &str, force: bool) -> Result<(), String> {
     for package in packages(target)? {
         install(package, force)?;
-        // NASM has no linker of its own: make sure it can link
-        if package == Package::Nasm && !nasm_can_link() {
+        // on Windows NASM has no linker of its own: make sure it can link
+        if cfg!(windows) && package == Package::Nasm && !nasm_can_link() {
             println!("nasm: no linker for NASM is installed (MASM32, Visual Studio, GoLink or LLVM); installing GoLink");
             install(Package::GoLink, force)?;
         }
+    }
+    if cfg!(target_os = "linux") && target.eq_ignore_ascii_case("all") {
+        print_linux_extras();
     }
     Ok(())
 }
@@ -122,7 +137,7 @@ pub fn setup(target: &str, force: bool) -> Result<(), String> {
 fn nasm_can_link() -> bool {
     [Linker::Masm, Linker::Msvc, Linker::GoLink, Linker::Lld]
         .into_iter()
-        .any(|l| toolchain::find_linker(l).is_ok())
+        .any(|l| toolchain::find_linker(l, Target::WINDOWS_X86).is_ok())
 }
 
 fn install(package: Package, force: bool) -> Result<(), String> {
@@ -133,12 +148,17 @@ fn install(package: Package, force: bool) -> Result<(), String> {
             return Ok(());
         }
     }
+    let windows_only = || Err(format!("{name}: only available on Windows"));
     match package {
-        Package::Nasm => unpack(name, &NASM),
-        Package::Fasm => unpack(name, &FASM),
-        Package::GoLink => unpack(name, &GOLINK),
-        Package::Masm32 => install_masm32(),
-        Package::Llvm => install_llvm(),
+        Package::Nasm if cfg!(windows) => unpack(name, &NASM_WINDOWS),
+        Package::Nasm => install_nasm_with_package_manager(),
+        Package::Fasm if cfg!(windows) => unpack(name, &FASM_WINDOWS),
+        Package::Fasm if cfg!(target_os = "linux") => unpack(name, &FASM_LINUX),
+        Package::Fasm => Err("fasm: FASM can't produce macOS (Mach-O) programs, so it isn't available on macOS; use nasm".to_string()),
+        Package::GoLink if cfg!(windows) => unpack(name, &GOLINK),
+        Package::Masm32 if cfg!(windows) => install_masm32(),
+        Package::Llvm if cfg!(windows) => install_llvm(),
+        Package::GoLink | Package::Masm32 | Package::Llvm => windows_only(),
     }?;
     match package.installed() {
         Some(path) => {
@@ -149,7 +169,7 @@ fn install(package: Package, force: bool) -> Result<(), String> {
     }
 }
 
-/// Download, verify and unpack a zip into `<tools>\<folder>`.
+/// Download, verify and unpack an archive into `<tools>/<folder>`.
 fn unpack(name: &str, download: &Download) -> Result<(), String> {
     let tools = toolchain::tools_dir();
     let staging = tools.join(format!(".staging-{}", download.folder));
@@ -157,12 +177,12 @@ fn unpack(name: &str, download: &Download) -> Result<(), String> {
     std::fs::create_dir_all(&staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
 
     let result = (|| {
-        let zip = staging.join("download.zip");
-        fetch(name, download, &zip)?;
+        let archive = staging.join("download");
+        fetch(name, download, &archive)?;
         let unpacked = staging.join("files");
-        extract(&zip, &unpacked)?;
+        extract(&archive, &unpacked)?;
 
-        // the program may sit in a subfolder (nasm-3.02\nasm.exe): install that folder
+        // the program may sit in a subfolder (nasm-3.02/nasm.exe): install that folder
         let folder = find_file(&unpacked, download.program, 2)
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .ok_or_else(|| format!("{name}: {} not found in the download", download.program))?;
@@ -173,6 +193,52 @@ fn unpack(name: &str, download: &Download) -> Result<(), String> {
 
     let _ = std::fs::remove_dir_all(&staging);
     result
+}
+
+/// Linux: NASM comes from the distribution (installing needs root). macOS: Homebrew.
+fn install_nasm_with_package_manager() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        if toolchain::which("brew").is_some() {
+            println!("nasm: installing with Homebrew (brew install nasm)");
+            let status = Command::new("brew").args(["install", "nasm"]).status().map_err(|e| format!("cannot start brew: {e}"))?;
+            return if status.success() { Ok(()) } else { Err("brew could not install nasm".to_string()) };
+        }
+        return Err("nasm: install Homebrew (https://brew.sh) and run `brew install nasm`, or download NASM from https://www.nasm.us".to_string());
+    }
+    Err(format!("nasm: install it with your package manager (it needs root), then run --setup again:\n  {}", linux_install_command("nasm")))
+}
+
+fn print_linux_extras() {
+    println!("linux-x86: 32-bit programs also need the 32-bit C library; if it's missing:\n  {}", linux_install_command("gcc-multilib"));
+}
+
+/// `sudo <package manager> install <package>` for the package manager on this system.
+fn linux_install_command(package: &str) -> String {
+    let package = if package == "gcc-multilib" {
+        // the name differs between distributions
+        if toolchain::which("dnf").is_some() || toolchain::which("yum").is_some() {
+            "glibc-devel.i686 libgcc.i686"
+        } else if toolchain::which("pacman").is_some() {
+            "lib32-gcc-libs lib32-glibc"
+        } else {
+            "gcc-multilib"
+        }
+    } else {
+        package
+    };
+    for (tool, command) in [
+        ("apt-get", "sudo apt-get install -y"),
+        ("dnf", "sudo dnf install -y"),
+        ("yum", "sudo yum install -y"),
+        ("pacman", "sudo pacman -S --noconfirm"),
+        ("zypper", "sudo zypper install -y"),
+        ("apk", "sudo apk add"),
+    ] {
+        if toolchain::which(tool).is_some() {
+            return format!("{command} {package}");
+        }
+    }
+    format!("(install the `{package}` package with your package manager)")
 }
 
 /// MASM32 ships as an interactive installer: download, verify, then run it.
@@ -219,12 +285,12 @@ fn install_llvm() -> Result<(), String> {
 /// Download `download.url` to `dest` and check its SHA-256.
 fn fetch(name: &str, download: &Download, dest: &Path) -> Result<(), String> {
     println!("{name}: downloading {}", download.url);
-    let out = Command::new(system32("curl.exe"))
+    let out = Command::new(system_tool("curl"))
         .args(["--fail", "--location", "--silent", "--show-error", "--retry", "2", "--output"])
         .arg(dest)
         .arg(download.url)
         .output()
-        .map_err(|e| format!("cannot start curl.exe: {e}"))?;
+        .map_err(|e| format!("cannot start curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{name}: download failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -244,17 +310,18 @@ fn fetch(name: &str, download: &Download, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn extract(zip: &Path, into: &Path) -> Result<(), String> {
+/// Unpack a .zip or .tgz archive (tar detects the format).
+fn extract(archive: &Path, into: &Path) -> Result<(), String> {
     std::fs::create_dir_all(into).map_err(|e| format!("cannot create {}: {e}", into.display()))?;
-    let out = Command::new(system32("tar.exe"))
+    let out = Command::new(system_tool("tar"))
         .arg("-xf")
-        .arg(zip)
+        .arg(archive)
         .arg("-C")
         .arg(into)
         .output()
-        .map_err(|e| format!("cannot start tar.exe: {e}"))?;
+        .map_err(|e| format!("cannot start tar: {e}"))?;
     if !out.status.success() {
-        return Err(format!("cannot unpack {}: {}", zip.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("cannot unpack {}: {}", archive.display(), String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(())
 }
@@ -271,9 +338,14 @@ fn find_file(dir: &Path, file: &str, depth: u32) -> Option<PathBuf> {
     entries.iter().filter(|p| p.is_dir()).find_map(|d| find_file(d, file, depth - 1))
 }
 
-fn system32(program: &str) -> PathBuf {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    Path::new(&root).join("System32").join(program)
+/// curl / tar: Windows' own copies (System32 comes before any other on PATH), else from PATH.
+fn system_tool(program: &str) -> PathBuf {
+    if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        Path::new(&root).join("System32").join(format!("{program}.exe"))
+    } else {
+        toolchain::which(program).unwrap_or_else(|| PathBuf::from(program))
+    }
 }
 
 #[cfg(test)]
@@ -282,7 +354,7 @@ mod tests {
 
     #[test]
     fn targets() {
-        assert_eq!(packages("all").unwrap(), vec![Package::Masm32, Package::Nasm, Package::Fasm]);
+        assert!(packages("all").unwrap().contains(&Package::Nasm));
         assert_eq!(packages("NASM").unwrap(), vec![Package::Nasm]);
         assert_eq!(packages("masm32").unwrap(), vec![Package::Masm32]);
         assert_eq!(packages("lld").unwrap(), vec![Package::Llvm]);
@@ -295,7 +367,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("package.zip");
         std::fs::write(&source, b"not the expected file").unwrap();
-        let url = format!("file:///{}", source.display().to_string().replace('\\', "/"));
+        let path = source.display().to_string().replace('\\', "/");
+        let url = if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") };
 
         let good = Download { url: Box::leak(url.clone().into_boxed_str()), sha256: Box::leak(sha256::hex_digest(b"not the expected file").into_boxed_str()), program: "x", folder: "x" };
         let bad = Download { url: Box::leak(url.into_boxed_str()), sha256: "0000000000000000000000000000000000000000000000000000000000000000", program: "x", folder: "x" };
@@ -312,7 +385,7 @@ mod tests {
 
     #[test]
     fn pinned_checksums_are_well_formed() {
-        for d in [&NASM, &FASM, &GOLINK, &MASM32] {
+        for d in [&NASM_WINDOWS, &FASM_WINDOWS, &FASM_LINUX, &GOLINK, &MASM32] {
             assert_eq!(d.sha256.len(), 64, "{}", d.url);
             assert!(d.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", d.url);
         }

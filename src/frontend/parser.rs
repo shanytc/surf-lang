@@ -87,9 +87,13 @@ impl Parser {
             if self.cur_token != Token::RParen {
                // parse params
                 loop {
-                    // check for '&', or '*' before the identifier
+                    // '*' before the name makes it a pointer (`**pp`: pointer to pointer); '&' is ignored
+                    let mut stars = 0;
                     while self.cur_token == Token::Ampersand || self.cur_token == Token::Star {
-                        self.advance(); // skip every symbol
+                        if self.cur_token == Token::Star {
+                            stars += 1;
+                        }
+                        self.advance();
                     }
 
                     // must be an identifier
@@ -101,10 +105,13 @@ impl Parser {
                         panic!("Expected parameter name, found: {:?}", self.cur_token);
                     };
 
-                    // TODO: assume all parameters are Int for simplicity for now
                     let scoped = self.scoped(param_name.as_str());
                     self.constants.insert(scoped, Literal::Int(0)); // default to 0
-                    params.push((param_name, Type::Int)); // default to an Int type for simplicity
+                    let mut ty = Type::Int;
+                    for _ in 0..stars {
+                        ty = Type::Pointer(Box::new(ty));
+                    }
+                    params.push((param_name, ty));
 
                     if self.cur_token == Token::Comma {
                         self.advance(); // consume the comma

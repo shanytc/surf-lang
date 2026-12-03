@@ -8,14 +8,17 @@
 are already installed (anywhere the compiler [looks for them](backends-and-linkers.md#where-tools-are-found))
 are left alone unless you add `--force`.
 
-| Target | Installs | Notes |
-|---|---|---|
-| `all` (default) | `masm`, `nasm` and `fasm` | everything the three backends need |
-| `masm` | the MASM32 SDK: `ml.exe`, `link.exe`, import libraries | runs MASM32's own installer, which puts it in `C:\masm32` |
-| `nasm` | NASM 3.02, plus GoLink if no linker for NASM is installed | NASM has no linker of its own |
-| `fasm` | FASM 1.73.32 | needs nothing else: it writes executables itself |
-| `golink` | GoLink | a standalone linker |
-| `llvm` | LLVM (for `lld-link`) | through `winget install LLVM.LLVM` |
+| Target | Windows | Linux | macOS |
+|---|---|---|---|
+| `all` (default) | `masm`, `nasm` and `fasm` | `nasm` and `fasm` (and a hint for 32-bit libraries) | `nasm` |
+| `masm` | the MASM32 SDK (32-bit MASM): runs its installer, which puts it in `C:\masm32`. 64-bit MASM (`ml64`) comes with Visual Studio's C++ tools | not available (MASM is Windows-only) | not available |
+| `nasm` | NASM 3.02 (downloaded), plus GoLink if no linker is installed | prints the package-manager command (`sudo apt-get install -y nasm`, `dnf`, `pacman`, ...) | `brew install nasm` |
+| `fasm` | FASM 1.73.32 (downloaded) | FASM 1.73.32 (downloaded) | not available (FASM can't write Mach-O) |
+| `golink` | GoLink (downloaded) | not available | not available |
+| `llvm` | LLVM, through `winget install LLVM.LLVM` | not available | not available |
+
+On Linux, installing NASM and the 32-bit C library (`gcc-multilib`) needs root, so `--setup` prints
+the exact command for your distribution instead of running `sudo` itself.
 
 ## What happens
 
@@ -38,8 +41,9 @@ fasm: installed at C:\Users\you\AppData\Local\sulfur\tools\fasm\FASM.EXE
    updated it, or it was tampered with), so nothing was installed.
    ```
 
-3. **Install**: NASM, FASM and GoLink are unpacked (with Windows' `tar.exe`) into the tools folder,
-   `%LOCALAPPDATA%\sulfur\tools\<name>` (or `$SULFUR_TOOLS_DIR`). No administrator rights needed.
+3. **Install**: NASM, FASM and GoLink are unpacked (with `tar`) into the tools folder,
+   `%LOCALAPPDATA%\sulfur\tools\<name>` on Windows or `~/.local/share/sulfur/tools/<name>` elsewhere
+   (or `$SULFUR_TOOLS_DIR`). No administrator rights needed.
    MASM32 is a Windows installer: it is verified the same way, then started, and you follow its
    prompts. LLVM is installed by winget, which verifies its own downloads.
 4. **Check**: the compiler looks for the tool again and reports where it is.
@@ -49,7 +53,8 @@ fasm: installed at C:\Users\you\AppData\Local\sulfur\tools\fasm\FASM.EXE
 | Package | Source | SHA-256 |
 |---|---|---|
 | NASM 3.02 | `https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip` | `161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7` |
-| FASM 1.73.32 | `https://flatassembler.net/fasmw17332.zip` | `57cbffd990908b7526de48fb642937887bf9298f463c2f4039c8c19534406baa` |
+| FASM 1.73.32 (Windows) | `https://flatassembler.net/fasmw17332.zip` | `57cbffd990908b7526de48fb642937887bf9298f463c2f4039c8c19534406baa` |
+| FASM 1.73.32 (Linux) | `https://flatassembler.net/fasm-1.73.32.tgz` | `5955cbe143565daf5eecadcc492d025cade573382883d5785d4a180a1befca6f` |
 | GoLink | `https://www.godevtool.com/Golink.zip` | `f0f682c5fc55217f5b93922475910840f5dcd8467f7891df12d7856554c3d160` |
 | MASM32 SDK 11 | `http://www.masm32.com/download/masm32v11r.zip` | `362a88632cd646d46d580d3da8342e0b95bc666a8f54764e5c4153b6d8c7fdeb` |
 
@@ -70,8 +75,9 @@ Everything `--setup` does can be done by hand; the compiler finds the tools in t
 | Tool | By hand |
 |---|---|
 | MASM32 | run the installer from <https://www.masm32.com>; keep the default `C:\masm32` |
-| NASM | `winget install NASM.NASM`, or the installer from <https://www.nasm.us> |
-| FASM | unpack the zip from <https://flatassembler.net> to `C:\fasm` |
+| NASM | Windows: `winget install NASM.NASM`; Linux: your package manager; macOS: `brew install nasm` |
+| FASM | Windows: unpack the zip from <https://flatassembler.net> to `C:\fasm`; Linux: `sudo apt install fasm`, or put the `fasm` from the `.tgz` on `PATH` |
+| C compiler for `cc` | Linux: `sudo apt install gcc` (and `gcc-multilib` for 32-bit); macOS: `xcode-select --install` |
 | Visual Studio linker (`msvc`) | Visual Studio or its Build Tools, with the "Desktop development with C++" workload |
 | LLVM (`lld`) | `winget install LLVM.LLVM` |
 | GoLink | unpack the zip from <https://www.godevtool.com> to `C:\GoLink` |

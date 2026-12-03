@@ -3,95 +3,113 @@
 ## The pipeline
 
 ```text
- hello.sf ──► sulfur-lang ──► hello.asm ──► assembler ──► hello.obj ──► linker ──► hello.exe
-              (parse, IR,                   ml / nasm /                 masm / msvc /
-               x86 codegen)                 fasm                        lld / golink
+ hello.sf ──► sulfur-lang ──► hello.asm ──► assembler ──► hello.obj / hello.o ──► linker ──► hello(.exe)
+              (parse, IR,                   ml / ml64 /                          masm / msvc / lld /
+               x86 or x64 codegen)          nasm / fasm                          golink / cc
 
-                                            fasm ─────────────── (direct) ──────────► hello.exe
+                                            fasm ──────────────── (direct, Windows) ──────────► hello.exe
 ```
 
-1. **Sulfur** parses the program and generates 32-bit x86 assembly. This is the only step the
-   compiler does itself.
-2. **The assembler** of the chosen backend turns the assembly into machine code: a 32-bit COFF
-   object file.
-3. **A linker** turns the object into a Windows console program: it writes the executable headers and
-   connects calls such as `printf` to `msvcrt.dll`.
+1. **Sulfur** parses the program and generates x86 assembly for the chosen [target](targets.md):
+   32-bit for `windows-x86` and `linux-x86`, 64-bit for `windows-x64`, `linux-x64` and `macos-x64`.
+   This is the only step the compiler does itself.
+2. **The assembler** of the chosen backend turns the assembly into machine code: an object file
+   (COFF on Windows, ELF on Linux, Mach-O on macOS).
+3. **A linker** turns the object into a console program: it writes the executable headers and
+   connects calls such as `printf` to the C library.
 
-FASM can also do steps 2 and 3 in one go (`direct`): it writes the finished `.exe` itself.
+On Windows, FASM can also do steps 2 and 3 in one go (`direct`): it writes the finished `.exe` itself.
 
 ## Backends
 
-| Backend | Assembler | Generated syntax |
-|---|---|---|
-| `masm` | `ml.exe`: MASM32's MASM 6.14, or Visual Studio's MASM 14 | `.model flat, c`, `dword ptr [x]`, `offset lit0`, `name proc` / `endp` |
-| `nasm` | `nasm.exe` (`-f win32`) | `bits 32`, `dword [x]`, `extern _printf`, `section .text` |
-| `fasm` | `FASM.EXE` | `format MS COFF` for a linker, or `format PE console` for `direct` |
+| Backend | Assembler | Targets | Generated syntax |
+|---|---|---|---|
+| `masm` | `ml.exe` (MASM32's 6.14 or Visual Studio's), `ml64.exe` (Visual Studio) | Windows | `dword ptr [x]`, `offset lit0`, `name proc` / `endp`; 32-bit adds `.model flat, c` |
+| `nasm` | `nasm` (`-f win32/win64/elf32/elf64/macho64`) | all | `dword [x]`, `extern printf`, `section .text`; 64-bit adds `default rel` |
+| `fasm` | `FASM.EXE` / `fasm` | Windows, Linux | `format MS COFF`, `MS64 COFF`, `ELF`, `ELF64`, or `PE`/`PE64 console` for `direct` |
 
-All three come from **one code generator** (`src/backend/x86.rs`), which decides the instructions,
-stack frames and calls; a small dialect layer (`src/backend/dialect.rs`) only spells them for each
-assembler. So every feature and fix reaches all backends at once, and the test suite checks that all
-of them print exactly what the equivalent C program prints.
+There are **two code generators**, one per word size: `src/backend/x86.rs` (32-bit) and
+`src/backend/x64.rs` (64-bit). Each decides the instructions, stack frames and calls; a dialect layer
+(`src/backend/dialect.rs`) only spells them for each assembler and object format. So every feature
+and fix reaches all assemblers at once, and the test suite checks every target and backend against C.
 
-Shared conventions:
+Conventions:
 
-- 32-bit x86, `cdecl` calls: arguments pushed right to left, caller cleans up, result in `eax`.
-- Entry point `main`; Sulfur's `main` returns the program's exit code.
-- Sulfur functions get an `sf_` prefix in the assembly (`fn add` becomes `sf_add`), so names like
-  `add`, `push` or `label` never clash with instructions or directives. C functions keep their names.
-- The C runtime is `msvcrt.dll` (`printf`, `malloc`, `free`, ...).
+- **Calls:** 32-bit uses `cdecl` (arguments on the stack). 64-bit uses the Microsoft x64 ABI on
+  Windows (`rcx`, `rdx`, `r8`, `r9`, 32-byte shadow space) and System V AMD64 on Linux and macOS
+  (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`; doubles in `xmm0`-`xmm7`). The stack is 16-byte aligned at
+  every 64-bit call.
+- **Entry point** `main`; Sulfur's `main` returns the program's exit code.
+- **Names:** Sulfur functions get an `sf_` prefix in the assembly (`fn add` becomes `sf_add`), so
+  names like `add`, `push` or `label` never clash with instructions or directives. C symbols get a
+  leading underscore where the platform expects one (32-bit Windows and macOS: `_printf`, `_main`).
+- **C library:** `msvcrt.dll` on Windows, libc on Linux, libSystem on macOS (`printf`, `malloc`, `free`).
+- **64-bit values:** ints stay 32-bit, pointers are 64-bit; see [How 64-bit code works](targets.md#how-64-bit-code-works).
 
 ## Linkers
 
-| Linker | Tool | Import libraries | Works with |
+| Linker | Tool | Import libraries | Targets |
 |---|---|---|---|
-| `masm` | MASM32's `link.exe` (Microsoft LINK 5.12) | MASM32's ready-made `msvcrt.lib` | masm, nasm, fasm |
-| `msvc` | Visual Studio's x86 `link.exe` | made on the fly with Visual Studio's `lib.exe` | masm, nasm, fasm |
-| `lld` | LLVM's `lld-link.exe` | made on the fly with `llvm-lib.exe` | masm, nasm, fasm |
-| `golink` | GoLink | none: GoLink reads the DLLs directly | masm, nasm, fasm |
-| `direct` | none | FASM writes the import table into the `.exe` | fasm |
+| `masm` | MASM32's `link.exe` (Microsoft LINK 5.12) | MASM32's ready-made `msvcrt.lib` | `windows-x86` |
+| `msvc` | Visual Studio's `link.exe` | made on the fly with Visual Studio's `lib.exe` | Windows |
+| `lld` | LLVM's `lld-link.exe` | made on the fly with `llvm-lib.exe` | Windows |
+| `golink` | GoLink | none: GoLink reads the DLLs directly | Windows |
+| `direct` | none | FASM writes the import table into the `.exe` | Windows, `fasm` only |
+| `cc` | the system C compiler driver (`cc`, `gcc` or `clang`) | the C library is linked by the driver | Linux, macOS |
 
 For `msvc` and `lld`, the compiler reads the object file's symbol table to see which C functions it
 calls, writes a `.def` file per DLL and has the librarian turn it into an import library (in a
 temporary folder that is removed afterwards). Nothing from MASM32 is needed.
 
+`cc` links Linux programs as non-PIE executables (`-no-pie`, plus `-m32` for `linux-x86`) and macOS
+programs with `-arch x86_64`.
+
 ### Defaults: each backend's own toolchain
 
-| Backend | Default | Why |
-|---|---|---|
-| `masm` | `masm` | the MASM32 package: `ml.exe` + `link.exe` + libraries |
-| `fasm` | `direct` | FASM needs nothing else; the result is a small self-contained `.exe` |
-| `nasm` | first installed of `masm`, `msvc`, `golink`, `lld` | NASM ships no linker; its documentation targets Microsoft's LINK, which MASM32 and Visual Studio provide. GoLink and LLVM are the fallbacks |
+| Target | Backend | Default | Why |
+|---|---|---|---|
+| `windows-x86` | `masm` | `masm` | the MASM32 package: `ml.exe` + `link.exe` + libraries (falls back to `msvc`, `lld`, `golink`) |
+| `windows-x86` | `nasm` | first installed of `masm`, `msvc`, `golink`, `lld` | NASM ships no linker; its documentation targets Microsoft's LINK |
+| `windows-x64` | `masm`, `nasm` | first installed of `msvc`, `lld`, `golink` | MASM32's linker is 32-bit only |
+| Windows | `fasm` | `direct` | FASM needs nothing else; the result is a small self-contained `.exe` |
+| Linux, macOS | any | `cc` | the system's own linker setup, which knows where the C library is |
 
-`sulfur-lang --setup nasm` installs GoLink when no linker is installed, so NASM works on its own.
+`sulfur-lang --setup nasm` installs GoLink on Windows when no linker is installed, so NASM works on its own.
 
 ### Verified combinations
 
-The CLI tests (`tests/cli.rs`) build and run a program with every backend × linker combination whose
-tools are installed, and the differential tests run every program with each backend's default.
+The CLI tests (`tests/cli.rs`) build and run a program with every target × backend × linker
+combination whose tools are installed, and the differential tests run every program on each target
+with each backend's default.
 
-| | `masm` | `msvc` | `lld` | `golink` | `direct` |
-|---|---|---|---|---|---|
-| **masm** | ✔ | ✔ | ✔ | ✔ | — |
-| **nasm** | ✔ | ✔ | ✔ | ✔ | — |
-| **fasm** | ✔ | ✔ | ✔ | ✔ | ✔ |
+| Target | `masm` | `msvc` | `lld` | `golink` | `direct` | `cc` |
+|---|---|---|---|---|---|---|
+| `windows-x86` (masm, nasm, fasm) | ✔ | ✔ | ✔ | ✔ | ✔ (fasm) | — |
+| `windows-x64` (masm, nasm, fasm) | — | ✔ | ✔ | ✔ | ✔ (fasm) | — |
+| `linux-x86`, `linux-x64` (nasm, fasm) | — | — | — | — | — | CI |
+| `macos-x64` (nasm) | — | — | — | — | — | CI |
 
-Visual Studio's MASM (`--assembler ...\ml.exe`) is verified with `msvc`, `lld` and `masm`.
-Combinations whose tools aren't installed are skipped (and listed) by the tests.
+Linux and macOS combinations are tested by [continuous integration](targets.md#continuous-integration);
+on Windows, the tests also assemble Linux and macOS objects with NASM and FASM and check their
+headers. Visual Studio's MASM (`--assembler ...\ml.exe` / `ml64.exe`) is verified with every
+Windows linker that takes its output.
 
 ### SafeSEH and exception handling
 
-SafeSEH is a table of approved exception handlers that 32-bit linkers can write into an executable;
-Windows then refuses any other handler. It only applies to images that have the table, and turning it
-off never stops exception handling from working.
+SafeSEH is a table of approved exception handlers that 32-bit Windows linkers can write into an
+executable; Windows then refuses any other handler. It only applies to 32-bit images that have the
+table, and turning it off never stops exception handling from working.
 
-- NASM and FASM objects are marked SafeSEH-compatible (`@feat.00`), so `msvc` and `lld` keep SafeSEH on.
+- 32-bit NASM and FASM objects are marked SafeSEH-compatible (`@feat.00`), so `msvc` and `lld` keep
+  SafeSEH on.
 - MASM 6.14 can't write that marker, so for its objects `msvc` and `lld` link with `/SAFESEH:NO`. The
   compiler decides this per object by reading its symbol table.
 - MASM32's `link.exe` (1998) and GoLink don't write SafeSEH tables; `direct` executables have none.
+  64-bit Windows uses table-based unwinding instead of SafeSEH.
 
 When Sulfur gets `try`/`catch`, it can either keep its own handler chain (works the same on every
-backend and linker, nothing to register), or use Windows SEH, in which case each handler must be
-registered for SafeSEH (MASM `.safeseh`, NASM `safeseh` directive) wherever the table is used.
+target, backend and linker), or use the platform's mechanisms (Windows SEH, which SafeSEH applies
+to, or DWARF unwinding on Linux and macOS).
 
 ## Where tools are found
 
@@ -101,28 +119,33 @@ Each tool is looked for in this order; the first one that exists is used. `--ass
 | Tool | Search order |
 |---|---|
 | MASM `ml.exe` | `$SULFUR_ML`, `<MASM32>\bin\ml.exe`, Visual Studio's x86 `ml.exe` |
-| NASM | `$SULFUR_NASM`, `<tools>\nasm\nasm.exe`, `%LOCALAPPDATA%\bin\NASM\nasm.exe` (winget), `C:\Program Files\NASM\nasm.exe` |
-| FASM | `$SULFUR_FASM`, `<tools>\fasm\FASM.EXE`, `C:\fasm\FASM.EXE` |
+| MASM `ml64.exe` | `$SULFUR_ML64`, Visual Studio's x64 `ml64.exe` |
+| NASM | `$SULFUR_NASM`, `<tools>/nasm`; Windows: `%LOCALAPPDATA%\bin\NASM\nasm.exe` (winget), `C:\Program Files\NASM\nasm.exe`; elsewhere: `nasm` on `PATH`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin` |
+| FASM | `$SULFUR_FASM`, `<tools>/fasm`; Windows: `C:\fasm\FASM.EXE`; elsewhere: `fasm` on `PATH` and the same folders |
 | `masm` linker | `<MASM32>\bin\link.exe` and `<MASM32>\lib` |
-| `msvc` linker | `$SULFUR_MSVC`, else the newest Visual Studio with C++ tools (found with `vswhere`): `VC\Tools\MSVC\<version>\bin\Hostx64\x86` |
+| `msvc` linker | `$SULFUR_MSVC`, else the newest Visual Studio with C++ tools (found with `vswhere`): `VC\Tools\MSVC\<version>\bin\Hostx64\x86` (or `\x64` for 64-bit) |
 | `lld` linker | `$SULFUR_LLVM`, else `C:\Program Files\LLVM\bin` (`lld-link.exe`, `llvm-lib.exe`) |
 | `golink` linker | `$SULFUR_GOLINK`, `<tools>\golink\GoLink.exe`, `C:\GoLink\GoLink.exe` |
+| `cc` linker | `$SULFUR_LINK_CC`, `$CC`, then `cc`, `gcc`, `clang` on `PATH` |
 
-`<MASM32>` is `$SULFUR_MASM32` or `C:\masm32`; `<tools>` is `$SULFUR_TOOLS_DIR` or
-`%LOCALAPPDATA%\sulfur\tools`, where `--setup` installs.
+`<MASM32>` is `$SULFUR_MASM32` or `C:\masm32`; `<tools>` is `$SULFUR_TOOLS_DIR`, else
+`%LOCALAPPDATA%\sulfur\tools` on Windows and `~/.local/share/sulfur/tools` elsewhere, where `--setup`
+installs.
 
 ## Using it from Rust
 
 ```rust
-use sulfur_lang::backend::{Backend, Format};
+use sulfur_lang::backend::{Backend, Format, Target};
 use sulfur_lang::toolchain::{self, Linker};
 
-let (asm, libs) = sulfur_lang::compile_to(source, Backend::NASM, Format::Object);
+let target = Target::LINUX_X64;
+let (asm, libs) = sulfur_lang::compile_for(source, Backend::NASM, target, Format::Object);
 // write asm to prog.asm, then:
-let nasm = toolchain::find_assembler(Backend::NASM)?;
-toolchain::assemble(Backend::NASM, &nasm, "prog.asm".as_ref(), "prog.obj".as_ref())?;
-let lld = toolchain::find_linker(Linker::Lld)?;
-toolchain::link(Linker::Lld, &lld, "prog.obj".as_ref(), &libs, "prog.exe".as_ref())?;
+let nasm = toolchain::find_assembler(Backend::NASM, target)?;
+toolchain::assemble(Backend::NASM, target, &nasm, "prog.asm".as_ref(), "prog.o".as_ref())?;
+let cc = toolchain::find_linker(Linker::Cc, target)?;
+toolchain::link(Linker::Cc, target, &cc, "prog.o".as_ref(), &libs, "prog".as_ref())?;
 ```
 
-`Format::Executable` (FASM only) produces assembly that FASM turns straight into an `.exe`.
+`Format::Executable` (FASM on Windows only) produces assembly that FASM turns straight into an `.exe`;
+`toolchain::default_linker(backend, target)` gives the default linker.

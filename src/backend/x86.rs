@@ -1,43 +1,14 @@
-//! 32-bit x86 code generator shared by the MASM, NASM and FASM backends.
+//! 32-bit x86 code generator (windows-x86, linux-x86), shared by the MASM, NASM and FASM backends.
 //!
-//! It walks the IR and decides which instructions to emit; everything assembler-specific
-//! (operand syntax, directives, symbol names) goes through `Dialect`, so every backend gets
-//! each feature and fix at the same time.
+//! It walks the IR and decides which instructions to emit; everything assembler- and
+//! OS-specific (operand syntax, directives, symbol names, object format) goes through
+//! `Dialect`, so every backend gets each feature and fix at the same time.
 
+use crate::backend::common::{self, Functions, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::{size_of_type, VAR_NAME_EXTENSION};
 use std::collections::{HashMap, HashSet};
-
-type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
-
-static RUNTIME_LOOKUP: &[(&str, &str)] = &[
-    // C runtime
-    ("printf", "msvcrt.lib"),
-    ("scanf",  "msvcrt.lib"),
-    ("malloc", "msvcrt.lib"),
-    ("free",   "msvcrt.lib"),
-    ("memcpy", "msvcrt.lib"),
-    // Win32 kernel (examples)
-    ("CreateFileA", "kernel32.lib"),
-    ("CloseHandle", "kernel32.lib"),
-];
-
-/// The import library that provides a C runtime / Win32 function (default `msvcrt.lib`).
-pub fn library_for(sym: &str) -> &'static str {
-    RUNTIME_LOOKUP
-        .iter()
-        .find(|(s, _)| *s == sym)
-        .map(|(_, lib)| *lib)
-        .unwrap_or("msvcrt.lib") // sensible default
-}
-
-#[derive(Debug, Clone, Copy)]
-enum VarKind {
-    Int,   // 4 bytes (ints and pointers)
-    Float, // 8 bytes (real8)
-    Str,   // 4 bytes, holds the address of a string literal
-}
 
 #[derive(Debug, Clone, Copy)]
 struct Slot {
@@ -60,9 +31,12 @@ impl Slot {
 /// [ebp+8]   param 0
 /// [ebp+4]   return address
 /// [ebp]     saved ebp
-/// [ebp-4]   local 0
-/// ...       (`size` bytes reserved with `sub esp, size`)
+/// [ebp-4]   saved ebx (callee-saved in every 32-bit C ABI; the code uses it as a scratch register)
+/// [ebp-8]   local 0
+/// ...
 /// ```
+/// The frame is padded so the stack is 16-byte aligned in the body, as 32-bit Linux requires at
+/// every call (Windows only needs 4).
 struct Frame {
     slots: HashMap<String, Slot>,
     size: u32,
@@ -78,19 +52,10 @@ impl Frame {
             slots.insert(name, Slot { offset: 8 + 4 * idx as i32, kind: VarKind::Int });
         }
 
-        // every `let` anywhere in the body gets its own slot below ebp
-        let mut locals = Vec::new();
-        for stmt in body {
-            collect_vars(stmt, &mut locals);
-        }
-
-        let mut size: u32 = 0;
-        for (name, lit) in locals {
-            let (kind, bytes) = match lit {
-                Literal::Int(_)    => (VarKind::Int, 4),
-                Literal::Float(_)  => (VarKind::Float, 8),
-                Literal::String(_) => (VarKind::Str, 4),
-            };
+        // every `let` anywhere in the body gets its own slot below the saved ebx
+        let mut size: u32 = 4;
+        for (name, kind) in common::locals(body) {
+            let bytes = if kind == VarKind::Float { 8 } else { 4 };
             size += bytes;
             slots.insert(name, Slot { offset: -(size as i32), kind });
         }
@@ -105,54 +70,6 @@ impl Frame {
     }
 }
 
-/// Encode a Sulfur string literal as `db` operands, e.g. `"hi",13,10`.
-/// Printable text goes in double quotes; quotes and control characters become byte values,
-/// which MASM, NASM and FASM all accept without dialect-specific escaping.
-fn encode_string(src: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let mut text = String::new();
-    let mut chars = src.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        let ch = if ch == '\\' {
-            match chars.peek().copied() {
-                Some('n') => {
-                    chars.next();
-                    push_bytes(&mut parts, &mut text, &[13, 10]); // \n is CR LF
-                    continue;
-                }
-                Some('r') => { chars.next(); '\r' }
-                Some('t') => { chars.next(); '\t' }
-                Some('\\') => { chars.next(); '\\' }
-                Some('"') => { chars.next(); '"' }
-                _ => '\\', // unknown escape: keep the backslash
-            }
-        } else {
-            ch
-        };
-
-        if ch == '"' || (ch as u32) < 32 {
-            push_bytes(&mut parts, &mut text, &[ch as u32]);
-        } else {
-            text.push(ch);
-        }
-    }
-    flush_text(&mut parts, &mut text);
-    parts.join(",")
-}
-
-fn flush_text(parts: &mut Vec<String>, text: &mut String) {
-    if !text.is_empty() {
-        parts.push(format!("\"{text}\""));
-        text.clear();
-    }
-}
-
-fn push_bytes(parts: &mut Vec<String>, text: &mut String, bytes: &[u32]) {
-    flush_text(parts, text);
-    parts.extend(bytes.iter().map(|b| b.to_string()));
-}
-
 /// Generate a complete assembly file in `dialect`; returns (source, libraries to link).
 pub fn generate(
     nodes:     &[IRNode],
@@ -160,17 +77,7 @@ pub fn generate(
     ptr_vars:  &HashSet<String>,
     dialect:   Dialect,
 ) -> (String, Vec<String>) {
-    let mut libraries = Vec::new();
-    let mut externs = HashSet::new();
-    for n in nodes {
-        if let IRNode::Function { body, .. } = n {
-            for stmt in body {
-                collect_libs(stmt, functions, &mut libraries, &mut externs);
-            }
-        }
-    }
-    let mut externs: Vec<String> = externs.into_iter().collect();
-    externs.sort();
+    let (externs, libraries) = common::externs_and_libraries(nodes, functions);
 
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
     let mut cg = CodeGen {
@@ -181,6 +88,7 @@ pub fn generate(
         literal_ids: HashMap::new(),
         labels: 0,
         out: String::new(),
+        depth: 0,
     };
     for n in nodes {
         if let IRNode::Function { name, params, return_type, body } = n {
@@ -189,17 +97,7 @@ pub fn generate(
     }
 
     let mut asm = dialect.file_header(&externs, &libraries);
-    // no data section without data: FASM would write an empty PE section, which Windows rejects
-    if !cg.literals.is_empty() {
-        asm.push_str(dialect.data_section());
-    }
-    for (i, operands) in cg.literals.iter().enumerate() {
-        if operands.is_empty() {
-            asm.push_str(&format!("lit{i} db 0\n"));
-        } else {
-            asm.push_str(&format!("lit{i} db {operands},0\n"));
-        }
-    }
+    asm.push_str(&common::data_section(dialect, &cg.literals));
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
@@ -215,6 +113,8 @@ struct CodeGen<'a> {
     literal_ids: HashMap<String, usize>,
     labels: usize,
     out: String,
+    /// bytes pushed since the frame was set up (the body starts 16-byte aligned)
+    depth: u32,
 }
 
 impl CodeGen<'_> {
@@ -247,7 +147,7 @@ impl CodeGen<'_> {
     }
 
     fn string_literal(&mut self, s: &str) -> String {
-        self.literal(&encode_string(s))
+        self.literal(&common::encode_string(s))
     }
 
     /// Symbol to `call`: a Sulfur function or a C runtime function.
@@ -264,12 +164,15 @@ impl CodeGen<'_> {
         self.out.push_str(&self.d.function_start(&symbol));
         self.emit("push ebp");
         self.emit("mov ebp, esp");
+        self.emit("push ebx");
 
-        // params are read in place at [ebp+8+4*i]; reserve room for locals
+        // params are read in place at [ebp+8+4*i]; reserve room for locals, padded so that
+        // return address + ebp + ebx + locals is a multiple of 16
         let frame = Frame::new(name, params, body);
-        if frame.size > 0 {
-            self.emit(&format!("sub esp, {}", frame.size));
-        }
+        let locals = frame.size - 4;
+        let reserve = locals + (4 + 16 - locals % 16) % 16;
+        self.emit(&format!("sub esp, {reserve}"));
+        self.depth = 0;
 
         // every `return` jumps to the epilogue
         let tail = self.new_label();
@@ -288,6 +191,8 @@ impl CodeGen<'_> {
         if matches!(return_type, Type::Void) {
             self.emit("xor eax, eax");
         }
+        let saved_ebx = self.d.dword("[ebp-4]");
+        self.emit(&format!("mov ebx, {saved_ebx}"));
         self.emit("mov esp, ebp");
         self.emit("pop ebp");
         self.emit("ret");
@@ -311,8 +216,38 @@ impl CodeGen<'_> {
     fn operands(&mut self, left: &Expr, right: &Expr, frame: &Frame) {
         self.expr(left, frame);
         self.emit("push eax");
+        self.depth += 4;
         self.expr(right, frame);
         self.emit("pop ebx");
+        self.depth -= 4;
+    }
+
+    /// Before pushing `bytes` of arguments: pad the stack so it is 16-byte aligned at the call.
+    /// Returns the padding, to be removed with the arguments.
+    fn align_call(&mut self, bytes: u32) -> u32 {
+        let pad = (16 - (self.depth + bytes) % 16) % 16;
+        if pad > 0 {
+            self.emit(&format!("sub esp, {pad}"));
+            self.depth += pad;
+        }
+        pad
+    }
+
+    /// Push the arguments right to left and call `target`; the result is in eax.
+    fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
+        let bytes = 4 * args.len() as u32;
+        let pad = self.align_call(bytes);
+        for arg in args.iter().rev() {
+            self.expr(arg, frame);
+            self.emit("push eax");
+            self.depth += 4;
+        }
+        let target = self.call_target(name);
+        self.emit(&format!("call {target}"));
+        if bytes + pad > 0 {
+            self.emit(&format!("add esp, {}", bytes + pad));
+        }
+        self.depth -= bytes + pad;
     }
 
     fn stmt(&mut self, stmt: &IRNode, frame: &Frame, tail: &str) {
@@ -413,15 +348,7 @@ impl CodeGen<'_> {
                 self.emit(&format!("mov {}, edx", d.dword("[eax]")));
             }
 
-            IRNode::Call { name, args } => {
-                for arg in args.iter().rev() {
-                    self.expr(arg, frame);
-                    self.emit("push eax");
-                }
-                let target = self.call_target(name);
-                self.emit(&format!("call {target}"));
-                self.emit(&format!("add esp, {}", args.len() * 4));
-            }
+            IRNode::Call { name, args } => self.call(name, args, frame),
 
             IRNode::Return(value) => {
                 match value {
@@ -437,7 +364,7 @@ impl CodeGen<'_> {
 
     fn print(&mut self, args: &[PrintArg], frame: &Frame) {
         let d = self.d;
-        let mut pushes = 0;
+        let mut pushes: u32 = 0;
 
         // a leading string literal is the format; the rest are pushed in reverse order
         let template = match args.first() {
@@ -446,6 +373,17 @@ impl CodeGen<'_> {
         };
         let values = if template.is_some() { &args[1..] } else { args };
 
+        // align for the call: the format (4 bytes) plus every value (doubles take 8)
+        let bytes: u32 = 4 + values
+            .iter()
+            .map(|a| match a {
+                PrintArg::Literal(Literal::Float(_)) => 8,
+                PrintArg::Variable(name) if frame.slot(name).kind == VarKind::Float => 8,
+                _ => 4,
+            })
+            .sum::<u32>();
+        let pad = self.align_call(bytes);
+
         let mut specs: Vec<&'static str> = Vec::new();
         for arg in values.iter().rev() {
             match arg {
@@ -453,6 +391,7 @@ impl CodeGen<'_> {
                     self.emit(&format!("push {i}"));
                     specs.push("%d");
                     pushes += 1;
+                    self.depth += 4;
                 }
                 PrintArg::Literal(Literal::Float(f)) => {
                     let lbl = self.literal(&format!("{f}"));
@@ -461,12 +400,14 @@ impl CodeGen<'_> {
                     self.emit(&format!("push {}", d.dword(&format!("[{lbl}]"))));
                     specs.push("%f");
                     pushes += 2;
+                    self.depth += 8;
                 }
                 PrintArg::Literal(Literal::String(s)) => {
                     let lbl = self.string_literal(s);
                     self.emit(&format!("push {}", d.address_of(&lbl)));
                     specs.push("%s");
                     pushes += 1;
+                    self.depth += 4;
                 }
                 PrintArg::Variable(name) => {
                     let slot = frame.slot(name);
@@ -475,17 +416,20 @@ impl CodeGen<'_> {
                             self.emit(&format!("push {}", d.dword(&slot.at(0))));
                             specs.push("%d");
                             pushes += 1;
+                    self.depth += 4;
                         }
                         VarKind::Float => {
                             self.emit(&format!("push {}", d.dword(&slot.at(4))));
                             self.emit(&format!("push {}", d.dword(&slot.at(0))));
                             specs.push("%f");
                             pushes += 2;
+                    self.depth += 8;
                         }
                         VarKind::Str => {
                             self.emit(&format!("push {}", d.dword(&slot.at(0))));
                             specs.push("%s");
                             pushes += 1;
+                    self.depth += 4;
                         }
                     }
                 }
@@ -494,41 +438,22 @@ impl CodeGen<'_> {
                     self.emit("push eax");
                     specs.push("%d");
                     pushes += 1;
+                    self.depth += 4;
                 }
             }
         }
         specs.reverse();
 
-        let format = match template {
-            Some(tmpl) => {
-                let brace_cnt = tmpl.matches("{}").count();
-                if brace_cnt > 0 {
-                    if brace_cnt != specs.len() {
-                        panic!("{} placeholders but {} argument(s) given", brace_cnt, specs.len());
-                    }
-                    with_trailing_nl(fill_placeholders(tmpl, &specs))
-                } else if tmpl.contains('%') {
-                    let count = tmpl.matches("%d").count() + tmpl.matches("%f").count() + tmpl.matches("%s").count();
-                    if count != specs.len() {
-                        panic!("{} '%-style' specifier(s) but {} argument(s) given", count, specs.len());
-                    }
-                    with_trailing_nl(tmpl.clone())
-                } else {
-                    // plain text, plus a spec per extra argument
-                    with_trailing_nl(format!("{tmpl}{}", specs.concat()))
-                }
-            }
-            // no template: one spec per argument (a lone literal prints as %d)
-            None if specs.is_empty() => with_trailing_nl("%d".to_string()),
-            None => with_trailing_nl(specs.concat()),
-        };
+        let format = common::printf_format(template, &specs);
 
         let fmt_lbl = self.string_literal(&format);
         self.emit(&format!("push {}", d.address_of(&fmt_lbl)));
         pushes += 1;
+                    self.depth += 4;
         let printf = d.extern_symbol("printf");
         self.emit(&format!("call {printf}"));
-        self.emit(&format!("add esp, {}", pushes * 4));
+        self.emit(&format!("add esp, {}", pushes * 4 + pad));
+        self.depth -= pushes * 4 + pad;
     }
 
     /// Evaluate `expr` into eax.
@@ -559,7 +484,7 @@ impl CodeGen<'_> {
                 self.operands(left, right, frame); // ebx = left, eax = right
 
                 // pointer ± int: scale the int
-                if matches!(op, Token::Plus | Token::Minus) && is_pointer_like(left, self.ptr_vars) && is_integer_like(right) {
+                if matches!(op, Token::Plus | Token::Minus) && is_pointer_like(left, self.ptr_vars) && !is_pointer_like(right, self.ptr_vars) {
                     self.emit("imul eax, 4"); // sizeof(int)
                 }
 
@@ -629,154 +554,12 @@ impl CodeGen<'_> {
                 },
                 _ => panic!("Unsupported unary & expression: {:?}", expr),
             },
-            Expr::Call { name, args } => {
-                // cdecl: push args right-to-left, caller cleans up; the result is in eax
-                for arg in args.iter().rev() {
-                    self.expr(arg, frame);
-                    self.emit("push eax");
-                }
-                let target = self.call_target(name);
-                self.emit(&format!("call {target}"));
-                if !args.is_empty() {
-                    self.emit(&format!("add esp, {}", args.len() * 4));
-                }
-            }
+            // cdecl: push args right-to-left, caller cleans up; the result is in eax
+            Expr::Call { name, args } => self.call(name, args, frame),
             Expr::Sizeof(t) => self.emit(&format!("mov eax, {}", size_of_type(t))),
             _ => panic!("Unsupported expression type for x86 generation: {:?}", expr),
         }
     }
-}
-
-fn collect_libs(
-    stmt: &IRNode,
-    defined: &Functions,
-    libs: &mut Vec<String>,       // preserves order for the final assembly file
-    extrns: &mut HashSet<String>, // tracks *symbols* already declared
-) {
-    fn walk_expr(e: &Expr, defined: &Functions, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
-        match e {
-            Expr::Call { name, args } => {
-                if !defined.contains_key(name) {
-                    extrns.insert(name.clone());
-                    let lib = library_for(name);
-                    if !libs.iter().any(|l| l == lib) {
-                        libs.push(lib.to_string());
-                    }
-                }
-                for a in args {
-                    walk_expr(a, defined, libs, extrns);
-                }
-            }
-            Expr::Unary { expr, .. } => walk_expr(expr, defined, libs, extrns),
-            Expr::Binary { left, right, .. } => {
-                walk_expr(left, defined, libs, extrns);
-                walk_expr(right, defined, libs, extrns);
-            }
-            _ => {}
-        }
-    }
-
-    match stmt {
-        IRNode::Assign { value, .. } | IRNode::Return(Some(value)) => walk_expr(value, defined, libs, extrns),
-
-        IRNode::Print { args } => {
-            extrns.insert("printf".into());
-            let lib = library_for("printf");
-            if !libs.iter().any(|l| l == lib) {
-                libs.push(lib.to_string());
-            }
-            for p in args {
-                if let PrintArg::Expr(e) = p {
-                    walk_expr(e, defined, libs, extrns);
-                }
-            }
-        }
-
-        IRNode::Store { dst, value } => {
-            walk_expr(dst, defined, libs, extrns);
-            walk_expr(value, defined, libs, extrns);
-        }
-
-        IRNode::Call { name, args } => {
-            let call = Expr::Call { name: name.clone(), args: args.clone() };
-            walk_expr(&call, defined, libs, extrns);
-        }
-
-        IRNode::If { cond, then_branch, else_branch } => {
-            walk_expr(cond, defined, libs, extrns);
-            for n in then_branch {
-                collect_libs(n, defined, libs, extrns);
-            }
-            for n in else_branch.iter().flatten() {
-                collect_libs(n, defined, libs, extrns);
-            }
-        }
-        IRNode::While { cond, body } => {
-            walk_expr(cond, defined, libs, extrns);
-            for n in body {
-                collect_libs(n, defined, libs, extrns);
-            }
-        }
-
-        IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Function { .. } => {}
-    }
-}
-
-fn collect_vars<'a>(stmt: &'a IRNode, out: &mut Vec<(String, &'a Literal)>) {
-    match stmt {
-        IRNode::VarDecl(decls) => {
-            for (name, value) in decls {
-                // no initialiser means 0
-                let lit = value.as_ref().unwrap_or(&Literal::Int(0));
-                out.push((name.clone(), lit));
-            }
-        }
-        IRNode::If { then_branch, else_branch, .. } => {
-            for s in then_branch {
-                collect_vars(s, out);
-            }
-            for s in else_branch.iter().flatten() {
-                collect_vars(s, out);
-            }
-        }
-        IRNode::While { body, .. } => {
-            for s in body {
-                collect_vars(s, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn fill_placeholders(tmpl: &str, specs: &[&str]) -> String {
-    let mut out = String::new();
-    let mut it = specs.iter();
-    let mut chars = tmpl.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '{' && chars.peek() == Some(&'}') {
-            chars.next(); // skip the '}'
-            match it.next() {
-                Some(s) => out.push_str(s),
-                None => out.push_str("{}"), // too many `{}`: keep literally
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-
-    // left-over specs are appended, like the "no {}" case
-    for s in it {
-        out.push_str(s);
-    }
-    out
-}
-
-fn with_trailing_nl(mut s: String) -> String {
-    if !s.ends_with("\\n") {
-        s.push_str("\\n");
-    }
-    s
 }
 
 fn is_pointer_like(expr: &Expr, ptr_vars: &HashSet<String>) -> bool {
@@ -787,13 +570,9 @@ fn is_pointer_like(expr: &Expr, ptr_vars: &HashSet<String>) -> bool {
         Expr::Unary { op: Token::Ampersand, .. } => true,
         // pointer ± integer is still a pointer
         Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus) => {
-            is_pointer_like(left, ptr_vars) && is_integer_like(right)
+            is_pointer_like(left, ptr_vars) && !is_pointer_like(right, ptr_vars)
         }
         // everything else (including *ptr) is not a pointer
         _ => false,
     }
-}
-
-fn is_integer_like(expr: &Expr) -> bool {
-    matches!(expr, Expr::Literal(Literal::Int(_)) | Expr::Variable(_))
 }

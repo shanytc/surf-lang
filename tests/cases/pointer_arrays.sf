@@ -1,0 +1,24 @@
+// arrays of pointers: on 64-bit targets the rows array holds 8-byte pointers, the rows 4-byte ints
+fn main() {
+    let rows = malloc(3 * sizeof(string)), i = 0;
+    while (i < 3) {
+        let row = malloc(3 * sizeof(int));
+        row[0] = i;
+        row[1] = i * 10;
+        row[2] = i * 100;
+        rows[i] = row;
+        i += 1;
+    }
+    i = 0;
+    while (i < 3) {
+        let r = rows[i];
+        print("{} {} {}\n", r[0], r[1], r[2]);
+        i += 1;
+    }
+    let p = rows + 2;
+    let last = *p;
+    print("{}\n", last[1]);
+    p = p - 1;
+    let middle = *p;
+    print("{}\n", middle[2]);
+}

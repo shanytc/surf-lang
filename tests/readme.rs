@@ -38,11 +38,11 @@ fn readme_examples_print_their_documented_output() {
         let Some(documented) = &ex.output else {
             return Some(format!("{at}: no ```bash output block follows this example"));
         };
-        let problems: Vec<String> = common::BACKENDS
+        let problems: Vec<String> = common::configs()
             .iter()
-            .filter_map(|&backend| {
-                let label = common::label(backend);
-                match common::run_sulfur(&format!("readme/{i}"), &ex.code, backend) {
+            .filter_map(|config| {
+                let label = config.label();
+                match common::run_sulfur(&format!("readme/{i}"), &ex.code, config) {
                     Ok(actual) if loose(&actual) == loose(documented) => None,
                     Ok(actual) => Some(format!("{label}: output differs from the documented output\n{}", common::diff_report(&loose(documented), &loose(&actual)))),
                     Err(e) => Some(format!("{label}: {e}")),

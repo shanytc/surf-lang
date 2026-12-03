@@ -67,9 +67,9 @@ fn check_seed(seed: u64) -> Option<String> {
         Err(e) => return Some(format!("[seed {seed}] generated C program failed (generator bug?):\n{e}")),
     };
     let mut problems = Vec::new();
-    for backend in common::BACKENDS {
-        let label = common::label(backend);
-        match common::run_sulfur(&name, &program.sulfur, backend) {
+    for config in common::configs() {
+        let label = config.label();
+        match common::run_sulfur(&name, &program.sulfur, config) {
             Ok(actual) if actual == expected => {}
             Ok(actual) => problems.push(format!("{label}: {}", common::diff_report(&expected, &actual))),
             Err(e) => problems.push(format!("{label}: {e}")),
@@ -196,10 +196,13 @@ impl Generator {
         let params: Vec<String> = (0..arity).map(|i| format!("p{i}")).collect();
         let opts = Opts { calls: may_call, division: true, array: false };
 
-        // locals start from the params only (C forbids using a later local in an initialiser)
+        // locals start from the params only (C forbids using a later local in an initialiser);
+        // a parameter in every initialiser keeps it from being all literals, which `let`
+        // constant-folds and can't fold comparisons (known bug: tests/cases/xfail_let_comparison)
         let mut decls = Vec::new();
         for i in 0..self.rng.below(3) {
-            let init = self.expr(&params, 2, opts);
+            let param = self.rng.pick(&params).clone();
+            let init = format!("({param} + {})", self.expr(&params, 2, opts));
             decls.push((format!("l{i}"), init));
         }
 

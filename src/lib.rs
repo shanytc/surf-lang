@@ -8,24 +8,28 @@ mod sha256;
 mod shared;
 
 use frontend::{Lexer, Parser};
-use backend::{ir_translator::IRTranslator as IR, Backend, Format};
+use backend::{ir_translator::IRTranslator as IR, Backend, Format, Target};
 
-/// Parse Sulfur source and return `(assembly_source, libraries)` for `backend`; the assembly
-/// assembles into an object file.
+/// Parse Sulfur source and return `(assembly_source, libraries)` for `backend` on `target`, in
+/// `format` (see `Backend::supports`). Panics on a compile error.
+pub fn compile_for(src: &str, backend: Backend, target: Target, format: Format) -> (String, Vec<String>) {
+    let lexer  = Lexer::new(src);
+    let mut p  = Parser::new(lexer);
+    let ir     = p.parse_program(); // build IR
+    IR::translate_for(&ir, &p.functions, &p.ptr_vars, backend, target, format)
+}
+
+/// Like `compile_for`, for the machine the compiler runs on (`Target::host()`).
+pub fn compile_to(src: &str, backend: Backend, format: Format) -> (String, Vec<String>) {
+    compile_for(src, backend, Target::host(), format)
+}
+
+/// Like `compile_for`, for the machine the compiler runs on, as an object file.
 pub fn compile(src: &str, backend: Backend) -> (String, Vec<String>) {
     compile_to(src, backend, Format::Object)
 }
 
-/// Parse Sulfur source and return `(assembly_source, libraries)` for `backend` in `format`
-/// (`Format::Executable` is FASM only; see `Backend::supports`).
-pub fn compile_to(src: &str, backend: Backend, format: Format) -> (String, Vec<String>) {
-    let lexer  = Lexer::new(src);
-    let mut p  = Parser::new(lexer);
-    let ir     = p.parse_program(); // build IR
-    IR::translate_to(&ir, &p.functions, &p.ptr_vars, backend, format)
-}
-
-/// Parse Sulfur source and return `(masm_source, libraries)`
+/// Parse Sulfur source and return `(masm_source, libraries)` for 32-bit Windows.
 pub fn compile_to_masm(src: &str) -> (String, Vec<String>) {
-    compile(src, Backend::MASM32)
+    compile_for(src, Backend::MASM32, Target::WINDOWS_X86, Format::Object)
 }

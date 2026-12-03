@@ -2,9 +2,7 @@
 #include <stdlib.h>
 
 int main(void) {
-    /* Sulfur targets 32-bit x86, so `string` (a pointer) is 4 bytes even though this
-       reference build may be 64-bit */
-    printf("%d %d %d\n", (int)sizeof(int), (int)sizeof(double), 4);
+    printf("%d %d\n", (int)sizeof(int), (int)sizeof(double));
     int *a = malloc(3 * sizeof(int));
     a[2] = 7;
     printf("%d\n", a[2]);

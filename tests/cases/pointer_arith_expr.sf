@@ -1,0 +1,16 @@
+// pointer + expression steps whole elements, like C (it used to add bytes on 32-bit targets)
+fn main() {
+    let a = malloc(6 * sizeof(int)), i = 0;
+    while (i < 6) {
+        a[i] = i * 10;
+        i += 1;
+    }
+    let j = 1, q;
+    q = a + (j + 2);
+    print("{} {}\n", *q, *(q - 1));
+    q = a + j * 2 + 1;
+    print("{}\n", *q);
+    let r = q - (j + 1);
+    print("{}\n", *r);
+    free(a);
+}

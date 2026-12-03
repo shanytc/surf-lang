@@ -79,9 +79,9 @@ fn check_case(dir: &Path, name: &str) -> Outcome {
     // every backend must match C on its own
     let mut diverging = Vec::new();
     let mut matching = Vec::new();
-    for backend in common::BACKENDS {
-        let label = common::label(backend);
-        match common::run_sulfur(&format!("cases/{name}"), &sulfur, backend) {
+    for config in common::configs() {
+        let label = config.label();
+        match common::run_sulfur(&format!("cases/{name}"), &sulfur, config) {
             Ok(actual) if actual == expected => matching.push(label),
             Ok(actual) => diverging.push(format!("{label}: output differs from C\n{}", common::diff_report(&expected, &actual))),
             Err(e) => diverging.push(format!("{label}: {e}")),

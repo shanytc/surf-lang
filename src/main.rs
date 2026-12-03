@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use sulfur_lang::backend::{Backend, Format, IRTranslator as IR};
+use sulfur_lang::backend::{Backend, Format, IRTranslator as IR, Target};
 use sulfur_lang::frontend::{Lexer, Parser};
 use sulfur_lang::setup;
 use sulfur_lang::toolchain::{self, Linker, LinkerTools};
@@ -12,20 +12,24 @@ usage: sulfur-lang [options] [FILE]
 Compiles a Sulfur program (FILE, default src/main.sf) to an executable.
 
 build options:
-  -b, --backend <name>      assembler to generate code for (default: masm)
-                              masm   MASM (ml.exe)
-                              nasm   NASM
-                              fasm   FASM
+  -t, --target <name>       what to build for (default: this machine, 64-bit)
+                              windows-x86  windows-x64  linux-x86  linux-x64  macos-x64
+  -b, --backend <name>      assembler to generate code for (default: masm on Windows,
+                            nasm elsewhere)
+                              masm   MASM (ml.exe / ml64.exe), Windows targets
+                              nasm   NASM, every target
+                              fasm   FASM, Windows and Linux targets
   -l, --linker <name>       how the executable is made (default: the backend's own toolchain)
-                              masm    MASM32's link.exe         default for masm
-                              direct  FASM writes the .exe      default for fasm (fasm only)
-                              msvc    Visual Studio's link.exe
-                              lld     LLVM's lld-link
-                              golink  GoLink
-                            nasm has no linker of its own; by default it uses the first
+                              masm    MASM32's link.exe         default for masm, windows-x86
+                              direct  FASM writes the .exe      default for fasm on Windows
+                              msvc    Visual Studio's link.exe  Windows
+                              lld     LLVM's lld-link           Windows
+                              golink  GoLink                    Windows
+                              cc      the system C compiler     default on Linux and macOS
+                            nasm has no Windows linker of its own: it uses the first
                             installed of masm, msvc, golink, lld
-  -o, --output <path>       output file (default: FILE's name with .asm/.obj/.exe, in the
-                            current directory; .asm/.obj intermediates go next to it)
+  -o, --output <path>       output file (default: FILE's name, in the current directory, with
+                            .asm / .obj or .o / .exe or nothing; intermediates go next to it)
       --emit <kind>         what to produce: asm, obj or exe (default: exe)
   -r, --run                 run the program after building it; exit with its exit code
   -v, --verbose             print the IR, the generated assembly and the tools used
@@ -34,8 +38,7 @@ build options:
 
 setup:
       --setup [target]      download, verify (SHA-256) and install tools, then exit;
-                            target: all (default: masm, nasm, fasm), masm, nasm, fasm,
-                            golink or llvm
+                            target: all (default), masm, nasm, fasm, golink or llvm
       --force               with --setup: reinstall even if already installed
 
   -h, --help                print this help
@@ -55,7 +58,7 @@ impl std::str::FromStr for Emit {
     fn from_str(s: &str) -> Result<Self, String> {
         match s.to_ascii_lowercase().as_str() {
             "asm" => Ok(Emit::Asm),
-            "obj" => Ok(Emit::Obj),
+            "obj" | "o" => Ok(Emit::Obj),
             "exe" => Ok(Emit::Exe),
             _ => Err(format!("unknown --emit kind `{s}` (expected asm, obj or exe)")),
         }
@@ -66,7 +69,9 @@ impl std::str::FromStr for Emit {
 struct Options {
     input: PathBuf,
     output: Option<PathBuf>,
-    backend: Backend,
+    target: Target,
+    /// None: the target's default (`Backend::default_for`)
+    backend: Option<Backend>,
     /// None: the backend's default (`toolchain::default_linker`)
     linker: Option<Linker>,
     emit: Emit,
@@ -74,6 +79,12 @@ struct Options {
     verbose: bool,
     assembler: Option<PathBuf>,
     linker_path: Option<PathBuf>,
+}
+
+impl Options {
+    fn backend(&self) -> Backend {
+        self.backend.unwrap_or_else(|| Backend::default_for(self.target))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -115,7 +126,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
     let mut options = Options {
         input: PathBuf::from("src/main.sf"),
         output: None,
-        backend: Backend::MASM32,
+        target: Target::host(),
+        backend: None,
         linker: None,
         emit: Emit::Exe,
         run: false,
@@ -123,7 +135,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         assembler: None,
         linker_path: None,
     };
-    let mut input = None;
+    let mut input: Option<PathBuf> = None;
     let mut setup_target: Option<String> = None;
     let mut force = false;
     let mut build_flags = Vec::new(); // to reject mixing --setup with a build
@@ -137,7 +149,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         // `--flag=value` -> `--flag` `value`
         if let Some((flag, value)) = arg.split_once('=').filter(|(f, _)| f.starts_with("--")) {
             pending.push(value.to_string());
-            if !matches!(flag, "--backend" | "--linker" | "--output" | "--emit" | "--assembler" | "--linker-path" | "--setup") {
+            if !matches!(flag, "--backend" | "--target" | "--linker" | "--output" | "--emit" | "--assembler" | "--linker-path" | "--setup") {
                 return Err(format!("`{flag}` doesn't take a value"));
             }
             pending.push(flag.to_string());
@@ -149,7 +161,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         };
         match arg.as_str() {
             "-h" | "--help" => return Ok(Action::Help),
-            "-b" | "--backend" => options.backend = value(&arg)?.parse()?,
+            "-t" | "--target" => options.target = value(&arg)?.parse()?,
+            "-b" | "--backend" => options.backend = Some(value(&arg)?.parse()?),
             "-l" | "--linker" => options.linker = Some(value(&arg)?.parse()?),
             "-o" | "--output" => options.output = Some(PathBuf::from(value(&arg)?)),
             "--emit" => options.emit = value(&arg)?.parse()?,
@@ -176,8 +189,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             }
             flag if flag.starts_with('-') && flag != "-" => return Err(format!("unknown option `{flag}`")),
             file => {
-                if input.is_some() {
-                    return Err(format!("only one input file can be given (got `{}` and `{file}`)", input.as_ref().map(|p: &PathBuf| p.display().to_string()).unwrap_or_default()));
+                if let Some(first) = &input {
+                    return Err(format!("only one input file can be given (got `{}` and `{file}`)", first.display()));
                 }
                 input = Some(PathBuf::from(file));
             }
@@ -197,30 +210,48 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
     if let Some(file) = input {
         options.input = file;
     }
+
+    let (target, backend) = (options.target, options.backend());
+    if !backend.supports_target(target) {
+        return Err(match backend {
+            Backend::MASM32 => format!("the masm backend only targets Windows; for {target} use nasm or fasm"),
+            _ => format!("the {} backend doesn't support {target} (FASM can't write macOS programs; use nasm)", backend.name()),
+        });
+    }
     if options.run && options.emit != Emit::Exe {
         return Err("--run needs an executable: it can't be combined with --emit asm/obj".to_string());
+    }
+    if options.run && !target.runs_on_host() {
+        return Err(format!("--run can't run a {target} program on this machine; build it here and run it there"));
+    }
+    if let Some(linker) = options.linker {
+        if !linker.supports(backend, target) {
+            return Err(match linker {
+                Linker::Direct => format!("the direct linker only works with the fasm backend for Windows targets (only FASM can write an executable itself), not {} for {target}", backend.name()),
+                Linker::Cc => format!("the cc linker is for Linux and macOS targets, not {target}"),
+                Linker::Masm => format!("the masm linker (MASM32's link.exe) is 32-bit Windows only, not {target}"),
+                _ => format!("the {} linker is for Windows targets, not {target}", linker.name()),
+            });
+        }
+        if linker == Linker::Direct && options.linker_path.is_some() {
+            return Err("--linker-path can't be used with the direct linker: there is no linker".to_string());
+        }
     }
     // the .asm/.obj intermediates are written next to the output, with its name
     if let Some(output) = &options.output {
         let ext = output.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let intermediates: &[&str] = match options.emit {
-            Emit::Asm => &[],
-            Emit::Obj => &["asm"],
-            Emit::Exe => &["asm", "obj"],
+        let obj = target.obj_extension();
+        let intermediates: Vec<&str> = match options.emit {
+            Emit::Asm => vec![],
+            Emit::Obj => vec!["asm"],
+            Emit::Exe => vec!["asm", obj],
         };
         if intermediates.contains(&ext.as_str()) {
             return Err(format!(
-                "-o {} would be overwritten by the .{ext} file the build writes next to it; use another name, or --emit {ext}",
-                output.display()
+                "-o {} would be overwritten by the .{ext} file the build writes next to it; use another name, or --emit {}",
+                output.display(),
+                if ext == "asm" { "asm" } else { "obj" }
             ));
-        }
-    }
-    if let Some(linker) = options.linker {
-        if !linker.supports(options.backend) {
-            return Err(format!("the {} linker doesn't work with the {} backend (only FASM can write an executable itself)", linker.name(), options.backend.name()));
-        }
-        if linker == Linker::Direct && options.linker_path.is_some() {
-            return Err("--linker-path can't be used with the direct linker: there is no linker".to_string());
         }
     }
     Ok(Action::Build(options))
@@ -229,23 +260,23 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
 /// Build the program; returns the executable's path if one was made.
 fn build(o: &Options) -> Result<Option<PathBuf>, String> {
     let source = std::fs::read_to_string(&o.input).map_err(|e| format!("cannot read {}: {e}", o.input.display()))?;
-    let linker = o.linker.unwrap_or_else(|| toolchain::default_linker(o.backend));
-    if !linker.supports(o.backend) {
-        return Err(format!("the {} linker doesn't work with the {} backend", linker.name(), o.backend.name()));
+    let (target, backend) = (o.target, o.backend());
+    let linker = o.linker.unwrap_or_else(|| toolchain::default_linker(backend, target));
+    if !linker.supports(backend, target) {
+        return Err(format!("the {} linker doesn't work with the {} backend for {target}", linker.name(), backend.name()));
     }
     // an object file is linked; with the direct linker FASM assembles straight to an executable
     let format = if o.emit == Emit::Obj { Format::Object } else { linker.input_format() };
 
     // paths: the output, and the intermediates next to it
-    let extension = match o.emit {
-        Emit::Asm => "asm",
-        Emit::Obj => "obj",
-        Emit::Exe => "exe",
-    };
-    let stem = o.input.file_stem().ok_or_else(|| format!("{} has no file name", o.input.display()))?;
-    let output = o.output.clone().unwrap_or_else(|| PathBuf::from(stem).with_extension(extension));
+    let stem = PathBuf::from(o.input.file_stem().ok_or_else(|| format!("{} has no file name", o.input.display()))?);
+    let output = o.output.clone().unwrap_or_else(|| match o.emit {
+        Emit::Asm => stem.with_extension("asm"),
+        Emit::Obj => stem.with_extension(target.obj_extension()),
+        Emit::Exe => PathBuf::from(format!("{}{}", stem.display(), target.exe_suffix())),
+    });
     let asm_path = if o.emit == Emit::Asm { output.clone() } else { output.with_extension("asm") };
-    let obj_path = if o.emit == Emit::Obj { output.clone() } else { output.with_extension("obj") };
+    let obj_path = if o.emit == Emit::Obj { output.clone() } else { output.with_extension(target.obj_extension()) };
     if o.emit != Emit::Asm && asm_path == output {
         return Err(format!("the output {} would be overwritten by the generated assembly; use another extension", output.display()));
     }
@@ -256,20 +287,20 @@ fn build(o: &Options) -> Result<Option<PathBuf>, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
 
-    let (ir, asm, libs) = compile(&source, o.backend, format)?;
+    let (ir, asm, libs) = compile(&source, backend, target, format)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
-        eprintln!("--------------- {} ---------------\n{asm}", o.backend.name().to_uppercase());
+        eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
     }
     std::fs::write(&asm_path, &asm).map_err(|e| format!("cannot write {}: {e}", asm_path.display()))?;
     if o.emit == Emit::Asm {
-        eprintln!("wrote {} ({} assembly)", asm_path.display(), o.backend.name());
+        eprintln!("wrote {} ({} assembly for {target})", asm_path.display(), backend.name());
         return Ok(None);
     }
 
     let assembler = match &o.assembler {
         Some(path) => path.clone(),
-        None => toolchain::find_assembler(o.backend)?,
+        None => toolchain::find_assembler(backend, target)?,
     };
     if o.verbose {
         eprintln!("assembler: {}", assembler.display());
@@ -277,37 +308,37 @@ fn build(o: &Options) -> Result<Option<PathBuf>, String> {
 
     if format == Format::Executable {
         // FASM writes the program itself
-        toolchain::assemble(o.backend, &assembler, &asm_path, &output)?;
-        eprintln!("built {} ({} backend, direct: no linker)", output.display(), o.backend.name());
+        toolchain::assemble(backend, target, &assembler, &asm_path, &output)?;
+        eprintln!("built {} ({target}, {} backend, direct: no linker)", output.display(), backend.name());
         return Ok(Some(output));
     }
 
-    toolchain::assemble(o.backend, &assembler, &asm_path, &obj_path)?;
+    toolchain::assemble(backend, target, &assembler, &asm_path, &obj_path)?;
     if o.emit == Emit::Obj {
-        eprintln!("wrote {} ({} object)", obj_path.display(), o.backend.name());
+        eprintln!("wrote {} ({} object for {target})", obj_path.display(), backend.name());
         return Ok(None);
     }
 
     let tools = match &o.linker_path {
         Some(path) => LinkerTools::at(linker, path.clone()),
-        None => toolchain::find_linker(linker)?,
+        None => toolchain::find_linker(linker, target)?,
     };
     if o.verbose {
         eprintln!("linker: {} ({})", linker.name(), tools.linker.display());
     }
-    toolchain::link(linker, &tools, &obj_path, &libs, &output)?;
-    eprintln!("built {} ({} backend, {} linker)", output.display(), o.backend.name(), linker.name());
+    toolchain::link(linker, target, &tools, &obj_path, &libs, &output)?;
+    eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
     Ok(Some(output))
 }
 
 /// Parse and generate code; a compiler panic becomes an error message.
-fn compile(source: &str, backend: Backend, format: Format) -> Result<(String, String, Vec<String>), String> {
+fn compile(source: &str, backend: Backend, target: Target, format: Format) -> Result<(String, String, Vec<String>), String> {
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(|| {
         let mut parser = Parser::new(Lexer::new(source));
         let ir = parser.parse_program();
-        let (asm, libs) = IR::translate_to(&ir, &parser.functions, &parser.ptr_vars, backend, format);
+        let (asm, libs) = IR::translate_for(&ir, &parser.functions, &parser.ptr_vars, backend, target, format);
         (format!("{ir:?}"), asm, libs)
     });
     std::panic::set_hook(previous_hook);
@@ -351,7 +382,8 @@ mod tests {
     fn defaults() {
         let o = build_options(&[]);
         assert_eq!(o.input, PathBuf::from("src/main.sf"));
-        assert_eq!(o.backend, Backend::MASM32);
+        assert_eq!(o.target, Target::host());
+        assert_eq!(o.backend(), Backend::default_for(Target::host()));
         assert_eq!(o.linker, None);
         assert_eq!(o.emit, Emit::Exe);
         assert_eq!(o.output, None);
@@ -361,27 +393,30 @@ mod tests {
     #[test]
     fn all_build_options() {
         let o = build_options(&[
-            "hello.sf", "-b", "nasm", "--linker", "lld", "-o", "out/hi.exe", "--run", "-v",
+            "hello.sf", "-t", "windows-x64", "-b", "nasm", "--linker", "lld", "-o", "out/hi.exe", "-v",
             "--assembler", "C:/x/nasm.exe", "--linker-path=C:/llvm/lld-link.exe",
         ]);
         assert_eq!(o.input, PathBuf::from("hello.sf"));
-        assert_eq!(o.backend, Backend::NASM);
+        assert_eq!(o.target, Target::WINDOWS_X64);
+        assert_eq!(o.backend(), Backend::NASM);
         assert_eq!(o.linker, Some(Linker::Lld));
         assert_eq!(o.output, Some(PathBuf::from("out/hi.exe")));
-        assert!(o.run && o.verbose);
+        assert!(o.verbose);
         assert_eq!(o.assembler, Some(PathBuf::from("C:/x/nasm.exe")));
         assert_eq!(o.linker_path, Some(PathBuf::from("C:/llvm/lld-link.exe")));
     }
 
     #[test]
     fn value_spellings() {
-        assert_eq!(build_options(&["--backend=FASM"]).backend, Backend::FASM);
-        assert_eq!(build_options(&["-b", "masm32"]).backend, Backend::MASM32);
+        assert_eq!(build_options(&["-t", "windows-x86", "--backend=FASM"]).backend(), Backend::FASM);
+        assert_eq!(build_options(&["-t", "win32", "-b", "masm32"]).backend(), Backend::MASM32);
         assert_eq!(build_options(&["--emit=obj"]).emit, Emit::Obj);
         assert_eq!(build_options(&["--emit", "asm"]).emit, Emit::Asm);
-        assert_eq!(build_options(&["-l", "GoLink"]).linker, Some(Linker::GoLink));
-        assert_eq!(build_options(&["-b", "fasm", "-l", "direct"]).linker, Some(Linker::Direct));
-        assert_eq!(build_options(&["-b", "nasm", "-b", "fasm"]).backend, Backend::FASM);
+        assert_eq!(build_options(&["-t", "win32", "-l", "GoLink"]).linker, Some(Linker::GoLink));
+        assert_eq!(build_options(&["-t", "win64", "-b", "fasm", "-l", "direct"]).linker, Some(Linker::Direct));
+        assert_eq!(build_options(&["-t", "linux", "-b", "nasm", "-b", "fasm", "--emit", "asm"]).backend(), Backend::FASM);
+        assert_eq!(build_options(&["--target=macos", "--emit", "asm"]).target, Target::MACOS_X64);
+        assert_eq!(build_options(&["-t", "linux32", "--emit", "asm"]).backend(), Backend::NASM);
     }
 
     #[test]
@@ -406,19 +441,29 @@ mod tests {
         let err = |args: &[&str]| parse(args).unwrap_err();
         assert!(err(&["--backend"]).contains("needs a value"));
         assert!(err(&["--backend", "gas"]).contains("unknown backend `gas`"));
+        assert!(err(&["--target", "beos"]).contains("unknown target `beos`"));
         assert!(err(&["--linker", "ld"]).contains("unknown linker `ld`"));
         assert!(err(&["--emit", "dll"]).contains("unknown --emit kind"));
         assert!(err(&["--bogus"]).contains("unknown option `--bogus`"));
         assert!(err(&["--run=yes"]).contains("doesn't take a value"));
         assert!(err(&["a.sf", "b.sf"]).contains("only one input file"));
         assert!(err(&["--emit", "asm", "--run"]).contains("--run needs an executable"));
-        assert!(err(&["-b", "nasm", "-l", "direct"]).contains("doesn't work with the nasm backend"));
-        assert!(err(&["-b", "masm", "-l", "direct"]).contains("doesn't work with the masm backend"));
-        assert!(err(&["-b", "fasm", "-l", "direct", "--linker-path", "x"]).contains("no linker"));
-        assert!(err(&["-o", "prog.asm"]).contains("would be overwritten"));
-        assert!(err(&["-o", "prog.OBJ"]).contains("would be overwritten"));
+        assert!(err(&["-t", "win32", "-b", "nasm", "-l", "direct"]).contains("direct linker only works with the fasm backend"));
+        assert!(err(&["-t", "win32", "-b", "masm", "-l", "direct"]).contains("direct linker only works with the fasm backend"));
+        assert!(err(&["-t", "linux", "-b", "masm"]).contains("only targets Windows"));
+        assert!(err(&["-t", "macos", "-b", "fasm"]).contains("macOS"));
+        assert!(err(&["-t", "linux", "-l", "msvc"]).contains("for Windows targets"));
+        assert!(err(&["-t", "win64", "-b", "nasm", "-l", "masm"]).contains("32-bit Windows only"));
+        assert!(err(&["-t", "win32", "-l", "cc"]).contains("for Linux and macOS"));
+        assert!(err(&["-t", "win32", "-b", "fasm", "-l", "direct", "--linker-path", "x"]).contains("no linker"));
+        assert!(err(&["-t", "win32", "-o", "prog.asm"]).contains("would be overwritten"));
+        assert!(err(&["-t", "win32", "-o", "prog.OBJ"]).contains("would be overwritten"));
+        assert!(err(&["-t", "linux", "-o", "prog.o"]).contains("would be overwritten"));
         assert!(err(&["--emit", "obj", "-o", "x.asm"]).contains("would be overwritten"));
         assert!(parse(&["--emit", "asm", "-o", "x.asm"]).is_ok());
-        assert!(parse(&["--emit", "obj", "-o", "x.obj"]).is_ok());
+        assert!(parse(&["-t", "win32", "--emit", "obj", "-o", "x.obj"]).is_ok());
+        // a program for another OS can be built but not run here
+        let elsewhere = Target::ALL.into_iter().find(|t| !t.runs_on_host()).unwrap();
+        assert!(err(&["-t", elsewhere.name(), "--run"]).contains("can't run"));
     }
 }

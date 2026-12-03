@@ -1,0 +1,10 @@
+// a pointer copied out through a pointer to it: only `pa = &a` says *pa is a pointer
+fn main() {
+    let a = malloc(2 * sizeof(int)), pa, b;
+    a[0] = 11;
+    a[1] = 22;
+    pa = &a;
+    b = *pa;
+    print("{} {}\n", b[0], b[1]);
+    free(a);
+}

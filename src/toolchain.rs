@@ -1,22 +1,25 @@
 //! Turning generated assembly into an executable: finding the assemblers and linkers, and
 //! running them. Shared by the CLI (`main.rs`) and the test suite, so both build the same way.
 //!
-//! Assemblers (one per backend) and where they are looked for, in order:
-//!   masm   $SULFUR_ML, <MASM32>\bin\ml.exe, Visual Studio's x86 ml.exe
-//!   nasm   $SULFUR_NASM, <tools>\nasm\nasm.exe, %LOCALAPPDATA%\bin\NASM\nasm.exe (winget),
-//!          C:\Program Files\NASM\nasm.exe
-//!   fasm   $SULFUR_FASM, <tools>\fasm\FASM.EXE, C:\fasm\FASM.EXE
+//! Assemblers (looked for in this order):
+//!   masm   32-bit: $SULFUR_ML, <MASM32>\bin\ml.exe, Visual Studio's x86 ml.exe
+//!          64-bit: $SULFUR_ML64, Visual Studio's x64 ml64.exe            (Windows only)
+//!   nasm   $SULFUR_NASM, <tools>/nasm, then Windows: %LOCALAPPDATA%\bin\NASM (winget),
+//!          C:\Program Files\NASM; elsewhere: `nasm` on PATH, /usr/local/bin, /opt/homebrew/bin
+//!   fasm   $SULFUR_FASM, <tools>/fasm, then C:\fasm\FASM.EXE or `fasm` on PATH
 //!
 //! Linkers:
-//!   masm    MASM32's link.exe + its import libraries     <MASM32> = $SULFUR_MASM32 or C:\masm32
-//!   msvc    Visual Studio's x86 link.exe + lib.exe       $SULFUR_MSVC (bin dir) or found via vswhere
-//!   lld     LLVM's lld-link.exe + llvm-lib.exe           $SULFUR_LLVM (bin dir) or C:\Program Files\LLVM\bin
-//!   golink  GoLink.exe (links against DLLs directly)     $SULFUR_GOLINK, <tools>\golink\GoLink.exe
-//!   direct  no linker: FASM writes the executable itself
+//!   masm    MASM32's link.exe + its import libraries (windows-x86)   <MASM32>: $SULFUR_MASM32 or C:\masm32
+//!   msvc    Visual Studio's link.exe + lib.exe (Windows)             $SULFUR_MSVC or found via vswhere
+//!   lld     LLVM's lld-link.exe + llvm-lib.exe (Windows)             $SULFUR_LLVM or C:\Program Files\LLVM\bin
+//!   golink  GoLink.exe, links against DLLs directly (Windows)        $SULFUR_GOLINK, <tools>\golink
+//!   direct  no linker: FASM writes the executable itself (Windows)
+//!   cc      the system C compiler driver (Linux, macOS)              $SULFUR_LINK_CC, $CC, or `cc`
 //!
-//! <tools> is where `--setup` installs: $SULFUR_TOOLS_DIR or %LOCALAPPDATA%\sulfur\tools.
+//! <tools> is where `--setup` installs: $SULFUR_TOOLS_DIR, else %LOCALAPPDATA%\sulfur\tools on
+//! Windows and ~/.local/share/sulfur/tools elsewhere.
 
-use crate::backend::{library_for, Backend, Format};
+use crate::backend::{library_for, Arch, Backend, Format, Os, Target};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -25,7 +28,7 @@ const MAX_LINES: usize = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Linker {
-    /// MASM32's link.exe (Microsoft LINK 5.12) with MASM32's import libraries
+    /// MASM32's link.exe (Microsoft LINK 5.12) with MASM32's import libraries (32-bit Windows)
     Masm,
     /// Visual Studio's link.exe, with import libraries made by its lib.exe
     Msvc,
@@ -33,12 +36,14 @@ pub enum Linker {
     Lld,
     /// GoLink, which links against the DLLs directly (no import libraries)
     GoLink,
-    /// No linker: the assembler writes the executable (FASM only)
+    /// No linker: the assembler writes the executable (FASM on Windows)
     Direct,
+    /// The system C compiler driver (`cc`), which links against libc (Linux, macOS)
+    Cc,
 }
 
 impl Linker {
-    pub const ALL: [Linker; 5] = [Linker::Masm, Linker::Msvc, Linker::Lld, Linker::GoLink, Linker::Direct];
+    pub const ALL: [Linker; 6] = [Linker::Masm, Linker::Msvc, Linker::Lld, Linker::GoLink, Linker::Direct, Linker::Cc];
 
     /// Name as accepted by `--linker`.
     pub fn name(self) -> &'static str {
@@ -48,15 +53,19 @@ impl Linker {
             Linker::Lld => "lld",
             Linker::GoLink => "golink",
             Linker::Direct => "direct",
+            Linker::Cc => "cc",
         }
     }
 
-    /// Whether `backend` can be linked this way (`direct` needs FASM).
-    pub fn supports(self, backend: Backend) -> bool {
-        match self {
-            Linker::Direct => backend.supports(Format::Executable),
-            _ => backend.supports(Format::Object),
-        }
+    /// Whether `backend`'s output for `target` can be linked this way.
+    pub fn supports(self, backend: Backend, target: Target) -> bool {
+        backend.supports_target(target)
+            && match self {
+                Linker::Masm => target == Target::WINDOWS_X86,
+                Linker::Msvc | Linker::Lld | Linker::GoLink => target.os == Os::Windows,
+                Linker::Direct => backend.supports(target, Format::Executable),
+                Linker::Cc => target.os != Os::Windows,
+            }
     }
 
     /// What the backend's assembly must assemble into for this linker.
@@ -75,33 +84,46 @@ impl std::str::FromStr for Linker {
         Linker::ALL
             .into_iter()
             .find(|l| l.name().eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("unknown linker `{name}` (expected masm, msvc, lld, golink or direct)"))
+            .ok_or_else(|| format!("unknown linker `{name}` (expected masm, msvc, lld, golink, direct or cc)"))
     }
 }
 
-/// The linker a backend uses unless told otherwise: each backend's own toolchain.
-/// - masm: MASM32's link.exe (the MASM32 package)
-/// - fasm: direct (FASM writes the .exe itself)
-/// - nasm: NASM ships no linker; its docs target Microsoft's LINK, so the first installed of
-///   MASM32's link.exe, Visual Studio's link.exe, GoLink, LLVM's lld-link (MASM32 if none is)
-pub fn default_linker(backend: Backend) -> Linker {
-    match backend {
-        Backend::FASM => Linker::Direct,
-        Backend::NASM => [Linker::Masm, Linker::Msvc, Linker::GoLink, Linker::Lld]
-            .into_iter()
-            .find(|l| find_linker(*l).is_ok())
-            .unwrap_or(Linker::Masm),
-        _ => Linker::Masm,
+/// The linker a backend uses for a target unless told otherwise: its own toolchain.
+/// - Linux, macOS: `cc`
+/// - windows, fasm: `direct` (FASM writes the .exe itself)
+/// - windows-x86, masm: MASM32's link.exe (else msvc, lld, golink, whichever is installed)
+/// - windows-x86, nasm: NASM ships no linker; its docs target Microsoft's LINK, so the first
+///   installed of masm, msvc, golink, lld
+/// - windows-x64, masm/nasm: the first installed of msvc, lld, golink (MASM32 is 32-bit only)
+pub fn default_linker(backend: Backend, target: Target) -> Linker {
+    if target.os != Os::Windows {
+        return Linker::Cc;
     }
+    if backend == Backend::FASM {
+        return Linker::Direct;
+    }
+    let order: &[Linker] = match (target.arch, backend) {
+        (Arch::X86, Backend::MASM32) => &[Linker::Masm, Linker::Msvc, Linker::Lld, Linker::GoLink],
+        (Arch::X86, _) => &[Linker::Masm, Linker::Msvc, Linker::GoLink, Linker::Lld],
+        (Arch::X64, _) => &[Linker::Msvc, Linker::Lld, Linker::GoLink],
+    };
+    order.iter().copied().find(|l| find_linker(*l, target).is_ok()).unwrap_or(order[0])
 }
 
-/// Where `--setup` installs tools: $SULFUR_TOOLS_DIR or %LOCALAPPDATA%\sulfur\tools.
+/// Where `--setup` installs tools.
 pub fn tools_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("SULFUR_TOOLS_DIR") {
         return PathBuf::from(dir);
     }
-    let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    Path::new(&local).join("sulfur").join("tools")
+    if cfg!(windows) {
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
+        Path::new(&local).join("sulfur").join("tools")
+    } else {
+        let data = std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| Path::new(&std::env::var("HOME").unwrap_or_else(|_| ".".to_string())).join(".local/share"));
+        data.join("sulfur").join("tools")
+    }
 }
 
 /// The MASM32 SDK directory: $SULFUR_MASM32 or C:\masm32.
@@ -109,32 +131,57 @@ pub fn masm32_dir() -> PathBuf {
     PathBuf::from(std::env::var("SULFUR_MASM32").unwrap_or_else(|_| r"C:\masm32".to_string()))
 }
 
-/// The assembler for `backend` (see the module docs for the search order).
-pub fn find_assembler(backend: Backend) -> Result<PathBuf, String> {
-    let (env_var, mut candidates) = match backend {
-        Backend::MASM32 => ("SULFUR_ML", vec![masm32_dir().join("bin").join("ml.exe")]),
+/// The assembler for `backend` when generating for `target` (see the module docs).
+pub fn find_assembler(backend: Backend, target: Target) -> Result<PathBuf, String> {
+    let tools = tools_dir();
+    let (env_var, mut candidates): (&str, Vec<PathBuf>) = match backend {
+        Backend::MASM32 if target.is_64_bit() => ("SULFUR_ML64", msvc_bin_dir(Arch::X64).map(|d| d.join("ml64.exe")).into_iter().collect()),
+        Backend::MASM32 => {
+            let mut c = vec![masm32_dir().join(r"bin\ml.exe")];
+            c.extend(msvc_bin_dir(Arch::X86).map(|d| d.join("ml.exe")));
+            ("SULFUR_ML", c)
+        }
         Backend::NASM => {
-            let mut c = vec![tools_dir().join("nasm").join("nasm.exe")];
-            if let Ok(local) = std::env::var("LOCALAPPDATA") {
-                c.push(Path::new(&local).join(r"bin\NASM\nasm.exe")); // winget per-user install
+            let mut c = vec![tools.join("nasm").join(exe("nasm"))];
+            if cfg!(windows) {
+                if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                    c.push(Path::new(&local).join(r"bin\NASM\nasm.exe")); // winget per-user install
+                }
+                c.push(PathBuf::from(r"C:\Program Files\NASM\nasm.exe"));
             }
-            c.push(PathBuf::from(r"C:\Program Files\NASM\nasm.exe"));
             ("SULFUR_NASM", c)
         }
-        Backend::FASM => ("SULFUR_FASM", vec![tools_dir().join("fasm").join("FASM.EXE"), PathBuf::from(r"C:\fasm\FASM.EXE")]),
+        Backend::FASM => {
+            let mut c = Vec::new();
+            if cfg!(windows) {
+                c.push(tools.join("fasm").join("FASM.EXE"));
+                c.push(PathBuf::from(r"C:\fasm\FASM.EXE"));
+            } else {
+                // the Linux package has a 64-bit build (fasm.x64) next to the 32-bit one
+                c.push(tools.join("fasm").join("fasm.x64"));
+                c.push(tools.join("fasm").join("fasm"));
+            }
+            ("SULFUR_FASM", c)
+        }
         Backend::JavaScript => return Err("the JavaScript backend has no assembler".to_string()),
     };
-    if backend == Backend::MASM32 {
-        if let Some(dir) = msvc_bin_dir() {
-            candidates.push(dir.join("ml.exe")); // Visual Studio's MASM
+    if !cfg!(windows) {
+        let name = backend.name();
+        candidates.extend(which(name));
+        for dir in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"] {
+            candidates.push(Path::new(dir).join(name));
         }
     }
-    find_tool(env_var, &candidates, &format!("the {} assembler", backend.name()), setup_hint_for_backend(backend))
+    if backend == Backend::MASM32 && target.is_64_bit() {
+        let hint = "64-bit MASM (ml64.exe) comes with Visual Studio's C++ tools (MASM32 is 32-bit only); install them, use -b nasm or -b fasm, or -t windows-x86";
+        return find_tool(env_var, &candidates, "the masm assembler (ml64.exe)", hint);
+    }
+    find_tool(env_var, &candidates, &format!("the {} assembler", backend.name()), &setup_hint(backend))
 }
 
-/// Kept for callers of the earlier API.
+/// Kept for callers of the earlier API: the assembler for the host target.
 pub fn assembler(backend: Backend) -> Result<PathBuf, String> {
-    find_assembler(backend)
+    find_assembler(backend, Target::host())
 }
 
 /// The executables a linker needs.
@@ -156,13 +203,13 @@ impl LinkerTools {
             Linker::Masm => LinkerTools { lib_dir: dir.parent().map(|d| d.join("lib")), linker: path, librarian: None },
             Linker::Msvc => LinkerTools { librarian: Some(dir.join("lib.exe")), linker: path, lib_dir: None },
             Linker::Lld => LinkerTools { librarian: Some(dir.join("llvm-lib.exe")), linker: path, lib_dir: None },
-            Linker::GoLink | Linker::Direct => LinkerTools { linker: path, librarian: None, lib_dir: None },
+            Linker::GoLink | Linker::Direct | Linker::Cc => LinkerTools { linker: path, librarian: None, lib_dir: None },
         }
     }
 }
 
-/// Find an installed linker (see the module docs for the search order).
-pub fn find_linker(linker: Linker) -> Result<LinkerTools, String> {
+/// Find an installed linker for `target` (see the module docs).
+pub fn find_linker(linker: Linker, target: Target) -> Result<LinkerTools, String> {
     let found = |path: PathBuf| -> Result<LinkerTools, String> {
         let tools = LinkerTools::at(linker, path);
         for needed in [Some(&tools.linker), tools.librarian.as_ref()].into_iter().flatten() {
@@ -175,9 +222,9 @@ pub fn find_linker(linker: Linker) -> Result<LinkerTools, String> {
     match linker {
         Linker::Masm => found(masm32_dir().join(r"bin\link.exe"))
             .map_err(|e| format!("{e}: the masm linker needs the MASM32 SDK in {} (sulfur-lang --setup masm, or set SULFUR_MASM32)", masm32_dir().display())),
-        Linker::Msvc => match msvc_bin_dir() {
+        Linker::Msvc => match msvc_bin_dir(target.arch) {
             Some(dir) => found(dir.join("link.exe")),
-            None => Err("Visual Studio's C++ x86 tools not found: install Visual Studio (or its Build Tools) with the C++ workload, or set SULFUR_MSVC to the folder holding the x86 link.exe".to_string()),
+            None => Err("Visual Studio's C++ tools not found: install Visual Studio (or its Build Tools) with the C++ workload, or set SULFUR_MSVC to the folder holding link.exe".to_string()),
         },
         Linker::Lld => {
             let dir = std::env::var("SULFUR_LLVM").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(r"C:\Program Files\LLVM\bin"));
@@ -189,20 +236,48 @@ pub fn find_linker(linker: Linker) -> Result<LinkerTools, String> {
             find_tool("SULFUR_GOLINK", &candidates, "GoLink", "sulfur-lang --setup golink").map(|p| LinkerTools::at(linker, p))
         }
         Linker::Direct => Err("the direct linker has no tools: FASM writes the executable itself".to_string()),
+        Linker::Cc => {
+            for var in ["SULFUR_LINK_CC", "CC"] {
+                if let Ok(cc) = std::env::var(var) {
+                    let path = PathBuf::from(&cc);
+                    if path.exists() {
+                        return Ok(LinkerTools::at(linker, path));
+                    }
+                    if let Some(p) = which(&cc) {
+                        return Ok(LinkerTools::at(linker, p));
+                    }
+                }
+            }
+            which("cc")
+                .or_else(|| which("gcc"))
+                .or_else(|| which("clang"))
+                .map(|p| LinkerTools::at(linker, p))
+                .ok_or_else(|| "no C compiler (cc, gcc or clang) on PATH to link with; install one (Linux: your distribution's build-essential/gcc package; macOS: xcode-select --install)".to_string())
+        }
     }
 }
 
-/// Assemble `asm` with `backend`'s assembler (`tool`) into `out`: an object file, or for
-/// FASM in `Format::Executable` the finished program.
-pub fn assemble(backend: Backend, tool: &Path, asm: &Path, out: &Path) -> Result<(), String> {
+/// Assemble `asm` with `backend`'s assembler (`tool`) into `out`: an object file for `target`,
+/// or, for FASM generating `Format::Executable`, the finished program.
+pub fn assemble(backend: Backend, target: Target, tool: &Path, asm: &Path, out: &Path) -> Result<(), String> {
     let (asm, out) = (absolute(asm)?, absolute(out)?);
     // run in the source's directory with a bare file name: no quoting issues for the input
     let mut cmd = Command::new(tool);
     cmd.current_dir(parent_dir(&asm));
     let asm_name = file_name(&asm);
     match backend {
+        Backend::MASM32 if target.is_64_bit() => cmd.args(["/nologo", "/c"]).arg(format!("/Fo{}", out.display())).arg(asm_name),
         Backend::MASM32 => cmd.args(["/nologo", "/c", "/coff"]).arg(format!("/Fo{}", out.display())).arg(asm_name),
-        Backend::NASM => cmd.args(["-f", "win32", "-o"]).arg(&out).arg(asm_name),
+        Backend::NASM => {
+            let format = match (target.os, target.arch) {
+                (Os::Windows, Arch::X86) => "win32",
+                (Os::Windows, Arch::X64) => "win64",
+                (Os::Linux, Arch::X86) => "elf32",
+                (Os::Linux, Arch::X64) => "elf64",
+                (Os::MacOs, _) => "macho64",
+            };
+            cmd.args(["-f", format, "-o"]).arg(&out).arg(asm_name)
+        }
         Backend::FASM => cmd.arg(asm_name).arg(&out),
         Backend::JavaScript => return Err("the JavaScript backend has no assembler".to_string()),
     };
@@ -213,14 +288,13 @@ pub fn assemble(backend: Backend, tool: &Path, asm: &Path, out: &Path) -> Result
     Ok(())
 }
 
-/// Link the COFF object `obj` into the console executable `exe`.
-pub fn link(linker: Linker, tools: &LinkerTools, obj: &Path, libs: &[String], exe: &Path) -> Result<(), String> {
+/// Link the object `obj` (for `target`) into the console executable `exe`.
+pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, libs: &[String], exe: &Path) -> Result<(), String> {
     let (obj, exe) = (absolute(obj)?, absolute(exe)?);
-    let info = read_coff(&obj)?;
-
     let mut cmd = Command::new(&tools.linker);
     cmd.current_dir(parent_dir(&obj));
     let mut temp_dir = None;
+    let x64 = target.is_64_bit();
     match linker {
         Linker::Masm => {
             let lib_dir = tools.lib_dir.clone().unwrap_or_else(|| masm32_dir().join("lib"));
@@ -230,21 +304,40 @@ pub fn link(linker: Linker, tools: &LinkerTools, obj: &Path, libs: &[String], ex
             cmd.arg(format!("/OUT:{}", exe.display()));
         }
         Linker::Msvc | Linker::Lld => {
+            let info = read_coff(&obj)?;
             let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
             let dir = unique_temp_dir("sulfur-implib")?;
-            let implibs = import_libraries(librarian, &info.imports, &dir)?;
+            let implibs = import_libraries(librarian, &info.imports, x64, &dir);
             temp_dir = Some(dir);
+            let implibs = implibs?;
             cmd.arg("/nologo").arg(file_name(&obj)).args(&implibs);
-            cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB", "/MACHINE:X86"]);
-            if !info.safeseh {
+            cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"]);
+            cmd.arg(if x64 { "/MACHINE:X64" } else { "/MACHINE:X86" });
+            if !x64 && !info.safeseh {
                 // objects without @feat.00 (MASM 6.14's) can't take part in SafeSEH
                 cmd.arg("/SAFESEH:NO");
             }
             cmd.arg(format!("/OUT:{}", exe.display()));
         }
         Linker::GoLink => {
-            cmd.args(["/console", "/mix", "/entry", "_main", "/fo"]).arg(&exe).arg(file_name(&obj));
+            let info = read_coff(&obj)?;
+            if x64 {
+                cmd.args(["/console", "/entry", "main", "/fo"]);
+            } else {
+                cmd.args(["/console", "/mix", "/entry", "_main", "/fo"]);
+            }
+            cmd.arg(&exe).arg(file_name(&obj));
             cmd.args(dlls_for(&info.imports).into_iter().map(|(dll, _)| dll));
+        }
+        Linker::Cc => {
+            match (target.os, target.arch) {
+                // the generated code uses absolute addresses: link a non-PIE executable
+                (Os::Linux, Arch::X86) => cmd.args(["-m32", "-no-pie"]),
+                (Os::Linux, Arch::X64) => cmd.args(["-no-pie"]),
+                (Os::MacOs, _) => cmd.args(["-arch", "x86_64"]),
+                (Os::Windows, _) => return Err("the cc linker is for Linux and macOS targets".to_string()),
+            };
+            cmd.arg(file_name(&obj)).arg("-o").arg(&exe);
         }
         Linker::Direct => return Err("nothing to link: with the direct linker FASM writes the executable itself".to_string()),
     }
@@ -255,29 +348,35 @@ pub fn link(linker: Linker, tools: &LinkerTools, obj: &Path, libs: &[String], ex
     }
     let result = result?;
     if !result.status.success() || !exe.exists() {
-        return Err(format!("the {} linker failed:\n{}", linker.name(), tool_output(&result)));
+        let mut message = format!("the {} linker failed:\n{}", linker.name(), tool_output(&result));
+        if linker == Linker::Cc && target == Target::LINUX_X86 {
+            message.push_str("\n(32-bit Linux programs need the 32-bit C library: e.g. `sudo apt install gcc-multilib`)");
+        }
+        return Err(message);
     }
     Ok(())
 }
 
-/// What linking needs to know about an object file.
+/// What linking needs to know about a COFF object file.
 struct CoffInfo {
-    /// undecorated names of the functions it imports (`_printf` -> `printf`)
+    /// undecorated names of the functions it imports (`_printf` -> `printf` on x86)
     imports: Vec<String>,
     /// whether it carries the SafeSEH-compatible marker (`@feat.00` bit 0)
     safeseh: bool,
 }
 
-/// Read the symbol table of a 32-bit x86 COFF object.
+/// Read the symbol table of an x86 or x64 COFF object.
 fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
     let data = std::fs::read(obj).map_err(|e| format!("cannot read {}: {e}", obj.display()))?;
     let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let corrupt = || format!("{} is not a valid COFF object", obj.display());
 
-    if u16_at(0) != Some(0x14c) {
-        return Err(format!("{} is not a 32-bit x86 COFF object", obj.display()));
-    }
+    let decorated = match u16_at(0) {
+        Some(0x14c) => true,   // x86: C symbols have a leading underscore
+        Some(0x8664) => false, // x64
+        _ => return Err(format!("{} is not an x86/x64 COFF object", obj.display())),
+    };
     let symbols = u32_at(8).ok_or_else(corrupt)? as usize;
     let count = u32_at(12).ok_or_else(corrupt)? as usize;
     let strings = symbols + count * 18;
@@ -303,7 +402,7 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
         }
         // undefined external: section 0, class IMAGE_SYM_CLASS_EXTERNAL, value 0
         if section == 0 && storage_class == 2 && value == 0 {
-            let plain = name.strip_prefix('_').unwrap_or(&name).to_string();
+            let plain = if decorated { name.strip_prefix('_').unwrap_or(&name).to_string() } else { name.clone() };
             if !info.imports.contains(&plain) {
                 info.imports.push(plain);
             }
@@ -327,7 +426,7 @@ fn dlls_for(imports: &[String]) -> Vec<(String, Vec<&String>)> {
 }
 
 /// Make one import library per DLL (via a .def file) in `dir`; returns their paths.
-fn import_libraries(librarian: &Path, imports: &[String], dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn import_libraries(librarian: &Path, imports: &[String], x64: bool, dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut libs = Vec::new();
     for (dll, funcs) in dlls_for(imports) {
         let stem = dll.trim_end_matches(".dll");
@@ -341,7 +440,7 @@ fn import_libraries(librarian: &Path, imports: &[String], dir: &Path) -> Result<
         let out = Command::new(librarian)
             .arg("/nologo")
             .arg(format!("/def:{}", def.display()))
-            .arg("/machine:x86")
+            .arg(if x64 { "/machine:x64" } else { "/machine:x86" })
             .arg(format!("/out:{}", lib.display()))
             .output()
             .map_err(|e| format!("cannot start {}: {e}", librarian.display()))?;
@@ -353,11 +452,14 @@ fn import_libraries(librarian: &Path, imports: &[String], dir: &Path) -> Result<
     Ok(libs)
 }
 
-/// Visual Studio's x86-targeting tools folder (`...\VC\Tools\MSVC\<newest>\bin\Hostx64\x86`),
-/// or $SULFUR_MSVC.
-pub fn msvc_bin_dir() -> Option<PathBuf> {
+/// Visual Studio's tools folder for `arch` (`...\VC\Tools\MSVC\<newest>\bin\Hostx64\x86` or
+/// `...\x64`), or $SULFUR_MSVC.
+pub fn msvc_bin_dir(arch: Arch) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("SULFUR_MSVC") {
         return Some(PathBuf::from(dir));
+    }
+    if !cfg!(windows) {
+        return None;
     }
     let vswhere = PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
     let out = Command::new(vswhere)
@@ -373,10 +475,24 @@ pub fn msvc_bin_dir() -> Option<PathBuf> {
         .ok()?
         .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
         .max_by_key(|v| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>())?;
+    let target_dir = if arch == Arch::X64 { "x64" } else { "x86" };
     ["Hostx64", "Hostx86"]
         .iter()
-        .map(|host| msvc.join(&newest).join("bin").join(host).join("x86"))
+        .map(|host| msvc.join(&newest).join("bin").join(host).join(target_dir))
         .find(|dir| dir.join("link.exe").exists())
+}
+
+/// A program on PATH.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(exe(name)))
+        .find(|p| p.is_file())
+}
+
+/// `name` with the host's executable suffix.
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
 fn find_tool(env_var: &str, candidates: &[PathBuf], what: &str, hint: &str) -> Result<PathBuf, String> {
@@ -384,18 +500,16 @@ fn find_tool(env_var: &str, candidates: &[PathBuf], what: &str, hint: &str) -> R
         let path = PathBuf::from(path);
         return if path.exists() { Ok(path) } else { Err(format!("{env_var} points to {}, which doesn't exist", path.display())) };
     }
-    candidates.iter().find(|p| p.exists()).cloned().ok_or_else(|| {
+    candidates.iter().find(|p| p.is_file()).cloned().ok_or_else(|| {
         let looked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
-        format!("{what} was not found (looked in: {}); install it with `{hint}` or set {env_var}", looked.join(", "))
+        format!("{what} was not found (looked in: {}); {hint}, or set {env_var}", looked.join(", "))
     })
 }
 
-fn setup_hint_for_backend(backend: Backend) -> &'static str {
+fn setup_hint(backend: Backend) -> String {
     match backend {
-        Backend::MASM32 => "sulfur-lang --setup masm",
-        Backend::NASM => "sulfur-lang --setup nasm",
-        Backend::FASM => "sulfur-lang --setup fasm",
-        Backend::JavaScript => "",
+        Backend::MASM32 => "MASM is Windows-only: install it with `sulfur-lang --setup masm` or Visual Studio's C++ tools".to_string(),
+        _ => format!("install it with `sulfur-lang --setup {}`", backend.name()),
     }
 }
 

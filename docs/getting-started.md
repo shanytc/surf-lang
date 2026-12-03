@@ -2,15 +2,20 @@
 
 ## 1. What you need
 
-- **Windows** (the compiler targets 32-bit x86 Windows console programs; they run on 64-bit Windows too).
+- **Windows, Linux or macOS.** Sulfur builds 64-bit x86 programs by default, 32-bit ones for Windows
+  and Linux on request, and 64-bit programs for macOS (Apple Silicon Macs run them through
+  Rosetta 2). See [Targets](targets.md).
 - **Rust** (`cargo`), to build the compiler: <https://rustup.rs>.
-- **The tools for at least one backend.** Sulfur writes assembly; an assembler and (usually) a linker turn it into a `.exe`:
+- **The tools for at least one backend.** Sulfur writes assembly; an assembler and (usually) a linker
+  turn it into a program:
 
-  | Backend | You need | Installed by |
+  | System | You need | Install |
   |---|---|---|
-  | `masm` (default) | the MASM32 SDK (`ml.exe`, `link.exe`, import libraries) | `sulfur-lang --setup masm` |
-  | `nasm` | NASM, plus any supported linker (MASM32's, Visual Studio's, LLVM's or GoLink) | `sulfur-lang --setup nasm` (adds GoLink if you have no linker) |
-  | `fasm` | FASM only; it writes the `.exe` itself | `sulfur-lang --setup fasm` |
+  | Windows, `masm` backend (default) | 64-bit (default): Visual Studio's C++ tools (`ml64`); 32-bit: the MASM32 SDK or Visual Studio | Visual Studio installer; `sulfur-lang --setup masm` for MASM32 |
+  | Windows, `nasm` backend | NASM, plus any supported linker (MASM32's, Visual Studio's, LLVM's or GoLink) | `sulfur-lang --setup nasm` (adds GoLink if you have no linker) |
+  | Windows, `fasm` backend | FASM only; it writes the `.exe` itself | `sulfur-lang --setup fasm` |
+  | Linux | NASM and/or FASM, and a C compiler; for 32-bit programs also the 32-bit C library | `sudo apt install nasm fasm gcc gcc-multilib` (or your distribution's equivalent) |
+  | macOS | NASM and the Xcode command line tools | `brew install nasm` and `xcode-select --install` |
 
   See [Backends and linkers](backends-and-linkers.md) for every combination.
 
@@ -42,9 +47,10 @@ nasm: already installed at C:\Users\you\AppData\Local\bin\NASM\nasm.exe
 fasm: already installed at C:\fasm\FASM.EXE
 ```
 
-Anything missing is downloaded from its official site, checked against a pinned SHA-256 and installed;
-tools you already have are left alone. Install a single backend with `--setup masm`, `--setup nasm`
-or `--setup fasm`. Details: [Installing tools](setup.md).
+On Windows, anything missing is downloaded from its official site, checked against a pinned SHA-256
+and installed; tools you already have are left alone. Install a single backend with `--setup masm`,
+`--setup nasm` or `--setup fasm`. On Linux `--setup` installs FASM itself and tells you the package
+manager command for NASM; on macOS it runs `brew install nasm`. Details: [Installing tools](setup.md).
 
 ## 4. Your first program
 
@@ -74,40 +80,49 @@ Build it and run it:
 
 ```console
 > sulfur-lang hello.sf --run
-built hello.exe (masm backend, masm linker)
+built hello.exe (windows-x64, masm backend, msvc linker)
 1 squared is 1
 2 squared is 4
 3 squared is 9
 ```
 
-That made three files next to each other:
+That built a 64-bit program, the default. That made three files next to each other:
 
 | File | What it is |
 |---|---|
 | `hello.asm` | the assembly Sulfur generated (MASM syntax here) |
-| `hello.obj` | the object file the assembler made from it |
-| `hello.exe` | the program, linked against `msvcrt.dll` |
+| `hello.obj` | the object file the assembler made from it (`hello.o` on Linux and macOS) |
+| `hello.exe` | the program (`hello` on Linux and macOS) |
 
-Run `hello.exe` again any time without rebuilding. Status lines such as `built hello.exe ...` go to
+Run it again any time without rebuilding. Status lines such as `built hello.exe ...` go to
 stderr, so `sulfur-lang hello.sf --run > out.txt` captures only the program's own output.
 
-## 5. Try the other backends
+On Linux and macOS the same command builds a 64-bit program with NASM, linked by the system C
+compiler: `built hello (linux-x64, nasm backend, cc linker)`.
+
+## 5. Try the other backends and targets
 
 ```console
 > sulfur-lang hello.sf -b nasm --run
-built hello.exe (nasm backend, masm linker)
+built hello.exe (windows-x64, nasm backend, msvc linker)
 1 squared is 1
 2 squared is 4
 3 squared is 9
 
 > sulfur-lang hello.sf -b fasm --run
-built hello.exe (fasm backend, direct: no linker)
+built hello.exe (windows-x64, fasm backend, direct: no linker)
+1 squared is 1
+2 squared is 4
+3 squared is 9
+
+> sulfur-lang hello.sf -t windows-x86 --run
+built hello.exe (windows-x86, masm backend, masm linker)
 1 squared is 1
 2 squared is 4
 3 squared is 9
 ```
 
-All backends share one code generator, so a program behaves the same whichever you pick.
+All backends share a code generator per word size, so a program behaves the same whichever you pick.
 
 ## Next
 

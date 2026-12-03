@@ -1,5 +1,6 @@
+// sizeof(string) is a pointer's size (4 or 8 bytes depending on the target), so it isn't printed
 fn main() {
-    print("{} {} {}\n", sizeof(int), sizeof(float), sizeof(string));
+    print("{} {}\n", sizeof(int), sizeof(float));
     let a = malloc(3 * sizeof(int));
     a[2] = 7;
     print(a[2]);

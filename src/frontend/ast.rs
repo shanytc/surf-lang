@@ -39,5 +39,7 @@ pub enum Type {
     Int,
     Float,
     String,
-    Void // function returns nothing
+    Void, // function returns nothing
+    /// a pointer parameter: `*p` is a pointer to int, `**pp` a pointer to a pointer
+    Pointer(Box<Type>),
 }

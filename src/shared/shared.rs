@@ -8,5 +8,6 @@ pub fn size_of_type(t: &Type) -> i64 {
         Type::Float  => 8,
         Type::String => 4,   // pointer size—adjust if you prefer
         Type::Void   => 0,
+        Type::Pointer(_) => 4, // 32-bit targets; 64-bit code uses the target's pointer size
     }
 }

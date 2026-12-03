@@ -1,27 +1,99 @@
 //! Shared helpers for the integration tests.
 //!
-//! Builds and runs Sulfur programs (Sulfur -> MASM/NASM/FASM -> COFF object -> link.exe -> exe)
+//! Builds and runs Sulfur programs (Sulfur -> MASM/NASM/FASM -> object -> linker -> executable)
 //! and C reference programs (gcc/clang). Every run has a timeout, and a crash or non-zero exit is
 //! an error, so a broken program fails its test instead of hanging the suite or passing by accident.
 //!
-//! Assemblers and the linker are found and run by `sulfur_lang::toolchain` (the same code the
-//! CLI uses; see there for tool locations). The C compiler is gcc on PATH, or `SULFUR_CC`.
+//! The differential tests run every program on each `Config` (target x backend, with the
+//! backend's default linker) that can run on this machine: windows-x86 and windows-x64 on
+//! Windows, linux-x86 and linux-x64 on Linux, macos-x64 on macOS. Configurations whose tools
+//! aren't installed are skipped with a note, or fail the tests if SULFUR_REQUIRE_ALL is set (CI).
+//!
+//! Assemblers and linkers are found and run by `sulfur_lang::toolchain` (the same code the
+//! CLI uses). The C compiler is `SULFUR_CC`, else gcc on Windows and cc elsewhere.
 #![allow(dead_code)] // each test binary uses a different subset
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use sulfur_lang::backend::{Backend, Format};
+use sulfur_lang::backend::{Backend, Format, Target};
 use sulfur_lang::toolchain::{self, Linker};
 
-/// Every assembler backend; differential tests run each program through all of them, each
-/// with its default toolchain (`toolchain::default_linker`).
-pub const BACKENDS: [Backend; 3] = [Backend::MASM32, Backend::NASM, Backend::FASM];
+/// One way of building a program: a target, a backend and that backend's default linker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    pub target: Target,
+    pub backend: Backend,
+    pub linker: Linker,
+}
 
-/// `backend+linker`, e.g. `fasm+direct`, for test messages.
-pub fn label(backend: Backend) -> String {
-    format!("{}+{}", backend.name(), toolchain::default_linker(backend).name())
+impl Config {
+    pub fn new(target: Target, backend: Backend) -> Config {
+        Config { target, backend, linker: toolchain::default_linker(backend, target) }
+    }
+
+    /// e.g. `windows-x64/nasm+msvc`
+    pub fn label(&self) -> String {
+        format!("{}/{}+{}", self.target, self.backend.name(), self.linker.name())
+    }
+
+    /// Why this configuration can't be built here, if it can't.
+    fn missing(&self) -> Option<String> {
+        if let Err(e) = toolchain::find_assembler(self.backend, self.target) {
+            return Some(e);
+        }
+        if self.linker != Linker::Direct {
+            if let Err(e) = toolchain::find_linker(self.linker, self.target) {
+                return Some(e);
+            }
+        }
+        if self.target == Target::LINUX_X86 && !linux_x86_libc() {
+            return Some("no 32-bit C library (install gcc-multilib)".to_string());
+        }
+        None
+    }
+}
+
+/// Every configuration that can run on this machine and whose tools are installed.
+pub fn configs() -> &'static [Config] {
+    static CONFIGS: OnceLock<Vec<Config>> = OnceLock::new();
+    CONFIGS.get_or_init(|| {
+        let require_all = std::env::var_os("SULFUR_REQUIRE_ALL").is_some();
+        let mut available = Vec::new();
+        for target in Target::ALL.into_iter().filter(|t| t.runs_on_host()) {
+            for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
+                let config = Config::new(target, backend);
+                match config.missing() {
+                    None => available.push(config),
+                    Some(why) if require_all => panic!("{} can't be tested: {why}", config.label()),
+                    Some(why) => eprintln!("note: skipping {}: {why}", config.label()),
+                }
+            }
+        }
+        assert!(!available.is_empty(), "no target/backend can be built on this machine");
+        available
+    })
+}
+
+/// Whether programs for `target` can be built and run here (32-bit Linux needs gcc-multilib).
+pub fn target_usable(target: Target) -> bool {
+    target.runs_on_host() && (target != Target::LINUX_X86 || linux_x86_libc())
+}
+
+/// Whether `cc -m32` can build programs (32-bit Linux needs gcc-multilib).
+fn linux_x86_libc() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    *OK.get_or_init(|| {
+        let dir = scratch_dir("probe-m32");
+        let _ = std::fs::write(dir.join("p.c"), "int main(void) { return 0; }\n");
+        Command::new("cc")
+            .current_dir(&dir)
+            .args(["-m32", "-o", "p", "p.c"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
 }
 
 /// How long a compiled program may run before it counts as hung.
@@ -38,54 +110,57 @@ pub fn scratch_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Compile Sulfur for `backend` into `format`; a compiler panic becomes an `Err` with its message.
-pub fn compile_sulfur(src: &str, backend: Backend, format: Format) -> Result<(String, Vec<String>), String> {
-    std::panic::catch_unwind(|| sulfur_lang::compile_to(src, backend, format))
+/// Compile Sulfur; a compiler panic becomes an `Err` with its message.
+pub fn compile_sulfur(src: &str, backend: Backend, target: Target, format: Format) -> Result<(String, Vec<String>), String> {
+    std::panic::catch_unwind(|| sulfur_lang::compile_for(src, backend, target, format))
         .map_err(|payload| format!("Sulfur compiler panicked: {}", panic_message(payload.as_ref())))
 }
 
-/// Compile and run a Sulfur program with `backend` and its default linker; returns its stdout.
-pub fn run_sulfur(name: &str, src: &str, backend: Backend) -> Result<String, String> {
-    run_sulfur_with(name, src, backend, toolchain::default_linker(backend))
+/// Compile and run a Sulfur program with `config`; returns its stdout.
+pub fn run_sulfur(name: &str, src: &str, config: &Config) -> Result<String, String> {
+    run_sulfur_with(name, src, config.target, config.backend, config.linker)
 }
 
-/// Compile and run a Sulfur program with `backend` and `linker`; returns its stdout.
-pub fn run_sulfur_with(name: &str, src: &str, backend: Backend, linker: Linker) -> Result<String, String> {
-    let (asm, libs) = compile_sulfur(src, backend, linker.input_format())?;
-    run_asm_with(name, &asm, &libs, backend, linker)
+/// Compile and run a Sulfur program for `target` with `backend` and `linker`; returns its stdout.
+pub fn run_sulfur_with(name: &str, src: &str, target: Target, backend: Backend, linker: Linker) -> Result<String, String> {
+    let (asm, libs) = compile_sulfur(src, backend, target, linker.input_format())?;
+    run_asm_with(name, &asm, &libs, target, backend, linker)
 }
 
-/// Assemble generated object-format assembly, link it with MASM32's linker and run it.
+/// Assemble 32-bit Windows assembly, link it with the backend's default linker and run it.
 pub fn run_asm(name: &str, asm: &str, libs: &[String], backend: Backend) -> Result<String, String> {
-    run_asm_with(name, asm, libs, backend, Linker::Masm)
+    let target = Target::WINDOWS_X86;
+    run_asm_with(name, asm, libs, target, backend, toolchain::default_linker(backend, target))
 }
 
 /// Assemble generated assembly, link it with `linker` (or, for `direct`, let FASM write the
 /// executable) and run it; returns its stdout.
-pub fn run_asm_with(name: &str, asm: &str, libs: &[String], backend: Backend, linker: Linker) -> Result<String, String> {
+pub fn run_asm_with(name: &str, asm: &str, libs: &[String], target: Target, backend: Backend, linker: Linker) -> Result<String, String> {
     // a missing tool stops the whole test with one clear message instead of failing every case
-    let assembler = toolchain::find_assembler(backend).unwrap_or_else(|e| panic!("{e}"));
+    let assembler = toolchain::find_assembler(backend, target).unwrap_or_else(|e| panic!("{e}"));
 
-    let dir = scratch_dir(&format!("{name}/{}-{}", backend.name(), linker.name()));
+    let dir = scratch_dir(&format!("{name}/{target}-{}-{}", backend.name(), linker.name()));
     let asm_path = dir.join("prog.asm");
     std::fs::write(&asm_path, asm).map_err(|e| format!("cannot write prog.asm: {e}"))?;
-    let exe = dir.join("prog.exe");
+    let exe = dir.join(format!("prog{}", target.exe_suffix()));
 
     if linker == Linker::Direct {
-        toolchain::assemble(backend, &assembler, &asm_path, &exe)?;
+        toolchain::assemble(backend, target, &assembler, &asm_path, &exe)?;
     } else {
-        let obj = dir.join("prog.obj");
-        toolchain::assemble(backend, &assembler, &asm_path, &obj)?;
-        let tools = toolchain::find_linker(linker).unwrap_or_else(|e| panic!("{e}"));
-        toolchain::link(linker, &tools, &obj, libs, &exe)?;
+        let obj = dir.join(format!("prog.{}", target.obj_extension()));
+        toolchain::assemble(backend, target, &assembler, &asm_path, &obj)?;
+        let tools = toolchain::find_linker(linker, target).unwrap_or_else(|e| panic!("{e}"));
+        toolchain::link(linker, target, &tools, &obj, libs, &exe)?;
     }
     run_exe(&exe, &dir)
 }
 
-/// The C compiler used for reference programs: `SULFUR_CC` if set, otherwise `gcc`.
+/// The C compiler used for reference programs: `SULFUR_CC`, else gcc on Windows and cc elsewhere.
 pub fn c_compiler() -> String {
-    std::env::var("SULFUR_CC").unwrap_or_else(|_| "gcc".to_string())
+    std::env::var("SULFUR_CC").unwrap_or_else(|_| if cfg!(windows) { "gcc" } else { "cc" }.to_string())
 }
+
+const REF_EXE: &str = if cfg!(windows) { "ref.exe" } else { "ref" };
 
 /// Compile and run a C reference program; returns its stdout.
 pub fn run_c(name: &str, src: &str) -> Result<String, String> {
@@ -96,7 +171,7 @@ pub fn run_c(name: &str, src: &str) -> Result<String, String> {
     // -fwrapv: signed overflow wraps around, like Sulfur's 32-bit x86 arithmetic
     let out = Command::new(&cc)
         .current_dir(&dir)
-        .args(["-O0", "-fwrapv", "-w", "-o", "ref.exe", "ref.c"])
+        .args(["-O0", "-fwrapv", "-w", "-o", REF_EXE, "ref.c"])
         .output()
         .unwrap_or_else(|e| {
             panic!("cannot start C compiler `{cc}` ({e}); put gcc or clang on PATH or set SULFUR_CC")
@@ -105,7 +180,7 @@ pub fn run_c(name: &str, src: &str) -> Result<String, String> {
         return Err(format!("C compiler `{cc}` failed:\n{}", tool_output(&out)));
     }
 
-    run_exe(&dir.join("ref.exe"), &dir)
+    run_exe(&dir.join(REF_EXE), &dir)
 }
 
 /// Run an executable with a timeout; returns its stdout with line endings normalised to `\n`.
