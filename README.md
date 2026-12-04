@@ -41,11 +41,13 @@ What works today:
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
 - [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
+- [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
+- [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
 - Functions, recursion and stack-allocated locals
 - [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
 - Windows, Linux and macOS, 32- and 64-bit, with MASM, NASM or FASM
 
-Not there yet: structs, global variables and fixed-size arrays.
+Not there yet: global variables and fixed-size arrays.
 
 # Using the compiler
 `sulfur-lang` compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
@@ -967,4 +969,208 @@ fn main() {
 
 ```bash
 42
+```
+
+## Structs
+### Declaring and making structs
+A struct is declared the way C, Rust or TypeScript declares one (or as a `class`, below), and made
+the way C, Rust, Python or TypeScript makes one; fields left out are 0. Structs are values, as in
+C and Rust: assigning, passing or returning one copies it. A pointer shares one (`&p`, `*Point`),
+and `p.x` reaches through it (so does C's `p->x`). `==` compares every field, and `print` shows a
+struct as Rust's `{:?}` does.
+```c
+struct Point { x: int, y: int }       // Rust
+struct Size { int w, h; };            // C
+type Pixel = { r: u8, g: u8, b: u8 }  // TypeScript
+
+fn grow(s: *Size) {                   // through a pointer: the caller's struct
+    s.w += 1;
+    s->h += 1;
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 };       // Rust
+    let b = Point(3, 4);                // Python, or Point(x=3, y=4)
+    Point c = {5, 6};                   // C, or { .x = 5, .y = 6 }
+    let d: Point = { x: 7 };            // TypeScript; y is 0
+    print("{} {}", a, b);
+    print("{} {:?}", c, d);
+
+    let e = a;                          // a copy
+    e.x = 100;
+    print("{} {} {} {}", a.x, e.x, a == e, a == Point(1, 2));
+
+    let s = Size { w: 1, h: 1 };
+    grow(&s);
+    print(s);
+    let p: Pixel = { r: 255 };
+    print(p);
+}
+```
+
+```bash
+Point { x: 1, y: 2 } Point { x: 3, y: 4 }
+Point { x: 5, y: 6 } Point { x: 7, y: 0 }
+1 100 0 1
+Size { w: 2, h: 2 }
+Pixel { r: 255, g: 0, b: 0 }
+```
+
+### Methods
+Methods go in `impl` blocks (Rust) or inside the struct: with `fn` and a `self` parameter (`self`,
+`&self` and `&mut self` all mean the struct itself, so a method can change it), TypeScript's
+`area(): float { ... }` with `this`, or C++'s `float area() { ... }`. A method without `self` (or a
+`static` one) belongs to the type: `Counter::new(5)` or `Counter.new(5)`. A constructor
+(TypeScript's `constructor(...)`, Python's `fn __init__(self, ...)` or C++'s `Point(...)`) runs when
+`Temperature(...)` or `new Temperature(...)` makes one.
+```c
+struct Counter {
+    count: int,
+    step: int,
+    fn tick(&mut self) {              // Rust, inside the struct
+        self.count += self.step;
+    }
+}
+
+impl Counter {                        // Rust
+    fn new(step: int) -> Counter {
+        return Counter { step };
+    }
+    fn twice(&self) -> int {
+        return self.count * 2;
+    }
+}
+
+class Temperature {                   // TypeScript
+    celsius: float;
+    constructor(f: float) {
+        this.celsius = (f - 32.0) * 5.0 / 9.0;
+    }
+    fahrenheit(): float {
+        return this.celsius * 9.0 / 5.0 + 32.0;
+    }
+}
+
+fn main() {
+    let c = Counter::new(5);
+    c.tick();
+    c.tick();
+    print("{} {}", c.count, c.twice());
+    let t = Temperature(212.0);
+    print("{} {}", t.celsius, t.fahrenheit());
+}
+```
+
+```bash
+10 20
+100.0 212.0
+```
+
+### Traits and interfaces
+A trait (Rust's `trait`, TypeScript's `interface`) lists methods, which can have a default body,
+and fields. A struct fits it by having them, as in TypeScript and Go, or says that it does (`impl
+Shape for Circle`, `class Square implements Shape`, `struct Square: Shape`), which is then checked.
+A variable, parameter, field or array of a trait's type holds a view of any struct that fits:
+calling a method runs that struct's own, found while the program runs, and the view sees the struct
+itself, not a copy (as Rust's `&dyn Shape` does).
+```c
+trait Shape {                         // Rust
+    fn area(&self) -> float;
+    fn describe(&self) {              // a default method
+        print("area {:.2}", self.area());
+    }
+}
+
+interface Named {                     // TypeScript: a field
+    name: string;
+}
+
+struct Circle { r: float, name: string }
+impl Shape for Circle {               // says it fits, which is checked
+    fn area(&self) -> float {
+        return 3.14159 * self.r * self.r;
+    }
+}
+
+class Square {                        // fits Shape and Named without saying so
+    side: float;
+    name: string;
+    area(): float {
+        return this.side * this.side;
+    }
+}
+
+fn total(shapes: *Shape, n: int) -> float {
+    let sum = 0.0;
+    for i in 0..n {
+        sum += shapes[i].area();      // each struct's own `area`
+    }
+    return sum;
+}
+
+fn main() {
+    let c = Circle { r: 1.0, name: "circle" };
+    let s = Square { side: 2.0, name: "square" };
+    let shapes: *Shape = malloc(sizeof(Shape) * 2);
+    shapes[0] = c;
+    shapes[1] = s;
+    print("{:.2}", total(shapes, 2));
+    c.describe();
+    shapes[1].describe();
+
+    let n: Named = s;
+    print("{} {}", n.name, n);
+    s.side = 3.0;                     // the view sees `s` itself
+    print(shapes[1].area());
+}
+```
+
+```bash
+7.14
+area 3.14
+area 4.00
+square Square { side: 2.0, name: "square" }
+9.0
+```
+
+### Type aliases and new types
+An alias is another name for a type, written the way C (`typedef`), Rust and TypeScript (`type ... =`)
+or C++ (`using`) write one: it's the same type, and mixes with it freely. Go's `type Celsius float`,
+without `=`, makes a new type instead: a type of its own, which mixes only with itself and with
+numbers written in the code, so a `Celsius` can't be added to a `float` by mistake. `Celsius(x)` and
+`float(c)` convert, arithmetic on a `Celsius` gives a `Celsius`, `print` shows its value, and like a
+struct, a new type can have methods and fit traits.
+```c
+typedef float Meters;                 // C
+type Seconds = float;                 // Rust, TypeScript
+using Count = int;                    // C++
+type Celsius float                    // Go: a type of its own
+
+impl Celsius {
+    fn fahrenheit(self) -> float {
+        return float(self) * 9.0 / 5.0 + 32.0;
+    }
+}
+
+fn speed(d: Meters, t: Seconds) -> float {
+    return d / t;
+}
+
+fn main() {
+    let d: Meters = 100.0;
+    let t: float = 9.58;              // an alias mixes with its type
+    print("{:.2}", speed(d, t));
+
+    let c: Celsius = 21.5;            // a number written in the code mixes in
+    c += 1.5;
+    print("{} is {} F", c, c.fahrenheit());
+    let n: Count = int(c);            // conversions both ways
+    print("{} {}", n, Celsius(n) * 2);
+}
+```
+
+```bash
+10.44
+23.0 is 73.4 F
+23 46.0
 ```

@@ -7,6 +7,8 @@ mod typecheck;
 pub mod types;
 pub mod format;
 pub mod runtime;
+pub mod structs;
+pub mod lower;
 
 pub use lexer::Lexer;
 pub use parser::Parser;

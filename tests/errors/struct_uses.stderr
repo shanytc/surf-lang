@@ -1,0 +1,285 @@
+error: `Square` doesn't implement `Shape`
+  --> struct_uses.sf:19:6
+   |
+10 | trait Shape {
+   |       ----- `Shape` is declared here
+...
+19 | impl Shape for Square {
+   |      ^^^^^ said here
+   |
+   = note: `Square.area` returns `int`, but `Shape` needs `float`
+
+error: no field `r` on `Shape`
+  --> struct_uses.sf:25:25
+   |
+25 |     return s.area() + s.r;
+   |                         ^ unknown field
+   |
+   = note: `s` is a `Shape`, which can be any struct that fits it; only the fields `Shape` lists can be used
+
+error: `Point` has no field `z`
+  --> struct_uses.sf:29:33
+   |
+29 |     let p = Point { x: 1, y: 2, z: 3 };
+   |                                 ^ unknown field
+   |
+   = help: a field with a similar name exists: `x`
+
+error: field `x` is given twice
+  --> struct_uses.sf:30:30
+   |
+30 |     let q = Point { x: 1, x: 2 };
+   |                        -     ^ given again here
+   |                        |
+   |                        first given here
+
+error: `Point` has 2 fields but more values are given
+  --> struct_uses.sf:31:25
+   |
+ 2 | struct Point { x: int, y: int }
+   |        ----- `Point` is declared here
+...
+31 |     let r = Point(1, 2, 3);
+   |                         ^ one too many
+
+error: mismatched types
+  --> struct_uses.sf:32:24
+   |
+ 2 | struct Point { x: int, y: int }
+   |                - `Point.x` is `int`
+...
+32 |     let s = Point { x: "one" };
+   |                        ^^^^^ expected `int`, found `string`
+
+error: no field `z` on `Point`
+  --> struct_uses.sf:33:13
+   |
+33 |     print(p.z, p.len2);
+   |             ^ unknown field
+   |
+   = help: a field with a similar name exists: `x`
+
+error: no field `len2` on `Point`
+  --> struct_uses.sf:33:18
+   |
+33 |     print(p.z, p.len2);
+   |                  ^^^^ unknown field
+   |
+   = help: `len2` is a method: call it, `p.len2()`
+
+error: no method `lenn` on `Point`
+  --> struct_uses.sf:34:7
+   |
+34 |     p.lenn();
+   |       ^^^^ unknown method
+   |
+   = help: a method with a similar name exists: `len2`
+
+error: `.scale()` takes 1 value but 2 were given
+  --> struct_uses.sf:35:7
+   |
+35 |     p.scale(1, 2);
+   |       ^^^^^^^^^^^ 2 given
+
+error: mismatched types
+  --> struct_uses.sf:36:13
+   |
+ 7 |     fn scale(&mut self, k: int) { self.x *= k; self.y *= k; }
+   |                            --- the method's parameter is `int`
+...
+36 |     p.scale(1.5);
+   |             ^^^ expected `int`, found `float`
+   |
+   = help: to drop the fraction, write `int(1.5)` (or `(1.5) as int`)
+
+error: `len2` is called on a `Point`
+  --> struct_uses.sf:37:11
+   |
+ 6 |     fn len2(&self) -> int { return self.x * self.x + self.y * self.y; }
+   |        ---- `len2` takes `self`
+...
+37 |     Point.len2();
+   |           ^^^^^^ called on the struct's name
+   |
+   = help: call it on one: `p.len2(...)`
+
+error: no function `make` in `Point`
+  --> struct_uses.sf:38:12
+   |
+38 |     Point::make(1);
+   |            ^^^^^^^ not a function of `Point`
+
+error: `int` has no fields or methods
+  --> struct_uses.sf:40:11
+   |
+40 |     print(n.x);
+   |           ^ this is `int`, not a struct
+
+error: `int` has no fields or methods
+  --> struct_uses.sf:41:5
+   |
+41 |     n.len2();
+   |     ^ this is `int`, not a struct
+
+error: `Circle` doesn't fit `Shape`
+  --> struct_uses.sf:42:24
+   |
+10 | trait Shape {
+   |       ----- `Shape` is declared here
+...
+42 |     let shape: Shape = Circle { r: 1.0 };
+   |                -----   ^^^^^^^^^^^^^^^^^ expected something that fits `Shape`
+   |                |
+   |                `shape` is declared as `Shape` here
+   |
+   = note: `Circle` has no method `name`
+
+error: can't tell which struct this `Shape` is
+  --> struct_uses.sf:43:24
+   |
+43 |     let other: Shape = { side: 2.0 };
+   |                -----   ^^^^^^^^^^^^^ `Shape` is a trait: any struct that fits it
+   |                |
+   |                `other` is declared as `Shape` here
+   |
+   = help: write the struct's name before the braces: `Circle { ... }`
+
+error: can't tell which struct this is
+  --> struct_uses.sf:44:20
+   |
+44 |     let anything = { x: 1 };
+   |                    ^^^^^^^^ a struct of a type given by where it goes
+   |
+   = help: write the struct's name before the braces (`Point { x: 1, y: 2 }`), or give the variable a type (`let p: Point = { ... }`)
+
+error: mismatched types
+  --> struct_uses.sf:45:18
+   |
+45 |     let i: int = p;
+   |            ---   ^ expected `int`, found `Point`
+   |            |
+   |            `i` is declared as `int` here
+
+error: mismatched types
+  --> struct_uses.sf:46:9
+   |
+29 |     let p = Point { x: 1, y: 2, z: 3 };
+   |         - `p` holds a `Point`
+...
+46 |     p = 5;
+   |         ^ expected `Point`, found `int`
+
+error: `+` doesn't work on structs
+  --> struct_uses.sf:47:11
+   |
+47 |     print(p + p, p < p, -p);
+   |           ^^^^^ on a struct
+   |
+   = note: structs can be compared with `==` and `!=`, which compare each field
+
+error: `<` doesn't work on structs
+  --> struct_uses.sf:47:18
+   |
+47 |     print(p + p, p < p, -p);
+   |                  ^^^^^ on a struct
+   |
+   = note: structs can be compared with `==` and `!=`, which compare each field
+
+error: `-` doesn't work on structs
+  --> struct_uses.sf:47:26
+   |
+47 |     print(p + p, p < p, -p);
+   |                          ^ this is `Point`
+
+error: a `Point` isn't true or false
+  --> struct_uses.sf:48:8
+   |
+48 |     if p { print(1); }
+   |        ^ a struct
+   |
+   = help: compare it (`p == q`) or test a field (`p.x > 0`)
+
+error: can't compare `Point` with `int`
+  --> struct_uses.sf:49:11
+   |
+49 |     print(p == 5);
+   |           ^    ^ `int`
+   |           |
+   |           `Point`
+
+error: can't compare `Point` with `Person`
+  --> struct_uses.sf:51:11
+   |
+51 |     print(p == person);
+   |           ^    ^^^^^^ `Person`
+   |           |
+   |           `Point`
+
+error: a `Point` is shown by `{}`
+  --> struct_uses.sf:52:17
+   |
+52 |     print("%d", p);
+   |                 ^ a struct
+   |
+   = help: show it with `{}` (or `{:?}`); for one field, `{:.2}` works on that field: `p.x`
+
+error: a `Point` is shown by `{}`
+  --> struct_uses.sf:53:19
+   |
+53 |     print("{:8}", p);
+   |                   ^ a struct
+   |
+   = help: show it with `{}` (or `{:?}`); for one field, `{:.2}` works on that field: `p.x`
+
+error: can't assign to a field of `fixed`: it's read-only
+  --> struct_uses.sf:55:15
+   |
+54 |     const fixed = Point(1, 2);
+   |     ----- `fixed` is read-only because of this `const`
+55 |     fixed.x = 3;
+   |               ^ assigned here
+   |
+   = help: to change it, declare it as a variable: `let fixed = ...;`
+
+error: `Point` can't be turned into `int`
+  --> struct_uses.sf:56:13
+   |
+56 |     let k = p as int;
+   |             ^ this is `Point`
+
+error: can't dereference a value of type `Point`
+  --> struct_uses.sf:57:12
+   |
+29 |     let p = Point { x: 1, y: 2, z: 3 };
+   |         - `p` holds a `Point`
+...
+57 |     print(*p);
+   |            ^ not a pointer
+
+error: `Point` has no field `z`
+  --> struct_uses.sf:58:30
+   |
+58 |     let bad: Point = { x: 1, z: 2 };
+   |                              ^ unknown field
+   |
+   = help: a field with a similar name exists: `x`
+
+error: `Point` has 2 fields but more values are given
+  --> struct_uses.sf:59:25
+   |
+ 2 | struct Point { x: int, y: int }
+   |        ----- `Point` is declared here
+...
+59 |     Point many = {1, 2, 3};
+   |                         ^ one too many
+
+error: mismatched types
+  --> struct_uses.sf:60:31
+   |
+ 2 | struct Point { x: int, y: int }
+   |                        - `Point.y` is `int`
+...
+60 |     let wrong: Point = { .y = "two" };
+   |                               ^^^^^ expected `int`, found `string`
+
+error: could not compile `struct_uses.sf` due to 34 previous errors

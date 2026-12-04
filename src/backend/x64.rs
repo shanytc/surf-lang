@@ -99,8 +99,9 @@ impl Frame {
             }
             slots.insert(name, slot);
         }
-        for (name, kind) in common::locals(body) {
-            size += 8;
+        for (name, kind, area) in common::locals(body) {
+            // an area (a struct's bytes) takes whole 8-byte slots, so it's 8-byte aligned
+            size += area.map_or(8, |bytes| (bytes.max(1) as u32).div_ceil(8) * 8);
             slots.insert(name, Slot { offset: -(size as i32), kind });
         }
         Frame { slots, size: size.div_ceil(16) * 16, spills, stack_singles }
@@ -271,7 +272,9 @@ impl CodeGen<'_> {
     /// ints, characters and `f32`s, 1 for bytes (and a string's).
     fn element_size(t: &Ty) -> i64 {
         let pointee = t.pointee();
-        if pointee.is_ptr() || pointee == Ty::Float {
+        if let Ty::Array(..) = pointee {
+            common::ty_size(&pointee, 8)
+        } else if pointee.is_ptr() || pointee == Ty::Float {
             8
         } else if pointee.is_byte() {
             1
@@ -703,7 +706,8 @@ impl CodeGen<'_> {
 
             // (re)initialise locals every time the `let` executes
             IRNode::VarDecl(locals) => {
-                for local in locals {
+                // (an area, a struct's bytes, is set by the code `lower` makes)
+                for local in locals.iter().filter(|l| !matches!(l.ty, Type::Array(..))) {
                     let at = frame.slot(&local.name).at();
                     let slot = self.qword(&at);
                     let ty = self.var_ty(&local.name, frame);
@@ -749,6 +753,9 @@ impl CodeGen<'_> {
                     self.emit(&format!("mov {slot}, rax"));
                 }
             }
+
+            // (`lower` makes these calls)
+            IRNode::Eval(e) => self.expr(e, frame),
 
             IRNode::Print { args } => self.print(args, frame),
 
@@ -1207,14 +1214,7 @@ impl CodeGen<'_> {
             },
             Expr::Call { name, args } => self.call(name, args, frame),
             Expr::Sizeof(t) => {
-                let size = match t {
-                    Type::Int | Type::Char | Type::F32 => 4,
-                    Type::I8 | Type::U8 => 1,
-                    Type::Float => 8,
-                    // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser
-                    Type::Void | Type::Infer | Type::Auto => 0,
-                    Type::String | Type::Pointer(_) => self.d.target.pointer_size(),
-                };
+                let size = common::type_size(t, self.d.target.pointer_size() as i64);
                 self.emit(&format!("mov rax, {size}"));
             }
             _ => panic!("Unsupported expression type for x64 generation: {:?}", expr),
@@ -1244,9 +1244,14 @@ impl CodeGen<'_> {
             Token::Minus if lt.is_ptr() && rt.is_ptr() => {
                 self.emit("sub r11, rax");
                 self.emit("mov rax, r11");
-                let shift = Self::element_size(&lt).trailing_zeros();
+                // (an exact multiple of the size: shift, then multiply by the inverse of the odd part)
+                let (shift, inverse) = common::exact_division(Self::element_size(&lt));
                 if shift > 0 {
                     self.emit(&format!("sar rax, {shift}"));
+                }
+                if inverse != 1 {
+                    self.emit(&format!("mov r11, {}", inverse as i64));
+                    self.emit("imul rax, r11");
                 }
                 self.sign_extend();
             }

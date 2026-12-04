@@ -1,0 +1,38 @@
+// mistakes with type aliases and new types
+typedef float Meters;
+type A = B;
+type B = A;
+type Anything = _;
+using Meters = int;
+type Point = Foo;
+struct Spot { x: int }
+type Twice Spot;
+type Celsius float
+type Count int
+
+fn takes_float(x: float) -> float {
+    return x;
+}
+
+fn warm(c: Celsius) -> Celsius {
+    return c;
+}
+
+fn main() {
+    Meters m = "far";
+    let c: Celsius = 20.0;
+    let f = 2.5;
+    let n: Count = 1;
+    print(c + f, c + n);
+    let x: float = c;
+    takes_float(c);
+    warm(f);
+    print(c.degrees);
+    print("%f", c);
+    print(abs(c));
+    let d = Celsius(1, 2);
+    let e = Celsius("hot");
+    print(c & 1, ~c, n & 1);
+    if c { print(1); }
+    print(c == f);
+}

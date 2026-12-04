@@ -1,0 +1,61 @@
+// mistakes using structs and traits
+struct Point { x: int, y: int }
+struct Person { name: string, age: int }
+impl Point {
+    fn new(x: int, y: int) -> Point { return Point { x, y }; }
+    fn len2(&self) -> int { return self.x * self.x + self.y * self.y; }
+    fn scale(&mut self, k: int) { self.x *= k; self.y *= k; }
+}
+
+trait Shape {
+    fn area(&self) -> float;
+    fn name(&self) -> string;
+}
+struct Circle { r: float }
+impl Circle {
+    fn area(&self) -> float { return self.r; }
+}
+struct Square { side: float }
+impl Shape for Square {
+    fn area(&self) -> int { return 1; }
+    fn name(&self) -> string { return "square"; }
+}
+
+fn total(s: Shape) -> float {
+    return s.area() + s.r;
+}
+
+fn main() {
+    let p = Point { x: 1, y: 2, z: 3 };
+    let q = Point { x: 1, x: 2 };
+    let r = Point(1, 2, 3);
+    let s = Point { x: "one" };
+    print(p.z, p.len2);
+    p.lenn();
+    p.scale(1, 2);
+    p.scale(1.5);
+    Point.len2();
+    Point::make(1);
+    let n = 5;
+    print(n.x);
+    n.len2();
+    let shape: Shape = Circle { r: 1.0 };
+    let other: Shape = { side: 2.0 };
+    let anything = { x: 1 };
+    let i: int = p;
+    p = 5;
+    print(p + p, p < p, -p);
+    if p { print(1); }
+    print(p == 5);
+    let person = Person { name: "a", age: 1 };
+    print(p == person);
+    print("%d", p);
+    print("{:8}", p);
+    const fixed = Point(1, 2);
+    fixed.x = 3;
+    let k = p as int;
+    print(*p);
+    let bad: Point = { x: 1, z: 2 };
+    Point many = {1, 2, 3};
+    let wrong: Point = { .y = "two" };
+}

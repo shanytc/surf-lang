@@ -11,6 +11,7 @@
 //! while ints stay 4 (`*pp` loads 8 bytes when `pp` points to a pointer). The type checker
 //! compares values with the types written for them.
 
+use super::structs::{Defs, Method, MethodSig, TraitDef};
 use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{HashMap, HashSet};
@@ -52,12 +53,48 @@ pub enum Ty {
     /// what a function without a return type gives, or what a `*void` points to
     Void,
     Ptr(Box<Ty>),
+    /// a struct, by name
+    Struct(String),
+    /// a view of a struct that fits this trait (see `Type::Trait`)
+    View(String),
+    /// `n` values of a type, one after another (see `Type::Array`)
+    Array(Box<Ty>, usize),
+}
+
+/// What `x.method(...)` calls, depending on `x`'s type.
+#[derive(Debug, Clone)]
+pub enum MethodTarget<'a> {
+    /// a method written for struct `strukt` (or the default one it gets from `interface`)
+    Struct { strukt: String, method: &'a Method },
+    /// a default method struct `strukt` gets from trait `interface`, which it says it implements
+    Inherited { strukt: String, interface: &'a TraitDef, sig: &'a MethodSig },
+    /// a trait's method, for whichever struct a view of it sees
+    Dynamic { interface: &'a TraitDef, sig: &'a MethodSig },
+    /// one of Rust's float methods on a number (`x.sqrt()`)
+    Float,
+    /// nothing by that name
+    Missing,
 }
 
 impl Ty {
     /// Pointers and strings: addresses.
     pub fn is_ptr(&self) -> bool {
         matches!(self, Ty::Ptr(_) | Ty::Str)
+    }
+
+    /// Structs and trait views: values kept in memory, copied whole.
+    pub fn is_record(&self) -> bool {
+        matches!(self, Ty::Struct(_) | Ty::View(_))
+    }
+
+    /// The struct or view that `.field` and `.method()` reach: the value's own, or the one it
+    /// points to (`pp.x`, as in Rust and Go).
+    pub fn record(&self) -> Option<Ty> {
+        match self {
+            t if t.is_record() => Some(t.clone()),
+            Ty::Ptr(t) if t.is_record() => Some((**t).clone()),
+            _ => None,
+        }
     }
 
     /// What a value of this type points to: a string's bytes, or an int if unknown or not a
@@ -121,6 +158,8 @@ impl Ty {
             Ty::Str => "string".to_string(),
             Ty::Void => "void".to_string(),
             Ty::Ptr(t) => format!("*{}", t.name()),
+            Ty::Struct(name) | Ty::View(name) => name.clone(),
+            Ty::Array(t, n) => format!("[{}; {n}]", t.name()),
         }
     }
 
@@ -136,6 +175,28 @@ impl Ty {
             Type::Void => Ty::Void,
             Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
             Type::Infer | Type::Auto => Ty::Unknown,
+            Type::Struct(name) => Ty::Struct(name.clone()),
+            Type::Trait(name) => Ty::View(name.clone()),
+            Type::Array(inner, n) => Ty::Array(Box::new(Ty::from_declared(inner)), *n),
+        }
+    }
+
+    /// The type as written in IR: a value of this type declared with it keeps it.
+    pub fn declared(&self) -> Type {
+        match self {
+            Ty::Unknown => Type::Infer,
+            Ty::Int => Type::Int,
+            Ty::Float => Type::Float,
+            Ty::F32 => Type::F32,
+            Ty::Char => Type::Char,
+            Ty::I8 => Type::I8,
+            Ty::U8 => Type::U8,
+            Ty::Str => Type::String,
+            Ty::Void => Type::Void,
+            Ty::Ptr(t) => Type::Pointer(Box::new(t.declared())),
+            Ty::Struct(name) => Type::Struct(name.clone()),
+            Ty::View(name) => Type::Trait(name.clone()),
+            Ty::Array(t, n) => Type::Array(Box::new(t.declared()), *n),
         }
     }
 
@@ -168,6 +229,9 @@ impl Ty {
         match (self, other) {
             (Ty::Unknown, t) | (t, Ty::Unknown) => t.clone(),
             (a, b) if a == b => a.clone(),
+            // a struct (or view) stays one: anything else assigned with it is reported (typecheck)
+            (a, _) if a.is_record() => a.clone(),
+            (_, b) if b.is_record() => b.clone(),
             (Ty::Ptr(a), Ty::Ptr(b)) => Ty::ptr_to(a.join(b)),
             (Ty::Str, _) | (_, Ty::Str) => Ty::Str,
             (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
@@ -192,6 +256,8 @@ pub struct Types {
     /// `auto` variables and their initial values
     autos: HashMap<String, Expr>,
     changed: bool,
+    /// the program's structs and traits
+    defs: Defs,
 }
 
 impl Types {
@@ -204,7 +270,12 @@ impl Types {
     /// way. (Code generation can use `infer`: in a program that passes the checker, everything
     /// assigned to an `auto` variable has its type anyway.)
     pub fn infer_with_autos(nodes: &[IRNode], autos: HashMap<String, Expr>) -> Types {
-        let mut t = Types { autos, ..Types::default() };
+        Types::infer_with(nodes, autos, &Defs::default())
+    }
+
+    /// Like `infer_with_autos`, for a program with structs and traits `defs`.
+    pub fn infer_with(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs) -> Types {
+        let mut t = Types { autos, defs: defs.clone(), ..Types::default() };
         for n in nodes {
             if let IRNode::Function { name, params, return_type, body } = n {
                 let scoped: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect();
@@ -272,6 +343,62 @@ impl Types {
         }
     }
 
+    /// The program's structs and traits.
+    pub fn defs(&self) -> &Defs {
+        &self.defs
+    }
+
+    /// The type new type `t` (Go's `type Meters float`) is made from, if it's one.
+    pub fn newtype_base(&self, t: &Ty) -> Option<Ty> {
+        match t {
+            Ty::Struct(name) => self.defs.newtype(name).map(Ty::from_declared),
+            _ => None,
+        }
+    }
+
+    /// The new type arithmetic on `l` and `r` gives, if a side is one (`m + 2.5` is `Meters`).
+    fn newtype_side(&self, l: &Ty, r: &Ty) -> Option<Ty> {
+        if self.newtype_base(l).is_some() {
+            Some(l.clone())
+        } else if self.newtype_base(r).is_some() {
+            Some(r.clone())
+        } else {
+            None
+        }
+    }
+
+    /// What `x.method(...)` calls when `x` has type `receiver`.
+    pub fn method_target(&self, receiver: &Ty, method: &str) -> MethodTarget<'_> {
+        match receiver.record() {
+            Some(Ty::Struct(s)) => match self.defs.method(&s, method) {
+                Some(m) => MethodTarget::Struct { strukt: s, method: m },
+                None => match self.defs.inherited(&s, method) {
+                    Some((interface, sig)) => MethodTarget::Inherited { strukt: s, interface, sig },
+                    None => MethodTarget::Missing,
+                },
+            },
+            Some(Ty::View(t)) => match self.defs.trait_def(&t).and_then(|i| Some((i, i.methods.iter().find(|m| m.name == method)?))) {
+                Some((interface, sig)) => MethodTarget::Dynamic { interface, sig },
+                None => MethodTarget::Missing,
+            },
+            _ if receiver.is_number() && super::runtime::rust_method(method).is_some() => MethodTarget::Float,
+            _ => MethodTarget::Missing,
+        }
+    }
+
+    /// The type of field `field` of what `base` is (or points to), if it has one.
+    pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
+        match self.of(base).record()? {
+            Ty::Struct(name) | Ty::View(name) => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
+            _ => None,
+        }
+    }
+
+    /// The IR names of a Sulfur function's parameters, in order.
+    pub fn params_of(&self, func: &str) -> &[String] {
+        self.params.get(func).map_or(&[], Vec::as_slice)
+    }
+
     /// The types of a Sulfur function's parameters, in order (`None` for a C function).
     pub fn param_types(&self, func: &str) -> Option<Vec<Ty>> {
         self.params.get(func).map(|params| params.iter().map(|p| self.var(p).resolved()).collect())
@@ -307,15 +434,20 @@ impl Types {
             Expr::Variable(v) => self.var(v),
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(v) => Ty::ptr_to(self.var(v)),
+                Expr::Field { .. } => Ty::ptr_to(self.of(expr)),
                 // &*x is x itself
                 Expr::Unary { op: Token::Star, expr: inner } => self.of(inner),
                 _ => Ty::ptr_to(Ty::Unknown),
             },
             Expr::Unary { op: Token::Star, expr } => self.of(expr).pointee(),
+            Expr::Unary { op: Token::Minus | Token::Tilde, expr } if self.newtype_base(&self.of(expr)).is_some() => self.of(expr),
             Expr::Unary { op: Token::Minus, expr } if self.of(expr).is_float() => self.of(expr),
             Expr::Unary { .. } => Ty::Int,
             Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent | Token::IntDiv) => {
                 let (l, r) = (self.of(left), self.of(right));
+                if let Some(newtype) = self.newtype_side(&l, &r) {
+                    return newtype; // `m * 2` is still `Meters`
+                }
                 match op {
                     // the distance between two pointers, in elements
                     Token::Minus if l.is_ptr() && r.is_ptr() => Ty::Int,
@@ -337,6 +469,12 @@ impl Types {
                     _ => Ty::Int,
                 }
             }
+            // bits of a new type made from an int stay that type
+            Expr::Binary { left, op: Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret, right }
+                if self.newtype_side(&self.of(left), &self.of(right)).is_some() =>
+            {
+                self.newtype_side(&self.of(left), &self.of(right)).unwrap()
+            }
             Expr::Binary { .. } | Expr::Chain { .. } => Ty::Int,
             Expr::Ternary { then, otherwise, .. } => self.of(then).join(&self.of(otherwise)),
             // abs(), min() and max() give their arguments' type
@@ -344,6 +482,18 @@ impl Types {
                 args.iter().map(|a| self.of(a)).fold(Ty::Unknown, |all, t| if all == Ty::Unknown { t } else { Ty::arith(&all, &t) }).resolved()
             }
             Expr::Call { name, .. } => self.returns(name),
+            Expr::Field { base, field } => self.field_type(base, field).unwrap_or(Ty::Unknown),
+            Expr::Method { receiver, method, args } => {
+                let receiver_ty = self.of(receiver);
+                match self.method_target(&receiver_ty, method) {
+                    MethodTarget::Struct { method, .. } => self.returns(&method.function),
+                    MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => Ty::from_declared(&sig.returns),
+                    MethodTarget::Float => self.of(&super::runtime::float_method((**receiver).clone(), method, args.clone())),
+                    MethodTarget::Missing => Ty::Unknown,
+                }
+            }
+            Expr::StructLit { name: Some(name), .. } => Ty::Struct(name.clone()),
+            Expr::StructLit { name: None, .. } => Ty::Unknown,
         }
     }
 
@@ -418,6 +568,30 @@ impl Types {
                 }
             }
             Expr::Call { name, args } => self.call(name, args),
+            Expr::Field { base, .. } => self.expr(base),
+            Expr::Method { receiver, method, args } => {
+                self.expr(receiver);
+                for a in args {
+                    self.expr(a);
+                }
+                // the method's parameters after `self` get the arguments' types
+                let receiver_ty = self.of(receiver);
+                let function = match self.method_target(&receiver_ty, method) {
+                    MethodTarget::Struct { method, .. } => Some(method.function.clone()),
+                    _ => None,
+                };
+                if let Some(params) = function.and_then(|f| self.params.get(&f).cloned()) {
+                    for (p, a) in params.iter().skip(1).zip(args) {
+                        let t = self.of(a);
+                        self.set(p, t);
+                    }
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for (_, value) in fields {
+                    self.expr(value);
+                }
+            }
             _ => {}
         }
     }
@@ -481,6 +655,7 @@ impl Types {
                 }
             }
             IRNode::Call { name, args } => self.call(name, args),
+            IRNode::Eval(e) => self.expr(e),
             IRNode::Return(Some(e)) => {
                 self.expr(e);
                 let t = self.of(e);

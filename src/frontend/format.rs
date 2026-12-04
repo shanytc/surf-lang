@@ -1,7 +1,7 @@
 //! `print`'s format strings, in Rust and Python's style or C's.
 //!
-//! - `{}` placeholders: `{}`, `{:8}` (8 wide), `{:.2}` (2 decimals), `{:8.2}`, and Python's
-//!   `{:.2f}`; `{{` and `}}` are braces.
+//! - `{}` placeholders: `{}`, `{:8}` (8 wide), `{:.2}` (2 decimals), `{:8.2}`, Python's
+//!   `{:.2f}`, and Rust's `{:?}` (strings and characters in quotes); `{{` and `}}` are braces.
 //! - `%` conversions, as printf takes them: `%d`, `%5d`, `%-8s`, `%.2f`, `%e`, `%g`, `%x`, `%c`,
 //!   ...; `%%` is a percent sign.
 //!
@@ -25,7 +25,8 @@ pub struct Hole {
     pub width: Option<usize>,
     /// digits after the point (`{:.2}`, `%.2f`)
     pub precision: Option<usize>,
-    /// C's conversion letter (`d`, `s`, `f`, ...); for `{}`, `f` if written (`{:.2f}`)
+    /// C's conversion letter (`d`, `s`, `f`, ...); for `{}`, `f` if written (`{:.2f}`), or `?`
+    /// for Rust's `{:?}`
     pub conversion: Option<char>,
 }
 
@@ -82,7 +83,9 @@ fn brace_hole(chars: &[char], at: usize) -> Option<(Hole, usize)> {
     let close = (at + 1..chars.len()).find(|&i| chars[i] == '}')?;
     let inside: String = chars[at + 1..close].iter().collect();
     let mut hole = Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None };
-    if !inside.is_empty() {
+    if inside == ":?" {
+        hole.conversion = Some('?');
+    } else if !inside.is_empty() {
         let spec = inside.strip_prefix(':')?;
         let (spec, f) = match spec.strip_suffix('f') {
             Some(rest) => (rest, true),

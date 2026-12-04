@@ -3,6 +3,7 @@
 //!
 //! Their names start with `__sf_`, which programs can't use.
 
+use super::{Expr, Literal, Token};
 use crate::backend::{Os, Target};
 
 /// The prefix of the runtime's names.
@@ -57,6 +58,61 @@ pub fn builtin_arity(name: &str) -> Option<(usize, usize)> {
             (signature.len(), signature.len())
         }
     })
+}
+
+/// Rust's float methods: `x.sqrt()` is `sqrt(x)`. The function each one is (a few are written
+/// out by `float_method`), and how many values it takes besides `x`. Each keeps Rust's meaning:
+/// `x.round()` rounds halves away from zero, `x.ln()` is the natural log.
+pub fn rust_method(name: &str) -> Option<(&'static str, usize)> {
+    Some(match name {
+        "sqrt" => ("sqrt", 0),
+        "sin" => ("sin", 0),
+        "cos" => ("cos", 0),
+        "tan" => ("tan", 0),
+        "asin" => ("asin", 0),
+        "acos" => ("acos", 0),
+        "atan" => ("atan", 0),
+        "sinh" => ("sinh", 0),
+        "cosh" => ("cosh", 0),
+        "tanh" => ("tanh", 0),
+        "exp" => ("exp", 0),
+        "ln" => ("log", 0),
+        "log10" => ("log10", 0),
+        "log" => ("log_base", 1),
+        "floor" => ("floor", 0),
+        "ceil" => ("ceil", 0),
+        "trunc" => ("trunc", 0),
+        "round" => ("__sf_round_away", 0),
+        "abs" => ("abs", 0),
+        "powf" | "powi" => ("pow", 1),
+        "atan2" => ("atan2", 1),
+        "hypot" => ("hypot", 1),
+        "min" => ("min", 1),
+        "max" => ("max", 1),
+        "is_nan" => ("__sf_is_nan_float", 0),
+        "is_infinite" => ("__sf_is_inf", 0),
+        "to_degrees" => ("to_degrees", 0),
+        "to_radians" => ("to_radians", 0),
+        _ => return None,
+    })
+}
+
+/// `receiver.method(args)` for one of Rust's float methods (see `rust_method`), as Sulfur
+/// computes it: `x.sqrt()` is `sqrt(x)`, `x.log(b)` is `log(x) / log(b)`.
+pub fn float_method(receiver: Expr, method: &str, mut args: Vec<Expr>) -> Expr {
+    let (function, _) = rust_method(method).expect("one of Rust's float methods");
+    let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+    let times = |x: Expr, k: f64| Expr::Binary { left: Box::new(x), op: Token::Star, right: Box::new(Expr::Literal(Literal::Float(k))) };
+    match function {
+        "to_degrees" => times(receiver, 180.0 / std::f64::consts::PI),
+        "to_radians" => times(receiver, std::f64::consts::PI / 180.0),
+        // x.log(base)
+        "log_base" => Expr::Binary { left: Box::new(call("log", vec![receiver])), op: Token::Slash, right: Box::new(call("log", args)) },
+        _ => {
+            args.insert(0, receiver);
+            call(function, args)
+        }
+    }
 }
 
 /// Whether `name` belongs to the runtime.

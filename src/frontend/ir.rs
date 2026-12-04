@@ -7,7 +7,7 @@ pub struct Local {
     pub ty: Type,
     pub init: Option<Literal>,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum IRNode {
     Function {
         name: String,
@@ -42,6 +42,9 @@ pub enum IRNode {
         args: Vec<Expr>, // arguments to the function
     },
     Return(Option<Expr>),
+    /// An expression whose value isn't used: a method call as a statement (`p.move_by(1, 2);`).
+    /// `lower` turns these into calls.
+    Eval(Expr),
     Store {
         dst: Expr,   // address (*dst = value)
         value: Expr, // rhs value

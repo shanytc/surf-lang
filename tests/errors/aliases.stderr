@@ -1,0 +1,179 @@
+error: `A` is defined through itself
+ --> aliases.sf:3:6
+  |
+3 | type A = B;
+  |      ^ this alias leads back to itself
+  |
+  = help: an alias names a type such as `float`, `*int` or a struct
+
+error: `B` is defined through itself
+ --> aliases.sf:4:6
+  |
+4 | type B = A;
+  |      ^ this alias leads back to itself
+  |
+  = help: an alias names a type such as `float`, `*int` or a struct
+
+error: `_` can't be given another name
+ --> aliases.sf:5:17
+  |
+5 | type Anything = _;
+  |                 ^ not a type of its own
+  |
+  = help: name a type such as `float`, `*int` or a struct
+
+error: `Meters` is declared twice
+ --> aliases.sf:6:7
+  |
+2 | typedef float Meters;
+  |               ------ first declared here
+...
+6 | using Meters = int;
+  |       ^^^^^^ declared again here
+
+error: unknown type `Foo`
+ --> aliases.sf:7:14
+  |
+7 | type Point = Foo;
+  |              ^^^ not a type
+  |
+  = help: the types are `int`, `float`, `f32`, `char`, `u8`, `i8`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...
+
+error: can't make a new type from `Spot`
+ --> aliases.sf:9:12
+  |
+9 | type Twice Spot;
+  |            ^^^^ this type
+  |
+  = help: to make a new type of a struct, write a struct holding it: `struct Name { inner: Point }`
+
+error: mismatched types
+  --> aliases.sf:22:16
+   |
+22 |     Meters m = "far";
+   |     ------     ^^^^^ expected `float`, found `string`
+   |     |
+   |     `m` is declared as `float` here
+
+error: can't mix `Celsius` and `float`
+  --> aliases.sf:26:15
+   |
+26 |     print(c + f, c + n);
+   |               ^ this is `float`
+   |
+   = note: `Celsius` is a type of its own, made from `float`
+   = help: convert one of them: `Celsius(x)`, or `float(x)` for a new type's value
+
+error: can't mix `Celsius` and `Count`
+  --> aliases.sf:26:22
+   |
+26 |     print(c + f, c + n);
+   |                      ^ this is `Count`
+   |
+   = note: `Celsius` is a type of its own, made from `float`
+   = help: convert one of them: `Celsius(x)`, or `float(x)` for a new type's value
+
+error: mismatched types
+  --> aliases.sf:27:20
+   |
+27 |     let x: float = c;
+   |            -----   ^ expected `float`, found `Celsius`
+   |            |
+   |            `x` is declared as `float` here
+   |
+   = note: `Celsius` is a type of its own, made from `float`
+   = help: for its value, write `float(c)`
+
+error: mismatched types
+  --> aliases.sf:28:17
+   |
+13 | fn takes_float(x: float) -> float {
+   |                   ----- `x` is declared as `float` here
+...
+28 |     takes_float(c);
+   |                 ^ expected `float`, found `Celsius`
+   |
+   = note: `Celsius` is a type of its own, made from `float`
+   = help: for its value, write `float(c)`
+
+error: mismatched types
+  --> aliases.sf:29:10
+   |
+17 | fn warm(c: Celsius) -> Celsius {
+   |            ------- `c` is declared as `Celsius` here
+...
+29 |     warm(f);
+   |          ^ expected `Celsius`, found `float`
+   |
+   = note: `Celsius` is a type of its own, made from `float`
+   = help: to make one, write `Celsius(f)`
+
+error: `Celsius` has no fields
+  --> aliases.sf:30:13
+   |
+30 |     print(c.degrees);
+   |             ^^^^^^^ unknown field
+   |
+   = note: `Celsius` is a new type made from `float`
+   = help: for its value, write `float(c)`
+
+error: a `Celsius` is shown by `{}`
+  --> aliases.sf:31:17
+   |
+31 |     print("%f", c);
+   |                 ^ a `Celsius`, made from `float`
+   |
+   = help: write `{}` or `{:.2}`, or give `%` its value: `float(c)`
+
+error: a `Celsius` can't be passed to `abs`
+  --> aliases.sf:32:15
+   |
+32 |     print(abs(c));
+   |               ^ this is `Celsius`
+   |
+   = help: for its value, write `float(c)`
+
+error: `Celsius(...)` takes one value
+  --> aliases.sf:33:13
+   |
+33 |     let d = Celsius(1, 2);
+   |             ^^^^^^^^^^^^^ `Celsius` is made from `float`
+
+error: can't make a `Celsius` from `string`
+  --> aliases.sf:34:21
+   |
+34 |     let e = Celsius("hot");
+   |                     ^^^^^ this is `string`
+   |
+   = note: `Celsius` is made from `float`
+
+error: `&` doesn't work on `Celsius`
+  --> aliases.sf:35:11
+   |
+35 |     print(c & 1, ~c, n & 1);
+   |           ^^^^^ `Celsius` is made from `float`
+
+error: `~` doesn't work on `Celsius`
+  --> aliases.sf:35:19
+   |
+35 |     print(c & 1, ~c, n & 1);
+   |                   ^ `Celsius` is made from `float`
+
+error: a `Celsius` isn't true or false
+  --> aliases.sf:36:8
+   |
+36 |     if c { print(1); }
+   |        ^ `Celsius` is made from `float`
+   |
+   = help: compare it (`c > 0`), or test its value
+
+error: can't mix `Celsius` and `float`
+  --> aliases.sf:37:16
+   |
+37 |     print(c == f);
+   |                ^ this is `float`
+   |
+   = note: `Celsius` is a type of its own, made from `float`
+   = help: convert one of them: `Celsius(x)`, or `float(x)` for a new type's value
+
+error: could not compile `aliases.sf` due to 21 previous errors

@@ -605,3 +605,43 @@ fn __sf_write_windows(fd: int, text: *u8, length: int) -> int {
     WriteFile(handle, text, length, &written, 0);
     return written;
 }
+
+// ---------------------------------------------------------------------------------- structs
+//
+// Structs live in memory, and lowering (src/frontend/lower.rs) works with their addresses: these
+// copy and clear their bytes, and make trait views (where the struct is, then its number).
+
+// Copy `n` bytes from `src` to `dst` (a struct assigned, passed or returned); returns `dst`.
+fn __sf_copy(dst: *u8, src: *u8, n: int) -> *u8 {
+    let i = 0;
+    while i < n {
+        dst[i] = src[i];
+        i += 1;
+    }
+    return dst;
+}
+
+// Set `n` bytes at `dst` to 0 (a new struct); returns `dst`.
+fn __sf_zero(dst: *u8, n: int) -> *u8 {
+    let i = 0;
+    while i < n {
+        dst[i] = 0;
+        i += 1;
+    }
+    return dst;
+}
+
+// Make the trait view at `dst`: it sees struct number `id` at `data`. Returns `dst`.
+fn __sf_view(dst: *u8, data: *u8, id: int) -> *u8 {
+    let where = dst as **u8;
+    *where = data;
+    let which = (dst + sizeof(*u8)) as *int;
+    *which = id;
+    return dst;
+}
+
+// Whether views `a` and `b` see the same struct.
+fn __sf_view_eq(a: *u8, b: *u8) -> int {
+    let pa = a as **u8, pb = b as **u8;
+    return *pa == *pb and *((a + sizeof(*u8)) as *int) == *((b + sizeof(*u8)) as *int);
+}

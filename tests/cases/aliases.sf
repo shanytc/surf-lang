@@ -1,0 +1,106 @@
+// Type aliases (C's `typedef`, Rust's and TypeScript's `type X = T`, C++'s `using X = T`): another
+// name for the same type, mixing freely with it. New types (Go's `type X T`): a type of its own,
+// mixing only with itself and numbers written in the code, with conversions both ways, methods,
+// and traits it fits.
+typedef float Meters;
+type Seconds = float;
+using Count = int;
+typedef Point *PointRef;
+typedef struct Point Pt;
+struct Point { x: int, y: int }
+
+type Celsius float
+type Steps int
+type Label string
+
+impl Celsius {
+    fn fahrenheit(self) -> float {
+        return float(self) * 9.0 / 5.0 + 32.0;
+    }
+    fn warm(&mut self, by: float) {
+        self += Celsius(by);
+    }
+}
+
+trait Described {
+    fn describe(&self) -> string;
+}
+
+impl Steps {
+    fn describe(&self) -> string {
+        return self > 100 ? "far" : "near";
+    }
+    fn double(self) -> Steps {
+        return self * 2;
+    }
+}
+
+struct Reading { steps: Steps, temp: Celsius, place: Label }
+
+fn speed(distance: Meters, time: Seconds) -> float {
+    return distance / time;
+}
+
+fn hotter(a: Celsius, b: Celsius) -> Celsius {
+    return a > b ? a : b;
+}
+
+fn total(walks: *Steps, n: Count) -> Steps {
+    let sum: Steps = 0;
+    for i in 0..n {
+        sum += walks[i];
+    }
+    return sum;
+}
+
+fn main() {
+    // aliases are the same type: they mix with it and with each other
+    let d: Meters = 100.0;
+    Seconds t = 9.58;
+    Count n = 3;
+    float plain = d;
+    print("{:.2} {} {}", speed(d, t), n + 1, plain + t);
+    print(Meters(2), Count(2.9), 7 as Count, (Meters)3);
+    Pt p = {1, 2};
+    PointRef r = &p;
+    r.x = 10;
+    print(p);
+    let late: Later = 5;
+    print(late * 2);
+
+    // new types: arithmetic keeps the type; numbers written in the code mix in
+    let c: Celsius = 21.5;
+    let hot = Celsius(30);
+    let s: Steps = 3;
+    s += 2;
+    s = s * 2 + 1;
+    print(c, hot, s);
+    print("{:.2} {} {} {:8.3}|", c + hot, hotter(c, hot), -c, c / 4);
+    print(s div 2, s % 4, s & 6, s | 16, s ^ 1, ~s, s << 2, s >> 1, -s);
+    print(c.fahrenheit(), s.double(), s.double().double());
+    c.warm(1.5);
+    print(c, c > 22.0, c == Celsius(23.0), c != hot, 20.0 < c < 25.0, c <= hot);
+
+    // conversions both ways
+    print(float(c) + 1.0, int(s) div 2, s as int, c as int, Celsius(s as float), Steps(c));
+    let back = Steps(int(s) + 1);
+    print(back, sizeof(Celsius), sizeof(Steps));
+
+    // in structs, arrays, parameters, and as a trait
+    let reading = Reading { steps: s, temp: c, place: Label("lab") };
+    print(reading);
+    print("{:?} {}", reading.place, reading.place);
+    reading.temp.warm(2.0);
+    print(reading.temp, c);
+    let walks: *Steps = malloc(sizeof(Steps) * 3);
+    walks[0] = 50;
+    walks[1] = s;
+    walks[2] = Steps(70);
+    print(total(walks, 3));
+    let d1: Described = s;
+    let d2: Described = total(walks, 3);
+    print(d1.describe(), d2.describe(), d1);
+}
+
+// an alias can be used above its declaration
+type Later = int;

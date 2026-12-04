@@ -1,0 +1,107 @@
+error: `Point` has two fields named `x`
+ --> struct_declarations.sf:2:32
+  |
+2 | struct Point { x: int, y: int, x: float }
+  |                -               ^ declared again here
+  |                |
+  |                first declared here
+
+error: a field can't be `void`
+ --> struct_declarations.sf:3:22
+  |
+3 | struct Empty { size: void }
+  |                      ^^^^ this type
+
+error: `Node` holds itself
+ --> struct_declarations.sf:4:27
+  |
+4 | struct Node { value: int, next: Node }
+  |                           ^^^^ `Node.next` would hold another `Node`, forever
+  |
+  = help: to point to another `Node`, make the field a pointer: `*Node`
+
+error: `int` is a type already
+ --> struct_declarations.sf:5:8
+  |
+5 | struct int { a: int }
+  |        ^^^ a built-in type
+  |
+  = help: give it another name
+
+error: `Point` is declared twice
+ --> struct_declarations.sf:6:8
+  |
+2 | struct Point { x: int, y: int, x: float }
+  |        ----- first declared here
+...
+6 | struct Point { z: int }
+  |        ^^^^^ declared again here
+
+error: a trait's methods take `self`
+ --> struct_declarations.sf:9:8
+  |
+9 |     fn make() -> int;
+  |        ^^^^ no `self`
+  |
+  = help: write `fn make(&self) ...`; functions without one go in `impl Struct { ... }`
+
+error: `Shape` is a trait, not a struct
+  --> struct_declarations.sf:11:6
+   |
+11 | impl Shape {
+   |      ^^^^^ a trait
+   |
+   = help: methods are written for structs: `impl Circle { ... }`, or `impl Shape for Circle { ... }` to implement a trait
+
+error: cannot find struct `Missing`
+  --> struct_declarations.sf:14:6
+   |
+14 | impl Missing {
+   |      ^^^^^^^ not a struct
+   |
+   = help: declare it: `struct Name { ... }`
+
+error: `perimeter` isn't a method of `Shape`
+  --> struct_declarations.sf:20:8
+   |
+ 7 | trait Shape {
+   |       ----- `Shape` is declared here
+...
+20 |     fn perimeter(&self) -> float { return 2.0 * self.r; }
+   |        ^^^^^^^^^ not in `Shape`
+   |
+   = help: methods of `Circle` that aren't `Shape`'s go in `impl Circle { ... }`
+
+error: the method `Circle.area` is defined twice
+  --> struct_declarations.sf:23:8
+   |
+19 |     fn area(&self) -> float { return self.r; }
+   |        ---- first defined here
+...
+23 |     fn area(&self) -> float { return 1.0; }
+   |        ^^^^ defined again here
+
+error: expected `(` after `radius`, found `:`
+  --> struct_declarations.sf:24:14
+   |
+24 |     fn radius: float;
+   |              ^ expected `(` after `radius`
+
+error: cannot find trait `Shap`
+  --> struct_declarations.sf:26:25
+   |
+26 | class Square implements Shap {
+   |                         ^^^^ not a trait
+   |
+   = help: a trait with a similar name exists: `Shape`
+
+error: `Circle` is a struct, not a trait
+  --> struct_declarations.sf:29:13
+   |
+29 | struct Box: Circle { w: int }
+   |             ^^^^^^ a struct
+   |
+   = note: a struct can't take in another struct's fields and methods
+   = help: to have one in `Box`, give it a field: `inner: Circle`
+
+error: could not compile `struct_declarations.sf` due to 13 previous errors

@@ -1,0 +1,217 @@
+// Structs: declared the way C, Rust, TypeScript and classes write them; made in every style;
+// copied when assigned, passed and returned; fields read and written through values and
+// pointers; methods in `impl` blocks and inside structs; constructors; `==`; `print`.
+struct Point { x: int, y: int }
+struct Size { int w, h; };
+type Pixel = { r: u8, g: u8, b: u8; alpha: f32 };
+typedef struct Cell { int value; struct Cell *next; } Cell;
+struct Line { a: Point, b: Point }
+struct Person { name: string, initial: char, age: int, height: float }
+
+class Counter {
+    count: int;
+    step: int;
+    constructor(step: int) { this.step = step; }
+    tick(): void { this.count += this.step; }
+    static zero(): Counter { return Counter(0); }
+}
+
+struct Vec2 {
+    float x;
+    float y;
+    Vec2(float x, float y) { this.x = x; this.y = y; }
+    float dot(Vec2 other) { return this.x * other.x + this.y * other.y; }
+}
+
+class Temperature {
+    celsius: float,
+    fn __init__(self, fahrenheit: float) { self.celsius = (fahrenheit - 32.0) * 5.0 / 9.0; }
+}
+
+impl Point {
+    fn new(x: int, y: int) -> Self { return Self { x, y }; }
+    fn origin() -> Point { return Point {}; }
+    fn len2(&self) -> int { return self.x * self.x + self.y * self.y; }
+    fn move_by(&mut self, dx: int, dy: int) { self.x += dx; self.y += dy; }
+    fn swapped(self) -> Point { return Point { x: self.y, y: self.x }; }
+    fn plus(self, other: Point) -> Point { return Point(self.x + other.x, self.y + other.y); }
+    // Rust's `*self`, C++'s `*this` and `this->x`: the struct itself
+    fn copied(&self) -> Point { let c = *self; c.x += 1; return c; }
+    fn reset(&mut self) { *this = Point {20, 21}; this->y += 1; }
+}
+
+impl Line {
+    fn length2(&self) -> int {
+        let dx = self.b.x - self.a.x, dy = self.b.y - self.a.y;
+        return dx * dx + dy * dy;
+    }
+}
+
+// a struct parameter is a copy: changing it changes nothing outside
+fn moved(p: Point) -> Point {
+    p.x += 100;
+    p.move_by(0, 100);
+    return p;
+}
+
+// through a pointer, the caller's struct changes
+fn grow(s: *Size, by: int) {
+    s.w += by;
+    s->h += by;
+}
+
+fn reset(s: &mut Size) { *s = Size { w: 1, h: 1 }; }
+
+fn mid(line: Line) -> Point {
+    return Point { x: (line.a.x + line.b.x) div 2, y: (line.a.y + line.b.y) div 2 };
+}
+
+// structs returned through several calls, and recursion
+fn walk(p: Point, n: int) -> Point {
+    if n == 0 {
+        return p;
+    }
+    return walk(p.plus(Point(1, 2)), n - 1);
+}
+
+fn main() {
+    // made in every style
+    let a = Point { x: 1, y: 2 };
+    let b = Point(3, 4);
+    let c = Point(y=6, x=5);
+    let d: Point = { x: 7, y: 8 };
+    Point e = {9, 10};
+    let f = (Point){ .y = 12, .x = 11 };
+    let g = Point::new(13, 14);
+    let h = Point.origin();
+    let i = new Point(15, 16);
+    let j = Point { y: 18 };
+    print(a, b);
+    print("{} {} {} {}", c, d, e, f);
+    print("{:?} {} {} {}", g, h, i, j);
+
+    // fields
+    a.x = 100;
+    a.y += 5;
+    a.x--;
+    print("{} {} {}", a.x, a.y, a.x * a.y);
+    let px = &a.x;
+    *px = 7;
+    print(a);
+
+    // copies
+    let copy = a;
+    copy.x = 0;
+    print(a, copy);
+    let back = moved(a);
+    print(a, back);
+    print(a.swapped(), a.plus(b), a.len2());
+    a.move_by(1, 1);
+    print(a);
+    print(walk(Point(0, 0), 5));
+    let z = Point {30, 31};
+    print(z.copied(), z);
+    z.reset();
+    print(z);
+
+    // == compares every field
+    print(a == Point(8, 8), a == b, a != b, Point(1, 2) == Point { x: 1, y: 2 });
+
+    // other declarations
+    let s = Size { w: 2, h: 3 };
+    grow(&s, 10);
+    print(s, s.w * s.h);
+    reset(&s);
+    print(s);
+    let px2: Pixel = { r: 255, g: 128, alpha: 0.5 };
+    print(px2);
+    print(px2.r + px2.g, px2.alpha * 2);
+
+    // nested structs
+    let line = Line { a: Point(0, 0), b: { x: 3, y: 4 } };
+    print(line);
+    print(line.length2(), mid(line), line.b.x);
+    line.a.x = 1;
+    line.b = Point(9, 9);
+    print(line);
+    let pa = &line.a;
+    pa.y = 5;
+    print(line.a);
+
+    // a linked list through pointers to structs
+    let first = Cell { value: 1 };
+    let second = Cell { value: 2, next: &first };
+    let third: Cell = { value: 3, next: &second };
+    let sum = 0;
+    let at: *Cell = &third;
+    while at != 0 {
+        sum += at.value;
+        at = at.next;
+    }
+    print("sum {} via {}", sum, third.next.next.value);
+
+    // an array of structs on the heap
+    let points: *Point = malloc(sizeof(Point) * 4);
+    for k in 0..4 {
+        points[k] = Point(k, k * k);
+    }
+    points[2].x = 20;
+    (points + 3)->y = 30;
+    let last = &points[3];
+    print(points[0], points[1], points[2], *last);
+    print(last - points, sizeof(Point), sizeof(Line), sizeof(Size));
+
+    // strings, characters, floats
+    let ann = Person { name: "Ann", initial: 'A', age: 30, height: 1.75 };
+    print(ann);
+    print("{:?} is {}", ann.name, ann.age);
+    let older = ann;
+    older.age += 1;
+    print(older.age, ann.age, older == ann);
+
+    // constructors
+    let counter = Counter(3);
+    counter.tick();
+    counter.tick();
+    print(counter, Counter.zero());
+    let v = Vec2(1.5, 2.0);
+    print(v, v.dot(Vec2(2.0, 4.0)));
+    // placeholders with decimals and widths next to a struct keep them
+    print("{:.2} {:8.3}| {}", v.x, v.y, v);
+    let t = Temperature(212.0);
+    print(t.celsius);
+
+    // every byte copied (negative numbers fill them all), and pointers stepping over 12 bytes
+    let neg = Triple { a: -1, b: -100000, c: -2147483648 };
+    let neg2 = neg;
+    let triples: *Triple = malloc(sizeof(Triple) * 5);
+    triples[4] = neg2;
+    let far = &triples[4];
+    print(triples[4], far - triples, (triples + 3) - (far - 2), sizeof(Triple), sizeof(Pixel));
+    // fields at offsets that are multiples of their size, as in C
+    print(sizeof(Packed));
+
+    // Rust's shorthand takes each variable by its name, in any order
+    let x = 1, y = 2;
+    print(Point { y, x });
+    let pp = &x;
+    let pz = &z;
+    *pz = { y: 5 };
+    print(z, *pp);
+
+    // a struct declared in a loop starts again at zero each time
+    for k in 0..3 {
+        let p: Point;
+        p.x += k;
+        print(p);
+    }
+    print(k_free(3) ? a : b);
+}
+
+fn k_free(n: int) -> int {
+    return n > 2;
+}
+
+// declared below its first use
+struct Triple { a: int, b: int, c: int }
+struct Packed { a: u8, b: int, c: u8 }

@@ -1,0 +1,33 @@
+// mistakes declaring structs, traits and methods
+struct Point { x: int, y: int, x: float }
+struct Empty { size: void }
+struct Node { value: int, next: Node }
+struct int { a: int }
+struct Point { z: int }
+trait Shape {
+    fn area(&self) -> float;
+    fn make() -> int;
+}
+impl Shape {
+    fn area(&self) -> float { return 0.0; }
+}
+impl Missing {
+    fn go(&self) {}
+}
+struct Circle { r: float }
+impl Shape for Circle {
+    fn area(&self) -> float { return self.r; }
+    fn perimeter(&self) -> float { return 2.0 * self.r; }
+}
+impl Circle {
+    fn area(&self) -> float { return 1.0; }
+    fn radius: float;
+}
+class Square implements Shap {
+    side: float;
+}
+struct Box: Circle { w: int }
+type Meters = float;
+
+fn main() {
+}

@@ -55,6 +55,7 @@ pub enum Token {
     PlusPlus,       // ++
     MinusMinus,     // --
     Colon,          // :   (after a loop label)
+    ColonColon,     // ::  (Rust's paths: Point::new)
     /// `'outer`: a Rust-style loop label
     Label(String),
     /// something the lexer couldn't read (already reported as an error)
@@ -116,6 +117,7 @@ impl Token {
             Token::PlusPlus => "++",
             Token::MinusMinus => "--",
             Token::Colon => ":",
+            Token::ColonColon => "::",
             Token::Identifier(_)
             | Token::StringLiteral(_)
             | Token::NumberLiteral(_)

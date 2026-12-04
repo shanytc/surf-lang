@@ -17,7 +17,8 @@ pub use diagnostics::{CompileError, Diagnostic, Span};
 pub fn try_compile_for(src: &str, backend: Backend, target: Target, format: Format) -> Result<(String, Vec<String>), CompileError> {
     let mut p = Parser::new(Lexer::new(src));
     let ir = p.parse_program().map_err(|errors| CompileError::new(src, errors))?;
-    Ok(IR::translate_for(&ir, &p.functions, backend, target, format))
+    let (ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size());
+    Ok(IR::translate_for(&ir, &functions, backend, target, format))
 }
 
 /// Like `try_compile_for`, but panics with the rendered errors if the source has any.

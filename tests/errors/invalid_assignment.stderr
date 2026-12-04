@@ -4,7 +4,7 @@ error: can't assign to this expression
 3 |     5 = x;
   |     ^ not a variable or a place in memory
   |
-  = help: assign to a variable (`x = ...`), through a pointer (`*p = ...`) or to an element (`a[i] = ...`)
+  = help: assign to a variable (`x = ...`), through a pointer (`*p = ...`), to an element (`a[i] = ...`) or to a field (`p.x = ...`)
 
 error: can't assign to this expression
  --> invalid_assignment.sf:4:5
@@ -12,7 +12,7 @@ error: can't assign to this expression
 4 |     x + 1 = 2;
   |     ^^^^^ not a variable or a place in memory
   |
-  = help: assign to a variable (`x = ...`), through a pointer (`*p = ...`) or to an element (`a[i] = ...`)
+  = help: assign to a variable (`x = ...`), through a pointer (`*p = ...`), to an element (`a[i] = ...`) or to a field (`p.x = ...`)
 
 error: can't take the address of this expression
  --> invalid_assignment.sf:5:14
@@ -20,6 +20,6 @@ error: can't take the address of this expression
 5 |     let p = &3;
   |              ^ a value, not a place in memory
   |
-  = help: `&` works on variables (`&x`), elements (`&a[i]`) and dereferences (`&*p`)
+  = help: `&` works on variables (`&x`), elements (`&a[i]`), fields (`&p.x`) and dereferences (`&*p`)
 
 error: could not compile `invalid_assignment.sf` due to 3 previous errors

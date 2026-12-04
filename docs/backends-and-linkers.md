@@ -70,6 +70,17 @@ calls C functions, on every target. MASM32's ready-made `kernel32.lib` only has 
 names (`_SetConsoleOutputCP@4`), so the `masm` linker gets import libraries made the same way, with
 MASM32's own `lib.exe`.
 
+Structs and traits never reach the code generators: `src/frontend/lower.rs` turns them into what
+they already handle. A struct (or trait view) lives in memory, and a value of that type is its
+address: a local is an area of the stack (an array of bytes), a field a load or store at its
+offset, a copy a call to the runtime's `__sf_copy`. A function taking a struct gets the address of a
+copy; one returning a struct gets where to put it as an extra, last argument. Struct literals,
+`==`, and calling a trait's method or reading a trait's field become calls to functions generated
+for them; a trait view is a pointer and the struct's number, which the generated function compares
+with each struct that fits the trait (Rust's vtables, as a chain of comparisons). Layouts are C's,
+except that a `float` is 8-byte aligned on every target. So structs work the same with every
+assembler, object format and linker.
+
 Sulfur's runtime (functions written in Sulfur, in `src/frontend/runtime.sf`: float text, the
 division-by-zero error, Python's `round`, ...) is compiled into a program only when it uses them.
 It avoids C functions whose names start with `_` (`_write`, `_hypot`): GoLink can't import those on

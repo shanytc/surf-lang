@@ -110,13 +110,18 @@ impl VarKind {
     }
 }
 
-/// Every local declared anywhere in a function body, in declaration order.
-pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind)> {
-    fn walk(stmt: &IRNode, out: &mut Vec<(String, VarKind)>) {
+/// Every local declared anywhere in a function body, in declaration order, with the bytes of
+/// stack it takes if it's an area (a struct's bytes, see `frontend::lower`) rather than a value.
+pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind, Option<i64>)> {
+    fn walk(stmt: &IRNode, out: &mut Vec<(String, VarKind, Option<i64>)>) {
         match stmt {
             IRNode::VarDecl(locals) => {
                 for local in locals {
-                    out.push((local.name.clone(), VarKind::of(&local.ty, local.init.as_ref())));
+                    let area = match &local.ty {
+                        Type::Array(..) => Some(type_size(&local.ty, 8)),
+                        _ => None,
+                    };
+                    out.push((local.name.clone(), VarKind::of(&local.ty, local.init.as_ref()), area));
                 }
             }
             IRNode::If { then_branch, else_branch, .. } => {
@@ -274,8 +279,49 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
                 collect_libs(n, defined, target, libs, extrns);
             }
         }
+        IRNode::Eval(e) => walk_expr(e, defined, target, libs, extrns),
         IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Function { .. } | IRNode::Break(_) | IRNode::Continue(_) => {}
     }
+}
+
+/// The bytes a value of type `t` takes, with pointers `pointer` bytes. (Structs and trait views
+/// are areas by the time code is generated, see `frontend::lower`.)
+pub fn type_size(t: &Type, pointer: i64) -> i64 {
+    match t {
+        Type::Int | Type::Char | Type::F32 => 4,
+        Type::I8 | Type::U8 => 1,
+        Type::Float => 8,
+        Type::String | Type::Pointer(_) => pointer,
+        Type::Array(inner, n) => type_size(inner, pointer) * *n as i64,
+        // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser
+        Type::Void | Type::Infer | Type::Auto | Type::Struct(_) | Type::Trait(_) => 0,
+    }
+}
+
+/// The bytes of a value of type `t` in memory: what a pointer to it steps over.
+pub fn ty_size(t: &Ty, pointer: i64) -> i64 {
+    match t {
+        Ty::Float => 8,
+        Ty::I8 | Ty::U8 => 1,
+        t if t.is_ptr() => pointer,
+        Ty::Array(inner, n) => ty_size(inner, pointer) * *n as i64,
+        _ => 4,
+    }
+}
+
+/// How to divide by `size` a difference of addresses that's a multiple of it, without dividing:
+/// shift right by the power of two in `size`, then multiply by the inverse of the rest (odd)
+/// modulo 2^64, which is exact for multiples. Returns (shift, inverse); the inverse is 1 for a
+/// power of two.
+pub fn exact_division(size: i64) -> (u32, u64) {
+    let shift = size.trailing_zeros();
+    let odd = (size >> shift) as u64;
+    // Newton's iteration: each step doubles the number of correct low bits
+    let mut inverse = odd;
+    for _ in 0..6 {
+        inverse = inverse.wrapping_mul(2u64.wrapping_sub(odd.wrapping_mul(inverse)));
+    }
+    (shift, inverse)
 }
 
 /// The bytes of a Sulfur string literal: its text in UTF-8, with escapes replaced. `\n` is a

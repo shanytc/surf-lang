@@ -6,9 +6,13 @@
 //! declared with a plain `let` takes any value; only values going into something with a written
 //! type (`int x`, `let x: int`, `auto x = ...`, `p: *int`, `-> int`) are compared with it.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
-use super::types::{Ty, Types};
+use super::format::Hole;
+use super::parser::closest;
+use super::structs::{self, Defs, CONSTRUCTOR};
+use super::types::{MethodTarget, Ty, Types};
 use super::{Expr, IRNode, Literal, Token, Type};
 use crate::diagnostics::{Diagnostic, Span};
 
@@ -30,6 +34,8 @@ pub(crate) struct VarInfo {
     pub declared: Declared,
     /// read-only (`const x`, ...): where that's written, and how
     pub readonly: Option<(Span, String)>,
+    /// where its name is declared
+    pub span: Span,
 }
 
 /// What the checker needs to know about a function.
@@ -59,6 +65,19 @@ pub(crate) enum Check {
     Cast { value: Expr, ty: Type, span: Span },
     /// `a[index]`: the index must be an int
     Index { index: Expr, span: Span },
+    /// `base.field` (or `base->field`): `span` is the field's name, `base_span` the base's
+    Field { base: Expr, field: String, span: Span, base_span: Span },
+    /// `receiver.method(args)`: `span` is the method's name, `call` the name and arguments
+    Method { receiver: Expr, method: String, args: Vec<(Expr, Span)>, span: Span, call: Span, receiver_span: Span },
+    /// a struct literal (see `Expr::StructLit`): each field's name (and where, if written) and
+    /// value (and where); one without a name is checked where its value goes
+    StructLit { name: Option<String>, fields: Vec<(Option<(String, Span)>, Expr, Span)>, call: bool, span: Span },
+    /// a value `print` shows, and the placeholder it fills
+    Printed { value: Expr, span: Span, hole: Option<Hole> },
+    /// a condition, or the operand of `!`, `-` or `~` (`op`)
+    Truth { value: Expr, span: Span, op: Option<Token> },
+    /// comparisons chained like Python's (`a < b < c`)
+    Chained { operands: Vec<(Expr, Span)> },
 }
 
 /// Run `checks` on the program `nodes`: one error for each that fails.
@@ -68,6 +87,7 @@ pub(crate) fn check(
     vars: &HashMap<String, VarInfo>,
     functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
     function_info: &HashMap<String, FuncInfo>,
+    defs: &Defs,
     source: &[char],
 ) -> Vec<Diagnostic> {
     let autos = vars
@@ -77,17 +97,58 @@ pub(crate) fn check(
             _ => None,
         })
         .collect();
-    let types = Types::infer_with_autos(nodes, autos);
-    let checker = Checker { types: &types, vars, functions, function_info, source };
-    checks.iter().filter_map(|c| checker.check(c)).collect()
+    let types = Types::infer_with(nodes, autos, defs);
+    // struct literals in braces alone get their type from where they go
+    let anonymous = checks
+        .iter()
+        .filter_map(|c| match c {
+            Check::StructLit { name: None, fields, span, .. } => Some((span.start, (fields.clone(), *span))),
+            _ => None,
+        })
+        .collect();
+    let checker = Checker {
+        types: &types,
+        vars,
+        functions,
+        function_info,
+        defs,
+        source,
+        anonymous,
+        resolved: RefCell::new(HashSet::new()),
+        more: RefCell::new(Vec::new()),
+    };
+    let mut errors: Vec<Diagnostic> = checks.iter().filter_map(|c| checker.check(c)).collect();
+    errors.extend(checker.implementations());
+    errors.extend(checker.more.take());
+    let resolved = checker.resolved.borrow();
+    let mut unresolved: Vec<&(Vec<LitField>, Span)> = checker.anonymous.iter().filter(|(at, _)| !resolved.contains(*at)).map(|(_, l)| l).collect();
+    unresolved.sort_by_key(|(_, span)| span.start);
+    for (_, span) in unresolved {
+        errors.push(
+            Diagnostic::error("can't tell which struct this is")
+                .label(*span, "a struct of a type given by where it goes")
+                .help("write the struct's name before the braces (`Point { x: 1, y: 2 }`), or give the variable a type (`let p: Point = { ... }`)"),
+        );
+    }
+    errors
 }
+
+/// A field of a struct literal, as `Check::StructLit` keeps it.
+type LitField = (Option<(String, Span)>, Expr, Span);
 
 struct Checker<'a> {
     types: &'a Types,
     vars: &'a HashMap<String, VarInfo>,
     functions: &'a HashMap<String, (Vec<(String, Type)>, Type)>,
     function_info: &'a HashMap<String, FuncInfo>,
+    defs: &'a Defs,
     source: &'a [char],
+    /// struct literals in braces alone, by where they start
+    anonymous: HashMap<usize, (Vec<LitField>, Span)>,
+    /// those whose struct is known from where they go
+    resolved: RefCell<HashSet<usize>>,
+    /// errors found besides the one each check returns
+    more: RefCell<Vec<Diagnostic>>,
 }
 
 /// What something must hold, where that's decided, and a label saying so.
@@ -104,6 +165,13 @@ impl Checker<'_> {
                 let expected = self.var_type(var)?;
                 self.mismatch(&expected.ty, value, *span).map(|e| e.secondary(expected.span, expected.label))
             }
+            Check::IntoPlace { place: Expr::Field { base, field }, value, span } => self.into_field(base, field, value, *span),
+            // `*pp = { ... }` through a pointer without a written type: what it's known to point to
+            Check::IntoPlace { place, value: Expr::StructLit { name: None, at, .. }, span }
+                if !matches!(place, Expr::Unary { op: Token::Star, expr } if self.written_pointer(expr).is_some()) =>
+            {
+                self.anonymous(&self.types.of(place), *at, *span)
+            }
             Check::IntoPlace { place, value, span } => {
                 let Expr::Unary { op: Token::Star, expr: pointer } = place else { return None };
                 let expected = self.written_pointer(pointer)?;
@@ -111,6 +179,14 @@ impl Checker<'_> {
                     return None;
                 }
                 self.mismatch(&expected.ty.pointee(), value, *span).map(|e| e.secondary(expected.span, expected.label))
+            }
+            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && self.types.of(value).is_record() => {
+                let ty = self.types.of(value);
+                let error = Diagnostic::error(format!("a `{}` can't be passed to `{func}`", ty.name())).label(*span, format!("this is `{}`", ty.name()));
+                Some(match self.types.newtype_base(&ty) {
+                    Some(base) => error.help(format!("for its value, write `{}({})`", base.name(), self.text(*span))),
+                    None => error.note(format!("`{func}` isn't a Sulfur function; give it the fields it needs")),
+                })
             }
             Check::Arg { func, index, value, span } => {
                 let param = self.function_info.get(func)?.params.get(*index)?;
@@ -122,7 +198,7 @@ impl Checker<'_> {
                 let at = self.function_info.get(func)?.returns_span?;
                 let expected = Ty::from_declared(returns);
                 let error = self.mismatch(&expected, value, *span)?;
-                let error = error.secondary(at, format!("`{func}` is declared to return `{}`", returns.name()));
+                let error = error.secondary(at, format!("`{}` is declared to return `{}`", structs::display_name(func), returns.name()));
                 let found = self.types.of(value);
                 Some(if found.is_ptr() && !expected.is_ptr() {
                     error.help(format!("if `{func}` returns a pointer, declare it: `-> {}`", found.resolved().name()))
@@ -134,6 +210,15 @@ impl Checker<'_> {
             Check::Operator { op, left, right } => self.operator(op, left, right),
             Check::Cast { value, ty, span } => self.cast(value, ty, *span),
             Check::Index { index, span } => self.index(index, *span),
+            Check::Field { base, field, span, base_span } => self.field(base, field, *span, *base_span),
+            Check::Method { receiver, method, args, span, call, receiver_span } => self.method(receiver, method, args, *span, *call, *receiver_span),
+            Check::StructLit { name: Some(name), fields, call, span } => self.literal(name, fields, *call, *span),
+            Check::StructLit { name: None, .. } => None,
+            Check::Printed { value, span, hole } => self.printed(value, *span, hole.as_ref()),
+            Check::Truth { value, span, op } => self.truth(value, *span, op.as_ref()),
+            Check::Chained { operands } => operands.iter().find(|(e, _)| self.types.of(e).is_record() && self.types.newtype_base(&self.types.of(e)).is_none()).map(|(_, span)| {
+                Diagnostic::error("structs can't be compared in a chain").label(*span, "a struct").help("compare two at a time: `a == b and b == c`")
+            }),
         }
     }
 
@@ -141,7 +226,11 @@ impl Checker<'_> {
     fn var_type(&self, var: &str) -> Option<Expected> {
         let info = self.vars.get(var)?;
         match &info.declared {
-            Declared::No => None,
+            // a variable without a type that holds a struct (or view) holds only that
+            Declared::No => {
+                let ty = self.types.var(var);
+                ty.is_record().then(|| Expected { label: format!("`{}` holds a `{}`", info.source, ty.name()), ty, span: info.span })
+            }
             Declared::Type(ty, span) => {
                 Some(Expected { ty: Ty::from_declared(ty), span: *span, label: format!("`{}` is declared as `{}` here", info.source, ty.name()) })
             }
@@ -173,8 +262,43 @@ impl Checker<'_> {
 
     /// The error for `value` (at `span`) going where `expected` is needed, if it doesn't fit.
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
+        if let Expr::StructLit { name: None, at, .. } = value {
+            return self.anonymous(expected, *at, span);
+        }
         let found = self.types.of(value);
+        if let Ty::View(interface) = expected
+            && let Some(error) = self.into_view(interface, &found, span)
+        {
+            return error;
+        }
         let text = self.text(span);
+        // a new type (Go's `type Meters float`) mixes only with itself, and numbers written in the code
+        if let Some(base) = self.types.newtype_base(expected)
+            && found != *expected
+            && found != Ty::Unknown
+        {
+            if is_constant(value) && base.is_number() && fits(&base, &found, value) {
+                return None;
+            }
+            let error = Diagnostic::error("mismatched types").label(span, format!("expected `{}`, found `{}`", expected.name(), found.name()));
+            return Some(if fits(&base, &found, value) {
+                error.note(format!("`{}` is a type of its own, made from `{}`", expected.name(), base.name())).help(format!("to make one, write `{}({text})`", expected.name()))
+            } else {
+                error
+            });
+        }
+        if let Some(base) = self.types.newtype_base(&found)
+            && found != *expected
+            && *expected != Ty::Unknown
+            && !matches!(expected, Ty::View(_))
+        {
+            let error = Diagnostic::error("mismatched types").label(span, format!("expected `{}`, found `{}`", expected.name(), found.name()));
+            return Some(if fits(expected, &base, value) {
+                error.note(format!("`{}` is a type of its own, made from `{}`", found.name(), base.name())).help(format!("for its value, write `{}({text})`", expected.name()))
+            } else {
+                error
+            });
+        }
         if expected.is_byte()
             && let Some(n) = int_constant(value)
             && !byte_holds(expected, n)
@@ -239,7 +363,7 @@ impl Checker<'_> {
         let ty = self.types.of(pointer);
         let what = if index { "index" } else { "dereference" };
         let error = match &ty {
-            Ty::Int | Ty::Float | Ty::F32 | Ty::Char | Ty::I8 | Ty::U8 => {
+            Ty::Int | Ty::Float | Ty::F32 | Ty::Char | Ty::I8 | Ty::U8 | Ty::Struct(_) | Ty::View(_) => {
                 Diagnostic::error(format!("can't {what} a value of type `{}`", ty.name())).label(span, "not a pointer")
             }
             Ty::Ptr(inner) if **inner == Ty::Void => Diagnostic::error(format!("can't {what} a `*void`"))
@@ -265,6 +389,9 @@ impl Checker<'_> {
     fn operator(&self, op: &Token, (left, left_span): &(Expr, Span), (right, right_span): &(Expr, Span)) -> Option<Diagnostic> {
         let (lt, rt) = (self.types.of(left), self.types.of(right));
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
+        if lt.is_record() || rt.is_record() {
+            return self.record_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
+        }
         match op {
             Token::Plus if lt.is_ptr() && rt.is_ptr() => {
                 let (l, r) = (named(*left_span, &lt), named(*right_span, &rt));
@@ -382,6 +509,17 @@ impl Checker<'_> {
         let (found, to) = (self.types.of(value), Ty::from_declared(ty));
         let number = |t: &Ty| t.is_integer() || *t == Ty::Char;
         let error = |message: String| Diagnostic::error(message).label(span, format!("this is `{}`", found.name()));
+        // a new type and what it's made from turn into each other (numbers into any numbers)
+        let convertible = |base: &Ty, other: &Ty| base == other || (base.is_number() && other.is_number());
+        match (self.types.newtype_base(&found), self.types.newtype_base(&to)) {
+            (Some(base), None) if convertible(&base, &to) => return None,
+            (None, Some(base)) if convertible(&base, &found) || found == Ty::Unknown => return None,
+            (Some(_), Some(_)) if found == to => return None,
+            _ => {}
+        }
+        if found.is_record() || to.is_record() {
+            return Some(error(format!("`{}` can't be turned into `{}`", found.name(), to.name())));
+        }
         match (&found, &to) {
             (f, t) if f.is_ptr() && t.is_float() => Some(error(format!("can't turn a pointer into a `{}`", to.name()))),
             (f, t) if f.is_float() && t.is_ptr() => Some(error("can't turn a float into a pointer".to_string())),
@@ -405,6 +543,16 @@ fn is_division(value: &Expr) -> bool {
     match value {
         Expr::At { expr, .. } => is_division(expr),
         Expr::Binary { op: Token::Slash, .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether `value` is a number written in the code (`2`, `-2.5`), which goes into new types made
+/// from numbers, as Go's untyped constants do.
+fn is_constant(value: &Expr) -> bool {
+    match value {
+        Expr::Literal(Literal::Int(_) | Literal::Float(_)) => true,
+        Expr::Unary { op: Token::Minus, expr } => is_constant(expr),
         _ => false,
     }
 }
@@ -458,4 +606,582 @@ fn int_constant(value: &Expr) -> Option<i64> {
 /// Whether byte type `ty` holds `n`.
 fn byte_holds(ty: &Ty, n: i64) -> bool {
     if *ty == Ty::U8 { (0..=255).contains(&n) } else { (-128..=127).contains(&n) }
+}
+
+/// Structs and traits.
+impl Checker<'_> {
+    /// `base.field = value`: the field's type, and not in a read-only struct.
+    fn into_field(&self, base: &Expr, field: &str, value: &Expr, span: Span) -> Option<Diagnostic> {
+        if let Some((source, at, word)) = self.readonly_root(base) {
+            return Some(
+                Diagnostic::error(format!("can't assign to a field of `{source}`: it's read-only"))
+                    .label(span, "assigned here")
+                    .secondary(at, format!("`{source}` is read-only because of this `{word}`"))
+                    .help(format!("to change it, declare it as a variable: `let {source} = ...;`")),
+            );
+        }
+        let owner = match self.types.of(base).record()? {
+            Ty::Struct(name) | Ty::View(name) => name,
+            _ => return None,
+        };
+        let expected = self.types.field_type(base, field)?;
+        let error = self.mismatch(&expected, value, span)?;
+        let declared = self.defs.strukt(&owner).map(|s| &s.fields).or_else(|| self.defs.trait_def(&owner).map(|t| &t.fields));
+        Some(match declared.and_then(|fields| fields.iter().find(|f| f.name == field)) {
+            Some(f) => error.secondary(f.span, format!("`{owner}.{field}` is `{}`", expected.name())),
+            None => error,
+        })
+    }
+
+    /// The read-only variable whose struct `base` is part of (not through a pointer): its name,
+    /// and where and how it's made read-only.
+    fn readonly_root(&self, base: &Expr) -> Option<(String, Span, String)> {
+        if !self.types.of(base).is_record() {
+            return None; // through a pointer
+        }
+        match base {
+            Expr::Variable(v) => {
+                let info = self.vars.get(v)?;
+                let (at, word) = info.readonly.clone()?;
+                Some((info.source.clone(), at, word))
+            }
+            Expr::Field { base, .. } => self.readonly_root(base),
+            _ => None,
+        }
+    }
+
+    /// `base.field`: `base` is a struct (or a trait view, or a pointer to either) with that field.
+    fn field(&self, base: &Expr, field: &str, span: Span, base_span: Span) -> Option<Diagnostic> {
+        let ty = self.types.of(base);
+        let text = self.text(base_span);
+        let (owner, fields) = match ty.record() {
+            Some(Ty::Struct(name)) => (name.clone(), &self.defs.strukt(&name)?.fields),
+            Some(Ty::View(name)) => (name.clone(), &self.defs.trait_def(&name)?.fields),
+            _ => return Some(self.not_a_struct(&ty, &text, base_span, &format!("`.{field}`"))),
+        };
+        if let Some(base) = self.types.newtype_base(&Ty::Struct(owner.clone())) {
+            return Some(
+                Diagnostic::error(format!("`{owner}` has no fields"))
+                    .label(span, "unknown field")
+                    .note(format!("`{owner}` is a new type made from `{}`", base.name()))
+                    .help(format!("for its value, write `{}({text})`", base.name())),
+            );
+        }
+        if fields.iter().any(|f| f.name == field) {
+            return None;
+        }
+        let error = Diagnostic::error(format!("no field `{field}` on `{owner}`")).label(span, "unknown field");
+        let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+        Some(if self.types.method_target(&ty, field).is_found() {
+            error.help(format!("`{field}` is a method: call it, `{text}.{field}()`"))
+        } else if let Some(similar) = closest(field, &names) {
+            error.help(format!("a field with a similar name exists: `{similar}`"))
+        } else if matches!(ty.record(), Some(Ty::View(_))) {
+            error.note(format!("`{text}` is a `{owner}`, which can be any struct that fits it; only the fields `{owner}` lists can be used"))
+        } else if names.is_empty() {
+            error.note(format!("`{owner}` has no fields"))
+        } else {
+            error.note(format!("`{owner}` has {}", list(&names)))
+        })
+    }
+
+    /// The error for `.field` or `.method()` (`what`) on a value of type `ty` (`text`, at `span`),
+    /// which isn't a struct.
+    fn not_a_struct(&self, ty: &Ty, text: &str, span: Span, what: &str) -> Diagnostic {
+        if *ty == Ty::Unknown {
+            return Diagnostic::error(format!("can't tell what `{text}` is"))
+                .label(span, "its type isn't known")
+                .help(format!("write its type where it's declared, such as `{text}: Point`"));
+        }
+        let error = Diagnostic::error(format!("`{}` has no fields or methods", ty.name())).label(span, format!("this is `{}`, not a struct", ty.name()));
+        match ty {
+            Ty::Ptr(inner) if matches!(**inner, Ty::Ptr(_)) => error.help(format!("to reach the struct, dereference it first: `(*{text}){what}`")),
+            _ => error,
+        }
+    }
+
+    /// `receiver.method(args)`.
+    fn method(&self, receiver: &Expr, method: &str, args: &[(Expr, Span)], span: Span, call: Span, receiver_span: Span) -> Option<Diagnostic> {
+        let ty = self.types.of(receiver);
+        let text = self.text(receiver_span);
+        // the parameters after `self`: (type, where it's written)
+        let params: Vec<(Ty, Option<Span>)> = match self.types.method_target(&ty, method) {
+            MethodTarget::Struct { strukt, method: m } => {
+                if !m.receiver {
+                    return Some(
+                        Diagnostic::error(format!("`{method}` is a function of `{strukt}`, not called on one"))
+                            .label(span, "called on a value")
+                            .secondary(m.span, format!("`{method}` doesn't take `self`"))
+                            .help(format!("call it on the struct's name: `{strukt}::{method}(...)`")),
+                    );
+                }
+                let info = self.function_info.get(&m.function)?;
+                info.params.iter().skip(1).map(|p| match self.var_type(p) {
+                    Some(e) => (e.ty, Some(e.span)),
+                    None => (Ty::Unknown, None),
+                }).collect()
+            }
+            MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => {
+                sig.params.iter().map(|(_, t)| (Ty::from_declared(t), Some(sig.span))).collect()
+            }
+            MethodTarget::Float => {
+                let (_, extra) = super::runtime::rust_method(method)?;
+                vec![(Ty::Unknown, None); extra]
+            }
+            MethodTarget::Missing => return Some(self.no_method(&ty, method, &text, span, receiver_span)),
+        };
+        if params.len() != args.len() {
+            return Some(
+                Diagnostic::error(format!("`.{method}()` takes {} but {}", count(params.len(), "value"), given(args.len())))
+                    .label(call, format!("{} given", args.len())),
+            );
+        }
+        for ((value, at), (expected, declared)) in args.iter().zip(&params) {
+            if let Some(error) = self.mismatch(expected, value, *at) {
+                let error = match declared {
+                    Some(d) => error.secondary(*d, format!("the method's parameter is `{}`", expected.name())),
+                    None => error,
+                };
+                self.more.borrow_mut().push(error);
+            }
+        }
+        None
+    }
+
+    /// The error for calling `.method()` on `ty`, which has no such method.
+    fn no_method(&self, ty: &Ty, method: &str, text: &str, span: Span, receiver_span: Span) -> Diagnostic {
+        let (owner, methods, fields) = match ty.record() {
+            Some(Ty::Struct(name)) => {
+                let fields: Vec<String> = self.defs.strukt(&name).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                let mut methods = self.defs.method_names(&name);
+                for (s, t, _) in &self.defs.impls {
+                    if *s == name && let Some(t) = self.defs.trait_def(t) {
+                        methods.extend(t.methods.iter().filter(|m| m.default.is_some()).map(|m| m.name.clone()));
+                    }
+                }
+                (name, methods, fields)
+            }
+            Some(Ty::View(name)) => {
+                let t = self.defs.trait_def(&name);
+                let methods: Vec<String> = t.map(|t| t.methods.iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
+                let fields: Vec<String> = t.map(|t| t.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                (name, methods, fields)
+            }
+            _ if super::runtime::rust_method(method).is_some() && !ty.is_number() && *ty != Ty::Unknown => {
+                return Diagnostic::error(format!("`.{method}()` works on numbers"))
+                    .label(receiver_span, format!("this is `{}`", ty.name()));
+            }
+            _ => return self.not_a_struct(ty, text, receiver_span, &format!("`.{method}()`")),
+        };
+        let error = Diagnostic::error(format!("no method `{method}` on `{owner}`")).label(span, "unknown method");
+        if fields.iter().any(|f| f == method) {
+            error.help(format!("`{method}` is a field: `{text}.{method}`, without `()`"))
+        } else if let Some(similar) = closest(method, &methods) {
+            error.help(format!("a method with a similar name exists: `{similar}`"))
+        } else if matches!(ty.record(), Some(Ty::View(_))) {
+            error.note(format!("`{text}` is a `{owner}`, which can be any struct that fits it; only the methods `{owner}` lists can be called"))
+        } else {
+            error.help(format!("write it in `impl {owner} {{ ... }}`"))
+        }
+    }
+
+    /// A struct literal of struct `strukt`: its fields are the struct's, each once, with values of
+    /// their types; `Point(...)` (`call`) gives its constructor's arguments if it has one.
+    fn literal(&self, strukt: &str, fields: &[LitField], call: bool, span: Span) -> Option<Diagnostic> {
+        let def = self.defs.strukt(strukt)?;
+        if call && let Some(m) = self.defs.method(strukt, CONSTRUCTOR) {
+            return self.constructor_call(strukt, m, fields, span);
+        }
+        if let Some(base) = &def.newtype {
+            // `Meters(2.5)`: one value, of what it's made from (or one that turns into it)
+            let [(None, value, at)] = fields else {
+                return Some(Diagnostic::error(format!("`{strukt}(...)` takes one value")).label(span, format!("`{strukt}` is made from `{}`", base.name())));
+            };
+            let base = Ty::from_declared(base);
+            let found = self.types.of(value);
+            // (another new type turns into it as its value does: `Steps(c)` for a `Celsius` c)
+            let value_ty = self.types.newtype_base(&found).unwrap_or_else(|| found.clone());
+            if found == Ty::Struct(strukt.to_string()) || (base.is_number() && value_ty.is_number()) || fits(&base, &value_ty, value) {
+                return None;
+            }
+            return Some(
+                Diagnostic::error(format!("can't make a `{strukt}` from `{}`", found.name()))
+                    .label(*at, format!("this is `{}`", found.name()))
+                    .note(format!("`{strukt}` is made from `{}`", base.name())),
+            );
+        }
+        let mut set: Vec<Option<Span>> = vec![None; def.fields.len()];
+        let mut next = 0;
+        for (name, value, at) in fields {
+            let index = match name {
+                Some((name, name_span)) => match def.fields.iter().position(|f| f.name == *name) {
+                    Some(i) => i,
+                    None => {
+                        let names: Vec<String> = def.fields.iter().map(|f| f.name.clone()).collect();
+                        let error = Diagnostic::error(format!("`{strukt}` has no field `{name}`")).label(*name_span, "unknown field");
+                        self.more.borrow_mut().push(match closest(name, &names) {
+                            Some(similar) => error.help(format!("a field with a similar name exists: `{similar}`")),
+                            None => error.note(format!("`{strukt}` has {}", list(&names))),
+                        });
+                        continue;
+                    }
+                },
+                None if next < def.fields.len() => next,
+                None => {
+                    self.more.borrow_mut().push(
+                        Diagnostic::error(format!("`{strukt}` has {} but more values are given", count(def.fields.len(), "field")))
+                            .label(*at, "one too many")
+                            .secondary(def.span, format!("`{strukt}` is declared here")),
+                    );
+                    break;
+                }
+            };
+            if let Some(first) = set[index] {
+                self.more.borrow_mut().push(
+                    Diagnostic::error(format!("field `{}` is given twice", def.fields[index].name))
+                        .label(*at, "given again here")
+                        .secondary(first, "first given here"),
+                );
+                continue;
+            }
+            set[index] = Some(*at);
+            next = index + 1;
+            let field = &def.fields[index];
+            if let Some(error) = self.mismatch(&Ty::from_declared(&field.ty), value, *at) {
+                self.more.borrow_mut().push(error.secondary(field.span, format!("`{strukt}.{}` is `{}`", field.name, field.ty.name())));
+            }
+        }
+        let _ = span;
+        None
+    }
+
+    /// `Point(args)` for a struct with a constructor: the constructor's arguments, by position or
+    /// by name (`Point(x=1)`).
+    fn constructor_call(&self, strukt: &str, m: &structs::Method, args: &[LitField], span: Span) -> Option<Diagnostic> {
+        let info = self.function_info.get(&m.function)?;
+        let (params, _) = self.functions.get(&m.function)?;
+        let names: Vec<&str> = params.iter().skip(1).map(|(p, _)| p.as_str()).collect();
+        let vars: Vec<&String> = info.params.iter().skip(1).collect();
+        let mut given: Vec<bool> = vec![false; names.len()];
+        let mut next = 0;
+        for (name, value, at) in args {
+            let index = match name {
+                Some((name, name_span)) => match names.iter().position(|p| p == name) {
+                    Some(i) => i,
+                    None => {
+                        return Some(
+                            Diagnostic::error(format!("`{strukt}`'s constructor has no parameter `{name}`"))
+                                .label(*name_span, "unknown parameter")
+                                .secondary(m.span, "the constructor"),
+                        );
+                    }
+                },
+                None => next,
+            };
+            if index >= names.len() {
+                return Some(
+                    Diagnostic::error(format!("`{strukt}`'s constructor takes {} but more are given", count(names.len(), "value")))
+                        .label(*at, "one too many")
+                        .secondary(m.span, "the constructor"),
+                );
+            }
+            given[index] = true;
+            next = index + 1;
+            if let Some(expected) = self.var_type(vars[index])
+                && let Some(error) = self.mismatch(&expected.ty, value, *at)
+            {
+                self.more.borrow_mut().push(error.secondary(expected.span, expected.label));
+            }
+        }
+        if let Some(missing) = given.iter().position(|g| !g) {
+            return Some(
+                Diagnostic::error(format!("`{strukt}`'s constructor needs `{}`", names[missing]))
+                    .label(span, format!("`{}` isn't given", names[missing]))
+                    .secondary(m.span, "the constructor"),
+            );
+        }
+        None
+    }
+
+    /// A struct literal in braces alone (at `at`, written at `span`) going where `expected` is
+    /// needed: that's its struct.
+    fn anonymous(&self, expected: &Ty, at: usize, span: Span) -> Option<Diagnostic> {
+        self.resolved.borrow_mut().insert(at);
+        let (fields, _) = self.anonymous.get(&at)?;
+        match expected {
+            Ty::Struct(name) => self.literal(name, fields, false, span),
+            Ty::Unknown => {
+                self.resolved.borrow_mut().remove(&at);
+                None
+            }
+            Ty::View(name) => Some(
+                Diagnostic::error(format!("can't tell which struct this `{name}` is"))
+                    .label(span, format!("`{name}` is a trait: any struct that fits it"))
+                    .help("write the struct's name before the braces: `Circle { ... }`"),
+            ),
+            other => Some(Diagnostic::error("mismatched types").label(span, format!("expected `{}`, found a struct", other.name()))),
+        }
+    }
+
+    /// A value of type `found` (written at `span`) going where a view of `interface` is needed:
+    /// a struct that fits it (or a pointer to one), or a view of a trait with all it asks for.
+    /// `None` if it's not one of those (`mismatch` reports that).
+    fn into_view(&self, interface: &str, found: &Ty, span: Span) -> Option<Option<Diagnostic>> {
+        let problems = match found {
+            Ty::Struct(s) => self.fits_trait(s, interface),
+            Ty::Ptr(inner) => match &**inner {
+                Ty::Struct(s) => self.fits_trait(s, interface),
+                _ => return None,
+            },
+            Ty::View(other) if other == interface => Vec::new(),
+            Ty::View(other) => self.includes(other, interface),
+            _ => return None,
+        };
+        if problems.is_empty() {
+            return Some(None);
+        }
+        let t = self.defs.trait_def(interface)?;
+        let mut error = Diagnostic::error(format!("`{}` doesn't fit `{interface}`", found.name()))
+            .label(span, format!("expected something that fits `{interface}`"))
+            .secondary(t.span, format!("`{interface}` is declared here"));
+        for problem in problems {
+            error = error.note(problem);
+        }
+        Some(Some(error))
+    }
+
+    /// What struct `strukt` lacks to fit trait `interface` (nothing if it fits).
+    fn fits_trait(&self, strukt: &str, interface: &str) -> Vec<String> {
+        fit_problems(self.defs, self.types, strukt, interface)
+    }
+
+    /// What trait `have` lacks of trait `want`'s, for a view of `have` to be one of `want`.
+    fn includes(&self, have: &str, want: &str) -> Vec<String> {
+        let (Some(h), Some(w)) = (self.defs.trait_def(have), self.defs.trait_def(want)) else { return Vec::new() };
+        let mut problems = Vec::new();
+        for f in &w.fields {
+            if !h.fields.iter().any(|g| g.name == f.name && g.ty == f.ty) {
+                problems.push(format!("`{have}` doesn't list the field `{}: {}`", f.name, f.ty.name()));
+            }
+        }
+        for m in &w.methods {
+            if !h.methods.iter().any(|n| n.name == m.name && n.params.iter().map(|p| &p.1).eq(m.params.iter().map(|p| &p.1)) && n.returns == m.returns) {
+                problems.push(format!("`{have}` doesn't list the method `{}` as `{want}` does", m.name));
+            }
+        }
+        problems
+    }
+
+    /// Each struct that says it implements a trait fits it.
+    fn implementations(&self) -> Vec<Diagnostic> {
+        let mut errors = Vec::new();
+        for (strukt, interface, at) in &self.defs.impls {
+            let problems = self.fits_trait(strukt, interface);
+            if problems.is_empty() {
+                continue;
+            }
+            let mut error = Diagnostic::error(format!("`{strukt}` doesn't implement `{interface}`")).label(*at, "said here");
+            if let Some(t) = self.defs.trait_def(interface) {
+                error = error.secondary(t.span, format!("`{interface}` is declared here"));
+            }
+            for problem in problems {
+                error = error.note(problem);
+            }
+            errors.push(error);
+        }
+        errors
+    }
+
+    /// A value `print` shows: a struct goes in `{}` (or `{:?}`), without a width or decimals.
+    fn printed(&self, value: &Expr, span: Span, hole: Option<&Hole>) -> Option<Diagnostic> {
+        let ty = self.types.of(value);
+        let hole = hole?;
+        if let Some(base) = self.types.newtype_base(&ty) {
+            // its value, in any `{}` placeholder
+            return hole.percent.then(|| {
+                Diagnostic::error(format!("a `{}` is shown by `{{}}`", ty.name()))
+                    .label(span, format!("a `{}`, made from `{}`", ty.name(), base.name()))
+                    .help(format!("write `{{}}` or `{{:.2}}`, or give `%` its value: `{}({})`", base.name(), self.text(span)))
+            });
+        }
+        if !ty.is_record() || (!hole.percent && hole.width.is_none() && hole.precision.is_none()) {
+            return None;
+        }
+        Some(
+            Diagnostic::error(format!("a `{}` is shown by `{{}}`", ty.name()))
+                .label(span, "a struct")
+                .help("show it with `{}` (or `{:?}`); for one field, `{:.2}` works on that field: `p.x`"),
+        )
+    }
+
+    /// A condition, or the operand of `!`, `-` or `~` (`op`): not a struct.
+    fn truth(&self, value: &Expr, span: Span, op: Option<&Token>) -> Option<Diagnostic> {
+        let ty = self.types.of(value);
+        if !ty.is_record() {
+            return None;
+        }
+        // `-m` and `~n` on new types made from numbers (and ints)
+        if let Some(base) = self.types.newtype_base(&ty) {
+            let made = format!("`{}` is made from `{}`", ty.name(), base.name());
+            return match op {
+                Some(Token::Minus) if base.is_number() => None,
+                Some(Token::Tilde) if base.is_integer() => None,
+                Some(op @ (Token::Minus | Token::Tilde)) => {
+                    Some(Diagnostic::error(format!("`{}` doesn't work on `{}`", op.symbol(), ty.name())).label(span, made))
+                }
+                _ => Some(
+                    Diagnostic::error(format!("a `{}` isn't true or false", ty.name()))
+                        .label(span, made)
+                        .help(format!("compare it (`{} > 0`), or test its value", self.text(span))),
+                ),
+            };
+        }
+        Some(match op {
+            Some(op @ (Token::Minus | Token::Tilde)) => {
+                Diagnostic::error(format!("`{}` doesn't work on structs", op.symbol())).label(span, format!("this is `{}`", ty.name()))
+            }
+            _ => Diagnostic::error(format!("a `{}` isn't true or false", ty.name()))
+                .label(span, "a struct")
+                .help("compare it (`p == q`) or test a field (`p.x > 0`)"),
+        })
+    }
+
+    /// `left op right` where a side is a new type (Go's `type Meters float`): both sides that type,
+    /// or one a number written in the code, and an operator its base type has (`+` on numbers,
+    /// `&` on ints, comparisons on anything).
+    fn newtype_operator(&self, op: &Token, l: (&Ty, &Expr, Span, Option<Ty>), r: (&Ty, &Expr, Span, Option<Ty>)) -> Option<Diagnostic> {
+        let ((lt, left, left_span, lbase), (rt, right, right_span, rbase)) = (l, r);
+        let base = lbase.clone().or(rbase.clone()).unwrap();
+        let newtype = if lbase.is_some() { lt } else { rt };
+        let other_fits = |t: &Ty, e: &Expr| t == newtype || (is_constant(e) && base.is_number() && fits(&base, t, e));
+        if !(other_fits(lt, left) && other_fits(rt, right)) {
+            let (other, other_span) = if lt == newtype { (rt, right_span) } else { (lt, left_span) };
+            return Some(
+                Diagnostic::error(format!("can't mix `{}` and `{}`", newtype.name(), other.name()))
+                    .label(other_span, format!("this is `{}`", other.name()))
+                    .note(format!("`{}` is a type of its own, made from `{}`", newtype.name(), base.name()))
+                    .help(format!("convert one of them: `{}(x)`, or `{}(x)` for a new type's value", newtype.name(), base.name())),
+            );
+        }
+        let comparison = matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual);
+        let bits = matches!(op, Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret | Token::IntDiv);
+        let works = comparison || (base.is_number() && (!bits || base.is_integer()));
+        if works {
+            return None;
+        }
+        let span = Span::new(left_span.start.min(right_span.start), left_span.end.max(right_span.end));
+        Some(
+            Diagnostic::error(format!("`{}` doesn't work on `{}`", op.symbol(), newtype.name()))
+                .label(span, format!("`{}` is made from `{}`", newtype.name(), base.name())),
+        )
+    }
+
+    /// `left op right` where a side is a struct or trait view: only `==` and `!=`, on two of the
+    /// same type.
+    fn record_operator(&self, op: &Token, (lt, left, left_span): (&Ty, &Expr, Span), (rt, right, right_span): (&Ty, &Expr, Span)) -> Option<Diagnostic> {
+        let span = Span::new(left_span.start.min(right_span.start), left_span.end.max(right_span.end));
+        let (lbase, rbase) = (self.types.newtype_base(lt), self.types.newtype_base(rt));
+        if lbase.is_some() || rbase.is_some() {
+            return self.newtype_operator(op, (lt, left, left_span, lbase), (rt, right, right_span, rbase));
+        }
+        match op {
+            Token::EqualEqual | Token::BangEqual if lt == rt || *lt == Ty::Unknown || *rt == Ty::Unknown => None,
+            Token::EqualEqual | Token::BangEqual => Some(
+                Diagnostic::error(format!("can't compare `{}` with `{}`", lt.name(), rt.name()))
+                    .label(left_span, format!("`{}`", lt.name()))
+                    .label(right_span, format!("`{}`", rt.name())),
+            ),
+            _ => Some(
+                Diagnostic::error(format!("`{}` doesn't work on structs", op.symbol()))
+                    .label(span, "on a struct")
+                    .note("structs can be compared with `==` and `!=`, which compare each field"),
+            ),
+        }
+    }
+}
+
+/// What struct `strukt` lacks to fit trait `interface` (nothing if it fits): each field the trait
+/// lists, of the same type, and each method (unless the trait has a default one), taking and
+/// returning the same types.
+pub(crate) fn fit_problems(defs: &Defs, types: &Types, strukt: &str, interface: &str) -> Vec<String> {
+    let (Some(s), Some(t)) = (defs.strukt(strukt), defs.trait_def(interface)) else { return Vec::new() };
+    let mut problems = Vec::new();
+    for f in &t.fields {
+        match s.fields.iter().find(|g| g.name == f.name) {
+            None => problems.push(format!("`{strukt}` has no field `{}`", f.name)),
+            Some(g) if g.ty != f.ty => {
+                problems.push(format!("`{strukt}.{}` is `{}`, but `{interface}` needs `{}`", f.name, g.ty.name(), f.ty.name()))
+            }
+            _ => {}
+        }
+    }
+    for sig in &t.methods {
+        let Some(m) = defs.method(strukt, &sig.name) else {
+            if sig.default.is_none() {
+                problems.push(format!("`{strukt}` has no method `{}`", sig.name));
+            }
+            continue;
+        };
+        if !m.receiver {
+            problems.push(format!("`{strukt}::{}` doesn't take `self`", sig.name));
+            continue;
+        }
+        let params = types.param_types(&m.function).unwrap_or_default();
+        let params = params.get(1..).unwrap_or_default();
+        let wanted: Vec<Ty> = sig.params.iter().map(|(_, t)| Ty::from_declared(t)).collect();
+        let returns = types.returns(&m.function);
+        if params.len() != wanted.len() {
+            problems.push(format!(
+                "`{strukt}.{}` takes {}, but `{interface}` needs {}",
+                sig.name,
+                count(params.len(), "value"),
+                count(wanted.len(), "value")
+            ));
+        } else if let Some((have, want)) = params.iter().zip(&wanted).find(|(h, w)| !same_type(&h.resolved(), &w.resolved())) {
+            problems.push(format!("`{strukt}.{}` takes a `{}` where `{interface}` has a `{}`", sig.name, have.name(), want.name()));
+        } else if !same_type(&returns.resolved(), &Ty::from_declared(&sig.returns).resolved()) {
+            problems.push(format!(
+                "`{strukt}.{}` returns `{}`, but `{interface}` needs `{}`",
+                sig.name,
+                returns.name(),
+                sig.returns.name()
+            ));
+        }
+    }
+    problems
+}
+
+impl MethodTarget<'_> {
+    fn is_found(&self) -> bool {
+        !matches!(self, MethodTarget::Missing)
+    }
+}
+
+/// Whether types `a` and `b` are the same, as far as they're known.
+fn same_type(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Unknown, _) | (_, Ty::Unknown) => true,
+        (Ty::Ptr(x), Ty::Ptr(y)) => same_type(x, y),
+        _ => a == b,
+    }
+}
+
+/// `n` things: "1 value", "2 values".
+fn count(n: usize, what: &str) -> String {
+    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
+}
+
+/// "1 was given", "2 were given".
+fn given(n: usize) -> String {
+    if n == 1 { "1 was given".to_string() } else { format!("{n} were given") }
+}
+
+/// Names as a list: "`x`", "`x` and `y`", "`x`, `y` and `z`".
+fn list(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
 }

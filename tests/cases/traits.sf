@@ -1,0 +1,164 @@
+// Traits and interfaces: Rust's `trait` and TypeScript's `interface`, with fields and default
+// methods; structs fitting them by having what they ask for, or by saying so (`impl ... for`,
+// `implements`, `: Trait`, Python's `class C(Trait)`); views of structs (`let s: Shape = c`) that
+// call the right struct's method while running, held in variables, arrays, parameters and fields.
+trait Shape {
+    fn area(&self) -> float;
+    fn name(&self) -> string;
+    fn scale(&mut self, k: float);
+    // a default method, which uses the others
+    fn describe(&self) {
+        print("{} of area {:.2}", self.name(), self.area());
+    }
+}
+
+interface Named {
+    label: string;
+}
+
+// includes Shape's methods
+trait Solid: Shape {
+    fn volume(&self, depth: float) -> float;
+}
+
+struct Circle { r: float, label: string }
+impl Shape for Circle {
+    fn area(&self) -> float { return 3.0 * self.r * self.r; }
+    fn name(&self) -> string { return "circle"; }
+    fn scale(&mut self, k: float) { self.r *= k; }
+}
+
+class Square implements Shape, Named {
+    side: float;
+    label: string;
+    area(): float { return this.side * this.side; }
+    name(): string { return "square"; }
+    scale(k: float): void { this.side *= k; }
+    // its own `describe`, instead of the default one
+    describe(): void { print("a square of side {}", this.side); }
+}
+
+// fits Shape and Solid without saying so
+struct Cube {
+    edge: float,
+    fn area(&self) -> float { return 6.0 * self.edge * self.edge; }
+    fn name(&self) -> string { return "cube"; }
+    fn scale(&mut self, k: float) { self.edge *= k; }
+    fn volume(&self, depth: float) -> float { return self.edge * self.edge * depth; }
+}
+
+trait Counter {
+    fn next(&mut self) -> int;
+    fn total(&self, a: int, b: float, c: int, d: float, e: int, f: float) -> float;
+    fn pair(&self) -> Pair;
+}
+
+struct Pair { left: int, right: int }
+
+class Ticker(Counter) {
+    n: int;
+    fn next(&mut self) -> int { self.n += 1; return self.n; }
+    fn total(&self, a: int, b: float, c: int, d: float, e: int, f: float) -> float {
+        return self.n + a + b + c + d + e + f;
+    }
+    fn pair(&self) -> Pair { return Pair { left: self.n, right: -self.n }; }
+}
+
+struct Scene { main: Shape, count: int }
+
+fn total_area(shapes: *Shape, n: int) -> float {
+    let sum = 0.0;
+    for i in 0..n {
+        sum += shapes[i].area();
+    }
+    return sum;
+}
+
+fn grow(s: &dyn Shape, k: float) {
+    s.scale(k);
+}
+
+fn show_label(n: Named) {
+    print("label {}", n.label);
+}
+
+fn biggest(a: impl Shape, b: dyn Shape) -> string {
+    return a.area() >= b.area() ? a.name() : b.name();
+}
+
+fn main() {
+    let c = Circle { r: 1.0, label: "c" };
+    let sq = Square { side: 2.0, label: "sq" };
+    let cube = Cube { edge: 1.0 };
+
+    // a view sees the struct itself, not a copy
+    let s: Shape = c;
+    print(s.area(), s.name());
+    c.r = 2.0;
+    print(s.area());
+    s.scale(0.5);
+    print(c.r);
+    s.describe();
+    c.describe();
+    s = sq;
+    s.describe();
+    s = &cube;
+    s.describe();
+    print(s);
+
+    // views in an array
+    let shapes: *Shape = malloc(sizeof(Shape) * 3);
+    shapes[0] = c;
+    shapes[1] = &sq;
+    shapes[2] = cube;
+    print(total_area(shapes, 3));
+    for i in 0..3 {
+        grow(shapes[i], 2.0);
+    }
+    print(c.r, sq.side, cube.edge);
+    print(total_area(shapes, 3));
+    for i in 0..3 {
+        print(shapes[i]);
+    }
+
+    // fields a trait lists
+    show_label(sq);
+    let named: Named = sq;
+    named.label = "renamed";
+    print(sq.label, named.label);
+
+    // a trait including another
+    let solid: Solid = cube;
+    print(solid.volume(2.0), solid.name());
+    let as_shape: Shape = solid;
+    print(as_shape.area());
+
+    // parameters of a trait's type
+    print(biggest(c, sq), biggest(cube, &c));
+
+    // views compared: the same struct?
+    let s2: Shape = c;
+    let s3: Shape = &c;
+    print(s2 == s3, s2 == shapes[1], s2 != shapes[0]);
+    let other = Circle { r: 2.0, label: "c" };
+    let s4: Shape = other;
+    print(s2 == s4, s2 != s4);
+
+    // views as fields
+    let scene = Scene { main: sq, count: 1 };
+    print(scene);
+    scene.main.scale(0.5);
+    print(sq.side, scene.main.area());
+    let empty: Shape;
+    print(empty);
+
+    // several arguments of both kinds, and a struct returned, through a trait
+    let t = Ticker { n: 10 };
+    let counter: Counter = t;
+    let first = counter.next();
+    let second = counter.next();
+    print(first, second, t.n);
+    print(counter.total(1, 0.5, 2, 0.25, 3, 0.125));
+    let p = counter.pair();
+    print(p, counter.pair().right);
+}

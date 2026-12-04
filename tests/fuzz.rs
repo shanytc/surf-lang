@@ -15,6 +15,10 @@
 //!   `.step_by()`, Python `range()`/`reversed()`, `while`, Go `for cond`, `loop`, `do ... while`;
 //!   `break`/`continue`, sometimes to an outer labelled loop (`'L3:` or `L3:`; `goto` in C)
 //! - block-local `let`s, some hiding an outer variable of the same name
+//! - sometimes a struct `Pair`, declared in C's, Rust's or TypeScript's style or as a `class`:
+//!   two of them in `main`, made in every style, with fields read and written (also through a
+//!   pointer), copied, compared, printed, passed to and returned from functions and changed by a
+//!   method; C gets the same struct and functions taking pointers for the methods
 //!
 //! Helpers have no side effects, so C's unspecified argument order and its short-circuiting
 //! `&&`/`||` can't change the output. Expressions are fully parenthesised (precedence is
@@ -142,6 +146,8 @@ struct Opts {
     calls: bool,
     division: bool,
     array: bool,
+    /// the structs `s` and `t` (in `main`) and their functions
+    pair: bool,
 }
 
 #[derive(Clone)]
@@ -193,17 +199,22 @@ struct Generator {
     ids: usize,
     /// functions the code being generated may call
     callable: Vec<Func>,
+    /// the program has the struct `Pair` (see `pair_struct`)
+    pair: bool,
     sulfur: String,
     c: String,
 }
 
 impl Generator {
     fn new(seed: u64) -> Self {
-        Generator { rng: Rng(seed), ids: 0, callable: Vec::new(), sulfur: String::new(), c: String::new() }
+        Generator { rng: Rng(seed), ids: 0, callable: Vec::new(), pair: false, sulfur: String::new(), c: String::new() }
     }
 
     fn program(mut self) -> Program {
         self.c.push_str(C_PRELUDE);
+        if self.rng.chance(50) {
+            self.pair_struct();
+        }
 
         // leaf helpers call nothing; mid helpers call only leaves: call depth stays bounded
         let mut leaves = Vec::new();
@@ -225,11 +236,116 @@ impl Generator {
         Program { sulfur: self.sulfur, c: self.c }
     }
 
+    /// The struct `Pair { a, b }`, declared in one of Sulfur's styles, with functions making one,
+    /// taking a copy, and methods reading and changing one (in C, functions taking a pointer).
+    fn pair_struct(&mut self) {
+        self.pair = true;
+        let declaration = *self.rng.pick(&[
+            "struct Pair { a: int, b: int }",
+            "struct Pair { int a; int b; };",
+            "type Pair = { a: int; b: int };",
+            "class Pair { a: int; b: int; }",
+            "typedef struct { int a, b; } Pair;",
+            "struct Pair { i32 a, b; }",
+        ]);
+        let made = *self.rng.pick(&["Pair { a: x, b: y }", "Pair(x, y)", "{x, y}", "{ a: x, b: y }", "Pair(b=y, a=x)", "(Pair){ .a = x, .b = y }"]);
+        let receiver = *self.rng.pick(&["&self", "self", "&mut self"]);
+        let _ = writeln!(
+            self.sulfur,
+            "{declaration}
+
+fn make(x: int, y: int) -> Pair {{
+    return {made};
+}}
+
+fn mix(p: Pair, k: int) -> int {{
+    p.a += k;
+    p.b = p.b * 2;
+    return p.a - p.b;
+}}
+
+impl Pair {{
+    fn total({receiver}) -> int {{
+        return self.a + self.b;
+    }}
+    fn bump(&mut self, k: int) {{
+        self.a += k;
+        self.b -= k;
+    }}
+}}
+"
+        );
+        self.c.push_str(
+            "typedef struct { int a, b; } Pair;
+
+Pair make(int x, int y) {
+    Pair p = {x, y};
+    return p;
+}
+
+int mix(Pair p, int k) {
+    p.a += k;
+    p.b = p.b * 2;
+    return p.a - p.b;
+}
+
+int total(Pair *self) {
+    return self->a + self->b;
+}
+
+void bump(Pair *self, int k) {
+    self->a += k;
+    self->b -= k;
+}
+
+",
+        );
+    }
+
+    /// A `Pair` statement in `main` (see `pair_struct`).
+    fn pair_statement(&mut self, reads: &[String], out: &mut Body, indent: usize, opts: Opts) {
+        let (x, y) = (*self.rng.pick(&["s", "t"]), *self.rng.pick(&["s", "t"]));
+        let (field, other) = (*self.rng.pick(&["a", "b"]), *self.rng.pick(&["a", "b"]));
+        let e = self.expr(reads, 2, opts);
+        let f = self.expr(reads, 2, opts);
+        let (sf, c) = match self.rng.below(11) {
+            0 => (format!("{x}.{field} = {};", e.sf), format!("{x}.{field} = {};", e.c)),
+            1 => {
+                let op = *self.rng.pick(&["+=", "-=", "^=", "*="]);
+                (format!("{x}.{field} {op} {};", e.sf), format!("{x}.{field} {op} {};", e.c))
+            }
+            2 => (format!("{x} = {y};"), format!("{x} = {y};")),
+            3 => (format!("{x} = make({}, {});", e.sf, f.sf), format!("{x} = make({}, {});", e.c, f.c)),
+            4 => (format!("{x}.bump({});", e.sf), format!("bump(&{x}, {});", e.c)),
+            5 => (format!("print({x});"), format!("printf(\"Pair {{ a: %d, b: %d }}\\n\", {x}.a, {x}.b);")),
+            6 => (
+                format!("print(\"{{}} and {{:?}}\", {x}, {y});"),
+                format!("printf(\"Pair {{ a: %d, b: %d }} and Pair {{ a: %d, b: %d }}\\n\", {x}.a, {x}.b, {y}.a, {y}.b);"),
+            ),
+            7 => (
+                format!("print(\"%d %d\\n\", {x} == {y}, {x} != {y});"),
+                format!("printf(\"%d %d\\n\", {x}.a == {y}.a && {x}.b == {y}.b, !({x}.a == {y}.a && {x}.b == {y}.b));"),
+            ),
+            8 => (format!("{x}.{field}++;"), format!("{x}.{field}++;")),
+            9 => (format!("(&{x})->{other} = {};", e.sf), format!("(&{x})->{other} = {};", e.c)),
+            _ => {
+                let sf = match self.rng.below(4) {
+                    0 => format!("{x} = Pair {{ a: {}, b: {} }};", e.sf, f.sf),
+                    1 => format!("{x} = Pair({}, {});", e.sf, f.sf),
+                    2 => format!("{x} = {{ b: {}, a: {} }};", f.sf, e.sf),
+                    _ => format!("{x} = (Pair){{ {}, {} }};", e.sf, f.sf),
+                };
+                (sf, format!("{x} = (Pair){{ {}, {} }};", e.c, f.c))
+            }
+        };
+        out.line(indent, &sf, &c);
+    }
+
     /// A pure helper with locals, loops and early returns.
     fn helper(&mut self, name: String, may_call: bool) -> Func {
         let arity = 1 + self.rng.below(3) as usize;
         let params: Vec<String> = (0..arity).map(|i| format!("p{i}")).collect();
-        let opts = Opts { calls: may_call, division: true, array: false };
+        let opts = Opts { calls: may_call, division: true, array: false, pair: false };
 
         // locals start from the params only (C forbids using a later local in an initialiser)
         let mut decls = Vec::new();
@@ -259,7 +375,7 @@ impl Generator {
 
     /// `name(n, a)` recurses n times (callers mask n to 0..=7).
     fn recursive_helper(&mut self, name: String) -> Func {
-        let opts = Opts { calls: false, division: true, array: false };
+        let opts = Opts { calls: false, division: true, array: false, pair: false };
         let base = self.expr(&["a".to_string()], 2, opts);
         let step = self.expr(&["n".to_string(), "a".to_string()], 2, opts);
         let combine = self.expr(&["n".to_string(), "a".to_string(), "t".to_string()], 2, opts);
@@ -290,13 +406,26 @@ impl Generator {
         }
 
         let array = self.rng.chance(60);
-        let opts = Opts { calls: true, division: true, array };
+        let opts = Opts { calls: true, division: true, array, pair: self.pair };
         let mut scope = Scope::new(vars, false, opts);
         let mut body = Body::default();
         if array {
             for i in 0..ARRAY_LEN {
                 let s = format!("arr[{i}] = {};", self.literal());
                 body.line(1, &s, &s);
+            }
+        }
+        if self.pair {
+            for name in ["s", "t"] {
+                let (a, b) = (self.literal(), self.literal());
+                let sf = match self.rng.below(5) {
+                    0 => format!("let {name} = Pair {{ a: {a}, b: {b} }};"),
+                    1 => format!("Pair {name} = {{{a}, {b}}};"),
+                    2 => format!("let {name}: Pair = {{ a: {a}, b: {b} }};"),
+                    3 => format!("let {name} = Pair({a}, {b});"),
+                    _ => format!("auto {name} = make({a}, {b});"),
+                };
+                body.line(1, &sf, &format!("Pair {name} = {{{a}, {b}}};"));
             }
         }
         let count = 4 + self.rng.below(8);
@@ -459,7 +588,7 @@ impl Generator {
             36..=43 if opts.array => {
                 // the value is computed first and held in EDX while the address is computed,
                 // so the index must not divide or call (known bug: tests/cases/xfail_store_index_call)
-                let index_opts = Opts { calls: false, division: false, array: true };
+                let index_opts = Opts { calls: false, division: false, array: true, pair: false };
                 let index = self.expr(&reads, 2, index_opts).map(|e| format!("({e} & {})", ARRAY_LEN - 1));
                 let value = self.expr(&reads, 3, opts);
                 let s = if self.rng.chance(50) {
@@ -482,6 +611,7 @@ impl Generator {
                 out.line(indent, "}", "}");
             }
             79..=88 if depth > 0 => self.loop_statement(scope, out, indent, depth),
+            89..=95 if opts.pair && !scope.helper => self.pair_statement(&reads, out, indent, opts),
             89..=99 if scope.helper => {
                 // early return, possibly from inside a loop
                 let cond = self.expr(&reads, 2, opts);
@@ -533,7 +663,7 @@ impl Generator {
             None => String::new(),
         };
         let reads = scope.readable();
-        let opts = Opts { calls: false, division: false, array: false };
+        let opts = Opts { calls: false, division: false, array: false, pair: false };
 
         let form = self.rng.below(12);
         if form < 8 {
@@ -643,7 +773,7 @@ impl Generator {
     /// `if (cond) { break; }` or `continue`, for the innermost loop or a labelled outer one.
     fn break_or_continue(&mut self, scope: &mut Scope, out: &mut Body, indent: usize) {
         let reads = scope.readable();
-        let cond = self.expr(&reads, 2, Opts { calls: false, division: false, array: false });
+        let cond = self.expr(&reads, 2, Opts { calls: false, division: false, array: false, pair: false });
         let labelled: Vec<usize> = (0..scope.loops.len()).filter(|&i| scope.loops[i].label.is_some()).collect();
         let innermost = scope.loops.len() - 1;
         let target = if !labelled.is_empty() && self.rng.chance(60) { *self.rng.pick(&labelled) } else { innermost };
@@ -774,6 +904,18 @@ impl Generator {
             let index = self.expr(vars, depth.min(1), opts).map(|e| format!("({e} & {})", ARRAY_LEN - 1));
             return if self.rng.chance(50) { index.map(|i| format!("arr[{i}]")) } else { index.map(|i| format!("*(arr + {i})")) };
         }
+        if opts.pair && (15..25).contains(&roll) {
+            let (x, field) = (*self.rng.pick(&["s", "t"]), *self.rng.pick(&["a", "b"]));
+            return match self.rng.below(4) {
+                0 => Code { sf: format!("{x}.total()"), c: format!("total(&{x})") },
+                1 if depth > 0 => self.expr(vars, depth - 1, opts).map(|e| format!("mix({x}, {e})")),
+                2 if depth > 0 => {
+                    let e = self.expr(vars, depth - 1, opts);
+                    Code { sf: format!("make({}, 3).{field}", e.sf), c: format!("make({}, 3).{field}", e.c) }
+                }
+                _ => Code::same(&format!("{x}.{field}")),
+            };
+        }
         if !vars.is_empty() && roll < 70 {
             Code::same(&self.rng.pick(vars).clone())
         } else if roll < 74 {
@@ -791,7 +933,7 @@ impl Generator {
             return Code::same(&self.rng.range(0, 50).to_string());
         }
         if self.rng.chance(10) {
-            return self.chain(&[], depth, Opts { calls: false, division: false, array: false });
+            return self.chain(&[], depth, Opts { calls: false, division: false, array: false, pair: false });
         }
         let op = *self.rng.pick(&["+", "-", "*", "div", "~/", "%", "&", "|", "^", "<<", ">>", "&&", "||", "and", "or", "<", "<=", "==", "!="]);
         let l = self.const_expr(depth - 1);

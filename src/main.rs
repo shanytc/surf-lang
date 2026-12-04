@@ -365,7 +365,8 @@ fn compile(source: &str, file: &str, backend: Backend, target: Target, format: F
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        IR::translate_for(&ir, &parser.functions, backend, target, format)
+        let (ir, functions) = sulfur_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size());
+        IR::translate_for(&ir, &functions, backend, target, format)
     }));
     std::panic::set_hook(previous_hook);
     let (asm, libs) = result.map_err(|payload| {

@@ -39,6 +39,28 @@ pub enum Expr {
         expr: Box<Expr>,
         ty: Type,
     },
+    /// `p.x`, `p->x` (C), `pp.x` (through a pointer, as Rust and Go do)
+    Field {
+        base: Box<Expr>,
+        field: String,
+    },
+    /// `p.area(args)`: a struct's method, or a trait's (found while the program runs)
+    Method {
+        receiver: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+    },
+    /// A struct made from its fields: `Point { x: 1 }` (Rust), `Point(1, 2)` or `Point(x=1)`
+    /// (Python), `{1, 2}` or `{ .x = 1 }` (C), `{ x: 1 }` (TypeScript). `name` is `None` for the
+    /// braces alone, whose struct comes from where the value goes; each field is named or by
+    /// position. `call` is the `Point(...)` form, which runs the struct's constructor if it has one.
+    /// `at` is where it starts in the source.
+    StructLit {
+        name: Option<String>,
+        fields: Vec<(Option<String>, Expr)>,
+        call: bool,
+        at: usize,
+    },
     /// `cond ? then : otherwise` (C)
     Ternary {
         cond: Box<Expr>,
@@ -53,7 +75,7 @@ pub enum Expr {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum PrintArg {
     Literal(Literal),
     Variable(String),
@@ -82,6 +104,13 @@ pub enum Type {
     Infer,
     /// `auto x = ...` (C++): the type of the initial value, fixed from then on
     Auto,
+    /// a struct, by name
+    Struct(String),
+    /// a view of any struct that fits this trait (as Rust's `&dyn Shape`): where the struct is,
+    /// and which struct it is
+    Trait(String),
+    /// `n` values of a type, one after another (made by `lower`: a struct's bytes on the stack)
+    Array(Box<Type>, usize),
 }
 
 impl Type {
@@ -99,6 +128,8 @@ impl Type {
             Type::Pointer(inner) => format!("*{}", inner.name()),
             Type::Infer => "_".to_string(),
             Type::Auto => "auto".to_string(),
+            Type::Struct(name) | Type::Trait(name) => name.clone(),
+            Type::Array(inner, n) => format!("[{}; {n}]", inner.name()),
         }
     }
 

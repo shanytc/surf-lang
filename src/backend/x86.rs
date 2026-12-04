@@ -15,7 +15,7 @@ use crate::backend::dialect::Dialect;
 use crate::frontend::runtime;
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
-use crate::shared::{size_of_type, VAR_NAME_EXTENSION};
+use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{BTreeSet, HashMap};
 
 /// The FPU control word Sulfur programs run with: round to nearest, 53-bit (double) precision,
@@ -76,9 +76,14 @@ impl Frame {
 
         // every `let` anywhere in the body gets its own slot below the saved ebx
         let mut size: u32 = 4;
-        for (name, kind) in common::locals(body) {
+        for (name, kind, area) in common::locals(body) {
             let float = kind == VarKind::Float || types.var(&name).resolved() == Ty::Float;
-            size += if float { 8 } else { 4 };
+            // an area (a struct's bytes) takes whole 4-byte slots
+            size += match area {
+                Some(bytes) => (bytes.max(1) as u32).div_ceil(4) * 4,
+                None if float => 8,
+                None => 4,
+            };
             slots.insert(name, Slot { offset: -(size as i32), kind });
         }
 
@@ -831,7 +836,8 @@ impl CodeGen<'_> {
 
             // (re)initialise locals every time the `let` executes
             IRNode::VarDecl(locals) => {
-                for local in locals {
+                // (an area, a struct's bytes, is set by the code `lower` makes)
+                for local in locals.iter().filter(|l| !matches!(l.ty, Type::Array(..))) {
                     let slot = frame.slot(&local.name);
                     let ty = self.var_ty(&local.name, frame);
                     // a number for a float variable becomes a float
@@ -878,6 +884,9 @@ impl CodeGen<'_> {
                     self.emit(&format!("mov {}, eax", d.dword(&at)));
                 }
             }
+
+            // (`lower` makes these calls)
+            IRNode::Eval(e) => self.expr(e, frame),
 
             IRNode::Print { args } => self.print(args, frame),
 
@@ -1113,7 +1122,7 @@ impl CodeGen<'_> {
             },
             // cdecl: push args right-to-left, caller cleans up; the result is in eax
             Expr::Call { name, args } => self.call(name, args, frame),
-            Expr::Sizeof(t) => self.emit(&format!("mov eax, {}", size_of_type(t))),
+            Expr::Sizeof(t) => self.emit(&format!("mov eax, {}", common::type_size(t, 4))),
             _ => panic!("Unsupported expression type for x86 generation: {:?}", expr),
         }
     }
@@ -1143,8 +1152,15 @@ impl CodeGen<'_> {
                 self.emit("sub ebx, eax");
                 self.emit("mov eax, ebx");
                 if lt.is_ptr() && rt.is_ptr() && element_size(&lt) > 1 {
-                    // pointer - pointer: the number of elements between them
-                    self.emit(&format!("sar eax, {}", element_size(&lt).trailing_zeros()));
+                    // pointer - pointer: the number of elements between them (an exact multiple
+                    // of the size: shift, then multiply by the inverse of the odd part)
+                    let (shift, inverse) = common::exact_division(element_size(&lt));
+                    if shift > 0 {
+                        self.emit(&format!("sar eax, {shift}"));
+                    }
+                    if inverse != 1 {
+                        self.emit(&format!("imul eax, eax, {}", inverse as u32 as i32));
+                    }
                 }
             }
             Token::Star => self.emit("imul eax, ebx"),
@@ -1200,6 +1216,7 @@ impl CodeGen<'_> {
 /// characters, `f32`s and (32-bit) pointers, 1 for bytes (and a string's).
 fn element_size(t: &Ty) -> i64 {
     match t.pointee() {
+        p @ Ty::Array(..) => common::ty_size(&p, 4),
         Ty::Float => 8,
         p if p.is_byte() => 1,
         _ => 4,
