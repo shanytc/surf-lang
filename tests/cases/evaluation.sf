@@ -99,4 +99,15 @@ fn main() {
     if area - high * high > -100 && low - area <= -27 {
         print(below, " ", low - high, " ", area - high * high);
     }
+
+    // a C function's int, which can be negative (after a call made as a statement, above)
+    if strcmp("apple", "banana") < 0 {
+        print("apple first");
+    }
+    print(strcmp("b", "a") > 0, " ", strcmp("same", "same") == 0);
+    // at the end of the input (the tests give none; by hand, press Ctrl+Z, Enter) getchar() is -1,
+    // in only the low 32 bits of the register
+    if getchar() < 0 {
+        print("no more input");
+    }
 }

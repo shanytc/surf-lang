@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 
 int g = 10;
 static int bump(void) { g += 5; return 1; }
@@ -55,5 +56,9 @@ int main(void) {
     int below = (low - high) * 2 < -5;
     int area = low * high;
     if (area - high * high > -100 && low - area <= -27) printf("%d %d %d\n", below, low - high, area - high * high);
+
+    if (strcmp("apple", "banana") < 0) printf("apple first\n");
+    printf("%d %d\n", strcmp("b", "a") > 0, strcmp("same", "same") == 0);
+    if (getchar() < 0) printf("no more input\n");
     return 0;
 }

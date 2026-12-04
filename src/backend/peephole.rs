@@ -8,6 +8,8 @@
 //!   `eax` and `ebx` on 32-bit targets)
 //! - a store of rax to a variable followed by a load of it back into rax: just the store
 //! - `mov rax, rax`: nothing
+//! - `mov rcx, 300`: `mov ecx, 300` (shorter, the same for a number from 0 up); `mov rcx, 0`:
+//!   `xor ecx, ecx` when the flags aren't read
 //! - `lea rax, [rbp-64]` then `add rax, 28`: `lea rax, [rbp-36]` (unless the flags are read next)
 //! - `lea rax, [rbp-36]` then a load through rax into rax: the load from `[rbp-36]`
 //! - code after a `jmp` or `ret`, up to the next label: never runs, so left out
@@ -130,6 +132,16 @@ fn pairs(lines: Vec<String>) -> Vec<String> {
                 && flags_dead(&lines, i + 1)
             {
                 out.push(format!("    xor {low}, {low}"));
+                i += 1;
+                continue;
+            }
+            // mov R64, n for a number from 0 up: mov R32, n (two bytes shorter in MASM's and FASM's
+            // hands; writing the low half clears the upper one)
+            if m == "mov" && o.len() == 2 && o[0].starts_with('r')
+                && o[1].parse::<i64>().is_ok_and(|n| (0..=i64::from(i32::MAX)).contains(&n))
+                && let Some(low) = low_half(o[0])
+            {
+                out.push(format!("    mov {low}, {}", o[1]));
                 i += 1;
                 continue;
             }
@@ -360,6 +372,20 @@ mod tests {
             vec!["    lea rax, [rbp-8]", "    add rax, 8", "    jz a"],
             vec!["    lea rax, [rbp+rcx*4]", "    add rax, 8", "    push rax"],
             vec!["    lea rax, [rbp-8]", "    mov rcx, qword [rax]"],
+        ] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn short_numbers() {
+        assert_eq!(clean(&["    mov rcx, 300", "    mov r8, 2147483647", "    call f"]), vec!["    mov ecx, 300", "    mov r8d, 2147483647", "    call f"]);
+        // negative, too big, a 32-bit register already, memory: kept
+        for kept in [
+            vec!["    mov rcx, -1", "    call f"],
+            vec!["    mov rcx, 2147483648", "    call f"],
+            vec!["    mov ecx, 5", "    call f"],
+            vec!["    mov qword [rbp-8], 5", "    call f"],
         ] {
             assert_eq!(clean(&kept), kept);
         }

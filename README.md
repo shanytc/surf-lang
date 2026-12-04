@@ -1545,8 +1545,8 @@ and linker, and compare what each prints with C.
 | Level | What it does |
 |---|---|
 | `-O0` | nothing: each operation becomes the same few instructions every time and every variable lives in memory, the easiest assembly to follow |
-| `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers, and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
-| `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; and each function's most used variables live in registers (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
+| `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers (on 64-bit Windows a function's frame keeps the 32 bytes each call needs, rather than every call making room for them), and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
+| `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; and each function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
 
 A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
 `-O2` (9), on 64-bit Windows:
@@ -1566,13 +1566,16 @@ fn sum(n: int) -> int {          label_3:
 > sulfur-lang prog.sf --emit asm -O0      # the plain translation, to compare
 ```
 
-Snake's executables at each level (bytes):
+Snake's executables at each level (bytes), and its C version built by gcc with `-O2 -s`
+(11,776 bytes) for comparison:
 
 | Target | Backend | `-O0` | `-O2` |
 |---|---|---|---|
-| `windows-x64` | `masm` | 20,480 | 14,848 |
-| `windows-x64` | `fasm` | 19,456 | 13,824 |
+| `windows-x64` | `masm` | 20,480 | 12,800 |
+| `windows-x64` | `nasm` | 19,968 | 12,800 |
+| `windows-x64` | `fasm` | 19,456 | 11,776 |
 | `windows-x86` | `masm` | 15,360 | 10,752 |
+| `windows-x86` | `nasm` | 15,360 | 10,752 |
 | `windows-x86` | `fasm` | 14,848 | 10,240 |
 
 And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested

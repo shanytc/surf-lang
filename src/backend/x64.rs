@@ -117,6 +117,9 @@ struct Frame {
     saves: Vec<(&'static str, Slot)>,
     /// parameters passed on the stack that live in registers: (register, where it's passed)
     loads: Vec<(&'static str, String)>,
+    /// whether the frame can end with a callee's 32-byte shadow space (Windows, `-O1`); it does if
+    /// a call uses it
+    shadow: bool,
 }
 
 impl Frame {
@@ -131,6 +134,13 @@ impl Frame {
         // `-O2`: the most used ints, characters and pointers live in callee-saved registers
         let chosen = if opt >= Opt::O2 { Self::registers(func_name, params, body, os, types) } else { HashMap::new() };
         let mut size: u32 = 0;
+        // the registers' values for the caller, kept at the top of the frame while the function
+        // runs (pushed there on entry)
+        let mut saves = Vec::new();
+        for register in Self::free_registers(os).iter().filter(|r| chosen.values().any(|c| c == *r)) {
+            size += 8;
+            saves.push((*register, Slot::local(-(size as i32), VarKind::Int)));
+        }
         let (mut ints, mut floats, mut on_stack) = (0, 0, 0);
         for (i, (param, declared)) in params.iter().enumerate() {
             let name = format!("{func_name}_{param}{VAR_NAME_EXTENSION}");
@@ -181,13 +191,10 @@ impl Frame {
             size += area.map_or(8, |bytes| (bytes.max(1) as u32).div_ceil(8) * 8);
             slots.insert(name, Slot::local(-(size as i32), kind));
         }
-        // the registers' values for the caller, kept while the function runs
-        let mut saves = Vec::new();
-        for register in Self::free_registers(os).iter().filter(|r| chosen.values().any(|c| c == *r)) {
-            size += 8;
-            saves.push((*register, Slot::local(-(size as i32), VarKind::Int)));
-        }
-        Frame { slots, size: size.div_ceil(16) * 16, spills, stack_singles, saves, loads }
+        // `-O1`, Windows: the frame may end with the 32 bytes a callee may use (its shadow space), so
+        // a call made with nothing pushed needs no room made for it (see `CodeGen::function`)
+        let shadow = opt >= Opt::O1 && os == Os::Windows;
+        Frame { slots, size: size.div_ceil(16) * 16, spills, stack_singles, saves, loads, shadow }
     }
 
     /// The callee-saved registers variables can live in: Microsoft x64's rbx, rsi, rdi and r12-r15,
@@ -236,6 +243,9 @@ pub fn generate(
 ) -> (String, Vec<String>) {
     let mut cg = CodeGen {
         opt,
+        shadow: false,
+        shadow_used: false,
+        unused: false,
         d: dialect,
         functions,
         types,
@@ -301,6 +311,12 @@ enum ArgClass {
 struct CodeGen<'a> {
     /// how much to optimize
     opt: Opt,
+    /// whether this function's frame can end with a callee's shadow space (`Frame::shadow`)
+    shadow: bool,
+    /// whether a call has used it (then the frame has it: 32 bytes more)
+    shadow_used: bool,
+    /// whether the result of the call being made isn't used (a call as a statement)
+    unused: bool,
     d: Dialect,
     functions: &'a Functions,
     types: &'a Types,
@@ -525,13 +541,16 @@ impl CodeGen<'_> {
         let frame = Frame::new(name, params, body, self.d.target.os, self.types, &self.globals, self.opt);
         self.returns = return_type.clone();
         self.returns_ty = self.types.returns(name).resolved();
-        if frame.size > 0 {
-            self.emit(&format!("sub rsp, {}", frame.size));
+        self.shadow = frame.shadow;
+        self.shadow_used = false;
+        // the caller's values of the registers variables live in, pushed into their slots
+        for (register, _) in &frame.saves {
+            self.emit(&format!("push {register}"));
         }
-        for (register, slot) in &frame.saves {
-            let mem = self.qword(&slot.at());
-            self.emit(&format!("mov {mem}, {register}"));
-        }
+        // the rest of the frame is made below, once the body shows whether a call uses its shadow
+        // space there (a function whose calls are all made with values pushed doesn't need it: its
+        // frames, on the stack once per level of a recursion, stay small)
+        let frame_room_at = self.out.len();
         for spill in &frame.spills {
             let at = spill.slot.at();
             match spill.ty {
@@ -580,6 +599,11 @@ impl CodeGen<'_> {
             self.stmt(stmt, &frame, &tail);
         }
 
+        let rest = frame.size + if self.shadow_used { 32 } else { 0 } - 8 * frame.saves.len() as u32;
+        if rest > 0 {
+            self.out.insert_str(frame_room_at, &format!("    sub rsp, {rest}\n"));
+        }
+
         // drop a final `jmp tail`: the epilogue follows immediately
         let needle = format!("    jmp {tail}\n");
         if self.out.ends_with(&needle) {
@@ -599,11 +623,15 @@ impl CodeGen<'_> {
             self.out.push_str(&self.d.function_end(&symbol));
             return;
         }
-        for (register, slot) in &frame.saves {
-            let mem = self.qword(&slot.at());
-            self.emit(&format!("mov {register}, {mem}"));
+        if frame.saves.is_empty() {
+            self.emit("mov rsp, rbp");
+        } else {
+            // back to the saved registers, popped in reverse
+            self.emit(&format!("lea rsp, [rbp-{}]", 8 * frame.saves.len()));
+            for (register, _) in frame.saves.iter().rev() {
+                self.emit(&format!("pop {register}"));
+            }
         }
-        self.emit("mov rsp, rbp");
         self.emit("pop rbp");
         self.emit("ret");
         self.out.push_str(&self.d.function_end(&symbol));
@@ -1189,6 +1217,10 @@ impl CodeGen<'_> {
             }
 
             // (`lower` makes these calls)
+            IRNode::Eval(Expr::Call { name, args }) => {
+                self.unused = true;
+                self.call(name, args, frame);
+            }
             IRNode::Eval(e) => self.expr(e, frame),
 
             IRNode::Print { args, newline } => self.print(args, *newline, frame),
@@ -1232,7 +1264,10 @@ impl CodeGen<'_> {
                 }
             }
 
-            IRNode::Call { name, args } => self.call(name, args, frame),
+            IRNode::Call { name, args } => {
+                self.unused = true;
+                self.call(name, args, frame);
+            }
 
             IRNode::Return(value) => {
                 match value {
@@ -1354,6 +1389,8 @@ impl CodeGen<'_> {
     /// xmm0. Each argument goes as the callee takes it: as a Sulfur function's parameter is typed,
     /// as a C math function's prototype says (an int becomes a double), else by its own type.
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
+        // (taken before the arguments, whose calls are used)
+        let unused = std::mem::take(&mut self.unused);
         // a function the runtime stands in for (see runtime::replacement), or a built-in that
         // depends on its arguments' type (abs, min, max)
         let user = self.functions.contains_key(name) && !runtime::is_runtime(name);
@@ -1420,9 +1457,10 @@ impl CodeGen<'_> {
             self.emit_call(&target, &classes, !sulfur);
         }
 
-        // C functions returning int leave the upper half of rax undefined
+        // C functions returning int leave the upper half of rax undefined (`-O1`: unless the result
+        // isn't used)
         let result = self.types.returns(name).resolved();
-        if !sulfur && !result.is_ptr() && !result.is_float() {
+        if !sulfur && !result.is_ptr() && !result.is_float() && !(unused && self.opt >= Opt::O1) {
             self.sign_extend();
         }
     }
@@ -1430,8 +1468,11 @@ impl CodeGen<'_> {
     /// Emit a call whose arguments (ints) are in their registers already.
     fn emit_register_call(&mut self, symbol: &str, variadic: bool) {
         let windows = self.d.target.os == Os::Windows;
-        // Windows: the 32-byte shadow space; rsp 16-byte aligned
-        let mut area = if windows { 4 } else { 0 };
+        // Windows: the 32-byte shadow space (the frame's own, if nothing is pushed); rsp 16-byte
+        // aligned
+        let frame_shadow = windows && self.shadow && self.depth == 0;
+        self.shadow_used |= frame_shadow;
+        let mut area = if windows && !frame_shadow { 4 } else { 0 };
         if (self.depth + area) % 2 == 1 {
             area += 1;
         }
@@ -1488,6 +1529,30 @@ impl CodeGen<'_> {
                     _ => stack_args.push(i),
                 }
             }
+        }
+
+        // `-O1`, nothing pushed but the arguments, all going in registers: each popped into its
+        // register (argument 0 is on top), which leaves rsp where the frame ends: aligned, with the
+        // frame's shadow space for the callee on Windows
+        if self.opt >= Opt::O1 && self.depth == n && stack_args.is_empty() && (self.shadow || !windows) {
+            self.shadow_used |= windows;
+            for i in 0..n {
+                let targets: Vec<&(usize, String, bool)> = registers.iter().filter(|r| r.0 == i).collect();
+                match targets[..] {
+                    [(_, reg, false)] => self.pop(reg),
+                    _ => {
+                        self.pop("rax");
+                        for (_, reg, float) in targets {
+                            self.emit(&format!("{} {reg}, rax", if *float { "movq" } else { "mov" }));
+                        }
+                    }
+                }
+            }
+            if variadic && !windows {
+                self.emit(&format!("mov eax, {vector_regs}"));
+            }
+            self.emit(&format!("call {symbol}"));
+            return;
         }
 
         // outgoing area (Windows: 32-byte shadow space first), keeping rsp 16-byte aligned
