@@ -9,6 +9,18 @@ pub enum Literal {
     Char(u32),
 }
 
+/// Whether a struct literal is made by `new`, and so maybe on the heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heap {
+    /// not by `new`: a value
+    No,
+    /// `new Point(...)`: on the heap (as a pointer to it) where a pointer is needed
+    /// (`Point *p = new Point(1, 2)`, a `*Point` parameter), else a value (TypeScript, Java)
+    IfPointer,
+    /// C++'s `auto p = new Point(...)`: on the heap
+    Yes,
+}
+
 #[derive(Debug, Clone)]
 pub enum Expr {
     Literal(Literal),           //  5 or 3.14 or "abc"
@@ -54,12 +66,13 @@ pub enum Expr {
     /// (Python), `{1, 2}` or `{ .x = 1 }` (C), `{ x: 1 }` (TypeScript). `name` is `None` for the
     /// braces alone, whose struct comes from where the value goes; each field is named or by
     /// position. `call` is the `Point(...)` form, which runs the struct's constructor if it has one.
-    /// `at` is where it starts in the source.
+    /// `at` is where it starts in the source. `heap` says whether `new` made it.
     StructLit {
         name: Option<String>,
         fields: Vec<(Option<String>, Expr)>,
         call: bool,
         at: usize,
+        heap: Heap,
     },
     /// An array of `len` values: `[1, 2, 3]` (Python, Rust, JS), `[0; 10]` (Rust: `repeat`s
     /// the one value), `[5]int{1, 2}` (Go: `elem` is written; the values left out are 0). `at`

@@ -1,0 +1,56 @@
+error: `Child` already has a field `shared`, from `Base`
+  --> inheritance.sf:11:5
+   |
+ 4 |     protected shared: int;
+   |               ------ declared in `Base` here
+...
+11 |     shared: int;
+   |     ^^^^^^ declared again here
+
+error: the field `secret` of `Base` is private
+  --> inheritance.sf:12:31
+   |
+ 3 |     private secret: int;
+   |             ------ declared `private` here
+...
+12 |     peek(): int { return this.secret + this.shared; }
+   |                               ^^^^^^ private to `Base`
+   |
+   = help: only `Base`'s methods can use it; to use it anywhere, make it `public`
+
+error: `Twice` is made from two classes
+  --> inheritance.sf:15:35
+   |
+15 | class Twice : public Base, public Other {
+   |                      ----         ^^^^^ a second class
+   |                      |
+   |                      `Twice` is made from `Base` here
+   |
+   = note: a class is made from one other class; to share more, use traits (interfaces)
+
+error: `Loop1` is made from itself
+  --> inheritance.sf:18:21
+   |
+18 | class Loop1 extends Loop2 {}
+   |                     ^^^^^ through Loop1 -> Loop2
+
+error: `Alone` isn't made from another class
+  --> inheritance.sf:22:12
+   |
+22 |     hi() { super.hi(); }
+   |            ^^^^^ `super` is the class it's made from
+   |
+   = help: to make `Alone` from another class: `class Alone extends Base { ... }`
+
+error: the field `shared` of `Base` is protected
+  --> inheritance.sf:27:21
+   |
+ 4 |     protected shared: int;
+   |               ------ declared `protected` here
+...
+27 |     print(c.open, c.shared);
+   |                     ^^^^^^ protected to `Base`
+   |
+   = help: only `Base`'s methods and those of the classes made from it can use it; to use it anywhere, make it `public`
+
+error: could not compile `inheritance.sf` due to 6 previous errors

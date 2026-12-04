@@ -13,7 +13,9 @@
 //!   `class P implements Shape`, `class P(Shape)` (Python)
 
 use super::*;
-use crate::frontend::structs::{Field, Method, MethodSig, StructDef, TraitDef, CONSTRUCTOR};
+use crate::frontend::structs::{Access, Field, Method, MethodSig, StructDef, TraitDef, CONSTRUCTOR, DESTRUCTOR};
+use crate::frontend::Heap;
+use crate::frontend::typecheck::Into;
 
 /// A method being read: what `function_def` needs to know.
 #[derive(Debug, Clone)]
@@ -43,6 +45,18 @@ pub(super) struct FnDef {
     pub params: Vec<(String, Type)>,
     pub returns: Type,
     pub receiver: bool,
+}
+
+/// What a struct's methods can use by name alone, without `self.` (see `Parser::class_members`).
+#[derive(Debug, Clone, Default)]
+pub(super) struct ClassMembers {
+    pub fields: HashSet<String>,
+    /// its methods, and whether each takes `self` (one that doesn't is a `static` one)
+    pub methods: HashMap<String, bool>,
+    /// how many values its constructor takes, if it has one (`Point p;` runs one taking none)
+    pub constructor: Option<usize>,
+    /// the class it's made from
+    pub base: Option<String>,
 }
 
 /// Which kind of body members are read in.
@@ -407,9 +421,15 @@ impl Parser {
         self.advance();
         let (name, span) = self.identifier(&format!("a name after `{keyword}`"))?;
         let mut traits = Vec::new();
-        if self.cur_token == Token::Colon || self.at_keyword("implements") || self.at_keyword("extends") {
+        // (`:` ending the line opens an indented body, Python's way)
+        if (self.cur_token == Token::Colon && !self.colon_ends_line()) || self.at_keyword("implements") || self.at_keyword("extends") {
             self.advance();
             traits = self.trait_list()?;
+            // `class Cpu extends Base implements Shape` (TypeScript, Java)
+            if self.at_keyword("implements") {
+                self.advance();
+                traits.extend(self.trait_list()?);
+            }
         } else if self.cur_token == Token::LParen {
             let open = self.cur_span;
             self.advance();
@@ -424,10 +444,15 @@ impl Parser {
         Ok(nodes)
     }
 
-    /// Trait names separated by `,` or `+`.
+    /// Trait (or class) names separated by `,` or `+`; C++'s `public Base` says the same as `Base`.
     fn trait_list(&mut self) -> PResult<Vec<(String, Span)>> {
         let mut traits = Vec::new();
         loop {
+            while matches!(&self.cur_token, Token::Identifier(w) if matches!(w.as_str(), "public" | "private" | "protected" | "virtual"))
+                && matches!(self.peek(), Token::Identifier(_))
+            {
+                self.advance();
+            }
             traits.push(self.identifier("a trait name")?);
             if matches!(self.cur_token, Token::Comma | Token::Plus) {
                 self.advance();
@@ -440,11 +465,7 @@ impl Parser {
     /// The `{ ... }` of struct `name` (declared at `span`): its fields and methods.
     fn struct_body(&mut self, name: &str, span: Span) -> PResult<Vec<IRNode>> {
         self.check_type_name(name, span);
-        let open = self.cur_span;
-        if self.cur_token != Token::LBrace {
-            return Err(self.unexpected_labelled(&format!("`{{` after `{name}`"), "expected `{`"));
-        }
-        self.advance();
+        let open = self.body_start(name)?;
         self.self_type = Some(Type::Struct(name.to_string()));
         let members = self.members(name, Body::Struct, None, open);
         self.self_type = None;
@@ -531,7 +552,7 @@ impl Parser {
         }
         self.check_type_name(&name, span);
         if self.defs.strukt(&name).is_none() {
-            let field = Field { name: structs::NEWTYPE_FIELD.to_string(), ty: ty.clone(), span: ty_span };
+            let field = Field { name: structs::NEWTYPE_FIELD.to_string(), ty: ty.clone(), span: ty_span, access: Access::Public };
             self.defs.structs.push(StructDef { name, fields: vec![field], span, newtype: Some(ty) });
         }
         self.optional_semicolon();
@@ -596,15 +617,11 @@ impl Parser {
         let (name, span) = self.identifier(&format!("a name after `{keyword}`"))?;
         self.check_type_name(&name, span);
         let mut parents = Vec::new();
-        if self.cur_token == Token::Colon || self.at_keyword("extends") {
+        if (self.cur_token == Token::Colon && !self.colon_ends_line()) || self.at_keyword("extends") {
             self.advance();
             parents = self.trait_list()?;
         }
-        let open = self.cur_span;
-        if self.cur_token != Token::LBrace {
-            return Err(self.unexpected_labelled(&format!("`{{` after `{name}`"), "expected `{`"));
-        }
-        self.advance();
+        let open = self.body_start(&name)?;
         self.self_type = Some(Type::Trait(name.clone()));
         let members = self.members(&name, Body::Trait, None, open);
         self.self_type = None;
@@ -628,6 +645,16 @@ impl Parser {
             (first, first_span, None)
         };
         let strukt = self.struct_aliases.get(&strukt).cloned().unwrap_or(strukt);
+        // `impl Other for Point` names a trait; a class made from another says so where it's declared
+        if let Some((interface, at)) = &interface
+            && self.struct_names.contains(interface)
+            && !self.trait_names.contains(interface)
+        {
+            return Err(Diagnostic::error(format!("`{interface}` is a struct, not a trait"))
+                .label(*at, "a struct")
+                .note("`impl ... for` implements a trait")
+                .help(format!("to make `{strukt}` from `{interface}`, say so where it's declared: `class {strukt} extends {interface} {{ ... }}`")));
+        }
         if !self.struct_names.contains(&strukt) {
             let error = if self.trait_names.contains(&strukt) {
                 Diagnostic::error(format!("`{strukt}` is a trait, not a struct"))
@@ -638,14 +665,11 @@ impl Parser {
             };
             return Err(error);
         }
-        if let Some((interface, at)) = &interface {
+        // Rust's `impl Drop for Point { fn drop(&mut self) { ... } }`: the destructor
+        if let Some((interface, at)) = interface.as_ref().filter(|(i, _)| i != "Drop") {
             self.defs.impls.push((strukt.clone(), interface.clone(), *at));
         }
-        let open = self.cur_span;
-        if self.cur_token != Token::LBrace {
-            return Err(self.unexpected_labelled(&format!("`{{` after `{strukt}`"), "expected `{`"));
-        }
-        self.advance();
+        let open = self.body_start(&strukt)?;
         self.self_type = Some(Type::Struct(strukt.clone()));
         let members = self.members(&strukt, Body::Impl, interface.as_ref().map(|(t, _)| t.as_str()), open);
         self.self_type = None;
@@ -670,11 +694,49 @@ impl Parser {
         self.check_reserved(name, span);
     }
 
+    /// The `{` starting the body of `name` (a struct, trait or `impl`), or (Python) the `:` after
+    /// which its lines are indented; returns where it is.
+    fn body_start(&mut self, name: &str) -> PResult<Span> {
+        let open = self.cur_span;
+        match self.cur_token {
+            Token::LBrace => {
+                self.advance();
+                Ok(open)
+            }
+            Token::Colon => Ok(self.indented_start()),
+            _ => Err(self.unexpected_labelled(&format!("`{{` after `{name}`"), "expected `{`")),
+        }
+    }
+
     /// The members of a struct, trait or `impl` body whose `{` (at `open`) was just read, up to
-    /// and including its `}`. A member with an error is reported and skipped.
+    /// and including its `}` (or, opened by `:`, its indented lines). A member with an error is
+    /// reported and skipped.
     fn members(&mut self, owner: &str, body: Body, implementing: Option<&str>, open: Span) -> PResult<Members> {
+        let indent = self.pending_indent.take();
+        self.layout.push(indent.is_some());
+        let members = self.members_in(owner, body, implementing, open, indent);
+        self.layout.pop();
+        members
+    }
+
+    fn members_in(&mut self, owner: &str, body: Body, implementing: Option<&str>, open: Span, indent: Option<usize>) -> PResult<Members> {
         let mut members = Members::default();
+        // C++'s `public:`, `private:` and `protected:` set it for the members after them
+        let mut access = Access::Public;
         loop {
+            if let Some(indent) = indent
+                && self.indented_block_ends(indent)
+            {
+                return Ok(members);
+            }
+            if let Some(label) = self.access_word()
+                && *self.peek() == Token::Colon
+            {
+                access = label;
+                self.advance();
+                self.advance();
+                continue;
+            }
             match self.cur_token {
                 Token::RBrace => {
                     self.advance();
@@ -689,7 +751,7 @@ impl Parser {
                 }
                 _ => {}
             }
-            let member = self.member(owner, body, implementing, &mut members);
+            let member = self.member(owner, body, implementing, access, &mut members);
             self.finish_function();
             if let Err(error) = member {
                 self.report(error);
@@ -701,6 +763,16 @@ impl Parser {
     /// After an error in a member: skip to the next one (past a `;` or a `{ ... }` block), or to
     /// the `}` ending the body.
     fn skip_member(&mut self) {
+        if self.layout.last() == Some(&true) {
+            // an indented body (Python): on with the next line
+            while !matches!(self.cur_token, Token::EOF | Token::RBrace) {
+                self.advance();
+                if self.on_new_line() {
+                    return;
+                }
+            }
+            return;
+        }
         let mut depth = 0usize;
         loop {
             match self.cur_token {
@@ -724,24 +796,75 @@ impl Parser {
         }
     }
 
-    /// One field or method.
-    fn member(&mut self, owner: &str, body: Body, implementing: Option<&str>, members: &mut Members) -> PResult<()> {
-        let mut is_static = false;
-        loop {
-            if self.at_keyword("pub") || self.at_keyword("public") {
+    /// `public` (also Rust's `pub`), `private` or `protected` here, if one is.
+    fn access_word(&self) -> Option<Access> {
+        match &self.cur_token {
+            Token::Identifier(w) if w == "pub" || w == "public" => Some(Access::Public),
+            Token::Identifier(w) if w == "private" => Some(Access::Private),
+            Token::Identifier(w) if w == "protected" => Some(Access::Protected),
+            _ => None,
+        }
+    }
+
+    /// Rust's `pub`, `pub(crate)`, ... and TypeScript's `export` before an item: skipped (everything
+    /// is visible everywhere until there are modules).
+    pub(super) fn skip_visibility(&mut self) {
+        if self.at_keyword("export") && matches!(self.peek(), Token::Identifier(_)) {
+            self.advance();
+        }
+        if !self.at_keyword("pub") {
+            return;
+        }
+        self.advance();
+        if self.cur_token == Token::LParen
+            && matches!(self.peek(), Token::Identifier(w) if matches!(w.as_str(), "crate" | "super" | "self" | "in"))
+        {
+            while !matches!(self.cur_token, Token::RParen | Token::EOF) {
                 self.advance();
+            }
+            self.advance();
+        }
+    }
+
+    /// One field or method, `access` unless it says otherwise (`private x: int`).
+    fn member(&mut self, owner: &str, body: Body, implementing: Option<&str>, access: Access, members: &mut Members) -> PResult<()> {
+        let mut is_static = false;
+        let mut access = access;
+        loop {
+            if let Some(word) = self.access_word() {
+                access = word;
+                if self.at_keyword("pub") {
+                    self.skip_visibility(); // also `pub(crate)`
+                } else {
+                    self.advance();
+                }
             } else if self.at_keyword("static") {
                 is_static = true;
                 self.advance();
+            } else if matches!(&self.cur_token, Token::Identifier(w) if matches!(w.as_str(), "virtual" | "override" | "final" | "inline" | "explicit" | "abstract"))
+                && matches!(self.peek(), Token::Identifier(_) | Token::Tilde)
+            {
+                self.advance(); // C++'s, Java's and C#'s method words: every method can be overridden
             } else {
                 break;
             }
+        }
+        // C++'s destructor: `~Point() { ... }`
+        if self.cur_token == Token::Tilde
+            && matches!(self.peek(), Token::Identifier(w) if w == owner)
+            && *self.peek_nth(1) == Token::LParen
+        {
+            let start = self.cur_span.start;
+            self.advance(); // `~`
+            self.advance(); // the name
+            let span = Span::new(start, self.prev_end);
+            return self.method(owner, body, implementing, format!("~{owner}"), span, true, false, None, access, members);
         }
         // `fn len(self) -> float { ... }` (Rust)
         if self.at_keyword("fn") {
             self.advance();
             let (method, span) = self.identifier("a method name after `fn`")?;
-            return self.method(owner, body, implementing, method, span, false, is_static, None, members);
+            return self.method(owner, body, implementing, method, span, false, is_static, None, access, members);
         }
         // `len(): float { ... }` (TypeScript), `constructor(...)`, `Point(...)` (C++)
         if let Token::Identifier(id) = self.cur_token.clone()
@@ -750,7 +873,7 @@ impl Parser {
         {
             let span = self.cur_span;
             self.advance();
-            return self.method(owner, body, implementing, id, span, true, is_static, None, members);
+            return self.method(owner, body, implementing, id, span, true, is_static, None, access, members);
         }
         // C: `int x, y;`, `Point *next;`, or C++'s `float area() { ... }`
         if self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star) {
@@ -766,7 +889,7 @@ impl Parser {
                 let ty_span = if ty == base { base_span } else { Span::new(start, self.prev_end) };
                 let (name, span) = self.identifier("a field name")?;
                 if first && self.cur_token == Token::LParen {
-                    return self.method(owner, body, implementing, name, span, true, is_static, Some((ty, ty_span)), members);
+                    return self.method(owner, body, implementing, name, span, true, is_static, Some((ty, ty_span)), access, members);
                 }
                 first = false;
                 // C's `int cells[9];`
@@ -779,7 +902,7 @@ impl Parser {
                 } else {
                     (ty, ty_span)
                 };
-                self.field(owner, body, name, span, ty, ty_span, members)?;
+                self.field(owner, body, name, span, ty, ty_span, access, members)?;
                 if self.cur_token == Token::Comma {
                     self.advance();
                     continue;
@@ -792,6 +915,7 @@ impl Parser {
                     Ok(())
                 }
                 Token::RBrace => Ok(()),
+                _ if self.line_ends_statement() => Ok(()),
                 _ => Err(self.missing_separator("`;`")),
             };
         }
@@ -810,7 +934,7 @@ impl Parser {
                 .label(self.cur_span, "an initial value")
                 .help("fields start as 0; to set them, give the struct a constructor or a `new` function"));
         }
-        self.field(owner, body, name, span, ty, ty_span, members)?;
+        self.field(owner, body, name, span, ty, ty_span, access, members)?;
         match self.cur_token {
             Token::SemiColon | Token::Comma | Token::RBrace => Ok(()),
             _ if self.on_new_line() => Ok(()),
@@ -820,7 +944,7 @@ impl Parser {
 
     /// Field `name` (at `span`) of type `ty` (written at `ty_span`).
     #[allow(clippy::too_many_arguments)]
-    fn field(&mut self, owner: &str, body: Body, name: String, span: Span, ty: Type, ty_span: Span, members: &mut Members) -> PResult<()> {
+    fn field(&mut self, owner: &str, body: Body, name: String, span: Span, ty: Type, ty_span: Span, access: Access, members: &mut Members) -> PResult<()> {
         if body == Body::Impl {
             return Err(Diagnostic::error("fields go in the struct, not in `impl`").label(span, "a field").help(format!("move it into `struct {owner} {{ ... }}`")));
         }
@@ -838,7 +962,7 @@ impl Parser {
                 .label(span, "declared again here")
                 .secondary(first.span, "first declared here"));
         }
-        members.fields.push(Field { name, ty, span });
+        members.fields.push(Field { name, ty, span, access });
         Ok(())
     }
 
@@ -855,12 +979,21 @@ impl Parser {
         implicit: bool,
         is_static: bool,
         c_returns: Option<(Type, Span)>,
+        access: Access,
         members: &mut Members,
     ) -> PResult<()> {
         let constructor = method == "constructor" || method == "__init__" || (method == owner && body != Body::Trait);
-        let name = if constructor { CONSTRUCTOR.to_string() } else { method.clone() };
-        if constructor && body == Body::Trait {
-            return Err(Diagnostic::error("a trait can't have a constructor").label(span, "a constructor"));
+        let destructor = method.starts_with('~') || method == "__del__" || (implementing == Some("Drop") && method == "drop");
+        let name = if constructor {
+            CONSTRUCTOR.to_string()
+        } else if destructor {
+            DESTRUCTOR.to_string()
+        } else {
+            method.clone()
+        };
+        if (constructor || destructor) && body == Body::Trait {
+            let what = if constructor { "constructor" } else { "destructor" };
+            return Err(Diagnostic::error(format!("a trait can't have a {what}")).label(span, format!("a {what}")));
         }
         let in_trait = body == Body::Trait;
         let function = if in_trait { structs::default_function(owner, &name) } else { structs::method_function(owner, &name) };
@@ -871,6 +1004,11 @@ impl Parser {
         }
         if constructor && !def.receiver {
             return Err(Diagnostic::error("a constructor takes `self`").label(span, "a constructor").help("write `fn __init__(self, ...)`"));
+        }
+        if destructor && (!def.receiver || !def.params.is_empty() || def.returns != Type::Void) {
+            return Err(Diagnostic::error("a destructor takes only `self`, and returns nothing")
+                .label(span, "a destructor")
+                .help(format!("`delete p` runs it, then frees `p`: write `~{owner}() {{ ... }}` or `fn __del__(self) {{ ... }}`")));
         }
         if in_trait {
             if !def.receiver {
@@ -884,10 +1022,10 @@ impl Parser {
             let default = def.node.as_ref().map(|_| function.clone());
             members.sigs.push(MethodSig { name, params: def.params, returns: def.returns, span, default });
         } else {
-            if let Some(interface) = implementing {
+            if let Some(interface) = implementing.filter(|i| *i != "Drop") {
                 self.impl_methods.push((owner.to_string(), interface.to_string(), name.clone(), span));
             }
-            self.defs.methods.entry((owner.to_string(), name)).or_insert(Method { function, receiver: def.receiver, span });
+            self.defs.methods.entry((owner.to_string(), name)).or_insert(Method { function, receiver: def.receiver, span, access });
         }
         members.nodes.extend(def.node);
         Ok(())
@@ -941,6 +1079,126 @@ impl Parser {
         var
     }
 
+    /// Read the whole program once, to learn what each struct's methods can use by name alone:
+    /// its fields (also those made in a constructor) and methods.
+    pub(super) fn find_class_members(&mut self) {
+        let mut first = self.clone();
+        first.first_pass = true;
+        first.parse_items();
+        first.resolve_defs();
+        for s in &first.defs.structs {
+            let members = self.class_members.entry(s.name.clone()).or_default();
+            members.fields.extend(s.fields.iter().map(|f| f.name.clone()));
+        }
+        for s in &first.defs.structs {
+            // its methods, and those of the classes it's made from
+            for class in first.defs.lineage(&s.name) {
+                for ((owner, name), m) in first.defs.methods.iter().filter(|((owner, _), _)| owner == class) {
+                    let members = self.class_members.entry(s.name.clone()).or_default();
+                    if name == CONSTRUCTOR {
+                        if owner == &s.name || members.constructor.is_none() {
+                            members.constructor = first.functions.get(&m.function).map(|(params, _)| params.len().saturating_sub(1));
+                        }
+                    } else if name != DESTRUCTOR {
+                        members.methods.entry(name.clone()).or_insert(m.receiver);
+                    }
+                }
+            }
+            self.class_members.entry(s.name.clone()).or_default().base = first.defs.bases.get(&s.name).map(|(b, _)| b.clone());
+        }
+    }
+
+    /// A field of the struct whose method is being read, used by name alone (`count` for
+    /// `self.count`, as in C++ and Java), unless a variable of that name is in scope.
+    pub(super) fn bare_field(&mut self, name: &str, span: Span) -> Option<Expr> {
+        let base = self.bare_receiver(name)?;
+        if !self.class_members.get(&self.method.as_ref()?.owner)?.fields.contains(name) {
+            return None;
+        }
+        self.checks.push(Check::Field { base: base.clone(), field: name.to_string(), span, base_span: span });
+        Some(Expr::Field { base: Box::new(base), field: name.to_string() })
+    }
+
+    /// `self`, if a member named `name` can be used alone here: in a method (not a trait's), with
+    /// no variable of that name in scope.
+    fn bare_receiver(&self, name: &str) -> Option<Expr> {
+        let m = self.method.as_ref()?;
+        if m.in_trait || self.scopes.iter().any(|s| s.vars.contains_key(name)) {
+            return None;
+        }
+        Some(Expr::Variable(self.self_var.clone()?))
+    }
+
+    /// A call of a method of the struct whose method is being read, by name alone (`area()` for
+    /// `self.area()`; a `static` one for `Point::area()`), if `name` is one. The current token is
+    /// the name, followed by `(`.
+    pub(super) fn bare_method_call(&mut self, name: &str, span: Span) -> PResult<Option<Expr>> {
+        let Some(m) = self.method.clone() else { return Ok(None) };
+        if m.in_trait || self.scopes.iter().any(|s| s.vars.contains_key(name)) {
+            return Ok(None);
+        }
+        let Some(&takes_self) = self.class_members.get(&m.owner).and_then(|c| c.methods.get(name)) else { return Ok(None) };
+        if !takes_self {
+            let function = structs::method_function(&m.owner, name);
+            self.advance(); // the name
+            let args = self.arguments(&function)?;
+            let from = self.current_func.clone().unwrap_or_default();
+            self.calls.push(CallSite { name: function.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from });
+            return Ok(Some(Expr::Call { name: function, args }));
+        }
+        let Some(base) = self.bare_receiver(name) else { return Ok(None) };
+        self.advance(); // the name
+        self.method_call(base, name.to_string(), span, span).map(Some)
+    }
+
+    /// Whether the class whose method is being read is `class`, or is made from it.
+    pub(super) fn here_from(&self, class: &str) -> bool {
+        let Some(m) = &self.method else { return false };
+        let mut at = Some(m.owner.clone());
+        for _ in 0..=self.class_members.len() {
+            match at {
+                Some(c) if c == class => return true,
+                Some(c) => at = self.class_members.get(&c).and_then(|m| m.base.clone()),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// `self` seen as a `class` (one the current method's class is made from): calling a method on
+    /// it runs that class's version (`super.area()`, `Base::area()`).
+    pub(super) fn self_as(&self, class: &str) -> Option<Expr> {
+        let me = self.self_var.clone()?;
+        Some(Expr::Cast { expr: Box::new(Expr::Variable(me)), ty: Type::Struct(class.to_string()) })
+    }
+
+    /// `super` in a method (the current token): the class it's made from, as `super.area()`,
+    /// `super.x` (TypeScript, Java), `super().area()` (Python), or its constructor, `super(args)`.
+    pub(super) fn super_expr(&mut self) -> PResult<Expr> {
+        let span = self.cur_span;
+        let owner = self.method.as_ref().map(|m| m.owner.clone()).unwrap_or_default();
+        let Some(base) = self.class_members.get(&owner).and_then(|c| c.base.clone()) else {
+            return Err(Diagnostic::error(format!("`{owner}` isn't made from another class"))
+                .label(span, "`super` is the class it's made from")
+                .help(format!("to make `{owner}` from another class: `class {owner} extends Base {{ ... }}`")));
+        };
+        let Some(receiver) = self.self_as(&base) else {
+            return Err(Diagnostic::error("`super` needs `self`").label(span, "in a `static` method").help("a static method has no object to use"));
+        };
+        self.advance(); // `super`
+        if self.cur_token == Token::LParen && *self.peek() == Token::RParen && *self.peek_nth(1) == Token::Dot {
+            // `super().area()` (Python)
+            self.advance();
+            self.advance();
+            return Ok(receiver);
+        }
+        if self.cur_token == Token::LParen {
+            // `super(args)`: the constructor
+            return self.method_call(receiver, CONSTRUCTOR.to_string(), span, span);
+        }
+        Ok(receiver)
+    }
+
     /// Once every struct and trait is read: traits take in the members of those they include,
     /// and what `impl` and `implements` name is checked.
     pub(super) fn resolve_defs(&mut self) {
@@ -952,6 +1210,22 @@ impl Parser {
         }
         for (strukt, interface, at) in self.defs.impls.clone() {
             if self.defs.trait_def(&interface).is_some() {
+                continue;
+            }
+            // `class Cpu extends Base`: a class made from another
+            if self.defs.strukt(&interface).is_some_and(|b| b.newtype.is_none()) && self.defs.newtype(&strukt).is_none() {
+                match self.defs.bases.get(&strukt) {
+                    Some((first, first_at)) if *first != interface => self.errors.push(
+                        Diagnostic::error(format!("`{strukt}` is made from two classes"))
+                            .label(at, "a second class")
+                            .secondary(*first_at, format!("`{strukt}` is made from `{first}` here"))
+                            .note("a class is made from one other class; to share more, use traits (interfaces)"),
+                    ),
+                    Some(_) => {}
+                    None => {
+                        self.defs.bases.insert(strukt.clone(), (interface.clone(), at));
+                    }
+                }
                 continue;
             }
             let error = if self.defs.strukt(&interface).is_some() {
@@ -971,6 +1245,7 @@ impl Parser {
         }
         let traits: HashSet<String> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
         self.defs.impls.retain(|(_, t, _)| traits.contains(t));
+        self.inherit_fields();
         for (strukt, interface, method, at) in std::mem::take(&mut self.impl_methods) {
             let Some(t) = self.defs.trait_def(&interface) else { continue };
             if !t.methods.iter().any(|m| m.name == method) {
@@ -993,6 +1268,65 @@ impl Parser {
                 );
             }
         }
+    }
+
+    /// Each class made from another gets that one's fields, first (so a pointer to it can be used
+    /// as a pointer to the other). A class made from itself, through others, is an error.
+    fn inherit_fields(&mut self) {
+        // fields made by assigning to them in a constructor (Python's `self.x = x`), unless the
+        // class (or one it's made from) declares them
+        // (classes others are made from first: a field made in `Base.__init__` is `Cpu`'s too)
+        let mut assigned = std::mem::take(&mut self.assigned_fields);
+        assigned.sort_by_key(|(strukt, _, _)| self.defs.lineage(strukt).len());
+        for (strukt, field, span) in assigned {
+            let declared = self.defs.lineage(&strukt).iter().any(|c| self.defs.strukt(c).is_some_and(|s| s.fields.iter().any(|f| f.name == field)));
+            if !declared && let Some(s) = self.defs.structs.iter_mut().find(|s| s.name == strukt && s.newtype.is_none()) {
+                s.fields.push(Field { name: field, ty: Type::Infer, span, access: Access::Public });
+            }
+        }
+        let mut done: HashSet<String> = HashSet::new();
+        let names: Vec<String> = self.defs.structs.iter().map(|s| s.name.clone()).collect();
+        for name in names {
+            let mut path = Vec::new();
+            self.inherit(&name, &mut done, &mut path);
+        }
+    }
+
+    fn inherit(&mut self, name: &str, done: &mut HashSet<String>, path: &mut Vec<String>) {
+        if done.contains(name) {
+            return;
+        }
+        let Some((base, at)) = self.defs.bases.get(name).cloned() else {
+            done.insert(name.to_string());
+            return;
+        };
+        if path.iter().any(|p| p == name) {
+            self.errors.push(Diagnostic::error(format!("`{name}` is made from itself")).label(at, format!("through {}", path.join(" -> "))));
+            self.defs.bases.remove(name);
+            done.insert(name.to_string());
+            return;
+        }
+        path.push(name.to_string());
+        self.inherit(&base, done, path);
+        path.pop();
+        let inherited = self.defs.strukt(&base).map(|b| b.fields.clone()).unwrap_or_default();
+        let Some(s) = self.defs.structs.iter_mut().find(|s| s.name == name) else { return };
+        let own = std::mem::take(&mut s.fields);
+        let mut fields = inherited;
+        for f in own {
+            if let Some(first) = fields.iter().find(|g| g.name == f.name) {
+                self.errors.push(
+                    Diagnostic::error(format!("`{name}` already has a field `{}`, from `{base}`", f.name))
+                        .label(f.span, "declared again here")
+                        .secondary(first.span, format!("declared in `{base}` here")),
+                );
+                continue;
+            }
+            fields.push(f);
+        }
+        let s = self.defs.structs.iter_mut().find(|s| s.name == name).unwrap();
+        s.fields = fields;
+        done.insert(name.to_string());
     }
 
     /// The fields leading from struct `from` to a `target` it holds (not through a pointer).
@@ -1088,9 +1422,17 @@ impl Parser {
                 if self.cur_token != Token::LParen {
                     return Err(self.unexpected("`(`").help(format!("call a function of `{strukt}`: `{strukt}::{method}(...)`")));
                 }
+                // `Base::area()` in a method of a class made from `Base` (C++): `Base`'s version, on `self`
+                if self.here_from(&strukt)
+                    && self.class_members.get(&strukt).and_then(|c| c.methods.get(&method)) == Some(&true)
+                    && let Some(receiver) = self.self_as(&strukt)
+                {
+                    return self.method_call(receiver, method, span, span);
+                }
                 let name = structs::method_function(&strukt, &method);
                 let args = self.arguments(&name)?;
-                self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true });
+                let from = self.current_func.clone().unwrap_or_default();
+                self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from });
                 Ok(Expr::Call { name, args })
             }
         }
@@ -1103,14 +1445,18 @@ impl Parser {
         let Token::Identifier(name) = self.cur_token.clone() else { unreachable!("checked by the caller") };
         let strukt = self.struct_here(&name).unwrap_or(name);
         self.advance();
-        self.call_literal(strukt, start)
+        let mut lit = if self.cur_token == Token::LBrace { self.rust_literal(strukt, start)? } else { self.call_literal(strukt, start)? };
+        if let Expr::StructLit { heap, .. } = &mut lit {
+            *heap = Heap::IfPointer;
+        }
+        Ok(lit)
     }
 
-    /// Whether `new Point(` starts here.
+    /// Whether `new Point(` (or Rust's `new Point {`) starts here.
     pub(super) fn at_new(&mut self) -> bool {
         self.at_keyword("new")
             && matches!(self.peek().clone(), Token::Identifier(name) if self.struct_here(&name).is_some())
-            && *self.peek_nth(1) == Token::LParen
+            && matches!(self.peek_nth(1), Token::LParen | Token::LBrace)
     }
 
     /// Whether C's `(Point){...}` starts here.
@@ -1138,7 +1484,7 @@ impl Parser {
     }
 
     /// `Point(1, 2)`, `Point(x=1, y=2)` (Python); the current token is `(`.
-    fn call_literal(&mut self, strukt: String, start: usize) -> PResult<Expr> {
+    pub(super) fn call_literal(&mut self, strukt: String, start: usize) -> PResult<Expr> {
         let open = self.cur_span;
         self.advance(); // `(`
         let mut fields = Vec::new();
@@ -1217,7 +1563,10 @@ impl Parser {
         } else if shorthand && word && matches!(self.peek(), Token::Comma | Token::RBrace) {
             // `Point { x, y }`: the variables of those names
             let (field, span) = self.identifier("a field name")?;
-            let value = Expr::Variable(self.variable(&field, span));
+            let value = match self.bare_field(&field, span) {
+                Some(value) => value,
+                None => Expr::Variable(self.variable(&field, span)),
+            };
             return Ok(LitField { name: Some((field, span)), value, span });
         } else {
             None
@@ -1258,14 +1607,24 @@ impl Parser {
     }
 
     /// A struct literal, with its check.
+    /// `Point()`: struct `strukt` made by its constructor taking nothing (C++'s `Point p;`), written
+    /// at `span`.
+    pub(super) fn made_by_default(&mut self, strukt: String, span: Span) -> Expr {
+        self.struct_literal(Some(strukt), Vec::new(), true, span)
+    }
+
     fn struct_literal(&mut self, name: Option<String>, fields: Vec<LitField>, call: bool, span: Span) -> Expr {
+        for f in &fields {
+            self.moving(&f.value, f.span, Into::Other);
+        }
         self.checks.push(Check::StructLit {
             name: name.clone(),
             fields: fields.iter().map(|f| (f.name.clone(), f.value.clone(), f.span)).collect(),
             call,
             span,
+            from: self.current_func.clone().unwrap_or_default(),
         });
-        Expr::StructLit { name, fields: fields.into_iter().map(|f| (f.name.map(|(n, _)| n), f.value)).collect(), call, at: span.start }
+        Expr::StructLit { name, fields: fields.into_iter().map(|f| (f.name.map(|(n, _)| n), f.value)).collect(), call, at: span.start, heap: Heap::No }
     }
 
     /// `base.name`, `base->name` (a field) or `base.name(args)` (a method); the current token is
@@ -1273,10 +1632,19 @@ impl Parser {
     pub(super) fn member_access(&mut self, base: Expr, base_span: Span) -> PResult<Expr> {
         self.advance(); // `.` or `->`
         let (name, span) = self.identifier("a field or method name")?;
+        let from = self.current_func.clone().unwrap_or_default();
+        // Python's `super().__init__(...)`
+        let name = if name == "__init__" && self.cur_token == Token::LParen { CONSTRUCTOR.to_string() } else { name };
+        self.checks.push(Check::Member { base: base.clone(), name: name.clone(), span, from });
         if self.cur_token != Token::LParen {
             self.checks.push(Check::Field { base: base.clone(), field: name.clone(), span, base_span });
             return Ok(Expr::Field { base: Box::new(base), field: name });
         }
+        self.method_call(base, name, span, base_span)
+    }
+
+    /// `base.name(args)` after the name (at `span`); the current token is `(`.
+    pub(super) fn method_call(&mut self, base: Expr, name: String, span: Span, base_span: Span) -> PResult<Expr> {
         let open = self.cur_span;
         self.advance(); // `(`
         let mut args = Vec::new();
@@ -1284,7 +1652,9 @@ impl Parser {
             loop {
                 let at = self.cur_span.start;
                 let arg = self.nested(Self::parse_logic)?;
-                args.push((arg, Span::new(at, self.prev_end)));
+                let span = Span::new(at, self.prev_end);
+                self.moving(&arg, span, Into::MethodArg { receiver: base.clone(), method: name.clone(), index: args.len() });
+                args.push((arg, span));
                 if self.cur_token != Token::Comma {
                     break;
                 }
@@ -1357,6 +1727,7 @@ impl Parser {
             self.expect_closing(Token::RBracket, open, "`]`")?;
             let span = Span::new(start, self.prev_end);
             self.checks.push(Check::ArrayLit { elems: elems.clone(), elem: None, span });
+            self.checks.push(Check::Repeat { value: elems[0].0.clone(), span: elems[0].1 });
             let value = elems.pop().unwrap().0;
             return Ok(Expr::ArrayLit { elems: vec![value], len, repeat: true, elem: None, at: start });
         }
@@ -1372,6 +1743,9 @@ impl Parser {
         self.expect_closing(Token::RBracket, open, "`,` or `]`")?;
         let span = Span::new(start, self.prev_end);
         self.checks.push(Check::ArrayLit { elems: elems.clone(), elem: None, span });
+        for (value, at) in &elems {
+            self.moving(value, *at, Into::Other);
+        }
         let len = elems.len();
         Ok(Expr::ArrayLit { elems: elems.into_iter().map(|(e, _)| e).collect(), len, repeat: false, elem: None, at: start })
     }

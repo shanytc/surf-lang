@@ -18,9 +18,9 @@ use crate::shared::VAR_NAME_EXTENSION;
 use super::{
     token::Token,
     lexer::Lexer,
-    ast::{Expr, PrintArg, Literal, Type},
+    ast::{Expr, Heap, PrintArg, Literal, Type},
     ir::{IRNode, Local},
-    typecheck::{self, Check, Declared, FuncInfo, VarInfo},
+    typecheck::{self, Check, Declared, Flow, FuncInfo, Into, VarInfo},
     runtime,
     format,
     structs::{self, Defs},
@@ -103,6 +103,8 @@ struct CallSite {
     span: Span,
     /// its result is used (it's not a statement of its own)
     used: bool,
+    /// the function it's in
+    from: String,
 }
 
 /// A variable in scope: its IR name and where it was declared.
@@ -209,6 +211,9 @@ pub struct Parser {
     current_func: Option<String>, // the current function being parsed
     /// the return type of the current function
     return_type: Type,
+    /// the current function's return type isn't written (`fn f()`, `def f()`): a `return` with a
+    /// value makes it return what that `return`s give, as `-> _` would
+    return_unwritten: bool,
     /// the scopes open at this point of the current function, innermost last
     scopes: Vec<Scope>,
     /// every declaration in the current function
@@ -275,6 +280,24 @@ pub struct Parser {
     constants: HashMap<String, i64>,
     /// set while a `var` declaration is read: Go's `var a [10]int` writes the type after the name
     go_var: bool,
+    /// the method being read, and the IR name of its `self` (none in a `static` one)
+    method: Option<items::MethodCtx>,
+    self_var: Option<String>,
+    /// what each struct's methods can use by name alone, without `self.` (C++, Java): its fields and
+    /// methods, found by reading the program once before (see `items::members_of`)
+    class_members: HashMap<String, items::ClassMembers>,
+    /// set while the program is read the first time, to find `class_members`
+    first_pass: bool,
+    /// fields made by assigning to them in a constructor (Python's `self.x = x`): (struct, field,
+    /// where), in order; each becomes a field unless the struct declares it (see `resolve_defs`)
+    assigned_fields: Vec<(String, String, Span)>,
+    /// what each function does with its variables, in order (see `typecheck::Flow`)
+    flows: Vec<Flow>,
+    /// set by a block opened with `:` (Python): how far its header's line is indented (its lines
+    /// are indented more); the block's parser takes it
+    pending_indent: Option<usize>,
+    /// for each block being read, whether it's indented (Python), where a line's end ends a statement
+    layout: Vec<bool>,
     /// the first block in this function whose `}` is indented differently from its `{`: if a `}`
     /// turns out to be missing, probably this block's
     misaligned: Option<(Span, Span)>,
@@ -296,6 +319,7 @@ impl Parser {
             checks: Vec::new(),
             current_func: None,
             return_type: Type::Void,
+            return_unwritten: false,
             scopes: Vec::new(),
             decls: Vec::new(),
             func_decls: HashMap::new(),
@@ -330,6 +354,14 @@ impl Parser {
             at_top_level: false,
             constants: HashMap::new(),
             go_var: false,
+            method: None,
+            self_var: None,
+            class_members: HashMap::new(),
+            first_pass: false,
+            assigned_fields: Vec::new(),
+            flows: Vec::new(),
+            pending_indent: None,
+            layout: Vec::new(),
         }
     }
 
@@ -370,29 +402,10 @@ impl Parser {
     pub fn parse_program(&mut self) -> Result<Vec<IRNode>, Vec<Diagnostic>> {
         let source: String = self.lexer.input.iter().collect();
         self.prescan(&source);
-        let mut nodes = Vec::new();
-        while self.cur_token != Token::EOF {
-            let item = if self.at_keyword("fn") {
-                self.parse_function().map(|f| vec![f])
-            } else if self.at_c_function() {
-                self.parse_c_function().map(|f| vec![f])
-            } else if self.at_type_item() {
-                self.parse_type_item()
-            } else if self.at_declaration_start() {
-                self.parse_global()
-            } else {
-                Err(self.top_level_error())
-            };
-            self.finish_function();
-            self.self_type = None;
-            match item {
-                Ok(item) => nodes.extend(item),
-                Err(error) => {
-                    self.report(error);
-                    self.skip_to_next_function();
-                }
-            }
+        if !self.first_pass && !self.struct_names.is_empty() {
+            self.find_class_members();
         }
+        let mut nodes = self.parse_items();
         if !self.global_inits.is_empty() {
             // sets the globals, top to bottom; `main` calls it first (see `lower`)
             let body = std::mem::take(&mut self.global_inits);
@@ -406,10 +419,11 @@ impl Parser {
             }
         }
         self.resolve_defs();
+        self.defs.borrowed = self.loop_vars.keys().cloned().collect();
         self.check_undeclared();
         self.check_calls();
         let type_errors =
-            typecheck::check(&nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &self.defs, &self.lexer.input);
+            typecheck::check(&nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input);
         self.errors.extend(type_errors);
 
         let mut errors = std::mem::take(&mut self.lexer.errors);
@@ -429,6 +443,35 @@ impl Parser {
             self.functions.extend(runtime.functions);
         }
         Ok(nodes)
+    }
+
+    /// Every function, struct, trait and global of the file, as IR.
+    fn parse_items(&mut self) -> Vec<IRNode> {
+        let mut nodes = Vec::new();
+        while self.cur_token != Token::EOF {
+            self.skip_visibility(); // Rust's `pub fn`, TypeScript's `export function`
+            let item = if self.at_keyword("fn") {
+                self.parse_function().map(|f| vec![f])
+            } else if self.at_c_function() && !self.at_construction() {
+                self.parse_c_function().map(|f| vec![f])
+            } else if self.at_type_item() {
+                self.parse_type_item()
+            } else if self.at_declaration_start() {
+                self.parse_global()
+            } else {
+                Err(self.top_level_error())
+            };
+            self.finish_function();
+            self.self_type = None;
+            match item {
+                Ok(item) => nodes.extend(item),
+                Err(error) => {
+                    self.report(error);
+                    self.skip_to_next_function();
+                }
+            }
+        }
+        nodes
     }
 
     /// An error if `name` (written at `span`) is one of the runtime's (see `runtime`).
@@ -474,6 +517,56 @@ impl Parser {
     /// The token after the current one.
     fn peek(&mut self) -> &Token {
         self.peek_nth(0)
+    }
+
+    /// Where the next token is.
+    fn peek_span(&mut self) -> Span {
+        self.peek_nth(0);
+        self.peeked[0].1
+    }
+
+    /// How far the line holding the character at `pos` is indented (a tab counts 4).
+    fn line_indent(&self, pos: usize) -> usize {
+        let input = &self.lexer.input;
+        let start = input[..pos.min(input.len())].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
+        input[start..].iter().take_while(|c| **c == ' ' || **c == '\t').map(|&c| if c == '\t' { 4 } else { 1 }).sum()
+    }
+
+    /// In an indented block (Python), whether the statement ends here: at the end of its line,
+    /// or of the block.
+    fn line_ends_statement(&self) -> bool {
+        self.layout.last() == Some(&true) && (self.on_new_line() || matches!(self.cur_token, Token::RBrace | Token::EOF))
+    }
+
+    /// At `:` (the current token) ending its line.
+    fn colon_ends_line(&mut self) -> bool {
+        let next = self.peek_span();
+        self.cur_token == Token::Colon && self.lexer.input.get(self.cur_span.end..next.start).is_some_and(|gap| gap.contains(&'\n'))
+    }
+
+    /// At `:` (the current token) opening an indented block (Python), not a return type: `:` at the
+    /// end of a line, or followed by something that isn't a type (`def f(x): return x`).
+    fn colon_opens_block(&mut self) -> bool {
+        if self.cur_token != Token::Colon {
+            return false;
+        }
+        if self.colon_ends_line() {
+            return true;
+        }
+        match self.peek().clone() {
+            Token::Identifier(w) => self.type_named(&w).is_none() && missing_type(&w).is_none(),
+            Token::Star | Token::LBracket | Token::Ampersand => false,
+            _ => true,
+        }
+    }
+
+    /// `:` (the current token) opening an indented block (Python): its lines are those after it
+    /// indented more than the `:`'s line. Returns where the `:` is.
+    fn indented_start(&mut self) -> Span {
+        let span = self.cur_span;
+        self.pending_indent = Some(self.line_indent(span.start));
+        self.advance();
+        span
     }
 
     /// The token `n + 1` places after the current one.
@@ -592,6 +685,8 @@ impl Parser {
 
     /// The function just read is done: keep its declarations for `check_undeclared`.
     fn finish_function(&mut self) {
+        self.method = None;
+        self.self_var = None;
         if let Some(func) = self.current_func.take() {
             let decls = std::mem::take(&mut self.decls);
             self.func_decls.entry(func).or_default().extend(decls);
@@ -620,6 +715,16 @@ impl Parser {
     /// After an error in a statement: skip to where the next statement probably starts (past the
     /// next `;` or `{...}` block, or to a statement keyword or the `}` ending this block).
     fn synchronize(&mut self) {
+        if self.layout.last() == Some(&true) {
+            // an indented block (Python): on with the next line
+            while !matches!(self.cur_token, Token::EOF | Token::RBrace) {
+                self.advance();
+                if self.on_new_line() {
+                    return;
+                }
+            }
+            return;
+        }
         let mut depth = 0usize;
         loop {
             match &self.cur_token {
@@ -722,6 +827,7 @@ impl Parser {
         let count = self.name_counts.entry(source.to_string()).or_insert(0);
         let ir = if *count == 0 { base } else { format!("{base}.{count}") };
         *count += 1;
+        self.flows.push(Flow::Declare(ir.clone()));
 
         self.decls.push(Decl { name: source.to_string(), span, scope_end: usize::MAX, for_loop: self.in_for_header, poisoned: false });
         let index = self.decls.len() - 1;
@@ -750,7 +856,9 @@ impl Parser {
     /// a block that has ended, are functions or are typos (see `check_undeclared`).
     fn variable(&mut self, source: &str, span: Span) -> String {
         if let Some(var) = self.lookup(source) {
-            return var.ir.clone();
+            let var = var.ir.clone();
+            self.flows.push(Flow::Use { var: var.clone(), span });
+            return var;
         }
         let func = self.current_func.clone().unwrap_or_default();
         if self.global_names.contains(source) {
@@ -836,6 +944,17 @@ impl Parser {
                             .secondary(m.span, format!("`{method}` takes `self`"))
                             .help(format!("call it on one: `p.{method}(...)`")),
                     ),
+                    Some(m) if m.access != structs::Access::Public && structs::method_parts(&call.from).map(|(o, _)| o) != Some(owner)
+                        && !(m.access == structs::Access::Protected
+                            && structs::method_parts(&call.from).is_some_and(|(o, _)| self.defs.is_made_from(o, owner))) =>
+                    {
+                        Some(
+                            Diagnostic::error(format!("the method `{method}` of `{owner}` is {}", m.access.word()))
+                                .label(call.span, format!("{} to `{owner}`", m.access.word()))
+                                .secondary(m.span, format!("declared `{}` here", m.access.word()))
+                                .help("only its class's methods can call it; to call it anywhere, make it `public`"),
+                        )
+                    }
                     Some(_) => None,
                 };
                 if let Some(error) = error {
@@ -905,6 +1024,31 @@ impl Parser {
         self.function_rest(name, name_span, Some((returns, span)))
     }
 
+    /// Whether C++'s `Point p(1, 2);` starts here (a struct made by its constructor), not a
+    /// function returning a `Point`: no `{` after the `)`.
+    fn at_construction(&mut self) -> bool {
+        let Token::Identifier(word) = self.cur_token.clone() else { return false };
+        if self.struct_here(&word).is_none() || !matches!(self.peek(), Token::Identifier(_)) || *self.peek_nth(1) != Token::LParen {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut n = 1;
+        loop {
+            match self.peek_nth(n) {
+                Token::LParen => depth += 1,
+                Token::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return *self.peek_nth(n + 1) != Token::LBrace;
+                    }
+                }
+                Token::EOF => return false,
+                _ => {}
+            }
+            n += 1;
+        }
+    }
+
     /// Whether a C-style function starts here: a type, a name and `(` (`int add(`, `int* make(`).
     fn at_c_function(&mut self) -> bool {
         // `struct Point make(...)` (C)
@@ -958,6 +1102,7 @@ impl Parser {
             );
         }
         self.current_func = Some(name.clone());
+        self.flows.push(Flow::Function);
         self.scopes = vec![Scope::default()]; // parameters and the body's top level
         self.name_counts.clear();
         self.hidden_count = 0;
@@ -1025,9 +1170,67 @@ impl Parser {
             }
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
+        self.method = method.cloned();
+        self.self_var = if receiver { param_vars.first().cloned() } else { None };
+        if method.is_some() {
+            // C++'s `int area() const { ... }`, `void draw() override { ... }`
+            while matches!(&self.cur_token, Token::Identifier(w) if matches!(w.as_str(), "const" | "override" | "final" | "noexcept")) {
+                self.advance();
+            }
+        }
+        // C++'s member initializer list: `Point(int x, int y) : x(x), y(y) { ... }`
+        let mut inits = Vec::new();
+        // (not Python's `:` opening the body: a list is `name(` or `name{` after the `:`)
+        let init_list = self.cur_token == Token::Colon
+            && !self.colon_ends_line()
+            && matches!(self.peek(), Token::Identifier(_))
+            && matches!(self.peek_nth(1), Token::LParen | Token::LBrace);
+        if method.is_some_and(|m| m.method == structs::CONSTRUCTOR && !m.in_trait)
+            && init_list
+            && let Some(me) = self.self_var.clone()
+        {
+            self.advance(); // `:`
+            loop {
+                let (field, field_span) = self.identifier("a field name")?;
+                // `Cpu(int a) : Base(a) { ... }`: the constructor of the class it's made from
+                let owner = method.map(|m| m.owner.clone()).unwrap_or_default();
+                if self.class_members.get(&owner).and_then(|c| c.base.as_ref()) == Some(&field)
+                    && self.cur_token == Token::LParen
+                    && let Some(receiver) = self.self_as(&field)
+                {
+                    let call = self.method_call(receiver, structs::CONSTRUCTOR.to_string(), field_span, field_span)?;
+                    inits.push(IRNode::Eval(call));
+                    if self.cur_token != Token::Comma {
+                        break;
+                    }
+                    self.advance();
+                    continue;
+                }
+                let close = match self.cur_token {
+                    Token::LParen => Token::RParen,
+                    Token::LBrace => Token::RBrace,
+                    _ => return Err(self.unexpected("`(` and the field's value").help(format!("for example `{field}({field})`"))),
+                };
+                let open = self.cur_span;
+                self.advance();
+                let start = self.cur_span.start;
+                let value = self.nested(Self::parse_logic)?;
+                let value_span = Span::new(start, self.prev_end);
+                self.expect_closing(close, open, "`)`")?;
+                let base = Expr::Variable(me.clone());
+                self.checks.push(Check::Field { base: base.clone(), field: field.clone(), span: field_span, base_span: field_span });
+                let target = Expr::Field { base: Box::new(base), field };
+                inits.push(self.assignment(target, field_span, None, value, value_span));
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+        }
 
-        // `-> int` (Rust), or `: int` after a method's parameters (TypeScript)
-        let arrow = self.cur_token == Token::Arrow || (method.is_some() && self.cur_token == Token::Colon);
+        // `-> int` (Rust), or `: int` after a method's parameters (TypeScript), not `:` opening the
+        // body (Python)
+        let arrow = self.cur_token == Token::Arrow || (method.is_some() && self.cur_token == Token::Colon && !self.colon_opens_block());
         let (return_type, returns_span) = match c_returns {
             Some((_, span)) if arrow => {
                 return Err(Diagnostic::error(format!("the return type of `{shown}` is written twice"))
@@ -1052,9 +1255,9 @@ impl Parser {
         // the parameters after the struct, as a trait's signature lists them
         let others: Vec<(String, Type)> = params.iter().skip(usize::from(receiver)).cloned().collect();
 
-        if method.is_some_and(|m| m.in_trait) && self.cur_token == Token::SemiColon {
-            // a trait's method without a default body
-            self.advance();
+        if method.is_some_and(|m| m.in_trait) && (self.cur_token == Token::SemiColon || (self.cur_token != Token::Colon && self.line_ends_statement())) {
+            // a trait's method without a default body (in an indented one, the line's end ends it)
+            self.optional_semicolon();
             self.pop_scope(self.prev_end);
             return Ok(items::FnDef { node: None, params: others, returns: return_type, receiver });
         }
@@ -1064,16 +1267,24 @@ impl Parser {
             self.function_info.insert(name.clone(), FuncInfo { params: param_vars, returns_span });
         }
         self.return_type = return_type.clone();
+        self.return_unwritten = returns_span.is_none() && return_type == Type::Void && !arrow && name != "main";
 
         let open = self.cur_span;
-        if self.cur_token != Token::LBrace {
+        if self.cur_token == Token::Colon {
+            self.indented_start(); // Python: `def area(self):` and the lines indented under it
+        } else if self.cur_token != Token::LBrace {
             let what = if method.is_some_and(|m| m.in_trait) { "`{` or `;`" } else { "`{`" };
             return Err(self.unexpected_labelled(&format!("{what} to start the body of `{shown}`"), &format!("expected {what}")));
+        } else {
+            self.advance();
         }
-        self.advance();
         // the body's top level shares the parameters' scope: `let x` can't hide parameter `x`
-        let body = self.parse_block_in_scope(open)?;
+        let mut body = inits;
+        body.extend(self.parse_block_in_scope(open)?);
         self.pop_scope(self.prev_end);
+        // a `return` with a value may have made it return something
+        let return_type = self.return_type.clone();
+        self.return_unwritten = false;
         let node = IRNode::Function { name, params, return_type: return_type.clone(), body };
         Ok(items::FnDef { node: Some(node), params: others, returns: return_type, receiver })
     }
@@ -1403,9 +1614,43 @@ impl Parser {
     /// The statements of a block whose `{` (at `open`) was just read, up to and including its `}`.
     /// A statement with an error is reported and skipped, and the rest of the block still checked.
     fn parse_block_in_scope(&mut self, open: Span) -> PResult<Vec<IRNode>> {
+        let indent = self.pending_indent.take();
+        self.layout.push(indent.is_some());
+        let block = match indent {
+            Some(indent) => self.indented_block(indent),
+            None => self.braced_block(open),
+        };
+        self.layout.pop();
+        block
+    }
+
+    /// The statements of a block opened by `:` (Python): those on the lines indented more than
+    /// `indent` (or the rest of the `:`'s line), up to a line that isn't, a `}` or the end.
+    fn indented_block(&mut self, indent: usize) -> PResult<Vec<IRNode>> {
         let mut stmts = Vec::new();
         loop {
-            if self.at_c_function() {
+            if self.indented_block_ends(indent) {
+                return Ok(stmts);
+            }
+            match self.parse_statement() {
+                Ok(mut nodes) => stmts.append(&mut nodes),
+                Err(error) => {
+                    self.report(error);
+                    self.synchronize();
+                }
+            }
+        }
+    }
+
+    /// Whether a block indented more than `indent` ends here.
+    fn indented_block_ends(&self, indent: usize) -> bool {
+        matches!(self.cur_token, Token::EOF | Token::RBrace) || (self.on_new_line() && self.line_indent(self.cur_span.start) <= indent)
+    }
+
+    fn braced_block(&mut self, open: Span) -> PResult<Vec<IRNode>> {
+        let mut stmts = Vec::new();
+        loop {
+            if self.at_c_function() && !self.at_construction() {
                 // `int f(...) {` inside a function: most likely a missing `}`, as with `fn`
                 let error = self.unclosed(open, Some(self.cur_span));
                 self.report(error);
@@ -1460,6 +1705,10 @@ impl Parser {
             self.advance();
             return Ok(span);
         }
+        // Python: `if x > 0:` and the lines indented under it
+        if self.cur_token == Token::Colon {
+            return Ok(self.indented_start());
+        }
         let error = self.unexpected_labelled(&format!("`{{` after {after}"), "expected `{`");
         if self.at_keyword("else") {
             // `x = a if cond else b` (Python) reads as `x = a` and then an `if` statement
@@ -1467,7 +1716,6 @@ impl Parser {
         }
         Err(match self.cur_token {
             Token::Assign => error.help("to compare two values, use `==`"),
-            Token::Colon => error.help("blocks go in braces, not after a `:`: `for i in range(3) { ... }`"),
             _ => error.help("a block needs braces, even for one statement: `if x > 0 { ... }`"),
         })
     }
@@ -1494,6 +1742,16 @@ impl Parser {
         };
         match word.as_str() {
             "print" => Ok(vec![self.parse_print()?]),
+            // Python's `pass`: nothing
+            "pass" if self.lookup("pass").is_none() => {
+                self.advance();
+                self.optional_semicolon();
+                Ok(Vec::new())
+            }
+            // C++'s `delete p;` (also `delete[] p;`)
+            "delete" if self.lookup("delete").is_none() && matches!(self.peek(), Token::Identifier(_) | Token::LBracket | Token::Star | Token::LParen) => {
+                Ok(vec![self.parse_delete()?])
+            }
             "if" => Ok(vec![self.parse_if()?]),
             "return" => Ok(vec![self.parse_return()?]),
             "while" | "for" | "loop" | "do" => self.parse_loop(None),
@@ -1586,8 +1844,52 @@ impl Parser {
         Ok(self.assignment(target, target_span, operator.map(|op| (op, op_span)), value, value_span))
     }
 
+    /// Whether `name` alone is a field of the struct whose method is being read (see `bare_field`).
+    fn names_field(&self, name: &str) -> bool {
+        self.method.as_ref().is_some_and(|m| {
+            !m.in_trait
+                && self.self_var.is_some()
+                && !self.scopes.iter().any(|s| s.vars.contains_key(name))
+                && self.class_members.get(&m.owner).is_some_and(|c| c.fields.contains(name))
+        })
+    }
+
+    /// `value` (written at `span`) goes into a place that holds it from now on (see `Flow::Move`).
+    fn moving(&mut self, value: &Expr, span: Span, into: Into) {
+        if matches!(value, Expr::Variable(_) | Expr::Field { .. } | Expr::Unary { op: Token::Star, .. }) {
+            self.flows.push(Flow::Move { value: value.clone(), span, into });
+        }
+    }
+
     /// `target op= value` (or `target = value` without `op`) as IR, with its type checks.
     fn assignment(&mut self, target: Expr, target_span: Span, operator: Option<(Token, Span)>, value: Expr, value_span: Span) -> IRNode {
+        // a variable assigned isn't used: it's given a new value (after the value is worked out)
+        if let Expr::Variable(name) = &target
+            && let Some(i) = self.flows.iter().rposition(|f| matches!(f, Flow::Use { var, span } if var == name && *span == target_span))
+        {
+            self.flows.remove(i);
+        }
+        if operator.is_none() {
+            let into = match &target {
+                Expr::Variable(name) => Into::Var(name.clone()),
+                _ => Into::Other,
+            };
+            self.moving(&value, value_span, into);
+        }
+        if let Expr::Variable(name) = &target {
+            if operator.is_some() {
+                self.flows.push(Flow::Use { var: name.clone(), span: target_span });
+            }
+            self.flows.push(Flow::Assign(name.clone()));
+        }
+        // `self.x = ...` in a constructor makes field `x` if the struct doesn't declare it (Python)
+        if let (Some(m), Some(me), Expr::Field { base, field }) = (&self.method, &self.self_var, &target)
+            && m.method == structs::CONSTRUCTOR
+            && !m.in_trait
+            && matches!(&**base, Expr::Variable(v) if v == me)
+        {
+            self.assigned_fields.push((m.owner.clone(), field.clone(), target_span));
+        }
         let value = match operator {
             None => value,
             Some((op, op_span)) => {
@@ -1800,8 +2102,9 @@ impl Parser {
                     self.advance();
                     break;
                 }
-                // Visual Basic has no `;`: the line ends the declaration
+                // Visual Basic has no `;`: the line ends the declaration (as in an indented block)
                 _ if visual_basic && (self.on_new_line() || matches!(self.cur_token, Token::RBrace | Token::EOF)) => break,
+                _ if self.line_ends_statement() => break,
                 _ => {
                     let error = self.missing_separator("`;`");
                     if self.at_keyword("if") {
@@ -1864,17 +2167,43 @@ impl Parser {
         let mut value = None;
         let mut runtime = None;
         let mut checked = None;
-        if self.cur_token == Token::Assign {
-            self.advance(); // `=`
+        // C++: `Point p(1, 2);` and `Point p{1, 2};` make it; `Point p;` runs a constructor taking nothing
+        let constructed = match &ty {
+            Type::Struct(s) if matches!(self.cur_token, Token::LParen | Token::LBrace) => Some(s.clone()),
+            _ => None,
+        };
+        let default_made = match &ty {
+            Type::Struct(s) if self.cur_token != Token::Assign && constructed.is_none() => {
+                self.class_members.get(s).filter(|c| c.constructor == Some(0)).map(|_| s.clone())
+            }
+            _ => None,
+        };
+        if self.cur_token == Token::Assign || constructed.is_some() || default_made.is_some() {
+            if self.cur_token == Token::Assign {
+                self.advance(); // `=`
+            }
             let start = self.cur_span.start;
-            let expr = match self.parse_logic() {
+            let by_default = default_made.is_some();
+            let parsed = match (constructed, default_made) {
+                (Some(s), _) if self.cur_token == Token::LParen => self.call_literal(s, start),
+                (Some(s), _) => self.brace_literal(Some(s), start),
+                (None, Some(s)) => Ok(self.made_by_default(s, span)),
+                (None, None) => self.parse_logic(),
+            };
+            let mut expr = match parsed {
                 Ok(expr) => expr,
                 Err(error) => {
                     self.declare(&source, span); // so later uses aren't reported too
                     return Err(error);
                 }
             };
-            let expr_span = Span::new(start, self.prev_end);
+            // C++'s `auto p = new Point(...)` is a pointer
+            if ty == Type::Auto
+                && let Expr::StructLit { heap: heap @ Heap::IfPointer, .. } = &mut expr
+            {
+                *heap = Heap::Yes;
+            }
+            let expr_span = if by_default { span } else { Span::new(start, self.prev_end) };
             // `= value as const` (TypeScript): read-only
             if self.at_as() && matches!(self.peek(), Token::Identifier(word) if word == "const") {
                 let start = self.cur_span.start;
@@ -1954,6 +2283,9 @@ impl Parser {
         {
             self.constants.insert(name.clone(), *n);
         }
+        if let Some((value, at)) = &checked {
+            self.moving(value, *at, Into::Var(name.clone()));
+        }
         let declared = match (written, &checked) {
             (Some((Type::Auto, _)), Some((value, at))) => Declared::Auto(value.clone(), *at),
             (Some((ty, at)), _) => Declared::Type(ty, at),
@@ -1967,15 +2299,42 @@ impl Parser {
         Ok((Local { name, ty, init: value }, init))
     }
 
+    /// `delete p` (C++): runs the destructor of the struct `p` points to, if it has one, then frees it.
+    fn parse_delete(&mut self) -> PResult<IRNode> {
+        self.advance(); // `delete`
+        if self.cur_token == Token::LBracket && *self.peek() == Token::RBracket {
+            self.advance(); // `delete[] p`: the same here
+            self.advance();
+        }
+        let start = self.cur_span.start;
+        let value = self.parse_logic()?;
+        let span = Span::new(start, self.prev_end);
+        self.checks.push(Check::Delete { value: value.clone(), span });
+        self.optional_semicolon();
+        Ok(IRNode::Call { name: crate::frontend::lower::DELETE.to_string(), args: vec![value] })
+    }
+
     fn parse_return(&mut self) -> PResult<IRNode> {
         let start = self.cur_span.start;
         self.advance(); // `return`
         let value_start = self.cur_span.start;
-        let value = if matches!(self.cur_token, Token::SemiColon | Token::RBrace) { None } else { Some(self.parse_logic()?) };
+        let value = if matches!(self.cur_token, Token::SemiColon | Token::RBrace) || self.line_ends_statement() { None } else { Some(self.parse_logic()?) };
         let span = Span::new(start, self.prev_end);
         let func = self.current_func.clone().unwrap_or_default();
         let shown = structs::display_name(&func);
+        if value.is_some() && self.return_unwritten && self.return_type == Type::Void {
+            // `def area(self) { return ...; }`: returns what its `return`s give
+            self.return_type = Type::Infer;
+            if let Some(entry) = self.functions.get_mut(&func) {
+                entry.1 = Type::Infer;
+            }
+        }
         match (&value, &self.return_type) {
+            (None, Type::Infer) if self.return_unwritten => {
+                return Err(Diagnostic::error(format!("`{shown}` returns a value, but this `return` has none"))
+                    .label(span, "needs a value")
+                    .help("return a value here too, or none anywhere"));
+            }
             (Some(_), Type::Void) => {
                 let written = if shown == func { format!("fn {func}(...) -> int") } else { format!("fn {}(...) -> int", shown.rsplit('.').next().unwrap_or(&shown)) };
                 return Err(Diagnostic::error(format!("`{shown}` doesn't return a value, but this `return` has one"))
@@ -1987,14 +2346,18 @@ impl Parser {
                     .label(span, "needs a value"));
             }
             (Some(value), _) => {
-                self.checks.push(Check::Return { func, value: value.clone(), span: Span::new(value_start, self.prev_end) });
+                let at = Span::new(value_start, self.prev_end);
+                self.checks.push(Check::Return { func, value: value.clone(), span: at });
+                self.moving(value, at, Into::Other);
             }
             _ => {}
         }
-        if self.cur_token != Token::SemiColon {
+        self.flows.push(Flow::Exit { next_round: false });
+        if self.cur_token == Token::SemiColon {
+            self.advance();
+        } else if !self.line_ends_statement() {
             return Err(self.missing_separator("`;`"));
         }
-        self.advance();
         Ok(IRNode::Return(value))
     }
 
@@ -2002,20 +2365,24 @@ impl Parser {
         self.advance(); // `if`
         let cond = self.condition()?;
         let open = self.block_start("the `if` condition")?;
-        let then_branch = self.parse_block(open)?;
-
-        let else_branch = if self.at_keyword("else") {
-            self.advance(); // `else`
-            if self.at_keyword("if") {
-                Some(vec![self.parse_if()?])
+        self.flows.push(Flow::If);
+        let then_branch = self.parse_block(open);
+        let else_branch = if then_branch.is_ok() && (self.at_keyword("else") || self.at_keyword("elif")) {
+            // Python's `elif` is `else if`
+            if self.at_keyword("else") {
+                self.advance(); // `else`
+            }
+            self.flows.push(Flow::Else);
+            if self.at_keyword("if") || self.at_keyword("elif") {
+                self.parse_if().map(|f| Some(vec![f]))
             } else {
-                let open = self.block_start("`else`")?;
-                Some(self.parse_block(open)?)
+                self.block_start("`else`").and_then(|open| self.parse_block(open)).map(Some)
             }
         } else {
-            None
+            Ok(None)
         };
-        Ok(IRNode::If { cond, then_branch, else_branch })
+        self.flows.push(Flow::EndIf);
+        Ok(IRNode::If { cond, then_branch: then_branch?, else_branch: else_branch? })
     }
 
     /// `print(...)`: a format string and values, or just values.
@@ -2041,7 +2408,7 @@ impl Parser {
                 args.push(PrintArg::Literal(Literal::String(text)));
                 self.advance();
             }
-            Token::Identifier(id) if alone && !KEYWORDS.contains(&id.as_str()) => {
+            Token::Identifier(id) if alone && !KEYWORDS.contains(&id.as_str()) && !self.names_field(&id) => {
                 let name = self.variable(&id, self.cur_span);
                 args.push(PrintArg::Variable(name));
                 self.advance();
@@ -2149,7 +2516,9 @@ impl Parser {
     fn loop_body(&mut self, after: &str, label: Option<String>) -> PResult<Vec<IRNode>> {
         let open = self.block_start(after)?;
         self.loops.push(label);
+        self.flows.push(Flow::Loop);
         let body = self.parse_block(open);
+        self.flows.push(Flow::EndLoop);
         self.loops.pop();
         body
     }
@@ -2630,6 +2999,7 @@ impl Parser {
             },
         };
         self.optional_semicolon();
+        self.flows.push(Flow::Exit { next_round: !is_break });
         Ok(if is_break { IRNode::Break(depth) } else { IRNode::Continue(depth) })
     }
 
@@ -2977,10 +3347,19 @@ impl Parser {
             }
             // Python's math module
             Token::Identifier(id) if id == "math" && *self.peek() == Token::Dot && self.lookup("math").is_none() => self.parse_math()?,
+            // `super.area()`, `super(args)` (TypeScript, Java), `super().area()` (Python)
+            Token::Identifier(id) if id == "super" && self.method.is_some() && self.lookup("super").is_none() => self.super_expr()?,
             Token::Identifier(id) => {
                 let span = self.cur_span;
                 if *self.peek() == Token::LParen {
-                    self.parse_call(id, span)?
+                    // `area()` in a method of a struct with a method `area` is `self.area()`
+                    match self.bare_method_call(&id, span)? {
+                        Some(call) => call,
+                        None => self.parse_call(id, span)?,
+                    }
+                } else if let Some(field) = self.bare_field(&id, span) {
+                    self.advance();
+                    field
                 } else {
                     let name = self.variable(&id, span);
                     self.advance();
@@ -3055,7 +3434,8 @@ impl Parser {
     fn parse_call(&mut self, name: String, name_span: Span) -> PResult<Expr> {
         self.advance(); // the name
         let args = self.arguments(&name)?;
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true });
+        let from = self.current_func.clone().unwrap_or_default();
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from });
         if (name == "min" || name == "max") && args.len() > 2 {
             let mut args = args.into_iter();
             let first = args.next().unwrap();
@@ -3075,6 +3455,7 @@ impl Parser {
                 let arg = self.nested(Self::parse_logic)?;
                 let span = Span::new(start, self.prev_end);
                 self.checks.push(Check::Arg { func: func.to_string(), index: args.len(), value: arg.clone(), span });
+                self.moving(&arg, span, Into::Arg(func.to_string(), args.len()));
                 args.push(arg);
                 if self.cur_token == Token::Comma {
                     self.advance();

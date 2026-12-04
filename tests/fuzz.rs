@@ -241,16 +241,70 @@ impl Generator {
     /// taking a copy, and methods reading and changing one (in C, functions taking a pointer).
     fn pair_struct(&mut self) {
         self.pair = true;
-        let declaration = *self.rng.pick(&[
-            "struct Pair { a: int, b: int }",
-            "struct Pair { int a; int b; };",
-            "type Pair = { a: int; b: int };",
-            "class Pair { a: int; b: int; }",
-            "typedef struct { int a, b; } Pair;",
-            "struct Pair { i32 a, b; }",
-        ]);
-        let made = *self.rng.pick(&["Pair { a: x, b: y }", "Pair(x, y)", "{x, y}", "{ a: x, b: y }", "Pair(b=y, a=x)", "(Pair){ .a = x, .b = y }"]);
         let receiver = *self.rng.pick(&["&self", "self", "&mut self"]);
+        let rust_methods = format!(
+            "impl Pair {{
+    fn total({receiver}) -> int {{
+        return self.a + self.b;
+    }}
+    fn bump(&mut self, k: int) {{
+        self.a += k;
+        self.b -= k;
+    }}
+}}"
+        );
+        // the struct with its methods: declared in one of the ways structs are, with the methods in
+        // `impl`, or as a whole class (C++, Java, TypeScript, Python) whose methods use the
+        // fields by name alone or through `this`/`self`
+        let declaration = match self.rng.below(11) {
+            0 => format!("struct Pair {{ a: int, b: int }}\n\n{rust_methods}"),
+            1 => format!("struct Pair {{ int a; int b; }};\n\n{rust_methods}"),
+            2 => format!("type Pair = {{ a: int; b: int }};\n\n{rust_methods}"),
+            3 => format!("class Pair {{ a: int; b: int; }}\n\n{rust_methods}"),
+            4 => format!("typedef struct {{ int a, b; }} Pair;\n\n{rust_methods}"),
+            5 => format!("struct Pair {{ i32 a, b; }}\n\n{rust_methods}"),
+            // a class made from another: it has that one's field first
+            6 => format!("class PairBase {{ a: int; }}\n\nclass Pair extends PairBase {{ b: int; }}\n\n{rust_methods}"),
+            7 => "class Pair {
+public:
+    int a, b;
+    int total() const { return a + b; }
+    void bump(int k) {
+        a += k;
+        b -= k;
+    }
+};"
+            .to_string(),
+            8 => "class Pair {
+    public int a;
+    public int b;
+    public int total() { return this.a + b; }
+    public void bump(int k) { a += k; this.b -= k; }
+}"
+            .to_string(),
+            9 => "class Pair {
+    a: int;
+    b: int;
+    total(): int { return this.a + this.b; }
+    bump(k: int) {
+        this.a += k;
+        this.b -= k;
+    }
+}"
+            .to_string(),
+            _ => "class Pair:
+    a: int
+    b: int
+
+    def total(self):
+        return self.a + self.b
+
+    def bump(self, k):
+        self.a += k
+        self.b -= k"
+                .to_string(),
+        };
+        let made = *self.rng.pick(&["Pair { a: x, b: y }", "Pair(x, y)", "{x, y}", "{ a: x, b: y }", "Pair(b=y, a=x)", "(Pair){ .a = x, .b = y }"]);
         let _ = writeln!(
             self.sulfur,
             "{declaration}
@@ -263,16 +317,6 @@ fn mix(p: Pair, k: int) -> int {{
     p.a += k;
     p.b = p.b * 2;
     return p.a - p.b;
-}}
-
-impl Pair {{
-    fn total({receiver}) -> int {{
-        return self.a + self.b;
-    }}
-    fn bump(&mut self, k: int) {{
-        self.a += k;
-        self.b -= k;
-    }}
 }}
 "
         );

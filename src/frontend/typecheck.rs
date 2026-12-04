@@ -11,9 +11,9 @@ use std::collections::{HashMap, HashSet};
 
 use super::format::Hole;
 use super::parser::closest;
-use super::structs::{self, Defs, CONSTRUCTOR};
+use super::structs::{self, Access, Defs, CONSTRUCTOR};
 use super::types::{MethodTarget, Ty, Types};
-use super::{Expr, IRNode, Literal, Token, Type};
+use super::{Expr, Heap, IRNode, Literal, Token, Type};
 use crate::diagnostics::{Diagnostic, Span};
 
 /// How a variable's type is given.
@@ -75,13 +75,60 @@ pub(crate) enum Check {
     Method { receiver: Expr, method: String, args: Vec<(Expr, Span)>, span: Span, call: Span, receiver_span: Span },
     /// a struct literal (see `Expr::StructLit`): each field's name (and where, if written) and
     /// value (and where); one without a name is checked where its value goes
-    StructLit { name: Option<String>, fields: Vec<(Option<(String, Span)>, Expr, Span)>, call: bool, span: Span },
+    StructLit { name: Option<String>, fields: Vec<(Option<(String, Span)>, Expr, Span)>, call: bool, span: Span, from: String },
+    /// `base.name` or `base.name(...)` (`name` written at `span`) in function `from`: a `private`
+    /// or `protected` member must be used where it may be
+    Member { base: Expr, name: String, span: Span, from: String },
+    /// `delete value` (`value` written at `span`): a pointer
+    Delete { value: Expr, span: Span },
+    /// Rust's `[value; n]`: copies of `value`, which mustn't have a destructor
+    Repeat { value: Expr, span: Span },
     /// a value `print` shows, and the placeholder it fills
     Printed { value: Expr, span: Span, hole: Option<Hole> },
     /// a condition, or the operand of `!`, `-` or `~` (`op`)
     Truth { value: Expr, span: Span, op: Option<Token> },
     /// comparisons chained like Python's (`a < b < c`)
     Chained { operands: Vec<(Expr, Span)> },
+}
+
+/// What a function does with its variables, in the order it's written: the type checker finds
+/// from these the values used after they've been moved (see `Checker::moves`).
+#[derive(Debug, Clone)]
+pub(crate) enum Flow {
+    /// a function starts
+    Function,
+    /// a variable (IR name) is declared
+    Declare(String),
+    /// a variable is used (at `span`)
+    Use { var: String, span: Span },
+    /// `value` (written at `span`) goes into a place that holds it from now on: a variable, a
+    /// parameter, a field, a returned value, ... A variable whose value has a destructor is moved
+    /// (see `lower`); taking such a value out of a field or array is an error
+    Move { value: Expr, span: Span, into: Into },
+    /// a variable is given a new value
+    Assign(String),
+    /// an `if`'s branches: `If`, the first, `Else`, the other (maybe none), `EndIf`
+    If,
+    Else,
+    EndIf,
+    /// a loop's body
+    Loop,
+    EndLoop,
+    /// `return` or `break` (what follows isn't run), or `continue` (`next_round`)
+    Exit { next_round: bool },
+}
+
+/// Where a moved value goes (see `Flow::Move`).
+#[derive(Debug, Clone)]
+pub(crate) enum Into {
+    /// a variable (IR name)
+    Var(String),
+    /// argument `index` of a call to `func`
+    Arg(String, usize),
+    /// argument `index` of `receiver.method(...)`
+    MethodArg { receiver: Expr, method: String, index: usize },
+    /// a field, an array's value, a returned value, a struct or array written out
+    Other,
 }
 
 /// Run `checks` on the program `nodes`: one error for each that fails.
@@ -91,7 +138,8 @@ pub(crate) fn check(
     vars: &HashMap<String, VarInfo>,
     functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
     function_info: &HashMap<String, FuncInfo>,
-    defs: &Defs,
+    defs: &mut Defs,
+    flows: &[Flow],
     source: &[char],
 ) -> Vec<Diagnostic> {
     let autos = vars
@@ -102,6 +150,11 @@ pub(crate) fn check(
         })
         .collect();
     let types = Types::infer_with(nodes, autos, defs);
+    // fields made by assigning to them now have the types worked out for them (an int if nothing
+    // says otherwise, as for variables)
+    let mut errors = Vec::new();
+    *defs = types.defs().clone();
+    let defs: &Defs = defs;
     // struct literals in braces alone get their type from where they go
     let anonymous = checks
         .iter()
@@ -118,10 +171,18 @@ pub(crate) fn check(
         defs,
         source,
         anonymous,
+        literal_from: checks
+            .iter()
+            .filter_map(|c| match c {
+                Check::StructLit { span, from, .. } => Some((span.start, from.clone())),
+                _ => None,
+            })
+            .collect(),
         resolved: RefCell::new(HashSet::new()),
         more: RefCell::new(Vec::new()),
     };
-    let mut errors: Vec<Diagnostic> = checks.iter().filter_map(|c| checker.check(c)).collect();
+    errors.extend(checks.iter().filter_map(|c| checker.check(c)));
+    errors.extend(checker.moves(flows));
     errors.extend(checker.implementations());
     errors.extend(checker.more.take());
     let resolved = checker.resolved.borrow();
@@ -149,6 +210,8 @@ struct Checker<'a> {
     source: &'a [char],
     /// struct literals in braces alone, by where they start
     anonymous: HashMap<usize, (Vec<LitField>, Span)>,
+    /// the function each struct literal is in, by where it starts
+    literal_from: HashMap<usize, String>,
     /// those whose struct is known from where they go
     resolved: RefCell<HashSet<usize>>,
     /// errors found besides the one each check returns
@@ -228,8 +291,26 @@ impl Checker<'_> {
             Check::Iterate { value, span } => self.iterate(value, *span),
             Check::Field { base, field, span, base_span } => self.field(base, field, *span, *base_span),
             Check::Method { receiver, method, args, span, call, receiver_span } => self.method(receiver, method, args, *span, *call, *receiver_span),
-            Check::StructLit { name: Some(name), fields, call, span } => self.literal(name, fields, *call, *span),
+            Check::StructLit { name: Some(name), fields, call, span, .. } => self.literal(name, fields, *call, *span),
             Check::StructLit { name: None, .. } => None,
+            Check::Member { base, name, span, from } => self.member(base, name, *span, from),
+            Check::Repeat { value, span } => {
+                let ty = self.types.of(value);
+                self.types.needs_drop(&ty).then(|| {
+                    Diagnostic::error(format!("an array can't be filled with copies of a `{}`", ty.name()))
+                        .label(*span, "copied into each place")
+                        .note(format!("`{}` has a destructor: each copy would clean up the same things", ty.name()))
+                        .help("write each value: `[File(\"a\"), File(\"b\")]`")
+                })
+            }
+            Check::Delete { value, span } => {
+                let ty = self.types.of(value);
+                (!ty.is_ptr() && ty != Ty::Unknown).then(|| {
+                    Diagnostic::error("`delete` frees what `new` made, through a pointer")
+                        .label(*span, format!("this is `{}`, not a pointer", ty.name()))
+                        .help("keep the pointer `new` gives: `Point *p = new Point(1, 2); ... delete p;`")
+                })
+            }
             Check::Printed { value, span, hole } => self.printed(value, *span, hole.as_ref()),
             Check::Truth { value, span, op } => self.truth(value, *span, op.as_ref()),
             Check::Chained { operands } => operands.iter().find(|(e, _)| self.types.of(e).is_record() && self.types.newtype_base(&self.types.of(e)).is_none()).map(|(_, span)| {
@@ -280,6 +361,24 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // `new Point(...)` going where a pointer to a `Point` is needed: it's made on the heap
+        if let (Expr::StructLit { name: Some(name), heap: Heap::IfPointer, .. }, Ty::Ptr(pointee)) = (value, expected)
+            && let Ty::Struct(class) = &**pointee
+            && (name == class || self.defs.is_made_from(name, class))
+        {
+            return None;
+        }
+        // a class made from the one expected: a view of it (in a variable or parameter), or the
+        // part of it the expected class has; a pointer to one is a pointer to the expected class
+        let is_class_of = |found: &Ty, class: &str| match found {
+            Ty::Struct(c) | Ty::View(c) => c != class && self.defs.is_made_from(c, class),
+            _ => false,
+        };
+        match (expected, &self.types.of(value)) {
+            (Ty::Struct(class), found) if is_class_of(found, class) => return None,
+            (Ty::Ptr(e), Ty::Ptr(f)) if matches!(&**e, Ty::Struct(class) if is_class_of(f, class)) => return None,
+            _ => {}
         }
         // `[1, 2, 3]` going into an array type: its size, and each value
         if let (Expr::ArrayLit { elems, len, elem: None, .. }, Ty::Array(want, want_len)) = (value, expected)
@@ -778,6 +877,8 @@ impl Checker<'_> {
                 vec![(Ty::Unknown, None); extra]
             }
             MethodTarget::Len => Vec::new(),
+            // `super()` in a class made from one without a constructor: nothing to run
+            MethodTarget::Missing if method == CONSTRUCTOR && args.is_empty() => return None,
             MethodTarget::Missing => return Some(self.no_method(&ty, method, &text, span, receiver_span)),
         };
         if params.len() != args.len() {
@@ -839,9 +940,19 @@ impl Checker<'_> {
     /// their types; `Point(...)` (`call`) gives its constructor's arguments if it has one.
     fn literal(&self, strukt: &str, fields: &[LitField], call: bool, span: Span) -> Option<Diagnostic> {
         let def = self.defs.strukt(strukt)?;
+        let from = self.literal_from.get(&span.start).map_or("", String::as_str);
         if call && let Some(m) = self.defs.method(strukt, CONSTRUCTOR) {
+            if !self.may_use(strukt, m.access, from) {
+                return Some(
+                    Diagnostic::error(format!("`{strukt}`'s constructor is {}", m.access.word()))
+                        .label(span, format!("made outside `{strukt}`"))
+                        .secondary(m.span, format!("the constructor is declared `{}`", m.access.word())),
+                );
+            }
             return self.constructor_call(strukt, m, fields, span);
         }
+        // fields that may not be used here can't be set here
+        let mut hidden_set = false;
         if let Some(base) = &def.newtype {
             // `Meters(2.5)`: one value, of what it's made from (or one that turns into it)
             let [(None, value, at)] = fields else {
@@ -897,12 +1008,223 @@ impl Checker<'_> {
             set[index] = Some(*at);
             next = index + 1;
             let field = &def.fields[index];
+            let owner = self.defs.field_owner(strukt, &field.name).unwrap_or_else(|| strukt.to_string());
+            if !hidden_set && !self.may_use(&owner, field.access, from) {
+                hidden_set = true;
+                let has_constructor = self.defs.method(strukt, CONSTRUCTOR).is_some();
+                self.more.borrow_mut().push(
+                    Diagnostic::error(format!("`{}` is a {} field of `{owner}`, so it can't be set here", field.name, field.access.word()))
+                        .label(*at, format!("sets `{}`", field.name))
+                        .secondary(field.span, format!("`{}` is declared `{}` here", field.name, field.access.word()))
+                        .help(if has_constructor {
+                            format!("call `{strukt}`'s constructor: `{strukt}(...)`")
+                        } else {
+                            format!("give `{strukt}` a constructor that sets `{}`, and call it: `{strukt}(...)`", field.name)
+                        }),
+                );
+                continue;
+            }
             if let Some(error) = self.mismatch(&Ty::from_declared(&field.ty), value, *at) {
                 self.more.borrow_mut().push(error.secondary(field.span, format!("`{strukt}.{}` is `{}`", field.name, field.ty.name())));
             }
         }
         let _ = span;
         None
+    }
+
+    /// Values with destructors used after they've been moved (into another variable, a function,
+    /// ...), moved in a loop (the next round would have nothing to move), or moved out of where
+    /// they can't be (a field, an array, `self`, a global, a `for` loop's variable).
+    fn moves(&self, flows: &[Flow]) -> Vec<Diagnostic> {
+        let mut errors = Vec::new();
+        // where each variable moved out of was moved
+        let mut moved: HashMap<String, Span> = HashMap::new();
+        // the rest of this branch isn't run (after `return`, `break`, `continue`)
+        let mut gone = false;
+        // the `if`s around: what was moved before it, and how each branch ended
+        let mut ifs: Vec<(HashMap<String, Span>, Vec<(HashMap<String, Span>, bool)>)> = Vec::new();
+        // the loops around: what was moved before each, and the variables declared in it
+        let mut loops: Vec<(HashMap<String, Span>, HashSet<String>, bool)> = Vec::new();
+        let mut reported: HashSet<String> = HashSet::new();
+        let drops = |var: &str| self.types.needs_drop(&self.types.var(var));
+        let source = |var: &str| self.vars.get(var).map_or_else(|| var.to_string(), |v| v.source.clone());
+        // moved in a loop: the next round has nothing to move
+        let in_round = |moved: &HashMap<String, Span>, loops: &[(HashMap<String, Span>, HashSet<String>, bool)], errors: &mut Vec<Diagnostic>, reported: &mut HashSet<String>| {
+            let Some((before, declared, _)) = loops.last() else { return };
+            for (var, at) in moved {
+                if !before.contains_key(var) && !declared.contains(var) && reported.insert(var.clone()) {
+                    errors.push(
+                        Diagnostic::error(format!("`{}` is moved in a loop", source(var)))
+                            .label(*at, "moved here, in one round")
+                            .note("the next round would have nothing to move")
+                            .help(format!("give `{}` a new value before the round ends, or move it once, outside the loop", source(var))),
+                    );
+                }
+            }
+        };
+        for flow in flows {
+            match flow {
+                Flow::Function => {
+                    moved.clear();
+                    gone = false;
+                    ifs.clear();
+                    loops.clear();
+                    reported.clear();
+                }
+                Flow::Declare(var) => {
+                    moved.remove(var);
+                    if let Some((_, declared, _)) = loops.last_mut() {
+                        declared.insert(var.clone());
+                    }
+                }
+                Flow::Use { var, span } if !gone => {
+                    if let Some(at) = moved.get(var)
+                        && reported.insert(var.clone())
+                    {
+                        let name = source(var);
+                        errors.push(
+                            Diagnostic::error(format!("`{name}` was moved, so it can't be used here"))
+                                .label(*span, "used after the move")
+                                .secondary(*at, format!("`{name}` is moved here"))
+                                .note(format!("`{name}` holds a `{}`, which is cleaned up by whoever holds it last", self.types.var(var).name()))
+                                .help(format!("to keep using `{name}`, pass a pointer to it (`&{name}`) instead of moving it")),
+                        );
+                    }
+                }
+                Flow::Use { .. } => {}
+                Flow::Move { value, span, into } if !gone => {
+                    if !self.takes_over(into) || !self.types.needs_drop(&self.types.of(value)) {
+                        continue;
+                    }
+                    let error = match value {
+                        Expr::Variable(var) if var.starts_with(super::parser::GLOBAL_PREFIX) => {
+                            Some(Diagnostic::error(format!("`{}` is a global, so it can't be moved", source(var))).label(*span, "moved here"))
+                        }
+                        Expr::Variable(var) if source(var) == "self" => Some(
+                            Diagnostic::error("`self` can't be moved")
+                                .label(*span, "moved here")
+                                .note("a method sees the value it's called on; it doesn't hold it")
+                                .help(format!("make a new one instead: `{}(...)`", self.types.var(var).name())),
+                        ),
+                        Expr::Variable(var) if self.defs.borrowed.contains(var) => Some(
+                            Diagnostic::error(format!("`{}` can't be moved", source(var)))
+                                .label(*span, "moved here")
+                                .note("it's one of the values `for` goes through, which still hold it")
+                                .help(format!("pass a pointer to it (`&{}`) to a function taking one", source(var))),
+                        ),
+                        Expr::Variable(var) if drops(var) => {
+                            moved.insert(var.clone(), *span);
+                            None
+                        }
+                        Expr::Variable(_) => None,
+                        _ => Some(
+                            Diagnostic::error(format!("a `{}` can't be moved out of where it is", self.types.of(value).name()))
+                                .label(*span, "moved out of here")
+                                .note("it would be cleaned up twice: here, and with what holds it")
+                                .help(format!("take a pointer to it instead: `&{}`", self.text(*span))),
+                        ),
+                    };
+                    errors.extend(error);
+                }
+                Flow::Move { .. } => {}
+                Flow::Assign(var) => {
+                    if !gone {
+                        moved.remove(var);
+                    }
+                }
+                Flow::If => ifs.push((moved.clone(), Vec::new())),
+                Flow::Else => {
+                    if let Some((before, ends)) = ifs.last_mut() {
+                        ends.push((std::mem::replace(&mut moved, before.clone()), gone));
+                        gone = false;
+                    }
+                }
+                Flow::EndIf => {
+                    let Some((before, mut ends)) = ifs.pop() else { continue };
+                    ends.push((std::mem::take(&mut moved), gone));
+                    if ends.len() == 1 {
+                        ends.push((before, false)); // no `else`
+                    }
+                    // after the `if`: moved in any branch that goes on
+                    gone = ends.iter().all(|(_, g)| *g);
+                    for (m, g) in ends {
+                        if !g || gone {
+                            moved.extend(m);
+                        }
+                    }
+                }
+                Flow::Loop => loops.push((moved.clone(), HashSet::new(), gone)),
+                Flow::EndLoop => {
+                    if !gone {
+                        in_round(&moved, &loops, &mut errors, &mut reported);
+                    }
+                    if let Some((_, _, was_gone)) = loops.pop() {
+                        gone = was_gone;
+                    }
+                }
+                Flow::Exit { next_round } => {
+                    if *next_round && !gone {
+                        in_round(&moved, &loops, &mut errors, &mut reported);
+                    }
+                    gone = true;
+                }
+            }
+        }
+        errors
+    }
+
+    /// Whether a value going `into` there is held by it from now on (not seen through a view,
+    /// and not passed to a C function).
+    fn takes_over(&self, into: &Into) -> bool {
+        let param = match into {
+            Into::Var(var) => return !matches!(self.types.var(var), Ty::View(_)),
+            Into::Other => return true,
+            Into::Arg(func, index) => {
+                let Some(info) = self.function_info.get(func) else { return false };
+                info.params.get(*index).cloned()
+            }
+            Into::MethodArg { receiver, method, index } => match self.types.method_target(&self.types.of(receiver), method) {
+                MethodTarget::Struct { method: m, .. } => self.function_info.get(&m.function).and_then(|f| f.params.get(index + 1).cloned()),
+                _ => None,
+            },
+        };
+        param.is_none_or(|p| !matches!(self.types.var(&p), Ty::View(_)))
+    }
+
+    /// Whether a member of `owner` with `access` may be used in function `from`: a public one
+    /// anywhere, a private one in `owner`'s methods, a protected one also in those of structs
+    /// made from it.
+    fn may_use(&self, owner: &str, access: Access, from: &str) -> bool {
+        let from_owner = structs::method_parts(from).map(|(o, _)| o);
+        match access {
+            Access::Public => true,
+            Access::Private => from_owner == Some(owner),
+            Access::Protected => from_owner.is_some_and(|o| o == owner || self.defs.is_made_from(o, owner)),
+        }
+    }
+
+    /// `base.name` (a field) or `base.name(...)` (a method), used in function `from`.
+    fn member(&self, base: &Expr, name: &str, span: Span, from: &str) -> Option<Diagnostic> {
+        let (Ty::Struct(class) | Ty::View(class)) = self.types.of(base).record()? else { return None };
+        // the class that declares it (a class has the members of the one it's made from)
+        let (access, declared, what, owner) = match (self.defs.field(&class, name), self.defs.method(&class, name)) {
+            (Some(f), _) => (f.access, f.span, "field", self.defs.field_owner(&class, name)?),
+            (None, Some(m)) => (m.access, m.span, "method", self.defs.method_owner(&class, name)?),
+            (None, None) => return None,
+        };
+        if self.may_use(&owner, access, from) {
+            return None;
+        }
+        let who = match access {
+            Access::Protected => format!("`{owner}`'s methods and those of the classes made from it"),
+            _ => format!("`{owner}`'s methods"),
+        };
+        Some(
+            Diagnostic::error(format!("the {what} `{name}` of `{owner}` is {}", access.word()))
+                .label(span, format!("{} to `{owner}`", access.word()))
+                .secondary(declared, format!("declared `{}` here", access.word()))
+                .help(format!("only {who} can use it; to use it anywhere, make it `public`")),
+        )
     }
 
     /// `Point(args)` for a struct with a constructor: the constructor's arguments, by position or
@@ -1253,11 +1575,13 @@ impl Checker<'_> {
             }
             return None;
         }
-        let all = elems.iter().fold(Ty::Unknown, |all, (e, _)| all.join(&self.types.of(e)));
+        let all = elems.iter().fold(Ty::Unknown, |all, (e, _)| self.types.common(&all, &self.types.of(e)));
         let (first, first_span) = elems.first()?;
+        // (values of classes made from the one they all are fit too)
+        let fits_all = |ty: &Ty, value: &Expr| fits(&all, ty, value) || matches!((&all, ty), (Ty::Struct(c), Ty::Struct(d)) if self.defs.is_made_from(d, c));
         for (value, at) in &elems[1..] {
             let ty = self.types.of(value);
-            if !fits(&all, &ty, value) || !fits(&all, &self.types.of(first), first) {
+            if !fits_all(&ty, value) || !fits_all(&self.types.of(first), first) {
                 let _ = span;
                 return Some(
                     Diagnostic::error("an array's values have one type")

@@ -11,8 +11,8 @@
 //! while ints stay 4 (`*pp` loads 8 bytes when `pp` points to a pointer). The type checker
 //! compares values with the types written for them.
 
-use super::structs::{Defs, Method, MethodSig, TraitDef};
-use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
+use super::structs::{self, Defs, Method, MethodSig, TraitDef};
+use super::{Expr, Heap, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{HashMap, HashSet};
 
@@ -270,6 +270,9 @@ pub struct Types {
     changed: bool,
     /// the program's structs and traits
     defs: Defs,
+    /// the types of fields made by assigning to them (Python's `self.x = x`, see `Field`), as
+    /// worked out so far: (struct, field) -> type
+    fields: HashMap<(String, String), Ty>,
 }
 
 impl Types {
@@ -288,6 +291,13 @@ impl Types {
     /// Like `infer_with_autos`, for a program with structs and traits `defs`.
     pub fn infer_with(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs) -> Types {
         let mut t = Types { autos, defs: defs.clone(), ..Types::default() };
+        // (a field is the class's that declares it: one made from it has the same)
+        for s in &defs.structs {
+            for f in s.fields.iter().filter(|f| f.ty.has_holes()) {
+                let owner = defs.field_owner(&s.name, &f.name).unwrap_or_else(|| s.name.clone());
+                t.fields.insert((owner, f.name.clone()), Ty::Unknown);
+            }
+        }
         for n in nodes {
             if let IRNode::Function { name, params, return_type, body } = n {
                 let scoped: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect();
@@ -331,7 +341,34 @@ impl Types {
                 break;
             }
         }
+        // the fields' types, as worked out
+        let owners: Vec<(usize, usize, String)> = t
+            .defs
+            .structs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| s.fields.iter().enumerate().filter(|(_, f)| f.ty.has_holes()).map(move |(j, f)| (i, j, s.name.clone() + "." + &f.name)))
+            .collect();
+        for (i, j, _) in owners {
+            let (strukt, field) = (t.defs.structs[i].name.clone(), t.defs.structs[i].fields[j].name.clone());
+            let owner = t.defs.field_owner(&strukt, &field).unwrap_or_else(|| strukt.clone());
+            if let Some(ty) = t.fields.get(&(owner, field)) {
+                t.defs.structs[i].fields[j].ty = ty.resolved().declared();
+            }
+        }
         t
+    }
+
+    /// Field `field` of struct `strukt` (whose type is worked out) can hold a `t`.
+    fn set_field(&mut self, strukt: &str, field: &str, t: Ty) {
+        let owner = self.defs.field_owner(strukt, field).unwrap_or_else(|| strukt.to_string());
+        let key = (owner, field.to_string());
+        let Some(old) = self.fields.get(&key).cloned() else { return };
+        let new = old.join(&t);
+        if new != old {
+            self.fields.insert(key, new);
+            self.changed = true;
+        }
     }
 
     fn declare(&mut self, var: &str, declared: &Type) {
@@ -389,6 +426,39 @@ impl Types {
         }
     }
 
+    /// Whether a value of type `t` is cleaned up when it goes away: a struct whose class (or one
+    /// it's made from) has a destructor, or with such a field; an array of those.
+    pub fn needs_drop(&self, t: &Ty) -> bool {
+        self.drops(t, &mut Vec::new())
+    }
+
+    fn drops(&self, t: &Ty, seen: &mut Vec<String>) -> bool {
+        match t {
+            Ty::Struct(s) => {
+                if seen.contains(s) {
+                    return false;
+                }
+                seen.push(s.clone());
+                self.defs.lineage(s).iter().any(|c| self.defs.methods.contains_key(&(c.to_string(), structs::DESTRUCTOR.to_string())))
+                    || self.defs.strukt(s).is_some_and(|d| d.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen)))
+            }
+            Ty::Array(elem, n) => *n > 0 && self.drops(elem, seen),
+            _ => false,
+        }
+    }
+
+    /// The type values of types `a` and `b` both are: for two classes, the nearest one both are
+    /// made from (a `Dog` and a `Bird` are both `Animal`s).
+    pub fn common(&self, a: &Ty, b: &Ty) -> Ty {
+        if let (Ty::Struct(x), Ty::Struct(y)) = (a, b)
+            && x != y
+            && let Some(shared) = self.defs.lineage(x).into_iter().find(|c| self.defs.lineage(y).contains(c))
+        {
+            return Ty::Struct(shared.to_string());
+        }
+        a.join(b)
+    }
+
     /// What `x.method(...)` calls when `x` has type `receiver`.
     pub fn method_target(&self, receiver: &Ty, method: &str) -> MethodTarget<'_> {
         match receiver.record() {
@@ -398,6 +468,11 @@ impl Types {
                     Some((interface, sig)) => MethodTarget::Inherited { strukt: s, interface, sig },
                     None => MethodTarget::Missing,
                 },
+            },
+            // a view of a class: its methods (run for the class the value really is, see `lower`)
+            Some(Ty::View(t)) if self.defs.strukt(&t).is_some() => match self.defs.method(&t, method) {
+                Some(m) => MethodTarget::Struct { strukt: t, method: m },
+                None => MethodTarget::Missing,
             },
             Some(Ty::View(t)) => match self.defs.trait_def(&t).and_then(|i| Some((i, i.methods.iter().find(|m| m.name == method)?))) {
                 Some((interface, sig)) => MethodTarget::Dynamic { interface, sig },
@@ -414,7 +489,11 @@ impl Types {
         match self.of(base).record()? {
             // JavaScript's `a.length`
             Ty::Array(..) if field == "length" => Some(Ty::Int),
-            Ty::Struct(name) | Ty::View(name) => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
+            Ty::Struct(name) => match self.fields.get(&(self.defs.field_owner(&name, field).unwrap_or(name.clone()), field.to_string())) {
+                Some(ty) => Some(ty.clone()),
+                None => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
+            },
+            Ty::View(name) => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
             _ => None,
         }
     }
@@ -520,13 +599,15 @@ impl Types {
                     MethodTarget::Missing => Ty::Unknown,
                 }
             }
+            // C++'s `auto p = new Point(...)`: a pointer to it
+            Expr::StructLit { name: Some(name), heap: Heap::Yes, .. } => Ty::ptr_to(Ty::Struct(name.clone())),
             Expr::StructLit { name: Some(name), .. } => Ty::Struct(name.clone()),
             Expr::StructLit { name: None, .. } => Ty::Unknown,
             Expr::Bounds { index, .. } => self.of(index),
             Expr::ArrayLit { elems, len, elem, .. } => {
                 let ty = match elem {
                     Some(t) => Ty::from_declared(t),
-                    None => elems.iter().map(|e| self.of(e)).fold(Ty::Unknown, |all, t| all.join(&t)),
+                    None => elems.iter().map(|e| self.of(e)).fold(Ty::Unknown, |all, t| self.common(&all, &t)),
                 };
                 Ty::Array(Box::new(ty), *len)
             }
@@ -535,6 +616,15 @@ impl Types {
 
     fn set(&mut self, var: &str, t: Ty) {
         if self.fixed.contains(var) {
+            // a variable or parameter declared as a class, given a value of a class made from it,
+            // is a view of the values it's given (`let b: Base = cpu;`)
+            if let (Ty::Struct(base), Ty::Struct(class) | Ty::View(class)) = (self.var(var), &t)
+                && base != *class
+                && self.defs.is_made_from(class, &base)
+            {
+                self.vars.insert(var.to_string(), Ty::View(base));
+                self.changed = true;
+            }
             return;
         }
         let old = self.var(var);
@@ -623,9 +713,26 @@ impl Types {
                     }
                 }
             }
-            Expr::StructLit { fields, .. } => {
+            Expr::StructLit { name, fields, call, .. } => {
                 for (_, value) in fields {
                     self.expr(value);
+                }
+                let Some(name) = name else { return };
+                let constructor = structs::method_function(name, structs::CONSTRUCTOR);
+                if *call && let Some(params) = self.params.get(&constructor).cloned() {
+                    // `Point(1, 2)` calls the constructor: its parameters after `self` get the values' types
+                    for (p, (_, a)) in params.iter().skip(1).zip(fields) {
+                        let t = self.of(a);
+                        self.set(p, t);
+                    }
+                    return;
+                }
+                // the values go into the fields (by name, or in order)
+                let names: Vec<String> = self.defs.strukt(name).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                for (i, (field, value)) in fields.iter().enumerate() {
+                    let Some(field) = field.clone().or_else(|| names.get(i).cloned()) else { continue };
+                    let t = self.of(value);
+                    self.set_field(name, &field, t);
                 }
             }
             Expr::ArrayLit { elems, .. } => {
@@ -667,6 +774,11 @@ impl Types {
                 self.expr(value);
                 self.expr(dst);
                 let t = self.of(value);
+                if let Expr::Field { base, field } = dst
+                    && let Some(Ty::Struct(strukt)) = self.of(base).record()
+                {
+                    self.set_field(&strukt, field, t.clone());
+                }
                 match dst {
                     // *a = v: a points to v's type
                     Expr::Unary { op: Token::Star, expr: address } => self.points_to(address, t),

@@ -78,8 +78,13 @@ copy; one returning a struct gets where to put it as an extra, last argument. St
 `==`, and calling a trait's method or reading a trait's field become calls to functions generated
 for them; a trait view is a pointer and the struct's number, which the generated function compares
 with each struct that fits the trait (Rust's vtables, as a chain of comparisons). Layouts are C's,
-except that a `float` is 8-byte aligned on every target. So structs work the same with every
-assembler, object format and linker.
+except that a `float` is 8-byte aligned on every target. A class made from another (or that others
+are made from) starts with a 4-byte number saying which class it is, written when one is made or
+copied; a method called through a pointer, a view or `self` goes through a generated function that
+compares that number with each class made from the one called. A value whose class has a destructor
+gets a hidden flag saying it still holds it (cleared when it's moved out): where its block ends, or
+`return`, `break` or `continue` leave it, a generated function cleans it up if the flag is set. So
+structs and classes work the same with every assembler, object format and linker.
 
 Sulfur's runtime (functions written in Sulfur, in `src/frontend/runtime.sf`: float text, the
 division-by-zero error, Python's `round`, ...) is compiled into a program only when it uses them.

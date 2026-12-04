@@ -13,5 +13,5 @@ pub mod lower;
 pub use lexer::Lexer;
 pub use parser::Parser;
 pub use ir::{IRNode, Local};
-pub use ast::{Type, Expr, Literal, PrintArg};
+pub use ast::{Type, Expr, Heap, Literal, PrintArg};
 pub use token::Token;

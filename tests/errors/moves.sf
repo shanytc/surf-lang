@@ -1,0 +1,42 @@
+// values with destructors are moved, not copied: they can't be used after, moved in a loop, or
+// moved out of a field, an array, `self`, a global or a `for` loop's variable
+class File {
+    name: string;
+    constructor(name: string) { this.name = name; }
+    ~File() { print("close {}", this.name); }
+    fn steal(&self) -> File { return self; }
+}
+class Car { engine: File; }
+let global_file = File("g");
+fn take(f: File) {}
+fn look(f: *File) {}
+fn main() {
+    let a = File("a");
+    let b = a;
+    print(a.name);
+    let c = File("c");
+    take(c);
+    take(c);
+    let d = File("d");
+    for i in 0..3 {
+        take(d);
+    }
+    let car = Car { engine: File("e") };
+    let e = car.engine;
+    let files = [File("x"), File("y")];
+    for f in files {
+        take(f);
+    }
+    let many = [File("z"); 3];
+    take(global_file);
+    let ok = File("ok");
+    look(&ok);
+    if ok.name == "ok" { take(ok); } else { take(ok); }
+    let again = File("again");
+    take(again);
+    again = File("new");
+    print(again.name);
+    let maybe = File("maybe");
+    if true { take(maybe); }
+    print(maybe.name);
+}

@@ -26,11 +26,11 @@
 use std::collections::{HashMap, HashSet};
 
 use super::format::{self, Hole, Piece};
-use super::structs::{self, Defs, CONSTRUCTOR};
+use super::structs::{self, Defs, CONSTRUCTOR, DESTRUCTOR};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
 use super::types::{MethodTarget, Ty, Types};
-use super::{Expr, IRNode, Literal, Local, PrintArg, Token, Type};
+use super::{Expr, Heap, IRNode, Literal, Local, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
 /// Function name -> (parameters, return type).
@@ -43,6 +43,16 @@ const VIEW: &str = "__sf_view";
 const VIEW_EQUAL: &str = "__sf_view_eq";
 /// Checks an index is in range for an array, while the program runs.
 const INDEX: &str = "__sf_index";
+/// `__sf_new(size, value)`: a copy of `value` on the heap (`new`)
+const NEW: &str = "__sf_new";
+/// `delete p` as the parser writes it: a call of this
+pub const DELETE: &str = "__sf_delete";
+/// `__sf_stamp(at, id)`: write which class the value at `at` is (see `Defs::is_polymorphic`)
+const STAMP: &str = "__sf_stamp";
+/// `__sf_class_view(dst, data)`: a view of the class value at `data`, of the class it says it is
+const CLASS_VIEW: &str = "__sf_class_view";
+/// The bytes a class value's number (which class it is) takes, at its start
+const CLASS_HEADER: i64 = 4;
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
@@ -63,6 +73,12 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         pointer_params: HashSet::new(),
         sret: None,
         returns: Ty::Void,
+        drop_scopes: Vec::new(),
+        flags: HashMap::new(),
+        before: Vec::new(),
+        after: Vec::new(),
+        consuming: false,
+        last_temp: None,
     };
     let mut out = Vec::new();
     for n in &nodes {
@@ -151,6 +167,27 @@ struct Lowering<'a> {
     sret: Option<String>,
     /// what the function returns
     returns: Ty,
+    /// the variables to clean up (whose values have destructors) of each scope (a function's
+    /// body, a branch, a loop's body) around the statement being lowered, innermost last
+    drop_scopes: Vec<DropScope>,
+    /// each variable to clean up: the hidden variable saying it still holds its value (it's
+    /// cleared when the value is moved out, and set when one is assigned)
+    flags: HashMap<String, String>,
+    /// statements to run before and after the statement being lowered: clearing the flags of
+    /// variables moved out of, and cleaning up temporary values
+    before: Vec<IRNode>,
+    after: Vec<IRNode>,
+    /// set while lowering a value that goes into a place that takes it over (see `value_into`)
+    consuming: bool,
+    /// the address of the last temporary struct or array made (see `expr`)
+    last_temp: Option<Expr>,
+}
+
+/// A scope's variables to clean up, newest last.
+struct DropScope {
+    owned: Vec<(String, Ty)>,
+    /// a loop's body (where `break` and `continue` leave)
+    is_loop: bool,
 }
 
 fn int(n: i64) -> Expr {
@@ -219,7 +256,8 @@ impl Lowering<'_> {
             return layout.clone();
         }
         let def = self.defs.strukt(strukt).unwrap_or_else(|| panic!("no struct `{strukt}`")).clone();
-        let (mut offset, mut align) = (0, 1);
+        // a class made from another, or that others are made from, starts with which class it is
+        let (mut offset, mut align) = if self.defs.is_polymorphic(strukt) { (CLASS_HEADER, CLASS_HEADER) } else { (0, 1) };
         let mut offsets = HashMap::new();
         for f in &def.fields {
             let (size, a) = self.size_align(&f.ty);
@@ -331,10 +369,16 @@ impl Lowering<'_> {
         call(&function, vec![target, value])
     }
 
-    /// The structs that fit trait `interface`, in the order they're declared.
+    /// The structs that fit trait `interface`, in the order they're declared (for a class: it,
+    /// and those made from it).
     fn fitting(&mut self, interface: &str) -> Vec<String> {
         if let Some(found) = self.fitting.get(interface) {
             return found.clone();
+        }
+        if self.defs.strukt(interface).is_some() {
+            let mut found = vec![interface.to_string()];
+            found.extend(self.defs.subclasses(interface));
+            return found;
         }
         let found: Vec<String> = self
             .defs
@@ -367,6 +411,20 @@ impl Lowering<'_> {
                 lowered.push((param.clone(), declared.clone()));
             }
         }
+        // a parameter whose value has a destructor is the function's to clean up (`self` isn't)
+        self.flags.clear();
+        let mut owned = Vec::new();
+        let mut set_flags = Vec::new();
+        for (param, _) in params {
+            let var = param_var(name, param);
+            let ty = self.types.var(&var);
+            if param != "self" && self.types.needs_drop(&ty) {
+                let flag = self.temp(Type::Int);
+                self.flags.insert(var.clone(), flag.clone());
+                set_flags.push(IRNode::Assign { name: flag, value: int(1) });
+                owned.push((var, ty));
+            }
+        }
         self.returns = self.types.returns(name);
         let returns = if self.returns.is_record() {
             let area = pointer_to(self.area(&self.returns.clone()));
@@ -378,11 +436,80 @@ impl Lowering<'_> {
         } else {
             return_type.clone()
         };
-        let mut body = self.block(body);
+        self.drop_scopes = vec![DropScope { owned, is_loop: false }];
+        let mut out = set_flags;
+        out.extend(self.statements(body));
+        out.extend(self.clean_up_scope());
+        self.drop_scopes.clear();
         if !self.temps.is_empty() {
-            body.insert(0, IRNode::VarDecl(std::mem::take(&mut self.temps)));
+            out.insert(0, IRNode::VarDecl(std::mem::take(&mut self.temps)));
         }
-        IRNode::Function { name: name.to_string(), params: lowered, return_type: returns, body }
+        IRNode::Function { name: name.to_string(), params: lowered, return_type: returns, body: out }
+    }
+
+    /// The statements of a block that's a scope of its own (a branch, or a loop's body if
+    /// `is_loop`): its variables are cleaned up where it ends.
+    fn scoped(&mut self, stmts: &[IRNode], is_loop: bool) -> Vec<IRNode> {
+        self.drop_scopes.push(DropScope { owned: Vec::new(), is_loop });
+        let mut out = self.statements(stmts);
+        out.extend(self.clean_up_scope());
+        self.drop_scopes.pop();
+        out
+    }
+
+    /// Clean up the variables of the innermost scope (newest first), those still holding values.
+    fn clean_up_scope(&mut self) -> Vec<IRNode> {
+        let owned = self.drop_scopes.last().map(|s| s.owned.clone()).unwrap_or_default();
+        self.clean_up(&owned)
+    }
+
+    /// Clean up `owned` (newest last) where it's still held.
+    fn clean_up(&mut self, owned: &[(String, Ty)]) -> Vec<IRNode> {
+        let mut out = Vec::new();
+        for (var, ty) in owned.iter().rev() {
+            let function = self.drop_function(ty);
+            let at = cast(self.var_address(var), bytes());
+            let flag = Expr::Variable(self.flags[var].clone());
+            out.push(IRNode::If { cond: flag, then_branch: vec![statement(call(&function, vec![at]))], else_branch: None });
+        }
+        out
+    }
+
+    /// Clean up the variables of every scope up to and including that of the loop `loops`
+    /// loops out (`break` and `continue`), or of every scope (`return`, with `None`).
+    fn clean_up_leaving(&mut self, loops: Option<usize>) -> Vec<IRNode> {
+        // the outermost scope left
+        let mut first = 0;
+        let mut left = loops;
+        for (i, scope) in self.drop_scopes.iter().enumerate().rev() {
+            first = i;
+            if scope.is_loop
+                && let Some(n) = left.as_mut()
+            {
+                if *n == 0 {
+                    break;
+                }
+                *n -= 1;
+            }
+        }
+        let owned: Vec<(String, Ty)> = self.drop_scopes[first..].iter().flat_map(|s| s.owned.iter().cloned()).collect();
+        self.clean_up(&owned)
+    }
+
+    /// `copy` (the address of a value of type `t`, just copied) with the number of its class
+    /// written, if `t` is a class others are made from or made from another: a copy into a place
+    /// for a `Base` is a `Base`, whatever it was copied from.
+    fn stamped(&self, copy: Expr, t: &Ty) -> Expr {
+        match t {
+            Ty::Struct(s) if self.defs.is_polymorphic(s) => call(STAMP, vec![copy, int(self.defs.struct_id(s))]),
+            _ => copy,
+        }
+    }
+
+    /// Whether `e` is the `self` of the method being lowered (which may be a value of a class
+    /// made from its own, when it's that class's method).
+    fn is_self(&self, e: &Expr) -> bool {
+        structs::method_parts(&self.func).is_some() && matches!(e, Expr::Variable(v) if *v == param_var(&self.func, "self"))
     }
 
     /// A hidden variable of type `ty` in the current function.
@@ -398,7 +525,7 @@ impl Lowering<'_> {
         address_of(Expr::Variable(self.temp(area)))
     }
 
-    fn block(&mut self, stmts: &[IRNode]) -> Vec<IRNode> {
+    fn statements(&mut self, stmts: &[IRNode]) -> Vec<IRNode> {
         let mut out = Vec::new();
         for s in stmts {
             self.stmt(s, &mut out);
@@ -406,7 +533,20 @@ impl Lowering<'_> {
         out
     }
 
+    /// Statement `s` lowered, with what has to run before it (clearing the flags of variables
+    /// moved out of) and after it (cleaning up the temporary values it made).
     fn stmt(&mut self, s: &IRNode, out: &mut Vec<IRNode>) {
+        let outer = (std::mem::take(&mut self.before), std::mem::take(&mut self.after));
+        let mut lowered = Vec::new();
+        self.lower_stmt(s, &mut lowered);
+        let before = std::mem::replace(&mut self.before, outer.0);
+        let after = std::mem::replace(&mut self.after, outer.1);
+        out.extend(before);
+        out.extend(lowered);
+        out.extend(after);
+    }
+
+    fn lower_stmt(&mut self, s: &IRNode, out: &mut Vec<IRNode>) {
         match s {
             IRNode::VarDecl(locals) => {
                 let mut zeroes = Vec::new();
@@ -417,7 +557,17 @@ impl Lowering<'_> {
                         let size = self.size(&ty);
                         lowered.push(Local { name: local.name.clone(), ty: self.area(&ty), init: None });
                         let at = address_of(Expr::Variable(local.name.clone()));
-                        zeroes.push(IRNode::Call { name: ZERO.to_string(), args: vec![at.clone(), int(size)] });
+                        let zeroed = call(ZERO, vec![at.clone(), int(size)]);
+                        zeroes.push(statement(self.stamped(zeroed, &ty)));
+                        // a value with a destructor is cleaned up where its scope ends, once it has one
+                        if self.types.needs_drop(&ty) && !self.defs.borrowed.contains(&local.name) {
+                            let flag = self.temp(Type::Int);
+                            self.flags.insert(local.name.clone(), flag.clone());
+                            zeroes.push(IRNode::Assign { name: flag, value: int(0) });
+                            if let Some(scope) = self.drop_scopes.last_mut() {
+                                scope.owned.push((local.name.clone(), ty.clone()));
+                            }
+                        }
                         // `let m: Meters = 2.5;`: a new type's value written in the code
                         if let (Some(base), Some(init)) = (self.newtype(&ty), &local.init) {
                             let place = self.value_at(at, &base);
@@ -437,9 +587,24 @@ impl Lowering<'_> {
                 if ty.is_record() {
                     let value = self.value_into(value, &ty);
                     let size = self.size(&ty);
-                    out.push(IRNode::Call { name: COPY.to_string(), args: vec![self.var_address(name), value, int(size)] });
+                    // the new value is made, the one it held is cleaned up, then it holds the new one (as in Rust)
+                    let flag = self.flags.get(name).cloned();
+                    let value = if flag.is_some() {
+                        let made = self.temp(bytes());
+                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        out.extend(self.clean_up(&[(name.clone(), ty.clone())]));
+                        Expr::Variable(made)
+                    } else {
+                        value
+                    };
+                    let copied = call(COPY, vec![self.var_address(name), value, int(size)]);
+                    out.push(statement(self.stamped(copied, &ty)));
+                    if let Some(flag) = flag {
+                        out.push(IRNode::Assign { name: flag, value: int(1) });
+                    }
                 } else {
-                    out.push(IRNode::Assign { name: name.clone(), value: self.expr(value) });
+                    let value = self.value_into(value, &ty);
+                    out.push(IRNode::Assign { name: name.clone(), value });
                 }
             }
             IRNode::Store { dst, value } => {
@@ -448,13 +613,57 @@ impl Lowering<'_> {
                     let value = self.value_into(value, &ty);
                     let place = self.address(dst);
                     let size = self.size(&ty);
-                    out.push(IRNode::Call { name: COPY.to_string(), args: vec![place, value, int(size)] });
+                    let (place, value) = if self.types.needs_drop(&ty) {
+                        // the new value is made, the one there is cleaned up, then it's put there
+                        let made = self.temp(bytes());
+                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        let at = self.temp(bytes());
+                        out.push(IRNode::Assign { name: at.clone(), value: cast(place, bytes()) });
+                        let function = self.drop_function(&ty);
+                        out.push(statement(call(&function, vec![Expr::Variable(at.clone())])));
+                        (Expr::Variable(at), Expr::Variable(made))
+                    } else {
+                        (place, value)
+                    };
+                    let copied = call(COPY, vec![place, value, int(size)]);
+                    out.push(statement(self.stamped(copied, &ty)));
                 } else {
-                    let value = self.expr(value);
+                    let value = self.value_into(value, &ty);
                     out.push(IRNode::Store { dst: self.place(dst), value });
                 }
             }
             IRNode::Print { args, newline } => self.print(args, *newline, out),
+            // `delete p`: the destructor of what `p` points to, if it has one, then `free`
+            IRNode::Call { name, args } if name == DELETE => {
+                let pointer = self.expr(&args[0]);
+                let class = match self.types.of(&args[0]) {
+                    Ty::Ptr(inner) => match *inner {
+                        Ty::Struct(s) => Some(s),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                // cleaning up the class the value really is (through a pointer to a `Base`, maybe a class made from it)
+                let destructor = class.and_then(|s| {
+                    let any = std::iter::once(s.clone()).chain(self.defs.subclasses(&s)).any(|c| self.types.needs_drop(&Ty::Struct(c)));
+                    if !any {
+                        None
+                    } else if self.defs.is_polymorphic(&s) {
+                        Some(self.drop_dispatcher(&s))
+                    } else {
+                        Some(self.drop_function(&Ty::Struct(s)))
+                    }
+                });
+                match destructor {
+                    Some(function) => {
+                        let at = self.temp(pointer_to(Type::U8));
+                        out.push(IRNode::Assign { name: at.clone(), value: pointer });
+                        out.push(statement(call(&function, vec![Expr::Variable(at.clone())])));
+                        out.push(statement(call("free", vec![Expr::Variable(at)])));
+                    }
+                    None => out.push(statement(call("free", vec![pointer]))),
+                }
+            }
             IRNode::Call { name, args } => {
                 let e = self.call(name, args);
                 out.push(statement(e));
@@ -463,29 +672,62 @@ impl Lowering<'_> {
                 let e = self.expr(e);
                 out.push(statement(e));
             }
+            // the value is worked out, then what the function holds is cleaned up, then it returns
             IRNode::Return(Some(e)) => match self.sret.clone() {
                 Some(ret) => {
                     let returns = self.returns.clone();
                     let value = self.value_into(e, &returns);
                     let size = self.size(&returns);
-                    out.push(IRNode::Return(Some(call(COPY, vec![Expr::Variable(ret), value, int(size)]))));
+                    let copied = call(COPY, vec![Expr::Variable(ret.clone()), value, int(size)]);
+                    let copied = self.stamped(copied, &returns);
+                    let cleanup = self.clean_up_leaving(None);
+                    if cleanup.is_empty() && self.after.is_empty() {
+                        out.push(IRNode::Return(Some(copied)));
+                    } else {
+                        out.push(statement(copied));
+                        out.append(&mut self.after);
+                        out.extend(cleanup);
+                        out.push(IRNode::Return(Some(Expr::Variable(ret))));
+                    }
                 }
                 None => {
                     let returns = self.returns.clone();
                     let value = self.value_into(e, &returns);
-                    out.push(IRNode::Return(Some(value)));
+                    let cleanup = self.clean_up_leaving(None);
+                    if cleanup.is_empty() && self.after.is_empty() {
+                        out.push(IRNode::Return(Some(value)));
+                    } else {
+                        let lowered = if mentions_record(&returns) { self.lower_type(&returns.declared()) } else { returns.resolved().declared() };
+                        let result = self.temp(lowered);
+                        out.push(IRNode::Assign { name: result.clone(), value });
+                        out.append(&mut self.after);
+                        out.extend(cleanup);
+                        out.push(IRNode::Return(Some(Expr::Variable(result))));
+                    }
                 }
             },
+            IRNode::Return(None) => {
+                out.extend(self.clean_up_leaving(None));
+                out.push(IRNode::Return(None));
+            }
+            IRNode::Break(n) => {
+                out.extend(self.clean_up_leaving(Some(*n)));
+                out.push(IRNode::Break(*n));
+            }
+            IRNode::Continue(n) => {
+                out.extend(self.clean_up_leaving(Some(*n)));
+                out.push(IRNode::Continue(*n));
+            }
             IRNode::If { cond, then_branch, else_branch } => {
                 let cond = self.expr(cond);
-                let then_branch = self.block(then_branch);
-                let else_branch = else_branch.as_ref().map(|b| self.block(b));
+                let then_branch = self.scoped(then_branch, false);
+                let else_branch = else_branch.as_ref().map(|b| self.scoped(b, false));
                 out.push(IRNode::If { cond, then_branch, else_branch });
             }
             IRNode::Loop { cond, body, step } => {
                 let cond = cond.as_ref().map(|c| self.expr(c));
-                let body = self.block(body);
-                let step = self.block(step);
+                let body = self.scoped(body, true);
+                let step = self.scoped(step, false);
                 out.push(IRNode::Loop { cond, body, step });
             }
             other => out.push(other.clone()),
@@ -518,8 +760,28 @@ impl Lowering<'_> {
 
     // ---------------------------------------------------------------- expressions
 
-    /// `e` lowered; a struct (or view) is its address.
+    /// `e` lowered; a struct (or view) is its address. A new value with a destructor made here
+    /// (a struct or array written out, or returned by a call) that nothing takes over (see
+    /// `value_into`) is a temporary: it's cleaned up after the statement.
     fn expr(&mut self, e: &Expr) -> Expr {
+        let consumed = std::mem::take(&mut self.consuming);
+        self.last_temp = None;
+        let lowered = self.lower_expr(e);
+        let made = matches!(e, Expr::StructLit { heap: Heap::No, .. } | Expr::Call { .. } | Expr::Method { .. } | Expr::ArrayLit { .. });
+        if !consumed
+            && made
+            && let Some(at) = self.last_temp.take()
+        {
+            let ty = self.types.of(e);
+            if self.types.needs_drop(&ty) {
+                let function = self.drop_function(&ty);
+                self.after.push(statement(call(&function, vec![cast(at, bytes())])));
+            }
+        }
+        lowered
+    }
+
+    fn lower_expr(&mut self, e: &Expr) -> Expr {
         let ty = self.types.of(e);
         if let Some(lowered) = self.newtype_expr(e, &ty) {
             return lowered;
@@ -556,6 +818,7 @@ impl Lowering<'_> {
                 if ty.is_record() { at } else { deref(at) }
             }
             Expr::Method { receiver, method, args } => self.method(receiver, method, args),
+            Expr::StructLit { name: Some(name), fields, call, heap: Heap::Yes, .. } => self.heap(name, fields, *call),
             Expr::StructLit { name: Some(name), fields, call, .. } => self.literal(name, fields, *call),
             Expr::StructLit { name: None, .. } => panic!("a struct literal without a type reached `lower`"),
             Expr::Call { name, args } => self.call(name, args),
@@ -589,6 +852,8 @@ impl Lowering<'_> {
             }
             Expr::Binary { left, op, right } => bin(self.expr(left), op.clone(), self.expr(right)),
             Expr::Unary { op, expr } => Expr::Unary { op: op.clone(), expr: Box::new(self.expr(expr)) },
+            // `self` seen as the class it's made from (`super.area()`): the same address
+            Expr::Cast { expr, ty: Type::Struct(_) } if self.types.of(expr).is_record() => self.expr(expr),
             Expr::Cast { expr, ty } => {
                 let ty = self.lower_type(ty);
                 cast(self.expr(expr), ty)
@@ -665,8 +930,31 @@ impl Lowering<'_> {
     /// `e` going where a value of type `expected` is needed: a struct literal in braces alone
     /// takes that type, and a struct (or a pointer to one) becomes a view of a trait.
     fn value_into(&mut self, e: &Expr, expected: &Ty) -> Expr {
+        // a value with a destructor going into a place that holds it (not a view) is moved there:
+        // a variable no longer holds it, and a new one isn't a temporary
+        if matches!(expected, Ty::Struct(_) | Ty::Array(..)) && self.types.needs_drop(&self.types.of(e)) {
+            if let Expr::Variable(v) = e
+                && let Some(flag) = self.flags.get(v)
+            {
+                self.before.push(IRNode::Assign { name: flag.clone(), value: int(0) });
+            }
+            self.consuming = true;
+        }
+        let value = self.value_into_place(e, expected);
+        self.consuming = false;
+        value
+    }
+
+    fn value_into_place(&mut self, e: &Expr, expected: &Ty) -> Expr {
         if let (Expr::StructLit { name: None, fields, call, .. }, Ty::Struct(s)) = (e, expected) {
             return self.literal(s, fields, *call);
+        }
+        // `new Point(...)` going where a pointer is needed: on the heap
+        if let (Expr::StructLit { name: Some(s), fields, call, heap: Heap::IfPointer, .. }, Ty::Ptr(pointee)) = (e, expected)
+            && let Ty::Struct(class) = &**pointee
+            && (s == class || self.defs.is_made_from(s, class))
+        {
+            return self.heap(s, fields, *call);
         }
         // `{1, 2, 3}` (C) and `[1, 2, 3]` going into an array: values of its type
         match (e, expected) {
@@ -740,9 +1028,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// A view of struct `strukt` at `data`.
+    /// A view of struct `strukt` at `data` (of a class: of the class the value says it is).
     fn view_of(&mut self, data: Expr, strukt: &str) -> Expr {
         let view = self.temp_record(&Ty::View(String::new()));
+        if self.defs.is_polymorphic(strukt) {
+            return call(CLASS_VIEW, vec![view, cast(data, bytes())]);
+        }
         call(VIEW, vec![view, cast(data, bytes()), int(self.defs.struct_id(strukt))])
     }
 
@@ -759,7 +1050,7 @@ impl Lowering<'_> {
                     } else {
                         let copy = self.temp_record(p);
                         let size = self.size(p);
-                        call(COPY, vec![copy, value, int(size)])
+                        self.stamped(call(COPY, vec![copy, value, int(size)]), p)
                     }
                 }
                 Some(p) => self.value_into(a, p),
@@ -777,7 +1068,9 @@ impl Lowering<'_> {
         };
         let returns = self.types.returns(name);
         if params.is_some() && returns.is_record() {
-            lowered.push(self.temp_record(&returns));
+            let result = self.temp_record(&returns);
+            lowered.push(result.clone());
+            self.last_temp = Some(result);
         }
         call(name, lowered)
     }
@@ -786,11 +1079,27 @@ impl Lowering<'_> {
     fn method(&mut self, receiver: &Expr, method: &str, args: &[Expr]) -> Expr {
         let ty = self.types.of(receiver);
         let (function, first, params, returns) = match self.types.method_target(&ty, method) {
-            MethodTarget::Struct { method: m, .. } => {
+            MethodTarget::Struct { strukt, method: m } => {
                 let params = self.types.param_types(&m.function).unwrap_or_default();
                 let returns = self.types.returns(&m.function);
-                let this = self.expr(receiver);
-                (m.function.clone(), this, params.get(1..).unwrap_or_default().to_vec(), returns)
+                // through a pointer, a view or `self`, the value may be of a class made from
+                // `strukt`: the version of the class it really is
+                let maybe_other = matches!(ty, Ty::Ptr(_) | Ty::View(_)) || self.is_self(receiver);
+                if m.receiver && maybe_other && !self.defs.subclasses(&strukt).is_empty() {
+                    let function = self.class_dispatcher(&strukt, method);
+                    let lowered = self.expr(receiver);
+                    let this = if matches!(ty, Ty::View(_)) { self.view_data(lowered) } else { cast(lowered, bytes()) };
+                    (function, this, params.get(1..).unwrap_or_default().to_vec(), returns)
+                } else {
+                    let this = match &ty {
+                        Ty::View(_) => {
+                            let lowered = self.expr(receiver);
+                            self.view_data(lowered)
+                        }
+                        _ => self.expr(receiver),
+                    };
+                    (m.function.clone(), this, params.get(1..).unwrap_or_default().to_vec(), returns)
+                }
             }
             MethodTarget::Inherited { strukt, sig, .. } => {
                 let this = self.expr(receiver);
@@ -806,12 +1115,16 @@ impl Lowering<'_> {
             }
             MethodTarget::Float => return self.expr(&super::runtime::float_method(receiver.clone(), method, args.to_vec())),
             MethodTarget::Len => return int(ty.array().map_or(0, |(_, n)| n as i64)),
+            // `super()` for a class made from one without a constructor: nothing to run
+            MethodTarget::Missing if method == CONSTRUCTOR => return int(0),
             MethodTarget::Missing => panic!("no method `{method}` on `{}` reached `lower`", ty.name()),
         };
         let mut lowered = vec![first];
         lowered.extend(self.args(&params, args));
         if returns.is_record() {
-            lowered.push(self.temp_record(&returns));
+            let result = self.temp_record(&returns);
+            lowered.push(result.clone());
+            self.last_temp = Some(result);
         }
         call(&function, lowered)
     }
@@ -826,6 +1139,13 @@ impl Lowering<'_> {
                 let offset = self.offset(&s, field);
                 self.at_offset(at, offset, &field_ty)
             }
+            // a class's view: the field is where it is in the class (those made from it start the same)
+            Some(Ty::View(t)) if self.defs.strukt(&t).is_some() => {
+                let lowered = self.expr(base);
+                let data = self.view_data(lowered);
+                let offset = self.offset(&t, field);
+                self.at_offset(data, offset, &field_ty)
+            }
             Some(Ty::View(t)) => {
                 let function = self.field_function(&t, field);
                 let view = self.expr(base);
@@ -836,9 +1156,24 @@ impl Lowering<'_> {
         }
     }
 
+    /// Struct `strukt` made by `new` from `fields`, on the heap: a pointer to it.
+    fn heap(&mut self, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
+        let value = self.literal(strukt, fields, call_form);
+        let size = self.size(&Ty::Struct(strukt.to_string()));
+        let ty = self.lower_type(&Type::Pointer(Box::new(Type::Struct(strukt.to_string()))));
+        cast(call(NEW, vec![int(size), value]), ty)
+    }
+
     /// Struct `strukt` made from `fields` (see `Expr::StructLit`), in a temporary area.
     fn literal(&mut self, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
         let target = self.temp_record(&Ty::Struct(strukt.to_string()));
+        let value = self.literal_in(target.clone(), strukt, fields, call_form);
+        self.last_temp = Some(target);
+        value
+    }
+
+    /// Struct `strukt` made from `fields` at `target`.
+    fn literal_in(&mut self, target: Expr, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
         if call_form && let Some(m) = self.defs.method(strukt, CONSTRUCTOR).cloned() {
             // the constructor's parameters, by position or name
             let names: Vec<String> = self.types.params_of(&m.function).iter().skip(1).cloned().collect();
@@ -925,7 +1260,8 @@ impl Lowering<'_> {
         let made = name.clone();
         self.generate(&made, params, area, move |l| {
             let dst = Expr::Variable(param_var(&name, "dst"));
-            let mut body = vec![IRNode::Call { name: ZERO.to_string(), args: vec![dst.clone(), int(size)] }];
+            let zeroed = call(ZERO, vec![dst.clone(), int(size)]);
+            let mut body = vec![statement(l.stamped(zeroed, &t))];
             for i in indices {
                 let field = &def.fields[i];
                 let value = Expr::Variable(param_var(&name, &format!("f{i}")));
@@ -961,15 +1297,12 @@ impl Lowering<'_> {
         }
         let count = wanted.len();
         let (made, function) = (name.clone(), function.to_string());
-        self.generate(&made, params, area, move |_| {
+        self.generate(&made, params, area, move |l| {
             let dst = Expr::Variable(param_var(&name, "dst"));
             let mut args = vec![dst.clone()];
             args.extend((1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))));
-            vec![
-                IRNode::Call { name: ZERO.to_string(), args: vec![dst.clone(), int(size)] },
-                IRNode::Call { name: function, args },
-                IRNode::Return(Some(dst)),
-            ]
+            let zeroed = call(ZERO, vec![dst.clone(), int(size)]);
+            vec![statement(l.stamped(zeroed, &t)), IRNode::Call { name: function, args }, IRNode::Return(Some(dst))]
         });
         made
     }
@@ -1032,6 +1365,167 @@ impl Lowering<'_> {
         made
     }
 
+    /// The function calling method `method` of class `class` for whichever class the value (its
+    /// first argument, an address) says it is: `class` or one made from it (each class has its own
+    /// version, or that of the nearest class it's made from).
+    fn class_dispatcher(&mut self, class: &str, method: &str) -> String {
+        let name = format!("__sf_c{}{class}_{method}", class.len());
+        if self.made.contains(&name) {
+            return name;
+        }
+        let classes: Vec<String> = std::iter::once(class.to_string()).chain(self.defs.subclasses(class)).collect();
+        let versions: Vec<(String, Option<structs::Method>)> = classes.iter().map(|c| (c.clone(), self.defs.method(c, method).cloned())).collect();
+        // the parameters and result are those of `class`'s version (or, for a destructor only
+        // classes made from it have, of the first of those)
+        let sig = versions.iter().find_map(|(_, m)| m.clone()).expect("some class has the method").function;
+        let wanted = self.types.param_types(&sig).unwrap_or_default();
+        let returns = self.types.returns(&sig);
+        let mut params = vec![("self".to_string(), bytes())];
+        for (i, ty) in wanted.iter().enumerate().skip(1) {
+            let lowered = if ty.is_record() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
+            params.push((format!("a{i}"), lowered));
+        }
+        let return_type = if returns.is_record() {
+            let area = pointer_to(self.area(&returns));
+            params.push(("__sf_ret".to_string(), area.clone()));
+            area
+        } else if mentions_record(&returns) {
+            self.lower_type(&returns.declared())
+        } else {
+            returns.resolved().declared()
+        };
+        let count = wanted.len();
+        let made = name.clone();
+        let fallback = versions[0].1.clone();
+        self.generate(&made, params, return_type, move |l| {
+            let me = Expr::Variable(param_var(&name, "self"));
+            let others: Vec<Expr> = (1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))).collect();
+            let ret = returns.is_record().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
+            let run = |l: &mut Lowering, owner: &str, function: &str| {
+                let area = pointer_to(l.area(&Ty::Struct(owner.to_string())));
+                let mut args = vec![cast(me.clone(), area)];
+                args.extend(others.iter().cloned());
+                args.extend(ret.clone());
+                let made = call(function, args);
+                if returns == Ty::Void { vec![statement(made), IRNode::Return(None)] } else { vec![IRNode::Return(Some(made))] }
+            };
+            let mut body = Vec::new();
+            let which = deref(cast(me.clone(), pointer_to(Type::Int)));
+            for (c, version) in versions.iter().skip(1) {
+                let Some(m) = version else { continue };
+                if fallback.as_ref().is_some_and(|f| f.function == m.function) {
+                    continue; // the same as `class`'s
+                }
+                let owner = l.defs.method_owner(c, method).unwrap_or_else(|| c.clone());
+                let then_branch = run(l, &owner, &m.function);
+                let cond = bin(which.clone(), Token::EqualEqual, int(l.defs.struct_id(c)));
+                body.push(IRNode::If { cond, then_branch, else_branch: None });
+            }
+            match &fallback {
+                Some(m) => {
+                    let owner = l.defs.method_owner(&versions[0].0, method).unwrap_or_else(|| versions[0].0.clone());
+                    body.extend(run(l, &owner, &m.function));
+                }
+                None => match &ret {
+                    Some(ret) => body.push(IRNode::Return(Some(ret.clone()))),
+                    None if returns != Ty::Void => body.push(IRNode::Return(Some(int(0)))),
+                    None => {}
+                },
+            }
+            body
+        });
+        made
+    }
+
+    /// The function cleaning up a value of type `t` (at its argument, an address): its class's
+    /// destructor, then those of the classes it's made from (as in C++), then its fields' (as in
+    /// Rust and C++); for an array, each of its values.
+    fn drop_function(&mut self, t: &Ty) -> String {
+        let name = match t {
+            Ty::Struct(s) => format!("__sf_x{}{s}", s.len()),
+            _ => {
+                let key = format!("drop {t:?}");
+                if let Some(name) = self.array_functions.get(&key) {
+                    return name.clone();
+                }
+                let name = format!("__sf_a{}", self.array_functions.len());
+                self.array_functions.insert(key, name.clone());
+                name
+            }
+        };
+        let (made, t) = (name.clone(), t.clone());
+        self.generate(&made, vec![("at".to_string(), bytes())], Type::Void, move |l| {
+            let at = Expr::Variable(param_var(&name, "at"));
+            let mut body = Vec::new();
+            match &t {
+                Ty::Struct(s) => {
+                    let line: Vec<String> = l.defs.lineage(s).into_iter().map(str::to_string).collect();
+                    for class in line {
+                        if let Some(m) = l.defs.methods.get(&(class.clone(), DESTRUCTOR.to_string())).cloned() {
+                            let area = pointer_to(l.area(&Ty::Struct(class)));
+                            body.push(statement(call(&m.function, vec![cast(at.clone(), area)])));
+                        }
+                    }
+                    let fields = l.defs.strukt(s).map(|d| d.fields.clone()).unwrap_or_default();
+                    for f in fields {
+                        let ty = Ty::from_declared(&f.ty);
+                        if l.types.needs_drop(&ty) {
+                            let function = l.drop_function(&ty);
+                            let offset = l.offset(s, &f.name);
+                            let place = bin(cast(at.clone(), bytes()), Token::Plus, int(offset));
+                            body.push(statement(call(&function, vec![place])));
+                        }
+                    }
+                }
+                Ty::Array(elem, len) => {
+                    let function = l.drop_function(elem);
+                    let k = param_var(&name, "k");
+                    let lowered = l.lower_type(&elem.declared());
+                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone())), bytes());
+                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)) }]));
+                    body.push(IRNode::Loop {
+                        cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(*len as i64))),
+                        body: vec![statement(call(&function, vec![value]))],
+                        step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                    });
+                }
+                _ => {}
+            }
+            body
+        });
+        made
+    }
+
+    /// The function cleaning up the value of class `class` (or of one made from it) at its
+    /// argument: that of the class it says it is (`delete` through a pointer to a `Base`).
+    fn drop_dispatcher(&mut self, class: &str) -> String {
+        let name = format!("__sf_y{}{class}", class.len());
+        let classes: Vec<String> = self.defs.subclasses(class).into_iter().chain(std::iter::once(class.to_string())).collect();
+        let made = name.clone();
+        self.generate(&made, vec![("at".to_string(), bytes())], Type::Void, move |l| {
+            let at = Expr::Variable(param_var(&name, "at"));
+            let which = deref(cast(at.clone(), pointer_to(Type::Int)));
+            let mut body = Vec::new();
+            let last = classes.len() - 1;
+            for (i, c) in classes.into_iter().enumerate() {
+                let ty = Ty::Struct(c.clone());
+                if !l.types.needs_drop(&ty) {
+                    continue;
+                }
+                let function = l.drop_function(&ty);
+                let run = statement(call(&function, vec![at.clone()]));
+                if i == last {
+                    body.push(run);
+                } else {
+                    let cond = bin(which.clone(), Token::EqualEqual, int(l.defs.struct_id(&c)));
+                    body.push(IRNode::If { cond, then_branch: vec![run, IRNode::Return(None)], else_branch: None });
+                }
+            }
+            body
+        });
+        made
+    }
+
     /// The function giving the address of trait `interface`'s field `field` in whichever struct
     /// the view (its argument) sees.
     fn field_function(&mut self, interface: &str, field: &str) -> String {
@@ -1061,8 +1555,9 @@ impl Lowering<'_> {
         let target = self.temp_record(&Ty::Array(Box::new(elem.clone()), len));
         let lowered: Vec<Expr> = values.iter().map(|v| self.value_into(v, elem)).collect();
         let function = if repeat { self.fill_function(elem, len) } else { self.array_function(elem, len, values.len()) };
-        let mut args = vec![target];
+        let mut args = vec![target.clone()];
         args.extend(lowered);
+        self.last_temp = Some(target);
         call(&function, args)
     }
 

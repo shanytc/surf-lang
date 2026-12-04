@@ -1,0 +1,85 @@
+// Automatic cleanup, as in Rust and C++: a value whose class has a destructor (C++'s `~T()`,
+// Python's `__del__`, Rust's `Drop`) is cleaned up where its block ends, or when `return`,
+// `break` or `continue` leave the block, newest first; with the values in its fields, and an
+// array's values. Such a value is moved, not copied (`let b = a;`, passing it, returning it):
+// only its last holder cleans it up. A temporary one is cleaned up after its statement, and a
+// variable given a new value cleans up the old one (after the new one is made).
+class Tracker {
+    name: string;
+    constructor(name: string) {
+        this.name = name;
+        print("+{}", name);
+    }
+    ~Tracker() { print("-{}", this.name); }
+}
+
+// cleaning it up cleans up its field
+class Holder {
+    id: int;
+    inner: Tracker;
+}
+
+// a class's destructor, then those of the classes it's made from
+class Base {
+    def __del__(self) { print("-base"); }
+}
+
+class Derived extends Base {
+    ~Derived() { print("-derived"); }
+}
+
+struct Guard { level: int }
+
+impl Drop for Guard {
+    fn drop(&mut self) { print("-guard {}", self.level); }
+}
+
+fn consume(t: Tracker) {
+    print("consume {}", t.name);
+}
+
+fn make(name: string) -> Tracker {
+    let t = Tracker(name);
+    let unused = Tracker("scratch");
+    return t;
+}
+
+fn early(leave: int) -> int {
+    let a = Guard { level: 1 };
+    if leave == 1 {
+        let b = Guard { level: 2 };
+        return 10;
+    }
+    return 20;
+}
+
+fn main() {
+    let a = Tracker("a");
+    if true {
+        let b = Tracker("b");
+        print("in the if");
+    }
+    for i in 0..3 {
+        let round = Tracker("round");
+        if i == 1 {
+            continue;
+        }
+        if i == 2 {
+            break;
+        }
+        print("round {}", i);
+    }
+    let moved = a;
+    consume(moved);
+    let made = make("made");
+    print(early(1));
+    print(early(2));
+    print(Tracker("temporary").name);
+    let holder = Holder { id: 1, inner: Tracker("inner") };
+    let pair = [Tracker("first"), Tracker("second")];
+    made = Tracker("again");
+    let d = Derived();
+    // a view sees `d`; it doesn't hold it
+    let view: Base = d;
+    print("end of main {}", holder.id);
+}

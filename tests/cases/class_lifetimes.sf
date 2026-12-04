@@ -1,0 +1,106 @@
+// Making and freeing objects: C++'s initializer lists, `Point p(1, 2);`, `Point p{1, 2};` and
+// `Point p;` (a constructor taking nothing); `new` giving a value (TypeScript, Java), or a pointer
+// to a copy on the heap where a pointer is needed (C++); `delete` running the destructor (C++'s
+// `~Node()`, Python's `__del__`, Rust's `Drop`) and freeing the memory; objects held as values are
+// cleaned up where their scope ends (see `cleanup.sf`).
+class Node {
+public:
+    int value;
+    Node *next;
+    Node(int v) : value(v), next(0) {}
+    ~Node() { print("freed {}", value); }
+};
+
+class Counter {
+public:
+    int n;
+    int step;
+    Counter() { n = 100; step = 1; }
+    void tick() { n += step; }
+};
+
+class Vec2 {
+    float x;
+    float y;
+    Vec2(float x, float y) : x{x}, y{y} {}
+    float dot(Vec2 o) const { return x * o.x + y * o.y; }
+}
+
+class Resource {
+    def __init__(self, name, size) {
+        self.name = name;
+        self.size = size;
+    }
+    def __del__(self) { print("closed {} ({} bytes)", self.name, self.size); }
+}
+
+struct Guard { id: int }
+
+impl Drop for Guard {
+    fn drop(&mut self) { print("guard {} dropped", self.id); }
+}
+
+// a list built with `new`, in a function returning a pointer
+Node* push(Node *head, int v) {
+    Node *n = new Node(v);
+    n->next = head;
+    return n;
+}
+
+int sum(Node *list) {
+    int total = 0;
+    while (list != 0) {
+        total += list->value;
+        list = list->next;
+    }
+    return total;
+}
+
+void free_all(Node *list) {
+    while (list != 0) {
+        Node *next = list->next;
+        delete list;
+        list = next;
+    }
+}
+
+fn length(first: *Node) -> int {
+    let n = 0;
+    let at = first;
+    while at != 0 {
+        n += 1;
+        at = at.next;
+    }
+    return n;
+}
+
+fn main() {
+    Node *list = 0;
+    for i in 1..=4 {
+        list = push(list, i * 10);
+    }
+    print(sum(list), " ", length(list), " ", list->value, " ", list.next.value);
+    // a pointer parameter takes `new`'s pointer too
+    print(length(new Node(7)));
+    free_all(list);
+
+    // C++'s ways to make one on the stack
+    Node a(1);
+    Node b{2, 0};
+    Counter c;
+    c.tick();
+    Vec2 u(1.5, 2), w{2, 0.5};
+    print(a.value, " ", b.value, " ", c.n, " ", u.dot(w));
+
+    // `new` where a value is needed is a value (TypeScript, Java); `auto` takes the pointer (C++)
+    let k = new Counter();
+    k.tick();
+    auto h = new Node(5);
+    print(k.n, " ", h->value);
+    delete h;
+
+    let r: *Resource = new Resource("log", 512);
+    let g: *Guard = new Guard { id: 3 };
+    delete r;
+    delete g;
+}

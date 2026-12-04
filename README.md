@@ -43,6 +43,8 @@ What works today:
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
 - [Global variables](#global-variables) and [arrays](#arrays) of a fixed size, whose indexes are checked
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
+- [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
+- Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
 - Functions, recursion and stack-allocated locals
 - [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
@@ -90,6 +92,7 @@ Hello, World!
 ```c
 fn main() {
     // This is a single-line comment
+    # and so is this (Python)
     print("Comment added above!\n");
 }
 ```
@@ -1254,4 +1257,194 @@ fn main() {
 10.44
 23.0 is 73.4 F
 23 46.0
+```
+
+## Classes
+### Classes in every style
+A class is a struct with its methods inside, written the way C++, Java, TypeScript or Python writes
+one: C++'s `public:` and `private:` labels, Java's and TypeScript's `private`/`public` on each member
+(Rust's `pub` too), Python's `def` (the same as `fn`) and `__init__`, where `self.name = name` makes
+the field `name`, its type worked out from the values given. Inside a method, fields and methods can
+be used by name alone (`balance` for `this.balance`, as in C++ and Java) unless a variable of that
+name hides them. A `private` member is for the class's own methods, a `protected` one also for those
+of the classes made from it; the compiler says where one is used anywhere else. C++'s
+`Account(int start) : balance(start) {}` sets fields before the constructor's body, and
+`Account a(10);` or `Account a{10};` makes one (`Account a;` runs a constructor taking nothing). A
+function without a written result type returns what its `return`s give.
+```c
+class Account {                       // C++
+public:
+    Account(int start) : balance(start), moves(0) {}
+    void deposit(int n) { balance += n; record(); }
+    int get() const { return balance; }
+private:
+    int balance;
+    int moves;
+    void record() { moves++; }        // fields and methods by name alone
+};
+
+class Counter {                       // Java
+    private int count;
+    public Counter(int count) { this.count = count; }
+    public int next() { count += 1; return count; }
+}
+
+class Greeter {                       // Python
+    def __init__(self, name) {
+        self.name = name;             // makes the field `name`
+    }
+    def greet(self) {                 // its result is worked out
+        return self.name;
+    }
+}
+
+fn main() {
+    let a = Account(10);
+    a.deposit(5);
+    let c = new Counter(41);          // `new` gives a value where one is needed
+    print("{} {} {}", a.get(), c.next(), Greeter("ada").greet());
+    print(a);
+}
+```
+
+```bash
+15 42 ada
+Account { balance: 15, moves: 1 }
+```
+
+### Inheritance
+A class can be made from another (`class Dog extends Animal` in TypeScript and Java,
+`class Square : public Shape` in C++, `class Puppy(Dog)` in Python): it has that class's fields and
+methods, and can override them. A method called through a pointer to the base class, through a view
+of it (a variable or parameter of the base class given a value of a class made from it: it sees that
+value, without copying it) or through `self` runs the version of the class the value really is, as
+in Java, TypeScript and Python (C++'s `virtual` and `override` are accepted). `super(...)`,
+`super.speak()`, `super().describe()` and C++'s `Shape::area()` and `: Shape(...)` reach the base
+class's versions. Copied into a place for the base class, a value is the base class's.
+```c
+class Animal {                        // TypeScript, Java
+    name: string;
+    constructor(name: string) { this.name = name; }
+    speak(): string { return "..."; }
+    describe() { print("{} says {}", this.name, this.speak()); }
+}
+
+class Dog extends Animal {
+    speak(): string { return "woof"; }
+}
+
+class Puppy(Dog):                     # Python
+    def describe(self):
+        print("a puppy:")
+        super().describe()
+
+class Shape {                         // C++
+public:
+    virtual float area() const { return 0; }
+};
+
+class Square : public Shape {
+public:
+    float side;
+    Square(float side) : side(side) {}
+    float area() const override { return side * side; }
+    float twice() { return Shape::area() + area() * 2; }
+};
+
+fn main() {
+    let d = Dog("rex");
+    d.describe();                     // Animal's describe, Dog's speak
+    Puppy("bit").describe();
+    let a: Animal = d;                // a view of d: no copy
+    a.name = "max";
+    print("{} {}", d.name, a.speak());
+    Shape *s = new Square(3);         // through a pointer: Square's area
+    print("{} {}", s->area(), Square(2).twice());
+    delete s;
+}
+```
+
+```bash
+rex says woof
+a puppy:
+bit says woof
+max woof
+9.0 8.0
+```
+
+### Making and freeing objects
+`new Point(...)` makes a value, as in TypeScript and Java; where a pointer is needed
+(`Point *p = new Point(1, 2)`, a `*Point` parameter, C++'s `auto p = new ...`) it makes one on the
+heap and gives a pointer to it, which `delete p` frees. A destructor (C++'s `~File()`, Python's
+`__del__`, Rust's `impl Drop for File { fn drop(&mut self) ... }`) runs when `delete` frees the value,
+then those of the classes it's made from. As in Rust, a value whose class has a destructor is
+cleaned up where its block ends, or when `return`, `break` or `continue` leave it (newest first, with
+the values in its fields and an array's values). Such a value is moved, not copied: `let b = a;`,
+passing it or returning it gives it away, and using `a` afterwards is an error. Methods and pointers
+(`&a`) don't move it.
+```c
+class File {
+    name: string;
+    constructor(name: string) { this.name = name; print("open {}", name); }
+    ~File() { print("close {}", this.name); }       // C++; or Python's __del__, Rust's Drop
+}
+
+fn keep(f: File) {                    // moved in: closed when keep ends
+    print("keeping {}", f.name);
+}
+
+fn main() {
+    let a = File("a");
+    if true {
+        let b = File("b");
+    }                                 // b is closed here
+    let c = File("c");
+    keep(c);                          // c moves into keep; using c now is an error
+    File *p = new File("heap");       // on the heap: closed by `delete`
+    delete p;
+    print("end");
+}                                     // a is closed here
+```
+
+```bash
+open a
+open b
+close b
+open c
+keeping c
+close c
+open heap
+close heap
+end
+close a
+```
+
+### Blocks: braces or indentation
+A block can be written in braces, or as in Python: a `:` at the end of a line, and the lines
+indented under it (a line's end ends a statement there; `elif` and `pass` work too). Both can be
+mixed in one program. A `:` followed by more on its line makes a one-line block.
+```c
+def sign(n):                          # `:` and the lines indented under it
+    if n < 0:
+        return -1
+    elif n == 0:
+        return 0
+    else:
+        return 1
+
+def main():
+    for x in [-3, 0, 8]:
+        print(sign(x))
+    let n = 0
+    while n < 3: n += 1               # a one-line block
+    if n == 3 {                       # braces work here too
+        print("n is {}", n);
+    }
+```
+
+```bash
+-1
+0
+1
+n is 3
 ```

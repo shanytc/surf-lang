@@ -16,12 +16,36 @@ use std::collections::HashMap;
 use super::Type;
 use crate::diagnostics::Span;
 
+/// Who can use a field or method: anyone (the default, also `pub`, `public`), only the struct's
+/// own methods (`private`), or also those of structs made from it (`protected`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Access {
+    #[default]
+    Public,
+    Protected,
+    Private,
+}
+
+impl Access {
+    /// The word for it: `public`, `protected` or `private`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Access::Public => "public",
+            Access::Protected => "protected",
+            Access::Private => "private",
+        }
+    }
+}
+
 /// A field of a struct or trait.
 #[derive(Debug, Clone)]
 pub struct Field {
     pub name: String,
+    /// [`Type::Infer`] for a field made by assigning to it in a constructor (Python's
+    /// `self.x = x`): its type is worked out (see `Types`)
     pub ty: Type,
     pub span: Span,
+    pub access: Access,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +91,7 @@ pub struct Method {
     pub function: String,
     pub receiver: bool,
     pub span: Span,
+    pub access: Access,
 }
 
 /// Every struct and trait of a program.
@@ -78,11 +103,21 @@ pub struct Defs {
     pub methods: HashMap<(String, String), Method>,
     /// (struct, trait, where it's said): `impl Shape for Circle`, `class Circle implements Shape`
     pub impls: Vec<(String, String, Span)>,
+    /// the class each class is made from (`class Cpu extends Base`, `class Cpu : public Base`,
+    /// `class Cpu(Base)`), with where that's said
+    pub bases: HashMap<String, (String, Span)>,
+    /// variables (IR names) that see values others own: `for x in a` (`a`'s values aren't cleaned
+    /// up through `x`, see `lower`)
+    pub borrowed: std::collections::HashSet<String>,
 }
 
 /// The method `Point(...)` and `new Point(...)` run when a struct has one (TypeScript's
 /// `constructor`, Python's `__init__`, C++'s `Point(...)`).
 pub const CONSTRUCTOR: &str = "constructor";
+
+/// The method `delete p` runs before freeing what `p` points to (C++'s `~Point()`, Python's
+/// `__del__`, Rust's `impl Drop for Point { fn drop(&mut self) ... }`).
+pub const DESTRUCTOR: &str = "destructor";
 
 impl Defs {
     pub fn strukt(&self, name: &str) -> Option<&StructDef> {
@@ -112,16 +147,74 @@ impl Defs {
         fields.iter().find(|f| f.name == field).map(|f| f.ty.clone())
     }
 
-    /// The method `method` of struct `strukt`, if written.
-    pub fn method(&self, strukt: &str, method: &str) -> Option<&Method> {
-        self.methods.get(&(strukt.to_string(), method.to_string()))
+    /// Field `field` of struct `owner`, if it has one.
+    pub fn field(&self, owner: &str, field: &str) -> Option<&Field> {
+        self.strukt(owner)?.fields.iter().find(|f| f.name == field)
     }
 
-    /// The names of struct `strukt`'s methods (sorted).
+    /// The method `method` of struct `strukt`: its own, or the one of the nearest class it's made
+    /// from that has one.
+    pub fn method(&self, strukt: &str, method: &str) -> Option<&Method> {
+        self.lineage(strukt).into_iter().find_map(|s| self.methods.get(&(s.to_string(), method.to_string())))
+    }
+
+    /// The class whose method `method` struct `strukt` has (see `method`).
+    pub fn method_owner(&self, strukt: &str, method: &str) -> Option<String> {
+        self.lineage(strukt).into_iter().find(|s| self.methods.contains_key(&(s.to_string(), method.to_string()))).map(str::to_string)
+    }
+
+    /// The class that declares field `field` of struct `strukt` (the first of those it's made from
+    /// to have it: a class has the fields of the class it's made from, first).
+    pub fn field_owner(&self, strukt: &str, field: &str) -> Option<String> {
+        self.lineage(strukt).into_iter().rev().find(|s| self.strukt(s).is_some_and(|d| d.fields.iter().any(|f| f.name == field))).map(str::to_string)
+    }
+
+    /// `strukt`, then the class it's made from, then that one's, ...
+    pub fn lineage<'a>(&'a self, strukt: &'a str) -> Vec<&'a str> {
+        let mut line = vec![strukt];
+        let mut at = strukt;
+        while let Some((base, _)) = self.bases.get(at) {
+            if line.contains(&base.as_str()) {
+                break; // (a cycle, reported elsewhere)
+            }
+            line.push(base);
+            at = base;
+        }
+        line
+    }
+
+    /// The classes made from `class`, directly or not, in the order they're declared.
+    pub fn subclasses(&self, class: &str) -> Vec<String> {
+        self.structs.iter().filter(|s| s.name != class && self.is_made_from(&s.name, class)).map(|s| s.name.clone()).collect()
+    }
+
+    /// Whether `strukt` is a class made from another or that others are made from: its values
+    /// start with a hidden number saying which class they are (see `lower`), so a method called
+    /// through a pointer or view runs the version of the class the value really is.
+    pub fn is_polymorphic(&self, strukt: &str) -> bool {
+        self.bases.contains_key(strukt) || self.bases.values().any(|(b, _)| b == strukt)
+    }
+
+    /// The names of struct `strukt`'s methods, with those of the classes it's made from (sorted).
     pub fn method_names(&self, strukt: &str) -> Vec<String> {
-        let mut names: Vec<String> = self.methods.keys().filter(|(s, _)| s == strukt).map(|(_, m)| m.clone()).collect();
+        let line = self.lineage(strukt);
+        let mut names: Vec<String> = self.methods.keys().filter(|(s, _)| line.contains(&s.as_str())).map(|(_, m)| m.clone()).collect();
         names.sort();
+        names.dedup();
         names
+    }
+
+    /// Whether class `strukt` is made from `base`, directly or through others.
+    pub fn is_made_from(&self, strukt: &str, base: &str) -> bool {
+        let mut at = strukt;
+        for _ in 0..self.structs.len() {
+            match self.bases.get(at) {
+                Some((b, _)) if b == base => return true,
+                Some((b, _)) => at = b,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// Whether struct `strukt` says it implements `interface`.

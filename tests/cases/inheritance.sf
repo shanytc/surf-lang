@@ -1,0 +1,147 @@
+// Classes made from other classes, in TypeScript's and Java's (`extends`, `super(...)`), C++'s
+// (`: public Base`, `Base(...)` in the initializer list, `virtual`/`override`, `Base::area()`) and
+// Python's (`class Circle(Shape)`, `super().__init__(...)`) styles. A class has the fields and
+// methods of the one it's made from, and can override them; through a pointer, a view (a variable
+// or parameter of the base class given a subclass's value) or `self`, the version of the class the
+// value really is runs. Copied into a place for the base class, a value is the base class's.
+
+// TypeScript, Java
+class Animal {
+    name: string;
+    legs: int;
+    constructor(name: string, legs: int) {
+        this.name = name;
+        this.legs = legs;
+    }
+    speak(): string { return "..."; }
+    describe() { print("{} has {} legs and says {}", this.name, this.legs, this.speak()); }
+}
+
+class Dog extends Animal {
+    tricks: int;
+    constructor(name: string) {
+        super(name, 4);
+        this.tricks = 0;
+    }
+    speak(): string { return "woof"; }
+    learn() { tricks += 1; legs = legs; }
+}
+
+class Puppy extends Dog {
+    constructor(name: string) { super(name); }
+    speak(): string { return "yip"; }
+    describe() {
+        print("a puppy:");
+        super.describe();
+    }
+}
+
+class Bird extends Animal {
+    speak(): string { return "tweet"; }
+}
+
+// C++
+class Shape {
+protected:
+    int id;
+public:
+    Shape(int id) : id(id) {}
+    virtual float area() const { return 0; }
+    virtual string kind() const { return "shape"; }
+    void show() { print("#{} {} {:.2}", id, kind(), area()); }
+    virtual ~Shape() { print("~Shape {}", id); }
+};
+
+class Rect : public Shape {
+public:
+    float w, h;
+    Rect(int id, float w, float h) : Shape(id), w(w), h(h) {}
+    float area() const override { return w * h; }
+    string kind() const override { return "rect"; }
+    ~Rect() { print("~Rect {}", id); }
+};
+
+class Square : public Rect {
+public:
+    Square(int id, float side) : Rect(id, side, side) {}
+    string kind() const override { return "square"; }
+    float twice() { return Rect::area() * 2; }
+};
+
+// Python
+class Circle(Shape) {
+    def __init__(self, id, r) {
+        super().__init__(id);
+        self.r = r;
+    }
+    def area(self) { return 3.0 * self.r * self.r; }
+    def kind(self) { return "circle"; }
+}
+
+fn chorus(a: Animal) { a.describe(); }
+
+fn duet(a: Animal, b: Animal) {
+    print(a.speak(), " ", b.speak());
+}
+
+fn show(a: Animal) {
+    print(a);
+}
+
+fn as_animal(d: Dog) -> Animal {
+    return d;
+}
+
+fn main() {
+    let d = Dog("rex");
+    let b = Bird("tweety", 2);
+    let p = Puppy("bit");
+    d.describe();
+    b.describe();
+    p.describe();
+    d.learn();
+    d.learn();
+    print(d);
+
+    // views: no copy, the real class's methods
+    let a: Animal = d;
+    a.legs = 3;
+    print(a.speak(), " ", d.legs, " ", a);
+    chorus(b);
+    chorus(Animal("thing", 0));
+    duet(p, b);
+
+    // pointers to the base class
+    Animal *ptr = &b;
+    print(ptr->speak());
+    ptr = &p;
+    print(ptr->speak(), " ", ptr->name);
+    // a view made through a pointer sees the class the value really is
+    show(d);
+    show(*ptr);
+
+    // copied into a place for an `Animal`, it's an `Animal`
+    let plain = as_animal(d);
+    let zoo: [Animal; 2] = [d, b];
+    let herd = [b, d];
+    print(plain.speak(), " ", zoo[0].speak(), " ", zoo[1].name, " ", herd[1].speak(), " ", herd[1].name);
+
+    // C++ and Python classes, through pointers to the base class
+    Shape *shapes[4];
+    shapes[0] = new Rect(1, 2, 3);
+    shapes[1] = new Square(2, 2);
+    shapes[2] = new Circle(3, 1.5);
+    shapes[3] = new Shape(4);
+    float total = 0;
+    for i in 0..4 {
+        shapes[i]->show();
+        total += shapes[i]->area();
+    }
+    print("{:.2}", total);
+    Square sq(5, 3);
+    print(sq.twice(), " ", sq.kind(), " ", sq.w);
+    // destructors: the real class's, then those of the classes it's made from
+    for i in 0..4 {
+        delete shapes[i];
+    }
+}

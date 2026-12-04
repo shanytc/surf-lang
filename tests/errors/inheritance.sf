@@ -1,0 +1,28 @@
+// mistakes making classes from other classes
+class Base {
+    private secret: int;
+    protected shared: int;
+    open: int;
+}
+
+class Other { x: int; }
+
+class Child extends Base {
+    shared: int;
+    peek(): int { return this.secret + this.shared; }
+}
+
+class Twice : public Base, public Other {
+}
+
+class Loop1 extends Loop2 {}
+class Loop2 extends Loop1 {}
+
+class Alone {
+    hi() { super.hi(); }
+}
+
+fn main() {
+    let c = Child();
+    print(c.open, c.shared);
+}

@@ -622,6 +622,30 @@ fn __sf_copy(dst: *u8, src: *u8, n: int) -> *u8 {
 }
 
 // Set `n` bytes at `dst` to 0 (a new struct); returns `dst`.
+// A copy of the `n` bytes at `src` on the heap (`new Point(...)` where a pointer is needed).
+fn __sf_new(n: int, src: *u8) -> *u8 {
+    let p: *u8 = malloc(n);
+    return __sf_copy(p, src, n);
+}
+
+// Write which class the value at `dst` is (a class made from another, or that others are made
+// from, starts with its number); returns `dst`.
+fn __sf_stamp(dst: *u8, id: int) -> *u8 {
+    let at = dst as *int;
+    *at = id;
+    return dst;
+}
+
+// A view (at `dst`) of the class value at `data`, of the class it says it is.
+fn __sf_class_view(dst: *u8, data: *u8) -> *u8 {
+    let id = 0;
+    if data != 0 {
+        let at = data as *int;
+        id = *at;
+    }
+    return __sf_view(dst, data, id);
+}
+
 fn __sf_zero(dst: *u8, n: int) -> *u8 {
     let i = 0;
     while i < n {

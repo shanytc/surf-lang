@@ -1,0 +1,75 @@
+# Python's way of writing blocks, which can be used instead of braces (and mixed with them): a
+# `:` at the end of a line, and the lines indented under it; a line's end ends a statement there
+# (no `;` needed). `elif`, `pass`, `#` comments, and one-line blocks (`while n < 3: n += 1`).
+class Counter:
+    def __init__(self, start):
+        self.count = start
+
+    def bump(self, by):
+        self.count += by
+        return self.count
+
+class Stepper(Counter):
+    def bump(self, by):
+        return super().bump(by * 10)
+
+interface Named:
+    name(): string
+
+class Person implements Named:
+    who: string
+
+    name(): string:
+        return this.who
+
+def classify(n):
+    if n < 0:
+        return "negative"
+    elif n == 0:
+        return "zero"
+    elif n < 10:
+        return "small"
+    else:
+        return "big"
+
+def fib(n):
+    if n < 2: return n
+    return fib(n - 1) + fib(n - 2)
+
+// braces and indentation mix: a block in braces still ends its statements with `;`
+fn mixed(n: int) -> int {
+    let total = 0;
+    for i in range(n):
+        if i % 3 == 0 {
+            continue;
+        }
+        total += i
+    return total;
+}
+
+def main():
+    let total = 0
+    for i in range(10):
+        if i % 2 == 0:
+            continue
+        elif i == 7:
+            pass
+        else:
+            total += i
+    print(total)
+    let n = 0
+    while n < 3: n += 1
+    print(n, " ", fib(12))
+    for x in [-5, 0, 7, 42]:
+        print(classify(x))
+    let c = Counter(5)
+    c.bump(2)
+    let s = Stepper(1)
+    print(c.bump(1), " ", s.bump(2))
+    let p = Person { who: "ada" }
+    print(p.name(), " ", mixed(10))
+    # nested blocks
+    for i in range(3):
+        for j in range(3):
+            if i == j:
+                print("{}{}", i, j)

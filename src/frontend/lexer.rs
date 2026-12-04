@@ -53,7 +53,8 @@ impl Lexer {
             while !self.at_end() && self.peek().is_whitespace() {
                 self.next_char();
             }
-            if self.peek() == '/' && self.peek_next() == '/' {
+            // `// ...` (C, Rust), `# ...` (Python)
+            if (self.peek() == '/' && self.peek_next() == '/') || self.peek() == '#' {
                 while !self.at_end() && self.peek() != '\n' {
                     self.next_char();
                 }
@@ -158,7 +159,12 @@ impl Lexer {
                     self.next_char();
                 }
                 let word: String = self.input[start..self.pos].iter().collect();
-                if word == "sizeof" { Token::Sizeof } else { Token::Identifier(word) }
+                match word.as_str() {
+                    "sizeof" => Token::Sizeof,
+                    // Python's `def` is `fn`
+                    "def" => Token::Identifier("fn".to_string()),
+                    _ => Token::Identifier(word),
+                }
             }
             other => {
                 let shown = if other.is_control() { format!("U+{:04X}", other as u32) } else { format!("`{other}`") };

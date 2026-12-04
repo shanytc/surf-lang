@@ -1,9 +1,0 @@
-error: expected `{` after the `for` header, found `:`
- --> python_colon.sf:2:22
-  |
-2 |     for i in range(3):
-  |                      ^ expected `{`
-  |
-  = help: blocks go in braces, not after a `:`: `for i in range(3) { ... }`
-
-error: could not compile `python_colon.sf` due to 1 previous error

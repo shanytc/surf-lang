@@ -1,0 +1,62 @@
+error: `sign` returns a value, but this `return` has none
+  --> class_members.sf:21:5
+   |
+21 |     return;
+   |     ^^^^^^ needs a value
+   |
+   = help: return a value here too, or none anywhere
+
+error: `Account`'s constructor is private
+  --> class_members.sf:25:13
+   |
+ 7 |     Account(int start) { balance = start; }
+   |     ------- the constructor is declared `private`
+...
+25 |     let a = Account(10);
+   |             ^^^^^^^^^^^ made outside `Account`
+
+error: the field `balance` of `Account` is private
+  --> class_members.sf:26:13
+   |
+ 4 |     int balance;
+   |         ------- declared `private` here
+...
+26 |     print(a.balance);
+   |             ^^^^^^^ private to `Account`
+   |
+   = help: only `Account`'s methods can use it; to use it anywhere, make it `public`
+
+error: the method `check` of `Account` is private
+  --> class_members.sf:27:7
+   |
+ 5 |     void check() { if balance < 0 { balance = 0; } }
+   |          ----- declared `private` here
+...
+27 |     a.check();
+   |       ^^^^^ private to `Account`
+   |
+   = help: only `Account`'s methods can use it; to use it anywhere, make it `public`
+
+error: the method `fee` of `Account` is private
+  --> class_members.sf:28:20
+   |
+ 6 |     static int fee() { return 2; }
+   |                --- declared `private` here
+...
+28 |     print(Account::fee());
+   |                    ^^^^^ private to `Account`
+   |
+   = help: only its class's methods can call it; to call it anywhere, make it `public`
+
+error: `secret` is a private field of `Plain`, so it can't be set here
+  --> class_members.sf:29:29
+   |
+13 |     private secret: int;
+   |             ------ `secret` is declared `private` here
+...
+29 |     let p = Plain { secret: 1, open: 2 };
+   |                             ^ sets `secret`
+   |
+   = help: give `Plain` a constructor that sets `secret`, and call it: `Plain(...)`
+
+error: could not compile `class_members.sf` due to 6 previous errors

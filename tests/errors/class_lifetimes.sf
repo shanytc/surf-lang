@@ -1,0 +1,12 @@
+class Node {
+    int value;
+    Node(int v) : value(v) {}
+    ~Node(int how) { print("freed"); }
+}
+
+fn main() {
+    Node n(1);
+    delete n;
+    let x = 5;
+    delete x;
+}

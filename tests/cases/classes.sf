@@ -1,0 +1,115 @@
+// Classes in C++'s, Java's, TypeScript's, Python's and Rust's styles: access labels and modifiers
+// (`private` members used by the class's own methods), fields and methods used by name alone
+// inside methods (`count` for `this.count`) unless a variable hides them, `def` for `fn`, results
+// worked out from `return`, and fields made by a constructor (`self.x = x`) with their types
+// worked out from the values given.
+
+// C++: labels, a constructor, `const` methods, a static method, members used by name alone
+class Account {
+public:
+    Account(int start) { balance = start; history = 0; }
+    void deposit(int n) { balance += n; record(); }
+    void withdraw(int n) {
+        if n > balance {
+            n = balance;
+        }
+        balance -= n;
+        record();
+    }
+    int get() const { return balance; }
+    int moves() const { return history; }
+    static int fee() { return 2; }
+    int after_fees() const { return balance - fee() * history; }
+private:
+    int balance;
+    int history;
+    void record() { history++; }
+};
+
+// Java: modifiers on each member, `this.` where a parameter hides a field
+class Counter {
+    private int count;
+    private int step;
+    public Counter(int step) { this.step = step; }
+    public void tick() { count += step; }
+    public void set(int count) { this.count = count; }
+    public int get() { return count; }
+}
+
+// TypeScript
+class Temperature {
+    private celsius: float;
+    constructor(c: float) { this.celsius = c; }
+    fahrenheit(): float { return this.celsius * 9 / 5 + 32; }
+    warmer(by: float) { this.celsius += by; }
+}
+
+// Python: `def`, `self`, fields made by `__init__`, results worked out; a field given ints in one
+// place and floats in another holds floats (`Rect(1.5, 2)` below makes every `w` a float)
+class Rect {
+    def __init__(self, w, h) {
+        self.w = w;
+        self.h = h;
+        self.label = "rect";
+    }
+    def area(self) { return self.w * self.h; }
+    def scaled(self, k) { return Rect(self.w * k, self.h * k); }
+}
+
+// Rust: `pub`, and fields by name alone in a method taking `&mut self`
+pub struct Stack {
+    pub top: int,
+    items: [int; 4],
+}
+
+impl Stack {
+    pub fn push(&mut self, x: int) {
+        items[top] = x;
+        top += 1;
+    }
+    pub fn pop(&mut self) -> int {
+        top -= 1;
+        return items[top];
+    }
+    pub fn peek(&self) -> int { return items[top - 1]; }
+}
+
+// a function without a written result returns what its `return`s give
+def half(x) { return x / 2; }
+fn twice(x) { return x * 2; }
+
+def main() {
+    let a = Account(100);
+    a.deposit(50);
+    a.withdraw(500);
+    a.deposit(7);
+    print(a.get(), " ", a.moves(), " ", a.after_fees(), " ", Account::fee());
+
+    let c = Counter(3);
+    c.tick();
+    c.tick();
+    print(c.get());
+    c.set(40);
+    c.tick();
+    print(c.get());
+
+    let t = Temperature(100.0);
+    print(t.fahrenheit());
+    t.warmer(-40);
+    print(t.fahrenheit());
+
+    let r = Rect(2, 3);
+    let big = r.scaled(10);
+    print(r.area(), " ", big.area(), " ", big.label);
+    let f = Rect(1.5, 2);
+    print(f.area(), " ", f);
+
+    let s = Stack { top: 0, items: [0; 4] };
+    s.push(5);
+    s.push(8);
+    s.push(13);
+    let popped = s.pop();
+    print(popped, " ", s.peek(), " ", s.top);
+
+    print(half(7), " ", twice(21));
+}

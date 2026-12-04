@@ -1,0 +1,85 @@
+error: `self` can't be moved
+ --> moves.sf:7:38
+  |
+7 |     fn steal(&self) -> File { return self; }
+  |                                      ^^^^ moved here
+  |
+  = note: a method sees the value it's called on; it doesn't hold it
+  = help: make a new one instead: `File(...)`
+
+error: `a` was moved, so it can't be used here
+  --> moves.sf:16:11
+   |
+15 |     let b = a;
+   |             - `a` is moved here
+16 |     print(a.name);
+   |           ^ used after the move
+   |
+   = note: `a` holds a `File`, which is cleaned up by whoever holds it last
+   = help: to keep using `a`, pass a pointer to it (`&a`) instead of moving it
+
+error: `c` was moved, so it can't be used here
+  --> moves.sf:19:10
+   |
+18 |     take(c);
+   |          - `c` is moved here
+19 |     take(c);
+   |          ^ used after the move
+   |
+   = note: `c` holds a `File`, which is cleaned up by whoever holds it last
+   = help: to keep using `c`, pass a pointer to it (`&c`) instead of moving it
+
+error: `d` is moved in a loop
+  --> moves.sf:22:14
+   |
+22 |         take(d);
+   |              ^ moved here, in one round
+   |
+   = note: the next round would have nothing to move
+   = help: give `d` a new value before the round ends, or move it once, outside the loop
+
+error: a `File` can't be moved out of where it is
+  --> moves.sf:25:13
+   |
+25 |     let e = car.engine;
+   |             ^^^^^^^^^^ moved out of here
+   |
+   = note: it would be cleaned up twice: here, and with what holds it
+   = help: take a pointer to it instead: `&car.engine`
+
+error: `f` can't be moved
+  --> moves.sf:28:14
+   |
+28 |         take(f);
+   |              ^ moved here
+   |
+   = note: it's one of the values `for` goes through, which still hold it
+   = help: pass a pointer to it (`&f`) to a function taking one
+
+error: an array can't be filled with copies of a `File`
+  --> moves.sf:30:17
+   |
+30 |     let many = [File("z"); 3];
+   |                 ^^^^^^^^^ copied into each place
+   |
+   = note: `File` has a destructor: each copy would clean up the same things
+   = help: write each value: `[File("a"), File("b")]`
+
+error: `global_file` is a global, so it can't be moved
+  --> moves.sf:31:10
+   |
+31 |     take(global_file);
+   |          ^^^^^^^^^^^ moved here
+
+error: `maybe` was moved, so it can't be used here
+  --> moves.sf:41:11
+   |
+40 |     if true { take(maybe); }
+   |                    ----- `maybe` is moved here
+41 |     print(maybe.name);
+   |           ^^^^^ used after the move
+   |
+   = note: `maybe` holds a `File`, which is cleaned up by whoever holds it last
+   = help: to keep using `maybe`, pass a pointer to it (`&maybe`) instead of moving it
+
+error: could not compile `moves.sf` due to 9 previous errors

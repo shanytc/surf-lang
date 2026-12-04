@@ -96,12 +96,12 @@ error: cannot find trait `Shap`
    = help: a trait with a similar name exists: `Shape`
 
 error: `Circle` is a struct, not a trait
-  --> struct_declarations.sf:29:13
+  --> struct_declarations.sf:30:6
    |
-29 | struct Box: Circle { w: int }
-   |             ^^^^^^ a struct
+30 | impl Circle for Box {}
+   |      ^^^^^^ a struct
    |
-   = note: a struct can't take in another struct's fields and methods
-   = help: to have one in `Box`, give it a field: `inner: Circle`
+   = note: `impl ... for` implements a trait
+   = help: to make `Box` from `Circle`, say so where it's declared: `class Box extends Circle { ... }`
 
 error: could not compile `struct_declarations.sf` due to 13 previous errors

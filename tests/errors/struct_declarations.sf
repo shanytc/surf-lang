@@ -26,7 +26,8 @@ impl Circle {
 class Square implements Shap {
     side: float;
 }
-struct Box: Circle { w: int }
+struct Box { w: int }
+impl Circle for Box {}
 type Meters = float;
 
 fn main() {

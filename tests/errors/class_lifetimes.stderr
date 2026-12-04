@@ -1,0 +1,25 @@
+error: a destructor takes only `self`, and returns nothing
+ --> class_lifetimes.sf:4:5
+  |
+4 |     ~Node(int how) { print("freed"); }
+  |     ^^^^^ a destructor
+  |
+  = help: `delete p` runs it, then frees `p`: write `~Node() { ... }` or `fn __del__(self) { ... }`
+
+error: `delete` frees what `new` made, through a pointer
+ --> class_lifetimes.sf:9:12
+  |
+9 |     delete n;
+  |            ^ this is `Node`, not a pointer
+  |
+  = help: keep the pointer `new` gives: `Point *p = new Point(1, 2); ... delete p;`
+
+error: `delete` frees what `new` made, through a pointer
+  --> class_lifetimes.sf:11:12
+   |
+11 |     delete x;
+   |            ^ this is `int`, not a pointer
+   |
+   = help: keep the pointer `new` gives: `Point *p = new Point(1, 2); ... delete p;`
+
+error: could not compile `class_lifetimes.sf` due to 3 previous errors
