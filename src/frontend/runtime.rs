@@ -13,6 +13,9 @@ pub const PREFIX: &str = "__sf_";
 pub const DIVISION_BY_ZERO: &str = "__sf_division_by_zero";
 /// The runtime function that reports an index out of range and stops the program.
 pub const OUT_OF_RANGE: &str = "__sf_out_of_range";
+/// The same for a check made in place: `(index, site)`, where `site` holds the array's length (4
+/// bytes) and then where the index is written.
+pub const OUT_OF_RANGE_AT: &str = "__sf_out_of_range_at";
 
 /// Writes a float as text (Python's shortest, or a C format) into a buffer and returns it.
 pub const FLOAT_TEXT: &str = "__sf_float_text";

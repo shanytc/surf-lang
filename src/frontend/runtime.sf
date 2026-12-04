@@ -681,6 +681,12 @@ fn __sf_index(i: int, n: int, at: *u8) -> int {
     return i;
 }
 
+// The same error for a check made in place (when optimizing): `site` holds the array's length (4
+// bytes), then where the index is written.
+fn __sf_out_of_range_at(i: int, site: *u8) {
+    __sf_out_of_range(i, *(site as *int), site + 4);
+}
+
 // `error: index 10 is out of range for an array of 10 at prog.sf:5:7` on stderr, then exit code
 // 1; what was printed before comes first.
 fn __sf_out_of_range(i: int, n: int, at: *u8) {

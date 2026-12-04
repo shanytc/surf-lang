@@ -37,8 +37,8 @@ use crate::shared::VAR_NAME_EXTENSION;
 pub type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
 
 /// The runtime's functions this uses (see `runtime.sf`).
-const COPY: &str = "__sf_copy";
-const ZERO: &str = "__sf_zero";
+pub const COPY: &str = "__sf_copy";
+pub const ZERO: &str = "__sf_zero";
 const VIEW: &str = "__sf_view";
 const VIEW_EQUAL: &str = "__sf_view_eq";
 /// Checks an index is in range for an array, while the program runs.
@@ -80,10 +80,20 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         consuming: false,
         last_temp: None,
     };
+    // globals that start with constants are data (see `constant_globals`): what sets them is left
+    // out of `GLOBALS_FUNCTION`
+    let constants = constant_globals(&nodes, &types);
     let mut out = Vec::new();
     for n in &nodes {
         match n {
             IRNode::Function { name, params, return_type, body } => {
+                let kept: Vec<IRNode>;
+                let body = if name == GLOBALS_FUNCTION {
+                    kept = body.iter().filter(|s| !matches!(s, IRNode::Assign { name, .. } if constants.contains_key(name))).cloned().collect();
+                    &kept
+                } else {
+                    body
+                };
                 let mut function = l.function(name, params, return_type, body);
                 // the globals are set where the program starts
                 if name == "main"
@@ -101,7 +111,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                     .map(|local| {
                         let ty = types.var(&local.name);
                         let ty = if ty.is_record() { l.area(&ty) } else if mentions_record(&ty) { l.lower_type(&ty.declared()) } else { local.ty.clone() };
-                        Local { name: local.name.clone(), ty, init: None }
+                        // (a constant's type is written out: nothing in the code says it any more)
+                        let data = constants.get(&local.name).cloned();
+                        let ty = if data.is_some() && ty == Type::Infer { types.var(&local.name).declared() } else { ty };
+                        Local { name: local.name.clone(), ty, init: None, data }
                     })
                     .collect();
                 out.push(IRNode::VarDecl(lowered));
@@ -515,7 +528,7 @@ impl Lowering<'_> {
     /// A hidden variable of type `ty` in the current function.
     fn temp(&mut self, ty: Type) -> String {
         let name = format!("{}_.t{}{VAR_NAME_EXTENSION}", self.func, self.temps.len() + 1);
-        self.temps.push(Local { name: name.clone(), ty, init: None });
+        self.temps.push(Local { name: name.clone(), ty, init: None, data: None });
         name
     }
 
@@ -555,7 +568,7 @@ impl Lowering<'_> {
                     let ty = self.types.var(&local.name);
                     if ty.is_record() {
                         let size = self.size(&ty);
-                        lowered.push(Local { name: local.name.clone(), ty: self.area(&ty), init: None });
+                        lowered.push(Local { name: local.name.clone(), ty: self.area(&ty), init: None, data: None });
                         let at = address_of(Expr::Variable(local.name.clone()));
                         let zeroed = call(ZERO, vec![at.clone(), int(size)]);
                         zeroes.push(statement(self.stamped(zeroed, &ty)));
@@ -1482,7 +1495,7 @@ impl Lowering<'_> {
                     let k = param_var(&name, "k");
                     let lowered = l.lower_type(&elem.declared());
                     let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone())), bytes());
-                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)) }]));
+                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
                     body.push(IRNode::Loop {
                         cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(*len as i64))),
                         body: vec![statement(call(&function, vec![value]))],
@@ -1629,7 +1642,7 @@ impl Lowering<'_> {
             let at = bin(cast(dst.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone()));
             let put = l.put(at, Expr::Variable(param_var(&name, "v")), &elem);
             vec![
-                IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)) }]),
+                IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]),
                 IRNode::Loop {
                     cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(len as i64))),
                     body: vec![put],
@@ -1679,7 +1692,7 @@ impl Lowering<'_> {
             let at = |side: &str| bin(cast(Expr::Variable(param_var(&name, side)), pointer_to(lowered.clone())), Token::Plus, Expr::Variable(k.clone()));
             let differ = l.differ(at("a"), at("b"), &elem);
             vec![
-                IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)) }]),
+                IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]),
                 IRNode::Loop {
                     cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(len as i64))),
                     body: vec![IRNode::If { cond: differ, then_branch: vec![IRNode::Return(Some(int(0)))], else_branch: None }],
@@ -1934,6 +1947,46 @@ fn int_constant(e: &Expr) -> Option<i64> {
         Expr::Unary { op: Token::Minus, expr } => int_constant(expr).map(|n| -n),
         _ => None,
     }
+}
+
+/// The globals that `GLOBALS_FUNCTION` sets to constants, and the bytes each starts with: an int
+/// or a character set to a number, or an array of ints, characters or bytes set to a list of
+/// numbers (the elements left out are 0). They're the program's data, as C's are.
+fn constant_globals(nodes: &[IRNode], types: &Types) -> HashMap<String, Vec<u8>> {
+    let number = |e: &Expr| int_constant(e).or(match e {
+        Expr::Literal(Literal::Char(c)) => Some(i64::from(*c)),
+        _ => None,
+    });
+    let width = |t: &Ty| match t {
+        Ty::Int | Ty::Char => Some(4),
+        Ty::U8 | Ty::I8 => Some(1),
+        _ => None,
+    };
+    let mut constants = HashMap::new();
+    let globals = nodes.iter().find_map(|n| match n {
+        IRNode::Function { name, body, .. } if name == GLOBALS_FUNCTION => Some(body),
+        _ => None,
+    });
+    for statement in globals.into_iter().flatten() {
+        let IRNode::Assign { name, value } = statement else { continue };
+        let bytes: Option<Vec<u8>> = match (types.var(name), value) {
+            // (a variable takes 8 bytes: the number, sign-extended)
+            (Ty::Int | Ty::Char, value) => number(value).map(|n| (n as i32 as i64).to_le_bytes().to_vec()),
+            (Ty::Array(element, len), Expr::StructLit { name: None, fields, call: false, .. }) => width(&element).and_then(|size| {
+                let values: Option<Vec<i64>> = fields.iter().map(|(field, value)| field.is_none().then(|| number(value)).flatten()).collect();
+                values.filter(|v| v.len() <= len).map(|v| v.iter().flat_map(|n| n.to_le_bytes()[..size].to_vec()).collect())
+            }),
+            (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: false, .. }) => width(&element).and_then(|size| {
+                let values: Option<Vec<i64>> = elems.iter().map(number).collect();
+                values.filter(|v| v.len() <= len).map(|v| v.iter().flat_map(|n| n.to_le_bytes()[..size].to_vec()).collect())
+            }),
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            constants.insert(name.clone(), bytes);
+        }
+    }
+    constants
 }
 
 /// Placeholder `hole` written out again (`{}`, `{:8.2}`, `{:.2f}`).

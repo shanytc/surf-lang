@@ -11,6 +11,10 @@ fn bump() -> int {
     return 1;
 }
 
+fn pair(a: int, b: int) -> int {
+    return a * 1000 + b;
+}
+
 fn grow(p: *int) -> int {
     *p = *p * 2;
     return 3;
@@ -28,6 +32,9 @@ fn dead_float(n: int) {
 fn main() {
     let sum = g + bump();
     print(sum, " ", g);
+    // arguments are worked out right to left: `g` is read before `bump` changes it
+    let both = pair(bump(), g);
+    print(both, " ", g, " ", pair(g, bump()));
     let x = 4;
     let product = x * grow(&x);
     print(product, " ", x);
@@ -105,6 +112,12 @@ fn main() {
         print("apple first");
     }
     print(strcmp("b", "a") > 0, " ", strcmp("same", "same") == 0);
+    // pointers are compared whole: 4 GB apart, their low halves are the same (where pointers are
+    // 4 bytes there's no such pair)
+    let far: *int = p + 1073741824;
+    if sizeof(*int) == 4 || far != p {
+        print("pointers compared whole");
+    }
     // at the end of the input (the tests give none; by hand, press Ctrl+Z, Enter) getchar() is -1,
     // in only the low 32 bits of the register
     if getchar() < 0 {

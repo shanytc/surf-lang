@@ -1600,7 +1600,7 @@ and linker, and compare what each prints with C.
 |---|---|
 | `-O0` | nothing: each operation becomes the same few instructions every time and every variable lives in memory, the easiest assembly to follow |
 | `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers (on 64-bit Windows a function's frame keeps the 32 bytes each call needs, rather than every call making room for them), and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
-| `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; and each function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
+| `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; a struct a function returns is written straight into the variable it's for; an index held in a register addresses its element directly (`[rsi+rbx*4]`); a function that calls nothing keeps its variables in the registers its arguments arrive in and has no frame; and each other function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
 
 A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
 `-O2` (9), on 64-bit Windows:
@@ -1628,18 +1628,18 @@ Snake's executables at each level (bytes):
 
 | Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` |
 |---|---|---|---|---|
-| `windows-x64` | `masm` | 19,968 | 9,728 | 8,192 |
-| `windows-x64` | `nasm` | 19,456 | 9,728 | 8,192 |
-| `windows-x64` | `fasm` | 18,944 | 8,704 | 7,168 |
-| `windows-x86` | `masm` | 14,848 | 8,704 | 7,168 |
-| `windows-x86` | `nasm` | 14,848 | 8,704 | 7,168 |
-| `windows-x86` | `fasm` | 14,336 | 8,192 | 6,656 |
+| `windows-x64` | `masm` | 19,456 | 8,192 | 7,168 |
+| `windows-x64` | `nasm` | 18,944 | 8,192 | 7,168 |
+| `windows-x64` | `fasm` | 18,432 | 7,168 | 6,144 |
+| `windows-x86` | `masm` | 14,336 | 8,192 | 7,168 |
+| `windows-x86` | `nasm` | 14,336 | 8,192 | 7,168 |
+| `windows-x86` | `fasm` | 13,824 | 7,680 | 6,656 |
 
 [`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
-compilers on one program (64-bit Windows): its executable is 7,680 bytes at `-O2` (6,144 with
+compilers on one program (64-bit Windows): its executable is 6,144 bytes at `-O2` (5,120 with
 `--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
-(MinGW), most of it C's start-up code. The game's own code is 5,142 bytes from Surf at `-O2`
-(4,232 with `--no-checks`), and 4,160 from gcc at `-O0`, 2,208 at `-O2`.
+(MinGW), most of it C's start-up code. The game's code is 3,922 bytes from Surf at `-O2`
+(3,180 with `--no-checks`), and 4,160 from gcc at `-O0`, 2,208 at `-O2`.
 
 And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested
 loops) takes 1.07 s at `-O0` and 0.40 s at `-O2` on 64-bit Windows; gcc's takes 0.55 s at `-O0`

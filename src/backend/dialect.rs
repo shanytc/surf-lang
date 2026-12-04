@@ -189,6 +189,30 @@ impl Dialect {
         }
     }
 
+    /// A global variable of `bytes` bytes that starts with `data` (the rest are 0), 8-byte aligned
+    /// as `zeroed` ones are.
+    pub fn bytes(self, symbol: &str, data: &[u8], bytes: i64) -> String {
+        let mut all = data.to_vec();
+        all.resize((bytes.max(0) as usize).max(data.len()), 0);
+        let mut text = match self.syntax {
+            Syntax::Masm if self.x64() => "align 8\n".to_string(),
+            Syntax::Masm => "align 4\n".to_string(),
+            Syntax::Nasm => "align 8, db 0\n".to_string(),
+            Syntax::Fasm => "align 8\n".to_string(),
+        };
+        // (short lines: MASM limits their length)
+        for (i, line) in all.chunks(16).enumerate() {
+            let values: Vec<String> = line.iter().map(u8::to_string).collect();
+            let label = match (i, self.syntax) {
+                (0, Syntax::Nasm) => format!("{symbol}: "),
+                (0, _) => format!("{symbol} "),
+                _ => "    ".to_string(),
+            };
+            text.push_str(&format!("{label}db {}\n", values.join(", ")));
+        }
+        text
+    }
+
     pub fn code_section(self) -> &'static str {
         match self.syntax {
             Syntax::Masm => "\n.code\n",

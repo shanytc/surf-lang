@@ -3,6 +3,7 @@
 
 int g = 10;
 static int bump(void) { g += 5; return 1; }
+static int pair(int a, int b) { return a * 1000 + b; }
 static int grow(int *p) { *p = *p * 2; return 3; }
 static void dead_float(int n) {
     double x = 1;
@@ -13,6 +14,10 @@ static void dead_float(int n) {
 int main(void) {
     int left = g, right = bump();
     printf("%d %d\n", left + right, g);
+    int second = g, first = bump();
+    int both = pair(first, second);
+    int last = bump(), before = g;
+    printf("%d %d %d\n", both, g, pair(before, last));
     int x = 4;
     int lx = x, rx = grow(&x);
     printf("%d %d\n", lx * rx, x);
@@ -59,6 +64,7 @@ int main(void) {
 
     if (strcmp("apple", "banana") < 0) printf("apple first\n");
     printf("%d %d\n", strcmp("b", "a") > 0, strcmp("same", "same") == 0);
+    printf("pointers compared whole\n");
     if (getchar() < 0) printf("no more input\n");
     return 0;
 }

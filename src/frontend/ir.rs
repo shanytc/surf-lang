@@ -6,6 +6,9 @@ pub struct Local {
     pub name: String,
     pub ty: Type,
     pub init: Option<Literal>,
+    /// a global that starts with constants (`const int DX[] = {0, 1, 0, -1};`, `int limit = 10;`):
+    /// its first bytes, which the program holds as data instead of setting them when it starts
+    pub data: Option<Vec<u8>>,
 }
 #[derive(Debug, Clone)]
 pub enum IRNode {

@@ -30,6 +30,11 @@ static int depth(int n, int acc) {
     return below + here - other + n;
 }
 
+static int shifted(int a, int n) {
+    int up = a << n;
+    int down = (a * 1000) >> n;
+    return up + down + a + n;
+}
 static int twice(int n) { return n * 2; }
 static void bump(int *p) { *p = *p + 100; }
 
@@ -71,6 +76,7 @@ int main(void) {
     signed char *tp = &tiny;
     *tp = 7;
     printf("%d %d %d\n", twice(tiny), tiny > 3, tiny == 7);
+    printf("%d %d %d\n", shifted(3, 4), shifted(-5, 2), shifted(1, 0));
 
     int kept = 5;
     int uses = 0;

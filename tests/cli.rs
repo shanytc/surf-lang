@@ -226,6 +226,24 @@ fn index_out_of_range_stops_the_program_with_its_location() {
         ("read", "fn main() {\n    let a = [1, 2, 3];\n    let i = 3;\n    print(\"before\");\n    print(a[i]);\n}\n", 3, 3, "prog.sf:5:12"),
         ("write", "int table[4];\n\nfn main() {\n    let i = -1;\n    print(\"before\");\n    table[i] = 5;\n}\n", -1, 4, "prog.sf:6:10"),
         ("grid", "fn main() {\n    int m[2][3];\n    let j = 3;\n    print(\"before\");\n    m[1][j] += 1;\n}\n", 3, 3, "prog.sf:5:9"),
+        // an index that changes while the program runs (kept in a register when optimizing)
+        ("loop", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for i in 0..5 {\n        total += a[i];\n    }\n    print(total);\n}\n", 3, 3, "prog.sf:6:19"),
+        // checked once, changed, and used again: checked again
+        (
+            "changed",
+            "fn start() -> int {\n    return 1;\n}\n\nfn main() {\n    let a = [1, 2, 3];\n    let i = start();\n    print(\"before\");\n    let total = a[i];\n    i += 5;\n    total += a[i];\n    print(total);\n}\n",
+            6,
+            3,
+            "prog.sf:11:15",
+        ),
+        // checked before a loop, and changed at the end of each round: checked in each round
+        (
+            "again",
+            "fn start() -> int {\n    return 1;\n}\n\nfn main() {\n    let a = [1, 2, 3];\n    let i = start();\n    print(\"before\");\n    let total = a[i];\n    for round in 0..2 {\n        total += a[i];\n        i += 3;\n    }\n    print(total);\n}\n",
+            4,
+            3,
+            "prog.sf:11:19",
+        ),
     ];
     for (name, source, index, len, at) in cases {
         let dir = workspace(&format!("index-{name}"), source);

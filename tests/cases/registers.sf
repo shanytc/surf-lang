@@ -37,6 +37,13 @@ fn depth(n: int, acc: int) -> int {
     return below + here - other + n;
 }
 
+// shifts by a variable (which use a register of their own) in a function that calls nothing
+fn shifted(a: int, n: int) -> int {
+    let up = a << n;
+    let down = (a * 1000) >> n;
+    return up + down + a + n;
+}
+
 fn twice(n: int) -> int {
     return n * 2;
 }
@@ -96,6 +103,7 @@ fn main() {
     let tp: *i8 = &tiny;
     *tp = 7;
     print(twice(tiny), " ", tiny > 3, " ", tiny == 7);
+    print(shifted(3, 4), " ", shifted(-5, 2), " ", shifted(1, 0));
 
     // an address taken: it stays where the pointer points
     let kept = 5;

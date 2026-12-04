@@ -28,6 +28,42 @@ static void classify(int x) {
     else print("odd ", x);
 }
 
+typedef struct { int x, y; } Pt;
+const int STEPS[] = {5, -2, 7};
+int base = 40;
+u8 marks[4] = {200, 3};
+
+// leaves numbers where the next functions' variables will be
+static void scribble(void) {
+    int junk[24];
+    for (int i = 0; i < 24; i++) junk[i] = 77 + i;
+    if (junk[5] < 0) print("never");
+}
+
+// a variable is 0 until it's given a value, also when the next statement reads it, and a struct
+// is all zeros until it's set, also when another is copied right after
+static int fresh(void) {
+    int n;
+    n = n + 5;
+    int a = n * 2, b = a + n;
+    return n + a + b;
+}
+
+static int blanks(const Pt *other) {
+    Pt target;
+    target.x = 9;
+    Pt blank;
+    target = *other;
+    return blank.x + blank.y + target.x * 10 + target.y;
+}
+
+static Pt moved(Pt from, int by) {
+    Pt to = from;
+    to.x += by;
+    to.y -= by;
+    return to;
+}
+
 int main(void) {
     int a[SIZE] = {4, -2, 9, 0, 7, 9};
     int *p = a;
@@ -43,5 +79,15 @@ int main(void) {
     if (i == 0) && (steps > 3) {
         print("done");
     }
+    scribble();
+    print(fresh());
+    Pt start = {3, 4};
+    scribble();
+    print(blanks(&start));
+    Pt next = moved(start, 2);
+    next = moved(next, STEPS[0]);
+    print(next.x, " ", next.y, " ", STEPS[1] + STEPS[2] + base, " ", marks[0] + marks[1] + marks[3]);
+    base += STEPS[2];
+    print(base);
     return 0;
 }

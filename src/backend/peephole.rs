@@ -8,6 +8,7 @@
 //!   `eax` and `ebx` on 32-bit targets)
 //! - a store of rax to a variable followed by a load of it back into rax: just the store
 //! - `mov rax, rax`: nothing
+//! - `cmp rbx, 0`: `test rbx, rbx`
 //! - `mov rcx, 300`: `mov ecx, 300` (shorter, the same for a number from 0 up); `mov rcx, 0`:
 //!   `xor ecx, ecx` when the flags aren't read
 //! - `lea rax, [rbp-64]` then `add rax, 28`: `lea rax, [rbp-36]` (unless the flags are read next)
@@ -23,6 +24,7 @@ pub fn optimize(asm: &str) -> String {
     for _ in 0..16 {
         let before = lines.clone();
         lines = pairs(lines);
+        lines = sign_extensions(lines);
         lines = swaps(lines);
         lines = dead_code(lines);
         lines = jumps(lines);
@@ -107,6 +109,13 @@ fn pairs(lines: Vec<String>) -> Vec<String> {
             if ma == "mov" && oa.len() == 2 && mb.starts_with("mov") && ob.len() == 2 {
                 let stored = memory(oa[0]);
                 let loaded = memory(ob[1]);
+                // an int's 4 bytes stored and read back sign-extended: extended from eax
+                if oa[1] == "eax" && ob[0] == "rax" && mb == "movsxd" && stored.is_some() && stored == loaded {
+                    out.push(lines[i].clone());
+                    out.push("    movsxd rax, eax".to_string());
+                    i += 2;
+                    continue;
+                }
                 let reloads = match (oa[1], ob[0], mb) {
                     ("rax", "rax", "movsxd" | "mov") => true,
                     ("eax", "eax", "mov") => true,
@@ -123,6 +132,12 @@ fn pairs(lines: Vec<String>) -> Vec<String> {
             let (m, o) = parts(a);
             // mov rax, rax (a 64-bit register to itself; `mov eax, eax` clears the upper half)
             if m == "mov" && o.len() == 2 && o[0] == o[1] && o[0].starts_with('r') && register(o[0]) {
+                i += 1;
+                continue;
+            }
+            // cmp R, 0: test R, R (shorter; the same flags)
+            if m == "cmp" && o.len() == 2 && o[1] == "0" && register(o[0]) {
+                out.push(format!("    test {0}, {0}", o[0]));
                 i += 1;
                 continue;
             }
@@ -209,6 +224,49 @@ fn offset(operand: &str, by: i64) -> Option<String> {
     }
     let total = n + by;
     Some(if total == 0 { format!("[{base}]") } else { format!("[{base}{total:+}]") })
+}
+
+/// `movsxd rax, eax` left out where the upper half of rax isn't read before an instruction writes
+/// eax (which clears that half whatever it held): `imul eax, eax, 75` / `movsxd rax, eax` /
+/// `add eax, 74` needs no sign extension in between. Instructions that only read eax, or don't
+/// touch rax at all, may come between; a label, a jump, a call or any use of rax as 64 bits keeps
+/// the `movsxd`.
+fn sign_extensions(lines: Vec<String>) -> Vec<String> {
+    let mut keep = vec![true; lines.len()];
+    // (a load that's sign-extended for nothing is a plain 32-bit load: `mov eax, ...`)
+    let mut plain: Vec<Option<String>> = vec![None; lines.len()];
+    for i in 0..lines.len() {
+        let Some(source) = instr(&lines[i]).and_then(|l| l.strip_prefix("movsxd rax, ")) else { continue };
+        if source.contains("rax") {
+            continue;
+        }
+        for line in &lines[i + 1..] {
+            let Some(instruction) = instr(line) else { break };
+            let (mnemonic, operands) = parts(instruction);
+            if mnemonic.starts_with('j') || matches!(mnemonic, "call" | "ret" | "push" | "pop" | "xchg" | "cqo") || instruction.contains("rax") {
+                break;
+            }
+            let writes_eax = operands.first() == Some(&"eax")
+                && matches!(mnemonic, "mov" | "movzx" | "movsx" | "add" | "sub" | "imul" | "and" | "or" | "xor" | "neg" | "not" | "shl" | "sar" | "shr" | "lea");
+            if writes_eax || mnemonic == "idiv" {
+                if source == "eax" {
+                    keep[i] = false;
+                } else {
+                    plain[i] = Some(format!("    mov eax, {source}"));
+                }
+                break;
+            }
+            // anything else only reads eax (or parts of it), or leaves rax alone
+            let reads_part = operands.iter().skip(1).any(|o| o.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "ax" | "al" | "ah")));
+            if reads_part && !matches!(mnemonic, "mov" | "cmp" | "test" | "add" | "sub" | "and" | "or" | "xor") {
+                break;
+            }
+            if operands.first().is_some_and(|o| matches!(*o, "ax" | "al" | "ah")) {
+                break; // a write to part of eax keeps the rest, the upper half too
+            }
+        }
+    }
+    lines.into_iter().zip(keep).zip(plain).filter_map(|((line, keep), plain)| keep.then(|| plain.unwrap_or(line))).collect()
 }
 
 /// The address in a memory operand (`qword [rbp-8]`, `dword ptr [rbp-8]`): `[rbp-8]`.
@@ -389,6 +447,35 @@ mod tests {
         ] {
             assert_eq!(clean(&kept), kept);
         }
+    }
+
+    #[test]
+    fn needless_sign_extensions() {
+        assert_eq!(clean(&["    imul eax, eax, 75", "    movsxd rax, eax", "    add eax, 74", "    movsxd rax, eax", "    ret"]), vec!["    imul eax, eax, 75", "    add eax, 74", "    movsxd rax, eax", "    ret"]);
+        assert_eq!(clean(&["    movsxd rax, eax", "    mov ecx, 7", "    cdq", "    idiv ecx", "    ret"]), vec!["    mov ecx, 7", "    cdq", "    idiv ecx", "    ret"]);
+        assert_eq!(clean(&["    mov dword [rbx], eax", "    movsxd rax, dword [rbx]", "    ret"]), vec!["    mov dword [rbx], eax", "    movsxd rax, eax", "    ret"]);
+        assert_eq!(clean(&["    movsxd rax, dword [rbx+8]", "    imul eax, eax, 24", "    ret"]), vec!["    mov eax, dword [rbx+8]", "    imul eax, eax, 24", "    ret"]);
+        assert_eq!(clean(&["    movsxd rax, esi", "    mov ecx, 24", "    cdq", "    idiv ecx", "    ret"]), vec!["    mov eax, esi", "    mov ecx, 24", "    cdq", "    idiv ecx", "    ret"]);
+        // rax read as 64 bits, a label, a jump, a call, a part of eax written: kept
+        for kept in [
+            vec!["    movsxd rax, eax", "    mov r11, rax", "    add eax, 1"],
+            vec!["    movsxd rax, eax", "    cmp rax, 5", "    mov eax, 1"],
+            vec!["    movsxd rax, eax", "a:", "    mov eax, 1"],
+            vec!["    movsxd rax, eax", "    jne a", "    mov eax, 1"],
+            vec!["    movsxd rax, eax", "    call f", "    mov eax, 1"],
+            vec!["    movsxd rax, eax", "    sete al", "    mov eax, 1"],
+            vec!["    movsxd rax, eax", "    mov ecx, 1"],
+        ] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn compare_with_zero() {
+        assert_eq!(clean(&["    cmp r14, 0", "    je a"]), vec!["    test r14, r14", "    je a"]);
+        assert_eq!(clean(&["    cmp ebx, 0", "    jle a"]), vec!["    test ebx, ebx", "    jle a"]);
+        let kept = ["    cmp dword [rbp-8], 0", "    je a"];
+        assert_eq!(clean(&kept), kept.to_vec());
     }
 
     #[test]

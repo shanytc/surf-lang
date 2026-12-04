@@ -2367,7 +2367,7 @@ impl Parser {
         }
         self.vars.insert(name.clone(), VarInfo { source, declared, readonly: how.readonly, span });
         let init = runtime.map(|expr| IRNode::Assign { name: name.clone(), value: expr });
-        Ok((Local { name, ty, init: value }, init))
+        Ok((Local { name, ty, init: value, data: None }, init))
     }
 
     /// `delete p` (C++): runs the destructor of the struct `p` points to, if it has one, then frees it.
@@ -3736,7 +3736,7 @@ fn bin(left: Expr, op: Token, right: Expr) -> Expr {
 
 /// A variable without a written type, set to the constant `init` (or 0).
 fn local(name: &str, init: Option<i64>) -> Local {
-    Local { name: name.to_string(), ty: Type::Infer, init: init.map(Literal::Int) }
+    Local { name: name.to_string(), ty: Type::Infer, init: init.map(Literal::Int), data: None }
 }
 
 fn assign(name: &str, value: Expr) -> IRNode {

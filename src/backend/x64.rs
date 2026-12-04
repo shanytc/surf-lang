@@ -21,7 +21,7 @@ use crate::backend::dialect::Dialect;
 use crate::backend::Opt;
 use crate::backend::target::Os;
 use crate::frontend::lower::INDEX;
-use crate::frontend::runtime::{self, OUT_OF_RANGE};
+use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
@@ -123,10 +123,15 @@ struct Frame {
     /// whether the frame can end with a callee's 32-byte shadow space (Windows, `-O1`); it does if
     /// a call uses it
     shadow: bool,
+    /// the function calls nothing, its variables live in registers that aren't saved, and
+    /// nothing of it is in memory: no frame at all (rbp isn't used)
+    frameless: bool,
 }
 
 impl Frame {
-    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], os: Os, types: &Types, globals: &[common::Global], opt: Opt) -> Frame {
+    /// `leaf`: what the function's code needs of rcx and rdx if it calls nothing (see
+    /// `common::leaf_facts`); its variables then live in registers that needn't be saved.
+    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], os: Os, types: &Types, globals: &[common::Global], opt: Opt, leaf: Option<(bool, bool)>) -> Frame {
         let mut slots: HashMap<String, Slot> = globals
             .iter()
             .map(|g| (g.name.clone(), Slot { offset: 0, kind: g.kind, global: Some(g.symbol.clone()), register: None }))
@@ -135,12 +140,21 @@ impl Frame {
         let mut stack_singles = Vec::new();
         let mut loads = Vec::new();
         // `-O2`: the most used ints, characters and pointers live in callee-saved registers
-        let chosen = if opt >= Opt::O2 { Self::registers(func_name, params, body, os, types) } else { HashMap::new() };
+        let leaf_chosen = leaf.filter(|_| opt >= Opt::O2).and_then(|scratch| Self::leaf_registers(func_name, params, body, os, types, scratch));
+        let leaf = leaf_chosen.is_some();
+        let chosen = match leaf_chosen {
+            Some(chosen) => chosen,
+            None if opt >= Opt::O2 => Self::registers(func_name, params, body, os, types),
+            None => HashMap::new(),
+        };
+        // (a leaf's parameters that are never used need no place)
+        let used: Vec<String> = if leaf { common::register_candidates_used(body, 1) } else { Vec::new() };
+        let mut in_memory = false;
         let mut size: u32 = 0;
         // the registers' values for the caller, kept at the top of the frame while the function
         // runs (pushed there on entry)
         let mut saves = Vec::new();
-        for register in Self::free_registers(os).iter().filter(|r| chosen.values().any(|c| c == *r)) {
+        for register in Self::free_registers(os).iter().filter(|r| !leaf && chosen.values().any(|c| c == *r)) {
             size += 8;
             saves.push((*register, Slot::local(-(size as i32), VarKind::Int)));
         }
@@ -178,8 +192,15 @@ impl Frame {
                 }
                 slot.register = Some(*chosen);
             }
+            let stays = slot.register.is_some() && register.as_deref() == slot.register;
+            let unused = leaf && slot.register.is_none() && !used.contains(&name) && !common::mentions(body, &name);
             match register {
-                Some(register) => spills.push(Spill { register, slot: slot.clone(), ty }),
+                // (where it arrives is where it lives; or it's never used)
+                Some(_) if stays || unused => {}
+                Some(register) => {
+                    in_memory |= slot.register.is_none();
+                    spills.push(Spill { register, slot: slot.clone(), ty })
+                }
                 None if ty == Ty::F32 => stack_singles.push(slot.clone()),
                 None => {}
             }
@@ -192,12 +213,13 @@ impl Frame {
             }
             // an area (a struct's bytes) takes whole 8-byte slots, so it's 8-byte aligned
             size += area.map_or(8, |bytes| (bytes.max(1) as u32).div_ceil(8) * 8);
+            in_memory = true;
             slots.insert(name, Slot::local(-(size as i32), kind));
         }
         // `-O1`, Windows: the frame may end with the 32 bytes a callee may use (its shadow space), so
         // a call made with nothing pushed needs no room made for it (see `CodeGen::function`)
         let shadow = opt >= Opt::O1 && os == Os::Windows;
-        Frame { slots, size: size.div_ceil(16) * 16, spills, stack_singles, saves, loads, shadow }
+        Frame { slots, size: size.div_ceil(16) * 16, spills, stack_singles, saves, loads, shadow, frameless: leaf && !in_memory }
     }
 
     /// The callee-saved registers variables can live in: Microsoft x64's rbx, rsi, rdi and r12-r15,
@@ -226,6 +248,47 @@ impl Frame {
             .collect()
     }
 
+    /// Which variables of a function that calls nothing live in which register (`-O2`): registers
+    /// a caller doesn't expect back, so none is saved. A parameter stays in the register it
+    /// arrives in; the other variables take what's left of rcx, rdx, r8, r9 and r10 (and System
+    /// V's rsi and rdi), but for rcx and rdx if the function's code needs them itself (`scratch`,
+    /// from `common::leaf_facts`). `None` if a parameter arrives on the stack, or is a float.
+    fn leaf_registers(func_name: &str, params: &[(String, Type)], body: &[IRNode], os: Os, types: &Types, scratch: (bool, bool)) -> Option<HashMap<String, &'static str>> {
+        let arrival: &'static [&'static str] = if os == Os::Windows { &WIN_ARGS } else { &SYSV_ARGS };
+        let names: Vec<String> = params.iter().map(|(param, _)| format!("{func_name}_{param}{VAR_NAME_EXTENSION}")).collect();
+        if params.len() > arrival.len() || params.iter().zip(&names).any(|((_, declared), name)| VarKind::of(declared, None) == VarKind::Float || types.var(name).resolved().is_float()) {
+            return None;
+        }
+        let needed = |register: &str| (register == "rcx" && scratch.0) || (register == "rdx" && scratch.1);
+        let mut eligible: Vec<String> = names.clone();
+        eligible.extend(common::locals(body).into_iter().filter(|(_, kind, area)| area.is_none() && *kind != VarKind::Float).map(|(name, ..)| name));
+        let candidates: Vec<String> = common::register_candidates_used(body, 1)
+            .into_iter()
+            .filter(|name| {
+                let ty = types.var(name).resolved();
+                eligible.contains(name) && !ty.is_float() && !matches!(ty, Ty::Array(..) | Ty::Struct(_) | Ty::View(_))
+            })
+            .collect();
+        let mut chosen: HashMap<String, &'static str> = HashMap::new();
+        for (name, register) in names.iter().zip(arrival) {
+            if candidates.contains(name) && !needed(register) {
+                chosen.insert(name.clone(), register);
+            }
+        }
+        // (a register a parameter arrives in isn't given to another variable: it's read on entry)
+        let all: &[&'static str] = if os == Os::Windows { &["rcx", "rdx", "r8", "r9", "r10"] } else { &["rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10"] };
+        let mut left = all.iter().copied().filter(|r| !needed(r) && !arrival[..params.len()].contains(r));
+        for name in candidates {
+            if !chosen.contains_key(&name) {
+                match left.next() {
+                    Some(register) => chosen.insert(name, register),
+                    None => break,
+                };
+            }
+        }
+        Some(chosen)
+    }
+
     fn slot(&self, name: &str) -> Slot {
         self.slots
             .get(name)
@@ -248,11 +311,15 @@ pub fn generate(
         opt,
         shadow: false,
         shadow_used: false,
+        frameless: false,
         unused: false,
         d: dialect,
         functions,
         types,
         range_fails: Vec::new(),
+        last_check: None,
+        assigned_at_once: Default::default(),
+        zero_fails: Vec::new(),
         literals: Vec::new(),
         literal_ids: HashMap::new(),
         labels: 0,
@@ -319,6 +386,8 @@ struct CodeGen<'a> {
     shadow: bool,
     /// whether a call has used it (then the frame has it: 32 bytes more)
     shadow_used: bool,
+    /// whether the function being generated has no frame (`Frame::frameless`)
+    frameless: bool,
     /// whether the result of the call being made isn't used (a call as a statement)
     unused: bool,
     d: Dialect,
@@ -327,7 +396,16 @@ struct CodeGen<'a> {
     /// `db` operands of each literal; literal `i` is labelled `lit{i}`
     /// range checks of the function being generated that fail: (label, array length, where the
     /// index is written), each given its error code after the function's end
-    range_fails: Vec<(String, i64, String)>,
+    range_fails: Vec<(String, i64, String, Option<String>)>,
+    /// the range check emitted last, to leave out one repeated right after it: (the index's
+    /// 32-bit register, the length, where the output ended then)
+    last_check: Option<(String, i64, usize)>,
+    /// the variables of the function being generated that aren't set to 0 where they're declared
+    /// (see `common::assigned_at_once`)
+    assigned_at_once: std::collections::HashSet<String>,
+    /// divisions of the function being generated whose divisor is zero: (label, where the division
+    /// is written), each given its error code after the function's end
+    zero_fails: Vec<(String, String)>,
     literals: Vec<String>,
     literal_ids: HashMap<String, usize>,
     labels: usize,
@@ -521,7 +599,42 @@ impl CodeGen<'_> {
                     self.load_var_into(name, frame, register);
                     return;
                 }
-                _ => {}
+                Expr::Unary { op: Token::Ampersand, expr } if matches!(**expr, Expr::Variable(_)) => {
+                    if let Expr::Variable(name) = &**expr {
+                        let at = frame.slot(name).at();
+                        self.emit(&format!("lea {register}, {at}"));
+                    }
+                    return;
+                }
+                Expr::Cast { expr, ty: Type::Pointer(_) | Type::String } if self.types.of(expr).is_ptr() && self.simple(expr, frame) => {
+                    self.expr_into(expr, frame, register);
+                    return;
+                }
+                Expr::Unary { op: Token::Star, expr } => {
+                    if let Some((stored, at, checks)) = self.static_place(expr, frame)
+                        && checks.is_empty()
+                        && !stored.resolved().is_float()
+                    {
+                        let mem = if stored.is_ptr() { self.qword(&at) } else if stored.is_byte() { self.byte(&at) } else { self.dword(&at) };
+                        match stored {
+                            t if t.is_ptr() => self.emit(&format!("mov {register}, {mem}")),
+                            Ty::U8 => self.emit(&format!("movzx {}, {mem}", low_half(register))),
+                            Ty::I8 => self.emit(&format!("movsx {register}, {mem}")),
+                            _ => self.emit(&format!("movsxd {register}, {mem}")),
+                        }
+                        return;
+                    }
+                }
+                _ => {
+                    if let Some((base, bytes)) = self.static_base(e, frame).filter(|(_, bytes)| i32::try_from(*bytes).is_ok()) {
+                        if bytes == 0 {
+                            self.emit(&format!("mov {register}, {base}"));
+                        } else {
+                            self.emit(&format!("lea {register}, {}", Self::memory(&base, None, bytes)));
+                        }
+                        return;
+                    }
+                }
             }
         }
         self.expr(e, frame);
@@ -540,16 +653,41 @@ impl CodeGen<'_> {
     }
 
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
+        // a function that calls nothing keeps its variables in registers that needn't be saved,
+        // and needs no frame if they all fit (`-O2`); should its code turn out to call something
+        // after all, it's generated again the usual way
+        let start = self.out.len();
+        let leaf = if self.opt >= Opt::O2 && name != "main" { common::leaf_facts(body, self.types) } else { None };
+        if leaf.is_some() {
+            let fails = self.range_fails.len();
+            self.function_as(name, params, return_type, body, leaf);
+            let code = &self.out[start..];
+            let end = code.find("    ret
+").unwrap_or(code.len());
+            if !code[..end].contains("    call ") {
+                return;
+            }
+            self.out.truncate(start);
+            self.range_fails.truncate(fails);
+        }
+        self.function_as(name, params, return_type, body, None);
+    }
+
+    fn function_as(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode], leaf: Option<(bool, bool)>) {
         let symbol = self.d.function_symbol(name);
         self.out.push_str(&self.d.function_start(&symbol));
-        self.emit("push rbp");
-        self.emit("mov rbp, rsp");
-
-        let frame = Frame::new(name, params, body, self.d.target.os, self.types, &self.globals, self.opt);
+        let frame = Frame::new(name, params, body, self.d.target.os, self.types, &self.globals, self.opt, leaf);
+        self.frameless = frame.frameless;
+        if !frame.frameless {
+            self.emit("push rbp");
+            self.emit("mov rbp, rsp");
+        }
         self.returns = return_type.clone();
         self.returns_ty = self.types.returns(name).resolved();
         self.shadow = frame.shadow;
         self.shadow_used = false;
+        self.last_check = None;
+        self.assigned_at_once = if self.opt >= Opt::O1 { common::assigned_at_once(body) } else { Default::default() };
         // the caller's values of the registers variables live in, pushed into their slots
         for (register, _) in &frame.saves {
             self.emit(&format!("push {register}"));
@@ -631,6 +769,13 @@ impl CodeGen<'_> {
             self.out.push_str(&self.d.function_end(&symbol));
             return;
         }
+        if frame.frameless {
+            // (nothing is left on the stack between statements)
+            self.emit("ret");
+            self.range_errors();
+            self.out.push_str(&self.d.function_end(&symbol));
+            return;
+        }
         if frame.saves.is_empty() {
             self.emit("mov rsp, rbp");
         } else {
@@ -649,18 +794,41 @@ impl CodeGen<'_> {
     /// After a function's code: where its failed range checks go (see `call`), each with the index
     /// in rax. They call `__sf_out_of_range(index, length, where)`, which stops the program.
     fn range_errors(&mut self) {
+        let windows = self.d.target.os == Os::Windows;
+        let registers: &[&str] = if windows { &WIN_ARGS } else { &SYSV_ARGS };
+        // divisions by zero: `__sf_division_by_zero(message)`, which stops the program too
+        let zeros = std::mem::take(&mut self.zero_fails);
+        if !zeros.is_empty() {
+            let report = self.new_label();
+            for (label, at) in zeros {
+                self.place_label(&label);
+                let message = self.string_literal(&format!("error: division by zero at {at}\\n"));
+                self.emit(&format!("lea {}, [{message}]", registers[0]));
+                self.emit(&format!("jmp {report}"));
+            }
+            self.place_label(&report);
+            self.emit("and rsp, -16");
+            if windows {
+                self.emit("sub rsp, 32");
+            }
+            self.runtime.insert(runtime::DIVISION_BY_ZERO.to_string());
+            self.emit(&format!("call {}", self.d.function_symbol(runtime::DIVISION_BY_ZERO)));
+        }
         let fails = std::mem::take(&mut self.range_fails);
         if fails.is_empty() {
             return;
         }
-        let windows = self.d.target.os == Os::Windows;
-        let registers: &[&str] = if windows { &WIN_ARGS } else { &SYSV_ARGS };
         let report = self.new_label();
-        for (label, n, at) in fails {
+        for (label, n, at, index) in fails {
             self.place_label(&label);
-            let at = self.string_literal(&at);
-            self.emit(&format!("mov {}, {n}", registers[1]));
-            self.emit(&format!("lea {}, [{at}]", registers[2]));
+            // (the index is reported from rax)
+            if let Some(index) = index {
+                self.emit(&format!("mov eax, {index}"));
+            }
+            // (the array's length and where the index is written: one piece of data)
+            let length: Vec<String> = (n as i32).to_le_bytes().iter().map(u8::to_string).collect();
+            let site = self.literal(&format!("{}, {}", length.join(", "), common::encode_string(&at)));
+            self.emit(&format!("lea {}, [{site}]", registers[1]));
             self.emit(&format!("jmp {report}"));
         }
         self.place_label(&report);
@@ -670,8 +838,8 @@ impl CodeGen<'_> {
         if windows {
             self.emit("sub rsp, 32");
         }
-        self.runtime.insert(OUT_OF_RANGE.to_string());
-        self.emit(&format!("call {}", self.d.function_symbol(OUT_OF_RANGE)));
+        self.runtime.insert(OUT_OF_RANGE_AT.to_string());
+        self.emit(&format!("call {}", self.d.function_symbol(OUT_OF_RANGE_AT)));
     }
 
     /// The function `main` registers with `atexit` on Windows: writes out what was printed while
@@ -844,7 +1012,28 @@ impl CodeGen<'_> {
         match e {
             Expr::Literal(Literal::Int(_) | Literal::Char(_) | Literal::String(_)) | Expr::Sizeof(_) => true,
             Expr::Variable(name) => !self.var_ty(name, frame).is_float(),
-            _ => false,
+            // `&x`: an address
+            Expr::Unary { op: Token::Ampersand, expr } if matches!(**expr, Expr::Variable(_)) => true,
+            // a pointer seen as another
+            Expr::Cast { expr, ty: Type::Pointer(_) | Type::String } if self.types.of(expr).is_ptr() => self.simple(expr, frame),
+            // an int or pointer read from a place that needs no code or check (`s->length`)
+            Expr::Unary { op: Token::Star, expr } => self.static_place(expr, frame).is_some_and(|(stored, _, checks)| checks.is_empty() && !stored.resolved().is_float()),
+            // an address a register's away (`s->xs`)
+            _ => self.static_base(e, frame).is_some_and(|(_, bytes)| i32::try_from(bytes).is_ok()),
+        }
+    }
+
+    /// Whether `e`, which is `simple`, has the same value after any call: a number, a string or an
+    /// address, or a variable in a register (a function gives those back as they were). What's
+    /// read from memory can be changed by a function called meanwhile.
+    fn unchanged_by_calls(&self, e: &Expr, frame: &Frame) -> bool {
+        match e {
+            Expr::Literal(_) | Expr::Sizeof(_) => true,
+            Expr::Variable(name) => frame.slot(name).register.is_some(),
+            Expr::Unary { op: Token::Ampersand, .. } => true,
+            Expr::Cast { expr, .. } => self.unchanged_by_calls(expr, frame),
+            Expr::Unary { op: Token::Star, .. } => false,
+            _ => self.static_base(e, frame).is_some(),
         }
     }
 
@@ -887,7 +1076,13 @@ impl CodeGen<'_> {
             Token::Caret => format!("xor rax, {c}"),
             op if is_comparison(op) => {
                 self.expr(left, frame);
-                self.emit(&format!("cmp rax, {c}"));
+                if lt.is_ptr() {
+                    self.emit(&format!("cmp rax, {c}"));
+                } else {
+                    // an int: its 32 bits are compared
+                    self.drop_sign_extend();
+                    self.emit(&format!("cmp eax, {c}"));
+                }
                 self.emit("mov eax, 0");
                 self.emit(common::set_if(op));
                 return true;
@@ -909,19 +1104,41 @@ impl CodeGen<'_> {
             match cond {
                 Expr::Binary { left, op, right } if is_comparison(op) && !self.floats(left, right) => {
                     if let Some((l, swapped_op, r)) = self.direct_comparison(left, op, right, frame) {
+                        self.operand_checks(left, frame);
+                        self.operand_checks(right, frame);
                         self.emit(&format!("cmp {l}, {r}"));
                         let jump = if when { common::jump_if(&swapped_op) } else { common::jump_unless(&swapped_op) };
                         self.emit(&format!("{jump} {label}"));
                         return;
                     }
+                    // ints are compared as 32 bits (no sign extension needed first), pointers whole
+                    let ints = !self.types.of(left).resolved().is_ptr() && !self.types.of(right).resolved().is_ptr();
                     match Self::constant(right) {
-                        Some(c) => {
-                            self.expr(left, frame);
-                            self.emit(&format!("cmp rax, {c}"));
-                        }
+                        Some(c) => match &**left {
+                            // an int in memory: compared where it is
+                            Expr::Unary { op: Token::Star, expr: inner } if matches!(self.types.of(inner).pointee().resolved(), Ty::Int | Ty::Char) => {
+                                let (_, at) = self.place(inner, frame);
+                                let mem = self.dword(&at);
+                                self.emit(&format!("cmp {mem}, {c}"));
+                            }
+                            _ if ints => {
+                                self.expr(left, frame);
+                                self.drop_sign_extend();
+                                self.emit(&format!("cmp eax, {c}"));
+                            }
+                            _ => {
+                                self.expr(left, frame);
+                                self.emit(&format!("cmp rax, {c}"));
+                            }
+                        },
                         None => {
                             self.operands(left, right, frame);
-                            self.emit("cmp r11, rax");
+                            if ints {
+                                self.drop_sign_extend();
+                                self.emit("cmp r11d, eax");
+                            } else {
+                                self.emit("cmp r11, rax");
+                            }
                         }
                     }
                     let jump = if when { common::jump_if(op) } else { common::jump_unless(op) };
@@ -945,6 +1162,15 @@ impl CodeGen<'_> {
                     self.jump_unless(expr, label, !when, frame);
                     return;
                 }
+                // a variable: tested where it is
+                Expr::Variable(name) if !self.var_ty(name, frame).is_float() => {
+                    let ty = self.var_ty(name, frame);
+                    let at = frame.slot(name).at();
+                    let place = if ty.is_ptr() { self.qword(&at) } else if ty.is_byte() { self.byte(&at) } else { self.dword(&at) };
+                    self.emit(&format!("cmp {place}, 0"));
+                    self.emit(&format!("{} {label}", if when { "jne" } else { "je" }));
+                    return;
+                }
                 _ => {}
             }
         }
@@ -966,8 +1192,8 @@ impl CodeGen<'_> {
             Expr::Variable(name) if matches!(self.var_ty(name, frame), Ty::Int | Ty::Char) => Some(self.dword(&frame.slot(name).at())),
             // an int at a place that needs no code (`s->length` with `s` in a register)
             Expr::Unary { op: Token::Star, expr } if matches!(self.types.of(expr).pointee().resolved(), Ty::Int | Ty::Char) => {
-                let (base, bytes) = self.static_base(expr, frame).filter(|(_, bytes)| i32::try_from(*bytes).is_ok())?;
-                Some(self.dword(&Self::memory(&base, None, bytes)))
+                let (_, at, _) = self.static_place(expr, frame)?;
+                Some(self.dword(&at))
             }
             _ => None,
         }
@@ -1055,7 +1281,7 @@ impl CodeGen<'_> {
 
     /// rax = `left op operand` for an int or character `left` and `operand`, an int or character
     /// variable's place (`int_operand`), if one instruction does it (`-O1`); returns whether it did.
-    fn binary_operand(&mut self, left: &Expr, op: &Token, operand: &str, frame: &Frame) -> bool {
+    fn binary_operand(&mut self, left: &Expr, op: &Token, operand: &str, from: &Expr, frame: &Frame) -> bool {
         if !matches!(self.types.of(left).resolved(), Ty::Int | Ty::Char) {
             return false;
         }
@@ -1069,6 +1295,7 @@ impl CodeGen<'_> {
             _ => return false,
         };
         self.expr(left, frame);
+        self.operand_checks(from, frame);
         self.emit(&format!("{instr} eax, {operand}"));
         self.sign_extend();
         true
@@ -1149,6 +1376,72 @@ impl CodeGen<'_> {
         }
     }
 
+    /// What `*expr` refers to, if its memory operand needs no code but range checks: a base that
+    /// needs none (`static_base`), maybe indexed by an int variable that lives in a register
+    /// (`s->xs[i]` with `s` and `i` in registers is `[rsi+rbx*4]`). Returns the type stored there,
+    /// the operand, and the checks to make first: (the index's register, the array's length, where
+    /// the index is written). An index in range is the same number in the register's 32 and 64 bits
+    /// (an int's register holds it sign- or zero-extended), so the register indexes as it is.
+    fn static_place(&self, expr: &Expr, frame: &Frame) -> Option<(Ty, String, Vec<(&'static str, i64, String)>)> {
+        let fits = |bytes: i64| i32::try_from(bytes).is_ok();
+        if self.opt < Opt::O1 {
+            return None;
+        }
+        if let Some((base, bytes)) = self.static_base(expr, frame).filter(|(_, bytes)| fits(*bytes)) {
+            return Some((self.types.of(expr).pointee(), Self::memory(&base, None, bytes), Vec::new()));
+        }
+        let Expr::Binary { left, op: Token::Plus, right } = expr else { return None };
+        let (lt, rt) = (self.types.of(left), self.types.of(right));
+        let size = Self::element_size(&lt);
+        if !lt.is_ptr() || rt.is_ptr() || !matches!(size, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        let (base, bytes) = self.static_base(left, frame).filter(|(_, bytes)| fits(*bytes))?;
+        let Expr::Call { name, args } = &**right else { return None };
+        let [Expr::Variable(index), len, Expr::Literal(Literal::String(at))] = &args[..] else { return None };
+        if name != INDEX || self.var_ty(index, frame) != Ty::Int {
+            return None;
+        }
+        let register = frame.slot(index).register?;
+        let n = Self::constant(len)?;
+        Some((lt.pointee(), Self::memory(&base, Some((register, size)), bytes), vec![(register, n, at.clone())]))
+    }
+
+    /// The range checks of a `static_place`: each index register compared with its array's length
+    /// (unsigned, so a negative index fails too). One made just before, with nothing since that
+    /// could change the register, isn't made again.
+    fn range_checks(&mut self, checks: &[(&'static str, i64, String)]) {
+        for (register, n, at) in checks {
+            let low = self.dword(register);
+            if let Some((last, length, end)) = &self.last_check
+                && *last == low
+                && length == n
+                && self.out.get(*end..).is_some_and(|since| since.lines().all(|line| {
+                    let Some(instruction) = line.strip_prefix("    ") else { return false }; // a label
+                    let (mnemonic, operands) = instruction.split_once(' ').unwrap_or((instruction, ""));
+                    let target = operands.split(',').next().unwrap_or_default().trim();
+                    !matches!(mnemonic, "call" | "pop" | "xchg") && (matches!(mnemonic, "cmp" | "test" | "push") || (target != low && target != *register))
+                }))
+            {
+                continue;
+            }
+            let fail = self.new_label();
+            self.emit(&format!("cmp {low}, {n}"));
+            self.emit(&format!("jae {fail}"));
+            self.range_fails.push((fail, *n, at.clone(), Some(low.clone())));
+            self.last_check = Some((low, *n, self.out.len()));
+        }
+    }
+
+    /// The range checks of `e`, if it's an int read from a `static_place` (see `int_operand`).
+    fn operand_checks(&mut self, e: &Expr, frame: &Frame) {
+        if let Expr::Unary { op: Token::Star, expr } = e
+            && let Some((_, _, checks)) = self.static_place(expr, frame)
+        {
+            self.range_checks(&checks);
+        }
+    }
+
     /// The memory operand `[base+index*scale+bytes]`.
     fn memory(base: &str, index: Option<(&str, i64)>, bytes: i64) -> String {
         let mut text = format!("[{base}");
@@ -1169,8 +1462,9 @@ impl CodeGen<'_> {
     fn place(&mut self, expr: &Expr, frame: &Frame) -> (Ty, String) {
         let fits = |bytes: i64| i32::try_from(bytes).is_ok();
         if self.opt >= Opt::O1 {
-            if let Some((base, bytes)) = self.static_base(expr, frame).filter(|(_, bytes)| fits(*bytes)) {
-                return (self.types.of(expr).pointee(), Self::memory(&base, None, bytes));
+            if let Some((stored, at, checks)) = self.static_place(expr, frame) {
+                self.range_checks(&checks);
+                return (stored, at);
             }
             if let Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } = expr {
                 let (lt, rt) = (self.types.of(left), self.types.of(right));
@@ -1318,7 +1612,10 @@ impl CodeGen<'_> {
             // (re)initialise locals every time the `let` executes
             IRNode::VarDecl(locals) => {
                 // (an area, a struct's bytes, is set by the code `lower` makes)
-                for local in locals.iter().filter(|l| !matches!(l.ty, Type::Array(..))) {
+                // (one that's assigned right away isn't set to 0 first: `-O1`)
+                let declared: Vec<&crate::frontend::Local> =
+                    locals.iter().filter(|l| !matches!(l.ty, Type::Array(..)) && !self.assigned_at_once.contains(&l.name)).collect();
+                for local in declared {
                     let at = frame.slot(&local.name).at();
                     let slot = self.qword(&at);
                     let ty = self.var_ty(&local.name, frame);
@@ -1432,7 +1729,7 @@ impl CodeGen<'_> {
                         return;
                     }
                     // any value, to a place that needs no code: stored from rax
-                    if self.static_base(address, frame).is_some_and(|(_, bytes)| i32::try_from(bytes).is_ok()) {
+                    if self.static_place(address, frame).is_some() {
                         self.expr(value, frame);
                         if !stored.is_ptr() {
                             self.drop_sign_extend();
@@ -1509,6 +1806,10 @@ impl CodeGen<'_> {
                         self.narrow(&returns);
                     }
                     None => self.emit("xor eax, eax"),
+                }
+                if self.frameless && self.depth != 0 {
+                    // (without a frame, the function's end doesn't put rsp back)
+                    self.emit(&format!("add rsp, {}", 8 * self.depth));
                 }
                 self.emit(&format!("jmp {tail}"));
             }
@@ -1634,7 +1935,7 @@ impl CodeGen<'_> {
                 self.emit(&format!("cmp rax, {n}"));
             }
             self.emit(&format!("jae {fail}"));
-            self.range_fails.push((fail, n, at.clone()));
+            self.range_fails.push((fail, n, at.clone(), None));
             return;
         }
         // a function the runtime stands in for (see runtime::replacement), or a built-in that
@@ -1664,13 +1965,25 @@ impl CodeGen<'_> {
             .collect();
         let windows = self.d.target.os == Os::Windows;
         let registers: &[&str] = if windows { &WIN_ARGS } else { &SYSV_ARGS };
-        // ints worked out in rax alone (numbers, variables): straight into their registers
-        let direct = self.opt >= Opt::O1
-            && args.len() <= registers.len()
-            && classes.iter().all(|c| *c == ArgClass::Int)
-            && args.iter().all(|a| self.simple(a, frame));
+        // `-O1`, ints that all go in registers: the arguments that need working out are, right to
+        // left as always, and wait on the stack; then they're popped into their registers, and the
+        // simple ones (numbers, addresses, variables) are loaded straight into theirs. A simple
+        // one that a call among the others could change (it's read from memory) is worked out in
+        // its turn like them.
+        let in_registers = self.opt >= Opt::O1 && args.len() <= registers.len() && classes.iter().all(|c| *c == ArgClass::Int);
+        let any_calls = args.iter().any(|a| !self.simple(a, frame) && calls(a));
+        let late: Vec<bool> =
+            args.iter().map(|a| in_registers && self.simple(a, frame) && (!any_calls || self.unchanged_by_calls(a, frame))).collect();
+        let direct = late.contains(&true);
         if direct {
-            for (arg, register) in args.iter().zip(registers) {
+            for (arg, _) in args.iter().zip(&late).rev().filter(|(_, late)| !**late) {
+                self.expr(arg, frame);
+                self.push("rax");
+            }
+            for ((_, register), _) in args.iter().zip(registers).zip(&late).filter(|(_, late)| !**late) {
+                self.pop(register);
+            }
+            for ((arg, register), _) in args.iter().zip(registers).zip(&late).filter(|(_, late)| **late) {
                 self.expr_into(arg, frame, register);
             }
         } else {
@@ -2046,7 +2359,7 @@ impl CodeGen<'_> {
             // `e op y` with `y` a variable: y's place in the instruction
             if Self::constant(right).is_none()
                 && let Some(operand) = self.int_operand(right, frame)
-                && self.binary_operand(left, op, &operand, frame)
+                && self.binary_operand(left, op, &operand, right, frame)
             {
                 return;
             }
@@ -2056,7 +2369,7 @@ impl CodeGen<'_> {
                 && matches!(op, Token::Plus | Token::Star | Token::Ampersand | Token::Pipe | Token::Caret)
                 && !calls(right)
                 && let Some(operand) = self.int_operand(left, frame)
-                && self.binary_operand(right, op, &operand, frame)
+                && self.binary_operand(right, op, &operand, left, frame)
             {
                 return;
             }
@@ -2110,11 +2423,18 @@ impl CodeGen<'_> {
                 let (normal, done) = (self.new_label(), self.new_label());
                 self.emit("mov ecx, eax"); // divisor
                 if let Some(at) = at {
-                    let fine = self.new_label();
                     self.emit("test ecx, ecx");
-                    self.emit(&format!("jnz {fine}"));
-                    self.division_by_zero(at);
-                    self.place_label(&fine);
+                    if self.opt >= Opt::O1 {
+                        // (the error is left for after the function: see `range_errors`)
+                        let fail = self.new_label();
+                        self.emit(&format!("jz {fail}"));
+                        self.zero_fails.push((fail, at.clone()));
+                    } else {
+                        let fine = self.new_label();
+                        self.emit(&format!("jnz {fine}"));
+                        self.division_by_zero(at);
+                        self.place_label(&fine);
+                    }
                 }
                 // dividing by -1 negates (wrapping, as in Java and Go: idiv would trap on the
                 // smallest int)
@@ -2138,7 +2458,12 @@ impl CodeGen<'_> {
                 self.sign_extend();
             }
             Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual => {
-                self.emit("cmp r11, rax");
+                if self.opt >= Opt::O1 && !lt.is_ptr() && !rt.is_ptr() {
+                    self.drop_sign_extend();
+                    self.emit("cmp r11d, eax");
+                } else {
+                    self.emit("cmp r11, rax");
+                }
                 self.emit("mov eax, 0");
                 self.emit(common::set_if(op));
             }

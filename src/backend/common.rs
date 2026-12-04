@@ -132,6 +132,8 @@ pub struct Global {
     pub symbol: String,
     pub kind: VarKind,
     pub bytes: i64,
+    /// the bytes it starts with, if they're constants (the rest are 0)
+    pub data: Option<Vec<u8>>,
 }
 
 /// The program's global variables (`IRNode::VarDecl`s outside functions), for `dialect`: each
@@ -153,6 +155,7 @@ pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {
                 Type::Array(..) => type_size(&local.ty, pointer).max(8),
                 _ => 8,
             },
+            data: local.data.clone(),
         })
         .collect()
 }
@@ -164,10 +167,72 @@ pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {
 /// address is taken (`&x`) stays in memory, and one used fewer than 3 times isn't worth a register
 /// (saved and restored once each call). Ties go by name, so the choice is the same every time.
 pub fn register_candidates(body: &[IRNode]) -> Vec<String> {
+    register_candidates_used(body, 3)
+}
+
+/// The variables of a function's `body` that needn't be set to 0 where they're declared: each is
+/// given a value by the statements right after its declaration (`int x = f();` is a declaration
+/// and an assignment), before anything reads it.
+pub fn assigned_at_once(body: &[IRNode]) -> HashSet<String> {
+    fn mentioned(e: &Expr, names: &mut HashSet<String>) {
+        if let Expr::Variable(name) = e {
+            names.insert(name.clone());
+        }
+        for inner in crate::frontend::optimize::children(e) {
+            mentioned(inner, names);
+        }
+    }
+    fn block(list: &[IRNode], found: &mut HashSet<String>) {
+        for (i, node) in list.iter().enumerate() {
+            match node {
+                IRNode::VarDecl(locals) => {
+                    // the declared variables not assigned yet
+                    let mut waiting: HashSet<String> = locals.iter().filter(|l| l.init.is_none()).map(|l| l.name.clone()).collect();
+                    for next in &list[i + 1..] {
+                        let IRNode::Assign { name, value } = next else { break };
+                        let mut read = HashSet::new();
+                        mentioned(value, &mut read);
+                        if !waiting.contains(name) || read.iter().any(|r| waiting.contains(r)) {
+                            break;
+                        }
+                        waiting.remove(name);
+                        found.insert(name.clone());
+                    }
+                }
+                IRNode::Loop { body, step, .. } => {
+                    block(body, found);
+                    block(step, found);
+                }
+                IRNode::If { then_branch, else_branch, .. } => {
+                    block(then_branch, found);
+                    if let Some(else_branch) = else_branch {
+                        block(else_branch, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = HashSet::new();
+    block(body, &mut found);
+    found
+}
+
+/// Whether `body` mentions variable `name` at all (reads it, assigns it or takes its address).
+pub fn mentions(body: &[IRNode], name: &str) -> bool {
     let mut uses: HashMap<String, u64> = HashMap::new();
     let mut pointed: HashSet<String> = HashSet::new();
     count_uses(body, 1, &mut uses, &mut pointed);
-    let mut list: Vec<(String, u64)> = uses.into_iter().filter(|(name, n)| *n >= 3 && !pointed.contains(name)).collect();
+    uses.contains_key(name) || pointed.contains(name)
+}
+
+/// Like `register_candidates`, for variables used at least `least` times (1: all of them, for
+/// registers that cost nothing to use).
+pub fn register_candidates_used(body: &[IRNode], least: u64) -> Vec<String> {
+    let mut uses: HashMap<String, u64> = HashMap::new();
+    let mut pointed: HashSet<String> = HashSet::new();
+    count_uses(body, 1, &mut uses, &mut pointed);
+    let mut list: Vec<(String, u64)> = uses.into_iter().filter(|(name, n)| *n >= least && !pointed.contains(name)).collect();
     list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     list.into_iter().map(|(name, _)| name).collect()
 }
@@ -240,15 +305,112 @@ fn count_expr(e: &Expr, weight: u64, uses: &mut HashMap<String, u64>, pointed: &
     }
 }
 
+/// What the code of a function that calls nothing uses of the registers its variables could live
+/// in (64-bit targets): whether it needs rcx (a shift by a variable, a division) and rdx (a
+/// division, a store through a pointer) for itself. `None` if the function may call something
+/// (a call, `print`, anything with floats, or a shape not known here): then it isn't such a
+/// function.
+pub fn leaf_facts(body: &[IRNode], types: &crate::frontend::types::Types) -> Option<(bool, bool)> {
+    use crate::frontend::lower::INDEX;
+    fn number(e: &Expr) -> Option<i64> {
+        match e {
+            Expr::Literal(Literal::Int(i)) => Some(*i as i32 as i64),
+            Expr::Literal(Literal::Char(c)) => Some(i64::from(*c)),
+            Expr::Unary { op: Token::Minus, expr } => number(expr).map(|n| -n),
+            _ => None,
+        }
+    }
+    fn expr(e: &Expr, types: &crate::frontend::types::Types, uses: &mut (bool, bool)) -> Option<()> {
+        if types.of(e).resolved().is_float() {
+            return None;
+        }
+        match e {
+            Expr::Literal(Literal::Float(_)) => return None,
+            Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => {}
+            Expr::Binary { left, op, right } => {
+                match op {
+                    Token::Slash => return None,
+                    // (a divisor is checked in place; its error never comes back)
+                    Token::IntDiv | Token::Percent => *uses = (true, true),
+                    Token::Shl | Token::Shr if number(right).is_none() => uses.0 = true,
+                    _ => {}
+                }
+                expr(left, types, uses)?;
+                expr(right, types, uses)?;
+            }
+            Expr::Unary { expr: inner, .. } | Expr::At { expr: inner, .. } => expr(inner, types, uses)?,
+            Expr::Cast { expr: inner, ty } => {
+                if matches!(ty, Type::Float | Type::F32) {
+                    return None;
+                }
+                expr(inner, types, uses)?;
+            }
+            Expr::Ternary { cond, then, otherwise } => {
+                expr(cond, types, uses)?;
+                expr(then, types, uses)?;
+                expr(otherwise, types, uses)?;
+            }
+            // a range check done in place (its error never comes back)
+            Expr::Call { name, args } if name == INDEX && args.len() == 3 && number(&args[1]).is_some() => expr(&args[0], types, uses)?,
+            _ => return None,
+        }
+        Some(())
+    }
+    fn nodes(list: &[IRNode], types: &crate::frontend::types::Types, uses: &mut (bool, bool)) -> Option<()> {
+        for node in list {
+            match node {
+                IRNode::VarDecl(locals) => {
+                    if locals.iter().any(|l| matches!(l.init, Some(Literal::Float(_)))) {
+                        return None;
+                    }
+                }
+                IRNode::Break(_) | IRNode::Continue(_) => {}
+                IRNode::Assign { value, .. } | IRNode::Eval(value) => expr(value, types, uses)?,
+                IRNode::Loop { cond, body, step } => {
+                    if let Some(cond) = cond {
+                        expr(cond, types, uses)?;
+                    }
+                    nodes(body, types, uses)?;
+                    nodes(step, types, uses)?;
+                }
+                IRNode::If { cond, then_branch, else_branch } => {
+                    expr(cond, types, uses)?;
+                    nodes(then_branch, types, uses)?;
+                    if let Some(else_branch) = else_branch {
+                        nodes(else_branch, types, uses)?;
+                    }
+                }
+                IRNode::Return(value) => {
+                    if let Some(value) = value {
+                        expr(value, types, uses)?;
+                    }
+                }
+                IRNode::Store { dst, value } => {
+                    uses.1 = true;
+                    expr(dst, types, uses)?;
+                    expr(value, types, uses)?;
+                }
+                IRNode::Function { .. } | IRNode::Print { .. } | IRNode::Call { .. } => return None,
+            }
+        }
+        Some(())
+    }
+    let mut uses = (false, false);
+    nodes(body, types, &mut uses)?;
+    Some(uses)
+}
+
 /// Callee-saved register `register` (`rbx`, `rsi`, `r12`, ..., or `esi`/`edi` on 32-bit targets)
 /// as `bytes` wide: `rbx` as 4 bytes is `ebx`, as 1 `bl`. `None` if it isn't one, or has no such
 /// part (`esi` has no byte).
 pub fn sized_register(register: &str, bytes: u32) -> Option<String> {
     let (full, dword, word, byte) = match register {
         "rbx" => ("rbx", "ebx", "bx", "bl"),
+        "rcx" => ("rcx", "ecx", "cx", "cl"),
+        "rdx" => ("rdx", "edx", "dx", "dl"),
         "rsi" => ("rsi", "esi", "si", "sil"),
         "rdi" => ("rdi", "edi", "di", "dil"),
-        "r12" | "r13" | "r14" | "r15" => {
+        "r8" | "r9" | "r10" | "r11" | "r12" | "r13" | "r14" | "r15" => {
             return Some(match bytes {
                 8 => register.to_string(),
                 4 => format!("{register}d"),
@@ -765,7 +927,10 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
     let mut s = dialect.data_section().to_string();
     // the program's global variables, zeroed (the program sets them where it starts)
     for v in variables {
-        s.push_str(&dialect.zeroed(&v.symbol, v.bytes));
+        match &v.data {
+            Some(data) => s.push_str(&dialect.bytes(&v.symbol, data, v.bytes)),
+            None => s.push_str(&dialect.zeroed(&v.symbol, v.bytes)),
+        }
     }
     for global in globals {
         s.push_str(&format!("{global} dd 0\n"));

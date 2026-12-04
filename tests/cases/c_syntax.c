@@ -27,6 +27,33 @@ static void classify(int x) {
     } else printf("odd %d\n", x);
 }
 
+typedef struct { int x, y; } Pt;
+static const int STEPS[] = {5, -2, 7};
+static int base = 40;
+static unsigned char marks[4] = {200, 3};
+
+static int fresh(void) {
+    int n = 0;
+    n = n + 5;
+    int a = n * 2, b = a + n;
+    return n + a + b;
+}
+
+static int blanks(const Pt *other) {
+    Pt target = {0, 0};
+    target.x = 9;
+    Pt blank = {0, 0};
+    target = *other;
+    return blank.x + blank.y + target.x * 10 + target.y;
+}
+
+static Pt moved(Pt from, int by) {
+    Pt to = from;
+    to.x += by;
+    to.y -= by;
+    return to;
+}
+
 int main(void) {
     int a[SIZE] = {4, -2, 9, 0, 7, 9};
     int *p = a;
@@ -41,5 +68,13 @@ int main(void) {
     if ((i == 0) && (steps > 3)) {
         printf("done\n");
     }
+    printf("%d\n", fresh());
+    Pt start = {3, 4};
+    printf("%d\n", blanks(&start));
+    Pt next = moved(start, 2);
+    next = moved(next, STEPS[0]);
+    printf("%d %d %d %d\n", next.x, next.y, STEPS[1] + STEPS[2] + base, marks[0] + marks[1] + marks[3]);
+    base += STEPS[2];
+    printf("%d\n", base);
     return 0;
 }

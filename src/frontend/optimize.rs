@@ -11,6 +11,8 @@
 //!   0: left out (and one whose condition is another number: endless, with nothing to test)
 //! - statements after a `return`, `break` or `continue`: left out (they never run)
 //! - an index that's a number in range: not checked (`__sf_index`)
+//! - a struct a function returns is written straight into the variable it's for, without a copy
+//!   (and without zeroing the variable first)
 //! - variables declared but never used: left out
 //! - functions `main` never reaches: left out
 //!
@@ -20,7 +22,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::lower::INDEX;
+use super::lower::{COPY, INDEX, ZERO};
 use super::types::{Ty, Types};
 use super::{Expr, IRNode, Literal, PrintArg, Token};
 
@@ -31,7 +33,15 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
     // each round can make more: a variable replaced by its number makes `x + 1` a number, which
     // can make another variable's value one
     for _ in 0..6 {
-        let mut o = Optimizer { types, constants: HashMap::new(), changed: false };
+        // functions that write a struct they return through their last parameter
+        let results: HashSet<String> = program
+            .iter()
+            .filter_map(|n| match n {
+                IRNode::Function { name, params, .. } if params.last().is_some_and(|(p, _)| p == "__sf_ret") => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut o = Optimizer { types, constants: HashMap::new(), results, changed: false };
         for node in &mut program {
             if let IRNode::Function { body, .. } = node {
                 o.merge_inits(body);
@@ -49,8 +59,48 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
             break;
         }
     }
+    drop_empty_calls(&mut program);
     drop_unused_functions(&mut program);
     program
+}
+
+/// Calls, as statements and without arguments, of functions that do nothing (their body is
+/// empty: the function that sets the globals, when they're all constants) left out.
+fn drop_empty_calls(program: &mut [IRNode]) {
+    let empty: HashSet<String> = program
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, params, body, .. } if params.is_empty() && body.is_empty() => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+    fn nodes(list: &mut Vec<IRNode>, empty: &HashSet<String>) {
+        list.retain(|n| !matches!(n, IRNode::Call { name, args } if args.is_empty() && empty.contains(name)));
+        for node in list {
+            match node {
+                IRNode::Function { body, .. } => nodes(body, empty),
+                IRNode::Loop { body, step, .. } => {
+                    nodes(body, empty);
+                    nodes(step, empty);
+                }
+                IRNode::If { then_branch, else_branch, .. } => {
+                    nodes(then_branch, empty);
+                    if let Some(else_branch) = else_branch {
+                        nodes(else_branch, empty);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for node in program {
+        if let IRNode::Function { body, .. } = node {
+            nodes(body, &empty);
+        }
+    }
 }
 
 /// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
@@ -161,6 +211,8 @@ struct Optimizer<'a> {
     types: &'a Types,
     /// variables that always hold one number, and the number
     constants: HashMap<String, Literal>,
+    /// the functions that return a struct, written where their last argument points
+    results: HashSet<String>,
     /// whether this round changed anything
     changed: bool,
 }
@@ -180,7 +232,73 @@ impl Optimizer<'_> {
                 break;
             }
         }
+        self.direct_results(&mut out);
         out
+    }
+
+    /// A struct a function returns, written straight into the variable it's for:
+    ///
+    /// - `copy(&x, f(..., &temporary), n)` is `f(..., &x)`: the function writes its result where
+    ///   its last argument points, and that can be `x` itself (a local the other arguments don't
+    ///   mention)
+    /// - `zero(&x, n)` right before all of `x` is written (by such a call, or a copy of `n` bytes)
+    ///   is left out
+    fn direct_results(&mut self, block: &mut Vec<IRNode>) {
+        fn call(node: &IRNode) -> Option<(&str, &[Expr])> {
+            match node {
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => Some((name.as_str(), &args[..])),
+                _ => None,
+            }
+        }
+        // `&x` (maybe seen as another pointer type): `x`, a local
+        fn local(e: &Expr) -> Option<&str> {
+            match e {
+                Expr::Cast { expr, .. } => local(expr),
+                Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+                    Expr::Variable(name) if !name.starts_with(super::parser::GLOBAL_PREFIX) => Some(name.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        fn mentions(e: &Expr, name: &str) -> bool {
+            let mut names = HashSet::new();
+            variables_in(e, &mut names);
+            names.contains(name)
+        }
+        for node in block.iter_mut() {
+            let Some((COPY, [to, from, Expr::Literal(Literal::Int(_))])) = call(node) else { continue };
+            let Some(x) = local(to) else { continue };
+            let mut source = from;
+            while let Expr::Cast { expr, .. } = source {
+                source = expr;
+            }
+            let Expr::Call { name, args } = source else { continue };
+            let Some((last, others)) = args.split_last() else { continue };
+            if self.results.contains(name) && local(last).is_some_and(|t| t.contains("_.t")) && !others.iter().any(|a| mentions(a, x)) {
+                let mut args = others.to_vec();
+                args.push(to.clone());
+                *node = IRNode::Eval(Expr::Call { name: name.clone(), args });
+                self.changed = true;
+            }
+        }
+        let mut i = 0;
+        while i + 1 < block.len() {
+            let needless = match (call(&block[i]), call(&block[i + 1])) {
+                (Some((ZERO, [zeroed, Expr::Literal(Literal::Int(n))])), Some((name, args))) => local(zeroed).is_some_and(|x| match (name, args) {
+                    (COPY, [to, from, Expr::Literal(Literal::Int(copied))]) => local(to) == Some(x) && copied == n && !mentions(from, x),
+                    (name, [others @ .., last]) => self.results.contains(name) && local(last) == Some(x) && !others.iter().any(|a| mentions(a, x)),
+                    _ => false,
+                }),
+                _ => false,
+            };
+            if needless {
+                block.remove(i);
+                self.changed = true;
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// Statement `node` optimized, added to `out` (an `if` decided while compiling adds the
