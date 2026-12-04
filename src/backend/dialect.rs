@@ -165,6 +165,17 @@ impl Dialect {
         }
     }
 
+    /// `bytes` zeroed bytes labelled `symbol` in the data section, aligned for any value (8
+    /// bytes; 4 for 32-bit MASM, whose `.data` is only that aligned, which doubles don't need).
+    pub fn zeroed(self, symbol: &str, bytes: i64) -> String {
+        match self.syntax {
+            Syntax::Masm if self.x64() => format!("align 8\n{symbol} db {bytes} dup(0)\n"),
+            Syntax::Masm => format!("align 4\n{symbol} db {bytes} dup(0)\n"),
+            Syntax::Nasm => format!("align 8, db 0\n{symbol}: times {bytes} db 0\n"),
+            Syntax::Fasm => format!("align 8\n{symbol} db {bytes} dup (0)\n"),
+        }
+    }
+
     pub fn code_section(self) -> &'static str {
         match self.syntax {
             Syntax::Masm => "\n.code\n",

@@ -63,8 +63,12 @@ pub(crate) enum Check {
     Operator { op: Token, left: (Expr, Span), right: (Expr, Span) },
     /// `value as ty` (and the other ways to write it); `span` is the value's
     Cast { value: Expr, ty: Type, span: Span },
-    /// `a[index]`: the index must be an int
-    Index { index: Expr, span: Span },
+    /// `base[index]`: the index must be an int, and in range for an array if it's a constant
+    Index { index: Expr, span: Span, base: Expr },
+    /// an array literal's values (and where each is), and their type if written (Go)
+    ArrayLit { elems: Vec<(Expr, Span)>, elem: Option<Type>, span: Span },
+    /// what `for x in ...` goes through: an array
+    Iterate { value: Expr, span: Span },
     /// `base.field` (or `base->field`): `span` is the field's name, `base_span` the base's
     Field { base: Expr, field: String, span: Span, base_span: Span },
     /// `receiver.method(args)`: `span` is the method's name, `call` the name and arguments
@@ -180,7 +184,17 @@ impl Checker<'_> {
                 }
                 self.mismatch(&expected.ty.pointee(), value, *span).map(|e| e.secondary(expected.span, expected.label))
             }
-            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && self.types.of(value).is_record() => {
+            Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
+                let ty = self.types.of(value);
+                (ty.array().is_none() && ty != Ty::Unknown).then(|| {
+                    Diagnostic::error("`len` gives an array's length")
+                        .label(*span, format!("this is `{}`", ty.name()))
+                        .help("for a string's length, write `strlen(s)`")
+                })
+            }
+            Check::Arg { value, span, func, .. }
+                if !self.functions.contains_key(func) && self.types.of(value).is_record() && self.types.of(value).array().is_none() =>
+            {
                 let ty = self.types.of(value);
                 let error = Diagnostic::error(format!("a `{}` can't be passed to `{func}`", ty.name())).label(*span, format!("this is `{}`", ty.name()));
                 Some(match self.types.newtype_base(&ty) {
@@ -209,7 +223,9 @@ impl Checker<'_> {
             Check::Deref { pointer, span, index } => self.deref(pointer, *span, *index),
             Check::Operator { op, left, right } => self.operator(op, left, right),
             Check::Cast { value, ty, span } => self.cast(value, ty, *span),
-            Check::Index { index, span } => self.index(index, *span),
+            Check::Index { index, span, base } => self.index(index, *span).or_else(|| self.bound(base, index, *span)),
+            Check::ArrayLit { elems, elem, span } => self.array_literal(elems, elem.as_ref(), *span),
+            Check::Iterate { value, span } => self.iterate(value, *span),
             Check::Field { base, field, span, base_span } => self.field(base, field, *span, *base_span),
             Check::Method { receiver, method, args, span, call, receiver_span } => self.method(receiver, method, args, *span, *call, *receiver_span),
             Check::StructLit { name: Some(name), fields, call, span } => self.literal(name, fields, *call, *span),
@@ -264,6 +280,24 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // `[1, 2, 3]` going into an array type: its size, and each value
+        if let (Expr::ArrayLit { elems, len, elem: None, .. }, Ty::Array(want, want_len)) = (value, expected)
+            && self.types.of(value) != *expected
+        {
+            if len != want_len {
+                return Some(
+                    Diagnostic::error("mismatched types")
+                        .label(span, format!("expected {want_len} values, found {len}"))
+                        .note(format!("`{}` holds exactly {want_len}", expected.name())),
+                );
+            }
+            for e in elems {
+                if let Some(error) = self.mismatch(want, e, span) {
+                    return Some(error);
+                }
+            }
+            return None;
         }
         let found = self.types.of(value);
         if let Ty::View(interface) = expected
@@ -575,6 +609,8 @@ fn fits(expected: &Ty, found: &Ty, value: &Expr) -> bool {
         (Ty::Unknown, _) | (_, Ty::Unknown) | (_, Ty::Void) => true,
         (Ty::Ptr(_) | Ty::Str, Ty::Int) => matches!(value, Expr::Literal(Literal::Int(0))),
         (Ty::Ptr(a), Ty::Ptr(b)) => pointees_fit(a, b),
+        // an array where a pointer is needed: its first value's address (C)
+        (Ty::Ptr(p), Ty::Array(e, _)) => pointees_fit(p, e),
         (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
         (e, f) if e.is_integer() && f.is_integer() => true,
         // an int becomes a float; floats of either size go into each other
@@ -589,6 +625,8 @@ fn pointees_fit(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Unknown | Ty::Void, _) | (_, Ty::Unknown | Ty::Void) => true,
         (Ty::Ptr(x), Ty::Ptr(y)) => pointees_fit(x, y),
+        // a pointer to an array, as a pointer to its first value
+        (x, Ty::Array(e, _)) if !matches!(x, Ty::Array(..)) => pointees_fit(x, e),
         (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
         (x, y) => x == y,
     }
@@ -612,6 +650,9 @@ fn byte_holds(ty: &Ty, n: i64) -> bool {
 impl Checker<'_> {
     /// `base.field = value`: the field's type, and not in a read-only struct.
     fn into_field(&self, base: &Expr, field: &str, value: &Expr, span: Span) -> Option<Diagnostic> {
+        if self.types.of(base).array().is_some() {
+            return Some(Diagnostic::error(format!("can't change an array's `{field}`")).label(span, "assigned here").note("an array's size is fixed"));
+        }
         if let Some((source, at, word)) = self.readonly_root(base) {
             return Some(
                 Diagnostic::error(format!("can't assign to a field of `{source}`: it's read-only"))
@@ -655,6 +696,14 @@ impl Checker<'_> {
         let ty = self.types.of(base);
         let text = self.text(base_span);
         let (owner, fields) = match ty.record() {
+            Some(Ty::Array(..)) if field == "length" => return None,
+            Some(Ty::Array(..)) => {
+                return Some(
+                    Diagnostic::error(format!("`{}` has no field `{field}`", ty.name()))
+                        .label(span, "an array's only field is `length`")
+                        .help(format!("`{text}.length`, `{text}.len()` and `len({text})` give how many values it holds")),
+                );
+            }
             Some(Ty::Struct(name)) => (name.clone(), &self.defs.strukt(&name)?.fields),
             Some(Ty::View(name)) => (name.clone(), &self.defs.trait_def(&name)?.fields),
             _ => return Some(self.not_a_struct(&ty, &text, base_span, &format!("`.{field}`"))),
@@ -728,6 +777,7 @@ impl Checker<'_> {
                 let (_, extra) = super::runtime::rust_method(method)?;
                 vec![(Ty::Unknown, None); extra]
             }
+            MethodTarget::Len => Vec::new(),
             MethodTarget::Missing => return Some(self.no_method(&ty, method, &text, span, receiver_span)),
         };
         if params.len() != args.len() {
@@ -910,6 +960,21 @@ impl Checker<'_> {
         let (fields, _) = self.anonymous.get(&at)?;
         match expected {
             Ty::Struct(name) => self.literal(name, fields, false, span),
+            // C's `int a[3] = {1, 2, 3};`: the values in order; those left out are 0
+            Ty::Array(elem, len) => {
+                if let Some((Some((_, at)), _, _)) = fields.iter().find(|(name, _, _)| name.is_some()) {
+                    return Some(Diagnostic::error("an array's values have no names").label(*at, "a name").help("write the values in order: `{1, 2, 3}`"));
+                }
+                if fields.len() > *len {
+                    return Some(Diagnostic::error(format!("`{}` holds {len} values, but {} are given", expected.name(), fields.len())).label(span, "too many values"));
+                }
+                for (_, value, at) in fields {
+                    if let Some(error) = self.mismatch(elem, value, *at) {
+                        self.more.borrow_mut().push(error);
+                    }
+                }
+                None
+            }
             Ty::Unknown => {
                 self.resolved.borrow_mut().remove(&at);
                 None
@@ -1007,6 +1072,10 @@ impl Checker<'_> {
         if !ty.is_record() || (!hole.percent && hole.width.is_none() && hole.precision.is_none()) {
             return None;
         }
+        // `{:.2}` on an array of numbers shows each one so
+        if !hole.percent && ty.array().is_some_and(|(e, _)| e.is_number()) {
+            return None;
+        }
         Some(
             Diagnostic::error(format!("a `{}` is shown by `{{}}`", ty.name()))
                 .label(span, "a struct")
@@ -1080,6 +1149,10 @@ impl Checker<'_> {
     /// same type.
     fn record_operator(&self, op: &Token, (lt, left, left_span): (&Ty, &Expr, Span), (rt, right, right_span): (&Ty, &Expr, Span)) -> Option<Diagnostic> {
         let span = Span::new(left_span.start.min(right_span.start), left_span.end.max(right_span.end));
+        // C's `a + 1`: an array is a pointer to its first value
+        if matches!(op, Token::Plus | Token::Minus) && matches!(lt, Ty::Array(..)) && rt.is_integer() {
+            return None;
+        }
         let (lbase, rbase) = (self.types.newtype_base(lt), self.types.newtype_base(rt));
         if lbase.is_some() || rbase.is_some() {
             return self.newtype_operator(op, (lt, left, left_span, lbase), (rt, right, right_span, rbase));
@@ -1090,6 +1163,11 @@ impl Checker<'_> {
                 Diagnostic::error(format!("can't compare `{}` with `{}`", lt.name(), rt.name()))
                     .label(left_span, format!("`{}`", lt.name()))
                     .label(right_span, format!("`{}`", rt.name())),
+            ),
+            _ if lt.array().is_some() || rt.array().is_some() => Some(
+                Diagnostic::error(format!("`{}` doesn't work on arrays", op.symbol()))
+                    .label(span, "on an array")
+                    .note("arrays can be compared with `==` and `!=`, which compare each value"),
             ),
             _ => Some(
                 Diagnostic::error(format!("`{}` doesn't work on structs", op.symbol()))
@@ -1149,6 +1227,63 @@ pub(crate) fn fit_problems(defs: &Defs, types: &Types, strukt: &str, interface: 
         }
     }
     problems
+}
+
+/// Arrays.
+impl Checker<'_> {
+    /// `base[index]` with a constant index: in range if `base` is an array.
+    fn bound(&self, base: &Expr, index: &Expr, span: Span) -> Option<Diagnostic> {
+        let Ty::Array(_, len) = self.types.of(base) else { return None };
+        let k = int_constant(index)?;
+        (k < 0 || k >= len as i64).then(|| {
+            Diagnostic::error(format!("index {k} is out of range for an array of {len}"))
+                .label(span, "out of range")
+                .note(format!("its indexes are 0 to {}", len - 1))
+        })
+    }
+
+    /// An array literal: its values have one type (the one written, in Go's `[3]int{...}`).
+    fn array_literal(&self, elems: &[(Expr, Span)], elem: Option<&Type>, span: Span) -> Option<Diagnostic> {
+        if let Some(elem) = elem {
+            let want = Ty::from_declared(elem);
+            for (value, at) in elems {
+                if let Some(error) = self.mismatch(&want, value, *at) {
+                    self.more.borrow_mut().push(error);
+                }
+            }
+            return None;
+        }
+        let all = elems.iter().fold(Ty::Unknown, |all, (e, _)| all.join(&self.types.of(e)));
+        let (first, first_span) = elems.first()?;
+        for (value, at) in &elems[1..] {
+            let ty = self.types.of(value);
+            if !fits(&all, &ty, value) || !fits(&all, &self.types.of(first), first) {
+                let _ = span;
+                return Some(
+                    Diagnostic::error("an array's values have one type")
+                        .label(*at, format!("this is `{}`", ty.name()))
+                        .secondary(*first_span, format!("the first is `{}`", self.types.of(first).name())),
+                );
+            }
+        }
+        None
+    }
+
+    /// `for x in value`: an array.
+    fn iterate(&self, value: &Expr, span: Span) -> Option<Diagnostic> {
+        let ty = self.types.of(value);
+        if ty.array().is_some() || ty == Ty::Unknown {
+            return None;
+        }
+        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array or a range");
+        Some(if ty.is_ptr() {
+            error
+                .note("a pointer doesn't know how many values it points to")
+                .help("go through the indexes: `for i in 0..n { ... p[i] ... }`")
+        } else {
+            error.help(format!("for a range, write `for i in 0..{}`", self.text(span)))
+        })
+    }
 }
 
 impl MethodTarget<'_> {

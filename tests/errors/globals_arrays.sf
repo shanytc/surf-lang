@@ -1,0 +1,39 @@
+// mistakes with global variables and fixed-size arrays
+const LIMIT = 3;
+static GREETING: string = "hi";
+let count = 0;
+let count = 1;
+int sizes[0];
+let n = 4;
+int table[n];
+int open[];
+
+fn change() {
+    LIMIT = 4;
+    GREETING = "bye";
+    static int calls = 0;
+}
+
+fn main() {
+    let a = [1, 2, 3];
+    let b: [int; 3] = [1, 2];
+    let c = [1, "two"];
+    int d[2] = {1, 2, 3};
+    let e = [];
+    print(a[3], a[-1]);
+    print(a + a, a < a);
+    print(a.size, len(5));
+    let p = malloc(8);
+    for x in p {
+        print(x);
+    }
+    for i, x in a {
+        print(x);
+    }
+    for i in enumerate(a) {
+        print(i);
+    }
+    a.length = 5;
+    let f: [float; 2] = {1.5, "x"};
+    let g = [3]int{1, 2, 3, 4};
+}

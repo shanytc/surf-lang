@@ -1,9 +1,9 @@
-error: expected `fn`, found `let`
+error: expected `fn`, found `greeting`
  --> code_outside_function.sf:1:1
   |
-1 | let greeting = "hi";
-  | ^^^ expected a function definition
+1 | greeting = "hi";
+  | ^^^^^^^^ assigned outside any function
   |
-  = help: statements go inside functions; the program starts in `fn main() { ... }`; structs and traits are declared outside them
+  = help: to declare a global variable, write `let greeting = ...;` (or `int greeting = ...;`, `const greeting = ...;`)
 
 error: could not compile `code_outside_function.sf` due to 1 previous error

@@ -645,3 +645,24 @@ fn __sf_view_eq(a: *u8, b: *u8) -> int {
     let pa = a as **u8, pb = b as **u8;
     return *pa == *pb and *((a + sizeof(*u8)) as *int) == *((b + sizeof(*u8)) as *int);
 }
+
+// ---------------------------------------------------------------------------------- arrays
+
+// Index `i` of an array of `n` values (written at `at`): stops the program with an error if it's
+// out of range.
+fn __sf_index(i: int, n: int, at: *u8) -> int {
+    if i < 0 or i >= n {
+        __sf_out_of_range(i, n, at);
+    }
+    return i;
+}
+
+// `error: index 10 is out of range for an array of 10 at prog.sf:5:7` on stderr, then exit code
+// 1; what was printed before comes first.
+fn __sf_out_of_range(i: int, n: int, at: *u8) {
+    fflush(0);
+    let text: *u8 = malloc(300);
+    sprintf(text, "error: index %d is out of range for an array of %d at %s\n", i, n, at);
+    write(2, text, strlen(text));
+    exit(1);
+}

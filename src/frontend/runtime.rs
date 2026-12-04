@@ -51,7 +51,7 @@ pub fn typed_builtin_for(name: &str, float: bool) -> &'static str {
 /// How many values the built-ins and C's math functions take: `(at least, at most)`.
 pub fn builtin_arity(name: &str) -> Option<(usize, usize)> {
     Some(match name {
-        "abs" | "round" | "trunc" => (1, 1),
+        "abs" | "round" | "trunc" | "len" => (1, 1),
         "min" | "max" => (2, usize::MAX),
         _ => {
             let signature = super::types::c_double_function(name)?;

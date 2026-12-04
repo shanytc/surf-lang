@@ -41,13 +41,14 @@ What works today:
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
 - [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
+- [Global variables](#global-variables) and [arrays](#arrays) of a fixed size, whose indexes are checked
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
 - Functions, recursion and stack-allocated locals
 - [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
 - Windows, Linux and macOS, 32- and 64-bit, with MASM, NASM or FASM
 
-Not there yet: global variables and fixed-size arrays.
+Not there yet: lists that grow, maps, and splitting a program across files.
 
 # Using the compiler
 `sulfur-lang` compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
@@ -658,6 +659,86 @@ error: can't assign to `limit`: it's read-only
   |         ^^^^^^^ assigned here
   |
   = help: to change `limit`, declare it as a variable: `let limit = ...;` (or `mut limit = ...;`)
+```
+
+### Global variables
+A variable declared outside every function is global: declare it the way you declare a local
+(`int count = 0;`, `let`, `var`, `const`), or with Rust's `static` (read-only) and `static mut`.
+Globals are set top to bottom before `main` runs, so a global's value can be anything, even a call;
+every function can use them, wherever they're declared, and a local of the same name hides one.
+```c
+int calls = 0;
+const LIMIT = 3;
+static mut TOTAL: int = 100;
+let table = make_table();             // computed before main
+
+fn make_table() -> int {
+    calls += 1;
+    return LIMIT * 10;
+}
+
+fn spend(amount: int) {
+    TOTAL -= amount;
+    calls += 1;
+}
+
+fn main() {
+    for i in 1..=LIMIT {
+        spend(i);
+    }
+    print("{} {} {}", TOTAL, table, calls);
+}
+```
+
+```bash
+94 30 4
+```
+
+## Arrays
+An array holds a fixed number of values, and is written the way C, Rust, Go or Python write one.
+Like a struct, an array is a value: assigning, passing or returning one copies it. Where a pointer
+is needed, it's the address of its first value, as in C (`int a[]` parameters, `*int`, `a + 1`).
+Every index is checked: `a[10]` on an array of 10 stops the program with
+`error: index 10 is out of range for an array of 10 at prog.sf:5:7` (and doesn't compile if `10` is
+written in the code). `len(a)`, `a.len()` and `a.length` give its size, `for x in a` goes through its
+values, `==` compares them all, and `print` shows them as `[1, 2, 3]`.
+```c
+fn total(values: [int; 4]) -> int {
+    let sum = 0;
+    for x in values {
+        sum += x;
+    }
+    return sum;
+}
+
+fn main() {
+    int a[4] = {1, 2, 3};             // C: the rest are 0
+    let b: [int; 4] = [5, 6, 7, 8];   // Rust
+    var c [3]float;                   // Go: zeros
+    let d = [0; 3];                   // Rust: three zeros
+    let names = ["ann", "bob"];       // Python, JavaScript
+    print(a, b, c);
+    print("{} {:?}", d, names);
+
+    let e = b;                        // a copy
+    e[0] = 50;
+    print("{} {} {} {}", b[0], e[0], b == e, total(b));
+    print("{} {} {}", len(a), b.len(), names.length);
+
+    let grid: [[int; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+    for i, row in enumerate(grid) {
+        print("{} {} {}", i, row, row[2]);
+    }
+}
+```
+
+```bash
+[1, 2, 3, 0][5, 6, 7, 8][0.0, 0.0, 0.0]
+[0, 0, 0] ["ann", "bob"]
+5 50 0 26
+4 4 2
+0 [1, 2, 3] 3
+1 [4, 5, 6] 6
 ```
 
 ## Pointers

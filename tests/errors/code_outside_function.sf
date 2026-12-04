@@ -1,4 +1,5 @@
-let greeting = "hi";
+greeting = "hi";
+print(greeting);
 
 fn main() {
     print("hello\n");

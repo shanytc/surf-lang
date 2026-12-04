@@ -37,7 +37,13 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// The keywords that start a declaration (see `parse_declaration`).
-const DECLARATION_KEYWORDS: &[&str] = &["let", "const", "imut", "enum", "mut", "dim", "Dim"];
+const DECLARATION_KEYWORDS: &[&str] = &["let", "var", "const", "imut", "enum", "mut", "dim", "Dim", "static"];
+
+/// The start of a global variable's IR name (`__sf_g_count`), which no program can write.
+pub const GLOBAL_PREFIX: &str = "__sf_g_";
+
+/// The function that sets the global variables, top to bottom; `main` calls it first.
+pub const GLOBALS_FUNCTION: &str = "__sf_globals";
 
 /// The type names, from C (`int`, `double`), Rust (`i32`, `f64`, `u8`), Go (`rune`, `byte`),
 /// Python (`str`) and Visual Basic (`Integer`, `Byte`), plus `auto` (C++) and `_` (Rust), whose
@@ -86,7 +92,7 @@ fn conversion_type(name: &str) -> Option<Type> {
 
 /// Where statements start: after an error the parser skips ahead to one of these.
 const STATEMENT_STARTS: &[&str] = &[
-    "fn", "let", "if", "while", "for", "loop", "do", "break", "continue", "return", "print", "const", "mut", "imut", "enum", "dim", "Dim",
+    "fn", "let", "var", "if", "while", "for", "loop", "do", "break", "continue", "return", "print", "const", "mut", "imut", "enum", "dim", "Dim",
 ];
 
 /// A call, kept until every function is known so its argument count can be checked.
@@ -157,6 +163,8 @@ enum Iterable {
     Rev(Box<Iterable>),
     /// `.step_by(n)`
     StepBy(Box<Iterable>, Expr, Span),
+    /// an array's values (`for x in a`), with their indexes for Python's `enumerate(a)`
+    Each { items: Expr, span: Span, enumerate: bool },
 }
 
 /// What a declaration says about whether its variables can change.
@@ -253,6 +261,20 @@ pub struct Parser {
     /// methods written in `impl Trait for Struct` blocks: (struct, trait, method, where), each
     /// checked to be one of the trait's
     impl_methods: Vec<(String, String, String, Span)>,
+    /// global variables by name (see `GLOBAL_PREFIX`), and the names of those declared anywhere
+    /// in the file (found before parsing, so a function can use one declared below it)
+    globals: HashMap<String, Var>,
+    global_names: HashSet<String>,
+    /// uses of globals declared below them: checked to be declared once the file is read
+    global_uses: Vec<(String, String, Span)>,
+    /// what sets each global, in order (the body of `GLOBALS_FUNCTION`)
+    global_inits: Vec<IRNode>,
+    /// set while a global declaration is read
+    at_top_level: bool,
+    /// read-only variables with an int written in the code (by IR name): usable as array sizes
+    constants: HashMap<String, i64>,
+    /// set while a `var` declaration is read: Go's `var a [10]int` writes the type after the name
+    go_var: bool,
     /// the first block in this function whose `}` is indented differently from its `{`: if a `}`
     /// turns out to be missing, probably this block's
     misaligned: Option<(Span, Span)>,
@@ -301,6 +323,13 @@ impl Parser {
             method_names: HashSet::new(),
             self_type: None,
             impl_methods: Vec::new(),
+            globals: HashMap::new(),
+            global_names: HashSet::new(),
+            global_uses: Vec::new(),
+            global_inits: Vec::new(),
+            at_top_level: false,
+            constants: HashMap::new(),
+            go_var: false,
         }
     }
 
@@ -349,6 +378,8 @@ impl Parser {
                 self.parse_c_function().map(|f| vec![f])
             } else if self.at_type_item() {
                 self.parse_type_item()
+            } else if self.at_declaration_start() {
+                self.parse_global()
             } else {
                 Err(self.top_level_error())
             };
@@ -360,6 +391,18 @@ impl Parser {
                     self.report(error);
                     self.skip_to_next_function();
                 }
+            }
+        }
+        if !self.global_inits.is_empty() {
+            // sets the globals, top to bottom; `main` calls it first (see `lower`)
+            let body = std::mem::take(&mut self.global_inits);
+            nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.to_string(), params: Vec::new(), return_type: Type::Void, body });
+            self.functions.insert(GLOBALS_FUNCTION.to_string(), (Vec::new(), Type::Void));
+        }
+        // globals used above their declaration must be declared after all
+        for (func, source, span) in std::mem::take(&mut self.global_uses) {
+            if !self.globals.contains_key(&source) {
+                self.undeclared.push((func, source, span));
             }
         }
         self.resolve_defs();
@@ -560,7 +603,7 @@ impl Parser {
     fn skip_to_next_function(&mut self) {
         let mut depth = 0usize;
         loop {
-            if depth == 0 && (self.at_c_function() || self.at_type_item()) {
+            if depth == 0 && (self.at_c_function() || self.at_type_item() || (self.on_new_line() && self.at_declaration_start())) {
                 return;
             }
             match &self.cur_token {
@@ -605,9 +648,17 @@ impl Parser {
         }
     }
 
-    fn top_level_error(&self) -> Diagnostic {
+    fn top_level_error(&mut self) -> Diagnostic {
         if self.cur_token == Token::Invalid {
             return Diagnostic::silent();
+        }
+        // Python's `count = 0` at the top level
+        if let Token::Identifier(name) = self.cur_token.clone()
+            && *self.peek() == Token::Assign
+        {
+            return Diagnostic::error(format!("expected `fn`, found `{name}`"))
+                .label(self.cur_span, "assigned outside any function")
+                .help(format!("to declare a global variable, write `let {name} = ...;` (or `int {name} = ...;`, `const {name} = ...;`)"));
         }
         Diagnostic::error(format!("expected `fn`, found {}", self.cur_token.describe()))
             .label(self.cur_span, "expected a function definition")
@@ -661,6 +712,11 @@ impl Parser {
     /// later ones in inner blocks get `.1`, `.2`, ... so each has its own place on the stack.
     fn declare(&mut self, source: &str, span: Span) -> String {
         self.check_reserved(source, span);
+        if self.at_top_level {
+            let ir = format!("{GLOBAL_PREFIX}{source}");
+            self.globals.insert(source.to_string(), Var { ir: ir.clone(), span });
+            return ir;
+        }
         let func = self.current_func.clone().unwrap_or_default();
         let base = format!("{func}_{source}{VAR_NAME_EXTENSION}");
         let count = self.name_counts.entry(source.to_string()).or_insert(0);
@@ -686,7 +742,7 @@ impl Parser {
     }
 
     fn lookup(&self, source: &str) -> Option<&Var> {
-        self.scopes.iter().rev().find_map(|scope| scope.vars.get(source))
+        self.scopes.iter().rev().find_map(|scope| scope.vars.get(source)).or_else(|| self.globals.get(source))
     }
 
     /// A use of variable `source` (as written): its IR name. Names that can't be seen here are
@@ -697,6 +753,11 @@ impl Parser {
             return var.ir.clone();
         }
         let func = self.current_func.clone().unwrap_or_default();
+        if self.global_names.contains(source) {
+            // a global declared further down
+            self.global_uses.push((func, source.to_string(), span));
+            return format!("{GLOBAL_PREFIX}{source}");
+        }
         self.undeclared.push((func.clone(), source.to_string(), span));
         format!("{func}_{source}{VAR_NAME_EXTENSION}")
     }
@@ -1059,6 +1120,17 @@ impl Parser {
                 .help("to make the parameter itself read-only, write `const p: *int`"));
         }
         let (name, span) = self.identifier("a parameter name")?;
+        if c_style && self.cur_token == Token::LBracket {
+            if *self.peek() == Token::RBracket {
+                // C's `int a[]`: a pointer to the first value
+                self.advance();
+                self.advance();
+                ty = Type::Pointer(Box::new(ty));
+            } else {
+                ty = self.c_array(ty)?;
+            }
+            ty_span = Some(Span::new(start, self.prev_end));
+        }
         if self.cur_token == Token::Colon || self.at_as() {
             self.advance();
             let (written, at) = self.parse_type()?;
@@ -1152,7 +1224,7 @@ impl Parser {
     /// Where a type is expected: whether this could be one (any name that isn't a keyword, or
     /// `*`), so that an unknown name is reported as an unknown type.
     fn maybe_type(&self) -> bool {
-        matches!(self.cur_token, Token::Star | Token::Ampersand | Token::AndAnd)
+        matches!(self.cur_token, Token::Star | Token::Ampersand | Token::AndAnd | Token::LBracket)
             || matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()))
     }
 
@@ -1160,6 +1232,9 @@ impl Parser {
     /// each making a pointer.
     fn parse_type(&mut self) -> PResult<(Type, Span)> {
         let start = self.cur_span.start;
+        if self.cur_token == Token::LBracket {
+            return self.array_type();
+        }
         // Rust's references: `&Point` and `&mut Point` are pointers, `&dyn Shape` a trait view
         if self.cur_token == Token::Ampersand || self.cur_token == Token::AndAnd {
             let double = self.cur_token == Token::AndAnd;
@@ -1191,6 +1266,79 @@ impl Parser {
         }
         let ty = (0..stars).fold(base, |ty, _| Type::Pointer(Box::new(ty)));
         Ok((ty, span))
+    }
+
+    /// An array type: `[int; 3]` (Rust) or `[3]int` (Go); the current token is `[`.
+    fn array_type(&mut self) -> PResult<(Type, Span)> {
+        let start = self.cur_span.start;
+        let open = self.cur_span;
+        self.advance(); // `[`
+        if self.cur_token == Token::RBracket {
+            return Err(Diagnostic::error("arrays have a size")
+                .label(Span::new(start, self.cur_span.end), "Go's slice, which can grow")
+                .help("write the size: `[10]int` (or `[int; 10]`); for a size known only while running, use `malloc`"));
+        }
+        let go = matches!(self.cur_token, Token::NumberLiteral(_))
+            || matches!(&self.cur_token, Token::Identifier(w) if self.type_named(w).is_none() && missing_type(w).is_none());
+        if go {
+            let size = self.array_size()?;
+            self.expect_closing(Token::RBracket, open, "`]`")?;
+            let (elem, _) = self.parse_type()?;
+            return Ok((Type::Array(Box::new(elem), size), Span::new(start, self.prev_end)));
+        }
+        let (elem, _) = self.parse_type()?;
+        if self.cur_token != Token::SemiColon {
+            return Err(self.unexpected("`;` and the array's size").help(format!("for example `[{}; 10]`", elem.name())));
+        }
+        self.advance(); // `;`
+        let size = self.array_size()?;
+        self.expect_closing(Token::RBracket, open, "`]`")?;
+        Ok((Type::Array(Box::new(elem), size), Span::new(start, self.prev_end)))
+    }
+
+    /// An array's size: a number, or a constant (`const N = 10;`) or arithmetic on them.
+    fn array_size(&mut self) -> PResult<usize> {
+        let start = self.cur_span.start;
+        let size = self.parse_expression()?;
+        let span = Span::new(start, self.prev_end);
+        let known = |p: &Self, e: &Expr| -> Option<Expr> {
+            fn fold(p: &Parser, e: &Expr) -> Option<Expr> {
+                Some(match e {
+                    Expr::Variable(v) => int(*p.constants.get(v)?),
+                    Expr::Binary { left, op, right } => bin(fold(p, left)?, op.clone(), fold(p, right)?),
+                    Expr::At { expr, .. } => fold(p, expr)?,
+                    Expr::Literal(_) => e.clone(),
+                    _ => return None,
+                })
+            }
+            fold(p, e)
+        };
+        let value = known(self, &size).filter(is_const_expr).map(|e| const_eval(&e));
+        match value {
+            Some(Ok(Literal::Int(n))) if n >= 1 && n <= 1 << 24 => Ok(n as usize),
+            Some(Ok(Literal::Int(n))) if n < 1 => Err(Diagnostic::error("an array holds at least one value").label(span, format!("this is {n}"))),
+            Some(Ok(Literal::Int(_))) => Err(Diagnostic::error("this array is too big for the stack").label(span, "more than 16777216").help("for a big array, use `malloc`")),
+            _ => Err(Diagnostic::error("an array's size must be a constant")
+                .label(span, "not known before the program runs")
+                .help("write a number, or a constant: `const N = 10;` then `[int; N]`; for a size known only while running, use `malloc`")),
+        }
+    }
+
+    /// C's sizes after a name: `a[10]`, `m[3][4]`, `a[]` (counted from its values, the first
+    /// only); `base` is the type before the name.
+    fn c_array(&mut self, base: Type) -> PResult<Type> {
+        let mut sizes = Vec::new();
+        while self.cur_token == Token::LBracket {
+            let open = self.cur_span;
+            self.advance();
+            if self.cur_token == Token::RBracket && sizes.is_empty() {
+                sizes.push(0); // counted later
+            } else {
+                sizes.push(self.array_size()?);
+            }
+            self.expect_closing(Token::RBracket, open, "`]`")?;
+        }
+        Ok(sizes.into_iter().rev().fold(base, |t, n| Type::Array(Box::new(t), n)))
     }
 
     /// A type name: `int`, `i32`, `float`, `f64`, `double`, `string`, `str`, `void`, `auto`, `_`.
@@ -1502,6 +1650,7 @@ impl Parser {
     fn parse_declaration(&mut self) -> PResult<Vec<IRNode>> {
         let mut how = Mutability::default();
         let mut visual_basic = false;
+        let mut is_static = None;
         let mut seen: Vec<(String, Span)> = Vec::new();
         while let Token::Identifier(word) = &self.cur_token {
             if !DECLARATION_KEYWORDS.contains(&word.as_str()) {
@@ -1515,10 +1664,22 @@ impl Parser {
                 "const" | "imut" | "enum" => how.readonly = Some((span, word.clone())),
                 "mut" => how.mutable = Some(span),
                 "dim" | "Dim" => visual_basic = true,
+                "static" => is_static = Some(span),
                 _ => {} // `let`
             }
             seen.push((word, span));
             self.advance();
+        }
+        if let Some(at) = is_static {
+            if !self.at_top_level {
+                return Err(Diagnostic::error("`static` variables inside functions aren't supported yet")
+                    .label(at, "a `static` local")
+                    .help("declare it outside every function: a global keeps its value between calls"));
+            }
+            // Rust's `static` is read-only, `static mut` isn't
+            if how.mutable.is_none() && how.readonly.is_none() {
+                how.readonly = Some((at, "static".to_string()));
+            }
         }
         if let Some(error) = how.conflict() {
             return Err(error);
@@ -1532,7 +1693,10 @@ impl Parser {
                 .help("for a named constant, write `enum x = 5;` (or `const x = 5;`)"));
         }
         let c_base = if self.at_c_declaration() { Some(self.base_type()?) } else { None };
-        self.declarators(c_base, how, visual_basic)
+        self.go_var = seen.iter().any(|(w, _)| w == "var");
+        let parsed = self.declarators(c_base, how, visual_basic);
+        self.go_var = false;
+        parsed
     }
 
     /// Whether a declaration starts here: a declaration keyword or a C type.
@@ -1597,6 +1761,17 @@ impl Parser {
             }
             let (source, span) = self.identifier("a variable name")?;
             let mut how = how.clone();
+            // C's `int a[10]`, `int m[3][4]`, `int a[] = {...}`
+            if self.cur_token == Token::LBracket
+                && let Some((ty, at)) = written.clone()
+            {
+                let ty = self.c_array(ty)?;
+                written = Some((ty, Span::new(at.start, self.prev_end)));
+            }
+            // Go's `var a [10]int`, `var x int = 5`: the type right after the name
+            if self.go_var && written.is_none() && (self.cur_token == Token::LBracket || self.cur_token == Token::Star || self.at_type_name()) {
+                written = Some(self.parse_type()?);
+            }
             // `x: int` (Rust, TypeScript), `x as Integer` (Visual Basic), `x: const`
             if self.cur_token == Token::Colon || self.at_as() {
                 self.advance(); // `:` or `as`
@@ -1662,8 +1837,11 @@ impl Parser {
     /// `= value` (maybe followed by `as const`), or nothing. Returns the variable, and the
     /// statement setting it if its value is computed at run time.
     fn declarator(&mut self, source: String, span: Span, written: Option<(Type, Span)>, mut how: Mutability) -> PResult<(Local, Option<IRNode>)> {
-        if let Some(first) = self.scopes.last().and_then(|scope| scope.vars.get(&source)) {
-            let place = if self.scopes.len() == 1 {
+        let first = if self.at_top_level { self.globals.get(&source) } else { self.scopes.last().and_then(|scope| scope.vars.get(&source)) };
+        if let Some(first) = first {
+            let place = if self.at_top_level {
+                "the program".to_string()
+            } else if self.scopes.len() == 1 {
                 format!("`{}`", structs::display_name(&self.current_func.clone().unwrap_or_default()))
             } else {
                 "this block".to_string()
@@ -1745,7 +1923,37 @@ impl Parser {
             return Err(error);
         }
 
+        // `int a[] = {1, 2, 3}`: as many as the values
+        let (ty, written) = match (&written, &checked) {
+            (Some((Type::Array(elem, 0), at)), Some((value, _))) => {
+                let count = match value {
+                    Expr::StructLit { name: None, fields, .. } => fields.len(),
+                    Expr::ArrayLit { len, .. } => *len,
+                    _ => 0,
+                };
+                if count == 0 {
+                    self.declare(&source, span);
+                    return Err(Diagnostic::error(format!("can't tell how many values `{source}` holds"))
+                        .label(*at, "`[]` counts the values in `{ ... }`")
+                        .help(format!("write its size: `{source}[10]`, or its values: `= {{1, 2, 3}}`")));
+                }
+                let fixed = Type::Array(elem.clone(), count);
+                (fixed.clone(), Some((fixed, *at)))
+            }
+            (Some((Type::Array(_, 0), at)), None) => {
+                self.declare(&source, span);
+                return Err(Diagnostic::error(format!("can't tell how many values `{source}` holds"))
+                    .label(*at, "`[]` counts the values in `{ ... }`")
+                    .help(format!("write its size: `{source}[10]`, or its values: `= {{1, 2, 3}}`")));
+            }
+            _ => (ty, written),
+        };
         let name = self.declare(&source, span);
+        if how.readonly.is_some()
+            && let Some(Literal::Int(n)) = &value
+        {
+            self.constants.insert(name.clone(), *n);
+        }
         let declared = match (written, &checked) {
             (Some((Type::Auto, _)), Some((value, at))) => Declared::Auto(value.clone(), *at),
             (Some((ty, at)), _) => Declared::Type(ty, at),
@@ -1875,7 +2083,7 @@ impl Parser {
             };
             self.checks.push(Check::Printed { value, span: *span, hole: holes.get(i).cloned() });
         }
-        Ok(IRNode::Print { args })
+        Ok(IRNode::Print { args, newline: true })
     }
 
     // ---------------------------------------------------------------- loops
@@ -1982,8 +2190,14 @@ impl Parser {
         } else {
             None
         };
-        let in_loop = matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()))
-            && matches!(self.peek(), Token::Identifier(word) if word == "in");
+        // `for x in`, `for i, x in` (Python), `for (x of a)` and `for (const x of a)` (JavaScript)
+        let name = |t: &Token| matches!(t, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()));
+        let in_or_of = |t: &Token| matches!(t, Token::Identifier(word) if word == "in" || word == "of");
+        let js_declared = matches!(&self.cur_token, Token::Identifier(w) if w == "let" || w == "const" || w == "var")
+            && name(&self.peek().clone())
+            && in_or_of(&self.peek_nth(1).clone());
+        let two_names = name(&self.cur_token) && *self.peek() == Token::Comma && name(&self.peek_nth(1).clone()) && in_or_of(&self.peek_nth(2).clone());
+        let in_loop = (name(&self.cur_token) && in_or_of(&self.peek().clone())) || js_declared || two_names;
         if in_loop {
             return self.parse_for_in(label, paren);
         }
@@ -2048,11 +2262,35 @@ impl Parser {
     /// It becomes a counted loop: the start, step and number of rounds are worked out once, before
     /// the loop, and `x` is set from them each round, so `x` can't be assigned in the body.
     fn parse_for_in(&mut self, label: Option<String>, paren: Option<Span>) -> PResult<Vec<IRNode>> {
+        if self.at_keyword("let") || self.at_keyword("const") || self.at_keyword("var") {
+            self.advance(); // JavaScript's `for (const x of a)`
+        }
         let (name, name_span) = self.identifier("a loop variable")?;
-        self.advance(); // `in`
+        let second = if self.cur_token == Token::Comma {
+            self.advance();
+            Some(self.identifier("a loop variable")?)
+        } else {
+            None
+        };
+        let of = self.at_keyword("of");
+        let word_span = self.cur_span;
+        self.advance(); // `in` or `of`
         let iterable = self.parse_iterable()?;
         if let Some(open) = paren {
             self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
+        }
+        if let Iterable::Each { items, span, enumerate } = iterable {
+            return self.for_each(label, (name, name_span), second, items, span, enumerate);
+        }
+        if of {
+            return Err(Diagnostic::error("`of` goes through an array's values")
+                .label(word_span, "a range follows")
+                .help("for a range, write `in`: `for i in 0..n`"));
+        }
+        if let Some((_, at)) = second {
+            return Err(Diagnostic::error("two loop variables need `enumerate(...)`")
+                .label(at, "a second variable")
+                .help("`for i, x in enumerate(a)` goes through each index and value of array `a`"));
         }
 
         let mut nodes = Vec::new();
@@ -2079,9 +2317,68 @@ impl Parser {
         Ok(nodes)
     }
 
+    /// A loop through each value of an array (`items`, written at `span`): `value` is each one,
+    /// and with `enumerate` (Python), the first name is its index.
+    fn for_each(&mut self, label: Option<String>, first: (String, Span), second: Option<(String, Span)>, items: Expr, span: Span, enumerate: bool) -> PResult<Vec<IRNode>> {
+        let (index, value) = match (enumerate, second) {
+            (true, Some(value)) => (Some(first), value),
+            (true, None) => {
+                return Err(Diagnostic::error("`enumerate` gives each index and value")
+                    .label(first.1, "one variable")
+                    .help("write two: `for i, x in enumerate(...)`"));
+            }
+            (false, Some((_, at))) => {
+                return Err(Diagnostic::error("two loop variables need `enumerate(...)`")
+                    .label(at, "a second variable")
+                    .help("`for i, x in enumerate(a)` goes through each index and value of array `a`"));
+            }
+            (false, None) => (None, first),
+        };
+        self.checks.push(Check::Iterate { value: items.clone(), span });
+        // a copy of the array, gone through with a hidden index
+        let (all, at) = (self.hidden("items"), self.hidden("at"));
+        let mut nodes = vec![IRNode::VarDecl(vec![local(&all, None), local(&at, Some(0))]), assign(&all, items)];
+        // the loop's variables belong to it, and are set by it
+        let mut vars = Vec::new();
+        for (name, name_span) in index.iter().chain(std::iter::once(&value)) {
+            self.in_for_header = true;
+            let var = self.declare(name, *name_span);
+            self.in_for_header = false;
+            self.loop_vars.insert(var.clone(), (name.clone(), *name_span));
+            self.vars.insert(var.clone(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None, span: *name_span });
+            vars.push(var);
+        }
+        nodes.push(IRNode::VarDecl(vars.iter().map(|v| local(v, None)).collect()));
+        let body = self.loop_body("the `for` header", label)?;
+        let element = Expr::Unary { op: Token::Star, expr: Box::new(bin(Expr::Variable(all.clone()), Token::Plus, Expr::Variable(at.clone()))) };
+        let mut each = vec![assign(vars.last().unwrap(), element)];
+        if index.is_some() {
+            each.push(assign(&vars[0], Expr::Variable(at.clone())));
+        }
+        each.extend(body);
+        let count = Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all)] };
+        nodes.push(IRNode::Loop {
+            cond: Some(bin(Expr::Variable(at.clone()), Token::Less, count)),
+            body: each,
+            step: vec![assign(&at, bin(Expr::Variable(at.clone()), Token::Plus, int(1)))],
+        });
+        Ok(nodes)
+    }
+
     fn parse_iterable(&mut self) -> PResult<Iterable> {
         let peek_is_paren = *self.peek() == Token::LParen;
         let mut iterable = match &self.cur_token {
+            // Python's `enumerate(a)`
+            Token::Identifier(id) if id == "enumerate" && peek_is_paren => {
+                self.advance(); // `enumerate`
+                let open = self.cur_span;
+                self.advance(); // `(`
+                let start = self.cur_span.start;
+                let items = self.nested(Self::parse_logic)?;
+                let span = Span::new(start, self.prev_end);
+                self.expect_closing(Token::RParen, open, "`)`")?;
+                return Ok(Iterable::Each { items, span, enumerate: true });
+            }
             Token::Identifier(id) if id == "range" && peek_is_paren => self.parse_py_range()?,
             Token::Identifier(id) if id == "reversed" && peek_is_paren => {
                 self.advance(); // `reversed`
@@ -2099,11 +2396,13 @@ impl Parser {
                 inner
             }
             _ => {
+                let at = self.cur_span.start;
                 let start = self.parse_logic()?;
                 let inclusive = match self.cur_token {
                     Token::DotDot => false,
                     Token::DotDotEq => true,
-                    _ => return Err(self.not_a_range()),
+                    // an array's values
+                    _ => return Ok(Iterable::Each { items: start, span: Span::new(at, self.prev_end), enumerate: false }),
                 };
                 self.advance();
                 let end = self.parse_logic()?;
@@ -2175,16 +2474,6 @@ impl Parser {
         })
     }
 
-    fn not_a_range(&self) -> Diagnostic {
-        if self.cur_token == Token::Invalid {
-            return Diagnostic::silent();
-        }
-        Diagnostic::error(format!("expected a range, found {}", self.cur_token.describe()))
-            .label(self.cur_span, "expected `..` or `..=`")
-            .help("loop over a range: `for i in 0..n`, `for i in 0..=n` or `for i in range(n)`")
-            .note("arrays don't know their length, so loop over the indexes: `for i in 0..len { ... a[i] ... }`")
-    }
-
     /// Whether the `(` here holds a range (`(0..n).rev()`) rather than starting an expression
     /// (`(a + b)..c`).
     fn parenthesized_range(&self) -> bool {
@@ -2225,6 +2514,10 @@ impl Parser {
     fn lower_iterable(&mut self, iterable: Iterable, out: &mut Vec<IRNode>) -> PResult<(String, String, String)> {
         let v = |name: &str| Expr::Variable(name.to_string());
         match iterable {
+            // (`.rev()` or `.step_by()` after an array)
+            Iterable::Each { span, .. } => Err(Diagnostic::error("`.rev()` and `.step_by()` work on ranges")
+                .label(span, "an array")
+                .help("go through its indexes instead: `for i in (0..len(a)).rev() { ... a[i] ... }`")),
             Iterable::Range { start, end, inclusive } => {
                 let (s, e, step, n) = (self.hidden("start"), self.hidden("end"), self.hidden("step"), self.hidden("rounds"));
                 out.push(IRNode::VarDecl(vec![local(&s, None), local(&e, None), local(&step, Some(1)), local(&n, None)]));
@@ -2666,6 +2959,8 @@ impl Parser {
             }
             // `{1, 2}`, `{ .x = 1 }` (C), `{ x: 1 }` (TypeScript): a struct of the type expected here
             Token::LBrace => self.brace_literal(None, factor_start)?,
+            // `[1, 2, 3]` (Python, Rust, JS), `[0; 10]` (Rust), `[3]int{1, 2, 3}` (Go)
+            Token::LBracket => self.array_literal()?,
             // `(Point){1, 2}` (C)
             Token::LParen if self.at_compound_literal() => self.compound_literal()?,
             Token::Identifier(id) if matches!(id.as_str(), "true" | "false" | "True" | "False") => {
@@ -2747,8 +3042,9 @@ impl Parser {
             self.advance(); // `[`
             let index_start = self.cur_span.start;
             let index = self.nested(Self::parse_logic)?;
-            self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end) });
+            self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end), base: expr.clone() });
             self.expect_closing(Token::RBracket, open, "`]`")?;
+            let index = Expr::Bounds { index: Box::new(index), at: self.location(open.start) };
             expr = Expr::Unary { op: Token::Star, expr: Box::new(bin(expr, Token::Plus, index)) };
         }
         Ok(expr)

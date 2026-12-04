@@ -1,0 +1,120 @@
+// Fixed-size arrays in C's, Rust's, Go's and Python/JavaScript's styles: values copied when
+// assigned, passed and returned; indexed with a check; `len`, `.len()`, `.length`; `for x in a`,
+// `for (x of a)`, `enumerate`; printed as `[1, 2, 3]`; `==`; grids; in structs and globals; and as
+// a pointer to their first value where one is needed (C).
+struct Point { x: int, y: int }
+struct Grid { cells: [int; 4], name: string }
+struct Board { int marks[3]; float weights[2]; }
+
+int totals[3];
+
+fn sum(a: [int; 5]) -> int {
+    let total = 0;
+    for x in a {
+        total += x;
+    }
+    a[0] = 999;
+    return total;
+}
+
+fn reversed(a: [int; 5]) -> [int; 5] {
+    let out: [int; 5];
+    for i in 0..5 {
+        out[4 - i] = a[i];
+    }
+    return out;
+}
+
+// C's `int a[]`: a pointer to the first value, so the caller's array changes
+void fill(int a[], int n, int value) {
+    for (int i = 0; i < n; i++) {
+        a[i] = value + i;
+    }
+}
+
+fn first_of(p: *int) -> int {
+    return *p;
+}
+
+fn mean(xs: [float; 3]) -> float {
+    return (xs[0] + xs[1] + xs[2]) / 3;
+}
+
+fn main() {
+    // every way to make one
+    int c[5] = {1, 2, 3};
+    let r: [int; 5] = [10, 20, 30, 40, 50];
+    var g [3]float;
+    let zeros = [0; 4];
+    let mixed = [1.5, 2, 3];
+    int counted[] = {7, 8, 9};
+    let go = [4]int{5, 6};
+    let nested = [2][2]int{{1, 2}, {3, 4}};
+    print(c, r, g);
+    print(zeros, mixed, counted, go, nested, [7; 3]);
+    print(len(c), r.len(), mixed.length, sizeof([int; 3]), sizeof([4]u8));
+
+    // values: copies
+    print(sum(r), r[0]);
+    let copy = r;
+    copy[0] = -1;
+    r[2] = r[1] + c[2];
+    print(r, copy, r == copy, r != copy, c == [1, 2, 3, 0, 0]);
+    print(reversed(r), reversed(reversed(r)) == r);
+    // arrays differing only in their last value
+    print([1, 2, 3] == [1, 2, 4], [[1, 2], [3, 4]] != [[1, 2], [3, 5]]);
+
+    // indexes computed while running, and through pointers
+    let k = 1;
+    r[k + 2] = r[k] * 2;
+    r[k] += 5;
+    r[k]++;
+    print(r);
+    fill(c, 3, 100);
+    print(c, first_of(r), first_of(&r[3]));
+    let p: *int = r;
+    print(p[1], *(p + 2), *r, *(r + 4));
+
+    // grids
+    int m[2][3];
+    m[1][2] = 5;
+    let grid: [[int; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+    for row in grid {
+        let total = 0;
+        for x in row {
+            total += x;
+        }
+        print(row, " ", total);
+    }
+    print(m, grid[1][0] + grid[0][2], m == [[0, 0, 0], [0, 0, 5]]);
+
+    // loops in each style
+    for i, v in enumerate(mixed) {
+        print("{}: {:.2}", i, v);
+    }
+    for (const x of go) {
+        if x == 0 {
+            continue;
+        }
+        print(x);
+    }
+
+    // of structs, in structs, in globals
+    let pts = [Point(1, 2), Point { x: 3, y: 4 }];
+    pts[1].x = 30;
+    let grid2 = Grid { cells: [1, 2, 3, 4], name: "g" };
+    grid2.cells[3] = 40;
+    let board: Board = { marks: {1, 0, 1}, weights: [0.5, 1.5] };
+    print(pts, grid2);
+    print(board, mean(mixed));
+    for i in 0..3 {
+        totals[i] = i * i;
+    }
+    print(totals, len(totals));
+
+    // shown with decimals or quotes
+    let names = ["ann", "bob"];
+    let letters = ['a', 'b'];
+    print("{:?} {} {}", names, names, letters);
+    print("{:.1} {:6.2}|", mixed, [1.25, 2.5]);
+}

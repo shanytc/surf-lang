@@ -27,14 +27,23 @@ use std::collections::{BTreeSet, HashMap};
 const SYSV_ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 const WIN_ARGS: [&str; 4] = ["rcx", "rdx", "r8", "r9"];
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Slot {
     offset: i32, // relative to RBP
     kind: VarKind,
+    /// a global variable's symbol (its place is in the data section, not the frame)
+    global: Option<String>,
 }
 
 impl Slot {
+    fn local(offset: i32, kind: VarKind) -> Slot {
+        Slot { offset, kind, global: None }
+    }
+
     fn at(&self) -> String {
+        if let Some(symbol) = &self.global {
+            return format!("[{symbol}]");
+        }
         if self.offset < 0 { format!("[rbp-{}]", -self.offset) } else { format!("[rbp+{}]", self.offset) }
     }
 }
@@ -60,8 +69,11 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], os: Os, types: &Types) -> Frame {
-        let mut slots = HashMap::new();
+    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], os: Os, types: &Types, globals: &[common::Global]) -> Frame {
+        let mut slots: HashMap<String, Slot> = globals
+            .iter()
+            .map(|g| (g.name.clone(), Slot { offset: 0, kind: g.kind, global: Some(g.symbol.clone()) }))
+            .collect();
         let mut spills = Vec::new();
         let mut stack_singles = Vec::new();
         let mut size: u32 = 0;
@@ -82,19 +94,19 @@ impl Frame {
                 None
             };
             let slot = match (&register, os) {
-                (_, Os::Windows) => Slot { offset: 16 + 8 * i as i32, kind },
+                (_, Os::Windows) => Slot::local(16 + 8 * i as i32, kind),
                 (Some(_), _) => {
                     size += 8;
-                    Slot { offset: -(size as i32), kind }
+                    Slot::local(-(size as i32), kind)
                 }
                 (None, _) => {
                     on_stack += 1;
-                    Slot { offset: 16 + 8 * (on_stack - 1), kind }
+                    Slot::local(16 + 8 * (on_stack - 1), kind)
                 }
             };
             match register {
-                Some(register) => spills.push(Spill { register, slot, ty }),
-                None if ty == Ty::F32 => stack_singles.push(slot),
+                Some(register) => spills.push(Spill { register, slot: slot.clone(), ty }),
+                None if ty == Ty::F32 => stack_singles.push(slot.clone()),
                 None => {}
             }
             slots.insert(name, slot);
@@ -102,15 +114,16 @@ impl Frame {
         for (name, kind, area) in common::locals(body) {
             // an area (a struct's bytes) takes whole 8-byte slots, so it's 8-byte aligned
             size += area.map_or(8, |bytes| (bytes.max(1) as u32).div_ceil(8) * 8);
-            slots.insert(name, Slot { offset: -(size as i32), kind });
+            slots.insert(name, Slot::local(-(size as i32), kind));
         }
         Frame { slots, size: size.div_ceil(16) * 16, spills, stack_singles }
     }
 
     fn slot(&self, name: &str) -> Slot {
-        *self.slots
+        self.slots
             .get(name)
             .unwrap_or_else(|| panic!("Variable '{}' not found in declarations", name))
+            .clone()
     }
 }
 
@@ -135,6 +148,7 @@ pub fn generate(
         returns_ty: Ty::Void,
         runtime: BTreeSet::new(),
         c_functions: Vec::new(),
+        globals: common::globals(nodes, dialect),
     };
 
     // the program's functions, then the runtime functions they use, which may use others
@@ -167,7 +181,7 @@ pub fn generate(
     }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };
     let mut asm = dialect.file_header(&externs, &libraries);
-    asm.push_str(&common::data_section(dialect, &cg.literals, &globals));
+    asm.push_str(&common::data_section(dialect, &cg.literals, &globals, &cg.globals));
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
@@ -203,6 +217,8 @@ struct CodeGen<'a> {
     runtime: BTreeSet<String>,
     /// C functions the generated code calls by itself (`fmod` for `%` on floats)
     c_functions: Vec<String>,
+    /// the program's global variables
+    globals: Vec<common::Global>,
 }
 
 impl CodeGen<'_> {
@@ -366,7 +382,7 @@ impl CodeGen<'_> {
         self.emit("push rbp");
         self.emit("mov rbp, rsp");
 
-        let frame = Frame::new(name, params, body, self.d.target.os, self.types);
+        let frame = Frame::new(name, params, body, self.d.target.os, self.types, &self.globals);
         self.returns = return_type.clone();
         self.returns_ty = self.types.returns(name).resolved();
         if frame.size > 0 {
@@ -757,7 +773,7 @@ impl CodeGen<'_> {
             // (`lower` makes these calls)
             IRNode::Eval(e) => self.expr(e, frame),
 
-            IRNode::Print { args } => self.print(args, frame),
+            IRNode::Print { args, newline } => self.print(args, *newline, frame),
 
             IRNode::Store { dst, value } => {
                 // what's stored: `*p = v`, or `p[i] = v` arriving as the address p + i
@@ -765,8 +781,8 @@ impl CodeGen<'_> {
                     Expr::Unary { op: Token::Star, expr } => self.types.of(expr).pointee().resolved(),
                     _ => self.types.of(dst).pointee().resolved(),
                 };
-                // value -> rdx (or the double's bits); computing the address may clobber rdx, as
-                // on 32-bit (see tests/cases/xfail_store_index_call)
+                // value -> rdx (or the double's bits), which waits on the stack while the address
+                // is worked out (that can call a function: `a[f()] = v`, an array's index check)
                 if stored.is_float() {
                     self.float(value, frame);
                     if stored == Ty::F32 {
@@ -779,11 +795,13 @@ impl CodeGen<'_> {
                     self.expr(value, frame);
                     self.emit("mov rdx, rax");
                 }
+                self.push("rdx");
                 let stored = match dst {
                     Expr::Unary { op: Token::Star, expr: address } => self.address_of_deref(address, frame),
                     // ptr[idx] = ... arrives as ptr + idx
                     _ => self.address_of_deref(dst, frame),
                 };
+                self.pop("rdx");
                 if stored.is_ptr() || stored == Ty::Float {
                     let mem = self.qword("[rax]");
                     self.emit(&format!("mov {mem}, rdx"));
@@ -820,7 +838,7 @@ impl CodeGen<'_> {
         }
     }
 
-    fn print(&mut self, args: &[PrintArg], frame: &Frame) {
+    fn print(&mut self, args: &[PrintArg], newline: bool, frame: &Frame) {
         // a leading string literal is the format; values are evaluated right to left, as on
         // 32-bit, and pushed so that value i ends up at [rsp + 8*i]
         let template = match args.first() {
@@ -842,7 +860,7 @@ impl CodeGen<'_> {
                 v => self.types.of(v).resolved(),
             })
             .collect();
-        let (shown, format) = common::print_plan(template, &types);
+        let (shown, format) = common::print_plan(template, &types, newline);
 
         // characters and floats are printed as text: stack for each one's text, below the values
         let room = |how: &Shown| how.text_room() as usize / 8;

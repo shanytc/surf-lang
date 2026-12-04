@@ -220,6 +220,25 @@ fn division_by_zero_stops_the_program_with_its_location() {
 }
 
 #[test]
+fn index_out_of_range_stops_the_program_with_its_location() {
+    let cases = [
+        ("read", "fn main() {\n    let a = [1, 2, 3];\n    let i = 3;\n    print(\"before\");\n    print(a[i]);\n}\n", 3, 3, "prog.sf:5:12"),
+        ("write", "int table[4];\n\nfn main() {\n    let i = -1;\n    print(\"before\");\n    table[i] = 5;\n}\n", -1, 4, "prog.sf:6:10"),
+        ("grid", "fn main() {\n    int m[2][3];\n    let j = 3;\n    print(\"before\");\n    m[1][j] += 1;\n}\n", 3, 3, "prog.sf:5:9"),
+    ];
+    for (name, source, index, len, at) in cases {
+        let dir = workspace(&format!("index-{name}"), source);
+        for config in common::configs() {
+            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "--run"], &dir);
+            let label = format!("{name} on {}", config.label());
+            assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
+            let message = format!("error: index {index} is out of range for an array of {len} at {at}\n");
+            assert!(r.stderr.contains(&message), "{label}: {}", r.stderr);
+        }
+    }
+}
+
+#[test]
 fn verbose_shows_ir_assembly_and_tools() {
     let config = common::configs()[0];
     let dir = workspace("verbose", PROGRAM);

@@ -22,15 +22,24 @@ use std::collections::{BTreeSet, HashMap};
 /// exceptions masked (Windows' default; Linux starts with 64-bit precision).
 const FPU_CONTROL: u32 = 0x27F;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Slot {
     offset: i32, // relative to EBP: params are positive, locals negative
     kind: VarKind,
+    /// a global variable's symbol (its place is in the data section, not the frame)
+    global: Option<String>,
 }
 
 impl Slot {
+    fn local(offset: i32, kind: VarKind) -> Slot {
+        Slot { offset, kind, global: None }
+    }
+
     /// memory operand for this slot, e.g. `[ebp-4]`; `extra` addresses inside the slot
     fn at(&self, extra: i32) -> String {
+        if let Some(symbol) = &self.global {
+            return if extra == 0 { format!("[{symbol}]") } else { format!("[{symbol}+{extra}]") };
+        }
         let off = self.offset + extra;
         if off < 0 { format!("[ebp-{}]", -off) } else { format!("[ebp+{}]", off) }
     }
@@ -57,18 +66,21 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], types: &Types) -> Frame {
-        let mut slots = HashMap::new();
+    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], types: &Types, globals: &[common::Global]) -> Frame {
+        let mut slots: HashMap<String, Slot> = globals
+            .iter()
+            .map(|g| (g.name.clone(), Slot { offset: 0, kind: g.kind, global: Some(g.symbol.clone()) }))
+            .collect();
         let mut singles = Vec::new();
 
         // cdecl: caller pushes args right-to-left, so param i lives above param i - 1
         let mut offset = 8;
         for (param, ty) in params {
             let name = format!("{func_name}_{param}{VAR_NAME_EXTENSION}");
-            let slot = Slot { offset, kind: VarKind::of(ty, None) };
+            let slot = Slot::local(offset, VarKind::of(ty, None));
             let ty = types.var(&name).resolved();
             if ty == Ty::F32 {
-                singles.push(slot);
+                singles.push(slot.clone());
             }
             offset += if ty.is_float() { 8 } else { 4 };
             slots.insert(name, slot);
@@ -84,16 +96,17 @@ impl Frame {
                 None if float => 8,
                 None => 4,
             };
-            slots.insert(name, Slot { offset: -(size as i32), kind });
+            slots.insert(name, Slot::local(-(size as i32), kind));
         }
 
         Frame { slots, size, singles }
     }
 
     fn slot(&self, name: &str) -> Slot {
-        *self.slots
+        self.slots
             .get(name)
             .unwrap_or_else(|| panic!("Variable '{}' not found in declarations", name))
+            .clone()
     }
 }
 
@@ -120,6 +133,7 @@ pub fn generate(
         returns_ty: Ty::Void,
         runtime: BTreeSet::new(),
         c_functions: Vec::new(),
+        globals: common::globals(nodes, dialect),
     };
 
     // the program's functions, then the runtime functions they use, which may use others
@@ -152,7 +166,7 @@ pub fn generate(
     }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };
     let mut asm = dialect.file_header(&externs, &libraries);
-    asm.push_str(&common::data_section(dialect, &cg.literals, &globals));
+    asm.push_str(&common::data_section(dialect, &cg.literals, &globals, &cg.globals));
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
@@ -179,6 +193,8 @@ struct CodeGen<'a> {
     runtime: BTreeSet<String>,
     /// C functions the generated code calls by itself (`fmod` for `%` on floats)
     c_functions: Vec<String>,
+    /// the program's global variables
+    globals: Vec<common::Global>,
 }
 
 impl CodeGen<'_> {
@@ -242,7 +258,7 @@ impl CodeGen<'_> {
 
         // params are read in place; reserve room for locals, padded so that
         // return address + ebp + ebx + locals is a multiple of 16
-        let frame = Frame::new(name, params, body, self.types);
+        let frame = Frame::new(name, params, body, self.types, &self.globals);
         self.returns = return_type.clone();
         self.returns_ty = self.types.returns(name).resolved();
         let locals = frame.size - 4;
@@ -888,7 +904,7 @@ impl CodeGen<'_> {
             // (`lower` makes these calls)
             IRNode::Eval(e) => self.expr(e, frame),
 
-            IRNode::Print { args } => self.print(args, frame),
+            IRNode::Print { args, newline } => self.print(args, *newline, frame),
 
             IRNode::Store { dst, value } => {
                 // what's stored: `*p = v`, or `p[i] = v` arriving as the address p + i
@@ -901,10 +917,11 @@ impl CodeGen<'_> {
                     self.float(value, frame);
                     self.push_float();
                 } else {
-                    // value -> edx (note: computing the address below may clobber edx; see
-                    // tests/cases/xfail_store_index_call)
+                    // the value waits on the stack while the address is worked out (that can
+                    // call a function: `a[f()] = v`, an array's index check)
                     self.expr(value, frame);
-                    self.emit("mov edx, eax");
+                    self.emit("push eax");
+                    self.depth += 4;
                 }
 
                 // address -> eax
@@ -912,6 +929,10 @@ impl CodeGen<'_> {
                     Expr::Unary { op: Token::Star, expr: inner } => self.address_of_deref(inner, frame),
                     _ => self.address_of_deref(dst, frame),
                 };
+                if !stored.is_float() {
+                    self.emit("pop edx");
+                    self.depth -= 4;
+                }
                 if stored.is_float() {
                     self.emit(&format!("fld {}", d.qword("[esp]")));
                     self.store_float(&stored, "[eax]");
@@ -954,7 +975,7 @@ impl CodeGen<'_> {
         }
     }
 
-    fn print(&mut self, args: &[PrintArg], frame: &Frame) {
+    fn print(&mut self, args: &[PrintArg], newline: bool, frame: &Frame) {
         let d = self.d;
 
         // a leading string literal is the format; the rest are pushed in reverse order
@@ -977,7 +998,7 @@ impl CodeGen<'_> {
                 v => self.types.of(v).resolved(),
             })
             .collect();
-        let (shown, format) = common::print_plan(template, &types);
+        let (shown, format) = common::print_plan(template, &types, newline);
 
         // characters and floats are printed as text: stack for each one's text, below the values
         let room = |how: &Shown| how.text_room();

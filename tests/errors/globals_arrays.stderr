@@ -1,0 +1,190 @@
+error: `count` is already declared in the program
+ --> globals_arrays.sf:5:5
+  |
+4 | let count = 0;
+  |     ----- first declared here
+5 | let count = 1;
+  |     ^^^^^ declared again here
+  |
+  = help: to change its value, assign it: `count = ...;`
+
+error: an array holds at least one value
+ --> globals_arrays.sf:6:11
+  |
+6 | int sizes[0];
+  |           ^ this is 0
+
+error: an array's size must be a constant
+ --> globals_arrays.sf:8:11
+  |
+8 | int table[n];
+  |           ^ not known before the program runs
+  |
+  = help: write a number, or a constant: `const N = 10;` then `[int; N]`; for a size known only while running, use `malloc`
+
+error: can't tell how many values `open` holds
+ --> globals_arrays.sf:9:1
+  |
+9 | int open[];
+  | ^^^^^^^^^^ `[]` counts the values in `{ ... }`
+  |
+  = help: write its size: `open[10]`, or its values: `= {1, 2, 3}`
+
+error: can't assign to `LIMIT`: it's read-only
+  --> globals_arrays.sf:12:5
+   |
+ 2 | const LIMIT = 3;
+   | ----- `LIMIT` is read-only because of this `const`
+...
+12 |     LIMIT = 4;
+   |     ^^^^^^^ assigned here
+   |
+   = help: to change `LIMIT`, declare it as a variable: `let LIMIT = ...;` (or `mut LIMIT = ...;`)
+
+error: can't assign to `GREETING`: it's read-only
+  --> globals_arrays.sf:13:5
+   |
+ 3 | static GREETING: string = "hi";
+   | ------ `GREETING` is read-only because of this `static`
+...
+13 |     GREETING = "bye";
+   |     ^^^^^^^^^^ assigned here
+   |
+   = help: to change `GREETING`, declare it as a variable: `let GREETING = ...;` (or `mut GREETING = ...;`)
+
+error: `static` variables inside functions aren't supported yet
+  --> globals_arrays.sf:14:5
+   |
+14 |     static int calls = 0;
+   |     ^^^^^^ a `static` local
+   |
+   = help: declare it outside every function: a global keeps its value between calls
+
+error: mismatched types
+  --> globals_arrays.sf:19:23
+   |
+19 |     let b: [int; 3] = [1, 2];
+   |            --------   ^^^^^^ expected 3 values, found 2
+   |            |
+   |            `b` is declared as `[int; 3]` here
+   |
+   = note: `[int; 3]` holds exactly 3
+
+error: an array's values have one type
+  --> globals_arrays.sf:20:17
+   |
+20 |     let c = [1, "two"];
+   |              -  ^^^^^ this is `string`
+   |              |
+   |              the first is `int`
+
+error: `[int; 2]` holds 2 values, but 3 are given
+  --> globals_arrays.sf:21:16
+   |
+21 |     int d[2] = {1, 2, 3};
+   |     --------   ^^^^^^^^^ too many values
+   |     |
+   |     `d` is declared as `[int; 2]` here
+
+error: an array holds at least one value
+  --> globals_arrays.sf:22:13
+   |
+22 |     let e = [];
+   |             ^^ an empty array
+   |
+   = help: arrays have a fixed size: write its values, or `[0; 10]` for ten zeros
+
+error: index 3 is out of range for an array of 3
+  --> globals_arrays.sf:23:13
+   |
+23 |     print(a[3], a[-1]);
+   |             ^ out of range
+   |
+   = note: its indexes are 0 to 2
+
+error: index -1 is out of range for an array of 3
+  --> globals_arrays.sf:23:19
+   |
+23 |     print(a[3], a[-1]);
+   |                   ^^ out of range
+   |
+   = note: its indexes are 0 to 2
+
+error: `+` doesn't work on arrays
+  --> globals_arrays.sf:24:11
+   |
+24 |     print(a + a, a < a);
+   |           ^^^^^ on an array
+   |
+   = note: arrays can be compared with `==` and `!=`, which compare each value
+
+error: `<` doesn't work on arrays
+  --> globals_arrays.sf:24:18
+   |
+24 |     print(a + a, a < a);
+   |                  ^^^^^ on an array
+   |
+   = note: arrays can be compared with `==` and `!=`, which compare each value
+
+error: `[int; 3]` has no field `size`
+  --> globals_arrays.sf:25:13
+   |
+25 |     print(a.size, len(5));
+   |             ^^^^ an array's only field is `length`
+   |
+   = help: `a.length`, `a.len()` and `len(a)` give how many values it holds
+
+error: `len` gives an array's length
+  --> globals_arrays.sf:25:23
+   |
+25 |     print(a.size, len(5));
+   |                       ^ this is `int`
+   |
+   = help: for a string's length, write `strlen(s)`
+
+error: can't loop through a `*_`
+  --> globals_arrays.sf:27:14
+   |
+27 |     for x in p {
+   |              ^ not an array or a range
+   |
+   = note: a pointer doesn't know how many values it points to
+   = help: go through the indexes: `for i in 0..n { ... p[i] ... }`
+
+error: two loop variables need `enumerate(...)`
+  --> globals_arrays.sf:30:12
+   |
+30 |     for i, x in a {
+   |            ^ a second variable
+   |
+   = help: `for i, x in enumerate(a)` goes through each index and value of array `a`
+
+error: `enumerate` gives each index and value
+  --> globals_arrays.sf:33:9
+   |
+33 |     for i in enumerate(a) {
+   |         ^ one variable
+   |
+   = help: write two: `for i, x in enumerate(...)`
+
+error: can't change an array's `length`
+  --> globals_arrays.sf:36:16
+   |
+36 |     a.length = 5;
+   |                ^ assigned here
+   |
+   = note: an array's size is fixed
+
+error: mismatched types
+  --> globals_arrays.sf:37:31
+   |
+37 |     let f: [float; 2] = {1.5, "x"};
+   |                               ^^^ expected `float`, found `string`
+
+error: `[3]int` holds 3 values, but 4 are given
+  --> globals_arrays.sf:38:13
+   |
+38 |     let g = [3]int{1, 2, 3, 4};
+   |             ^^^^^^^^^^^^^^^^^^ too many values
+
+error: could not compile `globals_arrays.sf` due to 23 previous errors

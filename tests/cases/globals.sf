@@ -1,0 +1,54 @@
+// Global variables: declared outside every function in C's, Rust's and JavaScript's styles, set
+// top to bottom before `main` runs (any expression, even a call), used and changed by every
+// function, hidden by a local of the same name, and usable above their declaration.
+int calls = 0;
+static mut TOTAL: int = 100;
+const LIMIT: int = 4;
+static GREETING: string = "hello";
+let ratio = 2.5;
+var label = "globals";
+f32 third = 1.0 / 3;
+Point origin = {7, 8};
+let squares = square(LIMIT) + square(2);
+let doubled = squares * 2;
+int table[LIMIT] = {1, 2, 3};
+let flags = [false, true, false];
+
+struct Point { x: int, y: int }
+
+fn square(n: int) -> int {
+    calls += 1;
+    return n * n;
+}
+
+fn bump(by: int) {
+    TOTAL -= by;
+    origin.x += 1;
+    table[calls % LIMIT] += by;
+    later += 1;
+}
+
+fn depth(n: int) -> int {
+    calls += 1;
+    return n == 0 ? 0 : 1 + depth(n - 1);
+}
+
+fn main() {
+    print("{} {} {} {}", calls, squares, doubled, LIMIT);
+    for i in 0..LIMIT {
+        bump(i);
+    }
+    print("{} {} {} {}", calls, TOTAL, origin, table);
+    print("{} {} {} {}", ratio * 2, label, GREETING, third);
+    let d = depth(5);
+    print(d, " ", calls, " ", later, " ", flags);
+    let calls = -1;
+    print(calls, " ", squares, " ", below);
+    let total = &TOTAL;
+    *total = 1;
+    print(TOTAL);
+}
+
+// declared below their first use
+int later = 10;
+let below = 77;

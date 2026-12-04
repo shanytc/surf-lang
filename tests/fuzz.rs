@@ -7,7 +7,8 @@
 //! A program has:
 //! - leaf helpers: loops, locals and early `return`s, or bounded recursion
 //! - mid helpers that may call the leaf helpers (call depth is capped so programs stay fast)
-//! - `main` with int variables, an optional heap array (`arr[i]` and `*(arr + i)`), nested
+//! - `main` with int variables, an optional array (`arr[i]` and `*(arr + i)`; from `malloc`, or
+//!   a fixed-size one in C's, Rust's or Go's style, its indexes checked while running), nested
 //!   `if`s and loops, assignments, compound assignments, `++`/`--`, array stores and `print`s
 //! - every operator: arithmetic, comparisons (also chained, Python-style: C gets them as `&&`s),
 //!   `&&`/`||` and Python's `and`/`or`/`not`, `& | ^ << >>`, `! ~ -`, `?:`, `true`/`True`
@@ -406,6 +407,8 @@ void bump(Pair *self, int k) {
         }
 
         let array = self.rng.chance(60);
+        // half the time a fixed-size array (its indexes checked while running) instead of `malloc`'s
+        let fixed = array && self.rng.chance(50);
         let opts = Opts { calls: true, division: true, array, pair: self.pair };
         let mut scope = Scope::new(vars, false, opts);
         let mut body = Body::default();
@@ -430,7 +433,7 @@ void bump(Pair *self, int k) {
         }
         let count = 4 + self.rng.below(8);
         self.block(&mut scope, &mut body, 1, 2, count);
-        if array {
+        if array && !fixed {
             body.line(1, "free(arr);", "free(arr);");
         }
 
@@ -439,7 +442,12 @@ void bump(Pair *self, int k) {
         }
         let mut header_sf = String::from(if self.rng.chance(70) { "fn main() {" } else { "void main() {" });
         let mut header_c = String::from("int main(void) {");
-        if array {
+        if fixed {
+            let n = ARRAY_LEN;
+            let arr = self.rng.pick(&[format!("int arr[{n}];"), format!("let arr: [int; {n}];"), format!("var arr [{n}]int;"), format!("let arr = [0; {n}];")]).clone();
+            header_sf.push_str(&format!("\n    {arr}"));
+            header_c.push_str(&format!("\n    int arr[{n}];"));
+        } else if array {
             let alloc = format!("malloc({ARRAY_LEN} * sizeof(int));");
             let arr = *self.rng.pick(&["let arr", "let arr: *int", "int* arr", "int *arr", "auto arr", "arr: *int", "let arr: *_", "let arr: i32*"]);
             header_sf.push_str(&format!("\n    {arr} = {alloc}"));
@@ -586,9 +594,8 @@ void bump(Pair *self, int k) {
                 );
             }
             36..=43 if opts.array => {
-                // the value is computed first and held in EDX while the address is computed,
-                // so the index must not divide or call (known bug: tests/cases/xfail_store_index_call)
-                let index_opts = Opts { calls: false, division: false, array: true, pair: false };
+                // the index may call and divide: the value waits on the stack meanwhile
+                let index_opts = Opts { calls: true, division: true, array: true, pair: false };
                 let index = self.expr(&reads, 2, index_opts).map(|e| format!("({e} & {})", ARRAY_LEN - 1));
                 let value = self.expr(&reads, 3, opts);
                 let s = if self.rng.chance(50) {

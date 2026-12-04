@@ -72,6 +72,8 @@ pub enum MethodTarget<'a> {
     Dynamic { interface: &'a TraitDef, sig: &'a MethodSig },
     /// one of Rust's float methods on a number (`x.sqrt()`)
     Float,
+    /// an array's `.len()`
+    Len,
     /// nothing by that name
     Missing,
 }
@@ -82,9 +84,9 @@ impl Ty {
         matches!(self, Ty::Ptr(_) | Ty::Str)
     }
 
-    /// Structs and trait views: values kept in memory, copied whole.
+    /// Structs, trait views and arrays: values kept in memory, copied whole.
     pub fn is_record(&self) -> bool {
-        matches!(self, Ty::Struct(_) | Ty::View(_))
+        matches!(self, Ty::Struct(_) | Ty::View(_) | Ty::Array(..))
     }
 
     /// The struct or view that `.field` and `.method()` reach: the value's own, or the one it
@@ -97,12 +99,22 @@ impl Ty {
         }
     }
 
+    /// The elements' type and how many there are, for an array (or a pointer to one).
+    pub fn array(&self) -> Option<(Ty, usize)> {
+        match self.record()? {
+            Ty::Array(e, n) => Some((*e, n)),
+            _ => None,
+        }
+    }
+
     /// What a value of this type points to: a string's bytes, or an int if unknown or not a
     /// pointer.
     pub fn pointee(&self) -> Ty {
         match self {
             Ty::Ptr(t) => (**t).clone(),
             Ty::Str => Ty::U8,
+            // an array's first element (C's `*a`)
+            Ty::Array(e, _) => (**e).clone(),
             _ => Ty::Int,
         }
     }
@@ -225,7 +237,7 @@ impl Ty {
 
     /// The least type that is both: pointers win over numbers, and nested pointers merge. Two
     /// different kinds of number make an int (a float wins).
-    fn join(&self, other: &Ty) -> Ty {
+    pub(crate) fn join(&self, other: &Ty) -> Ty {
         match (self, other) {
             (Ty::Unknown, t) | (t, Ty::Unknown) => t.clone(),
             (a, b) if a == b => a.clone(),
@@ -289,6 +301,12 @@ impl Types {
                 }
                 t.declare_locals(body);
             }
+            // global variables
+            if let IRNode::VarDecl(locals) = n {
+                for local in locals {
+                    t.declare(&local.name, &local.ty);
+                }
+            }
         }
 
         let autos: Vec<(String, Expr)> = t.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
@@ -299,10 +317,14 @@ impl Types {
                 t.set(var, ty);
             }
             for n in nodes {
-                if let IRNode::Function { name, body, .. } = n {
-                    for stmt in body {
-                        t.stmt(name, stmt);
+                match n {
+                    IRNode::Function { name, body, .. } => {
+                        for stmt in body {
+                            t.stmt(name, stmt);
+                        }
                     }
+                    IRNode::VarDecl(_) => t.stmt("", n),
+                    _ => {}
                 }
             }
             if !t.changed {
@@ -381,6 +403,7 @@ impl Types {
                 Some((interface, sig)) => MethodTarget::Dynamic { interface, sig },
                 None => MethodTarget::Missing,
             },
+            Some(Ty::Array(..)) if method == "len" => MethodTarget::Len,
             _ if receiver.is_number() && super::runtime::rust_method(method).is_some() => MethodTarget::Float,
             _ => MethodTarget::Missing,
         }
@@ -389,6 +412,8 @@ impl Types {
     /// The type of field `field` of what `base` is (or points to), if it has one.
     pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
         match self.of(base).record()? {
+            // JavaScript's `a.length`
+            Ty::Array(..) if field == "length" => Some(Ty::Int),
             Ty::Struct(name) | Ty::View(name) => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
             _ => None,
         }
@@ -449,6 +474,8 @@ impl Types {
                     return newtype; // `m * 2` is still `Meters`
                 }
                 match op {
+                    // an array is a pointer to its first element here (C): `a + 1`, `a[i]`
+                    Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
                     // the distance between two pointers, in elements
                     Token::Minus if l.is_ptr() && r.is_ptr() => Ty::Int,
                     Token::Plus | Token::Minus if l.is_ptr() => l,
@@ -489,11 +516,20 @@ impl Types {
                     MethodTarget::Struct { method, .. } => self.returns(&method.function),
                     MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => Ty::from_declared(&sig.returns),
                     MethodTarget::Float => self.of(&super::runtime::float_method((**receiver).clone(), method, args.clone())),
+                    MethodTarget::Len => Ty::Int,
                     MethodTarget::Missing => Ty::Unknown,
                 }
             }
             Expr::StructLit { name: Some(name), .. } => Ty::Struct(name.clone()),
             Expr::StructLit { name: None, .. } => Ty::Unknown,
+            Expr::Bounds { index, .. } => self.of(index),
+            Expr::ArrayLit { elems, len, elem, .. } => {
+                let ty = match elem {
+                    Some(t) => Ty::from_declared(t),
+                    None => elems.iter().map(|e| self.of(e)).fold(Ty::Unknown, |all, t| all.join(&t)),
+                };
+                Ty::Array(Box::new(ty), *len)
+            }
         }
     }
 
@@ -592,6 +628,12 @@ impl Types {
                     self.expr(value);
                 }
             }
+            Expr::ArrayLit { elems, .. } => {
+                for e in elems {
+                    self.expr(e);
+                }
+            }
+            Expr::Bounds { index, .. } => self.expr(index),
             _ => {}
         }
     }
@@ -633,7 +675,7 @@ impl Types {
                     other => self.points_to(other, t),
                 }
             }
-            IRNode::Print { args } => {
+            IRNode::Print { args, .. } => {
                 for a in args {
                     if let PrintArg::Expr(e) = a {
                         self.expr(e);

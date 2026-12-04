@@ -110,6 +110,38 @@ impl VarKind {
     }
 }
 
+/// A global variable of the program: its IR name, its symbol, how it's printed, and its bytes.
+#[derive(Debug, Clone)]
+pub struct Global {
+    pub name: String,
+    pub symbol: String,
+    pub kind: VarKind,
+    pub bytes: i64,
+}
+
+/// The program's global variables (`IRNode::VarDecl`s outside functions), for `dialect`: each
+/// takes 8 bytes (an int, a pointer or a `float`), or its area's.
+pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {
+    let pointer = dialect.target.pointer_size();
+    nodes
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::VarDecl(locals) => Some(locals),
+            _ => None,
+        })
+        .flatten()
+        .map(|local| Global {
+            name: local.name.clone(),
+            symbol: dialect.function_symbol(&local.name),
+            kind: VarKind::of(&local.ty, local.init.as_ref()),
+            bytes: match &local.ty {
+                Type::Array(..) => type_size(&local.ty, pointer).max(8),
+                _ => 8,
+            },
+        })
+        .collect()
+}
+
 /// Every local declared anywhere in a function body, in declaration order, with the bytes of
 /// stack it takes if it's an area (a struct's bytes, see `frontend::lower`) rather than a value.
 pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind, Option<i64>)> {
@@ -249,7 +281,7 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
 
     match stmt {
         IRNode::Assign { value, .. } | IRNode::Return(Some(value)) => walk_expr(value, defined, target, libs, extrns),
-        IRNode::Print { args } => {
+        IRNode::Print { args, .. } => {
             add("printf", libs, extrns);
             for p in args {
                 if let PrintArg::Expr(e) = p {
@@ -451,7 +483,7 @@ impl Shown {
 /// How a `print` shows each of its values (of types `types`), and the printf format that does it:
 /// the template's placeholders (see `frontend::format`) filled in, or, without placeholders, its
 /// text followed by the values. The line is ended unless it already ends with `\n`.
-pub fn print_plan(template: Option<&str>, types: &[Ty]) -> (Vec<Shown>, String) {
+pub fn print_plan(template: Option<&str>, types: &[Ty], newline: bool) -> (Vec<Shown>, String) {
     let pieces = template.map(format::parse).unwrap_or_default();
     let holes = pieces.iter().any(|p| matches!(p, Piece::Hole(_)));
     let mut shown = Vec::new();
@@ -483,7 +515,7 @@ pub fn print_plan(template: Option<&str>, types: &[Ty]) -> (Vec<Shown>, String) 
         printf.push_str(&how.conversion(""));
     }
     // (the format is still source text: `\n` is a backslash and an n)
-    if !printf.ends_with(r"\n") {
+    if newline && !printf.ends_with(r"\n") {
         printf.push_str(r"\n");
     }
     (shown, printf)
@@ -601,11 +633,15 @@ pub fn utf8_encode(value: &str, value8: &str, buf: &str, tmp: &str, tmp8: &str, 
 /// The data section holding every literal (`lit<i> db ...,0`) and the 4-byte `globals` (0 at
 /// first); empty if there are none (FASM would otherwise write an empty PE section, which
 /// Windows rejects).
-pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String]) -> String {
-    if literals.is_empty() && globals.is_empty() {
+pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], variables: &[Global]) -> String {
+    if literals.is_empty() && globals.is_empty() && variables.is_empty() {
         return String::new();
     }
     let mut s = dialect.data_section().to_string();
+    // the program's global variables, zeroed (the program sets them where it starts)
+    for v in variables {
+        s.push_str(&dialect.zeroed(&v.symbol, v.bytes));
+    }
     for global in globals {
         s.push_str(&format!("{global} dd 0\n"));
     }

@@ -191,6 +191,7 @@ impl Parser {
             }
             i += 1;
         }
+        self.prescan_globals(&tokens);
         // aliases' types, which can name structs, traits and other aliases
         // (a name declared twice is reported where it's declared again; the first one counts)
         let mut raw: HashMap<String, Vec<Token>> = HashMap::new();
@@ -204,6 +205,86 @@ impl Parser {
                 self.aliases.insert(name, ty);
             }
         }
+    }
+
+    /// The names of global variables declared anywhere: after `let`, `const`, `static`, ... at the
+    /// top level, or after a type there (`int count = 0;`).
+    fn prescan_globals(&mut self, tokens: &[Token]) {
+        let (mut braces, mut parens) = (0usize, 0usize);
+        // the first word of the current top-level item
+        let mut first: Option<String> = None;
+        let mut i = 0;
+        while i < tokens.len() {
+            let at_top = braces == 0 && parens == 0;
+            match &tokens[i] {
+                Token::LBrace => braces += 1,
+                Token::RBrace => {
+                    braces = braces.saturating_sub(1);
+                    if braces == 0 {
+                        first = None;
+                    }
+                }
+                Token::LParen => parens += 1,
+                Token::RParen => parens = parens.saturating_sub(1),
+                Token::SemiColon if at_top => first = None,
+                Token::Identifier(w) if at_top => {
+                    let starts = first.is_none();
+                    if starts {
+                        first = Some(w.clone());
+                    }
+                    let typed = !matches!(first.as_deref(), Some("typedef" | "type" | "using" | "fn" | "struct" | "class" | "trait" | "interface" | "impl"));
+                    if starts && DECLARATION_KEYWORDS.contains(&w.as_str()) {
+                        // `let`, `static mut`, `const`, ...: the name after them
+                        let mut j = i;
+                        while matches!(tokens.get(j), Some(Token::Identifier(k)) if DECLARATION_KEYWORDS.contains(&k.as_str())) {
+                            j += 1;
+                        }
+                        if let Some(Token::Identifier(name)) = tokens.get(j)
+                            && !matches!(tokens.get(j + 1), Some(Token::LBrace | Token::LParen))
+                        {
+                            self.global_names.insert(name.clone());
+                        }
+                    } else if typed && (type_named(w).is_some() || self.struct_names.contains(w) || self.aliases.contains_key(w)) {
+                        // `int count = 0;`, `Point *origin;`
+                        let mut j = i + 1;
+                        while tokens.get(j) == Some(&Token::Star) {
+                            j += 1;
+                        }
+                        if let Some(Token::Identifier(name)) = tokens.get(j)
+                            && matches!(tokens.get(j + 1), Some(Token::Assign | Token::SemiColon | Token::Comma | Token::LBracket))
+                        {
+                            self.global_names.insert(name.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    /// A global variable, declared at the top level the way a local is (`int count = 0;`,
+    /// `let count = 0;`, `const MAX = 10;`, Rust's `static mut COUNT: int = 0;`). Its value is
+    /// set where the program starts, top to bottom (see `GLOBALS_FUNCTION`).
+    pub(super) fn parse_global(&mut self) -> PResult<Vec<IRNode>> {
+        self.at_top_level = true;
+        self.current_func = None;
+        let parsed = self.parse_declaration();
+        self.at_top_level = false;
+        let mut nodes = parsed?.into_iter();
+        let Some(IRNode::VarDecl(locals)) = nodes.next() else { return Ok(Vec::new()) };
+        let mut computed: Vec<IRNode> = nodes.collect();
+        for local in &locals {
+            match &local.init {
+                Some(value) => self.global_inits.push(IRNode::Assign { name: local.name.clone(), value: Expr::Literal(value.clone()) }),
+                None => {
+                    if let Some(i) = computed.iter().position(|n| matches!(n, IRNode::Assign { name, .. } if *name == local.name)) {
+                        self.global_inits.push(computed.remove(i));
+                    }
+                }
+            }
+        }
+        Ok(vec![IRNode::VarDecl(locals)])
     }
 
     /// The type alias `name` stands for (its type's tokens in `raw`), or `None` if it can't be
@@ -688,6 +769,16 @@ impl Parser {
                     return self.method(owner, body, implementing, name, span, true, is_static, Some((ty, ty_span)), members);
                 }
                 first = false;
+                // C's `int cells[9];`
+                let (ty, ty_span) = if self.cur_token == Token::LBracket {
+                    let ty = self.c_array(ty)?;
+                    if matches!(&ty, Type::Array(_, 0)) {
+                        return Err(Diagnostic::error("a field's array needs a size").label(Span::new(ty_span.start, self.prev_end), "`[]` here"));
+                    }
+                    (ty, Span::new(ty_span.start, self.prev_end))
+                } else {
+                    (ty, ty_span)
+                };
                 self.field(owner, body, name, span, ty, ty_span, members)?;
                 if self.cur_token == Token::Comma {
                     self.advance();
@@ -1204,5 +1295,84 @@ impl Parser {
         let call = Span::new(span.start, self.prev_end);
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
         Ok(Expr::Method { receiver: Box::new(base), method: name, args: args.into_iter().map(|(a, _)| a).collect() })
+    }
+}
+
+impl Parser {
+    /// Whether Go's `[3]int{...}` starts here: `[`, a size, `]`, a type.
+    fn at_go_array(&mut self) -> bool {
+        let size = matches!(self.peek(), Token::NumberLiteral(_)) || matches!(self.peek().clone(), Token::Identifier(w) if self.lookup(&w).is_some());
+        if !size || *self.peek_nth(1) != Token::RBracket {
+            return false;
+        }
+        match self.peek_nth(2).clone() {
+            Token::LBracket | Token::Star => true,
+            Token::Identifier(w) => self.type_named(&w).is_some(),
+            _ => false,
+        }
+    }
+
+    /// An array literal; the current token is `[`: `[1, 2, 3]` (Python, Rust, JS), `[0; 10]`
+    /// (Rust), or `[3]int{1, 2, 3}` (Go, where values left out are 0).
+    pub(super) fn array_literal(&mut self) -> PResult<Expr> {
+        let start = self.cur_span.start;
+        if self.at_go_array() {
+            let (ty, ty_span) = self.array_type()?;
+            let Type::Array(elem, len) = ty else { unreachable!("array_type makes arrays") };
+            if self.cur_token != Token::LBrace {
+                return Err(self.unexpected("`{` and the values").help(format!("for example `[{len}]{}{{1, 2, 3}}`", elem.name())));
+            }
+            let lit = self.brace_literal(None, start)?;
+            let Expr::StructLit { fields, .. } = lit else { unreachable!("brace_literal makes struct literals") };
+            // the braces are the array's values, not a struct: their check is the array's
+            if matches!(self.checks.last(), Some(Check::StructLit { name: None, .. })) {
+                self.checks.pop();
+            }
+            if fields.iter().any(|(name, _)| name.is_some()) {
+                return Err(Diagnostic::error("an array's values have no names").label(ty_span, "an array").help("write the values in order: `{1, 2, 3}`"));
+            }
+            let elems: Vec<Expr> = fields.into_iter().map(|(_, value)| value).collect();
+            let span = Span::new(start, self.prev_end);
+            if elems.len() > len {
+                return Err(Diagnostic::error(format!("`[{len}]{}` holds {len} values, but {} are given", elem.name(), elems.len())).label(span, "too many values"));
+            }
+            self.checks.push(Check::ArrayLit { elems: elems.iter().map(|e| (e.clone(), span)).collect(), elem: Some((*elem).clone()), span });
+            return Ok(Expr::ArrayLit { elems, len, repeat: false, elem: Some(*elem), at: start });
+        }
+        let open = self.cur_span;
+        self.advance(); // `[`
+        if self.cur_token == Token::RBracket {
+            return Err(Diagnostic::error("an array holds at least one value")
+                .label(Span::new(start, self.cur_span.end), "an empty array")
+                .help("arrays have a fixed size: write its values, or `[0; 10]` for ten zeros"));
+        }
+        let mut elems = Vec::new();
+        let at = self.cur_span.start;
+        let first = self.nested(Self::parse_logic)?;
+        elems.push((first, Span::new(at, self.prev_end)));
+        if self.cur_token == Token::SemiColon {
+            // Rust's `[value; count]`
+            self.advance();
+            let len = self.array_size()?;
+            self.expect_closing(Token::RBracket, open, "`]`")?;
+            let span = Span::new(start, self.prev_end);
+            self.checks.push(Check::ArrayLit { elems: elems.clone(), elem: None, span });
+            let value = elems.pop().unwrap().0;
+            return Ok(Expr::ArrayLit { elems: vec![value], len, repeat: true, elem: None, at: start });
+        }
+        while self.cur_token == Token::Comma {
+            self.advance();
+            if self.cur_token == Token::RBracket {
+                break; // a trailing `,`
+            }
+            let at = self.cur_span.start;
+            let value = self.nested(Self::parse_logic)?;
+            elems.push((value, Span::new(at, self.prev_end)));
+        }
+        self.expect_closing(Token::RBracket, open, "`,` or `]`")?;
+        let span = Span::new(start, self.prev_end);
+        self.checks.push(Check::ArrayLit { elems: elems.clone(), elem: None, span });
+        let len = elems.len();
+        Ok(Expr::ArrayLit { elems: elems.into_iter().map(|(e, _)| e).collect(), len, repeat: false, elem: None, at: start })
     }
 }

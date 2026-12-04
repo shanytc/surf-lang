@@ -61,6 +61,22 @@ pub enum Expr {
         call: bool,
         at: usize,
     },
+    /// An array of `len` values: `[1, 2, 3]` (Python, Rust, JS), `[0; 10]` (Rust: `repeat`s
+    /// the one value), `[5]int{1, 2}` (Go: `elem` is written; the values left out are 0). `at`
+    /// is where it starts.
+    ArrayLit {
+        elems: Vec<Expr>,
+        len: usize,
+        repeat: bool,
+        elem: Option<Type>,
+        at: usize,
+    },
+    /// An index (`i` in `a[i]`) and where the `[` is (`prog.sf:5:7`): checked to be in range while
+    /// the program runs when `a` is an array (see `lower`).
+    Bounds {
+        index: Box<Expr>,
+        at: String,
+    },
     /// `cond ? then : otherwise` (C)
     Ternary {
         cond: Box<Expr>,

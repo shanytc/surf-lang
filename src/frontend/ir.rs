@@ -20,7 +20,9 @@ pub enum IRNode {
     /// run time are assigned by the [`IRNode::Assign`]s that follow).
     VarDecl(Vec<Local>),
     Assign { name: String, value: Expr },
-    Print { args: Vec<PrintArg> },
+    /// `print(...)`; the line is ended unless `newline` is false (`lower` prints an array's
+    /// elements one at a time)
+    Print { args: Vec<PrintArg>, newline: bool },
     /// Every loop (`while`, each kind of `for`, `loop`, `do ... while`): while `cond` holds (or
     /// forever), run `body`, then `step`. `continue` jumps to `step`.
     Loop {
