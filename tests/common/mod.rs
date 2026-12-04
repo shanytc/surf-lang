@@ -80,14 +80,24 @@ pub fn configs() -> &'static [Config] {
     })
 }
 
-/// Every configuration of `configs`, at each optimization level the tests check (`-O0` and the
-/// default): an optimized program must do exactly what the unoptimized one does.
+/// The optimization levels the tests check for `target`: `-O0`, the default, and `-O3` where
+/// it's another way of making the code (64-bit targets).
+pub fn levels(target: Target) -> Vec<Opt> {
+    let mut levels = vec![Opt::O0, Opt::default()];
+    if target.is_64_bit() && !levels.contains(&Opt::O3) {
+        levels.push(Opt::O3);
+    }
+    levels
+}
+
+/// Every configuration of `configs`, at each optimization level the tests check (see `levels`):
+/// an optimized program must do exactly what the unoptimized one does.
 pub fn every_level() -> &'static [Config] {
     static ALL: OnceLock<Vec<Config>> = OnceLock::new();
     ALL.get_or_init(|| {
         configs()
             .iter()
-            .flat_map(|c| [Opt::O0, Opt::default()].into_iter().map(move |opt| Config { opt, ..*c }))
+            .flat_map(|c| levels(c.target).into_iter().map(move |opt| Config { opt, ..*c }))
             .collect()
     })
 }

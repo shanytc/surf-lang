@@ -25,10 +25,15 @@ that can run on the machine:
 | Linux | `linux-x86` and `linux-x64`, each with `nasm` and `fasm` |
 | macOS | `macos-x64` with `nasm` |
 
-Each is built twice, unoptimized (`-O0`) and at the default level (`-O2`; see
-[Optimizing](../README.md#optimizing)), so the optimizer can't change what a program does: the
-cases, the fuzzer's programs, the README's examples and Snake all run at both levels, and every
-case and Snake also assemble at both levels for the targets the machine can't run.
+Each is built at every level that makes its code another way: unoptimized (`-O0`), at the
+default level (`-O2`) and, on 64-bit targets, at `-O3` (see
+[Optimizing](../README.md#optimizing)), so optimizing can't change what a program does: the
+cases, the fuzzer's programs, the README's examples and Snake all run at each level, and so do
+the programs that must stop with an error (an index out of range, a division by zero); every
+case and Snake also assemble at each level for the targets the machine can't run. What can't be
+run is checked as far as it can be without running it: in every 64-bit target's code, each
+function gives the stack back as it found it and keeps it aligned where it calls
+(`tests/cases.rs`).
 
 Configurations whose tools aren't installed are skipped with a note (`note: skipping ...`); set
 `SULFUR_REQUIRE_ALL=1` to make that a failure instead, as CI does. `tests/cli.rs` also tries every

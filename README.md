@@ -47,7 +47,7 @@ What works today:
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
 - [Snake](#snake-a-game-in-surf), a game in Surf you can play
-- [Optimizing](#optimizing), on by default, as C compilers do with `-O`: constants worked out while compiling, code that never runs left out, the most used variables in registers
+- [Optimizing](#optimizing), on by default, as C compilers do with `-O`: constants worked out while compiling, code that never runs left out, the most used variables in registers; and `-O3` makes 64-bit code the way optimizing C compilers do, smaller than gcc's `-O2` on the same program
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
 - Functions, recursion and stack-allocated locals
 - [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
@@ -1593,14 +1593,15 @@ be compared; its demo is checked against `snake.c`'s too.
 
 ## Optimizing
 Like a C compiler, Sulfur optimizes unless told not to, and every level gives the same results:
-the tests build every program both at `-O0` and at the default `-O2`, on every target, assembler
-and linker, and compare what each prints with C.
+the tests build every program at `-O0`, at the default `-O2` and, for 64-bit targets, at `-O3`,
+on every target, assembler and linker, and compare what each prints with C.
 
 | Level | What it does |
 |---|---|
 | `-O0` | nothing: each operation becomes the same few instructions every time and every variable lives in memory, the easiest assembly to follow |
 | `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers (on 64-bit Windows a function's frame keeps the 32 bytes each call needs, rather than every call making room for them), and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
 | `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; a struct a function returns is written straight into the variable it's for; an index held in a register addresses its element directly (`[rsi+rbx*4]`); a function that calls nothing keeps its variables in the registers its arguments arrive in and has no frame; and each other function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
+| `-O3` | on 64-bit targets, makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; and an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10). A function with floats in it is made as at `-O2`, and so is everything on 32-bit targets |
 
 A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
 `-O2` (9), on 64-bit Windows:
@@ -1616,8 +1617,28 @@ fn sum(n: int) -> int {          label_3:
                                      add ebx, 1
                                      jmp label_3
 ```
+And a function that calls itself, at `-O2` (26 instructions) and at `-O3` (13):
+```text
+fn fact(n: int) -> int {         sf_fact:
+    if n <= 1 {                      push rbx            ; kept for the caller
+        return 1;                    sub rsp, 32
+    }                                mov ebx, ecx        ; n
+    return n * fact(n - 1);          cmp ebx, 1
+}                                    jg label_0
+                                     mov eax, 1
+                                     jmp label_1
+                                 label_0:
+                                     lea ecx, [rbx-1]    ; n - 1, straight into the argument
+                                     call sf_fact
+                                     imul eax, ebx
+                                 label_1:
+                                     add rsp, 32
+                                     pop rbx
+                                     ret
+```
 ```console
 > sulfur-lang prog.sf --emit asm -O0      # the plain translation, to compare
+> sulfur-lang prog.sf -O3                 # the smallest and fastest 64-bit code
 > sulfur-lang prog.sf --no-checks         # as C: indexes and divisors aren't checked
 ```
 A program checks every index of an array against its length and every divisor against zero while
@@ -1626,21 +1647,30 @@ does: the code is smaller and faster, and a mistake goes unnoticed.
 
 Snake's executables at each level (bytes):
 
-| Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` |
-|---|---|---|---|---|
-| `windows-x64` | `masm` | 19,456 | 8,192 | 7,168 |
-| `windows-x64` | `nasm` | 18,944 | 8,192 | 7,168 |
-| `windows-x64` | `fasm` | 18,432 | 7,168 | 6,144 |
-| `windows-x86` | `masm` | 14,336 | 8,192 | 7,168 |
-| `windows-x86` | `nasm` | 14,336 | 8,192 | 7,168 |
-| `windows-x86` | `fasm` | 13,824 | 7,680 | 6,656 |
+| Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` | `-O3` | `-O3 --no-checks` |
+|---|---|---|---|---|---|---|
+| `windows-x64` | `masm` | 19,456 | 8,192 | 7,168 | 5,632 | 5,120 |
+| `windows-x64` | `nasm` | 18,944 | 8,192 | 7,168 | 5,632 | 5,120 |
+| `windows-x64` | `fasm` | 18,432 | 7,168 | 6,144 | 4,608 | 4,096 |
+| `windows-x86` | `masm` | 14,336 | 8,192 | 6,656 | as `-O2` | as `-O2` |
+| `windows-x86` | `nasm` | 14,336 | 8,192 | 6,656 | as `-O2` | as `-O2` |
+| `windows-x86` | `fasm` | 13,824 | 7,680 | 6,144 | as `-O2` | as `-O2` |
 
 [`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
-compilers on one program (64-bit Windows): its executable is 6,144 bytes at `-O2` (5,120 with
+compilers on one program (64-bit Windows): its executable is 4,608 bytes at `-O3` (3,584 with
 `--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
-(MinGW), most of it C's start-up code. The game's code is 3,899 bytes from Surf at `-O2`
-(3,157 with `--no-checks`), and 4,160 from gcc at `-O0`, 2,208 at `-O2`.
+(MinGW), most of it C's start-up code. The game's code alone:
+
+| | bytes |
+|---|---|
+| gcc `-O0` | 4,160 |
+| Surf `-O2` | 3,899 |
+| Surf `-O2 --no-checks` | 3,157 |
+| Surf `-O3` (every index and divisor checked) | 2,621 |
+| gcc `-O2` | 2,208 |
+| Surf `-O3 --no-checks` (what C does) | 2,041 |
+| gcc `-Os` | 1,648 |
 
 And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested
-loops) takes 1.07 s at `-O0` and 0.40 s at `-O2` on 64-bit Windows; gcc's takes 0.55 s at `-O0`
-and 0.30 s at `-O2`.
+loops) takes 1.08 s at `-O0`, 0.47 s at `-O2` and 0.40 s at `-O3` on 64-bit Windows; gcc's takes
+0.59 s at `-O0` and 0.36 s at `-O2`.

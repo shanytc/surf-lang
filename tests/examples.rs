@@ -66,7 +66,7 @@ fn snake_assembles_for_the_targets_this_machine_cannot_run() {
             if let Ok(tool) = toolchain::find_assembler(backend, target) {
                 for (number, program) in PROGRAMS.iter().enumerate() {
                     for defines in [Vec::new(), demo()] {
-                        for opt in [Opt::O0, Opt::default()] {
+                        for opt in common::levels(target) {
                             builds.push((target, backend, tool.clone(), defines.clone(), opt, number, snake_dir().join(program)));
                         }
                     }

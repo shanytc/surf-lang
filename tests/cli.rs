@@ -196,8 +196,8 @@ fn objects_for_every_target_assemble() {
 #[test]
 fn run_returns_the_programs_exit_code() {
     let dir = workspace("exit-code", "fn main() -> int {\n    print(\"bye\\n\");\n    return 7;\n}\n");
-    for config in common::configs() {
-        let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "--run"], &dir);
+    for config in common::every_level() {
+        let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
         assert_eq!((r.code, r.stdout.as_str()), (7, "bye\n"), "{}: {}", config.label(), r.stderr);
     }
 }
@@ -208,11 +208,13 @@ fn division_by_zero_stops_the_program_with_its_location() {
         ("int", "fn half(a, b) -> int {\n    return a div b;\n}\n\nfn main() {\n    print(\"before\");\n    print(half(1, 0));\n}\n", "prog.sf:2:14"),
         ("float", "fn main() {\n    let zero = 0.0;\n    print(\"before\");\n    print(1.5 / zero);\n}\n", "prog.sf:4:15"),
         ("remainder", "fn main() {\n    let n = 0;\n    print(\"before\");\n    print(7 % n);\n}\n", "prog.sf:4:13"),
+        // a divisor that's a loop's counter, from 0
+        ("counted", "fn main() {\n    let total = 0;\n    print(\"before\");\n    for d in 0..3 {\n        total += 10 div d;\n    }\n    print(total);\n}\n", "prog.sf:5:21"),
     ];
     for (name, source, at) in cases {
         let dir = workspace(&format!("division-{name}"), source);
-        for config in common::configs() {
-            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "--run"], &dir);
+        for config in common::every_level() {
+            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
             let label = format!("{name} on {}", config.label());
             assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
             assert!(r.stderr.contains(&format!("error: division by zero at {at}\n")), "{label}: {}", r.stderr);
@@ -244,11 +246,35 @@ fn index_out_of_range_stops_the_program_with_its_location() {
             3,
             "prog.sf:11:19",
         ),
+        // loops that count: an index their bounds keep in range isn't checked when optimizing (see
+        // `x64::lir`), so each way of getting that wrong: one round too many
+        ("counted", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = 0; i <= 3; i++) {\n        total += a[i];\n    }\n    print(total);\n}\n", 3, 3, "prog.sf:6:19"),
+        // the counter changed in the loop's body
+        ("body", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = 0; i < 3; i++) {\n        if (i == 1) i = 7;\n        total += a[i];\n    }\n    print(total);\n}\n", 7, 3, "prog.sf:7:19"),
+        // a loop that counts down, one round too many
+        ("down", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = 2; i >= -1; i--) {\n        total += a[i];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:6:19"),
+        // steps of 3: the last round is past the end
+        ("stride", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = 0; i < 4; i += 3) {\n        total += a[i];\n    }\n    print(total);\n}\n", 3, 3, "prog.sf:6:19"),
+        // an index made of two counters
+        ("product", "fn main() {\n    int g[6];\n    let total = 0;\n    print(\"before\");\n    for y in 0..2 {\n        for x in 0..4 {\n            total += g[y * 3 + x];\n        }\n    }\n    print(total);\n}\n", 6, 6, "prog.sf:7:23"),
+        // a counter that wraps around and is in the loop again, while another goes on
+        ("wrap", "fn main() {\n    let a = [1, 2];\n    let total = 0;\n    print(\"before\");\n    int j = 0;\n    for (int i = 0; i <= 2147483647; i += 1073741824, j++) {\n        total += a[j];\n    }\n    print(total);\n}\n", 2, 2, "prog.sf:7:19"),
+        // a second counter that goes one further than the array
+        ("linked", "fn main() {\n    let a = [1, 2];\n    let total = 0;\n    print(\"before\");\n    int j = 0;\n    for (int i = 0; i < 3; i++, j++) {\n        total += a[j];\n    }\n    print(total);\n}\n", 2, 2, "prog.sf:7:19"),
+        // a counter given a number, then something only known when the program runs, before its
+        // loop; or two numbers, one after the other
+        ("restarted", "int from[2] = {-1, 5};\n\nfn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int i = 0;\n    i = from[0];\n    for (; i < 3; i++) {\n        total += a[i];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:10:19"),
+        ("twice", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int i = 2;\n    int j = 7;\n    i = -1;\n    for (; i < 3; i++) {\n        total += a[i];\n    }\n    print(total + j);\n}\n", -1, 3, "prog.sf:9:19"),
+        // a counter used after its loop, where it's past the loop's bound
+        ("after", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int i = 0;\n    for (i = 0; i < 3; i++) {\n        total += a[i];\n    }\n    total += a[i];\n    print(total);\n}\n", 3, 3, "prog.sf:9:15"),
+        // an index that's the difference of two counters, or the product of two that go below 0
+        ("difference", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for i in 0..3 {\n        for j in 0..3 {\n            total += a[i - j];\n        }\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:7:23"),
+        ("negatives", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for i in 0..3 {\n        for j in 0..3 {\n            total += a[(i - 1) * (j - 1)];\n        }\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:7:23"),
     ];
     for (name, source, index, len, at) in cases {
         let dir = workspace(&format!("index-{name}"), source);
-        for config in common::configs() {
-            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "--run"], &dir);
+        for config in common::every_level() {
+            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
             let label = format!("{name} on {}", config.label());
             assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
             let message = format!("error: index {index} is out of range for an array of {len} at {at}\n");
@@ -261,13 +287,14 @@ fn index_out_of_range_stops_the_program_with_its_location() {
 /// and the code that checks them, with its messages, is gone from the assembly.
 #[test]
 fn no_checks_leaves_out_the_run_time_checks() {
-    let source = "fn main() {\n    let a = [3, 1, 4, 1, 5];\n    let total = 0;\n    for i in 0..5 {\n        total += a[i] div (i + 1);\n    }\n    print(total);\n}\n";
+    // (indexes and divisors read from memory: nothing shows they're fine before the program runs)
+    let source = "fn main() {\n    let a = [3, 1, 4, 1, 5];\n    let order = [4, 3, 2, 1, 0];\n    let total = 0;\n    for i in 0..5 {\n        total += a[order[i]] div (order[i] + 1);\n    }\n    print(total);\n}\n";
     let dir = workspace("no-checks", source);
     for config in common::configs() {
         let label = config.label();
         let base = ["prog.sf", "-t", config.target.name(), "-b", config.backend.name()];
         for (checks, extra) in [(true, &[][..]), (false, &["--no-checks"][..])] {
-            for level in ["-O0", "-O2"] {
+            for level in common::levels(config.target).iter().map(|opt| opt.name()) {
                 let run: Vec<&str> = base.iter().chain(extra).chain(&[level, "--run"]).copied().collect();
                 let r = sulfur(&run, &dir);
                 assert_eq!((r.code, r.stdout.as_str()), (0, "5\n"), "{label} {level} checks={checks}: {}", r.stderr);

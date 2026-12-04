@@ -1,0 +1,97 @@
+// Loops that count, indexing arrays every way their bounds keep in range: optimized, these
+// indexes aren't checked (see `x64::lir`), and must reach the same elements all the same.
+int table[40];
+
+fn fill(int *p, int n) {
+    for i in 0..n {
+        p[i] = i * 3 + 1;
+    }
+}
+
+fn main() {
+    fill(&table[0], 40);
+    let total = 0;
+    // up, by one, from 0 and from elsewhere
+    for i in 0..40 {
+        total += table[i];
+    }
+    for (int i = 5; i < 40; i++) {
+        total += table[i] * 2;
+    }
+    for (int i = 0; i <= 39; i++) {
+        total -= table[i] % 7;
+    }
+    print(total);
+    // down, and by other steps
+    let down = 0;
+    for (int i = 39; i >= 0; i--) {
+        down = down * 3 + table[i];
+    }
+    for (int i = 39; i > 2; i -= 4) {
+        down += table[i] - table[i - 3];
+    }
+    for (int i = 1; i < 38; i += 5) {
+        down ^= table[i + 2] + table[i - 1];
+    }
+    print(down);
+    // two counters at once, and one made of two loops' counters
+    int grid[24];
+    for y in 0..4 {
+        for x in 0..6 {
+            grid[y * 6 + x] = y * 10 + x;
+        }
+    }
+    let mixed = 0;
+    int j = 23;
+    for (int i = 0; i < 24; i++, j--) {
+        mixed += grid[i] * grid[j];
+    }
+    for y in 0..4 {
+        for x in 1..6 {
+            mixed += grid[y * 6 + x] - grid[y * 6 + x - 1];
+        }
+    }
+    print(mixed);
+    // a loop left early, a counter read after its loop, and bytes
+    u8 text[16];
+    for i in 0..15 {
+        text[i] = 'a' + i;
+    }
+    text[15] = 0;
+    let seen = 0;
+    int at = 0;
+    for (at = 0; at < 15; at++) {
+        if (text[at] == 'k') break;
+        seen += text[at];
+    }
+    print(seen, " ", at, " ", &text[0]);
+    // a loop in a loop whose bound is the outer counter
+    let triangle = 0;
+    for (int i = 0; i < 8; i++) {
+        for (int k = 0; k < 8; k++) {
+            if (k <= i) triangle += table[i * 4 + k];
+        }
+    }
+    print(triangle);
+    // divisors that a loop's bounds keep from 0, or from -1, or from neither
+    int smallest = -2147483647 - 1;
+    let divided = 0;
+    for (int d = 1; d < 9; d += 3) {
+        divided = divided * 5 + 1000 div d + 1000 % d;
+    }
+    for (int d = -7; d <= -1; d += 3) {
+        divided = divided * 5 + 1000 div d + smallest div d + smallest % d;
+    }
+    for (int d = -1; d < 4; d += 2) {
+        divided = divided * 5 + smallest div d + 77 % d;
+    }
+    print(divided);
+    // indexes made of counters that go below 0
+    let signs = 0;
+    for i in 0..4 {
+        for k in 0..3 {
+            signs = signs * 2 + grid[(i - 1) * (k - 1) + 2] + grid[i - k + 2] - grid[(1 - i) * 2 + 4];
+        }
+    }
+    print(signs);
+}

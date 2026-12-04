@@ -38,8 +38,9 @@ build options:
       --linker-path <path>  use this linker executable instead of looking for one
   -D NAME[=value]           define NAME (as 1, or as value) for the program's `#ifdef`s and
                             macros; also -DNAME
-  -O0, -O1, -O2             how much to optimize (default: -O2; -O0 keeps the code as
-                            generated, easiest to read); -O alone is -O2
+  -O0, -O1, -O2, -O3        how much to optimize (default: -O2; -O0 keeps the code as
+                            generated, easiest to read; -O3 gives the smallest and
+                            fastest 64-bit code); -O alone is -O2
       --no-checks           don't check indexes and divisors while the program runs (as C
                             doesn't): smaller and faster, but a mistake goes unnoticed
 
@@ -88,7 +89,7 @@ struct Options {
     linker_path: Option<PathBuf>,
     /// `-D NAME=value`: names the program's `#ifdef`s and macros see
     defines: Vec<(String, String)>,
-    /// `-O0`, `-O1`, `-O2`: how much to optimize
+    /// `-O0`, `-O1`, `-O2`, `-O3`: how much to optimize
     opt: Opt,
     /// `--no-checks` turns this off: indexes and divisors aren't checked while the program runs
     checks: bool,
@@ -203,7 +204,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "-D" => options.defines.push(define(&value(&arg)?)?),
             flag if flag.starts_with("-D") => options.defines.push(define(&flag[2..])?),
             flag if flag.starts_with("-O") => {
-                options.opt = Opt::parse(&flag[2..]).ok_or_else(|| format!("unknown optimization level `{flag}` (expected -O0, -O1 or -O2)"))?;
+                options.opt = Opt::parse(&flag[2..]).ok_or_else(|| format!("unknown optimization level `{flag}` (expected -O0, -O1, -O2 or -O3)"))?;
             }
             "--setup" => {
                 // the target is optional: take the next argument only if it names one
@@ -449,6 +450,7 @@ mod tests {
         assert_eq!(build_options(&["-O0", "x.sf"]).opt, Opt::O0);
         assert_eq!(build_options(&["-O1", "x.sf"]).opt, Opt::O1);
         assert_eq!(build_options(&["-O", "x.sf"]).opt, Opt::O2);
+        assert_eq!(build_options(&["-O3", "x.sf"]).opt, Opt::O3);
         assert!(parse(&["-O9", "x.sf"]).is_err());
     }
 

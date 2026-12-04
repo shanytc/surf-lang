@@ -15,6 +15,10 @@
 //! Temporaries use rax, r11, rcx, rdx and xmm0-2. At `-O2` a function's most used int and pointer
 //! variables live in callee-saved registers instead of their slots (see `Frame::registers`); it
 //! keeps their caller's values in its frame while it runs.
+//!
+//! At `-O3` a function without floats is made another way altogether, the way optimizing C
+//! compilers do it (see `lir`): every value gets a register for as long as it's needed, ints are
+//! 32-bit values, and there's no frame pointer. The two kinds of functions call each other.
 
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
@@ -25,7 +29,9 @@ use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+mod lir;
 
 const SYSV_ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
@@ -300,15 +306,20 @@ impl Frame {
 /// Generate a complete 64-bit assembly file in `dialect`; returns (source, libraries to link).
 /// `types` are the program's as written, worked out before it was optimized (optimizing changes
 /// no type, even when it leaves out the statement that gave a variable its type).
-pub fn generate(
-    nodes:     &[IRNode],
-    functions: &Functions,
+pub fn generate<'a>(
+    nodes:     &'a [IRNode],
+    functions: &'a Functions,
     dialect:   Dialect,
     opt:       Opt,
-    types:     &Types,
+    types:     &'a Types,
 ) -> (String, Vec<String>) {
     let mut cg = CodeGen {
         opt,
+        lir: HashSet::new(),
+        results_read: HashSet::new(),
+        inline: HashMap::new(),
+        called: BTreeSet::new(),
+        inlined: BTreeSet::new(),
         shadow: false,
         shadow_used: false,
         frameless: false,
@@ -333,30 +344,58 @@ pub fn generate(
         globals: common::globals(nodes, dialect),
     };
 
+    if opt >= Opt::O3 {
+        cg.results_read = lir::results_read(&cg, nodes);
+        cg.lir = nodes
+            .iter()
+            .filter_map(|n| match n {
+                IRNode::Function { name, params, return_type, body } if lir::supported(&cg, name, params, return_type, body) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        cg.inline = lir::inlined(&cg, nodes);
+    }
+
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
-    for n in nodes {
-        if let IRNode::Function { name, params, return_type, body } = n
-            && !runtime::is_runtime(name)
-        {
-            cg.function(name, params, return_type, body);
-            emitted.push(n);
-        }
-    }
+    // (`-O3`: from `main`, only the functions the code made so far calls; one whose calls were all
+    // replaced by its code isn't made)
+    let on_demand = opt >= Opt::O3 && functions.contains_key("main");
+    cg.called.insert("main".to_string());
     let mut done = BTreeSet::new();
-    while let Some(wanted) = cg.runtime.iter().find(|f| !done.contains(*f)).cloned() {
-        done.insert(wanted.clone());
-        let node = common::function_named(nodes, &wanted);
-        if let IRNode::Function { name, params, return_type, body } = node {
-            cg.function(name, params, return_type, body);
+    loop {
+        let before = emitted.len();
+        for n in nodes {
+            if let IRNode::Function { name, params, return_type, body } = n
+                && !runtime::is_runtime(name)
+                && (!on_demand || cg.called.contains(name))
+                && done.insert(name.clone())
+            {
+                cg.function(name, params, return_type, body);
+                emitted.push(n);
+            }
         }
-        emitted.push(node);
+        while let Some(wanted) = cg.runtime.iter().find(|f| !done.contains(*f)).cloned() {
+            done.insert(wanted.clone());
+            let node = common::function_named(nodes, &wanted);
+            if let IRNode::Function { name, params, return_type, body } = node {
+                cg.function(name, params, return_type, body);
+            }
+            emitted.push(node);
+        }
+        // (a runtime function may call one of the program's: a global's first value, say)
+        if emitted.len() == before {
+            break;
+        }
     }
     let console = common::main_sets_utf8(dialect.target) && functions.contains_key("main");
     if console {
         cg.restore_console();
     }
 
+    // (the C functions called by code put in place of a call are called too)
+    let in_place: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if cg.inlined.contains(name)) && !emitted.iter().any(|e| std::ptr::eq(*e, *n))).collect();
+    emitted.extend(in_place);
     let (mut externs, mut libraries) = common::externs_and_libraries(&emitted, functions, dialect);
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
@@ -382,6 +421,16 @@ enum ArgClass {
 struct CodeGen<'a> {
     /// how much to optimize
     opt: Opt,
+    /// the functions made the second way (`-O3`, see `lir`): ints go to them and come back from
+    /// them as 32-bit values, with anything in the upper half of their registers
+    lir: HashSet<String>,
+    /// the functions whose result some call reads (`-O3`, see `lir::results_read`)
+    results_read: HashSet<String>,
+    /// the functions whose code is put in place of their calls (`-O3`, see `lir::inlined`)
+    inline: HashMap<String, &'a IRNode>,
+    /// the program's functions the code made so far calls, and those put in place of a call
+    called: BTreeSet<String>,
+    inlined: BTreeSet<String>,
     /// whether this function's frame can end with a callee's shadow space (`Frame::shadow`)
     shadow: bool,
     /// whether a call has used it (then the frame has it: 32 bytes more)
@@ -653,6 +702,9 @@ impl CodeGen<'_> {
     }
 
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
+        if self.lir.contains(name) {
+            return lir::function(self, name, params, return_type, body);
+        }
         // a function that calls nothing keeps its variables in registers that needn't be saved,
         // and needs no frame if they all fit (`-O2`); should its code turn out to call something
         // after all, it's generated again the usual way
@@ -834,7 +886,7 @@ impl CodeGen<'_> {
             self.emit(&format!("jmp {report}"));
         }
         self.place_label(&report);
-        self.emit(&format!("mov {}, rax", registers[0]));
+        self.emit(&format!("movsxd {}, eax", registers[0]));
         // (anything may be on the stack here: aligned again for the call, which doesn't return)
         self.emit("and rsp, -16");
         if windows {
@@ -2113,6 +2165,8 @@ impl CodeGen<'_> {
         let sulfur = self.functions.contains_key(name);
         if runtime::is_runtime(name) {
             self.runtime.insert(name.to_string());
+        } else if sulfur {
+            self.called.insert(name.to_string());
         }
         let target = if sulfur {
             self.d.function_symbol(name)
@@ -2128,8 +2182,9 @@ impl CodeGen<'_> {
 
         // C functions returning int leave the upper half of rax undefined (`-O1`: unless the result
         // isn't used)
+        // (and so do the functions made the second way: see `lir`)
         let result = self.types.returns(name).resolved();
-        if !sulfur && !result.is_ptr() && !result.is_float() && !(unused && self.opt >= Opt::O1) {
+        if (!sulfur || self.lir.contains(name)) && !result.is_ptr() && !result.is_float() && !(unused && self.opt >= Opt::O1) {
             self.sign_extend();
         }
     }

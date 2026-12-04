@@ -1,0 +1,137 @@
+// Values in memory. When optimizing most, a value read from memory for one instruction is read
+// by that instruction, a value read twice is read once, and a store that's overwritten goes (see
+// `x64::lir`); here is each way that could go wrong: something stored or called in between,
+// bytes among ints, operands in an order that matters.
+int counter = 3;
+int cell[2];
+int steps[4] = {7, 100, 3, 200};
+
+fn bump() {
+    counter += 10;
+}
+
+// (called from two places and long enough to stay a function of its own: the value shifted
+// arrives in the register a shift's count must be in on Windows, and so does `c` elsewhere)
+fn shifts(a: int, n: int, b: int, c: int) -> int {
+    let total = a << n;
+    total += a >> n;
+    total ^= c << n;
+    total += b >> (n + 1);
+    total -= (c >> n) * 3;
+    return total + n;
+}
+
+// (called from three places and long enough to stay a function of its own: what's stored
+// before each call is read by it)
+fn peek(label: int) {
+    let seen = cell[1] * 10 + label;
+    if seen > 1000 {
+        seen = seen - 1000;
+    }
+    if label > 1 && cell[1] > 8 {
+        seen = seen + 100000;
+    }
+    print("peek ", seen, " ", counter);
+}
+
+fn main() {
+    // stored, read by a call, stored again
+    cell[1] = 7;
+    peek(1);
+    cell[1] = 9;
+    peek(2);
+    cell[1] = 120;
+    peek(3);
+    cell[1] = 0;
+    // copies of variables that change afterwards: a swap, a rotation, a value kept from before
+    int left = steps[0];
+    int right = steps[1];
+    for (int round = 0; round < 3; round++) {
+        int kept = left;
+        left = right;
+        right = kept + round;
+    }
+    int one = steps[2];
+    int two = left;
+    int three = right;
+    int was = one;
+    one = two;
+    two = three;
+    three = was;
+    int earlier = one;
+    one = one * 2;
+    print(left, " ", right, " ", one, " ", two, " ", three, " ", earlier);
+    // read on one way to a place and changed on the other: read again there
+    int total_seen = 0;
+    for (int k = 0; k < 4; k++) {
+        int seen = cell[0];
+        if (steps[k] > 50) {
+            cell[0] = seen + steps[k];
+        }
+        total_seen = total_seen * 3 + cell[0] - seen;
+        int far = k;
+        if (steps[k] < 50) {
+            far = far + 10;
+        }
+        total_seen += far;
+    }
+    print(total_seen, " ", cell[0]);
+    cell[0] = 0;
+    // read, then changed, then the value read is used
+    int old = counter;
+    counter = 5;
+    if (old == 3) print("was three");
+    int before = counter;
+    bump();
+    int sum = 1000;
+    sum += before;
+    print(sum, " ", counter);
+    int *p = &steps[0];
+    int first = *p;
+    p = p + 1;
+    if (first < *p) print("rising ", first, " ", *p);
+    // the value in memory on either side of a subtraction and of a comparison
+    int x = steps[1];
+    counter = x - counter;
+    print(counter);
+    counter = counter - x;
+    print(counter);
+    counter -= steps[2];
+    counter += x;
+    print(counter, " ", x < counter, " ", counter < x, " ", x > counter, " ", steps[0] >= steps[2], " ", steps[2] >= steps[0]);
+    // a comparison's result where one of its operands was
+    int flag = steps[2];
+    flag = flag == 3;
+    int big = steps[3];
+    big = big > 150;
+    int same = steps[0];
+    same = same != same;
+    print(flag, " ", big, " ", same);
+    // bytes: stored from an int, read back as bytes, compared with numbers they can't be
+    u8 bytes[4];
+    i8 signed[4];
+    int wide = steps[3] + 4396;
+    bytes[0] = wide;
+    signed[0] = wide;
+    int back = bytes[0];
+    int signed_back = signed[0];
+    print(back, " ", signed_back);
+    bytes[1] = 44;
+    signed[1] = -56;
+    if (bytes[1] == 300) print("a byte isn't 300");
+    if (signed[1] == 200) print("a signed byte isn't 200");
+    if (bytes[0] < 100) print("200 isn't below 100");
+    if (bytes[0] > 100) print("200 is above 100");
+    if (signed[1] < 0 && bytes[1] != 0) print("bytes compared");
+    // a store over part of another
+    int *whole = &cell[0];
+    u8 *part = (u8 *)whole;
+    *whole = 287454020;
+    *part = 85;
+    print(cell[0]);
+    *whole = 1;
+    *whole = 2;
+    print(cell[0]);
+    // shifts by numbers only known when the program runs
+    print(shifts(steps[0], steps[2], steps[1], steps[3]), " ", shifts(-steps[3], 2, steps[0], -9));
+}

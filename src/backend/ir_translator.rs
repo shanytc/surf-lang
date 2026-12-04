@@ -28,6 +28,9 @@ pub enum Opt {
     /// out, and variables kept in registers
     #[default]
     O2,
+    /// `-O3`: also each function's values given registers for the whole function, with no frame
+    /// pointer and ints as 32-bit values (64-bit targets; see `x64::lir`)
+    O3,
 }
 
 impl Opt {
@@ -37,15 +40,17 @@ impl Opt {
             Opt::O0 => "-O0",
             Opt::O1 => "-O1",
             Opt::O2 => "-O2",
+            Opt::O3 => "-O3",
         }
     }
 
-    /// The level of `-O<text>` (`-O` alone is `-O2`; `-O3` and `-Os` are too).
+    /// The level of `-O<text>` (`-O` alone is `-O2`, and so is `-Os`).
     pub fn parse(text: &str) -> Option<Opt> {
         match text {
             "0" => Some(Opt::O0),
             "1" => Some(Opt::O1),
-            "" | "2" | "3" | "s" => Some(Opt::O2),
+            "" | "2" | "s" => Some(Opt::O2),
+            "3" => Some(Opt::O3),
             _ => None,
         }
     }

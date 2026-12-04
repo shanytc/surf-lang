@@ -105,7 +105,7 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
         }
     }
     let builds: Vec<(&String, &(Target, Backend, PathBuf), Opt)> =
-        names.iter().flat_map(|n| tools.iter().flat_map(move |t| [Opt::O0, Opt::default()].map(|opt| (n, t, opt)))).collect();
+        names.iter().flat_map(|n| tools.iter().flat_map(move |t| common::levels(t.0).into_iter().map(move |opt| (n, t, opt)))).collect();
     let failures: Vec<String> = common::parallel_map(&builds, |(name, (target, backend, tool), opt)| {
         let format = toolchain::default_linker(*backend, *target).input_format();
         let (asm, _) = common::compile_sulfur_file(&sulfur_file(&dir, name), &[], *backend, *target, format, *opt)
@@ -162,6 +162,77 @@ fn frame_free_functions_leave_the_stack_pointer_alone() {
     }
     assert!(frame_free > 0, "no frame-free function found: the check checks nothing");
     assert!(failures.is_empty(), "{} functions would crash:\n\n{}\n", failures.len(), failures.join("\n"));
+}
+
+/// The same kind of check for `-O3`, whose functions have no frame pointer: each one pushes the
+/// registers it must give back, makes its frame once (`sub rsp`), and undoes exactly that before
+/// every `ret`; and where it calls something, rsp is a multiple of 16 there (it's 8 short of one
+/// on entry), with the 32 bytes a Windows callee may use. A mistake here crashes the program, and
+/// macOS's code is never run before it's pushed.
+#[test]
+fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
+    let dir = cases_dir();
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
+        let format = toolchain::default_linker(Backend::NASM, target).input_format();
+        for name in case_names(&dir) {
+            let Ok((asm, _)) = common::compile_sulfur_file(&sulfur_file(&dir, &name), &[], Backend::NASM, target, format, Opt::O3) else {
+                continue; // (a case that doesn't compile fails `sulfur_matches_c_reference`)
+            };
+            // each function: the instructions from its name to the next function's
+            let mut functions: Vec<(&str, Vec<&str>)> = Vec::new();
+            for line in asm.lines() {
+                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit")) {
+                    functions.push((label, Vec::new()));
+                } else if let Some((_, code)) = functions.last_mut()
+                    && line.starts_with("    ")
+                {
+                    code.push(line.trim());
+                }
+            }
+            for (label, code) in functions {
+                if code.starts_with(&["push rbp", "mov rbp, rsp"]) {
+                    continue; // (made the first way, with a frame pointer)
+                }
+                checked += 1;
+                // what it pushes, then the frame it makes (`push rax` makes one of 8 bytes)
+                let saved: Vec<&str> = code.iter().map_while(|i| i.strip_prefix("push ").filter(|r| *r != "rax")).collect();
+                let frame: u64 = match code.get(saved.len()) {
+                    Some(&"push rax") => 8,
+                    Some(i) => i.strip_prefix("sub rsp, ").and_then(|n| n.parse().ok()).unwrap_or(0),
+                    None => 0,
+                };
+                let mut undo: Vec<String> = saved.iter().map(|r| format!("pop {r}")).collect();
+                undo.extend(match frame {
+                    0 => None,
+                    8 => Some("pop rcx".to_string()),
+                    n => Some(format!("add rsp, {n}")),
+                });
+                undo.reverse();
+                for (at, _) in code.iter().enumerate().filter(|(_, i)| **i == "ret") {
+                    let mut before: Vec<&str> = code[..at].iter().rev().take_while(|i| i.starts_with("pop ") || i.starts_with("add rsp, ")).copied().collect();
+                    before.reverse();
+                    if before != undo {
+                        failures.push(format!("[{name}] {target}: `{label}` sets up {saved:?} and {frame} bytes but ends with {before:?}"));
+                        break;
+                    }
+                }
+                // (the calls of its error paths, which never come back, align rsp themselves)
+                let calls = code.iter().enumerate().any(|(at, i)| i.starts_with("call ") && !code[at.saturating_sub(2)..at].contains(&"and rsp, -16"));
+                let below = 8 + 8 * saved.len() as u64 + frame;
+                if calls && (below % 16 != 0 || (target.os == sulfur_lang::backend::Os::Windows && frame < 32)) {
+                    failures.push(format!("[{name}] {target}: `{label}` calls with rsp {below} bytes below where it started ({frame} of them its frame)"));
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "only {checked} functions without a frame pointer: the check checks nothing");
+    assert!(failures.is_empty(), "{} functions would crash:
+
+{}
+", failures.len(), failures.join("
+"));
 }
 
 enum Outcome {
