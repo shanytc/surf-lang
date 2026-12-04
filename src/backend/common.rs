@@ -25,6 +25,9 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("WriteFile", "kernel32.lib"),
     ("SetConsoleOutputCP", "kernel32.lib"),
     ("CloseHandle", "kernel32.lib"),
+    ("Sleep", "kernel32.lib"),
+    ("GetConsoleMode", "kernel32.lib"),
+    ("SetConsoleMode", "kernel32.lib"),
 ];
 
 /// The function called `name` among `nodes` (the program and the runtime).
@@ -87,6 +90,18 @@ pub fn set_if(op: &Token) -> &'static str {
     }
 }
 
+/// `jl` etc.: the jump taken when the last `cmp` found `op` true (signed).
+pub fn jump_if(op: &Token) -> &'static str {
+    match op {
+        Token::Less => "jl",
+        Token::LessEqual => "jle",
+        Token::Greater => "jg",
+        Token::GreaterEqual => "jge",
+        Token::EqualEqual => "je",
+        _ => "jne",
+    }
+}
+
 /// `jge` etc.: the jump taken when the last `cmp` found `op` false (signed).
 pub fn jump_unless(op: &Token) -> &'static str {
     match op {
@@ -144,6 +159,116 @@ pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {
 
 /// Every local declared anywhere in a function body, in declaration order, with the bytes of
 /// stack it takes if it's an area (a struct's bytes, see `frontend::lower`) rather than a value.
+/// The variables of a function's `body` worth keeping in registers (`-O2`), most used first: each
+/// use counts once, in a loop 8 times, in a loop in a loop 64 times (up to 4 deep). One whose
+/// address is taken (`&x`) stays in memory, and one used fewer than 3 times isn't worth a register
+/// (saved and restored once each call). Ties go by name, so the choice is the same every time.
+pub fn register_candidates(body: &[IRNode]) -> Vec<String> {
+    let mut uses: HashMap<String, u64> = HashMap::new();
+    let mut pointed: HashSet<String> = HashSet::new();
+    count_uses(body, 1, &mut uses, &mut pointed);
+    let mut list: Vec<(String, u64)> = uses.into_iter().filter(|(name, n)| *n >= 3 && !pointed.contains(name)).collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list.into_iter().map(|(name, _)| name).collect()
+}
+
+fn count_uses(nodes: &[IRNode], weight: u64, uses: &mut HashMap<String, u64>, pointed: &mut HashSet<String>) {
+    let inner = (weight * 8).min(4096);
+    for node in nodes {
+        match node {
+            IRNode::Function { .. } | IRNode::Break(_) | IRNode::Continue(_) => {}
+            IRNode::VarDecl(locals) => {
+                for local in locals {
+                    *uses.entry(local.name.clone()).or_default() += weight;
+                }
+            }
+            IRNode::Assign { name, value } => {
+                *uses.entry(name.clone()).or_default() += weight;
+                count_expr(value, weight, uses, pointed);
+            }
+            IRNode::Print { args, .. } => {
+                for arg in args {
+                    match arg {
+                        PrintArg::Variable(name) => *uses.entry(name.clone()).or_default() += weight,
+                        PrintArg::Expr(e) => count_expr(e, weight, uses, pointed),
+                        PrintArg::Literal(_) => {}
+                    }
+                }
+            }
+            IRNode::Loop { cond, body, step } => {
+                if let Some(cond) = cond {
+                    count_expr(cond, inner, uses, pointed);
+                }
+                count_uses(body, inner, uses, pointed);
+                count_uses(step, inner, uses, pointed);
+            }
+            IRNode::If { cond, then_branch, else_branch } => {
+                count_expr(cond, weight, uses, pointed);
+                count_uses(then_branch, weight, uses, pointed);
+                if let Some(else_branch) = else_branch {
+                    count_uses(else_branch, weight, uses, pointed);
+                }
+            }
+            IRNode::Call { args, .. } => args.iter().for_each(|a| count_expr(a, weight, uses, pointed)),
+            IRNode::Return(value) => {
+                if let Some(value) = value {
+                    count_expr(value, weight, uses, pointed);
+                }
+            }
+            IRNode::Eval(e) => count_expr(e, weight, uses, pointed),
+            IRNode::Store { dst, value } => {
+                count_expr(dst, weight, uses, pointed);
+                count_expr(value, weight, uses, pointed);
+            }
+        }
+    }
+}
+
+fn count_expr(e: &Expr, weight: u64, uses: &mut HashMap<String, u64>, pointed: &mut HashSet<String>) {
+    match e {
+        Expr::Variable(name) => *uses.entry(name.clone()).or_default() += weight,
+        Expr::Unary { op: Token::Ampersand, expr } if matches!(**expr, Expr::Variable(_)) => {
+            if let Expr::Variable(name) = &**expr {
+                pointed.insert(name.clone());
+            }
+        }
+        _ => {
+            for inner in crate::frontend::optimize::children(e) {
+                count_expr(inner, weight, uses, pointed);
+            }
+        }
+    }
+}
+
+/// Callee-saved register `register` (`rbx`, `rsi`, `r12`, ..., or `esi`/`edi` on 32-bit targets)
+/// as `bytes` wide: `rbx` as 4 bytes is `ebx`, as 1 `bl`. `None` if it isn't one, or has no such
+/// part (`esi` has no byte).
+pub fn sized_register(register: &str, bytes: u32) -> Option<String> {
+    let (full, dword, word, byte) = match register {
+        "rbx" => ("rbx", "ebx", "bx", "bl"),
+        "rsi" => ("rsi", "esi", "si", "sil"),
+        "rdi" => ("rdi", "edi", "di", "dil"),
+        "r12" | "r13" | "r14" | "r15" => {
+            return Some(match bytes {
+                8 => register.to_string(),
+                4 => format!("{register}d"),
+                2 => format!("{register}w"),
+                _ => format!("{register}b"),
+            });
+        }
+        "esi" => return [(4, "esi"), (2, "si")].iter().find(|(b, _)| *b == bytes).map(|(_, r)| r.to_string()),
+        "edi" => return [(4, "edi"), (2, "di")].iter().find(|(b, _)| *b == bytes).map(|(_, r)| r.to_string()),
+        _ => return None,
+    };
+    Some(match bytes {
+        8 => full,
+        4 => dword,
+        2 => word,
+        _ => byte,
+    }
+    .to_string())
+}
+
 pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind, Option<i64>)> {
     fn walk(stmt: &IRNode, out: &mut Vec<(String, VarKind, Option<i64>)>) {
         match stmt {

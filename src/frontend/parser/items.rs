@@ -81,16 +81,8 @@ struct Members {
 impl Parser {
     /// Find the names of the program's structs, traits and methods before reading it, so that a
     /// struct can be used above its declaration (`Point p;` in `main`, `struct Point` below).
-    pub(super) fn prescan(&mut self, source: &str) {
-        let mut lexer = Lexer::new(source);
-        let mut tokens = Vec::new();
-        loop {
-            let (token, _) = lexer.next_token();
-            if token == Token::EOF {
-                break;
-            }
-            tokens.push(token);
-        }
+    pub(super) fn prescan(&mut self) {
+        let tokens: Vec<Token> = self.lexer.tokens().iter().map(|(t, _)| t.clone()).filter(|t| *t != Token::EOF).collect();
         let word = |i: usize| match tokens.get(i) {
             Some(Token::Identifier(w)) => Some(w.as_str()),
             _ => None,

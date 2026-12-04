@@ -1,0 +1,126 @@
+// What keeping variables in registers (-O2) mustn't change: more variables than registers, values
+// that live across calls (and recursion, which uses the same registers again), parameters that
+// arrive on the stack, bytes, characters, pointers and strings, variables whose address is taken
+// (they stay in memory), and `x = x op e` done in place, with and without calls in `e`.
+int calls = 0;
+
+fn count() -> int {
+    calls += 1;
+    return calls;
+}
+
+fn mix(a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    let total = 0;
+    for i in 0..4 {
+        total = total + a * i - b + c * d - e + f;
+        total ^= i;
+    }
+    return total;
+}
+
+// its last parameters arrive on the stack (Windows: from the fifth; System V: the seventh)
+fn scale(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int {
+    let t = a + b + c + d + e + f;
+    for i in 0..10 {
+        t += g * i - f;
+    }
+    return t;
+}
+
+fn depth(n: int, acc: int) -> int {
+    let here = n * 3 + acc;
+    let other = here - n;
+    if n == 0 {
+        return here + other;
+    }
+    let below = depth(n - 1, acc + n);
+    return below + here - other + n;
+}
+
+fn twice(n: int) -> int {
+    return n * 2;
+}
+
+fn bump(p: *int) {
+    *p = *p + 100;
+}
+
+fn main() {
+    let a = 1;
+    let b = 2;
+    let c = 3;
+    let d = 4;
+    let e = 5;
+    let f = 6;
+    let g = 7;
+    let h = 8;
+    let k = 9;
+    for round in 0..5 {
+        a += b;
+        b += c;
+        c += d;
+        d += e;
+        e += f;
+        f += g;
+        g += h;
+        h += k;
+        k += round;
+        a = a - count();
+        b = count() + b;
+        c = c ^ (d & 255);
+        d = d | (e & 7);
+    }
+    print(a, " ", b, " ", c, " ", d, " ", e, " ", f, " ", g, " ", h, " ", k, " ", calls);
+    print(mix(1, 2, 3, 4, 5, 6), " ", mix(-7, 8, -9, 10, -11, 12), " ", depth(6, 1), " ", scale(1, 2, 3, 4, 5, 6, 7));
+
+    // a byte, a character, a pointer and a string used often
+    let small: u8 = 250;
+    let letter = 'a';
+    let text = "registers";
+    let numbers = [3, 1, 4, 1, 5, 9, 2, 6];
+    let p: *int = numbers;
+    let sum = 0;
+    for i in 0..8 {
+        small += 3;
+        letter = letter + 1;
+        sum += *(p + i) * i;
+        sum = sum - small;
+    }
+    print(small, " ", letter, " ", sum, " ", text);
+    // a byte that wrapped: passed to a function and compared as its 8 bits
+    if small < 100 && small != 0 {
+        print(twice(small), " ", small > 20, " ", small == 18);
+    }
+    // a negative byte given a positive value through a pointer (which writes its one byte only)
+    let tiny: i8 = -5;
+    let tp: *i8 = &tiny;
+    *tp = 7;
+    print(twice(tiny), " ", tiny > 3, " ", tiny == 7);
+
+    // an address taken: it stays where the pointer points
+    let kept = 5;
+    let uses = 0;
+    for i in 0..3 {
+        bump(&kept);
+        uses += kept;
+        kept += i;
+    }
+    print(kept, " ", uses);
+
+    // comparisons of variables with numbers and with each other
+    let lo = 3;
+    let hi = 9;
+    let inside = 0;
+    for i in 0..12 {
+        if i >= lo && i < hi {
+            inside += 1;
+        }
+        if 5 < i || i == lo {
+            inside += 10;
+        }
+        if hi > i && !(i <= lo) {
+            inside += 100;
+        }
+    }
+    print(inside);
+}

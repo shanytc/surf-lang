@@ -33,8 +33,10 @@ fn error_messages_match_expected_output() {
     for name in &names {
         let file = format!("{name}.sf");
         let source = fs::read_to_string(dir.join(&file)).unwrap().replace("\r\n", "\n");
-        // errors don't depend on the target: they are found before code generation
-        let actual = match sulfur_lang::try_compile_for(&source, Backend::NASM, Target::LINUX_X64, Format::Object) {
+        // errors don't depend on the target (but for `#ifdef _WIN32`, ...): they are found before
+        // code generation; the files a case uses are next to it (in `tests/errors/files`)
+        let path = dir.join(&file);
+        let actual = match sulfur_lang::try_compile_source(&file, &source, Some(&path), &[], Backend::NASM, Target::LINUX_X64, Format::Object, Default::default()) {
             Ok(_) => {
                 failures.push(format!("{file}: compiled without errors"));
                 continue;

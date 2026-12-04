@@ -8,17 +8,51 @@ pub mod diagnostics;   // compile errors with source locations, rendered like ru
 mod sha256;
 mod shared;
 
-use frontend::{Lexer, Parser};
-use backend::{ir_translator::IRTranslator as IR, Backend, Format, Target};
+use frontend::Parser;
+use backend::{ir_translator::IRTranslator as IR, Backend, Format, Opt, Target};
 pub use diagnostics::{CompileError, Diagnostic, Span};
 
 /// Check Sulfur source and return `(assembly_source, libraries)` for `backend` on `target`, in
 /// `format` (see `Backend::supports`), or every error found in the source.
 pub fn try_compile_for(src: &str, backend: Backend, target: Target, format: Format) -> Result<(String, Vec<String>), CompileError> {
-    let mut p = Parser::new(Lexer::new(src));
-    let ir = p.parse_program().map_err(|errors| CompileError::new(src, errors))?;
+    try_compile_at(src, backend, target, format, Opt::default())
+}
+
+/// Like `try_compile_for`, optimized as much as `opt` says.
+pub fn try_compile_at(src: &str, backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), CompileError> {
+    let options = frontend::preprocess::Options { target, ..frontend::preprocess::Options::default() };
+    compile_parser(Parser::from_source("input.sf", src, None, &options), backend, target, format, opt)
+}
+
+/// Like `try_compile_for`, for the program in file `path` (and the files it uses), with the
+/// names `defines` defined (`-D`).
+pub fn try_compile_file(path: &std::path::Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), CompileError> {
+    let src = std::fs::read_to_string(path).map_err(|e| CompileError::new("", vec![Diagnostic::error(format!("cannot read {}: {e}", path.display()))]))?;
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().to_string());
+    try_compile_source(&name, &src, Some(path), defines, backend, target, format, opt)
+}
+
+/// Like `try_compile_file`, for the program file `name` with text `src`, at `path` (if it's one:
+/// the files it uses are looked for next to it).
+#[allow(clippy::too_many_arguments)]
+pub fn try_compile_source(
+    name: &str,
+    src: &str,
+    path: Option<&std::path::Path>,
+    defines: &[(String, String)],
+    backend: Backend,
+    target: Target,
+    format: Format,
+    opt: Opt,
+) -> Result<(String, Vec<String>), CompileError> {
+    let options = frontend::preprocess::Options { defines: defines.to_vec(), target, ..frontend::preprocess::Options::default() };
+    compile_parser(Parser::from_source(name, src, path, &options), backend, target, format, opt)
+}
+
+fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), CompileError> {
+    let ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
     let (ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size());
-    Ok(IR::translate_for(&ir, &functions, backend, target, format))
+    Ok(IR::translate_opt(&ir, &functions, backend, target, format, opt))
 }
 
 /// Like `try_compile_for`, but panics with the rendered errors if the source has any.

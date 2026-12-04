@@ -54,7 +54,7 @@ fn every_backend_shows_utf8_text_on_a_console() {
     for target in Target::ALL.into_iter().filter(|t| t.os == Os::Windows && t.runs_on_host()) {
         for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
             for linker in Linker::ALL.into_iter().filter(|l| l.supports(backend, target)) {
-                let config = common::Config { target, backend, linker };
+                let config = common::Config { target, backend, linker, opt: Default::default() };
                 match config.missing() {
                     None => configs.push(config),
                     Some(why) if std::env::var_os("SULFUR_REQUIRE_ALL").is_some() && linker == common::Config::new(target, backend).linker => {

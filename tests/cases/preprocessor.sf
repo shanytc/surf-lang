@@ -1,0 +1,83 @@
+// The preprocessor: C's `#define` (names and function-like macros, replaced and looked at again),
+// `#undef`, `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else` with `defined`, and Rust's `macro_rules!`
+// (expressions stay whole, repetitions with `$( ... ),*`).
+#define WIDTH 20
+#define HEIGHT 10
+#define AREA (WIDTH * HEIGHT)
+#define SQ(x) ((x) * (x))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define CLAMP(v, lo, hi) MAX(lo, (v) < (hi) ? (v) : (hi))
+#define GREETING "hello"
+#define LEVEL 3
+
+#if LEVEL > 2 && defined(WIDTH)
+#define MODE "hard"
+#elif LEVEL > 1
+#define MODE "normal"
+#else
+#define MODE "easy"
+#endif
+
+#ifndef SPEED
+#define SPEED 4
+#endif
+
+#ifdef NOT_DEFINED
+this isn't read at all: @ $
+#endif
+
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)
+#define SYSTEM "known"
+#else
+#define SYSTEM "unknown"
+#endif
+
+#define LONG_SUM(a, b, c) \
+    ((a) + (b) + \
+     (c))
+
+#ifdef NOT_DEFINED
+#if 1
+#define NESTED 1
+#endif
+#endif
+
+#if 2 + 3 * 4 == 14 && (1 << 3) == 8 && 7 - 2 - 1 == 4 && defined(WIDTH) && !defined(NOT_A_MACRO)
+#define CHECKED "ok"
+#else
+#define CHECKED "wrong"
+#endif
+
+macro_rules! square {
+    ($x:expr) => { $x * $x };
+}
+
+macro_rules! sum {
+    () => { 0 };
+    ($first:expr $(, $rest:expr)*) => { $first $(+ $rest)* };
+}
+
+macro_rules! point {
+    ($x:expr, $y:expr) => { Point { x: $x, y: $y } };
+}
+
+struct Point { x: int, y: int }
+
+fn main() {
+    print(WIDTH, " ", HEIGHT, " ", AREA, " ", SQ(3 + 1), " ", MAX(4, 9), " ", MAX(10, 2));
+    print(CLAMP(15, 0, 10), " ", CLAMP(-5, 0, 10), " ", CLAMP(7, 0, 10));
+    print(GREETING, " ", MODE, " ", SPEED, " ", SYSTEM);
+#undef WIDTH
+#define WIDTH 99
+    print(WIDTH, " ", LONG_SUM(1, 2, 3), " ", CHECKED);
+#undef HEIGHT
+#ifdef HEIGHT
+    print("HEIGHT is still defined");
+#endif
+#ifdef NESTED
+    print("read a left-out #if");
+#endif
+    print(square!(2 + 3), " ", sum!(), " ", sum!(5), " ", sum!(1, 2, 3, 4));
+    let p = point!(3, SQ(2));
+    print(p);
+}

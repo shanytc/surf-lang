@@ -1,0 +1,24 @@
+// The game's settings, for every file that includes this one (`#pragma once`: read once, however
+// many files include it).
+#pragma once
+
+#define WIDTH 24
+#define HEIGHT 12
+#define MAX_LENGTH (WIDTH * HEIGHT)
+#define START_LENGTH 4
+#define FRAME_MS 120
+#define BONUS_EVERY 3
+#define BONUS_LIFE 25
+
+// the demo: a game the program plays by itself, the same every time (`-D DEMO`)
+#define DEMO_SEED 2024
+#define DEMO_TURNS 600
+#define DRAW_EVERY 50
+
+// ways to go, and what the keyboard can say
+#define UP 0
+#define RIGHT 1
+#define DOWN 2
+#define LEFT 3
+#define NONE -1
+#define QUIT -2

@@ -18,25 +18,27 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use sulfur_lang::backend::{Backend, Format, Target};
+use sulfur_lang::backend::{Backend, Format, Opt, Target};
 use sulfur_lang::toolchain::{self, Linker};
 
-/// One way of building a program: a target, a backend and that backend's default linker.
+/// One way of building a program: a target, a backend, that backend's default linker, and how
+/// much to optimize.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     pub target: Target,
     pub backend: Backend,
     pub linker: Linker,
+    pub opt: Opt,
 }
 
 impl Config {
     pub fn new(target: Target, backend: Backend) -> Config {
-        Config { target, backend, linker: toolchain::default_linker(backend, target) }
+        Config { target, backend, linker: toolchain::default_linker(backend, target), opt: Opt::default() }
     }
 
-    /// e.g. `windows-x64/nasm+msvc`
+    /// e.g. `windows-x64/nasm+msvc/O2`
     pub fn label(&self) -> String {
-        format!("{}/{}+{}", self.target, self.backend.name(), self.linker.name())
+        format!("{}/{}+{}/{}", self.target, self.backend.name(), self.linker.name(), &self.opt.name()[1..])
     }
 
     /// Why this configuration can't be built here, if it can't.
@@ -78,6 +80,18 @@ pub fn configs() -> &'static [Config] {
     })
 }
 
+/// Every configuration of `configs`, at each optimization level the tests check (`-O0` and the
+/// default): an optimized program must do exactly what the unoptimized one does.
+pub fn every_level() -> &'static [Config] {
+    static ALL: OnceLock<Vec<Config>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        configs()
+            .iter()
+            .flat_map(|c| [Opt::O0, Opt::default()].into_iter().map(move |opt| Config { opt, ..*c }))
+            .collect()
+    })
+}
+
 /// Whether programs for `target` can be built and run here (32-bit Linux needs gcc-multilib).
 pub fn target_usable(target: Target) -> bool {
     target.runs_on_host() && (target != Target::LINUX_X86 || linux_x86_libc())
@@ -112,8 +126,8 @@ pub fn scratch_dir(name: &str) -> PathBuf {
 }
 
 /// Compile Sulfur; compile errors (rendered) and compiler panics become an `Err`.
-pub fn compile_sulfur(src: &str, backend: Backend, target: Target, format: Format) -> Result<(String, Vec<String>), String> {
-    match std::panic::catch_unwind(|| sulfur_lang::try_compile_for(src, backend, target, format)) {
+pub fn compile_sulfur(src: &str, backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
+    match std::panic::catch_unwind(|| sulfur_lang::try_compile_at(src, backend, target, format, opt)) {
         Ok(Ok(compiled)) => Ok(compiled),
         Ok(Err(errors)) => Err(format!("Sulfur reported errors:
 {}", errors.render("input.sf"))),
@@ -123,12 +137,30 @@ pub fn compile_sulfur(src: &str, backend: Backend, target: Target, format: Forma
 
 /// Compile and run a Sulfur program with `config`; returns its stdout.
 pub fn run_sulfur(name: &str, src: &str, config: &Config) -> Result<String, String> {
-    run_sulfur_with(name, src, config.target, config.backend, config.linker)
+    let (asm, libs) = compile_sulfur(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
+    run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
+}
+
+/// Compile the Sulfur program in file `path` (and the files it uses), with names `defines`
+/// defined (`-D`); compile errors (rendered) and compiler panics become an `Err`.
+pub fn compile_sulfur_file(path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
+    match std::panic::catch_unwind(|| sulfur_lang::try_compile_file(path, defines, backend, target, format, opt)) {
+        Ok(Ok(compiled)) => Ok(compiled),
+        Ok(Err(errors)) => Err(format!("Sulfur reported errors:
+{}", errors.render(&path.file_name().unwrap().to_string_lossy()))),
+        Err(payload) => Err(format!("Sulfur compiler panicked: {}", panic_message(payload.as_ref()))),
+    }
+}
+
+/// Compile and run the Sulfur program in file `path` with `config` and `defines`; returns its stdout.
+pub fn run_sulfur_file(name: &str, path: &Path, defines: &[(String, String)], config: &Config) -> Result<String, String> {
+    let (asm, libs) = compile_sulfur_file(path, defines, config.backend, config.target, config.linker.input_format(), config.opt)?;
+    run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
 /// Compile and run a Sulfur program for `target` with `backend` and `linker`; returns its stdout.
 pub fn run_sulfur_with(name: &str, src: &str, target: Target, backend: Backend, linker: Linker) -> Result<String, String> {
-    let (asm, libs) = compile_sulfur(src, backend, target, linker.input_format())?;
+    let (asm, libs) = compile_sulfur(src, backend, target, linker.input_format(), Opt::default())?;
     run_asm_with(name, &asm, &libs, target, backend, linker)
 }
 
@@ -147,7 +179,7 @@ pub fn run_asm_with(name: &str, asm: &str, libs: &[String], target: Target, back
 
 /// Compile a Sulfur program with `config` into an executable; returns its path.
 pub fn build_sulfur(name: &str, src: &str, config: &Config) -> Result<PathBuf, String> {
-    let (asm, libs) = compile_sulfur(src, config.backend, config.target, config.linker.input_format())?;
+    let (asm, libs) = compile_sulfur(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
     build_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
@@ -182,6 +214,12 @@ const REF_EXE: &str = if cfg!(windows) { "ref.exe" } else { "ref" };
 
 /// Compile and run a C reference program; returns its stdout.
 pub fn run_c(name: &str, src: &str) -> Result<String, String> {
+    let exe = compile_c(name, src)?;
+    run_exe(&exe, exe.parent().unwrap())
+}
+
+/// Compile a C program (without running it); returns the executable's path.
+pub fn compile_c(name: &str, src: &str) -> Result<PathBuf, String> {
     let dir = scratch_dir(&format!("{name}/c"));
     std::fs::write(dir.join("ref.c"), src).map_err(|e| format!("cannot write ref.c: {e}"))?;
 
@@ -197,8 +235,7 @@ pub fn run_c(name: &str, src: &str) -> Result<String, String> {
     if !out.status.success() {
         return Err(format!("C compiler `{cc}` failed:\n{}", tool_output(&out)));
     }
-
-    run_exe(&dir.join(REF_EXE), &dir)
+    Ok(dir.join(REF_EXE))
 }
 
 /// Run an executable with a timeout; returns its stdout with line endings normalised to `\n`.

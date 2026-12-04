@@ -1,0 +1,143 @@
+// Snake, in Surf: steer with the arrow keys or WASD, eat `*` (and `$`, worth 5, before it's
+// gone), and don't run into the walls or yourself. `q` quits.
+//
+//   play:              sulfur-lang examples/snake/main.sf -r
+//   watch a demo game: sulfur-lang -D DEMO examples/snake/main.sf -r
+//
+// The demo plays itself, the same game every time; `snake.c` is the same game in C, and the tests
+// check that both play it alike, on every system, assembler and linker.
+//
+// Its files use each language's way of reading another: C's `#include`, Python's `import`,
+// TypeScript's `import ... from`, Rust's `mod` and `use`.
+#include "config.sf"
+#include "input.sf"
+import random
+import { Item, Bonus } from "./items";
+mod snake;
+use board::draw;
+
+// a free cell (y * WIDTH + x): not under the snake or an item
+fn free_cell(rng: *Random, s: *Snake, a: *Item, b: *Item) -> int {
+    loop {
+        let x = rng.below(WIDTH);
+        let y = rng.below(HEIGHT);
+        let taken = s.covers(x, y) == 1 || (a != 0 && a.x == x && a.y == y) || (b != 0 && b.x == x && b.y == y);
+        if !taken {
+            return y * WIDTH + x;
+        }
+    }
+}
+
+// whether going `d` is safe: on the board, and not into the snake
+fn safe(s: *Snake, d: int) -> int {
+    let x = s.xs[0] + DX[d];
+    let y = s.ys[0] + DY[d];
+    return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT && s.covers(x, y) == 0;
+}
+
+// the way the demo goes: toward (tx, ty) if that's safe, else on, else any safe way
+fn choose(s: *Snake, tx: int, ty: int) -> int {
+    let wants: [int; 7];
+    wants[0] = tx > s.xs[0] ? RIGHT : (tx < s.xs[0] ? LEFT : NONE);
+    wants[1] = ty > s.ys[0] ? DOWN : (ty < s.ys[0] ? UP : NONE);
+    wants[2] = s.dir;
+    wants[3] = UP;
+    wants[4] = RIGHT;
+    wants[5] = DOWN;
+    wants[6] = LEFT;
+    for i in 0..7 {
+        let d = wants[i];
+        if d != NONE && (d + 2) % 4 != s.dir && safe(s, d) {
+            return d;
+        }
+    }
+    return s.dir;
+}
+
+fn main() {
+#ifdef DEMO
+    let live = 0;
+    let rng = Random(DEMO_SEED);
+#else
+    let live = 1;
+    let rng = Random(time(0));
+#endif
+    // set up the terminal; put back when `main` ends
+    let terminal = Terminal::open(live);
+
+    let s = Snake(WIDTH div 2, HEIGHT div 2);
+    Item *food = 0;
+    Item *bonus = 0;
+    let at = free_cell(&rng, &s, food, bonus);
+    food = new Item(at % WIDTH, at div WIDTH, 1);
+    let score = 0;
+    let eaten = 0;
+    let turn = 0;
+    let over = 0;
+    while over == 0 {
+#ifdef DEMO
+        if turn >= DEMO_TURNS {
+            break;
+        }
+        let target: *Item = bonus != 0 ? bonus : food;
+        s.turn(choose(&s, target.x, target.y));
+#else
+        let key = read_key();
+        if key == QUIT {
+            break;
+        }
+        if key != NONE {
+            s.turn(key);
+        }
+#endif
+        let x = s.next_x();
+        let y = s.next_y();
+        if x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT || s.covers(x, y) == 1 {
+            over = 1;
+        } else {
+            s.step();
+            turn += 1;
+            if x == food.x && y == food.y {
+                score += food.points;
+                s.growing += 1;
+                eaten += 1;
+                delete food;
+                food = 0;
+                at = free_cell(&rng, &s, food, bonus);
+                food = new Item(at % WIDTH, at div WIDTH, 1);
+                if eaten % BONUS_EVERY == 0 && bonus == 0 {
+                    at = free_cell(&rng, &s, food, bonus);
+                    bonus = new Bonus(at % WIDTH, at div WIDTH, turn + BONUS_LIFE);
+                }
+            }
+            if bonus != 0 && x == bonus.x && y == bonus.y {
+                score += bonus.points;
+                s.growing += 2;
+                delete bonus;
+                bonus = 0;
+            } else if bonus != 0 && bonus.gone(turn) == 1 {
+                delete bonus;
+                bonus = 0;
+            }
+        }
+#ifdef DEMO
+        if turn % DRAW_EVERY == 0 || over == 1 {
+            draw(&s, food, bonus, score, turn);
+        }
+#else
+        printf("\x1b[H");
+        draw(&s, food, bonus, score, turn);
+        fflush(0);
+        pause(FRAME_MS);
+#endif
+    }
+    if over == 1 {
+        print("Game over! Score {}, length {}", score, s.length);
+    } else {
+        print("Done. Score {}, length {}", score, s.length);
+    }
+    delete food;
+    if bonus != 0 {
+        delete bonus;
+    }
+}

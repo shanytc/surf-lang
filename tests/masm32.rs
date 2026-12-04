@@ -57,11 +57,19 @@ mod masm32 {
             print("%d,%d,%d\n", a, b, c);
         }
     "#;
-        let (asm, libs) = masm32(src);
-        // folded values are stored straight into a's and b's stack slots (below the saved ebx)
+        // -O0: folded values are stored straight into a's and b's stack slots (below the saved ebx)
+        use sulfur_lang::backend::{Backend, Format, Opt, Target};
+        let (asm, libs) = sulfur_lang::try_compile_at(src, Backend::MASM32, Target::WINDOWS_X86, Format::Object, Opt::O0).unwrap();
         assert!(asm.contains("mov dword ptr [ebp-8], 5"), "const-folding failed");
         assert!(asm.contains("mov dword ptr [ebp-12], 3"), "const-folding failed");
         assert!(asm.contains("extrn printf:PROC"), "printf extrn missing");
+        let output = execute_code(asm, libs).expect("Execution failed");
+        assert_eq!(output, "5,3,8", "Output mismatch");
+
+        // -O2 (the default): a, b and c always hold the same numbers, so they're gone, and
+        // `a + b` is worked out while compiling
+        let (asm, libs) = masm32(src);
+        assert!(!asm.contains("[ebp-8]") && !asm.contains("add eax"), "variables not folded away:\n{asm}");
         let output = execute_code(asm, libs).expect("Execution failed");
         assert_eq!(output, "5,3,8", "Output mismatch");
     }

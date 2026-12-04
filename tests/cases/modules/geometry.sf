@@ -1,0 +1,13 @@
+// imported by `import geometry` (Python)
+#include "config.sf"
+
+class Rect {
+    w: int;
+    h: int;
+    constructor(w: int, h: int) { this.w = w; this.h = h; }
+    area(): int { return this.w * this.h; }
+}
+
+fn grid_cells() -> int {
+    return ROWS * COLS;
+}

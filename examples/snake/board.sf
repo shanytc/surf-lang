@@ -1,0 +1,47 @@
+// Drawing the board, a line at a time (Rust's style, with a `macro_rules!`).
+#include "config.sf"
+
+// where cell (x, y) is in a board of `WIDTH * HEIGHT` cells
+macro_rules! cell {
+    ($x:expr, $y:expr) => { $y * WIDTH + $x };
+}
+
+pub fn draw(snake: *Snake, food: *Item, bonus: *Item, score: int, turn: int) {
+    let cells: [u8; MAX_LENGTH];
+    for i in 0..MAX_LENGTH {
+        cells[i] = ' ' as u8;
+    }
+    cells[cell!(food.x, food.y)] = food.symbol() as u8;
+    if bonus != 0 {
+        cells[cell!(bonus.x, bonus.y)] = bonus.symbol() as u8;
+    }
+    for i in 1..snake.length {
+        cells[cell!(snake.xs[i], snake.ys[i])] = 'o' as u8;
+    }
+    cells[cell!(snake.xs[0], snake.ys[0])] = '@' as u8;
+
+    let line: [u8; WIDTH + 3];
+    edge(&line);
+    printf("%s\n", line);
+    for y in 0..HEIGHT {
+        line[0] = '|' as u8;
+        for x in 0..WIDTH {
+            line[x + 1] = cells[cell!(x, y)];
+        }
+        line[WIDTH + 1] = '|' as u8;
+        printf("%s\n", line);
+    }
+    edge(&line);
+    printf("%s\n", line);
+    print("Score {}  Length {}  Turn {}", score, snake.length, turn);
+}
+
+// `+------+`, ended for printf
+fn edge(line: *u8) {
+    line[0] = '+' as u8;
+    for x in 1..=WIDTH {
+        line[x] = '-' as u8;
+    }
+    line[WIDTH + 1] = '+' as u8;
+    line[WIDTH + 2] = 0 as u8;
+}

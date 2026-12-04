@@ -1,5 +1,6 @@
 pub mod ir_translator;
 mod common;
+mod peephole;
 mod dialect;
 pub mod target;
 mod x64;
@@ -7,5 +8,5 @@ mod x86;
 
 pub use common::library_for;
 pub use dialect::{Dialect, Syntax};
-pub use ir_translator::{IRTranslator, Backend, Format};
+pub use ir_translator::{IRTranslator, Backend, Format, Opt};
 pub use target::{Arch, Os, Target};

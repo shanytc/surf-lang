@@ -45,12 +45,15 @@ What works today:
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
+- [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
+- [Snake](#snake-a-game-in-surf), a game in Surf you can play
+- [Optimizing](#optimizing), on by default, as C compilers do with `-O`: constants worked out while compiling, code that never runs left out, the most used variables in registers
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
 - Functions, recursion and stack-allocated locals
 - [Error messages](docs/errors.md) in Rust's style, with the line, the spot and a hint
 - Windows, Linux and macOS, 32- and 64-bit, with MASM, NASM or FASM
 
-Not there yet: lists that grow, maps, and splitting a program across files.
+Not there yet: lists that grow, maps, and namespaces of their own for files.
 
 # Using the compiler
 `sulfur-lang` compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
@@ -63,6 +66,7 @@ Not there yet: lists that grow, maps, and splitting a program across files.
 > sulfur-lang hello.sf -b nasm -l lld     # NASM, linked with LLVM's lld-link
 > sulfur-lang hello.sf -b fasm            # FASM writes the .exe itself, no linker
 > sulfur-lang hello.sf --emit asm         # just the generated assembly
+> sulfur-lang hello.sf -O0                # don't optimize (the default is -O2)
 ```
 
 Full documentation is in [docs/](docs/README.md):
@@ -1448,3 +1452,129 @@ def main():
 1
 n is 3
 ```
+
+## Programs of several files
+A program can be split into files, each used the way its language does: C's `#include` pastes a
+file in where it's written (`#pragma once` keeps it to once, as do C's include guards), Python's
+`import board` and `from board import draw`, Rust's `mod board;` and `use board::draw;`, and
+JavaScript's `import { draw } from "./board"`. A file is looked for next to the file using it
+(`import ui.menu` is `ui/menu.sf`) and read once. What a file declares is the program's: `draw()`
+works, and so do `board.draw()` and `board::draw()` (unless a variable is called `board`). Two
+files declaring the same name is an error that shows both. `#include <stdio.h>` and Rust's
+`use std::...` are skipped: C's library is Sulfur's already.
+```text
+// main.sf                             // board.sf
+#include "config.sf"                   #include "config.sf"
+import board                           fn draw() {
+mod score;                                 print("{} by {}", WIDTH, HEIGHT);
+use score::Score;                      }
+import { Item } from "./items";
+
+fn main() {                            // config.sf
+    draw();                            #pragma once
+    board.draw();                      #define WIDTH 24
+    board::draw();                     #define HEIGHT 12
+}
+```
+
+## The preprocessor and macros
+C's preprocessor runs before the rest: `#define NAME value` and function-like macros
+(`#define SQ(x) ((x) * (x))`), replaced where they're used, `#undef`, and `#if`, `#ifdef`,
+`#ifndef`, `#elif`, `#else` and `#endif` (with `defined(NAME)`). The target defines `_WIN32`,
+`__linux__` or `__APPLE__`, and `__x86_64__` or `__i386__`; `-D NAME` or `-D NAME=value` on the
+command line defines more. `#error "message"` stops the build with that message. Rust's
+`macro_rules!` works too, with `$x:expr` (an expression stays whole), `$x:ident`, `$x:tt`, ... and
+repetitions (`$( ... ),*`). A `#` starting a line with another word is a comment, as in Python.
+```c
+#define WIDTH 8
+#define SQ(x) ((x) * (x))                // replaced where it's used, as in C
+
+#ifdef _WIN32
+#define SYSTEM "Windows"
+#elif defined(__linux__)
+#define SYSTEM "Linux"
+#else
+#define SYSTEM "macOS"
+#endif
+
+macro_rules! sum {                       // Rust
+    ($first:expr $(, $rest:expr)*) => { $first $(+ $rest)* };
+}
+
+fn main() {
+    print("{} {} {}", WIDTH, SQ(WIDTH + 1), sum!(1, 2, 3, 4));
+#ifdef DEBUG
+    print("built with -D DEBUG on {}", SYSTEM);
+#endif
+}
+```
+
+```bash
+8 81 10
+```
+
+## Snake: a game in Surf
+[`examples/snake`](examples/snake) is a game of Snake in Surf, in six files that use each other in
+each language's way and are written in each one's style: classes in C++'s, TypeScript's and
+Python's, an item made from another, a terminal put back when the game ends (Rust's `Drop`),
+macros, and the keyboard and clock read with each system's own functions (`#ifdef _WIN32`).
+Steer with the arrow keys or WASD; `q` quits.
+```console
+> sulfur-lang examples/snake/main.sf -r             # play
+> sulfur-lang -D DEMO examples/snake/main.sf -r     # watch it play itself
+```
+```text
++------------------------+
+|    $            *      |
+|  oooooooooooooooooo    |
+|  ooooooo          o    |
+|    ooo@o          ooooo|
+|    ooooo              o|
+|                       o|
++------------------------+
+Score 70  Length 50  Turn 574
+```
+[`snake.c`](examples/snake/snake.c) is the same game in C; the tests check that the demo plays
+exactly the same in both, on every target, assembler and linker, optimized or not.
+
+## Optimizing
+Like a C compiler, Sulfur optimizes unless told not to, and every level gives the same results:
+the tests build every program both at `-O0` and at the default `-O2`, on every target, assembler
+and linker, and compare what each prints with C.
+
+| Level | What it does |
+|---|---|
+| `-O0` | nothing: each operation becomes the same few instructions every time and every variable lives in memory, the easiest assembly to follow |
+| `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers, and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
+| `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; and each function's most used variables live in registers (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
+
+A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
+`-O2` (9), on 64-bit Windows:
+```text
+fn sum(n: int) -> int {          label_3:
+    let total = 0;                   cmp esi, 0          ; rounds left
+    for i in 0..n {                  jle label_5
+        total += i * i;              movsxd rax, ebx     ; i
+    }                                imul eax, ebx
+    return total;                    movsxd rax, eax
+}                                    add edi, eax        ; total += i * i
+                                     sub esi, 1
+                                     add ebx, 1
+                                     jmp label_3
+```
+```console
+> sulfur-lang prog.sf --emit asm -O0      # the plain translation, to compare
+```
+
+Snake's executables at each level (bytes):
+
+| Target | Backend | `-O0` | `-O2` |
+|---|---|---|---|
+| `windows-x64` | `masm` | 20,480 | 14,848 |
+| `windows-x64` | `fasm` | 19,456 | 13,824 |
+| `windows-x86` | `masm` | 15,360 | 10,752 |
+| `windows-x86` | `fasm` | 14,848 | 10,240 |
+
+And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested
+loops) takes 1.18 s at `-O0` and 0.53 s at `-O2` on 64-bit Windows, about what gcc's `-O0` takes
+(0.54 s; gcc's `-O2`: 0.37 s).

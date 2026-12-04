@@ -1,0 +1,12 @@
+# Random numbers that are the same on every system (Python's style). The C version has the
+# same generator, so a demo game goes the same way in both.
+#include "config.sf"
+
+class Random:
+    def __init__(self, seed):
+        self.state = seed % 65537
+
+    # a number from 0 to limit - 1
+    def below(self, limit):
+        self.state = (self.state * 75 + 74) % 65537
+        return self.state % limit

@@ -18,10 +18,12 @@ target and backend, assembles it, and links it. Options can come in any order.
 | `-l`, `--linker <name>` | the backend's own toolchain | how the executable is made: `masm`, `direct`, `msvc`, `lld`, `golink` or `cc`; see [Linkers](#choosing-a-linker--l) |
 | `-o`, `--output <path>` | `FILE`'s name, in the current directory | where the result goes |
 | `--emit <asm\|obj\|exe>` | `exe` | stop after generating assembly, after assembling, or build the program |
+| `-O0`, `-O1`, `-O2` (`-O` is `-O2`) | `-O2` | how much to optimize: not at all, the instructions only, or also working out what can be while compiling and keeping variables in registers; every level gives the same results; see [Optimizing](../README.md#optimizing) |
 | `-r`, `--run` | off | run the program after building it, and exit with its exit code |
 | `-v`, `--verbose` | off | print the IR, the generated assembly and the tools used |
 | `--assembler <path>` | found automatically | use this assembler executable |
 | `--linker-path <path>` | found automatically | use this linker executable |
+| `-D NAME[=value]` (also `-DNAME`) | | define `NAME` (as `1`, or as `value`) for the program's `#ifdef`s and macros; see [the preprocessor](../README.md#the-preprocessor-and-macros) |
 | `--setup [target]` | `all` | download and install tools, then exit; see [Installing tools](setup.md) |
 | `--force` | off | with `--setup`: reinstall even if already installed |
 | `-h`, `--help` | | print the usage text |

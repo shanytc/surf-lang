@@ -1,0 +1,41 @@
+error: cannot find `missing.sf`
+ --> imports.sf:3:1
+  |
+3 | from missing import thing
+  | ^^^^^^^^^^^^ looked for next to this file
+
+error: cannot find `nowhere.sf`
+ --> imports.sf:4:1
+  |
+4 | use nowhere::thing;
+  | ^^^^^^^^^^^^^^^^^^^ looked for next to this file
+
+error: cannot find `./gone.sf`
+ --> imports.sf:5:1
+  |
+5 | import { x } from "./gone";
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ looked for next to this file
+
+error: the function `area` is defined twice
+ --> imports.sf:7:4
+  |
+7 | fn area(a: int) -> int {
+  |    ^^^^ defined again here
+  |
+ ::: files/shapes.sf:2:4
+  |
+2 | fn area(w: int, h: int) -> int {
+  |    ---- first defined here
+
+error: `Box` is declared twice
+  --> imports.sf:11:8
+   |
+11 | struct Box { h: int }
+   |        ^^^ declared again here
+   |
+  ::: files/shapes.sf:6:8
+   |
+ 6 | struct Box { w: int }
+   |        --- first declared here
+
+error: could not compile `imports.sf` due to 5 previous errors

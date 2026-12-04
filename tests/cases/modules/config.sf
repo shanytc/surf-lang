@@ -1,0 +1,10 @@
+// read by `#include`: `#pragma once` keeps a second `#include` from pasting it again
+#pragma once
+#define ROWS 3
+#define COLS 4
+#define SCALE(n) ((n) * 10)
+
+// (pasted twice, this would be declared twice)
+fn per_row() -> int {
+    return COLS;
+}

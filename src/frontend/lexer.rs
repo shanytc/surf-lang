@@ -1,6 +1,10 @@
 use super::token::Token;
 use crate::diagnostics::{Diagnostic, Span};
 
+/// The preprocessor's directives (`#define`, ...); a `#` starting a line followed by another word
+/// starts a comment (Python).
+pub const DIRECTIVES: &[&str] = &["include", "define", "undef", "if", "ifdef", "ifndef", "elif", "else", "endif", "pragma", "error"];
+
 /// Splits source text into tokens, each with its place in the source. Problems (an unknown
 /// character, an unterminated string) are recorded in `errors` and lexing goes on, so one run
 /// can report every mistake.
@@ -18,6 +22,11 @@ pub struct Lexer {
 impl Lexer {
     pub fn new(input: &str) -> Self {
         Lexer { input: input.chars().collect(), pos: 0, last_end: 0, errors: Vec::new(), hit_unterminated_string: false }
+    }
+
+    /// A lexer reading `input` from offset `start` (one file of a program's text, see `preprocess`).
+    pub(crate) fn over(input: Vec<char>, start: usize) -> Self {
+        Lexer { input, pos: start, last_end: start, errors: Vec::new(), hit_unterminated_string: false }
     }
 
     fn peek(&self) -> char {
@@ -53,8 +62,13 @@ impl Lexer {
             while !self.at_end() && self.peek().is_whitespace() {
                 self.next_char();
             }
-            // `// ...` (C, Rust), `# ...` (Python)
-            if (self.peek() == '/' && self.peek_next() == '/') || self.peek() == '#' {
+            // `\` at the end of a line goes on with the next (C's long `#define`s)
+            if self.peek() == '\\' && (self.peek_next() == '\n' || (self.peek_next() == '\r' && self.input.get(self.pos + 2) == Some(&'\n'))) {
+                self.next_char();
+                continue;
+            }
+            // `// ...` (C, Rust), `# ...` (Python), but not `#define`, `#include`, ... (`directive_here`)
+            if (self.peek() == '/' && self.peek_next() == '/') || (self.peek() == '#' && self.directive_here().is_none()) {
                 while !self.at_end() && self.peek() != '\n' {
                     self.next_char();
                 }
@@ -62,6 +76,21 @@ impl Lexer {
             }
             break;
         }
+    }
+
+    /// At `#` starting a line (after spaces) and a preprocessor directive's name (`#define`,
+    /// `# include`, ...): the name. Any other `#` starts a comment, as in Python.
+    fn directive_here(&self) -> Option<String> {
+        let line_start = self.input[..self.pos].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
+        if self.input[line_start..self.pos].iter().any(|c| !matches!(c, ' ' | '\t')) {
+            return None;
+        }
+        let mut at = self.pos + 1;
+        while matches!(self.input.get(at), Some(' ' | '\t')) {
+            at += 1;
+        }
+        let word: String = self.input[at..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect();
+        DIRECTIVES.contains(&word.as_str()).then_some(word)
     }
 
     /// The next token and where it is. At the end, `Token::EOF` (repeatedly).
@@ -79,6 +108,20 @@ impl Lexer {
     fn token(&mut self, start: usize) -> Token {
         let c = self.next_char();
         match c {
+            '#' => {
+                // a directive (see `directive_here`): `#` and its name, spaces between allowed
+                self.pos = start;
+                let word = self.directive_here().unwrap_or_default();
+                self.pos = start + 1;
+                while matches!(self.peek(), ' ' | '\t') {
+                    self.next_char();
+                }
+                for _ in 0..word.chars().count() {
+                    self.next_char();
+                }
+                Token::Directive(word)
+            }
+            '$' => Token::Dollar,
             '(' => Token::LParen,
             ')' => Token::RParen,
             '[' => Token::LBracket,
@@ -161,8 +204,8 @@ impl Lexer {
                 let word: String = self.input[start..self.pos].iter().collect();
                 match word.as_str() {
                     "sizeof" => Token::Sizeof,
-                    // Python's `def` is `fn`
-                    "def" => Token::Identifier("fn".to_string()),
+                    // Python's `def` and JavaScript's `function` are `fn`
+                    "def" | "function" => Token::Identifier("fn".to_string()),
                     _ => Token::Identifier(word),
                 }
             }

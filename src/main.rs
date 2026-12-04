@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use sulfur_lang::backend::{Backend, Format, IRTranslator as IR, Target};
+use sulfur_lang::backend::{Backend, Format, IRTranslator as IR, Opt, Target};
 use sulfur_lang::diagnostics::{CompileError, Diagnostic};
-use sulfur_lang::frontend::{Lexer, Parser};
+use sulfur_lang::frontend::{preprocess, Parser};
 use sulfur_lang::setup;
 use sulfur_lang::toolchain::{self, Linker, LinkerTools};
 
@@ -36,6 +36,10 @@ build options:
   -v, --verbose             print the IR, the generated assembly and the tools used
       --assembler <path>    use this assembler executable instead of looking for one
       --linker-path <path>  use this linker executable instead of looking for one
+  -D NAME[=value]           define NAME (as 1, or as value) for the program's `#ifdef`s and
+                            macros; also -DNAME
+  -O0, -O1, -O2             how much to optimize (default: -O2; -O0 keeps the code as
+                            generated, easiest to read); -O alone is -O2
 
 setup:
       --setup [target]      download, verify (SHA-256) and install tools, then exit;
@@ -80,6 +84,10 @@ struct Options {
     verbose: bool,
     assembler: Option<PathBuf>,
     linker_path: Option<PathBuf>,
+    /// `-D NAME=value`: names the program's `#ifdef`s and macros see
+    defines: Vec<(String, String)>,
+    /// `-O0`, `-O1`, `-O2`: how much to optimize
+    opt: Opt,
 }
 
 impl Options {
@@ -127,6 +135,15 @@ fn main() -> ExitCode {
     }
 }
 
+/// `NAME` or `NAME=value` (`-D`): the name, and its value (1 if none).
+fn define(text: &str) -> Result<(String, String), String> {
+    let (name, value) = text.split_once('=').unwrap_or((text, "1"));
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') || name.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(format!("`-D {text}`: expected a name, as in `-D DEMO` or `-D LEVEL=2`"));
+    }
+    Ok((name.to_string(), value.to_string()))
+}
+
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
     let mut options = Options {
         input: PathBuf::from("src/main.sf"),
@@ -139,6 +156,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         verbose: false,
         assembler: None,
         linker_path: None,
+        defines: Vec::new(),
+        opt: Opt::default(),
     };
     let mut input: Option<PathBuf> = None;
     let mut setup_target: Option<String> = None;
@@ -175,6 +194,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "-v" | "--verbose" => options.verbose = true,
             "--assembler" => options.assembler = Some(PathBuf::from(value(&arg)?)),
             "--linker-path" => options.linker_path = Some(PathBuf::from(value(&arg)?)),
+            "-D" => options.defines.push(define(&value(&arg)?)?),
+            flag if flag.starts_with("-D") => options.defines.push(define(&flag[2..])?),
+            flag if flag.starts_with("-O") => {
+                options.opt = Opt::parse(&flag[2..]).ok_or_else(|| format!("unknown optimization level `{flag}` (expected -O0, -O1 or -O2)"))?;
+            }
             "--setup" => {
                 // the target is optional: take the next argument only if it names one
                 let next = pending.pop().or_else(|| args.next());
@@ -307,7 +331,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
-    let (ir, asm, libs) = compile(&source, &file, backend, target, format, o.emit == Emit::Exe)?;
+    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.emit == Emit::Exe)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -353,12 +377,14 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
 /// Errors in the program come back rendered with their source lines (`file` names the source).
-fn compile(source: &str, file: &str, backend: Backend, target: Target, format: Format, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
-    let mut parser = Parser::new(Lexer::new(source)).named(file);
-    let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::new(source, errors).render(file)))?;
+#[allow(clippy::too_many_arguments)]
+fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
+    let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
+    let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
+    let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
     if need_main && !parser.functions.contains_key("main") {
         let error = Diagnostic::error(format!("`main` function not found in `{file}`")).help("add `fn main() { ... }`: the program starts there");
-        return Err(BuildError::Compile(CompileError::new(source, vec![error]).render(file)));
+        return Err(BuildError::Compile(CompileError::in_sources(parser.sources().clone(), vec![error]).render(file)));
     }
 
     // the program is valid, so a panic in code generation is a compiler bug (or an unsupported feature)
@@ -366,7 +392,7 @@ fn compile(source: &str, file: &str, backend: Backend, target: Target, format: F
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (ir, functions) = sulfur_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size());
-        IR::translate_for(&ir, &functions, backend, target, format)
+        IR::translate_opt(&ir, &functions, backend, target, format, opt)
     }));
     std::panic::set_hook(previous_hook);
     let (asm, libs) = result.map_err(|payload| {
@@ -406,6 +432,23 @@ mod tests {
             Ok(Action::Build(o)) => o,
             other => panic!("expected a build for {args:?}, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn optimization_levels() {
+        assert_eq!(build_options(&["x.sf"]).opt, Opt::O2);
+        assert_eq!(build_options(&["-O0", "x.sf"]).opt, Opt::O0);
+        assert_eq!(build_options(&["-O1", "x.sf"]).opt, Opt::O1);
+        assert_eq!(build_options(&["-O", "x.sf"]).opt, Opt::O2);
+        assert!(parse(&["-O9", "x.sf"]).is_err());
+    }
+
+    #[test]
+    fn defines() {
+        let o = build_options(&["-D", "DEMO", "-DLEVEL=2", "-D", "NAME=snake", "game.sf"]);
+        assert_eq!(o.defines, vec![("DEMO".to_string(), "1".to_string()), ("LEVEL".to_string(), "2".to_string()), ("NAME".to_string(), "snake".to_string())]);
+        assert!(parse(&["-D", "2X", "game.sf"]).is_err());
+        assert!(parse(&["-D", "=1", "game.sf"]).is_err());
     }
 
     #[test]

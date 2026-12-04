@@ -9,6 +9,8 @@ pub mod format;
 pub mod runtime;
 pub mod structs;
 pub mod lower;
+pub mod preprocess;
+pub mod optimize;
 
 pub use lexer::Lexer;
 pub use parser::Parser;

@@ -1,0 +1,6 @@
+// used by imports.sf
+fn area(w: int, h: int) -> int {
+    return w * h;
+}
+
+struct Box { w: int }

@@ -103,7 +103,8 @@ fn every_target_backend_and_linker_runs() {
     assert!(failures.is_empty(), "{} combination(s) failed:\n\n{}", failures.len(), failures.join("\n\n"));
     // the default toolchains must have been built
     for config in common::configs() {
-        let combo = config.label();
+        // (built at the default level: the label without it)
+        let combo = format!("{}/{}+{}", config.target, config.backend.name(), config.linker.name());
         assert!(built.contains(&combo), "the default toolchain {combo} wasn't built");
     }
 }

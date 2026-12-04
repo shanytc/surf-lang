@@ -1,0 +1,24 @@
+// mistakes in `#` directives and C macros
+#define SQ(x) ((x) * (x))
+#define PAIR(a, b) a + b
+#define
+#define BAD(1) 1
+#undef
+#include "nowhere.sf"
+#if 1 +
+#endif
+#ifdef __linux__
+#error "this needs another system"
+#endif
+#else
+#endif
+#ifndef A
+#else
+#else
+#endif
+
+fn main() {
+    print(SQ(2), PAIR(1));
+}
+
+#ifdef NEVER_CLOSED

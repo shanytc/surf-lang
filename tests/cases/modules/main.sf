@@ -1,0 +1,24 @@
+// A program of several files, each used another way: `#include` (twice: `#pragma once` keeps it
+// once), Python's `import` and `from ... import`, Rust's `mod`/`use`, and JavaScript's `import
+// ... from`. What a file declares is the program's: `grid_cells()`, and also `geometry.grid_cells()`
+// and `geometry::grid_cells()`.
+#include "config.sf"
+#include "config.sf"
+import geometry
+from text.style import banner
+mod counters;
+use counters::Counter;
+import { RED, GREEN } from "./colors";
+
+fn main() {
+    banner("modules", COLS);
+    let r = Rect(ROWS, COLS);
+    print(r.area(), " ", grid_cells(), " ", geometry.grid_cells(), " ", geometry::grid_cells());
+    let c = Counter::new();
+    c.add(SCALE(2));
+    c.add(5);
+    print(c.count, " ", counters::Counter::new().count);
+    print(RED, " ", GREEN, " ", mix(RED, GREEN), " ", colors.mix(3, 4));
+    let g = geometry.Rect(2, 2);
+    print(g.area(), " ", per_row());
+}

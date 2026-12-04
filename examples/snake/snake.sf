@@ -1,0 +1,56 @@
+// The snake (C++'s style: its members used by name alone): where each part of it is, head first.
+#include "config.sf"
+
+// a step in each way: up, right, down, left
+let DX = [0, 1, 0, -1];
+let DY = [-1, 0, 1, 0];
+
+class Snake {
+public:
+    int xs[MAX_LENGTH];
+    int ys[MAX_LENGTH];
+    int length;
+    int dir;
+    int growing;
+
+    Snake(int x, int y) : length(START_LENGTH), dir(RIGHT), growing(0) {
+        for (int i = 0; i < length; i++) {
+            xs[i] = x - i;
+            ys[i] = y;
+        }
+    }
+
+    // go `to` from now on, unless that's straight back
+    void turn(int to) {
+        if ((to + 2) % 4 != dir) {
+            dir = to;
+        }
+    }
+
+    int next_x() const { return xs[0] + DX[dir]; }
+    int next_y() const { return ys[0] + DY[dir]; }
+
+    // one cell on (and a cell longer, if it's growing)
+    void step() {
+        if (growing > 0 && length < MAX_LENGTH) {
+            length++;
+            growing--;
+        }
+        for (int i = length - 1; i > 0; i--) {
+            xs[i] = xs[i - 1];
+            ys[i] = ys[i - 1];
+        }
+        xs[0] = next_x();
+        ys[0] = next_y();
+    }
+
+    // whether a part of it is at (x, y)
+    int covers(int x, int y) const {
+        for (int i = 0; i < length; i++) {
+            if (xs[i] == x && ys[i] == y) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+};

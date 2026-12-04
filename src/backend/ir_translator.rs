@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use crate::backend::dialect::{Dialect, Syntax};
 use crate::backend::target::{Os, Target};
 use crate::backend::{x64, x86};
+use crate::frontend::types::Types;
 use crate::frontend::{IRNode, Type};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,41 @@ pub enum Backend {
     NASM,
     /// FASM: Windows and Linux (it can't write macOS Mach-O files)
     FASM,
+}
+
+/// How much the compiler optimizes (C's `-O` levels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Opt {
+    /// `-O0`: the code as generated, one simple pattern per operation (easiest to read)
+    O0,
+    /// `-O1`: cheap improvements: expressions in registers, constants used directly, conditions
+    /// as compare-and-jump, and the peephole clean-ups
+    O1,
+    /// `-O2` (the default): also constants folded and carried through, code that can't run left
+    /// out, and variables kept in registers
+    #[default]
+    O2,
+}
+
+impl Opt {
+    /// The level as the command line writes it: `-O0`, `-O1`, `-O2`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Opt::O0 => "-O0",
+            Opt::O1 => "-O1",
+            Opt::O2 => "-O2",
+        }
+    }
+
+    /// The level of `-O<text>` (`-O` alone is `-O2`; `-O3` and `-Os` are too).
+    pub fn parse(text: &str) -> Option<Opt> {
+        match text {
+            "0" => Some(Opt::O0),
+            "1" => Some(Opt::O1),
+            "" | "2" | "3" | "s" => Some(Opt::O2),
+            _ => None,
+        }
+    }
 }
 
 /// What the generated assembly assembles into.
@@ -106,6 +142,26 @@ impl IRTranslator {
         backend: Backend,
         target: Target,
         format: Format) -> (String, Vec<String>) {
+        Self::translate_opt(nodes, functions, backend, target, format, Opt::default())
+    }
+
+    /// Like `translate_for`, optimized as much as `opt` says.
+    pub fn translate_opt(
+        nodes: &[IRNode],
+        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        backend: Backend,
+        target: Target,
+        format: Format,
+        opt: Opt) -> (String, Vec<String>) {
+        // the types of the program as written: the optimizer and the code generators use the same
+        let types = Types::infer(nodes);
+        let optimized;
+        let nodes = if opt >= Opt::O2 {
+            optimized = crate::frontend::optimize::optimize(nodes, &types);
+            &optimized[..]
+        } else {
+            nodes
+        };
         if backend == Backend::JavaScript {
             todo!("the JavaScript backend is not implemented");
         }
@@ -114,10 +170,12 @@ impl IRTranslator {
             "the {} backend can't produce {format:?} for {target}", backend.name()
         );
         let dialect = Dialect::new(backend.syntax(), target, format);
-        if target.is_64_bit() {
-            x64::generate(nodes, functions, dialect)
+        let (asm, libs) = if target.is_64_bit() {
+            x64::generate(nodes, functions, dialect, opt, &types)
         } else {
-            x86::generate(nodes, functions, dialect)
-        }
+            x86::generate(nodes, functions, dialect, opt, &types)
+        };
+        let asm = if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
+        (asm, libs)
     }
 }

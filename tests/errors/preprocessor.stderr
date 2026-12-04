@@ -1,0 +1,72 @@
+error: `#define` needs a name
+ --> preprocessor.sf:4:1
+  |
+4 | #define
+  | ^^^^^^^ for example `#define MAX 10`
+
+error: the parameters of `BAD` must be names
+ --> preprocessor.sf:5:9
+  |
+5 | #define BAD(1) 1
+  |         ^^^ for example `#define SQ(x) ((x) * (x))`
+
+error: `#undef` needs a name
+ --> preprocessor.sf:6:1
+  |
+6 | #undef
+  | ^^^^^^ no name after it
+
+error: cannot find `nowhere.sf`
+ --> preprocessor.sf:7:10
+  |
+7 | #include "nowhere.sf"
+  |          ^^^^^^^^^^^^ looked for next to this file
+
+error: expected a value in `#if`, found the end of the line
+ --> preprocessor.sf:8:1
+  |
+8 | #if 1 +
+  | ^^^^^^^ here
+
+error: this needs another system
+  --> preprocessor.sf:11:1
+   |
+11 | #error "this needs another system"
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `#error`
+
+error: `#else` without `#if`
+  --> preprocessor.sf:13:1
+   |
+13 | #else
+   | ^^^^^ no `#if` before it
+
+error: `#endif` without `#if`
+  --> preprocessor.sf:14:1
+   |
+14 | #endif
+   | ^^^^^^ no `#if` before it
+
+error: `#else` written twice
+  --> preprocessor.sf:17:1
+   |
+15 | #ifndef A
+   | ------- for this `#if`
+...
+17 | #else
+   | ^^^^^ a second `#else`
+
+error: the macro `PAIR` takes 2 values but 1 given
+  --> preprocessor.sf:21:18
+   |
+21 |     print(SQ(2), PAIR(1));
+   |                  ^^^^^^^ 1 given
+
+error: `#if` without `#endif`
+  --> preprocessor.sf:24:1
+   |
+24 | #ifdef NEVER_CLOSED
+   | ^^^^^^ never closed
+   |
+   = help: end it with `#endif`
+
+error: could not compile `preprocessor.sf` due to 11 previous errors

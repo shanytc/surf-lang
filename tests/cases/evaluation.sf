@@ -1,0 +1,102 @@
+// What optimizing mustn't change: a binary operator works out its left side first (`g + bump()`
+// reads `g` before `bump` changes it; `print` works its values out right to left); constants on
+// either side; pointers moved by constants; conditions with comparisons, `&&`, `||` and `!` in
+// `if`, loops and `?:`; conditions that are numbers.
+#define LEVEL 2
+
+int g = 10;
+
+fn bump() -> int {
+    g += 5;
+    return 1;
+}
+
+fn grow(p: *int) -> int {
+    *p = *p * 2;
+    return 3;
+}
+
+// `x` is a float because of an assignment that never runs: left out, it still makes `x` one
+fn dead_float(n: int) {
+    let x = 1;
+    x += n;
+    print(x);
+    return;
+    x = 2.5;
+}
+
+fn main() {
+    let sum = g + bump();
+    print(sum, " ", g);
+    let x = 4;
+    let product = x * grow(&x);
+    print(product, " ", x);
+    let y = 7;
+    print(2 * y, " ", 100 - y, " ", y - 100, " ", 3 + y * 2, " ", y << 2, " ", -9 >> 1, " ", y & 3, " ", y | 8, " ", y ^ 5);
+    print(5 < y, " ", 5 > y, " ", y == 7, " ", 7 != y, " ", y >= 8, " ", -1 <= y);
+    let a = [10, 20, 30, 40];
+    let p: *int = a;
+    print(*(p + 2), " ", *(p + 3 - 1), " ", p[1] + 0, " ", *(a + 3 - 2), " ", *(a + 3) - *(a - 1 + 1));
+    let total = 0;
+    for i in 0..20 {
+        if i % 2 == 0 && i > 4 || i == 1 {
+            total += i;
+        } else if !(i < 15) && !(i == 17) {
+            total -= 1;
+        }
+    }
+    let n = 0;
+    while n < 10 && !(n * n > 30) {
+        n += 1;
+    }
+    let big = n > 5 ? 100 : 200;
+    let none = 0;
+    if none {
+        print("never");
+    }
+    if !none && (g > 100 || y == 7) {
+        print("yes");
+    }
+    print(total, " ", n, " ", big);
+
+    // conditions that are numbers (written, from a `let` that never changes, from a #define):
+    // only the branch taken is kept
+    if none {
+        print("never");
+    } else {
+        print("else of 0");
+    }
+    if -1 {
+        print("-1 holds");
+    } else {
+        print("never");
+    }
+    if LEVEL > 2 {
+        print("never");
+    } else if LEVEL == 2 {
+        print("level 2");
+    } else {
+        print("never");
+    }
+    while none {
+        print("never");
+    }
+    let picked = none ? 10 : -3 ? 20 : 30;
+    print(picked, " ", LEVEL * 12 - 1);
+    // characters worked out stay characters
+    print('a' + 2, " ", 'z' - LEVEL, " ", 'b' - 'a', " ", LEVEL + 'A');
+    dead_float(2);
+
+    // a negative result compared (it must be a whole negative number in a 64-bit register)
+    let low = 3;
+    let high = 10;
+    low = low + g - g;
+    if low - high < 0 {
+        print("negative");
+    }
+    let below = (low - high) * 2 < -5;
+    let area = low * high;
+    if area - high * high > -100 && low - area <= -27 {
+        print(below, " ", low - high, " ", area - high * high);
+    }
+}

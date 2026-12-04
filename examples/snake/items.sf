@@ -1,0 +1,31 @@
+// What the snake eats (TypeScript's classes): food, and now and then a bonus, worth more, that
+// goes away after a while. A `Bonus` is an `Item` that's drawn differently and doesn't last:
+// the game holds both through `Item` pointers, and their own versions of `symbol` and `gone` run.
+export class Item {
+    x: int;
+    y: int;
+    points: int;
+
+    constructor(x: int, y: int, points: int) {
+        this.x = x;
+        this.y = y;
+        this.points = points;
+    }
+
+    symbol(): char { return '*'; }
+
+    gone(turn: int): int { return 0; }
+}
+
+export class Bonus extends Item {
+    until: int;
+
+    constructor(x: int, y: int, until: int) {
+        super(x, y, 5);
+        this.until = until;
+    }
+
+    symbol(): char { return '$'; }
+
+    gone(turn: int): int { return turn >= this.until ? 1 : 0; }
+}

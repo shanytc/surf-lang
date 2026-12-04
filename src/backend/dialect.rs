@@ -5,7 +5,7 @@
 //! finished PE executable for FASM), sections, and symbol names (C symbols carry a leading
 //! underscore on 32-bit Windows and on macOS).
 
-use crate::backend::common::library_for;
+use crate::backend::common::{library_for, sized_register};
 use crate::backend::target::{Arch, Os, Target};
 use crate::backend::Format;
 
@@ -40,6 +40,9 @@ impl Dialect {
 
     /// A 32-bit memory operand: `dword ptr [ebp-4]` (MASM) or `dword [ebp-4]`.
     pub fn dword(self, mem: &str) -> String {
+        if let Some(register) = sized_register(mem, 4) {
+            return register;
+        }
         match self.syntax {
             Syntax::Masm => format!("dword ptr {mem}"),
             _ => format!("dword {mem}"),
@@ -48,6 +51,9 @@ impl Dialect {
 
     /// A 16-bit memory operand: `word ptr [x]` (MASM) or `word [x]`.
     pub fn word(self, mem: &str) -> String {
+        if let Some(register) = sized_register(mem, 2) {
+            return register;
+        }
         match self.syntax {
             Syntax::Masm => format!("word ptr {mem}"),
             _ => format!("word {mem}"),
@@ -56,6 +62,9 @@ impl Dialect {
 
     /// An 8-bit memory operand: `byte ptr [x]` (MASM) or `byte [x]`.
     pub fn byte(self, mem: &str) -> String {
+        if let Some(register) = sized_register(mem, 1) {
+            return register;
+        }
         match self.syntax {
             Syntax::Masm => format!("byte ptr {mem}"),
             _ => format!("byte {mem}"),
@@ -64,6 +73,9 @@ impl Dialect {
 
     /// A 64-bit memory operand: `qword ptr [x]` (MASM) or `qword [x]`.
     pub fn qword(self, mem: &str) -> String {
+        if let Some(register) = sized_register(mem, 8) {
+            return register;
+        }
         match self.syntax {
             Syntax::Masm => format!("qword ptr {mem}"),
             _ => format!("qword {mem}"),

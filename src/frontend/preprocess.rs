@@ -1,0 +1,1277 @@
+//! The preprocessor, between the lexer and the parser. It gives the parser one stream of tokens
+//! for the whole program:
+//!
+//! - C's directives: `#define NAME value` and `#define SQ(x) ((x) * (x))` (replaced where they're
+//!   used, then looked at again for more), `#undef`, `#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/
+//!   `#endif` (with `defined(NAME)`), `#include "board.sf"` (`<stdio.h>` is skipped: Sulfur has
+//!   C's library already), `#pragma once` and `#error`. The target defines `_WIN32`, `__linux__`,
+//!   `__APPLE__`, `__x86_64__`, ..., and `-D NAME=value` on the command line defines more.
+//! - Rust's `macro_rules! name { (pattern) => { body }; ... }`, used as `name!(...)`.
+//! - The other files a program uses: `import board`, `from board import draw` (Python), `mod
+//!   board;`, `use board::draw;` (Rust), `import { draw } from "./board"` (JavaScript). Each is
+//!   read once, where it's first used; what it declares is the program's, so `draw()` works, and
+//!   so do `board.draw()` and `board::draw()` (see `TokenStream::modules`).
+//!
+//! The files' texts are kept one after another (see `Sources`), so every token's span says which
+//! file it's in; a macro's tokens get the span of where the macro is used.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use super::lexer::Lexer;
+use super::token::Token;
+use crate::backend::{Arch, Os, Target};
+use crate::diagnostics::{Diagnostic, Sources, Span};
+
+type Tok = (Token, Span);
+
+/// What the preprocessor is told besides the program: names defined on the command line (`-D`),
+/// the target, and where files are looked for when the program isn't read from a file.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub defines: Vec<(String, String)>,
+    pub target: Target,
+    pub dir: PathBuf,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { defines: Vec::new(), target: Target::host(), dir: PathBuf::from(".") }
+    }
+}
+
+/// The program's tokens after preprocessing, as the parser reads them.
+#[derive(Debug, Clone)]
+pub struct TokenStream {
+    /// the text of every file (see `Sources`)
+    pub(crate) input: Vec<char>,
+    tokens: Vec<Tok>,
+    next: usize,
+    pub(crate) errors: Vec<Diagnostic>,
+    pub(crate) hit_unterminated_string: bool,
+    pub sources: Sources,
+    /// the names files are used by (`board` for `board.sf`): in `board.draw()`, `board.` can be
+    /// left out (the parser does, unless a variable has that name)
+    pub modules: HashSet<String>,
+}
+
+impl TokenStream {
+    /// The next token and where it is; at the end, `Token::EOF` (repeatedly).
+    pub fn next_token(&mut self) -> Tok {
+        let token = self.tokens.get(self.next).cloned().unwrap_or_else(|| (Token::EOF, Span::at(0)));
+        if self.next < self.tokens.len() - 1 {
+            self.next += 1;
+        }
+        token
+    }
+
+    /// Every token, the last being `Token::EOF`.
+    pub fn tokens(&self) -> &[Tok] {
+        &self.tokens
+    }
+}
+
+/// Preprocess the program file `name`, whose text is `text`; `path` is where it is, if it's a
+/// file: the files it uses are looked for next to it (else in `options.dir`).
+pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options) -> TokenStream {
+    let dir = path.and_then(Path::parent).map(Path::to_path_buf).filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| options.dir.clone());
+    let mut p = Pre { root: dir.clone(), ..Pre::default() };
+    // the names the target and the command line define, as files of `#define`s
+    let built_in: String = predefined(options.target).iter().map(|(n, v)| format!("#define {n} {v}\n")).collect();
+    p.file("<built-in>", &built_in, &dir, None);
+    if !options.defines.is_empty() {
+        let defines: String = options.defines.iter().map(|(n, v)| format!("#define {n} {v}\n")).collect();
+        p.file("<command line>", &defines, &dir, None);
+    }
+    let canonical = path.and_then(|p| p.canonicalize().ok());
+    if let Some(c) = &canonical {
+        p.imported.insert(c.clone());
+    }
+    let main = p.file(name, text, &dir, canonical);
+    p.sources.main = main;
+    // the end of the file is after its last token (or at its start)
+    let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
+    p.out.push((Token::EOF, Span::at(eof)));
+    TokenStream {
+        input: p.sources.text.clone(),
+        tokens: p.out,
+        next: 0,
+        errors: p.errors,
+        hit_unterminated_string: p.hit_unterminated_string,
+        sources: p.sources,
+        modules: p.modules,
+    }
+}
+
+/// The names the target defines, as C compilers do.
+fn predefined(target: Target) -> Vec<(&'static str, &'static str)> {
+    let mut names = vec![("__SULFUR__", "1")];
+    match target.os {
+        Os::Windows => {
+            names.push(("_WIN32", "1"));
+            if target.is_64_bit() {
+                names.push(("_WIN64", "1"));
+            }
+        }
+        Os::Linux => names.extend([("__linux__", "1"), ("__unix__", "1")]),
+        Os::MacOs => names.extend([("__APPLE__", "1"), ("__MACH__", "1"), ("__unix__", "1")]),
+    }
+    match target.arch {
+        Arch::X64 => names.push(("__x86_64__", "1")),
+        Arch::X86 => names.push(("__i386__", "1")),
+    }
+    names
+}
+
+/// A C macro: its parameters if it's function-like (`#define SQ(x) ...`), and what it stands for.
+#[derive(Debug, Clone)]
+struct Macro {
+    params: Option<Vec<String>>,
+    body: Vec<Tok>,
+}
+
+/// An `#if` (or `#ifdef`, ...) being read.
+#[derive(Debug, Clone)]
+struct Cond {
+    /// the code around it is used
+    parent: bool,
+    /// one of its branches was used
+    taken: bool,
+    /// the code in the current branch is used
+    now: bool,
+    /// an `#else` was read
+    else_seen: bool,
+    span: Span,
+}
+
+/// Part of a `macro_rules!` pattern.
+#[derive(Debug, Clone)]
+enum Matcher {
+    /// a token written as itself
+    Token(Token),
+    /// `$name:kind` (`expr`, `ident`, `ty`, `tt`, `literal`, `block`, ...)
+    Var(String, String),
+    /// `$( ... ) sep op`: what's inside, any number of times (`*`), at least once (`+`) or at
+    /// most once (`?`), separated by `sep`
+    Repeat(Vec<Matcher>, Option<Token>, char),
+}
+
+/// One rule of a `macro_rules!`: what it matches, and what it becomes.
+#[derive(Debug, Clone)]
+struct Rule {
+    pattern: Vec<Matcher>,
+    body: Vec<Tok>,
+}
+
+/// What a `macro_rules!` variable matched: tokens (and their kind), or one match per round of a
+/// repetition.
+#[derive(Debug, Clone)]
+enum Bound {
+    One(Vec<Tok>, String),
+    Many(Vec<HashMap<String, Bound>>),
+}
+
+#[derive(Default)]
+struct Pre {
+    sources: Sources,
+    out: Vec<Tok>,
+    errors: Vec<Diagnostic>,
+    hit_unterminated_string: bool,
+    macros: HashMap<String, Macro>,
+    rules: HashMap<String, Vec<Rule>>,
+    /// files with `#pragma once`
+    once: HashSet<PathBuf>,
+    /// files imported (each is read once)
+    imported: HashSet<PathBuf>,
+    /// files being read (an include of one of them would never end)
+    reading: Vec<PathBuf>,
+    modules: HashSet<String>,
+    /// the main file's folder: other files are named from it
+    root: PathBuf,
+}
+
+/// Whether `token` opens a group: `(`, `[` or `{`.
+fn opens(token: &Token) -> bool {
+    matches!(token, Token::LParen | Token::LBracket | Token::LBrace)
+}
+
+fn closes(token: &Token) -> bool {
+    matches!(token, Token::RParen | Token::RBracket | Token::RBrace)
+}
+
+/// The tokens inside the group opened at `tokens[i]`, and where after it the group ends.
+fn group(tokens: &[Tok], i: usize) -> Option<(Vec<Tok>, usize)> {
+    if !tokens.get(i).is_some_and(|(t, _)| opens(t)) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (j, (t, _)) in tokens.iter().enumerate().skip(i) {
+        if opens(t) {
+            depth += 1;
+        } else if closes(t) {
+            depth -= 1;
+            if depth == 0 {
+                return Some((tokens[i + 1..j].to_vec(), j + 1));
+            }
+        }
+    }
+    None
+}
+
+/// `tokens`, each placed at `span` (where the macro making them is used).
+fn respan(tokens: &[Tok], span: Span) -> Vec<Tok> {
+    tokens.iter().map(|(t, _)| (t.clone(), span)).collect()
+}
+
+fn is_word(token: &Token, word: &str) -> bool {
+    matches!(token, Token::Identifier(w) if w == word)
+}
+
+impl Pre {
+    /// Read file `name` (its `text`; `path` if it's a file), in folder `dir`; returns its number.
+    fn file(&mut self, name: &str, text: &str, dir: &Path, path: Option<PathBuf>) -> usize {
+        let index = self.sources.add(name, text);
+        let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
+        let mut lexer = Lexer::over(self.sources.text[..end].to_vec(), start);
+        let mut tokens = Vec::new();
+        loop {
+            let (token, span) = lexer.next_token();
+            if token == Token::EOF {
+                break;
+            }
+            tokens.push((token, span));
+        }
+        if let Some(p) = &path {
+            self.reading.push(p.clone());
+        }
+        let skipped = self.run(&tokens, dir, path.as_deref());
+        if path.is_some() {
+            self.reading.pop();
+        }
+        // what's in code an `#if` leaves out isn't checked
+        let left_out = |at: usize| skipped.iter().any(|s| s.start <= at && at < s.end.max(s.start + 1));
+        self.errors.extend(lexer.errors.into_iter().filter(|e| !e.span().is_some_and(|s| left_out(s.start))));
+        self.hit_unterminated_string |= lexer.hit_unterminated_string;
+        index
+    }
+
+    /// Whether the text between offsets `a` and `b` has no line ending (but one after `\`).
+    fn same_line(&self, a: usize, b: usize) -> bool {
+        let text = &self.sources.text[a.min(b)..b.max(a)];
+        !text.iter().enumerate().any(|(i, &c)| c == '\n' && !(i > 0 && (text[i - 1] == '\\' || (text[i - 1] == '\r' && i > 1 && text[i - 2] == '\\'))))
+    }
+
+    /// Where the line of `tokens[i]` ends: the index after its last token.
+    fn line_end(&self, tokens: &[Tok], i: usize) -> usize {
+        let mut j = i + 1;
+        while j < tokens.len() && self.same_line(tokens[j - 1].1.end, tokens[j].1.start) {
+            j += 1;
+        }
+        j
+    }
+
+    /// The tokens of one file, `#`-directives and imports done; returns where the tokens an `#if`
+    /// leaves out are.
+    fn run(&mut self, tokens: &[Tok], dir: &Path, path: Option<&Path>) -> Vec<Span> {
+        let mut skipped = Vec::new();
+        let mut conds: Vec<Cond> = Vec::new();
+        let mut segment: Vec<Tok> = Vec::new();
+        let mut depth = 0i64;
+        let mut i = 0;
+        while i < tokens.len() {
+            let active = conds.last().is_none_or(|c| c.now);
+            if let (Token::Directive(word), span) = &tokens[i] {
+                let end = self.line_end(tokens, i);
+                self.flush(&mut segment);
+                self.directive(word, *span, &tokens[i + 1..end], &mut conds, dir, path);
+                i = end;
+                continue;
+            }
+            if !active {
+                skipped.push(tokens[i].1);
+                i += 1;
+                continue;
+            }
+            let starts = i == 0
+                || matches!(tokens[i - 1].0, Token::SemiColon | Token::RBrace | Token::LBrace)
+                || !self.same_line(tokens[i - 1].1.end, tokens[i].1.start);
+            if depth == 0 && starts && self.at_import(tokens, i) {
+                self.flush(&mut segment);
+                i = self.import(tokens, i, dir);
+                continue;
+            }
+            match tokens[i].0 {
+                Token::LBrace => depth += 1,
+                Token::RBrace => depth -= 1,
+                _ => {}
+            }
+            segment.push(tokens[i].clone());
+            i += 1;
+        }
+        self.flush(&mut segment);
+        if let Some(c) = conds.first() {
+            self.errors.push(Diagnostic::error("`#if` without `#endif`").label(c.span, "never closed").help("end it with `#endif`"));
+        }
+        skipped
+    }
+
+    /// Macros replaced in `segment` (code between directives), and it added to the output.
+    fn flush(&mut self, segment: &mut Vec<Tok>) {
+        if segment.is_empty() {
+            return;
+        }
+        let tokens = std::mem::take(segment);
+        let expanded = self.expand(&tokens, &HashSet::new(), 0);
+        let expanded = self.rust_macros(expanded, 0);
+        // `board::draw` is `draw`: a file's names are the program's
+        let mut i = 0;
+        while i < expanded.len() {
+            // `$` is for `macro_rules!` only
+            if expanded[i].0 == Token::Dollar {
+                self.errors.push(Diagnostic::error("unknown character `$`").label(expanded[i].1, "Sulfur doesn't use this character"));
+                self.out.push((Token::Invalid, expanded[i].1));
+                i += 1;
+                continue;
+            }
+            if let Token::Identifier(m) = &expanded[i].0
+                && (self.modules.contains(m) || m == "crate")
+                && expanded.get(i + 1).is_some_and(|(t, _)| *t == Token::ColonColon)
+                && expanded.get(i + 2).is_some_and(|(t, _)| matches!(t, Token::Identifier(_)))
+            {
+                i += 2;
+                continue;
+            }
+            self.out.push(expanded[i].clone());
+            i += 1;
+        }
+    }
+
+    // ------------------------------------------------------------ C's macros
+
+    /// `tokens` with the C macros in them replaced (and what they're replaced by, again), except
+    /// those in `hide` (being replaced already).
+    fn expand(&mut self, tokens: &[Tok], hide: &HashSet<String>, depth: usize) -> Vec<Tok> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < tokens.len() {
+            let (token, span) = &tokens[i];
+            if let Token::Identifier(name) = token
+                && !hide.contains(name)
+                && depth < 200
+                && let Some(m) = self.macros.get(name).cloned()
+            {
+                let mut inner = hide.clone();
+                inner.insert(name.clone());
+                match &m.params {
+                    None => {
+                        let body = respan(&m.body, *span);
+                        out.extend(self.expand(&body, &inner, depth + 1));
+                        i += 1;
+                        continue;
+                    }
+                    Some(params) if tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LParen) => {
+                        let Some((args, end)) = self.arguments(tokens, i + 1) else {
+                            self.errors.push(Diagnostic::error(format!("`{name}(` isn't closed")).label(*span, "its `(` has no `)`"));
+                            return out;
+                        };
+                        let call = Span::new(span.start, tokens[end - 1].1.end);
+                        let given = if params.is_empty() && args.len() == 1 && args[0].is_empty() { 0 } else { args.len() };
+                        if given != params.len() {
+                            self.errors.push(
+                                Diagnostic::error(format!("the macro `{name}` takes {} but {given} given", count(params.len())))
+                                    .label(call, format!("{given} given")),
+                            );
+                            // (reported: the parser says nothing more about it)
+                            out.push((Token::Invalid, call));
+                            i = end;
+                            continue;
+                        }
+                        // each parameter is its argument, with its macros replaced
+                        let args: Vec<Vec<Tok>> = args.iter().map(|a| self.expand(a, hide, depth + 1)).collect();
+                        let mut body = Vec::new();
+                        for (t, s) in &m.body {
+                            match t {
+                                Token::Identifier(w) if params.contains(w) => {
+                                    let k = params.iter().position(|p| p == w).unwrap();
+                                    body.extend(respan(&args[k], call));
+                                }
+                                _ => body.push((t.clone(), *s)),
+                            }
+                        }
+                        let body = respan(&body, call);
+                        out.extend(self.expand(&body, &inner, depth + 1));
+                        i = end;
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+            }
+            out.push(tokens[i].clone());
+            i += 1;
+        }
+        out
+    }
+
+    /// The arguments of a macro used at `tokens[open]` (its `(`), split at the `,`s outside
+    /// brackets, and where after its `)` is.
+    fn arguments(&self, tokens: &[Tok], open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
+        let (inner, end) = group(tokens, open)?;
+        let mut args = vec![Vec::new()];
+        let mut depth = 0usize;
+        for t in inner {
+            if opens(&t.0) {
+                depth += 1;
+            } else if closes(&t.0) {
+                depth -= 1;
+            } else if t.0 == Token::Comma && depth == 0 {
+                args.push(Vec::new());
+                continue;
+            }
+            args.last_mut().unwrap().push(t);
+        }
+        Some((args, end))
+    }
+
+    // ------------------------------------------------------------ directives
+
+    /// Directive `#word` (at `span`) with the rest of its line `line`.
+    fn directive(&mut self, word: &str, span: Span, line: &[Tok], conds: &mut Vec<Cond>, dir: &Path, path: Option<&Path>) {
+        let active = conds.last().is_none_or(|c| c.now);
+        let whole = Span::new(span.start, line.last().map_or(span.end, |(_, s)| s.end));
+        match word {
+            "ifdef" | "ifndef" => {
+                let value = match line.first() {
+                    Some((Token::Identifier(name), _)) if active => self.macros.contains_key(name) == (word == "ifdef"),
+                    Some(_) => false,
+                    None => {
+                        self.errors.push(Diagnostic::error(format!("`#{word}` needs a name")).label(span, "no name after it"));
+                        false
+                    }
+                };
+                conds.push(Cond { parent: active, taken: value, now: value, else_seen: false, span });
+            }
+            "if" => {
+                let value = active && self.condition(line, whole);
+                conds.push(Cond { parent: active, taken: value, now: value, else_seen: false, span });
+            }
+            "elif" => {
+                let Some(c) = conds.last().cloned() else {
+                    self.errors.push(Diagnostic::error("`#elif` without `#if`").label(span, "no `#if` before it"));
+                    return;
+                };
+                if c.else_seen {
+                    self.errors.push(Diagnostic::error("`#elif` after `#else`").label(span, "after the `#else`").secondary(c.span, "this `#if`'s"));
+                }
+                let now = c.parent && !c.taken && self.condition(line, whole);
+                let c = conds.last_mut().unwrap();
+                c.now = now;
+                c.taken |= now;
+            }
+            "else" => match conds.last_mut() {
+                Some(c) => {
+                    if c.else_seen {
+                        let error = Diagnostic::error("`#else` written twice").label(span, "a second `#else`").secondary(c.span, "for this `#if`");
+                        self.errors.push(error);
+                    }
+                    c.now = c.parent && !c.taken;
+                    c.taken = true;
+                    c.else_seen = true;
+                }
+                None => self.errors.push(Diagnostic::error("`#else` without `#if`").label(span, "no `#if` before it")),
+            },
+            "endif" => {
+                if conds.pop().is_none() {
+                    self.errors.push(Diagnostic::error("`#endif` without `#if`").label(span, "no `#if` before it"));
+                }
+            }
+            _ if !active => {}
+            "define" => self.define(span, line),
+            "undef" => {
+                if let Some((Token::Identifier(name), _)) = line.first() {
+                    self.macros.remove(name);
+                } else {
+                    self.errors.push(Diagnostic::error("`#undef` needs a name").label(span, "no name after it"));
+                }
+            }
+            "include" => match line.first() {
+                Some((Token::StringLiteral(file), at)) => {
+                    let found = dir.join(file);
+                    self.include(&found, file, *at);
+                }
+                // `#include <stdio.h>`: C's library is Sulfur's already
+                Some((Token::Less, _)) => {}
+                _ => self.errors.push(Diagnostic::error("`#include` needs a file").label(whole, "for example `#include \"board.sf\"`")),
+            },
+            "pragma" => {
+                if line.first().is_some_and(|(t, _)| is_word(t, "once"))
+                    && let Some(p) = path
+                {
+                    self.once.insert(p.to_path_buf());
+                }
+            }
+            "error" => {
+                let message = match line {
+                    [(Token::StringLiteral(text), _)] => text.clone(),
+                    _ => {
+                        let text: String = self.sources.text[span.end..whole.end].iter().collect();
+                        text.trim().to_string()
+                    }
+                };
+                self.errors.push(Diagnostic::error(message).label(whole, "`#error`"));
+            }
+            _ => {}
+        }
+    }
+
+    /// `#define NAME tokens` or `#define NAME(a, b) tokens` (no space before the `(`).
+    fn define(&mut self, span: Span, line: &[Tok]) {
+        let Some((Token::Identifier(name), name_span)) = line.first().cloned() else {
+            self.errors.push(Diagnostic::error("`#define` needs a name").label(span, "for example `#define MAX 10`"));
+            return;
+        };
+        let function_like = matches!(line.get(1), Some((Token::LParen, s)) if s.start == name_span.end);
+        if !function_like {
+            self.macros.insert(name, Macro { params: None, body: line[1..].to_vec() });
+            return;
+        }
+        let mut params = Vec::new();
+        let mut i = 2;
+        loop {
+            match line.get(i) {
+                Some((Token::RParen, _)) if params.is_empty() => {
+                    i += 1;
+                    break;
+                }
+                Some((Token::Identifier(p), _)) => {
+                    params.push(p.clone());
+                    i += 1;
+                    match line.get(i) {
+                        Some((Token::Comma, _)) => i += 1,
+                        Some((Token::RParen, _)) => {
+                            i += 1;
+                            break;
+                        }
+                        _ => {
+                            self.errors.push(Diagnostic::error(format!("the parameters of `{name}` aren't closed")).label(name_span, "expected `,` or `)`"));
+                            return;
+                        }
+                    }
+                }
+                _ => {
+                    self.errors.push(Diagnostic::error(format!("the parameters of `{name}` must be names")).label(name_span, "for example `#define SQ(x) ((x) * (x))`"));
+                    return;
+                }
+            }
+        }
+        self.macros.insert(name, Macro { params: Some(params), body: line[i..].to_vec() });
+    }
+
+    /// The value of `#if`'s condition `line` (written at `span`): `defined(NAME)`, macros,
+    /// numbers, and C's operators.
+    fn condition(&mut self, line: &[Tok], span: Span) -> bool {
+        let mut tokens = Vec::new();
+        let mut i = 0;
+        while i < line.len() {
+            if is_word(&line[i].0, "defined") {
+                let (name, next) = match (line.get(i + 1), line.get(i + 2), line.get(i + 3)) {
+                    (Some((Token::LParen, _)), Some((Token::Identifier(n), _)), Some((Token::RParen, _))) => (Some(n.clone()), i + 4),
+                    (Some((Token::Identifier(n), _)), _, _) => (Some(n.clone()), i + 2),
+                    _ => (None, i + 1),
+                };
+                let value = name.is_some_and(|n| self.macros.contains_key(&n));
+                tokens.push((Token::NumberLiteral(if value { "1" } else { "0" }.to_string()), line[i].1));
+                i = next;
+                continue;
+            }
+            tokens.push(line[i].clone());
+            i += 1;
+        }
+        let tokens = self.expand(&tokens, &HashSet::new(), 0);
+        if tokens.is_empty() {
+            self.errors.push(Diagnostic::error("`#if` needs a condition").label(span, "nothing to check"));
+            return false;
+        }
+        let mut eval = Eval { tokens: &tokens, pos: 0 };
+        match eval.ternary().and_then(|v| if eval.pos == tokens.len() { Ok(v) } else { Err("an operator".to_string()) }) {
+            Ok(v) => v != 0,
+            Err(expected) => {
+                let at = tokens.get(eval.pos).map_or(span, |(_, s)| *s);
+                let found = tokens.get(eval.pos).map_or_else(|| "the end of the line".to_string(), |(t, _)| t.describe());
+                self.errors.push(Diagnostic::error(format!("expected {expected} in `#if`, found {found}")).label(at, "here"));
+                false
+            }
+        }
+    }
+
+    /// The name a file is shown by: its path from the main file's folder.
+    fn shown_name(&self, path: &Path) -> String {
+        let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let shown = path.strip_prefix(&root).map(Path::to_path_buf).unwrap_or(path);
+        shown.to_string_lossy().replace('\\', "/")
+    }
+
+    /// `#include "file"` (written `written`, at `at`): its text pasted here, unless it has
+    /// `#pragma once` and was read already.
+    fn include(&mut self, found: &Path, written: &str, at: Span) {
+        let Ok(text) = std::fs::read_to_string(found) else {
+            let _ = found;
+            self.errors.push(Diagnostic::error(format!("cannot find `{written}`")).label(at, "looked for next to this file"));
+            return;
+        };
+        let canonical = found.canonicalize().unwrap_or_else(|_| found.to_path_buf());
+        if self.once.contains(&canonical) {
+            return;
+        }
+        if self.reading.contains(&canonical) {
+            self.errors.push(Diagnostic::error(format!("`{written}` includes itself")).label(at, "included again while it's being read"));
+            return;
+        }
+        let name = self.shown_name(&canonical);
+        let dir = canonical.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.file(&name, &text, &dir, Some(canonical));
+    }
+
+    /// File `found` used by an import (at `at`, `written` as the program writes it): read once.
+    fn import_file(&mut self, candidates: &[PathBuf], written: &str, at: Span) -> bool {
+        let Some(found) = candidates.iter().find(|p| p.is_file()) else {
+            self.errors.push(Diagnostic::error(format!("cannot find `{written}`")).label(at, "looked for next to this file"));
+            return false;
+        };
+        let canonical = found.canonicalize().unwrap_or_else(|_| found.clone());
+        if !self.imported.insert(canonical.clone()) || self.reading.contains(&canonical) {
+            return true; // read already (or being read)
+        }
+        let Ok(text) = std::fs::read_to_string(&canonical) else { return false };
+        let name = self.shown_name(&canonical);
+        let dir = canonical.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.file(&name, &text, &dir, Some(canonical));
+        true
+    }
+
+    // ------------------------------------------------------------ imports
+
+    /// Whether an import starts at `tokens[i]` (at a statement's start, outside braces).
+    fn at_import(&self, tokens: &[Tok], i: usize) -> bool {
+        let word = |k: usize| match tokens.get(i + k) {
+            Some((Token::Identifier(w), _)) => Some(w.as_str()),
+            _ => None,
+        };
+        let token = |k: usize| tokens.get(i + k).map(|(t, _)| t);
+        match word(0) {
+            // Python's `import board`, JavaScript's `import { draw } from "./board"`, `import "./board"`
+            Some("import") => matches!(token(1), Some(Token::Identifier(_) | Token::LBrace | Token::Star | Token::StringLiteral(_))),
+            // Python's `from board import draw`
+            Some("from") => {
+                let end = self.line_end(tokens, i);
+                matches!(token(1), Some(Token::Identifier(_) | Token::Dot)) && (i..end).any(|k| is_word(&tokens[k].0, "import"))
+            }
+            // Rust's `mod board;` and `use board::draw;`
+            Some("mod") => word(1).is_some() && matches!(token(2), Some(Token::SemiColon)),
+            Some("use") => word(1).is_some() && matches!(token(2), Some(Token::ColonColon | Token::SemiColon)),
+            Some("pub") => matches!(word(1), Some("mod" | "use")) && word(2).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The import at `tokens[i]`, in folder `dir`: its files read; returns where after it the
+    /// program goes on.
+    fn import(&mut self, tokens: &[Tok], i: usize, dir: &Path) -> usize {
+        let i = if is_word(&tokens[i].0, "pub") { i + 1 } else { i };
+        let at = tokens[i].1;
+        let ident = |k: usize| match tokens.get(k) {
+            Some((Token::Identifier(w), _)) => Some(w.clone()),
+            _ => None,
+        };
+        match ident(i).as_deref() {
+            Some("mod") => {
+                let name = ident(i + 1).unwrap_or_default();
+                self.modules.insert(name.clone());
+                self.import_file(&[dir.join(format!("{name}.sf")), dir.join(&name).join("mod.sf")], &format!("{name}.sf"), Span::new(at.start, tokens[i + 1].1.end));
+                i + 3
+            }
+            Some("use") => {
+                let mut end = i;
+                while end < tokens.len() && tokens[end].0 != Token::SemiColon {
+                    end += 1;
+                }
+                // the path's names up to `{` or `*`: the files are the longest part of it there is
+                let mut names = Vec::new();
+                let mut k = i + 1;
+                while let Some(n) = ident(k) {
+                    names.push(n);
+                    if tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::ColonColon) {
+                        k += 2;
+                    } else {
+                        break;
+                    }
+                }
+                let names: Vec<String> = names.into_iter().skip_while(|n| matches!(n.as_str(), "crate" | "self" | "super")).collect();
+                let span = Span::new(at.start, tokens[end.min(tokens.len() - 1)].1.end);
+                // Rust's own library: nothing to read
+                if names.first().is_some_and(|n| matches!(n.as_str(), "std" | "core" | "alloc")) || names.is_empty() {
+                    return end + 1;
+                }
+                let found = (1..=names.len()).rev().find(|&n| {
+                    let base = names[..n].iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+                    base.with_extension("sf").is_file() || base.join("mod.sf").is_file()
+                });
+                match found {
+                    Some(n) => {
+                        self.modules.extend(names[..n].iter().cloned());
+                        let base = names[..n].iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+                        self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names[..n].join("/")), span);
+                    }
+                    None => {
+                        let base = dir.join(&names[0]);
+                        self.import_file(&[base.with_extension("sf")], &format!("{}.sf", names[0]), span);
+                    }
+                }
+                end + 1
+            }
+            Some("import") if matches!(tokens.get(i + 1), Some((Token::Identifier(_), _))) && !self.js_import(tokens, i) => {
+                // Python: `import a.b as c, d`
+                let end = self.line_end(tokens, i);
+                let mut k = i + 1;
+                while k < end {
+                    let mut names = Vec::new();
+                    let start = tokens[k].1.start;
+                    while let Some(n) = ident(k).filter(|_| k < end) {
+                        names.push(n);
+                        k += 1;
+                        if k < end && tokens[k].0 == Token::Dot {
+                            k += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if names.is_empty() {
+                        break;
+                    }
+                    let span = Span::new(start, tokens[k - 1].1.end);
+                    self.modules.extend(names.iter().cloned());
+                    if k < end && is_word(&tokens[k].0, "as") {
+                        if let Some(alias) = ident(k + 1) {
+                            self.modules.insert(alias);
+                        }
+                        k += 2;
+                    }
+                    let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+                    self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names.join("/")), span);
+                    if k < end && tokens[k].0 == Token::Comma {
+                        k += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mut next = end;
+                if tokens.get(next).is_some_and(|(t, _)| *t == Token::SemiColon) && self.same_line(tokens[next - 1].1.end, tokens[next].1.start) {
+                    next += 1;
+                }
+                next
+            }
+            Some("from") => {
+                // Python: `from a.b import x, y`
+                let end = self.line_end(tokens, i);
+                let mut names = Vec::new();
+                let mut k = i + 1;
+                while let Some(n) = ident(k) {
+                    if n == "import" {
+                        break;
+                    }
+                    names.push(n);
+                    k += 1;
+                    if tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) {
+                        k += 1;
+                    }
+                }
+                let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
+                self.modules.extend(names.iter().cloned());
+                let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+                self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names.join("/")), span);
+                end
+            }
+            _ => {
+                // JavaScript: `import { a } from "./b"`, `import * as b from "./b"`, `import b from "./b"`, `import "./b"`
+                let mut k = i + 1;
+                while k < tokens.len() && !matches!(tokens[k].0, Token::StringLiteral(_)) {
+                    if is_word(&tokens[k].0, "as") || (is_word(&tokens[k].0, "from") && k == i + 2) {
+                        // `* as board`, or a default import's name
+                        let name = if is_word(&tokens[k].0, "as") { ident(k + 1) } else { ident(k - 1) };
+                        if let Some(name) = name {
+                            self.modules.insert(name);
+                        }
+                    }
+                    k += 1;
+                }
+                let Some((Token::StringLiteral(written), file_at)) = tokens.get(k).cloned() else {
+                    self.errors.push(Diagnostic::error("expected the file this imports from").label(at, "an import"));
+                    return k;
+                };
+                let (file, written) = if Path::new(&written).extension().is_some() { (dir.join(&written), written) } else { (dir.join(format!("{written}.sf")), format!("{written}.sf")) };
+                if let Some(stem) = file.file_stem() {
+                    self.modules.insert(stem.to_string_lossy().to_string());
+                }
+                self.import_file(&[file], &written, Span::new(at.start, file_at.end));
+                let mut next = k + 1;
+                if tokens.get(next).is_some_and(|(t, _)| *t == Token::SemiColon) {
+                    next += 1;
+                }
+                next
+            }
+        }
+    }
+
+    /// Whether the `import` at `tokens[i]` is JavaScript's (`import b from "./b"`).
+    fn js_import(&self, tokens: &[Tok], i: usize) -> bool {
+        is_word(&tokens.get(i + 2).map_or(Token::EOF, |(t, _)| t.clone()), "from")
+            && matches!(tokens.get(i + 3), Some((Token::StringLiteral(_), _)))
+    }
+
+    // ------------------------------------------------------------ Rust's macro_rules!
+
+    /// `tokens` with `macro_rules!` definitions taken out and their macros' uses replaced.
+    fn rust_macros(&mut self, tokens: Vec<Tok>, depth: usize) -> Vec<Tok> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < tokens.len() {
+            let (token, span) = &tokens[i];
+            // `macro_rules! name { rules }`
+            if is_word(token, "macro_rules")
+                && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::Bang)
+                && let Some((Token::Identifier(name), _)) = tokens.get(i + 2).cloned()
+                && let Some((inner, end)) = group(&tokens, i + 3)
+            {
+                match self.rules_of(&inner) {
+                    Ok(rules) => {
+                        self.rules.insert(name, rules);
+                    }
+                    Err((message, at)) => self.errors.push(Diagnostic::error(message).label(at.unwrap_or(*span), "in this `macro_rules!`")),
+                }
+                i = end;
+                if tokens.get(i).is_some_and(|(t, _)| *t == Token::SemiColon) {
+                    i += 1;
+                }
+                continue;
+            }
+            // `name!(...)`
+            if let Token::Identifier(name) = token
+                && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::Bang)
+                && let Some(rules) = self.rules.get(name).cloned()
+                && let Some((input, end)) = group(&tokens, i + 2)
+            {
+                let call = Span::new(span.start, tokens[end - 1].1.end);
+                let used = rules.iter().find_map(|rule| {
+                    let mut bound = HashMap::new();
+                    (matches(&rule.pattern, &input, 0, &mut bound, None) == Some(input.len())).then(|| (rule.clone(), bound))
+                });
+                let error = match used {
+                    Some((rule, bound)) if depth < 64 => match transcribe(&rule.body, &bound, call) {
+                        Ok(made) => {
+                            out.extend(self.rust_macros(made, depth + 1));
+                            None
+                        }
+                        Err(message) => Some(Diagnostic::error(message).label(call, format!("in `{name}!`"))),
+                    },
+                    Some(_) => Some(Diagnostic::error(format!("`{name}!` uses itself forever")).label(call, "used here")),
+                    None => Some(
+                        Diagnostic::error(format!("no rule of `{name}!` matches these values"))
+                            .label(call, "used here")
+                            .note(format!("`{name}!` has {} rule{}", rules.len(), if rules.len() == 1 { "" } else { "s" })),
+                    ),
+                };
+                if let Some(error) = error {
+                    self.errors.push(error);
+                    out.push((Token::Invalid, call));
+                }
+                i = end;
+                continue;
+            }
+            out.push(tokens[i].clone());
+            i += 1;
+        }
+        out
+    }
+
+    /// The rules of a `macro_rules!` (the tokens inside its braces).
+    fn rules_of(&self, tokens: &[Tok]) -> Result<Vec<Rule>, (String, Option<Span>)> {
+        let mut rules = Vec::new();
+        let mut i = 0;
+        while i < tokens.len() {
+            let Some((pattern, after)) = group(tokens, i) else {
+                return Err(("expected a rule: `(pattern) => { ... }`".to_string(), Some(tokens[i].1)));
+            };
+            let arrow = matches!((tokens.get(after), tokens.get(after + 1)), (Some((Token::Assign, _)), Some((Token::Greater, _))));
+            if !arrow {
+                return Err(("expected `=>` after a rule's pattern".to_string(), tokens.get(after).map(|(_, s)| *s)));
+            }
+            let Some((body, next)) = group(tokens, after + 2) else {
+                return Err(("expected the rule's body in braces after `=>`".to_string(), tokens.get(after + 2).map(|(_, s)| *s)));
+            };
+            rules.push(Rule { pattern: matchers(&pattern)?, body });
+            i = next;
+            if tokens.get(i).is_some_and(|(t, _)| *t == Token::SemiColon) {
+                i += 1;
+            }
+        }
+        if rules.is_empty() {
+            return Err(("a `macro_rules!` needs a rule".to_string(), None));
+        }
+        Ok(rules)
+    }
+}
+
+fn count(n: usize) -> String {
+    format!("{n} value{}", if n == 1 { "" } else { "s" })
+}
+
+/// A `macro_rules!` pattern's parts.
+fn matchers(tokens: &[Tok]) -> Result<Vec<Matcher>, (String, Option<Span>)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].0 == Token::Dollar {
+            match (tokens.get(i + 1), tokens.get(i + 2), tokens.get(i + 3)) {
+                (Some((Token::Identifier(name), _)), Some((Token::Colon, _)), Some((Token::Identifier(kind), _))) => {
+                    out.push(Matcher::Var(name.clone(), kind.clone()));
+                    i += 4;
+                    continue;
+                }
+                (Some((Token::LParen, _)), _, _) => {
+                    let Some((inner, after)) = group(tokens, i + 1) else {
+                        return Err(("`$(` isn't closed".to_string(), Some(tokens[i].1)));
+                    };
+                    let op = |t: Option<&Tok>| match t.map(|(t, _)| t) {
+                        Some(Token::Star) => Some('*'),
+                        Some(Token::Plus) => Some('+'),
+                        Some(Token::Question) => Some('?'),
+                        _ => None,
+                    };
+                    let (sep, op, next) = match op(tokens.get(after)) {
+                        Some(op) => (None, op, after + 1),
+                        None => match op(tokens.get(after + 1)) {
+                            Some(op) => (tokens.get(after).map(|(t, _)| t.clone()), op, after + 2),
+                            None => return Err(("expected `*`, `+` or `?` after `$( ... )`".to_string(), tokens.get(after).map(|(_, s)| *s))),
+                        },
+                    };
+                    out.push(Matcher::Repeat(matchers(&inner)?, sep, op));
+                    i = next;
+                    continue;
+                }
+                _ => return Err(("expected `$name:kind` or `$( ... )`".to_string(), Some(tokens[i].1))),
+            }
+        }
+        out.push(Matcher::Token(tokens[i].0.clone()));
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The variables of a pattern (inside repetitions too).
+fn variables(pattern: &[Matcher], out: &mut Vec<String>) {
+    for m in pattern {
+        match m {
+            Matcher::Var(name, _) => out.push(name.clone()),
+            Matcher::Repeat(inner, _, _) => variables(inner, out),
+            Matcher::Token(_) => {}
+        }
+    }
+}
+
+/// Match `pattern` against `input` from `pos`, binding its variables; `follow` is the token that
+/// comes after it (an expression stops there). Returns where the match ends.
+fn matches(pattern: &[Matcher], input: &[Tok], mut pos: usize, bound: &mut HashMap<String, Bound>, follow: Option<&Token>) -> Option<usize> {
+    for (k, m) in pattern.iter().enumerate() {
+        // what comes after this part: the next token written in the pattern, or what follows it
+        let next = match pattern.get(k + 1) {
+            Some(Matcher::Token(t)) => Some(t),
+            Some(Matcher::Repeat(..)) => None,
+            Some(Matcher::Var(..)) => None,
+            None => follow,
+        };
+        match m {
+            Matcher::Token(t) => {
+                if input.get(pos).map(|(x, _)| x) != Some(t) {
+                    return None;
+                }
+                pos += 1;
+            }
+            Matcher::Var(name, kind) => {
+                let end = fragment(kind, input, pos, next)?;
+                bound.insert(name.clone(), Bound::One(input[pos..end].to_vec(), kind.clone()));
+                pos = end;
+            }
+            Matcher::Repeat(inner, sep, op) => {
+                let mut rounds = Vec::new();
+                loop {
+                    let mut at = pos;
+                    if !rounds.is_empty() {
+                        match sep {
+                            Some(s) if input.get(at).map(|(x, _)| x) == Some(s) => at += 1,
+                            Some(_) => break,
+                            None => {}
+                        }
+                    }
+                    if at >= input.len() {
+                        break;
+                    }
+                    let mut round = HashMap::new();
+                    match matches(inner, input, at, &mut round, sep.as_ref().or(next)) {
+                        Some(end) if end > at => {
+                            rounds.push(round);
+                            pos = end;
+                        }
+                        _ => break,
+                    }
+                    if *op == '?' {
+                        break;
+                    }
+                }
+                if *op == '+' && rounds.is_empty() {
+                    return None;
+                }
+                let mut names = Vec::new();
+                variables(inner, &mut names);
+                for name in names {
+                    bound.insert(name, Bound::Many(rounds.clone()));
+                }
+            }
+        }
+    }
+    Some(pos)
+}
+
+/// Where a `$x:kind` starting at `input[pos]` ends (before `follow`, for an expression).
+fn fragment(kind: &str, input: &[Tok], pos: usize, follow: Option<&Token>) -> Option<usize> {
+    let first = &input.get(pos)?.0;
+    match kind {
+        "ident" => matches!(first, Token::Identifier(_)).then_some(pos + 1),
+        "literal" => match first {
+            Token::NumberLiteral(_) | Token::StringLiteral(_) | Token::CharLiteral(_) | Token::ByteLiteral(_) => Some(pos + 1),
+            Token::Identifier(w) if matches!(w.as_str(), "true" | "false") => Some(pos + 1),
+            Token::Minus if matches!(input.get(pos + 1), Some((Token::NumberLiteral(_), _))) => Some(pos + 2),
+            _ => None,
+        },
+        "tt" => match group(input, pos) {
+            Some((_, end)) => Some(end),
+            None if closes(first) => None,
+            None => Some(pos + 1),
+        },
+        "block" => matches!(first, Token::LBrace).then(|| group(input, pos).map(|(_, end)| end)).flatten(),
+        // `expr`, `ty`, `pat`, `path`, `stmt`: up to the `,` or `;` (or what follows) outside brackets
+        _ => {
+            let mut depth = 0usize;
+            let mut end = pos;
+            while end < input.len() {
+                let t = &input[end].0;
+                if depth == 0 && (matches!(t, Token::Comma | Token::SemiColon) || Some(t) == follow || (*t == Token::Assign && matches!(input.get(end + 1), Some((Token::Greater, _))))) {
+                    break;
+                }
+                if opens(t) {
+                    depth += 1;
+                } else if closes(t) {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                end += 1;
+            }
+            (end > pos).then_some(end)
+        }
+    }
+}
+
+/// A rule's `body` with its variables replaced by what they matched (`bound`), placed at `span`.
+fn transcribe(body: &[Tok], bound: &HashMap<String, Bound>, span: Span) -> Result<Vec<Tok>, String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        if body[i].0 == Token::Dollar {
+            match body.get(i + 1) {
+                Some((Token::Identifier(name), _)) => {
+                    match bound.get(name) {
+                        Some(Bound::One(tokens, kind)) => {
+                            // an expression stays one: `square!(1 + 2)` is `(1 + 2) * (1 + 2)`
+                            let wrap = kind == "expr" && tokens.len() > 1;
+                            if wrap {
+                                out.push((Token::LParen, span));
+                            }
+                            out.extend(respan(tokens, span));
+                            if wrap {
+                                out.push((Token::RParen, span));
+                            }
+                        }
+                        Some(Bound::Many(_)) => return Err(format!("`${name}` matched many times: use it inside `$( ... )*`")),
+                        None => return Err(format!("no `${name}` in the rule's pattern")),
+                    }
+                    i += 2;
+                    continue;
+                }
+                Some((Token::LParen, _)) => {
+                    let Some((inner, after)) = group(body, i + 1) else { return Err("`$(` isn't closed".to_string()) };
+                    let (sep, next) = match body.get(after).map(|(t, _)| t) {
+                        Some(Token::Star | Token::Plus | Token::Question) => (None, after + 1),
+                        Some(t) => (Some(t.clone()), after + 2),
+                        None => return Err("expected `*` after `$( ... )`".to_string()),
+                    };
+                    // the rounds of the repetitions whose variables are used inside
+                    let rounds = inner
+                        .iter()
+                        .filter_map(|(t, _)| match t {
+                            Token::Identifier(n) => match bound.get(n) {
+                                Some(Bound::Many(rounds)) => Some(rounds.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .max_by_key(Vec::len)
+                        .unwrap_or_default();
+                    for (k, round) in rounds.iter().enumerate() {
+                        if k > 0
+                            && let Some(s) = &sep
+                        {
+                            out.push((s.clone(), span));
+                        }
+                        let mut here = bound.clone();
+                        here.extend(round.clone());
+                        out.extend(transcribe(&inner, &here, span)?);
+                    }
+                    i = next;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push((body[i].0.clone(), span));
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Works out an `#if`'s condition: C's operators (and Python's `and`, `or`, `not`) on ints.
+struct Eval<'a> {
+    tokens: &'a [Tok],
+    pos: usize,
+}
+
+impl Eval<'_> {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.pos).map(|(t, _)| t)
+    }
+
+    fn eat(&mut self, ops: &[Token]) -> Option<Token> {
+        let t = self.peek()?.clone();
+        let (or, and) = (is_word(&t, "or"), is_word(&t, "and"));
+        let found = ops.contains(&t) || (ops.contains(&Token::OrOr) && or) || (ops.contains(&Token::AndAnd) && and);
+        if !found {
+            return None;
+        }
+        self.pos += 1;
+        Some(if or {
+            Token::OrOr
+        } else if and {
+            Token::AndAnd
+        } else {
+            t
+        })
+    }
+
+    fn ternary(&mut self) -> Result<i64, String> {
+        let cond = self.binary(0)?;
+        if self.eat(&[Token::Question]).is_some() {
+            let a = self.ternary()?;
+            if self.eat(&[Token::Colon]).is_none() {
+                return Err("`:`".to_string());
+            }
+            let b = self.ternary()?;
+            return Ok(if cond != 0 { a } else { b });
+        }
+        Ok(cond)
+    }
+
+    /// Binary operators, loosest first.
+    fn binary(&mut self, level: usize) -> Result<i64, String> {
+        const LEVELS: &[&[Token]] = &[
+            &[Token::OrOr],
+            &[Token::AndAnd],
+            &[Token::Pipe],
+            &[Token::Caret],
+            &[Token::Ampersand],
+            &[Token::EqualEqual, Token::BangEqual],
+            &[Token::Less, Token::LessEqual, Token::Greater, Token::GreaterEqual],
+            &[Token::Shl, Token::Shr],
+            &[Token::Plus, Token::Minus],
+            &[Token::Star, Token::Slash, Token::Percent],
+        ];
+        if level == LEVELS.len() {
+            return self.unary();
+        }
+        let mut left = self.binary(level + 1)?;
+        while let Some(op) = self.eat(LEVELS[level]) {
+            let right = self.binary(level + 1)?;
+            left = match op {
+                Token::OrOr => i64::from(left != 0 || right != 0),
+                Token::AndAnd => i64::from(left != 0 && right != 0),
+                Token::Pipe => left | right,
+                Token::Caret => left ^ right,
+                Token::Ampersand => left & right,
+                Token::EqualEqual => i64::from(left == right),
+                Token::BangEqual => i64::from(left != right),
+                Token::Less => i64::from(left < right),
+                Token::LessEqual => i64::from(left <= right),
+                Token::Greater => i64::from(left > right),
+                Token::GreaterEqual => i64::from(left >= right),
+                Token::Shl => left.wrapping_shl(right as u32),
+                Token::Shr => left.wrapping_shr(right as u32),
+                Token::Plus => left.wrapping_add(right),
+                Token::Minus => left.wrapping_sub(right),
+                Token::Star => left.wrapping_mul(right),
+                Token::Slash | Token::Percent if right == 0 => return Err("a number other than 0 to divide by".to_string()),
+                Token::Slash => left / right,
+                _ => left % right,
+            };
+        }
+        Ok(left)
+    }
+
+    fn unary(&mut self) -> Result<i64, String> {
+        if self.eat(&[Token::Bang]).is_some() {
+            return Ok(i64::from(self.unary()? == 0));
+        }
+        if self.peek().is_some_and(|t| is_word(t, "not")) {
+            self.pos += 1;
+            return Ok(i64::from(self.unary()? == 0));
+        }
+        if self.eat(&[Token::Minus]).is_some() {
+            return Ok(self.unary()?.wrapping_neg());
+        }
+        if self.eat(&[Token::Tilde]).is_some() {
+            return Ok(!self.unary()?);
+        }
+        if self.eat(&[Token::Plus]).is_some() {
+            return self.unary();
+        }
+        let Some(token) = self.peek().cloned() else { return Err("a value".to_string()) };
+        self.pos += 1;
+        match token {
+            Token::NumberLiteral(text) => Ok(text.replace('_', "").parse::<i64>().or_else(|_| text.parse::<f64>().map(|f| f as i64)).unwrap_or(0)),
+            Token::CharLiteral(c) => Ok(c as i64),
+            Token::ByteLiteral(b) => Ok(i64::from(b)),
+            Token::Identifier(w) if w == "true" || w == "True" => Ok(1),
+            // a name that isn't a macro is 0, as in C
+            Token::Identifier(_) => Ok(0),
+            Token::LParen => {
+                let value = self.ternary()?;
+                if self.eat(&[Token::RParen]).is_none() {
+                    return Err("`)`".to_string());
+                }
+                Ok(value)
+            }
+            _ => {
+                self.pos -= 1;
+                Err("a value".to_string())
+            }
+        }
+    }
+}

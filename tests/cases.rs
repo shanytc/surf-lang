@@ -15,20 +15,37 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use sulfur_lang::backend::{Backend, Format, Target};
+use sulfur_lang::backend::{Backend, Format, Opt, Target};
 use sulfur_lang::toolchain;
 
 fn cases_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("cases")
 }
 
-/// The names of the cases (`<name>.sf`), sorted; every C file must have a Sulfur twin.
+/// Case `name`'s Sulfur program: `<name>.sf`, or `<name>/main.sf` for a program of several files.
+fn sulfur_file(dir: &Path, name: &str) -> PathBuf {
+    let single = dir.join(format!("{name}.sf"));
+    if single.exists() { single } else { dir.join(name).join("main.sf") }
+}
+
+/// Case `name`'s C twin: `<name>.c`, or `<name>/main.c`.
+fn c_file(dir: &Path, name: &str) -> PathBuf {
+    let single = dir.join(format!("{name}.c"));
+    if single.exists() { single } else { dir.join(name).join("main.c") }
+}
+
+/// The names of the cases (`<name>.sf`, or a folder `<name>` with `main.sf` and the files it
+/// uses), sorted; every C file must have a Sulfur twin.
 fn case_names(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     let mut orphans = Vec::new();
     for entry in fs::read_dir(dir).expect("tests/cases exists") {
         let path = entry.unwrap().path();
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() && path.join("main.sf").exists() {
+            names.push(stem);
+            continue;
+        }
         match path.extension().and_then(|e| e.to_str()) {
             Some("sf") => names.push(stem),
             Some("c") if !path.with_extension("sf").exists() => orphans.push(format!("{stem}.c")),
@@ -87,16 +104,17 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
             }
         }
     }
-    let builds: Vec<(&String, &(Target, Backend, PathBuf))> = names.iter().flat_map(|n| tools.iter().map(move |t| (n, t))).collect();
-    let failures: Vec<String> = common::parallel_map(&builds, |(name, (target, backend, tool))| {
-        let sulfur = fs::read_to_string(dir.join(format!("{name}.sf"))).unwrap();
+    let builds: Vec<(&String, &(Target, Backend, PathBuf), Opt)> =
+        names.iter().flat_map(|n| tools.iter().flat_map(move |t| [Opt::O0, Opt::default()].map(|opt| (n, t, opt)))).collect();
+    let failures: Vec<String> = common::parallel_map(&builds, |(name, (target, backend, tool), opt)| {
         let format = toolchain::default_linker(*backend, *target).input_format();
-        let (asm, _) = common::compile_sulfur(&sulfur, *backend, *target, format).map_err(|e| format!("[{name}] {target}/{}: {e}", backend.name()))?;
-        let out = common::scratch_dir(&format!("cross/{name}/{target}-{}", backend.name()));
+        let (asm, _) = common::compile_sulfur_file(&sulfur_file(&dir, name), &[], *backend, *target, format, *opt)
+            .map_err(|e| format!("[{name}] {target}/{} {}: {e}", backend.name(), opt.name()))?;
+        let out = common::scratch_dir(&format!("cross/{name}/{target}-{}-{}", backend.name(), &opt.name()[1..]));
         let asm_path = out.join("prog.asm");
         fs::write(&asm_path, asm).unwrap();
         let product = out.join(if format == Format::Executable { "prog.exe" } else { "prog.obj" });
-        toolchain::assemble(*backend, *target, tool, &asm_path, &product).map_err(|e| format!("[{name}] {target}/{}: {e}", backend.name()))
+        toolchain::assemble(*backend, *target, tool, &asm_path, &product).map_err(|e| format!("[{name}] {target}/{} {}: {e}", backend.name(), opt.name()))
     })
     .into_iter()
     .filter_map(Result::err)
@@ -113,8 +131,9 @@ enum Outcome {
 }
 
 fn check_case(dir: &Path, name: &str) -> Outcome {
-    let sulfur = fs::read_to_string(dir.join(format!("{name}.sf"))).unwrap();
-    let Ok(c) = fs::read_to_string(dir.join(format!("{name}.c"))) else {
+    let path = sulfur_file(dir, name);
+    let sulfur = fs::read_to_string(&path).unwrap();
+    let Ok(c) = fs::read_to_string(c_file(dir, name)) else {
         return Outcome::Fail(format!("[{name}] missing C twin {name}.c"));
     };
 
@@ -125,9 +144,9 @@ fn check_case(dir: &Path, name: &str) -> Outcome {
     // every backend must match C on its own
     let mut diverging = Vec::new();
     let mut matching = Vec::new();
-    for config in common::configs() {
+    for config in common::every_level() {
         let label = config.label();
-        match common::run_sulfur(&format!("cases/{name}"), &sulfur, config) {
+        match common::run_sulfur_file(&format!("cases/{name}"), &path, &[], config) {
             Ok(actual) if actual == expected => matching.push(label),
             Ok(actual) => diverging.push(format!("{label}: output differs from C\n{}", common::diff_report(&expected, &actual))),
             Err(e) => diverging.push(format!("{label}: {e}")),

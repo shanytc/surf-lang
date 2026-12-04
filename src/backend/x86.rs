@@ -9,12 +9,48 @@
 //! and every other float waits on the CPU stack, so the FPU stack is empty at every call, as C
 //! requires. Floats are returned in st(0), as C does. Operands come from memory, so no x87
 //! register is ever named (MASM and NASM write those differently).
+//!
+//! At `-O2` a function's two most used int and pointer variables live in esi and edi instead of
+//! their slots (see `Frame::registers`); it keeps their caller's values in its frame while it runs.
 
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
+use crate::backend::Opt;
 use crate::frontend::runtime;
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
+
+/// Whether working out `e` calls a function (which could change a variable).
+fn calls(e: &Expr) -> bool {
+    match e {
+        Expr::Call { .. } | Expr::Method { .. } => true,
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => calls(expr),
+        Expr::Binary { left, right, .. } => calls(left) || calls(right),
+        Expr::Ternary { cond, then, otherwise } => calls(cond) || calls(then) || calls(otherwise),
+        Expr::Chain { operands, .. } => operands.iter().any(calls),
+        Expr::StructLit { .. } | Expr::ArrayLit { .. } => true,
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => false,
+    }
+}
+
+/// The callee-saved registers variables can live in (`-O2`); ebx is the code's scratch register.
+const FREE_REGISTERS: [&str; 2] = ["esi", "edi"];
+
+fn is_comparison(op: &Token) -> bool {
+    matches!(op, Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual)
+}
+
+/// `op` with its sides swapped (`a < b` is `b > a`), if it can be.
+fn swapped(op: &Token) -> Option<Token> {
+    Some(match op {
+        Token::Plus | Token::Star | Token::Ampersand | Token::Pipe | Token::Caret | Token::EqualEqual | Token::BangEqual => op.clone(),
+        Token::Less => Token::Greater,
+        Token::LessEqual => Token::GreaterEqual,
+        Token::Greater => Token::Less,
+        Token::GreaterEqual => Token::LessEqual,
+        _ => return None,
+    })
+}
 use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{BTreeSet, HashMap};
 
@@ -28,15 +64,21 @@ struct Slot {
     kind: VarKind,
     /// a global variable's symbol (its place is in the data section, not the frame)
     global: Option<String>,
+    /// the callee-saved register (esi, edi) the variable lives in instead (`-O2`)
+    register: Option<&'static str>,
 }
 
 impl Slot {
     fn local(offset: i32, kind: VarKind) -> Slot {
-        Slot { offset, kind, global: None }
+        Slot { offset, kind, global: None, register: None }
     }
 
-    /// memory operand for this slot, e.g. `[ebp-4]`; `extra` addresses inside the slot
+    /// memory operand for this slot, e.g. `[ebp-4]`; `extra` addresses inside the slot. A
+    /// variable in a register is that register (`dword` keeps it as it is).
     fn at(&self, extra: i32) -> String {
+        if let Some(register) = self.register {
+            return register.to_string();
+        }
         if let Some(symbol) = &self.global {
             return if extra == 0 { format!("[{symbol}]") } else { format!("[{symbol}+{extra}]") };
         }
@@ -63,21 +105,32 @@ struct Frame {
     size: u32,
     /// `f32` parameters, which arrive as doubles and are made 4-byte on entry
     singles: Vec<Slot>,
+    /// the callee-saved registers variables live in, and where their caller's values are kept
+    saves: Vec<(&'static str, Slot)>,
+    /// parameters that live in registers: (register, where it's passed), loaded on entry
+    loads: Vec<(&'static str, String)>,
 }
 
 impl Frame {
-    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], types: &Types, globals: &[common::Global]) -> Frame {
+    fn new(func_name: &str, params: &[(String, Type)], body: &[IRNode], types: &Types, globals: &[common::Global], opt: Opt) -> Frame {
         let mut slots: HashMap<String, Slot> = globals
             .iter()
-            .map(|g| (g.name.clone(), Slot { offset: 0, kind: g.kind, global: Some(g.symbol.clone()) }))
+            .map(|g| (g.name.clone(), Slot { offset: 0, kind: g.kind, global: Some(g.symbol.clone()), register: None }))
             .collect();
         let mut singles = Vec::new();
+        let mut loads = Vec::new();
+        // `-O2`: the two most used ints, characters and pointers live in esi and edi
+        let chosen = if opt >= Opt::O2 { Self::registers(func_name, params, body, types) } else { HashMap::new() };
 
         // cdecl: caller pushes args right-to-left, so param i lives above param i - 1
         let mut offset = 8;
         for (param, ty) in params {
             let name = format!("{func_name}_{param}{VAR_NAME_EXTENSION}");
-            let slot = Slot::local(offset, VarKind::of(ty, None));
+            let mut slot = Slot::local(offset, VarKind::of(ty, None));
+            if let Some(register) = chosen.get(&name) {
+                loads.push((*register, slot.at(0)));
+                slot.register = Some(*register);
+            }
             let ty = types.var(&name).resolved();
             if ty == Ty::F32 {
                 singles.push(slot.clone());
@@ -89,6 +142,10 @@ impl Frame {
         // every `let` anywhere in the body gets its own slot below the saved ebx
         let mut size: u32 = 4;
         for (name, kind, area) in common::locals(body) {
+            if let Some(register) = chosen.get(&name) {
+                slots.insert(name, Slot { register: Some(*register), ..Slot::local(0, kind) });
+                continue;
+            }
             let float = kind == VarKind::Float || types.var(&name).resolved() == Ty::Float;
             // an area (a struct's bytes) takes whole 4-byte slots
             size += match area {
@@ -98,8 +155,34 @@ impl Frame {
             };
             slots.insert(name, Slot::local(-(size as i32), kind));
         }
+        // the registers' values for the caller, kept while the function runs
+        let mut saves = Vec::new();
+        for register in FREE_REGISTERS.iter().filter(|r| chosen.values().any(|c| c == *r)) {
+            size += 4;
+            saves.push((*register, Slot::local(-(size as i32), VarKind::Int)));
+        }
 
-        Frame { slots, size, singles }
+        Frame { slots, size, singles, saves, loads }
+    }
+
+    /// Which variables of the function live in esi and edi (`-O2`): the most used (see
+    /// `common::register_candidates`) of its parameters and locals that are ints, characters or
+    /// pointers (not floats, bytes (esi and edi have no byte part), nor a struct's or array's bytes).
+    fn registers(func_name: &str, params: &[(String, Type)], body: &[IRNode], types: &Types) -> HashMap<String, &'static str> {
+        let mut eligible: Vec<String> = params
+            .iter()
+            .filter(|(_, declared)| VarKind::of(declared, None) != VarKind::Float)
+            .map(|(param, _)| format!("{func_name}_{param}{VAR_NAME_EXTENSION}"))
+            .collect();
+        eligible.extend(common::locals(body).into_iter().filter(|(_, kind, area)| area.is_none() && *kind != VarKind::Float).map(|(name, ..)| name));
+        common::register_candidates(body)
+            .into_iter()
+            .filter(|name| {
+                let ty = types.var(name).resolved();
+                eligible.contains(name) && !ty.is_float() && !ty.is_byte() && !matches!(ty, Ty::Array(..) | Ty::Struct(_) | Ty::View(_))
+            })
+            .zip(FREE_REGISTERS.iter().copied())
+            .collect()
     }
 
     fn slot(&self, name: &str) -> Slot {
@@ -111,18 +194,22 @@ impl Frame {
 }
 
 /// Generate a complete assembly file in `dialect`; returns (source, libraries to link).
+/// `types` are the program's as written, worked out before it was optimized (optimizing changes
+/// no type, even when it leaves out the statement that gave a variable its type).
 pub fn generate(
     nodes:     &[IRNode],
     functions: &Functions,
     dialect:   Dialect,
+    opt:       Opt,
+    types:     &Types,
 ) -> (String, Vec<String>) {
-    let types = Types::infer(nodes);
 
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
     let mut cg = CodeGen {
+        opt,
         d: dialect,
         functions,
-        types: &types,
+        types,
         literals: Vec::new(),
         literal_ids: HashMap::new(),
         labels: 0,
@@ -174,6 +261,8 @@ pub fn generate(
 }
 
 struct CodeGen<'a> {
+    /// how much to optimize
+    opt: Opt,
     d: Dialect,
     functions: &'a Functions,
     types: &'a Types,
@@ -258,13 +347,19 @@ impl CodeGen<'_> {
 
         // params are read in place; reserve room for locals, padded so that
         // return address + ebp + ebx + locals is a multiple of 16
-        let frame = Frame::new(name, params, body, self.types, &self.globals);
+        let frame = Frame::new(name, params, body, self.types, &self.globals, self.opt);
         self.returns = return_type.clone();
         self.returns_ty = self.types.returns(name).resolved();
         let locals = frame.size - 4;
         let reserve = locals + (4 + 16 - locals % 16) % 16;
         self.emit(&format!("sub esp, {reserve}"));
         self.depth = 0;
+        for (register, slot) in &frame.saves {
+            self.emit(&format!("mov {}, {register}", d.dword(&slot.at(0))));
+        }
+        for (register, at) in &frame.loads {
+            self.emit(&format!("mov {register}, {}", d.dword(at)));
+        }
         for slot in &frame.singles {
             self.emit(&format!("fld {}", d.qword(&slot.at(0))));
             self.emit(&format!("fstp {}", d.dword(&slot.at(0))));
@@ -315,6 +410,9 @@ impl CodeGen<'_> {
             self.emit(&format!("call {}", d.extern_symbol("exit")));
             self.out.push_str(&d.function_end(&symbol));
             return;
+        }
+        for (register, slot) in &frame.saves {
+            self.emit(&format!("mov {register}, {}", d.dword(&slot.at(0))));
         }
         let saved_ebx = d.dword("[ebp-4]");
         self.emit(&format!("mov ebx, {saved_ebx}"));
@@ -374,6 +472,18 @@ impl CodeGen<'_> {
     /// Returns the type stored there.
     fn index_address(&mut self, left: &Expr, op: &Token, right: &Expr, frame: &Frame) -> Ty {
         let (lt, rt) = (self.types.of(left), self.types.of(right));
+        if self.opt >= Opt::O1
+            && !rt.is_ptr()
+            && let Some(c) = Self::constant(right)
+            && let Ok(bytes) = i32::try_from(c * element_size(&lt))
+        {
+            // a number of elements: that many bytes on
+            self.expr(left, frame);
+            if bytes != 0 {
+                self.emit(&format!("{} eax, {bytes}", if *op == Token::Plus { "add" } else { "sub" }));
+            }
+            return lt.pointee();
+        }
         self.operands(left, right, frame); // ebx = left, eax = right
         if *op == Token::Plus && rt.is_ptr() && !lt.is_ptr() {
             // index + pointer
@@ -423,12 +533,281 @@ impl CodeGen<'_> {
 
     /// `left` into ebx and `right` into eax
     fn operands(&mut self, left: &Expr, right: &Expr, frame: &Frame) {
+        if self.opt >= Opt::O1 && self.simple(right, frame) {
+            // (working out `right` touches only eax)
+            self.expr_into(left, frame, "ebx");
+            self.expr(right, frame);
+            return;
+        }
+        if self.opt >= Opt::O1 && self.simple(left, frame) && !calls(right) {
+            // `left` doesn't change while `right` is worked out (it calls nothing that could
+            // change it): `right` first, then `left` straight into ebx
+            self.expr(right, frame);
+            self.emit("xchg eax, ebx");
+            self.expr(left, frame);
+            self.emit("xchg eax, ebx");
+            return;
+        }
         self.expr(left, frame);
         self.emit("push eax");
         self.depth += 4;
         self.expr(right, frame);
         self.emit("pop ebx");
         self.depth -= 4;
+    }
+
+    /// The operand to push for argument `e` if it can be pushed as it is (`-O1`): a number, or a
+    /// variable of 4 bytes (an int, a character, a pointer).
+    fn pushable(&self, e: &Expr, frame: &Frame) -> Option<String> {
+        if self.opt < Opt::O1 {
+            return None;
+        }
+        if let Some(c) = Self::constant(e) {
+            return Some(c.to_string());
+        }
+        match e {
+            Expr::Variable(name) if !matches!(self.var_ty(name, frame), Ty::U8 | Ty::I8) && !self.var_ty(name, frame).is_float() => {
+                Some(self.d.dword(&frame.slot(name).at(0)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `e` is worked out into eax without touching another register or memory: a number,
+    /// a string, `sizeof`, or a variable that isn't a float.
+    fn simple(&self, e: &Expr, frame: &Frame) -> bool {
+        match e {
+            Expr::Literal(Literal::Int(_) | Literal::Char(_) | Literal::String(_)) | Expr::Sizeof(_) => true,
+            Expr::Variable(name) => !self.var_ty(name, frame).is_float(),
+            _ => false,
+        }
+    }
+
+    /// The value of `e` if it's an int written in the code (`5`, `-5`, `'a'`).
+    fn constant(e: &Expr) -> Option<i64> {
+        match e {
+            Expr::Literal(Literal::Int(i)) => Some(i64::from(*i as i32)),
+            Expr::Literal(Literal::Char(c)) => Some(i64::from(*c)),
+            Expr::Unary { op: Token::Minus, expr } => match &**expr {
+                Expr::Literal(Literal::Int(i)) => Some(i64::from((*i as i32).wrapping_neg())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// eax = `left op c` for an int (or pointer) `left` and a constant `c`, if it can be done
+    /// with `c` in the instruction (`-O1`); returns whether it was.
+    fn binary_constant(&mut self, left: &Expr, op: &Token, c: i64, frame: &Frame) -> bool {
+        let lt = self.types.of(left).resolved();
+        if lt.is_float() {
+            return false;
+        }
+        let instr = match op {
+            // a pointer moved by a number of elements: by that many bytes
+            Token::Plus | Token::Minus if lt.is_ptr() => {
+                let Ok(bytes) = i32::try_from(c * element_size(&lt)) else { return false };
+                self.expr(left, frame);
+                self.emit(&format!("{} eax, {bytes}", if *op == Token::Plus { "add" } else { "sub" }));
+                return true;
+            }
+            _ if lt.is_ptr() && !is_comparison(op) => return false,
+            Token::Plus => format!("add eax, {c}"),
+            Token::Minus => format!("sub eax, {c}"),
+            Token::Star => format!("imul eax, eax, {c}"),
+            Token::Shl => format!("shl eax, {}", c & 31),
+            Token::Shr => format!("sar eax, {}", c & 31),
+            Token::Ampersand => format!("and eax, {c}"),
+            Token::Pipe => format!("or eax, {c}"),
+            Token::Caret => format!("xor eax, {c}"),
+            op if is_comparison(op) => {
+                self.expr(left, frame);
+                self.emit(&format!("cmp eax, {c}"));
+                self.emit("mov eax, 0");
+                self.emit(common::set_if(op));
+                return true;
+            }
+            _ => return false,
+        };
+        self.expr(left, frame);
+        self.emit(&instr);
+        true
+    }
+
+    /// Jump to `label` unless `cond` holds (`when`: if it holds). From `-O1` comparisons, `&&`,
+    /// `||` and `!` jump directly, without working out a 0 or 1 first.
+    fn jump_unless(&mut self, cond: &Expr, label: &str, when: bool, frame: &Frame) {
+        if self.opt >= Opt::O1 {
+            match cond {
+                Expr::Binary { left, op, right } if is_comparison(op) && !self.floats(left, right) => {
+                    if let Some((l, swapped_op, r)) = self.direct_comparison(left, op, right, frame) {
+                        self.emit(&format!("cmp {l}, {r}"));
+                        let jump = if when { common::jump_if(&swapped_op) } else { common::jump_unless(&swapped_op) };
+                        self.emit(&format!("{jump} {label}"));
+                        return;
+                    }
+                    match Self::constant(right) {
+                        Some(c) => {
+                            self.expr(left, frame);
+                            self.emit(&format!("cmp eax, {c}"));
+                        }
+                        None => {
+                            self.operands(left, right, frame);
+                            self.emit("cmp ebx, eax");
+                        }
+                    }
+                    let jump = if when { common::jump_if(op) } else { common::jump_unless(op) };
+                    self.emit(&format!("{jump} {label}"));
+                    return;
+                }
+                Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
+                    // `a && b` fails if either does; `a || b` holds if either does
+                    if (*op == Token::AndAnd) != when {
+                        self.jump_unless(left, label, when, frame);
+                        self.jump_unless(right, label, when, frame);
+                    } else {
+                        let decided = self.new_label();
+                        self.jump_unless(left, &decided, !when, frame);
+                        self.jump_unless(right, label, when, frame);
+                        self.place_label(&decided);
+                    }
+                    return;
+                }
+                Expr::Unary { op: Token::Bang, expr } => {
+                    self.jump_unless(expr, label, !when, frame);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.truth(cond, frame);
+        self.emit("cmp eax, 0");
+        self.emit(&format!("{} {label}", if when { "jne" } else { "je" }));
+    }
+
+    /// `left op right` as one `cmp` of operands that are there already (a variable with a number,
+    /// or with a variable in a register): (first operand, the comparison, second operand); the
+    /// sides are swapped if the number is on the left (`5 < x` is `x > 5`).
+    fn direct_comparison(&self, left: &Expr, op: &Token, right: &Expr, frame: &Frame) -> Option<(String, Token, String)> {
+        let (l, r) = (self.pushable(left, frame)?, self.pushable(right, frame)?);
+        // (a pointer is compared as an int too: both are 4 bytes)
+        let memory = |operand: &str| operand.contains('[');
+        match (Self::constant(left), Self::constant(right)) {
+            (Some(_), Some(_)) => None,
+            (Some(_), None) => Some((r, swapped(op)?, l)),
+            (None, Some(_)) => Some((l, op.clone(), r)),
+            (None, None) if !(memory(&l) && memory(&r)) => Some((l, op.clone(), r)),
+            _ => None,
+        }
+    }
+
+    /// `x = x ± n` for a 4-byte int, character or pointer-free `x` (`-O1`): the instruction (`add`,
+    /// `sub`) and `n`, to change `x` where it is.
+    fn in_place(&self, name: &str, value: &Expr, ty: &Ty) -> Option<(&'static str, i64)> {
+        if self.opt < Opt::O1 || !matches!(ty, Ty::Int | Ty::Char) {
+            return None;
+        }
+        let Expr::Binary { left, op, right } = value else { return None };
+        let instr = match op {
+            Token::Plus => "add",
+            Token::Minus => "sub",
+            _ => return None,
+        };
+        match (&**left, Self::constant(right), Self::constant(left)) {
+            (Expr::Variable(v), Some(c), _) if v == name => Some((instr, c)),
+            (_, None, Some(c)) if *op == Token::Plus && matches!(&**right, Expr::Variable(v) if v == name) => Some((instr, c)),
+            _ => None,
+        }
+    }
+
+    /// Variable place `at` = number `c` (`mov`; a register is cleared with the shorter `xor`, as no
+    /// flags are needed between statements).
+    fn set(&mut self, at: &str, c: i64) {
+        let place = self.d.dword(at);
+        if c == 0 && !at.contains('[') && self.opt >= Opt::O1 {
+            self.emit(&format!("xor {place}, {place}"));
+        } else {
+            self.emit(&format!("mov {place}, {c}"));
+        }
+    }
+
+    /// `e` as the operand of an instruction if it's an int or character variable (`-O1`): its slot
+    /// or register.
+    fn int_operand(&self, e: &Expr, frame: &Frame) -> Option<String> {
+        match e {
+            Expr::Variable(name) if self.opt >= Opt::O1 && matches!(self.var_ty(name, frame), Ty::Int | Ty::Char) => {
+                Some(self.d.dword(&frame.slot(name).at(0)))
+            }
+            _ => None,
+        }
+    }
+
+    /// `x = x op e` (or `e op x` for `+`, `&`, `|`, `^`) for an int or character `x` and an int `e`
+    /// that calls nothing (so it can't change `x`) (`-O1`): the instruction (`add`, `sub`, `and`,
+    /// `or`, `xor`) and `e`, to work out `e` and change `x` where it is.
+    fn in_place_expr<'e>(&self, name: &str, value: &'e Expr, ty: &Ty) -> Option<(&'static str, &'e Expr)> {
+        if self.opt < Opt::O1 || !matches!(ty, Ty::Int | Ty::Char) {
+            return None;
+        }
+        let Expr::Binary { left, op, right } = value else { return None };
+        let instr = match op {
+            Token::Plus => "add",
+            Token::Minus => "sub",
+            Token::Ampersand => "and",
+            Token::Pipe => "or",
+            Token::Caret => "xor",
+            _ => return None,
+        };
+        let is_x = |e: &Expr| matches!(e, Expr::Variable(v) if v == name);
+        let int = |e: &Expr| {
+            let t = self.types.of(e).resolved();
+            t.is_integer() || t == Ty::Char
+        };
+        if is_x(left) && !calls(right) && int(right) {
+            Some((instr, right))
+        } else if is_x(right) && *op != Token::Minus && !calls(left) && int(left) {
+            Some((instr, left))
+        } else {
+            None
+        }
+    }
+
+    /// eax = `left op operand` for an int or character `left` and `operand`, an int or character
+    /// variable's place (`int_operand`), if one instruction does it (`-O1`); returns whether it did.
+    fn binary_operand(&mut self, left: &Expr, op: &Token, operand: &str, frame: &Frame) -> bool {
+        if !matches!(self.types.of(left).resolved(), Ty::Int | Ty::Char) {
+            return false;
+        }
+        let instr = match op {
+            Token::Plus => "add",
+            Token::Minus => "sub",
+            Token::Star => "imul",
+            Token::Ampersand => "and",
+            Token::Pipe => "or",
+            Token::Caret => "xor",
+            _ => return false,
+        };
+        self.expr(left, frame);
+        self.emit(&format!("{instr} eax, {operand}"));
+        true
+    }
+
+    /// `register` = `e` (`-O1`): a number or a 4-byte variable moved straight there; anything else
+    /// worked out in eax and moved.
+    fn expr_into(&mut self, e: &Expr, frame: &Frame, register: &str) {
+        if let Some(operand) = self.pushable(e, frame) {
+            self.emit(&format!("mov {register}, {operand}"));
+            return;
+        }
+        self.expr(e, frame);
+        if register != "eax" {
+            self.emit(&format!("mov {register}, eax"));
+        }
+    }
+
+    /// Whether `left` or `right` is a float (they're compared as floats).
+    fn floats(&self, left: &Expr, right: &Expr) -> bool {
+        self.types.of(left).resolved().is_float() || self.types.of(right).resolved().is_float()
     }
 
     /// Before pushing `bytes` of arguments: pad the stack so it is 16-byte aligned at the call.
@@ -512,9 +891,7 @@ impl CodeGen<'_> {
             Expr::Binary { left, op, right } => self.float_binary(left, op, right, None, frame),
             Expr::Ternary { cond, then, otherwise } => {
                 let (other, end) = (self.new_label(), self.new_label());
-                self.truth(cond, frame);
-                self.emit("cmp eax, 0");
-                self.emit(&format!("je {other}"));
+                self.jump_unless(cond, &other, false, frame);
                 self.float(then, frame);
                 self.emit(&format!("jmp {end}"));
                 self.place_label(&other);
@@ -770,6 +1147,9 @@ impl CodeGen<'_> {
             if float {
                 self.float(arg, frame);
                 self.push_float();
+            } else if let Some(operand) = self.pushable(arg, frame) {
+                self.emit(&format!("push {operand}"));
+                self.depth += 4;
             } else {
                 self.expr(arg, frame);
                 self.emit("push eax");
@@ -796,9 +1176,7 @@ impl CodeGen<'_> {
                 let else_label = self.new_label();
                 let end_label = self.new_label();
 
-                self.truth(cond, frame);
-                self.emit("cmp eax, 0");
-                self.emit(&format!("je {else_label}"));
+                self.jump_unless(cond, &else_label, false, frame);
 
                 for inner in then_branch {
                     self.stmt(inner, frame, tail);
@@ -820,9 +1198,7 @@ impl CodeGen<'_> {
                 let exit = self.new_label();
                 self.place_label(&top);
                 if let Some(cond) = cond {
-                    self.truth(cond, frame);
-                    self.emit("cmp eax, 0");
-                    self.emit(&format!("je {exit}"));
+                    self.jump_unless(cond, &exit, false, frame);
                 }
                 // `continue` goes to `next`, `break` to `exit`; `tail` is the function's return
                 // label (a `return` in the body leaves the function). The step can `break` too
@@ -872,7 +1248,7 @@ impl CodeGen<'_> {
                             self.emit(&format!("mov {}, {}", d.dword(&slot.at(0)), bits as u32));
                             self.emit(&format!("mov {}, {}", d.dword(&slot.at(4)), (bits >> 32) as u32));
                         }
-                        (Some(Literal::Int(i)), _) => self.emit(&format!("mov {}, {i}", d.dword(&slot.at(0)))),
+                        (Some(Literal::Int(i)), _) => self.set(&slot.at(0), *i),
                         (Some(Literal::Char(c)), _) => self.emit(&format!("mov {}, {c}", d.dword(&slot.at(0)))),
                         (Some(Literal::String(s)), _) => {
                             let lbl = self.string_literal(s);
@@ -880,7 +1256,7 @@ impl CodeGen<'_> {
                         }
                         // no value: 0 (0.0 too)
                         _ => {
-                            self.emit(&format!("mov {}, 0", d.dword(&slot.at(0))));
+                            self.set(&slot.at(0), 0);
                             if ty == Ty::Float || slot.kind == VarKind::Float {
                                 self.emit(&format!("mov {}, 0", d.dword(&slot.at(4))));
                             }
@@ -895,6 +1271,16 @@ impl CodeGen<'_> {
                 if ty.is_float() {
                     self.float(value, frame);
                     self.store_float(&ty, &at);
+                } else if let Some(c) = Self::constant(value).filter(|_| self.opt >= Opt::O1) {
+                    self.set(&at, c);
+                } else if let Some((instr, c)) = self.in_place(name, value, &ty) {
+                    self.emit(&format!("{instr} {}, {c}", d.dword(&at)));
+                } else if let Some((instr, other)) = self.in_place_expr(name, value, &ty) {
+                    self.expr(other, frame);
+                    self.emit(&format!("{instr} {}, eax", d.dword(&at)));
+                } else if let Some(operand) = self.pushable(value, frame).filter(|o| !(o.contains('[') && at.contains('['))) {
+                    // a variable in a register, or into one
+                    self.emit(&format!("mov {}, {operand}", d.dword(&at)));
                 } else {
                     self.expr(value, frame);
                     self.emit(&format!("mov {}, eax", d.dword(&at)));
@@ -1116,9 +1502,7 @@ impl CodeGen<'_> {
             Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => self.logical(left, op, right, frame),
             Expr::Ternary { cond, then, otherwise } => {
                 let (other, end) = (self.new_label(), self.new_label());
-                self.truth(cond, frame);
-                self.emit("cmp eax, 0");
-                self.emit(&format!("je {other}"));
+                self.jump_unless(cond, &other, false, frame);
                 self.expr(then, frame);
                 self.emit(&format!("jmp {end}"));
                 self.place_label(&other);
@@ -1157,6 +1541,36 @@ impl CodeGen<'_> {
             self.compare_floats(op);
             self.drop_stack(16);
             return;
+        }
+        if self.opt >= Opt::O1 && !matches!(op, Token::IntDiv | Token::Percent) {
+            if let Some(c) = Self::constant(right)
+                && self.binary_constant(left, op, c, frame)
+            {
+                return;
+            }
+            // `2 * x` is `x * 2`, `5 < x` is `x > 5`
+            if let Some(c) = Self::constant(left)
+                && !rt.is_ptr()
+                && let Some(swapped) = swapped(op)
+                && self.binary_constant(right, &swapped, c, frame)
+            {
+                return;
+            }
+            // `e op y` with `y` a variable: y's place in the instruction
+            if let Some(operand) = self.int_operand(right, frame)
+                && self.binary_operand(left, op, &operand, frame)
+            {
+                return;
+            }
+            // `y op e` (+, *, &, |, ^) with `y` a variable: `e` first (it calls nothing that could
+            // change y), then y's place in the instruction
+            if matches!(op, Token::Plus | Token::Star | Token::Ampersand | Token::Pipe | Token::Caret)
+                && !calls(right)
+                && let Some(operand) = self.int_operand(left, frame)
+                && self.binary_operand(right, op, &operand, frame)
+            {
+                return;
+            }
         }
         self.operands(left, right, frame); // ebx = left, eax = right
 

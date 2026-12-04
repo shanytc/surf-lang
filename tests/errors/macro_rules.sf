@@ -1,0 +1,13 @@
+// mistakes with Rust's macro_rules!
+macro_rules! twice {
+    ($x:expr) => { $x * 2 };
+}
+
+macro_rules! broken {
+    ($x:expr) { $x };
+}
+
+fn main() {
+    print(twice!(1, 2));
+    let cost = 5 $ 3;
+}

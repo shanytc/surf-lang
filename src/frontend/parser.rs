@@ -13,11 +13,12 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::diagnostics::{Diagnostic, Span};
+use crate::diagnostics::{Diagnostic, Sources, Span};
 use crate::shared::VAR_NAME_EXTENSION;
 use super::{
     token::Token,
     lexer::Lexer,
+    preprocess::{self, TokenStream},
     ast::{Expr, Heap, PrintArg, Literal, Type},
     ir::{IRNode, Local},
     typecheck::{self, Check, Declared, Flow, FuncInfo, Into, VarInfo},
@@ -193,7 +194,8 @@ impl Mutability {
 
 #[derive(Debug, Clone)]
 pub struct Parser {
-    lexer: Lexer,
+    /// the program's tokens, preprocessed (its `#define`s, imports, ... done)
+    lexer: TokenStream,
     cur_token: Token,
     cur_span: Span,
     /// tokens read ahead (see `peek_nth`)
@@ -304,7 +306,25 @@ pub struct Parser {
 }
 
 impl Parser {
-    pub fn new(mut lexer: Lexer) -> Self {
+    /// A parser for the text `lexer` reads (a program of one file, for the machine the compiler
+    /// runs on; what it imports is looked for in the current folder).
+    pub fn new(lexer: Lexer) -> Self {
+        let text: String = lexer.input.iter().collect();
+        Parser::from_source("input.sf", &text, None, &preprocess::Options::default())
+    }
+
+    /// A parser for program file `name` (its `text`, at `path` if it's a file: the files it uses
+    /// are looked for next to it), preprocessed with `options`.
+    pub fn from_source(name: &str, text: &str, path: Option<&std::path::Path>, options: &preprocess::Options) -> Self {
+        Parser::from_stream(preprocess::preprocess(name, text, path, options))
+    }
+
+    /// The text of the program's files.
+    pub fn sources(&self) -> &Sources {
+        &self.lexer.sources
+    }
+
+    fn from_stream(mut lexer: TokenStream) -> Self {
         let (cur_token, cur_span) = lexer.next_token();
         Parser {
             lexer,
@@ -369,15 +389,16 @@ impl Parser {
     /// if not named.
     pub fn named(mut self, file: &str) -> Self {
         self.file = file.to_string();
+        let main = self.lexer.sources.main;
+        if let Some(f) = self.lexer.sources.files.get_mut(main) {
+            f.name = file.to_string();
+        }
         self
     }
 
     /// `file:line:column` of the character at `offset`, for run-time errors.
     fn location(&self, offset: usize) -> String {
-        let before = &self.lexer.input[..offset.min(self.lexer.input.len())];
-        let line = before.iter().filter(|&&c| c == '\n').count() + 1;
-        let column = before.iter().rev().take_while(|&&c| c != '\n').count() + 1;
-        format!("{}:{line}:{column}", self.file)
+        self.lexer.sources.location(offset)
     }
 
     /// `left op right`; a division (`/`, `div`, `~/`, `%`) keeps where its operator is (at
@@ -400,8 +421,7 @@ impl Parser {
 
     /// Parse a whole source file: the IR, or every error found, in source order.
     pub fn parse_program(&mut self) -> Result<Vec<IRNode>, Vec<Diagnostic>> {
-        let source: String = self.lexer.input.iter().collect();
-        self.prescan(&source);
+        self.prescan();
         if !self.first_pass && !self.struct_names.is_empty() {
             self.find_class_members();
         }
@@ -492,6 +512,21 @@ impl Parser {
         let (token, span) = self.peeked.pop_front().unwrap_or_else(|| self.lexer.next_token());
         self.cur_token = token;
         self.cur_span = span;
+        // `board.draw` (a file's name, then something it declares) is `draw`, unless `board` is a
+        // variable or struct
+        while let Token::Identifier(m) = self.cur_token.clone()
+            && self.lexer.modules.contains(&m)
+            && *self.peek() == Token::Dot
+            && matches!(self.peek_nth(1), Token::Identifier(_))
+            && self.lookup(&m).is_none()
+            && !self.global_names.contains(&m)
+            && !self.struct_names.contains(&m)
+        {
+            self.peeked.pop_front(); // `.`
+            let (token, span) = self.peeked.pop_front().unwrap_or_else(|| self.lexer.next_token());
+            self.cur_token = token;
+            self.cur_span = span;
+        }
     }
 
     /// Parse something inside brackets.
@@ -1230,7 +1265,7 @@ impl Parser {
 
         // `-> int` (Rust), or `: int` after a method's parameters (TypeScript), not `:` opening the
         // body (Python)
-        let arrow = self.cur_token == Token::Arrow || (method.is_some() && self.cur_token == Token::Colon && !self.colon_opens_block());
+        let arrow = self.cur_token == Token::Arrow || (self.cur_token == Token::Colon && !self.colon_opens_block());
         let (return_type, returns_span) = match c_returns {
             Some((_, span)) if arrow => {
                 return Err(Diagnostic::error(format!("the return type of `{shown}` is written twice"))

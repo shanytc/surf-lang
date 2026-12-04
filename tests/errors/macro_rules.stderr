@@ -1,0 +1,21 @@
+error: expected `=>` after a rule's pattern
+ --> macro_rules.sf:7:15
+  |
+7 |     ($x:expr) { $x };
+  |               ^ in this `macro_rules!`
+
+error: no rule of `twice!` matches these values
+  --> macro_rules.sf:11:11
+   |
+11 |     print(twice!(1, 2));
+   |           ^^^^^^^^^^^^ used here
+   |
+   = note: `twice!` has 1 rule
+
+error: unknown character `$`
+  --> macro_rules.sf:12:18
+   |
+12 |     let cost = 5 $ 3;
+   |                  ^ Sulfur doesn't use this character
+
+error: could not compile `macro_rules.sf` due to 3 previous errors

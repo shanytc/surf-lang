@@ -58,6 +58,10 @@ pub enum Token {
     ColonColon,     // ::  (Rust's paths: Point::new)
     /// `'outer`: a Rust-style loop label
     Label(String),
+    /// `#define`, `#include`, ... at the start of a line: the word (see `preprocess`)
+    Directive(String),
+    /// `$` (in Rust's `macro_rules!`)
+    Dollar,
     /// something the lexer couldn't read (already reported as an error)
     Invalid,
     EOF,
@@ -118,12 +122,13 @@ impl Token {
             Token::MinusMinus => "--",
             Token::Colon => ":",
             Token::ColonColon => "::",
+            Token::Dollar => "$",
             Token::Identifier(_)
             | Token::StringLiteral(_)
             | Token::NumberLiteral(_)
             | Token::CharLiteral(_)
             | Token::ByteLiteral(_)
-            | Token::Label(_) | Token::Invalid | Token::EOF => "",
+            | Token::Label(_) | Token::Directive(_) | Token::Invalid | Token::EOF => "",
         }
     }
 
@@ -133,6 +138,7 @@ impl Token {
             Token::Identifier(name) => format!("`{name}`"),
             Token::NumberLiteral(text) => format!("`{text}`"),
             Token::Label(name) => format!("`'{name}`"),
+            Token::Directive(word) => format!("`#{word}`"),
             Token::StringLiteral(_) => "a string".to_string(),
             Token::CharLiteral(c) => format!("`{}`", char_literal(*c)),
             Token::ByteLiteral(b) => format!("`b{}`", char_literal(char::from(*b))),

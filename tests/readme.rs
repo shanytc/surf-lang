@@ -37,7 +37,7 @@ fn readme_examples_print_their_documented_output() {
         let Some(documented) = &ex.output else {
             return Some(format!("{at}: no ```bash output block follows this example"));
         };
-        let problems: Vec<String> = common::configs()
+        let problems: Vec<String> = common::every_level()
             .iter()
             .filter_map(|config| {
                 let label = config.label();

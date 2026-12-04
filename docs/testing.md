@@ -25,6 +25,11 @@ that can run on the machine:
 | Linux | `linux-x86` and `linux-x64`, each with `nasm` and `fasm` |
 | macOS | `macos-x64` with `nasm` |
 
+Each is built twice, unoptimized (`-O0`) and at the default level (`-O2`; see
+[Optimizing](../README.md#optimizing)), so the optimizer can't change what a program does: the
+cases, the fuzzer's programs, the README's examples and Snake all run at both levels, and every
+case and Snake also assemble at both levels for the targets the machine can't run.
+
 Configurations whose tools aren't installed are skipped with a note (`note: skipping ...`); set
 `SULFUR_REQUIRE_ALL=1` to make that a failure instead, as CI does. `tests/cli.rs` also tries every
 other linker that's installed, and on every machine assembles objects for **all** targets (Linux and
@@ -50,12 +55,13 @@ Sulfur's 32-bit ints.
 
 | Suite | What it checks |
 |---|---|
-| `tests/cases.rs` | every `tests/cases/<name>.sf` against its C twin `<name>.c`, in every configuration; and every case assembled for the targets this machine can't run, with each installed assembler, so code that only CI would build still assembles |
+| `tests/cases.rs` | every `tests/cases/<name>.sf` against its C twin `<name>.c` (or, for a program of several files, `tests/cases/<name>/main.sf` against `main.c`), in every configuration; and every case assembled for the targets this machine can't run, with each installed assembler, so code that only CI would build still assembles |
 | `tests/fuzz.rs` | random programs (helper functions with early returns and recursion; arrays from `malloc` or of a fixed size in C's, Rust's or Go's style, their indexes checked; a struct copied, compared, printed, passed to functions and changed by methods, declared in each struct style or as a class in C++'s, Java's, TypeScript's or Python's (indented) style, or made from another class; nested `if`s; loops in every style, with `break`/`continue` to labelled outer loops; `++`/`--`; block-local variables hiding outer ones; variables, parameters and functions declared in every style: `let`, `auto`, `int x`, `let x: int`, `x: int`, `fn f(a: int) -> int`, `int f(int a)`; integer division as `div` and `~/`; conversions to bytes and characters; floats printed as Python prints them, checked against a C `repr()` built on the C library's exact `printf` and `strtod`), generated from a seed in both languages |
+| `tests/examples.rs` | the programs in `examples/`: Snake builds as a game in every configuration (and assembles for the other targets), and its demo (`-D DEMO`) prints exactly what `snake.c`'s demo does |
 | `tests/readme.rs` | every ```` ```c ```` example in `README.md` and `docs/*.md` is followed by a ```` ```bash ```` block with its output, and prints it in every configuration |
 | `tests/errors.rs` | every `tests/errors/<name>.sf` fails to compile with exactly the errors in `<name>.stderr` |
 | `tests/cli.rs` | the command line: every target × backend × linker combination that is installed, objects for every target, `--emit`, `-o`, `--run` exit codes, division by zero stopping a program (exit code 1, the message and its location on stderr), error messages, `--setup` |
-| `tests/masm32.rs` | MASM-specific checks of the generated 32-bit assembly |
+| `tests/masm32.rs` | MASM-specific checks of the generated 32-bit assembly (and that `-O2` folds constants away) |
 | `tests/console.rs` | Windows only: text beyond ASCII shows correctly on a real console set to code page 437, with every Windows target × backend × linker installed, and the console gets its code page back, also when a division by zero stops the program (the other suites read output through pipes, which a console's code page doesn't affect) |
 | unit tests | targets, type inference (written types, `*_`, pointer differences), argument parsing, SHA-256, setup targets and checksum refusal |
 

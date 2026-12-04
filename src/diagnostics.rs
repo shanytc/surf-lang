@@ -96,35 +96,69 @@ impl Diagnostic {
 
     /// The error as text, with source lines from `source`, which `file` names.
     pub fn render(&self, file: &str, source: &str) -> String {
-        let src = Source::new(source);
+        self.render_in(&Sources::single(file, source))
+    }
+
+    /// The error as text, with source lines from the program's files `sources`: those of the file
+    /// the error is in first (`-->`), then those of each other file a label is in (`:::`).
+    pub fn render_in(&self, sources: &Sources) -> String {
         let mut labels: Vec<&Label> = self.labels.iter().collect();
         labels.sort_by_key(|l| (l.span.start, !l.primary));
-        let width = labels.iter().map(|l| src.line_of(l.span.start).to_string().len()).max().unwrap_or(1);
+        // each file's labels, with spans from the start of its text; the error's file first
+        let first = self.span().map(|at| sources.file_at(at.start));
+        let mut groups: Vec<(usize, Vec<Label>)> = Vec::new();
+        for label in labels {
+            let f = sources.file_at(label.span.start);
+            let start = sources.files.get(f).map_or(0, |file| file.start);
+            let shifted = Label { span: Span::new(label.span.start - start, label.span.end.saturating_sub(start)), ..label.clone() };
+            match groups.iter_mut().find(|(g, _)| *g == f) {
+                Some((_, group)) => group.push(shifted),
+                None => groups.push((f, vec![shifted])),
+            }
+        }
+        groups.sort_by_key(|(f, _)| Some(*f) != first);
+        let texts: Vec<(usize, Source)> = groups.iter().map(|(f, _)| (*f, Source::new(&sources.file_text(*f)))).collect();
+        let source = |f: usize| &texts.iter().find(|(g, _)| *g == f).unwrap().1;
+        let width = groups
+            .iter()
+            .flat_map(|(f, group)| group.iter().map(move |l| (*f, l.span.start)))
+            .map(|(f, at)| source(f).line_of(at).to_string().len())
+            .max()
+            .unwrap_or(1);
         let pad = " ".repeat(width);
 
         let mut out = format!("error: {}\n", self.message);
         if let Some(at) = self.span() {
-            let line = src.line_of(at.start);
-            let column = at.start - src.line_start(line) + 1;
-            out.push_str(&format!("{pad}--> {file}:{line}:{column}\n"));
-            out.push_str(&format!("{pad} |\n"));
-
-            let mut previous: Option<usize> = None;
-            let mut i = 0;
-            while i < labels.len() {
-                let line = src.line_of(labels[i].span.start);
-                if previous.is_some_and(|p| line > p + 1) {
-                    out.push_str("...\n");
+            for (k, (f, group)) in groups.iter().enumerate() {
+                let src = source(*f);
+                let name = sources.files.get(*f).map_or("", |file| file.name.as_str());
+                let shown_at = if k == 0 { at.start - sources.files.get(*f).map_or(0, |file| file.start) } else { group[0].span.start };
+                let line = src.line_of(shown_at);
+                let column = shown_at - src.line_start(line) + 1;
+                if k == 0 {
+                    out.push_str(&format!("{pad}--> {name}:{line}:{column}\n"));
+                } else {
+                    out.push_str(&format!("{pad} |\n{pad}::: {name}:{line}:{column}\n"));
                 }
-                push_line(&mut out, format!("{line:>width$} | {}", expand_tabs(src.line_text(line))));
-                let first = i;
-                while i < labels.len() && src.line_of(labels[i].span.start) == line {
-                    i += 1;
+                out.push_str(&format!("{pad} |\n"));
+                let labels: Vec<&Label> = group.iter().collect();
+                let mut previous: Option<usize> = None;
+                let mut i = 0;
+                while i < labels.len() {
+                    let line = src.line_of(labels[i].span.start);
+                    if previous.is_some_and(|p| line > p + 1) {
+                        out.push_str("...\n");
+                    }
+                    push_line(&mut out, format!("{line:>width$} | {}", expand_tabs(src.line_text(line))));
+                    let first = i;
+                    while i < labels.len() && src.line_of(labels[i].span.start) == line {
+                        i += 1;
+                    }
+                    for row in underlines(&labels[first..i], src.line_text(line), src.line_start(line)) {
+                        push_line(&mut out, format!("{pad} | {row}"));
+                    }
+                    previous = Some(line);
                 }
-                for row in underlines(&labels[first..i], src.line_text(line), src.line_start(line)) {
-                    push_line(&mut out, format!("{pad} | {row}"));
-                }
-                previous = Some(line);
             }
         }
         if !self.notes.is_empty() {
@@ -215,6 +249,62 @@ fn display_width(text: &[char]) -> usize {
     text.iter().map(|&c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
+/// One file of a program: its name, and where its text is in [`Sources::text`].
+#[derive(Debug, Clone)]
+pub struct SourceFile {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The text of every file of a program (and of the names defined on the command line), one after
+/// another: spans are offsets into it.
+#[derive(Debug, Clone, Default)]
+pub struct Sources {
+    pub text: Vec<char>,
+    pub files: Vec<SourceFile>,
+    /// the file the program starts from
+    pub main: usize,
+}
+
+impl Sources {
+    /// A program of one file.
+    pub fn single(name: &str, text: &str) -> Sources {
+        let mut sources = Sources::default();
+        sources.add(name, text);
+        sources
+    }
+
+    /// Add file `name` with `text` (and a line ending after it); returns its number.
+    pub fn add(&mut self, name: &str, text: &str) -> usize {
+        let start = self.text.len();
+        self.text.extend(text.chars());
+        self.text.push('\n');
+        self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len() });
+        self.files.len() - 1
+    }
+
+    /// The number of the file holding offset `pos`.
+    pub fn file_at(&self, pos: usize) -> usize {
+        self.files.iter().rposition(|f| f.start <= pos).unwrap_or(0)
+    }
+
+    /// The text of file `f`.
+    pub fn file_text(&self, f: usize) -> String {
+        self.files.get(f).map_or_else(|| self.text.iter().collect(), |file| self.text[file.start..file.end.min(self.text.len())].iter().collect())
+    }
+
+    /// `file:line:column` of offset `pos`.
+    pub fn location(&self, pos: usize) -> String {
+        let f = self.file_at(pos);
+        let (name, start) = self.files.get(f).map_or(("", 0), |file| (file.name.as_str(), file.start));
+        let before = &self.text[start..pos.min(self.text.len()).max(start)];
+        let line = before.iter().filter(|&&c| c == '\n').count() + 1;
+        let column = before.iter().rev().take_while(|&&c| c != '\n').count() + 1;
+        format!("{name}:{line}:{column}")
+    }
+}
+
 /// The source split into lines (1-based), by character offset.
 struct Source {
     chars: Vec<char>,
@@ -251,24 +341,39 @@ impl Source {
 /// Everything wrong with one source file.
 #[derive(Debug, Clone)]
 pub struct CompileError {
-    source: String,
+    sources: Sources,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl CompileError {
     pub fn new(source: &str, diagnostics: Vec<Diagnostic>) -> CompileError {
-        CompileError { source: source.to_string(), diagnostics }
+        CompileError { sources: Sources::single("", source), diagnostics }
+    }
+
+    /// The errors of a program made of `sources`.
+    pub fn in_sources(sources: Sources, diagnostics: Vec<Diagnostic>) -> CompileError {
+        CompileError { sources, diagnostics }
     }
 
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
 
-    /// Every error, then a summary line, naming the source `file`.
+    /// Every error, then a summary line, naming the program's first file `file` (also the name of
+    /// a file without one).
     pub fn render(&self, file: &str) -> String {
+        let mut sources = self.sources.clone();
+        for f in &mut sources.files {
+            if f.name.is_empty() {
+                f.name = file.to_string();
+            }
+        }
+        if let Some(main) = sources.files.get_mut(sources.main) {
+            main.name = file.to_string();
+        }
         let mut out = String::new();
         for d in &self.diagnostics {
-            out.push_str(&d.render(file, &self.source));
+            out.push_str(&d.render_in(&sources));
             out.push('\n');
         }
         let n = self.diagnostics.len();

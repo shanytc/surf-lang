@@ -1,0 +1,404 @@
+//! Peephole clean-ups of generated assembly (`-O1` and up): short runs of instructions replaced
+//! by fewer that do the same. They're the same in MASM's, NASM's and FASM's syntax: instructions
+//! are the lines indented by four spaces (the code generators' `emit`), labels are whole lines
+//! ending in `:`, and nothing else (functions' starts and ends, data, imports) is touched.
+//!
+//! - `push A` then `pop A`: nothing; `push A` then `pop B` (registers): `mov B, A`
+//! - `xchg rax, r11`, a load into rax, `xchg rax, r11`: the load into r11 (and the same with
+//!   `eax` and `ebx` on 32-bit targets)
+//! - a store of rax to a variable followed by a load of it back into rax: just the store
+//! - `mov rax, rax`: nothing
+//! - `lea rax, [rbp-64]` then `add rax, 28`: `lea rax, [rbp-36]` (unless the flags are read next)
+//! - `lea rax, [rbp-36]` then a load through rax into rax: the load from `[rbp-36]`
+//! - code after a `jmp` or `ret`, up to the next label: never runs, so left out
+//! - `jmp L` with `L:` next (labels between only): nothing; a jump to a label that only jumps on
+//!   goes straight there
+
+/// `asm` with its peephole clean-ups done.
+pub fn optimize(asm: &str) -> String {
+    let mut lines: Vec<String> = asm.lines().map(str::to_string).collect();
+    // each pass can make room for another (a dead `jmp` gone puts two lines side by side)
+    for _ in 0..16 {
+        let before = lines.clone();
+        lines = pairs(lines);
+        lines = swaps(lines);
+        lines = dead_code(lines);
+        lines = jumps(lines);
+        if lines == before {
+            break;
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// The instruction on `line`, if it's one (indented by four spaces, and not data).
+fn instr(line: &str) -> Option<&str> {
+    const DATA: &[&str] = &["db", "dw", "dd", "dq", "rb", "rw", "rd", "rq", "times", "align", "dup"];
+    let text = line.strip_prefix("    ").map(str::trim).filter(|s| !s.is_empty())?;
+    let first = text.split(' ').next().unwrap_or_default();
+    (!DATA.contains(&first) && !text.split(' ').nth(1).is_some_and(|second| DATA.contains(&second))).then_some(text)
+}
+
+/// The label `line` places, if it's a label alone (`label_3:`).
+fn label(line: &str) -> Option<&str> {
+    let name = line.strip_suffix(':')?;
+    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '@' | '$'))).then_some(name)
+}
+
+/// Whether `operand` is a general-purpose register.
+fn register(operand: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "eax", "ebx", "ecx", "edx",
+        "esi", "edi", "ebp", "esp",
+    ];
+    NAMES.contains(&operand)
+}
+
+/// `mnemonic` and its operands (`mov`, [`rax`, `qword [rbp-8]`]).
+fn parts(instruction: &str) -> (&str, Vec<&str>) {
+    match instruction.split_once(' ') {
+        Some((mnemonic, rest)) => (mnemonic, rest.split(", ").map(str::trim).collect()),
+        None => (instruction, Vec::new()),
+    }
+}
+
+/// Two instructions side by side, simplified.
+fn pairs(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let here = instr(&lines[i]);
+        let next = lines.get(i + 1).and_then(|l| instr(l));
+        if let (Some(a), Some(b)) = (here, next) {
+            let ((ma, oa), (mb, ob)) = (parts(a), parts(b));
+            // push A / pop B
+            if ma == "push" && mb == "pop" && oa.len() == 1 && ob.len() == 1 && register(oa[0]) && register(ob[0]) {
+                if oa[0] != ob[0] {
+                    out.push(format!("    mov {}, {}", ob[0], oa[0]));
+                }
+                i += 2;
+                continue;
+            }
+            // lea R, [M] / add R, n: lea R, [M+n]
+            if ma == "lea" && oa.len() == 2 && matches!(mb, "add" | "sub") && ob.len() == 2 && ob[0] == oa[0]
+                && let Ok(n) = ob[1].parse::<i64>()
+                && let Some(moved) = offset(oa[1], if mb == "add" { n } else { -n })
+                && flags_dead(&lines, i + 2)
+            {
+                out.push(format!("    lea {}, {moved}", oa[0]));
+                i += 2;
+                continue;
+            }
+            // lea R, [M] / a load of [R] into R: the load from [M]
+            if ma == "lea" && oa.len() == 2 && matches!(mb, "mov" | "movsxd" | "movzx" | "movsx") && ob.len() == 2
+                && (ob[0] == oa[0] || (oa[0] == "rax" && ob[0] == "eax"))
+                && let Some(size) = ob[1].strip_suffix(&format!("[{}]", oa[0]))
+                && oa[1].starts_with('[')
+            {
+                out.push(format!("    {mb} {}, {size}{}", ob[0], oa[1]));
+                i += 2;
+                continue;
+            }
+            // a store of rax (eax) to memory, then a load of the same back into it
+            if ma == "mov" && oa.len() == 2 && mb.starts_with("mov") && ob.len() == 2 {
+                let stored = memory(oa[0]);
+                let loaded = memory(ob[1]);
+                let reloads = match (oa[1], ob[0], mb) {
+                    ("rax", "rax", "movsxd" | "mov") => true,
+                    ("eax", "eax", "mov") => true,
+                    _ => false,
+                };
+                if reloads && stored.is_some() && stored == loaded && !oa[0].contains("byte") {
+                    out.push(lines[i].clone());
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        if let Some(a) = here {
+            let (m, o) = parts(a);
+            // mov rax, rax (a 64-bit register to itself; `mov eax, eax` clears the upper half)
+            if m == "mov" && o.len() == 2 && o[0] == o[1] && o[0].starts_with('r') && register(o[0]) {
+                i += 1;
+                continue;
+            }
+            // mov R, 0: xor R, R (shorter; it changes the flags, so only if they aren't read)
+            if m == "mov" && o.len() == 2 && o[1] == "0"
+                && let Some(low) = low_half(o[0])
+                && flags_dead(&lines, i + 1)
+            {
+                out.push(format!("    xor {low}, {low}"));
+                i += 1;
+                continue;
+            }
+        }
+        out.push(lines[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// The 32-bit register `xor` clears to clear general register `register` (writing the low 32 bits
+/// clears the upper ones): `rax` and `eax` are `eax`, `r8` is `r8d`.
+fn low_half(register: &str) -> Option<String> {
+    if !self::register(register) || matches!(register, "rsp" | "rbp" | "esp" | "ebp") {
+        return None;
+    }
+    Some(match register.strip_prefix('r') {
+        Some(n) if n.starts_with(|c: char| c.is_ascii_digit()) => format!("{register}d"),
+        Some(rest) => format!("e{rest}"),
+        None => register.to_string(),
+    })
+}
+
+/// Whether the flags are no longer needed at line `from` of `lines`: an instruction that sets them
+/// (or a call or `ret`) comes before any that reads them. A label, a jump or an instruction not
+/// known here counts as reading them.
+fn flags_dead(lines: &[String], from: usize) -> bool {
+    const SET: &[&str] = &["cmp", "test", "xor", "and", "or", "add", "sub", "neg", "imul", "idiv", "sahf", "comisd", "ucomisd", "comiss", "ucomiss"];
+    const KEEP: &[&str] = &["mov", "movsxd", "movzx", "movsx", "lea", "push", "pop", "xchg", "cdq", "cqo", "movq", "movsd", "movss", "shl", "sar", "shr", "nop"];
+    for line in lines.iter().skip(from) {
+        let Some(instruction) = instr(line) else { return false };
+        let mnemonic = instruction.split(' ').next().unwrap_or_default();
+        if reads_flags(instruction) {
+            return false;
+        }
+        if SET.contains(&mnemonic) || mnemonic == "call" || mnemonic == "ret" {
+            return true;
+        }
+        // x87 instructions (but fcomi and fucomi, which set the flags) and conversions leave them
+        let keeps = KEEP.contains(&mnemonic) || mnemonic.starts_with("cvt") || (mnemonic.starts_with('f') && !mnemonic.contains("comi"));
+        if !keeps {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether `instruction` reads the flags (a conditional jump, `setcc`, `cmovcc`, ...).
+fn reads_flags(instruction: &str) -> bool {
+    let mnemonic = instruction.split(' ').next().unwrap_or_default();
+    (mnemonic.starts_with('j') && mnemonic != "jmp")
+        || ["set", "cmov", "adc", "sbb", "pushf", "lahf", "rcl", "rcr"].iter().any(|m| mnemonic.starts_with(m))
+}
+
+/// Memory operand `[...]` moved on by `by` bytes: `[rbp-64]` by 28 is `[rbp-36]`, `[rel sf_x]` by
+/// 8 is `[rel sf_x+8]`.
+fn offset(operand: &str, by: i64) -> Option<String> {
+    let inside = operand.strip_prefix('[')?.strip_suffix(']')?;
+    let (base, n) = match inside.find(['+', '-']) {
+        Some(at) => (&inside[..at], inside[at..].parse::<i64>().ok()?),
+        None => (inside, 0),
+    };
+    if !register(base) {
+        return (!inside.contains('*')).then(|| format!("[{inside}{by:+}]"));
+    }
+    let total = n + by;
+    Some(if total == 0 { format!("[{base}]") } else { format!("[{base}{total:+}]") })
+}
+
+/// The address in a memory operand (`qword [rbp-8]`, `dword ptr [rbp-8]`): `[rbp-8]`.
+fn memory(operand: &str) -> Option<&str> {
+    let start = operand.find('[')?;
+    operand.ends_with(']').then(|| &operand[start..])
+}
+
+/// `xchg rax, r11` / a load into rax / `xchg rax, r11`: the load into r11 (32-bit: `eax`, `ebx`).
+fn swaps(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let three = (instr(&lines[i]), lines.get(i + 1).and_then(|l| instr(l)), lines.get(i + 2).and_then(|l| instr(l)));
+        if let (Some(a), Some(load), Some(c)) = three
+            && a == c
+            && let Some(moved) = match a {
+                "xchg rax, r11" => into(load, &[("rax", "r11"), ("eax", "r11d")], &["rax", "eax", "ax", "al", "ah", "r11", "r11d", "r11w", "r11b"]),
+                "xchg eax, ebx" => into(load, &[("eax", "ebx")], &["eax", "ax", "al", "ah", "ebx", "bx", "bl", "bh"]),
+                _ => None,
+            }
+        {
+            out.push(format!("    {moved}"));
+            i += 3;
+            continue;
+        }
+        out.push(lines[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Load `load` (into the first register of a pair in `renames`) made to load into the second, if
+/// it doesn't read either register in `swapped` (between the swaps each holds the other's value):
+/// it reads memory, a number, a label or another register (a variable's).
+fn into(load: &str, renames: &[(&str, &str)], swapped: &[&str]) -> Option<String> {
+    let (m, o) = parts(load);
+    if !matches!(m, "mov" | "movsxd" | "movzx" | "movsx" | "lea") || o.len() != 2 {
+        return None;
+    }
+    let (_, to) = renames.iter().find(|(from, _)| *from == o[0])?;
+    let source = o[1];
+    if source.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| swapped.contains(&w)) {
+        return None;
+    }
+    Some(format!("{m} {to}, {source}"))
+}
+
+/// Instructions after a `jmp` or `ret`, up to the next label (or anything else): never run.
+fn dead_code(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut dead = false;
+    for line in lines {
+        match instr(&line) {
+            Some(_) if dead => continue,
+            Some(i) => {
+                dead = i == "ret" || i.starts_with("jmp ");
+                out.push(line);
+            }
+            None => {
+                dead = false;
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
+/// Jumps to the next line left out, and jumps to a jump sent to where that one goes.
+fn jumps(lines: Vec<String>) -> Vec<String> {
+    // where each label's code jumps straight on to, if it starts with a `jmp`
+    let mut on: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(name) = label(line) {
+            let first = lines[i + 1..].iter().find(|l| label(l).is_none());
+            if let Some(target) = first.and_then(|l| instr(l)).and_then(|i| i.strip_prefix("jmp ")) {
+                on.insert(name.to_string(), target.to_string());
+            }
+        }
+    }
+    let follow = |target: &str| {
+        let mut at = target.to_string();
+        for _ in 0..8 {
+            match on.get(&at) {
+                Some(next) if *next != at => at = next.clone(),
+                _ => break,
+            }
+        }
+        at
+    };
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(target) = instr(line).and_then(|i| i.strip_prefix("jmp ")) {
+            // `jmp L` with only labels before `L:`
+            let next_labels = lines[i + 1..].iter().take_while(|l| label(l).is_some());
+            if next_labels.clone().any(|l| label(l) == Some(target)) {
+                continue;
+            }
+            out.push(format!("    jmp {}", follow(target)));
+            continue;
+        }
+        if let Some(i) = instr(line)
+            && let (m, o) = parts(i)
+            && m.starts_with('j')
+            && o.len() == 1
+            && on.contains_key(o[0])
+        {
+            out.push(format!("    {m} {}", follow(o[0])));
+            continue;
+        }
+        out.push(line.clone());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clean(lines: &[&str]) -> Vec<String> {
+        let asm: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        optimize(&asm).lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn push_pop() {
+        assert_eq!(clean(&["    push rax", "    pop rax", "    ret"]), vec!["    ret"]);
+        assert_eq!(clean(&["    push rax", "    pop r11"]), vec!["    mov r11, rax"]);
+        // not a register: kept
+        assert_eq!(clean(&["    push 5", "    pop rax"]), vec!["    push 5", "    pop rax"]);
+    }
+
+    #[test]
+    fn swaps_load_straight_in() {
+        assert_eq!(clean(&["    xchg rax, r11", "    movsxd rax, dword [rbp-8]", "    xchg rax, r11"]), vec!["    movsxd r11, dword [rbp-8]"]);
+        assert_eq!(clean(&["    xchg eax, ebx", "    mov eax, dword ptr [ebp-8]", "    xchg eax, ebx"]), vec!["    mov ebx, dword ptr [ebp-8]"]);
+        // reading the register it writes: kept
+        for kept in [
+            ["    xchg rax, r11", "    mov rax, qword [rax]", "    xchg rax, r11"],
+            ["    xchg rax, r11", "    movsxd rax, dword [r11+8]", "    xchg rax, r11"],
+            ["    xchg eax, ebx", "    mov eax, dword ptr [ebx]", "    xchg eax, ebx"],
+        ] {
+            assert_eq!(clean(&kept), kept.to_vec());
+        }
+        // a variable whose name only contains a register's, or in another register: fine
+        assert_eq!(clean(&["    xchg rax, r11", "    movsxd rax, dword [rel sf_balance]", "    xchg rax, r11"]), vec!["    movsxd r11, dword [rel sf_balance]"]);
+        assert_eq!(clean(&["    xchg rax, r11", "    movsxd rax, ebx", "    xchg rax, r11"]), vec!["    movsxd r11, ebx"]);
+        assert_eq!(clean(&["    xchg eax, ebx", "    mov eax, esi", "    xchg eax, ebx"]), vec!["    mov ebx, esi"]);
+        let kept = ["    xchg eax, ebx", "    mov eax, ebx", "    xchg eax, ebx"];
+        assert_eq!(clean(&kept), kept.to_vec());
+    }
+
+    #[test]
+    fn addresses() {
+        assert_eq!(clean(&["    lea rax, [rbp-64]", "    add rax, 28", "    movsxd rax, dword [rax]", "    ret"]), vec!["    movsxd rax, dword [rbp-36]", "    ret"]);
+        assert_eq!(clean(&["    lea eax, [ebp-8]", "    add eax, 8", "    mov eax, dword ptr [eax]", "    ret"]), vec!["    mov eax, dword ptr [ebp]", "    ret"]);
+        assert_eq!(clean(&["    lea rax, [rbp-9]", "    movzx eax, byte [rax]"]), vec!["    movzx eax, byte [rbp-9]"]);
+        assert_eq!(clean(&["    lea rax, [rel sf_g]", "    sub rax, 4", "    push rax", "    call f"]), vec!["    lea rax, [rel sf_g-4]", "    push rax", "    call f"]);
+        // the flags read next, an index register, a load into another register: kept
+        for kept in [
+            vec!["    lea rax, [rbp-8]", "    add rax, 8", "    jz a"],
+            vec!["    lea rax, [rbp+rcx*4]", "    add rax, 8", "    push rax"],
+            vec!["    lea rax, [rbp-8]", "    mov rcx, qword [rax]"],
+        ] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn zeroing() {
+        assert_eq!(clean(&["    mov rbx, 0", "    ret"]), vec!["    xor ebx, ebx", "    ret"]);
+        assert_eq!(clean(&["    mov r12, 0", "    ret"]), vec!["    xor r12d, r12d", "    ret"]);
+        assert_eq!(clean(&["    mov eax, 0", "    ret"]), vec!["    xor eax, eax", "    ret"]);
+        // the flags read next, memory, the last line: kept
+        for kept in [
+            vec!["    cmp rax, r11", "    mov eax, 0", "    setl al"],
+            vec!["    mov qword [rbp-8], 0", "    ret"],
+            vec!["    mov eax, 0", "a:", "    ret"],
+            vec!["    sahf", "    mov eax, 0", "    mov ecx, 0", "    setne al", "    setp cl"],
+        ] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn store_then_load() {
+        assert_eq!(clean(&["    mov qword [rbp-8], rax", "    movsxd rax, dword [rbp-8]"]), vec!["    mov qword [rbp-8], rax"]);
+        assert_eq!(clean(&["    mov dword ptr [ebp-4], eax", "    mov eax, dword ptr [ebp-4]"]), vec!["    mov dword ptr [ebp-4], eax"]);
+        // another place: kept
+        let kept = ["    mov qword [rbp-8], rax", "    movsxd rax, dword [rbp-16]"];
+        assert_eq!(clean(&kept), kept.to_vec());
+    }
+
+    #[test]
+    fn jumps_and_dead_code() {
+        assert_eq!(clean(&["    jmp a", "    mov eax, 1", "a:", "    ret"]), vec!["a:", "    ret"]);
+        assert_eq!(clean(&["    jmp b", "a:", "b:", "    ret"]), vec!["a:", "b:", "    ret"]);
+        // a jump to a jump
+        // (and that jump, to the next label, is left out too)
+        assert_eq!(clean(&["    je a", "    ret", "a:", "    jmp b", "b2:", "b:", "    ret"]), vec!["    je b", "    ret", "a:", "b2:", "b:", "    ret"]);
+        // not instructions: kept
+        assert_eq!(clean(&["    ret", "main endp", "    dd 0"]), vec!["    ret", "main endp", "    dd 0"]);
+        assert_eq!(clean(&["    ret", "    align 8", "    lit0 db 1, 0"]), vec!["    ret", "    align 8", "    lit0 db 1, 0"]);
+    }
+}

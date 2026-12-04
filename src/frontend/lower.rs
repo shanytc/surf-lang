@@ -42,7 +42,7 @@ const ZERO: &str = "__sf_zero";
 const VIEW: &str = "__sf_view";
 const VIEW_EQUAL: &str = "__sf_view_eq";
 /// Checks an index is in range for an array, while the program runs.
-const INDEX: &str = "__sf_index";
+pub const INDEX: &str = "__sf_index";
 /// `__sf_new(size, value)`: a copy of `value` on the heap (`new`)
 const NEW: &str = "__sf_new";
 /// `delete p` as the parser writes it: a call of this

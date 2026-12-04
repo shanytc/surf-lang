@@ -1,0 +1,125 @@
+// The keyboard, the clock and the terminal, which each system has its own way to use (`#ifdef`).
+#include "config.sf"
+
+#ifdef _WIN32
+// Windows: `_kbhit` and `_getch` (the C library's), `Sleep`, and the console's ANSI codes on
+fn start_terminal() {
+    let out = GetStdHandle(-11);
+    let mode = 0;
+    GetConsoleMode(out, &mode);
+    SetConsoleMode(out, mode | 4);
+}
+
+fn stop_terminal() {
+}
+
+fn read_key() -> int {
+    let key = NONE;
+    while _kbhit() != 0 {
+        let c = _getch();
+        if c == 0 || c == 224 {
+            // an arrow key: a second code says which
+            let code = _getch();
+            if code == 72 {
+                key = UP;
+            } else if code == 77 {
+                key = RIGHT;
+            } else if code == 80 {
+                key = DOWN;
+            } else if code == 75 {
+                key = LEFT;
+            }
+        } else {
+            key = letter(c);
+        }
+    }
+    return key;
+}
+
+fn pause(ms: int) {
+    Sleep(ms);
+}
+#else
+// Linux and macOS: the terminal set to give keys as they're pressed, without waiting (`stty`)
+fn start_terminal() {
+    system("stty -icanon -echo min 0 time 0");
+}
+
+fn stop_terminal() {
+    system("stty sane");
+}
+
+fn read_key() -> int {
+    let bytes: [u8; 16];
+    let n = read(0, bytes, 16);
+    let key = NONE;
+    let i = 0;
+    while i < n {
+        if bytes[i] == 27 && i + 2 < n && bytes[i + 1] == '[' as u8 {
+            // an arrow key: ESC [ A (up), B (down), C (right), D (left)
+            let code = bytes[i + 2];
+            if code == 'A' as u8 {
+                key = UP;
+            } else if code == 'C' as u8 {
+                key = RIGHT;
+            } else if code == 'B' as u8 {
+                key = DOWN;
+            } else if code == 'D' as u8 {
+                key = LEFT;
+            }
+            i += 3;
+        } else {
+            key = letter(bytes[i] as int);
+            i += 1;
+        }
+    }
+    return key;
+}
+
+fn pause(ms: int) {
+    usleep(ms * 1000);
+}
+#endif
+
+// WASD (or vi's hjkl); `q` or Esc quits
+fn letter(c: int) -> int {
+    if c == 'w' as int || c == 'W' as int || c == 'k' as int {
+        return UP;
+    }
+    if c == 'd' as int || c == 'D' as int || c == 'l' as int {
+        return RIGHT;
+    }
+    if c == 's' as int || c == 'S' as int || c == 'j' as int {
+        return DOWN;
+    }
+    if c == 'a' as int || c == 'A' as int || c == 'h' as int {
+        return LEFT;
+    }
+    if c == 'q' as int || c == 'Q' as int || c == 27 {
+        return QUIT;
+    }
+    return NONE;
+}
+
+// The terminal, set up for the game while it's held: when `main` ends, it's put back (Rust's
+// `Drop` runs then, without being called).
+struct Terminal { live: int }
+
+impl Terminal {
+    fn open(live: int) -> Terminal {
+        if live != 0 {
+            start_terminal();
+            printf("\x1b[2J\x1b[?25l");
+        }
+        return Terminal { live: live };
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if self.live != 0 {
+            printf("\x1b[?25h");
+            stop_terminal();
+        }
+    }
+}

@@ -1,0 +1,9 @@
+// read by `import { RED, GREEN } from "./colors"` (JavaScript)
+// (imported here too: still read once)
+import geometry
+
+export const RED = 1;
+export const GREEN = 2;
+export function mix(a: int, b: int): int {
+    return a * 10 + b;
+}

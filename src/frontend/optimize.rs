@@ -1,0 +1,511 @@
+//! The optimizer of the IR (`-O2`): what can be worked out while compiling is, so the program
+//! does less while it runs, and does exactly what it did.
+//!
+//! - numbers worked out: `24 * 12` is `288`, `'a' + 1` is `'b'`, `!0` is `1` (ints wrap at 32
+//!   bits as they do while the program runs; a division by zero is left for the program to stop at),
+//!   and what changes nothing left out: `x + 0`, `x * 1`, `x | 0` are `x`
+//! - a variable that always holds the number it's declared with (it's never given another value,
+//!   nor its address taken) is that number wherever it's read, and its declaration is left out
+//! - `let x; x = 5;` is `let x = 5;`, so `x` can be such a variable
+//! - an `if` or `?:` whose condition is a number: just the branch taken; a loop whose condition is
+//!   0: left out (and one whose condition is another number: endless, with nothing to test)
+//! - statements after a `return`, `break` or `continue`: left out (they never run)
+//! - an index that's a number in range: not checked (`__sf_index`)
+//! - variables declared but never used: left out
+//!
+//! Nothing gets a different type: a number worked out has its expression's type, and code
+//! generation goes on using the types of the program as written (so leaving out `x = 2.5;` after a
+//! `return` still leaves `x` a float).
+
+use std::collections::{HashMap, HashSet};
+
+use super::lower::INDEX;
+use super::types::{Ty, Types};
+use super::{Expr, IRNode, Literal, PrintArg, Token};
+
+/// `nodes` (a lowered program) optimized; `types` are its types, which code generation goes on
+/// using.
+pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
+    let mut program = nodes.to_vec();
+    // each round can make more: a variable replaced by its number makes `x + 1` a number, which
+    // can make another variable's value one
+    for _ in 0..6 {
+        let mut o = Optimizer { types, constants: HashMap::new(), changed: false };
+        for node in &mut program {
+            if let IRNode::Function { body, .. } = node {
+                o.merge_inits(body);
+            }
+        }
+        o.constants = constants(&program, types);
+        for node in &mut program {
+            if let IRNode::Function { body, .. } = node {
+                *body = o.block(std::mem::take(body));
+                let used = used_names(body);
+                o.drop_unused(body, &used);
+            }
+        }
+        if !o.changed {
+            break;
+        }
+    }
+    program
+}
+
+struct Optimizer<'a> {
+    /// the types of the program as written
+    types: &'a Types,
+    /// variables that always hold one number, and the number
+    constants: HashMap<String, Literal>,
+    /// whether this round changed anything
+    changed: bool,
+}
+
+impl Optimizer<'_> {
+    /// `nodes`, a block, optimized.
+    fn block(&mut self, nodes: Vec<IRNode>) -> Vec<IRNode> {
+        let mut out = Vec::with_capacity(nodes.len());
+        let total = nodes.len();
+        for (i, node) in nodes.into_iter().enumerate() {
+            self.stmt(node, &mut out);
+            // what follows a `return`, `break` or `continue` never runs
+            if matches!(out.last(), Some(IRNode::Return(_) | IRNode::Break(_) | IRNode::Continue(_))) {
+                if i + 1 < total {
+                    self.changed = true;
+                }
+                break;
+            }
+        }
+        out
+    }
+
+    /// Statement `node` optimized, added to `out` (an `if` decided while compiling adds the
+    /// statements of the branch taken; a statement that does nothing adds none).
+    fn stmt(&mut self, node: IRNode, out: &mut Vec<IRNode>) {
+        match node {
+            IRNode::If { mut cond, then_branch, else_branch } => {
+                self.expr(&mut cond);
+                match truth(&cond) {
+                    Some(true) => {
+                        self.changed = true;
+                        out.extend(self.block(then_branch));
+                    }
+                    Some(false) => {
+                        self.changed = true;
+                        if let Some(else_branch) = else_branch {
+                            out.extend(self.block(else_branch));
+                        }
+                    }
+                    None => {
+                        let then_branch = self.block(then_branch);
+                        let else_branch = else_branch.map(|b| self.block(b));
+                        out.push(IRNode::If { cond, then_branch, else_branch });
+                    }
+                }
+            }
+            IRNode::Loop { mut cond, body, step } => {
+                if let Some(cond) = &mut cond {
+                    self.expr(cond);
+                }
+                match cond.as_ref().and_then(truth) {
+                    // never runs
+                    Some(false) => self.changed = true,
+                    held => {
+                        if held == Some(true) {
+                            // `while 1`: nothing to test
+                            self.changed = true;
+                            cond = None;
+                        }
+                        let body = self.block(body);
+                        let step = self.block(step);
+                        out.push(IRNode::Loop { cond, body, step });
+                    }
+                }
+            }
+            IRNode::Function { name, params, return_type, body } => {
+                let body = self.block(body);
+                out.push(IRNode::Function { name, params, return_type, body });
+            }
+            IRNode::Assign { name, mut value } => {
+                self.expr(&mut value);
+                out.push(IRNode::Assign { name, value });
+            }
+            IRNode::Print { args, newline } => {
+                let args = args
+                    .into_iter()
+                    .map(|arg| match arg {
+                        PrintArg::Variable(name) if self.constants.contains_key(&name) => {
+                            self.changed = true;
+                            PrintArg::Literal(self.constants[&name].clone())
+                        }
+                        PrintArg::Expr(mut e) => {
+                            self.expr(&mut e);
+                            PrintArg::Expr(e)
+                        }
+                        other => other,
+                    })
+                    .collect();
+                out.push(IRNode::Print { args, newline });
+            }
+            IRNode::Call { name, mut args } => {
+                args.iter_mut().for_each(|a| self.expr(a));
+                out.push(IRNode::Call { name, args });
+            }
+            IRNode::Return(mut value) => {
+                if let Some(value) = &mut value {
+                    self.expr(value);
+                }
+                out.push(IRNode::Return(value));
+            }
+            IRNode::Eval(mut e) => {
+                self.expr(&mut e);
+                // a number on its own does nothing
+                if matches!(e, Expr::Literal(_)) {
+                    self.changed = true;
+                } else {
+                    out.push(IRNode::Eval(e));
+                }
+            }
+            IRNode::Store { mut dst, mut value } => {
+                self.expr(&mut dst);
+                self.expr(&mut value);
+                out.push(IRNode::Store { dst, value });
+            }
+            IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) => out.push(node),
+        }
+    }
+
+    /// `e` optimized in place: the parts inside first, then `e` itself.
+    fn expr(&mut self, e: &mut Expr) {
+        if let Expr::Variable(name) = e
+            && let Some(value) = self.constants.get(name)
+        {
+            *e = Expr::Literal(value.clone());
+            self.changed = true;
+            return;
+        }
+        for inner in children_mut(e) {
+            self.expr(inner);
+        }
+        if let Some(folded) = self.fold(e) {
+            *e = folded;
+            self.changed = true;
+        }
+    }
+
+    /// `e`, whose parts are already worked out, worked out too if it can be (with its type).
+    fn fold(&self, e: &Expr) -> Option<Expr> {
+        let value = match e {
+            Expr::Binary { left, op, right } if number(left).is_some() && number(right).is_some() => {
+                binary(number(left)?, op, number(right)?)?
+            }
+            // `x + 0`, `x * 1`, `0 | x`, ...: `x` (with its type)
+            Expr::Binary { left, op, right } => {
+                let kept = match (op, number(left), number(right)) {
+                    (Token::Plus | Token::Minus | Token::Pipe | Token::Caret | Token::Shl | Token::Shr, _, Some(0)) | (Token::Star, _, Some(1)) => left,
+                    (Token::Plus | Token::Pipe | Token::Caret, Some(0), _) | (Token::Star, Some(1), _) => right,
+                    _ => return None,
+                };
+                return (self.types.of(kept) == self.types.of(e)).then(|| (**kept).clone());
+            }
+            Expr::Unary { op, expr } => {
+                let a = number(expr)?;
+                match op {
+                    Token::Minus => a.wrapping_neg(),
+                    Token::Tilde => !a,
+                    Token::Bang => i32::from(a == 0),
+                    _ => return None,
+                }
+            }
+            // (where a division is written matters only if it divides by zero)
+            Expr::At { expr, .. } if matches!(**expr, Expr::Literal(_)) => return Some((**expr).clone()),
+            Expr::Ternary { cond, then, otherwise } => {
+                let chosen = if truth(cond)? { then } else { otherwise };
+                return (self.types.of(chosen) == self.types.of(e)).then(|| (**chosen).clone());
+            }
+            // an index known to be in range
+            Expr::Call { name, args } if name == INDEX && args.len() == 3 => {
+                let (i, n) = (number(&args[0])?, number(&args[1])?);
+                if !(0..n).contains(&i) {
+                    return None;
+                }
+                i
+            }
+            _ => return None,
+        };
+        let literal = match self.types.of(e) {
+            Ty::Int => Literal::Int(i64::from(value)),
+            Ty::Char => Literal::Char(u32::try_from(value).ok()?),
+            _ => return None,
+        };
+        Some(Expr::Literal(literal))
+    }
+
+    /// `let x; x = 5;` (the declaration, then a number given to it) made `let x = 5;`, in `nodes`
+    /// and the blocks inside.
+    fn merge_inits(&mut self, nodes: &mut Vec<IRNode>) {
+        let mut i = 0;
+        while i < nodes.len() {
+            match &mut nodes[i] {
+                IRNode::If { then_branch, else_branch, .. } => {
+                    self.merge_inits(then_branch);
+                    if let Some(else_branch) = else_branch {
+                        self.merge_inits(else_branch);
+                    }
+                }
+                IRNode::Loop { body, step, .. } => {
+                    self.merge_inits(body);
+                    self.merge_inits(step);
+                }
+                _ => {}
+            }
+            while i + 1 < nodes.len() {
+                let (IRNode::VarDecl(locals), IRNode::Assign { name, value: Expr::Literal(value) }) = (&nodes[i], &nodes[i + 1]) else { break };
+                let Some(at) = locals.iter().position(|l| l.name == *name && l.init.is_none()) else { break };
+                if !fits(&self.types.var(name), value) {
+                    break;
+                }
+                let value = value.clone();
+                if let IRNode::VarDecl(locals) = &mut nodes[i] {
+                    locals[at].init = Some(value);
+                }
+                nodes.remove(i + 1);
+                self.changed = true;
+            }
+            i += 1;
+        }
+    }
+
+    /// The declarations in `nodes` (and the blocks inside) of variables not in `used` left out.
+    fn drop_unused(&mut self, nodes: &mut Vec<IRNode>, used: &HashSet<String>) {
+        nodes.retain_mut(|node| match node {
+            IRNode::VarDecl(locals) => {
+                let before = locals.len();
+                locals.retain(|l| used.contains(&l.name));
+                if locals.len() != before {
+                    self.changed = true;
+                }
+                !locals.is_empty()
+            }
+            IRNode::If { then_branch, else_branch, .. } => {
+                self.drop_unused(then_branch, used);
+                if let Some(else_branch) = else_branch {
+                    self.drop_unused(else_branch, used);
+                }
+                true
+            }
+            IRNode::Loop { body, step, .. } => {
+                self.drop_unused(body, used);
+                self.drop_unused(step, used);
+                true
+            }
+            _ => true,
+        });
+    }
+}
+
+/// Whether number `value` can stand for a variable of type `ty` (it has that type).
+fn fits(ty: &Ty, value: &Literal) -> bool {
+    matches!((ty, value), (Ty::Int, Literal::Int(_)) | (Ty::Char, Literal::Char(_)))
+}
+
+/// The value of `e` if it's a number (an int or a character), as the program holds it.
+fn number(e: &Expr) -> Option<i32> {
+    match e {
+        Expr::Literal(Literal::Int(i)) => Some(*i as i32),
+        Expr::Literal(Literal::Char(c)) => i32::try_from(*c).ok(),
+        _ => None,
+    }
+}
+
+/// Whether condition `cond` holds, if it's a number.
+fn truth(cond: &Expr) -> Option<bool> {
+    number(cond).map(|n| n != 0)
+}
+
+/// `a op b` worked out as the program does: ints wrap, a shift counts modulo 32, a division
+/// rounds toward zero (dividing by -1 wraps, by 0 isn't worked out), comparisons give 1 or 0.
+fn binary(a: i32, op: &Token, b: i32) -> Option<i32> {
+    Some(match op {
+        Token::Plus => a.wrapping_add(b),
+        Token::Minus => a.wrapping_sub(b),
+        Token::Star => a.wrapping_mul(b),
+        Token::IntDiv if b != 0 => a.wrapping_div(b),
+        Token::Percent if b != 0 => a.wrapping_rem(b),
+        Token::Shl => a.wrapping_shl(b as u32),
+        Token::Shr => a.wrapping_shr(b as u32),
+        Token::Ampersand => a & b,
+        Token::Pipe => a | b,
+        Token::Caret => a ^ b,
+        Token::Less => i32::from(a < b),
+        Token::LessEqual => i32::from(a <= b),
+        Token::Greater => i32::from(a > b),
+        Token::GreaterEqual => i32::from(a >= b),
+        Token::EqualEqual => i32::from(a == b),
+        Token::BangEqual => i32::from(a != b),
+        Token::AndAnd => i32::from(a != 0 && b != 0),
+        Token::OrOr => i32::from(a != 0 || b != 0),
+        _ => return None,
+    })
+}
+
+/// The variables of `program` that always hold the number they're declared with: declared once,
+/// with a number of their type, and never given another value or their address taken.
+fn constants(program: &[IRNode], types: &Types) -> HashMap<String, Literal> {
+    let mut declared: HashMap<String, (usize, Option<Literal>)> = HashMap::new();
+    let mut written: HashSet<String> = HashSet::new();
+    let mut pointed: HashSet<String> = HashSet::new();
+    visit(
+        program,
+        &mut |node| match node {
+            IRNode::VarDecl(locals) => {
+                for l in locals {
+                    let entry = declared.entry(l.name.clone()).or_insert((0, None));
+                    entry.0 += 1;
+                    entry.1.clone_from(&l.init);
+                }
+            }
+            IRNode::Assign { name, .. } => {
+                written.insert(name.clone());
+            }
+            _ => {}
+        },
+        &mut |e| match e {
+            // `&x`: it can be changed through the pointer
+            Expr::Unary { op: Token::Ampersand, expr } => variables_in(expr, &mut pointed),
+            // a method or field of it: (it's a struct, but to be sure)
+            Expr::Method { receiver: inner, .. } | Expr::Field { base: inner, .. } => variables_in(inner, &mut pointed),
+            _ => {}
+        },
+    );
+    written.extend(pointed);
+    declared
+        .into_iter()
+        .filter_map(|(name, (count, init))| {
+            let init = init?;
+            let value = match init {
+                Literal::Int(i) => Literal::Int(i64::from(i as i32)),
+                other => other,
+            };
+            (count == 1 && !written.contains(&name) && fits(&types.var(&name), &value)).then_some((name, value))
+        })
+        .collect()
+}
+
+/// Every variable `e` mentions, added to `names`.
+fn variables_in(e: &Expr, names: &mut HashSet<String>) {
+    if let Expr::Variable(name) = e {
+        names.insert(name.clone());
+    }
+    for inner in children(e) {
+        variables_in(inner, names);
+    }
+}
+
+/// The variables `nodes` uses (reads, assigns or takes the address of): all but declarations.
+fn used_names(nodes: &[IRNode]) -> HashSet<String> {
+    let mut used = HashSet::new();
+    let mut in_exprs = HashSet::new();
+    visit(
+        nodes,
+        &mut |node| match node {
+            IRNode::Assign { name, .. } => {
+                used.insert(name.clone());
+            }
+            IRNode::Print { args, .. } => {
+                for arg in args {
+                    if let PrintArg::Variable(name) = arg {
+                        used.insert(name.clone());
+                    }
+                }
+            }
+            _ => {}
+        },
+        &mut |e| {
+            if let Expr::Variable(name) = e {
+                in_exprs.insert(name.clone());
+            }
+        },
+    );
+    used.extend(in_exprs);
+    used
+}
+
+/// Calls `on_node` with every statement of `nodes` (and those inside them), and `on_expr` with
+/// every expression in them (and those inside each).
+fn visit(nodes: &[IRNode], on_node: &mut dyn FnMut(&IRNode), on_expr: &mut dyn FnMut(&Expr)) {
+    fn expr(e: &Expr, on_expr: &mut dyn FnMut(&Expr)) {
+        on_expr(e);
+        for inner in children(e) {
+            expr(inner, on_expr);
+        }
+    }
+    for node in nodes {
+        on_node(node);
+        match node {
+            IRNode::Function { body, .. } => visit(body, on_node, on_expr),
+            IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) => {}
+            IRNode::Assign { value, .. } | IRNode::Eval(value) => expr(value, on_expr),
+            IRNode::Print { args, .. } => {
+                for arg in args {
+                    if let PrintArg::Expr(e) = arg {
+                        expr(e, on_expr);
+                    }
+                }
+            }
+            IRNode::Loop { cond, body, step } => {
+                if let Some(cond) = cond {
+                    expr(cond, on_expr);
+                }
+                visit(body, on_node, on_expr);
+                visit(step, on_node, on_expr);
+            }
+            IRNode::If { cond, then_branch, else_branch } => {
+                expr(cond, on_expr);
+                visit(then_branch, on_node, on_expr);
+                if let Some(else_branch) = else_branch {
+                    visit(else_branch, on_node, on_expr);
+                }
+            }
+            IRNode::Call { args, .. } => args.iter().for_each(|a| expr(a, on_expr)),
+            IRNode::Return(value) => {
+                if let Some(value) = value {
+                    expr(value, on_expr);
+                }
+            }
+            IRNode::Store { dst, value } => {
+                expr(dst, on_expr);
+                expr(value, on_expr);
+            }
+        }
+    }
+}
+
+/// The expressions directly inside `e`.
+pub fn children(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => Vec::new(),
+        Expr::Binary { left, right, .. } => vec![left, right],
+        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => vec![expr],
+        Expr::Call { args, .. } => args.iter().collect(),
+        Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
+        Expr::StructLit { fields, .. } => fields.iter().map(|(_, e)| e).collect(),
+        Expr::ArrayLit { elems, .. } => elems.iter().collect(),
+        Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
+        Expr::Chain { operands, .. } => operands.iter().collect(),
+    }
+}
+
+/// The expressions directly inside `e`, to change.
+fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+    match e {
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => Vec::new(),
+        Expr::Binary { left, right, .. } => vec![left, right],
+        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => vec![expr],
+        Expr::Call { args, .. } => args.iter_mut().collect(),
+        Expr::Method { receiver, args, .. } => std::iter::once(&mut **receiver).chain(args).collect(),
+        Expr::StructLit { fields, .. } => fields.iter_mut().map(|(_, e)| e).collect(),
+        Expr::ArrayLit { elems, .. } => elems.iter_mut().collect(),
+        Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
+        Expr::Chain { operands, .. } => operands.iter_mut().collect(),
+    }
+}

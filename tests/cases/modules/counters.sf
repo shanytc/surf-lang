@@ -1,0 +1,11 @@
+// read by `mod counters;` and `use counters::Counter;` (Rust)
+pub struct Counter { pub count: int }
+
+impl Counter {
+    pub fn new() -> Counter {
+        return Counter { count: 0 };
+    }
+    pub fn add(&mut self, n: int) {
+        self.count += n;
+    }
+}

@@ -1,0 +1,15 @@
+// mistakes using other files: a file that isn't there, and a name two files declare
+import files.shapes
+from missing import thing
+use nowhere::thing;
+import { x } from "./gone";
+
+fn area(a: int) -> int {
+    return a;
+}
+
+struct Box { h: int }
+
+fn main() {
+    print(shapes.area(2, 3));
+}

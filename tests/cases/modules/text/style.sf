@@ -1,0 +1,3 @@
+// imported by `from text.style import banner` (Python, a file in a folder)
+def banner(title: string, width: int):
+    print("== {} ({}) ==", title, width)
