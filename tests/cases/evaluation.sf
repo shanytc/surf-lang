@@ -112,6 +112,31 @@ fn main() {
         print("apple first");
     }
     print(strcmp("b", "a") > 0, " ", strcmp("same", "same") == 0);
+    // a number tested to be in a range, in each form (one comparison when optimizing), and two
+    // tests that only look like one: they're of different variables
+    let ranged = 0;
+    let apart = 6 + bump();
+    for v in -3..13 {
+        if v >= 0 && v < 10 {
+            ranged += 1;
+        }
+        if v >= 0 && v <= 10 {
+            ranged += 100;
+        }
+        if v < 0 || v >= 10 {
+            ranged += 10000;
+        }
+        if v < 0 || v > 10 {
+            ranged += 1000000;
+        }
+        if v >= 0 && apart < 5 {
+            ranged += 100000000;
+        }
+        if apart < 0 || v >= 12 {
+            ranged += 20000000;
+        }
+    }
+    print(ranged);
     // pointers are compared whole: 4 GB apart, their low halves are the same (where pointers are
     // 4 bytes there's no such pair)
     let far: *int = p + 1073741824;

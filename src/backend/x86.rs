@@ -16,7 +16,7 @@
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::Opt;
-use crate::frontend::lower::INDEX;
+use crate::frontend::lower::{COPY, INDEX, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
@@ -879,15 +879,44 @@ impl CodeGen<'_> {
                     self.emit(&format!("{jump} {label}"));
                     return;
                 }
-                Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
-                    // `a && b` fails if either does; `a || b` holds if either does
-                    if (*op == Token::AndAnd) != when {
-                        self.jump_unless(left, label, when, frame);
-                        self.jump_unless(right, label, when, frame);
-                    } else {
-                        let decided = self.new_label();
-                        self.jump_unless(left, &decided, !when, frame);
-                        self.jump_unless(right, label, when, frame);
+                Expr::Binary { op: op @ (Token::AndAnd | Token::OrOr), .. } => {
+                    // the whole chain `a && b && c` (or `a || b || c`), left to right
+                    fn chain<'e>(e: &'e Expr, op: &Token, parts: &mut Vec<&'e Expr>) {
+                        match e {
+                            Expr::Binary { left, op: inner, right } if inner == op => {
+                                chain(left, op, parts);
+                                chain(right, op, parts);
+                            }
+                            _ => parts.push(e),
+                        }
+                    }
+                    let mut parts = Vec::new();
+                    chain(cond, op, &mut parts);
+                    // `a && b` fails if either does; `a || b` holds if either does: all but the
+                    // last jump away as soon as they decide it
+                    let decided = self.new_label();
+                    let direct = (*op == Token::AndAnd) != when;
+                    let mut i = 0;
+                    while i < parts.len() {
+                        // `x >= 0 && x < n` (or `x < 0 || x >= n`): one comparison, as unsigned numbers
+                        let range = parts.get(i + 1).and_then(|next| self.range_test(parts[i], op, next, frame));
+                        let last = i + if range.is_some() { 2 } else { 1 } == parts.len();
+                        let (to, on) = if direct || last { (label, when) } else { (decided.as_str(), !when) };
+                        match range {
+                            Some((place, n)) => {
+                                self.emit(&format!("cmp {place}, {n}"));
+                                // (the pair holds below `n` in an `&&` chain, from `n` up in an `||` one)
+                                let below = (*op == Token::AndAnd) == on;
+                                self.emit(&format!("{} {to}", if below { "jb" } else { "jae" }));
+                                i += 2;
+                            }
+                            None => {
+                                self.jump_unless(parts[i], to, on, frame);
+                                i += 1;
+                            }
+                        }
+                    }
+                    if !direct {
                         self.place_label(&decided);
                     }
                     return;
@@ -1028,6 +1057,28 @@ impl CodeGen<'_> {
         if register != "eax" {
             self.emit(&format!("mov {register}, eax"));
         }
+    }
+
+    /// `a op b` as one test of a range: `x >= 0 && x < n` (in an `&&` chain) or `x < 0 || x >= n` (in
+    /// an `||` one), for an int variable `x` that's an operand as it is and a number `n` above 0.
+    /// As unsigned numbers, `x` is below `n` exactly when it's in the range. Returns `x`'s operand
+    /// and `n`.
+    fn range_test(&self, a: &Expr, op: &Token, b: &Expr, frame: &Frame) -> Option<(String, i64)> {
+        let (Expr::Binary { left: x, op: low, right: zero }, Expr::Binary { left: y, op: high, right: limit }) = (a, b) else { return None };
+        let (Expr::Variable(first), Expr::Variable(second)) = (&**x, &**y) else { return None };
+        if first != second || Self::constant(zero) != Some(0) || self.var_ty(first, frame) != Ty::Int {
+            return None;
+        }
+        let limit = Self::constant(limit)?;
+        let n = match (op, low, high) {
+            (Token::AndAnd, Token::GreaterEqual, Token::Less) | (Token::OrOr, Token::Less, Token::GreaterEqual) => limit,
+            (Token::AndAnd, Token::GreaterEqual, Token::LessEqual) | (Token::OrOr, Token::Less, Token::Greater) => limit.checked_add(1)?,
+            _ => return None,
+        };
+        if n <= 0 || n > i64::from(i32::MAX) {
+            return None;
+        }
+        Some((self.int_operand(x, frame)?, n))
     }
 
     /// Whether `left` or `right` is a float (they're compared as floats).
@@ -1344,6 +1395,52 @@ impl CodeGen<'_> {
     /// as a C math function's prototype says (an int becomes a double), else by its own type.
     /// Doubles take 8 bytes (an `f32` parameter too; the callee makes it 4-byte).
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
+        // a few bytes zeroed or copied (`-O1`): done here, up to 4 bytes at a time, in place of the
+        // call (which may use eax, ecx and edx as any call may); eax ends as the call's value, the
+        // place written
+        if self.opt >= Opt::O1
+            && (name == ZERO || name == COPY)
+            && let Some(Expr::Literal(Literal::Int(n))) = args.last()
+            && (1..=16).contains(n)
+        {
+            let d = self.d;
+            let mut pieces = Vec::new();
+            let mut at = 0;
+            for size in [4, 2, 1] {
+                while n - at >= size {
+                    pieces.push((at, size));
+                    at += size;
+                }
+            }
+            let sized = |mem: &str, size: i64| match size {
+                4 => d.dword(mem),
+                2 => d.word(mem),
+                _ => d.byte(mem),
+            };
+            let part = |size: i64| match size {
+                4 => "ecx",
+                2 => "cx",
+                _ => "cl",
+            };
+            // (only where it's shorter than the call: up to three moves)
+            if pieces.len() > 3 {
+                // the call
+            } else if name == ZERO && args.len() == 2 {
+                self.expr(&args[0], frame);
+                for (offset, size) in pieces {
+                    self.emit(&format!("mov {}, 0", sized(&Self::memory("eax", None, offset), size)));
+                }
+                return;
+            } else if name == COPY && args.len() == 3 && !(calls(&args[0]) && calls(&args[1])) {
+                self.operands(&args[0], &args[1], frame); // ebx = to, eax = from
+                for (offset, size) in pieces {
+                    self.emit(&format!("mov {}, {}", part(size), sized(&Self::memory("eax", None, offset), size)));
+                    self.emit(&format!("mov {}, {}", sized(&Self::memory("ebx", None, offset), size), part(size)));
+                }
+                self.emit("mov eax, ebx");
+                return;
+            }
+        }
         // an index checked to be in range (`-O1`): compared here, and the error left for after
         // the function (see `range_errors`); unsigned, so a negative index fails too
         if self.opt >= Opt::O1

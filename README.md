@@ -1638,8 +1638,8 @@ Snake's executables at each level (bytes):
 [`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
 compilers on one program (64-bit Windows): its executable is 6,144 bytes at `-O2` (5,120 with
 `--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
-(MinGW), most of it C's start-up code. The game's code is 3,922 bytes from Surf at `-O2`
-(3,180 with `--no-checks`), and 4,160 from gcc at `-O0`, 2,208 at `-O2`.
+(MinGW), most of it C's start-up code. The game's code is 3,899 bytes from Surf at `-O2`
+(3,157 with `--no-checks`), and 4,160 from gcc at `-O0`, 2,208 at `-O2`.
 
 And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested
 loops) takes 1.07 s at `-O0` and 0.40 s at `-O2` on 64-bit Windows; gcc's takes 0.55 s at `-O0`

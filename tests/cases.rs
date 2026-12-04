@@ -123,6 +123,47 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
     assert!(failures.is_empty(), "{} builds failed:\n\n{}\n", failures.len(), failures.join("\n\n"));
 }
 
+/// What only other systems run is checked here for a mistake that would crash it: a function
+/// without a frame (at `-O2`, one that calls nothing) must leave rsp where it found it, whatever
+/// the target's calling convention gives its parameters. So in every 64-bit target's code, a
+/// function either sets up a frame (`push rbp`) or doesn't move rsp before its `ret`.
+#[test]
+fn frame_free_functions_leave_the_stack_pointer_alone() {
+    let dir = cases_dir();
+    let mut failures = Vec::new();
+    let mut frame_free = 0;
+    for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
+        let format = toolchain::default_linker(Backend::NASM, target).input_format();
+        for name in case_names(&dir) {
+            let Ok((asm, _)) = common::compile_sulfur_file(&sulfur_file(&dir, &name), &[], Backend::NASM, target, format, Opt::default()) else {
+                continue; // (a case that doesn't compile fails `sulfur_matches_c_reference`)
+            };
+            // each function: from its name to its `ret`
+            let mut function: Option<(&str, Vec<&str>)> = None;
+            for line in asm.lines() {
+                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit")) {
+                    function = Some((label, Vec::new()));
+                } else if let Some((label, code)) = &mut function {
+                    let instruction = line.trim();
+                    if instruction == "ret" {
+                        if !code.contains(&"push rbp") {
+                            frame_free += 1;
+                            if let Some(moved) = code.iter().find(|i| i.starts_with("sub rsp") || i.starts_with("add rsp") || i.starts_with("lea rsp")) {
+                                failures.push(format!("[{name}] {target}: `{label}` has no frame but does `{moved}`"));
+                            }
+                        }
+                        function = None;
+                    } else {
+                        code.push(instruction);
+                    }
+                }
+            }
+        }
+    }
+    assert!(frame_free > 0, "no frame-free function found: the check checks nothing");
+    assert!(failures.is_empty(), "{} functions would crash:\n\n{}\n", failures.len(), failures.join("\n"));
+}
+
 enum Outcome {
     Pass,
     /// marked xfail and still diverges from C (carries how it diverges)

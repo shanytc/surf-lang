@@ -13,6 +13,7 @@
 //! - an index that's a number in range: not checked (`__sf_index`)
 //! - a struct a function returns is written straight into the variable it's for, without a copy
 //!   (and without zeroing the variable first)
+//! - a call of a function that only returns a small expression is that expression
 //! - variables declared but never used: left out
 //! - functions `main` never reaches: left out
 //!
@@ -41,7 +42,8 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
                 _ => None,
             })
             .collect();
-        let mut o = Optimizer { types, constants: HashMap::new(), results, changed: false };
+        let inline = inlinable(&program, types);
+        let mut o = Optimizer { types, constants: HashMap::new(), results, inline, changed: false };
         for node in &mut program {
             if let IRNode::Function { body, .. } = node {
                 o.merge_inits(body);
@@ -101,6 +103,53 @@ fn drop_empty_calls(program: &mut [IRNode]) {
             nodes(body, &empty);
         }
     }
+}
+
+/// The functions of `program` that are put in place of their calls: those that only return a
+/// small expression that calls nothing (so its parts can be worked out in any order, wherever
+/// the call was), of the type the function returns, and that don't take a parameter's address.
+/// The code is no bigger for it (a call and its arguments take about as much), and the function
+/// itself goes when all its calls have.
+fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>, Expr)> {
+    fn size(e: &Expr) -> usize {
+        1 + children(e).into_iter().map(size).sum::<usize>()
+    }
+    // (an index check isn't a call: it's made in place)
+    fn calls(e: &Expr) -> bool {
+        match e {
+            Expr::Call { name, args } if name == INDEX && args.len() == 3 => calls(&args[0]),
+            Expr::Call { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Chain { .. } => true,
+            _ => children(e).into_iter().any(calls),
+        }
+    }
+    fn address_taken(e: &Expr, names: &[String]) -> bool {
+        match e {
+            Expr::Unary { op: Token::Ampersand, expr } => {
+                let mut inside = HashSet::new();
+                variables_in(expr, &mut inside);
+                names.iter().any(|n| inside.contains(n))
+            }
+            _ => children(e).into_iter().any(|c| address_taken(c, names)),
+        }
+    }
+    program
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, params, body, .. } if name != "main" && !super::runtime::is_runtime(name) => {
+                let [IRNode::Return(Some(value))] = &body[..] else { return None };
+                if params.last().is_some_and(|(p, _)| p == "__sf_ret") {
+                    return None;
+                }
+                let names: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{}", crate::shared::VAR_NAME_EXTENSION)).collect();
+                let fits = size(value) <= 16
+                    && !calls(value)
+                    && !address_taken(value, &names)
+                    && types.of(value).resolved() == types.returns(name).resolved();
+                fits.then(|| (name.clone(), (names, value.clone())))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
@@ -213,6 +262,9 @@ struct Optimizer<'a> {
     constants: HashMap<String, Literal>,
     /// the functions that return a struct, written where their last argument points
     results: HashSet<String>,
+    /// the functions small enough to put in place of their calls (see `inlinable`): their
+    /// parameters' variables and the expression they return
+    inline: HashMap<String, (Vec<String>, Expr)>,
     /// whether this round changed anything
     changed: bool,
 }
@@ -409,10 +461,68 @@ impl Optimizer<'_> {
         for inner in children_mut(e) {
             self.expr(inner);
         }
+        if let Some(inlined) = self.inlined(e) {
+            *e = inlined;
+            self.changed = true;
+            // (what's put in may be worked out further: `sign(5)` is `1`)
+            for inner in children_mut(e) {
+                self.expr(inner);
+            }
+        }
         if let Some(folded) = self.fold(e) {
             *e = folded;
             self.changed = true;
         }
+    }
+
+    /// The call `e` of a small function (see `inlinable`) as that function's expression, with the
+    /// arguments in its parameters' places, if that's the same thing: each argument has its
+    /// parameter's type and can be worked out anywhere (it calls nothing and can't fail), and is
+    /// either used once or costs nothing to repeat (a number, a variable, an address).
+    fn inlined(&self, e: &Expr) -> Option<Expr> {
+        let Expr::Call { name, args } = e else { return None };
+        let (params, body) = self.inline.get(name)?;
+        if params.len() != args.len() {
+            return None;
+        }
+        fn free(e: &Expr) -> bool {
+            match e {
+                Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+                Expr::Binary { op: Token::Slash | Token::IntDiv | Token::Percent, .. } => false,
+                Expr::Binary { left, right, .. } => free(left) && free(right),
+                Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => free(expr),
+                Expr::Ternary { cond, then, otherwise } => free(cond) && free(then) && free(otherwise),
+                _ => false,
+            }
+        }
+        let simple = |e: &Expr| match e {
+            Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+            Expr::Unary { op: Token::Ampersand, expr } => matches!(**expr, Expr::Variable(_)),
+            _ => false,
+        };
+        fn uses(e: &Expr, name: &str) -> usize {
+            usize::from(matches!(e, Expr::Variable(v) if v == name)) + children(e).into_iter().map(|c| uses(c, name)).sum::<usize>()
+        }
+        let fits = args.iter().zip(params).all(|(arg, param)| {
+            free(arg) && self.types.of(arg).resolved() == self.types.var(param).resolved() && (simple(arg) || uses(body, param) <= 1)
+        });
+        if !fits {
+            return None;
+        }
+        fn put(e: &mut Expr, params: &[String], args: &[Expr]) {
+            if let Expr::Variable(name) = e
+                && let Some(i) = params.iter().position(|p| p == name)
+            {
+                *e = args[i].clone();
+                return;
+            }
+            for inner in children_mut(e) {
+                put(inner, params, args);
+            }
+        }
+        let mut inlined = body.clone();
+        put(&mut inlined, params, args);
+        Some(inlined)
     }
 
     /// `e`, whose parts are already worked out, worked out too if it can be (with its type).

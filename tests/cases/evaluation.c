@@ -64,6 +64,16 @@ int main(void) {
 
     if (strcmp("apple", "banana") < 0) printf("apple first\n");
     printf("%d %d\n", strcmp("b", "a") > 0, strcmp("same", "same") == 0);
+    int ranged = 0, apart = 6 + bump();
+    for (int v = -3; v < 13; v++) {
+        if (v >= 0 && v < 10) ranged += 1;
+        if (v >= 0 && v <= 10) ranged += 100;
+        if (v < 0 || v >= 10) ranged += 10000;
+        if (v < 0 || v > 10) ranged += 1000000;
+        if (v >= 0 && apart < 5) ranged += 100000000;
+        if (apart < 0 || v >= 12) ranged += 20000000;
+    }
+    printf("%d\n", ranged);
     printf("pointers compared whole\n");
     if (getchar() < 0) printf("no more input\n");
     return 0;

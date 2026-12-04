@@ -28,6 +28,8 @@ static void classify(int x) {
 }
 
 typedef struct { int x, y; } Pt;
+typedef struct { int a, b, c, d; } Quad;
+typedef struct { int a, b, c; } Triple;
 static const int STEPS[] = {5, -2, 7};
 static int base = 40;
 static unsigned char marks[4] = {200, 3};
@@ -68,6 +70,14 @@ int main(void) {
     if ((i == 0) && (steps > 3)) {
         printf("done\n");
     }
+    Quad q1 = {11, 22, 33, 44};
+    Quad q2;
+    q2 = q1;
+    q1.d = 5;
+    Triple t1 = {7, 8, 9};
+    Triple t2;
+    t2 = t1;
+    printf("%d %d %d\n", q2.a + q2.b * 10 + q2.c * 100 + q2.d * 1000, t2.a + t2.b * 10 + t2.c * 100, q1.d);
     printf("%d\n", fresh());
     Pt start = {3, 4};
     printf("%d\n", blanks(&start));

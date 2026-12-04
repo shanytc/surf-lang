@@ -9,6 +9,7 @@
 //! - a store of rax to a variable followed by a load of it back into rax: just the store
 //! - `mov rax, rax`: nothing
 //! - `cmp rbx, 0`: `test rbx, rbx`
+//! - `imul eax, eax, 8`: `shl eax, 3`; `imul eax, eax, 5`: `lea eax, [rax+rax*4]`
 //! - `mov rcx, 300`: `mov ecx, 300` (shorter, the same for a number from 0 up); `mov rcx, 0`:
 //!   `xor ecx, ecx` when the flags aren't read
 //! - `lea rax, [rbp-64]` then `add rax, 28`: `lea rax, [rbp-36]` (unless the flags are read next)
@@ -20,10 +21,12 @@
 /// `asm` with its peephole clean-ups done.
 pub fn optimize(asm: &str) -> String {
     let mut lines: Vec<String> = asm.lines().map(str::to_string).collect();
+    // (64-bit code names rsp; an address is made of 64-bit registers there)
+    let wide = lines.iter().any(|l| l.contains("rsp"));
     // each pass can make room for another (a dead `jmp` gone puts two lines side by side)
     for _ in 0..16 {
         let before = lines.clone();
-        lines = pairs(lines);
+        lines = pairs(lines, wide);
         lines = sign_extensions(lines);
         lines = swaps(lines);
         lines = dead_code(lines);
@@ -69,7 +72,7 @@ fn parts(instruction: &str) -> (&str, Vec<&str>) {
 }
 
 /// Two instructions side by side, simplified.
-fn pairs(lines: Vec<String>) -> Vec<String> {
+fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
@@ -134,6 +137,24 @@ fn pairs(lines: Vec<String>) -> Vec<String> {
             if m == "mov" && o.len() == 2 && o[0] == o[1] && o[0].starts_with('r') && register(o[0]) {
                 i += 1;
                 continue;
+            }
+            // imul R, R, 2^k: shl R, k; imul R, R, 3|5|9: lea R, [R+R*2|4|8] (faster; the flags they
+            // leave differ, so only where those aren't read)
+            if m == "imul" && o.len() == 3 && o[0] == o[1] && register(o[0])
+                && let Ok(by) = o[2].parse::<i64>()
+                && flags_dead(&lines, i + 1)
+            {
+                let wide = if wide && o[0].starts_with('e') { format!("r{}", &o[0][1..]) } else { o[0].to_string() };
+                let replaced = match by {
+                    2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 => Some(format!("    shl {}, {}", o[0], by.trailing_zeros())),
+                    3 | 5 | 9 => Some(format!("    lea {}, [{wide}+{wide}*{}]", o[0], by - 1)),
+                    _ => None,
+                };
+                if let Some(replaced) = replaced {
+                    out.push(replaced);
+                    i += 1;
+                    continue;
+                }
             }
             // cmp R, 0: test R, R (shorter; the same flags)
             if m == "cmp" && o.len() == 2 && o[1] == "0" && register(o[0]) {
@@ -466,6 +487,21 @@ mod tests {
             vec!["    movsxd rax, eax", "    sete al", "    mov eax, 1"],
             vec!["    movsxd rax, eax", "    mov ecx, 1"],
         ] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn multiplies() {
+        assert_eq!(clean(&["    imul eax, eax, 8", "    ret"]), vec!["    shl eax, 3", "    ret"]);
+        assert_eq!(clean(&["    imul rax, rax, 4", "    ret"]), vec!["    shl rax, 2", "    ret"]);
+        // (64-bit code, which names rsp: an address is made of 64-bit registers)
+        assert_eq!(clean(&["    sub rsp, 8", "    imul eax, eax, 5", "    ret"]), vec!["    sub rsp, 8", "    lea eax, [rax+rax*4]", "    ret"]);
+        assert_eq!(clean(&["    sub rsp, 8", "    imul ebx, ebx, 9", "    ret"]), vec!["    sub rsp, 8", "    lea ebx, [rbx+rbx*8]", "    ret"]);
+        // (32-bit code)
+        assert_eq!(clean(&["    sub esp, 8", "    imul eax, eax, 3", "    ret"]), vec!["    sub esp, 8", "    lea eax, [eax+eax*2]", "    ret"]);
+        // another factor, another register, the flags read: kept
+        for kept in [vec!["    imul eax, eax, 24", "    ret"], vec!["    imul eax, ebx, 8", "    ret"], vec!["    imul eax, eax, 8", "    jo a"]] {
             assert_eq!(clean(&kept), kept);
         }
     }
