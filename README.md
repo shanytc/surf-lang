@@ -6,7 +6,7 @@
   <img alt="Sulfur" src="https://github.com/user-attachments/assets/4e7cfd9d-b0b7-4d3e-b99e-743672514e03" />
 </p>
 
-Surf (Sulfur, `.sf` files) is a compiled language that mixes C, Rust and Python: C's pointers and
+Surf (`.sf` files) is a compiled language that mixes C, Rust and Python: C's pointers and
 control over memory, Rust's `let`, ranges and error messages, and Python's readability. Where the
 three spell something differently, Surf accepts every spelling, so you can write in the style you
 know and mix styles in one program. The compiler turns your program into assembly, then into a
