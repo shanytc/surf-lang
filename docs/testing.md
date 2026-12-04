@@ -50,7 +50,7 @@ Sulfur's 32-bit ints.
 
 | Suite | What it checks |
 |---|---|
-| `tests/cases.rs` | every `tests/cases/<name>.sf` against its C twin `<name>.c`, in every configuration |
+| `tests/cases.rs` | every `tests/cases/<name>.sf` against its C twin `<name>.c`, in every configuration; and every case assembled for the targets this machine can't run, with each installed assembler, so code that only CI would build still assembles |
 | `tests/fuzz.rs` | random programs (helper functions with early returns and recursion; arrays from `malloc` or of a fixed size in C's, Rust's or Go's style, their indexes checked; a struct copied, compared, printed, passed to functions and changed by methods; nested `if`s; loops in every style, with `break`/`continue` to labelled outer loops; `++`/`--`; block-local variables hiding outer ones; variables, parameters and functions declared in every style: `let`, `auto`, `int x`, `let x: int`, `x: int`, `fn f(a: int) -> int`, `int f(int a)`; integer division as `div` and `~/`; conversions to bytes and characters; floats printed as Python prints them, checked against a C `repr()` built on the C library's exact `printf` and `strtod`), generated from a seed in both languages |
 | `tests/readme.rs` | every ```` ```c ```` example in `README.md` and `docs/*.md` is followed by a ```` ```bash ```` block with its output, and prints it in every configuration |
 | `tests/errors.rs` | every `tests/errors/<name>.sf` fails to compile with exactly the errors in `<name>.stderr` |

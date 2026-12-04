@@ -14,14 +14,19 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use sulfur_lang::backend::{Backend, Format, Target};
+use sulfur_lang::toolchain;
 
-#[test]
-fn sulfur_matches_c_reference() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("cases");
+fn cases_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("cases")
+}
+
+/// The names of the cases (`<name>.sf`), sorted; every C file must have a Sulfur twin.
+fn case_names(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     let mut orphans = Vec::new();
-    for entry in fs::read_dir(&dir).expect("tests/cases exists") {
+    for entry in fs::read_dir(dir).expect("tests/cases exists") {
         let path = entry.unwrap().path();
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
         match path.extension().and_then(|e| e.to_str()) {
@@ -33,6 +38,13 @@ fn sulfur_matches_c_reference() {
     names.sort();
     assert!(orphans.is_empty(), "C files without a Sulfur twin: {orphans:?}");
     assert!(!names.is_empty(), "no cases found in {}", dir.display());
+    names
+}
+
+#[test]
+fn sulfur_matches_c_reference() {
+    let dir = cases_dir();
+    let names = case_names(&dir);
 
     let outcomes = common::parallel_map(&names, |name| check_case(&dir, name));
 
@@ -56,6 +68,41 @@ fn sulfur_matches_c_reference() {
             failures.join("\n\n")
         );
     }
+}
+
+/// The test above builds only the targets this machine can run, so code for a target that only
+/// CI runs (32-bit Linux on a Windows machine, say) could fail to assemble unnoticed until it is
+/// pushed. Every case is also assembled for each of the other targets, with every installed
+/// assembler that supports it. Missing assemblers are skipped with a note.
+#[test]
+fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
+    let dir = cases_dir();
+    let names = case_names(&dir);
+    let mut tools = Vec::new();
+    for target in Target::ALL.into_iter().filter(|t| !t.runs_on_host()) {
+        for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
+            match toolchain::find_assembler(backend, target) {
+                Ok(tool) => tools.push((target, backend, tool)),
+                Err(_) => eprintln!("note: not assembling for {target} with {}: it isn't installed", backend.name()),
+            }
+        }
+    }
+    let builds: Vec<(&String, &(Target, Backend, PathBuf))> = names.iter().flat_map(|n| tools.iter().map(move |t| (n, t))).collect();
+    let failures: Vec<String> = common::parallel_map(&builds, |(name, (target, backend, tool))| {
+        let sulfur = fs::read_to_string(dir.join(format!("{name}.sf"))).unwrap();
+        let format = toolchain::default_linker(*backend, *target).input_format();
+        let (asm, _) = common::compile_sulfur(&sulfur, *backend, *target, format).map_err(|e| format!("[{name}] {target}/{}: {e}", backend.name()))?;
+        let out = common::scratch_dir(&format!("cross/{name}/{target}-{}", backend.name()));
+        let asm_path = out.join("prog.asm");
+        fs::write(&asm_path, asm).unwrap();
+        let product = out.join(if format == Format::Executable { "prog.exe" } else { "prog.obj" });
+        toolchain::assemble(*backend, *target, tool, &asm_path, &product).map_err(|e| format!("[{name}] {target}/{}: {e}", backend.name()))
+    })
+    .into_iter()
+    .filter_map(Result::err)
+    .collect();
+    println!("{} cases assembled with {} other target/assembler pairs", names.len(), tools.len());
+    assert!(failures.is_empty(), "{} builds failed:\n\n{}\n", failures.len(), failures.join("\n\n"));
 }
 
 enum Outcome {

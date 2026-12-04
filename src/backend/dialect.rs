@@ -161,7 +161,8 @@ impl Dialect {
             Syntax::Masm => ".data\n",
             Syntax::Nasm => "section .data\n",
             Syntax::Fasm if self.target.os == Os::Windows => "section '.data' data readable writeable\n",
-            Syntax::Fasm => "section '.data' writeable\n",
+            // 32-bit ELF sections are only 4-aligned unless they say so; `zeroed` needs 8
+            Syntax::Fasm => "section '.data' writeable align 8\n",
         }
     }
 
