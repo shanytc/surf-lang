@@ -40,6 +40,8 @@ build options:
                             macros; also -DNAME
   -O0, -O1, -O2             how much to optimize (default: -O2; -O0 keeps the code as
                             generated, easiest to read); -O alone is -O2
+      --no-checks           don't check indexes and divisors while the program runs (as C
+                            doesn't): smaller and faster, but a mistake goes unnoticed
 
 setup:
       --setup [target]      download, verify (SHA-256) and install tools, then exit;
@@ -88,6 +90,8 @@ struct Options {
     defines: Vec<(String, String)>,
     /// `-O0`, `-O1`, `-O2`: how much to optimize
     opt: Opt,
+    /// `--no-checks` turns this off: indexes and divisors aren't checked while the program runs
+    checks: bool,
 }
 
 impl Options {
@@ -158,6 +162,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         linker_path: None,
         defines: Vec::new(),
         opt: Opt::default(),
+        checks: true,
     };
     let mut input: Option<PathBuf> = None;
     let mut setup_target: Option<String> = None;
@@ -194,6 +199,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "-v" | "--verbose" => options.verbose = true,
             "--assembler" => options.assembler = Some(PathBuf::from(value(&arg)?)),
             "--linker-path" => options.linker_path = Some(PathBuf::from(value(&arg)?)),
+            "--no-checks" => options.checks = false,
             "-D" => options.defines.push(define(&value(&arg)?)?),
             flag if flag.starts_with("-D") => options.defines.push(define(&flag[2..])?),
             flag if flag.starts_with("-O") => {
@@ -331,7 +337,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
-    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.emit == Emit::Exe)?;
+    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.checks, o.emit == Emit::Exe)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -378,7 +384,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
 /// Errors in the program come back rendered with their source lines (`file` names the source).
 #[allow(clippy::too_many_arguments)]
-fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
+fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, checks: bool, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
     let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
     let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
@@ -391,7 +397,10 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let (ir, functions) = sulfur_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size());
+        let (mut ir, functions) = sulfur_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size());
+        if !checks {
+            sulfur_lang::frontend::optimize::remove_checks(&mut ir);
+        }
         IR::translate_opt(&ir, &functions, backend, target, format, opt)
     }));
     std::panic::set_hook(previous_hook);

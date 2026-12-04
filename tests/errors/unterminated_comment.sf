@@ -1,0 +1,5 @@
+fn main() {
+    print("before");
+    /* this comment never ends
+    print("after");
+}

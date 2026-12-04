@@ -1,0 +1,9 @@
+error: unterminated comment
+ --> unterminated_docstring.sf:2:5
+  |
+2 |     """A docstring that never ends.
+  |     ^^^ this comment is never closed
+  |
+  = help: end it with `"""`
+
+error: could not compile `unterminated_docstring.sf` due to 1 previous error

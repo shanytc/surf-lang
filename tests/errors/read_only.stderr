@@ -8,14 +8,6 @@ error: can't assign to `n`: it's read-only
   |
   = help: to change `n`, remove the `const` from the parameter
 
-error: pointers to read-only values aren't supported yet
- --> read_only.sf:7:17
-  |
-7 | int first(const int *p) {
-  |                 ^^^^^ in C, this `const` makes what the pointer points to read-only
-  |
-  = help: to make the parameter itself read-only, write `const p: *int`
-
 error: can't assign to `a`: it's read-only
   --> read_only.sf:13:5
    |
@@ -74,13 +66,16 @@ error: a variable can't be both `mut` and `const`
    |
    = help: variables can change unless they're declared read-only; `mut` just says so
 
-error: pointers to read-only values aren't supported yet
-  --> read_only.sf:21:11
+error: can't take the address of `a`: it's read-only
+  --> read_only.sf:21:21
    |
+12 |     const a = 1;
+   |     ----- read-only because of this `const`
+...
 21 |     const int *q = &a;
-   |           ^^^^^ in C, this `const` makes what the pointer points to read-only
+   |                     ^ a pointer to it could be used to change it
    |
-   = help: to make the pointer itself read-only, write `const p: *int = ...;`
+   = help: copy it into a variable, and point to that: `let copy = a;`
 
 error: enum types aren't supported yet
   --> read_only.sf:22:10
@@ -139,4 +134,4 @@ error: can't assign to `i`: it's read-only
    |
    = help: to change `i`, declare it as a variable: `let i = ...;` (or `mut i = ...;`)
 
-error: could not compile `read_only.sf` due to 15 previous errors
+error: could not compile `read_only.sf` due to 14 previous errors

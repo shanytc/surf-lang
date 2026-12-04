@@ -23,6 +23,7 @@ target and backend, assembles it, and links it. Options can come in any order.
 | `-v`, `--verbose` | off | print the IR, the generated assembly and the tools used |
 | `--assembler <path>` | found automatically | use this assembler executable |
 | `--linker-path <path>` | found automatically | use this linker executable |
+| `--no-checks` | off | don't check indexes and divisors while the program runs, as C doesn't: smaller and faster code, but an index out of range or a division by zero goes unnoticed (or crashes) instead of stopping the program with its message |
 | `-D NAME[=value]` (also `-DNAME`) | | define `NAME` (as `1`, or as `value`) for the program's `#ifdef`s and macros; see [the preprocessor](../README.md#the-preprocessor-and-macros) |
 | `--setup [target]` | `all` | download and install tools, then exit; see [Installing tools](setup.md) |
 | `--force` | off | with `--setup`: reinstall even if already installed |

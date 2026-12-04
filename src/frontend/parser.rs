@@ -177,6 +177,8 @@ struct Mutability {
     readonly: Option<(Span, String)>,
     /// `mut`: can change (as every variable can by default)
     mutable: Option<Span>,
+    /// C's `const int *p`: what the pointer points to is read-only (where the `const` is)
+    pointee: Option<Span>,
 }
 
 impl Mutability {
@@ -230,6 +232,13 @@ pub struct Parser {
     loop_vars: HashMap<String, (String, Span)>,
     /// the loops around the current statement, innermost last, with their labels
     loops: Vec<Option<String>>,
+    /// parameters declared `const T *p` (C), by IR name: what they point to can't be written
+    const_pointees: HashMap<String, Span>,
+    /// the `const` of a `const T *p` declaration being read (see `const_pointees`)
+    pending_pointee: Option<Span>,
+    /// a C header in parentheses was just read (`if (x)`, `while (x)`, `for (;;)`) and one
+    /// statement follows instead of a block
+    single_body: bool,
     /// set while a `for` header's `let` is parsed
     in_for_header: bool,
     /// how many brackets (`(`, `[`) the current expression is inside
@@ -347,6 +356,9 @@ impl Parser {
             hidden_count: 0,
             loop_vars: HashMap::new(),
             loops: Vec::new(),
+            const_pointees: HashMap::new(),
+            pending_pointee: None,
+            single_body: false,
             in_for_header: false,
             nesting: 0,
             undeclared: Vec::new(),
@@ -1191,6 +1203,9 @@ impl Parser {
                             Some(at) => Declared::Type(ty.clone(), at),
                             None => Declared::No,
                         };
+                        if let Some(at) = how.pointee {
+                            self.const_pointees.insert(var.clone(), at);
+                        }
                         self.vars.insert(var.clone(), VarInfo { source: param.clone(), declared, readonly: how.readonly, span });
                         param_vars.push(var);
                     }
@@ -1361,9 +1376,7 @@ impl Parser {
         };
         if c_style && matches!(ty, Type::Pointer(_)) && matches!(&how.readonly, Some((_, word)) if word == "const") {
             // C's `const int *p` makes what `p` points to read-only, not `p`
-            return Err(Diagnostic::error("pointers to read-only values aren't supported yet")
-                .label(Span::new(start, self.prev_end), "in C, this `const` makes what the pointer points to read-only")
-                .help("to make the parameter itself read-only, write `const p: *int`"));
+            how.pointee = how.readonly.take().map(|(at, _)| at);
         }
         let (name, span) = self.identifier("a parameter name")?;
         if c_style && self.cur_token == Token::LBracket {
@@ -1968,7 +1981,23 @@ impl Parser {
                     _ => Ok(()),
                 },
             },
-            Expr::Unary { op: Token::Star, .. } | Expr::Field { .. } => Ok(()),
+            Expr::Unary { op: Token::Star, expr: through } | Expr::Field { base: through, .. } => {
+                // through a pointer declared `const T *p` (C): what it points to is read-only
+                let mut root = &**through;
+                while let Expr::Binary { left: inner, .. } | Expr::Cast { expr: inner, .. } | Expr::Field { base: inner, .. } | Expr::Bounds { index: inner, .. } = root {
+                    root = inner;
+                }
+                match root {
+                    Expr::Variable(name) if self.const_pointees.contains_key(name) => {
+                        let source = self.vars.get(name).map_or(name.as_str(), |v| v.source.as_str());
+                        Err(Diagnostic::error(format!("can't write through `{source}`: it points to read-only values"))
+                            .label(Span::new(span.start.min(op_span.start), span.end.max(op_span.end)), "written here")
+                            .secondary(self.const_pointees[name], format!("what `{source}` points to is read-only because of this `const`"))
+                            .help(format!("to write through `{source}`, remove the `const` where it's declared")))
+                    }
+                    _ => Ok(()),
+                }
+            }
             _ => Err(Diagnostic::error("can't assign to this expression")
                 .label(span, "not a variable or a place in memory")
                 .help("assign to a variable (`x = ...`), through a pointer (`*p = ...`), to an element (`a[i] = ...`) or to a field (`p.x = ...`)")),
@@ -2088,16 +2117,20 @@ impl Parser {
                         .label(span, "a pointer to `auto`")
                         .help("leave out the `*`: `auto` takes the type of the value, pointer or not"));
                 }
-                if ty != *base && matches!(&how.readonly, Some((_, word)) if word == "const") {
-                    // C's `const int *p` makes what `p` points to read-only, not `p`
-                    return Err(Diagnostic::error("pointers to read-only values aren't supported yet")
-                        .label(span, "in C, this `const` makes what the pointer points to read-only")
-                        .help("to make the pointer itself read-only, write `const p: *int = ...;`"));
-                }
+                // C's `const int *p` makes what `p` points to read-only, not `p`
+                let pointee = match &how.readonly {
+                    Some((at, word)) if ty != *base && word == "const" => Some(*at),
+                    _ => None,
+                };
+                self.pending_pointee = pointee;
                 written = Some((ty, span));
             }
             let (source, span) = self.identifier("a variable name")?;
             let mut how = how.clone();
+            let pointee = self.pending_pointee.take();
+            if pointee.is_some() {
+                how.readonly = None;
+            }
             // C's `int a[10]`, `int m[3][4]`, `int a[] = {...}`
             if self.cur_token == Token::LBracket
                 && let Some((ty, at)) = written.clone()
@@ -2128,6 +2161,9 @@ impl Parser {
                 }
             }
             let (local, init) = self.declarator(source, span, written, how)?;
+            if let Some(at) = pointee {
+                self.const_pointees.insert(local.name.clone(), at);
+            }
             locals.push(local);
             init_stmts.extend(init);
 
@@ -2398,10 +2434,13 @@ impl Parser {
 
     fn parse_if(&mut self) -> PResult<IRNode> {
         self.advance(); // `if`
-        let cond = self.condition()?;
-        let open = self.block_start("the `if` condition")?;
+        let cond = self.condition_before_body()?;
+        let open = if std::mem::take(&mut self.single_body) { None } else { Some(self.block_start("the `if` condition")?) };
         self.flows.push(Flow::If);
-        let then_branch = self.parse_block(open);
+        let then_branch = match open {
+            Some(open) => self.parse_block(open),
+            None => self.single_statement(),
+        };
         let else_branch = if then_branch.is_ok() && (self.at_keyword("else") || self.at_keyword("elif")) {
             // Python's `elif` is `else if`
             if self.at_keyword("else") {
@@ -2410,8 +2449,11 @@ impl Parser {
             self.flows.push(Flow::Else);
             if self.at_keyword("if") || self.at_keyword("elif") {
                 self.parse_if().map(|f| Some(vec![f]))
-            } else {
+            } else if matches!(self.cur_token, Token::LBrace | Token::Colon) {
                 self.block_start("`else`").and_then(|open| self.parse_block(open)).map(Some)
+            } else {
+                // C's `else statement;`
+                self.single_statement().map(Some)
             }
         } else {
             Ok(None)
@@ -2504,7 +2546,7 @@ impl Parser {
         if written == name && (self.at_type_start() || self.at_keyword("const")) {
             // `x: int = 5` (Python), `x: const = 5`: a declaration, not a label
             let (ty, readonly) = self.parse_annotation()?;
-            let (local, init) = self.declarator(name, span, ty, Mutability { readonly, mutable: None })?;
+            let (local, init) = self.declarator(name, span, ty, Mutability { readonly, mutable: None, pointee: None })?;
             self.optional_semicolon();
             let mut nodes = vec![IRNode::VarDecl(vec![local])];
             nodes.extend(init);
@@ -2522,7 +2564,7 @@ impl Parser {
         if self.at_keyword("while") {
             // while cond { ... }
             self.advance();
-            let cond = self.condition()?;
+            let cond = self.condition_before_body()?;
             let body = self.loop_body("the `while` condition", label)?;
             Ok(vec![IRNode::Loop { cond: Some(cond), body, step: Vec::new() }])
         } else if self.at_keyword("loop") {
@@ -2549,10 +2591,13 @@ impl Parser {
 
     /// A loop's `{ body }`, in which `break` and `continue` refer to this loop (or, by `label`, to it).
     fn loop_body(&mut self, after: &str, label: Option<String>) -> PResult<Vec<IRNode>> {
-        let open = self.block_start(after)?;
+        let open = if std::mem::take(&mut self.single_body) { None } else { Some(self.block_start(after)?) };
         self.loops.push(label);
         self.flows.push(Flow::Loop);
-        let body = self.parse_block(open);
+        let body = match open {
+            Some(open) => self.parse_block(open),
+            None => self.single_statement(),
+        };
         self.flows.push(Flow::EndLoop);
         self.loops.pop();
         body
@@ -2654,6 +2699,8 @@ impl Parser {
         }
         if let Some(open) = paren {
             self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
+            // C's `for (...) statement;`
+            self.single_body = three_parts && !matches!(self.cur_token, Token::LBrace | Token::Colon);
         }
         let body = self.loop_body("the `for` header", label)?;
         init.push(IRNode::Loop { cond, body, step });
@@ -3052,6 +3099,70 @@ impl Parser {
     //   + -
     //   * / %
     //   - ! ~ * &   prefix, and `[i]` after
+
+    /// One statement as a body (C's `if (x) return 1;`), in a scope of its own.
+    fn single_statement(&mut self) -> PResult<Vec<IRNode>> {
+        self.push_scope();
+        let statement = self.parse_statement();
+        self.pop_scope(self.prev_end);
+        statement
+    }
+
+    /// The condition of an `if` or `while`, up to its body. C's `if (cond) statement;` has the
+    /// condition in parentheses and one statement after it instead of a block (`single_body` is
+    /// set); otherwise the condition is the whole expression before the `{` or `:`, which may
+    /// start with parentheses too (`if (a + b) % 2 == 0 { ... }`).
+    fn condition_before_body(&mut self) -> PResult<Expr> {
+        if !self.c_statement_follows() {
+            return self.condition();
+        }
+        let open = self.cur_span;
+        self.advance(); // `(`
+        let cond = self.condition()?;
+        self.expect_closing(Token::RParen, open, "`)` after the condition")?;
+        self.single_body = true;
+        Ok(cond)
+    }
+
+    /// At `(`: whether it holds a whole C condition followed by one statement, and not the start of
+    /// a longer condition before a block. After the matching `)`, a `{` or `:` opens a block as
+    /// usual; a statement's keyword starts one; otherwise a `;` (or the block's end) reached before
+    /// any `{` means a statement.
+    fn c_statement_follows(&mut self) -> bool {
+        if self.cur_token != Token::LParen {
+            return false;
+        }
+        let (mut depth, mut n) = (1usize, 0usize);
+        loop {
+            match self.peek_nth(n) {
+                Token::LParen => depth += 1,
+                Token::RParen => depth -= 1,
+                Token::EOF => return false,
+                _ => {}
+            }
+            n += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        match self.peek_nth(n).clone() {
+            Token::LBrace | Token::Colon | Token::EOF => return false,
+            Token::Identifier(word) if matches!(word.as_str(), "return" | "break" | "continue" | "if" | "for" | "while" | "do" | "loop") => return true,
+            _ => {}
+        }
+        let mut depth = 0usize;
+        loop {
+            match self.peek_nth(n) {
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket if depth > 0 => depth -= 1,
+                Token::LBrace if depth == 0 => return false,
+                Token::SemiColon | Token::RBrace | Token::EOF if depth == 0 => return true,
+                Token::EOF => return false,
+                _ => {}
+            }
+            n += 1;
+        }
+    }
 
     /// A condition (of `if`, `while`, ...): an expression that's true or false.
     fn condition(&mut self) -> PResult<Expr> {

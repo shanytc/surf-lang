@@ -93,16 +93,35 @@ Hello, World!
 ```
 
 ### Comments
+A line's comment starts with `//` (C, Rust) or `#` (Python). A block is C's `/* ... */`, which can
+sit inside a line or go over several, or Python's `""" ... """`, which also works as a function's
+docstring. A `/*` block ends at the first `*/`, as in C.
 ```c
+/* Adds two numbers.
+   (A block comment of several lines.) */
+fn add(a: int, /* the second one: */ b: int) -> int {
+    return a + b;
+}
+
+def twice(n: int) -> int:
+    """A docstring, as Python functions have."""
+    return n * 2
+
 fn main() {
     // This is a single-line comment
     # and so is this (Python)
+    """
+    This block
+    does nothing.
+    """
     print("Comment added above!\n");
+    print(add(1, 2), " ", twice(4));
 }
 ```
 
 ```bash
 Comment added above!
+3 8
 ```
 
 ### Printing
@@ -1453,6 +1472,38 @@ def main():
 n is 3
 ```
 
+### C as it's written
+C's own habits work too: a body of one statement needs no braces after `if (...)`, `else`,
+`for (...)` or `while (...)`; a function can be `static` (every function already belongs to its
+program); and `const T *p` is a pointer whose values can be read but not written through it.
+```c
+static int sum(const int *values, int n) {
+    int total = 0;
+    for (int i = 0; i < n; i++) total += values[i];
+    return total;
+}
+
+static int sign(int x) {
+    if (x > 0) return 1;
+    else if (x < 0) return -1;
+    else return 0;
+}
+
+int main(void) {
+    int a[4] = {3, -1, 4, -1};
+    int i = 0;
+    while (a[i] > 0) i++;
+    printf("%d %d %d\n", sum(a, 4), sign(a[i]), i);
+    return 0;
+}
+```
+
+```bash
+5 -1 1
+```
+A condition that only starts with parentheses still works before a block:
+`if (a + b) % 2 == 0 { ... }`.
+
 ## Programs of several files
 A program can be split into files, each used the way its language does: C's `#include` pastes a
 file in where it's written (`#pragma once` keeps it to once, as do C's include guards), Python's
@@ -1536,6 +1587,9 @@ Score 70  Length 50  Turn 574
 ```
 [`snake.c`](examples/snake/snake.c) is the same game in C; the tests check that the demo plays
 exactly the same in both, on every target, assembler and linker, optimized or not.
+[`plain.sf`](examples/snake/plain.sf) is the game once more, written as `snake.c` is (one file of
+structs, functions and pointers), so that what Surf and a C compiler make of the same program can
+be compared; its demo is checked against `snake.c`'s too.
 
 ## Optimizing
 Like a C compiler, Sulfur optimizes unless told not to, and every level gives the same results:
@@ -1564,20 +1618,29 @@ fn sum(n: int) -> int {          label_3:
 ```
 ```console
 > sulfur-lang prog.sf --emit asm -O0      # the plain translation, to compare
+> sulfur-lang prog.sf --no-checks         # as C: indexes and divisors aren't checked
 ```
+A program checks every index of an array against its length and every divisor against zero while
+it runs, and stops with a message when one is wrong. `--no-checks` leaves those checks out, as C
+does: the code is smaller and faster, and a mistake goes unnoticed.
 
-Snake's executables at each level (bytes), and its C version built by gcc with `-O2 -s`
-(11,776 bytes) for comparison:
+Snake's executables at each level (bytes):
 
-| Target | Backend | `-O0` | `-O2` |
-|---|---|---|---|
-| `windows-x64` | `masm` | 20,480 | 12,800 |
-| `windows-x64` | `nasm` | 19,968 | 12,800 |
-| `windows-x64` | `fasm` | 19,456 | 11,776 |
-| `windows-x86` | `masm` | 15,360 | 10,752 |
-| `windows-x86` | `nasm` | 15,360 | 10,752 |
-| `windows-x86` | `fasm` | 14,848 | 10,240 |
+| Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` |
+|---|---|---|---|---|
+| `windows-x64` | `masm` | 19,968 | 9,728 | 8,192 |
+| `windows-x64` | `nasm` | 19,456 | 9,728 | 8,192 |
+| `windows-x64` | `fasm` | 18,944 | 8,704 | 7,168 |
+| `windows-x86` | `masm` | 14,848 | 8,704 | 7,168 |
+| `windows-x86` | `nasm` | 14,848 | 8,704 | 7,168 |
+| `windows-x86` | `fasm` | 14,336 | 8,192 | 6,656 |
+
+[`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
+compilers on one program (64-bit Windows): its executable is 7,680 bytes at `-O2` (6,144 with
+`--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
+(MinGW), most of it C's start-up code. The game's own code is 5,142 bytes from Surf at `-O2`
+(4,232 with `--no-checks`), and 4,160 from gcc at `-O0`, 2,208 at `-O2`.
 
 And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested
-loops) takes 1.18 s at `-O0` and 0.53 s at `-O2` on 64-bit Windows, about what gcc's `-O0` takes
-(0.54 s; gcc's `-O2`: 0.37 s).
+loops) takes 1.07 s at `-O0` and 0.40 s at `-O2` on 64-bit Windows; gcc's takes 0.55 s at `-O0`
+and 0.30 s at `-O2`.

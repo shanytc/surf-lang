@@ -12,6 +12,7 @@
 //! - statements after a `return`, `break` or `continue`: left out (they never run)
 //! - an index that's a number in range: not checked (`__sf_index`)
 //! - variables declared but never used: left out
+//! - functions `main` never reaches: left out
 //!
 //! Nothing gets a different type: a number worked out has its expression's type, and code
 //! generation goes on using the types of the program as written (so leaving out `x = 2.5;` after a
@@ -48,7 +49,111 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
             break;
         }
     }
+    drop_unused_functions(&mut program);
     program
+}
+
+/// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
+/// not, and a division isn't tested for a zero divisor, as in C.
+pub fn remove_checks(program: &mut [IRNode]) {
+    fn unchecked(e: &mut Expr) {
+        for inner in children_mut(e) {
+            unchecked(inner);
+        }
+        let inner = match e {
+            Expr::Call { name, args } if name == INDEX && args.len() == 3 => args.swap_remove(0),
+            Expr::At { expr, .. } => std::mem::replace(&mut **expr, Expr::Sizeof(super::Type::Int)),
+            _ => return,
+        };
+        *e = inner;
+    }
+    fn nodes(list: &mut [IRNode]) {
+        for node in list {
+            match node {
+                IRNode::Function { body, .. } => nodes(body),
+                IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) => {}
+                IRNode::Assign { value, .. } | IRNode::Eval(value) => unchecked(value),
+                IRNode::Print { args, .. } => {
+                    for arg in args {
+                        if let PrintArg::Expr(e) = arg {
+                            unchecked(e);
+                        }
+                    }
+                }
+                IRNode::Loop { cond, body, step } => {
+                    if let Some(cond) = cond {
+                        unchecked(cond);
+                    }
+                    nodes(body);
+                    nodes(step);
+                }
+                IRNode::If { cond, then_branch, else_branch } => {
+                    unchecked(cond);
+                    nodes(then_branch);
+                    if let Some(else_branch) = else_branch {
+                        nodes(else_branch);
+                    }
+                }
+                IRNode::Call { args, .. } => args.iter_mut().for_each(unchecked),
+                IRNode::Return(value) => {
+                    if let Some(value) = value {
+                        unchecked(value);
+                    }
+                }
+                IRNode::Store { dst, value } => {
+                    unchecked(dst);
+                    unchecked(value);
+                }
+            }
+        }
+    }
+    nodes(program);
+}
+
+/// The functions of `program` that `main` can't reach (through calls, or their names used as
+/// values) left out. A program without `main` (a file of functions for others to link with)
+/// keeps them all, and so do the runtime's functions, which code generation picks from as it
+/// needs them.
+fn drop_unused_functions(program: &mut Vec<IRNode>) {
+    let bodies: HashMap<&str, &[IRNode]> = program
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, body, .. } => Some((name.as_str(), &body[..])),
+            _ => None,
+        })
+        .collect();
+    if !bodies.contains_key("main") {
+        return;
+    }
+    let mut reached: HashSet<String> = HashSet::from(["main".to_string()]);
+    let mut todo = vec!["main".to_string()];
+    while let Some(name) = todo.pop() {
+        let Some(body) = bodies.get(name.as_str()) else { continue };
+        let mut mentioned: Vec<String> = Vec::new();
+        let mut called: Vec<String> = Vec::new();
+        visit(
+            body,
+            &mut |node| {
+                if let IRNode::Call { name, .. } = node {
+                    called.push(name.clone());
+                }
+            },
+            &mut |e| match e {
+                Expr::Call { name, .. } | Expr::Variable(name) => mentioned.push(name.clone()),
+                _ => {}
+            },
+        );
+        for name in mentioned.into_iter().chain(called) {
+            if bodies.contains_key(name.as_str()) && reached.insert(name.clone()) {
+                todo.push(name);
+            }
+        }
+    }
+    drop(bodies);
+    program.retain(|n| match n {
+        IRNode::Function { name, .. } => reached.contains(name) || super::runtime::is_runtime(name),
+        _ => true,
+    });
 }
 
 struct Optimizer<'a> {

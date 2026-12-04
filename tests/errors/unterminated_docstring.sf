@@ -1,0 +1,6 @@
+def main():
+    """A docstring that never ends.
+    print("hello")
+
+fn other() {
+}

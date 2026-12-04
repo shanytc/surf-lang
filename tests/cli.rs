@@ -239,6 +239,32 @@ fn index_out_of_range_stops_the_program_with_its_location() {
     }
 }
 
+/// `--no-checks`: the program runs the same (its indexes are in range, its divisors aren't 0),
+/// and the code that checks them, with its messages, is gone from the assembly.
+#[test]
+fn no_checks_leaves_out_the_run_time_checks() {
+    let source = "fn main() {\n    let a = [3, 1, 4, 1, 5];\n    let total = 0;\n    for i in 0..5 {\n        total += a[i] div (i + 1);\n    }\n    print(total);\n}\n";
+    let dir = workspace("no-checks", source);
+    for config in common::configs() {
+        let label = config.label();
+        let base = ["prog.sf", "-t", config.target.name(), "-b", config.backend.name()];
+        for (checks, extra) in [(true, &[][..]), (false, &["--no-checks"][..])] {
+            for level in ["-O0", "-O2"] {
+                let run: Vec<&str> = base.iter().chain(extra).chain(&[level, "--run"]).copied().collect();
+                let r = sulfur(&run, &dir);
+                assert_eq!((r.code, r.stdout.as_str()), (0, "5\n"), "{label} {level} checks={checks}: {}", r.stderr);
+                let emit: Vec<&str> = base.iter().chain(extra).chain(&[level, "--emit", "asm", "-o", "checks.asm"]).copied().collect();
+                let r = sulfur(&emit, &dir);
+                assert_eq!(r.code, 0, "{label}: {}", r.stderr);
+                let asm = std::fs::read_to_string(dir.join("checks.asm")).unwrap();
+                for message in ["is out of range", "division by zero"] {
+                    assert_eq!(asm.contains(message), checks, "{label} {level} checks={checks}: `{message}` in the assembly");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn verbose_shows_ir_assembly_and_tools() {
     let config = common::configs()[0];

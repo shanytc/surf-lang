@@ -1,8 +1,46 @@
 // a comment before any code
+/* C's comment block, before any code */
+"""
+Python's comment block, before any code:
+it can hold anything: // # /* */ "quotes" { braces } #include "nothing.sf"
+"""
+
+#define LIMIT 3 /* a comment after a #define */
+#define TWICE(x) ((x) /* inside a macro */ * 2)
+
+/*
+ * A block of several lines,
+ * as C headers have: fn not_a_function() { }
+ */
+fn add(a: int, /* between parameters */ b: int) -> int {
+    /* before a statement */ return a /* inside an expression */ + b; /* after one */
+}
+
+def describe(n: int) -> int:
+    """A docstring, as Python functions have."""
+    if n > LIMIT:
+        """inside an indented block"""
+        return TWICE(n)
+    return n
+
 fn main() {
     // full-line comment
     let x = 1; // trailing comment
     print(x); // another one
     // print(999);
+    /* print(998); */
+    """ print(997); """
+    /* a block ends at the first star-slash: /* this one */
+    print(add(2, 3), " ", describe(2), " ", describe(5));
+    print("/* not a comment in a string */ // nor this # or this");
+    let y = 10 /* a division, not a comment: */ div 2;
+    let p = &y;
+    let z = 6 / *p;
+    print(y, " ", z, " ", x /*a*/ + /*b*/ y);
+    """
+    The last one,
+    of two lines.
+    """
 }
 // comment at the end of the file
+/* and a block there too */

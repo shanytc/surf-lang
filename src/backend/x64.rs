@@ -20,7 +20,8 @@ use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::Opt;
 use crate::backend::target::Os;
-use crate::frontend::runtime;
+use crate::frontend::lower::INDEX;
+use crate::frontend::runtime::{self, OUT_OF_RANGE};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
@@ -31,6 +32,8 @@ const SYSV_ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 /// Whether working out `e` calls a function (which could change a variable).
 fn calls(e: &Expr) -> bool {
     match e {
+        // (a range check is done in place: see `CodeGen::call`)
+        Expr::Call { name, args } if name == INDEX && args.len() == 3 => calls(&args[0]),
         Expr::Call { .. } | Expr::Method { .. } => true,
         Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => calls(expr),
         Expr::Binary { left, right, .. } => calls(left) || calls(right),
@@ -249,6 +252,7 @@ pub fn generate(
         d: dialect,
         functions,
         types,
+        range_fails: Vec::new(),
         literals: Vec::new(),
         literal_ids: HashMap::new(),
         labels: 0,
@@ -321,6 +325,9 @@ struct CodeGen<'a> {
     functions: &'a Functions,
     types: &'a Types,
     /// `db` operands of each literal; literal `i` is labelled `lit{i}`
+    /// range checks of the function being generated that fail: (label, array length, where the
+    /// index is written), each given its error code after the function's end
+    range_fails: Vec<(String, i64, String)>,
     literals: Vec<String>,
     literal_ids: HashMap<String, usize>,
     labels: usize,
@@ -427,10 +434,10 @@ impl CodeGen<'_> {
         }
     }
 
-    /// rax = the int, character, byte or pointer of type `ty` at the address in rax: pointers
+    /// rax = the int, character, byte or pointer of type `ty` at memory operand `at`: pointers
     /// whole, ints and characters sign-extended from 4 bytes, bytes from 1.
-    fn load(&mut self, ty: &Ty) {
-        let mem = if ty.is_ptr() { self.qword("[rax]") } else if ty.is_byte() { self.byte("[rax]") } else { self.dword("[rax]") };
+    fn load_at(&mut self, ty: &Ty, at: &str) {
+        let mem = if ty.is_ptr() { self.qword(at) } else if ty.is_byte() { self.byte(at) } else { self.dword(at) };
         match ty {
             t if t.is_ptr() => self.emit(&format!("mov rax, {mem}")),
             Ty::U8 => self.emit(&format!("movzx eax, {mem}")),
@@ -620,6 +627,7 @@ impl CodeGen<'_> {
             self.emit("sub rsp, 32");
             self.emit("mov ecx, eax");
             self.emit(&format!("call {}", self.d.extern_symbol("exit")));
+            self.range_errors();
             self.out.push_str(&self.d.function_end(&symbol));
             return;
         }
@@ -634,7 +642,36 @@ impl CodeGen<'_> {
         }
         self.emit("pop rbp");
         self.emit("ret");
+        self.range_errors();
         self.out.push_str(&self.d.function_end(&symbol));
+    }
+
+    /// After a function's code: where its failed range checks go (see `call`), each with the index
+    /// in rax. They call `__sf_out_of_range(index, length, where)`, which stops the program.
+    fn range_errors(&mut self) {
+        let fails = std::mem::take(&mut self.range_fails);
+        if fails.is_empty() {
+            return;
+        }
+        let windows = self.d.target.os == Os::Windows;
+        let registers: &[&str] = if windows { &WIN_ARGS } else { &SYSV_ARGS };
+        let report = self.new_label();
+        for (label, n, at) in fails {
+            self.place_label(&label);
+            let at = self.string_literal(&at);
+            self.emit(&format!("mov {}, {n}", registers[1]));
+            self.emit(&format!("lea {}, [{at}]", registers[2]));
+            self.emit(&format!("jmp {report}"));
+        }
+        self.place_label(&report);
+        self.emit(&format!("mov {}, rax", registers[0]));
+        // (anything may be on the stack here: aligned again for the call, which doesn't return)
+        self.emit("and rsp, -16");
+        if windows {
+            self.emit("sub rsp, 32");
+        }
+        self.runtime.insert(OUT_OF_RANGE.to_string());
+        self.emit(&format!("call {}", self.d.function_symbol(OUT_OF_RANGE)));
     }
 
     /// The function `main` registers with `atexit` on Windows: writes out what was printed while
@@ -927,8 +964,36 @@ impl CodeGen<'_> {
         }
         match e {
             Expr::Variable(name) if matches!(self.var_ty(name, frame), Ty::Int | Ty::Char) => Some(self.dword(&frame.slot(name).at())),
+            // an int at a place that needs no code (`s->length` with `s` in a register)
+            Expr::Unary { op: Token::Star, expr } if matches!(self.types.of(expr).pointee().resolved(), Ty::Int | Ty::Char) => {
+                let (base, bytes) = self.static_base(expr, frame).filter(|(_, bytes)| i32::try_from(*bytes).is_ok())?;
+                Some(self.dword(&Self::memory(&base, None, bytes)))
+            }
             _ => None,
         }
+    }
+
+    /// Leave out the `movsxd rax, eax` just emitted, if one was: for a value whose low 32 bits
+    /// alone are used next (stored in an int's 4 bytes). Returns whether one was left out.
+    fn drop_sign_extend(&mut self) -> bool {
+        const LINE: &str = "    movsxd rax, eax\n";
+        let dropped = self.out.ends_with(LINE);
+        if dropped {
+            self.out.truncate(self.out.len() - LINE.len());
+        }
+        dropped
+    }
+
+    /// Whether the code emitted last is `movsxd rax, eax` after an instruction that wrote eax (and
+    /// so cleared the upper half of rax): without the `movsxd`, rax is eax as an unsigned number.
+    fn sign_extends_fresh_eax(&self) -> bool {
+        let mut lines = self.out.lines().rev();
+        if lines.next() != Some("    movsxd rax, eax") {
+            return false;
+        }
+        let Some(previous) = lines.next().and_then(|l| l.strip_prefix("    ")) else { return false };
+        let (mnemonic, operands) = previous.split_once(' ').unwrap_or((previous, ""));
+        matches!(mnemonic, "add" | "sub" | "imul" | "and" | "or" | "xor" | "neg" | "shl" | "sar" | "mov") && (operands == "eax" || operands.starts_with("eax,"))
     }
 
     /// `left op right` as one `cmp` of operands that are there already (a variable with a number,
@@ -1051,6 +1116,101 @@ impl CodeGen<'_> {
                 self.emit("sub r11, rax");
                 self.emit("mov rax, r11");
             }
+        }
+    }
+
+    /// A base address that needs no code: a pointer variable that lives in a register, or a local
+    /// array or struct (`&x`, a place in the frame), moved by constant numbers of elements and
+    /// seen through pointer casts: the register and the bytes from it.
+    fn static_base(&self, e: &Expr, frame: &Frame) -> Option<(String, i64)> {
+        match e {
+            Expr::Variable(name) => {
+                let register = frame.slot(name).register?;
+                self.var_ty(name, frame).is_ptr().then(|| (register.to_string(), 0))
+            }
+            Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+                Expr::Variable(name) => {
+                    let slot = frame.slot(name);
+                    (slot.global.is_none() && slot.register.is_none()).then(|| ("rbp".to_string(), i64::from(slot.offset)))
+                }
+                _ => None,
+            },
+            Expr::Cast { expr, ty: Type::Pointer(_) | Type::String } if self.types.of(expr).is_ptr() => self.static_base(expr, frame),
+            Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } => {
+                let (lt, rt) = (self.types.of(left), self.types.of(right));
+                if !lt.is_ptr() || rt.is_ptr() {
+                    return None;
+                }
+                let bytes = Self::constant(right)?.checked_mul(Self::element_size(&lt))?;
+                let (base, at) = self.static_base(left, frame)?;
+                Some((base, if *op == Token::Plus { at + bytes } else { at - bytes }))
+            }
+            _ => None,
+        }
+    }
+
+    /// The memory operand `[base+index*scale+bytes]`.
+    fn memory(base: &str, index: Option<(&str, i64)>, bytes: i64) -> String {
+        let mut text = format!("[{base}");
+        match index {
+            Some((register, 1)) => text.push_str(&format!("+{register}")),
+            Some((register, scale)) => text.push_str(&format!("+{register}*{scale}")),
+            None => {}
+        }
+        if bytes != 0 {
+            text.push_str(&format!("{bytes:+}"));
+        }
+        text + "]"
+    }
+
+    /// What `*expr` refers to: the type stored there and its memory operand, after the code that
+    /// makes the operand's registers hold what they must (rax and r11; a base that needs no code
+    /// is used as it is). From `-O1` the operand does the adding: `[rsi+rax*4+1152]`.
+    fn place(&mut self, expr: &Expr, frame: &Frame) -> (Ty, String) {
+        let fits = |bytes: i64| i32::try_from(bytes).is_ok();
+        if self.opt >= Opt::O1 {
+            if let Some((base, bytes)) = self.static_base(expr, frame).filter(|(_, bytes)| fits(*bytes)) {
+                return (self.types.of(expr).pointee(), Self::memory(&base, None, bytes));
+            }
+            if let Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } = expr {
+                let (lt, rt) = (self.types.of(left), self.types.of(right));
+                let size = Self::element_size(&lt);
+                if lt.is_ptr() && !rt.is_ptr() {
+                    match Self::constant(right) {
+                        // a number of elements from an address worked out
+                        Some(c) => {
+                            if let Some(bytes) = c.checked_mul(size).filter(|b| fits(*b)) {
+                                self.expr(left, frame);
+                                return (lt.pointee(), Self::memory("rax", None, if *op == Token::Plus { bytes } else { -bytes }));
+                            }
+                        }
+                        // an index: scaled by the operand if its elements are 1, 2, 4 or 8 bytes
+                        None if *op == Token::Plus && matches!(size, 1 | 2 | 4 | 8) => {
+                            if let Some((base, bytes)) = self.static_base(left, frame).filter(|(_, bytes)| fits(*bytes)) {
+                                self.expr(right, frame);
+                                return (lt.pointee(), Self::memory(&base, Some(("rax", size)), bytes));
+                            }
+                            self.operands(left, right, frame); // r11 = the address, rax = the index
+                            return (lt.pointee(), Self::memory("r11", Some(("rax", size)), 0));
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        let stored = self.address_of_deref(expr, frame);
+        (stored, "[rax]".to_string())
+    }
+
+    /// Whether working out `e` can change rdx: a call, or a division (its remainder goes there).
+    fn uses_rdx(e: &Expr) -> bool {
+        match e {
+            Expr::Binary { op: Token::IntDiv | Token::Percent | Token::Slash, .. } => true,
+            Expr::Binary { left, right, .. } => Self::uses_rdx(left) || Self::uses_rdx(right),
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } => Self::uses_rdx(expr),
+            Expr::Call { name, args } if name == INDEX && args.len() == 3 => Self::uses_rdx(&args[0]),
+            Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => false,
+            _ => true,
         }
     }
 
@@ -1209,6 +1369,12 @@ impl CodeGen<'_> {
                     self.emit(&format!("{instr} {place}, eax"));
                 } else if let Some(register) = frame.slot(name).register.filter(|_| self.opt >= Opt::O1 && self.simple(value, frame)) {
                     self.expr_into(value, frame, register);
+                } else if self.opt >= Opt::O1 && matches!(ty, Ty::Int | Ty::Char) {
+                    // an int's 4 bytes are all that's ever read of it
+                    self.expr(value, frame);
+                    self.drop_sign_extend();
+                    let place = self.dword(&at);
+                    self.emit(&format!("mov {place}, eax"));
                 } else {
                     self.expr(value, frame);
                     let slot = self.qword(&at);
@@ -1231,6 +1397,66 @@ impl CodeGen<'_> {
                     Expr::Unary { op: Token::Star, expr } => self.types.of(expr).pointee().resolved(),
                     _ => self.types.of(dst).pointee().resolved(),
                 };
+                let address = match dst {
+                    Expr::Unary { op: Token::Star, expr: address } => &**address,
+                    // ptr[idx] = ... arrives as ptr + idx
+                    _ => dst,
+                };
+                let sized = |cg: &Self, stored: &Ty, at: &str| {
+                    if stored.is_ptr() || *stored == Ty::Float {
+                        cg.qword(at)
+                    } else if stored.is_byte() {
+                        cg.byte(at)
+                    } else {
+                        cg.dword(at)
+                    }
+                };
+                if self.opt >= Opt::O1 && !stored.is_float() {
+                    // a number: stored as it is
+                    if let Some(c) = Self::constant(value) {
+                        let (stored, at) = self.place(address, frame);
+                        let c = if stored.is_byte() { c & 255 } else { c };
+                        let mem = sized(self, &stored, &at);
+                        self.emit(&format!("mov {mem}, {c}"));
+                        return;
+                    }
+                    // a variable or a string, with an address that calls nothing (so nothing can
+                    // change the variable meanwhile): the address first, then the value into rdx
+                    let direct = matches!(value, Expr::Variable(_) | Expr::Literal(Literal::String(_))) && self.simple(value, frame);
+                    if direct && !calls(address) {
+                        let (stored, at) = self.place(address, frame);
+                        self.expr_into(value, frame, "rdx");
+                        let mem = sized(self, &stored, &at);
+                        let from = if stored.is_ptr() { "rdx" } else if stored.is_byte() { "dl" } else { "edx" };
+                        self.emit(&format!("mov {mem}, {from}"));
+                        return;
+                    }
+                    // any value, to a place that needs no code: stored from rax
+                    if self.static_base(address, frame).is_some_and(|(_, bytes)| i32::try_from(bytes).is_ok()) {
+                        self.expr(value, frame);
+                        if !stored.is_ptr() {
+                            self.drop_sign_extend();
+                        }
+                        let (stored, at) = self.place(address, frame);
+                        let mem = sized(self, &stored, &at);
+                        let from = if stored.is_ptr() { "rax" } else if stored.is_byte() { "al" } else { "eax" };
+                        self.emit(&format!("mov {mem}, {from}"));
+                        return;
+                    }
+                    // any value, with an address that leaves rdx alone: the value waits there
+                    if !Self::uses_rdx(address) {
+                        self.expr(value, frame);
+                        if !stored.is_ptr() {
+                            self.drop_sign_extend();
+                        }
+                        self.emit("mov rdx, rax");
+                        let (stored, at) = self.place(address, frame);
+                        let mem = sized(self, &stored, &at);
+                        let from = if stored.is_ptr() { "rdx" } else if stored.is_byte() { "dl" } else { "edx" };
+                        self.emit(&format!("mov {mem}, {from}"));
+                        return;
+                    }
+                }
                 // value -> rdx (or the double's bits), which waits on the stack while the address
                 // is worked out (that can call a function: `a[f()] = v`, an array's index check)
                 if stored.is_float() {
@@ -1391,6 +1617,26 @@ impl CodeGen<'_> {
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
         // (taken before the arguments, whose calls are used)
         let unused = std::mem::take(&mut self.unused);
+        // an index checked to be in range (`-O1`): compared here, and the error left for after
+        // the function (see `range_errors`); unsigned, so a negative index fails too
+        if self.opt >= Opt::O1
+            && name == INDEX
+            && let [index, len, Expr::Literal(Literal::String(at))] = args
+            && let Some(n) = Self::constant(len)
+        {
+            self.expr(index, frame);
+            let fail = self.new_label();
+            // (an index in range is the same number in eax and rax, sign-extended or not)
+            if self.sign_extends_fresh_eax() {
+                self.drop_sign_extend();
+                self.emit(&format!("cmp eax, {n}"));
+            } else {
+                self.emit(&format!("cmp rax, {n}"));
+            }
+            self.emit(&format!("jae {fail}"));
+            self.range_fails.push((fail, n, at.clone()));
+            return;
+        }
         // a function the runtime stands in for (see runtime::replacement), or a built-in that
         // depends on its arguments' type (abs, min, max)
         let user = self.functions.contains_key(name) && !runtime::is_runtime(name);
@@ -1636,8 +1882,8 @@ impl CodeGen<'_> {
                 }
             }
             Expr::Unary { op: Token::Star, expr } => {
-                let loaded = self.address_of_deref(expr, frame);
-                self.load_float(&loaded, "[rax]");
+                let (loaded, at) = self.place(expr, frame);
+                self.load_float(&loaded, &at);
             }
             _ => panic!("Unsupported float expression for x64 generation: {:?}", expr),
         }
@@ -1736,8 +1982,8 @@ impl CodeGen<'_> {
             Expr::Chain { operands, ops } => self.chain(operands, ops, frame),
             Expr::Binary { left, op, right } => self.binary(left, op, right, None, frame),
             Expr::Unary { op: Token::Star, expr } => {
-                let loaded = self.address_of_deref(expr, frame);
-                self.load(&loaded);
+                let (loaded, at) = self.place(expr, frame);
+                self.load_at(&loaded, &at);
             }
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(var) => {
@@ -1766,6 +2012,21 @@ impl CodeGen<'_> {
         if lt.is_float() || rt.is_float() {
             self.float_operands(left, right, frame);
             self.compare_floats(op);
+            return;
+        }
+        // dividing by a number that isn't 0 or -1 needs neither check (`-O1`)
+        if self.opt >= Opt::O1
+            && matches!(op, Token::IntDiv | Token::Percent)
+            && let Some(c) = Self::constant(right).filter(|c| *c != 0 && *c != -1)
+        {
+            self.expr(left, frame);
+            self.emit(&format!("mov ecx, {c}"));
+            self.emit("cdq");
+            self.emit("idiv ecx"); // eax = quotient (toward zero), edx = remainder
+            if *op == Token::Percent {
+                self.emit("mov eax, edx");
+            }
+            self.sign_extend();
             return;
         }
         if self.opt >= Opt::O1 && !matches!(op, Token::IntDiv | Token::Percent) {

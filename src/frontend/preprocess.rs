@@ -73,6 +73,52 @@ impl TokenStream {
 
 /// Preprocess the program file `name`, whose text is `text`; `path` is where it is, if it's a
 /// file: the files it uses are looked for next to it (else in `options.dir`).
+/// C's `static`, `inline` and `const` before a function (`static int add(int a) { ... }`, a
+/// function of this file only; `const int *first(...)`, whose result points to read-only values)
+/// are left out: every function is the program's own. Before a variable they stay.
+fn drop_c_static(tokens: &mut Vec<Tok>) {
+    let word = |tokens: &[Tok], i: usize| matches!(tokens.get(i), Some((Token::Identifier(_), _)));
+    let is = |tokens: &[Tok], i: usize, w: &str| matches!(tokens.get(i), Some((Token::Identifier(k), _)) if k == w);
+    let (mut braces, mut parens) = (0usize, 0usize);
+    let mut dropped = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i].0 {
+            Token::LBrace => braces += 1,
+            Token::RBrace => braces = braces.saturating_sub(1),
+            Token::LParen => parens += 1,
+            Token::RParen => parens = parens.saturating_sub(1),
+            Token::Identifier(w) if matches!(w.as_str(), "static" | "inline" | "const") && braces == 0 && parens == 0 => {
+                // `[static] [inline] [const] [struct] Type [*...] name (`
+                let mut j = i;
+                while is(tokens, j, "static") || is(tokens, j, "inline") || is(tokens, j, "const") {
+                    j += 1;
+                }
+                let words_end = j;
+                if is(tokens, j, "struct") {
+                    j += 1;
+                }
+                if word(tokens, j) {
+                    j += 1;
+                    while matches!(tokens.get(j), Some((Token::Star, _))) {
+                        j += 1;
+                    }
+                    if word(tokens, j) && matches!(tokens.get(j + 1), Some((Token::LParen, _))) {
+                        dropped.extend(i..words_end);
+                    }
+                }
+                i = words_end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    for i in dropped.into_iter().rev() {
+        tokens.remove(i);
+    }
+}
+
 pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options) -> TokenStream {
     let dir = path.and_then(Path::parent).map(Path::to_path_buf).filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| options.dir.clone());
     let mut p = Pre { root: dir.clone(), ..Pre::default() };
@@ -89,6 +135,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     let main = p.file(name, text, &dir, canonical);
     p.sources.main = main;
+    drop_c_static(&mut p.out);
     // the end of the file is after its last token (or at its start)
     let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
     p.out.push((Token::EOF, Span::at(eof)));

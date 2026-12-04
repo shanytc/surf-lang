@@ -1,0 +1,25 @@
+// C's `const T *p`: what the pointer points to can't be written through it (the pointer itself
+// can be pointed elsewhere)
+typedef struct { int x, y; } Point;
+
+int total(const int *values, int n) {
+    values[0] = 1;
+    *values = 2;
+    *(values + 1) = 3;
+    int sum = 0;
+    for (int i = 0; i < n; i++) sum += values[i];
+    return sum;
+}
+
+void move(const Point *p) {
+    p->x = 1;
+    p.y += 2;
+}
+
+fn main() {
+    int a[3] = {1, 2, 3};
+    const int *q = a;
+    q[1] = 5;
+    q = a;
+    print(total(q, 3));
+}

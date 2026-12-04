@@ -1,0 +1,9 @@
+error: unterminated comment
+ --> unterminated_comment.sf:3:5
+  |
+3 |     /* this comment never ends
+  |     ^^ this comment is never closed
+  |
+  = help: end it with `*/`
+
+error: could not compile `unterminated_comment.sf` due to 1 previous error

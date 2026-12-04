@@ -74,7 +74,38 @@ impl Lexer {
                 }
                 continue;
             }
+            // `/* ... */` (C): up to the first `*/` (as in C, one doesn't hold another)
+            if self.peek() == '/' && self.peek_next() == '*' {
+                self.comment_block(&['*', '/'], "*/");
+                continue;
+            }
+            // `""" ... """` (Python): text between triple quotes, on its own or as a docstring
+            if self.peek() == '"' && self.peek_next() == '"' && self.input.get(self.pos + 2) == Some(&'"') {
+                self.comment_block(&['"', '"', '"'], "\"\"\"");
+                continue;
+            }
             break;
+        }
+    }
+
+    /// Skip a comment block that starts here (`/*` or `"""`) and ends with `close`; one that
+    /// never ends is an error, and the rest of the file is left out.
+    fn comment_block(&mut self, close: &[char], written: &str) {
+        let start = self.pos;
+        let opener = if close.len() == 2 { 2 } else { 3 };
+        self.pos += opener;
+        match self.input[self.pos..].windows(close.len()).position(|w| w == close) {
+            Some(at) => self.pos += at + close.len(),
+            None => {
+                self.pos = self.input.len();
+                // (the braces after it are in the comment: no "never closed" errors for them)
+                self.hit_unterminated_string = true;
+                self.errors.push(
+                    Diagnostic::error("unterminated comment")
+                        .label(Span::new(start, start + opener), "this comment is never closed")
+                        .help(format!("end it with `{written}`")),
+                );
+            }
         }
     }
 
