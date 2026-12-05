@@ -157,7 +157,7 @@ impl Ty {
         }
     }
 
-    /// The type as Sulfur writes it, `_` for what isn't known: `int`, `*int`, `*_`.
+    /// The type as Surf writes it, `_` for what isn't known: `int`, `*int`, `*_`.
     pub fn name(&self) -> String {
         match self {
             Ty::Unknown => "_".to_string(),
@@ -498,12 +498,12 @@ impl Types {
         }
     }
 
-    /// The IR names of a Sulfur function's parameters, in order.
+    /// The IR names of a Surf function's parameters, in order.
     pub fn params_of(&self, func: &str) -> &[String] {
         self.params.get(func).map_or(&[], Vec::as_slice)
     }
 
-    /// The types of a Sulfur function's parameters, in order (`None` for a C function).
+    /// The types of a Surf function's parameters, in order (`None` for a C function).
     pub fn param_types(&self, func: &str) -> Option<Vec<Ty>> {
         self.params.get(func).map(|params| params.iter().map(|p| self.var(p).resolved()).collect())
     }

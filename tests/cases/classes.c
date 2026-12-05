@@ -36,7 +36,7 @@ static int stack_peek(const Stack *s) { return s->items[s->top - 1]; }
 static double half(int x) { return x / 2.0; }
 static int twice(int x) { return x * 2; }
 
-/* whole floats are shown with ".0", as Sulfur shows them */
+/* whole floats are shown with ".0", as Surf shows them */
 static void show_float(double x) {
     if (x == (long long)x) printf("%lld.0", (long long)x); else printf("%g", x);
 }

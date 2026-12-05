@@ -1,11 +1,11 @@
 # Error messages
 
-When a program has mistakes, `sulfur-lang` reports them the way Rust's compiler does: what's
+When a program has mistakes, `surf` reports them the way Rust's compiler does: what's
 wrong, where, the line with the spot underlined, and how to fix it. Nothing is written and the exit
 code is `1`.
 
 ```console
-> sulfur-lang sum.sf
+> surf sum.sf
 error: cannot find variable `totl` in this scope
  --> sum.sf:8:24
   |
@@ -34,7 +34,7 @@ After an error the compiler skips to the next statement and keeps checking, so o
 everything it can find:
 
 ```console
-> sulfur-lang count.sf
+> surf count.sf
 error: `add` takes 2 arguments but 1 was given
  --> count.sf:9:18
   |
@@ -79,7 +79,7 @@ error: could not compile `count.sf` due to 4 previous errors
 | Semicolons | a missing `;` after `let` or `return` (other statements may leave it out) |
 | Names | variables that aren't declared, with the closest name when it looks like a typo; a variable used before its `let`, in its own initial value, or after the block (or `for` loop) it belongs to; a variable declared twice in one block; a function defined twice; two parameters with one name; keywords used as names |
 | Loops | `break`/`continue` outside a loop; a label no loop has, or a label on something that isn't a loop; assigning to a `for ... in` variable; `for x in` something that isn't a range; `range()` with no values or more than 3, or a step of 0; `.step_by(0)`; range methods other than `.rev()` and `.step_by()`; `do { }` without `while` |
-| Calls | calling a Sulfur function with the wrong number of arguments, and C's math functions (`sqrt`, `pow`, ...), Python's `abs`, `min`, `max`, `round` and `math.*`, or Rust's methods (`x.powf(y)`) with the wrong number of values (other C library functions such as `malloc` aren't checked); `math.*` names Python's math doesn't have; using the result of a function that returns nothing; names starting with `__sf_`, which the runtime uses |
+| Calls | calling a Surf function with the wrong number of arguments, and C's math functions (`sqrt`, `pow`, ...), Python's `abs`, `min`, `max`, `round` and `math.*`, or Rust's methods (`x.powf(y)`) with the wrong number of values (other C library functions such as `malloc` aren't checked); `math.*` names Python's math doesn't have; using the result of a function that returns nothing; names starting with `__sf_`, which the runtime uses |
 | Read-only | assigning to a read-only variable or parameter (`const`, `imut`, `enum`, `as const`, `: const`), including `x++` and `x += 1`; taking its address; a read-only variable without a value; `mut` together with read-only; C's `const int *p`, whose `const` would apply to what `p` points to (not supported yet); `enum Name { ... }` types (not supported yet); a keyword written twice (`let let x`) |
 | Types | a value that doesn't fit the type written for where it goes: a variable (`int x`, `let x: int`, `x: int`), an `auto` variable (the type of its initial value), a parameter, a `return`, or `*p` for a typed `p`, with hints such as "remove the `&`" or "write `*p`"; `*` or `[i]` on something that isn't a pointer (or is a `*void`); adding two pointers, subtracting a pointer from a number or pointers to different types, and `*`, `/`, `%`, `<<`, `>>`, `&`, `|`, `^` on pointers; unknown type names (with the closest one); `auto` without an initial value or behind a `*`; `void` variables; `auto` or `void` parameters; a type written twice (`int x: int`); `sizeof(_)` |
 | Characters and bytes | a number where a `char` is needed (with "write `65 as char`"), `"x"` for a `char` or `'x'` for a `string`; a constant that doesn't fit a `u8` or `i8` (`let b: u8 = 300`); a character beyond ASCII in a byte; adding two characters, subtracting one from a number, and `*`, `/`, `%`, `<<`, `>>`, `&`, `|`, `^` on characters; moving a pointer by a character; conversions between pointers and characters or bytes, and between pointers and floats; `chr`, `ord` or a type name used as a function name; `ord(a, b)` |
@@ -94,9 +94,9 @@ error: could not compile `count.sf` due to 4 previous errors
 | Aliases and new types | an alias defined through itself, of `_` or `auto`, or declared twice; a new type made from a struct, a trait or `void`; a new type mixed with its base type or another new type (with "write `Celsius(x)`" or "write `float(c)`"), given where its base type is needed or the other way round, shown by a `%` placeholder, passed to a C function, made from more than one value or from a value that doesn't turn into it, used as a condition, or with an operator its base type doesn't have (`&` on a float); fields of a new type |
 | Assignments | assigning to something that isn't a variable, `*pointer`, `a[i]` or a field; `&` of a value; an expression whose value isn't used (`x + 1;`); `++`/`--` inside an expression; `*p++`, which C reads as moving `p` (write `(*p)++` or `p++`) |
 | Numbers | ints too big for 32 bits; `0x1F`, `1.2.3`, `12px` |
-| Text | characters Sulfur doesn't use (`@`, `$`, ...); a string without its closing `"`; a comment block (`/*` or `"""`) that's never closed; character literals that are empty (`''`), hold more than one character (`'ab'`) or aren't closed; unknown escapes (`'\q'`), `\x` above `7F` and `\u{...}` that isn't a character; `b'é'` (a byte literal holds ASCII) |
+| Text | characters Surf doesn't use (`@`, `$`, ...); a string without its closing `"`; a comment block (`/*` or `"""`) that's never closed; character literals that are empty (`''`), hold more than one character (`'ab'`) or aren't closed; unknown escapes (`'\q'`), `\x` above `7F` and `\u{...}` that isn't a character; `b'é'` (a byte literal holds ASCII) |
 | Constants | `let x = 10 div 0;`, `let y = 1.0 / 0.0;` (division by zero while the program runs stops it with `error: division by zero at prog.sf:12:9` and exit code 1) |
-| Not supported yet | Python's `round(x, digits)`; types from other languages Sulfur doesn't have (`bool`, `i64`, `long`, `u32`, `f16`, `wchar_t`, ...), each with what to use instead |
+| Not supported yet | Python's `round(x, digits)`; types from other languages Surf doesn't have (`bool`, `i64`, `long`, `u32`, `f16`, `wchar_t`, ...), each with what to use instead |
 | Programs | no `fn main` when building a program (`--emit asm` and `--emit obj` don't need one) |
 
 A missing `}` is reported at the `{` that's left open. If a `}` earlier in the function is

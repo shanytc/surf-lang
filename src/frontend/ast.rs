@@ -143,7 +143,7 @@ pub enum Type {
 }
 
 impl Type {
-    /// The type as Sulfur writes it: `int`, `*int`, `_`.
+    /// The type as Surf writes it: `int`, `*int`, `_`.
     pub fn name(&self) -> String {
         match self {
             Type::Int => "int".to_string(),

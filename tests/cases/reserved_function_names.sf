@@ -1,4 +1,4 @@
-// Sulfur function names that are instructions or directives in MASM, NASM or FASM
+// Surf function names that are instructions or directives in MASM, NASM or FASM
 fn add(a, b) -> int {
     return a + b;
 }

@@ -480,7 +480,7 @@ pub fn main_calls_exit(target: Target) -> bool {
 /// The Windows console's code page while `main` runs (UTF-8), and the slot that keeps the one it
 /// had before.
 ///
-/// Sulfur's strings and characters are UTF-8, but a Windows console reads a program's bytes in
+/// Surf's strings and characters are UTF-8, but a Windows console reads a program's bytes in
 /// its code page, which is an old one (437 in the US) unless someone changed it: `é` would show
 /// as `├⌐`. So `main` switches the console to UTF-8 (65001) as it starts and, before it ends,
 /// writes out everything printed and switches it back, leaving the shell as it was.
@@ -643,7 +643,7 @@ pub fn exact_division(size: i64) -> (u32, u64) {
     (shift, inverse)
 }
 
-/// The bytes of a Sulfur string literal: its text in UTF-8, with escapes replaced. `\n` is a
+/// The bytes of a Surf string literal: its text in UTF-8, with escapes replaced. `\n` is a
 /// single line feed (C's stdio on Windows turns it into CR LF itself); `\x41` is a byte and
 /// `\u{1F600}` a character. An unknown escape keeps its backslash.
 pub fn string_bytes(src: &str) -> Vec<u8> {
@@ -692,7 +692,7 @@ pub fn string_bytes(src: &str) -> Vec<u8> {
     bytes
 }
 
-/// Encode a Sulfur string literal as `db` operands, e.g. `"hi",10`.
+/// Encode a Surf string literal as `db` operands, e.g. `"hi",10`.
 /// Printable ASCII goes in double quotes; quotes, control characters and the bytes of other
 /// characters become numbers, which MASM, NASM and FASM all accept without dialect-specific
 /// escaping.

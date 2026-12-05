@@ -1,7 +1,7 @@
 //! Differential fuzzing against C.
 //!
 //! Each seed deterministically generates a random program and writes it out twice, once in
-//! Sulfur and once in C. The C program is compiled and run once, the Sulfur program once per
+//! Surf and once in C. The C program is compiled and run once, the Surf program once per
 //! backend (MASM, NASM, FASM), and every output must be identical to C's.
 //!
 //! A program has:
@@ -12,7 +12,7 @@
 //!   `if`s and loops, assignments, compound assignments, `++`/`--`, array stores and `print`s
 //! - every operator: arithmetic, comparisons (also chained, Python-style: C gets them as `&&`s),
 //!   `&&`/`||` and Python's `and`/`or`/`not`, `& | ^ << >>`, `! ~ -`, `?:`, `true`/`True`
-//! - loops in every style Sulfur accepts: C `for (;;)`, Rust `a..b`/`a..=b`/`.rev()`/
+//! - loops in every style Surf accepts: C `for (;;)`, Rust `a..b`/`a..=b`/`.rev()`/
 //!   `.step_by()`, Python `range()`/`reversed()`, `while`, Go `for cond`, `loop`, `do ... while`;
 //!   `break`/`continue`, sometimes to an outer labelled loop (`'L3:` or `L3:`; `goto` in C)
 //! - block-local `let`s, some hiding an outer variable of the same name
@@ -28,9 +28,9 @@
 //! -fwrapv so overflow wraps like x86.
 //!
 //! Environment:
-//!   SULFUR_FUZZ_SEED=<n>    run only this seed (to reproduce a failure)
-//!   SULFUR_FUZZ_COUNT=<n>   number of seeds to run (default 60)
-//!   SULFUR_FUZZ_START=<n>   first seed (default 1)
+//!   SURF_FUZZ_SEED=<n>    run only this seed (to reproduce a failure)
+//!   SURF_FUZZ_COUNT=<n>   number of seeds to run (default 60)
+//!   SURF_FUZZ_START=<n>   first seed (default 1)
 //! Sources of failing programs are kept under target/tmp/fuzz/<seed>/.
 
 mod common;
@@ -40,15 +40,15 @@ use std::fmt::Write as _;
 const DEFAULT_COUNT: u64 = 60;
 
 #[test]
-fn sulfur_matches_c_on_random_programs() {
+fn surf_matches_c_on_random_programs() {
     let env = |key: &str| {
         std::env::var(key).ok().map(|v| v.parse::<u64>().unwrap_or_else(|_| panic!("{key} must be a number")))
     };
-    let seeds: Vec<u64> = match env("SULFUR_FUZZ_SEED") {
+    let seeds: Vec<u64> = match env("SURF_FUZZ_SEED") {
         Some(seed) => vec![seed],
         None => {
-            let start = env("SULFUR_FUZZ_START").unwrap_or(1);
-            (start..start + env("SULFUR_FUZZ_COUNT").unwrap_or(DEFAULT_COUNT)).collect()
+            let start = env("SURF_FUZZ_START").unwrap_or(1);
+            (start..start + env("SURF_FUZZ_COUNT").unwrap_or(DEFAULT_COUNT)).collect()
         }
     };
 
@@ -60,7 +60,7 @@ fn sulfur_matches_c_on_random_programs() {
 
     if !failures.is_empty() {
         panic!(
-            "{} of {} random programs diverge from C:\n\n{}\n\nreproduce one with: SULFUR_FUZZ_SEED=<seed> cargo test --test fuzz\n",
+            "{} of {} random programs diverge from C:\n\n{}\n\nreproduce one with: SURF_FUZZ_SEED=<seed> cargo test --test fuzz\n",
             failures.len(),
             seeds.len(),
             failures.join("\n\n")
@@ -79,15 +79,15 @@ fn check_seed(seed: u64) -> Option<String> {
     let mut problems = Vec::new();
     for config in common::every_level() {
         let label = config.label();
-        match common::run_sulfur(&name, &program.sulfur, config) {
+        match common::run_surf(&name, &program.surf, config) {
             Ok(actual) if actual == expected => {}
             Ok(actual) => problems.push(format!("{label}: {}", common::diff_report(&expected, &actual))),
             Err(e) => problems.push(format!("{label}: {e}")),
         }
     }
-    // keep the Sulfur source next to the C one for inspection
+    // keep the Surf source next to the C one for inspection
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
-    let _ = std::fs::write(dir.join("prog.sf"), &program.sulfur);
+    let _ = std::fs::write(dir.join("prog.sf"), &program.surf);
     if problems.is_empty() {
         return None;
     }
@@ -95,7 +95,7 @@ fn check_seed(seed: u64) -> Option<String> {
 }
 
 struct Program {
-    sulfur: String,
+    surf: String,
     c: String,
 }
 
@@ -131,7 +131,7 @@ impl Rng {
 const ARITH: &[&str] = &["+", "-", "*", "div", "~/", "%"];
 const ARITH_NO_DIV: &[&str] = &["+", "-", "*"];
 
-/// The C side's start: headers, and repr(), Python's text for a double (Sulfur's `{}`): the fewest
+/// The C side's start: headers, and repr(), Python's text for a double (Surf's `{}`): the fewest
 /// digits that read back as the same number, plain for powers of ten -4 to 15.
 const C_PRELUDE: &str = include_str!("fuzz_prelude.c");
 const COMPARE: &[&str] = &["<", "<=", ">", ">=", "==", "!="];
@@ -188,7 +188,7 @@ impl Scope {
 }
 
 struct LoopCtx {
-    /// `L<id>`: Sulfur's label, and the prefix of C's `goto` targets `L<id>_next`/`L<id>_end`
+    /// `L<id>`: Surf's label, and the prefix of C's `goto` targets `L<id>_next`/`L<id>_end`
     label: Option<String>,
     /// `continue` is safe: the loop's step isn't in its body (`for` loops)
     continue_ok: bool,
@@ -202,13 +202,13 @@ struct Generator {
     callable: Vec<Func>,
     /// the program has the struct `Pair` (see `pair_struct`)
     pair: bool,
-    sulfur: String,
+    surf: String,
     c: String,
 }
 
 impl Generator {
     fn new(seed: u64) -> Self {
-        Generator { rng: Rng(seed), ids: 0, callable: Vec::new(), pair: false, sulfur: String::new(), c: String::new() }
+        Generator { rng: Rng(seed), ids: 0, callable: Vec::new(), pair: false, surf: String::new(), c: String::new() }
     }
 
     fn program(mut self) -> Program {
@@ -234,10 +234,10 @@ impl Generator {
         self.callable = leaves.into_iter().chain(mids).collect();
 
         self.main();
-        Program { sulfur: self.sulfur, c: self.c }
+        Program { surf: self.surf, c: self.c }
     }
 
-    /// The struct `Pair { a, b }`, declared in one of Sulfur's styles, with functions making one,
+    /// The struct `Pair { a, b }`, declared in one of Surf's styles, with functions making one,
     /// taking a copy, and methods reading and changing one (in C, functions taking a pointer).
     fn pair_struct(&mut self) {
         self.pair = true;
@@ -306,7 +306,7 @@ public:
         };
         let made = *self.rng.pick(&["Pair { a: x, b: y }", "Pair(x, y)", "{x, y}", "{ a: x, b: y }", "Pair(b=y, a=x)", "(Pair){ .a = x, .b = y }"]);
         let _ = writeln!(
-            self.sulfur,
+            self.surf,
             "{declaration}
 
 fn make(x: int, y: int) -> Pair {{
@@ -503,20 +503,20 @@ void bump(Pair *self, int k) {
 
     /// Emit a function: header line, `let`/`int` declarations, then the body.
     fn function(&mut self, header_sf: &str, header_c: &str, decls: &[(String, Code)], body: &Body) {
-        let _ = writeln!(self.sulfur, "{header_sf}");
+        let _ = writeln!(self.surf, "{header_sf}");
         let _ = writeln!(self.c, "{header_c}");
         for (name, init) in decls {
             let declaration = self.declaration(name, &init.sf);
-            let _ = writeln!(self.sulfur, "    {declaration}");
+            let _ = writeln!(self.surf, "    {declaration}");
             let _ = writeln!(self.c, "    int {name} = {};", init.c);
         }
-        self.sulfur.push_str(&body.sulfur);
+        self.surf.push_str(&body.surf);
         self.c.push_str(&body.c);
-        self.sulfur.push_str("}\n\n");
+        self.surf.push_str("}\n\n");
         self.c.push_str("}\n\n");
     }
 
-    /// Declare int variable `name`, set to `init`, in one of the ways Sulfur allows: `let`, `auto`
+    /// Declare int variable `name`, set to `init`, in one of the ways Surf allows: `let`, `auto`
     /// (C++), `mut` (Rust), `dim` (Visual Basic), or with the type written C, Rust or Python style.
     fn declaration(&mut self, name: &str, init: &str) -> String {
         match self.rng.below(14) {
@@ -535,7 +535,7 @@ void bump(Pair *self, int k) {
         }
     }
 
-    /// Declare read-only int `name`, set to `init`, in one of the ways Sulfur allows.
+    /// Declare read-only int `name`, set to `init`, in one of the ways Surf allows.
     fn constant(&mut self, name: &str, init: &str) -> String {
         match self.rng.below(10) {
             0 => format!("const {name} = {init};"),
@@ -702,7 +702,7 @@ void bump(Pair *self, int k) {
         }
     }
 
-    /// A loop in one of Sulfur's styles, with the same loop in C. It runs a bounded number of
+    /// A loop in one of Surf's styles, with the same loop in C. It runs a bounded number of
     /// times: the body never assigns the loop variable or counter.
     fn loop_statement(&mut self, scope: &mut Scope, out: &mut Body, indent: usize, depth: u32) {
         self.ids += 1;
@@ -718,7 +718,7 @@ void bump(Pair *self, int k) {
 
         let form = self.rng.below(12);
         if form < 8 {
-            // a `for` loop over a range; C works the bounds out first, as Sulfur does
+            // a `for` loop over a range; C works the bounds out first, as Surf does
             let k = format!("k{id}");
             let (lo, hi) = if self.rng.chance(50) {
                 let lo = self.rng.range(-3, 3);
@@ -733,7 +733,7 @@ void bump(Pair *self, int k) {
             let s = 1 + self.rng.below(3);
             let up = format!("for (int {k} = lo{id}; {k} < hi{id}; {k}++) {{");
             let down = format!("for (int {k} = hi{id} - 1; {k} >= lo{id}; {k}--) {{");
-            let (sulfur, c) = match form {
+            let (surf, c) = match form {
                 0 => (format!("for (let {k} = lo{id}; {k} < hi{id}; {k}++) {{"), up.clone()),
                 1 => (format!("for {k} in {lo_sf}..{hi_sf} {{"), up.clone()),
                 2 => (format!("for {k} in {lo_sf}..={hi_sf} {{"), format!("for (int {k} = lo{id}; {k} <= hi{id}; {k}++) {{")),
@@ -752,7 +752,7 @@ void bump(Pair *self, int k) {
                 out.line(indent, "", "{");
                 out.line(indent, "", &format!("int lo{id} = {}, hi{id} = {};", lo.c, hi.c));
             }
-            out.line(indent, &format!("{prefix}{sulfur}"), &c);
+            out.line(indent, &format!("{prefix}{surf}"), &c);
             scope.reads.push(k);
             self.loop_body(scope, out, indent, depth, label.clone(), true);
             scope.reads.pop();
@@ -830,7 +830,7 @@ void bump(Pair *self, int k) {
         let target = if !labelled.is_empty() && self.rng.chance(60) { *self.rng.pick(&labelled) } else { innermost };
         let is_continue = scope.loops[target].continue_ok && self.rng.chance(40);
         let word = if is_continue { "continue" } else { "break" };
-        let (sulfur, c) = match &scope.loops[target].label {
+        let (surf, c) = match &scope.loops[target].label {
             Some(l) if target != innermost || self.rng.chance(50) => {
                 let quote = if self.rng.chance(50) { "'" } else { "" };
                 let c = if target == innermost { format!("{word};") } else { format!("goto {l}_{};", if is_continue { "next" } else { "end" }) };
@@ -839,7 +839,7 @@ void bump(Pair *self, int k) {
             _ => (format!("{word};"), format!("{word};")),
         };
         out.line(indent, &format!("if ({}) {{", cond.sf), &format!("if ({}) {{", cond.c));
-        out.line(indent + 1, &sulfur, &c);
+        out.line(indent + 1, &surf, &c);
         out.line(indent, "}", "}");
     }
 
@@ -1016,7 +1016,7 @@ fn safe_divisor(e: &str) -> String {
     format!("(({e} & 15) + 1)")
 }
 
-/// An expression in both languages: the same text, except where Sulfur has syntax C lacks
+/// An expression in both languages: the same text, except where Surf has syntax C lacks
 /// (`and`, `or`, `not`, chained comparisons, `true`/`True`).
 #[derive(Clone)]
 struct Code {
@@ -1037,16 +1037,16 @@ impl Code {
 
 #[derive(Default)]
 struct Body {
-    sulfur: String,
+    surf: String,
     c: String,
 }
 
 impl Body {
     /// Append one line to each language; an empty string skips that language.
-    fn line(&mut self, indent: usize, sulfur: &str, c: &str) {
+    fn line(&mut self, indent: usize, surf: &str, c: &str) {
         let pad = "    ".repeat(indent);
-        if !sulfur.is_empty() {
-            let _ = writeln!(self.sulfur, "{pad}{sulfur}");
+        if !surf.is_empty() {
+            let _ = writeln!(self.surf, "{pad}{surf}");
         }
         if !c.is_empty() {
             let _ = writeln!(self.c, "{pad}{c}");

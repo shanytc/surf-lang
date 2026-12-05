@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* A Sulfur `char` is a Unicode character (an int here); `print` shows it as UTF-8 text. */
+/* A Surf `char` is a Unicode character (an int here); `print` shows it as UTF-8 text. */
 static const char *ch(int c) {
     static char buffers[8][5];
     static int next;

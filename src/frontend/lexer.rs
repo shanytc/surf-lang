@@ -244,7 +244,7 @@ impl Lexer {
                 let shown = if other.is_control() { format!("U+{:04X}", other as u32) } else { format!("`{other}`") };
                 self.invalid(
                     Diagnostic::error(format!("unknown character {shown}"))
-                        .label(Span::new(start, self.pos), "Sulfur doesn't use this character"),
+                        .label(Span::new(start, self.pos), "Surf doesn't use this character"),
                 )
             }
         }

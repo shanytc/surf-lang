@@ -41,7 +41,7 @@ fn readme_examples_print_their_documented_output() {
             .iter()
             .filter_map(|config| {
                 let label = config.label();
-                match common::run_sulfur(&format!("readme/{i}"), &ex.code, config) {
+                match common::run_surf(&format!("readme/{i}"), &ex.code, config) {
                     Ok(actual) if loose(&actual) == loose(documented) => None,
                     Ok(actual) => Some(format!("{label}: output differs from the documented output\n{}", common::diff_report(&loose(documented), &loose(&actual)))),
                     Err(e) => Some(format!("{label}: {e}")),

@@ -1,10 +1,10 @@
 name: CI
 
-# Builds Sulfur programs for every target each runner can execute and checks them against C:
+# Builds Surf programs for every target each runner can execute and checks them against C:
 #   Windows: windows-x86 + windows-x64 with MASM (Visual Studio's ml/ml64), NASM and FASM
 #   Linux:   linux-x86 + linux-x64 with NASM and FASM, linked by cc
 #   macOS:   macos-x64 with NASM (Apple Silicon runners run it through Rosetta 2)
-# SULFUR_REQUIRE_ALL makes a missing tool fail the tests instead of skipping that target.
+# SURF_REQUIRE_ALL makes a missing tool fail the tests instead of skipping that target.
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
-      SULFUR_REQUIRE_ALL: "1"
+      SURF_REQUIRE_ALL: "1"
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4

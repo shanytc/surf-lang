@@ -262,7 +262,7 @@ impl Checker<'_> {
                 let error = Diagnostic::error(format!("a `{}` can't be passed to `{func}`", ty.name())).label(*span, format!("this is `{}`", ty.name()));
                 Some(match self.types.newtype_base(&ty) {
                     Some(base) => error.help(format!("for its value, write `{}({})`", base.name(), self.text(*span))),
-                    None => error.note(format!("`{func}` isn't a Sulfur function; give it the fields it needs")),
+                    None => error.note(format!("`{func}` isn't a Surf function; give it the fields it needs")),
                 })
             }
             Check::Arg { func, index, value, span } => {

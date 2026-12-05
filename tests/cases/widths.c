@@ -23,7 +23,7 @@ static int weigh(int a, int b, int c) {
     return total;
 }
 
-/* Sulfur's division: by -1 it negates, wrapping around */
+/* Surf's division: by -1 it negates, wrapping around */
 static int quotient(int a, int b) { return b == -1 ? (int)(0u - (unsigned)a) : a / b; }
 static int remainder_of(int a, int b) { return b == -1 ? 0 : a % b; }
 
@@ -119,7 +119,7 @@ int main(void) {
     printf("%d %d\n", (int)labs(steps[3]), (int)labs(steps[1]));
     printf("%ld %5d|%-4d|%x %s%c\n", (long)steps[3], steps[0], steps[1], 255, "text", 33);
     printf("%d %d\n", (int)sizeof(int) - 1, 3 - (int)sizeof(Triple));
-    /* Sulfur works a call's arguments out right to left */
+    /* Surf works a call's arguments out right to left */
     int c1 = next(), b1 = next(), a1 = next();
     printf("%d\n", weigh(a1, b1, c1));
     int c2 = next(), a2 = next();

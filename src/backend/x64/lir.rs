@@ -2126,16 +2126,16 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             return self.inline(name, node, args, used);
         }
-        let sulfur = self.cg.functions.contains_key(name);
+        let surf = self.cg.functions.contains_key(name);
         if runtime::is_runtime(name) {
             self.cg.runtime.insert(name.to_string());
-        } else if sulfur {
+        } else if surf {
             self.cg.called.insert(name.to_string());
         }
-        let symbol = if sulfur { self.cg.d.function_symbol(name) } else { self.cg.d.extern_symbol(common::c_function(name, self.cg.d.target)) };
+        let symbol = if surf { self.cg.d.function_symbol(name) } else { self.cg.d.extern_symbol(common::c_function(name, self.cg.d.target)) };
         // a function made this way takes its ints as 32-bit values; any other gets every
         // argument whole
-        let halves = sulfur && self.cg.lir.contains(name);
+        let halves = surf && self.cg.lir.contains(name);
         let params = self.cg.types.param_types(name);
         let mut passed = vec![(Op::I(0), true); args.len()];
         // (worked out right to left, as always)
@@ -2150,7 +2150,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // (printf reads only 32 bits of an int its format says is one)
         if name == "printf"
-            && !sulfur
+            && !surf
             && let Some(Expr::Literal(Literal::String(format))) = args.first()
             && let Some(ints) = printf_ints(format)
         {
@@ -2161,7 +2161,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
         }
         let ret = used.then(|| self.v(self.cg.types.returns(name).resolved().is_ptr()));
-        self.call_ins(symbol, passed, ret, !sulfur);
+        self.call_ins(symbol, passed, ret, !surf);
         ret.map_or(Op::I(0), Op::R)
     }
 

@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Python's text for a double (Sulfur's `{}`): see floats.c */
+/* Python's text for a double (Surf's `{}`): see floats.c */
 static const char *repr(double x) {
     static char outs[16][64];
     static int next;

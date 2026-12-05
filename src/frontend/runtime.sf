@@ -1,4 +1,4 @@
-// Sulfur's runtime: functions that compiled programs use (see src/frontend/runtime.rs). They're
+// Surf's runtime: functions that compiled programs use (see src/frontend/runtime.rs). They're
 // added to every program and compiled only when something calls them. Their names start with
 // __sf_, which programs can't use.
 

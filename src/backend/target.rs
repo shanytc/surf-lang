@@ -101,7 +101,7 @@ impl Target {
 }
 
 /// Whether this Windows installation runs 64-bit programs. Asks Windows rather than looking at
-/// how the compiler itself was built: a 32-bit `sulfur-lang.exe` on 64-bit Windows still
+/// how the compiler itself was built: a 32-bit `surf.exe` on 64-bit Windows still
 /// targets 64-bit (Windows sets PROCESSOR_ARCHITEW6432 for such processes).
 fn windows_is_64_bit() -> bool {
     if !cfg!(windows) {

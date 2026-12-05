@@ -1,4 +1,4 @@
-//  tests/sulfur_masm32_tests.rs
+//  tests/surf_masm32_tests.rs
 //
 //  `$ cargo test` will pick this up automatically.
 //
@@ -8,7 +8,7 @@
 mod common;
 
 mod masm32 {
-    use sulfur_lang::compile_to_masm;
+    use surf_lang::compile_to_masm;
     use std::sync::Mutex;
 
     static BUILD_LOCK: Mutex<()> = Mutex::new(());
@@ -21,7 +21,7 @@ mod masm32 {
     // Assemble, link and run via the shared runner, which fails the test on assembler/linker
     // errors, crashes, non-zero exits and hangs (instead of skipping or waiting forever).
     fn execute_code(asm: String, libs: Vec<String>) -> std::io::Result<String> {
-        let out = crate::common::run_asm("masm32_exec", &asm, &libs, sulfur_lang::backend::Backend::MASM32)
+        let out = crate::common::run_asm("masm32_exec", &asm, &libs, surf_lang::backend::Backend::MASM32)
             .unwrap_or_else(|e| panic!("{e}"));
         Ok(out.trim_end().to_string())
     }
@@ -58,8 +58,8 @@ mod masm32 {
         }
     "#;
         // -O0: folded values are stored straight into a's and b's stack slots (below the saved ebx)
-        use sulfur_lang::backend::{Backend, Format, Opt, Target};
-        let (asm, libs) = sulfur_lang::try_compile_at(src, Backend::MASM32, Target::WINDOWS_X86, Format::Object, Opt::O0).unwrap();
+        use surf_lang::backend::{Backend, Format, Opt, Target};
+        let (asm, libs) = surf_lang::try_compile_at(src, Backend::MASM32, Target::WINDOWS_X86, Format::Object, Opt::O0).unwrap();
         assert!(asm.contains("mov dword ptr [ebp-8], 5"), "const-folding failed");
         assert!(asm.contains("mov dword ptr [ebp-12], 3"), "const-folding failed");
         assert!(asm.contains("extrn printf:PROC"), "printf extrn missing");
@@ -432,7 +432,7 @@ mod masm32 {
         let _lock = BUILD_LOCK.lock().unwrap(); // ensure single-threaded test execution
         let src = r#"
             fn greet() {
-                let s = "sulfur";
+                let s = "surf";
                 print(s);
             }
 
@@ -443,6 +443,6 @@ mod masm32 {
         "#;
         let (asm, libs) = masm32(src);
         let output = execute_code(asm, libs).expect("Execution failed");
-        assert_eq!(output, "sulfur\nsulfur", "string local output mismatch");
+        assert_eq!(output, "surf\nsurf", "string local output mismatch");
     }
 }

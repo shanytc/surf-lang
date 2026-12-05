@@ -1,16 +1,16 @@
 //! Shared helpers for the integration tests.
 //!
-//! Builds and runs Sulfur programs (Sulfur -> MASM/NASM/FASM -> object -> linker -> executable)
+//! Builds and runs Surf programs (Surf -> MASM/NASM/FASM -> object -> linker -> executable)
 //! and C reference programs (gcc/clang). Every run has a timeout, and a crash or non-zero exit is
 //! an error, so a broken program fails its test instead of hanging the suite or passing by accident.
 //!
 //! The differential tests run every program on each `Config` (target x backend, with the
 //! backend's default linker) that can run on this machine: windows-x86 and windows-x64 on
 //! Windows, linux-x86 and linux-x64 on Linux, macos-x64 on macOS. Configurations whose tools
-//! aren't installed are skipped with a note, or fail the tests if SULFUR_REQUIRE_ALL is set (CI).
+//! aren't installed are skipped with a note, or fail the tests if SURF_REQUIRE_ALL is set (CI).
 //!
-//! Assemblers and linkers are found and run by `sulfur_lang::toolchain` (the same code the
-//! CLI uses). The C compiler is `SULFUR_CC`, else gcc on Windows and cc elsewhere.
+//! Assemblers and linkers are found and run by `surf_lang::toolchain` (the same code the
+//! CLI uses). The C compiler is `SURF_CC`, else gcc on Windows and cc elsewhere.
 #![allow(dead_code)] // each test binary uses a different subset
 
 use std::io::Read;
@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use sulfur_lang::backend::{Backend, Format, Opt, Target};
-use sulfur_lang::toolchain::{self, Linker};
+use surf_lang::backend::{Backend, Format, Opt, Target};
+use surf_lang::toolchain::{self, Linker};
 
 /// One way of building a program: a target, a backend, that backend's default linker, and how
 /// much to optimize.
@@ -63,7 +63,7 @@ impl Config {
 pub fn configs() -> &'static [Config] {
     static CONFIGS: OnceLock<Vec<Config>> = OnceLock::new();
     CONFIGS.get_or_init(|| {
-        let require_all = std::env::var_os("SULFUR_REQUIRE_ALL").is_some();
+        let require_all = std::env::var_os("SURF_REQUIRE_ALL").is_some();
         let mut available = Vec::new();
         for target in Target::ALL.into_iter().filter(|t| t.runs_on_host()) {
             for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
@@ -135,42 +135,42 @@ pub fn scratch_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Compile Sulfur; compile errors (rendered) and compiler panics become an `Err`.
-pub fn compile_sulfur(src: &str, backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
-    match std::panic::catch_unwind(|| sulfur_lang::try_compile_at(src, backend, target, format, opt)) {
+/// Compile Surf; compile errors (rendered) and compiler panics become an `Err`.
+pub fn compile_surf(src: &str, backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
+    match std::panic::catch_unwind(|| surf_lang::try_compile_at(src, backend, target, format, opt)) {
         Ok(Ok(compiled)) => Ok(compiled),
-        Ok(Err(errors)) => Err(format!("Sulfur reported errors:
+        Ok(Err(errors)) => Err(format!("Surf reported errors:
 {}", errors.render("input.sf"))),
-        Err(payload) => Err(format!("Sulfur compiler panicked: {}", panic_message(payload.as_ref()))),
+        Err(payload) => Err(format!("Surf compiler panicked: {}", panic_message(payload.as_ref()))),
     }
 }
 
-/// Compile and run a Sulfur program with `config`; returns its stdout.
-pub fn run_sulfur(name: &str, src: &str, config: &Config) -> Result<String, String> {
-    let (asm, libs) = compile_sulfur(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
+/// Compile and run a Surf program with `config`; returns its stdout.
+pub fn run_surf(name: &str, src: &str, config: &Config) -> Result<String, String> {
+    let (asm, libs) = compile_surf(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
     run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
-/// Compile the Sulfur program in file `path` (and the files it uses), with names `defines`
+/// Compile the Surf program in file `path` (and the files it uses), with names `defines`
 /// defined (`-D`); compile errors (rendered) and compiler panics become an `Err`.
-pub fn compile_sulfur_file(path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
-    match std::panic::catch_unwind(|| sulfur_lang::try_compile_file(path, defines, backend, target, format, opt)) {
+pub fn compile_surf_file(path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
+    match std::panic::catch_unwind(|| surf_lang::try_compile_file(path, defines, backend, target, format, opt)) {
         Ok(Ok(compiled)) => Ok(compiled),
-        Ok(Err(errors)) => Err(format!("Sulfur reported errors:
+        Ok(Err(errors)) => Err(format!("Surf reported errors:
 {}", errors.render(&path.file_name().unwrap().to_string_lossy()))),
-        Err(payload) => Err(format!("Sulfur compiler panicked: {}", panic_message(payload.as_ref()))),
+        Err(payload) => Err(format!("Surf compiler panicked: {}", panic_message(payload.as_ref()))),
     }
 }
 
-/// Compile and run the Sulfur program in file `path` with `config` and `defines`; returns its stdout.
-pub fn run_sulfur_file(name: &str, path: &Path, defines: &[(String, String)], config: &Config) -> Result<String, String> {
-    let (asm, libs) = compile_sulfur_file(path, defines, config.backend, config.target, config.linker.input_format(), config.opt)?;
+/// Compile and run the Surf program in file `path` with `config` and `defines`; returns its stdout.
+pub fn run_surf_file(name: &str, path: &Path, defines: &[(String, String)], config: &Config) -> Result<String, String> {
+    let (asm, libs) = compile_surf_file(path, defines, config.backend, config.target, config.linker.input_format(), config.opt)?;
     run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
-/// Compile and run a Sulfur program for `target` with `backend` and `linker`; returns its stdout.
-pub fn run_sulfur_with(name: &str, src: &str, target: Target, backend: Backend, linker: Linker) -> Result<String, String> {
-    let (asm, libs) = compile_sulfur(src, backend, target, linker.input_format(), Opt::default())?;
+/// Compile and run a Surf program for `target` with `backend` and `linker`; returns its stdout.
+pub fn run_surf_with(name: &str, src: &str, target: Target, backend: Backend, linker: Linker) -> Result<String, String> {
+    let (asm, libs) = compile_surf(src, backend, target, linker.input_format(), Opt::default())?;
     run_asm_with(name, &asm, &libs, target, backend, linker)
 }
 
@@ -187,9 +187,9 @@ pub fn run_asm_with(name: &str, asm: &str, libs: &[String], target: Target, back
     run_exe(&exe, exe.parent().unwrap())
 }
 
-/// Compile a Sulfur program with `config` into an executable; returns its path.
-pub fn build_sulfur(name: &str, src: &str, config: &Config) -> Result<PathBuf, String> {
-    let (asm, libs) = compile_sulfur(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
+/// Compile a Surf program with `config` into an executable; returns its path.
+pub fn build_surf(name: &str, src: &str, config: &Config) -> Result<PathBuf, String> {
+    let (asm, libs) = compile_surf(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
     build_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
@@ -215,9 +215,9 @@ pub fn build_asm_with(name: &str, asm: &str, libs: &[String], target: Target, ba
     Ok(exe)
 }
 
-/// The C compiler used for reference programs: `SULFUR_CC`, else gcc on Windows and cc elsewhere.
+/// The C compiler used for reference programs: `SURF_CC`, else gcc on Windows and cc elsewhere.
 pub fn c_compiler() -> String {
-    std::env::var("SULFUR_CC").unwrap_or_else(|_| if cfg!(windows) { "gcc" } else { "cc" }.to_string())
+    std::env::var("SURF_CC").unwrap_or_else(|_| if cfg!(windows) { "gcc" } else { "cc" }.to_string())
 }
 
 const REF_EXE: &str = if cfg!(windows) { "ref.exe" } else { "ref" };
@@ -234,13 +234,13 @@ pub fn compile_c(name: &str, src: &str) -> Result<PathBuf, String> {
     std::fs::write(dir.join("ref.c"), src).map_err(|e| format!("cannot write ref.c: {e}"))?;
 
     let cc = c_compiler();
-    // -fwrapv: signed overflow wraps around, like Sulfur's 32-bit x86 arithmetic
+    // -fwrapv: signed overflow wraps around, like Surf's 32-bit x86 arithmetic
     let out = Command::new(&cc)
         .current_dir(&dir)
         .args(["-O0", "-fwrapv", "-w", "-o", REF_EXE, "ref.c", "-lm"])
         .output()
         .unwrap_or_else(|e| {
-            panic!("cannot start C compiler `{cc}` ({e}); put gcc or clang on PATH or set SULFUR_CC")
+            panic!("cannot start C compiler `{cc}` ({e}); put gcc or clang on PATH or set SURF_CC")
         });
     if !out.status.success() {
         return Err(format!("C compiler `{cc}` failed:\n{}", tool_output(&out)));
@@ -292,7 +292,7 @@ fn run_exe(exe: &Path, dir: &Path) -> Result<String, String> {
     Ok(output)
 }
 
-/// Unify line endings. Sulfur currently prints `\n` as `\r\r\n`; C on Windows prints `\r\n`.
+/// Unify line endings. Surf currently prints `\n` as `\r\r\n`; C on Windows prints `\r\n`.
 pub fn normalise(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\r\n", "\n").replace("\r\n", "\n")
 }

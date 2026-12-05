@@ -1,6 +1,10 @@
 [package]
-name = "sulfur-lang"
+name = "surf-lang"
 version = "0.1.0"
 edition = "2024"
+
+[[bin]]
+name = "surf"
+path = "src/main.rs"
 
 [dependencies]

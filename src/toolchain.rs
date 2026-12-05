@@ -2,22 +2,22 @@
 //! running them. Shared by the CLI (`main.rs`) and the test suite, so both build the same way.
 //!
 //! Assemblers (looked for in this order):
-//!   masm   32-bit: $SULFUR_ML, <MASM32>\bin\ml.exe, Visual Studio's x86 ml.exe
-//!          64-bit: $SULFUR_ML64, Visual Studio's x64 ml64.exe            (Windows only)
-//!   nasm   $SULFUR_NASM, <tools>/nasm, then Windows: %LOCALAPPDATA%\bin\NASM (winget),
+//!   masm   32-bit: $SURF_ML, <MASM32>\bin\ml.exe, Visual Studio's x86 ml.exe
+//!          64-bit: $SURF_ML64, Visual Studio's x64 ml64.exe            (Windows only)
+//!   nasm   $SURF_NASM, <tools>/nasm, then Windows: %LOCALAPPDATA%\bin\NASM (winget),
 //!          C:\Program Files\NASM; elsewhere: `nasm` on PATH, /usr/local/bin, /opt/homebrew/bin
-//!   fasm   $SULFUR_FASM, <tools>/fasm, then C:\fasm\FASM.EXE or `fasm` on PATH
+//!   fasm   $SURF_FASM, <tools>/fasm, then C:\fasm\FASM.EXE or `fasm` on PATH
 //!
 //! Linkers:
-//!   masm    MASM32's link.exe + its import libraries (windows-x86)   <MASM32>: $SULFUR_MASM32 or C:\masm32
-//!   msvc    Visual Studio's link.exe + lib.exe (Windows)             $SULFUR_MSVC or found via vswhere
-//!   lld     LLVM's lld-link.exe + llvm-lib.exe (Windows)             $SULFUR_LLVM or C:\Program Files\LLVM\bin
-//!   golink  GoLink.exe, links against DLLs directly (Windows)        $SULFUR_GOLINK, <tools>\golink
+//!   masm    MASM32's link.exe + its import libraries (windows-x86)   <MASM32>: $SURF_MASM32 or C:\masm32
+//!   msvc    Visual Studio's link.exe + lib.exe (Windows)             $SURF_MSVC or found via vswhere
+//!   lld     LLVM's lld-link.exe + llvm-lib.exe (Windows)             $SURF_LLVM or C:\Program Files\LLVM\bin
+//!   golink  GoLink.exe, links against DLLs directly (Windows)        $SURF_GOLINK, <tools>\golink
 //!   direct  no linker: FASM writes the executable itself (Windows)
-//!   cc      the system C compiler driver (Linux, macOS)              $SULFUR_LINK_CC, $CC, or `cc`
+//!   cc      the system C compiler driver (Linux, macOS)              $SURF_LINK_CC, $CC, or `cc`
 //!
-//! <tools> is where `--setup` installs: $SULFUR_TOOLS_DIR, else %LOCALAPPDATA%\sulfur\tools on
-//! Windows and ~/.local/share/sulfur/tools elsewhere.
+//! <tools> is where `--setup` installs: $SURF_TOOLS_DIR, else %LOCALAPPDATA%\surf\tools on
+//! Windows and ~/.local/share/surf/tools elsewhere.
 
 use crate::backend::{library_for, Arch, Backend, Format, Os, Target};
 use std::path::{Path, PathBuf};
@@ -113,34 +113,34 @@ pub fn default_linker(backend: Backend, target: Target) -> Linker {
 
 /// Where `--setup` installs tools.
 pub fn tools_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("SULFUR_TOOLS_DIR") {
+    if let Ok(dir) = std::env::var("SURF_TOOLS_DIR") {
         return PathBuf::from(dir);
     }
     if cfg!(windows) {
         let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-        Path::new(&local).join("sulfur").join("tools")
+        Path::new(&local).join("surf").join("tools")
     } else {
         let data = std::env::var("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| Path::new(&std::env::var("HOME").unwrap_or_else(|_| ".".to_string())).join(".local/share"));
-        data.join("sulfur").join("tools")
+        data.join("surf").join("tools")
     }
 }
 
-/// The MASM32 SDK directory: $SULFUR_MASM32 or C:\masm32.
+/// The MASM32 SDK directory: $SURF_MASM32 or C:\masm32.
 pub fn masm32_dir() -> PathBuf {
-    PathBuf::from(std::env::var("SULFUR_MASM32").unwrap_or_else(|_| r"C:\masm32".to_string()))
+    PathBuf::from(std::env::var("SURF_MASM32").unwrap_or_else(|_| r"C:\masm32".to_string()))
 }
 
 /// The assembler for `backend` when generating for `target` (see the module docs).
 pub fn find_assembler(backend: Backend, target: Target) -> Result<PathBuf, String> {
     let tools = tools_dir();
     let (env_var, mut candidates): (&str, Vec<PathBuf>) = match backend {
-        Backend::MASM32 if target.is_64_bit() => ("SULFUR_ML64", msvc_bin_dir(Arch::X64).map(|d| d.join("ml64.exe")).into_iter().collect()),
+        Backend::MASM32 if target.is_64_bit() => ("SURF_ML64", msvc_bin_dir(Arch::X64).map(|d| d.join("ml64.exe")).into_iter().collect()),
         Backend::MASM32 => {
             let mut c = vec![masm32_dir().join(r"bin\ml.exe")];
             c.extend(msvc_bin_dir(Arch::X86).map(|d| d.join("ml.exe")));
-            ("SULFUR_ML", c)
+            ("SURF_ML", c)
         }
         Backend::NASM => {
             let mut c = vec![tools.join("nasm").join(exe("nasm"))];
@@ -150,7 +150,7 @@ pub fn find_assembler(backend: Backend, target: Target) -> Result<PathBuf, Strin
                 }
                 c.push(PathBuf::from(r"C:\Program Files\NASM\nasm.exe"));
             }
-            ("SULFUR_NASM", c)
+            ("SURF_NASM", c)
         }
         Backend::FASM => {
             let mut c = Vec::new();
@@ -162,7 +162,7 @@ pub fn find_assembler(backend: Backend, target: Target) -> Result<PathBuf, Strin
                 c.push(tools.join("fasm").join("fasm.x64"));
                 c.push(tools.join("fasm").join("fasm"));
             }
-            ("SULFUR_FASM", c)
+            ("SURF_FASM", c)
         }
         Backend::JavaScript => return Err("the JavaScript backend has no assembler".to_string()),
     };
@@ -222,23 +222,23 @@ pub fn find_linker(linker: Linker, target: Target) -> Result<LinkerTools, String
     };
     match linker {
         Linker::Masm => found(masm32_dir().join(r"bin\link.exe"))
-            .map_err(|e| format!("{e}: the masm linker needs the MASM32 SDK in {} (sulfur-lang --setup masm, or set SULFUR_MASM32)", masm32_dir().display())),
+            .map_err(|e| format!("{e}: the masm linker needs the MASM32 SDK in {} (surf --setup masm, or set SURF_MASM32)", masm32_dir().display())),
         Linker::Msvc => match msvc_bin_dir(target.arch) {
             Some(dir) => found(dir.join("link.exe")),
-            None => Err("Visual Studio's C++ tools not found: install Visual Studio (or its Build Tools) with the C++ workload, or set SULFUR_MSVC to the folder holding link.exe".to_string()),
+            None => Err("Visual Studio's C++ tools not found: install Visual Studio (or its Build Tools) with the C++ workload, or set SURF_MSVC to the folder holding link.exe".to_string()),
         },
         Linker::Lld => {
-            let dir = std::env::var("SULFUR_LLVM").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(r"C:\Program Files\LLVM\bin"));
+            let dir = std::env::var("SURF_LLVM").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(r"C:\Program Files\LLVM\bin"));
             found(dir.join("lld-link.exe"))
-                .map_err(|e| format!("{e}: install LLVM (sulfur-lang --setup llvm) or set SULFUR_LLVM to its bin folder"))
+                .map_err(|e| format!("{e}: install LLVM (surf --setup llvm) or set SURF_LLVM to its bin folder"))
         }
         Linker::GoLink => {
             let candidates = vec![tools_dir().join(r"golink\GoLink.exe"), PathBuf::from(r"C:\GoLink\GoLink.exe")];
-            find_tool("SULFUR_GOLINK", &candidates, "GoLink", "sulfur-lang --setup golink").map(|p| LinkerTools::at(linker, p))
+            find_tool("SURF_GOLINK", &candidates, "GoLink", "surf --setup golink").map(|p| LinkerTools::at(linker, p))
         }
         Linker::Direct => Err("the direct linker has no tools: FASM writes the executable itself".to_string()),
         Linker::Cc => {
-            for var in ["SULFUR_LINK_CC", "CC"] {
+            for var in ["SURF_LINK_CC", "CC"] {
                 if let Ok(cc) = std::env::var(var) {
                     let path = PathBuf::from(&cc);
                     if path.exists() {
@@ -302,12 +302,12 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
             cmd.arg("/nologo").arg(file_name(&obj));
             // import libraries made here with MASM32's lib.exe, ahead of MASM32's own: its
             // kernel32.lib names Windows functions the stdcall way (`_SetConsoleOutputCP@4`) while
-            // Sulfur imports them by their plain names, as C functions are, and its msvcrt.lib
+            // Surf imports them by their plain names, as C functions are, and its msvcrt.lib
             // predates some functions (`_set_output_format`)
             let info = read_coff(&obj)?;
             if !info.imports.is_empty() {
                 let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
-                let dir = unique_temp_dir("sulfur-implib")?;
+                let dir = unique_temp_dir("surf-implib")?;
                 let implibs = import_libraries(librarian, &info.imports, false, &dir);
                 temp_dir = Some(dir);
                 cmd.args(implibs?);
@@ -319,7 +319,7 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
         Linker::Msvc | Linker::Lld => {
             let info = read_coff(&obj)?;
             let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
-            let dir = unique_temp_dir("sulfur-implib")?;
+            let dir = unique_temp_dir("surf-implib")?;
             let implibs = import_libraries(librarian, &info.imports, x64, &dir);
             temp_dir = Some(dir);
             let implibs = implibs?;
@@ -469,9 +469,9 @@ fn import_libraries(librarian: &Path, imports: &[String], x64: bool, dir: &Path)
 }
 
 /// Visual Studio's tools folder for `arch` (`...\VC\Tools\MSVC\<newest>\bin\Hostx64\x86` or
-/// `...\x64`), or $SULFUR_MSVC.
+/// `...\x64`), or $SURF_MSVC.
 pub fn msvc_bin_dir(arch: Arch) -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("SULFUR_MSVC") {
+    if let Ok(dir) = std::env::var("SURF_MSVC") {
         return Some(PathBuf::from(dir));
     }
     if !cfg!(windows) {
@@ -524,8 +524,8 @@ fn find_tool(env_var: &str, candidates: &[PathBuf], what: &str, hint: &str) -> R
 
 fn setup_hint(backend: Backend) -> String {
     match backend {
-        Backend::MASM32 => "MASM is Windows-only: install it with `sulfur-lang --setup masm` or Visual Studio's C++ tools".to_string(),
-        _ => format!("install it with `sulfur-lang --setup {}`", backend.name()),
+        Backend::MASM32 => "MASM is Windows-only: install it with `surf --setup masm` or Visual Studio's C++ tools".to_string(),
+        _ => format!("install it with `surf --setup {}`", backend.name()),
     }
 }
 

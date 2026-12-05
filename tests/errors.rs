@@ -1,10 +1,10 @@
 //! Error messages are part of the language: every `tests/errors/<name>.sf` must fail to compile
-//! with exactly the output in `tests/errors/<name>.stderr`, as `sulfur-lang <name>.sf` prints it.
+//! with exactly the output in `tests/errors/<name>.stderr`, as `surf <name>.sf` prints it.
 //!
 //! After changing a message on purpose, regenerate the expected files and review the diff:
 //!
 //! ```text
-//! SULFUR_BLESS=1 cargo test --test errors
+//! SURF_BLESS=1 cargo test --test errors
 //! ```
 //!
 //! Adding a case: write `<name>.sf` (one kind of mistake, or a few that show recovery), bless,
@@ -13,12 +13,12 @@
 use std::fs;
 use std::path::Path;
 
-use sulfur_lang::backend::{Backend, Format, Target};
+use surf_lang::backend::{Backend, Format, Target};
 
 #[test]
 fn error_messages_match_expected_output() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("errors");
-    let bless = std::env::var_os("SULFUR_BLESS").is_some();
+    let bless = std::env::var_os("SURF_BLESS").is_some();
 
     let mut names: Vec<String> = fs::read_dir(&dir)
         .expect("tests/errors exists")
@@ -36,7 +36,7 @@ fn error_messages_match_expected_output() {
         // errors don't depend on the target (but for `#ifdef _WIN32`, ...): they are found before
         // code generation; the files a case uses are next to it (in `tests/errors/files`)
         let path = dir.join(&file);
-        let actual = match sulfur_lang::try_compile_source(&file, &source, Some(&path), &[], Backend::NASM, Target::LINUX_X64, Format::Object, Default::default()) {
+        let actual = match surf_lang::try_compile_source(&file, &source, Some(&path), &[], Backend::NASM, Target::LINUX_X64, Format::Object, Default::default()) {
             Ok(_) => {
                 failures.push(format!("{file}: compiled without errors"));
                 continue;
@@ -64,7 +64,7 @@ fn error_messages_match_expected_output() {
 
     assert!(
         failures.is_empty(),
-        "{} of {} error cases failed:\n\n{}\n\nIf the new output is right: SULFUR_BLESS=1 cargo test --test errors",
+        "{} of {} error cases failed:\n\n{}\n\nIf the new output is right: SURF_BLESS=1 cargo test --test errors",
         failures.len(),
         names.len(),
         failures.join("\n\n")

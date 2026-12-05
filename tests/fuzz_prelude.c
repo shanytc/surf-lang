@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* A double as Python shows it (Sulfur's `{}`): the shortest digits that read back as the same
+/* A double as Python shows it (Surf's `{}`): the shortest digits that read back as the same
    number, plain for powers of ten -4 to 15, else 1.5e+16; whole numbers end in `.0`. */
 static const char *repr(double x) {
     static char outs[8][64];

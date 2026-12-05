@@ -1072,7 +1072,7 @@ impl Lowering<'_> {
             .collect()
     }
 
-    /// A call of `name`; a Sulfur function returning a struct gets where to put it.
+    /// A call of `name`; a Surf function returning a struct gets where to put it.
     fn call(&mut self, name: &str, args: &[Expr]) -> Expr {
         let params = self.types.param_types(name);
         let mut lowered = match &params {

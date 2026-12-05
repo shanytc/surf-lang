@@ -6,8 +6,8 @@
 // (backtracking), the longest Collatz chain below 100,000 (the most whose chains stay within an
 // int), and a product of two matrices.
 //
-//   run it:            sulfur-lang examples/crunch/crunch.sf -r
-//   for timing:        sulfur-lang -D ROUNDS=5 examples/crunch/crunch.sf   (all of it 5 times, printed once)
+//   run it:            surf examples/crunch/crunch.sf -r
+//   for timing:        surf -D ROUNDS=5 examples/crunch/crunch.sf   (all of it 5 times, printed once)
 //
 // What it prints must be exactly what crunch.c's does (tests/demos.rs checks it, with DEMO
 // defined: the same work, smaller).

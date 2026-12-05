@@ -1,6 +1,6 @@
 #include <stdio.h>
 
-/* What Sulfur's automatic cleanup does, written out by hand. */
+/* What Surf's automatic cleanup does, written out by hand. */
 typedef struct { const char *name; } Tracker;
 static Tracker tracker(const char *name) { Tracker t = {name}; printf("+%s\n", name); return t; }
 static void untrack(Tracker *t) { printf("-%s\n", t->name); }
@@ -57,7 +57,7 @@ int main(void) {
     printf("%s\n", temporary.name);
     untrack(&temporary);
     Holder holder = {1, tracker("inner")};
-    /* (Sulfur makes an array's values last to first) */
+    /* (Surf makes an array's values last to first) */
     Tracker second = tracker("second"), first = tracker("first");
     Tracker again = tracker("again");
     untrack(&made);

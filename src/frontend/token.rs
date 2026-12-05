@@ -149,7 +149,7 @@ impl Token {
     }
 }
 
-/// A character as Sulfur writes it: `'a'`, or with an escape (`'\n'`, `'\u{7F}'`) if it can't be seen.
+/// A character as Surf writes it: `'a'`, or with an escape (`'\n'`, `'\u{7F}'`) if it can't be seen.
 pub fn char_literal(c: char) -> String {
     match c {
         '\n' => r"'\n'".to_string(),

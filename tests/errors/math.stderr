@@ -2,7 +2,7 @@ error: names starting with `__sf_` are reserved
  --> math.sf:2:4
   |
 2 | fn __sf_mine() {
-  |    ^^^^^^^^^ Sulfur's runtime uses these names
+  |    ^^^^^^^^^ Surf's runtime uses these names
   |
   = help: give it another name
 
@@ -16,7 +16,7 @@ error: `math.cbrt` isn't supported
  --> math.sf:7:13
   |
 7 |     let b = math.cbrt(8);
-  |             ^^^^^^^^^ not in Sulfur's math
+  |             ^^^^^^^^^ not in Surf's math
   |
   = help: math has sqrt, pow, exp, log, log10, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, floor, ceil, trunc, fabs, fmod, hypot, isnan, isinf, degrees, radians, pi, e, tau, inf and nan
 
@@ -57,7 +57,7 @@ error: names starting with `__sf_` are reserved
   --> math.sf:13:9
    |
 13 |     let __sf_x = 1;
-   |         ^^^^^^ Sulfur's runtime uses these names
+   |         ^^^^^^ Surf's runtime uses these names
    |
    = help: give it another name
 

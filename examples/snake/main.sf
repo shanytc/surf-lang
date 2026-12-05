@@ -1,8 +1,8 @@
 // Snake, in Surf: steer with the arrow keys or WASD, eat `*` (and `$`, worth 5, before it's
 // gone), and don't run into the walls or yourself. `q` quits.
 //
-//   play:              sulfur-lang examples/snake/main.sf -r
-//   watch a demo game: sulfur-lang -D DEMO examples/snake/main.sf -r
+//   play:              surf examples/snake/main.sf -r
+//   watch a demo game: surf -D DEMO examples/snake/main.sf -r
 //
 // The demo plays itself, the same game every time; `snake.c` is the same game in C, and the tests
 // check that both play it alike, on every system, assembler and linker.

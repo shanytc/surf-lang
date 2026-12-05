@@ -101,7 +101,7 @@ impl Dialect {
         if decorated { format!("_{name}") } else { name.to_string() }
     }
 
-    /// The source-level name of a Sulfur function. Everything except the entry point `main`
+    /// The source-level name of a Surf function. Everything except the entry point `main`
     /// gets an `sf_` prefix, so user names can't collide with instructions (`add`, `sub`),
     /// assembler directives or C runtime functions.
     pub fn function_symbol(self, name: &str) -> String {

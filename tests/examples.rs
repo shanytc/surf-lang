@@ -10,8 +10,8 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use sulfur_lang::backend::{Backend, Format, Opt, Target};
-use sulfur_lang::toolchain;
+use surf_lang::backend::{Backend, Format, Opt, Target};
+use surf_lang::toolchain;
 
 fn snake_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("snake")
@@ -40,13 +40,13 @@ fn snake_plays_like_its_c_version() {
         let main = dir.join(program);
         let label = format!("{program}/{}", config.label());
         // the demo plays as the C version's does
-        match common::run_sulfur_file(&format!("examples/snake-demo/{label}"), &main, &demo(), config) {
+        match common::run_surf_file(&format!("examples/snake-demo/{label}"), &main, &demo(), config) {
             Ok(actual) if actual == expected => {}
             Ok(actual) => return Some(format!("{label}: the demo differs from the C version's\n{}", common::diff_report(&expected, &actual))),
             Err(e) => return Some(format!("{label}: the demo: {e}")),
         }
         // and the game builds (it isn't run: it waits for keys)
-        let built = common::compile_sulfur_file(&main, &[], config.backend, config.target, config.linker.input_format(), config.opt)
+        let built = common::compile_surf_file(&main, &[], config.backend, config.target, config.linker.input_format(), config.opt)
             .and_then(|(asm, libs)| common::build_asm_with(&format!("examples/snake-live/{label}"), &asm, &libs, config.target, config.backend, config.linker));
         built.err().map(|e| format!("{label}: the game: {e}"))
     })
@@ -77,7 +77,7 @@ fn snake_assembles_for_the_targets_this_machine_cannot_run() {
     let failures: Vec<String> = common::parallel_map(&builds, |(target, backend, tool, defines, opt, number, main)| {
         let what = format!("{} {target}/{} {}{}", PROGRAMS[*number], backend.name(), opt.name(), if defines.is_empty() { "" } else { " (demo)" });
         let format = toolchain::default_linker(*backend, *target).input_format();
-        let (asm, _) = common::compile_sulfur_file(&main, defines, *backend, *target, format, *opt).map_err(|e| format!("{what}: {e}"))?;
+        let (asm, _) = common::compile_surf_file(&main, defines, *backend, *target, format, *opt).map_err(|e| format!("{what}: {e}"))?;
         let out = common::scratch_dir(&format!("examples/snake-cross/{number}-{target}-{}-{}{}", backend.name(), defines.len(), &opt.name()[1..]));
         let asm_path = out.join("prog.asm");
         fs::write(&asm_path, asm).unwrap();

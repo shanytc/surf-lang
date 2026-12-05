@@ -52,7 +52,7 @@ static Shape *make(int k, int id, double w, double h, double r) {
     return s;
 }
 
-/* whole floats are shown with ".0", as Sulfur shows them */
+/* whole floats are shown with ".0", as Surf shows them */
 static void show_float(double x) {
     if (x == (long long)x) printf("%lld.0", (long long)x); else printf("%g", x);
 }

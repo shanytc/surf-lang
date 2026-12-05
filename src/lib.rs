@@ -12,7 +12,7 @@ use frontend::Parser;
 use backend::{ir_translator::IRTranslator as IR, Backend, Format, Opt, Target};
 pub use diagnostics::{CompileError, Diagnostic, Span};
 
-/// Check Sulfur source and return `(assembly_source, libraries)` for `backend` on `target`, in
+/// Check Surf source and return `(assembly_source, libraries)` for `backend` on `target`, in
 /// `format` (see `Backend::supports`), or every error found in the source.
 pub fn try_compile_for(src: &str, backend: Backend, target: Target, format: Format) -> Result<(String, Vec<String>), CompileError> {
     try_compile_at(src, backend, target, format, Opt::default())
@@ -70,7 +70,7 @@ pub fn compile(src: &str, backend: Backend) -> (String, Vec<String>) {
     compile_to(src, backend, Format::Object)
 }
 
-/// Parse Sulfur source and return `(masm_source, libraries)` for 32-bit Windows.
+/// Parse Surf source and return `(masm_source, libraries)` for 32-bit Windows.
 pub fn compile_to_masm(src: &str) -> (String, Vec<String>) {
     compile_for(src, Backend::MASM32, Target::WINDOWS_X86, Format::Object)
 }

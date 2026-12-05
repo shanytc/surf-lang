@@ -6,7 +6,7 @@ static void fill(int *p, int n) {
     for (int i = 0; i < n; i++) p[i] = i * 3 + 1;
 }
 
-/* Sulfur's division: by -1 it negates, wrapping around */
+/* Surf's division: by -1 it negates, wrapping around */
 static int quotient(int a, int b) { return b == -1 ? (int)(0u - (unsigned)a) : a / b; }
 static int remainder_of(int a, int b) { return b == -1 ? 0 : a % b; }
 

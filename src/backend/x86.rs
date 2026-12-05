@@ -57,7 +57,7 @@ fn swapped(op: &Token) -> Option<Token> {
 use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{BTreeSet, HashMap};
 
-/// The FPU control word Sulfur programs run with: round to nearest, 53-bit (double) precision,
+/// The FPU control word Surf programs run with: round to nearest, 53-bit (double) precision,
 /// exceptions masked (Windows' default; Linux starts with 64-bit precision).
 const FPU_CONTROL: u32 = 0x27F;
 
@@ -334,7 +334,7 @@ impl CodeGen<'_> {
         self.literal(&common::encode_string(s))
     }
 
-    /// Symbol to `call`: a Sulfur function or a C runtime function.
+    /// Symbol to `call`: a Surf function or a C runtime function.
     /// After a function's code: where its failed range checks go (see `call`), each with the index
     /// in eax. They call `__sf_out_of_range(index, length, where)`, which stops the program.
     fn range_errors(&mut self) {
@@ -1391,7 +1391,7 @@ impl CodeGen<'_> {
     }
 
     /// Push the arguments right to left and call `name`; an int result is in eax, a float in
-    /// st(0). Each argument goes as the callee takes it: as a Sulfur function's parameter is typed,
+    /// st(0). Each argument goes as the callee takes it: as a Surf function's parameter is typed,
     /// as a C math function's prototype says (an int becomes a double), else by its own type.
     /// Doubles take 8 bytes (an `f32` parameter too; the callee makes it 4-byte).
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {

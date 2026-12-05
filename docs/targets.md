@@ -1,6 +1,6 @@
 # Targets: Windows, Linux and macOS
 
-`sulfur-lang` builds programs for five targets. Pick one with `-t`/`--target`; the default is the
+`surf` builds programs for five targets. Pick one with `-t`/`--target`; the default is the
 machine you're on, 64-bit (32-bit only on a 32-bit Windows installation).
 
 | Target | Runs on | Code | File format | Backends |
@@ -25,7 +25,7 @@ Why some combinations are missing:
 
 | System | Compiler | Assembler | Linking |
 |---|---|---|---|
-| Windows | Rust | Visual Studio C++ tools (64-bit MASM) and/or MASM32 (32-bit MASM), NASM, FASM (`sulfur-lang --setup`) | Visual Studio's or MASM32's linker, LLVM, GoLink, or FASM itself |
+| Windows | Rust | Visual Studio C++ tools (64-bit MASM) and/or MASM32 (32-bit MASM), NASM, FASM (`surf --setup`) | Visual Studio's or MASM32's linker, LLVM, GoLink, or FASM itself |
 | Linux | Rust | `sudo apt install nasm fasm` (or your distribution's equivalent) | the system C compiler: `sudo apt install gcc`; for `linux-x86` also `gcc-multilib` |
 | macOS | Rust | `brew install nasm` | the Xcode command line tools: `xcode-select --install` |
 
@@ -36,20 +36,20 @@ also links the C library that `print` and `malloc` come from.
 
 ```console
 # on Linux
-$ sulfur-lang hello.sf --run                  # linux-x64 with NASM
-$ sulfur-lang hello.sf -b fasm --run          # linux-x64 with FASM
-$ sulfur-lang hello.sf -t linux-x86 --run     # 32-bit (needs gcc-multilib)
+$ surf hello.sf --run                  # linux-x64 with NASM
+$ surf hello.sf -b fasm --run          # linux-x64 with FASM
+$ surf hello.sf -t linux-x86 --run     # 32-bit (needs gcc-multilib)
 
 # on macOS
-$ sulfur-lang hello.sf --run                  # macos-x64 with NASM
+$ surf hello.sf --run                  # macos-x64 with NASM
 
 # on Windows
-> sulfur-lang hello.sf --run                  # windows-x64 with MASM (ml64)
+> surf hello.sf --run                  # windows-x64 with MASM (ml64)
 built hello.exe (windows-x64, masm backend, msvc linker)
 1 squared is 1
 2 squared is 4
 3 squared is 9
-> sulfur-lang hello.sf -t windows-x86 --run   # 32-bit
+> surf hello.sf -t windows-x86 --run   # 32-bit
 built hello.exe (windows-x86, masm backend, masm linker)
 ...
 ```
@@ -63,11 +63,11 @@ Assembly and object files can be made for any target on any machine; only linkin
 the target system:
 
 ```console
-> sulfur-lang hello.sf -t linux-x64 --emit obj
+> surf hello.sf -t linux-x64 --emit obj
 wrote hello.o (nasm object for linux-x64)
-> sulfur-lang hello.sf -t macos-x64 --emit obj
+> surf hello.sf -t macos-x64 --emit obj
 wrote hello.o (nasm object for macos-x64)
-> sulfur-lang hello.sf -t linux-x64 --run
+> surf hello.sf -t linux-x64 --run
 error: --run can't run a linux-x64 program on this machine; build it here and run it there
 ```
 
@@ -96,7 +96,7 @@ On 32-bit targets ints and pointers are both 4 bytes. On 64-bit targets:
 - **Floats** are doubles (an `f32` is stored in 4 bytes and rounded to that precision after each
   operation, as C does). 64-bit targets compute with SSE2; 32-bit ones with the x87 FPU, which
   MASM32's assembler knows (it has no SSE2), set to 53-bit precision so results are the same.
-  Floats are turned into text by Sulfur's runtime, not by the C library, so `{}`, `{:.2}`,
+  Floats are turned into text by Surf's runtime, not by the C library, so `{}`, `{:.2}`,
   `%.2f` and `%e` print the same digits everywhere (Windows' C runtime rounds `%.0f` of 2.5 to 3,
   where the others give 2).
 

@@ -1,4 +1,4 @@
-//! End-to-end tests of the `sulfur-lang` command line: every target x backend x linker
+//! End-to-end tests of the `surf` command line: every target x backend x linker
 //! combination this machine can run, assembly and objects for every target (including other
 //! operating systems), `--emit`, `-o`, `--run`, error reporting and `--setup`.
 
@@ -6,8 +6,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use sulfur_lang::backend::{Backend, Os, Target};
-use sulfur_lang::toolchain::{self, Linker};
+use surf_lang::backend::{Backend, Os, Target};
+use surf_lang::toolchain::{self, Linker};
 
 /// Uses recursion, the heap, pointers to pointers and printf: enough to exercise calls,
 /// imports, relocations and 64-bit pointer handling.
@@ -42,12 +42,12 @@ struct Outcome {
     stderr: String,
 }
 
-fn sulfur(args: &[&str], cwd: &Path) -> Outcome {
-    let out = Command::new(env!("CARGO_BIN_EXE_sulfur-lang"))
+fn surf(args: &[&str], cwd: &Path) -> Outcome {
+    let out = Command::new(env!("CARGO_BIN_EXE_surf"))
         .args(args)
         .current_dir(cwd)
         .output()
-        .expect("run sulfur-lang");
+        .expect("run surf");
     Outcome {
         code: out.status.code().unwrap_or(-1),
         stdout: common::normalise(&out.stdout),
@@ -86,7 +86,7 @@ fn every_target_backend_and_linker_runs() {
                 }
                 let dir = workspace(&combo.replace('/', "-"), PROGRAM);
                 let out = format!("out/{}", exe_name(target));
-                let r = sulfur(&["prog.sf", "-t", target.name(), "-b", backend.name(), "-l", linker.name(), "-o", &out, "--run"], &dir);
+                let r = surf(&["prog.sf", "-t", target.name(), "-b", backend.name(), "-l", linker.name(), "-o", &out, "--run"], &dir);
                 if r.code == 0 && r.stdout == EXPECTED {
                     built.push(combo);
                 } else {
@@ -114,7 +114,7 @@ fn defaults_build_an_executable_named_after_the_input() {
     for config in common::configs() {
         let (target, backend) = (config.target, config.backend);
         let dir = workspace(&format!("default-names-{}", config.label().replace(['/', '+'], "-")), PROGRAM);
-        let r = sulfur(&["prog.sf", "-t", target.name(), "-b", backend.name()], &dir);
+        let r = surf(&["prog.sf", "-t", target.name(), "-b", backend.name()], &dir);
         assert_eq!(r.code, 0, "{}: {}", config.label(), r.stderr);
         let exe = dir.join(exe_name(target));
         assert!(r.stderr.contains(&format!("built {}", exe_name(target))), "{}: {}", config.label(), r.stderr);
@@ -153,7 +153,7 @@ fn emit_asm_for_every_target() {
         if let Some(l) = linker {
             args.extend(["-l", l]);
         }
-        let r = sulfur(&args, &dir);
+        let r = surf(&args, &dir);
         assert_eq!(r.code, 0, "{name}: {}", r.stderr);
         let asm = std::fs::read_to_string(dir.join("gen/out.s")).unwrap();
         for marker in *markers {
@@ -174,7 +174,7 @@ fn objects_for_every_target_assemble() {
             }
             let name = format!("{target}-{}", backend.name());
             let dir = workspace(&format!("emit-obj-{name}"), PROGRAM);
-            let r = sulfur(&["prog.sf", "-t", target.name(), "-b", backend.name(), "--emit", "obj"], &dir);
+            let r = surf(&["prog.sf", "-t", target.name(), "-b", backend.name(), "--emit", "obj"], &dir);
             assert_eq!(r.code, 0, "{name}: {}", r.stderr);
             let obj = std::fs::read(dir.join(format!("prog.{}", target.obj_extension()))).unwrap();
             let format_ok = match (target.os, target.is_64_bit()) {
@@ -197,7 +197,7 @@ fn objects_for_every_target_assemble() {
 fn run_returns_the_programs_exit_code() {
     let dir = workspace("exit-code", "fn main() -> int {\n    print(\"bye\\n\");\n    return 7;\n}\n");
     for config in common::every_level() {
-        let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+        let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
         assert_eq!((r.code, r.stdout.as_str()), (7, "bye\n"), "{}: {}", config.label(), r.stderr);
     }
 }
@@ -214,7 +214,7 @@ fn division_by_zero_stops_the_program_with_its_location() {
     for (name, source, at) in cases {
         let dir = workspace(&format!("division-{name}"), source);
         for config in common::every_level() {
-            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
             let label = format!("{name} on {}", config.label());
             assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
             assert!(r.stderr.contains(&format!("error: division by zero at {at}\n")), "{label}: {}", r.stderr);
@@ -286,7 +286,7 @@ fn index_out_of_range_stops_the_program_with_its_location() {
     for (name, source, index, len, at) in cases {
         let dir = workspace(&format!("index-{name}"), source);
         for config in common::every_level() {
-            let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
             let label = format!("{name} on {}", config.label());
             assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
             let message = format!("error: index {index} is out of range for an array of {len} at {at}\n");
@@ -308,10 +308,10 @@ fn no_checks_leaves_out_the_run_time_checks() {
         for (checks, extra) in [(true, &[][..]), (false, &["--no-checks"][..])] {
             for level in common::levels(config.target).iter().map(|opt| opt.name()) {
                 let run: Vec<&str> = base.iter().chain(extra).chain(&[level, "--run"]).copied().collect();
-                let r = sulfur(&run, &dir);
+                let r = surf(&run, &dir);
                 assert_eq!((r.code, r.stdout.as_str()), (0, "5\n"), "{label} {level} checks={checks}: {}", r.stderr);
                 let emit: Vec<&str> = base.iter().chain(extra).chain(&[level, "--emit", "asm", "-o", "checks.asm"]).copied().collect();
-                let r = sulfur(&emit, &dir);
+                let r = surf(&emit, &dir);
                 assert_eq!(r.code, 0, "{label}: {}", r.stderr);
                 let asm = std::fs::read_to_string(dir.join("checks.asm")).unwrap();
                 for message in ["is out of range", "division by zero"] {
@@ -326,7 +326,7 @@ fn no_checks_leaves_out_the_run_time_checks() {
 fn verbose_shows_ir_assembly_and_tools() {
     let config = common::configs()[0];
     let dir = workspace("verbose", PROGRAM);
-    let r = sulfur(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "-v"], &dir);
+    let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "-v"], &dir);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let section = format!("---- {} ({})", config.backend.name().to_uppercase(), config.target);
     for expected in ["---- IR ----", "Function", section.as_str(), "assembler: "] {
@@ -339,7 +339,7 @@ fn errors_are_reported_cleanly() {
     let dir = workspace("errors", "fn main() {\n    let x = 1;\n    y = 1;\n}\n");
 
     // errors in the program: rustc-style, with the file, line, column and source line
-    let r = sulfur(&["prog.sf"], &dir);
+    let r = surf(&["prog.sf"], &dir);
     assert_eq!(r.code, 1);
     assert_eq!(
         r.stderr.replace("\r\n", "\n"),
@@ -357,12 +357,12 @@ fn errors_are_reported_cleanly() {
 
     // no `main`: an error only when building a program
     std::fs::write(dir.join("lib.sf"), "fn helper() {\n}\n").unwrap();
-    let r = sulfur(&["lib.sf"], &dir);
+    let r = surf(&["lib.sf"], &dir);
     assert_eq!(r.code, 1);
     assert!(r.stderr.starts_with("error: `main` function not found in `lib.sf`"), "{}", r.stderr);
-    assert_eq!(sulfur(&["lib.sf", "--emit", "asm"], &dir).code, 0);
+    assert_eq!(surf(&["lib.sf", "--emit", "asm"], &dir).code, 0);
 
-    let r = sulfur(&["missing.sf"], &dir);
+    let r = surf(&["missing.sf"], &dir);
     assert_eq!(r.code, 1);
     assert!(r.stderr.contains("error: cannot read missing.sf"), "{}", r.stderr);
 
@@ -375,7 +375,7 @@ fn errors_are_reported_cleanly() {
         (&["--emit", "asm", "--run"], "--run needs an executable"),
         (&["prog.sf", "-o", "prog.asm"], "would be overwritten"),
     ] {
-        let r = sulfur(args, &dir);
+        let r = surf(args, &dir);
         assert_eq!(r.code, 2, "{args:?}: {}", r.stderr);
         assert!(r.stderr.contains(message) && r.stderr.contains("usage:"), "{args:?}: {}", r.stderr);
     }
@@ -385,7 +385,7 @@ fn errors_are_reported_cleanly() {
 fn setup_skips_installed_tools() {
     let dir = common::scratch_dir("cli/setup-installed");
     // NASM is installed on every machine that runs the tests
-    let r = sulfur(&["--setup", "nasm"], &dir);
+    let r = surf(&["--setup", "nasm"], &dir);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
     assert!(r.stdout.contains("nasm: already installed at"), "{}", r.stdout);
 }
@@ -404,9 +404,9 @@ fn setup_downloads_and_verifies_packages() {
         &[]
     };
     for (target, file) in packages {
-        let out = Command::new(env!("CARGO_BIN_EXE_sulfur-lang"))
+        let out = Command::new(env!("CARGO_BIN_EXE_surf"))
             .args(["--setup", target, "--force"])
-            .env("SULFUR_TOOLS_DIR", &tools)
+            .env("SURF_TOOLS_DIR", &tools)
             .output()
             .unwrap();
         let stdout = common::normalise(&out.stdout);
@@ -420,14 +420,14 @@ fn setup_downloads_and_verifies_packages() {
 #[cfg(windows)]
 #[test]
 fn visual_studio_masm_works_with_every_linker() {
-    use sulfur_lang::backend::Arch;
+    use surf_lang::backend::Arch;
     let mut tried = 0;
     for (target, arch, assembler) in [(Target::WINDOWS_X86, Arch::X86, "ml.exe"), (Target::WINDOWS_X64, Arch::X64, "ml64.exe")] {
         let Some(dir) = toolchain::msvc_bin_dir(arch) else { continue };
         let ml = dir.join(assembler);
         for linker in Linker::ALL.into_iter().filter(|l| l.supports(Backend::MASM32, target) && linker_installed(*l, target)) {
             let ws = workspace(&format!("vs-ml-{target}-{}", linker.name()), PROGRAM);
-            let r = sulfur(&["prog.sf", "-t", target.name(), "-b", "masm", "--assembler", &ml.display().to_string(), "-l", linker.name(), "--run"], &ws);
+            let r = surf(&["prog.sf", "-t", target.name(), "-b", "masm", "--assembler", &ml.display().to_string(), "-l", linker.name(), "--run"], &ws);
             assert_eq!((r.code, r.stdout.as_str()), (0, EXPECTED), "VS {assembler} + {}: {}", linker.name(), r.stderr);
             tried += 1;
         }

@@ -3,14 +3,14 @@
 ## The pipeline
 
 ```text
- hello.sf ──► sulfur-lang ──► hello.asm ──► assembler ──► hello.obj / hello.o ──► linker ──► hello(.exe)
+ hello.sf ──► surf ──► hello.asm ──► assembler ──► hello.obj / hello.o ──► linker ──► hello(.exe)
               (parse, IR,                   ml / ml64 /                          masm / msvc / lld /
                x86 or x64 codegen)          nasm / fasm                          golink / cc
 
                                             fasm ──────────────── (direct, Windows) ──────────► hello.exe
 ```
 
-1. **Sulfur** parses the program and generates x86 assembly for the chosen [target](targets.md):
+1. **Surf** parses the program and generates x86 assembly for the chosen [target](targets.md):
    32-bit for `windows-x86` and `linux-x86`, 64-bit for `windows-x64`, `linux-x64` and `macos-x64`.
    This is the only step the compiler does itself.
 2. **The assembler** of the chosen backend turns the assembly into machine code: an object file
@@ -39,12 +39,12 @@ Conventions:
   Windows (`rcx`, `rdx`, `r8`, `r9`, 32-byte shadow space) and System V AMD64 on Linux and macOS
   (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`; doubles in `xmm0`-`xmm7`). The stack is 16-byte aligned at
   every 64-bit call.
-- **Entry point** `main`; Sulfur's `main` returns the program's exit code. On Windows `main` is the
+- **Entry point** `main`; Surf's `main` returns the program's exit code. On Windows `main` is the
   process's entry point itself (there's no C startup code), so it ends by calling `exit(code)`:
   just returning would end only the main thread, leaving the process waiting on Windows' loader
   threads with its output still unflushed. On Linux and macOS, C's startup code calls `main` and
   then `exit`.
-- **Names:** Sulfur functions get an `sf_` prefix in the assembly (`fn add` becomes `sf_add`), so
+- **Names:** Surf functions get an `sf_` prefix in the assembly (`fn add` becomes `sf_add`), so
   names like `add`, `push` or `label` never clash with instructions or directives. C symbols get a
   leading underscore where the platform expects one (32-bit Windows and macOS: `_printf`, `_main`).
 - **C library:** `msvcrt.dll` on Windows, libc on Linux, libSystem on macOS (`printf`, `malloc`, `free`).
@@ -86,7 +86,7 @@ gets a hidden flag saying it still holds it (cleared when it's moved out): where
 `return`, `break` or `continue` leave it, a generated function cleans it up if the flag is set. So
 structs and classes work the same with every assembler, object format and linker.
 
-Sulfur's runtime (functions written in Sulfur, in `src/frontend/runtime.sf`: float text, the
+Surf's runtime (functions written in Surf, in `src/frontend/runtime.sf`: float text, the
 division-by-zero error, Python's `round`, ...) is compiled into a program only when it uses them.
 It avoids C functions whose names start with `_` (`_write`, `_hypot`): GoLink can't import those on
 32-bit Windows, since it drops the underscore.
@@ -104,7 +104,7 @@ programs with `-arch x86_64`.
 | Windows | `fasm` | `direct` | FASM needs nothing else; the result is a small self-contained `.exe` |
 | Linux, macOS | any | `cc` | the system's own linker setup, which knows where the C library is |
 
-`sulfur-lang --setup nasm` installs GoLink on Windows when no linker is installed, so NASM works on its own.
+`surf --setup nasm` installs GoLink on Windows when no linker is installed, so NASM works on its own.
 
 ### Verified combinations
 
@@ -137,7 +137,7 @@ table, and turning it off never stops exception handling from working.
 - MASM32's `link.exe` (1998) and GoLink don't write SafeSEH tables; `direct` executables have none.
   64-bit Windows uses table-based unwinding instead of SafeSEH.
 
-When Sulfur gets `try`/`catch`, it can either keep its own handler chain (works the same on every
+When Surf gets `try`/`catch`, it can either keep its own handler chain (works the same on every
 target, backend and linker), or use the platform's mechanisms (Windows SEH, which SafeSEH applies
 to, or DWARF unwinding on Linux and macOS).
 
@@ -148,28 +148,28 @@ Each tool is looked for in this order; the first one that exists is used. `--ass
 
 | Tool | Search order |
 |---|---|
-| MASM `ml.exe` | `$SULFUR_ML`, `<MASM32>\bin\ml.exe`, Visual Studio's x86 `ml.exe` |
-| MASM `ml64.exe` | `$SULFUR_ML64`, Visual Studio's x64 `ml64.exe` |
-| NASM | `$SULFUR_NASM`, `<tools>/nasm`; Windows: `%LOCALAPPDATA%\bin\NASM\nasm.exe` (winget), `C:\Program Files\NASM\nasm.exe`; elsewhere: `nasm` on `PATH`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin` |
-| FASM | `$SULFUR_FASM`, `<tools>/fasm`; Windows: `C:\fasm\FASM.EXE`; elsewhere: `fasm` on `PATH` and the same folders |
+| MASM `ml.exe` | `$SURF_ML`, `<MASM32>\bin\ml.exe`, Visual Studio's x86 `ml.exe` |
+| MASM `ml64.exe` | `$SURF_ML64`, Visual Studio's x64 `ml64.exe` |
+| NASM | `$SURF_NASM`, `<tools>/nasm`; Windows: `%LOCALAPPDATA%\bin\NASM\nasm.exe` (winget), `C:\Program Files\NASM\nasm.exe`; elsewhere: `nasm` on `PATH`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin` |
+| FASM | `$SURF_FASM`, `<tools>/fasm`; Windows: `C:\fasm\FASM.EXE`; elsewhere: `fasm` on `PATH` and the same folders |
 | `masm` linker | `<MASM32>\bin\link.exe` and `<MASM32>\lib` |
-| `msvc` linker | `$SULFUR_MSVC`, else the newest Visual Studio with C++ tools (found with `vswhere`): `VC\Tools\MSVC\<version>\bin\Hostx64\x86` (or `\x64` for 64-bit) |
-| `lld` linker | `$SULFUR_LLVM`, else `C:\Program Files\LLVM\bin` (`lld-link.exe`, `llvm-lib.exe`) |
-| `golink` linker | `$SULFUR_GOLINK`, `<tools>\golink\GoLink.exe`, `C:\GoLink\GoLink.exe` |
-| `cc` linker | `$SULFUR_LINK_CC`, `$CC`, then `cc`, `gcc`, `clang` on `PATH` |
+| `msvc` linker | `$SURF_MSVC`, else the newest Visual Studio with C++ tools (found with `vswhere`): `VC\Tools\MSVC\<version>\bin\Hostx64\x86` (or `\x64` for 64-bit) |
+| `lld` linker | `$SURF_LLVM`, else `C:\Program Files\LLVM\bin` (`lld-link.exe`, `llvm-lib.exe`) |
+| `golink` linker | `$SURF_GOLINK`, `<tools>\golink\GoLink.exe`, `C:\GoLink\GoLink.exe` |
+| `cc` linker | `$SURF_LINK_CC`, `$CC`, then `cc`, `gcc`, `clang` on `PATH` |
 
-`<MASM32>` is `$SULFUR_MASM32` or `C:\masm32`; `<tools>` is `$SULFUR_TOOLS_DIR`, else
-`%LOCALAPPDATA%\sulfur\tools` on Windows and `~/.local/share/sulfur/tools` elsewhere, where `--setup`
+`<MASM32>` is `$SURF_MASM32` or `C:\masm32`; `<tools>` is `$SURF_TOOLS_DIR`, else
+`%LOCALAPPDATA%\surf\tools` on Windows and `~/.local/share/surf/tools` elsewhere, where `--setup`
 installs.
 
 ## Using it from Rust
 
 ```rust
-use sulfur_lang::backend::{Backend, Format, Target};
-use sulfur_lang::toolchain::{self, Linker};
+use surf_lang::backend::{Backend, Format, Target};
+use surf_lang::toolchain::{self, Linker};
 
 let target = Target::LINUX_X64;
-let (asm, libs) = sulfur_lang::compile_for(source, Backend::NASM, target, Format::Object);
+let (asm, libs) = surf_lang::compile_for(source, Backend::NASM, target, Format::Object);
 // write asm to prog.asm, then:
 let nasm = toolchain::find_assembler(Backend::NASM, target)?;
 toolchain::assemble(Backend::NASM, target, &nasm, "prog.asm".as_ref(), "prog.o".as_ref())?;

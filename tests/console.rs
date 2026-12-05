@@ -1,7 +1,7 @@
 //! On Windows, a program shows its text the same on every backend and linker, whatever the
 //! console's code page.
 //!
-//! Sulfur's strings and characters are UTF-8, but a Windows console reads a program's bytes in
+//! Surf's strings and characters are UTF-8, but a Windows console reads a program's bytes in
 //! its code page, usually an old one (437 in the US), where `é` shows as `├⌐`. So `main` switches
 //! the console to UTF-8 while it runs and gives it back its code page before it ends. The other
 //! tests read programs' output through pipes, where nothing is decoded; this one runs each
@@ -19,8 +19,8 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Instant;
-use sulfur_lang::backend::{Backend, Os, Target};
-use sulfur_lang::toolchain::Linker;
+use surf_lang::backend::{Backend, Os, Target};
+use surf_lang::toolchain::Linker;
 
 const PROGRAM: &str = r#"fn main() {
     print("é € Ω");
@@ -43,7 +43,7 @@ const STOPPED_SHOWN: &[&str] = &["é 2.5", "error: division by zero at input.sf:
 const OLD_CODE_PAGE: u32 = 437;
 
 /// Set for the helper: the programs to run, separated by `;`.
-const HELPER_ENV: &str = "SULFUR_CONSOLE_HELPER";
+const HELPER_ENV: &str = "SURF_CONSOLE_HELPER";
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -57,7 +57,7 @@ fn every_backend_shows_utf8_text_on_a_console() {
                 let config = common::Config { target, backend, linker, opt: Default::default() };
                 match config.missing() {
                     None => configs.push(config),
-                    Some(why) if std::env::var_os("SULFUR_REQUIRE_ALL").is_some() && linker == common::Config::new(target, backend).linker => {
+                    Some(why) if std::env::var_os("SURF_REQUIRE_ALL").is_some() && linker == common::Config::new(target, backend).linker => {
                         panic!("{} can't be tested: {why}", config.label())
                     }
                     Some(why) => eprintln!("note: skipping {}: {why}", config.label()),
@@ -73,7 +73,7 @@ fn every_backend_shows_utf8_text_on_a_console() {
     let exes: Vec<PathBuf> = runs
         .iter()
         .map(|&(p, c)| {
-            common::build_sulfur(&format!("console{p}"), programs[p].0, &configs[c]).unwrap_or_else(|e| panic!("{}: {e}", configs[c].label()))
+            common::build_surf(&format!("console{p}"), programs[p].0, &configs[c]).unwrap_or_else(|e| panic!("{}: {e}", configs[c].label()))
         })
         .collect();
     let list: Vec<String> = exes.iter().map(|e| e.display().to_string()).collect();
@@ -124,7 +124,7 @@ fn every_backend_shows_utf8_text_on_a_console() {
     assert!(failures.is_empty(), "{} problems:\n\n{}", failures.len(), failures.join("\n\n"));
 }
 
-/// Run each program in `SULFUR_CONSOLE_HELPER` on this process's console (set to code page
+/// Run each program in `SURF_CONSOLE_HELPER` on this process's console (set to code page
 /// 437) and report what the console shows. Does nothing in a normal test run.
 #[test]
 fn console_helper() {

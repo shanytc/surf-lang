@@ -1,16 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use sulfur_lang::backend::{Backend, Format, IRTranslator as IR, Opt, Target};
-use sulfur_lang::diagnostics::{CompileError, Diagnostic};
-use sulfur_lang::frontend::{preprocess, Parser};
-use sulfur_lang::setup;
-use sulfur_lang::toolchain::{self, Linker, LinkerTools};
+use surf_lang::backend::{Backend, Format, IRTranslator as IR, Opt, Target};
+use surf_lang::diagnostics::{CompileError, Diagnostic};
+use surf_lang::frontend::{preprocess, Parser};
+use surf_lang::setup;
+use surf_lang::toolchain::{self, Linker, LinkerTools};
 
 const USAGE: &str = "\
-usage: sulfur-lang [options] [FILE]
-       sulfur-lang --setup [all|masm|nasm|fasm|golink|llvm] [--force]
+usage: surf [options] [FILE]
+       surf --setup [all|masm|nasm|fasm|golink|llvm] [--force]
 
-Compiles a Sulfur program (FILE, default src/main.sf) to an executable.
+Compiles a Surf program (FILE, default src/main.sf) to an executable.
 
 build options:
   -t, --target <name>       what to build for (default: this machine, 64-bit)
@@ -398,9 +398,9 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let (mut ir, functions) = sulfur_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size());
+        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size());
         if !checks {
-            sulfur_lang::frontend::optimize::remove_checks(&mut ir);
+            surf_lang::frontend::optimize::remove_checks(&mut ir);
         }
         IR::translate_opt(&ir, &functions, backend, target, format, opt)
     }));
@@ -412,7 +412,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "code generation failed".to_string());
         BuildError::Message(format!("internal compiler error: {message}
-  = note: this is a bug in sulfur-lang, or something it doesn't support yet"))
+  = note: this is a bug in surf, or something it doesn't support yet"))
     })?;
     Ok((format!("{ir:?}"), asm, libs))
 }

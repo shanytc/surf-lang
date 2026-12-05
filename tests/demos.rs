@@ -1,5 +1,5 @@
 //! The programs in `examples/` that are written twice, in C and in Surf as the C is written
-//! (`examples/<name>/<name>.c` and `<name>.sf`), to compare what gcc and Sulfur make of the same
+//! (`examples/<name>/<name>.c` and `<name>.sf`), to compare what gcc and Surf make of the same
 //! program (see `scripts/compare.py`).
 //!
 //! Each has a demo (`-D DEMO`) that runs by itself and prints the same every time: the Surf
@@ -12,8 +12,8 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
-use sulfur_lang::backend::{Backend, Format, Target};
-use sulfur_lang::toolchain;
+use surf_lang::backend::{Backend, Format, Target};
+use surf_lang::toolchain;
 
 /// The programs: falling blocks, mines, text tools and number work.
 const DEMOS: [&str; 4] = ["blocks", "mines", "words", "crunch"];
@@ -43,13 +43,13 @@ fn demos_print_what_their_c_versions_print() {
     let failures: Vec<String> = common::parallel_map(&runs, |(i, config)| {
         let (name, path) = (DEMOS[*i], source(DEMOS[*i], "sf"));
         let label = format!("{name}/{}", config.label());
-        match common::run_sulfur_file(&format!("demos/{label}"), &path, &demo(), config) {
+        match common::run_surf_file(&format!("demos/{label}"), &path, &demo(), config) {
             Ok(actual) if actual == expected[*i] => {}
             Ok(actual) => return Some(format!("{label}: the demo differs from {name}.c's\n{}", common::diff_report(&expected[*i], &actual))),
             Err(e) => return Some(format!("{label}: the demo: {e}")),
         }
         // the program itself builds (it isn't run: it waits for keys or reads its input)
-        let built = common::compile_sulfur_file(&path, &[], config.backend, config.target, config.linker.input_format(), config.opt)
+        let built = common::compile_surf_file(&path, &[], config.backend, config.target, config.linker.input_format(), config.opt)
             .and_then(|(asm, libs)| common::build_asm_with(&format!("demos/{label}-live"), &asm, &libs, config.target, config.backend, config.linker));
         built.err().map(|e| format!("{label}: the program: {e}"))
     })
@@ -80,7 +80,7 @@ fn demos_assemble_for_the_targets_this_machine_cannot_run() {
     let failures: Vec<String> = common::parallel_map(&builds, |(target, backend, tool, defines, opt, name)| {
         let what = format!("{name} {target}/{} {}{}", backend.name(), opt.name(), if defines.is_empty() { "" } else { " (demo)" });
         let format = toolchain::default_linker(*backend, *target).input_format();
-        let (asm, _) = common::compile_sulfur_file(&source(name, "sf"), defines, *backend, *target, format, *opt).map_err(|e| format!("{what}: {e}"))?;
+        let (asm, _) = common::compile_surf_file(&source(name, "sf"), defines, *backend, *target, format, *opt).map_err(|e| format!("{what}: {e}"))?;
         let out = common::scratch_dir(&format!("demos/cross/{name}-{target}-{}-{}{}", backend.name(), defines.len(), &opt.name()[1..]));
         let asm_path = out.join("prog.asm");
         fs::write(&asm_path, asm).unwrap();

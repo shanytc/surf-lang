@@ -1,4 +1,4 @@
-//! `sulfur-lang --setup [target]`: download and install the tools the backends need.
+//! `surf --setup [target]`: download and install the tools the backends need.
 //!
 //! Targets:
 //!   all (default)  every backend this OS supports: masm, nasm, fasm on Windows; nasm, fasm on
@@ -314,7 +314,7 @@ fn fetch(name: &str, download: &Download, dest: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(dest);
         return Err(format!(
             "{name}: checksum mismatch for {}\n  expected sha256 {}\n  got      sha256 {actual}\n\
-             The file is not the one this version of sulfur-lang was checked against (the publisher may have \
+             The file is not the one this version of surf was checked against (the publisher may have \
              updated it, or it was tampered with), so nothing was installed.",
             download.url, download.sha256
         ));
@@ -381,7 +381,7 @@ mod tests {
 
     #[test]
     fn checksum_mismatch_is_refused() {
-        let dir = std::env::temp_dir().join(format!("sulfur-setup-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("surf-setup-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("package.zip");
         std::fs::write(&source, b"not the expected file").unwrap();

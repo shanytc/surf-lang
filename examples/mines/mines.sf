@@ -4,11 +4,11 @@
 // A 16 x 16 field hides 40 mines; each square shown tells how many of its eight neighbours hide
 // one. Show every square that hides none.
 //
-//   play:              sulfur-lang examples/mines/mines.sf -r
+//   play:              surf examples/mines/mines.sf -r
 //                      (type a column and a row to show a square, `f` before them to flag it:
 //                      `4 7`, `f 4 7`; `q` quits)
-//   watch it play:     sulfur-lang -D DEMO examples/mines/mines.sf -r
-//   for timing:        sulfur-lang -D DEMO -D ROUNDS=20 examples/mines/mines.sf   (the demo 20 times, printed once)
+//   watch it play:     surf -D DEMO examples/mines/mines.sf -r
+//   for timing:        surf -D DEMO -D ROUNDS=20 examples/mines/mines.sf   (the demo 20 times, printed once)
 //
 // The demo must print exactly what mines.c's does (tests/demos.rs checks it).
 #define SIZE 16

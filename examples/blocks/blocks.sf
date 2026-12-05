@@ -3,10 +3,10 @@
 // compilers make of the same program can be compared directly: size, speed, output.
 // Pieces of four squares fall into a well 10 wide and 20 deep; a row that fills goes.
 //
-//   play:              sulfur-lang examples/blocks/blocks.sf -r
+//   play:              surf examples/blocks/blocks.sf -r
 //                      (a / d or arrows: move, w or up: turn, s or down: down, space: drop, q: quit)
-//   watch a demo game: sulfur-lang -D DEMO examples/blocks/blocks.sf -r
-//   for timing:        sulfur-lang -D DEMO -D ROUNDS=50 examples/blocks/blocks.sf   (the demo 50 times, printed once)
+//   watch a demo game: surf -D DEMO examples/blocks/blocks.sf -r
+//   for timing:        surf -D DEMO -D ROUNDS=50 examples/blocks/blocks.sf   (the demo 50 times, printed once)
 //
 // The demo must print exactly what blocks.c's does (tests/demos.rs checks it).
 #define WIDTH 10

@@ -65,7 +65,7 @@ fn type_named(name: &str) -> Option<Type> {
     })
 }
 
-/// Types other languages have that Sulfur doesn't (yet): what to use instead.
+/// Types other languages have that Surf doesn't (yet): what to use instead.
 fn missing_type(name: &str) -> Option<&'static str> {
     Some(match name {
         "wchar_t" | "char16_t" | "char32_t" => "use `char`: it holds any Unicode character",
@@ -511,7 +511,7 @@ impl Parser {
         if runtime::is_runtime(name) && !self.is_runtime {
             self.report(
                 Diagnostic::error(format!("names starting with `{}` are reserved", runtime::PREFIX))
-                    .label(span, "Sulfur's runtime uses these names")
+                    .label(span, "Surf's runtime uses these names")
                     .help("give it another name"),
             );
         }
@@ -970,7 +970,7 @@ impl Parser {
         }
     }
 
-    /// Calls to Sulfur functions must pass as many arguments as the function has parameters.
+    /// Calls to Surf functions must pass as many arguments as the function has parameters.
     /// (Other names are C library functions, which aren't checked.)
     fn check_calls(&mut self) {
         for call in std::mem::take(&mut self.calls) {
@@ -3232,7 +3232,7 @@ impl Parser {
     /// `|` (level 0), `^` (1) and `&` (2), each binding tighter than the one before.
     ///
     /// Their operands can't be comparisons without parentheses: C reads `a & b == c` as
-    /// `a & (b == c)`, Rust and Python as `(a & b) == c`, so Sulfur asks which one is meant.
+    /// `a & (b == c)`, Rust and Python as `(a & b) == c`, so Surf asks which one is meant.
     fn parse_bits(&mut self, level: usize) -> PResult<Operand> {
         if level == 3 {
             return self.parse_comparison();
@@ -3638,7 +3638,7 @@ impl Parser {
         let span = Span::new(start, self.cur_span.end);
         let unknown = || {
             Diagnostic::error(format!("`math.{member}` isn't supported"))
-                .label(span, "not in Sulfur's math")
+                .label(span, "not in Surf's math")
                 .help("math has sqrt, pow, exp, log, log10, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, floor, ceil, trunc, fabs, fmod, hypot, isnan, isinf, degrees, radians, pi, e, tau, inf and nan")
         };
         if *self.peek() != Token::LParen {

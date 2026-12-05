@@ -1,7 +1,7 @@
 # Installing tools: `--setup`
 
 ```console
-> sulfur-lang --setup [target] [--force]
+> surf --setup [target] [--force]
 ```
 
 `--setup` downloads and installs the assemblers and linkers the backends need, then exits. Tools that
@@ -23,10 +23,10 @@ the exact command for your distribution instead of running `sudo` itself.
 ## What happens
 
 ```console
-> sulfur-lang --setup fasm --force
+> surf --setup fasm --force
 fasm: downloading https://flatassembler.net/fasmw17332.zip
 fasm: checksum ok (57cbffd990908b7526de48fb642937887bf9298f463c2f4039c8c19534406baa)
-fasm: installed at C:\Users\you\AppData\Local\sulfur\tools\fasm\FASM.EXE
+fasm: installed at C:\Users\you\AppData\Local\surf\tools\fasm\FASM.EXE
 ```
 
 1. **Download** from the project's official site with Windows' built-in `curl.exe`.
@@ -37,13 +37,13 @@ fasm: installed at C:\Users\you\AppData\Local\sulfur\tools\fasm\FASM.EXE
    error: fasm: checksum mismatch for https://flatassembler.net/fasmw17332.zip
      expected sha256 57cbffd9...
      got      sha256 ...
-   The file is not the one this version of sulfur-lang was checked against (the publisher may have
+   The file is not the one this version of surf was checked against (the publisher may have
    updated it, or it was tampered with), so nothing was installed.
    ```
 
 3. **Install**: NASM, FASM and GoLink are unpacked (with `tar`) into the tools folder,
-   `%LOCALAPPDATA%\sulfur\tools\<name>` on Windows or `~/.local/share/sulfur/tools/<name>` elsewhere
-   (or `$SULFUR_TOOLS_DIR`). No administrator rights needed.
+   `%LOCALAPPDATA%\surf\tools\<name>` on Windows or `~/.local/share/surf/tools/<name>` elsewhere
+   (or `$SURF_TOOLS_DIR`). No administrator rights needed.
    MASM32 is a Windows installer: it is verified the same way, then started, and you follow its
    prompts. LLVM is installed by winget, which verifies its own downloads.
 4. **Check**: the compiler looks for the tool again and reports where it is.
@@ -64,7 +64,7 @@ Notes:
   pinned checksum is what guarantees you get the expected file.
 - **FASM's author sometimes re-uploads the zip without changing its version.** When that happens the
   checksum no longer matches and `--setup fasm` refuses to install. Download it yourself from
-  <https://flatassembler.net>, check it, unpack it to `C:\fasm` (or set `SULFUR_FASM`), or update the
+  <https://flatassembler.net>, check it, unpack it to `C:\fasm` (or set `SURF_FASM`), or update the
   pinned checksum in `src/setup.rs` once you trust the new file. (This is also why `winget install fasm.fasm`
   currently fails.)
 
@@ -87,11 +87,11 @@ Anything else: point the compiler at it with `--assembler`/`--linker-path` or th
 
 ## Removing tools
 
-Delete `%LOCALAPPDATA%\sulfur\tools` (or one folder inside it). MASM32 has its own uninstaller;
+Delete `%LOCALAPPDATA%\surf\tools` (or one folder inside it). MASM32 has its own uninstaller;
 LLVM is removed with `winget uninstall LLVM.LLVM`.
 
 ## Antivirus warnings
 
-Some antivirus programs flag the programs Sulfur builds (small executables without a C runtime, built
+Some antivirus programs flag the programs Surf builds (small executables without a C runtime, built
 and run straight away). These are false positives; the test suite in particular builds and runs
 hundreds of them under `target\tmp`. If it gets in the way, exclude that folder.

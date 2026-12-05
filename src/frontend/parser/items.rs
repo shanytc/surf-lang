@@ -558,7 +558,7 @@ impl Parser {
         if !self.at_keyword("struct") {
             return Err(Diagnostic::error("only `typedef struct` is supported")
                 .label(start, "a `typedef` of something else")
-                .help("Sulfur's types are written as they are: `int`, `*int`, `float`, ..."));
+                .help("Surf's types are written as they are: `int`, `*int`, `float`, ..."));
         }
         self.advance(); // `struct`
         let tag = match &self.cur_token {

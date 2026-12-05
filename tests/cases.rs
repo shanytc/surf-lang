@@ -1,7 +1,7 @@
 //! Differential tests against C.
 //!
 //! Every `tests/cases/<name>.sf` has a C twin `tests/cases/<name>.c` that does the same thing.
-//! The C program is compiled and run once, the Sulfur program once per backend (MASM, NASM,
+//! The C program is compiled and run once, the Surf program once per backend (MASM, NASM,
 //! FASM), and every backend must print exactly what the C program prints. The expected output
 //! always comes from a real compiler, never from hand-written expectations.
 //!
@@ -9,21 +9,21 @@
 //! case must still differ from C; once it matches, the suite fails so the marker gets removed.
 //!
 //! Adding a case: write `<name>.sf` and `<name>.c` (end every C `printf` with `\n`, since
-//! Sulfur's `print` appends one when it is missing) and run `cargo test --test cases`.
+//! Surf's `print` appends one when it is missing) and run `cargo test --test cases`.
 
 mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use sulfur_lang::backend::{Backend, Format, Opt, Target};
-use sulfur_lang::toolchain;
+use surf_lang::backend::{Backend, Format, Opt, Target};
+use surf_lang::toolchain;
 
 fn cases_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("cases")
 }
 
-/// Case `name`'s Sulfur program: `<name>.sf`, or `<name>/main.sf` for a program of several files.
-fn sulfur_file(dir: &Path, name: &str) -> PathBuf {
+/// Case `name`'s Surf program: `<name>.sf`, or `<name>/main.sf` for a program of several files.
+fn surf_file(dir: &Path, name: &str) -> PathBuf {
     let single = dir.join(format!("{name}.sf"));
     if single.exists() { single } else { dir.join(name).join("main.sf") }
 }
@@ -35,7 +35,7 @@ fn c_file(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// The names of the cases (`<name>.sf`, or a folder `<name>` with `main.sf` and the files it
-/// uses), sorted; every C file must have a Sulfur twin.
+/// uses), sorted; every C file must have a Surf twin.
 fn case_names(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     let mut orphans = Vec::new();
@@ -53,13 +53,13 @@ fn case_names(dir: &Path) -> Vec<String> {
         }
     }
     names.sort();
-    assert!(orphans.is_empty(), "C files without a Sulfur twin: {orphans:?}");
+    assert!(orphans.is_empty(), "C files without a Surf twin: {orphans:?}");
     assert!(!names.is_empty(), "no cases found in {}", dir.display());
     names
 }
 
 #[test]
-fn sulfur_matches_c_reference() {
+fn surf_matches_c_reference() {
     let dir = cases_dir();
     let names = case_names(&dir);
 
@@ -108,7 +108,7 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
         names.iter().flat_map(|n| tools.iter().flat_map(move |t| common::levels(t.0).into_iter().map(move |opt| (n, t, opt)))).collect();
     let failures: Vec<String> = common::parallel_map(&builds, |(name, (target, backend, tool), opt)| {
         let format = toolchain::default_linker(*backend, *target).input_format();
-        let (asm, _) = common::compile_sulfur_file(&sulfur_file(&dir, name), &[], *backend, *target, format, *opt)
+        let (asm, _) = common::compile_surf_file(&surf_file(&dir, name), &[], *backend, *target, format, *opt)
             .map_err(|e| format!("[{name}] {target}/{} {}: {e}", backend.name(), opt.name()))?;
         let out = common::scratch_dir(&format!("cross/{name}/{target}-{}-{}", backend.name(), &opt.name()[1..]));
         let asm_path = out.join("prog.asm");
@@ -135,8 +135,8 @@ fn frame_free_functions_leave_the_stack_pointer_alone() {
     for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
         let format = toolchain::default_linker(Backend::NASM, target).input_format();
         for name in case_names(&dir) {
-            let Ok((asm, _)) = common::compile_sulfur_file(&sulfur_file(&dir, &name), &[], Backend::NASM, target, format, Opt::default()) else {
-                continue; // (a case that doesn't compile fails `sulfur_matches_c_reference`)
+            let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, &name), &[], Backend::NASM, target, format, Opt::default()) else {
+                continue; // (a case that doesn't compile fails `surf_matches_c_reference`)
             };
             // each function: from its name to its `ret`
             let mut function: Option<(&str, Vec<&str>)> = None;
@@ -177,8 +177,8 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
     for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
         let format = toolchain::default_linker(Backend::NASM, target).input_format();
         for name in case_names(&dir) {
-            let Ok((asm, _)) = common::compile_sulfur_file(&sulfur_file(&dir, &name), &[], Backend::NASM, target, format, Opt::O3) else {
-                continue; // (a case that doesn't compile fails `sulfur_matches_c_reference`)
+            let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, &name), &[], Backend::NASM, target, format, Opt::O3) else {
+                continue; // (a case that doesn't compile fails `surf_matches_c_reference`)
             };
             // each function: the instructions from its name to the next function's
             let mut functions: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -221,7 +221,7 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 // (the calls of its error paths, which never come back, align rsp themselves)
                 let calls = code.iter().enumerate().any(|(at, i)| i.starts_with("call ") && !code[at.saturating_sub(2)..at].contains(&"and rsp, -16"));
                 let below = 8 + 8 * saved.len() as u64 + frame;
-                if calls && (below % 16 != 0 || (target.os == sulfur_lang::backend::Os::Windows && frame < 32)) {
+                if calls && (below % 16 != 0 || (target.os == surf_lang::backend::Os::Windows && frame < 32)) {
                     failures.push(format!("[{name}] {target}: `{label}` calls with rsp {below} bytes below where it started ({frame} of them its frame)"));
                 }
             }
@@ -243,8 +243,8 @@ enum Outcome {
 }
 
 fn check_case(dir: &Path, name: &str) -> Outcome {
-    let path = sulfur_file(dir, name);
-    let sulfur = fs::read_to_string(&path).unwrap();
+    let path = surf_file(dir, name);
+    let surf = fs::read_to_string(&path).unwrap();
     let Ok(c) = fs::read_to_string(c_file(dir, name)) else {
         return Outcome::Fail(format!("[{name}] missing C twin {name}.c"));
     };
@@ -258,14 +258,14 @@ fn check_case(dir: &Path, name: &str) -> Outcome {
     let mut matching = Vec::new();
     for config in common::every_level() {
         let label = config.label();
-        match common::run_sulfur_file(&format!("cases/{name}"), &path, &[], config) {
+        match common::run_surf_file(&format!("cases/{name}"), &path, &[], config) {
             Ok(actual) if actual == expected => matching.push(label),
             Ok(actual) => diverging.push(format!("{label}: output differs from C\n{}", common::diff_report(&expected, &actual))),
             Err(e) => diverging.push(format!("{label}: {e}")),
         }
     }
 
-    match xfail_reason(&sulfur) {
+    match xfail_reason(&surf) {
         None if diverging.is_empty() => Outcome::Pass,
         None => Outcome::Fail(format!("[{name}] {}", diverging.join("\n"))),
         Some(_) if matching.is_empty() => Outcome::KnownBug(diverging[0].replace('\n', " ")),

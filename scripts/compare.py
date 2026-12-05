@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare what gcc and Sulfur make of the same programs: the examples written twice, in C and in
+"""Compare what gcc and Surf make of the same programs: the examples written twice, in C and in
 Surf as the C is written (examples/<name>/<name>.c and .sf, and Snake's snake.c and plain.sf).
 
 For each program and level it measures the size of the code (the bytes of every section of
@@ -12,8 +12,8 @@ then prints two Markdown tables. With --readme it writes them into README.md, be
     python3 scripts/compare.py --readme     # and put them in README.md
     python3 scripts/compare.py --sizes      # sizes only (quick)
 
-It needs gcc (or the compiler in $CC) and Sulfur's assembler for this machine (NASM); it builds
-sulfur-lang with `cargo build --release` first, unless --sulfur names one. Only the standard
+It needs gcc (or the compiler in $CC) and Surf's assembler for this machine (NASM); it builds
+surf with `cargo build --release` first, unless --surf names one. Only the standard
 library of Python 3.8 or later.
 """
 import argparse
@@ -134,15 +134,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--readme", action="store_true", help="write the tables into README.md")
     parser.add_argument("--sizes", action="store_true", help="measure sizes only")
-    parser.add_argument("--sulfur", help="the sulfur-lang executable to use")
+    parser.add_argument("--surf", help="the surf executable to use")
     args = parser.parse_args()
     cc = os.environ.get("CC", "gcc")
     exe = ".exe" if os.name == "nt" else ""
-    sulfur = args.sulfur
-    if not sulfur:
+    surf = args.surf
+    if not surf:
         run(["cargo", "build", "--release", "--quiet"], cwd=ROOT)
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-        sulfur = str(target / "release" / f"sulfur-lang{exe}")
+        surf = str(target / "release" / f"surf{exe}")
     gcc_version = run([cc, "--version"]).stdout.splitlines()[0]
 
     sizes, times = [], []
@@ -158,7 +158,7 @@ def main():
             for level in SURF_LEVELS:
                 obj = tmp / f"{name}-surf{''.join(level)}.obj"
                 # (the file named as it is in its folder: the program's error messages say where)
-                run([sulfur, *level, "-b", "nasm", "--emit", "obj", "-o", str(obj), sf.name], cwd=sf.parent)
+                run([surf, *level, "-b", "nasm", "--emit", "obj", "-o", str(obj), sf.name], cwd=sf.parent)
                 row.append(code_bytes(obj))
             sizes.append(row)
             if args.sizes or rounds is None:
@@ -172,7 +172,7 @@ def main():
             for level in SURF_LEVELS:
                 out = tmp / f"{name}-surf{''.join(level)}{exe}"
                 flags = [x for d in defines for x in ("-D", d)]
-                run([sulfur, *level, *flags, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
+                run([surf, *level, *flags, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
                 row.append(best_time(out, tmp))
             times.append(row)
 

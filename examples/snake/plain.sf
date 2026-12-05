@@ -3,8 +3,8 @@
 // differently (bytes are `u8`, ints divide with `div`, there are no headers to include), so what
 // the two compilers make of the same program can be compared directly: size, speed, output.
 //
-//   play:              sulfur-lang examples/snake/plain.sf -r
-//   watch a demo game: sulfur-lang -D DEMO examples/snake/plain.sf -r
+//   play:              surf examples/snake/plain.sf -r
+//   watch a demo game: surf -D DEMO examples/snake/plain.sf -r
 //
 // The demo must print exactly what snake.c's does (tests/examples.rs checks it).
 

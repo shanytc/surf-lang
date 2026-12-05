@@ -3,7 +3,7 @@
 > Work in Progress
 
 <p align="center">
-  <img alt="Sulfur" src="https://github.com/user-attachments/assets/4e7cfd9d-b0b7-4d3e-b99e-743672514e03" />
+  <img alt="Surf" src="https://github.com/user-attachments/assets/4e7cfd9d-b0b7-4d3e-b99e-743672514e03" />
 </p>
 
 Surf (`.sf` files) is a compiled language that mixes C, Rust and Python: C's pointers and
@@ -47,7 +47,7 @@ What works today:
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
 - [Snake](#snake-a-game-in-surf), a game in Surf you can play
-- [Programs written twice](#programs-written-twice-surf-and-gcc-compared), in C and in Surf the way the C is written, to compare what gcc and Sulfur make of them: a falling-blocks game, Mines, text tools and number work
+- [Programs written twice](#programs-written-twice-surf-and-gcc-compared), in C and in Surf the way the C is written, to compare what gcc and Surf make of them: a falling-blocks game, Mines, text tools and number work
 - [Optimizing](#optimizing), on by default, as C compilers do with `-O`: constants worked out while compiling, code that never runs left out, the most used variables in registers; and `-O3` makes 64-bit code the way optimizing C compilers do, smaller than gcc's `-O2` on the same program
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
 - Functions, recursion and stack-allocated locals
@@ -57,17 +57,17 @@ What works today:
 Not there yet: lists that grow, maps, and namespaces of their own for files.
 
 # Using the compiler
-`sulfur-lang` compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
+The compiler is `surf` (`surf.exe` on Windows; `cargo build --release` makes it in `target/release`). It compiles a `.sf` file to a native program for **Windows, Linux or macOS** (64-bit x86 by default, 32-bit on request) with your choice of assembler backend (MASM, NASM or FASM) and linker:
 
 ```console
-> cargo install --path .                  # put sulfur-lang on PATH
-> sulfur-lang --setup                     # install the assemblers this system supports
-> sulfur-lang hello.sf --run              # build a 64-bit program for this machine and run it
-> sulfur-lang hello.sf -t windows-x86     # 32-bit Windows (also windows-x64, linux-x64, linux-x86, macos-x64)
-> sulfur-lang hello.sf -b nasm -l lld     # NASM, linked with LLVM's lld-link
-> sulfur-lang hello.sf -b fasm            # FASM writes the .exe itself, no linker
-> sulfur-lang hello.sf --emit asm         # just the generated assembly
-> sulfur-lang hello.sf -O0                # don't optimize (the default is -O2)
+> cargo install --path .        # put surf on PATH
+> surf --setup                  # install the assemblers this system supports
+> surf hello.sf --run           # build a 64-bit program for this machine and run it
+> surf hello.sf -t windows-x86  # 32-bit Windows (also windows-x64, linux-x64, linux-x86, macos-x64)
+> surf hello.sf -b nasm -l lld  # NASM, linked with LLVM's lld-link
+> surf hello.sf -b fasm         # FASM writes the .exe itself, no linker
+> surf hello.sf --emit asm      # just the generated assembly
+> surf hello.sf -O0             # don't optimize (the default is -O2)
 ```
 
 Full documentation is in [docs/](docs/README.md):
@@ -78,7 +78,7 @@ Full documentation is in [docs/](docs/README.md):
 - [Targets](docs/targets.md): Windows, Linux and macOS, 32- and 64-bit
 - [Backends and linkers](docs/backends-and-linkers.md): MASM/NASM/FASM, the `masm`/`msvc`/`lld`/`golink`/`direct`/`cc` linkers, defaults
 - [Installing tools](docs/setup.md): what `--setup` downloads and how it's verified
-- [Testing](docs/testing.md): the test suite that compares Sulfur against C
+- [Testing](docs/testing.md): the test suite that compares Surf against C
 
 # Code Examples
 
@@ -261,7 +261,7 @@ price: 8
 ```
 
 ### Bit operators
-`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Sulfur asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`); one with all 32 bits set is the int those bits make, as in C (`0xFFFFFFFF` is -1).
+`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Surf asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`); one with all 32 bits set is the int those bits make, as in C (`0xFFFFFFFF` is -1).
 ```c
 fn main() {
     let flags = 0b101;
@@ -284,7 +284,7 @@ bit 2 is set
 ```
 
 ### Loops
-Sulfur has the loops of C, Rust, Python and Go. Use whichever reads best, and mix them freely:
+Surf has the loops of C, Rust, Python and Go. Use whichever reads best, and mix them freely:
 ```c
 fn main() {
     // C
@@ -466,7 +466,7 @@ fn main() {
 
 ### Types
 Every value has a type: `int`, `float`, `char`, `u8`, `string`, or a pointer such as `*int`. Write types the way C,
-Rust or Python does, or leave them out and Sulfur works them out. The more you write, the stronger
+Rust or Python does, or leave them out and Surf works them out. The more you write, the stronger
 the type:
 
 | Declaration | The variable's type |
@@ -525,7 +525,7 @@ The type names come from several languages:
 | `*int` | `int*` | a pointer to an `int`; `**int` (or `int**`) points to a `*int`, and so on |
 | `*void` | `void*` | a pointer to anything; give it a type before reading through it |
 | `void` | | what a function without a return type returns |
-| `_` | | worked out by Sulfur: `let p: *_ = malloc(8);` is a pointer to something |
+| `_` | | worked out by Surf: `let p: *_ = malloc(8);` is a pointer to something |
 
 As in C, each `*` in a C-style declaration belongs to the name after it: `int *p, n;` declares a
 pointer `p` and an int `n`.
@@ -550,7 +550,7 @@ mix freely (`2 * 1.5`), and an int goes where a float is needed, but a float onl
 when you say so: `int x = 7 / 2;` is an error that suggests `7 div 2`.
 
 `print` shows a float as Python does (`0.1`, `3.0`, `1e+16`), and with C's and Rust's formats
-(`%.2f`, `{:.2}`). Sulfur works the digits out itself, so every system prints the same.
+(`%.2f`, `{:.2}`). Surf works the digits out itself, so every system prints the same.
 Math comes in each language's style, each with its own meaning: C's `sqrt(x)` and `floor(x)`,
 Rust's `x.sqrt()` and `x.round()` (halves away from zero), Python's `math.sqrt(x)`, `math.pi`,
 `math.floor(x)` (an int) and `round(x)` (halves to even, an int), plus `abs`, `min` and `max`.
@@ -1515,7 +1515,7 @@ JavaScript's `import { draw } from "./board"`. A file is looked for next to the 
 (`import ui.menu` is `ui/menu.sf`) and read once. What a file declares is the program's: `draw()`
 works, and so do `board.draw()` and `board::draw()` (unless a variable is called `board`). Two
 files declaring the same name is an error that shows both. `#include <stdio.h>` and Rust's
-`use std::...` are skipped: C's library is Sulfur's already.
+`use std::...` are skipped: C's library is Surf's already.
 ```text
 // main.sf                             // board.sf
 #include "config.sf"                   #include "config.sf"
@@ -1574,8 +1574,8 @@ Python's, an item made from another, a terminal put back when the game ends (Rus
 macros, and the keyboard and clock read with each system's own functions (`#ifdef _WIN32`).
 Steer with the arrow keys or WASD; `q` quits.
 ```console
-> sulfur-lang examples/snake/main.sf -r             # play
-> sulfur-lang -D DEMO examples/snake/main.sf -r     # watch it play itself
+> surf examples/snake/main.sf -r          # play
+> surf -D DEMO examples/snake/main.sf -r  # watch it play itself
 ```
 ```text
 +------------------------+
@@ -1597,14 +1597,14 @@ be compared; its demo is checked against `snake.c`'s too.
 ## Programs written twice: Surf and gcc compared
 Four more programs are written in C and then in Surf the way the C is written (the same text but
 for what Surf spells differently: `u8` for `char`, `div` for an int's `/`, no headers), so what gcc
-and Sulfur make of one program can be compared: its size, its speed, and what it prints.
+and Surf make of one program can be compared: its size, its speed, and what it prints.
 
 | Program | What it is | |
 |---|---|---|
-| [Blocks](examples/blocks) | a falling-blocks game; its demo plays 500 pieces by itself, rating every place a piece can land | `sulfur-lang examples/blocks/blocks.sf -r` |
-| [Mines](examples/mines) | find the 40 mines in a 16 x 16 field (type `4 7` to show a square, `f 4 7` to flag it); its demo plays 40 games by rules and guesses | `sulfur-lang examples/mines/mines.sf -r` |
-| [Words](examples/words) | text tools on its input: counts as `wc` does, the words used most (a hash table), the lines sorted (quicksort), the lines with a word (as `grep` does), each line's words turned around | `sulfur-lang examples/words/words.sf` then `words < file.txt` |
-| [Crunch](examples/crunch) | number work: a Mandelbrot set drawn in text with whole numbers, the primes below two million, ten queens, Collatz chains, a product of matrices | `sulfur-lang examples/crunch/crunch.sf -r` |
+| [Blocks](examples/blocks) | a falling-blocks game; its demo plays 500 pieces by itself, rating every place a piece can land | `surf examples/blocks/blocks.sf -r` |
+| [Mines](examples/mines) | find the 40 mines in a 16 x 16 field (type `4 7` to show a square, `f 4 7` to flag it); its demo plays 40 games by rules and guesses | `surf examples/mines/mines.sf -r` |
+| [Words](examples/words) | text tools on its input: counts as `wc` does, the words used most (a hash table), the lines sorted (quicksort), the lines with a word (as `grep` does), each line's words turned around | `surf examples/words/words.sf` then `words < file.txt` |
+| [Crunch](examples/crunch) | number work: a Mandelbrot set drawn in text with whole numbers, the primes below two million, ten queens, Collatz chains, a product of matrices | `surf examples/crunch/crunch.sf -r` |
 
 `-D DEMO` builds each one's demo, which runs by itself and prints the same every time; the tests
 check that the Surf version's prints exactly what the C version's does, on every target,
@@ -1637,7 +1637,7 @@ Run time of each demo, many times over (milliseconds, the best of three):
 <!-- compare:end -->
 
 ## Optimizing
-Like a C compiler, Sulfur optimizes unless told not to, and every level gives the same results:
+Like a C compiler, Surf optimizes unless told not to, and every level gives the same results:
 the tests build every program at `-O0`, at the default `-O2` and, for 64-bit targets, at `-O3`,
 on every target, assembler and linker, and compare what each prints with C.
 
@@ -1682,9 +1682,9 @@ fn fact(n: int) -> int {         sf_fact:
                                      ret
 ```
 ```console
-> sulfur-lang prog.sf --emit asm -O0      # the plain translation, to compare
-> sulfur-lang prog.sf -O3                 # the smallest and fastest 64-bit code
-> sulfur-lang prog.sf --no-checks         # as C: indexes and divisors aren't checked
+> surf prog.sf --emit asm -O0  # the plain translation, to compare
+> surf prog.sf -O3             # the smallest and fastest 64-bit code
+> surf prog.sf --no-checks     # as C: indexes and divisors aren't checked
 ```
 A program checks every index of an array against its length and every divisor against zero while
 it runs, and stops with a message when one is wrong. `--no-checks` leaves those checks out, as C

@@ -1,17 +1,17 @@
 # Testing
 
-The test suite checks Sulfur against **C**: the same program is written in both languages, the C
-version is compiled with a real C compiler and run, and the Sulfur version must print exactly the
+The test suite checks Surf against **C**: the same program is written in both languages, the C
+version is compiled with a real C compiler and run, and the Surf version must print exactly the
 same thing on every target and backend this machine can run. Expected output never comes from
 hand-written expectations.
 
 ```console
-> cargo test                                   # everything (a couple of minutes)
-> cargo test --test cases                      # hand-written programs vs their C twins
-> cargo test --test fuzz                       # 60 random programs vs C
-> cargo test --test readme                     # every example in README.md and docs/ prints its output
-> cargo test --test cli                        # the sulfur-lang command line, every target x backend x linker
-> cargo test --test cli -- --ignored           # also: real --setup downloads (network)
+> cargo test                          # everything (a couple of minutes)
+> cargo test --test cases             # hand-written programs vs their C twins
+> cargo test --test fuzz              # 60 random programs vs C
+> cargo test --test readme            # every example in README.md and docs/ prints its output
+> cargo test --test cli               # the surf command line, every target x backend x linker
+> cargo test --test cli -- --ignored  # also: real --setup downloads (network)
 ```
 
 ## What runs where
@@ -36,7 +36,7 @@ function gives the stack back as it found it and keeps it aligned where it calls
 (`tests/cases.rs`).
 
 Configurations whose tools aren't installed are skipped with a note (`note: skipping ...`); set
-`SULFUR_REQUIRE_ALL=1` to make that a failure instead, as CI does. `tests/cli.rs` also tries every
+`SURF_REQUIRE_ALL=1` to make that a failure instead, as CI does. `tests/cli.rs` also tries every
 other linker that's installed, and on every machine assembles objects for **all** targets (Linux and
 macOS ones included) and checks their file headers.
 
@@ -52,9 +52,9 @@ Linux and macOS runners:
 ## What you need
 
 Everything [the targets need](targets.md#what-you-need-on-each-system), plus a C compiler: `gcc` on
-Windows (Cygwin, MSYS2 or MinGW all work) and `cc` elsewhere; set `SULFUR_CC` to use another one,
+Windows (Cygwin, MSYS2 or MinGW all work) and `cc` elsewhere; set `SURF_CC` to use another one,
 e.g. `clang`. The C side is compiled with `-fwrapv`, so integer overflow wraps the way it does in
-Sulfur's 32-bit ints.
+Surf's 32-bit ints.
 
 ## The suites
 
@@ -78,25 +78,25 @@ broken compiler fails the tests instead of hanging them.
 
 Put `name.sf` and an equivalent `name.c` in `tests/cases/`:
 
-- end every C `printf` with `\n`: Sulfur's `print` adds a newline when the format doesn't end with one;
-- Sulfur ints are 32-bit on every target; don't print pointer sizes or addresses, which differ
+- end every C `printf` with `\n`: Surf's `print` adds a newline when the format doesn't end with one;
+- Surf ints are 32-bit on every target; don't print pointer sizes or addresses, which differ
   between 32- and 64-bit targets.
 
 ## Error messages
 
 Each file in `tests/errors/` is a program with one kind of mistake (or several, to show that the
-compiler carries on after an error), next to the exact output `sulfur-lang` must print for it:
+compiler carries on after an error), next to the exact output `surf` must print for it:
 
 ```text
 tests/errors/undeclared_variable.sf       the program
-tests/errors/undeclared_variable.stderr   its errors, as `sulfur-lang undeclared_variable.sf` prints them
+tests/errors/undeclared_variable.stderr   its errors, as `surf undeclared_variable.sf` prints them
 ```
 
 After changing a message on purpose, regenerate the `.stderr` files and review the diff:
 
 ```console
-$ SULFUR_BLESS=1 cargo test --test errors                  # Linux / macOS
-PS> $env:SULFUR_BLESS=1; cargo test --test errors; Remove-Item Env:SULFUR_BLESS
+$ SURF_BLESS=1 cargo test --test errors                  # Linux / macOS
+PS> $env:SURF_BLESS=1; cargo test --test errors; Remove-Item Env:SURF_BLESS
 ```
 
 To add one, write `tests/errors/<name>.sf`, bless, and check the new `.stderr` points at the right
@@ -119,11 +119,11 @@ one fails).
 ## Random programs
 
 ```console
-> set "SULFUR_FUZZ_COUNT=2000" && cargo test --test fuzz    # a longer run (cmd)
-> set "SULFUR_FUZZ_SEED=17" && cargo test --test fuzz       # reproduce one program
-PS> $env:SULFUR_FUZZ_SEED=17; cargo test --test fuzz        # the same in PowerShell
-$ SULFUR_FUZZ_SEED=17 cargo test --test fuzz                # Linux / macOS
+> set "SURF_FUZZ_COUNT=2000" && cargo test --test fuzz  # a longer run (cmd)
+> set "SURF_FUZZ_SEED=17" && cargo test --test fuzz     # reproduce one program
+PS> $env:SURF_FUZZ_SEED=17; cargo test --test fuzz        # the same in PowerShell
+$ SURF_FUZZ_SEED=17 cargo test --test fuzz                # Linux / macOS
 ```
 
-Each seed always generates the same program. A failing seed's Sulfur and C sources are kept in
-`target/tmp/fuzz/<seed>/` for inspection. Use `SULFUR_FUZZ_START` to start from another seed.
+Each seed always generates the same program. A failing seed's Surf and C sources are kept in
+`target/tmp/fuzz/<seed>/` for inspection. Use `SURF_FUZZ_START` to start from another seed.

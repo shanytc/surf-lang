@@ -3,7 +3,7 @@
 //!
 //! - C's directives: `#define NAME value` and `#define SQ(x) ((x) * (x))` (replaced where they're
 //!   used, then looked at again for more), `#undef`, `#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/
-//!   `#endif` (with `defined(NAME)`), `#include "board.sf"` (`<stdio.h>` is skipped: Sulfur has
+//!   `#endif` (with `defined(NAME)`), `#include "board.sf"` (`<stdio.h>` is skipped: Surf has
 //!   C's library already), `#pragma once` and `#error`. The target defines `_WIN32`, `__linux__`,
 //!   `__APPLE__`, `__x86_64__`, ..., and `-D NAME=value` on the command line defines more.
 //! - Rust's `macro_rules! name { (pattern) => { body }; ... }`, used as `name!(...)`.
@@ -152,7 +152,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
 
 /// The names the target defines, as C compilers do.
 fn predefined(target: Target) -> Vec<(&'static str, &'static str)> {
-    let mut names = vec![("__SULFUR__", "1")];
+    let mut names = vec![("__SURF__", "1")];
     match target.os {
         Os::Windows => {
             names.push(("_WIN32", "1"));
@@ -375,7 +375,7 @@ impl Pre {
         while i < expanded.len() {
             // `$` is for `macro_rules!` only
             if expanded[i].0 == Token::Dollar {
-                self.errors.push(Diagnostic::error("unknown character `$`").label(expanded[i].1, "Sulfur doesn't use this character"));
+                self.errors.push(Diagnostic::error("unknown character `$`").label(expanded[i].1, "Surf doesn't use this character"));
                 self.out.push((Token::Invalid, expanded[i].1));
                 i += 1;
                 continue;
@@ -545,7 +545,7 @@ impl Pre {
                     let found = dir.join(file);
                     self.include(&found, file, *at);
                 }
-                // `#include <stdio.h>`: C's library is Sulfur's already
+                // `#include <stdio.h>`: C's library is Surf's already
                 Some((Token::Less, _)) => {}
                 _ => self.errors.push(Diagnostic::error("`#include` needs a file").label(whole, "for example `#include \"board.sf\"`")),
             },

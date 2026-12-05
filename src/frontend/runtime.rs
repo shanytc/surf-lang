@@ -1,4 +1,4 @@
-//! The runtime: functions written in Sulfur that compiled programs use, added to every program
+//! The runtime: functions written in Surf that compiled programs use, added to every program
 //! (`Parser::parse_program`) and emitted only when something calls them.
 //!
 //! Their names start with `__sf_`, which programs can't use.
@@ -102,7 +102,7 @@ pub fn rust_method(name: &str) -> Option<(&'static str, usize)> {
     })
 }
 
-/// `receiver.method(args)` for one of Rust's float methods (see `rust_method`), as Sulfur
+/// `receiver.method(args)` for one of Rust's float methods (see `rust_method`), as Surf
 /// computes it: `x.sqrt()` is `sqrt(x)`, `x.log(b)` is `log(x) / log(b)`.
 pub fn float_method(receiver: Expr, method: &str, mut args: Vec<Expr>) -> Expr {
     let (function, _) = rust_method(method).expect("one of Rust's float methods");

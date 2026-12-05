@@ -5,9 +5,9 @@
 // lines (quicksort), shows the lines a word is on (as `grep` does) and turns each line's words
 // around.
 //
-//   on a file:         sulfur-lang examples/words/words.sf && words < file.txt
-//   the demo:          sulfur-lang -D DEMO examples/words/words.sf -r      (its own text)
-//   for timing:        sulfur-lang -D DEMO -D ROUNDS=200 examples/words/words.sf   (the demo 200 times, printed once)
+//   on a file:         surf examples/words/words.sf && words < file.txt
+//   the demo:          surf -D DEMO examples/words/words.sf -r      (its own text)
+//   for timing:        surf -D DEMO -D ROUNDS=200 examples/words/words.sf   (the demo 200 times, printed once)
 //
 // The demo must print exactly what words.c's does (tests/demos.rs checks it).
 #define MAX_TEXT 1048576

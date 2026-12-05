@@ -16,6 +16,6 @@ error: unknown character `$`
   --> macro_rules.sf:12:18
    |
 12 |     let cost = 5 $ 3;
-   |                  ^ Sulfur doesn't use this character
+   |                  ^ Surf doesn't use this character
 
 error: could not compile `macro_rules.sf` due to 3 previous errors

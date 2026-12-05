@@ -2018,7 +2018,7 @@ impl CodeGen<'_> {
     }
 
     /// Call `name` with `args` (evaluated right to left). An int result is left in rax, a float in
-    /// xmm0. Each argument goes as the callee takes it: as a Sulfur function's parameter is typed,
+    /// xmm0. Each argument goes as the callee takes it: as a Surf function's parameter is typed,
     /// as a C math function's prototype says (an int becomes a double), else by its own type.
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
         // (taken before the arguments, whose calls are used)
@@ -2162,29 +2162,29 @@ impl CodeGen<'_> {
                 }
             }
         }
-        let sulfur = self.functions.contains_key(name);
+        let surf = self.functions.contains_key(name);
         if runtime::is_runtime(name) {
             self.runtime.insert(name.to_string());
-        } else if sulfur {
+        } else if surf {
             self.called.insert(name.to_string());
         }
-        let target = if sulfur {
+        let target = if surf {
             self.d.function_symbol(name)
         } else {
             self.d.extern_symbol(common::c_function(name, self.d.target))
         };
         // C functions may be variadic (printf): floats go in both registers on Windows
         if direct {
-            self.emit_register_call(&target, !sulfur);
+            self.emit_register_call(&target, !surf);
         } else {
-            self.emit_call(&target, &classes, !sulfur);
+            self.emit_call(&target, &classes, !surf);
         }
 
         // C functions returning int leave the upper half of rax undefined (`-O1`: unless the result
         // isn't used)
         // (and so do the functions made the second way: see `lir`)
         let result = self.types.returns(name).resolved();
-        if (!sulfur || self.lir.contains(name)) && !result.is_ptr() && !result.is_float() && !(unused && self.opt >= Opt::O1) {
+        if (!surf || self.lir.contains(name)) && !result.is_ptr() && !result.is_float() && !(unused && self.opt >= Opt::O1) {
             self.sign_extend();
         }
     }
