@@ -85,6 +85,13 @@ fn main() {
     for (int d = -1; d < 4; d += 2) {
         divided = divided * 5 + smallest div d + 77 % d;
     }
+    // a counter that wraps around past the last int and comes back as -1
+    int wrapped = 0;
+    for (int i = 1; i <= 2147483647; i += 2147483647) {
+        divided = divided * 5 + smallest div i;
+        wrapped += 1;
+        if (wrapped == 3) break;
+    }
     print(divided);
     // indexes made of counters that go below 0
     let signs = 0;

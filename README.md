@@ -1601,7 +1601,7 @@ on every target, assembler and linker, and compare what each prints with C.
 | `-O0` | nothing: each operation becomes the same few instructions every time and every variable lives in memory, the easiest assembly to follow |
 | `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers (on 64-bit Windows a function's frame keeps the 32 bytes each call needs, rather than every call making room for them), and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
 | `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; a struct a function returns is written straight into the variable it's for; an index held in a register addresses its element directly (`[rsi+rbx*4]`); a function that calls nothing keeps its variables in the registers its arguments arrive in and has no frame; and each other function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
-| `-O3` | on 64-bit targets, makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; and an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10). A function with floats in it is made as at `-O2`, and so is everything on 32-bit targets |
+| `-O3` | on 64-bit targets, makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10); and a place in the frame whose address a function was given is used directly once that function's code is where the call was. A function with floats in it is made as at `-O2`, and so is everything on 32-bit targets |
 
 A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
 `-O2` (9), on 64-bit Windows:
@@ -1666,9 +1666,9 @@ compilers on one program (64-bit Windows): its executable is 4,608 bytes at `-O3
 | gcc `-O0` | 4,160 |
 | Surf `-O2` | 3,899 |
 | Surf `-O2 --no-checks` | 3,157 |
-| Surf `-O3` (every index and divisor checked) | 2,621 |
+| Surf `-O3` (every index and divisor checked) | 2,566 |
 | gcc `-O2` | 2,208 |
-| Surf `-O3 --no-checks` (what C does) | 2,041 |
+| Surf `-O3 --no-checks` (what C does) | 1,955 |
 | gcc `-Os` | 1,648 |
 
 And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested

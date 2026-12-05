@@ -270,6 +270,18 @@ fn index_out_of_range_stops_the_program_with_its_location() {
         // an index that's the difference of two counters, or the product of two that go below 0
         ("difference", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for i in 0..3 {\n        for j in 0..3 {\n            total += a[i - j];\n        }\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:7:23"),
         ("negatives", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for i in 0..3 {\n        for j in 0..3 {\n            total += a[(i - 1) * (j - 1)];\n        }\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:7:23"),
+        // a `while` that counts with its body's last statement: one round too many, or the counter
+        // changed earlier in the body
+        ("while", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    let i = 0;\n    while i <= 3 {\n        total += a[i];\n        i += 1;\n    }\n    print(total);\n}\n", 3, 3, "prog.sf:7:19"),
+        ("while-body", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    let i = 0;\n    while i < 3 {\n        if i == 1 {\n            i = 6;\n        }\n        total += a[i];\n        i += 1;\n    }\n    print(total);\n}\n", 6, 3, "prog.sf:10:19"),
+        // a loop bounded on one side only: an index a little below its counter, and a counter that
+        // starts below 0
+        ("below", "int from[2] = {5, -2};\n\nfn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = from[0]; i > 0; i--) {\n        total += a[i - 3];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:8:19"),
+        ("start-below", "int from[2] = {5, -2};\n\nfn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int n = from[0];\n    for (int i = -1; i < n; i++) {\n        total += a[i];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:9:19"),
+        // an index two below a counter that's above 0
+        ("above", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = 3; i > 0; i--) {\n        total += a[i - 2];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:6:19"),
+        // a counter kept from 0 up by the condition, and going up by steps
+        ("both", "int from[2] = {5, -2};\n\nfn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int n = from[0];\n    for (int i = 0; i >= 0 && i < n; i += 2) {\n        total += a[i];\n    }\n    print(total);\n}\n", 4, 3, "prog.sf:9:19"),
     ];
     for (name, source, index, len, at) in cases {
         let dir = workspace(&format!("index-{name}"), source);

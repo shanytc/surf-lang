@@ -34,7 +34,26 @@ fn peek(label: int) {
     print("peek ", seen, " ", counter);
 }
 
+// (small: its code goes where it's called, and what it's given the address of is used there)
+fn pair(p: *int) -> int {
+    return p[0] * 10 + p[1];
+}
+
 fn main() {
+    // places in the frame through addresses: in the middle of an array, and a pointer set to
+    // one place and then to another
+    int row[6];
+    for (int i = 0; i < 6; i++) {
+        row[i] = steps[i % 4] + i;
+    }
+    print(pair(&row[0]), " ", pair(&row[2]), " ", pair(&row[4]));
+    int *spot = &row[1];
+    int at_first = *spot;
+    spot = &row[4];
+    int at_second = *spot;
+    *spot = at_first + at_second;
+    spot = &row[0];
+    print(at_first, " ", at_second, " ", row[4], " ", *spot);
     // stored, read by a call, stored again
     cell[1] = 7;
     peek(1);

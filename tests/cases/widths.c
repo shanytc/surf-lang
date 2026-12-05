@@ -35,6 +35,68 @@ int main(void) {
         total = total * 7 + p[k] + *(p + k) - *(p - k);
     }
     printf("%d\n", total);
+    // loops whose counters go below 0 while they move a pointer (a counter that can't is used
+    // as it is; one that can takes its sign along): up from below 0, down to below 0, by two
+    // steps at once, changed in the body, started from memory
+    int *mid = &data[4];
+    int swept = 0;
+    for (int i = -3; i < 3; i++) {
+        swept = (int)((unsigned)swept * 3u) + mid[i];
+    }
+    for (int i = 2; i > -4; i--) {
+        swept = (int)((unsigned)swept * 3u) + mid[i] - *(mid + i);
+    }
+    for (int i = 3; i > 0; i--) {
+        swept = (int)((unsigned)swept * 3u) + mid[i] + mid[i - 4];
+    }
+    int count = steps[1];
+    for (int i = steps[3]; i < count; i++) {
+        swept = (int)((unsigned)swept * 3u) + mid[i];
+    }
+    for (int i = 0; i < 2; i++, i -= 2) {
+        swept = (int)((unsigned)swept * 3u) + mid[i];
+        if (i < -3) break;
+    }
+    for (int i = 0; i < count; i += 2) {
+        swept = (int)((unsigned)swept * 3u) + mid[i - 3];
+    }
+    int below = steps[3] - 2;
+    for (int i = 2; i > below; i--) {
+        swept = (int)((unsigned)swept * 3u) + mid[i];
+    }
+    for (int i = 3; i > 0; i--) {
+        swept = (int)((unsigned)swept * 3u) + mid[i - 2];
+    }
+    for (int i = 0; i < 2; i -= 2, i++) {
+        swept = (int)((unsigned)swept * 3u) + mid[i];
+        if (i < -3) break;
+    }
+    int w = 0;
+    int resets = 0;
+    while (w < 4) {
+        if (w == 2 && resets == 0) {
+            w = -3;
+            resets = 1;
+        }
+        swept = (int)((unsigned)swept * 3u) + mid[w];
+        w += 1;
+    }
+    w = -4;
+    while (w < 3) {
+        swept = (int)((unsigned)swept * 3u) + mid[w];
+        w += 1;
+    }
+    w = 3;
+    while (w >= -4) {
+        swept = (int)((unsigned)swept * 3u) + mid[w];
+        w -= 1;
+    }
+    w = 3;
+    while (w > 0 && swept != 0) {
+        swept = (int)((unsigned)swept * 3u) + mid[w] + mid[w - 4] + mid[0 - w];
+        w -= 1;
+    }
+    printf("%d\n", swept);
     int *q = &data[7];
     int walked = 0;
     while (q != &data[0]) {

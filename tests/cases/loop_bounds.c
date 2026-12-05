@@ -51,6 +51,12 @@ int main(void) {
     for (int d = 1; d < 9; d += 3) divided = divided * 5 + 1000 / d + 1000 % d;
     for (int d = -7; d <= -1; d += 3) divided = (int)((unsigned)divided * 5u + (unsigned)quotient(1000, d) + (unsigned)quotient(smallest, d) + (unsigned)remainder_of(smallest, d));
     for (int d = -1; d < 4; d += 2) divided = (int)((unsigned)divided * 5u + (unsigned)quotient(smallest, d) + (unsigned)remainder_of(77, d));
+    int wrapped = 0;
+    for (int i = 1; i <= 2147483647; i += 2147483647) {
+        divided = (int)((unsigned)divided * 5u + (unsigned)quotient(smallest, i));
+        wrapped += 1;
+        if (wrapped == 3) break;
+    }
     printf("%d\n", divided);
     int signs = 0;
     for (int i = 0; i < 4; i++)

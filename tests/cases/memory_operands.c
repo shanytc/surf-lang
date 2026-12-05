@@ -22,7 +22,19 @@ static void peek(int label) {
     printf("peek %d %d\n", seen, counter);
 }
 
+static int pair(int *p) { return p[0] * 10 + p[1]; }
+
 int main(void) {
+    int row[6];
+    for (int i = 0; i < 6; i++) row[i] = steps[i % 4] + i;
+    printf("%d %d %d\n", pair(&row[0]), pair(&row[2]), pair(&row[4]));
+    int *spot = &row[1];
+    int at_first = *spot;
+    spot = &row[4];
+    int at_second = *spot;
+    *spot = at_first + at_second;
+    spot = &row[0];
+    printf("%d %d %d %d\n", at_first, at_second, row[4], *spot);
     cell[1] = 7;
     peek(1);
     cell[1] = 9;
