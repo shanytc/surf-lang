@@ -936,12 +936,59 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
         s.push_str(&format!("{global} dd 0\n"));
     }
     for (i, operands) in literals.iter().enumerate() {
-        if operands.is_empty() {
-            s.push_str(&format!("lit{i} db 0\n"));
-        } else {
-            s.push_str(&format!("lit{i} db {operands},0\n"));
+        let all = if operands.is_empty() { "0".to_string() } else { format!("{operands},0") };
+        for (n, line) in db_lines(&all).iter().enumerate() {
+            let label = if n == 0 { format!("lit{i}") } else { "   ".to_string() };
+            s.push_str(&format!("{label} db {line}\n"));
         }
     }
     s
 }
 
+/// The operands of a `db` (`"text",10,0`) as lines short enough for every assembler (MASM takes
+/// lines of a few hundred characters at most): text in pieces of up to 64 characters, and at
+/// most about 100 characters a line.
+pub fn db_lines(operands: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut rest = operands.trim_start();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('"') {
+            // (text holds no `"`: `encode_string` writes it as a number)
+            let end = after.find('"').unwrap_or(after.len());
+            let text: Vec<char> = after[..end].chars().collect();
+            for piece in text.chunks(64) {
+                items.push(format!("\"{}\"", piece.iter().collect::<String>()));
+            }
+            rest = after.get(end + 1..).unwrap_or_default();
+        } else {
+            let end = rest.find(',').unwrap_or(rest.len());
+            items.push(rest[..end].trim().to_string());
+            rest = &rest[end..];
+        }
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for item in items {
+        match lines.last_mut() {
+            Some(line) if line.len() + item.len() < 100 => {
+                line.push(',');
+                line.push_str(&item);
+            }
+            _ => lines.push(item),
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_literals_are_split_into_short_lines() {
+        let text = "x".repeat(150);
+        let lines = super::db_lines(&format!("\"{text}\",10,\"ab\",0"));
+        assert!(lines.iter().all(|l| l.len() <= 100), "{lines:?}");
+        let joined: String = lines.join(",");
+        assert_eq!(joined, format!("\"{}\",\"{}\",\"{}\",10,\"ab\",0", "x".repeat(64), "x".repeat(64), "x".repeat(22)));
+        assert_eq!(super::db_lines("3, 0, 0, 0, \"a.sf:1:2\""), vec!["3,0,0,0,\"a.sf:1:2\"".to_string()]);
+    }
+}

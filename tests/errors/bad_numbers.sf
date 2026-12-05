@@ -1,6 +1,8 @@
 fn main() {
     let big = 3000000000;
-    let hex = 0x1F;
+    let hex = 0x1G;
+    let bits = 0b102;
+    let wide = 0x100000000;
     let version = 1.2.3;
     let width = 12px;
 }

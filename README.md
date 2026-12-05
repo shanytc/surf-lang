@@ -47,6 +47,7 @@ What works today:
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
 - [Snake](#snake-a-game-in-surf), a game in Surf you can play
+- [Programs written twice](#programs-written-twice-surf-and-gcc-compared), in C and in Surf the way the C is written, to compare what gcc and Sulfur make of them: a falling-blocks game, Mines, text tools and number work
 - [Optimizing](#optimizing), on by default, as C compilers do with `-O`: constants worked out while compiling, code that never runs left out, the most used variables in registers; and `-O3` makes 64-bit code the way optimizing C compilers do, smaller than gcc's `-O2` on the same program
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
 - Functions, recursion and stack-allocated locals
@@ -260,16 +261,17 @@ price: 8
 ```
 
 ### Bit operators
-`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Sulfur asks for parentheses there.
+`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Sulfur asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`); one with all 32 bits set is the int those bits make, as in C (`0xFFFFFFFF` is -1).
 ```c
 fn main() {
-    let flags = 5;
+    let flags = 0b101;
     print("{} {} {}\n", flags & 4, flags | 2, flags ^ 1);
     print("{} {}\n", 1 << 4, -32 >> 2);
     print("{} {}\n", ~flags, !flags);
     if (flags & 4) != 0 {
         print("bit 2 is set\n");
     }
+    print("{} {} {}\n", 0xFF, 0x1E90FF >> 16, 0o17);
 }
 ```
 
@@ -278,6 +280,7 @@ fn main() {
 16 -8
 -6 0
 bit 2 is set
+255 30 15
 ```
 
 ### Loops
@@ -1591,6 +1594,48 @@ exactly the same in both, on every target, assembler and linker, optimized or no
 structs, functions and pointers), so that what Surf and a C compiler make of the same program can
 be compared; its demo is checked against `snake.c`'s too.
 
+## Programs written twice: Surf and gcc compared
+Four more programs are written in C and then in Surf the way the C is written (the same text but
+for what Surf spells differently: `u8` for `char`, `div` for an int's `/`, no headers), so what gcc
+and Sulfur make of one program can be compared: its size, its speed, and what it prints.
+
+| Program | What it is | |
+|---|---|---|
+| [Blocks](examples/blocks) | a falling-blocks game; its demo plays 500 pieces by itself, rating every place a piece can land | `sulfur-lang examples/blocks/blocks.sf -r` |
+| [Mines](examples/mines) | find the 40 mines in a 16 x 16 field (type `4 7` to show a square, `f 4 7` to flag it); its demo plays 40 games by rules and guesses | `sulfur-lang examples/mines/mines.sf -r` |
+| [Words](examples/words) | text tools on its input: counts as `wc` does, the words used most (a hash table), the lines sorted (quicksort), the lines with a word (as `grep` does), each line's words turned around | `sulfur-lang examples/words/words.sf` then `words < file.txt` |
+| [Crunch](examples/crunch) | number work: a Mandelbrot set drawn in text with whole numbers, the primes below two million, ten queens, Collatz chains, a product of matrices | `sulfur-lang examples/crunch/crunch.sf -r` |
+
+`-D DEMO` builds each one's demo, which runs by itself and prints the same every time; the tests
+check that the Surf version's prints exactly what the C version's does, on every target,
+assembler, linker and level ([`tests/demos.rs`](tests/demos.rs)). The tables below come from
+[`scripts/compare.py`](scripts/compare.py), which builds every program with both compilers and
+measures it; run `python3 scripts/compare.py --readme` to measure on your own machine. The code's
+bytes are those of the program's own instructions in its object file, without the C library or the
+start-up code every executable carries; Surf's include the few functions of its runtime the
+program uses.
+
+<!-- compare:start -->
+Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
+
+| Program | gcc `-O0` | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|---:|
+| Snake | 4,304 | 2,416 | 1,760 | 3,774 | 2,458 | 1,864 |
+| Blocks | 4,064 | 1,952 | 1,520 | 3,311 | 2,261 | 1,848 |
+| Mines | 3,344 | 1,584 | 1,296 | 3,188 | 2,159 | 1,579 |
+| Words | 5,344 | 3,552 | 2,272 | 5,844 | 3,401 | 2,594 |
+| Crunch | 2,256 | 1,408 | 1,024 | 2,408 | 1,307 | 1,307 |
+
+Run time of each demo, many times over (milliseconds, the best of three):
+
+| Program | gcc `-O0` | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|
+| Blocks | 1,018 | 245 | 738 | 592 | 549 |
+| Mines | 517 | 200 | 331 | 216 | 237 |
+| Words | 459 | 190 | 352 | 240 | 237 |
+| Crunch | 318 | 139 | 349 | 263 | 265 |
+<!-- compare:end -->
+
 ## Optimizing
 Like a C compiler, Sulfur optimizes unless told not to, and every level gives the same results:
 the tests build every program at `-O0`, at the default `-O2` and, for 64-bit targets, at `-O3`,
@@ -1659,17 +1704,8 @@ Snake's executables at each level (bytes):
 [`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
 compilers on one program (64-bit Windows): its executable is 4,608 bytes at `-O3` (3,584 with
 `--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
-(MinGW), most of it C's start-up code. The game's code alone:
-
-| | bytes |
-|---|---|
-| gcc `-O0` | 4,160 |
-| Surf `-O2` | 3,899 |
-| Surf `-O2 --no-checks` | 3,157 |
-| Surf `-O3` (every index and divisor checked) | 2,566 |
-| gcc `-O2` | 2,208 |
-| Surf `-O3 --no-checks` (what C does) | 1,955 |
-| gcc `-Os` | 1,648 |
+(MinGW), most of it C's start-up code. The code alone, for it and four more programs, is compared
+in [Programs written twice](#programs-written-twice-surf-and-gcc-compared).
 
 And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested
 loops) takes 1.08 s at `-O0`, 0.47 s at `-O2` and 0.40 s at `-O3` on 64-bit Windows; gcc's takes

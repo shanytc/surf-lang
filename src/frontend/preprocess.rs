@@ -1302,7 +1302,7 @@ impl Eval<'_> {
         let Some(token) = self.peek().cloned() else { return Err("a value".to_string()) };
         self.pos += 1;
         match token {
-            Token::NumberLiteral(text) => Ok(text.replace('_', "").parse::<i64>().or_else(|_| text.parse::<f64>().map(|f| f as i64)).unwrap_or(0)),
+            Token::NumberLiteral(text) => Ok(super::lexer::whole_number(&text).map(|n| n as i64).or_else(|| text.parse::<f64>().ok().map(|f| f as i64)).unwrap_or(0)),
             Token::CharLiteral(c) => Ok(c as i64),
             Token::ByteLiteral(b) => Ok(i64::from(b)),
             Token::Identifier(w) if w == "true" || w == "True" => Ok(1),

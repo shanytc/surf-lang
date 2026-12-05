@@ -1,0 +1,21 @@
+// Whole numbers in other bases, as C, Rust, Python and JavaScript write them: hexadecimal (0x),
+// binary (0b) and octal (0o). One with all 32 bits is the int those bits make (C's 0xFFFFFFFF is
+// -1); in a constant, an #if and a shift too.
+#define MASK 0xFF
+#if 0x10 > 15
+#define BIG 1
+#endif
+
+const int FLAGS[4] = {0x1, 0b10, 0o4, 0x8};
+
+fn main() {
+    let colour = 0x1E90FF;
+    print(colour >> 16, " ", (colour >> 8) & MASK, " ", colour & 0xff);
+    print(0b1011, " ", 0B11, " ", 0o17, " ", 0O777, " ", 0XAbC);
+    print(0xFFFFFFFF, " ", 0x80000000, " ", 0x7FFFFFFF, " ", -0x10);
+    let all = 0;
+    for i in 0..4 {
+        all |= FLAGS[i];
+    }
+    print(all, " ", BIG, " ", 1 << 0x4, " ", 0x10 * 0b10 + 0o10);
+}

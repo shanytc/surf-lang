@@ -3704,15 +3704,18 @@ impl Parser {
     }
 
     /// A number literal. Ints are 32-bit (`2147483648` is allowed so `-2147483648` can be written).
+    /// One in another base is the 32 bits it writes, as C takes `0xFFFFFFFF` for an `int`: -1.
     fn number(&mut self, text: &str, span: Span) -> PResult<Literal> {
-        if text.contains(['.', 'e', 'E']) {
+        let other_base = super::lexer::other_base(text);
+        if !other_base && text.contains(['.', 'e', 'E']) {
             return Ok(Literal::Float(text.parse().unwrap_or(0.0)));
         }
-        match text.parse::<u64>() {
-            Ok(n) if n <= 2_147_483_648 => Ok(Literal::Int(n as i64)),
+        match super::lexer::whole_number(text) {
+            Some(n) if other_base && n <= u64::from(u32::MAX) => Ok(Literal::Int(i64::from(n as u32 as i32))),
+            Some(n) if !other_base && n <= 2_147_483_648 => Ok(Literal::Int(n as i64)),
             _ => Err(Diagnostic::error(format!("the number `{text}` is too big for an `int`"))
                 .label(span, "doesn't fit in 32 bits")
-                .note("an `int` holds -2147483648 to 2147483647")),
+                .note(if other_base { "an `int` holds 32 bits: up to 0xFFFFFFFF" } else { "an `int` holds -2147483648 to 2147483647" })),
         }
     }
 }

@@ -96,7 +96,7 @@ error: could not compile `count.sf` due to 4 previous errors
 | Numbers | ints too big for 32 bits; `0x1F`, `1.2.3`, `12px` |
 | Text | characters Sulfur doesn't use (`@`, `$`, ...); a string without its closing `"`; a comment block (`/*` or `"""`) that's never closed; character literals that are empty (`''`), hold more than one character (`'ab'`) or aren't closed; unknown escapes (`'\q'`), `\x` above `7F` and `\u{...}` that isn't a character; `b'é'` (a byte literal holds ASCII) |
 | Constants | `let x = 10 div 0;`, `let y = 1.0 / 0.0;` (division by zero while the program runs stops it with `error: division by zero at prog.sf:12:9` and exit code 1) |
-| Not supported yet | hexadecimal numbers; Python's `round(x, digits)`; types from other languages Sulfur doesn't have (`bool`, `i64`, `long`, `u32`, `f16`, `wchar_t`, ...), each with what to use instead |
+| Not supported yet | Python's `round(x, digits)`; types from other languages Sulfur doesn't have (`bool`, `i64`, `long`, `u32`, `f16`, `wchar_t`, ...), each with what to use instead |
 | Programs | no `fn main` when building a program (`--emit asm` and `--emit obj` don't need one) |
 
 A missing `}` is reported at the `{` that's left open. If a `}` earlier in the function is

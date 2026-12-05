@@ -419,10 +419,22 @@ impl Lexer {
     }
 
     /// A number: digits with at most one `.` and maybe an exponent (`42`, `3.14`, `1e9`,
-    /// `2.5e-3`). Letters right after it (`12px`, `0x1F`) or a second `.` are an error.
+    /// `2.5e-3`), or a whole number in hexadecimal, binary or octal (`0x1F`, `0b1010`, `0o17`, as
+    /// C, Rust, Python and JavaScript write them). Letters right after it (`12px`) or a second `.`
+    /// are an error.
     fn number(&mut self, start: usize) -> Token {
         while self.peek().is_ascii_digit() {
             self.next_char();
+        }
+        if self.pos == start + 1
+            && self.input[start] == '0'
+            && let Some(radix) = radix(self.peek())
+            && self.peek_next().is_digit(radix)
+        {
+            self.next_char();
+            while self.peek().is_digit(radix) {
+                self.next_char();
+            }
         }
         // a `.` and a letter is a method call (`2.0.sqrt()`), not part of the number
         let method = |c: char| c.is_alphabetic() || c == '_';
@@ -454,8 +466,8 @@ impl Lexer {
         }
         let all: String = self.input[start..self.pos].iter().collect();
         let error = Diagnostic::error(format!("invalid number `{all}`")).label(Span::new(start, self.pos), "not a number");
-        let error = if all.starts_with("0x") || all.starts_with("0X") || all.starts_with("0b") {
-            error.help("hexadecimal and binary numbers aren't supported yet; write it in decimal")
+        let error = if text.len() > 2 && radix(text.chars().nth(1).unwrap_or_default()).is_some() {
+            error.help(format!("`{}` holds only the digits of base {}", &text[..2], radix(text.chars().nth(1).unwrap_or_default()).unwrap_or(10)))
         } else if all[text.len()..].starts_with('.') {
             error.help("a number can have only one `.`")
         } else {
@@ -463,4 +475,31 @@ impl Lexer {
         };
         self.invalid(error)
     }
+}
+
+/// The base a number written `0<letter>...` is in: `x` hexadecimal, `b` binary, `o` octal.
+fn radix(letter: char) -> Option<u32> {
+    match letter {
+        'x' | 'X' => Some(16),
+        'b' | 'B' => Some(2),
+        'o' | 'O' => Some(8),
+        _ => None,
+    }
+}
+
+/// The value of a whole number as the lexer reads it: decimal digits, or `0x`, `0b` or `0o` and
+/// the digits of that base. `None` if it isn't one, or is too big for 64 bits.
+pub fn whole_number(text: &str) -> Option<u64> {
+    let mut chars = text.chars();
+    if let (Some('0'), Some(letter)) = (chars.next(), chars.next())
+        && let Some(radix) = radix(letter)
+    {
+        return u64::from_str_radix(&text[2..], radix).ok();
+    }
+    text.parse().ok()
+}
+
+/// Whether a number's text is written in another base than 10 (`0x1F`).
+pub fn other_base(text: &str) -> bool {
+    text.len() > 2 && text.starts_with('0') && radix(text.chars().nth(1).unwrap_or_default()).is_some()
 }
