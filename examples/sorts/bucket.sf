@@ -1,0 +1,44 @@
+# Bucket sort (Python's classes): deal the values into buckets by size (the smallest eighth of
+# the range in the first, and so on), then sort each bucket by insertion: short work, since no
+# value is far from its place.
+#include "config.sf"
+from show import put
+from insertion import insertion_sort
+
+class Buckets:
+    def __init__(self, a: *int, n: int):
+        self.a = a
+        self.n = n
+        self.spare = malloc(n * sizeof(int))
+        self.starts = [0; BUCKETS + 1]
+
+    def __del__(self):
+        free(self.spare)
+
+    # the bucket a value belongs in
+    def of(self, value: int) -> int:
+        return value * BUCKETS div RANGE
+
+    # the values in bucket order: where each bucket starts, then each value to its bucket
+    def deal(self):
+        let next = [0; BUCKETS]
+        for i in range(self.n):
+            self.starts[self.of(self.a[i]) + 1] += 1
+        for b in range(BUCKETS):
+            self.starts[b + 1] += self.starts[b]
+            next[b] = self.starts[b]
+        for i in range(self.n):
+            let b = self.of(self.a[i])
+            self.spare[next[b]] = self.a[i]
+            next[b] += 1
+        for i in range(self.n):
+            put(self.a, i, self.spare[i])
+
+    def sort_each(self):
+        for b in range(BUCKETS):
+            insertion_sort(self.a + self.starts[b], self.starts[b + 1] - self.starts[b])
+
+def bucket_sort(a: *int, n: int):
+    let buckets = Buckets(a, n)
+    buckets.deal()
+    buckets.sort_each()

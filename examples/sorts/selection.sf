@@ -1,0 +1,17 @@
+// Selection sort (Rust's style): the smallest value left goes to the front of what's left. It
+// looks at everything every time, but moves almost nothing.
+use show::swap;
+
+pub fn selection_sort(a: *int, n: int) {
+    for i in 0..n - 1 {
+        let mut least = i;
+        for j in i + 1..n {
+            if a[j] < a[least] {
+                least = j;
+            }
+        }
+        if least != i {
+            swap(a, i, least);
+        }
+    }
+}

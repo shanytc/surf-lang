@@ -1,0 +1,37 @@
+// Intro sort, a sort made of three others, in a mix of their files' styles: quick sort that hands
+// a short part to insertion sort, and a part it has split `depth` times without finishing to
+// heap sort, which is never slow.
+#include "config.sf"
+use quick::partition;
+from insertion import insertion_sort
+mod heap;
+
+fn intro_part(a: *int, lo: int, hi: int, depth: int) {
+    for hi - lo >= SMALL {                          // Go
+        if depth == 0 {
+            heap_sort(a + lo, hi - lo + 1);
+            return;
+        }
+        depth--;                                    // C
+        let at = partition(a, lo, hi);              // Rust
+        if (at - lo < hi - at) {
+            intro_part(a, lo, at - 1, depth);
+            lo = at + 1;
+        } else {
+            intro_part(a, at + 1, hi, depth);
+            hi = at - 1;
+        }
+    }
+    if lo < hi {
+        insertion_sort(a + lo, hi - lo + 1);
+    }
+}
+
+def intro_sort(a: *int, n: int):                    # Python
+    # how many times n halves before it's 1
+    let depth = 0
+    let m = n
+    while m > 1:
+        m = m div 2
+        depth += 1
+    intro_part(a, 0, n - 1, depth)

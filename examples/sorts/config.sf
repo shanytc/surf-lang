@@ -1,0 +1,20 @@
+// What every file of Sorts shares: how many numbers are sorted and how large they are (the demo
+// sorts many; the picture shows 48 bars up to 16 rows tall).
+#pragma once
+#ifdef DEMO
+#define COUNT 2000
+#define RANGE 1000
+#else
+#define COUNT 48
+#define RANGE 17
+#endif
+#define ROWS 16
+#define BUCKETS 8
+#define DIGIT_BITS 4
+#define DIGITS 16
+#define SMALL 8
+#define SORTS 12
+#define PAUSE_MS 700
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif

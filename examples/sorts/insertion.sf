@@ -1,0 +1,16 @@
+/* Insertion sort (C's style): each value in turn goes back to its place among those before it,
+ * which are sorted already; the larger ones move up one to make room. */
+#pragma once
+#include "show.sf"
+
+void insertion_sort(int *a, int n) {
+    for (int i = 1; i < n; i++) {
+        int value = a[i];
+        int j = i;
+        while (j > 0 && a[j - 1] > value) {
+            put(a, j, a[j - 1]);
+            j--;
+        }
+        if (j != i) put(a, j, value);
+    }
+}

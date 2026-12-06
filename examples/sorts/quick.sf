@@ -1,0 +1,45 @@
+// Quick sort (Go's style: `var`, and `for` with a condition alone): split the values around one
+// of them, the smaller ones before it and the rest after, then sort each side the same way.
+import show
+
+// a[lo..=hi] split around one of its values; where that value is now
+fn partition(a: *int, lo: int, hi: int) -> int {
+    var mid = lo + (hi - lo) div 2;
+    if mid != hi {
+        swap(a, mid, hi);
+    }
+    var pivot = a[hi];
+    var store = lo;
+    var i = lo;
+    for i < hi {
+        if a[i] < pivot {
+            if i != store {
+                swap(a, i, store);
+            }
+            store++;
+        }
+        i++;
+    }
+    if store != hi {
+        swap(a, store, hi);
+    }
+    return store;
+}
+
+fn quick_part(a: *int, lo: int, hi: int) {
+    for lo < hi {
+        var at = partition(a, lo, hi);
+        // the shorter side by a call, the longer one here
+        if at - lo < hi - at {
+            quick_part(a, lo, at - 1);
+            lo = at + 1;
+        } else {
+            quick_part(a, at + 1, hi);
+            hi = at - 1;
+        }
+    }
+}
+
+fn quick_sort(a: *int, n: int) {
+    quick_part(a, 0, n - 1);
+}

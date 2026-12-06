@@ -4,13 +4,15 @@ Surf as the C is written (examples/<name>/<name>.c and .sf, and Snake's snake.c 
 
 For each program and level it measures the size of the code (the bytes of every section of
 instructions in the program's object file: the program's own code, without the C library's or the
-start-up code that every executable carries) and the time its demo takes (run ROUNDS times over),
-then prints two Markdown tables. With --readme it writes them into README.md, between the
+start-up code that every executable carries), the size of the executable file, and the time its
+demo takes (run ROUNDS times over); and for Sorts, the time of each of its twelve sorts by itself.
+It prints them as Markdown tables. With --readme it writes them into README.md, between the
 `<!-- compare:start -->` and `<!-- compare:end -->` lines.
 
     python3 scripts/compare.py              # print the tables
     python3 scripts/compare.py --readme     # and put them in README.md
     python3 scripts/compare.py --sizes      # sizes only (quick)
+    python3 scripts/compare.py --only Sorts # one program
 
 It needs gcc (or the compiler in $CC) and Surf's assembler for this machine (NASM); it builds
 surf with `cargo build --release` first, unless --surf names one. Only the standard
@@ -36,6 +38,13 @@ PROGRAMS = [
     ("Mines", "examples/mines/mines.c", "examples/mines/mines.sf", 200, True),
     ("Words", "examples/words/words.c", "examples/words/words.sf", 15000, True),
     ("Crunch", "examples/crunch/crunch.c", "examples/crunch/crunch.sf", 8, False),
+    ("Sorts", "examples/sorts/sorts.c", "examples/sorts/sorts.sf", 30, True),
+]
+# Sorts' twelve sorts, each timed by itself (-D ONLY=its number): how many times it sorts the
+# demo's 2,000 numbers, so that each takes long enough to measure
+SORTS = [
+    ("bubble", 40), ("insertion", 60), ("selection", 60), ("quick", 1500), ("merge", 1500), ("heap", 1500),
+    ("counting", 6000), ("radix", 4000), ("bucket", 400), ("shell", 1500), ("comb", 2000), ("intro", 1500),
 ]
 GCC_LEVELS = ["-O0", "-O2", "-Os"]
 SURF_LEVELS = [["-O2"], ["-O3"], ["-O3", "--no-checks"]]
@@ -121,9 +130,11 @@ def macho_code(data):
 
 # ---------------------------------------------------------------- building and timing
 def best_time(exe, cwd):
-    """The shortest of three runs, in milliseconds."""
+    """The shortest of five runs, in milliseconds (after one that isn't timed: a new program's
+    first run can be held up, by a virus scanner for one)."""
+    subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, cwd=cwd, check=True)
     times = []
-    for _ in range(3):
+    for _ in range(5):
         start = time.perf_counter()
         subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, cwd=cwd, check=True)
         times.append(time.perf_counter() - start)
@@ -135,20 +146,27 @@ def main():
     parser.add_argument("--readme", action="store_true", help="write the tables into README.md")
     parser.add_argument("--sizes", action="store_true", help="measure sizes only")
     parser.add_argument("--surf", help="the surf executable to use")
+    parser.add_argument("--only", metavar="NAME", help="measure this program only (as named in the tables)")
     args = parser.parse_args()
+    programs = [p for p in PROGRAMS if not args.only or p[0].lower() == args.only.lower()]
+    if not programs:
+        sys.exit(f"no program is called `{args.only}`: there are {', '.join(p[0] for p in PROGRAMS)}")
+    if args.only and args.readme:
+        sys.exit("--readme writes every program's numbers: leave out --only")
     cc = os.environ.get("CC", "gcc")
     exe = ".exe" if os.name == "nt" else ""
-    surf = args.surf
+    # (programs are built from their own folders: a path given from here still has to work there)
+    surf = str(Path(args.surf).resolve()) if args.surf else None
     if not surf:
         run(["cargo", "build", "--release", "--quiet"], cwd=ROOT)
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         surf = str(target / "release" / f"surf{exe}")
     gcc_version = run([cc, "--version"]).stdout.splitlines()[0]
 
-    sizes, times = [], []
+    sizes, files, times, sorts = [], [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        for name, c, sf, rounds, demo in PROGRAMS:
+        for name, c, sf, rounds, demo in programs:
             c, sf = ROOT / c, ROOT / sf
             row = [name]
             for level in GCC_LEVELS:
@@ -161,6 +179,17 @@ def main():
                 run([surf, *level, "-b", "nasm", "--emit", "obj", "-o", str(obj), sf.name], cwd=sf.parent)
                 row.append(code_bytes(obj))
             sizes.append(row)
+            # the executable files (gcc's without its symbols, as Surf's are)
+            row = [name]
+            for level in GCC_LEVELS[1:]:
+                out = tmp / f"{name}-file-gcc{level}{exe}"
+                run([cc, level, "-s", "-w", str(c), "-o", str(out), "-lm"])
+                row.append(out.stat().st_size)
+            for level in SURF_LEVELS:
+                out = tmp / f"{name}-file-surf{''.join(level)}{exe}"
+                run([surf, *level, "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
+                row.append(out.stat().st_size)
+            files.append(row)
             if args.sizes or rounds is None:
                 continue
             defines = ["DEMO"] if demo else []
@@ -175,6 +204,22 @@ def main():
                 run([surf, *level, *flags, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
                 row.append(best_time(out, tmp))
             times.append(row)
+            if name != "Sorts":
+                continue
+            # each sort by itself, and the moves it makes (which the demo prints)
+            for number, (sort, rounds) in enumerate(SORTS):
+                defines = ["DEMO", f"ROUNDS={rounds}", f"ONLY={number}"]
+                row = [sort]
+                out = tmp / f"sort-{sort}-gcc{exe}"
+                run([cc, "-O2", "-w", *[f"-D{d}" for d in defines], str(c), "-o", str(out)])
+                printed = run([str(out)]).stdout
+                moves = next(int(line.split()[1]) for line in printed.splitlines() if line.split()[:1] == [sort])
+                row += [moves, rounds, best_time(out, tmp)]
+                for level in SURF_LEVELS:
+                    out = tmp / f"sort-{sort}-surf{''.join(level)}{exe}"
+                    run([surf, *level, *[x for d in defines for x in ("-D", d)], "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
+                    row.append(best_time(out, tmp))
+                sorts.append(row)
 
     machine = f"{platform.system()} {platform.machine()}, {gcc_version}"
     lines = [
@@ -184,15 +229,34 @@ def main():
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in sizes]
+    lines += [
+        "",
+        "Bytes of each executable file (gcc's without its symbols, `-s`):",
+        "",
+        "| Program | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in files]
     if times:
         lines += [
             "",
-            "Run time of each demo, many times over (milliseconds, the best of three):",
+            "Run time of each demo, many times over (milliseconds, the best of five):",
             "",
             "| Program | gcc `-O0` | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
             "|---|---:|---:|---:|---:|---:|",
         ]
         lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in times]
+    if sorts:
+        lines += [
+            "",
+            "Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time",
+            "of sorting them that many times (milliseconds, the best of five; starting the program is some",
+            "of each):",
+            "",
+            "| Sort | Moves | Times sorted | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+        lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in sorts]
     table = "\n".join(lines)
     print(table)
     if args.readme:

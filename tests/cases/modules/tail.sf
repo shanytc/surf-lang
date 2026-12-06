@@ -1,0 +1,8 @@
+# imported last, by `from tail import doubled` (Python). It ends in an indented block, and the
+# program goes on in main.sf, a file read before this one: the block ends with the file.
+# (config.sf was read by `#include` already, so this import doesn't read it again)
+import config
+
+def doubled(n: int) -> int:
+    let twice = n * 2
+    return twice

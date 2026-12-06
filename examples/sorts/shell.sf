@@ -1,0 +1,42 @@
+// Shell sort (Java's style): insertion sort over values `gap` apart, for smaller and smaller
+// gaps, so a value far from its place gets near it in a few long steps; the last pass, with a
+// gap of 1, is insertion sort on values that are nearly sorted.
+#include "show.sf"
+
+class Shell {
+    private int *a;
+    private int n;
+
+    public Shell(int *a, int n) {
+        this.a = a;
+        this.n = n;
+    }
+
+    // the gaps are 1, 4, 13, 40, ...: the largest one to start with
+    private int first_gap() {
+        int gap = 1;
+        while (gap < n div 3) gap = gap * 3 + 1;
+        return gap;
+    }
+
+    private void sweep(int gap) {
+        for (int i = gap; i < n; i++) {
+            int value = a[i];
+            int j = i;
+            while (j >= gap && a[j - gap] > value) {
+                put(a, j, a[j - gap]);
+                j -= gap;
+            }
+            if (j != i) put(a, j, value);
+        }
+    }
+
+    public void sort() {
+        for (int gap = first_gap(); gap > 0; gap = gap div 3) sweep(gap);
+    }
+}
+
+void shell_sort(int *a, int n) {
+    Shell shell = new Shell(a, n);
+    shell.sort();
+}

@@ -1,0 +1,22 @@
+// Counting sort (TypeScript's style): no value is compared with another. Count how many there
+// are of each, then write that many of each, smallest first. It needs to know how large the
+// values can be (below RANGE).
+#include "config.sf"
+import { put } from "./show";
+
+export function counting_sort(a: *int, n: int): void {
+    let counts: [int; RANGE];
+    for (let value = 0; value < RANGE; value++) {
+        counts[value] = 0;
+    }
+    for (let i = 0; i < n; i++) {
+        counts[a[i]] += 1;
+    }
+    let at = 0;
+    for (let value = 0; value < RANGE; value++) {
+        for (let k = 0; k < counts[value]; k++) {
+            put(a, at, value);
+            at++;
+        }
+    }
+}

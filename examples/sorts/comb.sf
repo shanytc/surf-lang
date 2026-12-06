@@ -1,0 +1,23 @@
+// Comb sort (Rust's style, with a `macro_rules!`): bubble sort over values `gap` apart, the gap
+// shrinking to 1, so small values near the end get to the front quickly.
+use show::swap;
+
+// the next gap: 10/13 of this one, and at least 1
+macro_rules! shrink {
+    ($gap:expr) => { max($gap * 10 div 13, 1) };
+}
+
+pub fn comb_sort(a: *int, n: int) {
+    let mut gap = n;
+    let mut swapped = true;
+    while gap > 1 || swapped {
+        gap = shrink!(gap);
+        swapped = false;
+        for i in 0..n - gap {
+            if a[i] > a[i + gap] {
+                swap(a, i, i + gap);
+                swapped = true;
+            }
+        }
+    }
+}

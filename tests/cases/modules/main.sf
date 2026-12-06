@@ -9,6 +9,9 @@ from text.style import banner
 mod counters;
 use counters::Counter;
 import { RED, GREEN } from "./colors";
+from tail import doubled
+
+let LIMIT = 7;
 
 fn main() {
     banner("modules", COLS);
@@ -21,4 +24,5 @@ fn main() {
     print(RED, " ", GREEN, " ", mix(RED, GREEN), " ", colors.mix(3, 4));
     let g = geometry.Rect(2, 2);
     print(g.area(), " ", per_row());
+    print(doubled(LIMIT), " ", tail.doubled(1));
 }

@@ -551,6 +551,12 @@ impl Parser {
 
     /// Whether a line break comes right before the current token.
     fn on_new_line(&self) -> bool {
+        // a token of another file is on another line (a file is read where it's first used, so
+        // the token before one of the file using it can be further on in the text)
+        let sources = &self.lexer.sources;
+        if self.prev_end > 0 && sources.file_at(self.prev_end - 1) != sources.file_at(self.cur_span.start) {
+            return true;
+        }
         self.lexer.input.get(self.prev_end..self.cur_span.start).is_some_and(|gap| gap.contains(&'\n'))
     }
 

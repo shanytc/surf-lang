@@ -1,0 +1,13 @@
+# Bubble sort (Python's style): neighbours the wrong way round change places, pass after pass,
+# until a pass changes nothing. Each pass leaves the largest value left at the end.
+from show import swap
+
+def bubble_sort(a: *int, n: int):
+    for end in range(n - 1, 0, -1):
+        let swapped = False
+        for i in range(end):
+            if a[i] > a[i + 1]:
+                swap(a, i, i + 1)
+                swapped = True
+        if not swapped:
+            break

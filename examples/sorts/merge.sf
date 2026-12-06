@@ -1,0 +1,39 @@
+/* Merge sort (C's pointers): sort each half, then merge the two, taking the smaller of their
+ * first values each time. The merged values go to spare memory, then back. */
+#include "show.sf"
+
+/* a[lo..hi) sorted */
+static void merge_part(int *a, int *spare, int lo, int hi) {
+    if (hi - lo < 2) return;
+    int mid = lo + (hi - lo) div 2;
+    merge_part(a, spare, lo, mid);
+    merge_part(a, spare, mid, hi);
+    int *left = a + lo, *right = a + mid, *out = spare + lo;
+    while (left < a + mid && right < a + hi) {
+        if (*right < *left) {
+            *out = *right;
+            right++;
+        } else {
+            *out = *left;
+            left++;
+        }
+        out++;
+    }
+    while (left < a + mid) {
+        *out = *left;
+        left++;
+        out++;
+    }
+    while (right < a + hi) {
+        *out = *right;
+        right++;
+        out++;
+    }
+    for (int k = lo; k < hi; k++) put(a, k, spare[k]);
+}
+
+void merge_sort(int *a, int n) {
+    int *spare = malloc(n * sizeof(int));
+    merge_part(a, spare, 0, n);
+    free(spare);
+}

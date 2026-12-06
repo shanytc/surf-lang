@@ -1,0 +1,116 @@
+// Sorts, in Surf: twelve ways to sort, each in a file of its own and in a style of its own.
+// Run as it is, it shows each one at work on a row of bars; its demo sorts 2,000 numbers each
+// way and prints how many moves each took.
+//
+//   watch:             surf examples/sorts/sorts.sf -r
+//   the demo:          surf -D DEMO examples/sorts/sorts.sf -r
+//   for timing:        surf -D DEMO -D ROUNDS=30 examples/sorts/sorts.sf   (all of it 30 times)
+//   one sort's time:   surf -D DEMO -D ROUNDS=2000 -D ONLY=3 examples/sorts/sorts.sf   (3 is quick)
+//
+// `sorts.c` is the same twelve in C, and the tests check that both demos print the same
+// (tests/demos.rs), on every system, assembler and linker.
+#include "config.sf"
+#include "show.sf"
+import bubble                                   // Python
+#include "insertion.sf"                         // C
+mod selection;                                  // Rust
+import quick
+#include "merge.sf"
+use heap::heap_sort;
+import { counting_sort } from "./counting";     // TypeScript
+#include "radix.sf"
+from bucket import bucket_sort
+#include "shell.sf"
+mod comb;
+from intro import intro_sort
+
+let NAMES = ["bubble", "insertion", "selection", "quick", "merge", "heap", "counting", "radix", "bucket", "shell", "comb", "intro"];
+// how long each move is shown, in milliseconds: the fewer moves a sort makes, the longer
+let PACE = [10, 10, 80, 30, 20, 20, 80, 50, 40, 25, 35, 30];
+
+def sort_with(which: int, a: *int, n: int):
+    if which == 0: bubble_sort(a, n)
+    elif which == 1: insertion_sort(a, n)
+    elif which == 2: selection_sort(a, n)
+    elif which == 3: quick_sort(a, n)
+    elif which == 4: merge_sort(a, n)
+    elif which == 5: heap_sort(a, n)
+    elif which == 6: counting_sort(a, n)
+    elif which == 7: radix_sort(a, n)
+    elif which == 8: bucket_sort(a, n)
+    elif which == 9: shell_sort(a, n)
+    elif which == 10: comb_sort(a, n)
+    else: intro_sort(a, n)
+
+// random numbers that are the same on every system
+let state = 0;
+
+fn below(limit: int) -> int {
+    state = (state * 75 + 74) % 65537;
+    return state % limit;
+}
+
+// the numbers 1 to RANGE - 1 over and over, shuffled
+fn shuffled(a: *int, n: int) {
+    for i in 0..n {
+        a[i] = 1 + i % (RANGE - 1);
+    }
+    for i in (1..n).rev() {
+        let j = below(i + 1);
+        let t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+    }
+}
+
+fn main() {
+    let unsorted: [int; COUNT];
+    let took = [0; SORTS];
+    let checksum = 0;
+#ifdef DEMO
+    state = 2024;
+#else
+    state = time(0) % 65537;
+    start_terminal();
+    printf("\x1b[2J");
+#endif
+    shuffled(unsorted, COUNT);
+    for round in 0..ROUNDS {
+        for which in 0..SORTS {
+#ifdef ONLY
+            if which != ONLY {
+                continue;
+            }
+#endif
+            for i in 0..COUNT {
+                bars[i] = unsorted[i];
+            }
+            moves = 0;
+            title = NAMES[which];
+            frame_ms = PACE[which];
+#ifndef DEMO
+            draw(-1, -1);
+            pause(PAUSE_MS);
+#endif
+            sort_with(which, bars, COUNT);
+#ifndef DEMO
+            draw(-1, -1);
+            pause(PAUSE_MS);
+#endif
+            // -1 for a sort that left two values the wrong way round
+            took[which] = moves;
+            for i in 0..COUNT {
+                if i > 0 && bars[i - 1] > bars[i] {
+                    took[which] = -1;
+                }
+                checksum = (checksum * 31 + bars[i]) % 1000003;
+            }
+            checksum = (checksum * 7 + moves) % 1000003;
+        }
+    }
+    printf("%d numbers sorted twelve ways:\n", COUNT);
+    for which in 0..SORTS {
+        printf("%-10s %8d moves\n", NAMES[which], took[which]);
+    }
+    printf("Checksum %d\n", checksum);
+}

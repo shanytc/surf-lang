@@ -1,0 +1,45 @@
+// Heap sort (Rust's structs and methods): the values are arranged as a heap, where each one is
+// at least as large as the two below it (those of a[i] are a[2i + 1] and a[2i + 2]), so the
+// largest is first. It changes places with the last, and the heap, one shorter, is put right.
+use show::swap;
+
+struct Heap {
+    a: *int,
+    n: int,
+}
+
+impl Heap {
+    // a[root] moved down among a[..end] until neither value below it is larger
+    fn sift_down(&mut self, start: int, end: int) {
+        let mut root = start;
+        loop {
+            let mut child = 2 * root + 1;
+            if child >= end {
+                break;
+            }
+            if child + 1 < end && self.a[child] < self.a[child + 1] {
+                child += 1;
+            }
+            if self.a[root] >= self.a[child] {
+                break;
+            }
+            swap(self.a, root, child);
+            root = child;
+        }
+    }
+
+    fn sort(&mut self) {
+        for start in (0..self.n div 2).rev() {
+            self.sift_down(start, self.n);
+        }
+        for end in (1..self.n).rev() {
+            swap(self.a, 0, end);
+            self.sift_down(0, end);
+        }
+    }
+}
+
+pub fn heap_sort(a: *int, n: int) {
+    let mut heap = Heap { a: a, n: n };
+    heap.sort();
+}

@@ -13,5 +13,6 @@ int main(void) {
     printf("%d %d\n", count, 0);
     printf("%d %d %d %d\n", 1, 2, 1 * 10 + 2, 3 * 10 + 4);
     printf("%d %d\n", 2 * 2, COLS);
+    printf("%d %d\n", 7 * 2, 2);
     return 0;
 }

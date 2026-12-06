@@ -674,6 +674,8 @@ impl Pre {
             self.errors.push(Diagnostic::error(format!("`{written}` includes itself")).label(at, "included again while it's being read"));
             return;
         }
+        // (an import of it later finds it read)
+        self.imported.insert(canonical.clone());
         let name = self.shown_name(&canonical);
         let dir = canonical.parent().map(Path::to_path_buf).unwrap_or_default();
         self.file(&name, &text, &dir, Some(canonical));

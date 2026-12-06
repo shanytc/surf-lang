@@ -7,6 +7,9 @@
 //! (target × backend × linker × level). The rest of each program (a game played live, a tool
 //! reading its input) must build there too, and both must assemble for the targets this machine
 //! can't run. Snake, the first such program, has its own tests (`tests/examples.rs`).
+//!
+//! Sorts (`examples/sorts`) is one of them with a difference: its Surf version is a file for each
+//! of its twelve sorts, each written in a style of its own, where `sorts.c` is one file of C.
 
 mod common;
 
@@ -15,8 +18,8 @@ use std::path::PathBuf;
 use surf_lang::backend::{Backend, Format, Target};
 use surf_lang::toolchain;
 
-/// The programs: falling blocks, mines, text tools and number work.
-const DEMOS: [&str; 4] = ["blocks", "mines", "words", "crunch"];
+/// The programs: falling blocks, mines, text tools, number work and twelve ways to sort.
+const DEMOS: [&str; 5] = ["blocks", "mines", "words", "crunch", "sorts"];
 
 fn source(name: &str, extension: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join(name).join(format!("{name}.{extension}"))

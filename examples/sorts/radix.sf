@@ -1,0 +1,37 @@
+// Radix sort (C++'s style): sort by the last hexadecimal digit, then by the one before it, and so
+// on; values with the same digit stay in the order they had, so each pass keeps the earlier ones'
+// work. The spare memory is a class's, given back when its block ends.
+#include "show.sf"
+
+class Spare {
+public:
+    int *at;
+    Spare(int n) : at(malloc(n * sizeof(int))) {}
+    ~Spare() { free(at); }
+};
+
+void radix_sort(int *a, int n) {
+    Spare spare(n);
+    int largest = 0;
+    for (int i = 0; i < n; i++) {
+        if (a[i] > largest) largest = a[i];
+    }
+    for (int shift = 0; (largest >> shift) > 0; shift += DIGIT_BITS) {
+        // where the values with each digit start
+        int starts[DIGITS];
+        for (int d = 0; d < DIGITS; d++) starts[d] = 0;
+        for (int i = 0; i < n; i++) starts[(a[i] >> shift) & (DIGITS - 1)]++;
+        int at = 0;
+        for (int d = 0; d < DIGITS; d++) {
+            int count = starts[d];
+            starts[d] = at;
+            at += count;
+        }
+        for (int i = 0; i < n; i++) {
+            int d = (a[i] >> shift) & (DIGITS - 1);
+            spare.at[starts[d]] = a[i];
+            starts[d]++;
+        }
+        for (int i = 0; i < n; i++) put(a, i, spare.at[i]);
+    }
+}

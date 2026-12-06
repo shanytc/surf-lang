@@ -1,0 +1,72 @@
+// The bars being sorted and the picture of them (Rust's style). Every sort changes the bars
+// through `swap` and `put`, which count its moves and, when watched, show each one.
+#pragma once
+#include "config.sf"
+
+static mut bars: [int; COUNT] = [0; COUNT];
+static mut moves: int = 0;
+static mut title: string = "";
+static mut frame_ms: int = 0;
+
+#ifdef _WIN32
+// Windows: the console's ANSI codes on, and `Sleep`
+fn start_terminal() {
+    let out = GetStdHandle(-11);
+    let mode = 0;
+    GetConsoleMode(out, &mode);
+    SetConsoleMode(out, mode | 4);
+}
+
+fn pause(ms: int) {
+    Sleep(ms);
+}
+#else
+fn start_terminal() {
+}
+
+fn pause(ms: int) {
+    usleep(ms * 1000);
+}
+#endif
+
+// the bars as a picture, those at `i` and `j` standing out
+pub fn draw(i: int, j: int) {
+    let line: [u8; COUNT + 1];
+    printf("\x1b[H%-10s %6d moves\n", title, moves);
+    for row in (1..=ROWS).rev() {
+        for col in 0..COUNT {
+            if bars[col] < row {
+                line[col] = ' ' as u8;
+            } else if col == i || col == j {
+                line[col] = '@' as u8;
+            } else {
+                line[col] = '#' as u8;
+            }
+        }
+        line[COUNT] = 0 as u8;
+        printf("%s\n", line);
+    }
+    fflush(0);
+}
+
+// a move was made at bars `i` and `j` (-1: only at `i`)
+fn touched(i: int, j: int) {
+    moves += 1;
+#ifndef DEMO
+    draw(i, j);
+    pause(frame_ms);
+#endif
+}
+
+// The two ways a sort changes what it sorts: `a` is the bars, or a part of them.
+pub fn swap(a: *int, i: int, j: int) {
+    let t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+    touched(a - &bars[0] + i, a - &bars[0] + j);
+}
+
+pub fn put(a: *int, i: int, value: int) {
+    a[i] = value;
+    touched(a - &bars[0] + i, -1);
+}

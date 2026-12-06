@@ -47,6 +47,7 @@ What works today:
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
 - [Snake](#snake-a-game-in-surf), a game in Surf you can play
+- [Sorts](#sorts-twelve-ways-to-sort): twelve ways to sort, each in a file and a style of its own, that you can watch at work
 - [Programs written twice](#programs-written-twice-surf-and-gcc-compared), in C and in Surf the way the C is written, to compare what gcc and Surf make of them: a falling-blocks game, Mines, text tools and number work
 - [Optimizing](#optimizing), on by default, as C compilers do with `-O`: constants worked out while compiling, code that never runs left out, the most used variables in registers; and `-O3` makes 64-bit code the way optimizing C compilers do, smaller than gcc's `-O2` on the same program
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
@@ -1594,6 +1595,54 @@ exactly the same in both, on every target, assembler and linker, optimized or no
 structs, functions and pointers), so that what Surf and a C compiler make of the same program can
 be compared; its demo is checked against `snake.c`'s too.
 
+## Sorts: twelve ways to sort
+[`examples/sorts`](examples/sorts) sorts the same numbers twelve ways. Each sort is in a file of
+its own, written in a style of its own, and `sorts.sf` uses the files each language's way. Run as
+it is, it shows each sort at work on a row of bars, every move as it's made; its demo sorts 2,000
+numbers each way and prints how many moves each took.
+```console
+> surf examples/sorts/sorts.sf -r          # watch
+> surf -D DEMO examples/sorts/sorts.sf -r  # the demo
+```
+```text
+quick          90 moves
+                                             ###
+                                          ######
+                                       #########
+                         #      #    # #########
+                      #  # #   ##    # #########
+                      # ## #   ####  # #########
+                      ######  #####  # #########
+                      ###### ####### ###########
+                     ###########################
+              #  #@  ###########################
+              ####@ ############################
+            #@####@#############################
+         ####@####@#############################
+      #######@####@#############################
+   ##########@####@#############################
+#############@####@#############################
+```
+
+| Sort | How it sorts | Its file is written in |
+|---|---|---|
+| [Bubble](examples/sorts/bubble.sf) | neighbours the wrong way round change places, pass after pass | Python: `def`, indented blocks, `range`, `not` |
+| [Insertion](examples/sorts/insertion.sf) | each value goes back to its place among those before it | C |
+| [Selection](examples/sorts/selection.sf) | the smallest value left goes to the front of what's left | Rust: `fn`, `let mut`, ranges |
+| [Quick](examples/sorts/quick.sf) | the values are split around one of them, then each side is sorted the same way | Go: `var`, and `for` with a condition alone |
+| [Merge](examples/sorts/merge.sf) | each half is sorted, then the two are merged | C's pointers (`*out = *left;`) |
+| [Heap](examples/sorts/heap.sf) | the largest value of a heap goes to the end, and the heap is put right | Rust: a `struct` and its `impl` |
+| [Counting](examples/sorts/counting.sf) | how many there are of each value is counted, then that many are written | TypeScript: `export function`, `: void` |
+| [Radix](examples/sorts/radix.sf) | by the last hexadecimal digit, then by the one before it, and so on | C++: a class whose destructor gives its memory back |
+| [Bucket](examples/sorts/bucket.sf) | the values are dealt into buckets by size, then each bucket is sorted | Python: a class with `__init__` and `__del__` |
+| [Shell](examples/sorts/shell.sf) | insertion sort over values a gap apart, for smaller and smaller gaps | Java: a class with `private` members |
+| [Comb](examples/sorts/comb.sf) | bubble sort over values a gap apart, the gap shrinking to 1 | Rust, with a `macro_rules!` |
+| [Intro](examples/sorts/intro.sf) | quick sort that hands short parts to insertion sort and stubborn ones to heap sort | a mix of the three files' styles |
+
+[`sorts.c`](examples/sorts/sorts.c) is the same twelve in one file of C. The tests check that both
+demos print the same, on every target, assembler, linker and level, and the tables in the next
+section compare what gcc and Surf make of them, each sort by itself too.
+
 ## Programs written twice: Surf and gcc compared
 Four more programs are written in C and then in Surf the way the C is written (the same text but
 for what Surf spells differently: `u8` for `char`, `div` for an int's `/`, no headers), so what gcc
@@ -1606,6 +1655,9 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Words](examples/words) | text tools on its input: counts as `wc` does, the words used most (a hash table), the lines sorted (quicksort), the lines with a word (as `grep` does), each line's words turned around | `surf examples/words/words.sf` then `words < file.txt` |
 | [Crunch](examples/crunch) | number work: a Mandelbrot set drawn in text with whole numbers, the primes below two million, ten queens, Collatz chains, a product of matrices | `surf examples/crunch/crunch.sf -r` |
 
+[Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's
+twelve files in as many styles), but the sorts are the same, move for move.
+
 `-D DEMO` builds each one's demo, which runs by itself and prints the same every time; the tests
 check that the Surf version's prints exactly what the C version's does, on every target,
 assembler, linker and level ([`tests/demos.rs`](tests/demos.rs)). The tables below come from
@@ -1613,7 +1665,8 @@ assembler, linker and level ([`tests/demos.rs`](tests/demos.rs)). The tables bel
 measures it; run `python3 scripts/compare.py --readme` to measure on your own machine. The code's
 bytes are those of the program's own instructions in its object file, without the C library or the
 start-up code every executable carries; Surf's include the few functions of its runtime the
-program uses.
+program uses. The executable files are the programs as they're run (each also uses the system's C
+library, which isn't in the file).
 
 <!-- compare:start -->
 Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
@@ -1625,15 +1678,47 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 | Mines | 3,344 | 1,584 | 1,296 | 3,188 | 2,159 | 1,579 |
 | Words | 5,344 | 3,552 | 2,272 | 5,844 | 3,401 | 2,594 |
 | Crunch | 2,256 | 1,408 | 1,024 | 2,408 | 1,307 | 1,307 |
+| Sorts | 6,080 | 4,400 | 2,848 | 8,707 | 5,216 | 4,801 |
 
-Run time of each demo, many times over (milliseconds, the best of three):
+Bytes of each executable file (gcc's without its symbols, `-s`):
+
+| Program | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|
+| Snake | 11,776 | 11,264 | 7,168 | 5,632 | 4,608 |
+| Blocks | 11,264 | 10,752 | 6,656 | 5,120 | 4,608 |
+| Mines | 10,752 | 10,752 | 6,656 | 5,120 | 4,608 |
+| Words | 12,800 | 11,264 | 9,728 | 6,656 | 5,632 |
+| Crunch | 10,752 | 10,240 | 5,120 | 4,096 | 4,096 |
+| Sorts | 13,824 | 12,288 | 12,800 | 8,704 | 8,192 |
+
+Run time of each demo, many times over (milliseconds, the best of five):
 
 | Program | gcc `-O0` | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|
-| Blocks | 1,018 | 245 | 738 | 592 | 549 |
-| Mines | 517 | 200 | 331 | 216 | 237 |
-| Words | 459 | 190 | 352 | 240 | 237 |
-| Crunch | 318 | 139 | 349 | 263 | 265 |
+| Blocks | 1,118 | 246 | 853 | 655 | 573 |
+| Mines | 560 | 209 | 342 | 256 | 240 |
+| Words | 476 | 194 | 366 | 246 | 243 |
+| Crunch | 322 | 153 | 348 | 274 | 273 |
+| Sorts | 408 | 192 | 327 | 163 | 154 |
+
+Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
+of sorting them that many times (milliseconds, the best of five; starting the program is some
+of each):
+
+| Sort | Moves | Times sorted | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|---:|
+| bubble | 984,437 | 40 | 65 | 184 | 103 | 121 |
+| insertion | 986,430 | 60 | 59 | 156 | 41 | 40 |
+| selection | 1,994 | 60 | 219 | 97 | 70 | 101 |
+| quick | 11,559 | 1,500 | 68 | 131 | 76 | 71 |
+| merge | 21,952 | 1,500 | 120 | 271 | 137 | 132 |
+| heap | 20,167 | 1,500 | 126 | 266 | 152 | 154 |
+| counting | 2,000 | 6,000 | 69 | 118 | 81 | 84 |
+| radix | 6,000 | 4,000 | 114 | 225 | 145 | 148 |
+| bucket | 130,077 | 400 | 55 | 178 | 47 | 46 |
+| shell | 29,874 | 1,500 | 125 | 230 | 165 | 146 |
+| comb | 9,363 | 2,000 | 159 | 252 | 204 | 217 |
+| intro | 13,072 | 1,500 | 72 | 107 | 74 | 68 |
 <!-- compare:end -->
 
 ## Optimizing
