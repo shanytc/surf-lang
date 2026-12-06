@@ -133,7 +133,8 @@ fn main() {
     print(hash(""), " ", hash("a"), " ", hash("surf"), " ", hash("the quick brown fox"));
     let first = next();
     let second = next();
-    print(first, " ", second, " ", next() % 1000, " ", calls, " ", seed > 0);
+    let third = next() % 1000;
+    print(first, " ", second, " ", third, " ", calls, " ", seed > 0);
 
     // abs, min and max
     print(min(a, b), " ", max(a, b), " ", max(b, 3), " ", min(a, minus), " ", abs(a), " ", max(a, c, b));

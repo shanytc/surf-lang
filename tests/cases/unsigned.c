@@ -120,7 +120,8 @@ int main(void) {
     printf("%u %u %u %u\n", hash(""), hash("a"), hash("surf"), hash("the quick brown fox"));
     uint32_t first = next();
     uint32_t second = next();
-    printf("%u %u %u %u %s\n", first, second, next() % 1000, calls, truth(seed > 0));
+    uint32_t third = next() % 1000;
+    printf("%u %u %u %u %s\n", first, second, third, calls, truth(seed > 0));
 
     uint32_t most = a > c ? a : c;
     printf("%u %u %u %lld %u %u\n", a < b ? a : b, a > b ? a : b, b > 3 ? b : 3, (long long)((i64)a < minus ? (i64)a : minus), a, most > b ? most : b);
