@@ -1,0 +1,144 @@
+// `u32`: an unsigned 32-bit int (also `uint32_t`, `unsigned`, `unsigned int`, `uint`). Its
+// arithmetic wraps at 2^32, and dividing, shifting right, comparing and printing it are a
+// `u32`'s, not an int's. With an int it's right by value: a comparison sees the numbers
+// (`-1 < u` is true), and arithmetic is an `i64`'s, which holds both. A whole number written in
+// the code is a `u32` next to one, if it fits.
+struct Color {
+    rgba: u32,
+    hits: int,
+}
+
+u32 seed = 2463534242;
+unsigned int calls = 0;
+let limit: u32 = 4294967295;
+
+// xorshift: shifts and `^` on 32 bits
+fn next() -> u32 {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    calls += 1;
+    return seed;
+}
+
+// FNV-1a: `*` wraps at 2^32
+fn hash(text: string) -> u32 {
+    u32 h = 2166136261;
+    let i = 0;
+    while text[i] != 0 {
+        h ^= text[i];
+        h *= 16777619;
+        i += 1;
+    }
+    return h;
+}
+
+fn halve(n: uint32_t) -> uint32_t {
+    return n div 2;
+}
+
+fn sum(values: *u32, count: int) -> u32 {
+    u32 total = 0;
+    for i in 0..count {
+        total += values[i];
+    }
+    return total;
+}
+
+fn channel(c: Color, shift: int) -> int {
+    return (c.rgba >> shift) & 255;
+}
+
+fn digits(n: u32) -> int {
+    let count = 0;
+    do {
+        n = n div 10;
+        count++;
+    } while (n != 0);
+    return count;
+}
+
+fn main() {
+    u32 a = 4000000000;
+    u32 b = 5;
+    unsigned c = 0xFFFFFFFFu;
+    let d = 3000000000u;
+    uint e = 100;
+
+    // arithmetic wraps at 2^32; `div`, `%` and `>>` are unsigned
+    print(a, " ", b, " ", c, " ", d, " ", e, " ", sizeof(u32), " ", sizeof(unsigned int));
+    print(a + b, " ", a - b, " ", b - 6, " ", a * 2, " ", a + a, " ", c + 1, " ", c * c, " ", e - 101);
+    print(a div 3, " ", a % 7, " ", c div 2, " ", c % 10, " ", a div b, " ", b div a, " ", c div c, " ", d % a);
+    print(a >> 4, " ", a << 1, " ", c >> 31, " ", c >> 1, " ", a >> 0, " ", c << 31, " ", a >> b, " ", 1u << 31);
+    print(a & 0xFF00, " ", a | 1, " ", a ^ c, " ", ~a, " ", ~b, " ", c & 0x0F0F0F0F, " ", a / 2, " ", a / 3.0 > 1e9);
+
+    // comparisons see the numbers, with ints and negative numbers too
+    let minus = -1;
+    let small = 7;
+    print(a > b, " ", a < b, " ", a == 4000000000, " ", a != d, " ", c > a, " ", c >= 4294967295, " ", b <= 5);
+    print(a > minus, " ", minus < a, " ", a > -1, " ", b > small, " ", small > b, " ", minus < b, " ", c == minus, " ", b == 5);
+    print(0 < b <= 5, " ", b < small < a, " ", a > 2147483647, " ", a > 2147483648, " ", limit == c);
+
+    // with an int: an `i64`, which holds both; with a number written here: a `u32` if it fits
+    print(a + minus, " ", a + small, " ", b - small, " ", a * minus, " ", minus - a, " ", b + 1, " ", b - 6, " ", b + -6);
+    print(-a, " ", -b, " ", a + 1.5, " ", b * 0.5, " ", a - 0.5);
+
+    // conversions
+    int as_int = a;
+    u8 low = a;
+    i16 short_part = a;
+    float as_float = a;
+    u32 from_int = minus;
+    u32 from_float = u32(3999999999.9);
+    u32 from_char = 'A';
+    bool truth = a;
+    print(as_int, " ", low, " ", short_part, " ", as_float, " ", from_int, " ", from_float, " ", from_char, " ", truth);
+    print(a as int, " ", a as u8, " ", minus as u32, " ", u32(-2), " ", (u32)small, " ", u32(2.9), " ", int(c), " ", a as float);
+
+    // a variable that starts at a number and takes `u32`s is a `u32`
+    let total = 0;
+    total += a;
+    total += a;
+    let wrapped = 1;
+    wrapped = wrapped * a;
+    print(total, " ", wrapped, " ", halve(a), " ", halve(7), " ", digits(a), " ", digits(0), " ", digits(c));
+
+    // in arrays, structs, through pointers
+    u32 values[4] = {4000000000, 4000000000, 5, 0xDEADBEEF};
+    print(values, " ", sum(values, 4), " ", len(values), " ", values[3] >> 16);
+    let p = &values[1];
+    *p += 294967296;
+    p[1] = p[1] - 6;
+    print(values, " ", *p, " ", p[1] > p[0]);
+    let color = Color { rgba: 0xFF8040C0, hits: 2 };
+    color.rgba += 1;
+    print(color, " ", channel(color, 24), " ", channel(color, 16), " ", channel(color, 8), " ", channel(color, 0));
+
+    // loops that count on a `u32`
+    let steps = 0;
+    for (u32 i = 3; i > 0; i--) {
+        steps += i;
+    }
+    u32 countdown = 2;
+    while countdown {
+        countdown -= 1;
+        steps += 10;
+    }
+    for (u32 i = 4294967294; i != 1; i++) {
+        steps += 100;
+    }
+    print(steps, " ", countdown, " ", countdown - 1);
+
+    // hashing and random numbers: what unsigned arithmetic is for
+    print(hash(""), " ", hash("a"), " ", hash("surf"), " ", hash("the quick brown fox"));
+    let first = next();
+    let second = next();
+    print(first, " ", second, " ", next() % 1000, " ", calls, " ", seed > 0);
+
+    // abs, min and max
+    print(min(a, b), " ", max(a, b), " ", max(b, 3), " ", min(a, minus), " ", abs(a), " ", max(a, c, b));
+
+    // print: `{}` and widths, C's `%u` and `%x`
+    print("{}|{:12}|{:3}|{:.1}", a, a, b, a);
+    printf("%u %x %08X %u %d\n", a, a, b, c, b);
+}

@@ -1,0 +1,120 @@
+// `bool`: what comparisons, `&&`, `||`, `!` (and Python's `and`, `or`, `not`) give, and what
+// `true` and `false` are. `print` shows one as `true` or `false` (C's `%d` as 1 or 0). It's a
+// byte holding 1 or 0 that takes part in arithmetic as a number, as in C and Python, and
+// anything can still be a condition. A number going into a bool becomes whether it isn't zero.
+struct Flags {
+    on: bool,
+    count: int,
+    done: bool,
+}
+
+class Door:
+    def __init__(self):
+        self.open = false
+        self.uses = 0
+
+    def toggle(self):
+        self.open = not self.open
+        self.uses += 1
+
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn negate(b: bool) -> bool {
+    return !b;
+}
+
+fn set(p: *bool) {
+    *p = 7;
+}
+
+fn count_set(flags: *bool, n: int) -> int {
+    let count = 0;
+    for i in 0..n {
+        count += flags[i];
+    }
+    return count;
+}
+
+fn any(flags: [bool; 3]) -> bool {
+    return flags[0] || flags[1] || flags[2];
+}
+
+let global_flag = true;
+bool ready;
+
+fn main() {
+    let x = 5;
+    let big = x > 3;
+    print(big);
+    print(x > 3, " ", x < 3, " ", true, " ", false, " ", !true, " ", not big, " ", True, " ", False);
+    print(big && x == 5, " ", big || false, " ", big and not big, " ", 1 < x <= 5, " ", x && 0, " ", !x, " ", !!x);
+
+    // as numbers
+    print(big + 1, " ", true + true, " ", big * 10, " ", -big, " ", big << 3, " ", (x > 1) + (x > 2) + (x > 9));
+    let evens = 0;
+    for i in 0..10 {
+        evens += is_even(i);
+    }
+    print(evens, " ", big ? 10 : 20, " ", big as int, " ", int(false));
+
+    // formats: `{}` shows the word, C's `%d` the number
+    print("{} {} {:6}|{:?}", big, x == 9, big, big);
+    printf("%d %d\n", big, x == 9);
+
+    // a number going into a bool
+    bool b = 5;
+    bool c = 0;
+    let d: bool = x;
+    Boolean e = -1;
+    print(b, " ", c, " ", d, " ", e, " ", bool(x), " ", x as bool, " ", bool(0), " ", (bool)42, " ", sizeof(bool));
+    b = 0;
+    c = x - 5;
+    d = x * 2;
+    print(b, " ", c, " ", d, " ", is_even(4), " ", is_even(7), " ", negate(is_even(4)), " ", negate(3));
+
+    // `&`, `|` and `^` of two bools are bools; with a number, numbers
+    print(big & true, " ", big | false, " ", big ^ true, " ", big & 1, " ", big | 6, " ", big == true, " ", big != false);
+
+    // in structs, arrays and through pointers: one byte each
+    let f = Flags { on: true, count: 3, done: false };
+    print(f, " ", f.on, " ", f.done, " ", sizeof(Flags));
+    f.done = f.count;
+    f.on = f.count > 5;
+    print(f);
+    let flags = [true, false, true];
+    print(flags, " ", flags[1], " ", any(flags), " ", any([false, false, false]), " ", count_set(flags, 3));
+    bool marks[4] = {1, 0, 1};
+    marks[3] = 9;
+    print(marks, " ", count_set(marks, 4));
+    let t = false;
+    set(&t);
+    print(t, " ", sizeof([bool; 4]));
+    let door = Door();
+    door.toggle();
+    door.toggle();
+    door.toggle();
+    print(door, " ", door.open);
+
+    // a variable that's given a bool and a number is a number
+    let mixed = false;
+    mixed = 5;
+    print(mixed, " ", global_flag, " ", ready);
+    ready = x;
+    global_flag = !global_flag;
+    print(ready, " ", global_flag);
+
+    // conditions take anything, as before
+    if big {
+        print("big");
+    }
+    if x {
+        print("x");
+    }
+    while true {
+        break;
+    }
+    let both = (x > 1) == (x > 2);
+    print(both, " ", big == 1, " ", big < 2, " ", true > false);
+}

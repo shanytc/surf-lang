@@ -1,5 +1,7 @@
 #include <stdio.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 int calls = 0;
 
 static int count(void) {
@@ -71,11 +73,11 @@ int main(void) {
         sum = sum - small;
     }
     printf("%d %c %d %s\n", small, letter, sum, text);
-    if (small < 100 && small != 0) printf("%d %d %d\n", twice(small), small > 20, small == 18);
+    if (small < 100 && small != 0) printf("%d %s %s\n", twice(small), truth(small > 20), truth(small == 18));
     signed char tiny = -5;
     signed char *tp = &tiny;
     *tp = 7;
-    printf("%d %d %d\n", twice(tiny), tiny > 3, tiny == 7);
+    printf("%d %s %s\n", twice(tiny), truth(tiny > 3), truth(tiny == 7));
     printf("%d %d %d\n", shifted(3, 4), shifted(-5, 2), shifted(1, 0));
 
     int kept = 5;

@@ -607,9 +607,10 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
 /// are areas by the time code is generated, see `frontend::lower`.)
 pub fn type_size(t: &Type, pointer: i64) -> i64 {
     match t {
-        Type::Int | Type::Char | Type::F32 => 4,
-        Type::I8 | Type::U8 => 1,
-        Type::Float => 8,
+        Type::Int | Type::Char | Type::F32 | Type::U32 => 4,
+        Type::I8 | Type::U8 | Type::Bool => 1,
+        Type::I16 | Type::U16 => 2,
+        Type::Float | Type::I64 | Type::U64 => 8,
         Type::String | Type::Pointer(_) => pointer,
         Type::Array(inner, n) => type_size(inner, pointer) * *n as i64,
         // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser
@@ -622,6 +623,7 @@ pub fn ty_size(t: &Ty, pointer: i64) -> i64 {
     match t {
         Ty::Float => 8,
         Ty::I8 | Ty::U8 => 1,
+        Ty::I16 | Ty::U16 => 2,
         t if t.is_ptr() => pointer,
         Ty::Array(inner, n) => ty_size(inner, pointer) * *n as i64,
         _ => 4,

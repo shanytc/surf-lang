@@ -466,6 +466,11 @@ impl Lexer {
             return Token::NumberLiteral(text);
         }
         let all: String = self.input[start..self.pos].iter().collect();
+        // `10u`, `10L` (C), `10u64` (Rust): a whole number and its type
+        let fraction = !other_base(&text) && text.contains(['.', 'e', 'E']);
+        if !fraction && NUMBER_SUFFIXES.contains(&all[text.len()..].to_ascii_lowercase().as_str()) {
+            return Token::NumberLiteral(all);
+        }
         let error = Diagnostic::error(format!("invalid number `{all}`")).label(Span::new(start, self.pos), "not a number");
         let error = if text.len() > 2 && radix(text.chars().nth(1).unwrap_or_default()).is_some() {
             error.help(format!("`{}` holds only the digits of base {}", &text[..2], radix(text.chars().nth(1).unwrap_or_default()).unwrap_or(10)))
@@ -476,6 +481,22 @@ impl Lexer {
         };
         self.invalid(error)
     }
+}
+
+/// What can follow a whole number to say its type, in lower case: C's (`10u`, `10l`, `10ull`;
+/// capitals too) and Rust's (`10i64`, `10u8`).
+pub const NUMBER_SUFFIXES: &[&str] = &["u", "l", "ul", "lu", "ll", "ull", "llu", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize"];
+
+/// A whole number's digits and its suffix, if it has one (`10u64` is `10` and `u64`).
+pub fn split_suffix(text: &str) -> (&str, Option<&str>) {
+    let digits_end = if other_base(text) {
+        let radix = radix(text.chars().nth(1).unwrap_or_default()).unwrap_or(10);
+        2 + text[2..].chars().take_while(|c| c.is_digit(radix)).count()
+    } else {
+        text.chars().take_while(char::is_ascii_digit).count()
+    };
+    let (digits, suffix) = text.split_at(digits_end);
+    if NUMBER_SUFFIXES.contains(&suffix.to_ascii_lowercase().as_str()) { (digits, Some(suffix)) } else { (text, None) }
 }
 
 /// The base a number written `0<letter>...` is in: `x` hexadecimal, `b` binary, `o` octal.

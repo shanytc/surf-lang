@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 void fill(int *p, int n) {
     for (int i = 0; i < n; i++) {
         p[i] = (i + 1) * 10;
@@ -66,8 +68,8 @@ int main(void) {
     printf("%d\n", any[1]);
 
     int *none = 0;
-    printf("%d\n", none == 0);
-    printf("%d\n", sizeof(int *) == sizeof(int *));
-    printf("%d\n", sizeof(int **) == sizeof(char *));
+    printf("%s\n", truth(none == 0));
+    printf("%s\n", truth(sizeof(int *) == sizeof(int *)));
+    printf("%s\n", truth(sizeof(int **) == sizeof(char *)));
     return 0;
 }

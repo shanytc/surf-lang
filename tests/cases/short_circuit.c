@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 int say(int v) {
     printf("say %d\n", v);
     return v;
@@ -9,17 +11,17 @@ int say(int v) {
 int main(void) {
     int r;
     r = say(0) && say(1);
-    printf("a %d\n", r);
+    printf("a %s\n", truth(r));
     r = say(2) && say(3);
-    printf("b %d\n", r);
+    printf("b %s\n", truth(r));
     r = say(4) || say(5);
-    printf("c %d\n", r);
+    printf("c %s\n", truth(r));
     r = say(0) || say(6);
-    printf("d %d\n", r);
+    printf("d %s\n", truth(r));
     r = say(0) || (say(0) && say(7));
-    printf("e %d\n", r);
+    printf("e %s\n", truth(r));
     r = (say(8) && say(9)) || say(10);
-    printf("f %d\n", r);
+    printf("f %s\n", truth(r));
     int *p = 0;
     if (p != 0 && *p == 1) printf("never\n");
     int i = 5;

@@ -37,7 +37,7 @@ error: unknown type `Foo`
 7 | type Point = Foo;
   |              ^^^ not a type
   |
-  = help: the types are `int`, `float`, `f32`, `char`, `u8`, `i8`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...
+  = help: the types are `int`, `u32`, `i64`, `u64`, `i16`, `u16`, `i8`, `u8`, `float`, `f32`, `char`, `bool`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...
 
 error: can't make a new type from `Spot`
  --> aliases.sf:9:12

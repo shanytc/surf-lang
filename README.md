@@ -38,6 +38,7 @@ What works today:
 - [Loops](#loops) from C, Rust, Python and Go, with [ranges](#ranges), [labels, `loop` and `do`-`while`](#break-continue-loop-and-do-while)
 - [Operators](#conditions) from C, plus Python's `and`/`or`/`not` and chained comparisons (`0 < x < 10`)
 - [Pipes](#pipes-and-chaining) (`x |> f() |> g()`, with `_` for where the value goes), and any function called as a method of its first argument (`x.f()`)
+- [Bools and whole numbers of every size](#bools-and-whole-numbers-of-every-size): `bool`, `i16`, `u16`, `u32`, `i64`, `u64` (and C's `unsigned int`, `long long`, `size_t`), the same on every system; signed and unsigned numbers together are right by value
 - [Floats](#floats): `/` divides exactly as in Python 3 (`div` and `~/` for ints), printed as Python prints them, with math in C's, Rust's and Python's styles
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
 - [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
@@ -263,7 +264,7 @@ price: 8
 ```
 
 ### Bit operators
-`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Surf asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`); one with all 32 bits set is the int those bits make, as in C (`0xFFFFFFFF` is -1).
+`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Surf asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`); one with all 32 bits set is the int those bits make (`0xFFFFFFFF` is -1), and next to a `u32` or a 64-bit number the number it spells (4294967295).
 ```c
 fn main() {
     let flags = 0b101;
@@ -280,7 +281,7 @@ fn main() {
 ```bash
 4 7 4
 16 -8
--6 0
+-6 false
 bit 2 is set
 255 30 15
 ```
@@ -489,7 +490,7 @@ fn main() {
 11
 4 -4
 26
-1
+true
 11
 7.0
 7 left
@@ -519,7 +520,7 @@ fn main() {
 ```
 
 ### Types
-Every value has a type: `int`, `float`, `char`, `u8`, `string`, or a pointer such as `*int`. Write types the way C,
+Every value has a type: `int`, `float`, `char`, `u8`, `bool`, `string`, a [bigger or smaller whole number](#bools-and-whole-numbers-of-every-size), or a pointer such as `*int`. Write types the way C,
 Rust or Python does, or leave them out and Surf works them out. The more you write, the stronger
 the type:
 
@@ -575,6 +576,12 @@ The type names come from several languages:
 | `char` | `rune`, `Char` | a Unicode character, as in Rust (4 bytes) |
 | `u8` | `byte`, `Byte`, `uint8`, `uint8_t` | a byte, 0 to 255 |
 | `i8` | `sbyte`, `SByte`, `int8`, `int8_t` | a signed byte, -128 to 127 |
+| `bool` | `boolean`, `Boolean` | `true` or `false`: what comparisons give (1 byte) |
+| `i16` | `short`, `int16`, `int16_t` | a 16-bit integer, -32768 to 32767 |
+| `u16` | `ushort`, `uint16`, `uint16_t`, `unsigned short` | an unsigned 16-bit integer, 0 to 65535 |
+| `u32` | `unsigned`, `unsigned int`, `uint`, `uint32_t` | an unsigned 32-bit integer, 0 to 4294967295 |
+| `i64` | `long`, `long long`, `int64_t`, `isize` | a 64-bit integer, on every system |
+| `u64` | `unsigned long`, `uint64_t`, `usize`, `size_t` | an unsigned 64-bit integer, on every system |
 | `string` | `str`, `String` | text: the address of its bytes (UTF-8), so `s[i]` is a `u8` |
 | `*int` | `int*` | a pointer to an `int`; `**int` (or `int**`) points to a `*int`, and so on |
 | `*void` | `void*` | a pointer to anything; give it a type before reading through it |
@@ -695,6 +702,68 @@ a c 7
 s is byte 115
 SURF
 4 65
+```
+
+### Bools and whole numbers of every size
+A comparison, `&&`, `||` and `!` give a `bool`, and `true` and `false` are bools. `print` shows one
+as `true` or `false` (C's `%d` as 1 or 0). It's still a number, as in C and Python: `true + 1` is 2,
+anything can be a condition (`if count`, `if pointer`), and a number going into a `bool` becomes
+whether it isn't zero.
+
+Whole numbers come in every size: `i8` and `u8`, `i16` and `u16`, `int` and `u32`, `i64` and `u64`
+(with C's names too: `short`, `unsigned int`, `long long`, `size_t`, ...). `long`, `usize` and
+`size_t` are 64 bits on every system, so a program gives the same results on each. The ones
+smaller than an int are ints in arithmetic, as in C, and wrap when they're stored. A number too big
+for an int is an `i64` (or a `u64`), a suffix says the type (`10u`, `10L`, `10u64`), and a variable
+that starts at a number takes the type of what it's given later (`total` below).
+
+Signed and unsigned numbers together are right by value: a comparison sees the numbers (`-1 < u`
+is true, where C says false), and arithmetic is done in the signed type that holds both (an `int`
+and a `u32` make an `i64`). Only an `i64` with a `u64` has no such type, and asks for a conversion.
+A number written in the code takes the other side's type if it fits (`u + 1` is a `u32`). 64-bit
+numbers work the same on 32-bit systems; for now they're worked on by Surf's runtime rather than
+in registers, so they're slower than ints.
+```c
+fn hash(text: string) -> u32 {            // FNV-1a: arithmetic that wraps at 2^32
+    u32 h = 2166136261;
+    for (int i = 0; text[i] != 0; i++) {
+        h = (h ^ text[i]) * 16777619;
+    }
+    return h;
+}
+
+fn factorial(n: int) -> i64 {
+    return n <= 1 ? 1 : n * factorial(n - 1);
+}
+
+fn main() {
+    bool ready = 3 > 2;                   // a comparison gives a bool
+    i16 sample = 32767;
+    sample += 1;                          // 2 bytes: wraps to -32768
+    print(ready, " ", !ready, " ", ready + 1, " ", sample);
+
+    u32 big = 4000000000;                 // too big for an int
+    let minus = -1;
+    print(big + 5, " ", big * 2, " ", big > minus, " ", big + minus, " ", hash("surf"));
+
+    let world = 8000000000;               // an i64: it doesn't fit an int
+    u64 most = 18446744073709551615;
+    unsigned long long bytes = 1ull << 40;
+    print(world * 1000, " ", factorial(20), " ", most div 10, " ", bytes, " ", most > world);
+
+    let total = 0;                        // an i64 too: what it's given below
+    for i in 0..3 {
+        total += world;
+    }
+    print(total, " ", sizeof(bool), sizeof(i16), sizeof(u32), sizeof(i64));
+}
+```
+
+```bash
+true false 2 -32768
+4000000005 3705032704 true 3999999999 570137401
+8000000000000 2432902008176640000 1844674407370955161 1099511627776 true
+24000000000 1248
 ```
 
 ### Read-only variables, `mut` and `dim`
@@ -818,7 +887,7 @@ fn main() {
 ```bash
 [1, 2, 3, 0][5, 6, 7, 8][0.0, 0.0, 0.0]
 [0, 0, 0] ["ann", "bob"]
-5 50 0 26
+5 50 false 26
 4 4 2
 0 [1, 2, 3] 3
 1 [4, 5, 6] 6
@@ -1120,8 +1189,8 @@ sum = 98
 ```
 
 ### sizeof
-`sizeof(T)` is the size of a type in bytes: 4 for an `int`, a `char` or an `f32`, 1 for a `u8`, 8 for a
-`float`, and 8 for a pointer on 64-bit targets (4 on 32-bit).
+`sizeof(T)` is the size of a type in bytes: 4 for an `int`, a `u32`, a `char` or an `f32`, 1 for a `u8` or a
+`bool`, 2 for an `i16`, 8 for a `float`, an `i64` or a `u64`, and 8 for a pointer on 64-bit targets (4 on 32-bit).
 ```c
 fn main() {
     let a;
@@ -1175,7 +1244,7 @@ fn main() {
 ```bash
 Point { x: 1, y: 2 } Point { x: 3, y: 4 }
 Point { x: 5, y: 6 } Point { x: 7, y: 0 }
-1 100 0 1
+1 100 false true
 Size { w: 2, h: 2 }
 Pixel { r: 255, g: 0, b: 0 }
 ```

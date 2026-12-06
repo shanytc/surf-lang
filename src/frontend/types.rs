@@ -48,6 +48,17 @@ pub enum Ty {
     I8,
     /// an unsigned byte
     U8,
+    /// `true` or `false`: what comparisons, `&&`, `||` and `!` give. A byte holding 1 or 0, which
+    /// takes part in arithmetic as an int.
+    Bool,
+    /// 16-bit ints, signed and not: ints in arithmetic, as bytes are
+    I16,
+    U16,
+    /// an unsigned 32-bit int
+    U32,
+    /// 64-bit ints, signed and not
+    I64,
+    U64,
     /// a string: the address of its first byte (a `*u8` that `print` shows as text)
     Str,
     /// what a function without a return type gives, or what a `*void` points to
@@ -137,9 +148,53 @@ impl Ty {
         matches!(self, Ty::I8 | Ty::U8)
     }
 
-    /// Whole numbers: ints and bytes (and what isn't known, which is an int).
+    /// 16-bit ints (`i16`, `u16`).
+    pub fn is_word(&self) -> bool {
+        matches!(self, Ty::I16 | Ty::U16)
+    }
+
+    /// 64-bit ints (`i64`, `u64`): 8 bytes in memory, worked on by the runtime's functions.
+    pub fn is_wide(&self) -> bool {
+        matches!(self, Ty::I64 | Ty::U64)
+    }
+
+    /// Values kept in memory and handled by their address: structs, views, arrays and 64-bit ints.
+    pub fn in_memory(&self) -> bool {
+        self.is_record() || self.is_wide()
+    }
+
+    /// Unsigned ints of 32 bits or more, whose comparisons, divisions and shifts aren't an int's.
+    pub fn is_unsigned(&self) -> bool {
+        matches!(self, Ty::U32 | Ty::U64)
+    }
+
+    /// A whole number as arithmetic sees it: bools, bytes, 16-bit ints and characters are ints
+    /// there (as in C); `u32`, `i64` and `u64` stay what they are.
+    pub fn promoted(&self) -> Ty {
+        match self {
+            Ty::U32 | Ty::I64 | Ty::U64 | Ty::Unknown => self.clone(),
+            _ => Ty::Int,
+        }
+    }
+
+    /// Whether this type of whole number holds `n`.
+    pub fn holds(&self, n: i64) -> bool {
+        match self {
+            Ty::Bool => (0..=1).contains(&n),
+            Ty::U8 => (0..=255).contains(&n),
+            Ty::I8 => (-128..=127).contains(&n),
+            Ty::U16 => (0..=65535).contains(&n),
+            Ty::I16 => (-32768..=32767).contains(&n),
+            Ty::U32 => (0..=i64::from(u32::MAX)).contains(&n),
+            Ty::U64 => n >= 0,
+            Ty::I64 => true,
+            _ => (i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&n),
+        }
+    }
+
+    /// Whole numbers: ints of every size, bytes and bools (and what isn't known, which is an int).
     pub fn is_integer(&self) -> bool {
-        matches!(self, Ty::Int | Ty::I8 | Ty::U8 | Ty::Unknown)
+        matches!(self, Ty::Int | Ty::I8 | Ty::U8 | Ty::Bool | Ty::I16 | Ty::U16 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Unknown)
     }
 
     /// Pointers that `print` shows as text: strings and pointers to bytes (C's `char*`).
@@ -170,6 +225,12 @@ impl Ty {
             Ty::Char => "char".to_string(),
             Ty::I8 => "i8".to_string(),
             Ty::U8 => "u8".to_string(),
+            Ty::Bool => "bool".to_string(),
+            Ty::I16 => "i16".to_string(),
+            Ty::U16 => "u16".to_string(),
+            Ty::U32 => "u32".to_string(),
+            Ty::I64 => "i64".to_string(),
+            Ty::U64 => "u64".to_string(),
             Ty::Str => "string".to_string(),
             Ty::Void => "void".to_string(),
             Ty::Ptr(t) => format!("*{}", t.name()),
@@ -187,6 +248,12 @@ impl Ty {
             Type::Char => Ty::Char,
             Type::I8 => Ty::I8,
             Type::U8 => Ty::U8,
+            Type::Bool => Ty::Bool,
+            Type::I16 => Ty::I16,
+            Type::U16 => Ty::U16,
+            Type::U32 => Ty::U32,
+            Type::I64 => Ty::I64,
+            Type::U64 => Ty::U64,
             Type::Void => Ty::Void,
             Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
             Type::Infer | Type::Auto => Ty::Unknown,
@@ -206,6 +273,12 @@ impl Ty {
             Ty::Char => Type::Char,
             Ty::I8 => Type::I8,
             Ty::U8 => Type::U8,
+            Ty::Bool => Type::Bool,
+            Ty::I16 => Type::I16,
+            Ty::U16 => Type::U16,
+            Ty::U32 => Type::U32,
+            Ty::I64 => Type::I64,
+            Ty::U64 => Type::U64,
             Ty::Str => Type::String,
             Ty::Void => Type::Void,
             Ty::Ptr(t) => Type::Pointer(Box::new(t.declared())),
@@ -215,15 +288,27 @@ impl Ty {
         }
     }
 
-    /// The type of arithmetic on two numbers, as in C: a `float` if either is one, else an `f32`
-    /// if either is one, else an int (bytes and characters count as ints).
+    /// The type of arithmetic on two numbers: a `float` if either is one, else an `f32` if either
+    /// is one, else a whole number: an int for anything smaller (bytes and characters count as
+    /// ints, as in C), and for a signed and an unsigned number the signed type that holds both
+    /// (an `int` and a `u32` make an `i64`). An `i64` and a `u64` have no such type: the type
+    /// checker asks for a conversion (here, a `u64`).
     pub fn arith(a: &Ty, b: &Ty) -> Ty {
         if *a == Ty::Float || *b == Ty::Float {
-            Ty::Float
-        } else if *a == Ty::F32 || *b == Ty::F32 {
-            Ty::F32
-        } else {
-            Ty::Int
+            return Ty::Float;
+        }
+        if *a == Ty::F32 || *b == Ty::F32 {
+            return Ty::F32;
+        }
+        match (a.promoted(), b.promoted()) {
+            (Ty::Unknown, Ty::Unknown) => Ty::Int,
+            // what isn't known yet goes along with the other side
+            (Ty::Unknown, t) | (t, Ty::Unknown) => t,
+            (a, b) if a == b => a,
+            (Ty::U64, _) | (_, Ty::U64) => Ty::U64,
+            (Ty::I64, _) | (_, Ty::I64) => Ty::I64,
+            (Ty::Int, Ty::U32) | (Ty::U32, Ty::Int) => Ty::I64,
+            _ => Ty::Int,
         }
     }
 
@@ -252,8 +337,46 @@ impl Ty {
             (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
             (Ty::Void, t) | (t, Ty::Void) => t.clone(),
             (a, b) if a.is_float() || b.is_float() => Ty::arith(a, b),
-            _ => Ty::Int,
+            // two kinds of whole number: the one arithmetic on both gives
+            _ => Ty::arith(self, other),
         }
+    }
+}
+
+/// The value of a whole number written in the code: `5`, `-5`, `0xFFFFFFFF` (32 bits in another
+/// base, whose type is worked out: see `bits_literal`).
+pub fn int_literal(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Literal(Literal::Int(n)) => Some(*n),
+        _ if bits_literal(e).is_some() => bits_literal(e),
+        Expr::Unary { op: Token::Minus, expr } => match &**expr {
+            Expr::Literal(Literal::Int(n)) => n.checked_neg(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The number spelled by 32 bits written in another base with the top one set (`0xFFFFFFFF`):
+/// the int those bits make by themselves and with ints (-1), and this number next to a `u32` or a
+/// 64-bit number. The parser writes it as a number whose type is to be worked out.
+pub fn bits_literal(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Cast { expr, ty: Type::Infer } => match &**expr {
+            Expr::Literal(Literal::Int(n)) => Some(*n),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The type of one side of an operation (`own`, written as `e`) next to a side of type `other`:
+/// a whole number written in the code is of the other side's type if that's a `u32`, an `i64` or
+/// a `u64` that holds it (`u + 1` is a `u32`; `u > -1` compares an int with a `u32`).
+fn beside(e: &Expr, own: &Ty, other: &Ty) -> Ty {
+    match (int_literal(e), other.promoted()) {
+        (Some(n), t @ (Ty::U32 | Ty::U64 | Ty::I64)) if t.holds(n) => t,
+        _ => own.clone(),
     }
 }
 
@@ -276,11 +399,20 @@ pub struct Types {
     /// the types of fields made by assigning to them (Python's `self.x = x`, see `Field`), as
     /// worked out so far: (struct, field) -> type
     fields: HashMap<(String, String), Ty>,
+    /// set for the program as it's written (for the type checker and `lower`): comparisons,
+    /// `&&`, `||` and `!` give a `bool` there. In the program `lower` hands to the code
+    /// generators nothing is a `bool` any more: those give an int, 1 or 0.
+    written: bool,
+    /// set once everything else is worked out: what's stored through a pointer then says what
+    /// it points to, for pointers nothing else says it of (see `hint`)
+    hints: bool,
+    /// the variables and functions whose pointers' types come from such hints
+    hinted: HashSet<String>,
 }
 
 impl Types {
     pub fn infer(nodes: &[IRNode]) -> Types {
-        Types::infer_with_autos(nodes, HashMap::new())
+        Types::build(nodes, HashMap::new(), &Defs::default(), false)
     }
 
     /// Like `infer`, but each `auto` variable (in `autos`, with its initial value) gets the type
@@ -288,12 +420,16 @@ impl Types {
     /// way. (Code generation can use `infer`: in a program that passes the checker, everything
     /// assigned to an `auto` variable has its type anyway.)
     pub fn infer_with_autos(nodes: &[IRNode], autos: HashMap<String, Expr>) -> Types {
-        Types::infer_with(nodes, autos, &Defs::default())
+        Types::build(nodes, autos, &Defs::default(), false)
     }
 
-    /// Like `infer_with_autos`, for a program with structs and traits `defs`.
+    /// Like `infer_with_autos`, for a program as it's written, with structs and traits `defs`.
     pub fn infer_with(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs) -> Types {
-        let mut t = Types { autos, defs: defs.clone(), ..Types::default() };
+        Types::build(nodes, autos, defs, true)
+    }
+
+    fn build(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs, written: bool) -> Types {
+        let mut t = Types { autos, defs: defs.clone(), written, ..Types::default() };
         // (a field is the class's that declares it: one made from it has the same)
         for s in &defs.structs {
             for f in s.fields.iter().filter(|f| f.ty.has_holes()) {
@@ -323,25 +459,30 @@ impl Types {
         }
 
         let autos: Vec<(String, Expr)> = t.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
-        for _ in 0..64 {
-            t.changed = false;
-            for (var, init) in &autos {
-                let ty = t.of(init);
-                t.set(var, ty);
-            }
-            for n in nodes {
-                match n {
-                    IRNode::Function { name, body, .. } => {
-                        for stmt in body {
-                            t.stmt(name, stmt);
-                        }
-                    }
-                    IRNode::VarDecl(_) => t.stmt("", n),
-                    _ => {}
+        // first what addresses, declarations, calls and assignments say; then, for the pointers
+        // still to anything, what's stored through them
+        for hints in [false, true] {
+            t.hints = hints;
+            for _ in 0..64 {
+                t.changed = false;
+                for (var, init) in &autos {
+                    let ty = t.of(init);
+                    t.set(var, ty);
                 }
-            }
-            if !t.changed {
-                break;
+                for n in nodes {
+                    match n {
+                        IRNode::Function { name, body, .. } => {
+                            for stmt in body {
+                                t.stmt(name, stmt);
+                            }
+                        }
+                        IRNode::VarDecl(_) => t.stmt("", n),
+                        _ => {}
+                    }
+                }
+                if !t.changed {
+                    break;
+                }
             }
         }
         // the fields' types, as worked out
@@ -543,6 +684,8 @@ impl Types {
         match e {
             Expr::Literal(Literal::String(_)) => Ty::Str,
             Expr::Literal(Literal::Float(_)) => Ty::Float,
+            // (a whole number too big for an int is an `i64`)
+            Expr::Literal(Literal::Int(n)) if !Ty::Int.holds(*n) => Ty::I64,
             Expr::Literal(Literal::Int(_)) | Expr::Sizeof(_) => Ty::Int,
             Expr::Literal(Literal::Char(_)) => Ty::Char,
             Expr::Cast { ty, .. } => Ty::from_declared(ty),
@@ -558,9 +701,22 @@ impl Types {
             Expr::Unary { op: Token::Star, expr } => self.of(expr).pointee(),
             Expr::Unary { op: Token::Minus | Token::Tilde, expr } if self.newtype_base(&self.of(expr)).is_some() => self.of(expr),
             Expr::Unary { op: Token::Minus, expr } if self.of(expr).is_float() => self.of(expr),
+            Expr::Unary { op: Token::Bang, .. } if self.written => Ty::Bool,
+            // `-2147483648` is an int, though 2147483648 isn't
+            Expr::Unary { op: Token::Minus, .. } if int_literal(e).is_some_and(|n| Ty::Int.holds(n)) => Ty::Int,
+            // a `u32` negated is an `i64`: every such value fits there
+            Expr::Unary { op: Token::Minus, expr } => match self.of(expr).promoted() {
+                Ty::U32 | Ty::I64 => Ty::I64,
+                Ty::U64 => Ty::U64,
+                _ => Ty::Int,
+            },
+            Expr::Unary { op: Token::Tilde, expr } => match self.of(expr).promoted() {
+                Ty::Unknown => Ty::Int,
+                t => t,
+            },
             Expr::Unary { .. } => Ty::Int,
             Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent | Token::IntDiv) => {
-                let (l, r) = (self.of(left), self.of(right));
+                let (l, r) = self.sides(left, right);
                 if let Some(newtype) = self.newtype_side(&l, &r) {
                     return newtype; // `m * 2` is still `Meters`
                 }
@@ -576,7 +732,10 @@ impl Types {
                         Ty::F32 => Ty::F32,
                         _ => Ty::Float,
                     },
-                    Token::IntDiv => Ty::Int,
+                    Token::IntDiv => match Ty::arith(&l, &r) {
+                        t if t.is_float() => Ty::Int,
+                        t => t,
+                    },
                     _ if l.is_float() || r.is_float() => Ty::arith(&l, &r),
                     // the distance between two characters
                     Token::Minus if l == Ty::Char && r == Ty::Char => Ty::Int,
@@ -584,7 +743,7 @@ impl Types {
                     Token::Plus | Token::Minus if l == Ty::Char && r.is_integer() => Ty::Char,
                     Token::Plus if r == Ty::Char && l.is_integer() => Ty::Char,
                     // bytes take part in arithmetic as ints (as in C)
-                    _ => Ty::Int,
+                    _ => Ty::arith(&l, &r),
                 }
             }
             // bits of a new type made from an int stay that type
@@ -592,6 +751,30 @@ impl Types {
                 if self.newtype_side(&self.of(left), &self.of(right)).is_some() =>
             {
                 self.newtype_side(&self.of(left), &self.of(right)).unwrap()
+            }
+            // comparisons and logic give a bool; so do `&`, `|` and `^` of two bools
+            Expr::Binary { op, .. }
+                if self.written
+                    && matches!(
+                        op,
+                        Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual | Token::AndAnd | Token::OrOr
+                    ) =>
+            {
+                Ty::Bool
+            }
+            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, right } if self.of(left) == Ty::Bool && self.of(right) == Ty::Bool => Ty::Bool,
+            Expr::Chain { .. } if self.written => Ty::Bool,
+            // a shift's type is that of what's shifted; `&`, `|` and `^` are as arithmetic
+            Expr::Binary { left, op: Token::Shl | Token::Shr, .. } => match self.of(left).promoted() {
+                Ty::Unknown => Ty::Int,
+                t => t,
+            },
+            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, right } => {
+                let (l, r) = self.sides(left, right);
+                match Ty::arith(&l, &r) {
+                    t if t.is_float() => Ty::Int,
+                    t => t,
+                }
             }
             Expr::Binary { .. } | Expr::Chain { .. } => Ty::Int,
             Expr::Ternary { then, otherwise, .. } => self.of(then).join(&self.of(otherwise)),
@@ -674,14 +857,64 @@ impl Types {
         }
     }
 
+    /// The types of the two sides of an operation, each seen beside the other (see `beside`).
+    pub fn sides(&self, left: &Expr, right: &Expr) -> (Ty, Ty) {
+        let (l, r) = (self.of(left), self.of(right));
+        (beside(left, &l, &r), beside(right, &r, &l))
+    }
+
+    /// The type `value` gives the variable (or parameter, field or result) it goes to, which is
+    /// of type `held` so far: its own. But a whole number written in the code says nothing until
+    /// everything else has (`let total = 0;` followed by `total += big` makes `total` what `big`
+    /// is), and then nothing if `held` is a `u32`, an `i64` or a `u64` that holds it.
+    fn given(&self, held: &Ty, value: &Expr) -> Option<Ty> {
+        match int_literal(value) {
+            Some(_) if !self.hints => None,
+            Some(n) if matches!(held, Ty::U32 | Ty::I64 | Ty::U64) && held.holds(n) => None,
+            _ => Some(self.of(value)),
+        }
+    }
+
+    /// A `pointee` is stored through the pointer `expr`: that's what it points to, if nothing
+    /// else says what (`let p = malloc(8); *p = 2.5;`). A pointer known to point to something
+    /// (`let p = &bytes[1];`, a parameter given a `*u8`) keeps its type: a value stored through
+    /// it becomes that type, as one assigned to a variable does (`*p = 300` writes one byte).
+    fn hint(&mut self, expr: &Expr, pointee: Ty) {
+        if !self.hints {
+            return;
+        }
+        // the variable (or function) whose type this would change
+        let mut root = expr;
+        let name = loop {
+            match root {
+                Expr::Variable(v) => break v.clone(),
+                Expr::Unary { op: Token::Star, expr: inner } => root = inner,
+                Expr::Binary { left, op, .. } if matches!(op, Token::Plus | Token::Minus) => root = left,
+                Expr::Call { name, .. } => break name.clone(),
+                _ => return,
+            }
+        };
+        let known = match self.of(expr) {
+            Ty::Ptr(inner) => *inner != Ty::Unknown,
+            Ty::Str | Ty::Array(..) => true,
+            _ => false,
+        };
+        if known && !self.hinted.contains(&name) {
+            return;
+        }
+        self.hinted.insert(name);
+        self.points_to(expr, pointee);
+    }
+
     fn call(&mut self, name: &str, args: &[Expr]) {
         for a in args {
             self.expr(a);
         }
         if let Some(params) = self.params.get(name).cloned() {
             for (p, a) in params.iter().zip(args) {
-                let t = self.of(a);
-                self.set(p, t);
+                if let Some(t) = self.given(&self.var(p), a) {
+                    self.set(p, t);
+                }
             }
         }
     }
@@ -729,8 +962,9 @@ impl Types {
                 };
                 if let Some(params) = function.and_then(|f| self.params.get(&f).cloned()) {
                     for (p, a) in params.iter().skip(1).zip(args) {
-                        let t = self.of(a);
-                        self.set(p, t);
+                        if let Some(t) = self.given(&self.var(p), a) {
+                            self.set(p, t);
+                        }
                     }
                 }
             }
@@ -750,8 +984,9 @@ impl Types {
                 if *call && let Some(params) = self.params.get(&constructor).cloned() {
                     // `Point(1, 2)` calls the constructor: its parameters after `self` get the values' types
                     for (p, (_, a)) in params.iter().skip(1).zip(fields) {
-                        let t = self.of(a);
-                        self.set(p, t);
+                        if let Some(t) = self.given(&self.var(p), a) {
+                            self.set(p, t);
+                        }
                     }
                     return;
                 }
@@ -759,8 +994,9 @@ impl Types {
                 let names: Vec<String> = self.defs.strukt(name).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
                 for (i, (field, value)) in fields.iter().enumerate() {
                     let Some(field) = field.clone().or_else(|| names.get(i).cloned()) else { continue };
-                    let t = self.of(value);
-                    self.set_field(name, &field, t);
+                    if let Some(t) = self.given(&Ty::Unknown, value) {
+                        self.set_field(name, &field, t);
+                    }
                 }
             }
             Expr::ArrayLit { elems, .. } => {
@@ -780,11 +1016,15 @@ impl Types {
                     if self.autos.contains_key(&local.name) {
                         continue; // typed by its initial value
                     }
-                    let t = match local.init {
+                    let t = match &local.init {
                         Some(Literal::String(_)) => Ty::Str,
                         Some(Literal::Float(_)) => Ty::Float,
                         Some(Literal::Char(_)) => Ty::Char,
-                        Some(Literal::Int(_)) => Ty::Int,
+                        // (a whole number: see `given`)
+                        Some(literal @ Literal::Int(_)) => match self.given(&self.var(&local.name), &Expr::Literal(literal.clone())) {
+                            Some(t) => t,
+                            None => continue,
+                        },
                         // no initial value: whatever is assigned later (0 is just a start)
                         None => continue,
                     };
@@ -793,8 +1033,9 @@ impl Types {
             }
             IRNode::Assign { name, value } => {
                 self.expr(value);
-                if !self.autos.contains_key(name) {
-                    let t = self.of(value);
+                if !self.autos.contains_key(name)
+                    && let Some(t) = self.given(&self.var(name), value)
+                {
                     self.set(name, t);
                 }
             }
@@ -809,10 +1050,10 @@ impl Types {
                 }
                 match dst {
                     // *a = v: a points to v's type
-                    Expr::Unary { op: Token::Star, expr: address } => self.points_to(address, t),
+                    Expr::Unary { op: Token::Star, expr: address } => self.hint(address, t),
                     // base[i] = v (or base + i): base points to v's type
-                    Expr::Binary { left, op, .. } if matches!(op, Token::Plus | Token::Minus) => self.points_to(left, t),
-                    other => self.points_to(other, t),
+                    Expr::Binary { left, op, .. } if matches!(op, Token::Plus | Token::Minus) => self.hint(left, t),
+                    other => self.hint(other, t),
                 }
             }
             IRNode::Print { args, .. } => {
@@ -840,8 +1081,9 @@ impl Types {
             IRNode::Eval(e) => self.expr(e),
             IRNode::Return(Some(e)) => {
                 self.expr(e);
-                let t = self.of(e);
-                self.set_return(func, t);
+                if let Some(t) = self.given(&self.returns(func), e) {
+                    self.set_return(func, t);
+                }
             }
             IRNode::Return(None) | IRNode::Function { .. } | IRNode::Break(_) | IRNode::Continue(_) => {}
         }

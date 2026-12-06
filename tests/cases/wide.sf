@@ -1,0 +1,190 @@
+// 64-bit ints: `i64` (also `long`, `long long`, `int64_t`, `isize`) and `u64` (`unsigned long`,
+// `uint64_t`, `usize`, `size_t`), 64 bits on every system. A whole number too big for an int is
+// an `i64` (or a `u64`), `10L` and `10u64` say the type, and an int or a `u32` next to one becomes
+// one. A signed number and a `u64` can be compared (by value), and need a conversion to be added.
+struct Account {
+    id: int,
+    balance: i64,
+    visits: u64,
+    open: bool,
+}
+
+i64 total_made = 0;
+let world: u64 = 8000000000;
+const BIG = 9223372036854775807;
+
+fn factorial(n: int) -> i64 {
+    if n <= 1 {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+
+fn fibonacci(n: int) -> u64 {
+    u64 a = 0;
+    u64 b = 1;
+    for i in 0..n {
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+    return a;
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    while b != 0 {
+        let rest = a % b;
+        a = b;
+        b = rest;
+    }
+    return a;
+}
+
+// FNV-1a on 64 bits: `*` wraps at 2^64
+fn hash(text: string) -> u64 {
+    u64 h = 14695981039346656037;
+    let i = 0;
+    while text[i] != 0 {
+        h ^= text[i];
+        h *= 1099511628211;
+        i += 1;
+    }
+    return h;
+}
+
+// a parameter is the function's own copy
+fn spend(amount: i64, from: *Account) -> i64 {
+    amount *= 2;
+    from.balance -= amount;
+    from.visits += 1;
+    total_made += 1;
+    return from.balance;
+}
+
+fn sum(values: *i64, count: int) -> i64 {
+    long total = 0;
+    for i in 0..count {
+        total += values[i];
+    }
+    return total;
+}
+
+fn power(base: u64, times: int) -> u64 {
+    let result = 1u64;
+    for i in 0..times {
+        result *= base;
+    }
+    return result;
+}
+
+fn main() {
+    i64 a = 5000000000;
+    i64 b = -3;
+    long c = 123456789012345;
+    let d = 10000000000;
+    long long e = -9223372036854775807;
+    u64 big = 18446744073709551615;
+    unsigned long one = 1;
+    usize size = 4294967296;
+    let f = 7L;
+    let g = 0xFFFFFFFFFFu64;
+    int64_t h = 1000000;
+
+    print(a, " ", b, " ", c, " ", d, " ", e, " ", big, " ", one, " ", size, " ", f, " ", g, " ", h);
+    print(sizeof(i64), " ", sizeof(u64), " ", sizeof(long), " ", sizeof(usize), " ", sizeof(Account), " ", sizeof([i64; 3]), " ", BIG);
+
+    // arithmetic: 64 bits, wrapping at 2^64
+    print(a + b, " ", a - b, " ", a * b, " ", a * a, " ", c * 1000, " ", d + d, " ", e - 1, " ", e - 2, " ", -a, " ", -e);
+    print(a div b, " ", a % b, " ", -a div 7, " ", -a % 7, " ", a div -7, " ", c div a, " ", c % a, " ", e div 2, " ", h * h * h);
+    print(big + one, " ", big - one, " ", big * big, " ", big div 3, " ", big % 1000, " ", big div big, " ", size * size, " ", size - 1);
+    print(a << 3, " ", a >> 2, " ", b >> 1, " ", b << 62, " ", big >> 63, " ", big << 63, " ", one << 40, " ", e >> 62, " ", a >> 40);
+    print(a & 0xFFFFFFFF, " ", a | 1, " ", a ^ b, " ", ~a, " ", ~big, " ", big & 0xFF, " ", c & -c, " ", a / 4, " ", big / 2.0 > 9e18);
+
+    // with ints and `u32`s: they become 64-bit; a number written here takes the type
+    let n = 7;
+    u32 u = 4000000000;
+    print(a + n, " ", n - a, " ", a * n, " ", a + u, " ", u * a, " ", big - 5, " ", one + u, " ", a + 1, " ", n + 5000000000);
+    print(a == 5000000000, " ", a > n, " ", b < n, " ", a != b, " ", a >= a, " ", big > one, " ", c <= a, " ", u < a, " ", n == 7L);
+    // a signed number against a `u64`: by value
+    print(b < big, " ", big > b, " ", b == big, " ", a < big, " ", e < one, " ", n < big, " ", one > n, " ", one >= 1, " ", -1 < one);
+    print(0 < a < d, " ", b < a <= a, " ", one < big > one);
+
+    // conversions
+    int low = a;
+    u32 low32 = a;
+    u8 byte = c;
+    float as_float = c;
+    i64 from_int = n;
+    i64 from_minus = -n;
+    u64 from_u32 = u;
+    i64 from_float = i64(-2.75e12);
+    u64 from_big_float = u64(1.5e19);
+    bool truth = a;
+    print(low, " ", low32, " ", byte, " ", as_float, " ", from_int, " ", from_minus, " ", from_u32, " ", from_float, " ", from_big_float, " ", truth);
+    print(a as int, " ", b as u64, " ", big as i64, " ", (i64)u, " ", i64(n) * n, " ", a as float, " ", big as float, " ", b as float, " ", e as u8);
+    print(u64(b) > 0, " ", (b as u64) >> 60, " ", int(c div 1000000), " ", a as i16, " ", 'A' + 0L, " ", bool(b), " ", bool(a - a));
+
+    // a variable that starts at a number and takes 64-bit ones is 64-bit
+    let total = 0;
+    for i in 0..5 {
+        total += a;
+    }
+    let count = 0;
+    count = count + one;
+    print(total, " ", count, " ", total > 2000000000, " ", total div 5 == a);
+
+    // conditions
+    let conditions = 0;
+    if a {
+        conditions += 1;
+    }
+    if !(a - a) {
+        conditions += 10;
+    }
+    if b && big {
+        conditions += 100;
+    }
+    if (a - a) || one {
+        conditions += 1000;
+    }
+    i64 countdown = 3;
+    while countdown {
+        countdown -= 1;
+        conditions += 10000;
+    }
+    print(conditions, " ", countdown, " ", a ? 1 : 2, " ", (a - a) ? 1 : 2, " ", not a, " ", a and b);
+
+    // functions: values go in and out by value; recursion
+    print(factorial(20), " ", factorial(5), " ", fibonacci(90), " ", fibonacci(93), " ", gcd(1071, 462), " ", gcd(a * 6, a * 4), " ", power(3, 40), " ", power(2, 63));
+    print(hash(""), " ", hash("a"), " ", hash("surf"));
+
+    // in structs, arrays and through pointers
+    let account = Account { id: 7, balance: 10000000000, visits: 0, open: true };
+    let spent: i64 = 1500000000;
+    let left = spend(spent, &account);
+    left = spend(spent, &account);
+    print(account, " ", left, " ", spent, " ", total_made, " ", account.balance + account.visits as i64);
+    i64 values[4] = {1, -2, 3000000000, 4000000000000};
+    print(values, " ", sum(values, 4), " ", len(values), " ", values[3] div values[2]);
+    let p = &values[1];
+    *p += 10;
+    p[1] = p[1] * p[1];
+    *(p + 2) -= 1;
+    print(values, " ", *p, " ", p[1] > p[2], " ", p - &values[0]);
+    let heap: *u64 = malloc(8 * sizeof(u64));
+    for i in 0..8 {
+        heap[i] = power(10, i * 2);
+    }
+    print(heap[7], " ", heap[3] + heap[0], " ", heap[7] div heap[6]);
+    free(heap);
+    world += 1;
+    total_made += world as i64;
+    print(world, " ", total_made, " ", world > BIG, " ", BIG + 1 < 0);
+
+    // abs, min and max
+    print(abs(b), " ", abs(e), " ", min(a, b), " ", max(a, b), " ", max(big, one), " ", min(a, n), " ", max(c, a, d));
+
+    // print: `{}` and widths; C's printf with `%lld`
+    print("{}|{:22}|{:4}|{:.2}|{:?}", a, big, b, c, a);
+    printf("%lld %lld %llu %llx %d\n", a, b, big, g, n);
+}

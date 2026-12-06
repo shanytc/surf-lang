@@ -183,7 +183,7 @@ impl Frame {
             .into_iter()
             .filter(|name| {
                 let ty = types.var(name).resolved();
-                eligible.contains(name) && !ty.is_float() && !ty.is_byte() && !matches!(ty, Ty::Array(..) | Ty::Struct(_) | Ty::View(_))
+                eligible.contains(name) && !ty.is_float() && !ty.is_byte() && !ty.is_word() && !matches!(ty, Ty::Array(..) | Ty::Struct(_) | Ty::View(_))
             })
             .zip(FREE_REGISTERS.iter().copied())
             .collect()
@@ -737,6 +737,8 @@ impl CodeGen<'_> {
         match self.var_ty(name, frame) {
             Ty::U8 => self.emit(&format!("movzx eax, {}", d.byte(&slot.at(0)))),
             Ty::I8 => self.emit(&format!("movsx eax, {}", d.byte(&slot.at(0)))),
+            Ty::U16 => self.emit(&format!("movzx eax, {}", d.word(&slot.at(0)))),
+            Ty::I16 => self.emit(&format!("movsx eax, {}", d.word(&slot.at(0)))),
             // ints/pointers hold their value; string vars hold the literal's address
             _ => self.emit(&format!("mov eax, {}", d.dword(&slot.at(0)))),
         }
@@ -747,6 +749,8 @@ impl CodeGen<'_> {
         match ty {
             Type::U8 => self.emit("movzx eax, al"),
             Type::I8 => self.emit("movsx eax, al"),
+            Type::U16 => self.emit("movzx eax, ax"),
+            Type::I16 => self.emit("movsx eax, ax"),
             _ => {}
         }
     }
@@ -786,7 +790,7 @@ impl CodeGen<'_> {
             return Some(c.to_string());
         }
         match e {
-            Expr::Variable(name) if !matches!(self.var_ty(name, frame), Ty::U8 | Ty::I8) && !self.var_ty(name, frame).is_float() => {
+            Expr::Variable(name) if !matches!(self.var_ty(name, frame), Ty::U8 | Ty::I8 | Ty::U16 | Ty::I16) && !self.var_ty(name, frame).is_float() => {
                 Some(self.d.dword(&frame.slot(name).at(0)))
             }
             _ => None,
@@ -1649,6 +1653,8 @@ impl CodeGen<'_> {
                         let (stored, at) = self.place(address, frame);
                         if stored.is_byte() {
                             self.emit(&format!("mov {}, {}", d.byte(&at), c & 255));
+                        } else if stored.is_word() {
+                            self.emit(&format!("mov {}, {}", d.word(&at), c & 65535));
                         } else {
                             self.emit(&format!("mov {}, {c}", d.dword(&at)));
                         }
@@ -1663,6 +1669,8 @@ impl CodeGen<'_> {
                         let (stored, at) = self.place(address, frame);
                         if stored.is_byte() {
                             self.emit(&format!("mov {}, al", d.byte(&at)));
+                        } else if stored.is_word() {
+                            self.emit(&format!("mov {}, ax", d.word(&at)));
                         } else {
                             self.emit(&format!("mov {}, eax", d.dword(&at)));
                         }
@@ -1681,6 +1689,8 @@ impl CodeGen<'_> {
                         };
                         if stored.is_byte() {
                             self.emit(&format!("mov {}, dl", d.byte(&at)));
+                        } else if stored.is_word() {
+                            self.emit(&format!("mov {}, dx", d.word(&at)));
                         } else {
                             self.emit(&format!("mov {}, edx", d.dword(&at)));
                         }
@@ -1714,6 +1724,8 @@ impl CodeGen<'_> {
                     self.drop_stack(8);
                 } else if stored.is_byte() {
                     self.emit(&format!("mov {}, dl", d.byte("[eax]")));
+                } else if stored.is_word() {
+                    self.emit(&format!("mov {}, dx", d.word("[eax]")));
                 } else {
                     self.emit(&format!("mov {}, edx", d.dword("[eax]")));
                 }
@@ -1903,6 +1915,8 @@ impl CodeGen<'_> {
             Expr::Unary { op: Token::Star, expr } => match self.place(expr, frame) {
                 (Ty::U8, at) => self.emit(&format!("movzx eax, {}", d.byte(&at))),
                 (Ty::I8, at) => self.emit(&format!("movsx eax, {}", d.byte(&at))),
+                (Ty::U16, at) => self.emit(&format!("movzx eax, {}", d.word(&at))),
+                (Ty::I16, at) => self.emit(&format!("movsx eax, {}", d.word(&at))),
                 (_, at) => self.emit(&format!("mov eax, {}", d.dword(&at))),
             },
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
@@ -2057,6 +2071,7 @@ fn element_size(t: &Ty) -> i64 {
         p @ Ty::Array(..) => common::ty_size(&p, 4),
         Ty::Float => 8,
         p if p.is_byte() => 1,
+        p if p.is_word() => 2,
         _ => 4,
     }
 }

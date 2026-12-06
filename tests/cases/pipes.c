@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 static int twice(int n) { return n * 2; }
 static int add(int a, int b) { return a + b; }
 static int sub(int a, int b) { return a - b; }
@@ -52,7 +54,7 @@ int main(void) {
     printf("%d %d %d %.1f\n", twice(x) + 1, add(x, 1) * 2, add(twice(x) * 2, 1), (double)x / 2);
     int ok = twice(x) == 10 && add(x, 1) > 5;
     int low = twice(x) < 10 || sub(x, 9) > 0;
-    printf("%d %d %d %d %d\n", ok, low, 0 < twice(x) && twice(x) <= 10, twice(x) + 1, twice(x) & 6);
+    printf("%s %s %s %d %d\n", truth(ok), truth(low), truth(0 < twice(x) && twice(x) <= 10), twice(x) + 1, twice(x) & 6);
 
     int a[3] = {10, 20, 30};
     printf("%d %d %d %d %d %d\n", x * 2 + 1, x * x, (x + 1) * (x + 1) - (x + 1), a[1], x > 3 ? x : 0, -x);
@@ -102,13 +104,13 @@ int main(void) {
         int value = next();
         reached = value * value > 0;
     }
-    printf("%d %d\n", reached, calls);
+    printf("%s %d\n", truth(reached), calls);
     int taken = 0;
     if (x < 9) {
         int value = next();
         taken = value * value > 0;
     }
-    printf("%d %d\n", taken, calls);
+    printf("%s %d\n", truth(taken), calls);
     for (int i = 0; i < 3; i++) {
         int doubled = twice(i);
         printf("%d\n", doubled + doubled * i);

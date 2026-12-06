@@ -58,6 +58,13 @@ fn type_named(name: &str) -> Option<Type> {
         "char" | "Char" | "rune" => Type::Char,
         "i8" | "int8" | "int8_t" | "sbyte" | "SByte" => Type::I8,
         "u8" | "uint8" | "uint8_t" | "byte" | "Byte" => Type::U8,
+        "bool" | "boolean" | "Boolean" | "_Bool" => Type::Bool,
+        "i16" | "int16" | "int16_t" | "short" | "Short" => Type::I16,
+        "u16" | "uint16" | "uint16_t" | "ushort" | "UShort" => Type::U16,
+        "u32" | "uint" | "uint32" | "uint32_t" | "unsigned" | "UInteger" => Type::U32,
+        // (64 bits on every system, so that a program gives the same results on each)
+        "i64" | "int64" | "int64_t" | "long" | "Long" | "isize" | "ssize_t" | "intptr_t" | "ptrdiff_t" => Type::I64,
+        "u64" | "uint64" | "uint64_t" | "ulong" | "ULong" | "usize" | "size_t" | "uintptr_t" => Type::U64,
         "void" => Type::Void,
         "auto" => Type::Auto,
         "_" => Type::Infer,
@@ -69,16 +76,49 @@ fn type_named(name: &str) -> Option<Type> {
 fn missing_type(name: &str) -> Option<&'static str> {
     Some(match name {
         "wchar_t" | "char16_t" | "char32_t" => "use `char`: it holds any Unicode character",
-        "bool" | "Boolean" => "use `int`: `true` is 1 and `false` is 0",
-        "long" | "short" | "unsigned" | "signed" | "i16" | "i64" | "i128" | "u16" | "u32" | "u64" | "usize" | "isize" | "size_t" | "Long"
-        | "Short" | "UInteger" | "ULong" | "UShort" => "ints are 32-bit: use `int` (or `i32`, `Integer`); bytes are `u8` and `i8`",
+        "i128" | "u128" => "the biggest whole numbers are `i64` and `u64`",
         "f16" | "f128" | "Decimal" => "floats are `float` (8 bytes, also `f64`, `double`) and `f32` (4 bytes)",
         _ => return None,
     })
 }
 
 const TYPES_HELP: &str =
-    "the types are `int`, `float`, `f32`, `char`, `u8`, `i8`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
+    "the types are `int`, `u32`, `i64`, `u64`, `i16`, `u16`, `i8`, `u8`, `float`, `f32`, `char`, `bool`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
+
+/// C's words that make a whole number's type together: `unsigned int`, `long long`, `short int`,
+/// `unsigned char`, ...
+const C_NUMBER_WORDS: &[&str] = &["unsigned", "signed", "long", "short", "int", "char"];
+
+/// The type C's `words` name together (the first is `unsigned`, `signed`, `long` or `short`).
+fn c_number_type(words: &[String]) -> Type {
+    let has = |word: &str| words.iter().any(|w| w == word);
+    let unsigned = has("unsigned");
+    if has("char") {
+        if unsigned { Type::U8 } else { Type::I8 }
+    } else if has("short") {
+        if unsigned { Type::U16 } else { Type::I16 }
+    } else if has("long") {
+        if unsigned { Type::U64 } else { Type::I64 }
+    } else if unsigned {
+        Type::U32
+    } else {
+        Type::Int
+    }
+}
+
+/// The type a number's suffix names: `u` and `l` (C), `u64` (Rust), ...
+fn suffix_type(suffix: &str) -> Type {
+    match suffix.to_ascii_lowercase().as_str() {
+        "u" | "u32" => Type::U32,
+        "l" | "ll" | "i64" | "isize" => Type::I64,
+        "ul" | "lu" | "ull" | "llu" | "u64" | "usize" => Type::U64,
+        "i8" => Type::I8,
+        "u8" => Type::U8,
+        "i16" => Type::I16,
+        "u16" => Type::U16,
+        _ => Type::Int,
+    }
+}
 
 /// A type values can have (not `_`, `auto` or `void`): what a conversion can turn a value into.
 fn is_value_type(name: &str) -> bool {
@@ -88,7 +128,9 @@ fn is_value_type(name: &str) -> bool {
 /// Types a value can be turned into with `T(x)` (Go, Python): `int(c)`, `char(65)`, `u8(x)`,
 /// `float(n)`.
 fn conversion_type(name: &str) -> Option<Type> {
-    type_named(name).filter(|ty| matches!(ty, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::Float | Type::F32))
+    type_named(name).filter(|ty| {
+        matches!(ty, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::Bool | Type::Float | Type::F32)
+    })
 }
 
 /// Where statements start: after an error the parser skips ahead to one of these.
@@ -1509,7 +1551,12 @@ impl Parser {
     /// for `type Meters = float`).
     fn conversion_type_here(&self, name: &str) -> Option<Type> {
         conversion_type(name).or_else(|| {
-            self.aliases.get(name).filter(|t| matches!(t, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::Float | Type::F32)).cloned()
+            self.aliases
+                .get(name)
+                .filter(|t| {
+                    matches!(t, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::Bool | Type::Float | Type::F32)
+                })
+                .cloned()
         })
     }
 
@@ -1681,6 +1728,18 @@ impl Parser {
         }
         let name = name.clone();
         self.advance();
+        // C's `unsigned int`, `long long`, `short int`, `unsigned char`: its words together
+        if matches!(name.as_str(), "unsigned" | "signed" | "long" | "short") && self.aliases.get(&name).is_none() {
+            let mut words = vec![name.clone()];
+            while let Token::Identifier(word) = &self.cur_token
+                && C_NUMBER_WORDS.contains(&word.as_str())
+                && self.lookup(word).is_none()
+            {
+                words.push(word.clone());
+                self.advance();
+            }
+            return Ok((c_number_type(&words), Span::new(span.start, self.prev_end)));
+        }
         if let Some(ty) = self.type_named(&name) {
             return Ok((ty, span));
         }
@@ -1690,7 +1749,7 @@ impl Parser {
         let error = Diagnostic::error(format!("unknown type `{name}`")).label(span, "not a type");
         let known: Vec<String> = [
             "int", "float", "f32", "string", "char", "u8", "i8", "byte", "rune", "void", "auto", "i32", "f64", "double", "str", "Integer", "Double",
-            "String", "Single",
+            "String", "Single", "bool", "i16", "u16", "u32", "i64", "u64", "short", "long", "unsigned", "usize", "size_t",
         ]
         .iter()
         .map(|t| t.to_string())
@@ -2357,8 +2416,9 @@ impl Parser {
                 how.readonly = Some((Span::new(start, self.prev_end), "as const".to_string()));
             }
 
-            // a constant initialiser is computed now; anything else at run time
-            match is_const_expr(&expr).then(|| const_eval(&expr)) {
+            // a constant initialiser is computed now; anything else at run time (a bool too: its
+            // constant would be an int)
+            match (is_const_expr(&expr) && !boolean(&expr)).then(|| const_eval(&expr)) {
                 Some(Ok(literal)) => {
                     // a `float` set to an int constant gets the same number as a float
                     let literal = match literal {
@@ -3698,6 +3758,12 @@ impl Parser {
             _ => return false,
         };
         let mut n = 1;
+        // (C's `(unsigned int)x`, `(long long)x`)
+        if matches!(name.as_str(), "unsigned" | "signed" | "long" | "short") {
+            while matches!(self.peek_nth(n).clone(), Token::Identifier(word) if C_NUMBER_WORDS.contains(&word.as_str())) {
+                n += 1;
+            }
+        }
         while *self.peek_nth(n) == Token::Star {
             n += 1;
         }
@@ -3783,7 +3849,7 @@ impl Parser {
             Token::NumberLiteral(text) => {
                 let span = self.cur_span;
                 self.advance();
-                Expr::Literal(self.number(&text, span)?)
+                self.number(&text, span)?
             }
             Token::StringLiteral(text) => {
                 self.advance();
@@ -3834,7 +3900,7 @@ impl Parser {
             Token::LParen if self.at_compound_literal() => self.compound_literal()?,
             Token::Identifier(id) if matches!(id.as_str(), "true" | "false" | "True" | "False") => {
                 self.advance();
-                int(i64::from(id.eq_ignore_ascii_case("true")))
+                Expr::Cast { expr: Box::new(int(i64::from(id.eq_ignore_ascii_case("true")))), ty: Type::Bool }
             }
             Token::Identifier(id) if KEYWORDS.contains(&id.as_str()) => {
                 let error = self.unexpected("an expression");
@@ -4054,8 +4120,9 @@ impl Parser {
             }
             // Python's floor, ceil and trunc give ints
             "floor" | "ceil" | "trunc" => Expr::Cast { expr: Box::new(call(&member, args)), ty: Type::Int },
-            "isnan" => call("__sf_is_nan_float", args),
-            "isinf" => call("__sf_is_inf", args),
+            // (bools, as in Python)
+            "isnan" => Expr::Cast { expr: Box::new(call("__sf_is_nan_float", args)), ty: Type::Bool },
+            "isinf" => Expr::Cast { expr: Box::new(call("__sf_is_inf", args)), ty: Type::Bool },
             "degrees" => bin(one(&mut args), Token::Star, Expr::Literal(Literal::Float(180.0 / std::f64::consts::PI))),
             "radians" => bin(one(&mut args), Token::Star, Expr::Literal(Literal::Float(std::f64::consts::PI / 180.0))),
             _ => call(&member, args),
@@ -4091,18 +4158,57 @@ impl Parser {
 
     /// A number literal. Ints are 32-bit (`2147483648` is allowed so `-2147483648` can be written).
     /// One in another base is the 32 bits it writes, as C takes `0xFFFFFFFF` for an `int`: -1.
-    fn number(&mut self, text: &str, span: Span) -> PResult<Literal> {
+    fn number(&mut self, text: &str, span: Span) -> PResult<Expr> {
         let other_base = super::lexer::other_base(text);
         if !other_base && text.contains(['.', 'e', 'E']) {
-            return Ok(Literal::Float(text.parse().unwrap_or(0.0)));
+            return Ok(Expr::Literal(Literal::Float(text.parse().unwrap_or(0.0))));
         }
-        match super::lexer::whole_number(text) {
-            Some(n) if other_base && n <= u64::from(u32::MAX) => Ok(Literal::Int(i64::from(n as u32 as i32))),
-            Some(n) if !other_base && n <= 2_147_483_648 => Ok(Literal::Int(n as i64)),
-            _ => Err(Diagnostic::error(format!("the number `{text}` is too big for an `int`"))
-                .label(span, "doesn't fit in 32 bits")
-                .note(if other_base { "an `int` holds 32 bits: up to 0xFFFFFFFF" } else { "an `int` holds -2147483648 to 2147483647" })),
+        let (digits, suffix) = super::lexer::split_suffix(text);
+        let Some(n) = super::lexer::whole_number(digits) else {
+            return Err(Diagnostic::error(format!("the number `{digits}` is too big"))
+                .label(span, "doesn't fit in 64 bits")
+                .note("the biggest whole number is a `u64`'s 18446744073709551615"));
+        };
+        let int = |n: i64| Expr::Literal(Literal::Int(n));
+        // (a number of 64 bits is kept as those bits)
+        let typed = |ty: Type| Expr::Cast { expr: Box::new(int(n as i64)), ty };
+        if let Some(suffix) = suffix {
+            let ty = suffix_type(suffix);
+            // (in another base a number is its bits: `0xFFu8`, `0xFFFFFFFFi32`)
+            let most: u64 = match (&ty, other_base) {
+                (Type::U64, _) | (Type::I64, true) => u64::MAX,
+                (Type::I64, false) => 1 << 63,
+                (Type::U32, _) | (Type::Int, true) => u64::from(u32::MAX),
+                (Type::Int, false) => 1 << 31,
+                (Type::U16, _) | (Type::I16, true) => 65535,
+                (Type::I16, false) => 32768,
+                (Type::U8, _) | (Type::I8, true) => 255,
+                _ => 128,
+            };
+            if n > most {
+                return Err(Diagnostic::error(format!("`{digits}` doesn't fit in {} `{}`", if matches!(ty, Type::Int | Type::I8 | Type::I16 | Type::I64) { "an" } else { "a" }, ty.name()))
+                    .label(span, "too big for its suffix")
+                    .help(format!("leave `{suffix}` out, or write a smaller number")));
+            }
+            return Ok(match ty {
+                Type::Int => int(i64::from(n as u32 as i32)),
+                ty => typed(ty),
+            });
         }
+        Ok(match n {
+            // in another base, 32 bits with the top one set are the int those bits make
+            // (`0xFFFFFFFF` is -1) by themselves and with ints, and the number they spell next to
+            // a `u32` or a 64-bit number (`u == 0xFFFFFFFF`, `big & 0xFFFFFFFF`): a number whose
+            // type is worked out (`_`) says so
+            n if other_base && n > 1 << 31 && n <= u64::from(u32::MAX) => typed(Type::Infer),
+            n if other_base && n == 1 << 31 => typed(Type::Infer),
+            n if other_base && n < 1 << 31 => int(n as i64),
+            // (2147483648 is written to be negated)
+            n if !other_base && n <= 1 << 31 => int(n as i64),
+            // too big for an int: an `i64`, or a `u64` if it's too big for that too
+            n if n < 1 << 63 => int(n as i64),
+            _ => typed(Type::U64),
+        })
     }
 }
 
@@ -4223,13 +4329,29 @@ enum ConstError {
 /// are left to run time, so the variable gets the byte type.
 fn is_const_expr(expr: &Expr) -> bool {
     match expr {
+        // (a number too big for an int is worked out by the program: this arithmetic is an int's)
+        Expr::Literal(Literal::Int(n)) => (-(1i64 << 31)..=1i64 << 31).contains(n),
         Expr::Literal(_) => true,
         Expr::At { expr, .. } => is_const_expr(expr),
-        Expr::Cast { expr, ty: Type::Int | Type::Char } => is_const_expr(expr),
+        Expr::Cast { expr, ty: Type::Int | Type::Char | Type::Bool } => is_const_expr(expr),
         Expr::Unary { op: Token::Minus | Token::Bang | Token::Tilde, expr } => is_const_expr(expr),
         Expr::Binary { left, right, .. } => is_const_expr(left) && is_const_expr(right),
         Expr::Ternary { cond, then, otherwise } => is_const_expr(cond) && is_const_expr(then) && is_const_expr(otherwise),
         Expr::Chain { operands, .. } => operands.iter().all(is_const_expr),
+        _ => false,
+    }
+}
+
+/// Whether `expr` is a bool by how it's written: `true`, a comparison, `&&`, `||`, `!`, and
+/// `&`, `|`, `^` or `? :` of two of those.
+fn boolean(expr: &Expr) -> bool {
+    match expr {
+        Expr::Cast { ty: Type::Bool, .. } | Expr::Chain { .. } | Expr::Unary { op: Token::Bang, .. } => true,
+        Expr::Binary { left, op, right } => {
+            is_comparison(op) || matches!(op, Token::AndAnd | Token::OrOr) || (matches!(op, Token::Ampersand | Token::Pipe | Token::Caret) && boolean(left) && boolean(right))
+        }
+        Expr::Ternary { then, otherwise, .. } => boolean(then) && boolean(otherwise),
+        Expr::At { expr, .. } => boolean(expr),
         _ => false,
     }
 }
@@ -4261,6 +4383,8 @@ fn const_eval(expr: &Expr) -> Result<Literal, ConstError> {
             (Literal::Char(c), Type::Int) => Ok(Literal::Int(i64::from(c as i32))),
             (Literal::Float(f), Type::Int) => Ok(Literal::Int(f as i32 as i64)),
             (lit @ (Literal::Int(_) | Literal::Char(_)), Type::Int | Type::Char) => Ok(lit),
+            (Literal::Int(i), Type::Bool) => Ok(Literal::Int(i64::from(i != 0))),
+            (Literal::Char(c), Type::Bool) => Ok(Literal::Int(i64::from(c != 0))),
             _ => Err(ConstError::NotConstant),
         },
         Expr::Ternary { cond, then, otherwise } => {

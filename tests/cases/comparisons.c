@@ -1,13 +1,15 @@
 #include <stdio.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 int main(void) {
     int a = 3, b = 5;
-    printf("%d %d %d\n", a < b, a < a, b < a);
-    printf("%d %d %d\n", a <= b, a <= a, b <= a);
-    printf("%d %d %d\n", a > b, a > a, b > a);
-    printf("%d %d %d\n", a >= b, a >= a, b >= a);
-    printf("%d %d\n", a == a, a == b);
-    printf("%d %d\n", a != a, a != b);
-    printf("%d\n", -1 < 1);
+    printf("%s %s %s\n", truth(a < b), truth(a < a), truth(b < a));
+    printf("%s %s %s\n", truth(a <= b), truth(a <= a), truth(b <= a));
+    printf("%s %s %s\n", truth(a > b), truth(a > a), truth(b > a));
+    printf("%s %s %s\n", truth(a >= b), truth(a >= a), truth(b >= a));
+    printf("%s %s\n", truth(a == a), truth(a == b));
+    printf("%s %s\n", truth(a != a), truth(a != b));
+    printf("%s\n", truth(-1 < 1));
     return 0;
 }

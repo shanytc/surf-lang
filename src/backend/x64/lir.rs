@@ -350,7 +350,7 @@ enum Ins {
     /// `dst` (64 bits) = the int `src`, sign-extended
     Ext { dst: V, src: V },
     /// `dst` = the low byte of `src`, sign- or zero-extended
-    Narrow { signed: bool, dst: V, src: V },
+    Narrow { signed: bool, size: u8, dst: V, src: V },
     /// `dst` (64 bits) = the int `src`, which must be an index into `len` elements: from 0 up and
     /// below `len`, or the program stops with an error that says where (`at`). Not `checked` if
     /// it's known to be one.
@@ -999,9 +999,17 @@ fn size_of(ty: &Ty) -> u8 {
         8
     } else if ty.is_byte() {
         1
+    } else if ty.is_word() {
+        2
     } else {
         4
     }
+}
+
+/// Whether a value of type `ty` read from memory fills the register with its sign: every type
+/// but the unsigned ones narrower than a register.
+fn signed(ty: &Ty) -> bool {
+    !matches!(ty, Ty::U8 | Ty::U16)
 }
 
 /// Turns a function's statements into blocks of operations.
@@ -1097,10 +1105,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 (Some(register), false) => {
                     let raw = lower.v(wide);
                     arriving.push((raw, self::register(register)));
-                    if ty.is_byte() {
+                    if ty.is_byte() || ty.is_word() {
                         // (a byte is its low 8 bits, whatever its caller left above them)
                         let narrowed = lower.variable(false);
-                        after.push(Ins::Narrow { signed: ty == Ty::I8, dst: narrowed, src: raw });
+                        after.push(Ins::Narrow { signed: signed(&ty), size: size_of(&ty), dst: narrowed, src: raw });
                         Place::Reg(narrowed)
                     } else {
                         lower.is_var[raw] = true;
@@ -1116,12 +1124,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 (None, false) => {
                     let dst = lower.variable(wide);
-                    after.push(Ins::Load { dst, addr: stack, size, signed: ty != Ty::U8 });
+                    after.push(Ins::Load { dst, addr: stack, size, signed: signed(&ty) });
                     Place::Reg(dst)
                 }
                 (None, true) => {
                     let (value, slot) = (lower.v(wide), lower.slot(8));
-                    after.push(Ins::Load { dst: value, addr: stack, size, signed: ty != Ty::U8 });
+                    after.push(Ins::Load { dst: value, addr: stack, size, signed: signed(&ty) });
                     after.push(Ins::Store { addr: Addr::slot(slot), src: Op::R(value), size });
                     Place::Slot(slot)
                 }
@@ -1323,13 +1331,18 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.reg(op, true)
     }
 
-    /// `op` as a byte: its low 8 bits, sign- or zero-extended.
-    fn narrow(&mut self, op: Op, signed: bool) -> Op {
+    /// `op` as a value of `size` bytes (1 or 2): its low bits, sign- or zero-extended.
+    fn narrow(&mut self, op: Op, signed: bool, size: u8) -> Op {
         match op {
-            Op::I(c) => Op::I(if signed { i64::from(c as i8) } else { c & 255 }),
+            Op::I(c) => Op::I(match (signed, size) {
+                (true, 1) => i64::from(c as i8),
+                (false, 1) => c & 255,
+                (true, _) => i64::from(c as i16),
+                (false, _) => c & 65535,
+            }),
             Op::R(src) => {
                 let dst = self.v(false);
-                self.emit(Ins::Narrow { signed, dst, src });
+                self.emit(Ins::Narrow { signed, size, dst, src });
                 Op::R(dst)
             }
         }
@@ -1357,7 +1370,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// The value at `addr`, of type `ty`.
     fn load(&mut self, addr: Addr, ty: &Ty) -> Op {
         let dst = self.v(ty.is_ptr());
-        self.emit(Ins::Load { dst, addr, size: size_of(ty), signed: *ty != Ty::U8 });
+        self.emit(Ins::Load { dst, addr, size: size_of(ty), signed: signed(ty) });
         Op::R(dst)
     }
 
@@ -1375,13 +1388,13 @@ impl<'c, 'a> Lower<'c, 'a> {
         let (place, ty) = self.vars[name].clone();
         let addr = match place {
             Place::Reg(dst) => {
-                if ty.is_byte() {
+                if ty.is_byte() || ty.is_word() {
                     match value {
                         Op::I(_) => {
-                            let src = self.narrow(value, ty == Ty::I8);
+                            let src = self.narrow(value, signed(&ty), size_of(&ty));
                             self.emit(Ins::Mov { dst, src });
                         }
-                        Op::R(src) => self.emit(Ins::Narrow { signed: ty == Ty::I8, dst, src }),
+                        Op::R(src) => self.emit(Ins::Narrow { signed: signed(&ty), size: size_of(&ty), dst, src }),
                     }
                 } else {
                     let value = if self.f.wide[dst] { self.wide(value) } else { value };
@@ -1854,8 +1867,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let from_pointer = self.is_ptr(expr);
                 let value = self.expr(expr);
                 match ty {
-                    Type::U8 => self.narrow(value, false),
-                    Type::I8 => self.narrow(value, true),
+                    Type::U8 => self.narrow(value, false, 1),
+                    Type::I8 => self.narrow(value, true, 1),
+                    Type::U16 => self.narrow(value, false, 2),
+                    Type::I16 => self.narrow(value, true, 2),
                     Type::Pointer(_) | Type::String => value,
                     // a pointer as an int: its low 32 bits
                     _ if from_pointer && matches!(value, Op::R(v) if self.f.wide[v]) => {
@@ -2405,8 +2420,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                     Some(e) => {
                         let value = self.expr(e);
                         let value = match self.returns {
-                            Type::U8 => self.narrow(value, false),
-                            Type::I8 => self.narrow(value, true),
+                            Type::U8 => self.narrow(value, false, 1),
+                            Type::I8 => self.narrow(value, true, 1),
+                            Type::U16 => self.narrow(value, false, 2),
+                            Type::I16 => self.narrow(value, true, 2),
                             _ => value,
                         };
                         let value = if self.f.wide[result] { self.wide(value) } else { value };
@@ -3660,7 +3677,7 @@ impl Emit<'_, '_, '_> {
                 }
             }
             Ins::Ext { dst, src } => self.emit(&format!("movsxd {}, {}", self.r(*dst, 8), self.r(*src, 4))),
-            Ins::Narrow { signed, dst, src } => self.emit(&format!("{} {}, {}", if *signed { "movsx" } else { "movzx" }, self.r(*dst, 4), self.r(*src, 1))),
+            Ins::Narrow { signed, size, dst, src } => self.emit(&format!("{} {}, {}", if *signed { "movsx" } else { "movzx" }, self.r(*dst, 4), self.r(*src, *size))),
             Ins::Range { dst, src, len, at, checked } => {
                 // (an index in range is the same number as 32 bits and as 64, once the upper half
                 // is 0: writing the lower half clears it)

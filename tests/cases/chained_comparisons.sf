@@ -17,6 +17,6 @@ fn main() {
     print("mid {}\n", 0 < say(5) < 10);
     // the first comparison that fails stops the rest
     print("stop {}\n", 10 < say(1) < say(2));
-    // in parentheses it's a plain comparison again: (1 < 2) is 1, and 1 < 0 is false
+    // in parentheses it's a plain comparison again: (1 < 2) is true, which is 1 as a number, and 1 < 0 is false
     print("{}\n", (1 < 2) < 0);
 }

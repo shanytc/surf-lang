@@ -724,3 +724,452 @@ fn __sf_out_of_range(i: int, n: int, at: *u8) {
     write(2, text, strlen(text));
     exit(1);
 }
+
+// ---------------------------------------------------------------------------------- unsigned and 64-bit numbers
+//
+// The code generators know ints of 32 bits, signed. A `u32` is those 32 bits, and what differs
+// for it (comparing, dividing, shifting right, floats, text) is done here on ints. An `i64` or
+// `u64` is 8 bytes in memory, its low half first (as the processor keeps one, so C sees a 64-bit
+// number there): two ints, and every operation is one of these functions (src/frontend/lower.rs
+// calls them). Each `out` is where the result goes, and is returned.
+
+// Whether `a` is less than `b`, as u32s.
+fn __sf_u32_less(a: int, b: int) -> int {
+    return (a ^ 0x80000000) < (b ^ 0x80000000);
+}
+
+// -1, 0 or 1: `a` is less than, the same as or more than `b`, as u32s.
+fn __sf_u32_cmp(a: int, b: int) -> int {
+    if a == b {
+        return 0;
+    }
+    return __sf_u32_less(a, b) ? -1 : 1;
+}
+
+// -1, 0 or 1 for the int `a` against the u32 `b`: a negative int is less than any u32.
+fn __sf_int_u32_cmp(a: int, b: int) -> int {
+    if a < 0 {
+        return -1;
+    }
+    return __sf_u32_cmp(a, b);
+}
+
+// `a >> n` for a u32: zeros come in at the top.
+fn __sf_u32_shr(a: int, n: int) -> int {
+    n = n & 31;
+    if n == 0 {
+        return a;
+    }
+    return (a >> n) & ~(0x80000000 >> (n - 1));
+}
+
+// `a div b` for u32s; `message` is the error if `b` is 0.
+fn __sf_u32_div(a: int, b: int, message: *u8) -> int {
+    if b == 0 {
+        __sf_division_by_zero(message);
+    }
+    if b < 0 {
+        // b is 2^31 or more: it goes into a once or not at all
+        return __sf_u32_less(a, b) ? 0 : 1;
+    }
+    if a >= 0 {
+        return a div b;
+    }
+    // half of a divided by b, doubled, is the answer or one less
+    let q = (__sf_u32_shr(a, 1) div b) << 1;
+    let rest = a - q * b;
+    if not __sf_u32_less(rest, b) {
+        q += 1;
+    }
+    return q;
+}
+
+// `a % b` for u32s.
+fn __sf_u32_rem(a: int, b: int, message: *u8) -> int {
+    return a - __sf_u32_div(a, b, message) * b;
+}
+
+// A u32 as a float, and a float as a u32 (its fraction dropped).
+fn __sf_u32_float(a: int) -> float {
+    if a < 0 {
+        return (a & 0x7FFFFFFF) + 2147483648.0;
+    }
+    return a + 0.0;
+}
+
+fn __sf_float_u32(x: float) -> int {
+    if x >= 2147483648.0 {
+        return int(x - 2147483648.0) ^ 0x80000000;
+    }
+    return int(x);
+}
+
+// The product of two u32s: its low 32 bits are returned, the high 32 written to `high`.
+fn __sf_u32_mul(a: int, b: int, high: *int) -> int {
+    let a0 = a & 0xFFFF;
+    let a1 = __sf_u32_shr(a, 16);
+    let b0 = b & 0xFFFF;
+    let b1 = __sf_u32_shr(b, 16);
+    let low = a0 * b0;
+    // (the first sum can't pass 32 bits; the second can, once)
+    let middle = a0 * b1 + __sf_u32_shr(low, 16);
+    let sum = middle + a1 * b0;
+    let carry = __sf_u32_less(sum, middle);
+    *high = a1 * b1 + __sf_u32_shr(sum, 16) + (carry << 16);
+    return (sum << 16) | (low & 0xFFFF);
+}
+
+// A 64-bit number from its halves, from an int (its sign fills the high half) and from a u32.
+fn __sf_wide_set(out: *int, low: int, high: int) -> *int {
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_from_int(out: *int, value: int) -> *int {
+    out[0] = value;
+    out[1] = value >> 31;
+    return out;
+}
+
+fn __sf_wide_from_u32(out: *int, value: int) -> *int {
+    out[0] = value;
+    out[1] = 0;
+    return out;
+}
+
+// Whether a 64-bit number is something other than 0.
+fn __sf_wide_truth(a: *int) -> int {
+    return a[0] != 0 or a[1] != 0;
+}
+
+fn __sf_wide_add(a: *int, b: *int, out: *int) -> *int {
+    let low = a[0] + b[0];
+    let high = a[1] + b[1] + __sf_u32_less(low, a[0]);
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_sub(a: *int, b: *int, out: *int) -> *int {
+    let low = a[0] - b[0];
+    let high = a[1] - b[1] - __sf_u32_less(a[0], b[0]);
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_neg(a: *int, out: *int) -> *int {
+    let low = 0 - a[0];
+    let high = 0 - a[1] - (a[0] != 0 ? 1 : 0);
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_mul(a: *int, b: *int, out: *int) -> *int {
+    let high = 0;
+    let low = __sf_u32_mul(a[0], b[0], &high);
+    high += a[0] * b[1] + a[1] * b[0];
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_and(a: *int, b: *int, out: *int) -> *int {
+    let low = a[0] & b[0];
+    let high = a[1] & b[1];
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_or(a: *int, b: *int, out: *int) -> *int {
+    let low = a[0] | b[0];
+    let high = a[1] | b[1];
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_xor(a: *int, b: *int, out: *int) -> *int {
+    let low = a[0] ^ b[0];
+    let high = a[1] ^ b[1];
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_not(a: *int, out: *int) -> *int {
+    let low = ~a[0];
+    let high = ~a[1];
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+// `a << n`, and `a >> n` (the sign coming in at the top if `with_sign`, else zeros).
+fn __sf_wide_shl(a: *int, n: int, out: *int) -> *int {
+    let low = a[0];
+    let high = a[1];
+    n = n & 63;
+    if n >= 32 {
+        high = low << (n - 32);
+        low = 0;
+    } else if n > 0 {
+        high = (high << n) | __sf_u32_shr(low, 32 - n);
+        low = low << n;
+    }
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+fn __sf_wide_shr(a: *int, n: int, out: *int, with_sign: int) -> *int {
+    let low = a[0];
+    let high = a[1];
+    n = n & 63;
+    if n >= 32 {
+        low = with_sign ? high >> (n - 32) : __sf_u32_shr(high, n - 32);
+        high = with_sign ? high >> 31 : 0;
+    } else if n > 0 {
+        low = __sf_u32_shr(low, n) | (high << (32 - n));
+        high = with_sign ? high >> n : __sf_u32_shr(high, n);
+    }
+    out[0] = low;
+    out[1] = high;
+    return out;
+}
+
+// -1, 0 or 1: `a` is less than, the same as or more than `b` (both signed, or both not).
+fn __sf_wide_cmp(a: *int, b: *int, with_sign: int) -> int {
+    if a[1] != b[1] {
+        if with_sign {
+            return a[1] < b[1] ? -1 : 1;
+        }
+        return __sf_u32_less(a[1], b[1]) ? -1 : 1;
+    }
+    return __sf_u32_cmp(a[0], b[0]);
+}
+
+// The same for a signed `a` against an unsigned `b`: a negative number is less than any.
+fn __sf_wide_cmp_mixed(a: *int, b: *int) -> int {
+    if a[1] < 0 {
+        return -1;
+    }
+    return __sf_wide_cmp(a, b, 0);
+}
+
+// a / b and a % b for unsigned 64-bit numbers (b isn't 0), into `q` and `r`: a bit of the answer
+// at a time, as long division does.
+fn __sf_wide_divide(a: *int, b: *int, q: *int, r: *int) {
+    let a0 = a[0];
+    let a1 = a[1];
+    let b0 = b[0];
+    let b1 = b[1];
+    if a1 == 0 and b1 == 0 {
+        q[0] = __sf_u32_div(a0, b0, "");
+        q[1] = 0;
+        r[0] = a0 - q[0] * b0;
+        r[1] = 0;
+        return;
+    }
+    let q0 = 0;
+    let q1 = 0;
+    let r0 = 0;
+    let r1 = 0;
+    for i in (0..64).rev() {
+        // the rest so far, doubled, with a's next bit (`over`: a bit went off its top)
+        let over = r1 < 0;
+        let bit = i >= 32 ? __sf_u32_shr(a1, i - 32) & 1 : __sf_u32_shr(a0, i) & 1;
+        r1 = (r1 << 1) | __sf_u32_shr(r0, 31);
+        r0 = (r0 << 1) | bit;
+        // b goes into it: take b away, and the answer has this bit
+        let fits = over;
+        if not fits {
+            fits = r1 == b1 ? not __sf_u32_less(r0, b0) : __sf_u32_less(b1, r1);
+        }
+        if fits {
+            let borrow = __sf_u32_less(r0, b0);
+            r0 = r0 - b0;
+            r1 = r1 - b1 - borrow;
+            if i >= 32 {
+                q1 = q1 | (1 << (i - 32));
+            } else {
+                q0 = q0 | (1 << i);
+            }
+        }
+    }
+    q[0] = q0;
+    q[1] = q1;
+    r[0] = r0;
+    r[1] = r1;
+}
+
+// `a div b` (or, with `rest`, `a % b`) for 64-bit numbers, signed as C divides (toward zero, the
+// rest with a's sign) or not; `message` is the error if `b` is 0.
+fn __sf_wide_div(a: *int, b: *int, out: *int, with_sign: int, rest: int, message: *u8) -> *int {
+    if b[0] == 0 and b[1] == 0 {
+        __sf_division_by_zero(message);
+    }
+    let x: [int; 2];
+    let y: [int; 2];
+    let q: [int; 2];
+    let r: [int; 2];
+    let a_negative = with_sign and a[1] < 0;
+    let b_negative = with_sign and b[1] < 0;
+    if a_negative {
+        __sf_wide_neg(a, x);
+    } else {
+        __sf_wide_set(x, a[0], a[1]);
+    }
+    if b_negative {
+        __sf_wide_neg(b, y);
+    } else {
+        __sf_wide_set(y, b[0], b[1]);
+    }
+    __sf_wide_divide(x, y, q, r);
+    if rest {
+        if a_negative {
+            return __sf_wide_neg(r, out);
+        }
+        return __sf_wide_set(out, r[0], r[1]);
+    }
+    if a_negative != b_negative {
+        return __sf_wide_neg(q, out);
+    }
+    return __sf_wide_set(out, q[0], q[1]);
+}
+
+// A 64-bit number as a float, and a float as one (its fraction dropped).
+fn __sf_wide_float(a: *int, with_sign: int) -> float {
+    if with_sign and a[1] < 0 {
+        let positive: [int; 2];
+        __sf_wide_neg(a, positive);
+        return 0.0 - (__sf_u32_float(positive[1]) * 4294967296.0 + __sf_u32_float(positive[0]));
+    }
+    return __sf_u32_float(a[1]) * 4294967296.0 + __sf_u32_float(a[0]);
+}
+
+fn __sf_wide_from_float(out: *int, x: float) -> *int {
+    let negative = x < 0.0;
+    if negative {
+        x = 0.0 - x;
+    }
+    let high = floor(x / 4294967296.0);
+    out[1] = __sf_float_u32(high);
+    out[0] = __sf_float_u32(x - high * 4294967296.0);
+    if negative {
+        return __sf_wide_neg(out, out);
+    }
+    return out;
+}
+
+// The text of the 64-bit number at `a` in base `base` (10, 16, 8 or 2; letters capital if
+// `upper`), at least `width` characters wide, written to `out` (big enough: `width`, or 66),
+// which is returned. `flags`: 1 pads with zeros, 2 puts the number on the left, 4 writes `+`
+// before one that isn't negative.
+fn __sf_wide_text(a: *int, with_sign: int, base: int, upper: int, width: int, flags: int, out: *u8) -> *u8 {
+    let limbs: [int; 4];
+    let negative = with_sign and a[1] < 0;
+    let value: [int; 2];
+    if negative {
+        __sf_wide_neg(a, value);
+    } else {
+        __sf_wide_set(value, a[0], a[1]);
+    }
+    limbs[0] = value[0] & 0xFFFF;
+    limbs[1] = __sf_u32_shr(value[0], 16);
+    limbs[2] = value[1] & 0xFFFF;
+    limbs[3] = __sf_u32_shr(value[1], 16);
+    // the digits, last first
+    let digits: [u8; 66];
+    let count = 0;
+    loop {
+        let rest = 0;
+        for i in (0..4).rev() {
+            let part = rest * 65536 + limbs[i];
+            limbs[i] = part div base;
+            rest = part % base;
+        }
+        let digit = rest < 10 ? rest + 48 : rest - 10 + (upper ? 65 : 97);
+        digits[count] = digit as u8;
+        count += 1;
+        if limbs[0] == 0 and limbs[1] == 0 and limbs[2] == 0 and limbs[3] == 0 {
+            break;
+        }
+    }
+    let sign = negative ? 45 : ((flags & 4) != 0 ? 43 : 0);
+    let size = count + (sign != 0 ? 1 : 0);
+    let pad = width > size ? width - size : 0;
+    let o = 0;
+    if (flags & 3) == 0 {
+        for i in 0..pad {
+            out[o] = b' ';
+            o += 1;
+        }
+    }
+    if sign != 0 {
+        out[o] = sign as u8;
+        o += 1;
+    }
+    if (flags & 3) == 1 {
+        for i in 0..pad {
+            out[o] = b'0';
+            o += 1;
+        }
+    }
+    for i in (0..count).rev() {
+        out[o] = digits[i];
+        o += 1;
+    }
+    if (flags & 2) != 0 {
+        for i in 0..pad {
+            out[o] = b' ';
+            o += 1;
+        }
+    }
+    out[o] = 0 as u8;
+    return out;
+}
+
+// The same for a u32 (or, if `with_sign`, an int).
+fn __sf_u32_text(value: int, with_sign: int, base: int, upper: int, width: int, flags: int, out: *u8) -> *u8 {
+    let wide: [int; 2];
+    if with_sign {
+        __sf_wide_from_int(wide, value);
+    } else {
+        __sf_wide_from_u32(wide, value);
+    }
+    return __sf_wide_text(wide, with_sign, base, upper, width, flags, out);
+}
+
+// abs, min and max for u32s and 64-bit numbers (min and max give the first of equal values).
+fn __sf_u32_min(a: int, b: int) -> int {
+    return __sf_u32_less(b, a) ? b : a;
+}
+
+fn __sf_u32_max(a: int, b: int) -> int {
+    return __sf_u32_less(a, b) ? b : a;
+}
+
+fn __sf_wide_abs(a: *int, out: *int) -> *int {
+    if a[1] < 0 {
+        return __sf_wide_neg(a, out);
+    }
+    return __sf_wide_set(out, a[0], a[1]);
+}
+
+fn __sf_wide_min(a: *int, b: *int, out: *int, with_sign: int) -> *int {
+    if __sf_wide_cmp(b, a, with_sign) < 0 {
+        return __sf_wide_set(out, b[0], b[1]);
+    }
+    return __sf_wide_set(out, a[0], a[1]);
+}
+
+fn __sf_wide_max(a: *int, b: *int, out: *int, with_sign: int) -> *int {
+    if __sf_wide_cmp(b, a, with_sign) > 0 {
+        return __sf_wide_set(out, b[0], b[1]);
+    }
+    return __sf_wide_set(out, a[0], a[1]);
+}

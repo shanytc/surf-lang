@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 int g = 10;
 static int bump(void) { g += 5; return 1; }
 static int pair(int a, int b) { return a * 1000 + b; }
@@ -23,7 +25,7 @@ int main(void) {
     printf("%d %d\n", lx * rx, x);
     int y = 7;
     printf("%d %d %d %d %d %d %d %d %d\n", 2 * y, 100 - y, y - 100, 3 + y * 2, y << 2, -9 >> 1, y & 3, y | 8, y ^ 5);
-    printf("%d %d %d %d %d %d\n", 5 < y, 5 > y, y == 7, 7 != y, y >= 8, -1 <= y);
+    printf("%s %s %s %s %s %s\n", truth(5 < y), truth(5 > y), truth(y == 7), truth(7 != y), truth(y >= 8), truth(-1 <= y));
     int a[] = {10, 20, 30, 40};
     int *p = a;
     printf("%d %d %d %d %d\n", *(p + 2), *(p + 3 - 1), p[1] + 0, *(a + 3 - 2), *(a + 3) - *(a - 1 + 1));
@@ -60,10 +62,10 @@ int main(void) {
     if (low - high < 0) printf("negative\n");
     int below = (low - high) * 2 < -5;
     int area = low * high;
-    if (area - high * high > -100 && low - area <= -27) printf("%d %d %d\n", below, low - high, area - high * high);
+    if (area - high * high > -100 && low - area <= -27) printf("%s %d %d\n", truth(below), low - high, area - high * high);
 
     if (strcmp("apple", "banana") < 0) printf("apple first\n");
-    printf("%d %d\n", strcmp("b", "a") > 0, strcmp("same", "same") == 0);
+    printf("%s %s\n", truth(strcmp("b", "a") > 0), truth(strcmp("same", "same") == 0));
     int ranged = 0, apart = 6 + bump();
     for (int v = -3; v < 13; v++) {
         if (v >= 0 && v < 10) ranged += 1;

@@ -1,0 +1,117 @@
+// 16-bit ints: `i16` (also `short`, `int16_t`) and `u16` (`ushort`, `uint16_t`). They take 2
+// bytes in memory (variables, fields, array values, what a pointer steps over) and are ints in
+// arithmetic, as bytes are: a result wraps when it's stored in one, not while it's worked out.
+struct Sample {
+    left: i16,
+    right: i16,
+    gain: u16,
+    tag: u8,
+}
+
+fn clip(n: int) -> i16 {
+    return n;
+}
+
+fn wide(n: int) -> u16 {
+    return n;
+}
+
+fn total(samples: *i16, count: int) -> int {
+    let sum = 0;
+    for i in 0..count {
+        sum += samples[i];
+    }
+    return sum;
+}
+
+fn bump(p: *u16) {
+    *p += 1;
+}
+
+fn louder(s: Sample, by: u16) -> Sample {
+    s.gain += by;
+    s.left *= 2;
+    return s;
+}
+
+fn third(values: [u16; 4]) -> u16 {
+    return values[2];
+}
+
+i16 lowest = -32768;
+u16 table[4] = {1, 65535, 300};
+let scale: u16 = 40000;
+
+fn main() {
+    i16 a = 1000;
+    u16 b = 50000;
+    short c = -5;
+    let d: i16 = a * 40;
+    uint16_t e = 65535;
+    print(a, " ", b, " ", c, " ", d, " ", e, " ", a + b, " ", b * 2, " ", a * a);
+    print(sizeof(i16), " ", sizeof(u16), " ", sizeof(short), " ", sizeof(Sample), " ", sizeof([i16; 5]));
+
+    // narrowing: what a function returns, a conversion, a value stored
+    print(clip(70000), " ", wide(70000), " ", clip(-40000), " ", wide(-1), " ", clip(32767), " ", clip(32768));
+    print(70000 as i16, " ", -1 as u16, " ", i16(32768), " ", u16(65536 + 7), " ", (u16)(-2), " ", 3.99 as i16);
+    u16 big = 65535;
+    let sum = big + 1;
+    big += 1;
+    i16 top = 32767;
+    top++;
+    i16 down = -32768;
+    down -= 1;
+    print(sum, " ", big, " ", top, " ", down);
+
+    // arrays and pointers: 2 bytes each, and nothing next to them changes
+    i16 samples[5] = {100, -200, 300, -400, 32767};
+    print(samples, " ", total(samples, 5), " ", len(samples));
+    let p = &samples[1];
+    *p = -1;
+    p[1] = 12345;
+    *(p + 2) += 1;
+    p[3] = p[3] + 1;
+    print(samples, " ", p - &samples[0], " ", *(p + 1), " ", p[0] + p[1]);
+    u16 word = 65535;
+    bump(&word);
+    print(word);
+    u16 parts = 0x1234;
+    let bytes = (u8*)&parts;
+    print(bytes[0], " ", bytes[1]);
+    bytes[1] = 0xFF;
+    print(parts);
+
+    // in a struct, passed and returned
+    let s = Sample { left: -1, right: 2, gain: 65535, tag: 9 };
+    s.left -= 1;
+    s.gain += 2;
+    print(s, " ", s.left + s.right);
+    let t = louder(s, 40000);
+    print(t, " ", s.gain, " ", t.gain > s.gain);
+
+    // comparisons and conditions see the value, signed or not
+    print(a < b, " ", c < 0, " ", b > 40000, " ", e == 65535, " ", d < 0, " ", lowest, " ", lowest < c);
+    print(table, " ", third(table), " ", table[1] + 1, " ", scale, " ", scale * 2);
+    i16 countdown = 3;
+    let rounds = 0;
+    while countdown {
+        countdown--;
+        rounds++;
+    }
+    for (u16 i = 65533; i != 2; i++) {
+        rounds += 10;
+    }
+    print(rounds, " ", countdown);
+
+    // with floats and characters, on the heap, and through C's printf
+    let ratio = b / 4;
+    let letter = 'a' + c + 7;
+    print(ratio, " ", letter, " ", a * 1.5, " ", -c);
+    let heap: *i16 = malloc(8 * sizeof(i16));
+    for i in 0..8 {
+        heap[i] = i * 5000;
+    }
+    print(heap[6], " ", heap[7], " ", total(heap, 8));
+    free(heap);
+    printf("%d %d %d %d\n", a, b, c, e);
+}

@@ -1,5 +1,7 @@
 #include <stdio.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 int counter = 3;
 int cell[2];
 int steps[4] = {7, 100, 3, 200};
@@ -89,7 +91,7 @@ int main(void) {
     printf("%d\n", counter);
     counter -= steps[2];
     counter += x;
-    printf("%d %d %d %d %d %d\n", counter, x < counter, counter < x, x > counter, steps[0] >= steps[2], steps[2] >= steps[0]);
+    printf("%d %s %s %s %s %s\n", counter, truth(x < counter), truth(counter < x), truth(x > counter), truth(steps[0] >= steps[2]), truth(steps[2] >= steps[0]));
     int flag = steps[2];
     flag = flag == 3;
     int big = steps[3];

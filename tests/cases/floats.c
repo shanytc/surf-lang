@@ -64,6 +64,8 @@ static const char *repr(double x, int single) {
 #define R(x) repr((x), 0)
 #define RS(x) repr((x), 1)
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 double area(double r) { return 3.14159 * r * r; }
 double half(double x) { return x / 2; }
 float third(float x) { return x / 3; }
@@ -84,15 +86,15 @@ int main(void) {
     printf("%s %s\n", R(1e23), R(1e22 * 10));
 
     double nan = sqrt(-1.0);
-    printf("%d %d %d %d\n", nan == nan, nan != nan, nan < 1, nan ? 1 : 0);
+    printf("%s %s %s %d\n", truth(nan == nan), truth(nan != nan), truth(nan < 1), nan ? 1 : 0);
 
     int x = 3;
     double y = x;
     y += 0.5;
-    printf("%s %s %d\n", R(y), R(x * 1.5), y > x);
+    printf("%s %s %s\n", R(y), R(x * 1.5), truth(y > x));
     double total = 0.0;
     for (int i = 0; i < 10; i++) total += 0.1;
-    printf("%s %d %d\n", R(total), total == 1.0, 0.99 < total && total < 1.01);
+    printf("%s %s %s\n", R(total), truth(total == 1.0), truth(0.99 < total && total < 1.01));
 
     printf("%d %d %d %d %s %s\n", (int)2.9, (int)-2.9, (int)2.9, (int)7.99, R(5.0), R(1.0 / 4));
 
@@ -123,6 +125,6 @@ int main(void) {
     if (0.0) printf("never\n");
     if (0.5 && !0.0) printf("0.5 is true\n");
     double t = 2.5;
-    printf("%d %d %s\n", t ? 1 : 0, !t, t < 3 ? "small" : "big");
+    printf("%d %s %s\n", t ? 1 : 0, truth(!t), t < 3 ? "small" : "big");
     return 0;
 }

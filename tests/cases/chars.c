@@ -28,6 +28,8 @@ static const char *ch(int c) {
     return b;
 }
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 int upper(int c) {
     if ('a' <= c && c <= 'z') {
         return c - ('a' - 'A');
@@ -60,7 +62,7 @@ int main(void) {
     printf("%s\n", ch(upper('q')));
     printf("%d %d\n", digit_value('7'), '9' - '0');
     int later = 'y' > 'b' && 'A' < 'a';
-    printf("%d\n", later);
+    printf("%s\n", truth(later));
 
     printf("%s %s %s %s %d\n", ch(65), ch(66), ch(67), ch(68), 'E');
     printf("%d %d\n", 'F', 'G');
@@ -130,6 +132,6 @@ int main(void) {
     int x = -1;
     int *px = &x;
     *px = 5;
-    printf("%d %d\n", v, x == 5);
+    printf("%d %s\n", v, truth(x == 5));
     return 0;
 }

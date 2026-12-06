@@ -29,7 +29,7 @@ use super::format::{self, Hole, Piece};
 use super::structs::{self, Defs, CONSTRUCTOR, DESTRUCTOR};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
-use super::types::{MethodTarget, Ty, Types};
+use super::types::{bits_literal, c_double_function, int_literal, MethodTarget, Ty, Types};
 use super::{Expr, Heap, IRNode, Literal, Local, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
@@ -116,7 +116,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                     .iter()
                     .map(|local| {
                         let ty = types.var(&local.name);
-                        let ty = if ty.is_record() { l.area(&ty) } else if mentions_record(&ty) { l.lower_type(&ty.declared()) } else { local.ty.clone() };
+                        let ty = if ty.in_memory() { l.area(&ty) } else if mentions_record(&ty) { l.lower_type(&ty.declared()) } else { local.ty.clone() };
                         // (a constant's type is written out: nothing in the code says it any more)
                         let data = constants.get(&local.name).cloned();
                         let ty = if data.is_some() && ty == Type::Infer { types.var(&local.name).declared() } else { ty };
@@ -129,6 +129,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         }
     }
     out.append(&mut l.generated);
+    stored_types(&mut out);
     let functions = out
         .iter()
         .filter_map(|n| match n {
@@ -209,6 +210,90 @@ struct DropScope {
     is_loop: bool,
 }
 
+/// `true` or `false`, for the bool `value` (1 or 0): how `print` shows one.
+fn bool_text(value: Expr) -> Expr {
+    let text = |word: &str| Box::new(Expr::Literal(Literal::String(word.to_string())));
+    Expr::Ternary { cond: Box::new(value), then: text("true"), otherwise: text("false") }
+}
+
+/// Type `ty` as the code generators know it: a `bool` is a byte (holding 1 or 0), a `u32` an int
+/// (the same 32 bits), and a 64-bit number 8 bytes in memory.
+fn stored(ty: &Type) -> Type {
+    match ty {
+        Type::Bool => Type::U8,
+        Type::U32 => Type::Int,
+        Type::I64 | Type::U64 => Type::Array(Box::new(Type::U8), 8),
+        Type::Pointer(inner) => Type::Pointer(Box::new(stored(inner))),
+        Type::Array(inner, n) => Type::Array(Box::new(stored(inner)), *n),
+        other => other.clone(),
+    }
+}
+
+/// Every type written in the lowered program (variables, parameters, results, casts, `sizeof`)
+/// as the code generators know it (see `stored`).
+fn stored_types(nodes: &mut [IRNode]) {
+    fn in_expr(e: &mut Expr) {
+        match e {
+            Expr::Cast { ty, .. } => *ty = stored(ty),
+            Expr::Sizeof(ty) => *ty = stored(ty),
+            Expr::ArrayLit { elem: Some(ty), .. } => *ty = stored(ty),
+            _ => {}
+        }
+        for child in super::optimize::children_mut(e) {
+            in_expr(child);
+        }
+    }
+    for node in nodes {
+        match node {
+            IRNode::Function { params, return_type, body, .. } => {
+                for (_, ty) in params.iter_mut() {
+                    *ty = stored(ty);
+                }
+                *return_type = stored(return_type);
+                stored_types(body);
+            }
+            IRNode::VarDecl(locals) => {
+                for local in locals {
+                    local.ty = stored(&local.ty);
+                }
+            }
+            IRNode::Break(_) | IRNode::Continue(_) => {}
+            IRNode::Assign { value, .. } | IRNode::Eval(value) => in_expr(value),
+            IRNode::Print { args, .. } => {
+                for arg in args {
+                    if let PrintArg::Expr(e) = arg {
+                        in_expr(e);
+                    }
+                }
+            }
+            IRNode::Loop { cond, body, step } => {
+                if let Some(cond) = cond {
+                    in_expr(cond);
+                }
+                stored_types(body);
+                stored_types(step);
+            }
+            IRNode::If { cond, then_branch, else_branch } => {
+                in_expr(cond);
+                stored_types(then_branch);
+                if let Some(else_branch) = else_branch {
+                    stored_types(else_branch);
+                }
+            }
+            IRNode::Call { args, .. } => args.iter_mut().for_each(in_expr),
+            IRNode::Return(value) => {
+                if let Some(value) = value {
+                    in_expr(value);
+                }
+            }
+            IRNode::Store { dst, value } => {
+                in_expr(dst);
+                in_expr(value);
+            }
+        }
+    }
+}
+
 /// How many times `e` reads variable `name`.
 fn reads(e: &Expr, name: &str) -> usize {
     match e {
@@ -277,7 +362,7 @@ fn param_var(func: &str, param: &str) -> String {
 fn mentions_record(t: &Ty) -> bool {
     match t {
         Ty::Ptr(inner) => mentions_record(inner),
-        t => t.is_record(),
+        t => t.in_memory(),
     }
 }
 
@@ -313,9 +398,10 @@ impl Lowering<'_> {
 
     fn size_align(&mut self, ty: &Type) -> (i64, i64) {
         match ty {
-            Type::Int | Type::Char | Type::F32 => (4, 4),
-            Type::I8 | Type::U8 => (1, 1),
-            Type::Float => (8, 8),
+            Type::Int | Type::Char | Type::F32 | Type::U32 => (4, 4),
+            Type::I8 | Type::U8 | Type::Bool => (1, 1),
+            Type::I16 | Type::U16 => (2, 2),
+            Type::Float | Type::I64 | Type::U64 => (8, 8),
             Type::String | Type::Pointer(_) => (self.pointer, self.pointer),
             Type::Struct(s) => {
                 let layout = self.layout(s);
@@ -349,8 +435,415 @@ impl Lowering<'_> {
             }
             Type::Pointer(inner) => pointer_to(self.lower_type(inner)),
             Type::Array(inner, n) => Type::Array(Box::new(self.lower_type(inner)), *n),
-            other => other.clone(),
+            other => stored(other),
         }
+    }
+
+    // ---------------------------------------------------------------- u32, i64 and u64
+    //
+    // The code generators know 32-bit signed ints. A `u32` is an int to them (the same bits), and
+    // what differs for it (comparing, dividing, shifting right, floats, text) is a call of the
+    // runtime, or a few ints' operations. An `i64` or `u64` is 8 bytes in memory, handled by its
+    // address as a struct is, and every operation on one is a call of the runtime, which writes
+    // the result to a new place and gives its address.
+
+    /// The address of a new place for a 64-bit number.
+    fn wide_temp(&mut self) -> Expr {
+        self.temp_record(&Ty::I64)
+    }
+
+    /// The 64-bit number of bits `n`, made where it's used.
+    fn wide_constant(&mut self, n: i64) -> Expr {
+        let out = self.wide_temp();
+        call("__sf_wide_set", vec![out, int(i64::from(n as i32)), int(i64::from((n >> 32) as i32))])
+    }
+
+    /// `e` as a value of number type `to`: lowered, and converted if it's kept another way.
+    fn convert(&mut self, e: &Expr, to: &Ty) -> Expr {
+        // a whole number written in the code: the constant itself
+        let written = match e {
+            Expr::Cast { expr, ty: Type::I64 | Type::U64 } => match &**expr {
+                Expr::Literal(Literal::Int(n)) => Some(*n),
+                _ => None,
+            },
+            _ => int_literal(e),
+        };
+        if let Some(n) = written {
+            if to.is_wide() {
+                return self.wide_constant(n);
+            }
+            if *to == Ty::U32 || (to.is_integer() && !Ty::Int.holds(n)) {
+                return int(i64::from(n as i32));
+            }
+            if to.is_float() && !Ty::Int.holds(n) {
+                return Expr::Literal(Literal::Float(n as f64));
+            }
+        }
+        let from = self.types.of(e);
+        let value = self.expr(e);
+        self.converted(value, &from, to)
+    }
+
+    /// The lowered `value`, a number of type `from`, as one of type `to`.
+    fn converted(&mut self, value: Expr, from: &Ty, to: &Ty) -> Expr {
+        if to.is_wide() {
+            if from.is_wide() {
+                return value; // the same bits
+            }
+            let out = self.wide_temp();
+            return if from.is_float() {
+                call("__sf_wide_from_float", vec![out, value])
+            } else if *from == Ty::U32 {
+                call("__sf_wide_from_u32", vec![out, value])
+            } else {
+                call("__sf_wide_from_int", vec![out, value])
+            };
+        }
+        if to.is_float() {
+            let float = if from.is_wide() {
+                call("__sf_wide_float", vec![value, int(i64::from(*from == Ty::I64))])
+            } else if *from == Ty::U32 {
+                call("__sf_u32_float", vec![value])
+            } else {
+                return value;
+            };
+            return if *to == Ty::F32 { cast(float, Type::F32) } else { float };
+        }
+        if from.is_wide() {
+            return deref(cast(value, pointer_to(Type::Int))); // its low half
+        }
+        if *to == Ty::U32 && from.is_float() {
+            return call("__sf_float_u32", vec![value]);
+        }
+        value
+    }
+
+    /// An index as an int (a 64-bit one's low half).
+    fn index(&mut self, e: &Expr) -> Expr {
+        if self.types.of(e).is_wide() { self.convert(e, &Ty::Int) } else { self.expr(e) }
+    }
+
+    /// `e` as a condition: something that's zero or not.
+    fn condition(&mut self, e: &Expr) -> Expr {
+        if self.types.of(e).is_wide() {
+            let value = self.expr(e);
+            call("__sf_wide_truth", vec![value])
+        } else {
+            self.expr(e)
+        }
+    }
+
+    /// `e` (of type `ty`) lowered, if it's a `u32`'s or a 64-bit number's arithmetic, comparison
+    /// or conversion.
+    fn number_expr(&mut self, e: &Expr, ty: &Ty) -> Option<Expr> {
+        let special = |t: &Ty| matches!(t, Ty::U32 | Ty::I64 | Ty::U64);
+        match e {
+            Expr::Literal(Literal::Int(n)) if ty.is_wide() => Some(self.wide_constant(*n)),
+            // 32 bits written in another base, by themselves: the int they make
+            _ if bits_literal(e).is_some() => bits_literal(e).map(|n| int(i64::from(n as i32))),
+            // `-2147483648`: an int, though the 2147483648 in it isn't one
+            Expr::Unary { op: Token::Minus, .. } if !ty.is_wide() && int_literal(e).is_some_and(|n| Ty::Int.holds(n)) => int_literal(e).map(int),
+            Expr::Cast { expr, ty: to } => {
+                let to_ty = Ty::from_declared(to);
+                let from = self.types.of(expr);
+                if !(special(&to_ty) || special(&from)) || to_ty == Ty::Bool || to_ty.in_memory() != to_ty.is_wide() || from.is_record() {
+                    return None;
+                }
+                if to_ty.is_ptr() {
+                    // (as an int is turned into a pointer: from its low half)
+                    if !from.is_wide() {
+                        return None;
+                    }
+                    let low = self.convert(expr, &Ty::Int);
+                    let to = self.lower_type(to);
+                    return Some(cast(low, to));
+                }
+                let value = self.convert(expr, &to_ty);
+                Some(match to {
+                    Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::Char => cast(value, to.clone()),
+                    _ => value,
+                })
+            }
+            Expr::Unary { op: Token::Minus, expr } if ty.is_wide() => {
+                let value = self.convert(expr, ty);
+                let out = self.wide_temp();
+                Some(call("__sf_wide_neg", vec![value, out]))
+            }
+            Expr::Unary { op: Token::Tilde, expr } if ty.is_wide() => {
+                let value = self.convert(expr, ty);
+                let out = self.wide_temp();
+                Some(call("__sf_wide_not", vec![value, out]))
+            }
+            Expr::Unary { op: Token::Bang, expr } if self.types.of(expr).is_wide() => {
+                let value = self.expr(expr);
+                Some(bin(call("__sf_wide_truth", vec![value]), Token::EqualEqual, int(0)))
+            }
+            Expr::At { expr, at } => match &**expr {
+                Expr::Binary { left, op, right } => self.number_binary(left, op, right, Some(at)),
+                _ => None,
+            },
+            Expr::Binary { left, op, right } => self.number_binary(left, op, right, None),
+            // `c ? 1 : big`: each value as the type of both
+            Expr::Ternary { cond, then, otherwise } if special(ty) || special(&self.types.of(then)) || special(&self.types.of(otherwise)) => {
+                if !(ty.is_number() || *ty == Ty::Char) {
+                    return None;
+                }
+                let cond = self.condition(cond);
+                let (then, otherwise) = (self.convert(then, ty), self.convert(otherwise, ty));
+                Some(Expr::Ternary { cond: Box::new(cond), then: Box::new(then), otherwise: Box::new(otherwise) })
+            }
+            // `a < b <= c`: each comparison, and all of them
+            Expr::Chain { operands, ops } if operands.iter().any(|o| special(&self.types.of(o))) => {
+                let mut all: Option<Expr> = None;
+                for (i, op) in ops.iter().enumerate() {
+                    let one = Expr::Binary { left: Box::new(operands[i].clone()), op: op.clone(), right: Box::new(operands[i + 1].clone()) };
+                    all = Some(match all {
+                        Some(before) => Expr::Binary { left: Box::new(before), op: Token::AndAnd, right: Box::new(one) },
+                        None => one,
+                    });
+                }
+                all.map(|e| self.expr(&e))
+            }
+            // abs, min and max
+            Expr::Call { name, args } if super::runtime::typed_builtin(name) && !self.made_by_program(name) && args.iter().any(|a| special(&self.types.of(a))) => {
+                if !special(ty) {
+                    // with a float: as floats
+                    let args = args.iter().map(|a| self.convert(a, &Ty::Float)).collect();
+                    return Some(call(name, args));
+                }
+                let mut values: Vec<Expr> = args.iter().map(|a| self.convert(a, ty)).collect();
+                Some(match (name.as_str(), ty) {
+                    ("abs", Ty::U32 | Ty::U64) => values.remove(0),
+                    ("abs", _) => {
+                        values.push(self.wide_temp());
+                        call("__sf_wide_abs", values)
+                    }
+                    (_, Ty::U32) => call(&format!("__sf_u32_{name}"), values),
+                    _ => {
+                        values.push(self.wide_temp());
+                        values.push(int(i64::from(*ty == Ty::I64)));
+                        call(&format!("__sf_wide_{name}"), values)
+                    }
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// `left op right` lowered, if a side is a `u32` or a 64-bit number; `at` is where a division
+    /// is written.
+    fn number_binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Option<Expr> {
+        let special = |t: &Ty| matches!(t, Ty::U32 | Ty::I64 | Ty::U64);
+        let (l, r) = self.types.sides(left, right);
+        // `&&` and `||`: whether each side is something other than zero
+        if matches!(op, Token::AndAnd | Token::OrOr) {
+            if !(l.is_wide() || r.is_wide()) {
+                return None;
+            }
+            let (a, b) = (self.condition(left), self.condition(right));
+            return Some(bin(a, op.clone(), b));
+        }
+        if !(special(&l) || special(&r)) || l.is_record() || r.is_record() {
+            return None;
+        }
+        // a pointer moved by one: by an int (an index is turned into one by `checked`)
+        if l.is_ptr() || r.is_ptr() {
+            if matches!(right, Expr::Bounds { .. }) {
+                return None;
+            }
+            return match op {
+                Token::Plus | Token::Minus if l.is_ptr() && special(&r) => {
+                    let (a, b) = (self.expr(left), self.convert(right, &Ty::Int));
+                    Some(bin(a, op.clone(), b))
+                }
+                Token::Plus if r.is_ptr() && special(&l) => {
+                    let (a, b) = (self.convert(left, &Ty::Int), self.expr(right));
+                    Some(bin(a, Token::Plus, b))
+                }
+                _ => None,
+            };
+        }
+        // a character moved by a number is a character: the number as an int
+        if matches!(op, Token::Plus | Token::Minus) && (l == Ty::Char) != (r == Ty::Char) && !l.is_float() && !r.is_float() {
+            let (a, b) = (self.convert(left, &Ty::Int), self.convert(right, &Ty::Int));
+            return Some(bin(a, op.clone(), b));
+        }
+        let message = Expr::Literal(Literal::String(format!("error: division by zero at {}\\n", at.map_or("", String::as_str))));
+        let located = |e: Expr| match at {
+            Some(at) => Expr::At { expr: Box::new(e), at: at.clone() },
+            None => e,
+        };
+        let common = Ty::arith(&l, &r);
+        let comparison = matches!(op, Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual);
+        if comparison {
+            if common.is_float() {
+                let (a, b) = (self.convert(left, &Ty::Float), self.convert(right, &Ty::Float));
+                return Some(bin(a, op.clone(), b));
+            }
+            // a signed number and a `u64`: no type holds both, so the sign is looked at first
+            let signed = |t: &Ty| matches!(t.promoted(), Ty::Int | Ty::I64);
+            if l == Ty::U64 && signed(&r) {
+                let (a, b) = (self.convert(right, &Ty::I64), self.convert(left, &Ty::U64));
+                return Some(bin(int(0), op.clone(), call("__sf_wide_cmp_mixed", vec![a, b])));
+            }
+            if r == Ty::U64 && signed(&l) {
+                let (a, b) = (self.convert(left, &Ty::I64), self.convert(right, &Ty::U64));
+                return Some(bin(call("__sf_wide_cmp_mixed", vec![a, b]), op.clone(), int(0)));
+            }
+            let (a, b) = (self.convert(left, &common), self.convert(right, &common));
+            return Some(if common == Ty::U32 {
+                if matches!(op, Token::EqualEqual | Token::BangEqual) {
+                    bin(a, op.clone(), b)
+                } else {
+                    // (with the top bit turned over, an int's comparison is a u32's)
+                    let flip = |e: Expr| bin(e, Token::Caret, int(i64::from(i32::MIN)));
+                    bin(flip(a), op.clone(), flip(b))
+                }
+            } else {
+                bin(call("__sf_wide_cmp", vec![a, b, int(i64::from(common == Ty::I64))]), op.clone(), int(0))
+            });
+        }
+        match op {
+            // `/` divides exactly: as floats
+            Token::Slash => {
+                let (a, b) = (self.convert(left, &Ty::Float), self.convert(right, &Ty::Float));
+                Some(located(bin(a, Token::Slash, b)))
+            }
+            Token::Shl | Token::Shr => {
+                let shifted = self.types.of(left).promoted();
+                if !special(&shifted) {
+                    // only the count: an int's shift
+                    let (a, b) = (self.expr(left), self.convert(right, &Ty::Int));
+                    return Some(bin(a, op.clone(), b));
+                }
+                let (a, count) = (self.convert(left, &shifted), self.convert(right, &Ty::Int));
+                Some(match (&shifted, op) {
+                    (Ty::U32, Token::Shl) => bin(a, Token::Shl, count),
+                    (Ty::U32, _) => call("__sf_u32_shr", vec![a, count]),
+                    (_, Token::Shl) => {
+                        let out = self.wide_temp();
+                        call("__sf_wide_shl", vec![a, count, out])
+                    }
+                    _ => {
+                        let out = self.wide_temp();
+                        call("__sf_wide_shr", vec![a, count, out, int(i64::from(shifted == Ty::I64))])
+                    }
+                })
+            }
+            Token::Plus | Token::Minus | Token::Star | Token::IntDiv | Token::Percent | Token::Ampersand | Token::Pipe | Token::Caret => {
+                if common.is_float() {
+                    let (a, b) = (self.convert(left, &Ty::Float), self.convert(right, &Ty::Float));
+                    return Some(located(bin(a, op.clone(), b)));
+                }
+                let (a, b) = (self.convert(left, &common), self.convert(right, &common));
+                if common == Ty::U32 {
+                    return Some(match op {
+                        Token::IntDiv => call("__sf_u32_div", vec![a, b, message]),
+                        Token::Percent => call("__sf_u32_rem", vec![a, b, message]),
+                        _ => bin(a, op.clone(), b),
+                    });
+                }
+                let out = self.wide_temp();
+                let signed = int(i64::from(common == Ty::I64));
+                Some(match op {
+                    Token::Plus => call("__sf_wide_add", vec![a, b, out]),
+                    Token::Minus => call("__sf_wide_sub", vec![a, b, out]),
+                    Token::Star => call("__sf_wide_mul", vec![a, b, out]),
+                    Token::Ampersand => call("__sf_wide_and", vec![a, b, out]),
+                    Token::Pipe => call("__sf_wide_or", vec![a, b, out]),
+                    Token::Caret => call("__sf_wide_xor", vec![a, b, out]),
+                    Token::IntDiv => call("__sf_wide_div", vec![a, b, out, signed, int(0), message]),
+                    _ => call("__sf_wide_div", vec![a, b, out, signed, int(1), message]),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The text of the lowered number `value` (a `u32` or a 64-bit number, of type `ty`) for
+    /// placeholder `hole`: the runtime writes it, as wide as the placeholder says. With decimals
+    /// (`{:.2}`) it's shown as a float is: the float.
+    fn number_text(&mut self, value: Expr, ty: &Ty, hole: Option<&Hole>) -> Expr {
+        if hole.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f')) {
+            return self.converted(value, ty, &Ty::Float);
+        }
+        let width = hole.and_then(|h| h.width).unwrap_or(0);
+        let flag = |c: char, bit: i64| if hole.is_some_and(|h| h.flags.contains(c)) { bit } else { 0 };
+        let flags = flag('0', 1) | flag('-', 2) | flag('+', 4);
+        let (base, upper) = match hole.and_then(|h| h.conversion) {
+            Some('x') => (16, 0),
+            Some('X') => (16, 1),
+            Some('o') => (8, 0),
+            Some('b') => (2, 0),
+            _ => (10, 0),
+        };
+        let buffer = self.temp(Type::Array(Box::new(Type::U8), width.max(66) + 2));
+        let out = cast(address_of(Expr::Variable(buffer)), bytes());
+        let signed = int(i64::from(*ty == Ty::I64));
+        let name = if *ty == Ty::U32 { "__sf_u32_text" } else { "__sf_wide_text" };
+        call(name, vec![value, signed, int(base), int(upper), int(width as i64), int(flags), out])
+    }
+
+    /// Argument `a` of the C function `name`, as C takes it. A 64-bit number goes whole where
+    /// registers hold one; on 32-bit systems `printf` and its kin get both halves (what `%lld`
+    /// reads) and any other function the low half. A `u32` fills a 64-bit register with zeros
+    /// above it, not its top bit.
+    fn c_argument(&mut self, name: &str, a: &Expr, out: &mut Vec<Expr>) {
+        let ty = self.types.of(a);
+        let whole = |at: Expr| deref(cast(at, pointer_to(bytes())));
+        if (ty.is_wide() || ty == Ty::U32) && c_double_function(name).is_some() {
+            out.push(self.convert(a, &Ty::Float));
+        } else if ty.is_wide() {
+            let at = self.expr(a);
+            if self.pointer == 8 {
+                out.push(whole(at));
+            } else if matches!(name, "printf" | "fprintf" | "sprintf" | "snprintf") {
+                let at = self.settled(at);
+                out.push(deref(at.clone()));
+                out.push(deref(bin(at, Token::Plus, int(1))));
+            } else {
+                out.push(deref(cast(at, pointer_to(Type::Int))));
+            }
+        } else if ty == Ty::U32 && self.pointer == 8 {
+            let value = self.expr(a);
+            let place = self.wide_temp();
+            out.push(whole(call("__sf_wide_from_u32", vec![place, value])));
+        } else {
+            out.push(self.expr(a));
+        }
+    }
+
+    /// The address `at` (of a 64-bit number) as a pointer to its halves that can be read twice:
+    /// worked out once, before the statement, unless it's a variable's.
+    fn settled(&mut self, at: Expr) -> Expr {
+        let simple = match &at {
+            Expr::Variable(_) => true,
+            Expr::Unary { op: Token::Ampersand, expr } => matches!(**expr, Expr::Variable(_)),
+            _ => false,
+        };
+        if simple {
+            return cast(at, pointer_to(Type::Int));
+        }
+        let kept = self.temp(pointer_to(Type::Int));
+        self.before.push(IRNode::Assign { name: kept.clone(), value: cast(at, pointer_to(Type::Int)) });
+        Expr::Variable(kept)
+    }
+
+    /// `e` as a bool, 1 or 0: whether it's something other than zero (a bool is one already).
+    fn truth(&mut self, e: &Expr) -> Expr {
+        if let Expr::Literal(Literal::Int(n)) = e {
+            return int(i64::from(*n != 0));
+        }
+        let ty = self.types.of(e);
+        let value = self.expr(e);
+        if ty == Ty::Bool {
+            return value;
+        }
+        if ty.is_wide() {
+            return call("__sf_wide_truth", vec![value]);
+        }
+        let zero = if ty.is_float() { Expr::Literal(Literal::Float(0.0)) } else { int(0) };
+        bin(value, Token::BangEqual, zero)
     }
 
     /// Where field `field` is in struct `strukt`.
@@ -440,7 +933,7 @@ impl Lowering<'_> {
         for (param, declared) in params {
             let var = param_var(name, param);
             let ty = self.types.var(&var);
-            if ty.is_record() {
+            if ty.in_memory() {
                 self.pointer_params.insert(var);
                 lowered.push((param.clone(), pointer_to(self.area(&ty))));
             } else if mentions_record(&ty) {
@@ -464,7 +957,7 @@ impl Lowering<'_> {
             }
         }
         self.returns = self.types.returns(name);
-        let returns = if self.returns.is_record() {
+        let returns = if self.returns.in_memory() {
             let area = pointer_to(self.area(&self.returns.clone()));
             lowered.push(("__sf_ret".to_string(), area.clone()));
             self.sret = Some(param_var(name, "__sf_ret"));
@@ -591,7 +1084,7 @@ impl Lowering<'_> {
                 let mut lowered = Vec::new();
                 for local in locals {
                     let ty = self.types.var(&local.name);
-                    if ty.is_record() {
+                    if ty.in_memory() {
                         let size = self.size(&ty);
                         lowered.push(Local { name: local.name.clone(), ty: self.area(&ty), init: None, data: None });
                         let at = address_of(Expr::Variable(local.name.clone()));
@@ -605,6 +1098,13 @@ impl Lowering<'_> {
                             if let Some(scope) = self.drop_scopes.last_mut() {
                                 scope.owned.push((local.name.clone(), ty.clone()));
                             }
+                        }
+                        // `i64 big = 5;`: a 64-bit number's value written in the code
+                        if ty.is_wide()
+                            && let Some(Literal::Int(n)) = &local.init
+                        {
+                            let (low, high) = (int(i64::from(*n as i32)), int(i64::from((*n >> 32) as i32)));
+                            zeroes.push(statement(call("__sf_wide_set", vec![at.clone(), low, high])));
                         }
                         // `let m: Meters = 2.5;`: a new type's value written in the code
                         if let (Some(base), Some(init)) = (self.newtype(&ty), &local.init) {
@@ -622,7 +1122,7 @@ impl Lowering<'_> {
             }
             IRNode::Assign { name, value } => {
                 let ty = self.types.var(name);
-                if ty.is_record() {
+                if ty.in_memory() {
                     let value = self.value_into(value, &ty);
                     let size = self.size(&ty);
                     // the new value is made, the one it held is cleaned up, then it holds the new one (as in Rust)
@@ -647,7 +1147,7 @@ impl Lowering<'_> {
             }
             IRNode::Store { dst, value } => {
                 let ty = self.types.of(dst);
-                if ty.is_record() {
+                if ty.in_memory() {
                     let value = self.value_into(value, &ty);
                     let place = self.address(dst);
                     let size = self.size(&ty);
@@ -757,13 +1257,13 @@ impl Lowering<'_> {
                 out.push(IRNode::Continue(*n));
             }
             IRNode::If { cond, then_branch, else_branch } => {
-                let cond = self.expr(cond);
+                let cond = self.condition(cond);
                 let then_branch = self.scoped(then_branch, false);
                 let else_branch = else_branch.as_ref().map(|b| self.scoped(b, false));
                 out.push(IRNode::If { cond, then_branch, else_branch });
             }
             IRNode::Loop { cond, body, step } => {
-                let cond = cond.as_ref().map(|c| self.expr(c));
+                let cond = cond.as_ref().map(|c| self.condition(c));
                 let body = self.scoped(body, true);
                 let step = self.scoped(step, false);
                 out.push(IRNode::Loop { cond, body, step });
@@ -824,8 +1324,11 @@ impl Lowering<'_> {
         if let Some(lowered) = self.newtype_expr(e, &ty) {
             return lowered;
         }
+        if let Some(lowered) = self.number_expr(e, &ty) {
+            return lowered;
+        }
         match e {
-            Expr::Variable(v) if ty.is_record() => self.var_address(v),
+            Expr::Variable(v) if ty.in_memory() => self.var_address(v),
             // arrays: as a pointer to their first value (`a[i]`, its index checked; `a + 1`), and their length
             Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if matches!(self.types.of(left), Ty::Array(..)) => {
                 let Ty::Array(elem, len) = self.types.of(left) else { unreachable!() };
@@ -837,7 +1340,7 @@ impl Lowering<'_> {
                 let base = self.expr(left);
                 bin(base, op.clone(), self.checked(right, None))
             }
-            Expr::Bounds { index, .. } => self.expr(index),
+            Expr::Bounds { index, .. } => self.index(index),
             Expr::Field { base, field } if field == "length" && self.types.of(base).array().is_some() => {
                 int(self.types.of(base).array().unwrap().1 as i64)
             }
@@ -853,14 +1356,14 @@ impl Lowering<'_> {
             }
             Expr::Field { base, field } => {
                 let at = self.field_address(base, field);
-                if ty.is_record() { at } else { deref(at) }
+                if ty.in_memory() { at } else { deref(at) }
             }
             Expr::Method { receiver, method, args } => self.method(receiver, method, args),
             Expr::StructLit { name: Some(name), fields, call, heap: Heap::Yes, .. } => self.heap(name, fields, *call),
             Expr::StructLit { name: Some(name), fields, call, .. } => self.literal(name, fields, *call),
             Expr::StructLit { name: None, .. } => panic!("a struct literal without a type reached `lower`"),
             Expr::Call { name, args } => self.call(name, args),
-            Expr::Unary { op: Token::Star, expr } if ty.is_record() => self.expr(expr),
+            Expr::Unary { op: Token::Star, expr } if ty.in_memory() => self.expr(expr),
             // C's `*a`: an array's first value
             Expr::Unary { op: Token::Star, expr } if matches!(self.types.of(expr), Ty::Array(..)) => {
                 let Ty::Array(elem, _) = self.types.of(expr) else { unreachable!() };
@@ -868,11 +1371,11 @@ impl Lowering<'_> {
             }
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 // a struct's value is its address already
-                inner if self.types.of(inner).is_record() => self.expr(inner),
+                inner if self.types.of(inner).in_memory() => self.expr(inner),
                 Expr::Field { base, field } => self.field_address(base, field),
                 inner => address_of(self.expr(inner)),
             },
-            Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual), right } if self.types.of(left).is_record() => {
+            Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual), right } if self.types.of(left).in_memory() => {
                 let lt = self.types.of(left);
                 let (a, b) = (self.expr(left), self.expr(right));
                 let equal = match &lt {
@@ -891,14 +1394,16 @@ impl Lowering<'_> {
             Expr::Binary { left, op, right } => bin(self.expr(left), op.clone(), self.expr(right)),
             Expr::Unary { op, expr } => Expr::Unary { op: op.clone(), expr: Box::new(self.expr(expr)) },
             // `self` seen as the class it's made from (`super.area()`): the same address
-            Expr::Cast { expr, ty: Type::Struct(_) } if self.types.of(expr).is_record() => self.expr(expr),
+            Expr::Cast { expr, ty: Type::Struct(_) } if self.types.of(expr).in_memory() => self.expr(expr),
+            // `true`, `x as bool`, `bool(x)`
+            Expr::Cast { expr, ty: Type::Bool } => self.truth(expr),
             Expr::Cast { expr, ty } => {
                 let ty = self.lower_type(ty);
                 cast(self.expr(expr), ty)
             }
             Expr::At { expr, at } => Expr::At { expr: Box::new(self.expr(expr)), at: at.clone() },
             Expr::Ternary { cond, then, otherwise } => Expr::Ternary {
-                cond: Box::new(self.expr(cond)),
+                cond: Box::new(self.condition(cond)),
                 then: Box::new(self.expr(then)),
                 otherwise: Box::new(self.expr(otherwise)),
             },
@@ -922,7 +1427,7 @@ impl Lowering<'_> {
         let ty = self.types.of(value);
         let result = self.types.of(body);
         let variable = Expr::Variable(name.to_string());
-        let kept = if ty.is_record() {
+        let kept = if ty.in_memory() {
             let area = self.area(&ty);
             self.temps.push(Local { name: name.to_string(), ty: area, init: None, data: None });
             let size = self.size(&ty);
@@ -950,7 +1455,7 @@ impl Lowering<'_> {
             Ty::Float => Expr::Literal(Literal::Float(0.0)),
             Ty::F32 => cast(Expr::Literal(Literal::Float(0.0)), Type::F32),
             Ty::Int | Ty::Unknown | Ty::Void => int(0),
-            t if t.is_record() => cast(int(0), pointer_to(self.area(&t))),
+            t if t.in_memory() => cast(int(0), pointer_to(self.area(&t))),
             t => cast(int(0), self.lower_type(&t.declared())),
         };
         Expr::Ternary { cond: Box::new(kept), then: Box::new(then), otherwise: Box::new(otherwise) }
@@ -1064,6 +1569,17 @@ impl Lowering<'_> {
             let data = self.expr(e);
             return self.view_of(data, &strukt);
         }
+        // a number going into a bool is whether it's something other than zero (as in C)
+        if *expected == Ty::Bool {
+            return self.truth(e);
+        }
+        // a number kept another way than the place it goes to (a `u32`, a 64-bit number): converted
+        let found = self.types.of(e);
+        let special = |t: &Ty| matches!(t, Ty::U32 | Ty::I64 | Ty::U64);
+        let number = |t: &Ty| t.is_number() || *t == Ty::Char;
+        if (special(expected) || special(&found)) && number(expected) && number(&found) {
+            return self.convert(e, expected);
+        }
         self.expr(e)
     }
 
@@ -1084,7 +1600,9 @@ impl Lowering<'_> {
     fn fresh(&self, e: &Expr, expected: &Ty) -> bool {
         match e {
             Expr::StructLit { .. } => true,
-            Expr::Call { .. } | Expr::Method { .. } if self.types.of(e).is_record() => true,
+            Expr::Call { .. } | Expr::Method { .. } if self.types.of(e).in_memory() => true,
+            // a 64-bit number just worked out is in a place of its own; a variable's isn't
+            _ if expected.is_wide() => matches!(e, Expr::Binary { .. } | Expr::Literal(_) | Expr::At { .. }),
             _ => matches!(expected, Ty::View(_)) && self.viewed(e).is_some(),
         }
     }
@@ -1104,8 +1622,8 @@ impl Lowering<'_> {
     /// Index `e` (a `Bounds` keeps where it's written): checked to be below `len` while the
     /// program runs (unless it's a number in range).
     fn checked(&mut self, e: &Expr, len: Option<usize>) -> Expr {
-        let Expr::Bounds { index, at } = e else { return self.expr(e) };
-        let lowered = self.expr(index);
+        let Expr::Bounds { index, at } = e else { return self.index(e) };
+        let lowered = self.index(index);
         match len {
             Some(len) if !matches!(int_constant(index), Some(k) if k >= 0 && k < len as i64) => {
                 call(INDEX, vec![lowered, int(len as i64), Expr::Literal(Literal::String(at.clone()))])
@@ -1129,7 +1647,7 @@ impl Lowering<'_> {
         args.iter()
             .enumerate()
             .map(|(i, a)| match params.get(i) {
-                Some(p) if p.is_record() => {
+                Some(p) if p.in_memory() => {
                     let value = self.value_into(a, p);
                     if self.fresh(a, p) {
                         value
@@ -1150,10 +1668,16 @@ impl Lowering<'_> {
         let params = self.types.param_types(name);
         let mut lowered = match &params {
             Some(p) => self.args(p, args),
-            None => args.iter().map(|a| self.expr(a)).collect(),
+            None => {
+                let mut lowered = Vec::new();
+                for a in args {
+                    self.c_argument(name, a, &mut lowered);
+                }
+                lowered
+            }
         };
         let returns = self.types.returns(name);
-        if params.is_some() && returns.is_record() {
+        if params.is_some() && returns.in_memory() {
             let result = self.temp_record(&returns);
             lowered.push(result.clone());
             self.last_temp = Some(result);
@@ -1213,7 +1737,7 @@ impl Lowering<'_> {
         };
         let mut lowered = vec![first];
         lowered.extend(self.args(&params, args));
-        if returns.is_record() {
+        if returns.in_memory() {
             let result = self.temp_record(&returns);
             lowered.push(result.clone());
             self.last_temp = Some(result);
@@ -1345,7 +1869,7 @@ impl Lowering<'_> {
         let mut params = vec![("dst".to_string(), area.clone())];
         for &i in indices {
             let ty = Ty::from_declared(&def.fields[i].ty);
-            let lowered = if ty.is_record() { pointer_to(self.area(&ty)) } else { self.lower_type(&def.fields[i].ty) };
+            let lowered = if ty.in_memory() { pointer_to(self.area(&ty)) } else { self.lower_type(&def.fields[i].ty) };
             params.push((format!("f{i}"), lowered));
         }
         let indices = indices.to_vec();
@@ -1360,7 +1884,7 @@ impl Lowering<'_> {
                 let offset = l.offset(&def.name, &field.name);
                 let at = l.at_offset(dst.clone(), offset, &field.ty);
                 let ty = Ty::from_declared(&field.ty);
-                if ty.is_record() {
+                if ty.in_memory() {
                     let size = l.size(&ty);
                     body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, value, int(size)] });
                 } else {
@@ -1384,7 +1908,7 @@ impl Lowering<'_> {
         let wanted = self.types.param_types(function).unwrap_or_default();
         let mut params = vec![("dst".to_string(), area.clone())];
         for (i, ty) in wanted.iter().enumerate().skip(1) {
-            let lowered = if ty.is_record() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
+            let lowered = if ty.in_memory() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
             params.push((format!("a{i}"), lowered));
         }
         let count = wanted.len();
@@ -1413,10 +1937,10 @@ impl Lowering<'_> {
         let mut params = vec![("self".to_string(), view_area)];
         for (i, (_, ty)) in sig.params.iter().enumerate() {
             let ty = Ty::from_declared(ty);
-            let lowered = if ty.is_record() { pointer_to(self.area(&ty)) } else { self.lower_type(&ty.declared()) };
+            let lowered = if ty.in_memory() { pointer_to(self.area(&ty)) } else { self.lower_type(&ty.declared()) };
             params.push((format!("a{i}"), lowered));
         }
-        let return_type = if returns.is_record() {
+        let return_type = if returns.in_memory() {
             let area = pointer_to(self.area(&returns));
             params.push(("__sf_ret".to_string(), area.clone()));
             area
@@ -1428,7 +1952,7 @@ impl Lowering<'_> {
         self.generate(&made, params, return_type, move |l| {
             let view = Expr::Variable(param_var(&name, "self"));
             let others: Vec<Expr> = (0..sig.params.len()).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))).collect();
-            let ret = returns.is_record().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
+            let ret = returns.in_memory().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
             let mut body = Vec::new();
             for strukt in structs {
                 let (function, first) = match l.defs.method(&strukt, method) {
@@ -1474,10 +1998,10 @@ impl Lowering<'_> {
         let returns = self.types.returns(&sig);
         let mut params = vec![("self".to_string(), bytes())];
         for (i, ty) in wanted.iter().enumerate().skip(1) {
-            let lowered = if ty.is_record() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
+            let lowered = if ty.in_memory() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
             params.push((format!("a{i}"), lowered));
         }
-        let return_type = if returns.is_record() {
+        let return_type = if returns.in_memory() {
             let area = pointer_to(self.area(&returns));
             params.push(("__sf_ret".to_string(), area.clone()));
             area
@@ -1492,7 +2016,7 @@ impl Lowering<'_> {
         self.generate(&made, params, return_type, move |l| {
             let me = Expr::Variable(param_var(&name, "self"));
             let others: Vec<Expr> = (1..count).map(|i| Expr::Variable(param_var(&name, &format!("a{i}")))).collect();
-            let ret = returns.is_record().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
+            let ret = returns.in_memory().then(|| Expr::Variable(param_var(&name, "__sf_ret")));
             let run = |l: &mut Lowering, owner: &str, function: &str| {
                 let area = pointer_to(l.area(&Ty::Struct(owner.to_string())));
                 let mut args = vec![cast(me.clone(), area)];
@@ -1655,12 +2179,12 @@ impl Lowering<'_> {
 
     /// The type of a parameter holding a value of type `t` (a struct's or array's address).
     fn param_type(&mut self, t: &Ty) -> Type {
-        if t.is_record() { pointer_to(self.area(t)) } else { self.lower_type(&t.declared()) }
+        if t.in_memory() { pointer_to(self.area(t)) } else { self.lower_type(&t.declared()) }
     }
 
     /// Store `value` (a parameter, of type `t`) at address `at`: a struct or array is copied.
     fn put(&mut self, at: Expr, value: Expr, t: &Ty) -> IRNode {
-        if t.is_record() {
+        if t.in_memory() {
             let size = self.size(t);
             IRNode::Call { name: COPY.to_string(), args: vec![cast(at, bytes()), value, int(size)] }
         } else {
@@ -1824,11 +2348,35 @@ impl Lowering<'_> {
         let pieces = template.as_deref().map(format::parse).unwrap_or_default();
         let debug = pieces.iter().any(|p| matches!(p, Piece::Hole(h) if h.conversion == Some('?')));
         if !types.iter().any(Ty::is_record) && !debug {
+            // (a bool is shown as `true` or `false`, but by C's `%d` as 1 or 0)
+            let mut holes = pieces.iter().filter_map(|p| match p {
+                Piece::Hole(hole) => Some(hole),
+                Piece::Text(_) => None,
+            });
+            let first = usize::from(template.is_some());
             let lowered = args
                 .iter()
-                .map(|a| match a {
-                    PrintArg::Expr(e) => PrintArg::Expr(self.expr(e)),
-                    other => other.clone(),
+                .enumerate()
+                .map(|(i, a)| {
+                    if i < first {
+                        return a.clone();
+                    }
+                    let hole = holes.next();
+                    let percent = hole.is_some_and(|hole| hole.percent);
+                    let ty = &types[i - first];
+                    if *ty == Ty::Bool && !percent {
+                        let value = self.expr(&values[i - first]);
+                        return PrintArg::Expr(bool_text(value));
+                    }
+                    // a `u32` or a 64-bit number: its text (C's `%u` and `%x` show a `u32` themselves)
+                    if matches!(ty, Ty::I64 | Ty::U64) || (*ty == Ty::U32 && !percent) {
+                        let value = self.expr(&values[i - first]);
+                        return PrintArg::Expr(self.number_text(value, ty, hole));
+                    }
+                    match a {
+                        PrintArg::Expr(e) => PrintArg::Expr(self.expr(e)),
+                        other => other.clone(),
+                    }
                 })
                 .collect();
             out.push(IRNode::Print { args: lowered, newline });
@@ -1837,7 +2385,7 @@ impl Lowering<'_> {
         // (right to left, as `print` evaluates its values)
         let mut kept = Vec::new();
         for (value, ty) in values.iter().zip(&types).rev() {
-            let var_ty = if ty.is_record() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
+            let var_ty = if ty.in_memory() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
             let var = self.temp(var_ty);
             out.push(IRNode::Assign { name: var.clone(), value: self.expr(value) });
             kept.push(Expr::Variable(var));
@@ -1868,6 +2416,14 @@ impl Lowering<'_> {
         if let Some(base) = self.newtype(ty) {
             let inner = self.value_at(value, &base);
             return self.show(inner, &Ty::from_declared(&base), hole, segs);
+        }
+        let value = if *ty == Ty::Bool && !hole.is_some_and(|h| h.percent) { bool_text(value) } else { value };
+        if matches!(ty, Ty::I64 | Ty::U64) || (*ty == Ty::U32 && !hole.is_some_and(|h| h.percent)) {
+            let plain = hole.filter(|h| h.conversion != Some('?'));
+            let decimals = plain.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
+            let shown = self.number_text(value, ty, plain);
+            segs.push(Seg::Hole(if decimals { hole_text(plain.unwrap()) } else { "{}".to_string() }, shown));
+            return;
         }
         match ty {
             Ty::Struct(s) => self.show_struct(s, value, segs),
@@ -1932,7 +2488,8 @@ impl Lowering<'_> {
             Ty::Array(elem, len) => segs.push(Seg::Array { at, elem: (**elem).clone(), len: *len, hole: hole.cloned() }),
             _ => {
                 let lowered = self.lower_type(&ty.declared());
-                let value = deref(cast(at, pointer_to(lowered)));
+                // (a 64-bit number is handled by where it is)
+                let value = if ty.is_wide() { at } else { deref(cast(at, pointer_to(lowered))) };
                 self.show_scalar(value, ty, hole, segs);
             }
         }
@@ -1941,6 +2498,13 @@ impl Lowering<'_> {
     /// A number, character or string inside a struct or array: in `hole` if it has decimals or a
     /// width, else as Rust's `{:?}` shows it.
     fn show_scalar(&mut self, value: Expr, ty: &Ty, hole: Option<&Hole>, segs: &mut Vec<Seg>) {
+        let value = if *ty == Ty::Bool { bool_text(value) } else { value };
+        if matches!(ty, Ty::U32 | Ty::I64 | Ty::U64) {
+            let decimals = hole.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
+            let shown = self.number_text(value, ty, hole);
+            segs.push(Seg::Hole(if decimals { hole_text(hole.unwrap()) } else { "{}".to_string() }, shown));
+            return;
+        }
         match hole {
             Some(h) if h.width.is_some() || h.precision.is_some() => segs.push(Seg::Hole(hole_text(h), value)),
             _ => self.show_debug(value, ty, segs),
@@ -2032,13 +2596,14 @@ fn int_constant(e: &Expr) -> Option<i64> {
 /// or a character set to a number, or an array of ints, characters or bytes set to a list of
 /// numbers (the elements left out are 0). They're the program's data, as C's are.
 fn constant_globals(nodes: &[IRNode], types: &Types) -> HashMap<String, Vec<u8>> {
-    let number = |e: &Expr| int_constant(e).or(match e {
+    let number = |e: &Expr| int_constant(e).or(bits_literal(e).map(|n| i64::from(n as i32))).or(match e {
         Expr::Literal(Literal::Char(c)) => Some(i64::from(*c)),
         _ => None,
     });
     let width = |t: &Ty| match t {
         Ty::Int | Ty::Char => Some(4),
         Ty::U8 | Ty::I8 => Some(1),
+        Ty::U16 | Ty::I16 => Some(2),
         _ => None,
     };
     let mut constants = HashMap::new();

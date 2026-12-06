@@ -63,6 +63,8 @@ static const char *repr(double x, int single) {
 }
 #define R(x) repr((x), 0)
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 typedef struct { int x, y; } Point;
 typedef struct { int cells[4]; const char *name; } Grid;
 typedef struct { int marks[3]; double weights[2]; } Board;
@@ -120,12 +122,12 @@ int main(void) {
     copy[0] = -1;
     r[2] = r[1] + c[2];
     int c2[5] = {1, 2, 3, 0, 0};
-    ints(r, 5); ints(copy, 5); printf("%d%d%d\n", same(r, copy, 5), !same(r, copy, 5), same(c, c2, 5));
+    ints(r, 5); ints(copy, 5); printf("%s%s%s\n", truth(same(r, copy, 5)), truth(!same(r, copy, 5)), truth(same(c, c2, 5)));
     int rev[5], rev2[5];
     reversed(r, rev);
     reversed(rev, rev2);
-    ints(rev, 5); printf("%d\n", same(rev2, r, 5));
-    printf("%d%d\n", 0, 1);
+    ints(rev, 5); printf("%s\n", truth(same(rev2, r, 5)));
+    printf("%s%s\n", truth(0), truth(1));
 
     int k = 1;
     r[k + 2] = r[k] * 2;
@@ -146,7 +148,7 @@ int main(void) {
         ints(grid[i], 3); printf(" %d\n", total);
     }
     printf("["); ints(m[0], 3); printf(", "); ints(m[1], 3); printf("]");
-    printf("%d%d\n", grid[1][0] + grid[0][2], m[0][0] == 0 && m[1][2] == 5);
+    printf("%d%s\n", grid[1][0] + grid[0][2], truth(m[0][0] == 0 && m[1][2] == 5));
 
     for (int i = 0; i < 3; i++) printf("%d: %.2f\n", i, mixed[i]);
     for (int i = 0; i < 4; i++) {

@@ -1,0 +1,91 @@
+// A stress test of 64-bit and `u32` arithmetic: thousands of pairs of numbers (big, small,
+// negative) through every operation, their results mixed into two sums that must be what C's
+// own 64-bit arithmetic gives (wide_ops.c).
+fn mix(h: u64, value: u64) -> u64 {
+    return (h ^ value) * 1099511628211;
+}
+
+fn mix32(h: u32, value: u32) -> u32 {
+    return (h ^ value) * 16777619;
+}
+
+fn main() {
+    u64 state = 88172645463325252;
+    u64 h = 14695981039346656037;
+    u32 h32 = 2166136261;
+    for round in 0..3000 {
+        // two numbers (xorshift), of every size
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        u64 a = state;
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        u64 b = state >> (round % 64);
+        if round % 7 == 0 {
+            a = a >> 33;
+        }
+        if round % 11 == 0 {
+            b = b & 0xFFFF;
+        }
+        i64 x = a as i64;
+        i64 y = b as i64;
+        if round % 3 == 0 {
+            y = 0 - y;
+        }
+        let count = round % 64;
+
+        // unsigned
+        h = mix(h, a + b);
+        h = mix(h, a - b);
+        h = mix(h, a * b);
+        if b != 0 {
+            h = mix(h, a div b);
+            h = mix(h, a % b);
+        }
+        h = mix(h, a << count);
+        h = mix(h, a >> count);
+        h = mix(h, a & b);
+        h = mix(h, a | b);
+        h = mix(h, a ^ b);
+        h = mix(h, ~a);
+        // signed
+        h = mix(h, (x + y) as u64);
+        h = mix(h, (x - y) as u64);
+        h = mix(h, (x * y) as u64);
+        if y != 0 && y != -1 {
+            h = mix(h, (x div y) as u64);
+            h = mix(h, (x % y) as u64);
+        }
+        h = mix(h, (x >> count) as u64);
+        h = mix(h, (-x) as u64);
+        // comparisons, a bit each
+        let bits = int(a < b) + int(a <= b) * 2 + int(a == b) * 4 + int(x < y) * 8 + int(x >= y) * 16 + int(x < b) * 32 + int(a > y) * 64 + int(x != y) * 128;
+        h = mix(h, bits);
+        // floats, there and back
+        let as_float = a as float;
+        h = mix(h, u64(as_float / 3.0));
+        h = mix(h, (i64(x as float / 7.0)) as u64);
+        // 32 bits
+        u32 p = a as u32;
+        u32 q = b as u32;
+        let small = x as int;
+        h32 = mix32(h32, p + q);
+        h32 = mix32(h32, p - q);
+        h32 = mix32(h32, p * q);
+        if q != 0 {
+            h32 = mix32(h32, p div q);
+            h32 = mix32(h32, p % q);
+        }
+        h32 = mix32(h32, p >> (count % 32));
+        h32 = mix32(h32, p << (count % 32));
+        h32 = mix32(h32, int(p < q) + int(p >= q) * 2 + int(small < p) * 4 + int(q > small) * 8);
+        h32 = mix32(h32, u32(p / 3.0));
+        h = mix(h, (p + small) as u64);
+        if round % 500 == 499 {
+            print(round + 1, " ", h, " ", h32);
+        }
+    }
+    print(h, " ", h32, " ", state);
+}

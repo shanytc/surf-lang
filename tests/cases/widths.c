@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 typedef struct { int a, b, c; } Triple;
 
 int data[8] = {10, 20, 30, 40, 50, 60, 70, 80};
@@ -106,7 +108,7 @@ int main(void) {
     printf("%d\n", walked);
     int minus = steps[0];
     unsigned char *none = (unsigned char *)(intptr_t)minus;
-    printf("%d %d\n", none == (unsigned char *)-1, none != (unsigned char *)0);
+    printf("%s %s\n", truth(none == (unsigned char *)-1), truth(none != (unsigned char *)0));
     Triple ts[8];
     Triple *first = &ts[1];
     Triple *last = &ts[6];

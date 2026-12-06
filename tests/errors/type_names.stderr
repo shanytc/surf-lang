@@ -30,22 +30,6 @@ error: the type `wchar_t` isn't supported yet
    |
    = help: use `char`: it holds any Unicode character
 
-error: the type `bool` isn't supported yet
-  --> type_names.sf:13:5
-   |
-13 |     bool done = false;
-   |     ^^^^ not supported yet
-   |
-   = help: use `int`: `true` is 1 and `false` is 0
-
-error: the type `i64` isn't supported yet
-  --> type_names.sf:14:14
-   |
-14 |     let big: i64 = 1;
-   |              ^^^ not supported yet
-   |
-   = help: ints are 32-bit: use `int` (or `i32`, `Integer`); bytes are `u8` and `i8`
-
 error: unknown type `integer`
   --> type_names.sf:15:12
    |
@@ -114,4 +98,4 @@ error: the return type of `one` is written twice
    |
    = help: write it once: `fn one(...) -> type` or `type one(...)`
 
-error: could not compile `type_names.sf` due to 14 previous errors
+error: could not compile `type_names.sf` due to 12 previous errors

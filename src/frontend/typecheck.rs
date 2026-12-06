@@ -323,9 +323,21 @@ impl Checker<'_> {
                     .help("write one `_`, or keep the value in a variable and pass pointers to it (`&value`)")
             }),
             Check::Truth { value, span, op } => self.truth(value, *span, op.as_ref()),
-            Check::Chained { operands } => operands.iter().find(|(e, _)| self.types.of(e).is_record() && self.types.newtype_base(&self.types.of(e)).is_none()).map(|(_, span)| {
-                Diagnostic::error("structs can't be compared in a chain").label(*span, "a struct").help("compare two at a time: `a == b and b == c`")
-            }),
+            Check::Chained { operands } => operands
+                .iter()
+                .find(|(e, _)| self.types.of(e).is_record() && self.types.newtype_base(&self.types.of(e)).is_none())
+                .map(|(_, span)| Diagnostic::error("structs can't be compared in a chain").label(*span, "a struct").help("compare two at a time: `a == b and b == c`"))
+                .or_else(|| {
+                    // with a `u32` or a 64-bit number the runtime compares, a pair at a time: a
+                    // value in the middle would be worked out for each pair
+                    let wider = operands.iter().any(|(e, _)| matches!(self.types.of(e), Ty::U32 | Ty::I64 | Ty::U64));
+                    let middle = operands.get(1..operands.len().saturating_sub(1)).unwrap_or_default();
+                    middle.iter().find(|(e, _)| wider && calls(e)).map(|(_, span)| {
+                        Diagnostic::error("a call in the middle of a chain of `u32` or 64-bit comparisons")
+                            .label(*span, "would be called for each comparison")
+                            .help("keep its value in a variable first, and compare that")
+                    })
+                }),
         }
     }
 
@@ -442,17 +454,39 @@ impl Checker<'_> {
                 error
             });
         }
-        if expected.is_byte()
+        if (expected.is_byte() || expected.is_word())
             && let Some(n) = int_constant(value)
             && !byte_holds(expected, n)
         {
-            let (a, range) = if *expected == Ty::U8 { ("a", "a `u8` holds 0 to 255") } else { ("an", "an `i8` holds -128 to 127") };
+            let (a, range, kept) = match expected {
+                Ty::U8 => ("a", "a `u8` holds 0 to 255", "lowest byte"),
+                Ty::I8 => ("an", "an `i8` holds -128 to 127", "lowest byte"),
+                Ty::U16 => ("a", "a `u16` holds 0 to 65535", "lowest 16 bits"),
+                _ => ("an", "an `i16` holds -32768 to 32767", "lowest 16 bits"),
+            };
             return Some(
                 Diagnostic::error(format!("`{n}` doesn't fit in {a} `{}`", expected.name()))
                     .label(span, "out of range")
                     .note(range)
-                    .help(format!("to keep only its lowest byte, write `{} as {}`", parenthesized(&text), expected.name())),
+                    .help(format!("to keep only its {kept}, write `{} as {}`", parenthesized(&text), expected.name())),
             );
+        }
+        // a whole number written in the code that its place doesn't hold
+        if matches!(expected, Ty::Int | Ty::U32 | Ty::U64)
+            && let Some(n) = super::types::int_literal(value)
+            && !expected.holds(n)
+            && super::types::bits_literal(value).is_none()
+        {
+            let (a, range) = match expected {
+                Ty::U32 => ("a", "a `u32` holds 0 to 4294967295"),
+                Ty::U64 => ("a", "a `u64` holds 0 to 18446744073709551615"),
+                _ => ("an", "an `int` holds -2147483648 to 2147483647"),
+            };
+            let error = Diagnostic::error(format!("`{n}` doesn't fit in {a} `{}`", expected.name())).label(span, "out of range").note(range);
+            return Some(match expected {
+                Ty::Int => error.help("a bigger whole number is an `i64` (or `long`)"),
+                _ => error.help(format!("for the number its bits make, write `{} as {}`", parenthesized(&text), expected.name())),
+            });
         }
         if fits(expected, &found, value) {
             return None;
@@ -477,10 +511,11 @@ impl Checker<'_> {
             (e, f, _) if e.is_integer() && f.is_float() && text.matches('/').count() == 1 && !text.contains("//") => error
                 .note("`/` divides exactly, so this is a float")
                 .help(format!("for an int, write `{}` (or `{}`)", text.replacen('/', "div", 1), text.replacen('/', "~/", 1))),
-            (e, f, _) if e.is_integer() && f.is_float() => error.help(format!(
-                "to drop the fraction, write `int({text})` (or `{} as int`)",
-                parenthesized(&text)
-            )),
+            (e, f, _) if e.is_integer() && f.is_float() => {
+                // (the type to turn it into: the place's own, if it's wider than an int)
+                let to = if matches!(e, Ty::U32 | Ty::I64 | Ty::U64) { e.name() } else { "int".to_string() };
+                error.help(format!("to drop the fraction, write `{to}({text})` (or `{} as {to}`)", parenthesized(&text)))
+            }
             (Ty::I8 | Ty::U8, Ty::Char, _) => error.help(format!(
                 "to keep the lowest byte of its number, write `{} as {}`",
                 parenthesized(&text),
@@ -534,6 +569,20 @@ impl Checker<'_> {
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
         if lt.is_record() || rt.is_record() {
             return self.record_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
+        }
+        // a signed number and a `u64` in arithmetic: no type holds every value of both
+        let (ls, rs) = self.types.sides(left, right);
+        let signed = |t: &Ty| matches!(t, Ty::I8 | Ty::I16 | Ty::Int | Ty::I64);
+        let arithmetic = matches!(op, Token::Plus | Token::Minus | Token::Star | Token::IntDiv | Token::Percent | Token::Ampersand | Token::Pipe | Token::Caret);
+        if arithmetic && ((ls == Ty::U64 && signed(&rs)) || (rs == Ty::U64 && signed(&ls))) {
+            let (l, r) = (named(*left_span, &lt), named(*right_span, &rt));
+            return Some(
+                Diagnostic::error(format!("`{}` on a signed number and a `u64`", op.symbol()))
+                    .label(l.0, l.1)
+                    .label(r.0, r.1)
+                    .note("no type holds every value of both: an `i64` stops at 9223372036854775807, and a `u64` has no negative numbers")
+                    .help("say which it is: `x as u64` (for a number that isn't negative) or `y as i64` (for one that fits)"),
+            );
         }
         match op {
             Token::Plus if lt.is_ptr() && rt.is_ptr() => {
@@ -724,7 +773,7 @@ fn fits(expected: &Ty, found: &Ty, value: &Expr) -> bool {
         (e, f) if e.is_integer() && f.is_integer() => true,
         // an int becomes a float; floats of either size go into each other
         (e, f) if e.is_float() && f.is_number() => true,
-        (Ty::Int, Ty::Char) => true,
+        (Ty::Int | Ty::U32 | Ty::I64 | Ty::U64, Ty::Char) => true,
         (Ty::I8 | Ty::U8, Ty::Char) => matches!(value, Expr::Literal(Literal::Char(c)) if *c < 0x80),
         (e, f) => e == f,
     }
@@ -741,6 +790,11 @@ fn pointees_fit(a: &Ty, b: &Ty) -> bool {
     }
 }
 
+/// Whether working `e` out calls something.
+fn calls(e: &Expr) -> bool {
+    matches!(e, Expr::Call { .. } | Expr::Method { .. } | Expr::StructLit { .. }) || super::optimize::children(e).into_iter().any(calls)
+}
+
 /// The value of an int written in the code (`5`, `-5`).
 fn int_constant(value: &Expr) -> Option<i64> {
     match value {
@@ -750,9 +804,14 @@ fn int_constant(value: &Expr) -> Option<i64> {
     }
 }
 
-/// Whether byte type `ty` holds `n`.
+/// Whether `ty`, a byte or a 16-bit int, holds `n`.
 fn byte_holds(ty: &Ty, n: i64) -> bool {
-    if *ty == Ty::U8 { (0..=255).contains(&n) } else { (-128..=127).contains(&n) }
+    match ty {
+        Ty::U8 => (0..=255).contains(&n),
+        Ty::I8 => (-128..=127).contains(&n),
+        Ty::U16 => (0..=65535).contains(&n),
+        _ => (-32768..=32767).contains(&n),
+    }
 }
 
 /// Structs and traits.
@@ -1422,6 +1481,13 @@ impl Checker<'_> {
     fn printed(&self, value: &Expr, span: Span, hole: Option<&Hole>) -> Option<Diagnostic> {
         let ty = self.types.of(value);
         let hole = hole?;
+        if ty.is_wide() && hole.percent {
+            return Some(
+                Diagnostic::error(format!("C's `%` placeholders show ints: this is `{}`", ty.name()))
+                    .label(span, "a 64-bit number")
+                    .help("show it with `{}`, or call C's `printf` with `%lld`"),
+            );
+        }
         if let Some(base) = self.types.newtype_base(&ty) {
             // its value, in any `{}` placeholder
             return hole.percent.then(|| {
@@ -1447,6 +1513,13 @@ impl Checker<'_> {
     /// A condition, or the operand of `!`, `-` or `~` (`op`): not a struct.
     fn truth(&self, value: &Expr, span: Span, op: Option<&Token>) -> Option<Diagnostic> {
         let ty = self.types.of(value);
+        if ty == Ty::U64 && op == Some(&Token::Minus) && super::types::int_literal(value).is_none() {
+            return Some(
+                Diagnostic::error("`-` doesn't work on a `u64`")
+                    .label(span, "a `u64` has no negative numbers")
+                    .help(format!("for a negative number, make it an `i64` first: `-({} as i64)`", self.text(span))),
+            );
+        }
         if !ty.is_record() {
             return None;
         }

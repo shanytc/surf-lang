@@ -53,6 +53,8 @@ static const char *repr(double x) {
 }
 #define R(x) repr(x)
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 double hypotenuse(double a, double b) { return sqrt(a * a + b * b); }
 
 int main(void) {
@@ -65,12 +67,12 @@ int main(void) {
     printf("%s %s %s %s %s\n", R(floor(-2.5)), R(ceil(-2.5)), R(round(-2.5)), R(round(2.5)), R(round(-0.3)));
     printf("%s %s %s %s\n", R(trunc(-2.7)), R(fabs(-7.5)), R(1.5), R(3.0));
     printf("%.6f %.6f %.6f\n", exp(1.0), log(10.0), log10(100.0));
-    printf("%d %d\n", log(8.0) / log(2.0) > 2.99, 180.0 * (M_PI / 180) > 3.14);
+    printf("%s %s\n", truth(log(8.0) / log(2.0) > 2.99), truth(180.0 * (M_PI / 180) > 3.14));
 
     printf("%s %s %d %d\n", R(sqrt(2)), R(pow(3, 2)), (int)floor(-2.5), (int)ceil(-2.5));
     printf("%d %s\n", (int)trunc(-2.7), R(fabs(-1.25)));
     printf("%.6f %.6f %.6f %.6f\n", M_PI, M_E, 2 * M_PI, log(100) / log(10));
-    printf("%s %s %d %d\n", R(INFINITY), R(-INFINITY), 1, 1);
+    printf("%s %s true true\n", R(INFINITY), R(-INFINITY));
     printf("%.6f %.6f\n", 1 * (180 / M_PI), 90 * (M_PI / 180));
 
     printf("%d %s %d %d\n", abs(-7), R(fabs(-2.5)), abs(7), abs(0));

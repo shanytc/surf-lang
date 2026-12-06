@@ -1,4 +1,4 @@
-// Python's `and`, `or`, `not`, `True`, `False`: the same as &&, ||, ! and 1, 0, but `not`
+// Python's `and`, `or`, `not`, `True`, `False`: the same as &&, ||, ! and true, false, but `not`
 // covers a whole comparison, as in Python
 fn main() {
     let a = 3, b = 0;

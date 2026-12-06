@@ -63,6 +63,8 @@ static const char *repr(double x, int single) {
 }
 #define R(x) repr((x), 0)
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 typedef double Meters;
 typedef double Seconds;
 typedef int Count;
@@ -107,7 +109,7 @@ int main(void) {
     printf("%d%d%d%d%d%d%d%d%d\n", s / 2, s % 4, s & 6, s | 16, s ^ 1, ~s, s << 2, s >> 1, -s);
     printf("%s%d%d\n", R(fahrenheit(c)), s * 2, s * 2 * 2);
     c += 1.5;
-    printf("%s%d%d%d%d%d\n", R(c), c > 22.0, c == 23.0, c != hot, 20.0 < c && c < 25.0, c <= hot);
+    printf("%s%s%s%s%s%s\n", R(c), truth(c > 22.0), truth(c == 23.0), truth(c != hot), truth(20.0 < c && c < 25.0), truth(c <= hot));
 
     printf("%s%d%d%d%s%d\n", R(c + 1.0), s / 2, s, (int)c, R((double)s), (int)c);
     Steps back = s + 1;

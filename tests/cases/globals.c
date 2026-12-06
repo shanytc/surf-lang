@@ -64,6 +64,8 @@ static const char *repr(double x, int single) {
 #define R(x) repr((x), 0)
 #define RS(x) repr((x), 1)
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 typedef struct { int x, y; } Point;
 static int square(int n);
 
@@ -114,7 +116,7 @@ int main(void) {
     printf("\n%s %s %s %s\n", R(ratio * 2), label, GREETING, RS(third));
     int d = depth(5);
     printf("%d %d %d ", d, calls, later);
-    show_ints(flags, 3);
+    printf("[%s, %s, %s]", truth(flags[0]), truth(flags[1]), truth(flags[2]));
     printf("\n%d %d %d\n", -1, squares, 77);
     int *total = &TOTAL;
     *total = 1;

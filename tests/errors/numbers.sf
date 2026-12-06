@@ -1,0 +1,26 @@
+// the wider number types: a number that doesn't fit its place, a signed number with a `u64` in
+// arithmetic, `-` on a `u64`, a float into one without a conversion, a 64-bit number in C's `%d`,
+// a number too big for 64 bits or for its suffix, a type Surf doesn't have, and a call in the
+// middle of a chain of their comparisons
+fn next() -> i64 { return 1; }
+fn main() {
+    u32 a = -1;
+    u32 b = 4294967296;
+    int c = 5000000000;
+    u64 d = -5;
+    i16 e = 40000;
+    i64 x = 7;
+    u64 y = 9;
+    let f = x + y;
+    let g = y - x;
+    let h = -y;
+    u32 i = 2.5;
+    i64 j = 2.5;
+    print("%d", x);
+    let k = 99999999999999999999;
+    let l = 300u8;
+    let m = 5000000000u;
+    i128 n = 1;
+    let o = 0 < next() < 9u32;
+    let p = x < next() < x;
+}

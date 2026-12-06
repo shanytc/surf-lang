@@ -548,6 +548,8 @@ impl CodeGen<'_> {
             8
         } else if pointee.is_byte() {
             1
+        } else if pointee.is_word() {
+            2
         } else {
             4
         }
@@ -565,11 +567,19 @@ impl CodeGen<'_> {
     /// rax = the int, character, byte or pointer of type `ty` at memory operand `at`: pointers
     /// whole, ints and characters sign-extended from 4 bytes, bytes from 1.
     fn load_at(&mut self, ty: &Ty, at: &str) {
-        let mem = if ty.is_ptr() { self.qword(at) } else if ty.is_byte() { self.byte(at) } else { self.dword(at) };
+        let mem = if ty.is_ptr() {
+            self.qword(at)
+        } else if ty.is_byte() {
+            self.byte(at)
+        } else if ty.is_word() {
+            self.d.word(at)
+        } else {
+            self.dword(at)
+        };
         match ty {
             t if t.is_ptr() => self.emit(&format!("mov rax, {mem}")),
-            Ty::U8 => self.emit(&format!("movzx eax, {mem}")),
-            Ty::I8 => self.emit(&format!("movsx rax, {mem}")),
+            Ty::U8 | Ty::U16 => self.emit(&format!("movzx eax, {mem}")),
+            Ty::I8 | Ty::I16 => self.emit(&format!("movsx rax, {mem}")),
             _ => self.emit(&format!("movsxd rax, {mem}")),
         }
     }
@@ -617,9 +627,9 @@ impl CodeGen<'_> {
         if ty.is_ptr() {
             let mem = self.qword(&slot.at());
             self.emit(&format!("mov {register}, {mem}"));
-        } else if ty.is_byte() {
-            let mem = self.byte(&slot.at());
-            if ty == Ty::U8 {
+        } else if ty.is_byte() || ty.is_word() {
+            let mem = if ty.is_byte() { self.byte(&slot.at()) } else { self.d.word(&slot.at()) };
+            if matches!(ty, Ty::U8 | Ty::U16) {
                 self.emit(&format!("movzx {}, {mem}", low_half(register)));
             } else {
                 self.emit(&format!("movsx {register}, {mem}"));
@@ -665,11 +675,19 @@ impl CodeGen<'_> {
                         && checks.is_empty()
                         && !stored.resolved().is_float()
                     {
-                        let mem = if stored.is_ptr() { self.qword(&at) } else if stored.is_byte() { self.byte(&at) } else { self.dword(&at) };
+                        let mem = if stored.is_ptr() {
+                            self.qword(&at)
+                        } else if stored.is_byte() {
+                            self.byte(&at)
+                        } else if stored.is_word() {
+                            self.d.word(&at)
+                        } else {
+                            self.dword(&at)
+                        };
                         match stored {
                             t if t.is_ptr() => self.emit(&format!("mov {register}, {mem}")),
-                            Ty::U8 => self.emit(&format!("movzx {}, {mem}", low_half(register))),
-                            Ty::I8 => self.emit(&format!("movsx {register}, {mem}")),
+                            Ty::U8 | Ty::U16 => self.emit(&format!("movzx {}, {mem}", low_half(register))),
+                            Ty::I8 | Ty::I16 => self.emit(&format!("movsx {register}, {mem}")),
                             _ => self.emit(&format!("movsxd {register}, {mem}")),
                         }
                         return;
@@ -698,6 +716,8 @@ impl CodeGen<'_> {
         match ty {
             Type::U8 => self.emit("movzx eax, al"),
             Type::I8 => self.emit("movsx rax, al"),
+            Type::U16 => self.emit("movzx eax, ax"),
+            Type::I16 => self.emit("movsx rax, ax"),
             _ => {}
         }
     }
@@ -1250,7 +1270,15 @@ impl CodeGen<'_> {
                 Expr::Variable(name) if !self.var_ty(name, frame).is_float() => {
                     let ty = self.var_ty(name, frame);
                     let at = frame.slot(name).at();
-                    let place = if ty.is_ptr() { self.qword(&at) } else if ty.is_byte() { self.byte(&at) } else { self.dword(&at) };
+                    let place = if ty.is_ptr() {
+                        self.qword(&at)
+                    } else if ty.is_byte() {
+                        self.byte(&at)
+                    } else if ty.is_word() {
+                        self.d.word(&at)
+                    } else {
+                        self.dword(&at)
+                    };
                     self.emit(&format!("cmp {place}, 0"));
                     self.emit(&format!("{} {label}", if when { "jne" } else { "je" }));
                     return;
@@ -1810,6 +1838,8 @@ impl CodeGen<'_> {
                         cg.qword(at)
                     } else if stored.is_byte() {
                         cg.byte(at)
+                    } else if stored.is_word() {
+                        cg.d.word(at)
                     } else {
                         cg.dword(at)
                     }
@@ -1818,7 +1848,13 @@ impl CodeGen<'_> {
                     // a number: stored as it is
                     if let Some(c) = Self::constant(value) {
                         let (stored, at) = self.place(address, frame);
-                        let c = if stored.is_byte() { c & 255 } else { c };
+                        let c = if stored.is_byte() {
+                            c & 255
+                        } else if stored.is_word() {
+                            c & 65535
+                        } else {
+                            c
+                        };
                         let mem = sized(self, &stored, &at);
                         self.emit(&format!("mov {mem}, {c}"));
                         return;
@@ -1830,7 +1866,15 @@ impl CodeGen<'_> {
                         let (stored, at) = self.place(address, frame);
                         self.expr_into(value, frame, "rdx");
                         let mem = sized(self, &stored, &at);
-                        let from = if stored.is_ptr() { "rdx" } else if stored.is_byte() { "dl" } else { "edx" };
+                        let from = if stored.is_ptr() {
+                            "rdx"
+                        } else if stored.is_byte() {
+                            "dl"
+                        } else if stored.is_word() {
+                            "dx"
+                        } else {
+                            "edx"
+                        };
                         self.emit(&format!("mov {mem}, {from}"));
                         return;
                     }
@@ -1842,7 +1886,15 @@ impl CodeGen<'_> {
                         }
                         let (stored, at) = self.place(address, frame);
                         let mem = sized(self, &stored, &at);
-                        let from = if stored.is_ptr() { "rax" } else if stored.is_byte() { "al" } else { "eax" };
+                        let from = if stored.is_ptr() {
+                            "rax"
+                        } else if stored.is_byte() {
+                            "al"
+                        } else if stored.is_word() {
+                            "ax"
+                        } else {
+                            "eax"
+                        };
                         self.emit(&format!("mov {mem}, {from}"));
                         return;
                     }
@@ -1855,7 +1907,15 @@ impl CodeGen<'_> {
                         self.emit("mov rdx, rax");
                         let (stored, at) = self.place(address, frame);
                         let mem = sized(self, &stored, &at);
-                        let from = if stored.is_ptr() { "rdx" } else if stored.is_byte() { "dl" } else { "edx" };
+                        let from = if stored.is_ptr() {
+                            "rdx"
+                        } else if stored.is_byte() {
+                            "dl"
+                        } else if stored.is_word() {
+                            "dx"
+                        } else {
+                            "edx"
+                        };
                         self.emit(&format!("mov {mem}, {from}"));
                         return;
                     }
@@ -1887,6 +1947,9 @@ impl CodeGen<'_> {
                 } else if stored.is_byte() {
                     let mem = self.byte("[rax]");
                     self.emit(&format!("mov {mem}, dl"));
+                } else if stored.is_word() {
+                    let mem = self.d.word("[rax]");
+                    self.emit(&format!("mov {mem}, dx"));
                 } else {
                     let mem = self.dword("[rax]");
                     self.emit(&format!("mov {mem}, edx"));

@@ -133,6 +133,18 @@ pub enum Type {
     I8,
     /// an unsigned byte, 0 to 255 (`u8`, `byte`)
     U8,
+    /// `true` or `false` (`bool`): a byte holding 1 or 0
+    Bool,
+    /// a 16-bit int (`i16`, `short`)
+    I16,
+    /// an unsigned 16-bit int (`u16`)
+    U16,
+    /// an unsigned 32-bit int (`u32`, `unsigned`)
+    U32,
+    /// a 64-bit int (`i64`, `long`)
+    I64,
+    /// an unsigned 64-bit int (`u64`, `usize`, `size_t`)
+    U64,
     /// a function that returns nothing; `*void` is a pointer to anything (C's `void*`)
     Void,
     /// `*int` (Rust, Go) or `int*` (C)
@@ -162,6 +174,12 @@ impl Type {
             Type::Char => "char".to_string(),
             Type::I8 => "i8".to_string(),
             Type::U8 => "u8".to_string(),
+            Type::Bool => "bool".to_string(),
+            Type::I16 => "i16".to_string(),
+            Type::U16 => "u16".to_string(),
+            Type::U32 => "u32".to_string(),
+            Type::I64 => "i64".to_string(),
+            Type::U64 => "u64".to_string(),
             Type::Void => "void".to_string(),
             Type::Pointer(inner) => format!("*{}", inner.name()),
             Type::Infer => "_".to_string(),

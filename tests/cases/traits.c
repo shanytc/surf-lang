@@ -64,6 +64,8 @@ static const char *repr(double x, int single) {
 #define R(x) repr((x), 0)
 #define RS(x) repr((x), 1)
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 /* A trait view in C: where the struct is, and which struct it is. */
 enum { CIRCLE = 1, SQUARE, CUBE };
 typedef struct { void *data; int id; } View;
@@ -149,12 +151,12 @@ int main(void) {
     printf("%s%s\n", biggest(view(&c, CIRCLE), view(&sq, SQUARE)), biggest(view(&cube, CUBE), view(&c, CIRCLE)));
 
     View s2 = view(&c, CIRCLE), s3 = view(&c, CIRCLE);
-    printf("%d%d%d\n", s2.data == s3.data && s2.id == s3.id, s2.data == shapes[1].data && s2.id == shapes[1].id,
-           !(s2.data == shapes[0].data && s2.id == shapes[0].id));
+    printf("%s%s%s\n", truth(s2.data == s3.data && s2.id == s3.id), truth(s2.data == shapes[1].data && s2.id == shapes[1].id),
+           truth(!(s2.data == shapes[0].data && s2.id == shapes[0].id)));
 
     Circle other = {2.0, "c"};
     View s4 = view(&other, CIRCLE);
-    printf("%d%d\n", s2.data == s4.data && s2.id == s4.id, !(s2.data == s4.data && s2.id == s4.id));
+    printf("%s%s\n", truth(s2.data == s4.data && s2.id == s4.id), truth(!(s2.data == s4.data && s2.id == s4.id)));
     Scene scene = {view(&sq, SQUARE), 1};
     printf("Scene { main: "); show(scene.main); printf(", count: %d }\n", scene.count);
     scale(scene.main, 0.5);

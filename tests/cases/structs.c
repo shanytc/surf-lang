@@ -64,6 +64,8 @@ static const char *repr(double x, int single) {
 #define R(x) repr((x), 0)
 #define RS(x) repr((x), 1)
 
+static const char *truth(int value) { return value ? "true" : "false"; }
+
 typedef struct { int x, y; } Point;
 typedef struct { int w, h; } Size;
 typedef struct { unsigned char r, g, b; float alpha; } Pixel;
@@ -121,7 +123,7 @@ int main(void) {
     show(P(31, 31)); showln(z);
     z = P(20, 22);
     showln(z);
-    printf("%d%d%d%d\n", eq(a, P(8, 8)), eq(a, b), !eq(a, b), eq(P(1, 2), P(1, 2)));
+    printf("%s%s%s%s\n", truth(eq(a, P(8, 8))), truth(eq(a, b)), truth(!eq(a, b)), truth(eq(P(1, 2), P(1, 2))));
 
     Size s = {2, 3};
     grow(&s, 10);
@@ -157,7 +159,7 @@ int main(void) {
     printf("Person { name: \"%s\", initial: '%c', age: %d, height: %s }\n", ann.name, ann.initial, ann.age, R(ann.height));
     printf("\"%s\" is %d\n", ann.name, ann.age);
     Person older = ann; older.age += 1;
-    printf("%d%d%d\n", older.age, ann.age, person_eq(older, ann));
+    printf("%d%d%s\n", older.age, ann.age, truth(person_eq(older, ann)));
 
     Counter counter = {0, 3};
     counter.count += counter.step; counter.count += counter.step;
