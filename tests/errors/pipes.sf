@@ -1,0 +1,35 @@
+// pipes: a target that doesn't take the value, `_` where nothing is piped, `print` anywhere but
+// at the end of a statement's pipe, values of the wrong type or number, a method that isn't one,
+// and a value that's cleaned up piped to two places
+class File {
+    name: string;
+    constructor(name: string) { this.name = name; }
+    ~File() { print("close {}", this.name); }
+}
+struct Point { x: int, y: int }
+fn twice(n: int) -> int { return n * 2; }
+fn add(a: int, b: int) -> int { return a + b; }
+fn next() -> int { return 1; }
+fn both(a: File, b: File) {}
+fn main() {
+    let x = 5;
+    let y = 6;
+    let a = x |> y;
+    let b = x |> 5 + 1;
+    let c = x + _;
+    let d = x |> _ > 3 && _ < 9;
+    let e = x |> print;
+    let f = x |> print("{} items") + 1;
+    x |> print |> twice;
+    let g = x |> Point(2);
+    let h = x |> add(1, 2);
+    let i = "text" |> twice;
+    let j = "text".twice();
+    let k = x.nothing();
+    let l = x |> .size;
+    next() |> print("{} {}", _, _);
+    File("a") |> both(_, _);
+    let p = Point { x: 1, y: 2 };
+    let n = p.nothing();
+    let o = p |> twice;
+}

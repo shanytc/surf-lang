@@ -115,11 +115,15 @@ error: `int` has no fields or methods
 40 |     print(n.x);
    |           ^ this is `int`, not a struct
 
-error: `int` has no fields or methods
-  --> struct_uses.sf:41:5
+error: no function `len2` to call on `int`
+  --> struct_uses.sf:41:7
    |
 41 |     n.len2();
-   |     ^ this is `int`, not a struct
+   |     - ^^^^ nothing by this name
+   |     |
+   |     this is `int`
+   |
+   = help: `n.len2()` calls the function `len2` with `n` as its first argument: write one, such as `fn len2(x: int) ...`
 
 error: `Circle` doesn't fit `Shape`
   --> struct_uses.sf:42:24

@@ -85,6 +85,8 @@ pub(crate) enum Check {
     Repeat { value: Expr, span: Span },
     /// a value `print` shows, and the placeholder it fills
     Printed { value: Expr, span: Span, hole: Option<Hole> },
+    /// `value` (at `span`) is piped to more than one `_`, and so kept in a hidden variable
+    Piped { value: Expr, span: Span },
     /// a condition, or the operand of `!`, `-` or `~` (`op`)
     Truth { value: Expr, span: Span, op: Option<Token> },
     /// comparisons chained like Python's (`a < b < c`)
@@ -127,6 +129,9 @@ pub(crate) enum Into {
     Arg(String, usize),
     /// argument `index` of `receiver.method(...)`
     MethodArg { receiver: Expr, method: String, index: usize },
+    /// `receiver` itself, in `receiver.method(...)`: taken if `method` is a function called as a
+    /// method (its first argument), not by a method of its own
+    Receiver { receiver: Expr, method: String },
     /// a field, an array's value, a returned value, a struct or array written out
     Other,
 }
@@ -312,6 +317,11 @@ impl Checker<'_> {
                 })
             }
             Check::Printed { value, span, hole } => self.printed(value, *span, hole.as_ref()),
+            Check::Piped { value, span } => self.types.needs_drop(&self.types.of(value)).then(|| {
+                Diagnostic::error("this piped value can go to one place only")
+                    .label(*span, format!("a `{}`, which is cleaned up by whatever takes it", self.types.of(value).name()))
+                    .help("write one `_`, or keep the value in a variable and pass pointers to it (`&value`)")
+            }),
             Check::Truth { value, span, op } => self.truth(value, *span, op.as_ref()),
             Check::Chained { operands } => operands.iter().find(|(e, _)| self.types.of(e).is_record() && self.types.newtype_base(&self.types.of(e)).is_none()).map(|(_, span)| {
                 Diagnostic::error("structs can't be compared in a chain").label(*span, "a struct").help("compare two at a time: `a == b and b == c`")
@@ -877,6 +887,23 @@ impl Checker<'_> {
                 vec![(Ty::Unknown, None); extra]
             }
             MethodTarget::Len => Vec::new(),
+            // a function called as a method: the value is its first argument
+            MethodTarget::Function(function) => {
+                let info = self.function_info.get(&function)?;
+                let mut params = info.params.iter().map(|p| match self.var_type(p) {
+                    Some(e) => (e.ty, Some(e.span)),
+                    None => (Ty::Unknown, None),
+                });
+                if let Some((expected, declared)) = params.next()
+                    && let Some(error) = self.mismatch(&expected, receiver, receiver_span)
+                {
+                    self.more.borrow_mut().push(match declared {
+                        Some(d) => error.secondary(d, format!("`{function}`'s first parameter is `{}`", expected.name())),
+                        None => error,
+                    });
+                }
+                params.collect()
+            }
             // `super()` in a class made from one without a constructor: nothing to run
             MethodTarget::Missing if method == CONSTRUCTOR && args.is_empty() => return None,
             MethodTarget::Missing => return Some(self.no_method(&ty, method, &text, span, receiver_span)),
@@ -921,6 +948,13 @@ impl Checker<'_> {
             _ if super::runtime::rust_method(method).is_some() && !ty.is_number() && *ty != Ty::Unknown => {
                 return Diagnostic::error(format!("`.{method}()` works on numbers"))
                     .label(receiver_span, format!("this is `{}`", ty.name()));
+            }
+            // a number, a string, a pointer to one: no methods of its own, so a function was meant
+            _ if *ty != Ty::Unknown && !matches!(ty, Ty::Ptr(inner) if inner.is_record() || matches!(**inner, Ty::Ptr(_))) => {
+                return Diagnostic::error(format!("no function `{method}` to call on `{}`", ty.name()))
+                    .label(span, "nothing by this name")
+                    .secondary(receiver_span, format!("this is `{}`", ty.name()))
+                    .help(format!("`{text}.{method}()` calls the function `{method}` with `{text}` as its first argument: write one, such as `fn {method}(x: {}) ...`", ty.name()));
             }
             _ => return self.not_a_struct(ty, text, receiver_span, &format!("`.{method}()`")),
         };
@@ -1185,7 +1219,12 @@ impl Checker<'_> {
             }
             Into::MethodArg { receiver, method, index } => match self.types.method_target(&self.types.of(receiver), method) {
                 MethodTarget::Struct { method: m, .. } => self.function_info.get(&m.function).and_then(|f| f.params.get(index + 1).cloned()),
+                MethodTarget::Function(function) => self.function_info.get(&function).and_then(|f| f.params.get(index + 1).cloned()),
                 _ => None,
+            },
+            Into::Receiver { receiver, method } => match self.types.method_target(&self.types.of(receiver), method) {
+                MethodTarget::Function(function) => self.function_info.get(&function).and_then(|f| f.params.first().cloned()),
+                _ => return false,
             },
         };
         param.is_none_or(|p| !matches!(self.types.var(&p), Ty::View(_)))

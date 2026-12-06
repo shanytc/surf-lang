@@ -946,7 +946,22 @@ void bump(Pair *self, int k) {
             })
             .collect();
         let join = |pick: fn(&Code) -> &String| args.iter().map(pick).cloned().collect::<Vec<_>>().join(", ");
-        Code { sf: format!("{}({})", f.name, join(|a| &a.sf)), c: format!("{}({})", f.name, join(|a| &a.c)) }
+        let c = format!("{}({})", f.name, join(|a| &a.c));
+        // Surf's other ways to write the call: an argument piped in (`a |> f(b)`, `b |> f(a, _)`,
+        // `a |> f`), or the function as a method of its first argument (`(a).f(b)`)
+        let after_first = args.iter().skip(1).map(|a| a.sf.clone()).collect::<Vec<_>>().join(", ");
+        let sf = match self.rng.below(10) {
+            0 if !args.is_empty() => format!("({} |> {}({after_first}))", args[0].sf, f.name),
+            1 if args.len() == 1 => format!("({} |> {})", args[0].sf, f.name),
+            2 if !args.is_empty() => format!("({}).{}({after_first})", args[0].sf, f.name),
+            3 if !args.is_empty() => {
+                let piped = self.rng.below(args.len() as u64) as usize;
+                let list = args.iter().enumerate().map(|(i, a)| if i == piped { "_".to_string() } else { a.sf.clone() }).collect::<Vec<_>>().join(", ");
+                format!("({} |> {}({list}))", args[piped].sf, f.name)
+            }
+            _ => format!("{}({})", f.name, join(|a| &a.sf)),
+        };
+        Code { sf, c }
     }
 
     fn leaf(&mut self, vars: &[String], depth: u32, opts: Opts) -> Code {

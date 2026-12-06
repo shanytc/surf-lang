@@ -74,6 +74,9 @@ pub enum MethodTarget<'a> {
     Float,
     /// an array's `.len()`
     Len,
+    /// a function of the program by that name, called as a method of its first argument:
+    /// `x.double()` is `double(x)` (as in D and Nim)
+    Function(String),
     /// nothing by that name
     Missing,
 }
@@ -461,6 +464,15 @@ impl Types {
 
     /// What `x.method(...)` calls when `x` has type `receiver`.
     pub fn method_target(&self, receiver: &Ty, method: &str) -> MethodTarget<'_> {
+        match self.own_method(receiver, method) {
+            // no method of its own: a function that takes it first
+            MethodTarget::Missing if self.params.get(method).is_some_and(|params| !params.is_empty()) => MethodTarget::Function(method.to_string()),
+            target => target,
+        }
+    }
+
+    /// What `x.method(...)` calls among the methods of `receiver`, the type of `x`.
+    fn own_method(&self, receiver: &Ty, method: &str) -> MethodTarget<'_> {
         match receiver.record() {
             Some(Ty::Struct(s)) => match self.defs.method(&s, method) {
                 Some(m) => MethodTarget::Struct { strukt: s, method: m },
@@ -596,9 +608,11 @@ impl Types {
                     MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => Ty::from_declared(&sig.returns),
                     MethodTarget::Float => self.of(&super::runtime::float_method((**receiver).clone(), method, args.clone())),
                     MethodTarget::Len => Ty::Int,
+                    MethodTarget::Function(function) => self.returns(&function),
                     MethodTarget::Missing => Ty::Unknown,
                 }
             }
+            Expr::Bind { body, .. } => self.of(body),
             // C++'s `auto p = new Point(...)`: a pointer to it
             Expr::StructLit { name: Some(name), heap: Heap::Yes, .. } => Ty::ptr_to(Ty::Struct(name.clone())),
             Expr::StructLit { name: Some(name), .. } => Ty::Struct(name.clone()),
@@ -704,6 +718,13 @@ impl Types {
                 let receiver_ty = self.of(receiver);
                 let function = match self.method_target(&receiver_ty, method) {
                     MethodTarget::Struct { method, .. } => Some(method.function.clone()),
+                    // a function called as a method: its first parameter gets the value's type
+                    MethodTarget::Function(function) => {
+                        if let Some(first) = self.params.get(&function).and_then(|params| params.first().cloned()) {
+                            self.set(&first, receiver_ty.clone());
+                        }
+                        Some(function)
+                    }
                     _ => None,
                 };
                 if let Some(params) = function.and_then(|f| self.params.get(&f).cloned()) {
@@ -712,6 +733,13 @@ impl Types {
                         self.set(p, t);
                     }
                 }
+            }
+            // the hidden variable is of the piped value's type
+            Expr::Bind { name, value, body } => {
+                self.expr(value);
+                let t = self.of(value);
+                self.set(name, t);
+                self.expr(body);
             }
             Expr::StructLit { name, fields, call, .. } => {
                 for (_, value) in fields {

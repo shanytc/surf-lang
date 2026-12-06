@@ -621,6 +621,34 @@ fn __sf_copy(dst: *u8, src: *u8, n: int) -> *u8 {
     return dst;
 }
 
+// A piped value that's used in several places (`read() |> _ * _`) is worked out once and kept
+// in a hidden variable: these write `value` there and give 1, so `keep(...) ? rest : 0` is `rest`
+// with the value kept (see `bind` in src/frontend/lower.rs).
+fn __sf_keep_int(at: *int, value: int) -> int {
+    *at = value;
+    return 1;
+}
+
+fn __sf_keep_byte(at: *u8, value: u8) -> int {
+    *at = value;
+    return 1;
+}
+
+fn __sf_keep_float(at: *float, value: float) -> int {
+    *at = value;
+    return 1;
+}
+
+fn __sf_keep_f32(at: *f32, value: f32) -> int {
+    *at = value;
+    return 1;
+}
+
+fn __sf_keep_address(at: **u8, value: *u8) -> int {
+    *at = value;
+    return 1;
+}
+
 // Set `n` bytes at `dst` to 0 (a new struct); returns `dst`.
 // A copy of the `n` bytes at `src` on the heap (`new Point(...)` where a pointer is needed).
 fn __sf_new(n: int, src: *u8) -> *u8 {

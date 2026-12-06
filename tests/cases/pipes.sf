@@ -1,0 +1,245 @@
+// Pipes and chaining: `x |> f(a)` is `f(x, a)`; `_` puts the value elsewhere (`x |> f(a, _)`) or
+// makes any expression a pipe's target (`x |> _ * 2`), and the value is worked out once however
+// many `_`s there are. A pipe goes into a name alone (`x |> f`), a field or method of the value
+// (`x |> .abs()`), a method of something else (`x |> list.push()`), a conversion (`x |> as float`)
+// or, as a statement, `print`. Pipes bind looser than arithmetic and tighter than comparisons.
+// And any function can be called as a method of its first argument: `x.twice()` is `twice(x)`.
+fn twice(n: int) -> int {
+    return n * 2;
+}
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn sub(a: int, b: int) -> int {
+    return a - b;
+}
+
+fn clamp(n: int, low: int, high: int) -> int {
+    return n < low ? low : (n > high ? high : n);
+}
+
+// (parameters without types get them from the calls, piped or not)
+fn area(w, h) {
+    return w * h;
+}
+
+fn half(x: float) -> float {
+    return x / 2;
+}
+
+fn mix(a: float, b: float) -> float {
+    return a * 10.0 + b;
+}
+
+let calls = 0;
+
+// counts how many times it's called: a piped value is worked out once
+fn next() -> int {
+    calls += 1;
+    return calls * 10;
+}
+
+fn next_float() -> float {
+    calls += 1;
+    return calls * 1.5;
+}
+
+fn next_byte() -> u8 {
+    calls += 1;
+    return (200 + calls) as u8;
+}
+
+fn next_char() -> char {
+    calls += 1;
+    return 'a' + calls;
+}
+
+fn word() -> string {
+    calls += 1;
+    return "pipes";
+}
+
+fn spot(values: *int) -> *int {
+    calls += 1;
+    return values + 1;
+}
+
+fn same(a: string, b: string) -> int {
+    return a[0] == b[0] && a[1] == b[1];
+}
+
+fn between(low: *int, high: *int) -> int {
+    return *low + *high + (high - low);
+}
+
+fn pair_up(a: u8, b: u8) -> int {
+    return a * 1000 + b;
+}
+
+fn letters(a: char, b: char) -> int {
+    return (a as int) * 1000 + (b as int);
+}
+
+struct Point { x: int, y: int }
+
+impl Point {
+    fn sum(&self) -> int {
+        return self.x + self.y;
+    }
+
+    fn plus(&self, n: int) -> int {
+        return self.x + self.y + n;
+    }
+
+    // (a function `norm` below takes a Point too: the method is the one `p.norm()` calls)
+    fn norm(&self) -> int {
+        return -1;
+    }
+}
+
+fn make(x: int, y: int) -> Point {
+    calls += 1;
+    return Point { x: x, y: y };
+}
+
+fn dot(a: Point, b: Point) -> int {
+    return a.x * b.x + a.y * b.y;
+}
+
+fn norm(p: Point) -> int {
+    return p.x * p.x + p.y * p.y;
+}
+
+fn flipped(p: Point) -> Point {
+    return Point { x: p.y, y: p.x };
+}
+
+fn show(n: int) {
+    print("show {}", n);
+}
+
+fn show_two(a: int, b: int) {
+    print("show {} {}", a, b);
+}
+
+fn first(values: *int) -> int {
+    return values[0];
+}
+
+fn length(text: string) -> int {
+    let n = 0;
+    while text[n] != 0 {
+        n += 1;
+    }
+    return n;
+}
+
+fn total(values: [int; 3]) -> int {
+    return values[0] + values[1] + values[2];
+}
+
+def python_style(n: int):
+    # a pipe goes on over the next lines, in an indented block too
+    let result = n
+        |> twice
+        |> add(1)
+    return result |> _ * _
+
+fn main() {
+    let x = 5;
+
+    // where the value goes
+    print(x |> twice, " ", x |> twice(), " ", x |> add(1), " ", x |> sub(1), " ", x |> sub(1, _));
+    print(x |> twice |> add(3) |> twice, " ", x |> clamp(0, 3), " ", x |> clamp(7, _, 9), " ", x |> clamp(1, 2, _));
+    print(3 |> area(4), " ", 2.5 |> half |> mix(1.0), " ", 2.5 |> mix(1.0, _));
+
+    // looser than arithmetic and shifts, tighter than comparisons and logic
+    print(x + 1 |> twice, " ", 1 << 2 |> twice, " ", x * 2 - 1 |> add(1) |> twice);
+    // (what comes after a pipe's target works on its result)
+    print(x |> twice + 1, " ", x |> add(1) * 2, " ", x |> twice * 2 |> add(1), " ", x |> float / 2);
+    let ok = x |> twice() == 10 && x |> add(1) > 5;
+    let low = x |> twice < 10 || x |> sub(9) > 0;
+    print(ok, " ", low, " ", 0 < x |> twice <= 10, " ", (x |> twice) + 1, " ", x |> twice & 6);
+
+    // expressions with `_`: a variable or a sum is written where each `_` is
+    let a = [10, 20, 30];
+    print(x |> _ * 2 + 1, " ", x |> _ * _, " ", x + 1 |> _ * _ - _, " ", 1 |> a[_], " ", x |> (_ > 3 ? _ : 0), " ", x |> -_);
+    print(x |> add(_ |> twice, _), " ", x |> add(x + 1 |> twice(_), _ |> twice));
+
+    // a value that calls something is worked out once, however many `_`s there are
+    let once = next() |> _ * _;
+    print(once, " ", calls);
+    once = next() |> add(_, _);
+    print(once, " ", calls);
+    once = next() |> sub(100, _);
+    print(once, " ", calls);
+    once = next() |> twice |> _ + _ + _;
+    print(once, " ", calls);
+    let mixed = next_float() |> mix(_, _);
+    printf("%.2f %d\n", mixed, calls);
+    mixed = next_float() |> _ * _ + 0.25;
+    printf("%.2f %d\n", mixed, calls);
+    once = next_byte() |> pair_up(_, _);
+    print(once, " ", calls);
+    once = next_char() |> letters(_, _);
+    print(once, " ", calls);
+    once = word() |> same(_, _);
+    print(once, " ", calls);
+    once = spot(a) |> between(_, _ + 1);
+    print(once, " ", calls);
+    once = make(3, 4) |> dot(_, _);
+    print(once, " ", calls);
+    once = make(1, 2) |> flipped |> dot(_, _);
+    print(once, " ", calls);
+    once = next() |> (_ > 100 ? _ : _ + 1);
+    print(once, " ", calls);
+
+    // in a loop's condition (each round works it out again) and after `&&` (only if it's reached)
+    let rounds = 0;
+    while (next() |> (_ > 0 && _ < 170)) {
+        rounds += 1;
+    }
+    print(rounds, " ", calls);
+    let reached = x > 9 && (next() |> _ * _) > 0;
+    print(reached, " ", calls);
+    let taken = x < 9 && (next() |> _ * _) > 0;
+    print(taken, " ", calls);
+    for i in 0..3 {
+        print(i |> twice |> _ + _ * i);
+    }
+
+    // the value's own fields and methods, and a method that takes the value
+    let p = Point { x: 3, y: 4 };
+    print(p |> .sum(), " ", p |> .x, " ", p |> .plus(1), " ", 10 |> p.plus(), " ", p |> norm, " ", p |> flipped |> .x);
+    print(-7 |> .abs(), " ", 16.0 |> .sqrt(), " ", make(5, 6) |> .y, " ", make(5, 6) |> .sum() |> twice);
+
+    // conversions
+    print(x |> as float, " ", x |> float, " ", 7.9 |> int, " ", 7.9 |> as int |> twice, " ", 300 |> as u8, " ", 65 |> chr, " ", 'b' |> ord, " ", 9 |> float());
+
+    // any function as a method of its first argument
+    print(x.twice(), " ", x.twice().add(1), " ", 5.twice(), " ", (x + 1).twice(), " ", x.clamp(0, 3), " ", 3.area(4));
+    print(2.5.half(), " ", 2.5.half().mix(1.0), " ", a.first(), " ", "surf".length(), " ", a.total(), " ", (&a[1]).first());
+    // (a method of its own comes first: `p.norm()` is the method, `norm(p)` the function)
+    print(p.norm(), " ", norm(p), " ", p.flipped().x, " ", p.dot(p), " ", p.flipped().sum(), " ", make(2, 3).norm());
+    x.show();
+    x.twice().show();
+
+    // statements: a call, and `print` at the end of a pipe
+    x |> show;
+    x |> show();
+    x |> twice |> show_two(1);
+    next() |> show_two(_, _);
+    x |> twice |> print;
+    x |> print();
+    x |> print("{} items");
+    x |> print("{} of {}", 3);
+    x |> print("{} of {}", 3, _);
+    x |> print(1, 2);
+    x
+        |> twice
+        |> add(1)
+        |> print("over lines: {}");
+    print(python_style(2), " ", calls);
+}

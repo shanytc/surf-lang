@@ -37,6 +37,7 @@ What works today:
 - [Types](#types) written the way C, Rust or Python writes them, or worked out for you
 - [Loops](#loops) from C, Rust, Python and Go, with [ranges](#ranges), [labels, `loop` and `do`-`while`](#break-continue-loop-and-do-while)
 - [Operators](#conditions) from C, plus Python's `and`/`or`/`not` and chained comparisons (`0 < x < 10`)
+- [Pipes](#pipes-and-chaining) (`x |> f() |> g()`, with `_` for where the value goes), and any function called as a method of its first argument (`x.f()`)
 - [Floats](#floats): `/` divides exactly as in Python 3 (`div` and `~/` for ints), printed as Python prints them, with math in C's, Rust's and Python's styles
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
 - [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
@@ -440,6 +441,58 @@ fib(7) = 13
 fib(8) = 21
 fib(9) = 34
 10! = 3628800
+```
+
+### Pipes and chaining
+`x |> f(a)` is `f(x, a)`: the value before `|>` goes into the call after it, so a chain of calls
+reads in the order it runs. The value is the first argument, or goes where `_` is written
+(`x |> f(a, _)`); with `_`, any expression can take it (`x |> _ * 2 + 1`), and the value is worked
+out once however many `_`s there are. A pipe also goes into a function's name alone (`x |> f`), the
+value's own field or method (`x |> .abs()`), a method of something else (`x |> list.push()`), a
+conversion (`x |> as float`, `x |> int`) and, in a statement of its own, `print`. As in Elixir,
+`|>` binds looser than arithmetic and tighter than comparisons: `a + b |> f() == c` is
+`f(a + b) == c`, and parentheses take what a pipe goes into further (`x |> (_ > 0 && _ < 9)`).
+
+And any function can be called as a method of its first argument, as in D and Nim: `x.twice()` is
+`twice(x)`, on numbers, pointers, strings, arrays and structs alike (a method of the value's own
+type comes first).
+```c
+fn twice(n: int) -> int {
+    return n * 2;
+}
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn sub(a: int, b: int) -> int {
+    return a - b;
+}
+
+fn main() {
+    let x = 5;
+    print(x |> twice |> add(1));                  // add(twice(x), 1)
+    print("{} {}", x |> sub(1), x |> sub(1, _));  // sub(x, 1) and sub(1, x)
+    print(x |> _ * _ + 1);                        // any expression with `_`
+    print(x + 1 |> twice == 12);                  // looser than `+`, tighter than `==`
+    print(x.twice().add(1));                      // functions as methods
+    print(-7 |> .abs() |> as float);              // the value's own method, then a conversion
+
+    x                                             // over several lines, into `print`
+        |> twice
+        |> sub(3)
+        |> print("{} left");
+}
+```
+
+```bash
+11
+4 -4
+26
+1
+11
+7.0
+7 left
 ```
 
 ### Local variables

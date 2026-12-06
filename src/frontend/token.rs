@@ -16,7 +16,8 @@ pub enum Token {
     AmpersandAssign, // &=
     Pipe,           // | // for bitwise OR
     PipeAssign,     // |=
-    Caret,          // ^ (bitwise XOR)
+    PipeForward,    // |> (the value before it goes into the call after it)
+    Caret,         // ^ (bitwise XOR)
     CaretAssign,    // ^=
     Shl,            // <<
     ShlAssign,      // <<=
@@ -80,6 +81,7 @@ impl Token {
             Token::AmpersandAssign => "&=",
             Token::Pipe => "|",
             Token::PipeAssign => "|=",
+            Token::PipeForward => "|>",
             Token::Caret => "^",
             Token::CaretAssign => "^=",
             Token::Shl => "<<",

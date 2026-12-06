@@ -184,6 +184,7 @@ impl Lexer {
             '|' => match self.peek() {
                 '|' => { self.next_char(); Token::OrOr }
                 '=' => { self.next_char(); Token::PipeAssign }
+                '>' => { self.next_char(); Token::PipeForward }
                 _ => Token::Pipe,
             },
             '^' => self.either('=', Token::CaretAssign, Token::Caret),

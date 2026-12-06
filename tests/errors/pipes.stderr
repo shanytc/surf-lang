@@ -1,0 +1,147 @@
+error: the piped value isn't used
+  --> pipes.sf:17:18
+   |
+17 |     let a = x |> y;
+   |             -    ^ nothing here takes it
+   |             |
+   |             the value piped
+   |
+   = help: pipe into a function (`x |> f` or `x |> f(...)`), or write `_` where the value goes (`x |> _ + 1`)
+
+error: the piped value isn't used
+  --> pipes.sf:18:18
+   |
+18 |     let b = x |> 5 + 1;
+   |             -    ^^^^^ nothing here takes it
+   |             |
+   |             the value piped
+   |
+   = help: pipe into a function (`x |> f` or `x |> f(...)`), or write `_` where the value goes (`x |> _ + 1`)
+
+error: `_` stands for a piped value, and nothing is piped here
+  --> pipes.sf:19:17
+   |
+19 |     let c = x + _;
+   |                 ^ not in what a `|>` goes into
+   |
+   = help: what a pipe goes into ends at a comparison, `&&`, `||` or `?`: parentheses take it further, as in `x |> (_ > 0 && _ < 9)`
+
+error: `_` stands for a piped value, and nothing is piped here
+  --> pipes.sf:20:27
+   |
+20 |     let d = x |> _ > 3 && _ < 9;
+   |                           ^ not in what a `|>` goes into
+   |
+   = help: what a pipe goes into ends at a comparison, `&&`, `||` or `?`: parentheses take it further, as in `x |> (_ > 0 && _ < 9)`
+
+error: `print` can only end a pipe that's a statement of its own
+  --> pipes.sf:21:18
+   |
+21 |     let e = x |> print;
+   |                  ^^^^^ this pipe's result is used
+   |
+   = help: `print` gives no value: print the whole expression with `print(...)`
+
+error: `print` can only end a pipe that's a statement of its own
+  --> pipes.sf:22:18
+   |
+22 |     let f = x |> print("{} items") + 1;
+   |                  ^^^^^ this pipe's result is used
+   |
+   = help: `print` gives no value: print the whole expression with `print(...)`
+
+error: `print` ends a pipe
+  --> pipes.sf:23:16
+   |
+23 |     x |> print |> twice;
+   |                ^^ nothing comes out of `print` to pipe on
+   |
+   = help: put `print` last
+
+error: can't tell where the piped value goes
+  --> pipes.sf:24:18
+   |
+24 |     let g = x |> Point(2);
+   |             -    ^^^^^^^^ not a call of a function or method
+   |             |
+   |             the value piped
+   |
+   = help: write `_` where it goes, such as `x |> Point(_, 2)`
+
+error: `add` takes 2 arguments but 3 were given
+  --> pipes.sf:25:18
+   |
+11 | fn add(a: int, b: int) -> int { return a + b; }
+   |    --- `add` is defined here
+...
+25 |     let h = x |> add(1, 2);
+   |                  ^^^^^^^^^ expected 2 arguments
+
+error: mismatched types
+  --> pipes.sf:26:13
+   |
+10 | fn twice(n: int) -> int { return n * 2; }
+   |             --- `n` is declared as `int` here
+...
+26 |     let i = "text" |> twice;
+   |             ^^^^^^ expected `int`, found `string`
+
+error: mismatched types
+  --> pipes.sf:27:13
+   |
+10 | fn twice(n: int) -> int { return n * 2; }
+   |             --- `twice`'s first parameter is `int`
+...
+27 |     let j = "text".twice();
+   |             ^^^^^^ expected `int`, found `string`
+
+error: no function `nothing` to call on `int`
+  --> pipes.sf:28:15
+   |
+28 |     let k = x.nothing();
+   |             - ^^^^^^^ nothing by this name
+   |             |
+   |             this is `int`
+   |
+   = help: `x.nothing()` calls the function `nothing` with `x` as its first argument: write one, such as `fn nothing(x: int) ...`
+
+error: `int` has no fields or methods
+  --> pipes.sf:29:13
+   |
+29 |     let l = x |> .size;
+   |             ^ this is `int`, not a struct
+
+error: a piped value that's printed twice has to be kept first
+  --> pipes.sf:30:5
+   |
+30 |     next() |> print("{} {}", _, _);
+   |     ^^^^^^ working this out calls a function
+   |
+   = help: keep it in a variable, and print that: `let value = ...;`
+
+error: this piped value can go to one place only
+  --> pipes.sf:31:5
+   |
+31 |     File("a") |> both(_, _);
+   |     ^^^^^^^^^ a `File`, which is cleaned up by whatever takes it
+   |
+   = help: write one `_`, or keep the value in a variable and pass pointers to it (`&value`)
+
+error: no method `nothing` on `Point`
+  --> pipes.sf:33:15
+   |
+33 |     let n = p.nothing();
+   |               ^^^^^^^ unknown method
+   |
+   = help: write it in `impl Point { ... }`
+
+error: mismatched types
+  --> pipes.sf:34:13
+   |
+10 | fn twice(n: int) -> int { return n * 2; }
+   |             --- `n` is declared as `int` here
+...
+34 |     let o = p |> twice;
+   |             ^ expected `int`, found `Point`
+
+error: could not compile `pipes.sf` due to 17 previous errors

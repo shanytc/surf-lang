@@ -38,6 +38,12 @@ pub type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
 
 /// The runtime's functions this uses (see `runtime.sf`).
 pub const COPY: &str = "__sf_copy";
+/// The runtime's functions that keep a piped value in a variable (see `Lower::bind`).
+const KEEP_INT: &str = "__sf_keep_int";
+const KEEP_BYTE: &str = "__sf_keep_byte";
+const KEEP_FLOAT: &str = "__sf_keep_float";
+const KEEP_F32: &str = "__sf_keep_f32";
+const KEEP_ADDRESS: &str = "__sf_keep_address";
 pub const ZERO: &str = "__sf_zero";
 const VIEW: &str = "__sf_view";
 const VIEW_EQUAL: &str = "__sf_view_eq";
@@ -201,6 +207,25 @@ struct DropScope {
     owned: Vec<(String, Ty)>,
     /// a loop's body (where `break` and `continue` leave)
     is_loop: bool,
+}
+
+/// How many times `e` reads variable `name`.
+fn reads(e: &Expr, name: &str) -> usize {
+    match e {
+        Expr::Variable(v) => usize::from(v == name),
+        _ => super::optimize::children(e).into_iter().map(|c| reads(c, name)).sum(),
+    }
+}
+
+/// `e` with `value` wherever it reads variable `name`.
+fn replace_variable(e: &mut Expr, name: &str, value: &Expr) {
+    if matches!(e, Expr::Variable(v) if v == name) {
+        *e = value.clone();
+        return;
+    }
+    for child in super::optimize::children_mut(e) {
+        replace_variable(child, name, value);
+    }
 }
 
 fn int(n: i64) -> Expr {
@@ -879,8 +904,56 @@ impl Lowering<'_> {
             },
             Expr::Chain { operands, ops } => Expr::Chain { operands: operands.iter().map(|o| self.expr(o)).collect(), ops: ops.clone() },
             Expr::Sizeof(t) => Expr::Sizeof(self.lower_type(t)),
+            Expr::Bind { name, value, body } => self.bind(name, value, body),
             Expr::Literal(_) | Expr::Variable(_) => e.clone(),
         }
+    }
+
+    /// `value |> body`, where `body` reads the hidden variable `name` wherever `_` was written.
+    /// Read once, the value goes where it's read. Read more, it's worked out once and kept:
+    /// `keep(&name, value) ? body : 0`, where `keep` writes the value to the variable and gives 1
+    /// (so the code generators need nothing new: a call, then the rest).
+    fn bind(&mut self, name: &str, value: &Expr, body: &Expr) -> Expr {
+        if reads(body, name) < 2 {
+            let mut body = body.clone();
+            replace_variable(&mut body, name, value);
+            return self.expr(&body);
+        }
+        let ty = self.types.of(value);
+        let result = self.types.of(body);
+        let variable = Expr::Variable(name.to_string());
+        let kept = if ty.is_record() {
+            let area = self.area(&ty);
+            self.temps.push(Local { name: name.to_string(), ty: area, init: None, data: None });
+            let size = self.size(&ty);
+            let from = self.expr(value);
+            bin(call(COPY, vec![cast(address_of(variable), bytes()), from, int(size)]), Token::BangEqual, int(0))
+        } else {
+            let declared = match ty.resolved() {
+                Ty::Unknown | Ty::Void => Type::Int,
+                t => self.lower_type(&t.declared()),
+            };
+            self.temps.push(Local { name: name.to_string(), ty: declared, init: None, data: None });
+            // the function that keeps a value of this size, and the type it takes
+            let (keep, takes) = match ty.resolved() {
+                Ty::Float => (KEEP_FLOAT, Type::Float),
+                Ty::F32 => (KEEP_F32, Type::F32),
+                Ty::U8 | Ty::I8 => (KEEP_BYTE, Type::U8),
+                t if t.is_ptr() => (KEEP_ADDRESS, bytes()),
+                _ => (KEEP_INT, Type::Int),
+            };
+            let value = self.expr(value);
+            call(keep, vec![cast(address_of(variable), pointer_to(takes.clone())), cast(value, takes)])
+        };
+        let then = self.expr(body);
+        let otherwise = match result.resolved() {
+            Ty::Float => Expr::Literal(Literal::Float(0.0)),
+            Ty::F32 => cast(Expr::Literal(Literal::Float(0.0)), Type::F32),
+            Ty::Int | Ty::Unknown | Ty::Void => int(0),
+            t if t.is_record() => cast(int(0), pointer_to(self.area(&t))),
+            t => cast(int(0), self.lower_type(&t.declared())),
+        };
+        Expr::Ternary { cond: Box::new(kept), then: Box::new(then), otherwise: Box::new(otherwise) }
     }
 
     /// `e` (of type `ty`) lowered, if it's arithmetic, a comparison or a conversion with a new type.
@@ -1128,6 +1201,12 @@ impl Lowering<'_> {
             }
             MethodTarget::Float => return self.expr(&super::runtime::float_method(receiver.clone(), method, args.to_vec())),
             MethodTarget::Len => return int(ty.array().map_or(0, |(_, n)| n as i64)),
+            // a function called as a method: `x.double()` is `double(x)`
+            MethodTarget::Function(function) => {
+                let mut all = vec![receiver.clone()];
+                all.extend(args.iter().cloned());
+                return self.call(&function, &all);
+            }
             // `super()` for a class made from one without a constructor: nothing to run
             MethodTarget::Missing if method == CONSTRUCTOR => return int(0),
             MethodTarget::Missing => panic!("no method `{method}` on `{}` reached `lower`", ty.name()),

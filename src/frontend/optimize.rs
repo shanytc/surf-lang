@@ -825,11 +825,12 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
         Expr::ArrayLit { elems, .. } => elems.iter().collect(),
         Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
         Expr::Chain { operands, .. } => operands.iter().collect(),
+        Expr::Bind { value, body, .. } => vec![value, body],
     }
 }
 
 /// The expressions directly inside `e`, to change.
-fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
     match e {
         Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => Vec::new(),
         Expr::Binary { left, right, .. } => vec![left, right],
@@ -840,5 +841,6 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         Expr::ArrayLit { elems, .. } => elems.iter_mut().collect(),
         Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
         Expr::Chain { operands, .. } => operands.iter_mut().collect(),
+        Expr::Bind { value, body, .. } => vec![value, body],
     }
 }

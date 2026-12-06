@@ -102,6 +102,15 @@ pub enum Expr {
         operands: Vec<Expr>,
         ops: Vec<Token>,
     },
+    /// `value |> body` where `body` uses the piped value (`_`) and working `value` out calls
+    /// something: `value` is worked out once, kept as the hidden variable `name`, and `body`
+    /// (which reads `name` where `_` was written) is the result. `lower` turns it into what the
+    /// code generators know.
+    Bind {
+        name: String,
+        value: Box<Expr>,
+        body: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone)]

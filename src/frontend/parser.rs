@@ -312,7 +312,45 @@ pub struct Parser {
     /// the first block in this function whose `}` is indented differently from its `{`: if a `}`
     /// turns out to be missing, probably this block's
     misaligned: Option<(Span, Span)>,
+    /// the values being piped into what's read now (`value |> ...`), the innermost last: what
+    /// `_` stands for
+    pipes: Vec<Piped>,
+    /// a piped value (written at the span) that is the first argument of the call whose `(` is
+    /// at this place
+    pipe_first: Option<(Expr, Span, usize)>,
+    /// a piped value (written at the span) for the function whose name alone is at this place:
+    /// `x |> twice`
+    pipe_bare: Option<(Expr, Span, usize)>,
+    /// how many hidden variables have been made for piped values
+    pipe_temps: usize,
+    /// set while a statement's own expression is read: a pipe may end in `print` there
+    simple_target: bool,
+    /// the `print` a statement's pipe ended in
+    piped_print: Option<IRNode>,
 }
+
+/// A value being piped (`value |> ...`): what `_` is replaced by (the value itself, or the hidden
+/// variable that keeps it), and how many times it has been.
+#[derive(Debug, Clone)]
+struct Piped {
+    value: Expr,
+    uses: usize,
+}
+
+/// What a pipe goes into, from the tokens after `|>` (see `Parser::pipe_head`).
+enum Head {
+    /// a name alone: `x |> double`
+    Bare,
+    /// a call (maybe of a method: `list.push(...)`), whose `(` is at `open`; `placeholder` if
+    /// `_` is written among its arguments
+    Call { open: usize, placeholder: bool },
+    /// anything else: an expression that says where the value goes with `_`
+    Other,
+}
+
+/// The name of the call that stands for a pipe ended by `print` (a statement, not a value) until
+/// the statement it's in is finished.
+const PIPED_PRINT: &str = "__sf_piped_print";
 
 impl Parser {
     /// A parser for the text `lexer` reads (a program of one file, for the machine the compiler
@@ -394,6 +432,12 @@ impl Parser {
             flows: Vec::new(),
             pending_indent: None,
             layout: Vec::new(),
+            pipes: Vec::new(),
+            pipe_first: None,
+            pipe_bare: None,
+            pipe_temps: 0,
+            simple_target: false,
+            piped_print: None,
         }
     }
 
@@ -1777,6 +1821,11 @@ impl Parser {
     // ---------------------------------------------------------------- statements
 
     fn parse_statement(&mut self) -> PResult<Vec<IRNode>> {
+        // (nothing is piped across statements: a statement that failed leaves none of it behind)
+        self.pipes.clear();
+        self.pipe_first = None;
+        self.pipe_bare = None;
+        self.piped_print = None;
         let java_label = matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str())) && *self.peek() == Token::Colon;
         match &self.cur_token {
             Token::SemiColon => {
@@ -1834,7 +1883,19 @@ impl Parser {
             return Ok(self.assignment(target, target_span, Some((op, op_span)), int(1), op_span));
         }
         let start = self.cur_span.start;
-        let target = self.parse_logic()?;
+        let outer = std::mem::replace(&mut self.simple_target, true);
+        let target = self.parse_logic();
+        self.simple_target = outer;
+        let target = target?;
+        // `x |> double |> print`: the statement is the `print`
+        if let Some(print) = self.piped_print.take() {
+            return match target {
+                Expr::Call { ref name, .. } if name == PIPED_PRINT => Ok(print),
+                _ => Err(Diagnostic::error("`print` ends a pipe")
+                    .label(Span::new(start, self.prev_end), "the printed value is used here")
+                    .help("`print` gives no value: put it last, or print the whole expression with `print(...)`")),
+            };
+        }
         self.parse_simple_from(target, Span::new(start, self.prev_end))
     }
 
@@ -1883,6 +1944,13 @@ impl Parser {
                         Ok(IRNode::Call { name, args })
                     }
                     Expr::Method { .. } => Ok(IRNode::Eval(target)),
+                    // `make() |> show(_, _);`: a call with a piped value kept for it
+                    Expr::Bind { ref body, .. } if matches!(**body, Expr::Call { .. } | Expr::Method { .. } | Expr::Bind { .. }) => {
+                        if let Some(call) = self.calls.last_mut() {
+                            call.used = false;
+                        }
+                        Ok(IRNode::Eval(target))
+                    }
                     _ if matches!(self.cur_token, Token::SemiColon | Token::RBrace | Token::EOF) => Err(Diagnostic::error("this value isn't used")
                         .label(target_span, "computed, then thrown away")
                         .help("assign it (`x = ...;`), print it (`print(...);`) or remove it")),
@@ -2470,14 +2538,58 @@ impl Parser {
 
     /// `print(...)`: a format string and values, or just values.
     fn parse_print(&mut self) -> PResult<IRNode> {
+        self.print_with(None)
+    }
+
+    /// `print(...)`, the current token being `print`. With `piped` (a value and where it's
+    /// written), it's what a pipe ends in: `x |> print`, `x |> print()`, `x |> print("{} items")`;
+    /// the value is the first one printed, or goes where `_` is.
+    fn print_with(&mut self, mut piped: Option<(Expr, Span)>) -> PResult<IRNode> {
         let start = self.cur_span.start;
+        let in_pipe = piped.is_some();
         self.advance(); // `print`
+        if in_pipe && self.cur_token != Token::LParen {
+            let (value, span) = piped.take().unwrap();
+            self.checks.push(Check::Printed { value: value.clone(), span, hole: None });
+            return Ok(IRNode::Print { args: vec![PrintArg::Expr(value)], newline: true });
+        }
         let open = self.expect(Token::LParen, "`(` after `print`")?;
+        if in_pipe && self.cur_token == Token::RParen {
+            self.advance(); // `)`
+            let (value, span) = piped.take().unwrap();
+            self.checks.push(Check::Printed { value: value.clone(), span, hole: None });
+            return Ok(IRNode::Print { args: vec![PrintArg::Expr(value)], newline: true });
+        }
         if self.cur_token == Token::RParen {
             return Err(Diagnostic::error("`print` needs something to print")
                 .label(Span::new(start, self.cur_span.end), "nothing to print")
                 .help("for example `print(\"hello\\n\");` or `print(\"x is {}\\n\", x);`"));
         }
+        // `x |> print("{} of {}", _, n)`: the value goes where `_` is
+        let placed = in_pipe && self.placeholder_ahead();
+        if placed {
+            let (value, span) = piped.take().unwrap();
+            if !repeatable(&value) && self.placeholders_ahead() > 1 {
+                return Err(Diagnostic::error("a piped value that's printed twice has to be kept first")
+                    .label(span, "working this out calls a function")
+                    .help("keep it in a variable, and print that: `let value = ...;`"));
+            }
+            self.pipes.push(Piped { value, uses: 0 });
+        }
+        let node = self.print_arguments(open, piped);
+        if placed {
+            self.pipes.pop();
+        }
+        let node = node?;
+        if !in_pipe {
+            self.optional_semicolon();
+        }
+        Ok(node)
+    }
+
+    /// The arguments of a `print` whose `(` (at `open`) has been read, and the statement. A
+    /// `piped` value is the first value printed.
+    fn print_arguments(&mut self, open: Span, mut piped: Option<(Expr, Span)>) -> PResult<IRNode> {
 
         // the first argument: a format string, a variable, or any expression
         let mut args = Vec::new();
@@ -2503,6 +2615,13 @@ impl Parser {
             }
         }
         let mut values = 0;
+        if let Some((value, span)) = piped.take() {
+            // after the format if there's one, else before the other values
+            let at = usize::from(template.is_some());
+            args.insert(at, PrintArg::Expr(value));
+            arg_spans.insert(0, span);
+            values += at;
+        }
         while self.cur_token == Token::Comma {
             self.advance();
             let start = self.cur_span.start;
@@ -2511,7 +2630,6 @@ impl Parser {
             values += 1;
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
-        self.optional_semicolon();
 
         if let Some((text, span)) = &template {
             check_format(text, *span, values)?;
@@ -3285,7 +3403,7 @@ impl Parser {
     /// `b <= c`, with `b` evaluated once.
     fn parse_comparison(&mut self) -> PResult<Operand> {
         let start = self.cur_span.start;
-        let first = self.parse_shift()?;
+        let first = self.parse_pipe()?;
         let first_span = Span::new(start, self.prev_end);
         if !is_comparison(&self.cur_token) {
             return Ok(Operand { expr: first, span: first_span, comparison: None });
@@ -3299,7 +3417,7 @@ impl Parser {
             ops.push(self.cur_token.clone());
             self.advance();
             let operand_start = self.cur_span.start;
-            operands.push(self.parse_shift()?);
+            operands.push(self.parse_pipe()?);
             last = Span::new(operand_start, self.prev_end);
             spans.push(last);
         }
@@ -3314,6 +3432,235 @@ impl Parser {
             Expr::Chain { operands, ops }
         };
         Ok(Operand { expr, span: Span::new(start, self.prev_end), comparison: Some(Comparison { op, first: first_span, last }) })
+    }
+
+    /// Pipes: `value |> target`, read left to right, each one's result going into the next. They
+    /// bind looser than arithmetic and tighter than comparisons, as in Elixir:
+    /// `a + b |> f() == c` is `f(a + b) == c`.
+    fn parse_pipe(&mut self) -> PResult<Expr> {
+        let start = self.cur_span.start;
+        let mut expr = self.parse_shift()?;
+        while self.cur_token == Token::PipeForward {
+            let span = Span::new(start, self.prev_end);
+            let pipe = self.cur_span;
+            self.advance(); // `|>`
+            expr = self.pipe_into(expr, span, pipe)?;
+        }
+        Ok(expr)
+    }
+
+    /// What `value |>` (written at `span`, its `|>` at `pipe`) goes into; the current token is
+    /// the one after `|>`.
+    ///
+    /// - a call: `x |> f(a)` is `f(x, a)`, and `x |> list.push()` is `list.push(x)`; with `_`
+    ///   among the arguments the value goes there instead: `x |> f(a, _)`
+    /// - a name alone: `x |> f` is `f(x)`, `x |> int` converts
+    /// - `.name` and `.name(...)`: the value's own field or method (`x |> .abs()`)
+    /// - `as T`: a conversion
+    /// - `print`, in a statement of its own
+    /// - any other expression with `_` in it: `x |> _ * 2 + 1`
+    fn pipe_into(&mut self, value: Expr, span: Span, pipe: Span) -> PResult<Expr> {
+        if self.piped_print.is_some() {
+            return Err(Diagnostic::error("`print` ends a pipe").label(pipe, "nothing comes out of `print` to pipe on").help("put `print` last"));
+        }
+        match self.cur_token.clone() {
+            Token::Dot if matches!(self.peek(), Token::Identifier(_)) => {
+                let own = if self.at_method() { self.parse_method(value)? } else { self.member_access(value, span)? };
+                return self.postfix(own, span.start);
+            }
+            Token::Identifier(_) if self.at_as() => {
+                self.advance(); // `as`
+                let (ty, _) = self.parse_type()?;
+                return Ok(self.cast(value, ty, span));
+            }
+            Token::Identifier(id) if id == "print" && self.lookup("print").is_none() => {
+                if !self.simple_target || self.nesting > 0 {
+                    let error = Diagnostic::error("`print` can only end a pipe that's a statement of its own")
+                        .label(self.cur_span, "this pipe's result is used")
+                        .help("`print` gives no value: print the whole expression with `print(...)`");
+                    // (past the `print` and its values, so that only this is reported)
+                    self.advance();
+                    if self.cur_token == Token::LParen {
+                        let mut depth = 0usize;
+                        loop {
+                            match self.cur_token {
+                                Token::LParen => depth += 1,
+                                Token::RParen => depth -= 1,
+                                Token::EOF => break,
+                                _ => {}
+                            }
+                            self.advance();
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    return Err(error);
+                }
+                let print = self.print_with(Some((value, span)))?;
+                self.piped_print = Some(print);
+                return Ok(Expr::Call { name: PIPED_PRINT.to_string(), args: Vec::new() });
+            }
+            Token::Identifier(id) if id != "_" => {
+                let conversion = self.conversion_type_here(&id).or_else(|| builtin_conversion(&id).map(|(ty, _)| ty)).filter(|_| self.lookup(&id).is_none());
+                match self.pipe_head() {
+                    // (read where it stands by `parse_factor`, so that `x |> twice + 1` is
+                    // `twice(x) + 1`, as `x |> add(1) + 1` is `add(x, 1) + 1`)
+                    Head::Bare if self.names_function(&id) => {
+                        self.pipe_bare = Some((value, span, self.cur_span.start));
+                        let target = self.parse_shift();
+                        self.pipe_bare = None;
+                        return target;
+                    }
+                    // `x |> int()`
+                    Head::Call { placeholder: false, .. } if conversion.is_some() && *self.peek_nth(1) == Token::RParen => {
+                        self.advance(); // the name
+                        self.advance(); // `(`
+                        self.advance(); // `)`
+                        return Ok(self.cast(value, conversion.unwrap(), span));
+                    }
+                    Head::Call { open, placeholder: false } => {
+                        self.pipe_first = Some((value, span, open));
+                        let start = self.cur_span.start;
+                        let target = self.parse_shift();
+                        let left = self.pipe_first.take();
+                        let target = target?;
+                        if left.is_some() {
+                            return Err(Diagnostic::error("can't tell where the piped value goes")
+                                .label(Span::new(start, self.prev_end), "not a call of a function or method")
+                                .secondary(span, "the value piped")
+                                .help("write `_` where it goes, such as `x |> Point(_, 2)`"));
+                        }
+                        return Ok(target);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        // an expression that says where the value goes: `x |> _ * 2`, `x |> f(1, _)`
+        let kept = !repeatable(&value);
+        let stands_in = if kept {
+            self.pipe_temps += 1;
+            Expr::Variable(format!("{}_.pipe{}{VAR_NAME_EXTENSION}", self.current_func.clone().unwrap_or_default(), self.pipe_temps))
+        } else {
+            value.clone()
+        };
+        self.pipes.push(Piped { value: stands_in.clone(), uses: 0 });
+        let start = self.cur_span.start;
+        let target = self.parse_shift();
+        let piped = self.pipes.pop().expect("pushed above");
+        let target = target?;
+        if piped.uses == 0 {
+            return Err(Diagnostic::error("the piped value isn't used")
+                .label(Span::new(start, self.prev_end), "nothing here takes it")
+                .secondary(span, "the value piped")
+                .help("pipe into a function (`x |> f` or `x |> f(...)`), or write `_` where the value goes (`x |> _ + 1`)"));
+        }
+        if !kept {
+            return Ok(target);
+        }
+        let Expr::Variable(name) = stands_in else { unreachable!("a kept value is a variable") };
+        if piped.uses > 1 {
+            self.checks.push(Check::Piped { value: value.clone(), span });
+        }
+        Ok(Expr::Bind { name, value: Box::new(value), body: Box::new(target) })
+    }
+
+    /// What the tokens from the current one (a name) are, for a pipe: a name alone, a call
+    /// (`f(...)`, `a.b(...)`, `A::b(...)`) or something else.
+    fn pipe_head(&mut self) -> Head {
+        let mut k = 0;
+        while matches!(self.peek_nth(k).clone(), Token::Dot | Token::ColonColon | Token::Arrow) && matches!(self.peek_nth(k + 1).clone(), Token::Identifier(_)) {
+            k += 2;
+        }
+        if *self.peek_nth(k) != Token::LParen {
+            return if k == 0 { Head::Bare } else { Head::Other };
+        }
+        let open = self.peeked[k].1.start;
+        Head::Call { open, placeholder: self.placeholders_from(k + 1) > 0 }
+    }
+
+    /// How many `_`s are written before the `)` that closes a `(` just before the token `n`
+    /// tokens ahead.
+    ///
+    /// (Those in what a pipe written there goes into are that pipe's: in `x |> f(y |> g(_))` the
+    /// `_` is `y`.)
+    fn placeholders_from(&mut self, mut n: usize) -> usize {
+        let mut depth = 1usize;
+        let mut found = 0;
+        // inside what a pipe at this depth goes into (up to a `,` or the group's end)
+        let mut inner: Option<usize> = None;
+        loop {
+            match self.peek_nth(n).clone() {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return found;
+                    }
+                    if inner.is_some_and(|d| depth < d) {
+                        inner = None;
+                    }
+                }
+                Token::PipeForward if inner.is_none() => inner = Some(depth),
+                Token::Comma if inner == Some(depth) => inner = None,
+                Token::Identifier(word) if word == "_" && inner.is_none() => found += 1,
+                Token::EOF => return found,
+                _ => {}
+            }
+            n += 1;
+        }
+    }
+
+    /// How many `_`s are written from the current token to the `)` closing the `(` before it
+    /// (`print`'s: its values are simple enough to count token by token).
+    fn placeholders_ahead(&mut self) -> usize {
+        let mut depth = 1usize;
+        let mut found = 0;
+        let mut token = self.cur_token.clone();
+        let mut n = 0;
+        loop {
+            match token {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return found;
+                    }
+                }
+                Token::Identifier(word) if word == "_" => found += 1,
+                Token::EOF => return found,
+                _ => {}
+            }
+            token = self.peek_nth(n).clone();
+            n += 1;
+        }
+    }
+
+    fn placeholder_ahead(&mut self) -> bool {
+        self.placeholders_ahead() > 0
+    }
+
+    /// Whether `name` alone after `|>` is a function to call (`x |> double`): not a variable, a
+    /// field, a struct or a keyword.
+    fn names_function(&self, name: &str) -> bool {
+        self.lookup(name).is_none()
+            && !self.global_names.contains(name)
+            && !self.names_field(name)
+            && !KEYWORDS.contains(&name)
+            && self.struct_here(name).is_none()
+    }
+
+    /// A call of `name` (written at `name_span`) with `args`, each with where it's written.
+    fn call_with(&mut self, name: String, name_span: Span, args: Vec<(Expr, Span)>) -> Expr {
+        for (index, (value, span)) in args.iter().enumerate() {
+            self.checks.push(Check::Arg { func: name.clone(), index, value: value.clone(), span: *span });
+            self.moving(value, *span, Into::Arg(name.clone(), index));
+        }
+        let from = self.current_func.clone().unwrap_or_default();
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: name_span, used: true, from });
+        Expr::Call { name, args: args.into_iter().map(|(value, _)| value).collect() }
     }
 
     fn parse_shift(&mut self) -> PResult<Expr> {
@@ -3388,7 +3735,7 @@ impl Parser {
     /// one, followed by any `[index]`es.
     fn parse_factor(&mut self) -> PResult<Expr> {
         let factor_start = self.cur_span.start;
-        let mut expr = match self.cur_token.clone() {
+        let expr = match self.cur_token.clone() {
             Token::Ampersand => {
                 self.advance(); // `&`
                 if self.at_keyword("mut") {
@@ -3497,6 +3844,29 @@ impl Parser {
                     _ => error,
                 });
             }
+            // `x |> twice`, `x |> int`: the name alone is a call with the piped value
+            Token::Identifier(id) if self.pipe_bare.as_ref().is_some_and(|(_, _, at)| *at == self.cur_span.start) => {
+                let (value, span, _) = self.pipe_bare.take().expect("checked above");
+                let name_span = self.cur_span;
+                let conversion = self.conversion_type_here(&id).or_else(|| builtin_conversion(&id).map(|(ty, _)| ty));
+                self.advance(); // the name
+                match conversion {
+                    Some(ty) => self.cast(value, ty, span),
+                    None => self.call_with(id, name_span, vec![(value, span)]),
+                }
+            }
+            // `_`: the value piped into this expression (`x |> _ * 2`)
+            Token::Identifier(id) if id == "_" && !self.pipes.is_empty() && self.lookup("_").is_none() => {
+                self.advance();
+                let piped = self.pipes.last_mut().expect("checked above");
+                piped.uses += 1;
+                piped.value.clone()
+            }
+            Token::Identifier(id) if id == "_" && self.lookup("_").is_none() => {
+                return Err(Diagnostic::error("`_` stands for a piped value, and nothing is piped here")
+                    .label(self.cur_span, "not in what a `|>` goes into")
+                    .help("what a pipe goes into ends at a comparison, `&&`, `||` or `?`: parentheses take it further, as in `x |> (_ > 0 && _ < 9)`"));
+            }
             // Python's math module
             Token::Identifier(id) if id == "math" && *self.peek() == Token::Dot && self.lookup("math").is_none() => self.parse_math()?,
             // `super.area()`, `super(args)` (TypeScript, Java), `super().area()` (Python)
@@ -3554,8 +3924,12 @@ impl Parser {
             _ => return Err(self.unexpected("an expression")),
         };
 
-        // zero or more `[index]`s (a[i] is *(a + i)), Rust's float methods (x.sqrt()), fields
-        // (p.x, p->x) and methods (p.len())
+        self.postfix(expr, factor_start)
+    }
+
+    /// `expr` (which starts at `factor_start`) followed by zero or more `[index]`s (a[i] is
+    /// *(a + i)), Rust's float methods (x.sqrt()), fields (p.x, p->x) and methods (p.len()).
+    fn postfix(&mut self, mut expr: Expr, factor_start: usize) -> PResult<Expr> {
         loop {
             if self.at_method() {
                 expr = self.parse_method(expr)?;
@@ -3601,6 +3975,12 @@ impl Parser {
         let open = self.cur_span;
         self.advance(); // `(`
         let mut args = Vec::new();
+        // `x |> f(a)`: the piped value comes first
+        if let Some((value, span, _)) = self.pipe_first.take_if(|(_, _, at)| *at == open.start) {
+            self.checks.push(Check::Arg { func: func.to_string(), index: 0, value: value.clone(), span });
+            self.moving(&value, span, Into::Arg(func.to_string(), 0));
+            args.push(value);
+        }
         if self.cur_token != Token::RParen {
             loop {
                 let start = self.cur_span.start;
@@ -3741,6 +4121,20 @@ fn builtin_conversion(name: &str) -> Option<(Type, &'static str)> {
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
     Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+}
+
+/// Whether working `e` out again gives the same value and does nothing else: no call in it, and
+/// nothing made. A piped value like that is written wherever `_` is; any other is kept in a
+/// hidden variable, so that it's worked out once.
+fn repeatable(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => repeatable(expr),
+        Expr::Binary { left, right, .. } => repeatable(left) && repeatable(right),
+        Expr::Ternary { cond, then, otherwise } => repeatable(cond) && repeatable(then) && repeatable(otherwise),
+        Expr::Chain { operands, .. } => operands.iter().all(repeatable),
+        Expr::Call { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bind { .. } => false,
+    }
 }
 
 /// A variable without a written type, set to the constant `init` (or 0).

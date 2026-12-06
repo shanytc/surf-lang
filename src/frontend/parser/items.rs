@@ -1640,6 +1640,11 @@ impl Parser {
         let open = self.cur_span;
         self.advance(); // `(`
         let mut args = Vec::new();
+        // `x |> list.push()`: the piped value comes first
+        if let Some((value, span, _)) = self.pipe_first.take_if(|(_, _, at)| *at == open.start) {
+            self.moving(&value, span, Into::MethodArg { receiver: base.clone(), method: name.clone(), index: 0 });
+            args.push((value, span));
+        }
         if self.cur_token != Token::RParen {
             loop {
                 let at = self.cur_span.start;
@@ -1655,6 +1660,8 @@ impl Parser {
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
         let call = Span::new(span.start, self.prev_end);
+        // (a function called as a method takes the value, as its first argument)
+        self.moving(&base, base_span, Into::Receiver { receiver: base.clone(), method: name.clone() });
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
         Ok(Expr::Method { receiver: Box::new(base), method: name, args: args.into_iter().map(|(a, _)| a).collect() })
     }
