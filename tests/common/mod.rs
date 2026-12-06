@@ -315,14 +315,21 @@ pub fn diff_report(expected: &str, actual: &str) -> String {
     )
 }
 
-/// Map `f` over `items` on a small thread pool, keeping the input order.
+/// How many builds and runs go on at once: one for each processor, or what `SURF_TEST_THREADS`
+/// says (`SURF_TEST_THREADS=4 cargo test` to leave the machine some room).
+fn workers() -> usize {
+    let wanted = std::env::var("SURF_TEST_THREADS").ok().and_then(|n| n.parse::<usize>().ok());
+    wanted.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).clamp(1, 64)
+}
+
+/// Map `f` over `items` on a thread pool (see `workers`), keeping the input order.
 pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<R>>> = Mutex::new(items.iter().map(|_| None).collect());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    let workers = workers();
 
     std::thread::scope(|s| {
         for _ in 0..workers {

@@ -40,6 +40,9 @@ Configurations whose tools aren't installed are skipped with a note (`note: skip
 other linker that's installed, and on every machine assembles objects for **all** targets (Linux and
 macOS ones included) and checks their file headers.
 
+The tests build and run their programs on every processor at once; `SURF_TEST_THREADS=4 cargo test`
+keeps them to four.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `cargo test` on every push and pull request, on GitHub's Windows,
