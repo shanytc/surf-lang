@@ -706,6 +706,10 @@ impl Check<'_, '_> {
     }
 
     fn call(&self, name: &str) -> bool {
+        // (a call through a function value, or a function's address: the other generator's)
+        if name == crate::frontend::lower::CALL || name == crate::frontend::lower::FN_ADDRESS {
+            return false;
+        }
         let name = callee(self.cg, name);
         let types = self.cg.types;
         c_double_function(name).is_none() && !types.returns(name).resolved().is_float() && !types.param_types(name).is_some_and(|p| p.iter().any(Ty::is_float))

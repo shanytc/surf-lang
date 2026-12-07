@@ -61,13 +61,13 @@ error: no field `z` on `Point`
    |
    = help: a field with a similar name exists: `x`
 
-error: no field `len2` on `Point`
-  --> struct_uses.sf:33:18
+error: a function can't be printed
+  --> struct_uses.sf:33:16
    |
 33 |     print(p.z, p.len2);
-   |                  ^^^^ unknown field
+   |                ^^^^^^ this is `fn() -> int`
    |
-   = help: `len2` is a method: call it, `p.len2()`
+   = help: to print what it gives, call it: `p.len2()`
 
 error: no method `lenn` on `Point`
   --> struct_uses.sf:34:7

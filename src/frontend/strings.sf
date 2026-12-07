@@ -101,7 +101,44 @@ fn __sf_str_retain(s: *u8) -> *u8 {
     return s;
 }
 
-// One place fewer holds `s`: it's freed when none does.
+// A function written in the program, as a value: its object `f` (in the program's data, held by
+// no one) starts with the address of its code.
+fn __sf_fn_static(f: *u8, code: *u8) -> *u8 {
+    let at = f as **u8;
+    *at = code;
+    return f;
+}
+
+// A lambda's value: a new object of `size` bytes, held once, that starts with the address of the
+// lambda's code. Its header is a string's, but says -1 for its bytes, and has where `drop` is
+// (the function that lets go of what the object holds, or 0) 16 bytes before the object.
+fn __sf_fn_new(size: int, code: *u8, drop: *u8) -> *u8 {
+    let start: *u8 = malloc(24 + size);
+    let head = start as *int;
+    head[0] = 1;
+    head[1] = -1;
+    let slot = (start + 8) as **u8;
+    *slot = drop;
+    let f = start + 24;
+    let at = f as **u8;
+    *at = code;
+    return f;
+}
+
+// A shared variable's place: `size` bytes, zeroed, held once, with a lambda's object's header.
+fn __sf_cell_new(size: int, drop: *u8) -> *u8 {
+    let start: *u8 = malloc(24 + size);
+    memset(start, 0, 24 + size);
+    let head = start as *int;
+    head[0] = 1;
+    head[1] = -1;
+    let slot = (start + 8) as **u8;
+    *slot = drop;
+    return start + 24;
+}
+
+// One place fewer holds `s`: it's freed when none does. (A lambda's object lets go of what it
+// holds first: its function for that is called with where its address is kept.)
 fn __sf_str_release(s: *u8) {
     if s == 0 {
         return;
@@ -112,6 +149,12 @@ fn __sf_str_release(s: *u8) {
     }
     head[-6] = head[-6] - 1;
     if head[-6] == 0 {
+        if head[-5] == -1 {
+            let slot = (s - 16) as **u8;
+            if *slot != 0 {
+                __sf_call(sizeof(int), s - 16);
+            }
+        }
         free(s - 24);
     }
 }

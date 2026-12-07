@@ -264,6 +264,24 @@ impl Parser {
                     if starts {
                         first = Some(w.clone());
                     }
+                    // `fn add(`, and C's `int add(`: a function's name
+                    let named = |at: usize| match (tokens.get(at), tokens.get(at + 1)) {
+                        (Some(Token::Identifier(name)), Some(Token::LParen | Token::Less)) => Some(name.clone()),
+                        _ => None,
+                    };
+                    if w == "fn" {
+                        if let Some(name) = named(i + 1) {
+                            self.function_names.insert(name);
+                        }
+                    } else if type_named(w).is_some() || self.struct_names.contains(w) || self.aliases.contains_key(w) {
+                        let mut j = i + 1;
+                        while tokens.get(j) == Some(&Token::Star) {
+                            j += 1;
+                        }
+                        if let Some(name) = named(j) {
+                            self.function_names.insert(name);
+                        }
+                    }
                     let typed = !matches!(first.as_deref(), Some("typedef" | "type" | "using" | "fn" | "struct" | "class" | "trait" | "interface" | "impl"));
                     if starts && DECLARATION_KEYWORDS.contains(&w.as_str()) {
                         // `let`, `static mut`, `const`, ...: the name after them

@@ -24,7 +24,7 @@ use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::Opt;
 use crate::backend::target::Os;
-use crate::frontend::lower::{COPY, INDEX, NONNULL, ZERO};
+use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
@@ -2114,6 +2114,25 @@ impl CodeGen<'_> {
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
         // (taken before the arguments, whose calls are used)
         let unused = std::mem::take(&mut self.unused);
+        // a function's address
+        if name == FN_ADDRESS
+            && let [Expr::Literal(Literal::String(function))] = args
+        {
+            if runtime::is_runtime(function) {
+                self.runtime.insert(function.clone());
+            } else {
+                self.called.insert(function.clone());
+            }
+            self.emit(&format!("lea rax, [{}]", self.d.function_symbol(function)));
+            return;
+        }
+        // a call through a function value: the code whose address is where the first argument
+        // points, called with every argument (see `lower::CALL`)
+        let through = match args.first() {
+            Some(Expr::Sizeof(result)) if name == CALL => Some(Ty::from_declared(result)),
+            _ => None,
+        };
+        let (name, args) = if through.is_some() { ("", &args[1..]) } else { (name, args) };
         // a few bytes zeroed or copied (`-O1`): done here, up to 8 bytes at a time, in place of the
         // call (which may use rax, rcx and r11 as any call may)
         if self.opt >= Opt::O1
@@ -2282,7 +2301,9 @@ impl CodeGen<'_> {
         } else if surf {
             self.called.insert(name.to_string());
         }
-        let target = if surf {
+        let target = if through.is_some() {
+            self.d.qword(&format!("[{}]", registers[0]))
+        } else if surf {
             self.d.function_symbol(name)
         } else {
             self.d.extern_symbol(common::c_function(name, self.d.target))
@@ -2297,7 +2318,7 @@ impl CodeGen<'_> {
         // C functions returning int leave the upper half of rax undefined (`-O1`: unless the result
         // isn't used)
         // (and so do the functions made the second way: see `lir`)
-        let result = self.types.returns(name).resolved();
+        let result = through.unwrap_or_else(|| self.types.returns(name)).resolved();
         if (!surf || self.lir.contains(name)) && !result.is_ptr() && !result.is_float() && !(unused && self.opt >= Opt::O1) {
             self.sign_extend();
         }

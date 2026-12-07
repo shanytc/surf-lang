@@ -542,7 +542,9 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
     fn walk_expr(e: &Expr, defined: &Functions, target: Target, libs: &mut Vec<String>, extrns: &mut HashSet<String>) {
         match e {
             Expr::Call { name, args } => {
-                if !defined.contains_key(name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
+                // (a call through a function value and a function's address are made in place)
+                let made = name == crate::frontend::lower::CALL || name == crate::frontend::lower::FN_ADDRESS;
+                if !made && !defined.contains_key(name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
                     add(name, libs, extrns);
                 }
                 for a in args {
@@ -614,7 +616,7 @@ pub fn type_size(t: &Type, pointer: i64) -> i64 {
         Type::I16 | Type::U16 => 2,
         Type::Float | Type::I64 | Type::U64 => 8,
         Type::I128 | Type::U128 => 16,
-        Type::String | Type::Pointer(_) => pointer,
+        Type::String | Type::Pointer(_) | Type::Function(..) | Type::Cell(_) => pointer,
         Type::Array(inner, n) => type_size(inner, pointer) * *n as i64,
         // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser
         Type::Void | Type::Infer | Type::Auto | Type::Struct(_) | Type::Trait(_) => 0,

@@ -441,7 +441,11 @@ impl Parser {
         };
         let guard = if style.binds() && self.at_keyword("if") {
             self.advance();
-            Some(self.condition()?)
+            // (the `=>` after it is the case's, not a lambda's: `n if n == m => ...`)
+            let outer = std::mem::replace(&mut self.case_value, true);
+            let condition = self.condition();
+            self.case_value = outer;
+            Some(condition?)
         } else {
             None
         };
@@ -592,7 +596,11 @@ impl Parser {
         // the names it binds are set before its condition is looked at
         let guard = if style.binds() && self.at_keyword("if") {
             self.advance();
-            Some(self.condition()?)
+            // (the `=>` after it is the case's, not a lambda's: `n if n == m => ...`)
+            let outer = std::mem::replace(&mut self.case_value, true);
+            let condition = self.condition();
+            self.case_value = outer;
+            Some(condition?)
         } else {
             None
         };

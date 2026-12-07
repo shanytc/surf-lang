@@ -16,7 +16,7 @@
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::Opt;
-use crate::frontend::lower::{COPY, INDEX, NONNULL, ZERO};
+use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
@@ -1426,6 +1426,20 @@ impl CodeGen<'_> {
     /// as a C math function's prototype says (an int becomes a double), else by its own type.
     /// Doubles take 8 bytes (an `f32` parameter too; the callee makes it 4-byte).
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
+        // a function's address
+        if name == FN_ADDRESS
+            && let [Expr::Literal(Literal::String(function))] = args
+        {
+            if runtime::is_runtime(function) {
+                self.runtime.insert(function.clone());
+            }
+            self.emit(&format!("mov eax, {}", self.d.address_of(&self.d.function_symbol(function))));
+            return;
+        }
+        // a call through a function value: the code whose address is where the first argument
+        // points, called with every argument (see `lower::CALL`)
+        let through = name == CALL && matches!(args.first(), Some(Expr::Sizeof(_)));
+        let (name, args) = if through { ("", &args[1..]) } else { (name, args) };
         // a few bytes zeroed or copied (`-O1`): done here, up to 4 bytes at a time, in place of the
         // call (which may use eax, ecx and edx as any call may); eax ends as the call's value, the
         // place written
@@ -1539,7 +1553,13 @@ impl CodeGen<'_> {
         if runtime::is_runtime(name) {
             self.runtime.insert(name.to_string());
         }
-        let target = self.call_target(name);
+        let target = if through {
+            // (the function value is the first argument: its code's address is where it points)
+            self.emit(&format!("mov eax, {}", self.d.dword("[esp]")));
+            self.d.dword("[eax]")
+        } else {
+            self.call_target(name)
+        };
         self.emit(&format!("call {target}"));
         // Windows functions remove their own arguments (stdcall)
         let removed = if common::library_for(name) == "kernel32.lib" && !self.functions.contains_key(name) { bytes } else { 0 };

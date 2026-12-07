@@ -56,6 +56,12 @@ pub(crate) enum Check {
     IntoPlace { place: Expr, value: Expr, span: Span },
     /// argument `index` of a call to `func`
     Arg { func: String, index: usize, value: Expr, span: Span },
+    /// `callee(...)` with `args` arguments, where `callee` (at `callee_span`) is a value: it
+    /// must be a function that takes as many
+    /// (`piped`: the value before a `|>` at that place is its one argument)
+    Called { callee: Expr, callee_span: Span, args: usize, span: Span, piped: Option<Span> },
+    /// argument `index` of a call of the value `callee`
+    ValueArg { callee: Expr, index: usize, value: Expr, span: Span },
     /// `return value` in `func`
     Return { func: String, value: Expr, span: Span },
     /// `*pointer`, or `pointer[i]` if `index`; `span` is the pointer's
@@ -291,6 +297,24 @@ impl Checker<'_> {
                     if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
             }
+            // a function given to a C function: one C can call as it is
+            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && matches!(self.types.of(value), Ty::Fn(..)) => {
+                let mut written = value;
+                while let Expr::At { expr, .. } = written {
+                    written = expr;
+                }
+                let error = |label: &str| {
+                    Diagnostic::error(format!("this function can't be given to `{func}`"))
+                        .label(*span, label.to_string())
+                        .note(format!("`{func}` isn't a Surf function: it calls what it's given as C does, with nothing but its arguments"))
+                        .help("give it a function written in the program, by name, or a lambda that uses no variable from around it")
+                };
+                match written {
+                    Expr::Call { name, .. } if name == structs::FUNCTION => None,
+                    Expr::Call { name, args } if name == structs::CLOSURE => (args.len() > 1).then(|| error("this lambda uses variables of the function around it")),
+                    _ => Some(error("a function kept in a value may carry variables with it")),
+                }
+            }
             Check::Arg { value, span, func, .. }
                 if !self.functions.contains_key(func) && self.types.of(value).is_record() && self.types.of(value).array().is_none() =>
             {
@@ -305,6 +329,37 @@ impl Checker<'_> {
                 let param = self.function_info.get(func)?.params.get(*index)?;
                 let expected = self.var_type(param)?;
                 self.mismatch(&expected.ty, value, *span).map(|e| e.secondary(expected.span, expected.label))
+            }
+            Check::Called { callee, callee_span, args, span, piped } => match self.types.of(callee) {
+                Ty::Unknown => None,
+                Ty::Fn(params, _) => (params.len() != *args).then(|| {
+                    let takes = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
+                    Diagnostic::error(format!("this function takes {}, but {} given", takes(params.len()), if *args == 1 { "1 was".to_string() } else { format!("{args} were") }))
+                        .label(*span, format!("{} here", takes(*args)))
+                        .secondary(*callee_span, format!("this is `{}`", self.types.of(callee).name()))
+                }),
+                // `x |> y`, where `y` holds no function
+                other if piped.is_some() => Some(
+                    Diagnostic::error("the piped value isn't used")
+                        .label(*callee_span, format!("this is `{}`, not a function: nothing here takes it", other.name()))
+                        .secondary(piped.unwrap_or(*span), "the value piped")
+                        .help("pipe into a function (`x |> f` or `x |> f(...)`), or write `_` where the value goes (`x |> _ + 1`)"),
+                ),
+                other => Some(
+                    Diagnostic::error(format!("{} can't be called", a(&other)))
+                        .label(*callee_span, format!("this is `{}`, not a function", other.name()))
+                        .help("only a function, or a value that holds one (`fn(int) -> int`), is called with `(...)`"),
+                ),
+            },
+            Check::ValueArg { callee, index, value, span } => match self.types.of(callee) {
+                Ty::Fn(params, _) => self.mismatch(params.get(*index)?, value, *span),
+                _ => None,
+            },
+            // (a lambda's value, where what it gives was said by where the lambda goes)
+            Check::Return { func, value, span } if func.starts_with("__sf_lambda") && self.function_info.get(func).is_some_and(|f| f.returns_span.is_none()) => {
+                let expected = self.types.returns(func);
+                let error = self.mismatch(&expected, value, *span)?;
+                Some(error.note(format!("a `{}` is wanted of this lambda, where it's used", expected.name())))
             }
             Check::Return { func, value, span } => {
                 let (_, returns) = self.functions.get(func)?;
@@ -402,6 +457,7 @@ impl Checker<'_> {
                     }
                 })
             }
+            Check::InString { value, span } if matches!(self.types.of(value), Ty::Fn(..)) => Some(self.function_shown(&self.types.of(value), *span)),
             Check::InString { value, span } => {
                 let ty = self.types.of(value);
                 (ty.is_record() && self.types.newtype_base(&ty).is_none()).then(|| {
@@ -720,6 +776,17 @@ impl Checker<'_> {
     fn operator(&self, op: &Token, (left, left_span): &(Expr, Span), (right, right_span): &(Expr, Span)) -> Option<Diagnostic> {
         let (lt, rt) = (self.types.of(left), self.types.of(right));
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
+        // a function: called, kept and passed on, and nothing else
+        if let Some((span, ty)) = [(left_span, &lt), (right_span, &rt)].into_iter().find(|(_, ty)| matches!(ty, Ty::Fn(..))) {
+            if !(matches!(op, Token::EqualEqual | Token::BangEqual) && (is_nothing(left) || is_nothing(right))) {
+                return Some(
+                    Diagnostic::error(format!("`{}` doesn't work on a function", op.symbol()))
+                        .label(*span, format!("this is `{}`", ty.name()))
+                        .help("a function is called (`f(x)`), kept in a variable or given to another function; for what it gives, call it"),
+                );
+            }
+            return None;
+        }
         // an optional compared with nothing (`opt == null`, `opt != None`)
         if matches!(op, Token::EqualEqual | Token::BangEqual) && (is_nothing(left) || is_nothing(right)) {
             let other = if is_nothing(left) { &rt } else { &lt };
@@ -1337,6 +1404,10 @@ impl Checker<'_> {
         if fields.iter().any(|f| f.name == field) {
             return None;
         }
+        // (a method's name alone: the method, as a value that keeps the struct)
+        if matches!(ty.record(), Some(Ty::Struct(_))) && self.types.bound_method(&owner, field).is_some() {
+            return None;
+        }
         let error = Diagnostic::error(format!("no field `{field}` on `{owner}`")).label(span, "unknown field");
         let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
         Some(if self.types.method_target(&ty, field).is_found() {
@@ -1433,6 +1504,8 @@ impl Checker<'_> {
                 }
                 params.collect()
             }
+            // a field that holds a function, called: what the function takes
+            MethodTarget::Field(params, _) => params.into_iter().map(|p| (p, None)).collect(),
             // `super()` in a class made from one without a constructor: nothing to run
             MethodTarget::Missing if method == CONSTRUCTOR && args.is_empty() => return None,
             MethodTarget::Missing => return Some(self.no_method(&ty, method, &text, span, receiver_span)),
@@ -1453,6 +1526,13 @@ impl Checker<'_> {
             }
         }
         None
+    }
+
+    /// The error for a function (of type `ty`) where a value to show is wanted.
+    fn function_shown(&self, ty: &Ty, span: Span) -> Diagnostic {
+        Diagnostic::error("a function can't be printed")
+            .label(span, format!("this is `{}`", ty.name()))
+            .help(format!("to print what it gives, call it: `{}({})`", self.text(span), if matches!(ty, Ty::Fn(params, _) if params.is_empty()) { "" } else { "..." }))
     }
 
     /// The error for calling `.method()` on `ty`, which has no such method.
@@ -1962,6 +2042,9 @@ impl Checker<'_> {
     /// A value `print` shows: a struct goes in `{}` (or `{:?}`), without a width or decimals.
     fn printed(&self, value: &Expr, span: Span, hole: Option<&Hole>) -> Option<Diagnostic> {
         let ty = self.types.of(value);
+        if matches!(ty, Ty::Fn(..)) {
+            return Some(self.function_shown(&ty, span));
+        }
         let hole = hole?;
         if ty.is_wide() && hole.percent {
             return Some(

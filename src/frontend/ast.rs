@@ -171,6 +171,11 @@ pub enum Type {
     /// an enum whose values carry no data, by name: one of a few named numbers (an enum with data
     /// is a `Struct`, see `structs::EnumDef`)
     Enum(String),
+    /// a function as a value (`fn(int, int) -> int`): what it takes, and what it gives
+    Function(Vec<Type>, Box<Type>),
+    /// a variable shared by a function and the lambdas in it: the address of a counted place
+    /// that holds a value of this type (made by `cells`, never written in a program)
+    Cell(Box<Type>),
     /// a view of any struct that fits this trait (as Rust's `&dyn Shape`): where the struct is,
     /// and which struct it is
     Trait(String),
@@ -203,6 +208,14 @@ impl Type {
             Type::Auto => "auto".to_string(),
             Type::Struct(name) | Type::Trait(name) | Type::Enum(name) => name.clone(),
             Type::Array(inner, n) => format!("[{}; {n}]", inner.name()),
+            Type::Cell(inner) => inner.name(),
+            Type::Function(params, result) => {
+                let params: Vec<String> = params.iter().map(Type::name).collect();
+                match **result {
+                    Type::Void => format!("fn({})", params.join(", ")),
+                    _ => format!("fn({}) -> {}", params.join(", "), result.name()),
+                }
+            }
         }
     }
 

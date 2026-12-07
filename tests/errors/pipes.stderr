@@ -2,7 +2,7 @@ error: the piped value isn't used
   --> pipes.sf:17:18
    |
 17 |     let a = x |> y;
-   |             -    ^ nothing here takes it
+   |             -    ^ this is `int`, not a function: nothing here takes it
    |             |
    |             the value piped
    |

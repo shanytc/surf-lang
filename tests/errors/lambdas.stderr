@@ -1,0 +1,99 @@
+error: a function can't be printed
+  --> lambdas.sf:21:11
+   |
+21 |     print(f);
+   |           ^ this is `fn(int, int) -> int`
+   |
+   = help: to print what it gives, call it: `f(...)`
+
+error: an `int` can't be called
+  --> lambdas.sf:23:5
+   |
+23 |     n(1);
+   |     ^ this is `int`, not a function
+   |
+   = help: only a function, or a value that holds one (`fn(int) -> int`), is called with `(...)`
+
+error: this function takes 2 arguments, but 1 was given
+  --> lambdas.sf:24:5
+   |
+24 |     f(1);
+   |     ^^^^ 1 argument here
+   |     - this is `fn(int, int) -> int`
+
+error: mismatched types
+  --> lambdas.sf:25:10
+   |
+25 |     f(1, "two");
+   |          ^^^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("two")`
+
+error: mismatched types
+  --> lambdas.sf:26:29
+   |
+26 |     let g: fn(int) -> int = add;
+   |            --------------   ^^^ expected `fn(int) -> int`, found `fn(int, int) -> int`
+   |            |
+   |            `g` is declared as `fn(int) -> int` here
+
+error: mismatched types
+  --> lambdas.sf:27:36
+   |
+27 |     let h: fn(int) -> string = |x| x + 1;
+   |                                    ^^^^^ expected `string`, found `int`
+   |
+   = help: to make a string of it, write `str(x + 1)`
+   = note: a `string` is wanted of this lambda, where it's used
+
+error: `==` doesn't work on a function
+  --> lambdas.sf:28:8
+   |
+28 |     if f == add {
+   |        ^ this is `fn(int, int) -> int`
+   |
+   = help: a function is called (`f(x)`), kept in a variable or given to another function; for what it gives, call it
+
+error: `+` doesn't work on a function
+  --> lambdas.sf:31:13
+   |
+31 |     let k = f + 1;
+   |             ^ this is `fn(int, int) -> int`
+   |
+   = help: a function is called (`f(x)`), kept in a variable or given to another function; for what it gives, call it
+
+error: this function can't be given to `qsort`
+  --> lambdas.sf:32:21
+   |
+32 |     qsort(&n, 1, 4, |a: *int, b: *int| *a - *b + n);
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this lambda uses variables of the function around it
+   |
+   = note: `qsort` isn't a Surf function: it calls what it's given as C does, with nothing but its arguments
+   = help: give it a function written in the program, by name, or a lambda that uses no variable from around it
+
+error: mismatched types
+  --> lambdas.sf:35:7
+   |
+35 |     m("x");
+   |       ^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("x")`
+
+error: `add` takes 2 arguments but 3 were given
+  --> lambdas.sf:36:13
+   |
+15 | fn add(a: int, b: int) -> int {
+   |    --- `add` is defined here
+...
+36 |     let p = add(1, _, _);
+   |             ^^^^^^^^^^^^ expected 2 arguments
+
+error: a function can't be printed
+  --> lambdas.sf:38:37
+   |
+38 |     print(fine(2), " ", f(1, 2), f"{f}");
+   |                                     ^ this is `fn(int, int) -> int`
+   |
+   = help: to print what it gives, call it: `f(...)`
+
+error: could not compile `lambdas.sf` due to 12 previous errors

@@ -1,0 +1,22 @@
+// A function written inside another that calls itself. (The variable that holds it and the
+// function hold each other, so this one is never freed: the memory test leaves it out.)
+fn factorial_of(n: int) -> int {
+    fn fact(k: int) -> int {
+        if k <= 1 {
+            return 1;
+        }
+        return k * fact(k - 1);
+    }
+    return fact(n);
+}
+
+def fib_of(n):
+    def fib(k):
+        if k < 2:
+            return k
+        return fib(k - 1) + fib(k - 2)
+    return fib(n)
+
+fn main() {
+    print(factorial_of(5), " ", factorial_of(10), " ", fib_of(10), " ", fib_of(20));
+}

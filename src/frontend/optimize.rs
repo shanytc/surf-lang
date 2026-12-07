@@ -251,6 +251,12 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
                 }
             },
             &mut |e| match e {
+                // (a function whose address is taken)
+                Expr::Call { name, args } if name == super::lower::FN_ADDRESS => {
+                    if let Some(Expr::Literal(Literal::String(function))) = args.first() {
+                        mentioned.push(function.clone());
+                    }
+                }
                 Expr::Call { name, .. } | Expr::Variable(name) => mentioned.push(name.clone()),
                 _ => {}
             },
@@ -778,7 +784,7 @@ fn used_names(nodes: &[IRNode]) -> HashSet<String> {
 
 /// Calls `on_node` with every statement of `nodes` (and those inside them), and `on_expr` with
 /// every expression in them (and those inside each).
-fn visit(nodes: &[IRNode], on_node: &mut dyn FnMut(&IRNode), on_expr: &mut dyn FnMut(&Expr)) {
+pub(crate) fn visit(nodes: &[IRNode], on_node: &mut dyn FnMut(&IRNode), on_expr: &mut dyn FnMut(&Expr)) {
     fn expr(e: &Expr, on_expr: &mut dyn FnMut(&Expr)) {
         on_expr(e);
         for inner in children(e) {

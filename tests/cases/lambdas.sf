@@ -1,0 +1,250 @@
+// Functions as values, and lambdas. A function's name alone is the function: kept in a
+// variable, a field or an array, given to another function, given back by one, and called
+// through whatever holds it. A lambda is a function written where it's used, each language's
+// way; it sees the variables of the function around it, and they see the same variable: what
+// one changes the other sees, and the variable lives as long as a lambda that uses it.
+struct Point { x: int, y: int }
+struct Op { name: string, run: fn(int, int) -> int }
+struct Counter { count: int, step: int }
+
+impl Counter {
+    fn add(&mut self, n: int) -> int {
+        self.count += n * self.step;
+        return self.count;
+    }
+    fn reset(&mut self) {
+        self.count = 0;
+    }
+    fn label(&self, name: string) -> string {
+        return name + "=" + str(self.count);
+    }
+}
+
+fn add(a: int, b: int) -> int { return a + b; }
+fn sub(a: int, b: int) -> int { return a - b; }
+fn mul(a: int, b: int) -> int { return a * b; }
+fn half(x: float) -> float { return x / 2.0; }
+fn shout(s: string, times: int) -> string { return s.upper() * times; }
+fn moved(p: Point, dx: int) -> Point { return Point { x: p.x + dx, y: p.y }; }
+fn hello() { print("hello"); }
+fn big(a: int, b: int, c: int, d: int, e: int, f: float, g: int) -> float { return (a + b + c + d + e + g) * f; }
+fn scale(x: float, by: float) -> float { return x * by; }
+fn join(a: string, b: string, c: string) -> string { return a + b + c; }
+fn twice(x: int) -> int { return x * 2; }
+fn ascending(a: *int, b: *int) -> int { return *a - *b; }
+
+// a function taken as a value: its type written each language's way, or worked out
+fn apply(f: fn(int, int) -> int, a: int, b: int) -> int {
+    return f(a, b);
+}
+
+fn each(f: (int) -> int, x: int) -> int {
+    return f(x);
+}
+
+fn untyped(f, a: int, b: int) -> int {
+    return f(a, b);
+}
+
+fn again(f: fn(float) -> float, x: float) -> float {
+    return f(f(x));
+}
+
+int c_style(int (*f)(int, int), int a, int b) {
+    return f(a, b);
+}
+
+fn pick(which: bool) -> fn(int, int) -> int {
+    return which ? add : mul;
+}
+
+// a lambda that outlives the function it was made in, with what it captured
+fn make_adder(n: int) -> fn(int) -> int {
+    return |x| x + n;
+}
+
+fn greeter(greeting: string) -> fn(string) -> string {
+    return |name| greeting + ", " + name + "!";
+}
+
+fn make_counter() -> fn() -> int {
+    let count = 0;
+    return || { count += 1; count };
+}
+
+fn accumulate(start: int) -> fn(int) -> int {
+    return |n| { start += n; start };
+}
+
+fn bound() -> fn(int) -> int {
+    let c = Counter { count: 1000, step: 1 };
+    return c.add;
+}
+
+// functions written inside a function: they see its variables (one that calls itself is in
+// `inner_functions.sf`)
+fn outer(base: int) -> int {
+    let calls = 0;
+    fn bump(by: int) -> int {
+        calls += 1;
+        return base + by;
+    }
+    let a = bump(1) + bump(2);
+    return a * 1000 + calls * 100;
+}
+
+def python(limit):
+    let total = 0
+    def more(n):
+        return n + limit
+    for i in range(3):
+        total += more(i)
+    return total
+
+fn main() {
+    // functions as values
+    let f = add;
+    print(f(1, 2), " ", apply(add, 3, 4), " ", apply(mul, 3, 4), " ", untyped(sub, 3, 4), " ", c_style(mul, 2, 3));
+    f = mul;
+    let g: (int, int) -> int = pick(true);
+    int (*op)(int, int) = sub;
+    print(f(5, 6), " ", g(7, 8), " ", pick(false)(7, 8), " ", op(9, 4));
+    let h = half;
+    let s = shout;
+    let m = moved;
+    let p = m(Point { x: 1, y: 2 }, 10);
+    print(h(5.0), " ", again(half, 10.0), " ", s("ab", 2), " ", len(s("xyz", 3)), " ", p.x, " ", p.y, " ", m(p, 5).x);
+    let greet = hello;
+    greet();
+    let b = big;
+    print(b(1, 2, 3, 4, 5, 1.5, 6));
+    let ops = [Op { name: "add", run: add }, Op { name: "sub", run: sub }];
+    for i in 0..2 {
+        print(ops[i].name, " ", ops[i].run(10, 3));
+    }
+    let table: [fn(int, int) -> int; 2] = [add, sub];
+    print(table[0](8, 2), " ", table[1](8, 2));
+
+    // lambdas, each language's way
+    let n = 10;
+    print(apply((a, b) => a + b + n, 1, 2), " ", each(x => x * n, 3), " ", apply((a: int, b: int) => { return a * b; }, 4, 5));
+    print(apply((a, b) -> a - b, 9, 4), " ", each(x -> x + n, 1));
+    print(apply(lambda a, b: a * b + n, 2, 3), " ", each(lambda x: x * x, 7));
+    let five = lambda: 5;
+    print(five());
+    print(apply([=](int a, int b) { return a + b + n; }, 1, 1), " ", each([&](int x) -> int { return x - n; }, 3), " ", each([n](int x) { return x + n; }, 0), " ", each([](int x) { return x * 3; }, 3));
+    print(apply(func(a int, b int) int { return a * b * n }, 2, 2), " ", each(func(x int) int { return x + 1 }, 1), " ", apply(func(a, b int) int { return a + b }, 3, 3));
+    print(apply(|a, b| a + b, 20, 22), " ", each(move |x| x + n, 5), " ", each(|x| { let y = x * 2; y + 1 }, 4));
+    let f1: fn(int) -> int = |x| x + 1;
+    let f2: (int) -> int = x => x + 2;
+    std::function<int(int)> f3 = [](int x) { return x + 3; };
+    Func<int, int> f4 = x => x + 4;
+    let f5: Callable[[int], int] = lambda x: x + 5;
+    print(f1(0), " ", f2(0), " ", f3(0), " ", f4(0), " ", f5(0));
+
+    // what a lambda captures
+    let double = |x: int| x * 2;
+    print(double(21), " ", each(double, 5), " ", each(|x| x + 1, 5));
+    let add5 = make_adder(5);
+    let add100 = make_adder(100);
+    print(add5(1), " ", add100(1), " ", make_adder(7)(3));
+    let hi = greeter("hello");
+    print(hi("Ann"), " ", greeter("bye")("Bob"));
+    let corner = Point { x: 3, y: 4 };
+    let area = || corner.x * corner.y * n;
+    let block = |a: int, b: int| -> int {
+        let sum = a + b;
+        sum * n
+    };
+    print(area(), " ", block(1, 2));
+
+    // shared: what one side changes, the other sees
+    let next = make_counter();
+    let other = make_counter();
+    let one = next();
+    let two = next();
+    print(one, " ", two, " ", next(), " ", other());
+    let acc = accumulate(100);
+    let first = acc(1);
+    print(first, " ", acc(10));
+    let total = 0;
+    let more = |k: int| { total += k; };
+    more(5);
+    more(6);
+    total += 100;
+    print(total);
+    let name = "a";
+    let grow = || { name = name + "b"; };
+    grow();
+    grow();
+    print(name, " ", len(name));
+    let q = Point { x: 1, y: 2 };
+    let shift = |d: int| { q.x += d; };
+    shift(10);
+    q.y = 7;
+    let show = || q.x * 100 + q.y;
+    print(show(), " ", q.x);
+    // (a loop's counter: each lambda has the value of its own time around)
+    let fs: [fn() -> int; 3] = [|| 0, || 0, || 0];
+    for i in 0..3 {
+        fs[i] = || i * 10;
+    }
+    print(fs[0](), " ", fs[1](), " ", fs[2]());
+
+    // a method taken as a value keeps its struct
+    let counter = Counter { count: 0, step: 2 };
+    let bump = counter.add;
+    let by5 = bump(5);
+    let by1 = each(bump, 1);
+    let again1 = each(counter.add, 1);
+    print(by5, " ", by1, " ", again1, " ", counter.count);
+    let label = counter.label;
+    print(label("n"));
+    let reset = counter.reset;
+    reset();
+    print(counter.count, " ", label("m"));
+    let kept = bound();
+    let k1 = kept(1);
+    print(k1, " ", kept(1));
+
+    // a call with `_` for what's left out is a function of that
+    let plus5 = add(5, _);
+    let halved = scale(_, 0.5);
+    let wrap = join("<", _, ">");
+    let both = join(_, "-", _);
+    let plus_n = add(n, _);
+    print(plus5(1), " ", halved(9.0), " ", wrap("b"), " ", both("x", "y"), " ", plus_n(1));
+
+    // a lambda, or a variable that holds a function, as what a value is piped into
+    5 |> |v| v * 2 |> print;
+    let r = 5 |> (v => v + 1) |> twice |> |v| v - 1;
+    let triple = |v: int| v * 3;
+    print(r, " ", 7 |> triple, " ", 7 |> triple |> plus5, " ", 3 |> add(_, 4) |> lambda v: v * v);
+    "ab" |> wrap |> print;
+
+    // functions inside functions
+    print(outer(10), " ", python(100));
+
+    // given to C
+    let numbers = [5, 3, 9, 1, 7];
+    qsort(&numbers, 5, 4, ascending);
+    print(numbers[0], numbers[1], numbers[2], numbers[3], numbers[4]);
+    qsort(&numbers, 5, 4, |a: *int, b: *int| *b - *a);
+    print(numbers[0], numbers[1], numbers[2], numbers[3], numbers[4]);
+
+    // many of them: each freed when nothing holds it
+    let sum = 0;
+    for i in 0..1000 {
+        let adder = make_adder(i);
+        sum = adder(sum);
+    }
+    let counted = 0;
+    for round in 0..1000 {
+        let c = make_counter();
+        c();
+        counted += c() + round % 2;
+        let hey = greeter(str(round));
+        counted += len(hey("x"));
+    }
+    print(sum, " ", counted);
+}

@@ -29,6 +29,7 @@ use super::{
 
 mod enums;
 mod items;
+mod lambdas;
 mod matching;
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -144,6 +145,11 @@ fn conversion_type(name: &str) -> Option<Type> {
 
 /// The names an optional type is written with before its `<int>` (or Python's `[int]`).
 const OPTIONAL_TYPES: &[&str] = &["Option", "Optional", "optional"];
+/// The names other languages give the type of a function as a value, each followed by what it
+/// takes and gives in `<...>` or `[...]`: C++'s `std::function<int(int)>`, Python's
+/// `Callable[[int], int]`, C#'s `Func<int, int>` and `Action<int>`, Java's `Function<int, int>`,
+/// `BiFunction`, `Predicate`, `Supplier` and `Consumer`.
+const FUNCTION_TYPES: &[&str] = &["function", "Callable", "Func", "Function", "BiFunction", "Action", "Predicate", "Supplier", "Consumer"];
 
 /// Where statements start: after an error the parser skips ahead to one of these.
 const STATEMENT_STARTS: &[&str] = &[
@@ -356,6 +362,23 @@ pub struct Parser {
     /// in the file (found before parsing, so a function can use one declared below it)
     globals: HashMap<String, Var>,
     global_names: HashSet<String>,
+    /// the names of the program's functions, declared anywhere (read ahead, as `global_names`
+    /// are): one that isn't a variable where it's written is the function, as a value
+    pub(crate) function_names: HashSet<String>,
+    /// lambdas read so far (each one's function is named by its number), the functions made of
+    /// them, and what's known of how their variables are used (see `lambdas.rs`)
+    lambda_count: usize,
+    lifted: Vec<IRNode>,
+    lifted_flows: Vec<Flow>,
+    /// the lambda being read is what a value is piped into (`x |> |v| v * 2 |> print`): its
+    /// value ends where the next `|>` starts
+    stage_lambda: bool,
+    /// in a call's arguments: the names standing for the arguments written `_`, which make the
+    /// call a function of them (`add(5, _)`), each with where it's written
+    holes: Option<Vec<(String, Span)>>,
+    /// the lambda being read is a function written inside another, Python's way: its body is
+    /// the lines indented under its `:`
+    def_block: bool,
     /// uses of globals declared below them: checked to be declared once the file is read
     global_uses: Vec<(String, String, Span)>,
     /// what sets each global, in order (the body of `GLOBALS_FUNCTION`)
@@ -508,6 +531,13 @@ impl Parser {
             impl_methods: Vec::new(),
             globals: HashMap::new(),
             global_names: HashSet::new(),
+            function_names: HashSet::new(),
+            lambda_count: 0,
+            lifted: Vec::new(),
+            lifted_flows: Vec::new(),
+            stage_lambda: false,
+            holes: None,
+            def_block: false,
             global_uses: Vec::new(),
             global_inits: Vec::new(),
             at_top_level: false,
@@ -573,6 +603,9 @@ impl Parser {
             self.find_class_members();
         }
         let mut nodes = self.parse_items();
+        // the functions made of lambdas
+        nodes.append(&mut self.lifted);
+        self.flows.append(&mut self.lifted_flows);
         if !self.global_inits.is_empty() {
             // sets the globals, top to bottom; `main` calls it first (see `lower`)
             let body = std::mem::take(&mut self.global_inits);
@@ -1499,6 +1532,11 @@ impl Parser {
         if let Some(error) = how.conflict() {
             return Err(error);
         }
+        // C's `int (*f)(int, int)`: a function
+        if self.at_c_function_pointer() {
+            let (name, span, ty, at) = self.c_function_pointer()?;
+            return Ok((name, span, ty, Some(at), how));
+        }
         let start = self.cur_span.start;
         let c_style = self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star);
         let mut ty = if c_style { self.c_base_type()?.0 } else { Type::Infer };
@@ -1567,6 +1605,31 @@ impl Parser {
             return matches!(self.peek().clone(), Token::Identifier(word) if self.type_named(&word).is_some());
         }
         matches!(&self.cur_token, Token::Identifier(word) if word != "_" && (self.type_named(word).is_some() || missing_type(word).is_some()))
+    }
+
+    /// Whether C's way of declaring a function held in a variable starts here:
+    /// `int (*name)(int, int)`.
+    fn at_c_function_pointer(&mut self) -> bool {
+        let named = matches!(&self.cur_token, Token::Identifier(word) if self.lookup(word).is_none()) && self.at_type_name();
+        named
+            && *self.peek() == Token::LParen
+            && *self.peek_nth(1) == Token::Star
+            && matches!(self.peek_nth(2), Token::Identifier(_))
+            && *self.peek_nth(3) == Token::RParen
+            && *self.peek_nth(4) == Token::LParen
+    }
+
+    /// C's `int (*name)(int, int)`: the name and where it's written, the function's type, and
+    /// where the whole is written.
+    fn c_function_pointer(&mut self) -> PResult<(String, Span, Type, Span)> {
+        let start = self.cur_span.start;
+        let (result, _) = self.base_type()?;
+        self.advance(); // `(`
+        self.advance(); // `*`
+        let (name, span) = self.identifier("a name")?;
+        self.advance(); // `)`
+        let params = self.type_list(Token::RParen)?;
+        Ok((name, span, Type::Function(params, Box::new(result)), Span::new(start, self.prev_end)))
     }
 
     /// The type named `name`: a built-in one, a struct or trait, or `Self` in one's body.
@@ -1642,8 +1705,8 @@ impl Parser {
     /// Where a type is expected: whether this could be one (any name that isn't a keyword, or
     /// `*`), so that an unknown name is reported as an unknown type.
     fn maybe_type(&self) -> bool {
-        matches!(self.cur_token, Token::Star | Token::Ampersand | Token::AndAnd | Token::LBracket)
-            || matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()))
+        matches!(self.cur_token, Token::Star | Token::Ampersand | Token::AndAnd | Token::LBracket | Token::LParen)
+            || matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()) || matches!(id.as_str(), "fn" | "func"))
     }
 
     /// A type, maybe an optional one: `Option<int>` (Rust), `Optional<int>`, `std::optional<int>`
@@ -1711,9 +1774,11 @@ impl Parser {
             n = 2;
         }
         let Token::Identifier(name) = at(self, n) else { return None };
+        // (`std::function`: the lexer reads `function` as `fn`, JavaScript's word for it)
+        let name = if n == 2 && name == "fn" { "function".to_string() } else { name };
         n += 1;
         let mut long = false;
-        if OPTIONAL_TYPES.contains(&name.as_str()) && matches!(at(self, n), Token::Less | Token::LBracket) {
+        if (OPTIONAL_TYPES.contains(&name.as_str()) || FUNCTION_TYPES.contains(&name.as_str())) && matches!(at(self, n), Token::Less | Token::LBracket) {
             let mut depth = 0usize;
             loop {
                 match at(self, n) {
@@ -1752,6 +1817,9 @@ impl Parser {
         if self.cur_token == Token::LBracket {
             return self.array_type();
         }
+        if let Some(ty) = self.function_type()? {
+            return Ok((ty, Span::new(start, self.prev_end)));
+        }
         // Rust's references: `&Point` and `&mut Point` are pointers, `&dyn Shape` a trait view
         if self.cur_token == Token::Ampersand || self.cur_token == Token::AndAnd {
             let double = self.cur_token == Token::AndAnd;
@@ -1786,6 +1854,123 @@ impl Parser {
         Ok((ty, span))
     }
 
+    /// The type of a function as a value, if one starts here, in any language's spelling:
+    /// `fn(int, int) -> int` (Rust), `func(int, int) int` (Go), `(int, int) -> int` (Kotlin,
+    /// Swift), `(a: int, b: int) => int` (TypeScript), and the named ones (see `FUNCTION_TYPES`).
+    fn function_type(&mut self) -> PResult<Option<Type>> {
+        let function = |params: Vec<Type>, result: Type| Some(Type::Function(params, Box::new(result)));
+        // `fn(...) -> T`, `func(...) T`
+        if (self.at_keyword("fn") || self.at_keyword("func")) && *self.peek() == Token::LParen {
+            let go = self.at_keyword("func");
+            self.advance();
+            let params = self.type_list(Token::RParen)?;
+            let result = if self.cur_token == Token::Arrow {
+                self.advance();
+                self.parse_type()?.0
+            } else if go && !self.on_new_line() && matches!(&self.cur_token, Token::Identifier(w) if self.type_named(w).is_some()) {
+                self.parse_type()?.0
+            } else {
+                Type::Void
+            };
+            return Ok(function(params, result));
+        }
+        // `(...) -> T`, `(...) => T`
+        if self.cur_token == Token::LParen {
+            let params = self.type_list(Token::RParen)?;
+            if self.cur_token == Token::Arrow {
+                self.advance();
+            } else if self.cur_token == Token::Assign && *self.peek() == Token::Greater {
+                self.advance();
+                self.advance();
+            } else {
+                return Err(self.unexpected("`->` and what the function gives").help("a function's type is written `fn(int, int) -> int` or `(int, int) -> int`"));
+            }
+            let (result, _) = self.parse_type()?;
+            return Ok(function(params, result));
+        }
+        // the named ones
+        // (the lexer reads `function` as `fn`, JavaScript's word for it)
+        let std = self.at_keyword("std") && *self.peek() == Token::ColonColon && matches!(self.peek_nth(1), Token::Identifier(w) if w == "function" || w == "fn");
+        let Some(name) = (match &self.cur_token {
+            _ if std => Some("function".to_string()),
+            Token::Identifier(w) if FUNCTION_TYPES.contains(&w.as_str()) && w != "function" && self.lookup(w).is_none() && self.type_named(w).is_none() => Some(w.clone()),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        if !matches!(if std { self.peek_nth(2) } else { self.peek() }, Token::Less | Token::LBracket) {
+            return Ok(None);
+        }
+        if std {
+            self.advance();
+            self.advance();
+        }
+        self.advance(); // the name
+        let open = self.cur_span;
+        let close = if self.cur_token == Token::Less { Token::Greater } else { Token::RBracket };
+        self.advance();
+        let (params, result) = match name.as_str() {
+            // `std::function<int(int, int)>`
+            "function" => {
+                let (result, _) = self.parse_type()?;
+                (self.type_list(Token::RParen)?, result)
+            }
+            // `Callable[[int, int], int]`
+            "Callable" => {
+                let params = self.type_list(Token::RBracket)?;
+                self.expect(Token::Comma, "`,` and what the function gives")?;
+                (params, self.parse_type()?.0)
+            }
+            _ => {
+                let mut types = Vec::new();
+                while self.cur_token != close && self.cur_token != Token::Shr {
+                    types.push(self.parse_type()?.0);
+                    if self.cur_token != Token::Comma {
+                        break;
+                    }
+                    self.advance();
+                }
+                match name.as_str() {
+                    "Action" | "Consumer" => (types, Type::Void),
+                    "Predicate" => (types, Type::Bool),
+                    // (`Func<int, int, int>`, `Function<int, int>`, `Supplier<int>`: the last is what it gives)
+                    _ => match types.pop() {
+                        Some(result) => (types, result),
+                        None => return Err(self.unexpected("what the function gives")),
+                    },
+                }
+            }
+        };
+        // (a `>>` ends this type and the one around it)
+        if close == Token::Greater && self.cur_token == Token::Shr {
+            self.cur_token = Token::Greater;
+        } else {
+            self.expect_closing(close, open, "the type's closing bracket")?;
+        }
+        Ok(function(params, result))
+    }
+
+    /// Types between brackets, up to `close` (the current token opens them): `(int, int)`. Each
+    /// may have a name before it (`a: int`).
+    fn type_list(&mut self, close: Token) -> PResult<Vec<Type>> {
+        let open = self.cur_span;
+        self.advance();
+        let mut types = Vec::new();
+        while self.cur_token != close {
+            if matches!(self.cur_token, Token::Identifier(_)) && *self.peek() == Token::Colon {
+                self.advance();
+                self.advance();
+            }
+            types.push(self.parse_type()?.0);
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect_closing(close, open, "the closing bracket")?;
+        Ok(types)
+    }
+
     /// An array type: `[int; 3]` (Rust) or `[3]int` (Go); the current token is `[`.
     fn array_type(&mut self) -> PResult<(Type, Span)> {
         let start = self.cur_span.start;
@@ -1797,7 +1982,7 @@ impl Parser {
                 .help("write the size: `[10]int` (or `[int; 10]`); for a size known only while running, use `malloc`"));
         }
         let go = matches!(self.cur_token, Token::NumberLiteral(_))
-            || matches!(&self.cur_token, Token::Identifier(w) if self.type_named(w).is_none() && missing_type(w).is_none());
+            || matches!(&self.cur_token, Token::Identifier(w) if self.type_named(w).is_none() && missing_type(w).is_none() && !matches!(w.as_str(), "fn" | "func") && !FUNCTION_TYPES.contains(&w.as_str()));
         if go {
             let size = self.array_size()?;
             self.expect_closing(Token::RBracket, open, "`]`")?;
@@ -1986,7 +2171,8 @@ impl Parser {
                     return Ok(stmts);
                 }
                 Token::EOF => return Err(self.unclosed(open, None)),
-                Token::Identifier(id) if id == "fn" => {
+                // (a `fn` that's indented is a function written inside this one: a statement)
+                Token::Identifier(id) if id == "fn" && self.line_indent(self.cur_span.start) == 0 => {
                     // most likely a missing `}`: end the function here and go on with the next one
                     let error = self.unclosed(open, Some(self.cur_span));
                     self.report(error);
@@ -2080,6 +2266,19 @@ impl Parser {
         self.pipe_first = None;
         self.pipe_bare = None;
         self.piped_print = None;
+        // C's `int (*f)(int, int) = add;`: a variable that holds a function
+        if self.current_func.is_some() && self.at_c_function_pointer() {
+            let (name, span, ty, at) = self.c_function_pointer()?;
+            let (local, init) = self.declarator(name, span, Some((ty, at)), Mutability::default())?;
+            self.optional_semicolon();
+            let mut nodes = vec![IRNode::VarDecl(vec![local])];
+            nodes.extend(init);
+            return Ok(nodes);
+        }
+        // a function written inside this one: a variable that holds it
+        if self.at_keyword("fn") && self.current_func.is_some() && matches!(self.peek(), Token::Identifier(_)) && *self.peek_nth(1) == Token::LParen {
+            return self.nested_function();
+        }
         let java_label = matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str())) && *self.peek() == Token::Colon;
         match &self.cur_token {
             Token::SemiColon => {
@@ -3891,6 +4090,29 @@ impl Parser {
         if self.piped_print.is_some() {
             return Err(Diagnostic::error("`print` ends a pipe").label(pipe, "nothing comes out of `print` to pipe on").help("put `print` last"));
         }
+        // a lambda (`x |> |v| v * 2`), or a variable that holds a function (`x |> f`): called
+        // with the value
+        let alone = !matches!(self.peek(), Token::LParen | Token::Dot | Token::LBracket);
+        let held = alone && matches!(&self.cur_token, Token::Identifier(id) if self.lookup(id).is_some());
+        if self.at_lambda() || held {
+            let start = self.cur_span.start;
+            let callee = if held {
+                let Token::Identifier(id) = self.cur_token.clone() else { unreachable!() };
+                let name = self.variable(&id, self.cur_span);
+                self.advance();
+                Expr::Variable(name)
+            } else {
+                self.stage_lambda = true;
+                let lambda = self.parse_factor();
+                self.stage_lambda = false;
+                lambda?
+            };
+            let callee_span = Span::new(start, self.prev_end);
+            let whole = Span::new(span.start, self.prev_end);
+            self.checks.push(Check::Called { callee: callee.clone(), callee_span, args: 1, span: whole, piped: Some(span) });
+            self.checks.push(Check::ValueArg { callee: callee.clone(), index: 0, value: value.clone(), span });
+            return Ok(Expr::Method { receiver: Box::new(callee), method: structs::CALL_VALUE.to_string(), args: vec![value] });
+        }
         match self.cur_token.clone() {
             Token::Dot if matches!(self.peek(), Token::Identifier(_)) => {
                 let own = if self.at_method() { self.parse_method(value)? } else { self.member_access(value, span)? };
@@ -4405,6 +4627,17 @@ impl Parser {
                 let strukt = self.struct_here(&id).unwrap();
                 self.struct_expr(strukt)?
             }
+            // lambdas, each language's way (see `lambdas.rs`)
+            Token::Pipe | Token::OrOr => self.rust_lambda(factor_start)?,
+            Token::Identifier(id) if id == "move" && matches!(self.peek(), Token::Pipe | Token::OrOr) && self.lookup("move").is_none() => {
+                self.advance();
+                self.rust_lambda(factor_start)?
+            }
+            Token::Identifier(id) if id == "lambda" && self.lookup("lambda").is_none() => self.python_lambda(factor_start)?,
+            Token::Identifier(id) if id == "func" && *self.peek() == Token::LParen && self.lookup("func").is_none() => self.go_lambda(factor_start)?,
+            Token::LBracket if self.at_cpp_lambda() => self.cpp_lambda(factor_start)?,
+            Token::LParen if self.at_arrow_lambda() => self.arrow_lambda(factor_start)?,
+            Token::Identifier(id) if self.at_name_lambda(&id) => self.name_lambda(factor_start)?,
             // `{1, 2}`, `{ .x = 1 }` (C), `{ x: 1 }` (TypeScript): a struct of the type expected here
             Token::LBrace => self.brace_literal(None, factor_start)?,
             // `[1, 2, 3]` (Python, Rust, JS), `[0; 10]` (Rust), `[3]int{1, 2, 3}` (Go)
@@ -4441,6 +4674,15 @@ impl Parser {
                 piped.uses += 1;
                 piped.value.clone()
             }
+            // `add(5, _)`: an argument left out, which makes the call a function of it
+            Token::Identifier(id) if id == "_" && self.lookup("_").is_none() && self.holes.is_some() => {
+                let span = self.cur_span;
+                self.advance();
+                let holes = self.holes.as_mut().expect("checked above");
+                let hole = format!("#hole{}", holes.len());
+                holes.push((hole.clone(), span));
+                Expr::Variable(hole)
+            }
             Token::Identifier(id) if id == "_" && self.lookup("_").is_none() => {
                 return Err(Diagnostic::error("`_` stands for a piped value, and nothing is piped here")
                     .label(self.cur_span, "not in what a `|>` goes into")
@@ -4452,7 +4694,12 @@ impl Parser {
             Token::Identifier(id) if id == "super" && self.method.is_some() && self.lookup("super").is_none() => self.super_expr()?,
             Token::Identifier(id) => {
                 let span = self.cur_span;
-                if *self.peek() == Token::LParen {
+                if *self.peek() == Token::LParen && self.lookup(&id).is_some() {
+                    // `f(1, 2)`, where `f` is a variable: the function it holds is called
+                    let name = self.variable(&id, span);
+                    self.advance();
+                    self.call_value(Expr::Variable(name), span)?
+                } else if *self.peek() == Token::LParen {
                     // `area()` in a method of a struct with a method `area` is `self.area()`
                     match self.bare_method_call(&id, span)? {
                         Some(call) => call,
@@ -4461,6 +4708,10 @@ impl Parser {
                 } else if let Some(field) = self.bare_field(&id, span) {
                     self.advance();
                     field
+                } else if self.lookup(&id).is_none() && !self.global_names.contains(&id) && self.function_names.contains(&id) {
+                    // a function's name alone: the function, as a value
+                    self.advance();
+                    Expr::Call { name: structs::FUNCTION.to_string(), args: vec![Expr::Literal(Literal::String(id))] }
                 } else {
                     let name = self.variable(&id, span);
                     self.advance();
@@ -4513,6 +4764,11 @@ impl Parser {
         loop {
             if self.at_method() {
                 expr = self.parse_method(expr)?;
+                continue;
+            }
+            // `make_adder(1)(2)`, `table[i](x)`: what the value before the `(` is, called
+            if self.cur_token == Token::LParen && self.cur_span.start == self.prev_end {
+                expr = self.call_value(expr, Span::new(factor_start, self.prev_end))?;
                 continue;
             }
             // `opt!` (TypeScript, Swift), `opt!!` (Kotlin): what it holds, or the program stops
@@ -4622,9 +4878,47 @@ impl Parser {
 
     /// `name(args)`; the current token is the name and the next one `(`. Python's `min(a, b, c)`
     /// and `max` with more than two values become `min(min(a, b), c)`.
+    /// `callee(a, b, ...)`, a call of a value that's a function (written at `callee_span`); the
+    /// current token is `(`.
+    fn call_value(&mut self, callee: Expr, callee_span: Span) -> PResult<Expr> {
+        let open = self.cur_span;
+        self.advance(); // `(`
+        let mut args = Vec::new();
+        let mut spans = Vec::new();
+        // `x |> f(a)`: the piped value comes first
+        if let Some((value, span, _)) = self.pipe_first.take_if(|(_, _, at)| *at == open.start) {
+            args.push(value);
+            spans.push(span);
+        }
+        while self.cur_token != Token::RParen {
+            let start = self.cur_span.start;
+            args.push(self.nested(Self::parse_logic)?);
+            spans.push(Span::new(start, self.prev_end));
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect_closing(Token::RParen, open, "`,` or `)`")?;
+        let span = Span::new(callee_span.start, self.prev_end);
+        self.checks.push(Check::Called { callee: callee.clone(), callee_span, args: args.len(), span, piped: None });
+        for (index, (value, at)) in args.iter().zip(spans).enumerate() {
+            self.checks.push(Check::ValueArg { callee: callee.clone(), index, value: value.clone(), span: at });
+        }
+        Ok(Expr::Method { receiver: Box::new(callee), method: structs::CALL_VALUE.to_string(), args })
+    }
+
     fn parse_call(&mut self, name: String, name_span: Span) -> PResult<Expr> {
         self.advance(); // the name
-        let args = self.arguments(&name)?;
+        let outer = self.holes.replace(Vec::new());
+        let args = self.arguments(&name);
+        let holes = std::mem::replace(&mut self.holes, outer).unwrap_or_default();
+        let args = args?;
+        if !holes.is_empty() {
+            let from = self.current_func.clone().unwrap_or_default();
+            self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from });
+            return Ok(self.partial(Expr::Call { name, args }, holes));
+        }
         let from = self.current_func.clone().unwrap_or_default();
         self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from });
         if (name == "min" || name == "max") && args.len() > 2 {

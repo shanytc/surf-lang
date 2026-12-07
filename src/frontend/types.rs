@@ -73,6 +73,11 @@ pub enum Ty {
     Struct(String),
     /// an enum without data, by name (see `Type::Enum`): a number once lowered
     Enum(String),
+    /// a function as a value (see `Type::Function`): what it takes, and what it gives. Only in
+    /// the program as written: lowered, it's the address of a counted object (see `lower`).
+    Fn(Vec<Ty>, Box<Ty>),
+    /// a shared variable's place (see `Type::Cell`): counted, as a string is
+    Cell(Box<Ty>),
     /// a view of a struct that fits this trait (see `Type::Trait`)
     View(String),
     /// `n` values of a type, one after another (see `Type::Array`)
@@ -100,6 +105,9 @@ pub enum MethodTarget<'a> {
     /// a function of the program by that name, called as a method of its first argument:
     /// `x.double()` is `double(x)` (as in D and Nim)
     Function(String),
+    /// a field by that name that holds a function, called: `op.run(1, 2)`. What the function
+    /// takes, and what it gives.
+    Field(Vec<Ty>, Ty),
     /// nothing by that name
     Missing,
 }
@@ -261,6 +269,12 @@ impl Ty {
         }
     }
 
+    /// Whether a value of this type is counted: held by each place that has it, and freed when
+    /// none does. A string, and a function as a value.
+    pub fn counted(&self) -> bool {
+        matches!(self, Ty::Str | Ty::Fn(..) | Ty::Cell(_))
+    }
+
     /// The type as Surf writes it, `_` for what isn't known: `int`, `*int`, `*_`.
     pub fn name(&self) -> String {
         match self {
@@ -284,6 +298,7 @@ impl Ty {
             Ty::Ptr(t) => format!("*{}", t.name()),
             Ty::Struct(name) | Ty::View(name) | Ty::Enum(name) => name.clone(),
             Ty::Array(t, n) => format!("[{}; {n}]", t.name()),
+            Ty::Fn(..) | Ty::Cell(_) => self.declared().name(),
         }
     }
 
@@ -311,6 +326,8 @@ impl Ty {
             Type::Enum(name) => Ty::Enum(name.clone()),
             Type::Trait(name) => Ty::View(name.clone()),
             Type::Array(inner, n) => Ty::Array(Box::new(Ty::from_declared(inner)), *n),
+            Type::Function(params, result) => Ty::Fn(params.iter().map(Ty::from_declared).collect(), Box::new(Ty::from_declared(result))),
+            Type::Cell(inner) => Ty::Cell(Box::new(Ty::from_declared(inner))),
         }
     }
 
@@ -339,6 +356,8 @@ impl Ty {
             Ty::Enum(name) => Type::Enum(name.clone()),
             Ty::View(name) => Type::Trait(name.clone()),
             Ty::Array(t, n) => Type::Array(Box::new(t.declared()), *n),
+            Ty::Fn(params, result) => Type::Function(params.iter().map(Ty::declared).collect(), Box::new(result.declared())),
+            Ty::Cell(inner) => Type::Cell(Box::new(inner.declared())),
         }
     }
 
@@ -397,6 +416,9 @@ impl Ty {
             (a, _) if a.is_record() => a.clone(),
             (_, b) if b.is_record() => b.clone(),
             (Ty::Ptr(a), Ty::Ptr(b)) => Ty::ptr_to(a.join(b)),
+            // two functions: what each takes and gives, joined; a function stays one
+            (Ty::Fn(a, x), Ty::Fn(b, y)) if a.len() == b.len() => Ty::Fn(a.iter().zip(b).map(|(a, b)| a.join(b)).collect(), Box::new(x.join(y))),
+            (f @ Ty::Fn(..), _) | (_, f @ Ty::Fn(..)) => f.clone(),
             (Ty::Str, _) | (_, Ty::Str) => Ty::Str,
             (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
             (Ty::Void, t) | (t, Ty::Void) => t.clone(),
@@ -675,7 +697,7 @@ impl Types {
 
     fn drops(&self, t: &Ty, seen: &mut Vec<String>, strings: bool) -> bool {
         match t {
-            Ty::Str => strings,
+            Ty::Str | Ty::Fn(..) | Ty::Cell(_) => strings,
             Ty::Struct(s) => {
                 if seen.contains(s) {
                     return false;
@@ -727,7 +749,10 @@ impl Types {
                 Some(m) => MethodTarget::Struct { strukt: s, method: m },
                 None => match self.defs.inherited(&s, method) {
                     Some((interface, sig)) => MethodTarget::Inherited { strukt: s, interface, sig },
-                    None => MethodTarget::Missing,
+                    None => match self.defs.field(&s, method).map(|f| Ty::from_declared(&f.ty)) {
+                        Some(Ty::Fn(params, result)) => MethodTarget::Field(params, *result),
+                        _ => MethodTarget::Missing,
+                    },
                 },
             },
             // a view of a class: its methods (run for the class the value really is, see `lower`)
@@ -748,6 +773,15 @@ impl Types {
     }
 
     /// The type of field `field` of what `base` is (or points to), if it has one.
+    /// A method's name without `()`, where a field would be (`counter.add`): the method as a
+    /// value that keeps the struct it was taken from: a function of what the method takes after
+    /// `self`.
+    pub fn bound_method(&self, strukt: &str, method: &str) -> Option<Ty> {
+        let m = self.defs.method(strukt, method).filter(|m| m.receiver)?;
+        let params = self.param_types(&m.function).unwrap_or_default();
+        Some(Ty::Fn(params.get(1..).unwrap_or_default().to_vec(), Box::new(self.returns(&m.function))))
+    }
+
     pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
         if let Some(ty) = self.enum_field(&self.of(base), field) {
             return Some(ty);
@@ -784,7 +818,7 @@ impl Types {
             Ty::Array(..) if field == "length" => Some(Ty::Int),
             Ty::Struct(name) => match self.fields.get(&(self.defs.field_owner(&name, field).unwrap_or(name.clone()), field.to_string())) {
                 Some(ty) => Some(ty.clone()),
-                None => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
+                None => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)).or_else(|| self.bound_method(&name, field)),
             },
             Ty::View(name) => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
             _ => None,
@@ -994,14 +1028,43 @@ impl Types {
                 (true, false) => self.maybe(&self.of(otherwise)),
                 _ => self.of(then).join(&self.of(otherwise)),
             },
+            // a new place for a shared variable (see `cells`)
+            Expr::Call { name, args } if name == structs::CELL => match args.first() {
+                Some(Expr::Sizeof(held)) => Ty::Cell(Box::new(Ty::from_declared(held))),
+                _ => Ty::Unknown,
+            },
+            // a lambda: what the function made of it takes (after the lambda's own value) and gives
+            Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {
+                Some(Expr::Literal(Literal::String(function))) => {
+                    let params = self.param_types(function).unwrap_or_default();
+                    Ty::Fn(params.get(1..).unwrap_or_default().to_vec(), Box::new(self.returns(function)))
+                }
+                _ => Ty::Unknown,
+            },
+            // a function's name as a value: what the function takes and gives
+            Expr::Call { name, args } if name == structs::FUNCTION => match args.first() {
+                Some(Expr::Literal(Literal::String(function))) => Ty::Fn(self.param_types(function).unwrap_or_default(), Box::new(self.returns(function))),
+                _ => Ty::Unknown,
+            },
             // a pointer checked not to be null (see `lower`): the pointer
             Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.of(&args[0]),
+            // a call through a function value (see `lower`): what its first argument says it gives
+            Expr::Call { name, args } if name == super::lower::CALL => match args.first() {
+                Some(Expr::Sizeof(result)) => Ty::from_declared(result),
+                _ => Ty::Unknown,
+            },
+            Expr::Call { name, .. } if name == super::lower::FN_ADDRESS => Ty::ptr_to(Ty::U8),
             // abs(), min() and max() give their arguments' type
             Expr::Call { name, args } if super::runtime::typed_builtin(name) && !self.returns.contains_key(name) => {
                 args.iter().map(|a| self.of(a)).fold(Ty::Unknown, |all, t| if all == Ty::Unknown { t } else { Ty::arith(&all, &t) }).resolved()
             }
             Expr::Call { name, .. } => self.returns(name),
             Expr::Field { base, field } => self.field_type(base, field).unwrap_or(Ty::Unknown),
+            // a value that's a function, called: what it gives
+            Expr::Method { receiver, method, .. } if method == structs::CALL_VALUE => match self.of(receiver) {
+                Ty::Fn(_, result) => *result,
+                _ => Ty::Unknown,
+            },
             Expr::Method { receiver, method, args } => {
                 let receiver_ty = self.of(receiver);
                 match self.method_target(&receiver_ty, method) {
@@ -1012,6 +1075,7 @@ impl Types {
                     MethodTarget::Text(m) => m.gives.ty(),
                     MethodTarget::Enum(field) => self.enum_field(&receiver_ty, &field).unwrap_or(Ty::Unknown),
                     MethodTarget::Function(function) => self.returns(&function),
+                    MethodTarget::Field(_, result) => result,
                     MethodTarget::Missing => Ty::Unknown,
                 }
             }
@@ -1112,6 +1176,34 @@ impl Types {
         }
     }
 
+    /// `value` goes where an `expected` is wanted. A lambda written there, whose parameters'
+    /// types aren't written, takes them from what's wanted (`apply(|x| x + 1, 5)`), and what it
+    /// gives too, if nothing in it says.
+    fn expect(&mut self, value: &Expr, expected: &Ty) {
+        let Ty::Fn(wanted, result) = expected else { return };
+        match value {
+            Expr::At { expr, .. } => self.expect(expr, expected),
+            Expr::Ternary { then, otherwise, .. } => {
+                self.expect(then, expected);
+                self.expect(otherwise, expected);
+            }
+            Expr::Call { name, args } if name == structs::CLOSURE => {
+                let Some(Expr::Literal(Literal::String(function))) = args.first() else { return };
+                let Some(params) = self.params.get(function).cloned() else { return };
+                // (the first is the lambda's own value)
+                for (p, t) in params.iter().skip(1).zip(wanted) {
+                    if self.var(p) == Ty::Unknown && *t != Ty::Unknown {
+                        self.set(p, t.clone());
+                    }
+                }
+                if self.returns(function) == Ty::Unknown && !matches!(**result, Ty::Unknown | Ty::Void) {
+                    self.set_return(function, (**result).clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A `pointee` is stored through the pointer `expr`: that's what it points to, if nothing
     /// else says what (`let p = malloc(8); *p = 2.5;`). A pointer known to point to something
     /// (`let p = &bytes[1];`, a parameter given a `*u8`) keeps its type: a value stored through
@@ -1151,6 +1243,18 @@ impl Types {
         }
         if let Some(params) = self.params.get(name).cloned() {
             for (p, a) in params.iter().zip(args) {
+                let wanted = self.var(p);
+                self.expect(a, &wanted);
+                // (an argument left out of a call, `add(5, _)`: what the lambda made of the call
+                // takes for it is what the function does)
+                if let Expr::Variable(v) = a
+                    && v.starts_with("__sf_lambda")
+                    && v.contains("_hole")
+                    && self.var(v) == Ty::Unknown
+                    && wanted != Ty::Unknown
+                {
+                    self.set(v, wanted.clone());
+                }
                 if let Some(t) = self.given(&self.var(p), a) {
                     self.set(p, t);
                 }
@@ -1180,8 +1284,37 @@ impl Types {
                 }
             }
             Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.expr(&args[0]),
+            Expr::Call { name, .. } if name == structs::FUNCTION || name == structs::CLOSURE || name == structs::CELL => {}
             Expr::Call { name, args } => self.call(name, args),
             Expr::Field { base, .. } => self.expr(base),
+            Expr::Method { receiver, method, args } if method == structs::CALL_VALUE => {
+                self.expr(receiver);
+                for a in args {
+                    self.expr(a);
+                }
+                if let Ty::Fn(params, _) = self.of(receiver) {
+                    for (wanted, a) in params.iter().zip(args) {
+                        self.expect(a, wanted);
+                    }
+                }
+                // a lambda called where it's written (`x |> |v| v * 2`): its parameters get the
+                // arguments' types
+                let mut callee = &**receiver;
+                while let Expr::At { expr, .. } = callee {
+                    callee = expr;
+                }
+                if let Expr::Call { name, args: made } = callee
+                    && name == structs::CLOSURE
+                    && let Some(Expr::Literal(Literal::String(function))) = made.first()
+                    && let Some(params) = self.params.get(function).cloned()
+                {
+                    for (p, a) in params.iter().skip(1).zip(args) {
+                        if let Some(t) = self.given(&self.var(p), a) {
+                            self.set(p, t);
+                        }
+                    }
+                }
+            }
             Expr::Method { receiver, method, args } => {
                 self.expr(receiver);
                 for a in args {
@@ -1273,6 +1406,8 @@ impl Types {
             }
             IRNode::Assign { name, value } => {
                 self.expr(value);
+                let held = self.var(name);
+                self.expect(value, &held);
                 if !self.autos.contains_key(name)
                     && let Some(t) = self.given(&self.var(name), value)
                 {
@@ -1321,6 +1456,8 @@ impl Types {
             IRNode::Eval(e) => self.expr(e),
             IRNode::Return(Some(e)) => {
                 self.expr(e);
+                let returns = self.returns(func);
+                self.expect(e, &returns);
                 if let Some(t) = self.given(&self.returns(func), e) {
                     self.set_return(func, t);
                 }

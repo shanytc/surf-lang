@@ -48,6 +48,7 @@ What works today:
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
 - [Enums](#enums) in C's, Rust's, TypeScript's, Java's, Python's and Go's styles, whose values can carry data, and [`match` and `switch`](#match-and-switch) in each language's form, with patterns that take structs, arrays and enums apart
 - [`null` and optionals](#nothing-null-and-optionals): a null pointer used stops the program saying where, and a value that may be nothing says so in its type (`Option<int>`, `int?`, `int | null`), reached by `match`, `if let`, `??`, `?.`, `!` or a condition
+- [Functions as values, and lambdas](#functions-as-values-and-lambdas) in Rust's, JavaScript's, Java's, Python's, C++'s and Go's styles: closures that share the variables they use, methods taken as values, calls with `_` left out, and functions given to C
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -1788,6 +1789,111 @@ big half 5
 4 true true
 ```
 
+### Functions as values, and lambdas
+A function's name alone is the function, as a value: kept in a variable, a field or an array,
+given to another function, given back by one, and called through whatever holds it (`f(1, 2)`,
+`table[i](x)`, `op.run(1, 2)`, `make_adder(5)(1)`). Its type says what it takes and gives:
+
+| Style | A function of two ints that gives an int |
+|---|---|
+| Rust, Go | `fn(int, int) -> int`, `func(int, int) int` |
+| Kotlin, Swift, TypeScript | `(int, int) -> int`, `(a: int, b: int) => int` |
+| C, C++ | `int (*f)(int, int)`, `std::function<int(int, int)>` |
+| Python, C#, Java | `Callable[[int, int], int]`, `Func<int, int, int>`, `BiFunction<int, int, int>` (and `Function`, `Action`, `Predicate`, `Supplier`, `Consumer`) |
+
+A lambda is a function written where it's used:
+
+| Style | A lambda that adds two numbers |
+|---|---|
+| Rust | `\|a, b\| a + b`, `\|a: int, b: int\| -> int { a + b }`, `move \|a, b\| a + b` |
+| JavaScript, TypeScript, C# | `(a, b) => a + b`, `x => x + 1`, `(a: int, b: int) => { return a + b; }` |
+| Java, Kotlin | `(a, b) -> a + b`, `x -> x + 1` |
+| Python | `lambda a, b: a + b` |
+| C++ | `[=](int a, int b) { return a + b; }`, `[&]`, `[n]`, `[]` |
+| Go | `func(a int, b int) int { return a + b }` |
+
+A parameter without a type takes it from where the lambda goes (`apply(|a, b| a + b, 1, 2)`), and
+a body in braces may end with its value, without `return`. So is a function written inside
+another one a lambda with a name (`fn helper(x) { ... }`, Python's `def helper(x):`).
+
+A lambda uses the variables of the function around it, and both see the same variable, as in
+Python, JavaScript and Go: what one changes the other sees, and the variable lives as long as a
+lambda that uses it, even after the function has returned (so a counter can be given back).
+A loop's counter is each lambda's own: a lambda made in the loop's body keeps the value of its
+time around. Whatever C++'s `[=]` or `[&]` says, variables are shared this way.
+
+Also:
+- `let bump = counter.add;`: a method taken as a value keeps its struct, so `bump(5)` is
+  `counter.add(5)`.
+- `add(5, _)`: a call with `_` for some of its values is a function of those (`join(_, "-", _)`
+  takes two).
+- `x |> |v| v * 2` and `x |> f`: a lambda, or a variable that holds a function, is called with
+  what's piped into it.
+- `qsort(&numbers, 5, 4, compare)`: a function of the program, or a lambda that uses no variable
+  from around it, can be given to a C function.
+
+A function as a value is counted as a string is, and freed with what it captured when nothing
+holds it. One thing isn't freed: a function written inside another that calls itself (it and
+the variable that holds it hold each other). A function can't be printed or compared.
+```c
+struct Counter { count: int }
+
+impl Counter {
+    fn add(&mut self, n: int) -> int {
+        self.count += n;
+        return self.count;
+    }
+}
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn apply(f: fn(int, int) -> int, a: int, b: int) -> int {    // takes a function
+    return f(a, b);
+}
+
+fn make_counter() -> fn() -> int {              // gives one back
+    let count = 0;
+    return || { count += 1; count };            // `count` lives on with the lambda
+}
+
+fn main() {
+    let f = add;                                // a function's name alone is the function
+    print(f(1, 2), " ", apply(add, 3, 4), " ", apply(|a, b| a * b, 3, 4));
+
+    // a lambda, each language's way
+    let n = 10;
+    print(apply((a, b) => a + b + n, 1, 2), " ", apply(lambda a, b: a - b, 9, 4), " ",
+          apply([=](int a, int b) { return a * n + b; }, 1, 2), " ",
+          apply(func(a int, b int) int { return a + b }, 20, 22));
+
+    // a lambda and the function around it see the same variable
+    let total = 0;
+    let more = |k: int| { total += k; };
+    more(5);
+    more(6);
+    total += 100;
+    let next = make_counter();
+    next();
+    next();
+    print(total, " ", next());
+
+    let counter = Counter { count: 0 };
+    let bump = counter.add;                     // a method keeps its struct
+    bump(5);
+    let add5 = add(5, _);                       // a call with `_` is a function of what's left out
+    print(counter.count, " ", add5(1), " ", 7 |> add5 |> |v| v * 2);
+}
+```
+
+```bash
+3 7 12
+13 5 12 42
+111 3
+5 6 24
+```
+
 ## Classes
 ### Classes in every style
 A class is a struct with its methods inside, written the way C++, Java, TypeScript or Python writes
@@ -2180,7 +2286,7 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 | Mines | 3,344 | 1,584 | 1,296 | 3,522 | 2,464 | 1,579 |
 | Words | 5,344 | 3,552 | 2,272 | 6,816 | 4,231 | 2,594 |
 | Crunch | 2,256 | 1,408 | 1,024 | 2,752 | 1,645 | 1,307 |
-| Sorts | 6,080 | 4,400 | 2,848 | 9,745 | 6,251 | 5,096 |
+| Sorts | 6,080 | 4,400 | 2,848 | 9,771 | 6,307 | 5,152 |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
@@ -2197,11 +2303,11 @@ Run time of each demo, many times over (milliseconds, the best of five):
 
 | Program | gcc `-O0` | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|
-| Blocks | 1,082 | 247 | 766 | 562 | 580 |
-| Mines | 521 | 198 | 348 | 232 | 236 |
-| Words | 454 | 187 | 376 | 230 | 227 |
-| Crunch | 314 | 136 | 346 | 273 | 262 |
-| Sorts | 404 | 186 | 292 | 159 | 156 |
+| Blocks | 1,053 | 242 | 793 | 584 | 571 |
+| Mines | 527 | 205 | 354 | 234 | 241 |
+| Words | 459 | 207 | 367 | 231 | 251 |
+| Crunch | 315 | 140 | 343 | 274 | 265 |
+| Sorts | 390 | 185 | 306 | 150 | 157 |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (milliseconds, the best of five; starting the program is some
@@ -2209,18 +2315,18 @@ of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 64 | 178 | 114 | 108 |
-| insertion | 986,430 | 60 | 44 | 152 | 47 | 40 |
-| selection | 1,994 | 60 | 212 | 90 | 89 | 88 |
-| quick | 11,559 | 1,500 | 56 | 128 | 71 | 72 |
-| merge | 21,952 | 1,500 | 99 | 212 | 115 | 110 |
-| heap | 20,167 | 1,500 | 138 | 238 | 153 | 146 |
-| counting | 2,000 | 6,000 | 62 | 103 | 67 | 65 |
-| radix | 6,000 | 4,000 | 110 | 188 | 119 | 125 |
-| bucket | 130,077 | 400 | 45 | 148 | 52 | 45 |
-| shell | 29,874 | 1,500 | 118 | 228 | 179 | 171 |
-| comb | 9,363 | 2,000 | 133 | 241 | 205 | 177 |
-| intro | 13,072 | 1,500 | 63 | 123 | 69 | 73 |
+| bubble | 984,437 | 40 | 61 | 182 | 122 | 105 |
+| insertion | 986,430 | 60 | 43 | 153 | 41 | 48 |
+| selection | 1,994 | 60 | 212 | 92 | 90 | 90 |
+| quick | 11,559 | 1,500 | 56 | 115 | 83 | 71 |
+| merge | 21,952 | 1,500 | 104 | 212 | 137 | 106 |
+| heap | 20,167 | 1,500 | 124 | 247 | 154 | 151 |
+| counting | 2,000 | 6,000 | 63 | 97 | 68 | 64 |
+| radix | 6,000 | 4,000 | 109 | 194 | 122 | 125 |
+| bucket | 130,077 | 400 | 46 | 151 | 47 | 52 |
+| shell | 29,874 | 1,500 | 121 | 226 | 178 | 171 |
+| comb | 9,363 | 2,000 | 138 | 247 | 202 | 177 |
+| intro | 13,072 | 1,500 | 68 | 123 | 73 | 65 |
 <!-- compare:end -->
 
 ## Optimizing

@@ -109,6 +109,20 @@ pub const SOME: &str = "Some";
 /// is a pointer, holds itself), as `Expr::Field` reads it: a name no program can write.
 pub const VALUE: &str = "#value";
 
+/// A function's name used as a value, as `Expr::Call` writes it: `#function("add")`. (Names no
+/// program can write, here and below.)
+pub const FUNCTION: &str = "#function";
+/// A call of a value that's a function, as `Expr::Method` writes it: `f.#call(args)`.
+pub const CALL_VALUE: &str = "#call";
+/// A lambda, as `Expr::Call` writes it: `#closure("__sf_lambda3", n, total)`, the function made
+/// of it and the variables of the function around it that it uses.
+pub const CLOSURE: &str = "#closure";
+/// A new place for a shared variable, as `Expr::Call` writes it: `#cell(sizeof(int))` (see `cells`).
+pub const CELL: &str = "#cell";
+/// The first parameter of a function made of a lambda: the lambda's own value, which holds what
+/// it captured.
+pub const ENV: &str = "__sf_env";
+
 /// What a value of an enum with data starts with: which variant it is. (A name no program can write.)
 pub const ENUM_TAG: &str = "#tag";
 

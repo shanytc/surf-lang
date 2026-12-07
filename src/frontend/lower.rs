@@ -53,6 +53,12 @@ pub const INDEX: &str = "__sf_index";
 /// `__sf_nonnull(p, at)`: pointer `p`, checked not to be null while the program runs (the code
 /// generators make the check in place when optimizing, as they do an index's).
 pub const NONNULL: &str = "__sf_nonnull";
+/// `__sf_call(sizeof(result), f, args...)`: a call through a function value `f`, the address of
+/// an object that starts with the address of its code. The code is called with `f` itself as
+/// its first argument, then `args`; what it gives is a `result`. Made by the code generators.
+pub const CALL: &str = "__sf_call";
+/// `__sf_fn_address("name")`: the address of function `name`'s code. Made by the code generators.
+pub const FN_ADDRESS: &str = "__sf_fn_address";
 /// `__sf_new(size, value)`: a copy of `value` on the heap (`new`)
 const NEW: &str = "__sf_new";
 /// `delete p` as the parser writes it: a call of this
@@ -81,6 +87,8 @@ const STR_HEADER: usize = 24;
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64) -> (Vec<IRNode>, Functions) {
+    // (a variable shared by a function and its lambdas lives in a cell from here on)
+    let nodes = super::cells::share(nodes, defs);
     let types = Types::infer_with(&nodes, HashMap::new(), defs);
     let mut l = Lowering {
         defs,
@@ -107,6 +115,9 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         hold_count: 0,
         texts: HashMap::new(),
         text_data: Vec::new(),
+        function_values: Vec::new(),
+        c_lambdas: Vec::new(),
+        closures: closures(&nodes),
         unset: HashSet::new(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         borrowing: false,
@@ -150,7 +161,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                             l.area(&ty)
                         } else if mentions_record(&ty) {
                             l.lower_type(&ty.declared())
-                        } else if ty == Ty::Str {
+                        } else if ty.counted() {
                             bytes()
                         } else {
                             local.ty.clone()
@@ -165,6 +176,41 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             }
             _ => {}
         }
+    }
+    // a function used as a value: the function that's called through the value. It takes the
+    // value itself first (which a function written in the program has no use for), then what
+    // the function takes, and gives what it gives.
+    for function in std::mem::take(&mut l.function_values) {
+        let Some((params, return_type)) = out.iter().find_map(|n| match n {
+            IRNode::Function { name, params, return_type, .. } if *name == function => Some((params.clone(), return_type.clone())),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let name = function_wrapper(&function);
+        let args = params.iter().map(|(p, _)| Expr::Variable(param_var(&name, p))).collect();
+        let called = call(&function, args);
+        let body = if return_type == Type::Void { vec![statement(called)] } else { vec![IRNode::Return(Some(called))] };
+        let mut all = vec![("__sf_env".to_string(), bytes())];
+        all.extend(params);
+        l.generated.push(IRNode::Function { name, params: all, return_type, body });
+    }
+    // a lambda given to C: the function C calls, which takes what the lambda does and calls
+    // the lambda's function with no value of its own
+    for function in std::mem::take(&mut l.c_lambdas) {
+        let Some((params, return_type)) = out.iter().find_map(|n| match n {
+            IRNode::Function { name, params, return_type, .. } if *name == function => Some((params.clone(), return_type.clone())),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let name = format!("__sf_c{function}");
+        let own: Vec<(String, Type)> = params.into_iter().skip(1).collect();
+        let mut args = vec![cast(int(0), bytes())];
+        args.extend(own.iter().map(|(p, _)| Expr::Variable(param_var(&name, p))));
+        let called = call(&function, args);
+        let body = if return_type == Type::Void { vec![statement(called)] } else { vec![IRNode::Return(Some(called))] };
+        l.generated.push(IRNode::Function { name, params: own, return_type, body });
     }
     out.append(&mut l.generated);
     // text written in the code that's used as a string: data, with a string's header before it
@@ -251,6 +297,13 @@ struct Lowering<'a> {
     /// text written in the code that's used as a string: the global holding each (see `string_literal`)
     texts: HashMap<String, String>,
     text_data: Vec<Local>,
+    /// the program's functions used as values: each gets an object (data) and a function that
+    /// takes the object first, as every function called through a value does
+    function_values: Vec<String>,
+    /// lambdas given to C functions: each gets a function that C can call (see `c_function`)
+    c_lambdas: Vec<String>,
+    /// each function made of a lambda: the variables of the function around it that it uses
+    closures: HashMap<String, Vec<String>>,
     /// string variables declared by the statement just before the one that gives them their first
     /// value (`let s = ...`): nothing to let go of there
     unset: HashSet<String>,
@@ -293,8 +346,8 @@ fn bool_text(value: Expr) -> Expr {
 /// (the same 32 bits), and a 64-bit number 8 bytes in memory.
 fn stored(ty: &Type) -> Type {
     match ty {
-        // (a string is the address of its bytes)
-        Type::String => Type::Pointer(Box::new(Type::U8)),
+        // (a string is the address of its bytes; a function as a value, of a counted object)
+        Type::String | Type::Function(..) | Type::Cell(_) => Type::Pointer(Box::new(Type::U8)),
         // (an enum without data is its value's number)
         Type::Enum(_) => Type::Int,
         Type::Bool => Type::U8,
@@ -432,6 +485,27 @@ fn statement(e: Expr) -> IRNode {
 }
 
 /// The IR name of parameter `param` of function `func`.
+/// Each function made of a lambda in `nodes` (the program as written), with the variables the
+/// lambda captured: what `#closure(...)` lists after the function's name.
+fn closures(nodes: &[IRNode]) -> HashMap<String, Vec<String>> {
+    let mut found = HashMap::new();
+    super::optimize::visit(nodes, &mut |_| {}, &mut |e| {
+        if let Expr::Call { name, args } = e
+            && name == structs::CLOSURE
+            && let Some(Expr::Literal(Literal::String(function))) = args.first()
+        {
+            let captured = args[1..].iter().filter_map(|a| if let Expr::Variable(v) = a { Some(v.clone()) } else { None }).collect();
+            found.insert(function.clone(), captured);
+        }
+    });
+    found
+}
+
+/// The function called through function `name` as a value (see `function_object`).
+fn function_wrapper(name: &str) -> String {
+    format!("__sf_w{}{name}", name.len())
+}
+
 fn param_var(func: &str, param: &str) -> String {
     format!("{func}_{param}{VAR_NAME_EXTENSION}")
 }
@@ -704,7 +778,7 @@ impl Lowering<'_> {
             Type::I16 | Type::U16 => (2, 2),
             Type::Float | Type::I64 | Type::U64 => (8, 8),
             Type::I128 | Type::U128 => (16, 8),
-            Type::String | Type::Pointer(_) => (self.pointer, self.pointer),
+            Type::String | Type::Pointer(_) | Type::Function(..) | Type::Cell(_) => (self.pointer, self.pointer),
             Type::Struct(s) => {
                 let layout = self.layout(s);
                 (layout.size, layout.align)
@@ -1185,8 +1259,36 @@ impl Lowering<'_> {
         } else if ty == Ty::Str {
             // a string goes to C as its bytes
             out.push(self.c_text(a));
+        } else if matches!(ty, Ty::Fn(..)) {
+            out.push(self.c_function(a));
         } else {
             out.push(self.expr(a));
+        }
+    }
+
+    /// Function `a` given to a C function (`qsort(a, n, 4, compare)`): the address of its code,
+    /// which C calls with its own arguments only. A function written in the program is that as
+    /// it is; a lambda that captures nothing gets a function that calls it with no value of its
+    /// own.
+    fn c_function(&mut self, a: &Expr) -> Expr {
+        let mut written = a;
+        while let Expr::At { expr, .. } = written {
+            written = expr;
+        }
+        match written {
+            Expr::Call { name, args } if name == structs::FUNCTION || (name == structs::CLOSURE && args.len() == 1) => {
+                let Some(Expr::Literal(Literal::String(function))) = args.first() else { unreachable!("it names a function") };
+                let code = if name == structs::CLOSURE {
+                    if !self.c_lambdas.contains(function) {
+                        self.c_lambdas.push(function.clone());
+                    }
+                    format!("__sf_c{function}")
+                } else {
+                    function.clone()
+                };
+                call(FN_ADDRESS, vec![Expr::Literal(Literal::String(code))])
+            }
+            _ => self.expr(a),
         }
     }
 
@@ -1355,6 +1457,9 @@ impl Lowering<'_> {
                 lowered.push((param.clone(), pointer_to(self.area(&ty))));
             } else if mentions_record(&ty) {
                 lowered.push((param.clone(), self.lower_type(&ty.declared())));
+            } else if ty.counted() {
+                // (a string or a function, whether its type is written or worked out: an address)
+                lowered.push((param.clone(), bytes()));
             } else {
                 lowered.push((param.clone(), declared.clone()));
             }
@@ -1371,10 +1476,29 @@ impl Lowering<'_> {
                 self.flags.insert(var.clone(), flag.clone());
                 set_flags.push(IRNode::Assign { name: flag, value: int(1) });
                 owned.push((var, ty));
-            } else if ty == Ty::Str && assigns(body, &var) {
+            } else if ty.counted() && assigns(body, &var) {
                 // a string is the caller's to hold; a parameter that's given new values holds its own
                 set_flags.push(statement(call(STR_RETAIN, vec![Expr::Variable(var.clone())])));
                 owned.push((var, ty));
+            }
+        }
+        // a lambda's function: what the lambda captured is in its value, the first parameter.
+        // Each captured variable is a variable here too, set from there as the function starts
+        // (one kept in memory is where it is in the value).
+        if let Some(captured) = self.closures.get(name).cloned() {
+            let env = Expr::Variable(param_var(name, structs::ENV));
+            for (var, ty, offset) in self.capture_slots(&captured).0 {
+                let at = bin(env.clone(), Token::Plus, int(offset));
+                if ty.in_memory() {
+                    let area = pointer_to(self.area(&ty));
+                    self.temps.push(Local { name: var.clone(), ty: area.clone(), init: None, data: None });
+                    set_flags.push(IRNode::Assign { name: var.clone(), value: cast(at, area) });
+                    self.pointer_params.insert(var);
+                } else {
+                    let lowered = self.capture_type(&ty);
+                    self.temps.push(Local { name: var.clone(), ty: lowered.clone(), init: None, data: None });
+                    set_flags.push(IRNode::Assign { name: var, value: deref(cast(at, pointer_to(lowered))) });
+                }
             }
         }
         self.returns = self.types.returns(name);
@@ -1430,7 +1554,7 @@ impl Lowering<'_> {
     fn clean_up(&mut self, owned: &[(String, Ty)]) -> Vec<IRNode> {
         let mut out = Vec::new();
         for (var, ty) in owned.iter().rev() {
-            if *ty == Ty::Str {
+            if ty.counted() {
                 out.push(statement(call(STR_RELEASE, vec![Expr::Variable(var.clone())])));
                 continue;
             }
@@ -1502,7 +1626,7 @@ impl Lowering<'_> {
             // `let s = ...`: a string variable declared, then given its first value
             if let (IRNode::VarDecl(locals), Some(IRNode::Assign { name, .. })) = (s, stmts.get(i + 1))
                 && locals.iter().any(|l| l.name == *name && l.init.is_none())
-                && self.types.var(name) == Ty::Str
+                && self.types.var(name).counted()
             {
                 self.unset.insert(name.clone());
             }
@@ -1659,7 +1783,7 @@ impl Lowering<'_> {
                         // `Dir d = "up";`: the value of an enum of strings that the string names
                         lowered.push(Local { init: None, ..local.clone() });
                         zeroes.push(IRNode::Assign { name: local.name.clone(), value: int(self.enum_named(name, text)) });
-                    } else if ty == Ty::Str {
+                    } else if ty.counted() {
                         // a string: no string yet (or the text written for it), and let go of
                         // where its scope ends
                         lowered.push(Local { name: local.name.clone(), ty: bytes(), init: None, data: None });
@@ -1672,7 +1796,7 @@ impl Lowering<'_> {
                             _ => zeroes.push(IRNode::Assign { name: local.name.clone(), value: cast(int(0), bytes()) }),
                         }
                         if let Some(scope) = self.drop_scopes.last_mut() {
-                            scope.owned.push((local.name.clone(), Ty::Str));
+                            scope.owned.push((local.name.clone(), ty.clone()));
                         }
                     } else {
                         lowered.push(local.clone());
@@ -1688,7 +1812,7 @@ impl Lowering<'_> {
                     let value = self.value_into(value, &ty);
                     self.nonnull.remove(name);
                     out.push(IRNode::Assign { name: name.clone(), value });
-                } else if ty == Ty::Str {
+                } else if ty.counted() {
                     // the new string is made (held once for the variable), then the one it held is let go of
                     let value = self.string_owned(value);
                     if self.unset.remove(name) {
@@ -1733,7 +1857,7 @@ impl Lowering<'_> {
             }
             IRNode::Store { dst, value } => {
                 let ty = self.types.of(dst);
-                if ty == Ty::Str {
+                if ty.counted() {
                     // a string kept in memory (a field, an array's value, `*p`)
                     let value = self.string_owned(value);
                     let at = self.address(dst);
@@ -1796,7 +1920,7 @@ impl Lowering<'_> {
             IRNode::Call { name, args } => {
                 let e = self.call(name, args);
                 // (a string it gives that nobody takes is let go of when the function ends)
-                let e = if self.made_by_program(name) && self.types.returns(name) == Ty::Str { self.held(e) } else { e };
+                let e = if self.made_by_program(name) && self.types.returns(name).counted() { self.held(e) } else { e };
                 out.push(statement(e));
             }
             IRNode::Eval(e) => {
@@ -1824,7 +1948,7 @@ impl Lowering<'_> {
                 None => {
                     let returns = self.returns.clone();
                     // (a string is the caller's from here: held once for it)
-                    let value = if returns == Ty::Str { self.string_owned(e) } else { self.value_into(e, &returns) };
+                    let value = if returns.counted() { self.string_owned(e) } else { self.value_into(e, &returns) };
                     let cleanup = self.clean_up_leaving(None);
                     if cleanup.is_empty() && self.after.is_empty() {
                         out.push(IRNode::Return(Some(value)));
@@ -1986,7 +2110,7 @@ impl Lowering<'_> {
     fn lower_expr(&mut self, e: &Expr) -> Expr {
         let ty = self.types.of(e);
         // a string: its value to look at (a new one is kept until the function ends)
-        if ty == Ty::Str {
+        if ty.counted() {
             return self.string(e);
         }
         if let Some(lowered) = self.text_expr(e) {
@@ -2203,6 +2327,8 @@ impl Lowering<'_> {
         }
         match e {
             Expr::At { expr, .. } => self.pointer_root(expr),
+            // (a shared variable's place is made where the variable is declared)
+            Expr::Cast { expr, .. } if matches!(self.types.of(expr), Ty::Cell(_)) => None,
             Expr::Variable(v) if self.types.var(v).is_ptr() && !self.pointer_params.contains(v) => Some(Some(v.clone())),
             Expr::Variable(_) | Expr::Unary { op: Token::Ampersand, .. } | Expr::Literal(Literal::String(_)) | Expr::StructLit { .. } => None,
             Expr::Binary { left, op: Token::Plus | Token::Minus, .. } if self.types.of(left).is_ptr() || matches!(self.types.of(left), Ty::Array(..)) => self.pointer_root(left),
@@ -2445,6 +2571,8 @@ impl Lowering<'_> {
     fn new_string(&self, e: &Expr) -> bool {
         match e {
             Expr::At { expr, .. } => self.new_string(expr),
+            // (a function written in the program, as a value: data, never let go of)
+            Expr::Call { name, .. } if name == structs::FUNCTION => false,
             // (an enum's `c.name` is made each time; the text an enum of strings stands for is written in the code)
             Expr::Field { base, field } if matches!(self.types.of(base), Ty::Enum(_)) => field != "value",
             Expr::Call { .. } | Expr::Method { .. } | Expr::Binary { .. } | Expr::Ternary { .. } | Expr::Bind { .. } => true,
@@ -2525,6 +2653,38 @@ impl Lowering<'_> {
     fn string_value(&mut self, e: &Expr) -> Expr {
         match e {
             Expr::At { expr, .. } => self.string_value(expr),
+            // a shared variable's place: new, zeroed, held once (see `cells`)
+            Expr::Call { name, args } if name == structs::CELL => match args.first() {
+                Some(Expr::Sizeof(held)) => {
+                    let ty = Ty::from_declared(held);
+                    let size = if ty.in_memory() { self.size(&ty) } else { 8 };
+                    let drop = if self.types.needs_drop(&ty) {
+                        let function = self.drop_function(&ty);
+                        let name = format!("__sf_xl{function}");
+                        let made = name.clone();
+                        // (it's given where its own address is kept, 16 bytes before the place)
+                        self.generate(&name, vec![("slot".to_string(), bytes())], Type::Void, move |_| {
+                            let place = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(16));
+                            vec![statement(call(&function, vec![place]))]
+                        });
+                        call(FN_ADDRESS, vec![Expr::Literal(Literal::String(name))])
+                    } else {
+                        cast(int(0), bytes())
+                    };
+                    call("__sf_cell_new", vec![int(size), drop])
+                }
+                _ => unreachable!("`#cell` says what it holds"),
+            },
+            // a lambda: a new object that holds what it captured
+            Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {
+                Some(Expr::Literal(Literal::String(function))) => self.closure(function),
+                _ => unreachable!("`#closure` names a function"),
+            },
+            // a function's name as a value (functions are counted as strings are: see below)
+            Expr::Call { name, args } if name == structs::FUNCTION => match args.first() {
+                Some(Expr::Literal(Literal::String(function))) => self.function_object(function),
+                _ => unreachable!("`#function` names a function"),
+            },
             Expr::Literal(Literal::String(text)) => self.string_literal(text),
             // `a + b`, with a character on either side too
             Expr::Binary { left, op: Token::Plus, right } => match (self.types.of(left), self.types.of(right)) {
@@ -2565,8 +2725,170 @@ impl Lowering<'_> {
                 };
                 call("__sf_input", vec![prompt])
             }
-            _ => self.plain_expr(e, &Ty::Str),
+            _ => {
+                let ty = self.types.of(e);
+                self.plain_expr(e, if ty.counted() { &ty } else { &Ty::Str })
+            }
         }
+    }
+
+    // ---------------------------------------------------------------- functions as values
+    //
+    // A function as a value is the address of an object: its code's address, then what it keeps
+    // (a lambda's captured variables). Before the object comes a string's header, and the object
+    // is counted as a string is, by the same functions: a variable, a field or an array's value
+    // holds it once, and it's freed when nothing does. The code takes the object as its first
+    // argument. A function written in the program has an object in the program's data (never
+    // freed), whose code is a small function that leaves the object out and calls it.
+
+    /// Function `name` as a value: its object.
+    fn function_object(&mut self, name: &str) -> Expr {
+        let object = format!("__sf_fn{}{name}", name.len());
+        if !self.function_values.iter().any(|f| f == name) {
+            self.function_values.push(name.to_string());
+            // (the header says nothing holds it; the code's address is written when it's first used)
+            let mut data = Vec::new();
+            for part in [-1i32, 0, 0, 0, 0, 0] {
+                data.extend(part.to_le_bytes());
+            }
+            data.extend(vec![0; self.pointer as usize]);
+            self.text_data.push(Local { name: object.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(data) });
+        }
+        let at = bin(cast(address_of(Expr::Variable(object)), bytes()), Token::Plus, int(STR_HEADER as i64));
+        let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function_wrapper(name)))]);
+        call("__sf_fn_static", vec![at, code])
+    }
+
+    /// A captured variable of type `ty` as the code generators know it, where it isn't kept in
+    /// memory.
+    fn capture_type(&mut self, ty: &Ty) -> Type {
+        if ty.counted() {
+            bytes()
+        } else if mentions_record(ty) {
+            self.lower_type(&ty.declared())
+        } else {
+            stored(&ty.declared())
+        }
+    }
+
+    /// Where each of the variables `captured` is in a lambda's object (after the address of its
+    /// code): its type and how many bytes in; and the object's size.
+    fn capture_slots(&mut self, captured: &[String]) -> (Vec<(String, Ty, i64)>, i64) {
+        let mut offset = 8;
+        let mut slots = Vec::new();
+        for var in captured {
+            let ty = self.types.var(var).resolved();
+            let size = if ty.in_memory() { self.size(&ty) } else { 8 };
+            slots.push((var.clone(), ty, offset));
+            offset += (size + 7) / 8 * 8;
+        }
+        (slots, offset)
+    }
+
+    /// The lambda whose function is `function`, where it's written: a new object, held once,
+    /// with the variables it captured copied in (see `closure_maker`).
+    fn closure(&mut self, function: &str) -> Expr {
+        let captured = self.closures.get(function).cloned().unwrap_or_default();
+        let maker = self.closure_maker(function, &captured);
+        let mut args = Vec::new();
+        for var in &captured {
+            let ty = self.types.var(var).resolved();
+            let variable = Expr::Variable(var.clone());
+            args.push(if ty.in_memory() {
+                cast(self.var_address(var), bytes())
+            } else if ty.counted() {
+                self.string(&variable)
+            } else {
+                self.expr(&variable)
+            });
+        }
+        call(&maker, args)
+    }
+
+    /// The function that makes the object of the lambda whose function is `function`: it takes
+    /// the captured variables' values (the address of one kept in memory), and gives the object,
+    /// held once. A string or a function in it is held once more; a struct is copied whole.
+    /// With it comes the function that lets go of those when the object is freed, if any is.
+    fn closure_maker(&mut self, function: &str, captured: &[String]) -> String {
+        let name = format!("__sf_mk{function}");
+        let (slots, size) = self.capture_slots(captured);
+        let dropped = slots.iter().any(|(_, ty, _)| self.types.needs_drop(ty));
+        let dropper = format!("__sf_xc{function}");
+        if dropped {
+            let (made, slots) = (dropper.clone(), slots.clone());
+            // (it's given where its own address is kept, 16 bytes before the object: see `__sf_str_release`)
+            self.generate(&dropper, vec![("slot".to_string(), bytes())], Type::Void, move |l| {
+                let object = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(16));
+                let mut body = Vec::new();
+                for (_, ty, offset) in &slots {
+                    if !l.types.needs_drop(ty) {
+                        continue;
+                    }
+                    let at = bin(object.clone(), Token::Plus, int(*offset));
+                    let drop = l.drop_function(ty);
+                    body.push(statement(call(&drop, vec![at])));
+                }
+                body
+            });
+        }
+        let mut params = Vec::new();
+        for (i, (_, ty, _)) in slots.iter().enumerate() {
+            let lowered = if ty.in_memory() { bytes() } else { self.capture_type(ty) };
+            params.push((format!("c{i}"), lowered));
+        }
+        let (made, function, lowered_params) = (name.clone(), function.to_string(), params.clone());
+        self.generate(&name, params, bytes(), move |l| {
+            let object = param_var(&made, "object");
+            let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function))]);
+            let drop = if dropped { call(FN_ADDRESS, vec![Expr::Literal(Literal::String(dropper))]) } else { cast(int(0), bytes()) };
+            let mut body = vec![
+                IRNode::VarDecl(vec![Local { name: object.clone(), ty: bytes(), init: None, data: None }]),
+                IRNode::Assign { name: object.clone(), value: call("__sf_fn_new", vec![int(size), code, drop]) },
+            ];
+            for (i, (_, ty, offset)) in slots.iter().enumerate() {
+                let value = Expr::Variable(param_var(&made, &format!("c{i}")));
+                let at = bin(Expr::Variable(object.clone()), Token::Plus, int(*offset));
+                if ty.in_memory() {
+                    let bytes_in = l.size(ty);
+                    body.push(IRNode::Call { name: COPY.to_string(), args: vec![at.clone(), value, int(bytes_in)] });
+                    if l.types.needs_drop(ty) {
+                        let keep = l.keep_function(ty);
+                        body.push(statement(call(&keep, vec![at])));
+                    }
+                } else if ty.counted() {
+                    body.push(IRNode::Store { dst: deref(cast(at, pointer_to(bytes()))), value: call(STR_RETAIN, vec![value]) });
+                } else {
+                    body.push(IRNode::Store { dst: deref(cast(at, pointer_to(lowered_params[i].1.clone()))), value });
+                }
+            }
+            body.push(IRNode::Return(Some(Expr::Variable(object))));
+            body
+        });
+        name
+    }
+
+    /// `callee(args)`, where `callee` is a value: the function it holds, called with itself
+    /// first (see `CALL`).
+    fn call_value(&mut self, callee: &Expr, args: &[Expr]) -> Expr {
+        let Ty::Fn(params, returns) = self.types.of(callee) else {
+            panic!("a call of what isn't a function reached `lower`");
+        };
+        let function = self.string(callee);
+        // (no function in it: the program stops, saying where)
+        let said = Expr::Literal(Literal::String(self.here.clone()));
+        let function = if super::runtime::is_runtime(&self.func) { function } else { call(NONNULL, vec![function, said]) };
+        let mut lowered = vec![function];
+        lowered.extend(self.args(&params, args));
+        let result = if returns.in_memory() {
+            let place = self.temp_record(&returns);
+            lowered.push(place.clone());
+            self.last_temp = Some(place);
+            bytes()
+        } else {
+            stored(&returns.declared())
+        };
+        lowered.insert(0, Expr::Sizeof(result));
+        call(CALL, lowered)
     }
 
     /// `e` (of type `from`, not a string) as a string: `str(x)`.
@@ -2842,7 +3164,7 @@ impl Lowering<'_> {
         if reads(body, name) < 2 {
             let mut body = body.clone();
             replace_variable(&mut body, name, value);
-            return if result == Ty::Str { self.string_owned(&body) } else { self.expr(&body) };
+            return if result.counted() { self.string_owned(&body) } else { self.expr(&body) };
         }
         let ty = self.types.of(value);
         let variable = Expr::Variable(name.to_string());
@@ -2863,13 +3185,13 @@ impl Lowering<'_> {
                 Ty::Float => (KEEP_FLOAT, Type::Float),
                 Ty::F32 => (KEEP_F32, Type::F32),
                 Ty::U8 | Ty::I8 => (KEEP_BYTE, Type::U8),
-                t if t.is_ptr() || t == Ty::Str => (KEEP_ADDRESS, bytes()),
+                t if t.is_ptr() || t.counted() => (KEEP_ADDRESS, bytes()),
                 _ => (KEEP_INT, Type::Int),
             };
             let value = self.expr(value);
             call(keep, vec![cast(address_of(variable), pointer_to(takes.clone())), cast(value, takes)])
         };
-        let then = if result == Ty::Str { self.string_owned(body) } else { self.expr(body) };
+        let then = if result.counted() { self.string_owned(body) } else { self.expr(body) };
         let otherwise = match result.resolved() {
             Ty::Float => Expr::Literal(Literal::Float(0.0)),
             Ty::F32 => cast(Expr::Literal(Literal::Float(0.0)), Type::F32),
@@ -3113,7 +3435,7 @@ impl Lowering<'_> {
                         self.stamped(call(COPY, vec![copy, value, int(size)]), p)
                     }
                 }
-                Some(Ty::Str) if self.types.of(a) == Ty::Str => self.string_argument(a),
+                Some(p) if p.counted() && self.types.of(a).counted() => self.string_argument(a),
                 Some(p) => self.value_into(a, p),
                 None => self.expr(a),
             })
@@ -3144,6 +3466,9 @@ impl Lowering<'_> {
 
     /// `receiver.method(args)`.
     fn method(&mut self, receiver: &Expr, method: &str, args: &[Expr]) -> Expr {
+        if method == structs::CALL_VALUE {
+            return self.call_value(receiver, args);
+        }
         let ty = self.types.of(receiver);
         let (function, first, params, returns) = match self.types.method_target(&ty, method) {
             MethodTarget::Struct { strukt, method: m } => {
@@ -3192,6 +3517,11 @@ impl Lowering<'_> {
                 let mut all = vec![receiver.clone()];
                 all.extend(args.iter().cloned());
                 return self.call(&function, &all);
+            }
+            // a field that holds a function, called
+            MethodTarget::Field(..) => {
+                let field = Expr::Field { base: Box::new(receiver.clone()), field: method.to_string() };
+                return self.call_value(&field, args);
             }
             // `super()` for a class made from one without a constructor: nothing to run
             MethodTarget::Missing if method == CONSTRUCTOR => return int(0),
@@ -3351,7 +3681,7 @@ impl Lowering<'_> {
                 if ty.in_memory() {
                     let size = l.size(&ty);
                     body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, value, int(size)] });
-                } else if ty == Ty::Str {
+                } else if ty.counted() {
                     // (the field holds the string from now on)
                     body.push(IRNode::Store { dst: deref(at), value: call(STR_RETAIN, vec![value]) });
                 } else {
@@ -3524,7 +3854,7 @@ impl Lowering<'_> {
     /// destructor, then those of the classes it's made from (as in C++), then its fields' (as in
     /// Rust and C++); for an array, each of its values.
     fn drop_function(&mut self, t: &Ty) -> String {
-        if *t == Ty::Str {
+        if t.counted() {
             return STR_DROP.to_string(); // (a string in memory: one place fewer holds it)
         }
         let name = match t {
@@ -3601,7 +3931,7 @@ impl Lowering<'_> {
     /// The function for a copy just made of a value of type `t` (at its argument, an address,
     /// which it returns): each string in it (a field's, a value's of an array) is held once more.
     fn keep_function(&mut self, t: &Ty) -> String {
-        if *t == Ty::Str {
+        if t.counted() {
             return STR_KEEP.to_string();
         }
         let name = match t {
@@ -3750,7 +4080,7 @@ impl Lowering<'_> {
                 return statement(call(&keep, vec![copied]));
             }
             statement(copied)
-        } else if *t == Ty::Str {
+        } else if t.counted() {
             IRNode::Store { dst: deref(cast(at, pointer_to(bytes()))), value: call(STR_RETAIN, vec![value]) }
         } else {
             let lowered = self.lower_type(&t.declared());

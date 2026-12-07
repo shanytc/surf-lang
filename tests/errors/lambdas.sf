@@ -1,0 +1,39 @@
+// functions as values and lambdas: a value that isn't a function called; a function called
+// with the wrong number of values, or the wrong kind; a function kept where another kind is
+// wanted; a lambda that gives something else than is wanted of it; a function printed,
+// compared or added to; a lambda that uses a variable from around it given to C; a method
+// taken as a value and called wrongly; too many values in a call with `_`
+struct Counter { count: int }
+
+impl Counter {
+    fn add(&mut self, n: int) -> int {
+        self.count += n;
+        return self.count;
+    }
+}
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn main() {
+    let f = add;
+    print(f);
+    let n = 5;
+    n(1);
+    f(1);
+    f(1, "two");
+    let g: fn(int) -> int = add;
+    let h: fn(int) -> string = |x| x + 1;
+    if f == add {
+        print("same");
+    }
+    let k = f + 1;
+    qsort(&n, 1, 4, |a: *int, b: *int| *a - *b + n);
+    let c = Counter { count: 0 };
+    let m = c.add;
+    m("x");
+    let p = add(1, _, _);
+    let fine = add(1, _);
+    print(fine(2), " ", f(1, 2), f"{f}");
+}
