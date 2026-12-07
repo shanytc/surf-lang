@@ -116,7 +116,7 @@ impl Dialect {
                 '<' => "_of_".to_string(),
                 '>' => "_".to_string(),
                 '*' => "ptr_".to_string(),
-                '[' | ']' | ';' | ' ' | ',' => "_".to_string(),
+                '[' | ']' | ';' | ' ' | ',' | '(' | ')' | '-' => "_".to_string(),
                 c => c.to_string(),
             })
             .collect();

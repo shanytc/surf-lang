@@ -386,7 +386,11 @@ pub struct Parser {
     /// without types are made with (see `generics`): what was found, each call by the function
     /// it's in and where it's written
     probing: bool,
-    probed: Vec<(String, usize, Vec<String>)>,
+    probed: Vec<(String, usize, String, Vec<String>)>,
+    /// (and the copies of generics it turns out to need: a `List<int>` for an array that grows)
+    probed_copies: Vec<String>,
+    /// each `x.name(...)` read: the function it's in, and which of the checks is its own
+    pub(crate) method_sites: Vec<(String, usize)>,
     /// uses of globals declared below them: checked to be declared once the file is read
     global_uses: Vec<(String, String, Span)>,
     /// what sets each global, in order (the body of `GLOBALS_FUNCTION`)
@@ -548,6 +552,8 @@ impl Parser {
             def_block: false,
             probing: false,
             probed: Vec::new(),
+            probed_copies: Vec::new(),
+            method_sites: Vec::new(),
             global_uses: Vec::new(),
             global_inits: Vec::new(),
             at_top_level: false,
@@ -619,7 +625,7 @@ impl Parser {
                 probe.probing = true;
                 probe.is_runtime = self.is_runtime;
                 let _ = probe.parse_program();
-                if !self.lexer.resolve(&probe.probed) {
+                if !self.lexer.resolve(&probe.probed, &probe.probed_copies) {
                     break;
                 }
                 let (is_runtime, file) = (self.is_runtime, self.file.clone());
@@ -651,6 +657,16 @@ impl Parser {
         self.resolve_defs();
         if self.probing && !self.first_pass {
             self.probed = self.generic_calls(&nodes);
+            // an array that grows is a list: its copy of `List`
+            let types = super::types::Types::infer_with(&nodes, HashMap::new(), &self.defs);
+            for (_, index) in &self.method_sites {
+                if let Some(Check::Method { receiver, method, args, .. }) = self.checks.get(*index) {
+                    let values: Vec<Expr> = args.iter().map(|(value, _)| value.clone()).collect();
+                    if let Some(list) = types.grows(&types.of(receiver), method, &values) {
+                        self.probed_copies.push(list);
+                    }
+                }
+            }
             return Err(Vec::new());
         }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
@@ -1195,12 +1211,15 @@ impl Parser {
     /// The calls of generic functions without types in the program just read (`nodes`), each
     /// with the function it's in, where it's written, and the types its values say it's made
     /// with.
-    fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, Vec<String>)> {
+    fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, String, Vec<String>)> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
         let types = super::types::Types::infer_with(nodes, HashMap::new(), &self.defs);
         let mut found = Vec::new();
         for call in &self.calls {
-            if !generics.is_function(&call.name) {
+            // (`sum(xs)`, `sorted(xs)`: a list's function, called Python's way: see `lists.sf`)
+            let listed = format!("list_{}", call.name);
+            let of_lists = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && (generics.is_function(&listed) || self.functions.contains_key(&listed));
+            if !generics.is_function(&call.name) && !of_lists {
                 continue;
             }
             // (a value that's a call of the same function has its own values checked first:
@@ -1223,8 +1242,51 @@ impl Parser {
                     args[*index] = (ty != super::types::Ty::Unknown).then(|| ty.name());
                 }
             }
+            if of_lists {
+                // (only of a list)
+                if !args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("List<"))) {
+                    continue;
+                }
+                if !generics.is_function(&listed) {
+                    found.push((call.from.clone(), call.span.start, listed, Vec::new()));
+                } else if let Some(types) = generics.types_for(&listed, &args) {
+                    found.push((call.from.clone(), call.span.start, listed, types));
+                }
+                continue;
+            }
             if let Some(types) = generics.types_for(&call.name, &args) {
-                found.push((call.from.clone(), call.span.start, types));
+                found.push((call.from.clone(), call.span.start, call.name.clone(), types));
+            }
+        }
+        // a generic function called as a method of its first value (`xs.sort()` is `sort(xs)`)
+        for (from, index) in &self.method_sites {
+            let Some(Check::Method { receiver, method, args, span, .. }) = self.checks.get(*index) else { continue };
+            let ty = types.of(receiver);
+            // what lists do that isn't a method of every list, and what strings do with lists:
+            // functions of `lists.sf` (`xs.map(f)` is `list_map(xs, f)`, `s.split(",")` is
+            // `list_split(s, ",")`)
+            let of_list = types.list_element(&ty).is_some();
+            let listed = match (method.as_str(), &ty) {
+                ("join", super::types::Ty::Str) => "list_join_py".to_string(),
+                ("split" | "lines" | "chars", super::types::Ty::Str) => format!("list_{method}"),
+                _ if of_list => format!("list_{method}"),
+                _ => String::new(),
+            };
+            let target = if !listed.is_empty() && (generics.is_function(&listed) || self.functions.contains_key(&listed)) { listed } else { method.clone() };
+            if target == *method {
+                if !generics.is_function(method) || !matches!(types.method_target(&ty, method), super::types::MethodTarget::Function(_) | super::types::MethodTarget::Missing) {
+                    continue;
+                }
+            } else if of_list && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
+                continue;
+            }
+            let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| ty.name());
+            let mut given = vec![known(ty)];
+            given.extend(args.iter().map(|(value, _)| known(types.of(value))));
+            if !generics.is_function(&target) {
+                found.push((from.clone(), span.start, target, Vec::new()));
+            } else if let Some(types) = generics.types_for(&target, &given) {
+                found.push((from.clone(), span.start, target, types));
             }
         }
         found
@@ -1739,7 +1801,10 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        if self.struct_names.contains(name) {
+        if self.struct_names.contains(name) && name.starts_with("List<") {
+            // a list: the address of a counted place that holds its struct (see `lists.sf`)
+            Some(Type::Cell(Box::new(Type::Struct(name.to_string()))))
+        } else if self.struct_names.contains(name) {
             Some(Type::Struct(name.to_string()))
         } else if self.trait_names.contains(name) {
             Some(Type::Trait(name.to_string()))
@@ -1785,6 +1850,11 @@ impl Parser {
         }
         match self.type_named(name)? {
             Type::Struct(s) if name != "Self" || self.self_type.is_some() => Some(s),
+            // (a list's struct: `List<int>::new()`)
+            Type::Cell(inner) => match *inner {
+                Type::Struct(s) => Some(s),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1930,7 +2000,11 @@ impl Parser {
             stars += 1;
             self.advance();
         }
-        let (base, _) = self.base_type()?;
+        // (a pointer to a function's type: `*fn(int) -> int`)
+        let base = match self.function_type()? {
+            Some(function) if stars > 0 => function,
+            _ => self.base_type()?.0,
+        };
         // C's `int*`; but after `as`, a `*` multiplies (`n as i64 * 2`, as in Rust)
         while self.cur_token == Token::Star && !self.after_as {
             stars += 1;
@@ -2254,6 +2328,8 @@ impl Parser {
                 self.report(error);
                 return Ok(stmts);
             }
+            // (`fn name(`: a function written inside this one; any other `fn` here is misplaced)
+            let named_fn = matches!(self.peek(), Token::Identifier(_));
             match &self.cur_token {
                 Token::RBrace => {
                     if self.misaligned.is_none() && !self.same_indentation(open, self.cur_span) {
@@ -2264,7 +2340,7 @@ impl Parser {
                 }
                 Token::EOF => return Err(self.unclosed(open, None)),
                 // (a `fn` that's indented is a function written inside this one: a statement)
-                Token::Identifier(id) if id == "fn" && self.line_indent(self.cur_span.start) == 0 => {
+                Token::Identifier(id) if id == "fn" && (self.line_indent(self.cur_span.start) == 0 || !named_fn) => {
                     // most likely a missing `}`: end the function here and go on with the next one
                     let error = self.unclosed(open, Some(self.cur_span));
                     self.report(error);
@@ -4719,6 +4795,21 @@ impl Parser {
                 let strukt = self.struct_here(&id).unwrap();
                 self.struct_expr(strukt)?
             }
+            // `__sf_cell(sizeof(T))` (in `lists.sf`): a new counted place for a `T`
+            Token::Identifier(id) if id == "__sf_cell" && *self.peek() == Token::LParen => {
+                self.advance();
+                self.advance(); // `(`
+                self.advance(); // `sizeof`
+                self.advance(); // `(`
+                let (ty, _) = self.parse_type()?;
+                self.advance(); // `)`
+                self.advance(); // `)`
+                let held = match ty {
+                    Type::Cell(inner) => *inner,
+                    other => other,
+                };
+                Expr::Call { name: structs::CELL.to_string(), args: vec![Expr::Sizeof(held)] }
+            }
             // lambdas, each language's way (see `lambdas.rs`)
             Token::Pipe | Token::OrOr => self.rust_lambda(factor_start)?,
             Token::Identifier(id) if id == "move" && matches!(self.peek(), Token::Pipe | Token::OrOr) && self.lookup("move").is_none() => {
@@ -4923,6 +5014,9 @@ impl Parser {
                     let last = self.nested(Self::parse_logic)?;
                     let last = if inclusive { bin(last, Token::Plus, int(1)) } else { last };
                     args.push((last, Span::new(at, self.prev_end)));
+                } else {
+                    // (to the end: as far as any end can be)
+                    args.push((int(i64::from(i32::MAX)), self.cur_span));
                 }
                 self.expect_closing(Token::RBracket, open, "`]`")?;
                 let call = Span::new(open.start, self.prev_end);
@@ -5121,7 +5215,9 @@ impl Parser {
         }
         // (a struct's method of the same name is found once types are known)
         let known = matches!(self.peek().clone(), Token::Identifier(m) if runtime::rust_method(&m).is_some() && !self.method_names.contains(&m));
-        known && *self.peek_nth(1) == Token::LParen
+        // (`xs.min()`, `xs.max()` with no value are a list's: see `lists.sf`)
+        let of_list = matches!(self.peek().clone(), Token::Identifier(m) if matches!(m.as_str(), "min" | "max")) && *self.peek_nth(2) == Token::RParen;
+        known && !of_list && *self.peek_nth(1) == Token::LParen
     }
 
     /// `receiver.method(args)`, Rust's style; the current token is `.`.

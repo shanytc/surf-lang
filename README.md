@@ -50,6 +50,7 @@ What works today:
 - [`null` and optionals](#nothing-null-and-optionals): a null pointer used stops the program saying where, and a value that may be nothing says so in its type (`Option<int>`, `int?`, `int | null`), reached by `match`, `if let`, `??`, `?.`, `!` or a condition
 - [Functions as values, and lambdas](#functions-as-values-and-lambdas) in Rust's, JavaScript's, Java's, Python's, C++'s and Go's styles: closures that share the variables they use, methods taken as values, calls with `_` left out, and functions given to C
 - [Generics](#generics) in Rust's, C++'s, Java's, Go's and Python's styles: a copy per type, the types written or worked out from a call's values, with defaults, numbers as parameters and generic enums
+- [Lists](#lists) that grow, in Python's, Rust's, C++'s, Java's and Go's styles: shared and freed automatically, with `map`/`filter`/`reduce`, comprehensions, slices, `split` and `join`
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -1958,6 +1959,93 @@ fn main() {
 2 y 8 16
 2.5 7 pear 42 abab
 7 -1
+```
+
+### Lists
+A list is values of one type in a row that grows as values are added:
+
+| Style | A list of ints |
+|---|---|
+| Python, JavaScript | `[1, 2, 3]`, `list[int]`, `int[]`, `xs.append(4)`, `xs.push(4)`, `len(xs)`, `xs.length` |
+| Rust | `Vec<int>`, `vec![1, 2, 3]`, `Vec::new()`, `xs.push(4)`, `xs.len()` |
+| C++, Java | `std::vector<int> xs = {1, 2, 3};`, `xs.push_back(4)`, `xs.size()`; `ArrayList<int>`, `new ArrayList<int>()`, `xs.add(4)` |
+| Go | `[]int{1, 2, 3}`, `xs = append(xs, 4)`, `make([]int, 0, 10)` |
+| Surf's own name | `List<int>`, `List<int>::new()` |
+
+`[1, 2, 3]` is decided by its use: a fixed array on the stack, as it always was, unless it's
+declared as a list, given where a list is wanted, or something grows it (`push`, `append`,
+`insert`, `pop`, ...); then it's a list. A list declared without values is empty, not missing.
+
+A list assigned to another variable or given to a function is the same list, as in Python,
+Java and Go: a change through one name shows through the other, and the list is freed, with
+its values, when nothing holds it. `xs.copy()` (or `.clone()`) makes a separate one.
+
+- By index, from the end too: `xs[0]`, `xs[-1]`, `xs[i] = 5`; a part: `xs[1:3]`, `xs[1..3]`,
+  `xs[-2:]`. An index out of range stops the program, saying where.
+- `for x in xs`, `for i, x in enumerate(xs)`, `x in xs`, `print(xs)` (`[1, 2, 3]`).
+- Changing: `push`/`append`/`add`/`push_back`, `insert(i, x)`, `pop()`, `pop_at(i)`,
+  `remove(x)`, `clear()`, `extend(other)`, `reverse()`, `sort()`.
+- Asking: `len`, `is_empty`, `contains`/`includes`, `index`/`indexOf`, `count_of`, `min()`,
+  `max()`, `sum()`, Python's `sum(xs)`, `sorted(xs)`.
+- With functions: `map`, `filter`, `reduce(f, start)`, `fold(start, f)`, `any`, `all`,
+  `forEach`, Rust's `xs.iter().filter(...).map(...).collect()`, and Python's comprehensions:
+  `[x * 2 for x in xs if x > 0]`.
+- Strings: `s.split(",")`, `s.lines()`, `s.chars()`, `words.join(", ")`, `", ".join(words)`.
+- Of anything: strings, structs, functions, other lists; and a struct can hold lists.
+
+Lists are written in Surf itself ([`lists.sf`](src/frontend/lists.sf), a generic struct), and a
+program gets a copy for each type of value it keeps in one. Not yet: `==` on two lists, and a
+list shown inside a string (`f"{xs}"`).
+```c
+struct Team { name: string, scores: List<int> }
+
+fn total(xs: List<int>) -> int {            // a list of ints, any language's way of writing it
+    let sum = 0;
+    for x in xs {
+        sum += x;
+    }
+    return sum;
+}
+
+fn main() {
+    let xs = [3, 1, 4, 1, 5];               // an array, until it grows: then it's a list
+    xs.push(9);
+    xs.append(2);
+    let same = xs;                          // the same list under another name
+    same[0] = 30;
+    print(xs, " ", len(xs), " ", xs[-1], " ", xs[1:3], " ", total(xs), " ", 9 in xs);
+
+    xs.sort();
+    let last = xs.pop();
+    xs.insert(0, 100);
+    print(xs, " ", last, " ", xs.index(4), " ", xs.sum(), " ", xs.max());
+
+    // with functions, and Python's comprehensions
+    let doubled = xs.map(|x| x * 2);
+    let big = xs.filter(|x| x > 3);
+    let labels = [f"#{x}" for x in xs if x < 5];
+    print(doubled, " ", big, " ", labels, " ", xs.reduce(|sum, x| sum + x, 0));
+
+    // strings and lists
+    let words = "the quick brown fox".split(" ");
+    print(words, " ", words.map(|w| len(w)), " ", "-".join(words), " ", sorted(words));
+
+    // the other languages' spellings, and a list in a struct
+    std::vector<float> prices = {9.5, 2.25};
+    let names: Vec<string> = vec!["Ann"];
+    names.push("Bob");
+    let team = Team { name: "red", scores: [3, 4] };
+    team.scores.push(5);
+    print(prices, " ", names, " ", team);
+}
+```
+
+```bash
+[30, 1, 4, 1, 5, 9, 2] 7 2 [1, 4] 52 true
+[100, 1, 1, 2, 4, 5, 9] 30 4 122 100
+[200, 2, 2, 4, 8, 10, 18] [100, 4, 5, 9] ["#1", "#1", "#2", "#4"] 122
+["the", "quick", "brown", "fox"] [3, 5, 5, 3] the-quick-brown-fox ["brown", "fox", "quick", "the"]
+[9.5, 2.25] ["Ann", "Bob"] Team { name: "red", scores: [3, 4, 5] }
 ```
 
 ## Classes

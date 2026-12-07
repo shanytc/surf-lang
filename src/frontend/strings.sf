@@ -125,6 +125,24 @@ fn __sf_fn_new(size: int, code: *u8, drop: *u8) -> *u8 {
     return f;
 }
 
+// Where value number `i` of list `list` is (its values are `size` bytes each): counted from the
+// end if `i` is negative. A list starts with where its values are, then how many it has (see
+// `lists.sf`). Stops the program if there's no such value, saying where (`at`).
+fn __sf_list_at(list: *u8, i: int, size: int, at: *u8) -> *u8 {
+    let items = *(list as **u8);
+    let count = *((list + sizeof(*u8)) as *int);
+    let n = i < 0 ? i + count : i;
+    if n < 0 or n >= count {
+        fflush(0);
+        let text: *u8 = malloc(300);
+        sprintf(text, "error: index %d is out of range for a list of length %d at %s
+", i, count, at);
+        write(2, text, strlen(text));
+        exit(1);
+    }
+    return items + n * size;
+}
+
 // A shared variable's place: `size` bytes, zeroed, held once, with a lambda's object's header.
 fn __sf_cell_new(size: int, drop: *u8) -> *u8 {
     let start: *u8 = malloc(24 + size);

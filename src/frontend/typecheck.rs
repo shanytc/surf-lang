@@ -292,7 +292,7 @@ impl Checker<'_> {
             }
             Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
                 let ty = self.types.of(value);
-                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str).then(|| {
+                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none()).then(|| {
                     let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
                     if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
@@ -458,6 +458,11 @@ impl Checker<'_> {
                 })
             }
             Check::InString { value, span } if matches!(self.types.of(value), Ty::Fn(..)) => Some(self.function_shown(&self.types.of(value), *span)),
+            Check::InString { value, span } if self.types.list_element(&self.types.of(value)).is_some() => Some(
+                Diagnostic::error("a list can't be shown in a string yet")
+                    .label(*span, format!("this is `{}`", self.types.of(value).name()))
+                    .help("`print` shows one whole; in a string, show its values one by one"),
+            ),
             Check::InString { value, span } => {
                 let ty = self.types.of(value);
                 (ty.is_record() && self.types.newtype_base(&ty).is_none()).then(|| {
@@ -527,6 +532,21 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // `[]` where no list is wanted: an array holds at least one value
+        if matches!(value, Expr::ArrayLit { len: 0, .. }) && self.types.list_element(expected).is_none() {
+            return Some(
+                Diagnostic::error("can't tell what this empty list holds")
+                    .label(span, "no values, and nothing says their type")
+                    .help("say what it's a list of: `let xs: List<int> = [];` (an array has a fixed size, of at least one value: `[0; 10]`)"),
+            );
+        }
+        // a list takes an array of its values' type: a list is made of them
+        if let Some(element) = self.types.list_element(expected)
+            && let Some((found, _)) = self.types.of(value).array()
+            && (found == element || found == Ty::Unknown)
+        {
+            return None;
         }
         // an optional takes nothing, itself, or what it holds (which is wrapped)
         if let Some(holds) = self.types.optional_inner(expected) {
@@ -2284,10 +2304,10 @@ impl Checker<'_> {
     fn iterate(&self, value: &Expr, span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(value);
         // (a string: each of its characters)
-        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str {
+        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() {
             return None;
         }
-        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a string or a range");
+        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a string or a range");
         Some(if ty.is_ptr() {
             error
                 .note("a pointer doesn't know how many values it points to")

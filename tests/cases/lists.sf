@@ -1,0 +1,148 @@
+// Lists: values of one type in a row that grows. Written each language's way (`List<int>`,
+// Rust's `Vec<int>`, C++'s `std::vector<int>`, Java's `ArrayList<int>`, Python's `list[int]`,
+// `int[]`, Go's `[]int`); `[1, 2, 3]` is a list where one is wanted, or as soon as it grows.
+// A list given to another variable or to a function is the same list, and it's freed, with
+// its values, when nothing holds it.
+struct Point { x: int, y: int }
+struct Team { name: string, scores: List<int>, members: List<string> }
+
+fn total(xs: List<int>) -> int {
+    let sum = 0;
+    for x in xs {
+        sum += x;
+    }
+    return sum;
+}
+
+fn evens() -> List<int> {
+    return [2, 4, 6];
+}
+
+fn add_twice(xs: Vec<int>, value: int) {
+    xs.push(value);
+    xs.push(value);
+}
+
+fn main() {
+    // every way to write one
+    let a: Vec<int> = vec![1, 2, 3];
+    std::vector<int> b = {4, 5, 6};
+    ArrayList<int> c = new ArrayList<int>();
+    c.add(7);
+    let d: list[int] = [8, 9];
+    int[] e = [10];
+    let f: []int = []int{11, 12};
+    f = append(f, 13);
+    let g = make([]int, 0, 10);
+    g = append(g, 14);
+    let h: Vec<string> = Vec::new();
+    h.push("x");
+    std::vector<float> none;
+    none.push_back(1.5);
+    print(a, " ", b, " ", c, " ", d, " ", e, " ", f, " ", g, " ", h, " ", none);
+    print(total(a) + total(b) + total(c) + total(d) + total(e) + total(f) + total(g), " ", b.size(), " ", len(f), " ", total([10, 20]), " ", total(evens()));
+
+    // an array that grows is a list; one that doesn't stays an array
+    let grown = [1, 2, 3];
+    grown.push(4);
+    grown.append(5);
+    let empty = [];
+    empty.push(2.5);
+    let fixed = [7, 8, 9];
+    print(grown, " ", empty, " ", fixed, " ", len(grown), " ", len(fixed));
+
+    // the same list under two names, and in a function
+    let same = a;
+    same.push(100);
+    add_twice(a, 7);
+    let copy = a.copy();
+    copy.clear();
+    print(a, " ", len(same), " ", copy, " ", copy.is_empty());
+
+    // values by index, from the end too
+    let xs = List<int>::new();
+    for i in 0..10 {
+        xs.push(i * i);
+    }
+    xs[2] = 100;
+    xs[-1] += 1;
+    print(xs[0], " ", xs[2], " ", xs[9], " ", xs[-1], " ", xs[-10], " ", xs.len(), " ", xs[1:3], " ", xs[-2:], " ", xs[..2]);
+
+    // taking out and putting in
+    let ys: List<int> = [5, 3, 9, 1, 7, 3];
+    ys.insert(0, 100);
+    ys.insert(-1, 50);
+    ys.insert(ys.len(), 60);
+    print(ys, " ", ys.size());
+    let last = ys.pop();
+    let first = ys.pop_at(0);
+    let where9 = ys.index(9);
+    let threes = ys.count_of(3);
+    let removed = ys.remove(50);
+    let again = ys.remove(50);
+    print(last, " ", first, " ", where9, " ", ys.contains(7), " ", ys.contains(8), " ", threes, " ", removed, " ", again, " ", 9 in ys, " ", 8 in ys);
+    let sorted_ys = sorted(ys);
+    ys.reverse();
+    print(ys, " ", sorted_ys, " ", ys.min(), " ", ys.max(), " ", ys.sum(), " ", sum(sorted_ys));
+    ys.extend(sorted_ys);
+    ys.sort();
+    print(ys);
+
+    // lists of anything
+    let words: List<string> = ["pear", "apple", "fig"];
+    words.push("cherry");
+    words[0] = words[0] + "s";
+    words.sort();
+    let ps: List<Point> = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }];
+    ps.push(Point { x: 5, y: 6 });
+    ps[1].x = 30;
+    let rows: List<List<int>> = [evens(), evens()];
+    rows[1].push(2);
+    let fs: List<fn(int) -> int> = [|v| v + 1, |v| v * 2];
+    fs.push(|v| v * v);
+    print(words, " ", ps, " ", rows, " ", rows[0][2], " ", fs[0](5), fs[1](5), fs[2](5), " ", len(fs));
+    let team = Team { name: "red", scores: [3, 4] };
+    team.scores.push(5);
+    team.members.push("Ann");
+    print(team, " ", total(team.scores));
+
+    // with functions
+    let ns = [3, 1, 4, 1, 5, 9, 2, 6];
+    ns.push(5);
+    let doubled = ns.map(|x| x * 2);
+    let big = ns.filter(|x| x > 3);
+    let texts = ns.map(|x| str(x) + "!");
+    let added = ns.reduce(|sum, x| sum + x, 0);
+    let product = big.fold(1, |acc, x| acc * x);
+    print(doubled, " ", big, " ", texts, " ", added, " ", product, " ", ns.any(|x| x > 8), " ", ns.all(|x| x > 1));
+    let n = 10;
+    let chain = ns.iter().filter(|x| x % 2 == 1).map(|x| x + n).collect();
+    let line = "";
+    words.forEach(|w| { line = line + w[0]; });
+    print(chain, " ", line);
+
+    // Python's comprehensions
+    let squares = [i * i for i in range(6)];
+    let large = [x * 2 for x in ns if x > 4];
+    let lengths = [len(w) for w in words if len(w) > 3];
+    print(squares, " ", large, " ", lengths, " ", [w.upper() for w in words]);
+
+    // strings and lists
+    let parts = "the quick brown fox".split(" ");
+    print(parts, " ", len(parts), " ", parts.join("-"), " ", ", ".join(parts), " ", parts.map(|w| len(w)));
+    print("a\nb\nc".lines(), " ", "a,b,,c".split(","), " ", "abc".chars(), " ", "fox" in parts);
+
+    // many of them: each freed when nothing holds it
+    let count = 0;
+    let longest = 0;
+    for round in 0..500 {
+        let made: List<int> = [round];
+        for i in 0..round % 20 {
+            made.push(i);
+        }
+        count += len(made.filter(|x| x % 2 == 0));
+        let pieces = (str(round) + "," + str(round * 2)).split(",");
+        longest = max(longest, len(pieces.join("")));
+    }
+    print(count, " ", longest);
+}

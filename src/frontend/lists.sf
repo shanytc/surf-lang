@@ -1,0 +1,417 @@
+// Lists: values of one type in a row that grows as values are added. Written in Surf, for any
+// type; a program that uses lists has this file added to it, and a copy of `List` is made for
+// each type of value it keeps in one (see `generics`).
+//
+// A list as a program holds it is the address of a counted place that holds this struct (see
+// `cells`): assigning a list or giving it to a function gives the same list, and it's freed,
+// with its values, when nothing holds it.
+
+struct List<T> {
+    items: *T,          // room for `room` values, of which the first `count` are the list's
+    count: int,
+    room: int,
+}
+
+impl<T> List<T> {
+    // An empty list.
+    fn new() -> List<T> {
+        return __sf_cell(sizeof(List<T>));
+    }
+
+    // Makes room for `more` values after the ones it has.
+    fn reserve(&mut self, more: int) {
+        if self.count + more <= self.room {
+            return;
+        }
+        // (no `max` here: a program may have a `max` of its own)
+        let room = self.room * 2 > 8 ? self.room * 2 : 8;
+        if room < self.count + more {
+            room = self.count + more;
+        }
+        let bigger: *T = malloc(room * sizeof(T));
+        memset(bigger, 0, room * sizeof(T));
+        if self.items != null {
+            memcpy(bigger, self.items, self.count * sizeof(T));
+            free(self.items);
+        }
+        self.items = bigger;
+        self.room = room;
+    }
+
+    fn push(&mut self, value: T) {
+        self.reserve(1);
+        self.items[self.count] = value;
+        self.count += 1;
+    }
+
+    fn len(&self) -> int {
+        return self.count;
+    }
+}
+
+impl<T> Drop for List<T> {
+    fn drop(&mut self) {
+        for i in 0..self.count {
+            __sf_forget(&self.items[i]);
+        }
+        free(self.items);
+    }
+}
+
+// ---------------------------------------------------------------------------------- changing
+
+impl<T> List<T> {
+    // A list of the `n` values at `values`.
+    fn from(values: *T, n: int) -> List<T> {
+        let list = List<T>::new();
+        list.reserve(n);
+        for i in 0..n {
+            list.push(values[i]);
+        }
+        return list;
+    }
+
+    // Other languages' names for `push` and `len`.
+    fn append(&mut self, value: T) { self.push(value); }
+    fn add(&mut self, value: T) { self.push(value); }
+    fn push_back(&mut self, value: T) { self.push(value); }
+    fn size(&self) -> int { return self.count; }
+    fn is_empty(&self) -> bool { return self.count == 0; }
+    fn isEmpty(&self) -> bool { return self.count == 0; }
+    fn empty(&self) -> bool { return self.count == 0; }
+
+    // Where index `i` is, counted from the end if it's negative; the program stops if there's
+    // no such place among `count + extra` (an `insert` may go right after the last value).
+    fn place(&self, i: int, extra: int) -> int {
+        let at = i < 0 ? i + self.count : i;
+        if at < 0 or at >= self.count + extra {
+            fflush(0);
+            let text: *u8 = malloc(300);
+            sprintf(text, "error: index %d is out of range for a list of length %d\n", i, self.count);
+            write(2, text, strlen(text));
+            exit(1);
+        }
+        return at;
+    }
+
+    // The last value, taken out (or the one at `i`: see `pop_at`).
+    fn pop(&mut self) -> T {
+        return self.pop_at(-1);
+    }
+
+    fn pop_at(&mut self, i: int) -> T {
+        let at = self.place(i, 0);
+        let value = self.items[at];
+        __sf_forget(&self.items[at]);
+        memmove(&self.items[at], &self.items[at + 1], (self.count - at - 1) * sizeof(T));
+        self.count -= 1;
+        memset(&self.items[self.count], 0, sizeof(T));
+        return value;
+    }
+
+    // `value` put before the value at `i`.
+    fn insert(&mut self, i: int, value: T) {
+        let at = self.place(i, 1);
+        self.reserve(1);
+        memmove(&self.items[at + 1], &self.items[at], (self.count - at) * sizeof(T));
+        memset(&self.items[at], 0, sizeof(T));
+        self.items[at] = value;
+        self.count += 1;
+    }
+
+    // Where the first value equal to `value` is, or -1. (`__sf_same` compares two values of any
+    // type, as `==` does where it works: functions are equal if they're the same one.)
+    fn index_of(&self, value: T) -> int {
+        for i in 0..self.count {
+            if __sf_same(&self.items[i], &value) {
+                return i;
+            }
+        }
+        return -1;
+    }
+    fn index(&self, value: T) -> int { return self.index_of(value); }
+    fn indexOf(&self, value: T) -> int { return self.index_of(value); }
+    fn contains(&self, value: T) -> bool { return self.index_of(value) != -1; }
+    fn includes(&self, value: T) -> bool { return self.index_of(value) != -1; }
+
+    // How many values equal `value`.
+    fn count_of(&self, value: T) -> int {
+        let n = 0;
+        for i in 0..self.count {
+            if __sf_same(&self.items[i], &value) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    // Takes out the first value equal to `value`; whether there was one.
+    fn remove(&mut self, value: T) -> bool {
+        let at = self.index_of(value);
+        if at == -1 {
+            return false;
+        }
+        self.pop_at(at);
+        return true;
+    }
+
+    fn clear(&mut self) {
+        for i in 0..self.count {
+            __sf_forget(&self.items[i]);
+        }
+        memset(self.items, 0, self.count * sizeof(T));
+        self.count = 0;
+    }
+
+    // Every value of `other`, added after this list's.
+    fn extend(&mut self, other: List<T>) {
+        let n = other.count;
+        self.reserve(n);
+        for i in 0..n {
+            self.push(other.items[i]);
+        }
+    }
+
+    // A list of its own with the same values.
+    fn copy(&self) -> List<T> {
+        return List<T>::from(self.items, self.count);
+    }
+    fn clone(&self) -> List<T> { return List<T>::from(self.items, self.count); }
+
+    // The values from `from` up to (not with) `to`, as a new list; either may count from the end.
+    fn slice(&self, from: int, to: int) -> List<T> {
+        let first = from < 0 ? from + self.count : from;
+        first = first < 0 ? 0 : first > self.count ? self.count : first;
+        let last = to < 0 ? to + self.count : to;
+        last = last < first ? first : last > self.count ? self.count : last;
+        return List<T>::from(&self.items[first], last - first);
+    }
+
+    fn reverse(&mut self) {
+        let i = 0;
+        let j = self.count - 1;
+        let spare: *T = malloc(sizeof(T));
+        while i < j {
+            memcpy(spare, &self.items[i], sizeof(T));
+            memcpy(&self.items[i], &self.items[j], sizeof(T));
+            memcpy(&self.items[j], spare, sizeof(T));
+            i += 1;
+            j -= 1;
+        }
+        free(spare);
+    }
+}
+
+// ---------------------------------------------------------------------------------- in order
+//
+// What needs more of the values than a list does (`<` here) is a function of its own, made
+// only for the lists it's used on, and named `list_...`: `xs.sort()` is `list_sort(xs)`, and so
+// is Python's `sorted(xs)` `list_sorted(xs)`.
+
+// Smallest first (an insertion sort for a few values, a merge of two sorted halves for more).
+fn list_sort<T>(xs: List<T>) {
+    let spare: *T = malloc((xs.count + 1) * sizeof(T));
+    list_sort_part<T>(xs, 0, xs.count, spare);
+    free(spare);
+}
+
+fn list_sort_part<T>(xs: List<T>, from: int, to: int, spare: *T) {
+    if to - from <= 12 {
+        for i in from + 1..to {
+            let j = i;
+            while j > from && xs.items[j] < xs.items[j - 1] {
+                memcpy(spare, &xs.items[j], sizeof(T));
+                memcpy(&xs.items[j], &xs.items[j - 1], sizeof(T));
+                memcpy(&xs.items[j - 1], spare, sizeof(T));
+                j -= 1;
+            }
+        }
+        return;
+    }
+    let middle = from + (to - from) div 2;
+    list_sort_part<T>(xs, from, middle, spare);
+    list_sort_part<T>(xs, middle, to, spare);
+    let a = from;
+    let b = middle;
+    let out = from;
+    while a < middle || b < to {
+        let left = b >= to || (a < middle && !(xs.items[b] < xs.items[a]));
+        if left {
+            memcpy(&spare[out], &xs.items[a], sizeof(T));
+            a += 1;
+        } else {
+            memcpy(&spare[out], &xs.items[b], sizeof(T));
+            b += 1;
+        }
+        out += 1;
+    }
+    memcpy(&xs.items[from], &spare[from], (to - from) * sizeof(T));
+}
+
+// A sorted list of the same values.
+fn list_sorted<T>(xs: List<T>) -> List<T> {
+    let out = xs.copy();
+    list_sort<T>(out);
+    return out;
+}
+
+fn list_min<T>(xs: List<T>) -> T {
+    let best = xs.items[0];
+    for i in 1..xs.count {
+        if xs.items[i] < best {
+            best = xs.items[i];
+        }
+    }
+    return best;
+}
+
+fn list_max<T>(xs: List<T>) -> T {
+    let best = xs.items[0];
+    for i in 1..xs.count {
+        if best < xs.items[i] {
+            best = xs.items[i];
+        }
+    }
+    return best;
+}
+
+fn list_sum<T>(xs: List<T>) -> T {
+    let total: T = 0 as T;
+    for i in 0..xs.count {
+        total += xs.items[i];
+    }
+    return total;
+}
+
+// ---------------------------------------------------------------------------------- with functions
+
+// A list of what `f` gives for each value.
+fn list_map<T, U>(xs: List<T>, f: fn(T) -> U) -> List<U> {
+    let out = List<U>::new();
+    out.reserve(xs.count);
+    for i in 0..xs.count {
+        out.push(f(xs.items[i]));
+    }
+    return out;
+}
+
+// A list of the values `keep` says yes to.
+fn list_filter<T>(xs: List<T>, keep: fn(T) -> bool) -> List<T> {
+    let out = List<T>::new();
+    for i in 0..xs.count {
+        if keep(xs.items[i]) {
+            out.push(xs.items[i]);
+        }
+    }
+    return out;
+}
+
+// One value made of them all: `f(f(f(start, first), second), third)` (JavaScript's `reduce`,
+// Rust's `fold`, whose `start` comes first).
+fn list_reduce<T, A>(xs: List<T>, f: fn(A, T) -> A, start: A) -> A {
+    let made = start;
+    for i in 0..xs.count {
+        made = f(made, xs.items[i]);
+    }
+    return made;
+}
+
+fn list_fold<T, A>(xs: List<T>, start: A, f: fn(A, T) -> A) -> A {
+    let made = start;
+    for i in 0..xs.count {
+        made = f(made, xs.items[i]);
+    }
+    return made;
+}
+
+fn list_any<T>(xs: List<T>, test: fn(T) -> bool) -> bool {
+    for i in 0..xs.count {
+        if test(xs.items[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn list_all<T>(xs: List<T>, test: fn(T) -> bool) -> bool {
+    for i in 0..xs.count {
+        if !test(xs.items[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Each value given to `f` (JavaScript's `forEach`).
+fn list_forEach<T>(xs: List<T>, f: fn(T)) {
+    for i in 0..xs.count {
+        f(xs.items[i]);
+    }
+}
+
+// `xs.iter()`, `.collect()`, `.into_iter()`, `.to_vec()` (Rust): the list itself.
+fn list_iter<T>(xs: List<T>) -> List<T> { return xs; }
+fn list_into_iter<T>(xs: List<T>) -> List<T> { return xs; }
+fn list_collect<T>(xs: List<T>) -> List<T> { return xs; }
+
+// 0, 1, ... up to (not with) `n` (Python's `range(n)` where a list is wanted).
+fn list_range(n: int) -> List<int> {
+    let out = List<int>::new();
+    for i in 0..n {
+        out.push(i);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------------- strings
+
+// The parts of `s` between each `separator`.
+fn list_split(s: string, separator: string) -> List<string> {
+    let out = List<string>::new();
+    let start = 0;
+    let n = len(s);
+    let step = len(separator);
+    if step == 0 {
+        out.push(s);
+        return out;
+    }
+    loop {
+        let at = s.slice(start, n).find(separator);
+        if at < 0 {
+            out.push(s.slice(start, n));
+            return out;
+        }
+        out.push(s.slice(start, start + at));
+        start = start + at + step;
+    }
+}
+
+fn list_lines(s: string) -> List<string> {
+    return list_split(s, "\n");
+}
+
+// Each character, as a string of its own.
+fn list_chars(s: string) -> List<string> {
+    let out = List<string>::new();
+    for i in 0..len(s) {
+        out.push(s.slice(i, i + 1));
+    }
+    return out;
+}
+
+// The words joined, `separator` between each two (`words.join(", ")`; Python's `", ".join(words)`
+// is `list_join_py`).
+fn list_join(words: List<string>, separator: string) -> string {
+    let out = "";
+    for i in 0..words.count {
+        if i > 0 {
+            out = out + separator;
+        }
+        out = out + words.items[i];
+    }
+    return out;
+}
+
+fn list_join_py(separator: string, words: List<string>) -> string {
+    return list_join(words, separator);
+}

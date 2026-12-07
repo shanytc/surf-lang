@@ -128,7 +128,8 @@ impl Ty {
     pub fn record(&self) -> Option<Ty> {
         match self {
             t if t.is_record() => Some(t.clone()),
-            Ty::Ptr(t) if t.is_record() => Some((**t).clone()),
+            // (a list is reached as a pointer to its struct is: see `lists.sf`)
+            Ty::Ptr(t) | Ty::Cell(t) if t.is_record() => Some((**t).clone()),
             _ => None,
         }
     }
@@ -412,6 +413,8 @@ impl Ty {
         match (self, other) {
             (Ty::Unknown, t) | (t, Ty::Unknown) => t.clone(),
             (a, b) if a == b => a.clone(),
+            // (an array that grows is a list: see `grows`)
+            (c @ Ty::Cell(_), Ty::Array(..)) | (Ty::Array(..), c @ Ty::Cell(_)) => c.clone(),
             // a struct (or view) stays one: anything else assigned with it is reported (typecheck)
             (a, _) if a.is_record() => a.clone(),
             (_, b) if b.is_record() => b.clone(),
@@ -419,6 +422,8 @@ impl Ty {
             // two functions: what each takes and gives, joined; a function stays one
             (Ty::Fn(a, x), Ty::Fn(b, y)) if a.len() == b.len() => Ty::Fn(a.iter().zip(b).map(|(a, b)| a.join(b)).collect(), Box::new(x.join(y))),
             (f @ Ty::Fn(..), _) | (_, f @ Ty::Fn(..)) => f.clone(),
+            // (a list stays one: `xs[i] = 5` says nothing new of `xs`)
+            (c @ Ty::Cell(_), _) | (_, c @ Ty::Cell(_)) => c.clone(),
             (Ty::Str, _) | (_, Ty::Str) => Ty::Str,
             (Ty::Ptr(p), _) | (_, Ty::Ptr(p)) => Ty::Ptr(p.clone()),
             (Ty::Void, t) | (t, Ty::Void) => t.clone(),
@@ -773,6 +778,35 @@ impl Types {
     }
 
     /// The type of field `field` of what `base` is (or points to), if it has one.
+    /// The list a value of type `receiver` becomes when method `method` is called on it with
+    /// `args`: an array (`let xs = [1, 2, 3];`) that something is added to or taken from is a
+    /// list of its values' type, as in Python and JavaScript (see `lists.sf`). The name of the
+    /// list's struct (`List<int>`), which the program may not have a copy of yet.
+    pub fn grows(&self, receiver: &Ty, method: &str, args: &[Expr]) -> Option<String> {
+        const GROWING: [&str; 12] = ["push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort"];
+        let Ty::Array(element, n) = receiver else { return None };
+        if !GROWING.contains(&method) {
+            return None;
+        }
+        // (`[]` says nothing of its values: what's added does)
+        let element = match (&**element, n, args.last()) {
+            (Ty::Unknown, 0, Some(value)) => self.of(value),
+            (element, _, _) => element.clone(),
+        };
+        (element != Ty::Unknown).then(|| format!("List<{}>", element.name()))
+    }
+
+    /// The type of the values of a list of type `ty` (see `lists.sf`), if it's one.
+    pub fn list_element(&self, ty: &Ty) -> Option<Ty> {
+        match ty {
+            Ty::Cell(inner) => match &**inner {
+                Ty::Struct(name) if name.starts_with("List<") => Some(Ty::from_declared(&self.defs.field_type(name, "items")?).pointee()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A method's name without `()`, where a field would be (`counter.add`): the method as a
     /// value that keeps the struct it was taken from: a function of what the method takes after
     /// `self`.
@@ -968,6 +1002,8 @@ impl Types {
                     Token::Star if (l == Ty::Str && r.is_integer()) || (r == Ty::Str && l.is_integer()) => Ty::Str,
                     // an array is a pointer to its first element here (C): `a + 1`, `a[i]`
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
+                    // a list's value number `i` (`xs[i]` is written `*(xs + i)`)
+                    Token::Plus if self.list_element(&l).is_some() => Ty::ptr_to(self.list_element(&l).unwrap_or(Ty::Unknown)),
                     // the distance between two pointers, in elements
                     Token::Minus if l.is_ptr() && r.is_ptr() => Ty::Int,
                     Token::Plus | Token::Minus if l.is_ptr() => l,
@@ -1180,6 +1216,15 @@ impl Types {
     /// types aren't written, takes them from what's wanted (`apply(|x| x + 1, 5)`), and what it
     /// gives too, if nothing in it says.
     fn expect(&mut self, value: &Expr, expected: &Ty) {
+        // (the values of an array that's wanted as a list: each as the list's values are)
+        if let Expr::ArrayLit { elems, .. } = value
+            && let Some(element) = self.list_element(expected)
+        {
+            for e in elems {
+                self.expect(e, &element);
+            }
+            return;
+        }
         let Ty::Fn(wanted, result) = expected else { return };
         match value {
             Expr::At { expr, .. } => self.expect(expr, expected),
@@ -1319,6 +1364,13 @@ impl Types {
                 self.expr(receiver);
                 for a in args {
                     self.expr(a);
+                }
+                // an array variable that grows is a list
+                if let Expr::Variable(v) = &**receiver
+                    && let Some(list) = self.grows(&self.var(v), method, args)
+                    && self.defs.strukt(&list).is_some()
+                {
+                    self.set(v, Ty::Cell(Box::new(Ty::Struct(list))));
                 }
                 // the method's parameters after `self` get the arguments' types
                 let receiver_ty = self.of(receiver);

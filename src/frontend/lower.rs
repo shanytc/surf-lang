@@ -117,6 +117,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         text_data: Vec::new(),
         function_values: Vec::new(),
         c_lambdas: Vec::new(),
+        list_wanted: None,
         closures: closures(&nodes),
         unset: HashSet::new(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
@@ -250,6 +251,8 @@ enum Seg {
     /// the values of an array (at this address), each shown in `hole` if it has decimals or a
     /// width: printed one at a time, in a loop
     Array { at: Expr, elem: Ty, len: usize, hole: Option<Hole> },
+    /// the values of a list (its address), of type `elem`: how many is known only while running
+    List { list: Expr, elem: Ty },
 }
 
 struct Lowering<'a> {
@@ -302,6 +305,9 @@ struct Lowering<'a> {
     function_values: Vec<String>,
     /// lambdas given to C functions: each gets a function that C can call (see `c_function`)
     c_lambdas: Vec<String>,
+    /// the list an array about to be lowered is wanted as (`List<int>`), where that's known: an
+    /// empty `[]` doesn't say what it holds
+    list_wanted: Option<String>,
     /// each function made of a lambda: the variables of the function around it that it uses
     closures: HashMap<String, Vec<String>>,
     /// string variables declared by the statement just before the one that gives them their first
@@ -499,6 +505,17 @@ fn closures(nodes: &[IRNode]) -> HashMap<String, Vec<String>> {
         }
     });
     found
+}
+
+/// The struct of a list of type `ty` (`List<int>`), if it's one (see `lists.sf`).
+fn list_name(ty: &Ty) -> Option<String> {
+    match ty {
+        Ty::Cell(inner) => match &**inner {
+            Ty::Struct(name) if name.starts_with("List<") => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The function called through function `name` as a value (see `function_object`).
@@ -1793,6 +1810,11 @@ impl Lowering<'_> {
                                 zeroes.push(IRNode::Assign { name: local.name.clone(), value });
                             }
                             _ if self.unset.contains(&local.name) => {}
+                            // a list declared without values (`std::vector<int> xs;`): an empty one
+                            _ if list_name(&ty).is_some_and(|list| self.defs.method(&list, "new").is_some()) => {
+                                let new = self.defs.method(&list_name(&ty).unwrap_or_default(), "new").map(|m| m.function.clone()).unwrap_or_default();
+                                zeroes.push(IRNode::Assign { name: local.name.clone(), value: call(&new, Vec::new()) });
+                            }
                             _ => zeroes.push(IRNode::Assign { name: local.name.clone(), value: cast(int(0), bytes()) }),
                         }
                         if let Some(scope) = self.drop_scopes.last_mut() {
@@ -1814,7 +1836,9 @@ impl Lowering<'_> {
                     out.push(IRNode::Assign { name: name.clone(), value });
                 } else if ty.counted() {
                     // the new string is made (held once for the variable), then the one it held is let go of
+                    self.list_wanted = list_name(&ty);
                     let value = self.string_owned(value);
+                    self.list_wanted = None;
                     if self.unset.remove(name) {
                         out.push(IRNode::Assign { name: name.clone(), value });
                     } else {
@@ -1859,7 +1883,9 @@ impl Lowering<'_> {
                 let ty = self.types.of(dst);
                 if ty.counted() {
                     // a string kept in memory (a field, an array's value, `*p`)
+                    self.list_wanted = list_name(&ty);
                     let value = self.string_owned(value);
+                    self.list_wanted = None;
                     let at = self.address(dst);
                     out.push(statement(call(STR_SET, vec![cast(at, pointer_to(bytes())), value])));
                 } else if ty.in_memory() {
@@ -1948,7 +1974,9 @@ impl Lowering<'_> {
                 None => {
                     let returns = self.returns.clone();
                     // (a string is the caller's from here: held once for it)
+                    self.list_wanted = list_name(&returns);
                     let value = if returns.counted() { self.string_owned(e) } else { self.value_into(e, &returns) };
+                    self.list_wanted = None;
                     let cleanup = self.clean_up_leaving(None);
                     if cleanup.is_empty() && self.after.is_empty() {
                         out.push(IRNode::Return(Some(value)));
@@ -2130,6 +2158,23 @@ impl Lowering<'_> {
         }
         match e {
             Expr::Variable(v) if ty.in_memory() => self.var_address(v),
+            // `xs[i]`, written `*(xs + i)`: where a list's value number `i` is (counted from
+            // the end if it's negative), or the program stops, saying where
+            Expr::Binary { left, op: Token::Plus, right } if self.types.list_element(&self.types.of(left)).is_some() => {
+                let element = self.types.list_element(&self.types.of(left)).unwrap_or(Ty::Unknown);
+                let size = if element.in_memory() { self.size(&element) } else { self.size_align(&element.declared()).0 };
+                let lowered = if element.in_memory() { self.area(&element) } else { self.capture_type(&element) };
+                let list = self.expr(left);
+                let (index, at) = match &**right {
+                    Expr::Bounds { index, at } => (self.expr(index), at.clone()),
+                    other => (self.expr(other), self.here.clone()),
+                };
+                cast(call("__sf_list_at", vec![list, index, int(size), Expr::Literal(Literal::String(at))]), pointer_to(lowered))
+            }
+            // `len(xs)` of a list: its method
+            Expr::Call { name, args } if name == "len" && !self.made_by_program("len") && args.len() == 1 && self.types.list_element(&self.types.of(&args[0])).is_some() => {
+                self.method(&args[0], "len", &[])
+            }
             // arrays: as a pointer to their first value (`a[i]`, its index checked; `a + 1`), and their length
             Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if matches!(self.types.of(left), Ty::Array(..)) => {
                 let Ty::Array(elem, len) = self.types.of(left) else { unreachable!() };
@@ -2327,6 +2372,8 @@ impl Lowering<'_> {
         }
         match e {
             Expr::At { expr, .. } => self.pointer_root(expr),
+            // (a list's value: found, and checked to be there, by the runtime)
+            Expr::Binary { left, op: Token::Plus, .. } if self.types.list_element(&self.types.of(left)).is_some() => None,
             // (a shared variable's place is made where the variable is declared)
             Expr::Cast { expr, .. } if matches!(self.types.of(expr), Ty::Cell(_)) => None,
             Expr::Variable(v) if self.types.var(v).is_ptr() && !self.pointer_params.contains(v) => Some(Some(v.clone())),
@@ -2569,6 +2616,10 @@ impl Lowering<'_> {
     /// Whether string `e` is a new one, held once for whoever takes it: a function's result, or
     /// what an operator or a conversion makes.
     fn new_string(&self, e: &Expr) -> bool {
+        // (an array where a list is wanted: a new list of its values)
+        if self.types.of(e).array().is_some() {
+            return true;
+        }
         match e {
             Expr::At { expr, .. } => self.new_string(expr),
             // (a function written in the program, as a value: data, never let go of)
@@ -2651,6 +2702,14 @@ impl Lowering<'_> {
 
     /// String `e`'s value: a new one's is held once (see `new_string`), any other is as its place holds it.
     fn string_value(&mut self, e: &Expr) -> Expr {
+        // an array where a list is wanted (`let xs: List<int> = [1, 2, 3];`): a new list of its
+        // values (see `lists.sf`)
+        if let Some((element, n)) = self.types.of(e).array() {
+            let list = self.list_wanted.take().unwrap_or_else(|| format!("List<{}>", element.name()));
+            let from = self.defs.method(&list, "from").map(|m| m.function.clone()).unwrap_or_else(|| panic!("no `{list}` for a list of an array's values"));
+            let values = self.expr(e);
+            return call(&from, vec![cast(values, bytes()), int(n as i64)]);
+        }
         match e {
             Expr::At { expr, .. } => self.string_value(expr),
             // a shared variable's place: new, zeroed, held once (see `cells`)
@@ -3262,6 +3321,13 @@ impl Lowering<'_> {
     /// `e` going where a value of type `expected` is needed: a struct literal in braces alone
     /// takes that type, and a struct (or a pointer to one) becomes a view of a trait.
     fn value_into(&mut self, e: &Expr, expected: &Ty) -> Expr {
+        // an array where a list is wanted: a new list of its values, to look at
+        if expected.counted() && self.types.of(e).array().is_some() {
+            self.list_wanted = list_name(expected);
+            let value = self.string(e);
+            self.list_wanted = None;
+            return value;
+        }
         // a value with a destructor going into a place that holds it (not a view) is moved there:
         // a variable no longer holds it, and a new one isn't a temporary
         let found = self.types.of(e);
@@ -3435,7 +3501,12 @@ impl Lowering<'_> {
                         self.stamped(call(COPY, vec![copy, value, int(size)]), p)
                     }
                 }
-                Some(p) if p.counted() && self.types.of(a).counted() => self.string_argument(a),
+                Some(p) if p.counted() && (self.types.of(a).counted() || self.types.of(a).array().is_some()) => {
+                    self.list_wanted = list_name(p);
+                    let value = self.string_argument(a);
+                    self.list_wanted = None;
+                    value
+                }
                 Some(p) => self.value_into(a, p),
                 None => self.expr(a),
             })
@@ -3444,6 +3515,28 @@ impl Lowering<'_> {
 
     /// A call of `name`; a Surf function returning a struct gets where to put it.
     fn call(&mut self, name: &str, args: &[Expr]) -> Expr {
+        // `__sf_same(&a, &b)` (in `lists.sf`): whether two values of any type are equal
+        if name == "__sf_same"
+            && let [a, b] = args
+        {
+            let held = self.types.of(a).pointee();
+            let (a, b) = (self.expr(a), self.expr(b));
+            let differ = self.differ(cast(a, bytes()), cast(b, bytes()), &held);
+            return bin(differ, Token::EqualEqual, int(0));
+        }
+        // `__sf_forget(&place)` (in `lists.sf`): what's at a place of any type is let go of
+        if name == "__sf_forget"
+            && let [place] = args
+        {
+            let held = self.types.of(place).pointee();
+            let at = self.expr(place);
+            return if self.types.needs_drop(&held) {
+                let drop = self.drop_function(&held);
+                call(&drop, vec![cast(at, bytes())])
+            } else {
+                int(0)
+            };
+        }
         let params = self.types.param_types(name);
         let mut lowered = match &params {
             Some(p) => self.args(p, args),
@@ -3624,6 +3717,13 @@ impl Lowering<'_> {
             };
             order.push((i, value));
             next = i + 1;
+        }
+        // (a list left out is an empty list, not no list)
+        let empty = Expr::ArrayLit { elems: Vec::new(), len: 0, repeat: false, elem: None, at: 0 };
+        for (i, field) in def.fields.iter().enumerate() {
+            if list_name(&Ty::from_declared(&field.ty)).is_some() && !order.iter().any(|(given, _)| *given == i) {
+                order.push((i, &empty));
+            }
         }
         let indices: Vec<usize> = order.iter().map(|(i, _)| *i).collect();
         let function = self.literal_function(strukt, &indices);
@@ -4273,7 +4373,9 @@ impl Lowering<'_> {
         let types: Vec<Ty> = values.iter().map(|v| self.types.of(v)).collect();
         let pieces = template.as_deref().map(format::parse).unwrap_or_default();
         let debug = pieces.iter().any(|p| matches!(p, Piece::Hole(h) if h.conversion == Some('?')));
-        if !types.iter().any(Ty::is_record) && !debug {
+        // (a struct, an array or a list is shown piece by piece)
+        let whole = |ty: &Ty| ty.is_record() || self.types.list_element(ty).is_some();
+        if !types.iter().any(whole) && !debug {
             // (a bool is shown as `true` or `false`, but by C's `%d` as 1 or 0)
             let mut holes = pieces.iter().filter_map(|p| match p {
                 Piece::Hole(hole) => Some(hole),
@@ -4369,6 +4471,10 @@ impl Lowering<'_> {
             segs.push(Seg::Hole(if decimals { hole_text(plain.unwrap()) } else { "{}".to_string() }, shown));
             return;
         }
+        if let Some(elem) = self.types.list_element(ty) {
+            segs.push(Seg::List { list: value, elem });
+            return;
+        }
         match ty {
             Ty::Struct(s) => self.show_struct(s, value, segs),
             Ty::View(t) => segs.push(Seg::View(value, t.clone())),
@@ -4430,6 +4536,10 @@ impl Lowering<'_> {
             let inner = self.value_at(at, &base);
             return self.show_scalar(inner, &Ty::from_declared(&base), hole, segs);
         }
+        if let Some(elem) = self.types.list_element(ty) {
+            segs.push(Seg::List { list: deref(cast(at, pointer_to(bytes()))), elem });
+            return;
+        }
         match ty {
             Ty::Struct(s) => self.show_struct(s, at, segs),
             Ty::View(t) => segs.push(Seg::View(at, t.clone())),
@@ -4469,7 +4579,33 @@ impl Lowering<'_> {
     /// The statements printing `segs` (ending the line if `newline`): for a view among them, a
     /// `print` for each struct it may see; for an array, its values printed in a loop.
     fn expand(&mut self, segs: Vec<Seg>, newline: bool) -> Vec<IRNode> {
-        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..))) {
+        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. })) {
+            // a list: `[`, each of its values (`, ` between them), `]`, as an array's are shown
+            if let Seg::List { list, elem } = segs[i].clone() {
+                let mut before = segs[..i].to_vec();
+                before.push(Seg::Text("[".to_string()));
+                let mut nodes = self.expand(before, false);
+                // (the list is looked at once; it starts with where its values are, then how many)
+                let kept = self.temp(bytes());
+                nodes.push(IRNode::Assign { name: kept.clone(), value: list });
+                let items = deref(cast(Expr::Variable(kept.clone()), pointer_to(bytes())));
+                let count = deref(cast(bin(Expr::Variable(kept), Token::Plus, int(self.pointer)), pointer_to(Type::Int)));
+                let k = self.temp(Type::Int);
+                let at_k = Expr::Variable(k.clone());
+                nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
+                let lowered = if elem.in_memory() { self.area(&elem) } else { self.capture_type(&elem) };
+                let item = bin(cast(items, pointer_to(lowered)), Token::Plus, at_k.clone());
+                let mut shown = Vec::new();
+                self.show_at(item, &elem, None, &mut shown);
+                let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
+                let mut body = vec![IRNode::If { cond: bin(at_k.clone(), Token::Greater, int(0)), then_branch: separator, else_branch: None }];
+                body.extend(self.expand(shown, false));
+                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
+                let mut after = vec![Seg::Text("]".to_string())];
+                after.extend(segs[i + 1..].iter().cloned());
+                nodes.extend(self.expand(after, newline));
+                return nodes;
+            }
             // an enum's value: a `print` for each variant it may be, as Rust's `{:?}` shows it
             // (`Circle(2.5)`, `Rect { w: 3, h: 4 }`, `Empty`)
             if let Seg::Enum(at, name) = segs[i].clone() {
@@ -4553,7 +4689,7 @@ impl Lowering<'_> {
                     template.push_str(&hole);
                     values.push(PrintArg::Expr(value));
                 }
-                Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) => unreachable!(),
+                Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } => unreachable!(),
             }
         }
         if values.is_empty() {

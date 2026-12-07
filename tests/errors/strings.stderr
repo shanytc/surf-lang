@@ -79,15 +79,6 @@ error: no method `uper` on a string
    |
    = help: a method with a similar name exists: `upper`
 
-error: no method `split` on a string
-  --> strings.sf:24:15
-   |
-24 |     let f = s.split(",");
-   |               ^^^^^ unknown method
-   |
-   = note: splitting and joining strings give and take lists, which Surf doesn't have yet
-   = help: `s.find(sep)` and `s[a:b]` take a string apart by hand
-
 error: `.find()` takes 1 value but 0 were given
   --> strings.sf:25:15
    |
@@ -191,4 +182,4 @@ error: a value in a string needs its closing `}`
    |
    = help: for a brace itself, write it twice: `{{`
 
-error: could not compile `strings.sf` due to 23 previous errors
+error: could not compile `strings.sf` due to 22 previous errors

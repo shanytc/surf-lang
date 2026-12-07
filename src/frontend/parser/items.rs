@@ -1748,6 +1748,7 @@ impl Parser {
         }
         self.moving(&base, base_span, Into::Receiver { receiver: base.clone(), method: name.clone() });
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
+        self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
         let method = Expr::Method { receiver: Box::new(base), method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
         // a string's method that stops the program if it fails (`s.parse()`) keeps where it's written
         Ok(if super::super::strings::string_method(&name).is_some_and(|m| m.at) && !self.method_names.contains(&name) {
@@ -1802,9 +1803,10 @@ impl Parser {
         let open = self.cur_span;
         self.advance(); // `[`
         if self.cur_token == Token::RBracket {
-            return Err(Diagnostic::error("an array holds at least one value")
-                .label(Span::new(start, self.cur_span.end), "an empty array")
-                .help("arrays have a fixed size: write its values, or `[0; 10]` for ten zeros"));
+            // no values: an empty list, where a list is wanted (an array holds at least one:
+            // see `typecheck`)
+            self.advance();
+            return Ok(Expr::ArrayLit { elems: Vec::new(), len: 0, repeat: false, elem: None, at: start });
         }
         let mut elems = Vec::new();
         let at = self.cur_span.start;

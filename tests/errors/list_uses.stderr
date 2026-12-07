@@ -1,0 +1,94 @@
+error: mismatched types
+  --> list_uses.sf:16:13
+   |
+16 |     xs.push("four");
+   |             ^^^^^^ expected `int`, found `string`
+   |
+  ::: lists.sf:41:31
+   |
+41 |     fn push(&mut self, value: T) {
+   |                               - the method's parameter is `int`
+   |
+   = help: for the whole number it spells, write `int("four")`
+
+error: can't tell what this empty list holds
+  --> list_uses.sf:17:19
+   |
+17 |     let nothing = [];
+   |         -------   ^^ no values, and nothing says their type
+   |         |
+   |         `nothing` holds a `[_; 0]`
+   |
+   = help: say what it's a list of: `let xs: List<int> = [];` (an array has a fixed size, of at least one value: `[0; 10]`)
+
+error: mismatched types
+  --> list_uses.sf:18:31
+   |
+18 |     let words: List<string> = [1, 2];
+   |                ----           ^^^^^^ expected `List<string>`, found `[int; 2]`
+   |                |
+   |                `words` is declared as `List<string>` here
+
+error: mismatched types
+  --> list_uses.sf:19:17
+   |
+ 6 | fn total(xs: List<int>) -> int {
+   |              ---- `xs` is declared as `List<int>` here
+...
+19 |     print(total(words));
+   |                 ^^^^^ expected `List<int>`, found `List<string>`
+
+error: no method `shuffle` on `List<int>`
+  --> list_uses.sf:20:8
+   |
+20 |     xs.shuffle();
+   |        ^^^^^^^ unknown method
+   |
+   = help: write it in `impl List<int> { ... }`
+
+error: a list can't be shown in a string yet
+  --> list_uses.sf:21:19
+   |
+21 |     let text = f"{xs}";
+   |                   ^^ this is `List<int>`
+   |
+   = help: `print` shows one whole; in a string, show its values one by one
+
+error: mismatched types
+   --> list_uses.sf:22:26
+    |
+ 22 |     let kept = xs.filter(|x| x + 1);
+    |                          ^^^^^^^^^ expected `fn(int) -> bool`, found `fn(int) -> int`
+    |
+   ::: lists.sf:299:38
+    |
+299 | fn list_filter<T>(xs: List<T>, keep: fn(T) -> bool) -> List<T> {
+    |                                      ------------- the method's parameter is `fn(int) -> bool`
+
+error: mismatched types
+  --> list_uses.sf:25:18
+   |
+25 |     let n: int = xs;
+   |            ---   ^^ expected `int`, found `List<int>`
+   |            |
+   |            `n` is declared as `int` here
+
+error: `<` doesn't work on structs
+   --> lists.sf:222:31
+    |
+222 |             while j > from && xs.items[j] < xs.items[j - 1] {
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ on a struct
+    |
+    = note: structs can be compared with `==` and `!=`, which compare each field
+    = note: this is in `list_sort_part<Point>`: `list_sort_part` written out for the types it's used with
+
+error: `<` doesn't work on structs
+   --> lists.sf:238:48
+    |
+238 |         let left = b >= to || (a < middle && !(xs.items[b] < xs.items[a]));
+    |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^ on a struct
+    |
+    = note: structs can be compared with `==` and `!=`, which compare each field
+    = note: this is in `list_sort_part<Point>`: `list_sort_part` written out for the types it's used with
+
+error: could not compile `list_uses.sf` due to 10 previous errors

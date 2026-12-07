@@ -25,6 +25,9 @@ use crate::diagnostics::{Diagnostic, Sources, Span};
 
 type Tok = (Token, Span);
 
+/// Lists, written in Surf (added to a program that uses them).
+const LISTS: &str = include_str!("lists.sf");
+
 /// What the preprocessor is told besides the program: names defined on the command line (`-D`),
 /// the target, and where files are looked for when the program isn't read from a file.
 #[derive(Debug, Clone)]
@@ -76,7 +79,7 @@ impl TokenStream {
     /// made with (see `Generics::probe`), if there are such calls.
     pub(crate) fn probe(&self) -> Option<TokenStream> {
         let generics = self.generics.as_ref()?;
-        if !generics.open_calls(&self.tokens) {
+        if !generics.open_calls(&self.tokens) && !generics.may_grow(&self.tokens) {
             return None;
         }
         Some(TokenStream { tokens: generics.probe(&self.tokens), next: 0, errors: Vec::new(), ..self.clone() })
@@ -84,9 +87,9 @@ impl TokenStream {
 
     /// The calls in `found` made calls of the copies for their types (see `Generics::resolve`),
     /// to be read again from the start. Whether anything changed.
-    pub(crate) fn resolve(&mut self, found: &[(String, usize, Vec<String>)]) -> bool {
+    pub(crate) fn resolve(&mut self, found: &[(String, usize, String, Vec<String>)], copies: &[String]) -> bool {
         let Some(generics) = self.generics.as_mut() else { return false };
-        let changed = generics.resolve(&mut self.tokens, found);
+        let changed = generics.resolve(&mut self.tokens, found, copies);
         if changed {
             self.next = 0;
         }
@@ -161,6 +164,16 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     drop_c_static(&mut p.out);
     // the end of the file is after its last token (or at its start)
     let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
+    // a program that uses lists gets the file they're written in (see `lists.sf`)
+    // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)
+    let own = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "List"));
+    if !own {
+        let (tokens, any) = super::generics::list_spellings(std::mem::take(&mut p.out));
+        p.out = tokens;
+        if any {
+            p.file("lists.sf", LISTS, &dir, None);
+        }
+    }
     p.out.push((Token::EOF, Span::at(eof)));
     // (generics are written out here, a copy for each use: see `generics`)
     let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text);

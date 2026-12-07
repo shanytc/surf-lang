@@ -1,0 +1,27 @@
+// lists: a value of the wrong type added; an empty `[]` that nothing says the type of; a list
+// where another kind is wanted; a method lists don't have; a list shown in a string; what a
+// function given to `map` or `filter` must take and give; a list of structs sorted
+struct Point { x: int, y: int }
+
+fn total(xs: List<int>) -> int {
+    let sum = 0;
+    for x in xs {
+        sum += x;
+    }
+    return sum;
+}
+
+fn main() {
+    let xs: List<int> = [1, 2, 3];
+    xs.push("four");
+    let nothing = [];
+    let words: List<string> = [1, 2];
+    print(total(words));
+    xs.shuffle();
+    let text = f"{xs}";
+    let kept = xs.filter(|x| x + 1);
+    let ps: List<Point> = [Point { x: 1, y: 2 }];
+    ps.sort();
+    let n: int = xs;
+    print(xs[0], " ", total(xs), " ", kept, " ", text, " ", n);
+}
