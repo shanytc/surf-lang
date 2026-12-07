@@ -26,6 +26,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::format::{self, Hole, Piece};
+use super::strings::{self, Gives, Takes, TextMethod};
 use super::structs::{self, Defs, CONSTRUCTOR, DESTRUCTOR};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
@@ -59,6 +60,20 @@ const STAMP: &str = "__sf_stamp";
 const CLASS_VIEW: &str = "__sf_class_view";
 /// The bytes a class value's number (which class it is) takes, at its start
 const CLASS_HEADER: i64 = 4;
+/// The runtime's functions for strings (see `strings.sf`): one more place holds a string, one
+/// fewer, the same for one kept in memory, a new value put in a place, a string made along the
+/// way kept in one of the function's hidden places, and those let go of when the function ends.
+const STR_RETAIN: &str = strings::RETAIN;
+const STR_RELEASE: &str = "__sf_str_release";
+const STR_KEEP: &str = "__sf_str_keep";
+const STR_DROP: &str = "__sf_str_drop";
+const STR_SET: &str = "__sf_str_set";
+const STR_HOLD: &str = "__sf_str_hold";
+const STR_RELEASE_ALL: &str = "__sf_str_release_all";
+/// A string's bytes for C to read (the empty string's are a 0, though it may have no address)
+const STR_TEXT: &str = "__sf_str_text";
+/// The bytes before a string's own: who holds it, its sizes (see `strings.sf`)
+const STR_HEADER: usize = 24;
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
@@ -85,6 +100,13 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         after: Vec::new(),
         consuming: false,
         last_temp: None,
+        holds: 0,
+        hold_count: 0,
+        texts: HashMap::new(),
+        text_data: Vec::new(),
+        unset: HashSet::new(),
+        globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
+        borrowing: false,
     };
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
@@ -116,7 +138,15 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                     .iter()
                     .map(|local| {
                         let ty = types.var(&local.name);
-                        let ty = if ty.in_memory() { l.area(&ty) } else if mentions_record(&ty) { l.lower_type(&ty.declared()) } else { local.ty.clone() };
+                        let ty = if ty.in_memory() {
+                            l.area(&ty)
+                        } else if mentions_record(&ty) {
+                            l.lower_type(&ty.declared())
+                        } else if ty == Ty::Str {
+                            bytes()
+                        } else {
+                            local.ty.clone()
+                        };
                         // (a constant's type is written out: nothing in the code says it any more)
                         let data = constants.get(&local.name).cloned();
                         let ty = if data.is_some() && ty == Type::Infer { types.var(&local.name).declared() } else { ty };
@@ -129,6 +159,8 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         }
     }
     out.append(&mut l.generated);
+    // text written in the code that's used as a string: data, with a string's header before it
+    out.extend(std::mem::take(&mut l.text_data).into_iter().map(|local| IRNode::VarDecl(vec![local])));
     stored_types(&mut out);
     let functions = out
         .iter()
@@ -201,6 +233,22 @@ struct Lowering<'a> {
     consuming: bool,
     /// the address of the last temporary struct or array made (see `expr`)
     last_temp: Option<Expr>,
+    /// how many hidden places for strings made along the way the function has used so far (see
+    /// `held`), and how many it uses in all: known once it's been lowered, so it's lowered again
+    /// with that (each way out of it lets go of them all)
+    holds: usize,
+    hold_count: usize,
+    /// text written in the code that's used as a string: the global holding each (see `string_literal`)
+    texts: HashMap<String, String>,
+    text_data: Vec<Local>,
+    /// string variables declared by the statement just before the one that gives them their first
+    /// value (`let s = ...`): nothing to let go of there
+    unset: HashSet<String>,
+    /// the program's global variables
+    globals: HashSet<String>,
+    /// set while a `for` loop's variable is given each value: a look at it, not a copy that holds
+    /// its strings once more
+    borrowing: bool,
 }
 
 /// A scope's variables to clean up, newest last.
@@ -220,6 +268,8 @@ fn bool_text(value: Expr) -> Expr {
 /// (the same 32 bits), and a 64-bit number 8 bytes in memory.
 fn stored(ty: &Type) -> Type {
     match ty {
+        // (a string is the address of its bytes)
+        Type::String => Type::Pointer(Box::new(Type::U8)),
         Type::Bool => Type::U8,
         Type::U32 => Type::Int,
         Type::I64 | Type::U64 => Type::Array(Box::new(Type::U8), 8),
@@ -357,6 +407,35 @@ fn statement(e: Expr) -> IRNode {
 /// The IR name of parameter `param` of function `func`.
 fn param_var(func: &str, param: &str) -> String {
     format!("{func}_{param}{VAR_NAME_EXTENSION}")
+}
+
+/// The text of a string written in the code, if `e` is one.
+fn written_text(e: &Expr) -> Option<&String> {
+    match e {
+        Expr::Literal(Literal::String(text)) => Some(text),
+        Expr::At { expr, .. } => written_text(expr),
+        _ => None,
+    }
+}
+
+/// Whether `stmts` give variable `var` a new value, or take its address (through which it might be).
+fn assigns(stmts: &[IRNode], var: &str) -> bool {
+    fn takes_address(e: &Expr, var: &str) -> bool {
+        matches!(e, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == var))
+            || super::optimize::children(e).into_iter().any(|c| takes_address(c, var))
+    }
+    stmts.iter().any(|s| match s {
+        IRNode::Assign { name, value } => name == var || takes_address(value, var),
+        IRNode::Eval(e) | IRNode::Return(Some(e)) => takes_address(e, var),
+        IRNode::Store { dst, value } => takes_address(dst, var) || takes_address(value, var),
+        IRNode::Call { args, .. } => args.iter().any(|a| takes_address(a, var)),
+        IRNode::Print { args, .. } => args.iter().any(|a| matches!(a, PrintArg::Expr(e) if takes_address(e, var))),
+        IRNode::If { cond, then_branch, else_branch } => {
+            takes_address(cond, var) || assigns(then_branch, var) || else_branch.as_ref().is_some_and(|b| assigns(b, var))
+        }
+        IRNode::Loop { cond, body, step } => cond.as_ref().is_some_and(|c| takes_address(c, var)) || assigns(body, var) || assigns(step, var),
+        _ => false,
+    })
 }
 
 /// Whether a value of type `t` is or points to a struct or view.
@@ -569,7 +648,11 @@ impl Lowering<'_> {
     /// `e` as a condition: something that's zero or not.
     fn condition(&mut self, e: &Expr) -> Expr {
         let ty = self.types.of(e);
-        if ty.is_wide() {
+        if ty == Ty::Str {
+            // a string: whether it has any text
+            let text = self.string(e);
+            call("__sf_str_size", vec![text])
+        } else if ty.is_wide() {
             let value = self.expr(e);
             self.wide("truth", &ty, vec![value])
         } else {
@@ -878,6 +961,9 @@ impl Lowering<'_> {
             let value = self.expr(a);
             let place = self.wide_temp();
             out.push(whole(call("__sf_wide_from_u32", vec![place, value])));
+        } else if ty == Ty::Str {
+            // a string goes to C as its bytes
+            out.push(self.c_text(a));
         } else {
             out.push(self.expr(a));
         }
@@ -908,6 +994,9 @@ impl Lowering<'_> {
         let value = self.expr(e);
         if ty == Ty::Bool {
             return value;
+        }
+        if ty == Ty::Str {
+            return bin(call("__sf_str_size", vec![value]), Token::BangEqual, int(0));
         }
         if ty.is_wide() {
             return self.wide("truth", &ty, vec![value]);
@@ -994,8 +1083,38 @@ impl Lowering<'_> {
 
     // ---------------------------------------------------------------- functions and statements
 
+    /// Function `name` lowered. One that makes strings along the way (`f(a + b)`) keeps them in
+    /// hidden places, let go of wherever it returns: how many is known once it's been lowered, so
+    /// it's then lowered again knowing it.
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
+        self.hold_count = 0;
+        let lowered = self.function_once(name, params, return_type, body);
+        if self.holds == 0 {
+            return lowered;
+        }
+        self.hold_count = self.holds;
+        let lowered = self.function_once(name, params, return_type, body);
+        self.hold_count = 0;
+        lowered
+    }
+
+    /// The hidden variable holding the strings made along the way in the function being lowered.
+    fn holds_var(&self) -> String {
+        format!("{}_.held{VAR_NAME_EXTENSION}", self.func)
+    }
+
+    /// The function's hidden places for strings let go of what they hold (where it returns).
+    fn release_held(&self) -> Option<IRNode> {
+        (self.hold_count > 0).then(|| {
+            let places = cast(address_of(Expr::Variable(self.holds_var())), pointer_to(bytes()));
+            statement(call(STR_RELEASE_ALL, vec![places, int(self.hold_count as i64)]))
+        })
+    }
+
+    fn function_once(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
         self.func = name.to_string();
+        self.holds = 0;
+        self.unset.clear();
         self.temps.clear();
         self.pointer_params.clear();
         self.sret = None;
@@ -1019,10 +1138,14 @@ impl Lowering<'_> {
         for (param, _) in params {
             let var = param_var(name, param);
             let ty = self.types.var(&var);
-            if param != "self" && self.types.needs_drop(&ty) {
+            if param != "self" && ty.in_memory() && self.types.needs_drop(&ty) {
                 let flag = self.temp(Type::Int);
                 self.flags.insert(var.clone(), flag.clone());
                 set_flags.push(IRNode::Assign { name: flag, value: int(1) });
+                owned.push((var, ty));
+            } else if ty == Ty::Str && assigns(body, &var) {
+                // a string is the caller's to hold; a parameter that's given new values holds its own
+                set_flags.push(statement(call(STR_RETAIN, vec![Expr::Variable(var.clone())])));
                 owned.push((var, ty));
             }
         }
@@ -1041,7 +1164,15 @@ impl Lowering<'_> {
         let mut out = set_flags;
         out.extend(self.statements(body));
         out.extend(self.clean_up_scope());
+        out.extend(self.release_held());
         self.drop_scopes.clear();
+        if self.holds > 0 {
+            // the hidden places for strings made along the way: empty to start with
+            let held = self.holds_var();
+            self.temps.push(Local { name: held.clone(), ty: Type::Array(Box::new(bytes()), self.holds), init: None, data: None });
+            let all = cast(address_of(Expr::Variable(held)), bytes());
+            out.insert(0, statement(call(ZERO, vec![all, int(self.holds as i64 * self.pointer)])));
+        }
         if !self.temps.is_empty() {
             out.insert(0, IRNode::VarDecl(std::mem::take(&mut self.temps)));
         }
@@ -1068,6 +1199,10 @@ impl Lowering<'_> {
     fn clean_up(&mut self, owned: &[(String, Ty)]) -> Vec<IRNode> {
         let mut out = Vec::new();
         for (var, ty) in owned.iter().rev() {
+            if *ty == Ty::Str {
+                out.push(statement(call(STR_RELEASE, vec![Expr::Variable(var.clone())])));
+                continue;
+            }
             let function = self.drop_function(ty);
             let at = cast(self.var_address(var), bytes());
             let flag = Expr::Variable(self.flags[var].clone());
@@ -1094,7 +1229,11 @@ impl Lowering<'_> {
             }
         }
         let owned: Vec<(String, Ty)> = self.drop_scopes[first..].iter().flat_map(|s| s.owned.iter().cloned()).collect();
-        self.clean_up(&owned)
+        let mut out = self.clean_up(&owned);
+        if loops.is_none() {
+            out.extend(self.release_held());
+        }
+        out
     }
 
     /// `copy` (the address of a value of type `t`, just copied) with the number of its class
@@ -1128,7 +1267,14 @@ impl Lowering<'_> {
 
     fn statements(&mut self, stmts: &[IRNode]) -> Vec<IRNode> {
         let mut out = Vec::new();
-        for s in stmts {
+        for (i, s) in stmts.iter().enumerate() {
+            // `let s = ...`: a string variable declared, then given its first value
+            if let (IRNode::VarDecl(locals), Some(IRNode::Assign { name, .. })) = (s, stmts.get(i + 1))
+                && locals.iter().any(|l| l.name == *name && l.init.is_none())
+                && self.types.var(name) == Ty::Str
+            {
+                self.unset.insert(name.clone());
+            }
             self.stmt(s, &mut out);
         }
         out
@@ -1188,6 +1334,21 @@ impl Lowering<'_> {
                         }
                     } else if mentions_record(&ty) {
                         lowered.push(Local { ty: self.lower_type(&ty.declared()), ..local.clone() });
+                    } else if ty == Ty::Str {
+                        // a string: no string yet (or the text written for it), and let go of
+                        // where its scope ends
+                        lowered.push(Local { name: local.name.clone(), ty: bytes(), init: None, data: None });
+                        match &local.init {
+                            Some(Literal::String(text)) => {
+                                let value = self.string_literal(text);
+                                zeroes.push(IRNode::Assign { name: local.name.clone(), value });
+                            }
+                            _ if self.unset.contains(&local.name) => {}
+                            _ => zeroes.push(IRNode::Assign { name: local.name.clone(), value: cast(int(0), bytes()) }),
+                        }
+                        if let Some(scope) = self.drop_scopes.last_mut() {
+                            scope.owned.push((local.name.clone(), Ty::Str));
+                        }
                     } else {
                         lowered.push(local.clone());
                     }
@@ -1197,8 +1358,21 @@ impl Lowering<'_> {
             }
             IRNode::Assign { name, value } => {
                 let ty = self.types.var(name);
-                if ty.in_memory() {
+                if ty == Ty::Str {
+                    // the new string is made (held once for the variable), then the one it held is let go of
+                    let value = self.string_owned(value);
+                    if self.unset.remove(name) {
+                        out.push(IRNode::Assign { name: name.clone(), value });
+                    } else {
+                        let made = self.temp(bytes());
+                        out.push(IRNode::Assign { name: made.clone(), value });
+                        out.push(statement(call(STR_RELEASE, vec![Expr::Variable(name.clone())])));
+                        out.push(IRNode::Assign { name: name.clone(), value: Expr::Variable(made) });
+                    }
+                } else if ty.in_memory() {
+                    self.borrowing = self.defs.borrowed.contains(name);
                     let value = self.value_into(value, &ty);
+                    self.borrowing = false;
                     let size = self.size(&ty);
                     // the new value is made, the one it held is cleaned up, then it holds the new one (as in Rust)
                     let flag = self.flags.get(name).cloned();
@@ -1222,7 +1396,12 @@ impl Lowering<'_> {
             }
             IRNode::Store { dst, value } => {
                 let ty = self.types.of(dst);
-                if ty.in_memory() {
+                if ty == Ty::Str {
+                    // a string kept in memory (a field, an array's value, `*p`)
+                    let value = self.string_owned(value);
+                    let at = self.address(dst);
+                    out.push(statement(call(STR_SET, vec![cast(at, pointer_to(bytes())), value])));
+                } else if ty.in_memory() {
                     let value = self.value_into(value, &ty);
                     let place = self.address(dst);
                     let size = self.size(&ty);
@@ -1279,6 +1458,8 @@ impl Lowering<'_> {
             }
             IRNode::Call { name, args } => {
                 let e = self.call(name, args);
+                // (a string it gives that nobody takes is let go of when the function ends)
+                let e = if self.made_by_program(name) && self.types.returns(name) == Ty::Str { self.held(e) } else { e };
                 out.push(statement(e));
             }
             IRNode::Eval(e) => {
@@ -1305,7 +1486,8 @@ impl Lowering<'_> {
                 }
                 None => {
                     let returns = self.returns.clone();
-                    let value = self.value_into(e, &returns);
+                    // (a string is the caller's from here: held once for it)
+                    let value = if returns == Ty::Str { self.string_owned(e) } else { self.value_into(e, &returns) };
                     let cleanup = self.clean_up_leaving(None);
                     if cleanup.is_empty() && self.after.is_empty() {
                         out.push(IRNode::Return(Some(value)));
@@ -1396,6 +1578,19 @@ impl Lowering<'_> {
 
     fn lower_expr(&mut self, e: &Expr) -> Expr {
         let ty = self.types.of(e);
+        // a string: its value to look at (a new one is kept until the function ends)
+        if ty == Ty::Str {
+            return self.string(e);
+        }
+        if let Some(lowered) = self.text_expr(e) {
+            return lowered;
+        }
+        self.plain_expr(e, &ty)
+    }
+
+    /// `e` (of type `ty`) lowered, strings aside (see `string_value` and `text_expr`).
+    fn plain_expr(&mut self, e: &Expr, ty: &Ty) -> Expr {
+        let ty = ty.clone();
         if let Some(lowered) = self.newtype_expr(e, &ty) {
             return lowered;
         }
@@ -1476,7 +1671,11 @@ impl Lowering<'_> {
                 let ty = self.lower_type(ty);
                 cast(self.expr(expr), ty)
             }
-            Expr::At { expr, at } => Expr::At { expr: Box::new(self.expr(expr)), at: at.clone() },
+            // (where something's written matters to what can fail there: a division, a power)
+            Expr::At { expr, at } => match self.expr(expr) {
+                lowered @ Expr::Binary { .. } => Expr::At { expr: Box::new(lowered), at: at.clone() },
+                lowered => lowered,
+            },
             Expr::Ternary { cond, then, otherwise } => Expr::Ternary {
                 cond: Box::new(self.condition(cond)),
                 then: Box::new(self.expr(then)),
@@ -1489,18 +1688,389 @@ impl Lowering<'_> {
         }
     }
 
+    // ---------------------------------------------------------------- strings
+    //
+    // A string is the address of its bytes, with who holds it counted before them (`strings.sf`).
+    // A variable, a field or an array's value holds its string once: `string_owned` is a value
+    // for such a place (a new string as it is, anything else held once more), and what the place
+    // held is let go of. Anything that only looks at a string (an operator, a function's
+    // argument, `print`) takes it as `string` gives it: a new string made there (`f(a + b)`) is
+    // kept in one of the function's hidden places until the next one made there, or until the
+    // function returns. A function's result is held once for its caller; a parameter is the
+    // caller's to hold.
+
+    /// Whether string `e` is a new one, held once for whoever takes it: a function's result, or
+    /// what an operator or a conversion makes.
+    fn new_string(&self, e: &Expr) -> bool {
+        match e {
+            Expr::At { expr, .. } => self.new_string(expr),
+            Expr::Call { .. } | Expr::Method { .. } | Expr::Binary { .. } | Expr::Ternary { .. } | Expr::Bind { .. } => true,
+            // `str(x)` makes one, unless `x` is a string already
+            Expr::Cast { expr, .. } => self.types.of(expr) != Ty::Str || self.new_string(expr),
+            _ => false,
+        }
+    }
+
+    /// String `e` for a place that holds it: held once for that.
+    fn string_owned(&mut self, e: &Expr) -> Expr {
+        let value = self.string_value(e);
+        // (text written in the code is never let go of: nothing to count)
+        if self.new_string(e) || written_text(e).is_some() { value } else { call(STR_RETAIN, vec![value]) }
+    }
+
+    /// String `e` to look at.
+    fn string(&mut self, e: &Expr) -> Expr {
+        let value = self.string_value(e);
+        if self.new_string(e) { self.held(value) } else { value }
+    }
+
+    /// `value`, a new string, kept in the function's next hidden place: let go of when another is
+    /// kept there, or when the function returns.
+    fn held(&mut self, value: Expr) -> Expr {
+        let place = bin(cast(address_of(Expr::Variable(self.holds_var())), pointer_to(bytes())), Token::Plus, int(self.holds as i64));
+        self.holds += 1;
+        call(STR_HOLD, vec![place, value])
+    }
+
+    /// String `e` as an argument of one of the program's functions. One read from a place the
+    /// function could change while it has it (a global, a field, an array) is held for the call.
+    fn string_argument(&mut self, e: &Expr) -> Expr {
+        let steady = match e {
+            Expr::Variable(v) => !self.globals.contains(v),
+            _ => self.new_string(e) || written_text(e).is_some(),
+        };
+        if steady {
+            return self.string(e);
+        }
+        let value = self.string_value(e);
+        self.held(call(STR_RETAIN, vec![value]))
+    }
+
+    /// String `e` as C reads one: the address of its bytes, with a 0 after them.
+    fn c_text(&mut self, e: &Expr) -> Expr {
+        match written_text(e) {
+            Some(text) => Expr::Literal(Literal::String(text.clone())),
+            None => call(STR_TEXT, vec![self.string(e)]),
+        }
+    }
+
+    /// Text written in the code, as a string: data that starts with a string's header (held by
+    /// no one, so it's never freed; then its bytes and characters), and the address of the text
+    /// after it.
+    fn string_literal(&mut self, text: &str) -> Expr {
+        let name = match self.texts.get(text) {
+            Some(name) => name.clone(),
+            None => {
+                let name = format!("__sf_text{}", self.texts.len());
+                let text_bytes = crate::backend::common::string_bytes(text);
+                let chars = text_bytes.iter().filter(|b| **b & 0xC0 != 0x80).count();
+                let mut data = Vec::new();
+                for part in [-1, text_bytes.len() as i32, chars as i32, 0, 0, 0] {
+                    data.extend(part.to_le_bytes());
+                }
+                data.extend(&text_bytes);
+                data.push(0);
+                self.text_data.push(Local { name: name.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(data) });
+                self.texts.insert(text.to_string(), name.clone());
+                name
+            }
+        };
+        bin(cast(address_of(Expr::Variable(name)), bytes()), Token::Plus, int(STR_HEADER as i64))
+    }
+
+    /// String `e`'s value: a new one's is held once (see `new_string`), any other is as its place holds it.
+    fn string_value(&mut self, e: &Expr) -> Expr {
+        match e {
+            Expr::At { expr, .. } => self.string_value(expr),
+            Expr::Literal(Literal::String(text)) => self.string_literal(text),
+            // `a + b`, with a character on either side too
+            Expr::Binary { left, op: Token::Plus, right } => match (self.types.of(left), self.types.of(right)) {
+                (Ty::Str, Ty::Char) => {
+                    let (a, c) = (self.string(left), self.expr(right));
+                    call("__sf_str_add_char", vec![a, c])
+                }
+                (Ty::Char, Ty::Str) => {
+                    let (c, b) = (self.expr(left), self.string(right));
+                    call("__sf_str_char_add", vec![c, b])
+                }
+                _ => {
+                    let (a, b) = (self.string(left), self.string(right));
+                    call("__sf_str_add", vec![a, b])
+                }
+            },
+            // `s * 3`, `3 * s`
+            Expr::Binary { left, op: Token::Star, right } => {
+                let (text, times) = if self.types.of(left) == Ty::Str { (left, right) } else { (right, left) };
+                let (text, times) = (self.string(text), self.index(times));
+                call("__sf_str_repeat", vec![text, times])
+            }
+            // `str(x)`, `String(x)`, `x as string`
+            Expr::Cast { expr, .. } => match self.types.of(expr) {
+                Ty::Str => self.string_value(expr),
+                from => self.as_string(expr, &from),
+            },
+            Expr::Ternary { cond, then, otherwise } => {
+                let cond = self.condition(cond);
+                Expr::Ternary { cond: Box::new(cond), then: Box::new(self.string_owned(then)), otherwise: Box::new(self.string_owned(otherwise)) }
+            }
+            Expr::Bind { name, value, body } => self.bind(name, value, body),
+            Expr::Call { name, args } if name == strings::FORMAT => self.format(args),
+            Expr::Call { name, args } if strings::reads_a_line(name) && !self.made_by_program(name) => {
+                let prompt = match args.first() {
+                    Some(a) => self.string(a),
+                    None => cast(int(0), bytes()),
+                };
+                call("__sf_input", vec![prompt])
+            }
+            _ => self.plain_expr(e, &Ty::Str),
+        }
+    }
+
+    /// `e` (of type `from`, not a string) as a string: `str(x)`.
+    fn as_string(&mut self, e: &Expr, from: &Ty) -> Expr {
+        match from.resolved() {
+            // C's text: a string of it
+            t if t.is_text() => {
+                let text = self.expr(e);
+                call("__sf_str_of_c", vec![text])
+            }
+            Ty::Char => {
+                let c = self.expr(e);
+                call("__sf_str_of_char", vec![c])
+            }
+            Ty::Int | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 => {
+                let n = self.expr(e);
+                call("__sf_str_of_int", vec![n])
+            }
+            Ty::Float => {
+                let x = self.expr(e);
+                call("__sf_str_of_float", vec![x])
+            }
+            _ => {
+                let plain = Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None };
+                let pieces = self.format_value(call("__sf_fmt_new", Vec::new()), e, &plain);
+                call("__sf_fmt_done", vec![pieces])
+            }
+        }
+    }
+
+    /// A string put together from pieces (`f"..."`, `format!(...)`): the template's text and the
+    /// values in its placeholders, each added to what's built so far (see `strings.sf`). The
+    /// values are worked out right to left, as `print`'s are.
+    fn format(&mut self, args: &[Expr]) -> Expr {
+        let template = match args.first() {
+            Some(Expr::Literal(Literal::String(template))) => template.clone(),
+            _ => String::new(),
+        };
+        let mut built = call("__sf_fmt_new", Vec::new());
+        let mut values = args.iter().skip(1);
+        for piece in format::parse_braces(&template) {
+            built = match piece {
+                Piece::Text(text) => call("__sf_fmt_text", vec![built, Expr::Literal(Literal::String(text))]),
+                Piece::Hole(hole) => match values.next() {
+                    Some(value) => self.format_value(built, value, &hole),
+                    None => built,
+                },
+            };
+        }
+        call("__sf_fmt_done", vec![built])
+    }
+
+    /// `value` shown in placeholder `hole`, added to the pieces `built` so far.
+    fn format_value(&mut self, built: Expr, value: &Expr, hole: &Hole) -> Expr {
+        let ty = self.types.of(value);
+        if let Some(base) = self.newtype(&ty) {
+            // a new type: its value
+            let inner = self.unwrap(value);
+            return self.format_lowered(built, inner, &Ty::from_declared(&base), hole);
+        }
+        let lowered = match &ty {
+            Ty::Str => self.string(value),
+            _ => self.expr(value),
+        };
+        self.format_lowered(built, lowered, &ty, hole)
+    }
+
+    fn format_lowered(&mut self, built: Expr, value: Expr, ty: &Ty, hole: &Hole) -> Expr {
+        let width = int(hole.width.unwrap_or(0) as i64);
+        let decimals = hole.precision.is_some() || hole.conversion == Some('f');
+        let float = |built: Expr, value: Expr, single: bool| {
+            let conversion = if decimals { i64::from(b'f') } else { 0 };
+            let precision = hole.precision.map_or(-1, |p| p as i64);
+            call("__sf_fmt_float", vec![built, value, int(i64::from(single)), int(conversion), int(precision), int(0), width.clone()])
+        };
+        match ty.resolved() {
+            Ty::Str => call("__sf_fmt_str", vec![built, value, width, int(0)]),
+            Ty::Char => call("__sf_fmt_char", vec![built, value, width]),
+            Ty::Bool => call("__sf_fmt_text", vec![built, bool_text(value)]),
+            Ty::Float => float(built, value, false),
+            Ty::F32 => float(built, value, true),
+            t if t.is_wide() || t == Ty::U32 => {
+                // (with decimals, it's shown as a float is)
+                let shown = self.number_text(value, &t, Some(hole));
+                if decimals { float(built, shown, false) } else { call("__sf_fmt_text", vec![built, shown]) }
+            }
+            t if t.is_text() => call("__sf_fmt_text", vec![built, value]),
+            _ if decimals => float(built, cast(value, Type::Float), false),
+            _ => call("__sf_fmt_int", vec![built, value, width]),
+        }
+    }
+
+    /// A method of a string or a character (see `strings.rs`): a call of the runtime's function
+    /// for it. `at` is where it's written, for those that can fail.
+    fn text_method(&mut self, receiver: &Expr, m: TextMethod, args: &[Expr], at: Option<&String>) -> Expr {
+        if m.function == strings::TO_STRING {
+            let from = self.types.of(receiver);
+            return self.as_string(receiver, &from);
+        }
+        let value = self.expr(receiver);
+        let mut lowered = vec![value];
+        for (i, takes) in m.takes.iter().enumerate() {
+            lowered.push(match (args.get(i), takes) {
+                (Some(a), Takes::Text) => self.text_argument(a),
+                (Some(a), Takes::Number) => self.index(a),
+                (Some(a), Takes::Fill) if self.types.of(a) == Ty::Str => {
+                    let text = self.string(a);
+                    call("__sf_str_first", vec![text])
+                }
+                (Some(a), Takes::Fill) => self.expr(a),
+                (None, _) => int(m.defaults.get(i + m.optional - m.takes.len()).copied().unwrap_or(0)),
+            });
+        }
+        lowered.extend(m.extra.iter().map(|n| int(*n)));
+        if m.at {
+            lowered.push(Expr::Literal(Literal::String(at.cloned().unwrap_or_default())));
+        }
+        let made = call(m.function, lowered);
+        if m.gives == Gives::Char { cast(made, Type::Char) } else { made }
+    }
+
+    /// Text given to a string's method: a string, or a character (as a string of it).
+    fn text_argument(&mut self, a: &Expr) -> Expr {
+        if self.types.of(a) == Ty::Char {
+            let c = self.expr(a);
+            return self.held(call("__sf_str_of_char", vec![c]));
+        }
+        self.string(a)
+    }
+
+    /// `e` lowered, if it's something other than a string made from strings: `s[i]`, a
+    /// comparison, `len(s)`, a string as a condition, `int(s)`, ...
+    fn text_expr(&mut self, e: &Expr) -> Option<Expr> {
+        let is_string = |l: &Self, e: &Expr| l.types.of(e) == Ty::Str;
+        Some(match e {
+            // `s[i]` (written `*(s + i)`): a character
+            Expr::Unary { op: Token::Star, expr } if matches!(&**expr, Expr::Binary { left, op: Token::Plus, .. } if is_string(self, left)) => {
+                let Expr::Binary { left, right, .. } = &**expr else { unreachable!() };
+                let (index, at) = match &**right {
+                    Expr::Bounds { index, at } => (self.index(index), at.clone()),
+                    other => (self.index(other), String::new()),
+                };
+                let text = self.string(left);
+                cast(call("__sf_str_at", vec![text, index, Expr::Literal(Literal::String(at))]), Type::Char)
+            }
+            // text compared: whether it's the same, or which comes first
+            Expr::Binary { left, op, right }
+                if matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual)
+                    && (is_string(self, left) || is_string(self, right)) =>
+            {
+                let (a, b) = (self.text_argument(left), self.text_argument(right));
+                match op {
+                    Token::EqualEqual => call("__sf_str_eq", vec![a, b]),
+                    Token::BangEqual => bin(call("__sf_str_eq", vec![a, b]), Token::EqualEqual, int(0)),
+                    _ => bin(call("__sf_str_cmp", vec![a, b]), op.clone(), int(0)),
+                }
+            }
+            Expr::Chain { operands, ops } if operands.iter().any(|o| is_string(self, o)) => {
+                let mut all: Option<Expr> = None;
+                for (i, op) in ops.iter().enumerate() {
+                    let pair = bin(operands[i].clone(), op.clone(), operands[i + 1].clone());
+                    let lowered = self.text_expr(&pair).expect("a comparison of strings");
+                    all = Some(match all {
+                        Some(so_far) => bin(so_far, Token::AndAnd, lowered),
+                        None => lowered,
+                    });
+                }
+                all.unwrap_or(int(1))
+            }
+            // a string as a condition: whether it has any text
+            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } if is_string(self, left) || is_string(self, right) => {
+                let (a, b) = (self.condition(left), self.condition(right));
+                bin(a, op.clone(), b)
+            }
+            Expr::Unary { op: Token::Bang, expr } if is_string(self, expr) => {
+                let text = self.string(expr);
+                bin(call("__sf_str_size", vec![text]), Token::EqualEqual, int(0))
+            }
+            Expr::Call { name, args } if name == "len" && !self.made_by_program("len") && args.len() == 1 && is_string(self, &args[0]) => {
+                let text = self.string(&args[0]);
+                call("__sf_str_len", vec![text])
+            }
+            // JavaScript's `parseInt(s)` and `parseFloat(s)`: the number `s` starts with
+            Expr::Call { name, args } if matches!(name.as_str(), "parseInt" | "parseFloat") && !self.made_by_program(name) && args.len() == 1 && is_string(self, &args[0]) => {
+                let text = self.string(&args[0]);
+                call(if name == "parseInt" { "__sf_str_to_int" } else { "__sf_str_to_float" }, vec![text, cast(int(0), bytes())])
+            }
+            Expr::Field { base, field } if is_string(self, base) => {
+                let text = self.string(base);
+                call(if field == "bytes" { STR_TEXT } else { "__sf_str_len" }, vec![text])
+            }
+            // a method that can fail says where it's written
+            Expr::At { expr, at } if matches!(&**expr, Expr::Method { receiver, method, .. } if strings::text_method(&self.types.of(receiver), method).is_some()) => {
+                let Expr::Method { receiver, method, args } = &**expr else { unreachable!() };
+                let m = strings::text_method(&self.types.of(receiver), method).unwrap();
+                self.text_method(receiver, m, args, Some(at))
+            }
+            // `int(s)`, `float(s)`, `bool(s)`, `s as *u8`
+            Expr::Cast { expr, ty } if is_string(self, expr) && *ty != Type::String => {
+                let (inner, at) = match &**expr {
+                    Expr::At { expr, at } => (&**expr, at.clone()),
+                    other => (other, String::new()),
+                };
+                let at = Expr::Literal(Literal::String(at));
+                match Ty::from_declared(ty) {
+                    Ty::Bool => {
+                        let text = self.string(inner);
+                        bin(call("__sf_str_size", vec![text]), Token::BangEqual, int(0))
+                    }
+                    t if t.is_float() => {
+                        let text = self.string(inner);
+                        let number = call("__sf_str_to_float", vec![text, at]);
+                        if t == Ty::F32 { cast(number, Type::F32) } else { number }
+                    }
+                    t if t.is_ptr() => self.c_text(inner),
+                    t => {
+                        let text = self.string(inner);
+                        let number = call("__sf_str_to_int", vec![text, at]);
+                        if t == Ty::Int { number } else { cast(number, stored(ty)) }
+                    }
+                }
+            }
+            // (where a conversion is written only matters for a string's; a division's or a
+            // power's own place stays)
+            Expr::Cast { expr, ty }
+                if matches!(&**expr, Expr::At { expr: inner, .. } if !matches!(**inner, Expr::Binary { op: Token::Slash | Token::IntDiv | Token::Percent | Token::Power, .. })) =>
+            {
+                let Expr::At { expr: inner, .. } = &**expr else { unreachable!() };
+                self.expr(&Expr::Cast { expr: inner.clone(), ty: ty.clone() })
+            }
+            _ => return None,
+        })
+    }
+
     /// `value |> body`, where `body` reads the hidden variable `name` wherever `_` was written.
     /// Read once, the value goes where it's read. Read more, it's worked out once and kept:
     /// `keep(&name, value) ? body : 0`, where `keep` writes the value to the variable and gives 1
     /// (so the code generators need nothing new: a call, then the rest).
     fn bind(&mut self, name: &str, value: &Expr, body: &Expr) -> Expr {
+        // (a string it gives is a new one, held once: see `new_string`)
+        let result = self.types.of(body);
         if reads(body, name) < 2 {
             let mut body = body.clone();
             replace_variable(&mut body, name, value);
-            return self.expr(&body);
+            return if result == Ty::Str { self.string_owned(&body) } else { self.expr(&body) };
         }
         let ty = self.types.of(value);
-        let result = self.types.of(body);
         let variable = Expr::Variable(name.to_string());
         let kept = if ty.in_memory() {
             let area = self.area(&ty);
@@ -1519,13 +2089,13 @@ impl Lowering<'_> {
                 Ty::Float => (KEEP_FLOAT, Type::Float),
                 Ty::F32 => (KEEP_F32, Type::F32),
                 Ty::U8 | Ty::I8 => (KEEP_BYTE, Type::U8),
-                t if t.is_ptr() => (KEEP_ADDRESS, bytes()),
+                t if t.is_ptr() || t == Ty::Str => (KEEP_ADDRESS, bytes()),
                 _ => (KEEP_INT, Type::Int),
             };
             let value = self.expr(value);
             call(keep, vec![cast(address_of(variable), pointer_to(takes.clone())), cast(value, takes)])
         };
-        let then = self.expr(body);
+        let then = if result == Ty::Str { self.string_owned(body) } else { self.expr(body) };
         let otherwise = match result.resolved() {
             Ty::Float => Expr::Literal(Literal::Float(0.0)),
             Ty::F32 => cast(Expr::Literal(Literal::Float(0.0)), Type::F32),
@@ -1598,7 +2168,23 @@ impl Lowering<'_> {
     fn value_into(&mut self, e: &Expr, expected: &Ty) -> Expr {
         // a value with a destructor going into a place that holds it (not a view) is moved there:
         // a variable no longer holds it, and a new one isn't a temporary
-        if matches!(expected, Ty::Struct(_) | Ty::Array(..)) && self.types.needs_drop(&self.types.of(e)) {
+        let found = self.types.of(e);
+        if matches!(expected, Ty::Struct(_) | Ty::Array(..)) && self.types.needs_drop(&found) {
+            // (a struct or array just made is taken over as it is, whatever it holds)
+            let made = matches!(e, Expr::StructLit { .. } | Expr::Call { .. } | Expr::Method { .. } | Expr::ArrayLit { .. });
+            if !self.types.has_destructor(&found) && !made {
+                // one that only holds strings is copied: the copy holds each of them once more
+                // (a `for` loop's variable only looks at each value)
+                let from = self.value_into_place(e, expected);
+                if self.borrowing {
+                    return from;
+                }
+                let copy = self.temp_record(expected);
+                let size = self.size(expected);
+                let keep = self.keep_function(expected);
+                let copied = call(COPY, vec![copy, from, int(size)]);
+                return call(&keep, vec![cast(self.stamped(copied, expected), bytes())]);
+            }
             if let Expr::Variable(v) = e
                 && let Some(flag) = self.flags.get(v)
             {
@@ -1647,6 +2233,11 @@ impl Lowering<'_> {
         // a number going into a bool is whether it's something other than zero (as in C)
         if *expected == Ty::Bool {
             return self.truth(e);
+        }
+        // a string where C's text is needed (a `*u8`) goes as its bytes; text written in the code
+        // is C's text there, as it is
+        if self.types.of(e) == Ty::Str && expected.is_ptr() {
+            return self.c_text(e);
         }
         // a number kept another way than the place it goes to (a `u32`, a 64-bit number): converted
         let found = self.types.of(e);
@@ -1732,6 +2323,7 @@ impl Lowering<'_> {
                         self.stamped(call(COPY, vec![copy, value, int(size)]), p)
                     }
                 }
+                Some(Ty::Str) if self.types.of(a) == Ty::Str => self.string_argument(a),
                 Some(p) => self.value_into(a, p),
                 None => self.expr(a),
             })
@@ -1800,6 +2392,7 @@ impl Lowering<'_> {
             }
             MethodTarget::Float => return self.expr(&super::runtime::float_method(receiver.clone(), method, args.to_vec())),
             MethodTarget::Len => return int(ty.array().map_or(0, |(_, n)| n as i64)),
+            MethodTarget::Text(m) => return self.text_method(receiver, m, args, None),
             // a function called as a method: `x.double()` is `double(x)`
             MethodTarget::Function(function) => {
                 let mut all = vec![receiver.clone()];
@@ -1962,6 +2555,9 @@ impl Lowering<'_> {
                 if ty.in_memory() {
                     let size = l.size(&ty);
                     body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, value, int(size)] });
+                } else if ty == Ty::Str {
+                    // (the field holds the string from now on)
+                    body.push(IRNode::Store { dst: deref(at), value: call(STR_RETAIN, vec![value]) });
                 } else {
                     body.push(IRNode::Store { dst: deref(at), value });
                 }
@@ -2132,6 +2728,9 @@ impl Lowering<'_> {
     /// destructor, then those of the classes it's made from (as in C++), then its fields' (as in
     /// Rust and C++); for an array, each of its values.
     fn drop_function(&mut self, t: &Ty) -> String {
+        if *t == Ty::Str {
+            return STR_DROP.to_string(); // (a string in memory: one place fewer holds it)
+        }
         let name = match t {
             Ty::Struct(s) => format!("__sf_x{}{s}", s.len()),
             _ => {
@@ -2182,6 +2781,61 @@ impl Lowering<'_> {
                 }
                 _ => {}
             }
+            body
+        });
+        made
+    }
+
+    /// The function for a copy just made of a value of type `t` (at its argument, an address,
+    /// which it returns): each string in it (a field's, a value's of an array) is held once more.
+    fn keep_function(&mut self, t: &Ty) -> String {
+        if *t == Ty::Str {
+            return STR_KEEP.to_string();
+        }
+        let name = match t {
+            Ty::Struct(s) => format!("__sf_k{}{s}", s.len()),
+            _ => {
+                let key = format!("keep {t:?}");
+                if let Some(name) = self.array_functions.get(&key) {
+                    return name.clone();
+                }
+                let name = format!("__sf_a{}", self.array_functions.len());
+                self.array_functions.insert(key, name.clone());
+                name
+            }
+        };
+        let (made, t) = (name.clone(), t.clone());
+        self.generate(&made, vec![("at".to_string(), bytes())], bytes(), move |l| {
+            let at = Expr::Variable(param_var(&name, "at"));
+            let mut body = Vec::new();
+            match &t {
+                Ty::Struct(s) => {
+                    let fields = l.defs.strukt(s).map(|d| d.fields.clone()).unwrap_or_default();
+                    for f in fields {
+                        let ty = Ty::from_declared(&f.ty);
+                        if l.types.needs_drop(&ty) {
+                            let function = l.keep_function(&ty);
+                            let offset = l.offset(s, &f.name);
+                            let place = bin(at.clone(), Token::Plus, int(offset));
+                            body.push(statement(call(&function, vec![place])));
+                        }
+                    }
+                }
+                Ty::Array(elem, len) => {
+                    let function = l.keep_function(elem);
+                    let k = param_var(&name, "k");
+                    let lowered = l.lower_type(&elem.declared());
+                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone())), bytes());
+                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
+                    body.push(IRNode::Loop {
+                        cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(*len as i64))),
+                        body: vec![statement(call(&function, vec![value]))],
+                        step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                    });
+                }
+                _ => {}
+            }
+            body.push(IRNode::Return(Some(at)));
             body
         });
         made
@@ -2257,11 +2911,20 @@ impl Lowering<'_> {
         if t.in_memory() { pointer_to(self.area(t)) } else { self.lower_type(&t.declared()) }
     }
 
-    /// Store `value` (a parameter, of type `t`) at address `at`: a struct or array is copied.
-    fn put(&mut self, at: Expr, value: Expr, t: &Ty) -> IRNode {
+    /// Store `value` (a parameter, of type `t`) at address `at`: a struct or array is copied
+    /// (taken over as it is; with `copies`, each of several copies of one value holds its strings
+    /// once more), and a string is held once more.
+    fn put(&mut self, at: Expr, value: Expr, t: &Ty, copies: bool) -> IRNode {
         if t.in_memory() {
             let size = self.size(t);
-            IRNode::Call { name: COPY.to_string(), args: vec![cast(at, bytes()), value, int(size)] }
+            let copied = call(COPY, vec![cast(at, bytes()), value, int(size)]);
+            if copies && self.types.needs_drop(t) {
+                let keep = self.keep_function(t);
+                return statement(call(&keep, vec![copied]));
+            }
+            statement(copied)
+        } else if *t == Ty::Str {
+            IRNode::Store { dst: deref(cast(at, pointer_to(bytes()))), value: call(STR_RETAIN, vec![value]) }
         } else {
             let lowered = self.lower_type(&t.declared());
             IRNode::Store { dst: deref(cast(at, pointer_to(lowered))), value }
@@ -2291,7 +2954,7 @@ impl Lowering<'_> {
             let mut body = vec![IRNode::Call { name: ZERO.to_string(), args: vec![dst.clone(), int(size)] }];
             for i in 0..count {
                 let at = bin(cast(dst.clone(), pointer_to(lowered.clone())), Token::Plus, int(i as i64));
-                let put = l.put(at, Expr::Variable(param_var(&name, &format!("v{i}"))), &elem);
+                let put = l.put(at, Expr::Variable(param_var(&name, &format!("v{i}"))), &elem, false);
                 body.push(put);
             }
             body.push(IRNode::Return(Some(dst)));
@@ -2318,16 +2981,22 @@ impl Lowering<'_> {
             let k = param_var(&name, "k");
             let lowered = l.lower_type(&elem.declared());
             let at = bin(cast(dst.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone()));
-            let put = l.put(at, Expr::Variable(param_var(&name, "v")), &elem);
-            vec![
+            let put = l.put(at, Expr::Variable(param_var(&name, "v")), &elem, true);
+            let mut body = vec![
                 IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]),
                 IRNode::Loop {
                     cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(len as i64))),
                     body: vec![put],
                     step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
                 },
-                IRNode::Return(Some(dst)),
-            ]
+            ];
+            // (the value that was copied is let go of: each copy holds its strings)
+            if elem.in_memory() && l.types.needs_drop(&elem) {
+                let function = l.drop_function(&elem);
+                body.push(statement(call(&function, vec![cast(Expr::Variable(param_var(&name, "v")), bytes())])));
+            }
+            body.push(IRNode::Return(Some(dst)));
+            body
         });
         made
     }
@@ -2344,6 +3013,10 @@ impl Lowering<'_> {
                 call(&f, vec![a, b])
             }
             Ty::View(_) => call(VIEW_EQUAL, vec![a, b]),
+            Ty::Str => {
+                let text = |at: Expr| deref(cast(at, pointer_to(bytes())));
+                call("__sf_str_eq", vec![text(a), text(b)])
+            }
             _ => {
                 let lowered = self.lower_type(&t.declared());
                 let (a, b) = (deref(cast(a, pointer_to(lowered.clone()))), deref(cast(b, pointer_to(lowered))));
@@ -2448,6 +3121,13 @@ impl Lowering<'_> {
                         let value = self.expr(&values[i - first]);
                         return PrintArg::Expr(self.number_text(value, ty, hole));
                     }
+                    // a string is shown as C's text: its bytes
+                    if *ty == Ty::Str {
+                        return match written_text(&values[i - first]) {
+                            Some(_) => a.clone(),
+                            None => PrintArg::Expr(self.c_text(&values[i - first])),
+                        };
+                    }
                     match a {
                         PrintArg::Expr(e) => PrintArg::Expr(self.expr(e)),
                         other => other.clone(),
@@ -2493,6 +3173,7 @@ impl Lowering<'_> {
             return self.show(inner, &Ty::from_declared(&base), hole, segs);
         }
         let value = if *ty == Ty::Bool && !hole.is_some_and(|h| h.percent) { bool_text(value) } else { value };
+        let value = if *ty == Ty::Str { call(STR_TEXT, vec![value]) } else { value };
         if ty.is_wide() || (*ty == Ty::U32 && !hole.is_some_and(|h| h.percent)) {
             let plain = hole.filter(|h| h.conversion != Some('?'));
             let decimals = plain.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
@@ -2574,6 +3255,7 @@ impl Lowering<'_> {
     /// width, else as Rust's `{:?}` shows it.
     fn show_scalar(&mut self, value: Expr, ty: &Ty, hole: Option<&Hole>, segs: &mut Vec<Seg>) {
         let value = if *ty == Ty::Bool { bool_text(value) } else { value };
+        let value = if *ty == Ty::Str { call(STR_TEXT, vec![value]) } else { value };
         if ty.beyond_int() {
             let decimals = hole.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
             let shown = self.number_text(value, ty, hole);

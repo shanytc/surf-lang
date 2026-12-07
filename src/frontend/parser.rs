@@ -135,7 +135,7 @@ fn conversion_type(name: &str) -> Option<Type> {
     type_named(name).filter(|ty| {
         matches!(
             ty,
-            Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::I128 | Type::U128 | Type::Bool | Type::Float | Type::F32
+            Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::I128 | Type::U128 | Type::Bool | Type::Float | Type::F32 | Type::String
         )
     })
 }
@@ -1570,7 +1570,7 @@ impl Parser {
                 .filter(|t| {
                     matches!(
                         t,
-                        Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::I128 | Type::U128 | Type::Bool | Type::Float | Type::F32
+                        Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::I128 | Type::U128 | Type::Bool | Type::Float | Type::F32 | Type::String
                     )
                 })
                 .cloned()
@@ -2450,11 +2450,8 @@ impl Parser {
                     self.declare(&source, span);
                     return Err(Diagnostic::error("division by zero").label(expr_span, "this divides by zero"));
                 }
-                Some(Err(ConstError::String)) => {
-                    self.declare(&source, span);
-                    return Err(Diagnostic::error("strings can't be used in arithmetic").label(expr_span, "arithmetic on a string"));
-                }
-                Some(Err(ConstError::NotConstant)) | None => {
+                // (strings are joined, repeated and compared by the program as it runs)
+                Some(Err(ConstError::NotConstant | ConstError::String)) | None => {
                     checked = Some((expr.clone(), expr_span));
                     runtime = Some(expr);
                 }
@@ -2987,7 +2984,14 @@ impl Parser {
             }
             (false, None) => (None, first),
         };
-        self.checks.push(Check::Iterate { value: items.clone(), span });
+        // `for b in s.bytes()` (Rust): each byte of string `s`
+        let (items, bytes) = match items {
+            Expr::Method { receiver, method, args } if matches!(method.as_str(), "bytes" | "as_bytes") && args.is_empty() => (*receiver, true),
+            items => (items, false),
+        };
+        if !bytes {
+            self.checks.push(Check::Iterate { value: items.clone(), span });
+        }
         // a copy of the array, gone through with a hidden index
         let (all, at) = (self.hidden("items"), self.hidden("at"));
         let mut nodes = vec![IRNode::VarDecl(vec![local(&all, None), local(&at, Some(0))]), assign(&all, items)];
@@ -3003,13 +3007,15 @@ impl Parser {
         }
         nodes.push(IRNode::VarDecl(vars.iter().map(|v| local(v, None)).collect()));
         let body = self.loop_body("the `for` header", label)?;
-        let element = Expr::Unary { op: Token::Star, expr: Box::new(bin(Expr::Variable(all.clone()), Token::Plus, Expr::Variable(at.clone()))) };
+        let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
+        let from = if bytes { method("bytes") } else { Expr::Variable(all.clone()) };
+        let element = Expr::Unary { op: Token::Star, expr: Box::new(bin(from, Token::Plus, Expr::Variable(at.clone()))) };
         let mut each = vec![assign(vars.last().unwrap(), element)];
         if index.is_some() {
             each.push(assign(&vars[0], Expr::Variable(at.clone())));
         }
         each.extend(body);
-        let count = Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all)] };
+        let count = if bytes { method("byte_len") } else { Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all)] } };
         nodes.push(IRNode::Loop {
             cond: Some(bin(Expr::Variable(at.clone()), Token::Less, count)),
             body: each,
@@ -3483,6 +3489,22 @@ impl Parser {
         let start = self.cur_span.start;
         let first = self.parse_pipe()?;
         let first_span = Span::new(start, self.prev_end);
+        // Python's `x in s` and `x not in s`: whether string `s` has `x` in it (`s.contains(x)`)
+        let not_in = self.at_keyword("not") && matches!(self.peek(), Token::Identifier(w) if w == "in");
+        if (self.at_keyword("in") || not_in) && !self.in_for_header {
+            if not_in {
+                self.advance();
+            }
+            self.advance(); // `in`
+            let at = self.cur_span.start;
+            let whole = self.parse_pipe()?;
+            let whole_span = Span::new(at, self.prev_end);
+            let span = Span::new(start, self.prev_end);
+            self.checks.push(Check::Method { receiver: whole.clone(), method: "contains".to_string(), args: vec![(first.clone(), first_span)], span, call: span, receiver_span: whole_span });
+            let found = Expr::Method { receiver: Box::new(whole), method: "contains".to_string(), args: vec![first] };
+            let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Box::new(found) } } else { found };
+            return Ok(Operand { expr, span, comparison: None });
+        }
         if !is_comparison(&self.cur_token) {
             return Ok(Operand { expr: first, span: first_span, comparison: None });
         }
@@ -3794,7 +3816,60 @@ impl Parser {
     /// `expr` (written at `span`) turned into `ty`; checked once types are known.
     fn cast(&mut self, expr: Expr, ty: Type, span: Span) -> Expr {
         self.checks.push(Check::Cast { value: expr.clone(), ty: ty.clone(), span });
+        // `int(s)` and `float(s)` of a string stop the program if it spells no number: the value
+        // keeps where it's written (anything that might be a string: not a number or a character)
+        let number = matches!(ty, Type::Int | Type::Float | Type::F32);
+        let plain = match &expr {
+            Expr::Literal(Literal::Int(_) | Literal::Float(_) | Literal::Char(_)) | Expr::Unary { .. } | Expr::Cast { .. } | Expr::At { .. } | Expr::Chain { .. } => true,
+            // (strings are joined by `+` and repeated by `*`; no other operator gives one)
+            Expr::Binary { op, .. } => !matches!(op, Token::Plus | Token::Star),
+            _ => false,
+        };
+        let expr = if number && !plain { Expr::At { expr: Box::new(expr), at: self.location(span.start) } } else { expr };
         Expr::Cast { expr: Box::new(expr), ty }
+    }
+
+    /// A string put together from pieces, after `Token::Format` or `format!`; the current token
+    /// is `(`: the template (text with `{}` placeholders), then a value for each. It's a call of
+    /// `strings::FORMAT`, which `lower` turns into the pieces' calls.
+    fn format_call(&mut self, start: usize) -> PResult<Expr> {
+        let open = self.expect(Token::LParen, "`(`")?;
+        let (template, template_span) = match self.cur_token.clone() {
+            Token::StringLiteral(text) => (text, self.cur_span),
+            _ => {
+                return Err(self.unexpected("a string with `{}` placeholders").help("for example `format!(\"{} is {}\", name, age)`"));
+            }
+        };
+        self.advance();
+        let mut values = Vec::new();
+        while self.cur_token == Token::Comma {
+            self.advance();
+            if self.cur_token == Token::RParen {
+                break;
+            }
+            let at = self.cur_span.start;
+            let value = self.nested(Self::parse_logic)?;
+            values.push((value, Span::new(at, self.prev_end)));
+        }
+        self.expect_closing(Token::RParen, open, "`,` or `)`")?;
+        self.format_of(template, template_span, values, Span::new(start, self.prev_end))
+    }
+
+    /// The string `template` makes of `values` (each with where it's written).
+    pub(crate) fn format_of(&mut self, template: String, template_span: Span, values: Vec<(Expr, Span)>, span: Span) -> PResult<Expr> {
+        let holes = super::format::parse_braces(&template).iter().filter(|p| matches!(p, super::format::Piece::Hole(_))).count();
+        if holes != values.len() {
+            return Err(Diagnostic::error(format!("the string has {} but {}", count(holes, "`{}` placeholder"), given(values.len())))
+                .label(template_span, format!("{}", count(holes, "placeholder")))
+                .label(span, format!("{}", count(values.len(), "value")))
+                .help("give a value for each `{}`; a brace itself is written twice: `{{`"));
+        }
+        for (value, at) in &values {
+            self.checks.push(Check::InString { value: value.clone(), span: *at });
+        }
+        let mut args = vec![Expr::Literal(Literal::String(template))];
+        args.extend(values.into_iter().map(|(value, _)| value));
+        Ok(Expr::Call { name: super::strings::FORMAT.to_string(), args })
     }
 
     /// Operands read by `operand`, joined left to right by any of `ops`; each pair's types are
@@ -3875,6 +3950,17 @@ impl Parser {
             Token::StringLiteral(text) => {
                 self.advance();
                 Expr::Literal(Literal::String(text))
+            }
+            // f"{name} is {age}", `${name} is ${age}`: a string with values in it
+            Token::Format => {
+                self.advance();
+                self.format_call(factor_start)?
+            }
+            // Rust's `format!("{} is {}", name, age)`
+            Token::Identifier(id) if id == "format" && *self.peek() == Token::Bang && *self.peek_nth(1) == Token::LParen && self.lookup(&id).is_none() => {
+                self.advance(); // `format`
+                self.advance(); // `!`
+                self.format_call(factor_start)?
             }
             Token::CharLiteral(c) => {
                 self.advance();
@@ -4029,11 +4115,33 @@ impl Parser {
             if self.cur_token != Token::LBracket {
                 break;
             }
-            self.checks.push(Check::Deref { pointer: expr.clone(), span: Span::new(factor_start, self.prev_end), index: true });
+            let base_span = Span::new(factor_start, self.prev_end);
             let open = self.cur_span;
             self.advance(); // `[`
             let index_start = self.cur_span.start;
-            let index = self.nested(Self::parse_logic)?;
+            let range = |t: &Token| matches!(t, Token::Colon | Token::DotDot | Token::DotDotEq);
+            let first = if range(&self.cur_token) { None } else { Some(self.nested(Self::parse_logic)?) };
+            let first_span = Span::new(index_start, self.prev_end);
+            // a part of a string: `s[1:3]` (Python), `s[1..3]`, `s[1..=3]` (Rust); either end may
+            // be left out. It's `s.slice(1, 3)`.
+            if range(&self.cur_token) {
+                let inclusive = self.cur_token == Token::DotDotEq;
+                self.advance();
+                let mut args = vec![(first.unwrap_or(int(0)), first_span)];
+                if self.cur_token != Token::RBracket {
+                    let at = self.cur_span.start;
+                    let last = self.nested(Self::parse_logic)?;
+                    let last = if inclusive { bin(last, Token::Plus, int(1)) } else { last };
+                    args.push((last, Span::new(at, self.prev_end)));
+                }
+                self.expect_closing(Token::RBracket, open, "`]`")?;
+                let call = Span::new(open.start, self.prev_end);
+                self.checks.push(Check::Method { receiver: expr.clone(), method: "slice".to_string(), args: args.clone(), span: call, call, receiver_span: base_span });
+                expr = Expr::Method { receiver: Box::new(expr), method: "slice".to_string(), args: args.into_iter().map(|(a, _)| a).collect() };
+                continue;
+            }
+            self.checks.push(Check::Deref { pointer: expr.clone(), span: base_span, index: true });
+            let index = first.expect("an index");
             self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end), base: expr.clone() });
             self.expect_closing(Token::RBracket, open, "`]`")?;
             let index = Expr::Bounds { index: Box::new(index), at: self.location(open.start) };

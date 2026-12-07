@@ -126,4 +126,5 @@ pub fn is_runtime(name: &str) -> bool {
 }
 
 /// The runtime's source.
-pub const SOURCE: &str = include_str!("runtime.sf");
+/// The runtime's source: numbers, structs and arrays (`runtime.sf`), then strings (`strings.sf`).
+pub const SOURCE: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"));

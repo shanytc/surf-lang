@@ -1661,9 +1661,19 @@ impl Parser {
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
         let call = Span::new(span.start, self.prev_end);
         // (a function called as a method takes the value, as its first argument)
+        // Python's `"{} is {}".format(name, age)`: a string put together from pieces
+        if let (Expr::Literal(Literal::String(template)), "format") = (&base, name.as_str()) {
+            return self.format_of(template.clone(), base_span, args, call);
+        }
         self.moving(&base, base_span, Into::Receiver { receiver: base.clone(), method: name.clone() });
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
-        Ok(Expr::Method { receiver: Box::new(base), method: name, args: args.into_iter().map(|(a, _)| a).collect() })
+        let method = Expr::Method { receiver: Box::new(base), method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
+        // a string's method that stops the program if it fails (`s.parse()`) keeps where it's written
+        Ok(if super::super::strings::string_method(&name).is_some_and(|m| m.at) && !self.method_names.contains(&name) {
+            Expr::At { expr: Box::new(method), at: self.location(span.start) }
+        } else {
+            method
+        })
     }
 }
 

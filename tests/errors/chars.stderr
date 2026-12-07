@@ -91,25 +91,19 @@ error: can't dereference a value of type `char`
 15 |     let i = *'a';
    |              ^^^ not a pointer
 
-error: can't turn a pointer into a `char`
+error: can't turn a string into a `char`
   --> chars.sf:16:13
    |
 16 |     let j = "abc" as char;
    |             ^^^^^ this is `string`
    |
-   = help: `s[i]` is a string's byte number `i`
+   = help: `("abc")[0]` is its first character
 
 error: can't turn a `char` into a pointer
   --> chars.sf:17:13
    |
 17 |     let k = 'x' as *int;
    |             ^^^ this is `char`
-
-error: can't turn a pointer into a `float`
-  --> chars.sf:18:13
-   |
-18 |     let l = "x" as float;
-   |             ^^^ this is `string`
 
 error: `ord(...)` takes one value
   --> chars.sf:19:18
@@ -169,4 +163,4 @@ error: mismatched types
    |
    = help: a string is written in double quotes: `"x"`
 
-error: could not compile `chars.sf` due to 20 previous errors
+error: could not compile `chars.sf` due to 19 previous errors

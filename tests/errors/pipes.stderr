@@ -85,6 +85,8 @@ error: mismatched types
 ...
 26 |     let i = "text" |> twice;
    |             ^^^^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("text")`
 
 error: mismatched types
   --> pipes.sf:27:13
@@ -94,6 +96,8 @@ error: mismatched types
 ...
 27 |     let j = "text".twice();
    |             ^^^^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("text")`
 
 error: no function `nothing` to call on `int`
   --> pipes.sf:28:15

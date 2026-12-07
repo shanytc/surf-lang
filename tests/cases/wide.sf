@@ -41,7 +41,7 @@ fn gcd(a: i64, b: i64) -> i64 {
 }
 
 // FNV-1a on 64 bits: `*` wraps at 2^64
-fn hash(text: string) -> u64 {
+fn hash(text: *u8) -> u64 {
     u64 h = 14695981039346656037;
     let i = 0;
     while text[i] != 0 {

@@ -134,19 +134,17 @@ error: `[int; 3]` has no field `size`
    |
    = help: `a.length`, `a.len()` and `len(a)` give how many values it holds
 
-error: `len` gives an array's length
+error: `len` gives the length of an array or a string
   --> globals_arrays.sf:25:23
    |
 25 |     print(a.size, len(5));
    |                       ^ this is `int`
-   |
-   = help: for a string's length, write `strlen(s)`
 
 error: can't loop through a `*_`
   --> globals_arrays.sf:27:14
    |
 27 |     for x in p {
-   |              ^ not an array or a range
+   |              ^ not an array, a string or a range
    |
    = note: a pointer doesn't know how many values it points to
    = help: go through the indexes: `for i in 0..n { ... p[i] ... }`
@@ -180,6 +178,8 @@ error: mismatched types
    |
 37 |     let f: [float; 2] = {1.5, "x"};
    |                               ^^^ expected `float`, found `string`
+   |
+   = help: for the number it spells, write `float("x")`
 
 error: `[3]int` holds 3 values, but 4 are given
   --> globals_arrays.sf:38:13

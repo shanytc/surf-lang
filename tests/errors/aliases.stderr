@@ -54,6 +54,8 @@ error: mismatched types
    |     ------     ^^^^^ expected `float`, found `string`
    |     |
    |     `m` is declared as `float` here
+   |
+   = help: for the number it spells, write `float("far")`
 
 error: can't mix `Celsius` and `float`
   --> aliases.sf:26:15

@@ -18,6 +18,7 @@ pub enum Token {
     Pipe,           // | // for bitwise OR
     PipeAssign,     // |=
     PipeForward,    // |> (the value before it goes into the call after it)
+    Format,         // a string with values in it (f"{x}", `${x}`): the lexer writes it as this, then `("template", values...)`
     Caret,         // ^ (bitwise XOR)
     CaretAssign,    // ^=
     Shl,            // <<
@@ -84,6 +85,7 @@ impl Token {
             Token::Pipe => "|",
             Token::PipeAssign => "|=",
             Token::PipeForward => "|>",
+            Token::Format => "f\"",
             Token::Caret => "^",
             Token::CaretAssign => "^=",
             Token::Shl => "<<",

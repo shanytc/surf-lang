@@ -79,7 +79,7 @@ fn __sf_float_body(x: float, single: int, conversion: int, precision: int, flags
     }
     let exponent = (high >> 20) & 2047;
     if exponent == 2047 {
-        let name = __sf_is_nan(high, low) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        let name: *u8 = __sf_is_nan(high, low) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
         for i in 0..3 {
             out[o + i] = name[i];
         }

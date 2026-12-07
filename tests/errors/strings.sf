@@ -1,0 +1,42 @@
+// strings: changing one in place, arithmetic that isn't joining or repeating, a number joined
+// without `str`, a string where a number is needed (and the other way round), C's text where a
+// string is needed, a method strings don't have (with the closest one, and those that wait for
+// lists), a method's values, a field, `*s`, a string turned into a `char`, values in a string
+// (none, too few, an unknown format, a struct), and a call in a chain of comparisons
+struct Point { x: int, y: int }
+
+fn name() -> string {
+    return "n";
+}
+
+fn main() {
+    let s = "hello";
+    s[0] = 'H';
+    let a = s - 1;
+    let b = s + 5;
+    let c = s * 2.5;
+    let d = s < 3;
+    int n = s;
+    string t = 42;
+    let raw: *u8 = malloc(4);
+    string u = raw;
+    let e = s.uper();
+    let f = s.split(",");
+    let g = s.find();
+    let h = s.rjust("wide");
+    let i = s.size;
+    let j = *s;
+    let k = s as char;
+    let p = Point { x: 1, y: 2 };
+    let q = f"{p}";
+    let r = "a" < name() < "z";
+    let v = s as u8;
+    let w = str(p);
+}
+
+fn pieces(n: int) {
+    let l = f"{}";
+    let m = format!("{} and {}", 1);
+    let o = f"{n:>8}";
+    let z = f"{n";
+}

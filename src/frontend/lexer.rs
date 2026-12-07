@@ -17,16 +17,18 @@ pub struct Lexer {
     pub(crate) errors: Vec<Diagnostic>,
     /// a string ran to the end of the file, so the parser shouldn't also report unclosed braces
     pub(crate) hit_unterminated_string: bool,
+    /// tokens read ahead: what follows the `Token::Format` of a string with values in it
+    pending: std::collections::VecDeque<(Token, Span)>,
 }
 
 impl Lexer {
     pub fn new(input: &str) -> Self {
-        Lexer { input: input.chars().collect(), pos: 0, last_end: 0, errors: Vec::new(), hit_unterminated_string: false }
+        Lexer { input: input.chars().collect(), pos: 0, last_end: 0, errors: Vec::new(), hit_unterminated_string: false, pending: Default::default() }
     }
 
     /// A lexer reading `input` from offset `start` (one file of a program's text, see `preprocess`).
     pub(crate) fn over(input: Vec<char>, start: usize) -> Self {
-        Lexer { input, pos: start, last_end: start, errors: Vec::new(), hit_unterminated_string: false }
+        Lexer { input, pos: start, last_end: start, errors: Vec::new(), hit_unterminated_string: false, pending: Default::default() }
     }
 
     fn peek(&self) -> char {
@@ -126,6 +128,9 @@ impl Lexer {
 
     /// The next token and where it is. At the end, `Token::EOF` (repeatedly).
     pub fn next_token(&mut self) -> (Token, Span) {
+        if let Some(read) = self.pending.pop_front() {
+            return read;
+        }
         self.skip_whitespace_and_comments();
         let start = self.pos;
         if self.at_end() {
@@ -214,6 +219,12 @@ impl Lexer {
             '.' => Token::Dot,
             '\'' => self.quote(start),
             '"' => self.string(start),
+            // JavaScript's `text ${value}`, and Python's f"text {value}"
+            '`' => self.pieces(start, '`'),
+            'f' | 'F' if self.peek() == '"' => {
+                self.next_char(); // `"`
+                self.pieces(start, '"')
+            }
             c if c.is_ascii_digit() => self.number(start),
             // b'a' (Rust): a byte
             'b' if self.peek() == '\'' => {
@@ -417,6 +428,158 @@ impl Lexer {
                 c => s.push(c),
             }
         }
+    }
+
+    /// A string with values in it, after its opening quote: Python's `f"{name} is {age:5}"` (closed
+    /// by `"`) or JavaScript's `` `${name} is ${age}` `` (closed by a backtick). It's read as
+    /// `Token::Format` followed by `(`, the text with a `{}` placeholder for each value (its
+    /// format kept: `{:5}`), each value's own tokens after a `,`, and `)`: what `format!("{} is
+    /// {:5}", name, age)` is.
+    fn pieces(&mut self, start: usize, close: char) -> Token {
+        let dollar = close == '`';
+        let mut template = String::new();
+        let mut read: Vec<(Token, Span)> = Vec::new();
+        loop {
+            if self.at_end() || (!dollar && self.peek() == '\n') {
+                self.hit_unterminated_string = self.at_end();
+                return self.invalid(
+                    Diagnostic::error("unterminated string")
+                        .label(Span::new(start, start + 1), "this string is never closed")
+                        .help(format!("end it with a `{close}`")),
+                );
+            }
+            let c = self.next_char();
+            if c == close {
+                break;
+            }
+            let hole = if dollar { c == '$' && self.peek() == '{' } else { c == '{' && self.peek() != '{' };
+            if hole {
+                if dollar {
+                    self.next_char(); // `{`
+                }
+                match self.placeholder(start, dollar) {
+                    Ok((format, tokens)) => {
+                        template.push_str(&format);
+                        read.push((Token::Comma, Span::at(self.pos)));
+                        read.extend(tokens);
+                    }
+                    Err(error) => {
+                        // (the rest of the string is skipped, so what follows it is read as code)
+                        while !self.at_end() && self.peek() != close && (dollar || self.peek() != '\n') {
+                            if self.next_char() == '\\' && !self.at_end() {
+                                self.next_char();
+                            }
+                        }
+                        if !self.at_end() && self.peek() == close {
+                            self.next_char();
+                        }
+                        return self.invalid(error);
+                    }
+                }
+                continue;
+            }
+            match c {
+                // (`\`` and `\$` are the characters themselves)
+                '\\' if !self.at_end() && dollar && matches!(self.peek(), '`' | '$') => template.push(self.next_char()),
+                '\\' if !self.at_end() => {
+                    template.push('\\');
+                    template.push(self.next_char());
+                }
+                // a brace that's text: written twice in a `{}` format (as Python has them already)
+                '{' | '}' => {
+                    if !dollar && self.peek() == c {
+                        self.next_char();
+                    }
+                    template.push(c);
+                    template.push(c);
+                }
+                // (a backtick string goes over lines, and takes a `"` as text)
+                '\r' => {}
+                '\n' => template.push_str("\\n"),
+                '"' => template.push_str("\\\""),
+                c => template.push(c),
+            }
+        }
+        let end = Span::at(self.pos);
+        self.pending.push_back((Token::LParen, Span::new(start, start + 1)));
+        self.pending.push_back((Token::StringLiteral(template), Span::new(start, self.pos)));
+        self.pending.extend(read);
+        self.pending.push_back((Token::RParen, end));
+        Token::Format
+    }
+
+    /// A value in a string (see `pieces`), after its `{`: the placeholder that stands for it
+    /// (`{}`, or `{:5}` with the format written after a `:`) and the value's tokens. It ends at
+    /// the `}` that isn't inside brackets or a string of its own.
+    fn placeholder(&mut self, string_start: usize, dollar: bool) -> Result<(String, Vec<(Token, Span)>), Diagnostic> {
+        let from = self.pos;
+        let (mut depth, mut questions, mut colon) = (0, 0, None);
+        let mut i = from;
+        let end = loop {
+            let unclosed = || {
+                Diagnostic::error("a value in a string needs its closing `}`")
+                    .label(Span::new(from - 1, from), "this `{` is never closed")
+                    .help("for a brace itself, write it twice: `{{`")
+            };
+            let Some(&c) = self.input.get(i) else { return Err(unclosed()) };
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' => depth -= 1,
+                '}' if depth == 0 => break i,
+                '}' => depth -= 1,
+                '\n' if !dollar => return Err(unclosed()),
+                // a string or a character in the value
+                '"' => {
+                    i += 1;
+                    while self.input.get(i).is_some_and(|c| *c != '"' && *c != '\n') {
+                        i += if self.input[i] == '\\' { 2 } else { 1 };
+                    }
+                    if self.input.get(i) != Some(&'"') {
+                        return Err(unclosed());
+                    }
+                }
+                '\'' if self.input.get(i + 1) == Some(&'\\') => i += 3,
+                '\'' if self.input.get(i + 2) == Some(&'\'') => i += 2,
+                // `a ? b : c` has a `:` of its own; a `::` is a path's
+                '?' if depth == 0 => questions += 1,
+                ':' if depth == 0 && self.input.get(i + 1) == Some(&':') => i += 1,
+                ':' if depth == 0 && questions > 0 => questions -= 1,
+                ':' if depth == 0 && !dollar && colon.is_none() => colon = Some(i),
+                _ => {}
+            }
+            i += 1;
+        };
+        let value_end = colon.unwrap_or(end);
+        let format: String = match colon {
+            Some(at) => format!("{{:{}}}", self.input[at + 1..end].iter().collect::<String>()),
+            None => "{}".to_string(),
+        };
+        let whole = Span::new(from - 1, end + 1);
+        if super::format::holes(&format) != 1 {
+            return Err(Diagnostic::error(format!("unknown format `{}`", &format[2..format.len() - 1]))
+                .label(Span::new(value_end + 1, end), "not a format")
+                .help("a width, decimals, or both: `{x:8}`, `{x:.2}`, `{x:8.2}`"));
+        }
+        // the value's tokens, read where they're written
+        let mut tokens = Vec::new();
+        loop {
+            self.skip_whitespace_and_comments();
+            if self.pos >= value_end {
+                break;
+            }
+            let at = self.pos;
+            let token = self.token(at);
+            tokens.push((token, Span::new(at, self.pos)));
+            tokens.extend(self.pending.drain(..));
+        }
+        self.pos = end + 1;
+        if tokens.is_empty() {
+            return Err(Diagnostic::error("a value in a string needs a value")
+                .label(whole, "nothing between the braces")
+                .secondary(Span::new(string_start, string_start + 1), "a string with values in it")
+                .help("write what to show, such as `{name}`; for a brace itself, write it twice: `{{`"));
+        }
+        Ok((format, tokens))
     }
 
     /// A number: digits with at most one `.` and maybe an exponent (`42`, `3.14`, `1e9`,

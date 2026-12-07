@@ -75,6 +75,8 @@ error: mismatched types
    |            ------   ^ expected `string`, found `int`
    |            |
    |            `s` is declared as `string` here
+   |
+   = help: to make a string of it, write `str(5)`
 
 error: mismatched types
   --> type_mismatches.sf:22:19

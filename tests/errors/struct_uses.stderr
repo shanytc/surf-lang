@@ -50,6 +50,8 @@ error: mismatched types
 ...
 32 |     let s = Point { x: "one" };
    |                        ^^^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("one")`
 
 error: no field `z` on `Point`
   --> struct_uses.sf:33:13
@@ -285,5 +287,7 @@ error: mismatched types
 ...
 60 |     let wrong: Point = { .y = "two" };
    |                               ^^^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("two")`
 
 error: could not compile `struct_uses.sf` due to 34 previous errors

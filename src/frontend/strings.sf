@@ -1,0 +1,1019 @@
+
+// ---------------------------------------------------------------------------------- strings
+//
+// A string is the address of its bytes (its text in UTF-8, with a 0 after it, so C reads it as
+// its own text). Before the bytes are six ints: how many places hold the string (-1 for text
+// written in the code, which is never freed), how many bytes and how many characters it has, the
+// last character looked up and where its bytes start (so going through a string a character at
+// a time doesn't start over each time), and one to spare. No address (0) is the empty string.
+//
+// A string never changes: each function here that gives a string makes a new one, held once (by
+// whoever asked). Lowering (src/frontend/lower.rs) counts who holds each one: `__sf_str_retain`
+// for one more place, `__sf_str_release` for one fewer, which frees it after the last.
+
+// A new string of `size` bytes, to be filled in (`__sf_str_done` then counts its characters).
+fn __sf_str_new(size: int) -> *u8 {
+    let block: *u8 = malloc(size + 25);
+    let head = block as *int;
+    head[0] = 1;
+    head[1] = size;
+    head[2] = size;
+    head[3] = 0;
+    head[4] = 0;
+    head[5] = 0;
+    let s = block + 24;
+    s[size] = 0;
+    return s;
+}
+
+// The string `s` just filled in, with its characters counted (and as many bytes as were filled
+// in, `used`, if that's fewer than it was made for).
+fn __sf_str_done(s: *u8, used: int) -> *u8 {
+    let head = s as *int;
+    let chars = 0;
+    let i = 0;
+    while i < used {
+        if (s[i] & 0xC0) != 0x80 {
+            chars += 1;
+        }
+        i += 1;
+    }
+    head[-5] = used;
+    head[-4] = chars;
+    s[used] = 0;
+    return s;
+}
+
+// How many bytes, and how many characters.
+fn __sf_str_size(s: *u8) -> int {
+    if s == 0 {
+        return 0;
+    }
+    let head = s as *int;
+    return head[-5];
+}
+
+fn __sf_str_len(s: *u8) -> int {
+    if s == 0 {
+        return 0;
+    }
+    let head = s as *int;
+    return head[-4];
+}
+
+fn __sf_str_empty(s: *u8) -> int {
+    return __sf_str_size(s) == 0;
+}
+
+// A string of the `size` bytes at `text`.
+fn __sf_str_from(text: *u8, size: int) -> *u8 {
+    let s = __sf_str_new(size);
+    if size > 0 {
+        memcpy(s, text, size);
+    }
+    return __sf_str_done(s, size);
+}
+
+// A string of C's text at `text` (`str(p)`).
+fn __sf_str_of_c(text: *u8) -> *u8 {
+    if text == 0 {
+        return __sf_str_new(0);
+    }
+    return __sf_str_from(text, strlen(text));
+}
+
+// String `s` for C to read: its bytes (the empty string's are a 0).
+fn __sf_str_text(s: *u8) -> *u8 {
+    if s == 0 {
+        return "";
+    }
+    return s;
+}
+
+// One more place holds `s`; returns it.
+fn __sf_str_retain(s: *u8) -> *u8 {
+    if s != 0 {
+        let head = s as *int;
+        if head[-6] >= 0 {
+            head[-6] = head[-6] + 1;
+        }
+    }
+    return s;
+}
+
+// One place fewer holds `s`: it's freed when none does.
+fn __sf_str_release(s: *u8) {
+    if s == 0 {
+        return;
+    }
+    let head = s as *int;
+    if head[-6] < 0 {
+        return;
+    }
+    head[-6] = head[-6] - 1;
+    if head[-6] == 0 {
+        free(s - 24);
+    }
+}
+
+// The same for a string kept in memory at `at` (a field, an array's value); `keep` returns `at`.
+fn __sf_str_drop(at: *u8) {
+    let place = at as **u8;
+    __sf_str_release(*place);
+}
+
+fn __sf_str_keep(at: *u8) -> *u8 {
+    let place = at as **u8;
+    __sf_str_retain(*place);
+    return at;
+}
+
+// Put `value` (held once for this) at `at`, in place of the string there.
+fn __sf_str_set(at: **u8, value: *u8) {
+    let old = *at;
+    *at = value;
+    __sf_str_release(old);
+}
+
+// The same, returning `value`: a string made in the middle of an expression is kept at `at` (one
+// of the function's hidden places) until the next one made there, or until the function ends.
+fn __sf_str_hold(at: **u8, value: *u8) -> *u8 {
+    let old = *at;
+    *at = value;
+    __sf_str_release(old);
+    return value;
+}
+
+// A function ends: its `n` hidden places at `at` let go of what they hold.
+fn __sf_str_release_all(at: **u8, n: int) {
+    let i = 0;
+    while i < n {
+        __sf_str_release(at[i]);
+        i += 1;
+    }
+}
+
+// `error: index 7 is out of range for a string of length 5 at prog.sf:5:7` on stderr, then
+// exit code 1; what was printed before comes first.
+fn __sf_str_out_of_range(i: int, n: int, at: *u8) {
+    fflush(0);
+    let text: *u8 = malloc(300);
+    sprintf(text, "error: index %d is out of range for a string of length %d at %s\n", i, n, at);
+    write(2, text, strlen(text));
+    exit(1);
+}
+
+// How many bytes the character starting with byte `b` takes, and the one encoding `c` takes.
+fn __sf_str_step(b: int) -> int {
+    if b < 0x80 {
+        return 1;
+    }
+    if b < 0xE0 {
+        return 2;
+    }
+    if b < 0xF0 {
+        return 3;
+    }
+    return 4;
+}
+
+fn __sf_str_char_size(c: int) -> int {
+    if c < 0x80 {
+        return 1;
+    }
+    if c < 0x800 {
+        return 2;
+    }
+    if c < 0x10000 {
+        return 3;
+    }
+    return 4;
+}
+
+// The character whose bytes start at `p`.
+fn __sf_str_decode(p: *u8) -> int {
+    let b: int = p[0];
+    if b < 0x80 {
+        return b;
+    }
+    if b < 0xE0 {
+        return ((b & 0x1F) << 6) | (p[1] & 0x3F);
+    }
+    if b < 0xF0 {
+        return ((b & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    }
+    return ((b & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+}
+
+// Character `c` written at `out` as UTF-8: how many bytes that took.
+fn __sf_str_encode(c: int, out: *u8) -> int {
+    if c < 0x80 {
+        out[0] = c as u8;
+        return 1;
+    }
+    if c < 0x800 {
+        out[0] = (0xC0 | (c >> 6)) as u8;
+        out[1] = (0x80 | (c & 0x3F)) as u8;
+        return 2;
+    }
+    if c < 0x10000 {
+        out[0] = (0xE0 | (c >> 12)) as u8;
+        out[1] = (0x80 | ((c >> 6) & 0x3F)) as u8;
+        out[2] = (0x80 | (c & 0x3F)) as u8;
+        return 3;
+    }
+    out[0] = (0xF0 | (c >> 18)) as u8;
+    out[1] = (0x80 | ((c >> 12) & 0x3F)) as u8;
+    out[2] = (0x80 | ((c >> 6) & 0x3F)) as u8;
+    out[3] = (0x80 | (c & 0x3F)) as u8;
+    return 4;
+}
+
+// Where character `i` of `s` starts, in bytes (`i` from 0 to its length). Text of one byte a
+// character is answered at once; else it's counted from the last character looked up, if `i`
+// is at or after it.
+fn __sf_str_offset(s: *u8, i: int) -> int {
+    if s == 0 {
+        return 0;
+    }
+    let head = s as *int;
+    if head[-4] == head[-5] {
+        return i;
+    }
+    let k = 0;
+    let at = 0;
+    if i >= head[-3] {
+        k = head[-3];
+        at = head[-2];
+    }
+    while k < i {
+        at += 1;
+        while (s[at] & 0xC0) == 0x80 {
+            at += 1;
+        }
+        k += 1;
+    }
+    head[-3] = i;
+    head[-2] = at;
+    return at;
+}
+
+// How many characters start in the first `bytes` bytes of `s` (-1 stays -1: not found).
+fn __sf_str_index_of(s: *u8, bytes: int) -> int {
+    if bytes <= 0 {
+        return bytes;
+    }
+    let head = s as *int;
+    if head[-4] == head[-5] {
+        return bytes;
+    }
+    let k = 0;
+    let i = 0;
+    while i < bytes {
+        if (s[i] & 0xC0) != 0x80 {
+            k += 1;
+        }
+        i += 1;
+    }
+    return k;
+}
+
+// `s[i]`: character `i` (from the end if negative); out of range stops the program, saying
+// where (`at`) it's written.
+fn __sf_str_at(s: *u8, i: int, at: *u8) -> int {
+    let chars = __sf_str_len(s);
+    let k = i;
+    if k < 0 {
+        k += chars;
+    }
+    if k < 0 or k >= chars {
+        __sf_str_out_of_range(i, chars, at);
+    }
+    let head = s as *int;
+    if chars == head[-5] {
+        return s[k];
+    }
+    return __sf_str_decode(s + __sf_str_offset(s, k));
+}
+
+// `s[from:to]`: the characters from `from` up to `to` (each from the end if negative), cut to
+// what's there.
+fn __sf_str_slice(s: *u8, from_char: int, to_char: int) -> *u8 {
+    let chars = __sf_str_len(s);
+    let first = from_char;
+    let last = to_char;
+    if first < 0 {
+        first += chars;
+        if first < 0 {
+            first = 0;
+        }
+    }
+    if last < 0 {
+        last += chars;
+    }
+    if last > chars {
+        last = chars;
+    }
+    if first >= last {
+        return __sf_str_new(0);
+    }
+    let a = __sf_str_offset(s, first);
+    let b = __sf_str_offset(s, last);
+    return __sf_str_from(s + a, b - a);
+}
+
+// JavaScript's `substring(a, b)`: a negative position is 0, and the two may be either way round.
+fn __sf_str_substring(s: *u8, a: int, b: int) -> *u8 {
+    let first = a < 0 ? 0 : a;
+    let last = b < 0 ? 0 : b;
+    if first > last {
+        return __sf_str_slice(s, last, first);
+    }
+    return __sf_str_slice(s, first, last);
+}
+
+// `a + b`, and the same with a character on either side.
+fn __sf_str_add(a: *u8, b: *u8) -> *u8 {
+    let na = __sf_str_size(a);
+    let nb = __sf_str_size(b);
+    let s = __sf_str_new(na + nb);
+    if na > 0 {
+        memcpy(s, a, na);
+    }
+    if nb > 0 {
+        memcpy(s + na, b, nb);
+    }
+    let head = s as *int;
+    head[-4] = __sf_str_len(a) + __sf_str_len(b);
+    return s;
+}
+
+fn __sf_str_of_char(c: int) -> *u8 {
+    let s = __sf_str_new(__sf_str_char_size(c));
+    __sf_str_encode(c, s);
+    let head = s as *int;
+    head[-4] = 1;
+    return s;
+}
+
+fn __sf_str_add_char(a: *u8, c: int) -> *u8 {
+    let na = __sf_str_size(a);
+    let s = __sf_str_new(na + __sf_str_char_size(c));
+    if na > 0 {
+        memcpy(s, a, na);
+    }
+    __sf_str_encode(c, s + na);
+    let head = s as *int;
+    head[-4] = __sf_str_len(a) + 1;
+    return s;
+}
+
+fn __sf_str_char_add(c: int, b: *u8) -> *u8 {
+    let nb = __sf_str_size(b);
+    let nc = __sf_str_char_size(c);
+    let s = __sf_str_new(nc + nb);
+    __sf_str_encode(c, s);
+    if nb > 0 {
+        memcpy(s + nc, b, nb);
+    }
+    let head = s as *int;
+    head[-4] = __sf_str_len(b) + 1;
+    return s;
+}
+
+// `a * n`: `a`, `n` times over.
+fn __sf_str_repeat(a: *u8, n: int) -> *u8 {
+    let size = __sf_str_size(a);
+    if n <= 0 or size == 0 {
+        return __sf_str_new(0);
+    }
+    let s = __sf_str_new(size * n);
+    let i = 0;
+    while i < n {
+        memcpy(s + i * size, a, size);
+        i += 1;
+    }
+    let head = s as *int;
+    head[-4] = __sf_str_len(a) * n;
+    return s;
+}
+
+// Whether `a` and `b` are the same text, and which comes first (-1, 0 or 1): by their
+// characters' numbers, as C's strcmp, Rust and Python order text.
+fn __sf_str_eq(a: *u8, b: *u8) -> int {
+    if a == b {
+        return 1;
+    }
+    let n = __sf_str_size(a);
+    if n != __sf_str_size(b) {
+        return 0;
+    }
+    if n == 0 {
+        return 1;
+    }
+    return memcmp(a, b, n) == 0;
+}
+
+fn __sf_str_cmp(a: *u8, b: *u8) -> int {
+    let na = __sf_str_size(a);
+    let nb = __sf_str_size(b);
+    let n = na < nb ? na : nb;
+    let c = 0;
+    if n > 0 {
+        c = memcmp(a, b, n);
+    }
+    if c != 0 {
+        return c < 0 ? -1 : 1;
+    }
+    if na == nb {
+        return 0;
+    }
+    return na < nb ? -1 : 1;
+}
+
+// Where `sub` is in `s` at or after byte `start`, in bytes (-1: nowhere).
+fn __sf_str_search(s: *u8, sub: *u8, start: int) -> int {
+    let n = __sf_str_size(s);
+    let m = __sf_str_size(sub);
+    let i = start;
+    while i + m <= n {
+        if m == 0 or (s[i] == sub[0] and memcmp(s + i, sub, m) == 0) {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+// `s.find(sub)`: the character where `sub` first starts in `s` (-1: nowhere); `rfind`: last.
+fn __sf_str_find(s: *u8, sub: *u8) -> int {
+    return __sf_str_index_of(s, __sf_str_search(s, sub, 0));
+}
+
+fn __sf_str_rfind(s: *u8, sub: *u8) -> int {
+    let m = __sf_str_size(sub);
+    let i = __sf_str_size(s) - m;
+    while i >= 0 {
+        if m == 0 or memcmp(s + i, sub, m) == 0 {
+            return __sf_str_index_of(s, i);
+        }
+        i -= 1;
+    }
+    return -1;
+}
+
+fn __sf_str_contains(s: *u8, sub: *u8) -> int {
+    return __sf_str_search(s, sub, 0) >= 0;
+}
+
+fn __sf_str_starts(s: *u8, sub: *u8) -> int {
+    let m = __sf_str_size(sub);
+    if m > __sf_str_size(s) {
+        return 0;
+    }
+    if m == 0 {
+        return 1;
+    }
+    return memcmp(s, sub, m) == 0;
+}
+
+fn __sf_str_ends(s: *u8, sub: *u8) -> int {
+    let n = __sf_str_size(s);
+    let m = __sf_str_size(sub);
+    if m > n {
+        return 0;
+    }
+    if m == 0 {
+        return 1;
+    }
+    return memcmp(s + n - m, sub, m) == 0;
+}
+
+// How many times `sub` is in `s` (one after another, not overlapping).
+fn __sf_str_count(s: *u8, sub: *u8) -> int {
+    let m = __sf_str_size(sub);
+    if m == 0 {
+        return __sf_str_len(s) + 1;
+    }
+    let count = 0;
+    let i = __sf_str_search(s, sub, 0);
+    while i >= 0 {
+        count += 1;
+        i = __sf_str_search(s, sub, i + m);
+    }
+    return count;
+}
+
+// A letter's capital and small forms: English's, and those of the Latin letters with marks
+// (`é`, `ñ`, `ő`), Greek and Cyrillic. Anything else is itself.
+fn __sf_char_upper(c: int) -> int {
+    if c >= 97 and c <= 122 {
+        return c - 32;
+    }
+    if c < 0xE0 {
+        return c;
+    }
+    if c <= 0xFE {
+        return c == 0xF7 ? c : c - 32;
+    }
+    if c == 0xFF {
+        return 0x178;
+    }
+    if c <= 0x17F {
+        if (c >= 0x100 and c <= 0x12F) or (c >= 0x132 and c <= 0x137) or (c >= 0x14A and c <= 0x177) {
+            return c - (c & 1);
+        }
+        if (c >= 0x139 and c <= 0x148) or (c >= 0x179 and c <= 0x17E) {
+            return (c & 1) == 0 ? c - 1 : c;
+        }
+        return c;
+    }
+    if c >= 0x3B1 and c <= 0x3C9 {
+        return c == 0x3C2 ? 0x3A3 : c - 32;
+    }
+    if c >= 0x430 and c <= 0x44F {
+        return c - 32;
+    }
+    if c >= 0x450 and c <= 0x45F {
+        return c - 80;
+    }
+    return c;
+}
+
+fn __sf_char_lower(c: int) -> int {
+    if c >= 65 and c <= 90 {
+        return c + 32;
+    }
+    if c < 0xC0 {
+        return c;
+    }
+    if c <= 0xDE {
+        return c == 0xD7 ? c : c + 32;
+    }
+    if c < 0x100 {
+        return c;
+    }
+    if c <= 0x17F {
+        if (c >= 0x100 and c <= 0x12F) or (c >= 0x132 and c <= 0x137) or (c >= 0x14A and c <= 0x177) {
+            return c | 1;
+        }
+        if (c >= 0x139 and c <= 0x148) or (c >= 0x179 and c <= 0x17E) {
+            return (c & 1) == 1 ? c + 1 : c;
+        }
+        return c == 0x178 ? 0xFF : c;
+    }
+    if c >= 0x391 and c <= 0x3A9 and c != 0x3A2 {
+        return c + 32;
+    }
+    if c >= 0x410 and c <= 0x42F {
+        return c + 32;
+    }
+    if c >= 0x400 and c <= 0x40F {
+        return c + 80;
+    }
+    return c;
+}
+
+// What kind of character `c` is: a digit, a letter (of the alphabets above, and Hebrew, Arabic,
+// Japanese, Chinese and Korean), blank space.
+fn __sf_char_digit(c: int) -> int {
+    return c >= 48 and c <= 57;
+}
+
+fn __sf_char_alpha(c: int) -> int {
+    if c < 128 {
+        return (c >= 65 and c <= 90) or (c >= 97 and c <= 122);
+    }
+    if c < 0x250 {
+        return c == 0xAA or c == 0xB5 or c == 0xBA or (c >= 0xC0 and c != 0xD7 and c != 0xF7);
+    }
+    return (c >= 0x370 and c <= 0x3FF and c != 0x37E and c != 0x387)
+        or (c >= 0x400 and c <= 0x52F and (c < 0x482 or c > 0x489))
+        or (c >= 0x5D0 and c <= 0x5EA)
+        or (c >= 0x620 and c <= 0x64A)
+        or (c >= 0x3041 and c <= 0x30FF)
+        or (c >= 0x4E00 and c <= 0x9FFF)
+        or (c >= 0xAC00 and c <= 0xD7A3);
+}
+
+fn __sf_char_alnum(c: int) -> int {
+    return __sf_char_digit(c) != 0 or __sf_char_alpha(c) != 0;
+}
+
+fn __sf_char_space(c: int) -> int {
+    return c == 32 or (c >= 9 and c <= 13) or c == 0x85 or c == 0xA0 or (c >= 0x2000 and c <= 0x200A) or c == 0x2028 or c == 0x2029 or c == 0x3000;
+}
+
+fn __sf_char_is_upper(c: int) -> int {
+    return __sf_char_lower(c) != c;
+}
+
+fn __sf_char_is_lower(c: int) -> int {
+    return __sf_char_upper(c) != c;
+}
+
+// Whether character `c` is of kind `what`: 1 a digit, 2 a letter, 3 space, 4 a letter or a
+// digit, 5 a capital letter, 6 a small one.
+fn __sf_char_is(c: int, what: int) -> int {
+    if what == 1 {
+        return __sf_char_digit(c);
+    }
+    if what == 2 {
+        return __sf_char_alpha(c);
+    }
+    if what == 3 {
+        return __sf_char_space(c);
+    }
+    if what == 4 {
+        return __sf_char_alnum(c);
+    }
+    if what == 5 {
+        return __sf_char_is_upper(c);
+    }
+    return __sf_char_is_lower(c);
+}
+
+// Python's `s.isdigit()`, `isalpha()`, `isspace()`, `isalnum()`: whether `s` has characters and
+// each is of kind `what` (see `__sf_char_is`). `isupper()` and `islower()` (5 and 6): whether it
+// has a letter of that case and none of the other.
+fn __sf_str_is(s: *u8, what: int) -> int {
+    let size = __sf_str_size(s);
+    let i = 0;
+    let found = 0;
+    while i < size {
+        let c = __sf_str_decode(s + i);
+        if what >= 5 {
+            if __sf_char_is(c, 11 - what) != 0 {
+                return 0;
+            }
+            if __sf_char_is(c, what) != 0 {
+                found = 1;
+            }
+        } else {
+            if __sf_char_is(c, what) == 0 {
+                return 0;
+            }
+            found = 1;
+        }
+        i += __sf_str_step(s[i]);
+    }
+    return found;
+}
+
+// `s` with its letters changed: all capitals (`how` 1), all small (2), the first a capital and
+// the rest small (3, Python's `capitalize`), each word's first a capital and its rest small (4,
+// Python's `title`), or each the other way round (5, `swapcase`).
+fn __sf_str_case(s: *u8, how: int) -> *u8 {
+    let size = __sf_str_size(s);
+    let out = __sf_str_new(size);
+    let i = 0;
+    let o = 0;
+    let inside = 0;
+    while i < size {
+        let c = __sf_str_decode(s + i);
+        let d = c;
+        if how == 1 {
+            d = __sf_char_upper(c);
+        } else if how == 2 {
+            d = __sf_char_lower(c);
+        } else if how == 5 {
+            d = __sf_char_is_upper(c) != 0 ? __sf_char_lower(c) : __sf_char_upper(c);
+        } else {
+            d = inside != 0 ? __sf_char_lower(c) : __sf_char_upper(c);
+            inside = how == 3 or __sf_char_alpha(c) != 0;
+        }
+        // (a letter's other form takes as many bytes as it does)
+        if __sf_str_char_size(d) != __sf_str_step(s[i]) {
+            d = c;
+        }
+        o += __sf_str_encode(d, out + o);
+        i += __sf_str_step(s[i]);
+    }
+    return __sf_str_done(out, o < size ? o : size);
+}
+
+// `s` without the blank space at its start (`sides` 1), its end (2) or both (3).
+fn __sf_str_trim(s: *u8, sides: int) -> *u8 {
+    let a = 0;
+    let b = __sf_str_size(s);
+    if (sides & 1) != 0 {
+        while a < b and __sf_char_space(__sf_str_decode(s + a)) != 0 {
+            a += __sf_str_step(s[a]);
+        }
+    }
+    if (sides & 2) != 0 {
+        while b > a {
+            let k = b - 1;
+            while k > a and (s[k] & 0xC0) == 0x80 {
+                k -= 1;
+            }
+            if __sf_char_space(__sf_str_decode(s + k)) == 0 {
+                break;
+            }
+            b = k;
+        }
+    }
+    return __sf_str_from(s + a, b - a);
+}
+
+// `s` with `by` wherever `old` was.
+fn __sf_str_replace(s: *u8, old: *u8, by: *u8) -> *u8 {
+    let n = __sf_str_size(s);
+    let m = __sf_str_size(old);
+    if m == 0 {
+        return __sf_str_from(s, n);
+    }
+    let w = __sf_str_size(by);
+    let out = __sf_str_new(n + __sf_str_count(s, old) * (w > m ? w - m : 0));
+    let i = 0;
+    let o = 0;
+    while i < n {
+        if i + m <= n and s[i] == old[0] and memcmp(s + i, old, m) == 0 {
+            if w > 0 {
+                memcpy(out + o, by, w);
+            }
+            o += w;
+            i += m;
+        } else {
+            out[o] = s[i];
+            o += 1;
+            i += 1;
+        }
+    }
+    return __sf_str_done(out, o);
+}
+
+// `s` with its characters in the other order.
+fn __sf_str_reverse(s: *u8) -> *u8 {
+    let size = __sf_str_size(s);
+    let out = __sf_str_new(size);
+    let i = 0;
+    while i < size {
+        let n = __sf_str_step(s[i]);
+        if i + n > size {
+            n = size - i;
+        }
+        memcpy(out + size - i - n, s + i, n);
+        i += n;
+    }
+    let head = out as *int;
+    head[-4] = __sf_str_len(s);
+    return out;
+}
+
+// `s` made `width` characters wide with character `fill`: before it (`side` 1), after it (2) or
+// both (3, as Python's `center` shares them).
+fn __sf_str_pad(s: *u8, width: int, fill: int, side: int) -> *u8 {
+    let size = __sf_str_size(s);
+    let extra = width - __sf_str_len(s);
+    if extra <= 0 {
+        return __sf_str_from(s, size);
+    }
+    let before = 0;
+    if side == 1 {
+        before = extra;
+    }
+    if side == 3 {
+        before = (extra >> 1) + (extra & width & 1);
+    }
+    let out = __sf_str_new(size + extra * __sf_str_char_size(fill));
+    let o = 0;
+    let i = 0;
+    while i < before {
+        o += __sf_str_encode(fill, out + o);
+        i += 1;
+    }
+    if size > 0 {
+        memcpy(out + o, s, size);
+    }
+    o += size;
+    while i < extra {
+        o += __sf_str_encode(fill, out + o);
+        i += 1;
+    }
+    let head = out as *int;
+    head[-4] = width;
+    return out;
+}
+
+// Python's `s.zfill(width)`: zeros before a number's digits, after its sign.
+fn __sf_str_zfill(s: *u8, width: int) -> *u8 {
+    let size = __sf_str_size(s);
+    if size > 0 and (s[0] == 43 or s[0] == 45) {
+        let digits = __sf_str_from(s + 1, size - 1);
+        let padded = __sf_str_pad(digits, width - 1, 48, 1);
+        let out = __sf_str_char_add(s[0], padded);
+        __sf_str_release(digits);
+        __sf_str_release(padded);
+        return out;
+    }
+    return __sf_str_pad(s, width, 48, 1);
+}
+
+// The first character of `s` (a blank if it has none): the one to fill with, given as a string.
+fn __sf_str_first(s: *u8) -> int {
+    if __sf_str_size(s) == 0 {
+        return 32;
+    }
+    return __sf_str_decode(s);
+}
+
+// `str(n)`, `str(x)`: a number's text.
+fn __sf_str_of_int(value: int) -> *u8 {
+    let s = __sf_str_new(12);
+    return __sf_str_done(s, sprintf(s, "%d", value));
+}
+
+fn __sf_str_of_float(x: float) -> *u8 {
+    let s = __sf_str_new(40);
+    __sf_float_text(x, 0, 0, -1, 0, 0, s);
+    return __sf_str_done(s, strlen(s));
+}
+
+// `error: can't turn "12x" into an int at prog.sf:5:7` on stderr, then exit code 1.
+fn __sf_str_not_a_number(s: *u8, kind: *u8, at: *u8) {
+    fflush(0);
+    let text: *u8 = malloc(400 + __sf_str_size(s));
+    sprintf(text, "error: can't turn \"%s\" into %s at %s\n", __sf_str_text(s), kind, at);
+    write(2, text, strlen(text));
+    exit(1);
+}
+
+// `int(s)`: the whole number `s` spells, with blank space around it or not. Anything else stops
+// the program, saying where (`at`) it's written; with no `at` (JavaScript's `parseInt`), the
+// digits `s` starts with are the number (0 if there are none).
+fn __sf_str_to_int(s: *u8, at: *u8) -> int {
+    let size = __sf_str_size(s);
+    let i = 0;
+    while i < size and (s[i] == 32 or (s[i] >= 9 and s[i] <= 13)) {
+        i += 1;
+    }
+    let negative = 0;
+    if i < size and (s[i] == 43 or s[i] == 45) {
+        negative = s[i] == 45;
+        i += 1;
+    }
+    let digits = 0;
+    let value = 0;
+    while i < size and s[i] >= 48 and s[i] <= 57 {
+        value = value * 10 + (s[i] - 48);
+        digits += 1;
+        i += 1;
+    }
+    while i < size and (s[i] == 32 or (s[i] >= 9 and s[i] <= 13)) {
+        i += 1;
+    }
+    if at != 0 and (digits == 0 or i < size) {
+        __sf_str_not_a_number(s, "an int", at);
+    }
+    return negative != 0 ? 0 - value : value;
+}
+
+// `float(s)`: the same for a number with a point or an exponent.
+fn __sf_str_to_float(s: *u8, at: *u8) -> float {
+    let text = __sf_str_text(s);
+    let end: *u8 = text;
+    let x = strtod(text, &end);
+    let size = __sf_str_size(s);
+    let i: int = end - text;
+    let read = i;
+    while i < size and (s[i] == 32 or (s[i] >= 9 and s[i] <= 13)) {
+        i += 1;
+    }
+    if at != 0 and (read == 0 or i < size) {
+        __sf_str_not_a_number(s, "a float", at);
+    }
+    return x;
+}
+
+// `input("name? ")`: shows `prompt`, and gives the line typed (without the Enter).
+fn __sf_input(prompt: *u8) -> *u8 {
+    if __sf_str_size(prompt) > 0 {
+        printf("%s", prompt);
+    }
+    fflush(0);
+    let room = 64;
+    let n = 0;
+    let line: *u8 = malloc(room);
+    let c = getchar();
+    while c != -1 and c != 10 {
+        if n == room {
+            let bigger: *u8 = malloc(room * 2);
+            memcpy(bigger, line, n);
+            free(line);
+            line = bigger;
+            room = room * 2;
+        }
+        line[n] = c as u8;
+        n += 1;
+        c = getchar();
+    }
+    if n > 0 and line[n - 1] == 13 {
+        n -= 1;
+    }
+    let s = __sf_str_from(line, n);
+    free(line);
+    return s;
+}
+
+// ---------------------------------------------------------------------------------- strings made of pieces
+//
+// `f"{name} is {age}"`, `format!("{} is {}", name, age)` and the like put a string together a
+// piece at a time: `__sf_fmt_new` makes room (how much it has and how much is used, then the
+// bytes), each piece is added by a function that gives the room back (it moves when it grows),
+// and `__sf_fmt_done` makes the string.
+fn __sf_fmt_new() -> *u8 {
+    let b: *u8 = malloc(8 + 120);
+    let head = b as *int;
+    head[0] = 120;
+    head[1] = 0;
+    return b;
+}
+
+fn __sf_fmt_room(b: *u8, more: int) -> *u8 {
+    let head = b as *int;
+    if head[1] + more <= head[0] {
+        return b;
+    }
+    let room = (head[1] + more) * 2;
+    let bigger: *u8 = malloc(8 + room);
+    memcpy(bigger, b, 8 + head[1]);
+    free(b);
+    let moved = bigger as *int;
+    moved[0] = room;
+    return bigger;
+}
+
+fn __sf_fmt_bytes(b: *u8, text: *u8, n: int) -> *u8 {
+    let to = __sf_fmt_room(b, n);
+    let head = to as *int;
+    if n > 0 {
+        memcpy(to + 8 + head[1], text, n);
+    }
+    head[1] = head[1] + n;
+    return to;
+}
+
+fn __sf_fmt_blanks(b: *u8, n: int) -> *u8 {
+    let to = b;
+    let i = 0;
+    while i < n {
+        to = __sf_fmt_bytes(to, " ", 1);
+        i += 1;
+    }
+    return to;
+}
+
+// C's text (a piece written in the code, a number's text made by the runtime).
+fn __sf_fmt_text(b: *u8, text: *u8) -> *u8 {
+    if text == 0 {
+        return b;
+    }
+    return __sf_fmt_bytes(b, text, strlen(text));
+}
+
+// A string, `width` characters wide: blanks after it, or before it with `right`.
+fn __sf_fmt_str(b: *u8, s: *u8, width: int, right: int) -> *u8 {
+    let blanks = width - __sf_str_len(s);
+    let to = b;
+    if right != 0 {
+        to = __sf_fmt_blanks(to, blanks);
+    }
+    to = __sf_fmt_bytes(to, s, __sf_str_size(s));
+    if right == 0 {
+        to = __sf_fmt_blanks(to, blanks);
+    }
+    return to;
+}
+
+fn __sf_fmt_char(b: *u8, c: int, width: int) -> *u8 {
+    let to = __sf_fmt_room(b, 4);
+    let head = to as *int;
+    head[1] = head[1] + __sf_str_encode(c, to + 8 + head[1]);
+    return __sf_fmt_blanks(to, width - 1);
+}
+
+// An int, `width` wide (blanks before it).
+fn __sf_fmt_int(b: *u8, value: int, width: int) -> *u8 {
+    let to = __sf_fmt_room(b, 16 + width);
+    let head = to as *int;
+    head[1] = head[1] + sprintf(to + 8 + head[1], "%*d", width, value);
+    return to;
+}
+
+// A float, as `print` shows one (see `__sf_float_text`).
+fn __sf_fmt_float(b: *u8, x: float, single: int, conversion: int, precision: int, flags: int, width: int) -> *u8 {
+    let to = __sf_fmt_room(b, 352 + (precision > 0 ? precision : 0) + width);
+    let head = to as *int;
+    let text = to + 8 + head[1];
+    __sf_float_text(x, single, conversion, precision, flags, width, text);
+    head[1] = head[1] + strlen(text);
+    return to;
+}
+
+fn __sf_fmt_done(b: *u8) -> *u8 {
+    let head = b as *int;
+    let s = __sf_str_from(b + 8, head[1]);
+    free(b);
+    return s;
+}

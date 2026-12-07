@@ -1,5 +1,5 @@
 pub mod ir_translator;
-mod common;
+pub(crate) mod common;
 mod peephole;
 mod dialect;
 pub mod target;

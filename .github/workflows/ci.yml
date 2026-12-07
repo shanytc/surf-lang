@@ -2,7 +2,8 @@ name: CI
 
 # Builds Surf programs for every target each runner can execute and checks them against C:
 #   Windows: windows-x86 + windows-x64 with MASM (Visual Studio's ml/ml64), NASM and FASM
-#   Linux:   linux-x86 + linux-x64 with NASM and FASM, linked by cc
+#   Linux:   linux-x86 + linux-x64 with NASM and FASM, linked by cc (and, under valgrind, the cases
+#            that use strings: tests/memory.rs)
 #   macOS:   macos-x64 with NASM (Apple Silicon runners run it through Rosetta 2)
 # SURF_REQUIRE_ALL makes a missing tool fail the tests instead of skipping that target.
 
@@ -31,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm fasm gcc-multilib
+          sudo apt-get install -y nasm fasm gcc-multilib valgrind
 
       - name: Install tools (macOS)
         if: runner.os == 'macOS'

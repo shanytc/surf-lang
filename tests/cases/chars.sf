@@ -47,7 +47,7 @@ fn main() {
     print("caf\u{E9} \x41\n");
 
     // a string is bytes
-    let s = "Surf";
+    let s: *u8 = "Surf";
     print("{} {} {}\n", s[0], s[1] as char, length(s));
     for i in 0..length(s) {
         print("%c", upper(s[i] as char));
@@ -89,7 +89,7 @@ fn main() {
     print("{}\n", sb[0]);
 
     // bytes above 127, read through a pointer
-    let accent = "é";
+    let accent: *u8 = "é";
     let hi: *u8 = malloc(2);
     hi[0] = 200;
     print("{} {} {}\n", accent[0], accent[1], hi[0]);

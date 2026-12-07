@@ -22,7 +22,7 @@ fn next() -> u32 {
 }
 
 // FNV-1a: `*` wraps at 2^32
-fn hash(text: string) -> u32 {
+fn hash(text: *u8) -> u32 {
     u32 h = 2166136261;
     let i = 0;
     while text[i] != 0 {

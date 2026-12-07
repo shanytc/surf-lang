@@ -32,7 +32,16 @@ pub struct Hole {
 
 /// The pieces of `template` (the text of a string literal, escapes still as written).
 pub fn parse(template: &str) -> Vec<Piece> {
-    let braces = template.contains("{}") || template.contains("{:");
+    parse_as(template, template.contains("{}") || template.contains("{:"))
+}
+
+/// The pieces of a template that's known to be written with `{}` placeholders (a string put
+/// together from pieces: `f"..."`, `format!`), even if it has none (`{{` is still a brace).
+pub fn parse_braces(template: &str) -> Vec<Piece> {
+    parse_as(template, true)
+}
+
+fn parse_as(template: &str, braces: bool) -> Vec<Piece> {
     let chars: Vec<char> = template.chars().collect();
     let mut pieces = Vec::new();
     let mut text = String::new();

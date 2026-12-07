@@ -378,7 +378,7 @@ impl CodeGen<'_> {
     fn var_ty(&self, name: &str, frame: &Frame) -> Ty {
         match frame.slot(name).kind {
             VarKind::Float => Ty::Float,
-            VarKind::Str => Ty::Str,
+            VarKind::Str => Ty::ptr_to(Ty::U8),
             VarKind::Int => self.types.var(name).resolved(),
         }
     }

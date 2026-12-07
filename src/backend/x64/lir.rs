@@ -680,7 +680,7 @@ impl Check<'_, '_> {
                 let types: Vec<Ty> = values
                     .iter()
                     .map(|v| match v {
-                        Expr::Variable(name) if self.vars.get(name) == Some(&VarKind::Str) => Ty::Str,
+                        Expr::Variable(name) if self.vars.get(name) == Some(&VarKind::Str) => Ty::ptr_to(Ty::U8),
                         Expr::Variable(name) if self.vars.get(name) == Some(&VarKind::Float) => Ty::Float,
                         v => self.cg.types.of(v).resolved(),
                     })
@@ -1080,7 +1080,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         for global in lower.cg.globals.clone() {
             let ty = match global.kind {
                 VarKind::Float => Ty::Float,
-                VarKind::Str => Ty::Str,
+                VarKind::Str => Ty::ptr_to(Ty::U8),
                 VarKind::Int => lower.cg.types.var(&global.name).resolved(),
             };
             lower.vars.insert(global.name, (Place::Global(global.symbol), ty));
@@ -1094,7 +1094,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut after = Vec::new();
         for (i, (param, declared)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
-            let ty = if VarKind::of(declared, None) == VarKind::Str { Ty::Str } else { lower.cg.types.var(&var).resolved() };
+            let ty = if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { lower.cg.types.var(&var).resolved() };
             let memory = in_memory.contains(&var);
             if !memory && !common::mentions(body, &var) {
                 continue; // (never used: it needs no place)
@@ -1168,7 +1168,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             if !declared.insert(local.clone()) {
                 continue;
             }
-            let ty = if kind == VarKind::Str { Ty::Str } else { self.cg.types.var(&local).resolved() };
+            let ty = if kind == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(&local).resolved() };
             let place = match area {
                 Some(bytes) => Place::Slot(self.slot(bytes)),
                 None if in_memory.contains(&local) => Place::Slot(self.slot(8)),
@@ -1191,7 +1191,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let in_memory = pointed(body);
         for (i, (param, declared)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
-            let ty = if VarKind::of(declared, None) == VarKind::Str { Ty::Str } else { self.cg.types.var(&var).resolved() };
+            let ty = if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(&var).resolved() };
             let memory = in_memory.contains(&var);
             if !memory && !common::mentions(body, &var) {
                 continue;

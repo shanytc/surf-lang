@@ -41,7 +41,8 @@ What works today:
 - [Bools and whole numbers of every size](#bools-and-whole-numbers-of-every-size): `bool`, `i16`, `u16`, `u32`, `i64`, `u64`, `i128`, `u128` (and C's `unsigned int`, `long long`, `size_t`), the same on every system; signed and unsigned numbers together are right by value; [`**`](#powers) for powers
 - [Floats](#floats): `/` divides exactly as in Python 3 (`div` and `~/` for ints), printed as Python prints them, with math in C's, Rust's and Python's styles
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
-- [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
+- [Strings](#strings) that are counted, never change and are made of characters: `+`, `*`, `s[1:3]`, `"lo" in s`, methods by Python's, Rust's and JavaScript's names, and `f"{name}"`, `` `${name}` `` and `format!` to put values in them
+- [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
 - [Global variables](#global-variables) and [arrays](#arrays) of a fixed size, whose indexes are checked
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
@@ -600,7 +601,7 @@ The type names come from several languages:
 | `i64` | `long`, `long long`, `int64_t`, `isize` | a 64-bit integer, on every system |
 | `u64` | `unsigned long`, `uint64_t`, `usize`, `size_t` | an unsigned 64-bit integer, on every system |
 | `i128`, `u128` | `__int128`, `int128_t`, `uint128_t` | 128-bit integers, signed and unsigned |
-| `string` | `str`, `String` | text: the address of its bytes (UTF-8), so `s[i]` is a `u8` |
+| `string` | `str`, `String` | text, made of characters: `s[i]` is a `char` (see [Strings](#strings)); C's text is a `*u8` |
 | `*int` | `int*` | a pointer to an `int`; `**int` (or `int**`) points to a `*int`, and so on |
 | `*void` | `void*` | a pointer to anything; give it a type before reading through it |
 | `void` | | what a function without a return type returns |
@@ -677,9 +678,10 @@ A `char` holds any Unicode character, as in Rust: `'a'`, `'é'`, `'\n'`, `'\u{1F
 shows it as that character. A character moved by a number is a character (`'a' + 2` is `'c'`), and
 the distance between two is a number (`'7' - '0'` is 7).
 
-A string is an array of bytes (its text in UTF-8): `s[i]` is a `u8`, which prints as a number.
-Bytes (`u8`: 0 to 255, `i8`: -128 to 127) wrap around when they overflow, and are ints in
-arithmetic, as in C. `b'A'` (Rust) is the byte 65.
+A [string](#strings) is made of characters (`s[i]` is a `char`); its bytes (its text in UTF-8) are
+`s.bytes`, and `s.bytes[i]` is a `u8`, which prints as a number. Bytes (`u8`: 0 to 255, `i8`: -128
+to 127) wrap around when they overflow, and are ints in arithmetic, as in C. `b'A'` (Rust) is the
+byte 65.
 
 Convert with whichever spelling you know: `x as char` (Rust), `(char)x` (C), `char(x)` (Go,
 Python), `chr(x)` and `ord(c)` (Python).
@@ -700,10 +702,10 @@ fn main() {
     print("{} {} {}\n", '\u{1F600}', ord('A'), 66 as char);
 
     let s = "surf";
-    print("{} is byte {}\n", s[0] as char, s[0]);
+    print("{} is byte {}\n", s[0], s.bytes[0]);
     let loud: *u8 = malloc(5);
     for i in 0..4 {
-        loud[i] = upper(s[i] as char) as u8;
+        loud[i] = upper(s[i]) as u8;
     }
     loud[4] = 0;
     print(loud);
@@ -720,6 +722,81 @@ a c 7
 s is byte 115
 SURF
 4 65
+```
+
+### Strings
+A `string` is text: `"héllo"`. It's made of characters, whatever bytes they take: `len(s)` counts
+them, `s[i]` is a `char` (`s[-1]` the last, as in Python), and going out of range stops the
+program with where it happened, as an array does. A string never changes; what works on one gives
+a new one.
+
+- **Join, repeat, compare:** `a + b` (a character joins too), `"-" * 20`, `==` and `<` on the
+  text itself, `"lo" in s`. A number is joined as text with `str(n)`.
+- **Parts:** `s[1:3]` and `s[-3:]` (Python), `s[1..3]` and `s[..=3]` (Rust), `s.slice(1, 3)` and
+  `s.substring(1, 3)` (JavaScript). A part is cut to what's there: `s[2:100]` goes to the end.
+- **Methods, by the names you know:** `s.upper()`, `s.to_uppercase()` and `s.toUpperCase()` are
+  one method, and so on for `lower`, `trim`/`strip` (and one side), `find`/`index_of`/`indexOf`,
+  `rfind`, `contains`/`includes`, `starts_with`/`startswith`, `ends_with`, `count`, `replace`,
+  `repeat`, `reverse`, `capitalize`, `title`, `ljust`/`rjust`/`center`/`padStart`/`padEnd`,
+  `zfill`, `isdigit`/`isalpha`/`isspace`, and a character's `c.isdigit()`, `c.is_alphabetic()`,
+  `c.upper()`. (`split`, `lines` and `join` wait for lists.)
+- **Strings with values in them:** Python's `f"{name} is {age}"`, JavaScript's
+  `` `${name} is ${age}` ``, Rust's `format!("{} is {}", name, age)` and Python's
+  `"{} is {}".format(name, age)`, with `print`'s formats (`{x:8}`, `{x:.2}`).
+- **To and from numbers:** `str(n)`, `n.to_string()`, `String(n)`; `int(s)`, `float(s)`,
+  `s.parse()`, which stop the program with where they are if `s` spells no number, and
+  JavaScript's `parseInt(s)` and `parseFloat(s)`, which read the number `s` starts with.
+- **Loops and input:** `for c in s`, `for i, c in enumerate(s)`, `for b in s.bytes()`;
+  `input("name? ")` (Python), `prompt(...)` and `read_line()` give the line that's typed.
+
+Assigning a string or passing it to a function copies nothing: both places hold the same text,
+which is freed when the last of them lets go of it (a struct or an array that holds strings keeps
+count of them too). There's nothing to free yourself, and no "moved" value to mind.
+
+To C a string is its bytes (UTF-8, ending in a 0): it goes as it is to `printf`, `strlen` or a
+`*u8` parameter, and `s.bytes` is those bytes (`s.bytes[i]` a `u8`). C's text becomes a string
+with `str(p)`.
+```c
+fn initials(name: string) -> string {
+    let out = "";
+    let start = true;
+    for c in name {
+        if start and c.isalpha() {
+            out += c.upper();
+        }
+        start = c == ' ';
+    }
+    return out;
+}
+
+fn main() {
+    let s = "héllo wörld";
+    print(len(s), " ", s[1], " ", s[-1], " ", s[:5], " ", s[6..], " ", s.upper());
+    print(s.find("wörld"), " ", "lo" in s, " ", s.replace("l", "L"), " ", s.title(), " ", s == "héllo" + " " + "wörld");
+
+    let name = "Ada Lovelace";
+    let born = 1815;
+    let line = f"{name} ({initials(name)}) was born in {born}";
+    print(line, ", ", `${2026 - born} years ago`);
+    print(format!("{:8}|{:5}|{:.3}", name[:3], born, 2.0 / 3), " ", "=" * 12, " ", "{}!".format(name.lower()));
+
+    let n = int("41") + 1;
+    let label = "n = " + str(n) + ", half = " + str(n / 2);
+    print(label, " ", float("2.5") * 2, " ", "42".zfill(6), " ", "x".center(5, '*'));
+
+    let other = line;                 // the same text, held by both: nothing is copied
+    line = line.lower();              // a new string: `other` still has the old one
+    print(other[:12], " / ", line[:12], " ", strlen(other));
+}
+```
+
+```bash
+11 é d héllo wörld HÉLLO WÖRLD
+6 true héLLo wörLd Héllo Wörld true
+Ada Lovelace (AL) was born in 1815, 211 years ago
+Ada     | 1815|0.667 ============ ada lovelace!
+n = 42, half = 21.0 5.0 000042 **x**
+Ada Lovelace / ada lovelace 34
 ```
 
 ### Bools and whole numbers of every size
@@ -743,7 +820,7 @@ no such type, and asks for a conversion. A number written in the code takes the 
 if it fits (`u + 1` is a `u32`). 64- and 128-bit numbers work the same on 32-bit systems; for now
 they're worked on by Surf's runtime rather than in registers, so they're slower than ints.
 ```c
-fn hash(text: string) -> u32 {            // FNV-1a: arithmetic that wraps at 2^32
+fn hash(text: *u8) -> u32 {               // FNV-1a: arithmetic that wraps at 2^32
     u32 h = 2166136261;
     for (int i = 0; text[i] != 0; i++) {
         h = (h ^ text[i]) * 16777619;

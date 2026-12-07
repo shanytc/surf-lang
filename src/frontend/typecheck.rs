@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::format::Hole;
 use super::parser::closest;
+use super::strings::Takes;
 use super::structs::{self, Access, Defs, CONSTRUCTOR};
 use super::types::{MethodTarget, Ty, Types};
 use super::{Expr, Heap, IRNode, Literal, Token, Type};
@@ -91,6 +92,8 @@ pub(crate) enum Check {
     Truth { value: Expr, span: Span, op: Option<Token> },
     /// comparisons chained like Python's (`a < b < c`)
     Chained { operands: Vec<(Expr, Span)> },
+    /// a value in a string put together from pieces (`f"{value}"`, `format!("{}", value)`)
+    InString { value: Expr, span: Span },
 }
 
 /// What a function does with its variables, in the order it's written: the type checker finds
@@ -244,6 +247,17 @@ impl Checker<'_> {
             {
                 self.anonymous(&self.types.of(place), *at, *span)
             }
+            // `s[i] = c`: a string never changes
+            Check::IntoPlace { place: Expr::Unary { op: Token::Star, expr }, span, .. }
+                if matches!(&**expr, Expr::Binary { left, op: Token::Plus, .. } if self.types.of(left) == Ty::Str) =>
+            {
+                Some(
+                    Diagnostic::error("a string's characters can't be changed")
+                        .label(*span, "goes into a string")
+                        .note("a string never changes: its methods and operators make new ones")
+                        .help("make a new string, such as `s[:i] + c + s[i + 1:]` or `s.replace(old, new)`; for bytes that change, use an array of `u8`"),
+                )
+            }
             Check::IntoPlace { place, value, span } => {
                 let Expr::Unary { op: Token::Star, expr: pointer } = place else { return None };
                 let expected = self.written_pointer(pointer)?;
@@ -254,10 +268,9 @@ impl Checker<'_> {
             }
             Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
                 let ty = self.types.of(value);
-                (ty.array().is_none() && ty != Ty::Unknown).then(|| {
-                    Diagnostic::error("`len` gives an array's length")
-                        .label(*span, format!("this is `{}`", ty.name()))
-                        .help("for a string's length, write `strlen(s)`")
+                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str).then(|| {
+                    let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
+                    if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
             }
             Check::Arg { value, span, func, .. }
@@ -301,7 +314,7 @@ impl Checker<'_> {
             Check::Member { base, name, span, from } => self.member(base, name, *span, from),
             Check::Repeat { value, span } => {
                 let ty = self.types.of(value);
-                self.types.needs_drop(&ty).then(|| {
+                self.types.has_destructor(&ty).then(|| {
                     Diagnostic::error(format!("an array can't be filled with copies of a `{}`", ty.name()))
                         .label(*span, "copied into each place")
                         .note(format!("`{}` has a destructor: each copy would clean up the same things", ty.name()))
@@ -317,12 +330,20 @@ impl Checker<'_> {
                 })
             }
             Check::Printed { value, span, hole } => self.printed(value, *span, hole.as_ref()),
-            Check::Piped { value, span } => self.types.needs_drop(&self.types.of(value)).then(|| {
+            Check::Piped { value, span } => self.types.has_destructor(&self.types.of(value)).then(|| {
                 Diagnostic::error("this piped value can go to one place only")
                     .label(*span, format!("a `{}`, which is cleaned up by whatever takes it", self.types.of(value).name()))
                     .help("write one `_`, or keep the value in a variable and pass pointers to it (`&value`)")
             }),
             Check::Truth { value, span, op } => self.truth(value, *span, op.as_ref()),
+            Check::InString { value, span } => {
+                let ty = self.types.of(value);
+                (ty.is_record() && self.types.newtype_base(&ty).is_none()).then(|| {
+                    Diagnostic::error(format!("a `{}` can't be shown in a string yet", ty.name()))
+                        .label(*span, if ty.array().is_some() { "an array" } else { "a struct" })
+                        .help("`print` shows one whole; in a string, show its parts: `f\"{p.x}, {p.y}\"`")
+                })
+            }
             Check::Chained { operands } => operands
                 .iter()
                 .find(|(e, _)| self.types.of(e).is_record() && self.types.newtype_base(&self.types.of(e)).is_none())
@@ -330,10 +351,11 @@ impl Checker<'_> {
                 .or_else(|| {
                     // with a `u32` or a 64-bit number the runtime compares, a pair at a time: a
                     // value in the middle would be worked out for each pair
-                    let wider = operands.iter().any(|(e, _)| self.types.of(e).beyond_int());
+                    let strings = operands.iter().any(|(e, _)| self.types.of(e) == Ty::Str);
+                    let wider = strings || operands.iter().any(|(e, _)| self.types.of(e).beyond_int());
                     let middle = operands.get(1..operands.len().saturating_sub(1)).unwrap_or_default();
                     middle.iter().find(|(e, _)| wider && calls(e)).map(|(_, span)| {
-                        Diagnostic::error("a call in the middle of a chain of `u32` or 64-bit comparisons")
+                        Diagnostic::error(if strings { "a call in the middle of a chain of string comparisons" } else { "a call in the middle of a chain of `u32` or 64-bit comparisons" })
                             .label(*span, "would be called for each comparison")
                             .help("keep its value in a variable first, and compare that")
                     })
@@ -502,6 +524,14 @@ impl Checker<'_> {
                 "a string is written in double quotes: `\"{}\"`",
                 char::from_u32(*c).map(String::from).unwrap_or_default()
             )),
+            // C's text, a number, a character or a bool where a string is needed
+            (Ty::Str, f, _) if f.is_text() => error.help(format!("to make a string of C's text, write `str({text})`")),
+            (Ty::Str, f, _) if f.is_number() || matches!(f, Ty::Char | Ty::Bool) => error.help(format!("to make a string of it, write `str({text})`")),
+            (Ty::Str, Ty::Int, Expr::Literal(Literal::Int(0))) => error.help("an empty string is `\"\"`"),
+            // a string where a number is needed
+            (e, Ty::Str, _) if e.is_integer() && *e != Ty::Char => error.help(format!("for the whole number it spells, write `int({text})`")),
+            (e, Ty::Str, _) if e.is_float() => error.help(format!("for the number it spells, write `float({text})`")),
+            (Ty::Char, Ty::Str, _) => error.help(format!("a string's first character is `{}[0]`", parenthesized(&text))),
             (Ty::Char, f, _) if f.is_integer() => {
                 error.help(format!("to turn a number into a character, write `{} as char` (or `chr({text})`)", parenthesized(&text)))
             }
@@ -542,6 +572,11 @@ impl Checker<'_> {
         let ty = self.types.of(pointer);
         let what = if index { "index" } else { "dereference" };
         let error = match &ty {
+            // (`s[i]` is a string's character number `i`)
+            Ty::Str if index => return None,
+            Ty::Str => Diagnostic::error("can't dereference a string")
+                .label(span, "a string, not a pointer")
+                .help(format!("`{0}[0]` is its first character, and `{0}.bytes` its bytes as C reads them", self.text(span))),
             Ty::Int | Ty::Float | Ty::F32 | Ty::Char | Ty::I8 | Ty::U8 | Ty::Struct(_) | Ty::View(_) => {
                 Diagnostic::error(format!("can't {what} a value of type `{}`", ty.name())).label(span, "not a pointer")
             }
@@ -570,6 +605,9 @@ impl Checker<'_> {
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
         if lt.is_record() || rt.is_record() {
             return self.record_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
+        }
+        if lt == Ty::Str || rt == Ty::Str {
+            return self.string_operator(op, (&lt, *left_span), (&rt, *right_span));
         }
         // a signed number and a `u128` in arithmetic: no type holds every value of both
         let (ls, rs) = self.types.sides(left, right);
@@ -678,6 +716,53 @@ impl Checker<'_> {
         }
     }
 
+    /// `left op right` where a side is a string: strings are joined (`+`, with a string or a
+    /// character), repeated (`*`, by a whole number) and compared (with a string or a character).
+    fn string_operator(&self, op: &Token, (lt, left_span): (&Ty, Span), (rt, right_span): (&Ty, Span)) -> Option<Diagnostic> {
+        // the side that isn't the string (the right one if both are)
+        let (other, span) = if *lt == Ty::Str { (rt, right_span) } else { (lt, left_span) };
+        let text = |t: &Ty| matches!(t, Ty::Str | Ty::Char | Ty::Unknown);
+        let comparison = matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual);
+        let as_string = format!("to make a string of it, write `str({})`", self.text(span));
+        // "an `int`", "a `float`"
+        let a = |t: &Ty| format!("{} `{}`", if t.name().starts_with(['a', 'e', 'i', 'o']) { "an" } else { "a" }, t.name());
+        match op {
+            Token::AndAnd | Token::OrOr => None,
+            Token::Plus if text(other) => None,
+            Token::Star if other.is_integer() || *other == Ty::Unknown => None,
+            _ if comparison && text(other) => None,
+            Token::Plus => Some(
+                Diagnostic::error(format!("can't add {} and a string", a(other)))
+                    .label(span, format!("this is `{}`", other.name()))
+                    .note("`+` joins a string with a string or a character")
+                    .help(if other.is_text() { format!("to make a string of C's text, write `str({})`", self.text(span)) } else { as_string }),
+            ),
+            Token::Star => Some(
+                Diagnostic::error("a string is repeated a whole number of times")
+                    .label(span, format!("this is `{}`", other.name()))
+                    .help("for example `\"-\" * 20`"),
+            ),
+            _ if comparison => Some(
+                Diagnostic::error(format!("can't compare a string with {}", a(other)))
+                    .label(span, format!("this is `{}`", other.name()))
+                    .help(if other.is_number() {
+                        format!("to compare numbers, turn the string into one (`int(s)`); to compare text, write `str({})`", self.text(span))
+                    } else {
+                        as_string
+                    }),
+            ),
+            _ => {
+                let span = if *lt == Ty::Str { left_span } else { right_span };
+                Some(
+                    Diagnostic::error(format!("`{}` doesn't work on strings", op.symbol()))
+                        .label(span, "this is `string`")
+                        .note("strings can be joined (`a + b`), repeated (`s * 3`) and compared")
+                        .help("for the number a string spells, write `int(s)` or `float(s)`"),
+                )
+            }
+        }
+    }
+
     /// `a[index]`: an int (or a byte or character), not a float or a pointer.
     fn index(&self, index: &Expr, span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(index);
@@ -710,16 +795,33 @@ impl Checker<'_> {
             (Some(_), Some(_)) if found == to => return None,
             _ => {}
         }
+        // a string: anything shown as `print` shows it becomes one (`str(n)`), and one becomes the
+        // number it spells (`int(s)`, `float(s)`), whether it has text (`bool(s)`), or its bytes for C
+        if found == Ty::Str || to == Ty::Str {
+            let c_text = |t: &Ty| matches!(t, Ty::Ptr(p) if matches!(**p, Ty::U8 | Ty::I8 | Ty::Void | Ty::Unknown));
+            return match (&found, &to) {
+                (Ty::Str, Ty::Int | Ty::Float | Ty::F32 | Ty::Bool | Ty::Str | Ty::Unknown) => None,
+                (Ty::Str, t) if c_text(t) => None,
+                (Ty::Str, Ty::Char) => Some(error("can't turn a string into a `char`".to_string()).help(format!("`{}[0]` is its first character", parenthesized(&self.text(span))))),
+                (Ty::Str, t) if t.is_integer() => Some(
+                    error(format!("can't turn a string into a `{}`", to.name()))
+                        .help(format!("`int(s)` gives the whole number a string spells; that turns into a `{0}`: `int({1}) as {0}`", to.name(), self.text(span))),
+                ),
+                (Ty::Str, _) => Some(error(format!("can't turn a string into a `{}`", to.name()))),
+                (f, _) if f.is_record() && self.types.newtype_base(f).is_none() => Some(
+                    error(format!("can't make a string of a `{}` yet", found.name())).help("make one of its fields, such as `f\"{p.x}, {p.y}\"`"),
+                ),
+                (Ty::Ptr(_), _) if !c_text(&found) => Some(error(format!("can't make a string of a `{}`", found.name())).note("a string is made of C's text (a `*u8`), a number, a character or a bool")),
+                _ => None,
+            };
+        }
         if found.is_record() || to.is_record() {
             return Some(error(format!("`{}` can't be turned into `{}`", found.name(), to.name())));
         }
         match (&found, &to) {
             (f, t) if f.is_ptr() && t.is_float() => Some(error(format!("can't turn a pointer into a `{}`", to.name()))),
             (f, t) if f.is_float() && t.is_ptr() => Some(error("can't turn a float into a pointer".to_string())),
-            (f, t) if f.is_ptr() && (*t == Ty::Char || t.is_byte()) => {
-                let error = error(format!("can't turn a pointer into a `{}`", to.name()));
-                Some(if *f == Ty::Str { error.help("`s[i]` is a string's byte number `i`") } else { error })
-            }
+            (f, t) if f.is_ptr() && (*t == Ty::Char || t.is_byte()) => Some(error(format!("can't turn a pointer into a `{}`", to.name()))),
             (f, t) if (*f == Ty::Char || f.is_byte()) && t.is_ptr() => Some(error(format!("can't turn a `{}` into a pointer", found.name()))),
             (f, t) if (number(f) || f.is_float()) && (number(t) || t.is_float()) => None,
             _ => None,
@@ -760,17 +862,18 @@ fn parenthesized(text: &str) -> String {
 ///
 /// Ints and bytes go into each other (as in C; constants must fit, see `byte_holds`), and a
 /// character into an int, but only a character goes into a `char` (as in Rust): a number becomes
-/// one with `as char`. An ASCII character written in the code goes into a byte. A string is a
-/// `*u8` (or `*i8`, C's `char*`).
+/// one with `as char`. An ASCII character written in the code goes into a byte. A string goes
+/// where C's text is needed (a `*u8`, or `*i8`, C's `char*`) as its bytes; C's text becomes a
+/// string with `str(p)`.
 fn fits(expected: &Ty, found: &Ty, value: &Expr) -> bool {
     match (expected, found) {
         // a function without a value is reported where it's called
         (Ty::Unknown, _) | (_, Ty::Unknown) | (_, Ty::Void) => true,
-        (Ty::Ptr(_) | Ty::Str, Ty::Int) => matches!(value, Expr::Literal(Literal::Int(0))),
+        (Ty::Ptr(_), Ty::Int) => matches!(value, Expr::Literal(Literal::Int(0))),
         (Ty::Ptr(a), Ty::Ptr(b)) => pointees_fit(a, b),
         // an array where a pointer is needed: its first value's address (C)
         (Ty::Ptr(p), Ty::Array(e, _)) => pointees_fit(p, e),
-        (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
+        (Ty::Ptr(p), Ty::Str) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
         (e, f) if e.is_integer() && f.is_integer() => true,
         // an int becomes a float; floats of either size go into each other
         (e, f) if e.is_float() && f.is_number() => true,
@@ -786,7 +889,7 @@ fn pointees_fit(a: &Ty, b: &Ty) -> bool {
         (Ty::Ptr(x), Ty::Ptr(y)) => pointees_fit(x, y),
         // a pointer to an array, as a pointer to its first value
         (x, Ty::Array(e, _)) if !matches!(x, Ty::Array(..)) => pointees_fit(x, e),
-        (Ty::Ptr(p), Ty::Str) | (Ty::Str, Ty::Ptr(p)) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
+        (Ty::Ptr(p), Ty::Str) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
         (x, y) => x == y,
     }
 }
@@ -864,6 +967,16 @@ impl Checker<'_> {
     fn field(&self, base: &Expr, field: &str, span: Span, base_span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(base);
         let text = self.text(base_span);
+        if ty == Ty::Str {
+            return (!matches!(field, "length" | "bytes")).then(|| {
+                let error = Diagnostic::error(format!("a string has no field `{field}`")).label(span, "unknown field");
+                if super::strings::string_method(field).is_some() {
+                    error.help(format!("`{field}` is a method: `{text}.{field}()`"))
+                } else {
+                    error.note("a string has `length` (how many characters) and `bytes` (its bytes, as C reads them)")
+                }
+            });
+        }
         let (owner, fields) = match ty.record() {
             Some(Ty::Array(..)) if field == "length" => return None,
             Some(Ty::Array(..)) => {
@@ -947,6 +1060,26 @@ impl Checker<'_> {
                 vec![(Ty::Unknown, None); extra]
             }
             MethodTarget::Len => Vec::new(),
+            // a string's or a character's method: how many values it takes, and what each is
+            MethodTarget::Text(m) => {
+                let (least, most) = (m.takes.len() - m.optional, m.takes.len());
+                if args.len() < least || args.len() > most {
+                    let takes = if least == most { count(most, "value") } else { format!("{least} or {most} values") };
+                    return Some(Diagnostic::error(format!("`.{method}()` takes {takes} but {}", given(args.len()))).label(call, format!("{} given", args.len())));
+                }
+                for ((value, at), takes) in args.iter().zip(m.takes) {
+                    let found = self.types.of(value);
+                    let (fits, wanted) = match takes {
+                        Takes::Text | Takes::Fill => (matches!(found, Ty::Str | Ty::Char | Ty::Unknown), "a string or a character"),
+                        Takes::Number => (found.is_integer() || found == Ty::Unknown, "a whole number"),
+                    };
+                    if !fits {
+                        let error = Diagnostic::error(format!("`.{method}()` takes {wanted} here")).label(*at, format!("this is `{}`", found.name()));
+                        self.more.borrow_mut().push(if *takes == Takes::Number { error } else { error.help(format!("to make a string of it, write `str({})`", self.text(*at))) });
+                    }
+                }
+                return None;
+            }
             // a function called as a method: the value is its first argument
             MethodTarget::Function(function) => {
                 let info = self.function_info.get(&function)?;
@@ -1004,6 +1137,18 @@ impl Checker<'_> {
                 let methods: Vec<String> = t.map(|t| t.methods.iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
                 let fields: Vec<String> = t.map(|t| t.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
                 (name, methods, fields)
+            }
+            // a string's methods (a function by that name would have been called)
+            _ if *ty == Ty::Str => {
+                let error = Diagnostic::error(format!("no method `{method}` on a string")).label(span, "unknown method");
+                let names: Vec<String> = super::strings::STRING_METHODS.iter().map(|m| m.to_string()).collect();
+                return if super::strings::waits_for_lists(method) {
+                    error.note("splitting and joining strings give and take lists, which Surf doesn't have yet").help("`s.find(sep)` and `s[a:b]` take a string apart by hand")
+                } else if let Some(similar) = closest(method, &names) {
+                    error.help(format!("a method with a similar name exists: `{similar}`"))
+                } else {
+                    error.help(format!("a function `{method}` taking a string would be called this way: `fn {method}(s: string) ...`"))
+                };
             }
             _ if super::runtime::rust_method(method).is_some() && !ty.is_number() && *ty != Ty::Unknown => {
                 return Diagnostic::error(format!("`.{method}()` works on numbers"))
@@ -1140,7 +1285,7 @@ impl Checker<'_> {
         // the loops around: what was moved before each, and the variables declared in it
         let mut loops: Vec<(HashMap<String, Span>, HashSet<String>, bool)> = Vec::new();
         let mut reported: HashSet<String> = HashSet::new();
-        let drops = |var: &str| self.types.needs_drop(&self.types.var(var));
+        let drops = |var: &str| self.types.has_destructor(&self.types.var(var));
         let source = |var: &str| self.vars.get(var).map_or_else(|| var.to_string(), |v| v.source.clone());
         // moved in a loop: the next round has nothing to move
         let in_round = |moved: &HashMap<String, Span>, loops: &[(HashMap<String, Span>, HashSet<String>, bool)], errors: &mut Vec<Diagnostic>, reported: &mut HashSet<String>| {
@@ -1187,7 +1332,7 @@ impl Checker<'_> {
                 }
                 Flow::Use { .. } => {}
                 Flow::Move { value, span, into } if !gone => {
-                    if !self.takes_over(into) || !self.types.needs_drop(&self.types.of(value)) {
+                    if !self.takes_over(into) || !self.types.has_destructor(&self.types.of(value)) {
                         continue;
                     }
                     let error = match value {
@@ -1709,10 +1854,11 @@ impl Checker<'_> {
     /// `for x in value`: an array.
     fn iterate(&self, value: &Expr, span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(value);
-        if ty.array().is_some() || ty == Ty::Unknown {
+        // (a string: each of its characters)
+        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str {
             return None;
         }
-        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array or a range");
+        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a string or a range");
         Some(if ty.is_ptr() {
             error
                 .note("a pointer doesn't know how many values it points to")

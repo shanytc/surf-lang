@@ -1,0 +1,238 @@
+// Strings: text that's counted (shared when it's assigned or passed, freed when nothing holds it
+// any more), never changes, and is made of characters: `len(s)` and `s[i]` count characters, not
+// bytes. `+` joins, `*` repeats, `==` and `<` compare the text, `s[a:b]` takes a part, and the
+// methods have each language's names.
+struct Person {
+    name: string,
+    age: int,
+}
+
+class Shelf {
+    label: string;
+    books: [string; 3];
+    count: int;
+
+    constructor(label: string) {
+        this.label = label;
+        this.count = 0;
+    }
+
+    add(title: string) {
+        this.books[this.count] = title;
+        this.count += 1;
+    }
+
+    describe(): string {
+        let all = this.label + ":";
+        for i in 0..this.count {
+            all += " " + this.books[i];
+        }
+        return all;
+    }
+}
+
+static mut greeting: string = "hi";
+static mut calls: int = 0;
+
+fn greet(name: string) -> string {
+    return greeting + ", " + name + "!";
+}
+
+// a parameter given a new value holds its own string
+fn shout(s: string) -> string {
+    s = s.upper();
+    s += "!";
+    return s;
+}
+
+fn pick(a: string, b: string, first: bool) -> string {
+    return first ? a : b;
+}
+
+fn countdown(n: int) -> string {
+    if n == 0 {
+        return "liftoff";
+    }
+    return str(n) + " " + countdown(n - 1);
+}
+
+fn initials(p: Person) -> string {
+    calls += 1;
+    return p.name[0] + "." + str(p.age);
+}
+
+fn older(p: Person) -> Person {
+    p.age += 1;
+    p.name = p.name + "+";
+    return p;
+}
+
+// C's text: a string goes to a `*u8` as its bytes
+fn count_bytes(text: *u8) -> int {
+    let n = 0;
+    while text[n] != 0 {
+        n += 1;
+    }
+    return n;
+}
+
+fn main() {
+    // characters, not bytes
+    let s = "héllo wörld";
+    print(s, " ", len(s), " ", s.length, " ", s.len(), " ", s.byte_len(), " ", count_bytes(s), " ", strlen(s));
+    print(s[0], s[1], s[4], " ", s[-1], s[-5], " ", s[1] == 'é', " ", s[7] as int);
+    let empty = "";
+    string unset;
+    print("[", empty, "] [", unset, "] ", len(empty), " ", len(unset), " ", empty == unset, " ", bool(s), " ", bool(empty), " ", !unset);
+
+    // joining, repeating, comparing
+    let a = "ab";
+    let b = a + "cd" + 'e' + a;
+    let line = "-" * 12;
+    print(b, " ", line, " ", 3 * a, " ", '<' + a + '>', " ", a * 0, "|");
+    print(a == "ab", " ", a != b, " ", a < b, " ", "b" > "abc", " ", "Zebra" < "apple", " ", "é" > "z", " ", a <= "ab" <= b, " ", "same" == "sa" + "me");
+
+    // parts
+    let h = "Hello, World";
+    print(h[0:5], "|", h[7:], "|", h[:5], "|", h[-5:], "|", h[-5:-2], "|", h[1..4], "|", h[..5], "|", h[7..], "|", h[0..=4], "|");
+    print(h[3:100], "|", h[8:2], "|", h[50:], "|", h[-100:3], "|", h.slice(7), "|", h.slice(-5, -1), "|", h.substring(7, 0), "|", s[1:5], "|", s[-4:], "|");
+
+    // searching
+    print("lo" in h, " ", "xyz" in h, " ", 'W' in h, " ", "z" not in h, " ", h.contains("World"), " ", h.includes(","), " ", s.contains('ö'));
+    print(h.find("o"), " ", h.rfind("o"), " ", h.find("x"), " ", h.index_of("World"), " ", h.indexOf('W'), " ", s.find("wörld"), " ", s.find("ö"), " ", h.count("l"), " ", h.count("lo"), " ", "aaaa".count("aa"));
+    print(h.starts_with("Hello"), " ", h.startswith("World"), " ", h.startsWith('H'), " ", h.ends_with("World"), " ", h.endswith("Hello"), " ", h.endsWith("d"), " ", "".is_empty(), " ", h.is_empty());
+
+    // changing gives a new string: the old one stays as it was
+    print(h.upper(), " ", h.to_lowercase(), " ", h.toUpperCase(), " ", s.upper(), " ", "ÉCOLE Ünï".lower(), " ", "hello wORLD".title(), " ", "hELLO".capitalize(), " ", "aBc".swapcase());
+    print("[", "  pad \t".trim(), "] [", "  pad ".lstrip(), "] [", "  pad ".trim_end(), "] [", "\n x \n".strip(), "]");
+    print(h.replace("l", "L"), " ", h.replace("World", "Surf"), " ", h.replace("o", ""), " ", h.replaceAll(", ", "-"), " ", "aaa".replace("a", "é"), " ", h.reverse(), " ", s.reverse());
+    print("[", "abc".rjust(6), "] [", "abc".ljust(6, '.'), "] [", "abc".center(8, "*"), "] [", "7".zfill(3), "] [", "-7".zfill(4), "] [", "abc".padStart(5, '0'), "] [", "é".padEnd(3, "~"), "] [", "abcdef".rjust(3), "]");
+    print("ab".repeat(3), " ", "x".concat("y"), " ", h.at(1), h.charAt(-1), " ", h == "Hello, World", " ", h.equals("hello, world"), " ", "b".compareTo("a"), " ", "a".cmp("b"));
+
+    // numbers, characters and bools to strings, and back
+    let n = 42;
+    let x = 2.5;
+    print(str(n) + "!", " ", str(x), " ", str('x'), " ", str(true), " ", str(-7) + str(0.1), " ", String(n), " ", n.to_string() + "?", " ", str(3000000000), " ", str(1.0));
+    print(int("123") + 1, " ", int(" -45 "), " ", float("2.5") * 2, " ", float("1e3"), " ", "77".parse() + 1, " ", "8".to_int() * "9".to_int(), " ", parseInt("12px"), " ", parseFloat("3.5kg"), " ", parseInt("x"));
+    let c = 'q';
+    print(c.isalpha(), " ", c.isdigit(), " ", '7'.is_numeric(), " ", ' '.is_whitespace(), " ", c.upper(), " ", 'Q'.to_lowercase(), " ", 'é'.upper(), " ", c.is_uppercase(), " ", c.is_alphanumeric());
+    print("123".isdigit(), " ", "12a".isdigit(), " ", "abc".isalpha(), " ", "".isalpha(), " ", "  ".isspace(), " ", "ABC".isupper(), " ", "Abc".islower(), " ", "a1".isalnum());
+
+    // strings made of pieces
+    let name = "Zoë";
+    let age = 31;
+    let pi = 3.14159;
+    print(f"{name} is {age} years old, pi is {pi:.2}, wide [{age:5}] [{name:6}] [{pi:8.3}] {{braces}} {age > 30 ? "over" : "under"}");
+    print(`${name} has ${len(name)} letters, next year ${age + 1}, "quoted" and {braces}`);
+    print(format!("{} + {} = {}", 2, 3, 2 + 3), " ", "{} and {:.1} and {:4}|".format(name, pi, 7), " ", f"{'c'} {true} {name.upper()} {name[0]}{name[-1]}");
+    let report = f"{name}: " + f"{age * 2}" + `/${pi}`;
+    print(report, " ", len(report), " ", f"", "|", f"no values", "|", f"{4000000000u} {-5i64} {1.5 as f32}");
+
+    // going through one
+    let seen = "";
+    for ch in s {
+        seen = ch + seen;
+    }
+    print(seen);
+    for i, ch in enumerate("añb") {
+        print("{}:{} ", i, ch);
+    }
+    let sum = 0;
+    for byte in "añb".bytes() {
+        sum += byte;
+    }
+    print(sum, " ", "añb".bytes[1], " ", "añb".bytes[2]);
+    for ch in "abc".chars() {
+        print("{}", ch.upper());
+    }
+    print("");
+
+    // sharing: a string assigned or passed is the same text, held by each place that has it
+    let first = "x" * 3;
+    let second = first;
+    first = first + "!";
+    let third = second;
+    second = "";
+    print(first, " ", second, "|", third, " ", greet("Ann"), " ", shout("hey"), " ", shout(third), " ", third);
+    greeting = "bye" + "";
+    print(greet("Bob"), " ", pick(first, third, true), " ", pick(first, third, false), " ", pick("lit", greet("x"), false), " ", countdown(5));
+    let built = "";
+    for i in 0..10 {
+        built += str(i);
+        if i % 3 == 0 {
+            built = built + "," + built[0];
+            continue;
+        }
+        let part = built[1:3];
+        if part == "x" {
+            break;
+        }
+    }
+    print(built, " ", len(built));
+
+    // structs and arrays that hold strings
+    let p = Person { name: "Ann", age: 30 };
+    let q = p;
+    q.name = q.name + "a";
+    q.age += 1;
+    let r = older(p);
+    let people = [p, q, r, Person { name: f"N{q.age}", age: 1 }];
+    people[0].name = "first";
+    print(p, " ", q, " ", r, " ", p == q, " ", r == older(p), " ", initials(q), initials(r));
+    print(calls);
+    print(people[0].name, " ", people[1].name, " ", people[3], " ", people[2] == r);
+    string names[3] = {"one", "two", "three"};
+    let copy = names;
+    copy[1] = copy[1].upper() + copy[0];
+    names[0] = names[2][:2];
+    let joined = "";
+    for word in names {
+        joined += word + "/";
+    }
+    for i, word in enumerate(copy) {
+        joined += str(i) + word;
+    }
+    print(joined, " ", names, " ", copy, " ", names == copy, " ", copy[2] == names[2]);
+    let grid = [["a", "b"], ["c", "d" + "e"]];
+    grid[1][0] = grid[0][0] + grid[1][1];
+    print(grid, " ", len(grid[1][0]));
+
+    // classes: fields, methods, pointers, and what's on the heap
+    let shelf = Shelf("fiction");
+    shelf.add("Dune");
+    shelf.add("Emma" + " " + "II");
+    let boxed: *Shelf = new Shelf(shelf.describe());
+    boxed.add(shelf.books[1]);
+    print(shelf.describe(), " | ", boxed.describe(), " | ", boxed.label.upper());
+    delete boxed;
+    let at = &first;
+    *at = *at + "?";
+    let also = *at;
+    print(first, " ", also, " ", len(*at));
+
+    // C's text, both ways
+    let raw: *u8 = malloc(8);
+    sprintf(raw, "%s-%d", "c", 7);
+    let from_c = str(raw);
+    free(raw);
+    printf("%s %s %d %s\n", from_c, from_c + "!", strlen(from_c * 2), "lit");
+    print("{} {:8}| {:?}", from_c, a, a);
+
+    // many strings: each is freed when the last place lets go of it
+    let total = 0;
+    let keep = "";
+    for round in 0..2000 {
+        let word = str(round) + "-" + "ab" * (round % 5);
+        let big = word.upper() + word[1:].lower();
+        if round % 250 == 0 {
+            keep = keep + big[:3];
+        }
+        total += len(big) + big.count("A") + int(word[:1]) + (big == word ? 1 : 0);
+    }
+    print(total, " ", keep, " ", len(keep));
+    // (a global holds its string until the program ends; this one is text written in the code
+    // again, so nothing this program made is left when it ends: tests/memory.rs checks that)
+    greeting = "done";
+    let end = input("ready? ");
+    print("[", end, "]");
+}

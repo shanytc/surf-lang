@@ -62,7 +62,9 @@ pub enum Ty {
     /// 128-bit ints, signed and not
     I128,
     U128,
-    /// a string: the address of its first byte (a `*u8` that `print` shows as text)
+    /// a string: text that's counted, never changes and is indexed by character (see
+    /// `strings.rs`). Only in the program as written: lowered, it's the address of its bytes, a
+    /// `*u8` (as C's text always was).
     Str,
     /// what a function without a return type gives, or what a `*void` points to
     Void,
@@ -88,6 +90,8 @@ pub enum MethodTarget<'a> {
     Float,
     /// an array's `.len()`
     Len,
+    /// a method of strings or of characters (`s.upper()`, `c.isdigit()`): see `strings.rs`
+    Text(super::strings::TextMethod),
     /// a function of the program by that name, called as a method of its first argument:
     /// `x.double()` is `double(x)` (as in D and Nim)
     Function(String),
@@ -96,9 +100,9 @@ pub enum MethodTarget<'a> {
 }
 
 impl Ty {
-    /// Pointers and strings: addresses.
+    /// Pointers: addresses.
     pub fn is_ptr(&self) -> bool {
-        matches!(self, Ty::Ptr(_) | Ty::Str)
+        matches!(self, Ty::Ptr(_))
     }
 
     /// Structs, trait views and arrays: values kept in memory, copied whole.
@@ -124,12 +128,12 @@ impl Ty {
         }
     }
 
-    /// What a value of this type points to: a string's bytes, or an int if unknown or not a
-    /// pointer.
+    /// What a value of this type points to (an int if unknown or not a pointer); for a string,
+    /// what `s[i]` is: a character.
     pub fn pointee(&self) -> Ty {
         match self {
             Ty::Ptr(t) => (**t).clone(),
-            Ty::Str => Ty::U8,
+            Ty::Str => Ty::Char,
             // an array's first element (C's `*a`)
             Ty::Array(e, _) => (**e).clone(),
             _ => Ty::Int,
@@ -365,7 +369,7 @@ impl Ty {
         }
     }
 
-    fn ptr_to(t: Ty) -> Ty {
+    pub(crate) fn ptr_to(t: Ty) -> Ty {
         if t.depth() >= MAX_DEPTH { Ty::Ptr(Box::new(Ty::Unknown)) } else { Ty::Ptr(Box::new(t)) }
     }
 
@@ -643,20 +647,28 @@ impl Types {
     /// Whether a value of type `t` is cleaned up when it goes away: a struct whose class (or one
     /// it's made from) has a destructor, or with such a field; an array of those.
     pub fn needs_drop(&self, t: &Ty) -> bool {
-        self.drops(t, &mut Vec::new())
+        self.drops(t, &mut Vec::new(), true)
     }
 
-    fn drops(&self, t: &Ty, seen: &mut Vec<String>) -> bool {
+    /// Whether a value of type `t` has a destructor to run (its class's, a field's, a value's of
+    /// an array): such a value is moved, not copied, where it goes. (A struct that only holds
+    /// strings is cleaned up too, but copied freely: each copy holds the strings once more.)
+    pub fn has_destructor(&self, t: &Ty) -> bool {
+        self.drops(t, &mut Vec::new(), false)
+    }
+
+    fn drops(&self, t: &Ty, seen: &mut Vec<String>, strings: bool) -> bool {
         match t {
+            Ty::Str => strings,
             Ty::Struct(s) => {
                 if seen.contains(s) {
                     return false;
                 }
                 seen.push(s.clone());
                 self.defs.lineage(s).iter().any(|c| self.defs.methods.contains_key(&(c.to_string(), structs::DESTRUCTOR.to_string())))
-                    || self.defs.strukt(s).is_some_and(|d| d.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen)))
+                    || self.defs.strukt(s).is_some_and(|d| d.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)))
             }
-            Ty::Array(elem, n) => *n > 0 && self.drops(elem, seen),
+            Ty::Array(elem, n) => *n > 0 && self.drops(elem, seen, strings),
             _ => false,
         }
     }
@@ -702,6 +714,7 @@ impl Types {
                 None => MethodTarget::Missing,
             },
             Some(Ty::Array(..)) if method == "len" => MethodTarget::Len,
+            _ if super::strings::text_method(receiver, method).is_some() => MethodTarget::Text(super::strings::text_method(receiver, method).unwrap()),
             _ if receiver.is_number() && super::runtime::rust_method(method).is_some() => MethodTarget::Float,
             _ => MethodTarget::Missing,
         }
@@ -709,6 +722,14 @@ impl Types {
 
     /// The type of field `field` of what `base` is (or points to), if it has one.
     pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
+        // a string's `s.length` (JavaScript), and `s.bytes`: its bytes, for C
+        if self.of(base) == Ty::Str {
+            return match field {
+                "length" => Some(Ty::Int),
+                "bytes" => Some(Ty::ptr_to(Ty::U8)),
+                _ => None,
+            };
+        }
         match self.of(base).record()? {
             // JavaScript's `a.length`
             Ty::Array(..) if field == "length" => Some(Ty::Int),
@@ -719,6 +740,12 @@ impl Types {
             Ty::View(name) => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
             _ => None,
         }
+    }
+
+    /// The type of text written in the code: a string in the program as written, C's text (the
+    /// address of its bytes) once it's lowered.
+    fn text(&self) -> Ty {
+        if self.written { Ty::Str } else { Ty::ptr_to(Ty::U8) }
     }
 
     /// The IR names of a Surf function's parameters, in order.
@@ -742,6 +769,9 @@ impl Types {
         match self.returns.get(func) {
             Some(t) => t.clone(),
             None if func == "malloc" => Ty::ptr_to(Ty::Unknown),
+            // a string made of pieces (`f"..."`, `format!`), and a line the user types
+            None if func == super::strings::FORMAT || super::strings::reads_a_line(func) => Ty::Str,
+            None if func == "parseFloat" => Ty::Float,
             // Python's round() gives an int
             None if func == "round" => Ty::Int,
             None if c_double_function(func).is_some() => Ty::Float,
@@ -752,7 +782,8 @@ impl Types {
     /// Type of an expression.
     pub fn of(&self, e: &Expr) -> Ty {
         match e {
-            Expr::Literal(Literal::String(_)) => Ty::Str,
+            // (lowered, text written in the code is C's: the address of its bytes)
+            Expr::Literal(Literal::String(_)) => self.text(),
             Expr::Literal(Literal::Float(_)) => Ty::Float,
             // (a whole number too big for an int is an `i64`)
             Expr::Literal(Literal::Int(n)) if !Ty::Int.holds(*n) => Ty::I64,
@@ -803,6 +834,10 @@ impl Types {
                     return newtype; // `m * 2` is still `Meters`
                 }
                 match op {
+                    // strings joined (with each other, or a character), `s * 3`, and what `s[i]`
+                    // is written as (`*(s + i)`)
+                    Token::Plus if l == Ty::Str || r == Ty::Str => Ty::Str,
+                    Token::Star if (l == Ty::Str && r.is_integer()) || (r == Ty::Str && l.is_integer()) => Ty::Str,
                     // an array is a pointer to its first element here (C): `a + 1`, `a[i]`
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
                     // the distance between two pointers, in elements
@@ -873,6 +908,7 @@ impl Types {
                     MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => Ty::from_declared(&sig.returns),
                     MethodTarget::Float => self.of(&super::runtime::float_method((**receiver).clone(), method, args.clone())),
                     MethodTarget::Len => Ty::Int,
+                    MethodTarget::Text(m) => m.gives.ty(),
                     MethodTarget::Function(function) => self.returns(&function),
                     MethodTarget::Missing => Ty::Unknown,
                 }
@@ -1099,7 +1135,7 @@ impl Types {
                         continue; // typed by its initial value
                     }
                     let t = match &local.init {
-                        Some(Literal::String(_)) => Ty::Str,
+                        Some(Literal::String(_)) => self.text(),
                         Some(Literal::Float(_)) => Ty::Float,
                         Some(Literal::Char(_)) => Ty::Char,
                         // (a whole number: see `given`)
@@ -1216,7 +1252,8 @@ mod tests {
         assert_eq!(t.resolved_var("flip_pp_var"), ptr(ptr(Ty::Int)));
         assert_eq!(t.resolved_var("main_q_var"), ptr(Ty::Int));
         assert_eq!(t.resolved_var("main_n_var"), Ty::Int);
-        assert_eq!(t.resolved_var("main_s_var"), Ty::Str);
+        // (text written in the code is C's here: `infer` is how the code generators see a program)
+        assert_eq!(t.resolved_var("main_s_var"), ptr(Ty::U8));
         assert!(t.of(&Expr::Call { name: "make".into(), args: vec![] }).is_ptr());
     }
 

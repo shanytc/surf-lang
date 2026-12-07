@@ -1,0 +1,194 @@
+error: a string's characters can't be changed
+  --> strings.sf:14:12
+   |
+14 |     s[0] = 'H';
+   |            ^^^ goes into a string
+   |
+   = note: a string never changes: its methods and operators make new ones
+   = help: make a new string, such as `s[:i] + c + s[i + 1:]` or `s.replace(old, new)`; for bytes that change, use an array of `u8`
+
+error: `-` doesn't work on strings
+  --> strings.sf:15:13
+   |
+15 |     let a = s - 1;
+   |             ^ this is `string`
+   |
+   = note: strings can be joined (`a + b`), repeated (`s * 3`) and compared
+   = help: for the number a string spells, write `int(s)` or `float(s)`
+
+error: can't add an `int` and a string
+  --> strings.sf:16:17
+   |
+16 |     let b = s + 5;
+   |                 ^ this is `int`
+   |
+   = note: `+` joins a string with a string or a character
+   = help: to make a string of it, write `str(5)`
+
+error: a string is repeated a whole number of times
+  --> strings.sf:17:17
+   |
+17 |     let c = s * 2.5;
+   |                 ^^^ this is `float`
+   |
+   = help: for example `"-" * 20`
+
+error: can't compare a string with an `int`
+  --> strings.sf:18:17
+   |
+18 |     let d = s < 3;
+   |                 ^ this is `int`
+   |
+   = help: to compare numbers, turn the string into one (`int(s)`); to compare text, write `str(3)`
+
+error: mismatched types
+  --> strings.sf:19:13
+   |
+19 |     int n = s;
+   |     ---     ^ expected `int`, found `string`
+   |     |
+   |     `n` is declared as `int` here
+   |
+   = help: for the whole number it spells, write `int(s)`
+
+error: mismatched types
+  --> strings.sf:20:16
+   |
+20 |     string t = 42;
+   |     ------     ^^ expected `string`, found `int`
+   |     |
+   |     `t` is declared as `string` here
+   |
+   = help: to make a string of it, write `str(42)`
+
+error: mismatched types
+  --> strings.sf:22:16
+   |
+22 |     string u = raw;
+   |     ------     ^^^ expected `string`, found `*u8`
+   |     |
+   |     `u` is declared as `string` here
+   |
+   = help: to make a string of C's text, write `str(raw)`
+
+error: no method `uper` on a string
+  --> strings.sf:23:15
+   |
+23 |     let e = s.uper();
+   |               ^^^^ unknown method
+   |
+   = help: a method with a similar name exists: `upper`
+
+error: no method `split` on a string
+  --> strings.sf:24:15
+   |
+24 |     let f = s.split(",");
+   |               ^^^^^ unknown method
+   |
+   = note: splitting and joining strings give and take lists, which Surf doesn't have yet
+   = help: `s.find(sep)` and `s[a:b]` take a string apart by hand
+
+error: `.find()` takes 1 value but 0 were given
+  --> strings.sf:25:15
+   |
+25 |     let g = s.find();
+   |               ^^^^^^ 0 given
+
+error: `.rjust()` takes a whole number here
+  --> strings.sf:26:21
+   |
+26 |     let h = s.rjust("wide");
+   |                     ^^^^^^ this is `string`
+
+error: a string has no field `size`
+  --> strings.sf:27:15
+   |
+27 |     let i = s.size;
+   |               ^^^^ unknown field
+   |
+   = help: `size` is a method: `s.size()`
+
+error: can't dereference a string
+  --> strings.sf:28:14
+   |
+28 |     let j = *s;
+   |              ^ a string, not a pointer
+   |
+   = help: `s[0]` is its first character, and `s.bytes` its bytes as C reads them
+
+error: can't turn a string into a `char`
+  --> strings.sf:29:13
+   |
+29 |     let k = s as char;
+   |             ^ this is `string`
+   |
+   = help: `s[0]` is its first character
+
+error: a `Point` can't be shown in a string yet
+  --> strings.sf:31:16
+   |
+31 |     let q = f"{p}";
+   |                ^ a struct
+   |
+   = help: `print` shows one whole; in a string, show its parts: `f"{p.x}, {p.y}"`
+
+error: a call in the middle of a chain of string comparisons
+  --> strings.sf:32:19
+   |
+32 |     let r = "a" < name() < "z";
+   |                   ^^^^^^ would be called for each comparison
+   |
+   = help: keep its value in a variable first, and compare that
+
+error: can't turn a string into a `u8`
+  --> strings.sf:33:13
+   |
+33 |     let v = s as u8;
+   |             ^ this is `string`
+   |
+   = help: `int(s)` gives the whole number a string spells; that turns into a `u8`: `int(s) as u8`
+
+error: can't make a string of a `Point` yet
+  --> strings.sf:34:17
+   |
+34 |     let w = str(p);
+   |                 ^ this is `Point`
+   |
+   = help: make one of its fields, such as `f"{p.x}, {p.y}"`
+
+error: a value in a string needs a value
+  --> strings.sf:38:15
+   |
+38 |     let l = f"{}";
+   |             - ^^ nothing between the braces
+   |             |
+   |             a string with values in it
+   |
+   = help: write what to show, such as `{name}`; for a brace itself, write it twice: `{{`
+
+error: the string has 2 `{}` placeholders but 1 was given
+  --> strings.sf:39:21
+   |
+39 |     let m = format!("{} and {}", 1);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^ 1 value
+   |                     ^^^^^^^^^^^ 2 placeholders
+   |
+   = help: give a value for each `{}`; a brace itself is written twice: `{{`
+
+error: unknown format `>8`
+  --> strings.sf:40:18
+   |
+40 |     let o = f"{n:>8}";
+   |                  ^^ not a format
+   |
+   = help: a width, decimals, or both: `{x:8}`, `{x:.2}`, `{x:8.2}`
+
+error: a value in a string needs its closing `}`
+  --> strings.sf:41:15
+   |
+41 |     let z = f"{n";
+   |               ^ this `{` is never closed
+   |
+   = help: for a brace itself, write it twice: `{{`
+
+error: could not compile `strings.sf` due to 23 previous errors
