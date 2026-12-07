@@ -2486,54 +2486,54 @@ library, which isn't in the file).
 <!-- compare:start -->
 Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 
-| Program | gcc `-O0` | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|---:|
-| Snake | 4,304 | 2,416 | 1,760 | 4,519 | 2,969 | 1,871 |
-| Blocks | 4,064 | 1,952 | 1,520 | 3,736 | 2,666 | 1,848 |
-| Mines | 3,344 | 1,584 | 1,296 | 3,522 | 2,464 | 1,579 |
-| Words | 5,344 | 3,552 | 2,272 | 6,816 | 4,231 | 2,594 |
-| Crunch | 2,256 | 1,408 | 1,024 | 2,752 | 1,645 | 1,307 |
-| Sorts | 6,080 | 4,400 | 2,848 | 9,771 | 6,307 | 5,152 |
+| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Snake | 4,304 | 2,416 | 2,400 | 1,760 | 4,524 | 2,969 | 1,871 |
+| Blocks | 4,064 | 1,952 | 5,264 | 1,520 | 3,742 | 2,669 | 1,851 |
+| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 3,527 | 2,467 | 1,582 |
+| Words | 5,344 | 3,552 | 5,152 | 2,272 | 6,839 | 4,245 | 2,604 |
+| Crunch | 2,256 | 1,408 | 3,200 | 1,024 | 2,751 | 1,644 | 1,306 |
+| Sorts | 6,080 | 4,400 | 49,824 | 2,848 | 9,772 | 6,309 | 5,154 |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
-| Program | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|
-| Snake | 11,776 | 11,264 | 8,192 | 6,656 | 4,608 |
-| Blocks | 11,264 | 10,752 | 7,168 | 6,144 | 4,608 |
-| Mines | 10,752 | 10,752 | 7,168 | 5,632 | 4,608 |
-| Words | 12,800 | 11,264 | 11,264 | 8,704 | 5,632 |
-| Crunch | 10,752 | 10,240 | 6,144 | 5,120 | 4,096 |
-| Sorts | 13,824 | 12,288 | 14,848 | 10,752 | 9,216 |
+| Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|---:|
+| Snake | 11,776 | 11,776 | 11,264 | 8,192 | 6,656 | 4,608 |
+| Blocks | 11,264 | 14,336 | 10,752 | 7,680 | 6,144 | 4,608 |
+| Mines | 10,752 | 11,264 | 10,752 | 7,168 | 5,632 | 4,608 |
+| Words | 12,800 | 14,336 | 11,264 | 11,776 | 8,704 | 5,632 |
+| Crunch | 10,752 | 12,288 | 10,240 | 6,144 | 5,120 | 4,096 |
+| Sorts | 13,824 | 59,904 | 12,288 | 14,848 | 10,752 | 9,216 |
 
 Run time of each demo, many times over (milliseconds, the best of five):
 
-| Program | gcc `-O0` | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|
-| Blocks | 1,053 | 242 | 793 | 584 | 571 |
-| Mines | 527 | 205 | 354 | 234 | 241 |
-| Words | 459 | 207 | 367 | 231 | 251 |
-| Crunch | 315 | 140 | 343 | 274 | 265 |
-| Sorts | 390 | 185 | 306 | 150 | 157 |
+| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|---:|
+| Blocks | 1,030 | 244 | 179 | 748 | 556 | 551 |
+| Mines | 520 | 201 | 145 | 349 | 234 | 233 |
+| Words | 456 | 188 | 176 | 361 | 232 | 266 |
+| Crunch | 333 | 258 | 418 | 584 | 329 | 308 |
+| Sorts | 522 | 218 | 253 | 343 | 192 | 169 |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (milliseconds, the best of five; starting the program is some
 of each):
 
-| Sort | Moves | Times sorted | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 61 | 182 | 122 | 105 |
-| insertion | 986,430 | 60 | 43 | 153 | 41 | 48 |
-| selection | 1,994 | 60 | 212 | 92 | 90 | 90 |
-| quick | 11,559 | 1,500 | 56 | 115 | 83 | 71 |
-| merge | 21,952 | 1,500 | 104 | 212 | 137 | 106 |
-| heap | 20,167 | 1,500 | 124 | 247 | 154 | 151 |
-| counting | 2,000 | 6,000 | 63 | 97 | 68 | 64 |
-| radix | 6,000 | 4,000 | 109 | 194 | 122 | 125 |
-| bucket | 130,077 | 400 | 46 | 151 | 47 | 52 |
-| shell | 29,874 | 1,500 | 121 | 226 | 178 | 171 |
-| comb | 9,363 | 2,000 | 138 | 247 | 202 | 177 |
-| intro | 13,072 | 1,500 | 68 | 123 | 73 | 65 |
+| Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bubble | 984,437 | 40 | 82 | 254 | 192 | 124 | 111 |
+| insertion | 986,430 | 60 | 57 | 67 | 156 | 48 | 49 |
+| selection | 1,994 | 60 | 220 | 76 | 121 | 126 | 94 |
+| quick | 11,559 | 1,500 | 64 | 60 | 111 | 77 | 68 |
+| merge | 21,952 | 1,500 | 104 | 89 | 213 | 141 | 112 |
+| heap | 20,167 | 1,500 | 131 | 122 | 251 | 155 | 149 |
+| counting | 2,000 | 6,000 | 66 | 69 | 99 | 70 | 66 |
+| radix | 6,000 | 4,000 | 112 | 110 | 187 | 123 | 127 |
+| bucket | 130,077 | 400 | 50 | 50 | 159 | 49 | 61 |
+| shell | 29,874 | 1,500 | 124 | 120 | 225 | 179 | 173 |
+| comb | 9,363 | 2,000 | 146 | 154 | 244 | 201 | 180 |
+| intro | 13,072 | 1,500 | 65 | 57 | 122 | 75 | 67 |
 <!-- compare:end -->
 
 ## Optimizing
@@ -2595,15 +2595,15 @@ Snake's executables at each level (bytes):
 
 | Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` | `-O3` | `-O3 --no-checks` |
 |---|---|---|---|---|---|---|
-| `windows-x64` | `masm` | 20,992 | 8,704 | 7,168 | 6,656 | 5,120 |
-| `windows-x64` | `nasm` | 19,968 | 8,704 | 7,168 | 6,656 | 5,120 |
-| `windows-x64` | `fasm` | 19,968 | 7,680 | 6,144 | 5,632 | 4,096 |
-| `windows-x86` | `masm` | 15,360 | 8,192 | 6,656 | as `-O2` | as `-O2` |
-| `windows-x86` | `nasm` | 15,360 | 8,192 | 6,656 | as `-O2` | as `-O2` |
-| `windows-x86` | `fasm` | 14,848 | 7,680 | 6,144 | as `-O2` | as `-O2` |
+| `windows-x64` | `masm` | 20,480 | 8,704 | 7,168 | 6,656 | 5,120 |
+| `windows-x64` | `nasm` | 19,456 | 8,704 | 7,168 | 6,656 | 5,120 |
+| `windows-x64` | `fasm` | 19,456 | 7,680 | 6,144 | 5,632 | 4,096 |
+| `windows-x86` | `masm` | 14,848 | 8,192 | 6,656 | as `-O2` | as `-O2` |
+| `windows-x86` | `nasm` | 14,848 | 8,192 | 6,656 | as `-O2` | as `-O2` |
+| `windows-x86` | `fasm` | 14,336 | 7,680 | 6,144 | as `-O2` | as `-O2` |
 
 [`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
-compilers on one program (64-bit Windows): its executable is 6,144 bytes at `-O3` (3,584 with
+compilers on one program (64-bit Windows): its executable is 5,632 bytes at `-O3` (3,584 with
 `--no-checks`; both with `-b fasm`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
 (MinGW), most of it C's start-up code. The code alone, for it and four more programs, is compared
 in [Programs written twice](#programs-written-twice-surf-and-gcc-compared).
