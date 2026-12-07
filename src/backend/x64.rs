@@ -320,6 +320,7 @@ pub fn generate<'a>(
         lir: HashSet::new(),
         results_read: HashSet::new(),
         inline: HashMap::new(),
+        unused_params: HashMap::new(),
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         shadow: false,
@@ -356,6 +357,7 @@ pub fn generate<'a>(
                 _ => None,
             })
             .collect();
+        cg.unused_params = lir::unused_params(nodes);
         cg.inline = lir::inlined(&cg, nodes);
     }
 
@@ -452,8 +454,12 @@ struct CodeGen<'a> {
     lir: HashSet<String>,
     /// the functions whose result some call reads (`-O3`, see `lir::results_read`)
     results_read: HashSet<String>,
-    /// the functions whose code is put in place of their calls (`-O3`, see `lir::inlined`)
-    inline: HashMap<String, &'a IRNode>,
+    /// the functions whose code may be put in place of their calls (`-O3`, see `lir::inlined`),
+    /// and whether in place of every call (or only of those in a loop)
+    inline: HashMap<String, (&'a IRNode, bool)>,
+    /// the parameters of each of the program's functions that its code never uses (`-O3`): a
+    /// harmless argument for one isn't worked out (see `lir::harmless`)
+    unused_params: HashMap<String, Vec<bool>>,
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

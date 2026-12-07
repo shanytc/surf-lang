@@ -27,6 +27,7 @@
 
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
 use crate::backend::common::{self, Shown, VarKind};
+use crate::backend::dialect::Syntax;
 use crate::backend::target::Os;
 use crate::frontend::lower::{COPY, INDEX, NONNULL, ZERO};
 use crate::frontend::optimize::children;
@@ -345,6 +346,9 @@ enum Ins {
     Div { rem: bool, dst: V, a: V, b: V },
     /// both at once: `quot` = `a / b` and `rem` = `a % b`
     DivRem { quot: V, rem: V, a: V, b: V },
+    /// `dst` = `a / by` or (`rem`) `a % by`, 32 bits, toward zero, for `by` a power of two or its
+    /// negative: with shifts instead of `idiv` (`positive`: `a` is known not to be negative)
+    DivBy { rem: bool, dst: V, a: V, by: i64, positive: bool },
     /// `dst` = 1 if the comparison holds, else 0
     Set { cc: Cc, wide: bool, dst: V, cmp: Cmp },
     /// `dst` (64 bits) = the int `src`, sign-extended
@@ -357,6 +361,9 @@ enum Ins {
     Range { dst: V, src: V, len: i64, at: String, checked: bool },
     /// the program stops with an error that says where (`at`) if `src` is 0 (a divisor)
     Zero { src: V, at: String },
+    /// the 16 bytes at `to` = those at `from`, or 0s if there's no `from` (SSE2, through xmm0:
+    /// code made this way keeps nothing in the xmm registers)
+    Move16 { to: Addr, from: Option<Addr> },
     /// the program stops with an error that says where (`at`) if `src` is null (a pointer used)
     Null { src: V, at: String },
     /// `dst` = the address of frame place `slot`, where character `src` is written as UTF-8 text
@@ -394,6 +401,7 @@ impl Ins {
             | Ins::Un { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
+            | Ins::DivBy { dst, .. }
             | Ins::Set { dst, .. }
             | Ins::Ext { dst, .. }
             | Ins::Narrow { dst, .. }
@@ -401,7 +409,7 @@ impl Ins {
             | Ins::Range { dst, .. } => vec![*dst],
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } => Vec::new(),
         }
     }
 
@@ -416,6 +424,7 @@ impl Ins {
             | Ins::Un { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
+            | Ins::DivBy { dst, .. }
             | Ins::Set { dst, .. }
             | Ins::Ext { dst, .. }
             | Ins::Narrow { dst, .. }
@@ -423,7 +432,7 @@ impl Ins {
             | Ins::Range { dst, .. } => vec![dst],
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
             Ins::Call { ret, .. } => ret.iter_mut().collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } => Vec::new(),
         }
     }
 
@@ -438,6 +447,12 @@ impl Ins {
             Ins::Params(_) => {}
             Ins::Mov { src, .. } => op(src, &mut out),
             Ins::Lea { addr, .. } | Ins::Load { addr, .. } => addr.uses(&mut out),
+            Ins::Move16 { to, from } => {
+                to.uses(&mut out);
+                if let Some(from) = from {
+                    from.uses(&mut out);
+                }
+            }
             Ins::Store { addr, src, .. } | Ins::MemBin { addr, src, .. } => {
                 addr.uses(&mut out);
                 op(src, &mut out);
@@ -460,7 +475,7 @@ impl Ins {
                 out.push(*a);
                 out.push(*b);
             }
-            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } => out.push(*src),
+            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } | Ins::DivBy { a: src, .. } => out.push(*src),
             Ins::Call { args, .. } => {
                 for (arg, _) in args {
                     op(arg, &mut out);
@@ -481,6 +496,12 @@ impl Ins {
             Ins::Params(_) => {}
             Ins::Mov { src, .. } => op(src, &mut out),
             Ins::Lea { addr, .. } | Ins::Load { addr, .. } => addr.uses_mut(&mut out),
+            Ins::Move16 { to, from } => {
+                to.uses_mut(&mut out);
+                if let Some(from) = from {
+                    from.uses_mut(&mut out);
+                }
+            }
             Ins::Store { addr, src, .. } | Ins::MemBin { addr, src, .. } => {
                 addr.uses_mut(&mut out);
                 op(src, &mut out);
@@ -503,7 +524,7 @@ impl Ins {
                 out.push(a);
                 out.push(b);
             }
-            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } => out.push(src),
+            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } | Ins::DivBy { a: src, .. } => out.push(src),
             Ins::Call { args, .. } => {
                 for (arg, _) in args {
                     op(arg, &mut out);
@@ -518,6 +539,7 @@ impl Ins {
         match self {
             Ins::Lea { addr, .. } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } => vec![addr],
             Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
+            Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
             _ => Vec::new(),
         }
     }
@@ -537,7 +559,7 @@ impl Ins {
     fn pure(&self) -> bool {
         matches!(
             self,
-            Ins::Mov { .. } | Ins::Lea { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { cmp: Cmp::Regs(..), .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::Range { checked: false, .. }
+            Ins::Mov { .. } | Ins::Lea { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { cmp: Cmp::Regs(..), .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::Range { checked: false, .. } | Ins::DivBy { .. }
         )
     }
 }
@@ -594,6 +616,9 @@ struct Func {
     outgoing: i64,
     /// whether it calls anything
     calls: bool,
+    /// the first block of each loop known to run at least once (entered there, and not through
+    /// its test), outer loops before those inside them (see `hoist`)
+    heads: Vec<B>,
 }
 
 impl Func {
@@ -906,34 +931,61 @@ fn each_call(nodes: &[IRNode], f: &mut dyn FnMut(&str)) {
         }
     }
     // (the calls that are statements: `top_exprs` gives only their arguments)
-    fn statements(nodes: &[IRNode], f: &mut dyn FnMut(&str)) {
-        for node in nodes {
-            match node {
-                IRNode::Call { name, .. } | IRNode::Eval(Expr::Call { name, .. }) => f(name),
-                IRNode::Loop { body, step, .. } => {
-                    statements(body, f);
-                    statements(step, f);
-                }
-                IRNode::If { then_branch, else_branch, .. } => {
-                    statements(then_branch, f);
-                    statements(else_branch.as_deref().unwrap_or_default(), f);
-                }
-                IRNode::Function { body, .. } => statements(body, f),
-                _ => {}
-            }
-        }
-    }
-    statements(nodes, f);
+    each_statement_call(nodes, &mut |name, _| f(name));
     top_exprs(nodes, &mut |e| expr(e, f));
 }
 
-/// How much there is in `nodes`: its statements and the parts of their expressions.
-fn size(nodes: &[IRNode]) -> usize {
-    fn expr(e: &Expr) -> usize {
-        1 + children(e).into_iter().map(expr).sum::<usize>()
+/// Calls `f` with the name and arguments of each call in `nodes` that is a statement.
+fn each_statement_call(nodes: &[IRNode], f: &mut dyn FnMut(&str, &[Expr])) {
+    for node in nodes {
+        match node {
+            IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => f(name, args),
+            IRNode::Loop { body, step, .. } => {
+                each_statement_call(body, f);
+                each_statement_call(step, f);
+            }
+            IRNode::If { then_branch, else_branch, .. } => {
+                each_statement_call(then_branch, f);
+                each_statement_call(else_branch.as_deref().unwrap_or_default(), f);
+            }
+            IRNode::Function { body, .. } => each_statement_call(body, f),
+            _ => {}
+        }
+    }
+}
+
+/// Whether working out `e` can't be seen: it calls nothing, reads no memory that could be
+/// missing (no `*p`, no field, no element), and doesn't divide (which can fail). Leaving it
+/// out changes nothing.
+fn harmless(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+        Expr::Binary { op: Token::IntDiv | Token::Slash | Token::Percent, .. } => false,
+        Expr::Binary { left, right, .. } => harmless(left) && harmless(right),
+        Expr::Unary { op: Token::Star, .. } => false,
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => harmless(expr),
+        _ => false,
+    }
+}
+
+/// How much there is in `nodes`: its statements and the parts of their expressions (but for
+/// the arguments `unused(function, i)` says are never worked out: see `Lower::inline`).
+fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
+    fn expr(e: &Expr, unused: &dyn Fn(&str, usize) -> bool) -> usize {
+        if let Expr::Call { name, args } = e {
+            let kept = args.iter().enumerate().filter(|(i, arg)| !(unused(name, *i) && harmless(arg)));
+            return 1 + kept.map(|(_, arg)| expr(arg, unused)).sum::<usize>();
+        }
+        1 + children(e).into_iter().map(|c| expr(c, unused)).sum::<usize>()
     }
     let mut parts = 0;
-    top_exprs(nodes, &mut |e| parts += expr(e));
+    top_exprs(nodes, &mut |e| parts += expr(e, unused));
+    // (a call that is a statement: `top_exprs` gives its arguments one by one)
+    let mut skipped = 0;
+    each_statement_call(nodes, &mut |name, args| {
+        skipped += args.iter().enumerate().filter(|(i, arg)| unused(name, *i) && harmless(arg)).map(|(_, arg)| expr(arg, unused)).sum::<usize>();
+    });
+    parts -= skipped.min(parts);
     fn statements(nodes: &[IRNode]) -> usize {
         nodes
             .iter()
@@ -950,17 +1002,22 @@ fn size(nodes: &[IRNode]) -> usize {
 /// A function this small is put in place of its calls: it takes about what a call does
 /// (measured: the tests' programs and Snake are smallest, all together, around here).
 const SMALL: usize = 20;
+/// A call in a loop, where the time goes, is replaced by a function up to this size: the call
+/// itself, and saving registers for it, would take longer than the code.
+const HOT: usize = 32;
 
 /// The functions whose code is put in place of their calls (in functions made this way): those
-/// called from one place only, and the small ones. Neither calls itself. A function all of whose
-/// calls are replaced isn't made at all (see `super::generate`).
-pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, &'n IRNode> {
+/// called from one place only and the small ones in place of every call (`true`), and the ones a
+/// little bigger in place of calls in a loop (`false`). None calls itself. A function all of
+/// whose calls are replaced isn't made at all (see `super::generate`).
+pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, (&'n IRNode, bool)> {
     let mut callers: HashMap<String, Vec<&str>> = HashMap::new();
     for node in nodes {
         if let IRNode::Function { name, body, .. } = node {
             each_call(body, &mut |called| callers.entry(callee(cg, called).to_string()).or_default().push(name));
         }
     }
+    let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
     nodes
         .iter()
         .filter_map(|node| {
@@ -970,7 +1027,20 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, 
                 return None;
             }
             let once = callers.len() == 1 && cg.lir.contains(callers[0]);
-            (once || size(body) <= SMALL).then(|| (name.clone(), node))
+            let size = size(body, &unused);
+            (once || size <= HOT).then(|| (name.clone(), (node, once || size <= SMALL)))
+        })
+        .collect()
+}
+
+/// For each of the program's functions, which of its parameters its code never uses.
+pub(super) fn unused_params(nodes: &[IRNode]) -> HashMap<String, Vec<bool>> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let IRNode::Function { name, params, body, .. } = node else { return None };
+            let unused = params.iter().map(|(p, _)| !common::mentions(body, &format!("{name}_{p}{VAR_NAME_EXTENSION}"))).collect();
+            Some((name.clone(), unused))
         })
         .collect()
 }
@@ -1049,6 +1119,14 @@ struct Lower<'c, 'a> {
     /// the counters of the loop about to be lowered, if it counts, each with the range it stays
     /// in (see `counters`)
     counted: Vec<(String, (i64, i64))>,
+    /// whether the loop about to be made runs at least once (its test holds the first time)
+    once: bool,
+    /// the loop about to be made, if it's made once for each round instead (see `unrolled`):
+    /// its counter, the counter's first number and step, the rounds, and how many of the loop's
+    /// statements are its body
+    unroll: Option<(String, i64, i64, i64, usize)>,
+    /// the variables that are a number here (a counter in a round of a loop made that way)
+    fixed: HashMap<String, i64>,
     /// the counters of the loops whose bodies are being lowered, each with its range
     ranges: HashMap<String, (i64, i64)>,
     windows: bool,
@@ -1058,7 +1136,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn new(cg: &'c mut CodeGen<'a>, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> Self {
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false };
+        let f = Func { wide: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -1076,6 +1154,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             inlining: vec![name.to_string()],
             texts: Vec::new(),
             counted: Vec::new(),
+            once: false,
+            unroll: None,
+            fixed: HashMap::new(),
             ranges: HashMap::new(),
             windows,
         };
@@ -1189,8 +1270,9 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// after its code. Returns the result.
     fn inline(&mut self, name: &str, node: &IRNode, args: &[Expr], used: bool) -> Op {
         let IRNode::Function { params, return_type, body, .. } = node else { unreachable!() };
-        // (the arguments are worked out left to right, as always)
-        let values: Vec<Op> = args.iter().map(|arg| self.expr(arg)).collect();
+        // (the arguments are worked out left to right, as always; one for a parameter the code
+        // never uses isn't, if that can't be seen)
+        let values: Vec<Option<Op>> = args.iter().enumerate().map(|(i, arg)| (!(self.unused(name, i) && harmless(arg))).then(|| self.expr(arg))).collect();
         let in_memory = pointed(body);
         for (i, (param, declared)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
@@ -1201,7 +1283,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             let place = if memory { Place::Slot(self.slot(8)) } else { Place::Reg(self.variable(ty.is_ptr())) };
             self.vars.insert(var.clone(), (place, ty));
-            if let Some(value) = values.get(i) {
+            if let Some(Some(value)) = values.get(i) {
                 self.assign(&var, *value);
             }
         }
@@ -1256,6 +1338,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.f.calls = true;
         let kept = vec![None; args.len()];
         self.emit(Ins::Call { symbol, args, kept, ret, variadic });
+    }
+
+    /// Whether function `name` never uses its parameter `i` (see `unused_params`).
+    fn unused(&self, name: &str, i: usize) -> bool {
+        self.cg.unused_params.get(name).is_some_and(|u| u.get(i) == Some(&true))
     }
 
     fn variable(&mut self, wide: bool) -> V {
@@ -1378,6 +1465,9 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     fn read(&mut self, name: &str) -> Op {
+        if let Some(c) = self.fixed.get(name) {
+            return Op::I(*c);
+        }
         let (place, ty) = self.vars[name].clone();
         match place {
             Place::Reg(v) => Op::R(v),
@@ -1584,7 +1674,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             return Some((c, c));
         }
         match e {
-            Expr::Variable(name) => self.ranges.get(name).copied(),
+            Expr::Variable(name) => self.fixed.get(name).map(|c| (*c, *c)).or_else(|| self.ranges.get(name).copied()),
             Expr::Binary { left, op: op @ (Token::Plus | Token::Minus | Token::Star), right } if !self.is_ptr(left) && !self.is_ptr(right) => {
                 let (a, b) = (self.interval(left)?, self.interval(right)?);
                 let (least, most) = match op {
@@ -1694,6 +1784,34 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         found.retain(|(_, (least, most))| *least > min || *most < max);
         found
+    }
+
+    /// A loop that counts a few rounds with a small body is made once for each round instead (at
+    /// most `ROUNDS`, and `UNROLLED` in all): no counting, no jumps back, and its counter a number
+    /// in each. Its counter, first number, step, rounds, and the statements of its body.
+    fn unrolled(&self, starts: &HashMap<String, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<(String, i64, i64, i64, usize)> {
+        // (measured: a 3 x 3 loop over a square's neighbours fits, a 4 x 4 one doesn't)
+        const ROUNDS: i64 = 9;
+        const UNROLLED: usize = 200;
+        let Some(Expr::Binary { left, .. }) = cond else { return None };
+        let Expr::Variable(counter) = &**left else { return None };
+        let [IRNode::Assign { name, value: Expr::Binary { op, right: by, .. } }] = step else { return None };
+        if name != counter {
+            return None;
+        }
+        let by = match op {
+            Token::Plus => CodeGen::constant(by)?,
+            _ => -CodeGen::constant(by)?,
+        };
+        let (_, (least, most)) = self.counted_loop(starts, cond, body, step)?.into_iter().find(|(name, _)| name == counter)?;
+        let rounds = (most - least) / by.abs() + 1;
+        let first = starts[counter];
+        // (a loop's own code is left alone: the counter would be changed under it)
+        if rounds > ROUNDS || rounds as usize * size(body, &|_, _| false) > UNROLLED || assigns(body, counter) {
+            return None;
+        }
+        // (the statements of the body: in a `while`, the last is the step, see `stmts`)
+        Some((counter.clone(), first, by, rounds, body.len()))
     }
 
     fn counted_loop(&self, starts: &HashMap<String, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<Vec<(String, (i64, i64))>> {
@@ -2043,7 +2161,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             Token::IntDiv | Token::Percent => {
                 let divisor = self.interval(right);
-                self.division(l, r, *op == Token::Percent, at, divisor)
+                let positive = self.interval(left).is_some_and(|(least, _)| least >= 0);
+                self.division(l, r, *op == Token::Percent, at, divisor, positive)
             }
             op if is_comparison(op) => self.compare(Cc::of(op), lt.is_ptr() || rt.is_ptr(), l, r),
             _ => unreachable!("an operator that isn't made this way: {op:?}"),
@@ -2052,7 +2171,16 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// `left / right` (or the remainder). `divisor`: the least and the most `right` can be, if
     /// that's known.
-    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>) -> Op {
+    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool) -> Op {
+        // (dividing by a number other than 0 can't fail: see `worth_dividing_by`)
+        if let Op::I(by) = right
+            && worth_dividing_by(by)
+        {
+            let a = self.reg(left, false);
+            let dst = self.v(false);
+            self.emit(Ins::DivBy { rem, dst, a, by, positive });
+            return Op::R(dst);
+        }
         let a = self.reg(left, false);
         let b = self.reg(right, false);
         let dst = self.v(false);
@@ -2086,6 +2214,52 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.emit(Ins::Div { rem, dst, a, b });
         self.start(end);
         Op::R(dst)
+    }
+
+    /// `n` bytes at `to` set to 0 or (`from`) copied from there, 16 at a time: three moves at
+    /// most one after the other, else a loop. Gives `to`, if that's `used`.
+    fn block_bytes(&mut self, n: i64, to: &Expr, from: Option<&Expr>, used: bool) -> Op {
+        let (to, to_disp) = self.base(to);
+        let (to, to_disp) = self.operand(to, to_disp, true);
+        let from = from.map(|from| {
+            let (from, disp) = self.base(from);
+            self.operand(from, disp, true)
+        });
+        let whole = n / 16 * 16;
+        if whole <= 48 {
+            for at in (0..whole).step_by(16) {
+                let from = from.as_ref().map(|(base, disp)| Addr::at(base.clone(), disp + at));
+                self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + at), from });
+            }
+        } else {
+            let i = self.variable(true);
+            self.emit(Ins::Mov { dst: i, src: Op::I(0) });
+            self.depth += 1;
+            let (top, next) = (self.block(), self.block());
+            self.start(top);
+            let from_i = from.as_ref().map(|(base, disp)| Addr { base: base.clone(), index: Some((i, 1)), disp: *disp });
+            self.emit(Ins::Move16 { to: Addr { base: to.clone(), index: Some((i, 1)), disp: to_disp }, from: from_i });
+            self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: i, a: i, b: Op::I(16) });
+            self.compare_branch(Cc::L, true, Op::R(i), Op::I(whole), top, next);
+            self.depth -= 1;
+            self.start(next);
+        }
+        let rest = n - whole;
+        if rest > 0 && from.is_none() {
+            // (the last 16 bytes, some of them zeroed already)
+            self.emit(Ins::Move16 { to: Addr::at(to.clone(), to_disp + n - 16), from: None });
+        } else if let Some((from, from_disp)) = &from {
+            let mut at = whole;
+            for size in [8, 4, 2, 1] {
+                while n - at >= size {
+                    let value = self.v(size == 8);
+                    self.emit(Ins::Load { dst: value, addr: Addr::at(from.clone(), from_disp + at), size: size as u8, signed: false });
+                    self.emit(Ins::Store { addr: Addr::at(to.clone(), to_disp + at), src: Op::R(value), size: size as u8 });
+                    at += size;
+                }
+            }
+        }
+        if used { Op::R(self.address(to, to_disp)) } else { Op::I(0) }
     }
 
     /// A call of `name`; its value, if that's `used`.
@@ -2126,6 +2300,14 @@ impl<'c, 'a> Lower<'c, 'a> {
                 return if used { Op::R(self.address(to, to_disp)) } else { Op::I(0) };
             }
         }
+        // more bytes: 16 at a time (SSE2, which every 64-bit processor has), in a loop if there
+        // are many, then what's left
+        if (name == ZERO && args.len() == 2 || name == COPY && args.len() == 3)
+            && let Some(Expr::Literal(Literal::Int(n))) = args.last()
+            && *n >= 16
+        {
+            return self.block_bytes(*n, &args[0], (name == COPY).then(|| &args[1]), used);
+        }
         // a pointer checked not to be null: tested here, and the error left for after the function
         if name == NONNULL
             && let [pointer, Expr::Literal(Literal::String(at))] = args
@@ -2147,7 +2329,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             return self.range(index, n, at, checked);
         }
         let name = callee(self.cg, name);
-        if let Some(node) = self.cg.inline.get(name).copied()
+        if let Some((node, always)) = self.cg.inline.get(name).copied()
+            && (always || self.depth > 0)
             && self.inlining.len() < 6
             && !self.inlining.iter().any(|f| f == name)
         {
@@ -2167,6 +2350,10 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut passed = vec![(Op::I(0), true); args.len()];
         // (worked out left to right, as always)
         for (i, arg) in args.iter().enumerate() {
+            // (a parameter the function never uses gets 0 for a harmless argument)
+            if surf && self.unused(name, i) && harmless(arg) {
+                continue;
+            }
             let value = self.expr(arg);
             let pointer = self.is_ptr(arg) || params.as_ref().is_some_and(|p| p.get(i).is_some_and(Ty::is_ptr));
             passed[i] = match (halves, pointer) {
@@ -2288,15 +2475,66 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                     _ => (&body[..], &step[..]),
                 };
-                self.counted = self.counters(&self.starts(nodes, i), cond, body, step);
+                let starts = self.starts(nodes, i);
+                self.counted = self.counters(&starts, cond, body, step);
+                self.once = cond.is_none() || self.counted_loop(&starts, cond, body, step).is_some();
+                self.unroll = self.unrolled(&starts, cond, body, step);
             }
             self.stmt(node);
         }
     }
 
+    /// `if (a < b) x = 0` and `if (a < b) x += k` (or `x -= k`), for an int variable `x` in a
+    /// register: done without a jump, the comparison's 0 or 1 used as a number, which is faster
+    /// where the processor can't tell which way the jump would go (a test of what's in an
+    /// array, say). Whether it was done.
+    fn without_jump(&mut self, cond: &Expr, then_branch: &[IRNode]) -> bool {
+        let Expr::Binary { op, .. } = cond else { return false };
+        // (the marks of where statements are say nothing here)
+        let mut then = then_branch.iter().filter(|n| !matches!(n, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_))));
+        let (Some(IRNode::Assign { name, value }), None) = (then.next(), then.next()) else { return false };
+        if !is_comparison(op) || !matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) {
+            return false;
+        }
+        let x = Expr::Variable(name.clone());
+        let add = match value {
+            Expr::Literal(Literal::Int(0)) => None,
+            Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if matches!(&**left, Expr::Variable(v) if v == name) => match CodeGen::constant(right) {
+                Some(k) if fits(k) => Some(if *op == Token::Plus { k } else { -k }),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let holds = self.expr(cond);
+        let holds = self.reg(holds, false);
+        let old = self.expr(&x);
+        let old = self.reg(old, false);
+        let new = self.v(false);
+        match add {
+            // x & (holds - 1): x & 0 if it holds, x & -1 if not
+            None => {
+                let mask = self.v(false);
+                self.emit(Ins::Bin { op: BinOp::Sub, wide: false, dst: mask, a: holds, b: Op::I(1) });
+                self.emit(Ins::Bin { op: BinOp::And, wide: false, dst: new, a: old, b: Op::R(mask) });
+            }
+            Some(1) => self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: new, a: old, b: Op::R(holds) }),
+            Some(-1) => self.emit(Ins::Bin { op: BinOp::Sub, wide: false, dst: new, a: old, b: Op::R(holds) }),
+            // x + (-holds & k)
+            Some(k) => {
+                let (all, part) = (self.v(false), self.v(false));
+                self.emit(Ins::Un { neg: true, dst: all, a: holds });
+                self.emit(Ins::Bin { op: BinOp::And, wide: false, dst: part, a: all, b: Op::I(k) });
+                self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: new, a: old, b: Op::R(part) });
+            }
+        }
+        self.assign(name, Op::R(new));
+        true
+    }
+
     fn stmt(&mut self, stmt: &IRNode) {
         match stmt {
             IRNode::Function { .. } => {}
+            IRNode::If { cond, then_branch, else_branch: None } if self.without_jump(cond, then_branch) => {}
             IRNode::If { cond, then_branch, else_branch } => {
                 let (then, end) = (self.block(), self.block());
                 let otherwise = if else_branch.is_some() { self.block() } else { end };
@@ -2310,6 +2548,27 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 self.start(end);
             }
+            IRNode::Loop { body, .. } if self.unroll.is_some() => {
+                let Some((counter, first, by, rounds, statements)) = self.unroll.take() else { unreachable!() };
+                // once for each round, the counter a number in each (and in its register, for
+                // what reads that)
+                self.counted.clear();
+                self.once = false;
+                let exit = self.block();
+                for round in 0..rounds {
+                    let value = first + by * round;
+                    let next = self.block();
+                    self.assign(&counter, Op::I(value));
+                    self.fixed.insert(counter.clone(), value);
+                    self.loops.push((next, exit));
+                    self.stmts(&body[..statements]);
+                    self.loops.pop();
+                    self.fixed.remove(&counter);
+                    self.start(next);
+                }
+                self.assign(&counter, Op::I(first + by * rounds));
+                self.start(exit);
+            }
             IRNode::Loop { cond, body, step } => {
                 // the condition is tested after the step: a round takes one jump
                 let exit = self.block();
@@ -2317,7 +2576,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let (top, next, test) = (self.block(), self.block(), self.block());
                 // (a counting loop's counter stays in its range while the body runs)
                 let counted = std::mem::take(&mut self.counted);
-                self.jump(if cond.is_some() { test } else { top });
+                // (a loop that runs at least once starts with its body)
+                let once = std::mem::take(&mut self.once);
+                self.jump(if cond.is_some() && !once { test } else { top });
+                if once {
+                    self.f.heads.push(top);
+                }
                 self.start(top);
                 self.loops.push((next, exit));
                 for (name, range) in &counted {
@@ -2501,7 +2765,21 @@ fn constants(f: &mut Func) -> bool {
         known.extend(&always);
         let wide = &f.wide;
         let block = &mut f.blocks[b];
-        for ins in &mut block.ins {
+        // (divisor checks of numbers other than 0: they go)
+        let mut sure = Vec::new();
+        for (index, ins) in block.ins.iter_mut().enumerate() {
+            match &*ins {
+                Ins::Zero { src, .. } if known.get(src).is_some_and(|c| *c != 0) => {
+                    sure.push(index);
+                    changed = true;
+                }
+                // (a division by a number is done another way)
+                &Ins::Div { rem, dst, a, b } if known.get(&b).is_some_and(|c| worth_dividing_by(*c)) => {
+                    *ins = Ins::DivBy { rem, dst, a, by: known[&b], positive: false };
+                    changed = true;
+                }
+                _ => {}
+            }
             // (a shift takes the count's low bits; any other number must fit in 32)
             let shift = matches!(ins, Ins::Shift { .. });
             for op in ins.numbers_mut() {
@@ -2530,6 +2808,10 @@ fn constants(f: &mut Func) -> bool {
                 Ins::Set { cc, dst, cmp: Cmp::Regs(a, Op::I(b)), .. } => known.get(a).map(|a| (*dst, i64::from(cc.holds(*a, *b)))),
                 Ins::Ext { dst, src } => known.get(src).map(|c| (*dst, *c)),
                 Ins::Range { dst, src, len, .. } => known.get(src).filter(|c| (0..*len).contains(*c)).map(|c| (*dst, *c)),
+                Ins::DivBy { rem, dst, a, by, .. } => known.get(a).map(|a| {
+                    let (a, by) = (*a as i32, *by as i32);
+                    (*dst, i64::from(if *rem { a.wrapping_rem(by) } else { a.wrapping_div(by) }))
+                }),
                 _ => None,
             };
             for d in ins.defs() {
@@ -2545,6 +2827,9 @@ fn constants(f: &mut Func) -> bool {
                 // (an int's number as its register holds it, a pointer's as it is)
                 known.insert(dst, if wide[dst] { c } else { CodeGen::int(c) });
             }
+        }
+        for index in sure.into_iter().rev() {
+            block.ins.remove(index);
         }
         if let Term::Br { cc, cmp: Cmp::Regs(a, other), yes, no, .. } = &mut block.term {
             if let Op::R(v) = *other
@@ -2637,6 +2922,14 @@ enum Divisor {
     Number(i64),
 }
 
+/// Whether dividing by number `by` is done without `idiv` (`Ins::DivBy`): by a power of two (or
+/// 1), with shifts, shorter and faster. (By another number, a multiplication by about 2^32 / `by`
+/// would do, but on processors of today `idiv` takes about as long, and the code is longer.)
+fn worth_dividing_by(by: i64) -> bool {
+    let d = i64::from(by as i32).unsigned_abs();
+    d.is_power_of_two()
+}
+
 /// The most memory operands that use a place in the frame directly instead of through a
 /// register holding its address: each is a byte longer that way, and the address not made
 /// saves five to eight.
@@ -2693,6 +2986,227 @@ fn direct_places(f: &mut Func) {
             }
             block.ins.iter_mut().flat_map(Ins::addrs_mut).for_each(direct);
         }
+    }
+}
+
+/// The address of a place in the frame or of a global is never null: a null check of a register
+/// that only ever holds one (written once, by a `lea` or a copy of such a register) goes. A
+/// function's code put in place of a call given `&s` checks `s`'s address that way.
+fn addresses_not_null(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let mut place = vec![false; f.wide.len()];
+    loop {
+        let mut more = false;
+        for block in &f.blocks {
+            for ins in &block.ins {
+                let found = match ins {
+                    Ins::Lea { dst, addr: Addr { base: Base::Slot(_) | Base::Incoming(_) | Base::Symbol(_), index: None, .. } } => Some(*dst),
+                    Ins::Mov { dst, src: Op::R(src) } if place[*src] => Some(*dst),
+                    _ => None,
+                };
+                if let Some(v) = found
+                    && writes[v] == 1
+                    && !place[v]
+                {
+                    place[v] = true;
+                    more = true;
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    for block in &mut f.blocks {
+        block.ins.retain(|ins| !matches!(ins, Ins::Null { src, .. } if place[*src]));
+    }
+}
+
+/// Work a loop does the same in every round is done once, before it. In a loop known to run at
+/// least once (`Func::heads`), the blocks every round goes through first (its first block and
+/// those it goes straight on to) give up what they work out from values made outside the loop:
+/// arithmetic, reads of memory nothing in the loop can change, and checks (in their order, and
+/// only before anything that stays and could be seen or fail: what fails before the loop failed
+/// in its first round, with nothing done before it). Those go to a new block the loop is
+/// entered through. Loops inside others first, so what they give up can go on out.
+fn hoist(f: &mut Func) {
+    let (_, writes) = counts(f);
+    // (frame places whose address is taken: a store through a pointer may be to them; and the
+    // registers that only ever hold a copy of another that's written once)
+    let mut addressed = HashSet::new();
+    let mut copies: HashMap<V, V> = HashMap::new();
+    for block in &f.blocks {
+        for ins in &block.ins {
+            match ins {
+                Ins::Lea { addr: Addr { base: Base::Slot(slot), .. }, .. } => {
+                    addressed.insert(*slot);
+                }
+                Ins::Mov { dst, src: Op::R(src) } if writes[*dst] == 1 && writes[*src] == 1 && dst != src => {
+                    copies.insert(*dst, *src);
+                }
+                _ => {}
+            }
+        }
+    }
+    for head in f.heads.clone().into_iter().rev() {
+        if !f.order.contains(&head) {
+            continue;
+        }
+        let mut preds: HashMap<B, Vec<B>> = HashMap::new();
+        for &b in &f.order {
+            for to in f.blocks[b].term.targets() {
+                preds.entry(to).or_default().push(b);
+            }
+        }
+        // the loop: the blocks on a way back to its head that can only be reached through it
+        let mut around = HashSet::from([head]);
+        let mut todo = vec![f.order[0]];
+        while let Some(b) = todo.pop() {
+            if around.insert(b) {
+                todo.extend(f.blocks[b].term.targets());
+            }
+        }
+        let mut body = HashSet::from([head]);
+        let mut todo: Vec<B> = preds[&head].iter().copied().filter(|p| !around.contains(p)).collect();
+        while let Some(b) = todo.pop() {
+            if body.insert(b) {
+                todo.extend(preds.get(&b).into_iter().flatten().copied());
+            }
+        }
+        let outside: Vec<B> = preds[&head].iter().copied().filter(|p| around.contains(p) && *p != head).collect();
+        if outside.is_empty() {
+            continue;
+        }
+        // what the loop changes
+        let mut defined = vec![false; f.wide.len()];
+        let (mut calls, mut anywhere) = (false, false);
+        let (mut slots, mut symbols) = (HashSet::new(), HashSet::new());
+        for &b in &body {
+            for ins in &f.blocks[b].ins {
+                for d in ins.defs() {
+                    defined[d] = true;
+                }
+                match ins {
+                    Ins::Call { .. } | Ins::Params(_) => calls = true,
+                    Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::Move16 { to: addr, .. } => match &addr.base {
+                        Base::Slot(slot) => {
+                            slots.insert(*slot);
+                        }
+                        Base::Symbol(symbol) => {
+                            symbols.insert(symbol.clone());
+                        }
+                        Base::Reg(_) | Base::Incoming(_) => anywhere = true,
+                    },
+                    Ins::Utf8 { .. } => anywhere = true,
+                    _ => {}
+                }
+            }
+        }
+        let unchanged = |addr: &Addr| {
+            !calls
+                && match &addr.base {
+                    Base::Slot(slot) => !slots.contains(slot) && !(anywhere && addressed.contains(slot)),
+                    Base::Symbol(symbol) => !symbols.contains(symbol) && !anywhere,
+                    Base::Reg(_) | Base::Incoming(_) => !anywhere && symbols.is_empty() && slots.iter().all(|s| !addressed.contains(s)),
+                }
+        };
+        // the blocks every round goes through first, one after the other
+        let mut chain = vec![head];
+        while let Term::Jmp(to) = f.blocks[*chain.last().unwrap()].term
+            && to != head
+            && body.contains(&to)
+            && preds[&to].len() == 1
+            && !chain.contains(&to)
+        {
+            chain.push(to);
+        }
+        let mut moved = Vec::new();
+        // (whether nothing that could be seen or fail has stayed in the loop so far)
+        let mut first = true;
+        for &b in &chain {
+            let mut kept = Vec::new();
+            for ins in std::mem::take(&mut f.blocks[b].ins) {
+                let outer = !ins.uses().iter().any(|v| defined[*v]) && ins.defs().iter().all(|d| writes[*d] == 1);
+                let goes = outer
+                    && match &ins {
+                        // (a number costs nothing where it's used, and would take a register)
+                        Ins::Mov { src: Op::I(_), .. } => false,
+                        ins if ins.pure() => true,
+                        Ins::Load { addr, .. } => first && unchanged(addr),
+                        Ins::Range { .. } | Ins::Null { .. } | Ins::Zero { .. } => first,
+                        _ => false,
+                    };
+                if goes {
+                    for d in ins.defs() {
+                        defined[d] = false;
+                    }
+                    moved.push(ins);
+                } else {
+                    first &= ins.pure() || matches!(ins, Ins::Load { .. });
+                    kept.push(ins);
+                }
+            }
+            f.blocks[b].ins = kept;
+        }
+        if moved.is_empty() {
+            continue;
+        }
+        // (the same checks elsewhere in the loop are made already: of the same value, or of a
+        // copy of it)
+        let root = |mut v: V| {
+            for _ in 0..copies.len() {
+                match copies.get(&v) {
+                    Some(&from) => v = from,
+                    None => break,
+                }
+            }
+            v
+        };
+        let mut nulls = HashSet::new();
+        let mut zeros = HashSet::new();
+        let mut ranges = HashMap::new();
+        for ins in &moved {
+            match ins {
+                Ins::Null { src, .. } => {
+                    nulls.insert(root(*src));
+                }
+                Ins::Zero { src, .. } => {
+                    zeros.insert(root(*src));
+                }
+                Ins::Range { dst, src, len, .. } => {
+                    ranges.insert((root(*src), *len), *dst);
+                }
+                _ => {}
+            }
+        }
+        for &b in &body {
+            for ins in &mut f.blocks[b].ins {
+                if let Ins::Range { dst, src, len, .. } = ins
+                    && let Some(made) = ranges.get(&(root(*src), *len))
+                {
+                    *ins = Ins::Mov { dst: *dst, src: Op::R(*made) };
+                }
+            }
+            f.blocks[b].ins.retain(|ins| !matches!(ins, Ins::Null { src, .. } if nulls.contains(&root(*src))) && !matches!(ins, Ins::Zero { src, .. } if zeros.contains(&root(*src))));
+        }
+        let weight = (f.blocks[head].weight / 8).max(1);
+        f.blocks.push(Block { ins: moved, term: Term::Jmp(head), weight });
+        let pre = f.blocks.len() - 1;
+        for p in outside {
+            match &mut f.blocks[p].term {
+                Term::Jmp(to) if *to == head => *to = pre,
+                Term::Br { yes, no, .. } => {
+                    for to in [yes, no] {
+                        if *to == head {
+                            *to = pre;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let at = f.order.iter().position(|b| *b == head).unwrap();
+        f.order.insert(at, pre);
     }
 }
 
@@ -2819,7 +3333,7 @@ fn reuse(f: &mut Func) {
                 ins = Ins::Mov { dst: defs[0], src: Op::R(value) };
             }
             // what the instruction changes is no longer known
-            let memory = matches!(&ins, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. });
+            let memory = matches!(&ins, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. });
             let reads = |k: &Known| match k {
                 Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
                 Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
@@ -2953,7 +3467,7 @@ fn fuse(f: &mut Func) {
                     reader = Some(j);
                     break;
                 }
-                if matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Params(_)) || next.defs().iter().any(|d| made_of.contains(d)) {
+                if matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_)) || next.defs().iter().any(|d| made_of.contains(d)) {
                     break;
                 }
             }
@@ -3191,6 +3705,12 @@ impl Graph {
                         g.forbidden[*b] |= changed;
                         g.hints[*a].push(Hint::Reg(RAX));
                         g.hints[*dst].push(Hint::Reg(if *rem { RDX } else { RAX }));
+                    }
+                    // (worked out in eax and edx: see `Emit::divide_by`)
+                    Ins::DivBy { dst, a, .. } => {
+                        changed = bit(RAX) | bit(RDX);
+                        g.hints[*a].push(Hint::Reg(RAX));
+                        g.hints[*dst].push(Hint::Reg(RAX));
                     }
                     Ins::DivRem { quot, rem, a, b } => {
                         changed = bit(RAX) | bit(RDX);
@@ -3503,6 +4023,44 @@ impl Emit<'_, '_, '_> {
     }
 
     /// Register `r` = the number `c` (`whole`: as 64 bits).
+    /// `dst` = `a / by` or (`rem`) `a % by`, for `by` a power of two or its negative (`Ins::DivBy`):
+    /// shifts in eax (and edx). A negative number is made larger by the divisor less one first,
+    /// so that the quotient rounds toward zero; the remainder takes that back.
+    fn divide_by(&mut self, rem: bool, dst: V, a: V, by: i64, positive: bool) {
+        let by = i64::from(by as i32);
+        let d = by.unsigned_abs();
+        let (mask, k) = (d - 1, d.trailing_zeros());
+        let x = self.r(a, 4).to_string();
+        if x != "eax" {
+            self.emit(&format!("mov eax, {x}"));
+        }
+        match (rem, positive) {
+            (true, _) if d == 1 => self.emit("xor eax, eax"),
+            (false, _) if d == 1 => {}
+            (true, true) => self.emit(&format!("and eax, {mask}")),
+            (false, true) => self.emit(&format!("sar eax, {k}")),
+            (true, false) => {
+                self.emit("cdq");
+                self.emit(&format!("and edx, {mask}"));
+                self.emit("add eax, edx");
+                self.emit(&format!("and eax, {mask}"));
+                self.emit("sub eax, edx");
+            }
+            (false, false) => {
+                self.emit("cdq");
+                self.emit(&format!("and edx, {mask}"));
+                self.emit("add eax, edx");
+                self.emit(&format!("sar eax, {k}"));
+            }
+        }
+        if by < 0 && !rem {
+            self.emit("neg eax");
+        }
+        if self.reg[dst] != RAX {
+            self.emit(&format!("mov {}, eax", self.r(dst, 4)));
+        }
+    }
+
     fn number(&mut self, r: u8, c: i64, whole: bool) {
         if c == 0 {
             self.emit(&format!("xor {0}, {0}", name(r, 4)));
@@ -3608,6 +4166,20 @@ impl Emit<'_, '_, '_> {
                 }
             }
             Ins::Bin { op, wide, dst, a, b } => self.bin(*op, *wide, *dst, *a, b),
+            Ins::Move16 { to, from } => {
+                // (MASM and FASM want the size of a place that's a global's)
+                let syntax = self.cg.d.syntax;
+                let sized = |mem: String| match syntax {
+                    Syntax::Masm => format!("xmmword ptr {mem}"),
+                    Syntax::Fasm => format!("dqword {mem}"),
+                    Syntax::Nasm => mem,
+                };
+                match from {
+                    Some(from) => self.emit(&format!("movups xmm0, {}", sized(self.mem(from)))),
+                    None => self.emit("xorps xmm0, xmm0"),
+                }
+                self.emit(&format!("movups {}, xmm0", sized(self.mem(to))));
+            }
             Ins::BinMem { op, wide, dst, a, addr } => {
                 let size = if *wide { 8 } else { 4 };
                 let mem = self.sized(size, &self.mem(addr));
@@ -3676,6 +4248,7 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("mov {}, {}", self.r(*dst, 4), name(result, 4)));
                 }
             }
+            Ins::DivBy { rem, dst, a, by, positive } => self.divide_by(*rem, *dst, *a, *by, *positive),
             Ins::DivRem { quot, rem, a, b } => {
                 if self.reg[*a] != RAX {
                     self.emit(&format!("mov eax, {}", self.r(*a, 4)));
@@ -3977,6 +4550,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         }
         f.clean();
     }
+    addresses_not_null(&mut f);
+    hoist(&mut f);
     direct_places(&mut f);
     fuse(&mut f);
     reuse(&mut f);

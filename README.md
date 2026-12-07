@@ -2488,21 +2488,21 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Snake | 4,304 | 2,416 | 2,400 | 1,760 | 4,524 | 2,969 | 1,871 |
-| Blocks | 4,064 | 1,952 | 5,264 | 1,520 | 3,742 | 2,669 | 1,851 |
-| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 3,527 | 2,467 | 1,582 |
-| Words | 5,344 | 3,552 | 5,152 | 2,272 | 6,839 | 4,245 | 2,604 |
-| Crunch | 2,256 | 1,408 | 3,200 | 1,024 | 2,751 | 1,644 | 1,306 |
-| Sorts | 6,080 | 4,400 | 49,824 | 2,848 | 9,772 | 6,309 | 5,154 |
+| Snake | 4,304 | 2,416 | 2,400 | 1,760 | 4,524 | 2,700 | 1,947 |
+| Blocks | 4,064 | 1,952 | 5,264 | 1,520 | 3,742 | 2,471 | 1,954 |
+| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 3,527 | 2,776 | 1,902 |
+| Words | 5,344 | 3,552 | 5,152 | 2,272 | 6,839 | 3,974 | 2,448 |
+| Crunch | 2,256 | 1,408 | 3,200 | 1,024 | 2,751 | 1,504 | 1,226 |
+| Sorts | 6,080 | 4,400 | 49,824 | 2,848 | 9,772 | 6,253 | 5,304 |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
 | Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| Snake | 11,776 | 11,776 | 11,264 | 8,192 | 6,656 | 4,608 |
+| Snake | 11,776 | 11,776 | 11,264 | 8,192 | 6,144 | 4,608 |
 | Blocks | 11,264 | 14,336 | 10,752 | 7,680 | 6,144 | 4,608 |
-| Mines | 10,752 | 11,264 | 10,752 | 7,168 | 5,632 | 4,608 |
-| Words | 12,800 | 14,336 | 11,264 | 11,776 | 8,704 | 5,632 |
+| Mines | 10,752 | 11,264 | 10,752 | 7,168 | 6,144 | 4,608 |
+| Words | 12,800 | 14,336 | 11,264 | 11,776 | 7,680 | 5,120 |
 | Crunch | 10,752 | 12,288 | 10,240 | 6,144 | 5,120 | 4,096 |
 | Sorts | 13,824 | 59,904 | 12,288 | 14,848 | 10,752 | 9,216 |
 
@@ -2510,11 +2510,11 @@ Run time of each demo, many times over (milliseconds, the best of five):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| Blocks | 1,030 | 244 | 179 | 748 | 556 | 551 |
-| Mines | 520 | 201 | 145 | 349 | 234 | 233 |
-| Words | 456 | 188 | 176 | 361 | 232 | 266 |
-| Crunch | 333 | 258 | 418 | 584 | 329 | 308 |
-| Sorts | 522 | 218 | 253 | 343 | 192 | 169 |
+| Blocks | 1,116 | 246 | 180 | 755 | 382 | 331 |
+| Mines | 524 | 203 | 144 | 351 | 159 | 152 |
+| Words | 455 | 188 | 176 | 359 | 213 | 225 |
+| Crunch | 322 | 143 | 152 | 351 | 203 | 213 |
+| Sorts | 389 | 187 | 243 | 291 | 144 | 166 |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (milliseconds, the best of five; starting the program is some
@@ -2522,18 +2522,18 @@ of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 82 | 254 | 192 | 124 | 111 |
-| insertion | 986,430 | 60 | 57 | 67 | 156 | 48 | 49 |
-| selection | 1,994 | 60 | 220 | 76 | 121 | 126 | 94 |
-| quick | 11,559 | 1,500 | 64 | 60 | 111 | 77 | 68 |
-| merge | 21,952 | 1,500 | 104 | 89 | 213 | 141 | 112 |
-| heap | 20,167 | 1,500 | 131 | 122 | 251 | 155 | 149 |
-| counting | 2,000 | 6,000 | 66 | 69 | 99 | 70 | 66 |
-| radix | 6,000 | 4,000 | 112 | 110 | 187 | 123 | 127 |
-| bucket | 130,077 | 400 | 50 | 50 | 159 | 49 | 61 |
-| shell | 29,874 | 1,500 | 124 | 120 | 225 | 179 | 173 |
-| comb | 9,363 | 2,000 | 146 | 154 | 244 | 201 | 180 |
-| intro | 13,072 | 1,500 | 65 | 57 | 122 | 75 | 67 |
+| bubble | 984,437 | 40 | 60 | 241 | 180 | 90 | 98 |
+| insertion | 986,430 | 60 | 44 | 44 | 151 | 46 | 40 |
+| selection | 1,994 | 60 | 215 | 72 | 93 | 66 | 65 |
+| quick | 11,559 | 1,500 | 56 | 56 | 106 | 74 | 72 |
+| merge | 21,952 | 1,500 | 101 | 69 | 214 | 114 | 109 |
+| heap | 20,167 | 1,500 | 127 | 109 | 248 | 168 | 150 |
+| counting | 2,000 | 6,000 | 65 | 65 | 100 | 68 | 70 |
+| radix | 6,000 | 4,000 | 112 | 110 | 188 | 124 | 125 |
+| bucket | 130,077 | 400 | 58 | 57 | 153 | 59 | 56 |
+| shell | 29,874 | 1,500 | 120 | 119 | 224 | 148 | 145 |
+| comb | 9,363 | 2,000 | 140 | 151 | 241 | 174 | 185 |
+| intro | 13,072 | 1,500 | 63 | 55 | 119 | 95 | 90 |
 <!-- compare:end -->
 
 ## Optimizing
@@ -2546,7 +2546,7 @@ on every target, assembler and linker, and compare what each prints with C.
 | `-O0` | nothing: each operation becomes the same few instructions every time and every variable lives in memory, the easiest assembly to follow |
 | `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers (on 64-bit Windows a function's frame keeps the 32 bytes each call needs, rather than every call making room for them), and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
 | `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; a struct a function returns is written straight into the variable it's for; an index held in a register addresses its element directly (`[rsi+rbx*4]`); a function that calls nothing keeps its variables in the registers its arguments arrive in and has no frame; and each other function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
-| `-O3` | on 64-bit targets, makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10); and a place in the frame whose address a function was given is used directly once that function's code is where the call was. A function with floats in it is made as at `-O2`, and so is everything on 32-bit targets |
+| `-O3` | on 64-bit targets, makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called (in a loop, a somewhat bigger one too, and an argument the function never uses isn't worked out); a loop of up to 9 rounds with a small body is written out once for each round (the 3 x 3 squares around a square, say), and what a loop works out the same in every round is worked out once before it, checks included; `if (a[i] == 0) full = 0` and `if (a[i] == 0) holes++` are done without a jump; arrays are cleared and copied 16 bytes at a time; a division by a power of two is a shift; an address on the stack is never checked for null; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10); and a place in the frame whose address a function was given is used directly once that function's code is where the call was. A function with floats in it is made as at `-O2`, and so is everything on 32-bit targets |
 
 A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
 `-O2` (9), on 64-bit Windows:

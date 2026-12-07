@@ -1,0 +1,90 @@
+// Division by numbers: shifts and a multiplication instead of a divide instruction (see
+// `x64::lir`), giving the quotients and remainders dividing gives, for every kind of number and
+// divisor (powers of two, others, negative ones, 1 and -1), and where the number divided is
+// known not to be negative (a loop's counter) or the divisor is only known to be a number once
+// a function's code is put in place of its call.
+static const int VALUES[18] = {0, 1, -1, 2, -2, 3, -3, 7, -7, 100, -100, 12345, -12345, 1000002, -1000004, 2147483647, -2147483647 - 1, -2147483647};
+
+static int mix(int h, int v) { return h * 31 + v; }
+static int below(int x, int limit) { return x % limit; }
+static int part(int x, int by) { return x div by; }
+
+int main(void) {
+    int h = 0;
+    for (int i = 0; i < 18; i++) {
+        int v = VALUES[i];
+        h = mix(h, v div 1);
+        h = mix(h, v % 1);
+        h = mix(h, v div 2);
+        h = mix(h, v % 2);
+        h = mix(h, v div 3);
+        h = mix(h, v % 3);
+        h = mix(h, v div 4);
+        h = mix(h, v % 4);
+        h = mix(h, v div 5);
+        h = mix(h, v % 5);
+        h = mix(h, v div 6);
+        h = mix(h, v % 6);
+        h = mix(h, v div 7);
+        h = mix(h, v % 7);
+        h = mix(h, v div 8);
+        h = mix(h, v % 8);
+        h = mix(h, v div 9);
+        h = mix(h, v % 9);
+        h = mix(h, v div 10);
+        h = mix(h, v % 10);
+        h = mix(h, v div 12);
+        h = mix(h, v % 12);
+        h = mix(h, v div 13);
+        h = mix(h, v % 13);
+        h = mix(h, v div 16);
+        h = mix(h, v % 16);
+        h = mix(h, v div 24);
+        h = mix(h, v % 24);
+        h = mix(h, v div 25);
+        h = mix(h, v % 25);
+        h = mix(h, v div 100);
+        h = mix(h, v % 100);
+        h = mix(h, v div 128);
+        h = mix(h, v % 128);
+        h = mix(h, v div 641);
+        h = mix(h, v % 641);
+        h = mix(h, v div 1000);
+        h = mix(h, v % 1000);
+        h = mix(h, v div 1024);
+        h = mix(h, v % 1024);
+        h = mix(h, v div 65537);
+        h = mix(h, v % 65537);
+        h = mix(h, v div 1000003);
+        h = mix(h, v % 1000003);
+        h = mix(h, v div 1073741824);
+        h = mix(h, v % 1073741824);
+        h = mix(h, v div 2147483647);
+        h = mix(h, v % 2147483647);
+        h = mix(h, v div (-2147483647 - 1));
+        h = mix(h, v % (-2147483647 - 1));
+        h = mix(h, v div (-1));
+        h = mix(h, v % (-1));
+        h = mix(h, v div (-2));
+        h = mix(h, v % (-2));
+        h = mix(h, v div (-3));
+        h = mix(h, v % (-3));
+        h = mix(h, v div (-7));
+        h = mix(h, v % (-7));
+        h = mix(h, v div (-16));
+        h = mix(h, v % (-16));
+        h = mix(h, v div (-1000));
+        h = mix(h, v % (-1000));
+        h = mix(h, v div (-65536));
+        h = mix(h, v % (-65536));
+    }
+    printf("%d\n", h);
+    printf("%d %d %d %d\n", VALUES[16] div 3, VALUES[16] % 7, VALUES[15] div (-16), VALUES[2] % 1024);
+    int s = 0;
+    for (int i = 0; i < 5000; i++) s = mix(s, i div 7 + i % 16 + i div 1000 + i % 13 + i div 64);
+    printf("%d\n", s);
+    int t = 0;
+    for (int i = -3000; i < 3000; i += 7) t = mix(t, below(i, 24) + below(i, 12) * 3 + below(i, -5) + part(i, 10) + part(i, -8));
+    printf("%d\n", t);
+    return 0;
+}
