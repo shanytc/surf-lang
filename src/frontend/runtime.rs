@@ -11,6 +11,8 @@ pub const PREFIX: &str = "__sf_";
 
 /// Prints `error: division by zero at <where>` and ends the program with exit code 1.
 pub const DIVISION_BY_ZERO: &str = "__sf_division_by_zero";
+/// `__sf_null_used(at)`: stops the program with `error: null pointer used at <at>`.
+pub const NULL_USED: &str = "__sf_null_used";
 /// The runtime function that reports an index out of range and stops the program.
 pub const OUT_OF_RANGE: &str = "__sf_out_of_range";
 /// The same for a check made in place: `(index, site)`, where `site` holds the array's length (4

@@ -1,0 +1,209 @@
+// Nothing, and values that may be nothing. `null`, `nullptr`, `NULL`, `None` and `nil` all say
+// it. A pointer can be null; any other value can't, unless its type says so (`Option<int>`,
+// `int?`, `int | null`, ...): then `Some(5)` or `5` is something, and what it holds is reached
+// by `match`, `if let`, `??`, `?.`, `!`, or by a condition that says it isn't nothing.
+enum Shape { Dot, Circle(float) }
+struct Node { value: int, next: *Node }
+struct User { name: string, age: int }
+
+// every way to write an optional type
+fn find(id: int) -> Option<int> {
+    if id > 0 {
+        return Some(id * 10);
+    }
+    return None;
+}
+
+fn half(n: int) -> int? {
+    return n % 2 == 0 ? n div 2 : null;
+}
+
+fn lookup(id: int) -> User | null {
+    if id == 1 {
+        return User { name: "Ann", age: 30 };
+    }
+    return null;
+}
+
+fn name_of(id: int) -> Optional[string] {
+    return lookup(id)?.name;
+}
+
+// Rust's `?`: nothing leaves the function with nothing
+fn quarter(n: int) -> Option<int> {
+    let h = half(n)?;
+    let q = half(h)?;
+    return q;
+}
+
+fn describe(x: Option<int>) -> string {
+    match x {
+        Some(n) if n > 100 => return "big",
+        Some(n) => return f"just {n}",
+        None => return "nothing",
+    }
+}
+
+// `let ... else`, and a loop it leaves a round of
+fn first_big(limit: int) -> Option<int> {
+    for i in 1..10 {
+        let Some(v) = find(i - 2) else { continue; };
+        if v > limit {
+            return Some(v);
+        }
+    }
+    return None;
+}
+
+// where a condition says an optional isn't nothing, it's what it holds
+fn label(n: int?) -> string {
+    if n == null {
+        return "none";
+    }
+    return "has " + str(n + 1);
+}
+
+fn total(n: int?, m: int?) -> int {
+    if n != null && m != null && n > 0 {
+        return n + m;
+    }
+    let only = n is not None ? n * 2 : 0;
+    return only + (m if m is not None else -1);
+}
+
+fn swift(opt: int?) -> int {
+    guard let x = opt else { return -1 }
+    return x * 2;
+}
+
+fn length(list: *Node) -> int {
+    let n = 0;
+    while list != nullptr {
+        n += 1;
+        list = list.next;
+    }
+    return n;
+}
+
+// a null pointer that's never used is fine: no numbers to add, so none is read
+fn sum(numbers: *int, count: int) -> int {
+    let total = 0;
+    for i in 0..count {
+        total += numbers[i];
+    }
+    return total;
+}
+
+// used in a loop's condition: `list` changes, `limit` doesn't
+fn below(list: *Node, limit: *int) -> int {
+    let n = 0;
+    while list != null and list.value < *limit {
+        n += 1;
+        list = list.next;
+    }
+    return n;
+}
+
+fn area(s: Shape) -> string {
+    return match s {
+        Circle(r) => str(r * r),
+        Dot => "none",
+    };
+}
+
+fn main() {
+    // pointers: each word for nothing
+    let c = Node { value: 3, next: nullptr };
+    let b = Node { value: 2, next: &c };
+    let a = Node { value: 1, next: &b };
+    let p: *int = NULL;
+    let q: *int = nil;
+    print(length(&a), " ", length(None), " ", a.next.next.value, " ", p == null and q == nullptr, " ", c.next == None, " ", a.next != null, " ", c.next is None);
+    let n = 5;
+    p = &n;
+    print(*p, " ", p != null, " ", p is not None, " ", sizeof(Option<*int>) == sizeof(*int), " ", sizeof(Option<int>));
+    let three = 3;
+    print(sum(null, 0), " ", sum(p, 1), " ", below(&a, &three), " ", below(null, &three), " ", below(&a, p));
+
+    // optionals
+    let x = find(3);
+    let y = find(-1);
+    print(x, " ", y, " ", x == Some(30), " ", y == None, " ", x != null, " ", describe(x), " ", describe(y), " ", describe(Some(500)), " ", describe(7));
+    print(x ?? 0, " ", y ?? -1, " ", x!, " ", x!! + 1, " ", x.unwrap() + 2, " ", y.unwrap_or(7), " ", x.is_some(), " ", y.is_none(), " ", half(8) ?: 0, " ", half(7) ?: 0, " ", x.expect("an id"));
+    Optional<string> s = "text";
+    std::optional<float> f = std::nullopt;
+    Optional[int] k = 5;
+    let t: string? = null;
+    print(s, " ", f, " ", k, " ", t, " ", s ?? "none", " ", t ?? "none", " ", len(s!), " ", Optional.of(3), " ", Optional.empty() == y, " ", std::make_optional(2.5));
+    let u = lookup(1);
+    let v = lookup(2);
+    print(u, " ", v, " ", u?.name, " ", v?.name, " ", u?.age ?? 0, " ", v?.age ?? 0, " ", u!.name, " ", name_of(1), " ", name_of(2), " ", (name_of(1) ?? "nobody").upper());
+    print(quarter(12), " ", quarter(6), " ", quarter(5), " ", first_big(40), " ", first_big(500));
+    let w = User { name: "Bob", age: 40 };
+    let pu: *User = null;
+    print(pu?.name, " ", (pu ?? &w).name, " ", pu?.age ?? -1);
+    pu = &w;
+    print(pu?.name, " ", pu!.age, " ", (pu ?? &w).age);
+
+    // reaching in
+    if let Some(found) = find(4) {
+        print("found ", found);
+    } else {
+        print("nothing");
+    }
+    if let Some(found) = find(-4) {
+        print("found ", found);
+    } else if let Some(second) = find(1) {
+        print("second ", second);
+    }
+    if let value = find(2) {
+        print("swift ", value);
+    }
+    if let Circle(r) = Circle(2.5) {
+        print("circle ", r);
+    }
+    let left = 3;
+    while let Some(tens) = find(left) {
+        print(tens);
+        left -= 1;
+    }
+    print(label(4), " ", label(null), " ", total(1, 2), " ", total(null, 5), " ", total(-3, null), " ", swift(21), " ", swift(None), " ", area(Circle(1.5)), " ", area(Dot));
+    let list: *Node = &a;
+    let sum = 0;
+    while let Some(node) = list {
+        sum += node.value;
+        list = node.next;
+    }
+    let at: *Node = &b;
+    if at is not None {
+        at = at.next;
+    }
+    print(sum, " ", at.value, " ", at.next is None);
+    let m: int? = 5;
+    if m != null {
+        print(m * 2, " ", m > 3 ? "more" : "less");
+        m = null;
+        print(m);
+    }
+    match p {
+        Some(target) => print("points to ", *target),
+        None => print("null"),
+    }
+
+    // many of them, with strings inside: each freed when nothing holds it
+    let names = 0;
+    let ages = 0;
+    for round in 0..2000 {
+        let who = lookup(round % 3);
+        let called = who?.name ?? "nobody";
+        names += len(called);
+        ages += who?.age ?? 1;
+        let maybe = half(round);
+        if let Some(h) = maybe {
+            ages += h % 7;
+        }
+        let kept: string? = round % 5 == 0 ? Some(str(round)) : None;
+        names += len(kept ?? "");
+    }
+    print(names, " ", ages);
+}

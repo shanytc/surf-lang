@@ -311,7 +311,7 @@ fn count_expr(e: &Expr, weight: u64, uses: &mut HashMap<String, u64>, pointed: &
 /// (a call, `print`, anything with floats, or a shape not known here): then it isn't such a
 /// function.
 pub fn leaf_facts(body: &[IRNode], types: &crate::frontend::types::Types) -> Option<(bool, bool)> {
-    use crate::frontend::lower::INDEX;
+    use crate::frontend::lower::{INDEX, NONNULL};
     fn number(e: &Expr) -> Option<i64> {
         match e {
             Expr::Literal(Literal::Int(i)) => Some(*i as i32 as i64),
@@ -352,6 +352,8 @@ pub fn leaf_facts(body: &[IRNode], types: &crate::frontend::types::Types) -> Opt
             }
             // a range check done in place (its error never comes back)
             Expr::Call { name, args } if name == INDEX && args.len() == 3 && number(&args[1]).is_some() => expr(&args[0], types, uses)?,
+            // a null check, done in place too
+            Expr::Call { name, args } if name == NONNULL && args.len() == 2 => expr(&args[0], types, uses)?,
             _ => return None,
         }
         Some(())

@@ -142,6 +142,9 @@ fn conversion_type(name: &str) -> Option<Type> {
     })
 }
 
+/// The names an optional type is written with before its `<int>` (or Python's `[int]`).
+const OPTIONAL_TYPES: &[&str] = &["Option", "Optional", "optional"];
+
 /// Where statements start: after an error the parser skips ahead to one of these.
 const STATEMENT_STARTS: &[&str] = &[
     "fn", "let", "var", "if", "while", "for", "loop", "do", "break", "continue", "return", "print", "const", "mut", "imut", "enum", "dim", "Dim",
@@ -328,6 +331,9 @@ pub struct Parser {
     enum_constants: HashMap<String, i64>,
     /// reading the one statement of a `match`'s case (`1 => return 2,`): a `,` ends it
     in_arm: bool,
+    /// the optionals (IR names of variables declared as one) that hold something where the code
+    /// being read is: a condition around says so (`if x != null { ... }`)
+    narrowed: Vec<String>,
     /// statements to run before the statement being read: a `match` used as a value whose cases
     /// are blocks (see `matching::match_value`)
     hoisted: Vec<IRNode>,
@@ -494,6 +500,7 @@ impl Parser {
             in_arm: false,
             case_value: false,
             hoisted: Vec::new(),
+            narrowed: Vec::new(),
             want_value: false,
             block_value: None,
             method_names: HashSet::new(),
@@ -1494,7 +1501,7 @@ impl Parser {
         }
         let start = self.cur_span.start;
         let c_style = self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star);
-        let mut ty = if c_style { self.base_type()?.0 } else { Type::Infer };
+        let mut ty = if c_style { self.c_base_type()?.0 } else { Type::Infer };
         // `*p`, `**pp`; `&` is accepted and ignored
         let stars_start = self.cur_span.start;
         while matches!(self.cur_token, Token::Star | Token::Ampersand) {
@@ -1639,9 +1646,108 @@ impl Parser {
             || matches!(&self.cur_token, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()))
     }
 
+    /// A type, maybe an optional one: `Option<int>` (Rust), `Optional<int>`, `std::optional<int>`
+    /// (Java, C++), `Optional[int]` (Python), `int?` (Kotlin, Swift, C#), `int | null`,
+    /// `int | undefined` (TypeScript), `int | None` (Python).
+    fn parse_type(&mut self) -> PResult<(Type, Span)> {
+        let start = self.cur_span.start;
+        if self.at_keyword("std") && *self.peek() == Token::ColonColon && matches!(self.peek_nth(1), Token::Identifier(w) if w == "optional") {
+            self.advance();
+            self.advance();
+        }
+        let wrapper = matches!(&self.cur_token, Token::Identifier(w) if OPTIONAL_TYPES.contains(&w.as_str()) && self.lookup(w).is_none())
+            && matches!(self.peek(), Token::Less | Token::LBracket);
+        let mut ty = if wrapper {
+            self.advance();
+            let open = self.cur_span;
+            let close = if self.cur_token == Token::Less { Token::Greater } else { Token::RBracket };
+            self.advance();
+            let (inner, _) = self.parse_type()?;
+            // (`Option<Option<int>>` ends in a `>>`: its first `>` closes the inner one)
+            if close == Token::Greater && self.cur_token == Token::Shr {
+                self.cur_token = Token::Greater;
+            } else {
+                self.expect_closing(close, open, "the type's closing bracket")?;
+            }
+            self.optional_type(inner)
+        } else {
+            self.plain_type()?.0
+        };
+        loop {
+            let nothing = |t: &Token| matches!(t, Token::Identifier(w) if matches!(w.as_str(), "null" | "undefined" | "None" | "nil"));
+            if self.cur_token == Token::Question && !self.after_as {
+                self.advance();
+            } else if self.cur_token == Token::Pipe && nothing(self.peek()) {
+                self.advance();
+                self.advance();
+            } else {
+                break;
+            }
+            ty = self.optional_type(ty);
+        }
+        Ok((ty, Span::new(start, self.prev_end)))
+    }
+
+    /// The optional type of `inner`: an optional pointer is the pointer (null is its nothing).
+    fn optional_type(&mut self, inner: Type) -> Type {
+        match inner {
+            Type::Pointer(_) => inner,
+            other => Type::Struct(self.defs.optional(&other)),
+        }
+    }
+
+    /// The type a C-style declaration starts with (`int x`, `Option<int> x`, `int? x`): its `*`s
+    /// belong to each name after it.
+    pub(crate) fn c_base_type(&mut self) -> PResult<(Type, Span)> {
+        if self.long_type_ahead().is_some() { self.parse_type() } else { self.base_type() }
+    }
+
+    /// How many tokens the type starting here takes, if it's written with more than a name:
+    /// `Option<int>`, `Optional[int]`, `int?`, `int | null`.
+    fn long_type_ahead(&mut self) -> Option<usize> {
+        let at = |p: &mut Self, n: usize| if n == 0 { p.cur_token.clone() } else { p.peek_nth(n - 1).clone() };
+        let mut n = 0;
+        if matches!(at(self, 0), Token::Identifier(w) if w == "std") && at(self, 1) == Token::ColonColon {
+            n = 2;
+        }
+        let Token::Identifier(name) = at(self, n) else { return None };
+        n += 1;
+        let mut long = false;
+        if OPTIONAL_TYPES.contains(&name.as_str()) && matches!(at(self, n), Token::Less | Token::LBracket) {
+            let mut depth = 0usize;
+            loop {
+                match at(self, n) {
+                    Token::Less | Token::LBracket => depth += 1,
+                    Token::Greater | Token::RBracket => depth -= 1,
+                    Token::Shr => depth = depth.saturating_sub(2),
+                    Token::EOF | Token::SemiColon | Token::LBrace => return None,
+                    _ => {}
+                }
+                n += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            long = true;
+        } else if self.type_named(&name).is_none() {
+            return None;
+        }
+        loop {
+            if at(self, n) == Token::Question {
+                n += 1;
+            } else if at(self, n) == Token::Pipe && matches!(at(self, n + 1), Token::Identifier(w) if matches!(w.as_str(), "null" | "undefined" | "None" | "nil")) {
+                n += 2;
+            } else {
+                break;
+            }
+            long = true;
+        }
+        long.then_some(n)
+    }
+
     /// A type: a name with `*`s before it (Rust, Go: `*int`, `**int`) or after it (C: `int*`),
     /// each making a pointer.
-    fn parse_type(&mut self) -> PResult<(Type, Span)> {
+    fn plain_type(&mut self) -> PResult<(Type, Span)> {
         let start = self.cur_span.start;
         if self.cur_token == Token::LBracket {
             return self.array_type();
@@ -1819,7 +1925,9 @@ impl Parser {
     /// A block whose `{` (at `open`) was just read, in a scope of its own.
     fn parse_block(&mut self, open: Span) -> PResult<Vec<IRNode>> {
         self.push_scope();
+        let known = self.narrowed.len();
         let block = self.parse_block_in_scope(open);
+        self.narrowed.truncate(known);
         self.pop_scope(self.prev_end);
         block
     }
@@ -1945,6 +2053,9 @@ impl Parser {
         self.want_value = outer_want;
         let mut before = std::mem::replace(&mut self.hoisted, outer);
         let mut nodes = nodes?;
+        if !nodes.is_empty() && !self.is_runtime {
+            nodes.insert(0, self.place_marker(start));
+        }
         if before.is_empty() {
             return Ok(nodes);
         }
@@ -1955,6 +2066,12 @@ impl Parser {
         }
         before.append(&mut nodes);
         Ok(before)
+    }
+
+    /// Where the statement starting at `start` is written, as a statement of its own before it:
+    /// `lower` reads it (and leaves it out), to say where a null pointer was used.
+    fn place_marker(&self, start: Span) -> IRNode {
+        IRNode::Eval(Expr::At { expr: Box::new(int(0)), at: self.location(start.start) })
     }
 
     fn statement(&mut self) -> PResult<Vec<IRNode>> {
@@ -1973,6 +2090,9 @@ impl Parser {
             Token::Identifier(_) if java_label => return self.parse_labelled(),
             _ => {}
         }
+        if self.at_let_else() {
+            return self.parse_let_else(); // `let Some(x) = opt else { return; };`, `guard let x = opt else { ... }`
+        }
         if self.at_declaration_start() {
             return self.parse_declaration(); // `let x = 1;`, `int x = 1;`, `const x = 1;`, ...
         }
@@ -1982,6 +2102,12 @@ impl Parser {
         };
         if self.at_match() {
             return self.parse_match(); // `match x { ... }`, `switch (x) { ... }`, `when (x) { ... }`
+        }
+        if self.at_keyword("if") && self.let_follows() {
+            return self.parse_if_let(); // `if let Some(x) = opt { ... }`
+        }
+        if self.at_keyword("while") && self.let_follows() {
+            return self.parse_while_let(None); // `while let Some(x) = next() { ... }`
         }
         match word.as_str() {
             "print" => Ok(vec![self.parse_print()?]),
@@ -2046,6 +2172,16 @@ impl Parser {
             self.block_value = Some(target);
             return Ok(IRNode::Eval(int(0)));
         }
+        // an optional given a new value is the optional again (not what a condition said it holds)
+        let target = match target {
+            Expr::Field { base, field } if field == structs::VALUE && matches!(*base, Expr::Variable(_)) && !matches!(self.cur_token, Token::SemiColon | Token::RBrace) => {
+                if let Expr::Variable(v) = &*base {
+                    self.narrowed.retain(|n| n != v);
+                }
+                *base
+            }
+            other => other,
+        };
         let op_span = self.cur_span;
         // `x div= 2`: the `=` is skipped below, like `+=`
         let div_assign = self.at_keyword("div") && *self.peek() == Token::Assign;
@@ -2277,7 +2413,7 @@ impl Parser {
                 .label(self.cur_span, "an enum type")
                 .help("for a named constant, write `enum x = 5;` (or `const x = 5;`)"));
         }
-        let c_base = if self.at_c_declaration() { Some(self.base_type()?) } else { None };
+        let c_base = if self.at_c_declaration() { Some(self.c_base_type()?) } else { None };
         self.go_var = seen.iter().any(|(w, _)| w == "var");
         let parsed = self.declarators(c_base, how, visual_basic);
         self.go_var = false;
@@ -2293,7 +2429,14 @@ impl Parser {
     /// `int *p`, `auto x`), unless the type name is a variable here.
     fn at_c_declaration(&mut self) -> bool {
         let Token::Identifier(word) = self.cur_token.clone() else { return false };
-        if !self.at_type_name() || self.lookup(&word).is_some() {
+        if self.lookup(&word).is_some() {
+            return false;
+        }
+        // `Option<int> x`, `int? x`: a type written with more than a name, then the variable's
+        if let Some(n) = self.long_type_ahead() {
+            return matches!(self.peek_nth(n - 1), Token::Identifier(name) if !KEYWORDS.contains(&name.as_str()));
+        }
+        if !self.at_type_name() {
             return false;
         }
         match self.peek() {
@@ -2644,7 +2787,8 @@ impl Parser {
         self.flows.push(Flow::Exit { next_round: false });
         if self.cur_token == Token::SemiColon {
             self.advance();
-        } else if !self.line_ends_statement() && !(self.in_arm && self.cur_token == Token::Comma) {
+        } else if !self.line_ends_statement() && !(self.in_arm && self.cur_token == Token::Comma) && !(self.cur_token == Token::RBrace && !self.on_new_line()) {
+            // (`{ return x }` on one line: the `}` ends it)
             return Err(self.missing_separator("`;`"));
         }
         Ok(IRNode::Return(value))
@@ -2655,10 +2799,17 @@ impl Parser {
         let cond = self.condition_before_body()?;
         let open = if std::mem::take(&mut self.single_body) { None } else { Some(self.block_start("the `if` condition")?) };
         self.flows.push(Flow::If);
+        // (inside, an optional the condition says isn't nothing is what it holds)
+        let outside = self.narrowed.len();
+        let inside = self.narrows(&cond, true);
+        self.narrowed.extend(inside);
         let then_branch = match open {
             Some(open) => self.parse_block(open),
             None => self.single_statement(),
         };
+        self.narrowed.truncate(outside);
+        let after = self.narrows(&cond, false);
+        self.narrowed.extend(after.clone());
         let else_branch = if then_branch.is_ok() && (self.at_keyword("else") || self.at_keyword("elif")) {
             // Python's `elif` is `else if`
             if self.at_keyword("else") {
@@ -2677,7 +2828,44 @@ impl Parser {
             Ok(None)
         };
         self.flows.push(Flow::EndIf);
+        // (after `if x == null { return; }`, `x` is what it holds for the rest of the block)
+        self.narrowed.truncate(outside);
+        if else_branch.as_ref().is_ok_and(|e| e.is_none()) && then_branch.as_ref().is_ok_and(|b| matches!(b.last(), Some(IRNode::Return(_) | IRNode::Break(_) | IRNode::Continue(_)))) {
+            self.narrowed.extend(after);
+        }
         Ok(IRNode::If { cond, then_branch: then_branch?, else_branch: else_branch? })
+    }
+
+    /// The variables declared as optionals (`x: int?`) that condition `cond` says hold something
+    /// when it's true (or, with `!holds`, when it's false): `x != null`, both sides of `&&`.
+    fn narrows(&self, cond: &Expr, holds: bool) -> Vec<String> {
+        let optional = |e: &Expr| {
+            let v = match e {
+                Expr::Variable(v) => v,
+                Expr::Field { base, field } if field == structs::VALUE => match &**base {
+                    Expr::Variable(v) => v,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let declared = matches!(self.vars.get(v).map(|info| &info.declared), Some(Declared::Type(Type::Struct(name), _)) if name.starts_with("Option<"));
+            declared.then(|| v.clone())
+        };
+        let nothing = |e: &Expr| matches!(e, Expr::Variant { enum_name, variant, .. } if enum_name == structs::OPTION && variant == structs::NONE);
+        let test = |left: &Expr, right: &Expr| match (optional(left), optional(right)) {
+            (Some(v), _) if nothing(right) => vec![v],
+            (_, Some(v)) if nothing(left) => vec![v],
+            _ => Vec::new(),
+        };
+        match cond {
+            Expr::At { expr, .. } => self.narrows(expr, holds),
+            Expr::Unary { op: Token::Bang, expr } => self.narrows(expr, !holds),
+            Expr::Binary { left, op: Token::BangEqual, right } if holds => test(left, right),
+            Expr::Binary { left, op: Token::EqualEqual, right } if !holds => test(left, right),
+            Expr::Binary { left, op: Token::AndAnd, right } if holds => [self.narrows(left, true), self.narrows(right, true)].concat(),
+            Expr::Binary { left, op: Token::OrOr, right } if !holds => [self.narrows(left, false), self.narrows(right, false)].concat(),
+            _ => Vec::new(),
+        }
     }
 
     /// `print(...)`: a format string and values, or just values.
@@ -2829,7 +3017,9 @@ impl Parser {
     }
 
     fn parse_loop(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
-        if self.at_keyword("while") {
+        if self.at_keyword("while") && self.let_follows() {
+            self.parse_while_let(label)
+        } else if self.at_keyword("while") {
             // while cond { ... }
             self.advance();
             let cond = self.condition_before_body()?;
@@ -3458,19 +3648,60 @@ impl Parser {
     fn parse_logic(&mut self) -> PResult<Expr> {
         let start = self.cur_span.start;
         let cond = self.parse_or()?;
+        // Python's `a if cond else b` (on one line): `cond ? a : b`
+        if self.at_keyword("if") && !self.on_new_line() && self.lookup("if").is_none() {
+            let value_span = Span::new(start, self.prev_end);
+            self.advance(); // `if`
+            let at = self.cur_span.start;
+            let test = self.parse_or()?;
+            self.checks.push(Check::Truth { value: test.clone(), span: Span::new(at, self.prev_end), op: None });
+            if !self.at_keyword("else") {
+                return Err(self.unexpected("`else`")
+                    .secondary(value_span, "this is the value when the condition is true")
+                    .help("a value that depends on a condition needs both: `a if cond else b` (or `cond ? a : b`)"));
+            }
+            self.advance(); // `else`
+            let known = self.narrowed.len();
+            let said = self.narrows(&test, false);
+            self.narrowed.extend(said);
+            let otherwise = self.parse_logic();
+            self.narrowed.truncate(known);
+            // (the value was read before the condition: an optional it says isn't nothing is what it holds there)
+            let mut then = cond;
+            for v in self.narrows(&test, true) {
+                narrow(&mut then, &v);
+            }
+            return Ok(Expr::Ternary { cond: Box::new(test), then: Box::new(then), otherwise: Box::new(otherwise?) });
+        }
         if self.cur_token != Token::Question {
             return Ok(cond);
+        }
+        // `a ?? b` (JavaScript, C#, Swift), `a ?: b` (Kotlin): what `a` holds, or `b` if it's nothing
+        if matches!(self.peek(), Token::Question | Token::Colon) {
+            self.advance();
+            self.advance();
+            let otherwise = self.parse_logic()?;
+            return Ok(self.kept(cond, |a| Expr::Ternary { cond: Box::new(is_some(a.clone())), then: Box::new(held(a)), otherwise: Box::new(otherwise) }));
         }
         self.checks.push(Check::Truth { value: cond.clone(), span: Span::new(start, self.prev_end), op: None });
         let question = self.cur_span;
         self.advance(); // `?`
-        let then = self.parse_logic()?;
+        // (each side knows what the condition says of optionals: `x != null ? x + 1 : 0`)
+        let known = self.narrowed.len();
+        let said = self.narrows(&cond, true);
+        self.narrowed.extend(said);
+        let then = self.parse_logic();
+        self.narrowed.truncate(known);
+        let then = then?;
         if self.cur_token != Token::Colon {
             return Err(self.unexpected("`:`").secondary(question, "this `?` needs a `:` and a value for when the condition is false"));
         }
         self.advance(); // `:`
-        let otherwise = self.parse_logic()?;
-        Ok(Expr::Ternary { cond: Box::new(cond), then: Box::new(then), otherwise: Box::new(otherwise) })
+        let said = self.narrows(&cond, false);
+        self.narrowed.extend(said);
+        let otherwise = self.parse_logic();
+        self.narrowed.truncate(known);
+        Ok(Expr::Ternary { cond: Box::new(cond), then: Box::new(then), otherwise: Box::new(otherwise?) })
     }
 
     fn parse_or(&mut self) -> PResult<Expr> {
@@ -3491,7 +3722,13 @@ impl Parser {
             self.checks.push(Check::Truth { value: expr.clone(), span, op: None });
             self.advance();
             let at = self.cur_span.start;
-            let rhs = operand(self)?;
+            // (`x != null && x > 3`: on the right, `x` is what it holds; `x == null || ...` too)
+            let known = self.narrowed.len();
+            let said = self.narrows(&expr, op == Token::AndAnd);
+            self.narrowed.extend(said);
+            let rhs = operand(self);
+            self.narrowed.truncate(known);
+            let rhs = rhs?;
             span = Span::new(at, self.prev_end);
             self.checks.push(Check::Truth { value: rhs.clone(), span, op: None });
             expr = bin(expr, op.clone(), rhs);
@@ -3563,6 +3800,23 @@ impl Parser {
         let start = self.cur_span.start;
         let first = self.parse_pipe()?;
         let first_span = Span::new(start, self.prev_end);
+        // Python's `x is None` and `x is not None`
+        if self.at_keyword("is") && self.lookup("is").is_none() {
+            let nothing_word = |t: &Token| matches!(t, Token::Identifier(w) if matches!(w.as_str(), "None" | "null" | "nil"));
+            let negated = matches!(self.peek(), Token::Identifier(w) if w == "not") && nothing_word(self.peek_nth(1));
+            if negated || nothing_word(self.peek()) {
+                self.advance(); // `is`
+                if negated {
+                    self.advance();
+                }
+                let at = self.cur_span;
+                self.advance(); // `None`
+                let op = if negated { Token::BangEqual } else { Token::EqualEqual };
+                let span = Span::new(start, self.prev_end);
+                self.checks.push(Check::Operator { op: op.clone(), left: (first.clone(), first_span), right: (nothing(), at) });
+                return Ok(Operand { expr: bin(first, op, nothing()), span, comparison: None });
+            }
+        }
         // Python's `x in s` and `x not in s`: whether string `s` has `x` in it (`s.contains(x)`)
         let not_in = self.at_keyword("not") && matches!(self.peek(), Token::Identifier(w) if w == "in");
         if (self.at_keyword("in") || not_in) && !self.in_for_header {
@@ -3904,6 +4158,25 @@ impl Parser {
         Expr::Cast { expr: Box::new(expr), ty }
     }
 
+    /// `body` of `value`, which it may read more than once: a value that calls something is
+    /// worked out once and kept (see `Expr::Bind`).
+    pub(crate) fn kept(&mut self, value: Expr, body: impl FnOnce(Expr) -> Expr) -> Expr {
+        if repeatable(&value) {
+            return body(value);
+        }
+        let name = self.hidden("kept");
+        Expr::Bind { name: name.clone(), value: Box::new(value), body: Box::new(body(Expr::Variable(name))) }
+    }
+
+    /// What optional `value` holds; if it's nothing the program stops, saying where (`at`) and
+    /// `why` (text, if given): `opt!`, `opt!!`, `opt.unwrap()`, `opt.expect("why")`.
+    pub(crate) fn forced(&mut self, value: Expr, at: usize, why: Option<Expr>) -> Expr {
+        let said = vec![why.unwrap_or(nothing()), Expr::Literal(Literal::String(self.location(at)))];
+        // (what stops the program has no type of its own: the whole is what the optional holds)
+        let stop = Expr::Cast { expr: Box::new(Expr::Call { name: "__sf_none_used".to_string(), args: said }), ty: Type::Infer };
+        self.kept(value, |a| Expr::Ternary { cond: Box::new(is_some(a.clone())), then: Box::new(held(a)), otherwise: Box::new(stop) })
+    }
+
     /// A string put together from pieces, after `Token::Format` or `format!`; the current token
     /// is `(`: the template (text with `{}` placeholders), then a value for each. It's a call of
     /// `strings::FORMAT`, which `lower` turns into the pieces' calls.
@@ -4084,6 +4357,40 @@ impl Parser {
                     }
                 }
             }
+            // nothing: `null` (Java, JavaScript), `nullptr` and `NULL` (C++, C), `None` (Python, Rust), `nil` (Go, Swift)
+            Token::Identifier(id) if matches!(id.as_str(), "null" | "nullptr" | "NULL" | "None" | "nil" | "undefined") && self.lookup(&id).is_none() => {
+                self.advance();
+                nothing()
+            }
+            // `Some(x)`: an optional that holds `x`
+            Token::Identifier(id) if id == "Some" && *self.peek() == Token::LParen && self.lookup(&id).is_none() && !self.method_names.contains(&id) => {
+                self.advance();
+                let open = self.cur_span;
+                self.advance();
+                let value = self.nested(Self::parse_logic)?;
+                self.expect_closing(Token::RParen, open, "`)`")?;
+                something(value)
+            }
+            // Java's `Optional.of(x)` and `Optional.empty()`, C++'s `std::nullopt` and `std::make_optional(x)`
+            Token::Identifier(id)
+                if (id == "Optional" && *self.peek() == Token::Dot && matches!(self.peek_nth(1), Token::Identifier(w) if matches!(w.as_str(), "of" | "ofNullable" | "empty")))
+                    || (id == "std" && *self.peek() == Token::ColonColon && matches!(self.peek_nth(1), Token::Identifier(w) if matches!(w.as_str(), "nullopt" | "make_optional"))) =>
+            {
+                self.advance();
+                self.advance();
+                let (word, _) = self.identifier("`of` or `empty`")?;
+                if matches!(word.as_str(), "nullopt") {
+                    nothing()
+                } else {
+                    let open = self.expect(Token::LParen, "`(`")?;
+                    let value = if self.cur_token == Token::RParen { None } else { Some(self.nested(Self::parse_logic)?) };
+                    self.expect_closing(Token::RParen, open, "`)`")?;
+                    match value {
+                        Some(value) if word != "empty" => something(value),
+                        _ => nothing(),
+                    }
+                }
+            }
             // a name C's `enum { A, B };` gave to an int
             Token::Identifier(id) if self.lookup(&id).is_none() && self.enum_constants.contains_key(&id) => {
                 self.advance();
@@ -4157,7 +4464,8 @@ impl Parser {
                 } else {
                     let name = self.variable(&id, span);
                     self.advance();
-                    Expr::Variable(name)
+                    // (where a condition says an optional isn't nothing, it's what it holds)
+                    if self.narrowed.contains(&name) { held(Expr::Variable(name)) } else { Expr::Variable(name) }
                 }
             }
             // `(char)x` (C): a type name (not a variable) in parentheses
@@ -4205,6 +4513,41 @@ impl Parser {
         loop {
             if self.at_method() {
                 expr = self.parse_method(expr)?;
+                continue;
+            }
+            // `opt!` (TypeScript, Swift), `opt!!` (Kotlin): what it holds, or the program stops
+            if self.cur_token == Token::Bang && self.cur_span.start == self.prev_end && !matches!(self.peek(), Token::Assign) {
+                let at = self.cur_span.start;
+                self.advance();
+                if self.cur_token == Token::Bang && self.cur_span.start == self.prev_end {
+                    self.advance();
+                }
+                expr = self.forced(expr, at, None);
+                continue;
+            }
+            // `p?.name`: nothing if `p` is nothing, else an optional holding `p.name`
+            if self.cur_token == Token::Question && *self.peek() == Token::Dot && matches!(self.peek_nth(1), Token::Identifier(_)) && self.cur_span.start == self.prev_end {
+                self.advance(); // `?`
+                let base_span = Span::new(factor_start, self.prev_end);
+                let name = self.hidden("kept");
+                let kept = Expr::Variable(name.clone());
+                let reached = self.member_access(held(kept.clone()), base_span)?;
+                let chained = Expr::Ternary { cond: Box::new(is_some(kept)), then: Box::new(something(reached)), otherwise: Box::new(nothing()) };
+                expr = Expr::Bind { name, value: Box::new(expr), body: Box::new(chained) };
+                continue;
+            }
+            // Rust's `opt?`: what it holds; if it's nothing, the function returns nothing here
+            if self.cur_token == Token::Question && matches!(self.peek(), Token::SemiColon | Token::RParen | Token::Comma | Token::RBracket | Token::RBrace) && self.cur_span.start == self.prev_end {
+                let at = self.cur_span;
+                self.advance();
+                let kept = self.hidden("tried");
+                let nothing_here = Expr::Field { base: Box::new(Expr::Variable(kept.clone())), field: structs::variant_test(structs::NONE) };
+                let func = self.current_func.clone().unwrap_or_default();
+                self.checks.push(Check::Tried { func, span: at });
+                self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
+                self.hoisted.push(assign(&kept, expr));
+                self.hoisted.push(IRNode::If { cond: nothing_here, then_branch: vec![IRNode::Return(Some(nothing()))], else_branch: None });
+                expr = held(Expr::Variable(kept));
                 continue;
             }
             if matches!(self.cur_token, Token::Dot | Token::Arrow) && matches!(self.peek(), Token::Identifier(_)) && !(self.case_value && self.cur_token == Token::Arrow) {
@@ -4498,6 +4841,39 @@ fn builtin_conversion(name: &str) -> Option<(Type, &'static str)> {
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
     Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+}
+
+/// `e` with optional variable `var` read as what it holds, wherever it's read as itself.
+fn narrow(e: &mut Expr, var: &str) {
+    match e {
+        Expr::Variable(v) if v == var => *e = held(Expr::Variable(var.to_string())),
+        // (already what it holds)
+        Expr::Field { base, field } if field == structs::VALUE && matches!(&**base, Expr::Variable(v) if v == var) => {}
+        _ => {
+            for child in super::optimize::children_mut(e) {
+                narrow(child, var);
+            }
+        }
+    }
+}
+
+/// Nothing: `null`, `None`, `nullptr`, `nil`.
+fn nothing() -> Expr {
+    Expr::Variant { enum_name: structs::OPTION.to_string(), variant: structs::NONE.to_string(), args: Vec::new() }
+}
+
+/// `Some(value)`: an optional that holds `value`.
+fn something(value: Expr) -> Expr {
+    Expr::Variant { enum_name: structs::OPTION.to_string(), variant: structs::SOME.to_string(), args: vec![(None, value)] }
+}
+
+/// Whether optional `e` holds something, and what it holds (see `structs::VALUE`).
+fn is_some(e: Expr) -> Expr {
+    Expr::Field { base: Box::new(e), field: structs::variant_test(structs::SOME) }
+}
+
+fn held(e: Expr) -> Expr {
+    Expr::Field { base: Box::new(e), field: structs::VALUE.to_string() }
 }
 
 /// Whether working `e` out again gives the same value and does nothing else: no call in it, and

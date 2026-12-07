@@ -28,7 +28,7 @@
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
 use crate::backend::common::{self, Shown, VarKind};
 use crate::backend::target::Os;
-use crate::frontend::lower::{COPY, INDEX, ZERO};
+use crate::frontend::lower::{COPY, INDEX, NONNULL, ZERO};
 use crate::frontend::optimize::children;
 use crate::frontend::runtime;
 use crate::frontend::types::{c_double_function, Ty, Types};
@@ -357,6 +357,8 @@ enum Ins {
     Range { dst: V, src: V, len: i64, at: String, checked: bool },
     /// the program stops with an error that says where (`at`) if `src` is 0 (a divisor)
     Zero { src: V, at: String },
+    /// the program stops with an error that says where (`at`) if `src` is null (a pointer used)
+    Null { src: V, at: String },
     /// `dst` = the address of frame place `slot`, where character `src` is written as UTF-8 text
     /// (for `print`)
     Utf8 { dst: V, src: V, slot: usize },
@@ -399,7 +401,7 @@ impl Ins {
             | Ins::Range { dst, .. } => vec![*dst],
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } => Vec::new(),
         }
     }
 
@@ -421,7 +423,7 @@ impl Ins {
             | Ins::Range { dst, .. } => vec![dst],
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
             Ins::Call { ret, .. } => ret.iter_mut().collect(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } => Vec::new(),
         }
     }
 
@@ -458,7 +460,7 @@ impl Ins {
                 out.push(*a);
                 out.push(*b);
             }
-            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Utf8 { src, .. } => out.push(*src),
+            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } => out.push(*src),
             Ins::Call { args, .. } => {
                 for (arg, _) in args {
                     op(arg, &mut out);
@@ -501,7 +503,7 @@ impl Ins {
                 out.push(a);
                 out.push(b);
             }
-            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Utf8 { src, .. } => out.push(src),
+            Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } => out.push(src),
             Ins::Call { args, .. } => {
                 for (arg, _) in args {
                     op(arg, &mut out);
@@ -2123,6 +2125,15 @@ impl<'c, 'a> Lower<'c, 'a> {
                 return if used { Op::R(self.address(to, to_disp)) } else { Op::I(0) };
             }
         }
+        // a pointer checked not to be null: tested here, and the error left for after the function
+        if name == NONNULL
+            && let [pointer, Expr::Literal(Literal::String(at))] = args
+        {
+            let pointer = self.expr(pointer);
+            let src = self.reg(pointer, true);
+            self.emit(Ins::Null { src, at: at.clone() });
+            return Op::R(src);
+        }
         // an index checked to be in range: compared here, and the error left for after the
         // function
         if name == INDEX
@@ -2695,6 +2706,8 @@ enum Known {
     Ext(V),
     /// an index checked against a length
     Range(V, i64),
+    /// a pointer checked not to be null
+    Null(V),
     /// what's at an address: its bytes, whether they're sign-extended, and whether into 64 bits
     Load(Addr, u8, bool, bool),
 }
@@ -2750,6 +2763,12 @@ fn reuse(f: &mut Func) {
                 stands.insert(*dst, *src);
                 continue;
             }
+            // a pointer checked before, and not changed since: not checked again
+            if let Ins::Null { src, .. } = &ins
+                && known.iter().any(|(k, _)| matches!(k, Known::Null(checked) if checked == src))
+            {
+                continue;
+            }
             // a store to a place stored to just before, with nothing read in between: only this
             // one counts
             let reads_memory = !matches!(&ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { cmp: Cmp::Regs(..), .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::Store { .. });
@@ -2802,7 +2821,7 @@ fn reuse(f: &mut Func) {
             // what the instruction changes is no longer known
             let memory = matches!(&ins, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. });
             let reads = |k: &Known| match k {
-                Known::Ext(src) | Known::Range(src, _) => vec![*src],
+                Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
                 Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
                 Known::Div(a, Divisor::Number(_), ..) => vec![*a],
                 Known::Load(addr, ..) => {
@@ -2824,6 +2843,9 @@ fn reuse(f: &mut Func) {
                 && !reads(&key).contains(&defs[0])
             {
                 known.push((key, defs[0]));
+            }
+            if let Ins::Null { src, .. } = &ins {
+                known.push((Known::Null(*src), *src));
             }
             kept.push(ins);
         }
@@ -3713,6 +3735,12 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("test {0}, {0}", self.r(*src, 4)));
                 self.emit(&format!("jz {fail}"));
                 self.cg.zero_fails.push((fail, at.clone()));
+            }
+            Ins::Null { src, at } => {
+                let fail = self.cg.new_label();
+                self.emit(&format!("test {0}, {0}", self.r(*src, 8)));
+                self.emit(&format!("jz {fail}"));
+                self.cg.null_fails.push((fail, at.clone()));
             }
             Ins::Call { symbol, args, kept, ret, variadic } => {
                 let registers: &[&str] = if self.windows { &WIN_ARGS } else { &SYSV_ARGS };

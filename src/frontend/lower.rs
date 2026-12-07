@@ -50,6 +50,9 @@ const VIEW: &str = "__sf_view";
 const VIEW_EQUAL: &str = "__sf_view_eq";
 /// Checks an index is in range for an array, while the program runs.
 pub const INDEX: &str = "__sf_index";
+/// `__sf_nonnull(p, at)`: pointer `p`, checked not to be null while the program runs (the code
+/// generators make the check in place when optimizing, as they do an index's).
+pub const NONNULL: &str = "__sf_nonnull";
 /// `__sf_new(size, value)`: a copy of `value` on the heap (`new`)
 const NEW: &str = "__sf_new";
 /// `delete p` as the parser writes it: a call of this
@@ -108,6 +111,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         borrowing: false,
         empty_first: Vec::new(),
+        here: String::new(),
+        nonnull: HashSet::new(),
+        addressed: HashSet::new(),
+        lone_return: false,
     };
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
@@ -255,6 +262,18 @@ struct Lowering<'a> {
     /// what empties the temporary places of the function being lowered that hold strings (see
     /// `expr`), run before its first statement
     empty_first: Vec<IRNode>,
+    /// where the statement being lowered is written (the parser says, before each): what a
+    /// null pointer used in it reports
+    here: String,
+    /// the function's pointer variables known not to be null where the statement being lowered
+    /// is: they've been used (and so checked), or a condition around says so
+    nonnull: HashSet<String>,
+    /// the function's variables whose address is taken somewhere in it (`&p`): what's known of
+    /// one lasts no longer than the statement, since it can change through that address
+    addressed: HashSet<String>,
+    /// whether the function being lowered is one `return` and no more: its value is left whole,
+    /// so that it can be put where the function is called (see `optimize`)
+    lone_return: bool,
 }
 
 /// A scope's variables to clean up, newest last.
@@ -465,6 +484,148 @@ fn assigns(stmts: &[IRNode], var: &str) -> bool {
         IRNode::Loop { cond, body, step } => cond.as_ref().is_some_and(|c| takes_address(c, var)) || assigns(body, var) || assigns(step, var),
         _ => false,
     })
+}
+
+/// Whether `e` is nothing written in the code: `null`, `None`, `nullptr`, `nil`.
+fn is_nothing(e: &Expr) -> bool {
+    match e {
+        Expr::Variant { enum_name, variant, .. } => enum_name == structs::OPTION && variant == structs::NONE,
+        Expr::At { expr, .. } => is_nothing(expr),
+        _ => false,
+    }
+}
+
+/// The variables whose address `stmts` take (`&p`), added to `found`.
+fn addressed(stmts: &[IRNode], found: &mut HashSet<String>) {
+    fn expr(e: &Expr, found: &mut HashSet<String>) {
+        if let Expr::Unary { op: Token::Ampersand, expr } = e
+            && let Expr::Variable(v) = &**expr
+        {
+            found.insert(v.clone());
+        }
+        for inner in super::optimize::children(e) {
+            expr(inner, found);
+        }
+    }
+    for s in stmts {
+        match s {
+            IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value, found),
+            IRNode::Store { dst, value } => {
+                expr(dst, found);
+                expr(value, found);
+            }
+            IRNode::Call { args, .. } => args.iter().for_each(|a| expr(a, found)),
+            IRNode::Print { args, .. } => args.iter().for_each(|a| {
+                if let PrintArg::Expr(e) = a {
+                    expr(e, found);
+                }
+            }),
+            IRNode::If { cond, then_branch, else_branch } => {
+                expr(cond, found);
+                addressed(then_branch, found);
+                if let Some(else_branch) = else_branch {
+                    addressed(else_branch, found);
+                }
+            }
+            IRNode::Loop { cond, body, step } => {
+                if let Some(cond) = cond {
+                    expr(cond, found);
+                }
+                addressed(body, found);
+                addressed(step, found);
+            }
+            IRNode::Function { body, .. } => addressed(body, found),
+            IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Break(_) | IRNode::Continue(_) => {}
+        }
+    }
+}
+
+/// Pointer `pointer` (lowered), which is variable `v` or counted from it (`v + 1`, `v as *u8`),
+/// with the variable checked not to be null where it's read (`at` is where that's written).
+/// False, and nothing changed, if the variable isn't where it's looked for.
+fn check_root(pointer: &mut Expr, v: &str, at: &Expr) -> bool {
+    match pointer {
+        Expr::Variable(name) if name == v => {
+            *pointer = call(NONNULL, vec![Expr::Variable(v.to_string()), at.clone()]);
+            true
+        }
+        // (checked already, where the pointer inside was lowered: `p[i]` is `*(p + i)`)
+        Expr::Call { name, args } if name == NONNULL && matches!(&args[..], [Expr::Variable(name), _] if name == v) => true,
+        Expr::At { expr, .. } | Expr::Cast { expr, .. } => check_root(expr, v, at),
+        Expr::Binary { left, op: Token::Plus | Token::Minus, .. } => check_root(left, v, at),
+        _ => false,
+    }
+}
+
+/// Whether pointer `pointer` (lowered) is one checked not to be null, or counted from one.
+fn root_checked(pointer: &Expr) -> bool {
+    match pointer {
+        Expr::Call { name, .. } => name == NONNULL,
+        Expr::At { expr, .. } | Expr::Cast { expr, .. } => root_checked(expr),
+        Expr::Binary { left, op: Token::Plus | Token::Minus, .. } => root_checked(left),
+        _ => false,
+    }
+}
+
+/// Whether `e` (lowered) gives variable `var` a value inside it (`Expr::Bind`).
+fn binds_in(e: &Expr, var: &str) -> bool {
+    matches!(e, Expr::Bind { name, .. } if name == var) || super::optimize::children(e).into_iter().any(|c| binds_in(c, var))
+}
+
+/// The null checks of variables that working `e` (lowered) out surely makes, added to `found`
+/// with where each is written: not those in what may be skipped (the right of `&&` and `||`, the
+/// sides of `? :`).
+fn sure_checks(e: &Expr, found: &mut Vec<(String, Expr)>) {
+    match e {
+        Expr::Call { name, args } if name == NONNULL && args.len() == 2 => match &args[0] {
+            Expr::Variable(v) => {
+                if !found.iter().any(|(known, _)| known == v) {
+                    found.push((v.clone(), args[1].clone()));
+                }
+            }
+            inner => sure_checks(inner, found),
+        },
+        Expr::Binary { left, op: Token::AndAnd | Token::OrOr, .. } => sure_checks(left, found),
+        Expr::Ternary { cond, .. } => sure_checks(cond, found),
+        Expr::Bind { value, .. } => sure_checks(value, found),
+        Expr::Binary { .. } | Expr::Unary { .. } | Expr::Cast { .. } | Expr::At { .. } | Expr::Call { .. } => {
+            for inner in super::optimize::children(e) {
+                sure_checks(inner, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `e` (lowered) without its null checks of the variables `checked`: those were made before.
+fn unchecked(e: &mut Expr, checked: &[String]) {
+    if let Expr::Call { name, args } = e
+        && name == NONNULL
+        && let [Expr::Variable(v), _] = &args[..]
+        && checked.contains(v)
+    {
+        *e = Expr::Variable(v.clone());
+        return;
+    }
+    for inner in super::optimize::children_mut(e) {
+        unchecked(inner, checked);
+    }
+}
+
+/// Whether statement `node` (lowered) gives variable `var` a value inside a value (`Expr::Bind`).
+fn binds(node: &IRNode, var: &str) -> bool {
+    match node {
+        IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) | IRNode::If { cond: value, .. } => binds_in(value, var),
+        IRNode::Store { dst, value } => binds_in(dst, var) || binds_in(value, var),
+        IRNode::Call { args, .. } => args.iter().any(|a| binds_in(a, var)),
+        IRNode::Print { args, .. } => args.iter().any(|a| matches!(a, PrintArg::Expr(e) if binds_in(e, var))),
+        _ => false,
+    }
+}
+
+/// Whether `body` ends by leaving: `return`, `break` or `continue`.
+fn leaves(body: &[IRNode]) -> bool {
+    matches!(body.last(), Some(IRNode::Return(_) | IRNode::Break(_) | IRNode::Continue(_)))
 }
 
 /// Whether a value of type `t` is or points to a struct or view.
@@ -1174,6 +1335,12 @@ impl Lowering<'_> {
     fn function_once(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
         self.func = name.to_string();
         self.holds = 0;
+        self.here.clear();
+        self.nonnull.clear();
+        self.addressed.clear();
+        addressed(body, &mut self.addressed);
+        let marker = |s: &IRNode| matches!(s, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(Literal::Int(0))));
+        self.lone_return = matches!(body.iter().filter(|s| !marker(s)).collect::<Vec<_>>()[..], [IRNode::Return(_)]);
         self.empty_first.clear();
         self.unset.clear();
         self.temps.clear();
@@ -1350,15 +1517,97 @@ impl Lowering<'_> {
         let outer = (std::mem::take(&mut self.before), std::mem::take(&mut self.after));
         let mut lowered = Vec::new();
         self.lower_stmt(s, &mut lowered);
-        let before = std::mem::replace(&mut self.before, outer.0);
+        let mut all = std::mem::replace(&mut self.before, outer.0);
         let after = std::mem::replace(&mut self.after, outer.1);
-        out.extend(before);
-        out.extend(lowered);
-        out.extend(after);
+        all.extend(lowered);
+        all.extend(after);
+        out.extend(self.checks_first(all));
+    }
+
+    /// Statements `nodes` (one written statement, lowered) with the null checks of their pointer
+    /// variables made before the statement that uses them, once, wherever that changes nothing:
+    /// the variable is the same all through the statement, and the statement surely uses it. So
+    /// the uses themselves are left plain (`a[i]` is `[a + i*4]`), and the variable is known not
+    /// to be null in the statements after.
+    fn checks_first(&mut self, nodes: Vec<IRNode>) -> Vec<IRNode> {
+        if super::runtime::is_runtime(&self.func) {
+            return nodes;
+        }
+        let mut out = Vec::with_capacity(nodes.len());
+        // the variables checked so far, and not given a value since
+        let mut checked: Vec<String> = Vec::new();
+        for mut node in nodes {
+            // (a check that's a statement already: see a loop's condition)
+            if let IRNode::Eval(Expr::Call { name, args }) = &node
+                && name == NONNULL
+                && let [Expr::Variable(v), _] = &args[..]
+            {
+                if !checked.contains(v) {
+                    checked.push(v.clone());
+                    out.push(node);
+                }
+                continue;
+            }
+            // the checks the statement surely makes (a loop's condition is worked out again
+            // each time around: its checks stay where they are)
+            let mut sure = Vec::new();
+            match &node {
+                IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::If { cond: value, .. } => sure_checks(value, &mut sure),
+                IRNode::Return(Some(value)) if !self.lone_return => sure_checks(value, &mut sure),
+                IRNode::Store { dst, value } => {
+                    sure_checks(dst, &mut sure);
+                    sure_checks(value, &mut sure);
+                }
+                IRNode::Call { args, .. } => args.iter().for_each(|a| sure_checks(a, &mut sure)),
+                IRNode::Print { args, .. } => args.iter().for_each(|a| {
+                    if let PrintArg::Expr(e) = a {
+                        sure_checks(e, &mut sure);
+                    }
+                }),
+                // (a function that's one `return` can be put where it's called: its value is
+                // left as it is)
+                _ => {}
+            }
+            for (v, at) in sure {
+                if !checked.contains(&v) && self.keeps_its_value(&v) && !binds(&node, &v) {
+                    out.push(IRNode::Eval(call(NONNULL, vec![Expr::Variable(v.clone()), at])));
+                    checked.push(v);
+                }
+            }
+            // (a statement with others inside: those were looked at when they were lowered)
+            match &mut node {
+                IRNode::If { cond, .. } => unchecked(cond, &checked),
+                IRNode::Loop { .. } | IRNode::Function { .. } | IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) => {}
+                IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => unchecked(value, &checked),
+                IRNode::Return(None) => {}
+                IRNode::Store { dst, value } => {
+                    unchecked(dst, &checked);
+                    unchecked(value, &checked);
+                }
+                IRNode::Call { args, .. } => args.iter_mut().for_each(|a| unchecked(a, &checked)),
+                IRNode::Print { args, .. } => args.iter_mut().for_each(|a| {
+                    if let PrintArg::Expr(e) = a {
+                        unchecked(e, &checked);
+                    }
+                }),
+            }
+            checked.retain(|v| !assigns(std::slice::from_ref(&node), v));
+            out.push(node);
+        }
+        self.nonnull.extend(checked);
+        out
+    }
+
+    /// Whether pointer variable `v` can only change where the function gives it a value: not a
+    /// global (any call may change one), and its address isn't taken.
+    fn keeps_its_value(&self, v: &str) -> bool {
+        !self.globals.contains(v) && !self.addressed.contains(v)
     }
 
     fn lower_stmt(&mut self, s: &IRNode, out: &mut Vec<IRNode>) {
         match s {
+            // where the statements after it are written (see `Parser::place_marker`)
+            IRNode::Eval(Expr::At { expr, at }) if matches!(**expr, Expr::Literal(Literal::Int(0))) => self.here = at.clone(),
             IRNode::VarDecl(locals) => {
                 let mut zeroes = Vec::new();
                 let mut lowered = Vec::new();
@@ -1390,6 +1639,14 @@ impl Lowering<'_> {
                                 let upper = bin(cast(at.clone(), pointer_to(Type::Int)), Token::Plus, int(2));
                                 zeroes.push(statement(self.wide_set(int(-1), int(-1), Some(upper))));
                             }
+                        }
+                        // `Option<int> n = 5;`, `string? s = "text";`: an optional's value written in the code
+                        if self.types.optional_inner(&ty).is_some()
+                            && let Some(init) = &local.init
+                        {
+                            let mut set = Vec::new();
+                            self.lower_stmt(&IRNode::Assign { name: local.name.clone(), value: Expr::Literal(init.clone()) }, &mut set);
+                            zeroes.extend(set);
                         }
                         // `let m: Meters = 2.5;`: a new type's value written in the code
                         if let (Some(base), Some(init)) = (self.newtype(&ty), &local.init) {
@@ -1426,7 +1683,12 @@ impl Lowering<'_> {
             }
             IRNode::Assign { name, value } => {
                 let ty = self.types.var(name);
-                if ty == Ty::Str {
+                // (what it's given is worked out first: `p = p.next` uses the `p` known so far)
+                if ty.is_ptr() {
+                    let value = self.value_into(value, &ty);
+                    self.nonnull.remove(name);
+                    out.push(IRNode::Assign { name: name.clone(), value });
+                } else if ty == Ty::Str {
                     // the new string is made (held once for the variable), then the one it held is let go of
                     let value = self.string_owned(value);
                     if self.unset.remove(name) {
@@ -1588,16 +1850,66 @@ impl Lowering<'_> {
                 out.extend(self.clean_up_leaving(Some(*n)));
                 out.push(IRNode::Continue(*n));
             }
-            IRNode::If { cond, then_branch, else_branch } => {
-                let cond = self.condition(cond);
-                let then_branch = self.scoped(then_branch, false);
-                let else_branch = else_branch.as_ref().map(|b| self.scoped(b, false));
+            IRNode::If { cond: written, then_branch: then_written, else_branch: else_written } => {
+                let cond = self.condition(written);
+                // (what the condition surely checked is known from here on)
+                self.nonnull.extend(self.surely_checked(&cond));
+                // what's known in each branch: what was before, and what the condition says
+                let known = self.nonnull.clone();
+                self.nonnull.extend(self.not_null_when(written, true));
+                let then_branch = self.scoped(then_written, false);
+                self.nonnull = known.clone();
+                self.nonnull.extend(self.not_null_when(written, false));
+                let else_branch = else_written.as_ref().map(|b| self.scoped(b, false));
+                // after it: what was known before and isn't given a value in either; and if the
+                // first branch always leaves (`if p == null { return; }`), what holds when it's skipped
+                self.nonnull = known;
+                if leaves(then_written) {
+                    self.nonnull.extend(self.not_null_when(written, false));
+                }
+                self.nonnull.retain(|v| !assigns(then_written, v) && !else_written.as_ref().is_some_and(|b| assigns(b, v)));
                 out.push(IRNode::If { cond, then_branch, else_branch });
             }
-            IRNode::Loop { cond, body, step } => {
-                let cond = cond.as_ref().map(|c| self.condition(c));
-                let body = self.scoped(body, true);
-                let step = self.scoped(step, false);
+            IRNode::Loop { cond: written, body: body_written, step: step_written } => {
+                // (a variable given a value in the loop isn't known the next time around)
+                self.nonnull.retain(|v| !assigns(body_written, v) && !assigns(step_written, v));
+                let known = self.nonnull.clone();
+                let cond = written.as_ref().map(|c| self.condition(c));
+                if let Some(written) = written {
+                    self.nonnull.extend(self.not_null_when(written, true));
+                }
+                // (the condition is worked out before each round: what it surely checks, the body
+                // knows; and of a variable the loop doesn't change, that's checked once, before
+                // the loop, and known after it too)
+                let mut cond = cond;
+                let mut known = known;
+                if let Some(cond) = &mut cond {
+                    let mut sure = Vec::new();
+                    sure_checks(cond, &mut sure);
+                    let mut once = Vec::new();
+                    for (v, at) in sure {
+                        if !self.keeps_its_value(&v) {
+                            continue;
+                        }
+                        if !assigns(body_written, &v) && !assigns(step_written, &v) && !binds_in(cond, &v) {
+                            self.before.push(IRNode::Eval(call(NONNULL, vec![Expr::Variable(v.clone()), at])));
+                            known.insert(v.clone());
+                            once.push(v.clone());
+                        }
+                        self.nonnull.insert(v);
+                    }
+                    unchecked(cond, &once);
+                }
+                // (the step comes after the body, or after a `continue` anywhere in it: it knows
+                // what the body knew at its start)
+                let at_start = self.nonnull.clone();
+                // (and it's written where the loop is, not where the body's last statement is)
+                let written_at = self.here.clone();
+                let body = self.scoped(body_written, true);
+                self.nonnull = at_start;
+                self.here = written_at;
+                let step = self.scoped(step_written, false);
+                self.nonnull = known;
                 out.push(IRNode::Loop { cond, body, step });
             }
             other => out.push(other.clone()),
@@ -1613,6 +1925,10 @@ impl Lowering<'_> {
     fn address(&mut self, place: &Expr) -> Expr {
         match place {
             Expr::Variable(v) => self.var_address(v),
+            Expr::Unary { op: Token::Star, expr } if self.types.of(expr).is_ptr() => {
+                let at = self.expr(expr);
+                self.used_pointer(expr, at, None)
+            }
             Expr::Unary { op: Token::Star, expr } => self.expr(expr),
             Expr::Field { base, field } => self.field_address(base, field),
             other => self.expr(other),
@@ -1622,6 +1938,10 @@ impl Lowering<'_> {
     /// Place `place` (`*p`, `a[i]`, a field) holding something other than a struct, to store to.
     fn place(&mut self, place: &Expr) -> Expr {
         match place {
+            Expr::Unary { op: Token::Star, expr } if self.types.of(expr).is_ptr() => {
+                let at = self.expr(expr);
+                deref(self.used_pointer(expr, at, None))
+            }
             Expr::Unary { op: Token::Star, expr } => deref(self.expr(expr)),
             Expr::Field { base, field } => deref(self.field_address(base, field)),
             other => self.expr(other),
@@ -1643,7 +1963,9 @@ impl Lowering<'_> {
             && let Some(at) = self.last_temp.take()
         {
             let ty = self.types.of(e);
-            if self.types.needs_drop(&ty) {
+            // (the temporary is this value's own only if the value is kept in memory: a call
+            // that gives a number or a string may have made one for an argument, which isn't it)
+            if ty.in_memory() && self.types.needs_drop(&ty) {
                 let function = self.drop_function(&ty);
                 self.after.push(statement(call(&function, vec![cast(at.clone(), bytes())])));
                 // One that only holds strings may be in a part of the statement that doesn't
@@ -1693,6 +2015,12 @@ impl Lowering<'_> {
             }
             Expr::Binary { left, op, right } if matches!(&**right, Expr::Bounds { .. }) => {
                 let base = self.expr(left);
+                // (`p[i]`: where the index is written is where a null `p` is reported)
+                let place = match &**right {
+                    Expr::Bounds { at, .. } => Some(at.clone()),
+                    _ => None,
+                };
+                let base = if self.types.of(left).is_ptr() { self.used_pointer(left, base, place) } else { base };
                 bin(base, op.clone(), self.checked(right, None))
             }
             Expr::Bounds { index, .. } => self.index(index),
@@ -1708,6 +2036,22 @@ impl Lowering<'_> {
                     None => ty.array().map(|(e, _)| e).unwrap_or(Ty::Int),
                 };
                 self.array_value(elems, *len, *repeat, &elem)
+            }
+            // what an optional holds: its `Some`'s value; anything else holds itself
+            Expr::Field { base, field } if field == structs::VALUE => match self.types.optional_inner(&self.types.of(base)) {
+                Some(_) => self.expr(&Expr::Field { base: base.clone(), field: structs::variant_field(structs::SOME, "0") }),
+                None => self.expr(base),
+            },
+            // whether a pointer is something (`?Some`) or nothing; a value that's neither an
+            // optional nor a pointer is always something
+            Expr::Field { base, field } if structs::variant_tested(field).is_some() && !matches!(self.types.of(base).record(), Some(Ty::Struct(s)) if self.defs.enum_def(&s).is_some()) => {
+                let some = structs::variant_tested(field) == Some(structs::SOME);
+                if self.types.of(base).is_ptr() {
+                    let pointer = self.expr(base);
+                    bin(pointer, if some { Token::BangEqual } else { Token::EqualEqual }, int(0))
+                } else {
+                    int(i64::from(some))
+                }
             }
             // whether an enum's value is a variant (a pattern's test)
             Expr::Field { base, field } if structs::variant_tested(field).is_some() => {
@@ -1734,7 +2078,10 @@ impl Lowering<'_> {
             Expr::StructLit { name: Some(name), fields, call, .. } => self.literal(name, fields, *call),
             Expr::StructLit { name: None, .. } => panic!("a struct literal without a type reached `lower`"),
             Expr::Call { name, args } => self.call(name, args),
-            Expr::Unary { op: Token::Star, expr } if ty.in_memory() => self.expr(expr),
+            Expr::Unary { op: Token::Star, expr } if ty.in_memory() => {
+                let at = self.expr(expr);
+                self.used_pointer(expr, at, None)
+            }
             // C's `*a`: an array's first value
             Expr::Unary { op: Token::Star, expr } if matches!(self.types.of(expr), Ty::Array(..)) => {
                 let Ty::Array(elem, _) = self.types.of(expr) else { unreachable!() };
@@ -1763,6 +2110,11 @@ impl Lowering<'_> {
                 if *op == Token::EqualEqual { equal } else { bin(equal, Token::EqualEqual, int(0)) }
             }
             Expr::Binary { left, op, right } => bin(self.expr(left), op.clone(), self.expr(right)),
+            // `*p`: a null `p` stops the program, saying where
+            Expr::Unary { op: Token::Star, expr } if self.types.of(expr).is_ptr() => {
+                let at = self.expr(expr);
+                deref(self.used_pointer(expr, at, None))
+            }
             Expr::Unary { op, expr } => Expr::Unary { op: op.clone(), expr: Box::new(self.expr(expr)) },
             // `self` seen as the class it's made from (`super.area()`): the same address
             Expr::Cast { expr, ty: Type::Struct(_) } if self.types.of(expr).in_memory() => self.expr(expr),
@@ -1777,6 +2129,12 @@ impl Lowering<'_> {
                 lowered @ Expr::Binary { .. } => Expr::At { expr: Box::new(lowered), at: at.clone() },
                 lowered => lowered,
             },
+            // (one of two values that's an optional: each side as one)
+            Expr::Ternary { cond, then, otherwise } if self.types.optional_inner(&ty).is_some() => Expr::Ternary {
+                cond: Box::new(self.condition(cond)),
+                then: Box::new(self.value_into_place(then, &ty)),
+                otherwise: Box::new(self.value_into_place(otherwise, &ty)),
+            },
             Expr::Ternary { cond, then, otherwise } => Expr::Ternary {
                 cond: Box::new(self.condition(cond)),
                 then: Box::new(self.expr(then)),
@@ -1787,6 +2145,102 @@ impl Lowering<'_> {
             Expr::Bind { name, value, body } => self.bind(name, value, body),
             Expr::Variant { enum_name, variant, args } => self.variant(enum_name, variant, args),
             Expr::Literal(_) | Expr::Variable(_) => e.clone(),
+        }
+    }
+
+    // ---------------------------------------------------------------- null
+    //
+    // A pointer that may be null is checked where it's used: `__sf_nonnull(p, at)` gives `p`, or
+    // stops the program saying where (the runtime's function; the code generators make the check
+    // in place when optimizing). A variable isn't checked again while it's known not to be null:
+    // after a statement that surely used it (see `checks_first`), inside `if p != null { }`,
+    // after `if p == null { return; }`, until it's given a new value.
+
+    /// Pointer `e` (lowered: `pointer`) where it's used, checked not to be null; `at` is where
+    /// (the statement, if not said).
+    fn used_pointer(&mut self, e: &Expr, pointer: Expr, at: Option<String>) -> Expr {
+        // (the runtime's own code isn't checked: its pointers are the program's values)
+        if super::runtime::is_runtime(&self.func) {
+            return pointer;
+        }
+        let said = Expr::Literal(Literal::String(at.unwrap_or_else(|| self.here.clone())));
+        match self.pointer_root(e) {
+            None => pointer,
+            Some(Some(v)) if self.nonnull.contains(&v) => pointer,
+            // a variable (`p`, `p + 1`): the variable is what's checked, where it's read
+            Some(Some(v)) => {
+                let mut checked = pointer;
+                if check_root(&mut checked, &v, &said) {
+                    checked
+                } else {
+                    // (a shape not known here: looked at, then worked out)
+                    let null = cast(call("__sf_null_used", vec![said]), pointer_to(Type::Infer));
+                    Expr::Ternary { cond: Box::new(Expr::Variable(v)), then: Box::new(checked), otherwise: Box::new(null) }
+                }
+            }
+            // (counted from a pointer checked where it was lowered: `p.items[i]` is `*(p.items + i)`)
+            Some(None) if root_checked(&pointer) => pointer,
+            // something read from memory, or a call's result (`a.next`, `*pp`, `find()`)
+            Some(None) => call(NONNULL, vec![pointer, said]),
+        }
+    }
+
+    /// The pointer variables `e` (lowered) surely checks, of those that keep their value.
+    fn surely_checked(&self, e: &Expr) -> Vec<String> {
+        let mut sure = Vec::new();
+        sure_checks(e, &mut sure);
+        sure.into_iter().map(|(v, _)| v).filter(|v| self.keeps_its_value(v)).collect()
+    }
+
+    /// What decides whether pointer `e` is null: a variable (`p`, `p + 1`, `p as *u8`), something
+    /// else (`Some(None)`: a call's result, a field), or nothing, when it can't be (`&x`, an
+    /// array, `new`, a struct's own address).
+    fn pointer_root(&self, e: &Expr) -> Option<Option<String>> {
+        // (an array is a place in memory, wherever it is: `p.items[i]` checks `p`, where the
+        // field is reached)
+        if !matches!(e, Expr::At { .. }) && matches!(self.types.of(e), Ty::Array(..)) {
+            return None;
+        }
+        match e {
+            Expr::At { expr, .. } => self.pointer_root(expr),
+            Expr::Variable(v) if self.types.var(v).is_ptr() && !self.pointer_params.contains(v) => Some(Some(v.clone())),
+            Expr::Variable(_) | Expr::Unary { op: Token::Ampersand, .. } | Expr::Literal(Literal::String(_)) | Expr::StructLit { .. } => None,
+            Expr::Binary { left, op: Token::Plus | Token::Minus, .. } if self.types.of(left).is_ptr() || matches!(self.types.of(left), Ty::Array(..)) => self.pointer_root(left),
+            Expr::Cast { expr, ty: Type::Pointer(_) } if self.types.of(expr).is_ptr() || matches!(self.types.of(expr), Ty::Array(..)) => self.pointer_root(expr),
+            _ => Some(None),
+        }
+    }
+
+    /// The pointer variables that aren't null when condition `cond` is true (or, with `!holds`,
+    /// when it's false): `p`, `p != null`, and both sides of `&&` (of `||`, when false).
+    fn not_null_when(&self, cond: &Expr, holds: bool) -> Vec<String> {
+        let null = |e: &Expr| match e {
+            Expr::Literal(Literal::Int(0)) => true,
+            Expr::Variant { enum_name, variant, .. } => enum_name == structs::OPTION && variant == structs::NONE,
+            Expr::Cast { expr, ty: Type::Pointer(_) } => matches!(**expr, Expr::Literal(Literal::Int(0))),
+            _ => false,
+        };
+        let pointer = |e: &Expr| match e {
+            Expr::Variable(v) if self.types.var(v).is_ptr() && self.keeps_its_value(v) => Some(v.clone()),
+            _ => None,
+        };
+        match cond {
+            Expr::At { expr, .. } => self.not_null_when(expr, holds),
+            Expr::Variable(_) if holds => pointer(cond).into_iter().collect(),
+            Expr::Unary { op: Token::Bang, expr } => self.not_null_when(expr, !holds),
+            Expr::Binary { left, op: Token::BangEqual, right } if holds => match (pointer(left), pointer(right)) {
+                (Some(v), _) if null(right) => vec![v],
+                (_, Some(v)) if null(left) => vec![v],
+                _ => Vec::new(),
+            },
+            Expr::Binary { left, op: Token::EqualEqual, right } if !holds => match (pointer(left), pointer(right)) {
+                (Some(v), _) if null(right) => vec![v],
+                (_, Some(v)) if null(left) => vec![v],
+                _ => Vec::new(),
+            },
+            Expr::Binary { left, op: Token::AndAnd, right } if holds => [self.not_null_when(left, true), self.not_null_when(right, true)].concat(),
+            Expr::Binary { left, op: Token::OrOr, right } if !holds => [self.not_null_when(left, false), self.not_null_when(right, false)].concat(),
+            _ => Vec::new(),
         }
     }
 
@@ -1889,6 +2343,19 @@ impl Lowering<'_> {
 
     /// A value of enum `name`: variant `variant`, with its data `args`.
     fn variant(&mut self, name: &str, variant: &str, args: &[(Option<String>, Expr)]) -> Expr {
+        // nothing (`null`, `None`) by itself: a pointer to nothing
+        if name == structs::OPTION && variant == structs::NONE && self.defs.enum_def(name).is_none() {
+            return cast(int(0), bytes());
+        }
+        // `Some(x)`: a value of the optional type of what `x` is (a pointer is its own optional)
+        if name == structs::OPTION && variant == structs::SOME && self.defs.enum_def(name).is_none() {
+            let Some((_, value)) = args.first() else { return int(0) };
+            let whole = Expr::Variant { enum_name: name.to_string(), variant: variant.to_string(), args: args.to_vec() };
+            return match self.types.of(&whole) {
+                Ty::Struct(optional) => self.variant(&optional, structs::SOME, args),
+                _ => self.expr(value),
+            };
+        }
         let def = self.defs.enum_def(name).unwrap_or_else(|| panic!("no enum `{name}` reached `lower`")).clone();
         let value = def.variant(variant).map_or(0, |v| v.value);
         if !def.has_data() {
@@ -2250,6 +2717,14 @@ impl Lowering<'_> {
                 let text = self.string(left);
                 cast(call("__sf_str_at", vec![text, index, Expr::Literal(Literal::String(at))]), Type::Char)
             }
+            // an optional compared with nothing: whether it's its `None`
+            Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual), right }
+                if (is_nothing(right) && self.types.optional_inner(&self.types.of(left)).is_some()) || (is_nothing(left) && self.types.optional_inner(&self.types.of(right)).is_some()) =>
+            {
+                let optional = if is_nothing(right) { left } else { right };
+                let test = if *op == Token::EqualEqual { structs::NONE } else { structs::SOME };
+                self.expr(&Expr::Field { base: optional.clone(), field: structs::variant_test(test) })
+            }
             // an enum of strings compared with one of its strings: with the value it names
             Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual), right }
                 if matches!((self.types.of(left), written_text(right)), (Ty::Enum(_), Some(_))) || matches!((written_text(left), self.types.of(right)), (Some(_), Ty::Enum(_))) =>
@@ -2533,6 +3008,15 @@ impl Lowering<'_> {
         if *expected == Ty::Bool {
             return self.truth(e);
         }
+        // a value where an optional is expected: nothing (`null`, `None`) is its `None`, anything
+        // else that isn't one already is wrapped (`Some`)
+        if let Ty::Struct(optional) = expected
+            && self.defs.optional_inner(optional).is_some()
+            && self.types.of(e) != *expected
+        {
+            let nothing = is_nothing(e);
+            return if nothing { self.variant(optional, structs::NONE, &[]) } else { self.variant(optional, structs::SOME, &[(None, e.clone())]) };
+        }
         // a string written in the code where a value of an enum of strings goes (`type Dir = "up" |
         // "down"`): the value it names; also as what a `? :` or a `match` gives
         if let Ty::Enum(name) = expected
@@ -2730,6 +3214,8 @@ impl Lowering<'_> {
         match ty.record() {
             Some(Ty::Struct(s)) => {
                 let at = self.expr(base);
+                // (through a pointer: a null one stops the program, saying where)
+                let at = if ty.is_ptr() { self.used_pointer(base, at, None) } else { at };
                 let offset = self.offset(&s, field);
                 self.at_offset(at, offset, &field_ty)
             }

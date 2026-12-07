@@ -223,6 +223,88 @@ fn division_by_zero_stops_the_program_with_its_location() {
 }
 
 #[test]
+fn nothing_used_stops_the_program_with_its_location() {
+    // (what stops it, and where the message says it is)
+    let cases = [
+        ("deref", "fn main() {\n    let p: *int = null;\n    print(\"before\");\n    print(*p);\n}\n", "null pointer used at prog.sf:4:5"),
+        ("field", "struct Node { value: int, next: *Node }\n\nfn main() {\n    let n = Node { value: 1, next: nullptr };\n    print(\"before\");\n    print(n.next.value);\n}\n", "null pointer used at prog.sf:6:5"),
+        ("index", "fn main() {\n    let a: *int = NULL;\n    print(\"before\");\n    a[2] = 5;\n}\n", "null pointer used at prog.sf:4:6"),
+        // (known not to be null where it was checked, null again after it's given a new value)
+        ("changed", "struct Node { value: int, next: *Node }\n\nfn main() {\n    let n = Node { value: 1, next: None };\n    let p = &n;\n    print(\"before\");\n    let total = p.value;\n    p = p.next;\n    total += p.value;\n    print(total);\n}\n", "null pointer used at prog.sf:9:5"),
+        ("forced", "fn find(id: int) -> int? {\n    return id > 0 ? id : null;\n}\n\nfn main() {\n    print(\"before\");\n    print(find(-1)!);\n}\n", "nothing where a value is needed at prog.sf:7:19"),
+        ("unwrap", "fn main() {\n    let x: Option<int> = None;\n    print(\"before\");\n    print(x.unwrap());\n}\n", "nothing where a value is needed at prog.sf:4:13"),
+        ("expect", "fn main() {\n    let x: Option<int> = None;\n    print(\"before\");\n    print(x.expect(\"no such id\"));\n}\n", "no such id at prog.sf:4:13"),
+        // used in one side of a condition only (the side not taken): still checked after it
+        ("branch", "struct Node { value: int, next: *Node }
+
+fn main() {
+    let p: *Node = null;
+    let yes = true;
+    let a = yes ? 1 : p.value;
+    print(\"before\");
+    print(a + p.value);
+}
+", "null pointer used at prog.sf:8:5"),
+        // in a loop's step, reached by a `continue` that skips the body's own use
+        ("step", "struct Node { value: int, next: *Node }
+
+fn main() {
+    let p: *Node = null;
+    print(\"before\");
+    for (let i = 0; i < 3; i += p.value) {
+        if i == 0 {
+            continue;
+        }
+        print(p.value);
+    }
+}
+", "null pointer used at prog.sf:6:5"),
+        // twice in one call (whose arguments are worked out from the last to the first)
+        ("twice", "struct Node { value: int, next: *Node }
+
+fn add(a: int, b: int) -> int {
+    return a + b;
+}
+
+fn main() {
+    let p: *Node = null;
+    print(\"before\");
+    print(add(p.value, p.value));
+}
+", "null pointer used at prog.sf:10:5"),
+        // made null through its address, after it was used
+        ("address", "struct Node { value: int, next: *Node }
+
+fn clear(pp: **Node) {
+    *pp = null;
+}
+
+fn main() {
+    let n = Node { value: 4, next: null };
+    let p = &n;
+    let a = p.value;
+    clear(&p);
+    print(\"before\");
+    print(a + p.value);
+}
+", "null pointer used at prog.sf:13:5"),
+        // strings and enums: an index past the end, text that spells no number, a number no value has
+        ("character", "fn main() {\n    let s = \"h\u{e9}llo\";\n    let i = 5;\n    print(\"before\");\n    print(s[i]);\n}\n", "index 5 is out of range for a string of length 5 at prog.sf:5:12"),
+        ("number", "fn main() {\n    let s = \"12x\";\n    print(\"before\");\n    print(int(s));\n}\n", "can't turn \"12x\" into an int at prog.sf:4:15"),
+        ("value", "enum Color { Red, Green }\n\nfn main() {\n    let n = 7;\n    print(\"before\");\n    print(Color(n));\n}\n", "7 isn't the number of any value of `Color` at prog.sf:6:17"),
+    ];
+    for (name, source, message) in cases {
+        let dir = workspace(&format!("nothing-{name}"), source);
+        for config in common::every_level() {
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+            let label = format!("{name} on {}", config.label());
+            assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
+            assert!(r.stderr.contains(&format!("error: {message}\n")), "{label}: {}", r.stderr);
+        }
+    }
+}
+
+#[test]
 fn index_out_of_range_stops_the_program_with_its_location() {
     let cases = [
         ("read", "fn main() {\n    let a = [1, 2, 3];\n    let i = 3;\n    print(\"before\");\n    print(a[i]);\n}\n", 3, 3, "prog.sf:5:12"),

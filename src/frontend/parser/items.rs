@@ -907,7 +907,7 @@ impl Parser {
         // C: `int x, y;`, `Point *next;`, or C++'s `float area() { ... }`
         if self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star) {
             let start = self.cur_span.start;
-            let (base, base_span) = self.base_type()?;
+            let (base, base_span) = self.c_base_type()?;
             let mut first = true;
             loop {
                 let mut ty = base.clone();
@@ -1699,6 +1699,31 @@ impl Parser {
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
         let call = Span::new(span.start, self.prev_end);
         // (a function called as a method takes the value, as its first argument)
+        // an optional's methods (unless the program has a method by that name): Rust's
+        // `opt.unwrap()`, `opt.expect("why")`, `opt.unwrap_or(d)`, `opt.is_some()`, `opt.is_none()`,
+        // Java's `opt.isPresent()`, `opt.orElse(d)`, `opt.orElseThrow()`, C++'s `opt.has_value()`,
+        // `opt.value_or(d)`
+        if !self.method_names.contains(&name) {
+            let test = |variant: &str, base: Expr| Expr::Field { base: Box::new(base), field: structs::variant_test(variant) };
+            match (name.as_str(), args.len()) {
+                ("unwrap" | "orElseThrow", 0) => return Ok(self.forced(base, span.start, None)),
+                ("expect", 1) => {
+                    let why = args.remove(0).0;
+                    return Ok(self.forced(base, span.start, Some(why)));
+                }
+                ("unwrap_or" | "orElse" | "value_or", 1) => {
+                    let otherwise = args.remove(0).0;
+                    return Ok(self.kept(base, |a| Expr::Ternary {
+                        cond: Box::new(test(structs::SOME, a.clone())),
+                        then: Box::new(Expr::Field { base: Box::new(a), field: structs::VALUE.to_string() }),
+                        otherwise: Box::new(otherwise),
+                    }));
+                }
+                ("is_some" | "isPresent" | "has_value", 0) => return Ok(test(structs::SOME, base)),
+                ("is_none", 0) => return Ok(test(structs::NONE, base)),
+                _ => {}
+            }
+        }
         // Python's `"{} is {}".format(name, age)`: a string put together from pieces
         if let (Expr::Literal(Literal::String(template)), "format") = (&base, name.as_str()) {
             return self.format_of(template.clone(), base_span, args, call);

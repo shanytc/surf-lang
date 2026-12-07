@@ -106,10 +106,21 @@ impl Dialect {
     /// assembler directives or C runtime functions.
     pub fn function_symbol(self, name: &str) -> String {
         if name == "main" {
-            self.extern_symbol("main")
-        } else {
-            self.extern_symbol(&format!("sf_{name}"))
+            return self.extern_symbol("main");
         }
+        // (a function made for a type such as `Option<*int>` has the type's name in its own:
+        // the characters assemblers don't take in a name are written as letters)
+        let plain: String = name
+            .chars()
+            .map(|c| match c {
+                '<' => "_of_".to_string(),
+                '>' => "_".to_string(),
+                '*' => "ptr_".to_string(),
+                '[' | ']' | ';' | ' ' | ',' => "_".to_string(),
+                c => c.to_string(),
+            })
+            .collect();
+        self.extern_symbol(&format!("sf_{plain}"))
     }
 
     /// Everything before the data section: target, object format, external symbols.

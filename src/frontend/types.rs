@@ -407,6 +407,15 @@ impl Ty {
     }
 }
 
+/// Whether `e` is nothing written in the code: `null`, `None`, `nullptr`, `nil`.
+pub fn is_nothing(e: &Expr) -> bool {
+    match e {
+        Expr::Variant { enum_name, variant, .. } => enum_name == structs::OPTION && variant == structs::NONE,
+        Expr::At { expr, .. } => is_nothing(expr),
+        _ => false,
+    }
+}
+
 /// The 128 bits of a whole number too big for 64 bits written in the code, or written with the
 /// type (`5u128`): the parser writes it as its text turned into that type.
 pub fn big_literal(e: &Expr) -> Option<u128> {
@@ -743,6 +752,15 @@ impl Types {
         if let Some(ty) = self.enum_field(&self.of(base), field) {
             return Some(ty);
         }
+        // what an optional holds, and whether it holds something: of any value (one that isn't
+        // an optional, or is a pointer, holds itself)
+        if field == structs::VALUE {
+            let ty = self.of(base);
+            return Some(self.optional_inner(&ty).unwrap_or(ty));
+        }
+        if structs::variant_tested(field).is_some() {
+            return Some(Ty::Bool);
+        }
         // what a pattern reads of an enum's value: whether it's a variant, and a variant's data
         if let Some(Ty::Struct(name)) = self.of(base).record()
             && self.defs.enum_def(&name).is_some()
@@ -783,6 +801,29 @@ impl Types {
             "name" | "to_string" | "toString" => Some(Ty::Str),
             "value" if strings => Some(Ty::Str),
             "value" | "ordinal" => Some(Ty::Int),
+            _ => None,
+        }
+    }
+
+    /// The optional type of `inner`: the pointer itself for a pointer (null is its nothing), else
+    /// the enum of `None` and `Some(inner)`.
+    pub fn optional_of(&self, inner: &Ty) -> Ty {
+        match inner {
+            Ty::Ptr(_) => inner.clone(),
+            other => Ty::Struct(self.defs.optional(&other.resolved().declared())),
+        }
+    }
+
+    /// A value of type `ty`, or nothing: `ty` itself if it's an optional already, else the
+    /// optional of it.
+    fn maybe(&self, ty: &Ty) -> Ty {
+        if self.optional_inner(ty).is_some() { ty.clone() } else { self.optional_of(ty) }
+    }
+
+    /// What optional type `ty` holds, if it's one (see `Defs::optional`).
+    pub fn optional_inner(&self, ty: &Ty) -> Option<Ty> {
+        match ty {
+            Ty::Struct(name) => self.defs.optional_inner(name).map(|t| Ty::from_declared(&t)),
             _ => None,
         }
     }
@@ -947,7 +988,14 @@ impl Types {
                 }
             }
             Expr::Binary { .. } | Expr::Chain { .. } => Ty::Int,
-            Expr::Ternary { then, otherwise, .. } => self.of(then).join(&self.of(otherwise)),
+            // (one side nothing: the optional of the other)
+            Expr::Ternary { then, otherwise, .. } => match (is_nothing(then), is_nothing(otherwise)) {
+                (false, true) => self.maybe(&self.of(then)),
+                (true, false) => self.maybe(&self.of(otherwise)),
+                _ => self.of(then).join(&self.of(otherwise)),
+            },
+            // a pointer checked not to be null (see `lower`): the pointer
+            Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.of(&args[0]),
             // abs(), min() and max() give their arguments' type
             Expr::Call { name, args } if super::runtime::typed_builtin(name) && !self.returns.contains_key(name) => {
                 args.iter().map(|a| self.of(a)).fold(Ty::Unknown, |all, t| if all == Ty::Unknown { t } else { Ty::arith(&all, &t) }).resolved()
@@ -968,6 +1016,15 @@ impl Types {
                 }
             }
             Expr::Bind { body, .. } => self.of(body),
+            // nothing (`null`, `None`): a pointer to nothing, until where it goes says more
+            Expr::Variant { enum_name, variant, .. } if enum_name == structs::OPTION && variant == structs::NONE => Ty::ptr_to(Ty::Unknown),
+            // `Some(x)`: the optional of what `x` is
+            Expr::Variant { enum_name, variant, args } if enum_name == structs::OPTION && variant == structs::SOME && self.defs.enum_def(enum_name).is_none() => {
+                match args.first() {
+                    Some((_, value)) => self.optional_of(&self.of(value)),
+                    None => Ty::Unknown,
+                }
+            }
             // an enum's value: the enum (a struct, if its values carry data)
             Expr::Variant { enum_name, .. } => self.enum_type(enum_name),
             // C++'s `auto p = new Point(...)`: a pointer to it
@@ -1026,6 +1083,12 @@ impl Types {
             Expr::Unary { op: Token::Star, expr: inner } => self.points_to(inner, Ty::ptr_to(pointee)),
             // pointer arithmetic keeps the pointer's type
             Expr::Binary { left, op, .. } if matches!(op, Token::Plus | Token::Minus) => self.points_to(left, pointee),
+            // one of two pointers (a pointer checked not to be null, see `lower`): each
+            Expr::Ternary { then, otherwise, .. } => {
+                self.points_to(then, pointee.clone());
+                self.points_to(otherwise, pointee);
+            }
+            Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.points_to(&args[0], pointee),
             Expr::Call { name, .. } if self.returns.contains_key(name) => self.set_return(name, Ty::ptr_to(pointee)),
             _ => {}
         }
@@ -1064,6 +1127,8 @@ impl Types {
                 Expr::Variable(v) => break v.clone(),
                 Expr::Unary { op: Token::Star, expr: inner } => root = inner,
                 Expr::Binary { left, op, .. } if matches!(op, Token::Plus | Token::Minus) => root = left,
+                Expr::Ternary { then, .. } => root = then,
+                Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => root = &args[0],
                 Expr::Call { name, .. } => break name.clone(),
                 _ => return,
             }
@@ -1114,6 +1179,7 @@ impl Types {
                     self.expr(e);
                 }
             }
+            Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.expr(&args[0]),
             Expr::Call { name, args } => self.call(name, args),
             Expr::Field { base, .. } => self.expr(base),
             Expr::Method { receiver, method, args } => {

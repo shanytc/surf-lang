@@ -1,0 +1,42 @@
+// nothing and optionals: an optional where what it holds is needed (as a number, in arithmetic,
+// as an argument), something that's never nothing compared with nothing, nothing where a value
+// that can't be nothing goes, the wrong thing in an optional, a `match` on an optional that
+// leaves nothing out, `?` in a function that doesn't give an optional, a `let ... else` whose
+// `else` doesn't leave, or without one, and a value for a condition without its `else`
+struct User { name: string, age: int }
+
+fn find(id: int) -> Option<int> {
+    return id > 0 ? Some(id) : None;
+}
+
+fn twice_of(n: int) -> int {
+    return n * 2;
+}
+
+fn first(id: int) -> int {
+    let v = find(id)?;
+    return v;
+}
+
+fn main() {
+    let x = find(3);
+    int n = x;
+    let sum = x + 1;
+    let twice = twice_of(x);
+    let count = 5;
+    if count == null {
+        print("never");
+    }
+    int zero = null;
+    string name = None;
+    Option<int> wrong = "text";
+    let u: User? = 7;
+    match x {
+        Some(v) => print(v),
+    }
+    let Some(a) = x else { print("nothing"); };
+    let Some(b) = x;
+    let c = 1 if count > 0;
+    int? ok = 5;
+    let fine = ok ?? 0;
+}

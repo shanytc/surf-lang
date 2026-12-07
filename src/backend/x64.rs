@@ -24,7 +24,7 @@ use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
 use crate::backend::Opt;
 use crate::backend::target::Os;
-use crate::frontend::lower::{COPY, INDEX, ZERO};
+use crate::frontend::lower::{COPY, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
@@ -38,8 +38,9 @@ const SYSV_ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 /// Whether working out `e` calls a function (which could change a variable).
 fn calls(e: &Expr) -> bool {
     match e {
-        // (a range check is done in place: see `CodeGen::call`)
+        // (a range check is done in place, and a null check: see `CodeGen::call`)
         Expr::Call { name, args } if name == INDEX && args.len() == 3 => calls(&args[0]),
+        Expr::Call { name, args } if name == NONNULL && args.len() == 2 => calls(&args[0]),
         Expr::Call { .. } | Expr::Method { .. } => true,
         Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => calls(expr),
         Expr::Binary { left, right, .. } => calls(left) || calls(right),
@@ -332,6 +333,7 @@ pub fn generate<'a>(
         last_check: None,
         assigned_at_once: Default::default(),
         zero_fails: Vec::new(),
+        null_fails: Vec::new(),
         literals: Vec::new(),
         literal_ids: HashMap::new(),
         labels: 0,
@@ -456,6 +458,8 @@ struct CodeGen<'a> {
     /// divisions of the function being generated whose divisor is zero: (label, where the division
     /// is written), each given its error code after the function's end
     zero_fails: Vec<(String, String)>,
+    /// null checks that failed, as `zero_fails`: the label to go to, and where the pointer is used
+    null_fails: Vec<(String, String)>,
     literals: Vec<String>,
     literal_ids: HashMap<String, usize>,
     labels: usize,
@@ -733,6 +737,7 @@ impl CodeGen<'_> {
         let leaf = if self.opt >= Opt::O2 && name != "main" { common::leaf_facts(body, self.types) } else { None };
         if leaf.is_some() {
             let fails = self.range_fails.len();
+            let nulls = self.null_fails.len();
             self.function_as(name, params, return_type, body, leaf);
             let code = &self.out[start..];
             let end = code.find("    ret
@@ -742,6 +747,7 @@ impl CodeGen<'_> {
             }
             self.out.truncate(start);
             self.range_fails.truncate(fails);
+            self.null_fails.truncate(nulls);
         }
         self.function_as(name, params, return_type, body, None);
     }
@@ -890,6 +896,24 @@ impl CodeGen<'_> {
             }
             self.runtime.insert(runtime::DIVISION_BY_ZERO.to_string());
             self.emit(&format!("call {}", self.d.function_symbol(runtime::DIVISION_BY_ZERO)));
+        }
+        // null pointers used: `__sf_null_used(where)`, which stops the program too
+        let nulls = std::mem::take(&mut self.null_fails);
+        if !nulls.is_empty() {
+            let report = self.new_label();
+            for (label, at) in nulls {
+                self.place_label(&label);
+                let site = self.string_literal(&at);
+                self.emit(&format!("lea {}, [{site}]", registers[0]));
+                self.emit(&format!("jmp {report}"));
+            }
+            self.place_label(&report);
+            self.emit("and rsp, -16");
+            if windows {
+                self.emit("sub rsp, 32");
+            }
+            self.runtime.insert(runtime::NULL_USED.to_string());
+            self.emit(&format!("call {}", self.d.function_symbol(runtime::NULL_USED)));
         }
         let fails = std::mem::take(&mut self.range_fails);
         if fails.is_empty() {
@@ -1639,6 +1663,7 @@ impl CodeGen<'_> {
             Expr::Binary { left, right, .. } => Self::uses_rdx(left) || Self::uses_rdx(right),
             Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } => Self::uses_rdx(expr),
             Expr::Call { name, args } if name == INDEX && args.len() == 3 => Self::uses_rdx(&args[0]),
+            Expr::Call { name, args } if name == NONNULL && args.len() == 2 => Self::uses_rdx(&args[0]),
             Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => false,
             _ => true,
         }
@@ -2145,6 +2170,29 @@ impl CodeGen<'_> {
                 }
                 return;
             }
+        }
+        // a pointer checked not to be null (`-O1`): tested here, and the error left for after the
+        // function (see `range_errors`)
+        if self.opt >= Opt::O1
+            && name == NONNULL
+            && let [pointer, Expr::Literal(Literal::String(at))] = args
+        {
+            let fail = self.new_label();
+            // (a variable kept in a register, and only checked: tested where it is)
+            let kept = match pointer {
+                Expr::Variable(v) if unused => frame.slot(v).register,
+                _ => None,
+            };
+            match kept {
+                Some(register) => self.emit(&format!("test {register}, {register}")),
+                None => {
+                    self.expr(pointer, frame);
+                    self.emit("test rax, rax");
+                }
+            }
+            self.emit(&format!("jz {fail}"));
+            self.null_fails.push((fail, at.clone()));
+            return;
         }
         // an index checked to be in range (`-O1`): compared here, and the error left for after
         // the function (see `range_errors`); unsigned, so a negative index fails too

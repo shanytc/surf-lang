@@ -1,0 +1,127 @@
+error: `?` gives nothing back from `first`, which returns an `int`
+  --> optionals.sf:17:21
+   |
+16 | fn first(id: int) -> int {
+   |                      --- `first` is declared to return `int`
+17 |     let v = find(id)?;
+   |                     ^ leaves the function if this is nothing
+   |
+   = help: declare that it may give nothing (`-> int?`, or `-> Option<int>`), or say what to do here: `?? default`
+
+error: mismatched types
+  --> optionals.sf:23:13
+   |
+23 |     int n = x;
+   |     ---     ^ expected `int`, found `Option<int>`
+   |     |
+   |     `n` is declared as `int` here
+   |
+   = note: an `Option<int>` may be nothing
+   = help: say what to do then: `x ?? default`, `if let Some(x) = x { ... }`, or `x!` to stop the program if it is
+
+error: `+` doesn't work on an `Option<int>`
+  --> optionals.sf:24:15
+   |
+24 |     let sum = x + 1;
+   |               ^ this may be nothing
+   |
+   = help: say what to do then: `x ?? default`, `if let Some(x) = x { ... }`, or `x!` to stop the program if it is
+
+error: mismatched types
+  --> optionals.sf:25:26
+   |
+12 | fn twice_of(n: int) -> int {
+   |                --- `n` is declared as `int` here
+...
+25 |     let twice = twice_of(x);
+   |                          ^ expected `int`, found `Option<int>`
+   |
+   = note: an `Option<int>` may be nothing
+   = help: say what to do then: `x ?? default`, `if let Some(x) = x { ... }`, or `x!` to stop the program if it is
+
+error: an `int` is never nothing
+  --> optionals.sf:27:8
+   |
+27 |     if count == null {
+   |        ^^^^^ this is `int`
+   |
+   = help: only a pointer or an optional (`int?`, `Option<int>`) can be nothing
+
+error: mismatched types
+  --> optionals.sf:30:16
+   |
+30 |     int zero = null;
+   |     ---        ^^^^ expected `int`, found nothing
+   |     |
+   |     `zero` is declared as `int` here
+   |
+   = note: an `int` is never nothing
+   = help: for a value that may be nothing, make it an optional: `int?` (or `Option<int>`)
+
+error: mismatched types
+  --> optionals.sf:31:19
+   |
+31 |     string name = None;
+   |     ------        ^^^^ expected `string`, found nothing
+   |     |
+   |     `name` is declared as `string` here
+   |
+   = note: a `string` is never nothing
+   = help: for a value that may be nothing, make it an optional: `string?` (or `Option<string>`)
+
+error: mismatched types
+  --> optionals.sf:32:25
+   |
+32 |     Option<int> wrong = "text";
+   |     -----------         ^^^^^^ expected `int`, found `string`
+   |     |
+   |     `wrong` is declared as `Option<int>` here
+   |
+   = help: for the whole number it spells, write `int("text")`
+   = note: an `Option<int>` holds nothing, or an `int`
+
+error: mismatched types
+  --> optionals.sf:33:20
+   |
+33 |     let u: User? = 7;
+   |            -----   ^ expected `User`, found `int`
+   |            |
+   |            `u` is declared as `Option<User>` here
+   |
+   = note: an `Option<User>` holds nothing, or a `User`
+
+error: this `match` leaves out `None`
+  --> optionals.sf:34:5
+   |
+34 |     match x {
+   |     ^^^^^^^ an `Option<int>` can be that
+   |
+   = help: add a case for it, or one for anything else: `_ => ...`
+
+error: this `else` has to leave
+  --> optionals.sf:37:5
+   |
+37 |     let Some(a) = x else { print("nothing"); };
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the names after it need a value that fits
+   |
+   = help: end the block with `return`, `break` or `continue`
+
+error: expected `else`, found `;`
+  --> optionals.sf:38:20
+   |
+38 |     let Some(b) = x;
+   |                    ^ expected `else`
+   |
+   = help: say what to do when the value doesn't fit: `let Some(x) = opt else { return; };`
+
+error: expected `else`, found `;`
+  --> optionals.sf:39:27
+   |
+39 |     let c = 1 if count > 0;
+   |             -             ^ expected `else`
+   |             |
+   |             this is the value when the condition is true
+   |
+   = help: a value that depends on a condition needs both: `a if cond else b` (or `cond ? a : b`)
+
+error: could not compile `optionals.sf` due to 13 previous errors

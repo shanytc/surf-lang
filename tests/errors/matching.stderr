@@ -10,7 +10,7 @@ error: this `match` doesn't take every value
   --> matching.sf:15:5
    |
 15 |     match n {
-   |     ^^^^^^^ a `int` can be something no case takes
+   |     ^^^^^^^ an `int` can be something no case takes
    |
    = help: add a case for anything else: `_ => ...` (Rust), `case _:` (Python)
 

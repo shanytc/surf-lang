@@ -47,6 +47,7 @@ What works today:
 - [Global variables](#global-variables) and [arrays](#arrays) of a fixed size, whose indexes are checked
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
 - [Enums](#enums) in C's, Rust's, TypeScript's, Java's, Python's and Go's styles, whose values can carry data, and [`match` and `switch`](#match-and-switch) in each language's form, with patterns that take structs, arrays and enums apart
+- [`null` and optionals](#nothing-null-and-optionals): a null pointer used stops the program saying where, and a value that may be nothing says so in its type (`Option<int>`, `int?`, `int | null`), reached by `match`, `if let`, `??`, `?.`, `!` or a condition
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -1676,6 +1677,117 @@ on the y axis at 7
 odd lucky
 ```
 
+### Nothing: null and optionals
+`null` (Java, JavaScript), `nullptr` and `NULL` (C++, C), `None` (Python, Rust) and `nil` (Go,
+Swift) all say "nothing".
+
+A pointer can be null. Using one that is (`*p`, `p.x`, `p[i]`) stops the program with
+`error: null pointer used at prog.sf:12:5` and exit code 1, the same on every system and at
+every level, instead of crashing. The check is one comparison, and a pointer isn't checked again
+while it's known not to be null: after a statement that used it, inside `if p != null { }`, after
+`if p == null { return; }`, and all through a loop that doesn't change it. `--no-checks` leaves
+it out, as it does the checks of indexes and divisors.
+
+Any other value is never nothing, unless its type says it may be:
+
+| Style | An int, or nothing |
+|---|---|
+| Rust | `Option<int>`, with `Some(5)` and `None` |
+| Kotlin, Swift, C# | `int?`, with `5` or `null` |
+| TypeScript, Python | `int \| null`, `int \| undefined`, `int \| None`, `Optional[int]` |
+| C++, Java | `std::optional<int>`, `Optional<int>`, with `std::nullopt`, `Optional.of(5)`, `Optional.empty()` |
+
+They're one type: `Some(5)` or `5` alone is something, and any word for nothing is nothing. An
+optional isn't what it holds: `opt + 1`, or `opt` where an int is needed, is an error that says
+how to handle nothing first. The ways to reach what it holds:
+
+- `match opt { Some(x) => ..., None => ... }`, which has to take both.
+- `if let Some(x) = opt { ... } else { ... }`, `while let Some(x) = next() { ... }`, and Swift's
+  `if let x = opt`.
+- `let Some(x) = opt else { return; };` (Rust) and `guard let x = opt else { return }` (Swift):
+  `x` is the value from there on, and the `else` has to leave.
+- `opt ?? 0` and Kotlin's `opt ?: 0` (a value for nothing), `opt.unwrap_or(0)`; `user?.name`
+  (nothing if `user` is nothing, else an optional holding the name).
+- `opt!`, `opt!!`, `opt.unwrap()`, `opt.expect("why")`: the value, or the program stops, saying
+  where.
+- Rust's `let x = opt?;` in a function that gives an optional: nothing leaves it with nothing.
+- A condition: inside `if x != null { ... }`, after `if x == null { return; }`, to the right of
+  `x != null &&`, and in `x != null ? x + 1 : 0`, a variable declared as an optional is what it
+  holds. Python's `x is None`, `x is not None` and `a if x is not None else b` say the same.
+
+An optional pointer is the pointer itself (null is its nothing), so all of these work on
+pointers too: `p?.name`, `p ?? &fallback`, `while let Some(node) = list { ... }`.
+```c
+struct User { name: string, age: int }
+struct Node { value: int, next: *Node }
+
+fn lookup(id: int) -> User? {                   // a User, or nothing
+    if id == 1 {
+        return User { name: "Ann", age: 30 };
+    }
+    return null;
+}
+
+fn half(n: int) -> Option<int> {
+    return n % 2 == 0 ? Some(n div 2) : None;
+}
+
+fn quarter(n: int) -> Option<int> {
+    let h = half(n)?;                           // nothing here leaves with nothing
+    return half(h);
+}
+
+fn greet(id: int) -> string {
+    let Some(user) = lookup(id) else { return "who?"; };
+    return "hello, " + user.name;
+}
+
+fn describe(age: int?) -> string {
+    if age == null {
+        return "unknown";
+    }
+    return age >= 18 ? "adult" : "child";       // `age` is an int here
+}
+
+fn main() {
+    let a = lookup(1);
+    let b = lookup(2);
+    print(a, " ", b);
+    print(a?.name, " ", b?.name, " ", a?.age ?? 0, " ", b?.age ?? 0, " ", a!.name);
+    print(quarter(12), " ", quarter(6), " ", greet(1), " ", greet(7), " ", describe(40), " ", describe(None));
+
+    match half(10) {
+        Some(n) if n > 3 => print("big half ", n),
+        Some(n) => print("half ", n),
+        None => print("odd"),
+    }
+    if let Some(n) = half(7) {
+        print(n);
+    } else {
+        print("7 is odd");
+    }
+
+    let c = Node { value: 3, next: nullptr };   // a pointer can be null
+    let first = Node { value: 1, next: &c };
+    let list: *Node = &first;
+    let sum = 0;
+    while let Some(node) = list {
+        sum += node.value;
+        list = node.next;
+    }
+    print(sum, " ", list == null, " ", c.next is None);
+}
+```
+
+```bash
+Some(User { name: "Ann", age: 30 }) None
+Some("Ann") None 30 0 Ann
+Some(3) None hello, Ann who? adult unknown
+big half 5
+7 is odd
+4 true true
+```
+
 ## Classes
 ### Classes in every style
 A class is a struct with its methods inside, written the way C++, Java, TypeScript or Python writes
@@ -2063,33 +2175,33 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| Snake | 4,304 | 2,416 | 1,760 | 3,774 | 2,458 | 1,864 |
-| Blocks | 4,064 | 1,952 | 1,520 | 3,311 | 2,261 | 1,848 |
-| Mines | 3,344 | 1,584 | 1,296 | 3,188 | 2,159 | 1,579 |
-| Words | 5,344 | 3,552 | 2,272 | 5,844 | 3,401 | 2,594 |
-| Crunch | 2,256 | 1,408 | 1,024 | 2,408 | 1,307 | 1,307 |
-| Sorts | 6,080 | 4,400 | 2,848 | 8,707 | 5,216 | 4,801 |
+| Snake | 4,304 | 2,416 | 1,760 | 4,519 | 2,969 | 1,871 |
+| Blocks | 4,064 | 1,952 | 1,520 | 3,736 | 2,666 | 1,848 |
+| Mines | 3,344 | 1,584 | 1,296 | 3,522 | 2,464 | 1,579 |
+| Words | 5,344 | 3,552 | 2,272 | 6,816 | 4,231 | 2,594 |
+| Crunch | 2,256 | 1,408 | 1,024 | 2,752 | 1,645 | 1,307 |
+| Sorts | 6,080 | 4,400 | 2,848 | 9,745 | 6,251 | 5,096 |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
 | Program | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|
-| Snake | 11,776 | 11,264 | 7,168 | 5,632 | 4,608 |
-| Blocks | 11,264 | 10,752 | 6,656 | 5,120 | 4,608 |
-| Mines | 10,752 | 10,752 | 6,656 | 5,120 | 4,608 |
-| Words | 12,800 | 11,264 | 9,728 | 6,656 | 5,632 |
-| Crunch | 10,752 | 10,240 | 5,120 | 4,096 | 4,096 |
-| Sorts | 13,824 | 12,288 | 12,800 | 8,704 | 8,192 |
+| Snake | 11,776 | 11,264 | 8,192 | 6,656 | 4,608 |
+| Blocks | 11,264 | 10,752 | 7,168 | 6,144 | 4,608 |
+| Mines | 10,752 | 10,752 | 7,168 | 5,632 | 4,608 |
+| Words | 12,800 | 11,264 | 11,264 | 8,704 | 5,632 |
+| Crunch | 10,752 | 10,240 | 6,144 | 5,120 | 4,096 |
+| Sorts | 13,824 | 12,288 | 14,848 | 10,752 | 9,216 |
 
 Run time of each demo, many times over (milliseconds, the best of five):
 
 | Program | gcc `-O0` | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|
-| Blocks | 1,118 | 246 | 853 | 655 | 573 |
-| Mines | 560 | 209 | 342 | 256 | 240 |
-| Words | 476 | 194 | 366 | 246 | 243 |
-| Crunch | 322 | 153 | 348 | 274 | 273 |
-| Sorts | 408 | 192 | 327 | 163 | 154 |
+| Blocks | 1,082 | 247 | 766 | 562 | 580 |
+| Mines | 521 | 198 | 348 | 232 | 236 |
+| Words | 454 | 187 | 376 | 230 | 227 |
+| Crunch | 314 | 136 | 346 | 273 | 262 |
+| Sorts | 404 | 186 | 292 | 159 | 156 |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (milliseconds, the best of five; starting the program is some
@@ -2097,18 +2209,18 @@ of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 65 | 184 | 103 | 121 |
-| insertion | 986,430 | 60 | 59 | 156 | 41 | 40 |
-| selection | 1,994 | 60 | 219 | 97 | 70 | 101 |
-| quick | 11,559 | 1,500 | 68 | 131 | 76 | 71 |
-| merge | 21,952 | 1,500 | 120 | 271 | 137 | 132 |
-| heap | 20,167 | 1,500 | 126 | 266 | 152 | 154 |
-| counting | 2,000 | 6,000 | 69 | 118 | 81 | 84 |
-| radix | 6,000 | 4,000 | 114 | 225 | 145 | 148 |
-| bucket | 130,077 | 400 | 55 | 178 | 47 | 46 |
-| shell | 29,874 | 1,500 | 125 | 230 | 165 | 146 |
-| comb | 9,363 | 2,000 | 159 | 252 | 204 | 217 |
-| intro | 13,072 | 1,500 | 72 | 107 | 74 | 68 |
+| bubble | 984,437 | 40 | 64 | 178 | 114 | 108 |
+| insertion | 986,430 | 60 | 44 | 152 | 47 | 40 |
+| selection | 1,994 | 60 | 212 | 90 | 89 | 88 |
+| quick | 11,559 | 1,500 | 56 | 128 | 71 | 72 |
+| merge | 21,952 | 1,500 | 99 | 212 | 115 | 110 |
+| heap | 20,167 | 1,500 | 138 | 238 | 153 | 146 |
+| counting | 2,000 | 6,000 | 62 | 103 | 67 | 65 |
+| radix | 6,000 | 4,000 | 110 | 188 | 119 | 125 |
+| bucket | 130,077 | 400 | 45 | 148 | 52 | 45 |
+| shell | 29,874 | 1,500 | 118 | 228 | 179 | 171 |
+| comb | 9,363 | 2,000 | 133 | 241 | 205 | 177 |
+| intro | 13,072 | 1,500 | 63 | 123 | 69 | 73 |
 <!-- compare:end -->
 
 ## Optimizing
@@ -2159,26 +2271,27 @@ fn fact(n: int) -> int {         sf_fact:
 ```console
 > surf prog.sf --emit asm -O0  # the plain translation, to compare
 > surf prog.sf -O3             # the smallest and fastest 64-bit code
-> surf prog.sf --no-checks     # as C: indexes and divisors aren't checked
+> surf prog.sf --no-checks     # as C: indexes, divisors and null pointers aren't checked
 ```
-A program checks every index of an array against its length and every divisor against zero while
-it runs, and stops with a message when one is wrong. `--no-checks` leaves those checks out, as C
-does: the code is smaller and faster, and a mistake goes unnoticed.
+A program checks every index of an array against its length, every divisor against zero and
+every pointer it uses against null while it runs, and stops with a message when one is wrong.
+`--no-checks` leaves those checks out, as C does: the code is smaller and faster, and a mistake
+goes unnoticed.
 
 Snake's executables at each level (bytes):
 
 | Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` | `-O3` | `-O3 --no-checks` |
 |---|---|---|---|---|---|---|
-| `windows-x64` | `masm` | 19,456 | 8,192 | 7,168 | 5,632 | 5,120 |
-| `windows-x64` | `nasm` | 18,944 | 8,192 | 7,168 | 5,632 | 5,120 |
-| `windows-x64` | `fasm` | 18,432 | 7,168 | 6,144 | 4,608 | 4,096 |
-| `windows-x86` | `masm` | 14,336 | 8,192 | 6,656 | as `-O2` | as `-O2` |
-| `windows-x86` | `nasm` | 14,336 | 8,192 | 6,656 | as `-O2` | as `-O2` |
-| `windows-x86` | `fasm` | 13,824 | 7,680 | 6,144 | as `-O2` | as `-O2` |
+| `windows-x64` | `masm` | 20,992 | 8,704 | 7,168 | 6,656 | 5,120 |
+| `windows-x64` | `nasm` | 19,968 | 8,704 | 7,168 | 6,656 | 5,120 |
+| `windows-x64` | `fasm` | 19,968 | 7,680 | 6,144 | 5,632 | 4,096 |
+| `windows-x86` | `masm` | 15,360 | 8,192 | 6,656 | as `-O2` | as `-O2` |
+| `windows-x86` | `nasm` | 15,360 | 8,192 | 6,656 | as `-O2` | as `-O2` |
+| `windows-x86` | `fasm` | 14,848 | 7,680 | 6,144 | as `-O2` | as `-O2` |
 
 [`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
-compilers on one program (64-bit Windows): its executable is 4,608 bytes at `-O3` (3,584 with
-`--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
+compilers on one program (64-bit Windows): its executable is 6,144 bytes at `-O3` (3,584 with
+`--no-checks`; both with `-b fasm`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
 (MinGW), most of it C's start-up code. The code alone, for it and four more programs, is compared
 in [Programs written twice](#programs-written-twice-surf-and-gcc-compared).
 

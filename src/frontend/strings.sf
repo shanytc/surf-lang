@@ -930,6 +930,41 @@ fn __sf_enum_no_value(n: int, name: *u8, at: *u8) {
     exit(1);
 }
 
+// ---------------------------------------------------------------------------------- null
+//
+// A pointer that's null is checked where it's used (`*p`, `p.x`, `p[i]`): lowering adds
+// `p ? p : __sf_null_used(at)` there, or a call of `__sf_nonnull` when `p` is more than a variable.
+
+// `error: null pointer used at prog.sf:5:7` on stderr, then exit code 1; what was printed before
+// comes first.
+fn __sf_null_used(at: *u8) -> *u8 {
+    fflush(0);
+    let text: *u8 = malloc(300);
+    sprintf(text, "error: null pointer used at %s\n", at);
+    write(2, text, strlen(text));
+    exit(1);
+    return at;
+}
+
+// `error: nothing where a value is needed at prog.sf:5:7`: an optional that's nothing, forced
+// (`opt!`, `opt.unwrap()`); with `why`, the text given for it (`opt.expect("no config")`).
+fn __sf_none_used(why: *u8, at: *u8) -> *u8 {
+    fflush(0);
+    let said = why == 0 ? "nothing where a value is needed" : why;
+    let text: *u8 = malloc(300 + strlen(said));
+    sprintf(text, "error: %s at %s\n", said, at);
+    write(2, text, strlen(text));
+    exit(1);
+    return at;
+}
+
+fn __sf_nonnull(p: *u8, at: *u8) -> *u8 {
+    if p == 0 {
+        __sf_null_used(at);
+    }
+    return p;
+}
+
 // ---------------------------------------------------------------------------------- strings made of pieces
 //
 // `f"{name} is {age}"`, `format!("{} is {}", name, age)` and the like put a string together a

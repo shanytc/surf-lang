@@ -41,8 +41,9 @@ build options:
   -O0, -O1, -O2, -O3        how much to optimize (default: -O2; -O0 keeps the code as
                             generated, easiest to read; -O3 gives the smallest and
                             fastest 64-bit code); -O alone is -O2
-      --no-checks           don't check indexes and divisors while the program runs (as C
-                            doesn't): smaller and faster, but a mistake goes unnoticed
+      --no-checks           don't check indexes, divisors and null pointers while the
+                            program runs (as C doesn't): smaller and faster, but a
+                            mistake goes unnoticed
 
 setup:
       --setup [target]      download, verify (SHA-256) and install tools, then exit;
@@ -91,7 +92,8 @@ struct Options {
     defines: Vec<(String, String)>,
     /// `-O0`, `-O1`, `-O2`, `-O3`: how much to optimize
     opt: Opt,
-    /// `--no-checks` turns this off: indexes and divisors aren't checked while the program runs
+    /// `--no-checks` turns this off: indexes, divisors and null pointers aren't checked while the
+    /// program runs
     checks: bool,
 }
 

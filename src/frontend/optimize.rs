@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::lower::{COPY, INDEX, ZERO};
+use super::lower::{COPY, INDEX, NONNULL, ZERO};
 use super::types::{Ty, Types};
 use super::{Expr, IRNode, Literal, PrintArg, Token};
 
@@ -114,10 +114,11 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
     fn size(e: &Expr) -> usize {
         1 + children(e).into_iter().map(size).sum::<usize>()
     }
-    // (an index check isn't a call: it's made in place)
+    // (an index check isn't a call, nor a null check: they're made in place)
     fn calls(e: &Expr) -> bool {
         match e {
             Expr::Call { name, args } if name == INDEX && args.len() == 3 => calls(&args[0]),
+            Expr::Call { name, args } if name == NONNULL && args.len() == 2 => calls(&args[0]),
             Expr::Call { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Chain { .. } => true,
             _ => children(e).into_iter().any(calls),
         }
@@ -153,7 +154,7 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
 }
 
 /// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
-/// not, and a division isn't tested for a zero divisor, as in C.
+/// not, a division isn't tested for a zero divisor, and a pointer is used null or not, as in C.
 pub fn remove_checks(program: &mut [IRNode]) {
     fn unchecked(e: &mut Expr) {
         for inner in children_mut(e) {
@@ -161,15 +162,23 @@ pub fn remove_checks(program: &mut [IRNode]) {
         }
         let inner = match e {
             Expr::Call { name, args } if name == INDEX && args.len() == 3 => args.swap_remove(0),
+            Expr::Call { name, args } if name == NONNULL && args.len() == 2 => args.swap_remove(0),
             Expr::At { expr, .. } => std::mem::replace(&mut **expr, Expr::Sizeof(super::Type::Int)),
             _ => return,
         };
         *e = inner;
     }
+    // (a null check that's a statement of its own: nothing is left of it)
+    fn checks_only(list: &mut Vec<IRNode>) {
+        list.retain(|n| !matches!(n, IRNode::Eval(Expr::Call { name, args }) if name == NONNULL && matches!(&args[..], [Expr::Variable(_), _])));
+    }
     fn nodes(list: &mut [IRNode]) {
         for node in list {
             match node {
-                IRNode::Function { body, .. } => nodes(body),
+                IRNode::Function { body, .. } => {
+                    checks_only(body);
+                    nodes(body);
+                }
                 IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) => {}
                 IRNode::Assign { value, .. } | IRNode::Eval(value) => unchecked(value),
                 IRNode::Print { args, .. } => {
@@ -183,13 +192,17 @@ pub fn remove_checks(program: &mut [IRNode]) {
                     if let Some(cond) = cond {
                         unchecked(cond);
                     }
+                    checks_only(body);
+                    checks_only(step);
                     nodes(body);
                     nodes(step);
                 }
                 IRNode::If { cond, then_branch, else_branch } => {
                     unchecked(cond);
+                    checks_only(then_branch);
                     nodes(then_branch);
                     if let Some(else_branch) = else_branch {
+                        checks_only(else_branch);
                         nodes(else_branch);
                     }
                 }

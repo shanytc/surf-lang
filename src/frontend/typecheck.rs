@@ -94,6 +94,9 @@ pub(crate) enum Check {
     Chained { operands: Vec<(Expr, Span)> },
     /// a value in a string put together from pieces (`f"{value}"`, `format!("{}", value)`)
     InString { value: Expr, span: Span },
+    /// Rust's `value?` (the `?` at `span`) in function `func`, which gives nothing back if
+    /// `value` is nothing: so it must be a function that can
+    Tried { func: String, span: Span },
     /// a `match` on `subject` (written at `span`): the enum values its cases take whole, and
     /// whether a case takes anything; between them they must take every value
     Covers { subject: Expr, span: Span, variants: Vec<String>, all: bool },
@@ -381,6 +384,24 @@ impl Checker<'_> {
                     Diagnostic::error(format!("a `{}` is never a `{strukt}`", ty.name())).label(*span, format!("a `{strukt}`'s pattern"))
                 })
             }
+            Check::Tried { func, span } => {
+                let (_, returns) = self.functions.get(func)?;
+                let ty = Ty::from_declared(returns);
+                let shown = structs::display_name(func);
+                (!ty.is_ptr() && self.types.optional_inner(&ty).is_none() && !matches!(returns, Type::Infer)).then(|| {
+                    let error = Diagnostic::error(format!("`?` gives nothing back from `{shown}`, which {}", if *returns == Type::Void { "returns no value".to_string() } else { format!("returns {}", a(&ty)) }))
+                        .label(*span, "leaves the function if this is nothing");
+                    let error = match self.function_info.get(func).and_then(|f| f.returns_span) {
+                        Some(at) => error.secondary(at, format!("`{shown}` is declared to return `{}`", returns.name())),
+                        None => error,
+                    };
+                    if *returns == Type::Void {
+                        error.help("say what to do here instead: `?? default`, or `if let Some(x) = ... { }`")
+                    } else {
+                        error.help(format!("declare that it may give nothing (`-> {0}?`, or `-> Option<{0}>`), or say what to do here: `?? default`", returns.name()))
+                    }
+                })
+            }
             Check::InString { value, span } => {
                 let ty = self.types.of(value);
                 (ty.is_record() && self.types.newtype_base(&ty).is_none()).then(|| {
@@ -450,6 +471,14 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // an optional takes nothing, itself, or what it holds (which is wrapped)
+        if let Some(holds) = self.types.optional_inner(expected) {
+            let found = self.types.of(value);
+            if is_nothing(value) || found == *expected || found == Ty::Unknown {
+                return None;
+            }
+            return self.mismatch(&holds, value, span).map(|e| e.note(format!("{} holds nothing, or {}", a(expected), a(&holds))));
         }
         // one of several values going into an enum (`cond ? "up" : "down"`, a `match`): each of them
         if let Ty::Enum(_) = expected {
@@ -571,7 +600,26 @@ impl Checker<'_> {
         if let (Ty::Enum(name), Expr::Literal(Literal::String(text))) = (expected, value) {
             return self.not_a_value_of(name, text, span);
         }
+        // nothing where a value that's never nothing goes
+        if is_nothing(value) && !expected.is_ptr() && *expected != Ty::Unknown {
+            return Some(
+                Diagnostic::error("mismatched types")
+                    .label(span, format!("expected `{}`, found nothing", expected.name()))
+                    .note(format!("{} is never nothing", a(expected)))
+                    .help(format!("for a value that may be nothing, make it an optional: `{0}?` (or `Option<{0}>`)", expected.name())),
+            );
+        }
         let error = Diagnostic::error("mismatched types").label(span, format!("expected `{}`, found `{}`", expected.name(), found.name()));
+        // an optional where what it holds is needed: nothing has to be handled first
+        if let Some(holds) = self.types.optional_inner(&found)
+            && fits(expected, &holds, value)
+        {
+            return Some(
+                error
+                    .note(format!("{} may be nothing", a(&found)))
+                    .help(format!("say what to do then: `{0} ?? default`, `if let Some(x) = {0} {{ ... }}`, or `{0}!` to stop the program if it is", parenthesized(&text))),
+            );
+        }
         // an enum's value isn't a number, nor a number one
         if let Ty::Enum(name) = &found
             && (expected.is_number() || *expected == Ty::Str)
@@ -672,6 +720,30 @@ impl Checker<'_> {
     fn operator(&self, op: &Token, (left, left_span): &(Expr, Span), (right, right_span): &(Expr, Span)) -> Option<Diagnostic> {
         let (lt, rt) = (self.types.of(left), self.types.of(right));
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
+        // an optional compared with nothing (`opt == null`, `opt != None`)
+        if matches!(op, Token::EqualEqual | Token::BangEqual) && (is_nothing(left) || is_nothing(right)) {
+            let other = if is_nothing(left) { &rt } else { &lt };
+            if self.types.optional_inner(other).is_some() || other.is_ptr() || *other == Ty::Unknown {
+                return None;
+            }
+            let span = if is_nothing(left) { *right_span } else { *left_span };
+            return Some(
+                Diagnostic::error(format!("{} is never nothing", a(other)))
+                    .label(span, format!("this is `{}`", other.name()))
+                    .help(format!("only a pointer or an optional (`{}?`, `Option<{0}>`) can be nothing", other.name())),
+            );
+        }
+        // arithmetic and the like on an optional: on what it holds, once nothing is handled
+        for (ty, span) in [(&lt, left_span), (&rt, right_span)] {
+            if self.types.optional_inner(ty).is_some() && !matches!(op, Token::EqualEqual | Token::BangEqual) {
+                let text = self.text(*span);
+                return Some(
+                    Diagnostic::error(format!("`{}` doesn't work on {}", op.symbol(), a(ty)))
+                        .label(*span, "this may be nothing")
+                        .help(format!("say what to do then: `{0} ?? default`, `if let Some(x) = {0} {{ ... }}`, or `{0}!` to stop the program if it is", parenthesized(&text))),
+                );
+            }
+        }
         if lt.is_record() || rt.is_record() {
             return self.record_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
         }
@@ -798,10 +870,12 @@ impl Checker<'_> {
             Ty::Enum(name) | Ty::Struct(name) if self.defs.enum_def(name).is_some() => name,
             Ty::Unknown => return None,
             Ty::Bool if ["true", "false"].iter().all(|b| variants.iter().any(|v| v == b)) => return None,
+            // (a pointer is something or nothing)
+            Ty::Ptr(_) if [structs::SOME, structs::NONE].iter().all(|b| variants.iter().any(|v| v == b)) => return None,
             _ => {
                 return Some(
                     Diagnostic::error("this `match` doesn't take every value")
-                        .label(span, format!("a `{}` can be something no case takes", ty.name()))
+                        .label(span, format!("{} can be something no case takes", a(&ty)))
                         .help("add a case for anything else: `_ => ...` (Rust), `case _:` (Python)"),
                 );
             }
@@ -809,7 +883,7 @@ impl Checker<'_> {
         let missing: Vec<String> = self.defs.enum_def(name)?.variants.iter().filter(|v| !variants.contains(&v.name)).map(|v| v.name.clone()).collect();
         (!missing.is_empty()).then(|| {
             Diagnostic::error(format!("this `match` leaves out {}", list(&missing)))
-                .label(span, format!("a `{name}` can be {}", if missing.len() == 1 { "that" } else { "any of those" }))
+                .label(span, format!("{} can be {}", a(&ty), if missing.len() == 1 { "that" } else { "any of those" }))
                 .help(format!("add a case for {}, or one for anything else: `_ => ...`", if missing.len() == 1 { "it" } else { "each" }))
         })
     }
@@ -939,8 +1013,6 @@ impl Checker<'_> {
         let text = |t: &Ty| matches!(t, Ty::Str | Ty::Char | Ty::Unknown);
         let comparison = matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual);
         let as_string = format!("to make a string of it, write `str({})`", self.text(span));
-        // "an `int`", "a `float`"
-        let a = |t: &Ty| format!("{} `{}`", if t.name().starts_with(['a', 'e', 'i', 'o']) { "an" } else { "a" }, t.name());
         match op {
             Token::AndAnd | Token::OrOr => None,
             Token::Plus if text(other) => None,
@@ -1067,6 +1139,22 @@ impl Checker<'_> {
 
     fn text(&self, span: Span) -> String {
         self.source.get(span.start..span.end).map(|chars| chars.iter().collect()).unwrap_or_default()
+    }
+}
+
+/// A type with its article: "an `int`", "a `float`", "an `Option<int>`".
+fn a(ty: &Ty) -> String {
+    let name = ty.name();
+    let an = name.chars().next().is_some_and(|c| "aeio".contains(c.to_ascii_lowercase()));
+    format!("{} `{name}`", if an { "an" } else { "a" })
+}
+
+/// Whether `value` is nothing written in the code: `null`, `None`, `nullptr`, `nil`.
+fn is_nothing(value: &Expr) -> bool {
+    match value {
+        Expr::Variant { enum_name, variant, .. } => enum_name == structs::OPTION && variant == structs::NONE,
+        Expr::At { expr, .. } => is_nothing(expr),
+        _ => false,
     }
 }
 

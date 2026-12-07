@@ -112,6 +112,155 @@ fn leaves(body: &[IRNode]) -> bool {
 }
 
 impl Parser {
+    /// The pattern of `if let`, `while let` or `let ... else`, for the value kept in `subject`:
+    /// Rust's (`Some(x)`, `Circle(r)`, any pattern), or Swift's `x` alone, which takes what an
+    /// optional holds.
+    fn let_pattern(&mut self, subject: &Expr) -> PResult<Pat> {
+        if let Token::Identifier(name) = self.cur_token.clone()
+            && *self.peek() == Token::Assign
+            && self.bare_variant(&name).is_none()
+            && !matches!(name.as_str(), "None" | "null" | "nil" | "_")
+        {
+            let span = self.cur_span;
+            self.advance();
+            let mut pat = Pat::when(Expr::Field { base: Box::new(subject.clone()), field: structs::variant_test(structs::SOME) });
+            pat.binds = self.bind(&name, span, Expr::Field { base: Box::new(subject.clone()), field: structs::VALUE.to_string() });
+            return Ok(pat);
+        }
+        self.patterns(subject, Style::Rust)
+    }
+
+    /// Whether `if let` / `while let` follows the keyword here (Swift's `if var` too).
+    pub(super) fn let_follows(&mut self) -> bool {
+        matches!(self.peek(), Token::Identifier(w) if matches!(w.as_str(), "let" | "var")) && !matches!(self.peek_nth(1), Token::Assign | Token::SemiColon)
+    }
+
+    /// `if let Some(x) = opt { ... } else { ... }` (Rust), `if let x = opt { ... }` (Swift): the
+    /// block runs if the value fits the pattern, with the pattern's names. The current token is `if`.
+    pub(super) fn parse_if_let(&mut self) -> PResult<Vec<IRNode>> {
+        self.advance(); // `if`
+        self.advance(); // `let`
+        self.push_scope();
+        let parsed = self.if_let_in_scope();
+        self.pop_scope(self.prev_end);
+        parsed
+    }
+
+    fn if_let_in_scope(&mut self) -> PResult<Vec<IRNode>> {
+        let kept = self.hidden("on");
+        let subject = Expr::Variable(kept.clone());
+        let pat = self.let_pattern(&subject)?;
+        self.expect(Token::Assign, "`=` and the value to look at")?;
+        let value = self.parse_logic()?;
+        let open = self.block_start("the value")?;
+        self.flows.push(Flow::If);
+        let then_branch = self.parse_block(open);
+        let else_branch = if then_branch.is_ok() && (self.at_keyword("else") || self.at_keyword("elif")) {
+            if self.at_keyword("else") {
+                self.advance();
+            }
+            self.flows.push(Flow::Else);
+            if self.at_keyword("if") && self.let_follows() {
+                self.parse_if_let().map(Some)
+            } else if self.at_keyword("if") || self.at_keyword("elif") {
+                self.parse_if().map(|f| Some(vec![f]))
+            } else {
+                self.block_start("`else`").and_then(|open| self.parse_block(open)).map(Some)
+            }
+        } else {
+            Ok(None)
+        };
+        self.flows.push(Flow::EndIf);
+        let mut body = bound(pat.binds);
+        body.extend(then_branch?);
+        let taken = match pat.cond {
+            Some(cond) => IRNode::If { cond, then_branch: body, else_branch: else_branch? },
+            None => IRNode::If { cond: int(1), then_branch: body, else_branch: else_branch? },
+        };
+        Ok(vec![IRNode::VarDecl(vec![local(&kept, None)]), assign(&kept, value), taken])
+    }
+
+    /// `while let Some(x) = next() { ... }`: around again for as long as the value fits the
+    /// pattern. The current token is `while`.
+    pub(super) fn parse_while_let(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+        self.advance(); // `while`
+        self.advance(); // `let`
+        self.push_scope();
+        let parsed = self.while_let_in_scope(label);
+        self.pop_scope(self.prev_end);
+        parsed
+    }
+
+    fn while_let_in_scope(&mut self, label: Option<String>) -> PResult<Vec<IRNode>> {
+        let kept = self.hidden("on");
+        let subject = Expr::Variable(kept.clone());
+        let pat = self.let_pattern(&subject)?;
+        self.expect(Token::Assign, "`=` and the value to look at")?;
+        let value = self.parse_logic()?;
+        let body = self.loop_body("the value", label)?;
+        let mut taken = bound(pat.binds);
+        taken.extend(body);
+        let round = vec![
+            IRNode::VarDecl(vec![local(&kept, None)]),
+            assign(&kept, value),
+            IRNode::If { cond: pat.cond.unwrap_or(int(1)), then_branch: taken, else_branch: Some(vec![IRNode::Break(0)]) },
+        ];
+        Ok(vec![IRNode::Loop { cond: None, body: round, step: Vec::new() }])
+    }
+
+    /// Whether Rust's `let Some(x) = opt else { ... };` starts here (a pattern that may not fit,
+    /// after `let`), or Swift's `guard let x = opt else { ... }`.
+    pub(super) fn at_let_else(&mut self) -> bool {
+        if self.at_keyword("guard") {
+            return matches!(self.peek(), Token::Identifier(w) if matches!(w.as_str(), "let" | "var"));
+        }
+        if !self.at_keyword("let") {
+            return false;
+        }
+        match self.peek().clone() {
+            Token::Identifier(name) if name == "Some" => *self.peek_nth(1) == Token::LParen,
+            Token::Identifier(name) if self.enum_type(&name).is_some() && self.lookup(&name).is_none() => matches!(self.peek_nth(1), Token::ColonColon | Token::Dot),
+            Token::Identifier(name) => self.bare_variant(&name).is_some() && matches!(self.peek_nth(1), Token::LParen | Token::LBrace),
+            _ => false,
+        }
+    }
+
+    /// `let Some(x) = opt else { return; };`, `guard let x = opt else { return }`: the names
+    /// are the value's from here on; if it doesn't fit, the `else` block runs, and must leave.
+    pub(super) fn parse_let_else(&mut self) -> PResult<Vec<IRNode>> {
+        let start = self.cur_span;
+        if self.at_keyword("guard") {
+            self.advance();
+        }
+        self.advance(); // `let`
+        let kept = self.hidden("on");
+        let subject = Expr::Variable(kept.clone());
+        let pat = self.let_pattern(&subject)?;
+        self.expect(Token::Assign, "`=` and the value to look at")?;
+        let value = self.parse_logic()?;
+        if !self.at_keyword("else") {
+            return Err(self.unexpected("`else`").help("say what to do when the value doesn't fit: `let Some(x) = opt else { return; };`"));
+        }
+        self.advance();
+        let open = self.block_start("`else`")?;
+        self.flows.push(Flow::If);
+        let otherwise = self.parse_block(open);
+        self.flows.push(Flow::EndIf);
+        let otherwise = otherwise?;
+        self.optional_semicolon();
+        if !leaves(&otherwise) {
+            return Err(Diagnostic::error("this `else` has to leave")
+                .label(Span::new(start.start, self.prev_end), "the names after it need a value that fits")
+                .help("end the block with `return`, `break` or `continue`"));
+        }
+        let mut out = vec![IRNode::VarDecl(vec![local(&kept, None)]), assign(&kept, value)];
+        if let Some(cond) = pat.cond {
+            out.push(IRNode::If { cond: not(cond), then_branch: otherwise, else_branch: None });
+        }
+        out.extend(bound(pat.binds));
+        Ok(out)
+    }
+
     /// Whether a `match`, `switch` or `when` starts here (and isn't a variable of that name).
     pub(super) fn at_match(&mut self) -> bool {
         let Token::Identifier(word) = self.cur_token.clone() else { return false };
@@ -794,6 +943,26 @@ impl Parser {
                 self.advance();
                 let pat = self.patterns(subject, style)?;
                 self.expect_closing(Token::RParen, open, "`)`")?;
+                Ok(pat)
+            }
+            // `Some(x)`: an optional that holds something, with a pattern for it; `None`, `null`: nothing
+            Token::Identifier(name) if name == "Some" && style.binds() && *self.peek() == Token::LParen && self.bare_variant(&name).is_none() => {
+                self.advance();
+                let open = self.cur_span;
+                self.advance();
+                let holds = Expr::Field { base: Box::new(subject.clone()), field: structs::VALUE.to_string() };
+                let inner = self.patterns(&holds, style)?;
+                self.expect_closing(Token::RParen, open, "`)`")?;
+                let mut pat = Pat::when(Expr::Field { base: Box::new(subject.clone()), field: structs::variant_test(structs::SOME) });
+                if inner.cond.is_none() {
+                    pat.covers.push(structs::SOME.to_string());
+                }
+                Ok(pat.and(inner))
+            }
+            Token::Identifier(name) if matches!(name.as_str(), "None" | "null" | "nil" | "nullptr") && style.binds() && self.bare_variant(&name).is_none() && self.lookup(&name).is_none() => {
+                self.advance();
+                let mut pat = Pat::when(Expr::Field { base: Box::new(subject.clone()), field: structs::variant_test(structs::NONE) });
+                pat.covers.push(structs::NONE.to_string());
                 Ok(pat)
             }
             Token::Identifier(name) if style.binds() => {
