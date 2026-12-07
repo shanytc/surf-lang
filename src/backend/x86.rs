@@ -398,6 +398,10 @@ impl CodeGen<'_> {
         self.returns_ty = self.types.returns(name).resolved();
         let locals = frame.size - 4;
         let reserve = locals + (4 + 16 - locals % 16) % 16;
+        // (on Windows a frame bigger than a page is touched a page at a time first)
+        for probe in common::stack_probes(self.d.target, reserve, "esp", |m| self.d.dword(m)) {
+            self.emit(&probe);
+        }
         self.emit(&format!("sub esp, {reserve}"));
         self.depth = 0;
         self.last_check = None;

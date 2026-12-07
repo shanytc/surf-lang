@@ -3978,6 +3978,10 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     if frame == 8 {
         cg.emit("push rax"); // (shorter than taking 8 from rsp)
     } else if frame > 0 {
+        // (on Windows a frame bigger than a page is touched a page at a time first)
+        for probe in common::stack_probes(cg.d.target, frame as u32, "rsp", |m| cg.d.dword(m)) {
+            cg.emit(&probe);
+        }
         cg.emit(&format!("sub rsp, {frame}"));
     }
     let unclean = unclean(&f);

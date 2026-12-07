@@ -1,0 +1,49 @@
+// A function's variables can take more memory than a page of it (4096 bytes), and be used from
+// the far end first. (Windows gives a stack its memory a page at a time, as each next page is
+// touched: a big frame is touched a page at a time before it's used.)
+fn far_end(n: int) -> int {
+    u8 buffer[60000];
+    buffer[59999] = n as u8;
+    buffer[0] = 1;
+    return buffer[0] + buffer[59999];
+}
+
+// 6,000 bytes a call, 30 calls deep
+fn deep(n: int) -> int {
+    int table[1500];
+    table[1499] = n;
+    table[0] = n * 2;
+    if n == 0 {
+        return 0;
+    }
+    return table[1499] + table[0] + deep(n - 1);
+}
+
+fn huge() -> int {
+    int big[100000];
+    big[99999] = 7;
+    big[50000] = 8;
+    return big[99999] + big[50000];
+}
+
+// just under a page, and just over
+fn near_a_page(n: int) -> int {
+    u8 under[4000];
+    under[0] = n as u8;
+    return under[0] + over_a_page(n);
+}
+
+fn over_a_page(n: int) -> int {
+    u8 over[4200];
+    over[0] = n as u8;
+    return over[0] * 2;
+}
+
+fn main() {
+    print(far_end(5), " ", deep(30), " ", huge(), " ", near_a_page(3));
+    let total = 0;
+    for i in 0..20 {
+        total += far_end(i) + huge();
+    }
+    print(total);
+}

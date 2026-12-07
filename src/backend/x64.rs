@@ -821,7 +821,9 @@ impl CodeGen<'_> {
         // (a function without a frame keeps nothing in memory: System V's slots for parameters
         // that arrive in registers go unused, and no room is made for them)
         if rest > 0 && !frame.frameless {
-            self.out.insert_str(frame_room_at, &format!("    sub rsp, {rest}\n"));
+            // (on Windows a frame bigger than a page is touched a page at a time first)
+            let probes: String = common::stack_probes(self.d.target, rest, "rsp", |m| self.d.dword(m)).iter().map(|line| format!("    {line}\n")).collect();
+            self.out.insert_str(frame_room_at, &format!("{probes}    sub rsp, {rest}\n"));
         }
 
         // drop a final `jmp tail`: the epilogue follows immediately

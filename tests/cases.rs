@@ -198,11 +198,18 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 checked += 1;
                 // what it pushes, then the frame it makes (`push rax` makes one of 8 bytes)
                 let saved: Vec<&str> = code.iter().map_while(|i| i.strip_prefix("push ").filter(|r| *r != "rax")).collect();
-                let frame: u64 = match code.get(saved.len()) {
+                // (on Windows a frame bigger than a page is touched a page at a time first, each
+                // touch a `test dword [rsp-4096], eax`)
+                let probes = code[saved.len()..].iter().take_while(|i| i.starts_with("test dword [rsp-")).count();
+                let frame: u64 = match code.get(saved.len() + probes) {
                     Some(&"push rax") => 8,
                     Some(i) => i.strip_prefix("sub rsp, ").and_then(|n| n.parse().ok()).unwrap_or(0),
                     None => 0,
                 };
+                let pages = if target.os == surf_lang::backend::Os::Windows { frame / 4096 } else { 0 };
+                if probes as u64 != pages {
+                    failures.push(format!("[{name}] {target}: `{label}` makes a frame of {frame} bytes after touching {probes} of its pages, not {pages}"));
+                }
                 let mut undo: Vec<String> = saved.iter().map(|r| format!("pop {r}")).collect();
                 undo.extend(match frame {
                     0 => None,

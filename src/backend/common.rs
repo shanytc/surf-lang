@@ -618,6 +618,19 @@ pub fn type_size(t: &Type, pointer: i64) -> i64 {
     }
 }
 
+/// What a function does before it makes a frame of `bytes` bytes on Windows: it reads a word in
+/// each page of the frame, the nearest first (`sp` is the stack pointer, `dword` makes a 32-bit
+/// memory operand). Windows gives a stack its memory a page at a time, when the page below the
+/// last one it gave is touched: a frame bigger than a page, used from its far end first, would
+/// touch memory that isn't there yet, and the program would stop (an access violation).
+pub fn stack_probes(target: Target, bytes: u32, sp: &str, dword: impl Fn(&str) -> String) -> Vec<String> {
+    const PAGE: u32 = 4096;
+    if target.os != Os::Windows {
+        return Vec::new();
+    }
+    (1..=bytes / PAGE).map(|page| format!("test {}, eax", dword(&format!("[{sp}-{}]", page * PAGE)))).collect()
+}
+
 /// The bytes of a value of type `t` in memory: what a pointer to it steps over.
 pub fn ty_size(t: &Ty, pointer: i64) -> i64 {
     match t {
