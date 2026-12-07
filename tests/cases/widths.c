@@ -121,12 +121,12 @@ int main(void) {
     printf("%d %d\n", (int)labs(steps[3]), (int)labs(steps[1]));
     printf("%ld %5d|%-4d|%x %s%c\n", (long)steps[3], steps[0], steps[1], 255, "text", 33);
     printf("%d %d\n", (int)sizeof(int) - 1, 3 - (int)sizeof(Triple));
-    /* Surf works a call's arguments out right to left */
-    int c1 = next(), b1 = next(), a1 = next();
+    /* Surf works a call's arguments out left to right */
+    int a1 = next(), b1 = next(), c1 = next();
     printf("%d\n", weigh(a1, b1, c1));
-    int c2 = next(), a2 = next();
+    int a2 = next(), c2 = next();
     printf("%d\n", weigh(a2, 0, c2));
-    int second = next(), first_one = next();
+    int first_one = next(), second = next();
     printf("%d %d\n", first_one, second);
     return 0;
 }

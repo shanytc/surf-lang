@@ -468,6 +468,38 @@ fib(9) = 34
 10! = 3628800
 ```
 
+### The order things happen in
+Left to right, always: a call's arguments, `print`'s values, an f-string's, a struct's fields, an
+array's or a list's values, and the two sides of an operator. What's written first is worked out
+first, on every target and at every level. (C leaves this open, and its compilers differ.) Where
+the order can't be seen (nothing in the call does anything but read), the compiler is free to do
+whatever's cheapest.
+```c
+let now = 0;
+
+fn tick() -> int {
+    now += 1;
+    return now;
+}
+
+fn three(a: int, b: int, c: int) -> int {
+    return a * 100 + b * 10 + c;
+}
+
+fn main() {
+    print(three(tick(), tick(), tick()));
+    print(tick(), " ", now, " ", tick() - tick());
+    let xs = [1, 2, 3];
+    print(xs.pop(), " ", len(xs));
+}
+```
+
+```bash
+123
+4 4 -1
+3 2
+```
+
 ### Pipes and chaining
 `x |> f(a)` is `f(x, a)`: the value before `|>` goes into the call after it, so a chain of calls
 reads in the order it runs. The value is the first argument, or goes where `_` is written

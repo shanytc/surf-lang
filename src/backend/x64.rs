@@ -421,6 +421,29 @@ enum ArgClass {
     Float,
 }
 
+/// The order a call's arguments were pushed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pushed {
+    /// last to first: argument 0 is on top
+    Backward,
+    /// first to last (as they're worked out): the last is on top
+    Forward,
+    /// the rest first to last, then the first (`printf`'s format, which needs no working out)
+    FirstLast,
+}
+
+impl Pushed {
+    /// How many places from the top argument `i` of `n` is.
+    fn place(self, i: usize, n: usize) -> usize {
+        match self {
+            Pushed::Backward => i,
+            Pushed::Forward => n - 1 - i,
+            Pushed::FirstLast if i == 0 => 0,
+            Pushed::FirstLast => n - i,
+        }
+    }
+}
+
 struct CodeGen<'a> {
     /// how much to optimize
     opt: Opt,
@@ -1716,7 +1739,7 @@ impl CodeGen<'_> {
     fn call_runtime(&mut self, name: &str, classes: &[ArgClass]) {
         self.runtime.insert(name.to_string());
         let symbol = self.d.function_symbol(name);
-        self.emit_call(&symbol, classes, false);
+        self.emit_call(&symbol, classes, false, Pushed::Backward);
     }
 
     fn stmt(&mut self, stmt: &IRNode, frame: &Frame, tail: &str) {
@@ -2015,8 +2038,8 @@ impl CodeGen<'_> {
     }
 
     fn print(&mut self, args: &[PrintArg], newline: bool, frame: &Frame) {
-        // a leading string literal is the format; values are evaluated right to left, as on
-        // 32-bit, and pushed so that value i ends up at [rsp + 8*i]
+        // a leading string literal is the format; the values are worked out left to right, as a
+        // call's arguments are, and pushed, then the format
         let template = match args.first() {
             Some(PrintArg::Literal(Literal::String(t))) => Some(t.as_str()),
             _ => None,
@@ -2046,11 +2069,10 @@ impl CodeGen<'_> {
             self.depth += total;
         }
         let buffers = self.depth; // the depth at which the first buffer is at [rsp]
-        let mut next_buffer = total;
+        let mut next_buffer = 0;
 
-        let mut classes = Vec::new();
-        for ((value, how), ty) in values.iter().zip(&shown).zip(&types).rev() {
-            next_buffer -= room(how);
+        let mut classes = vec![ArgClass::Int];
+        for ((value, how), ty) in values.iter().zip(&shown).zip(&types) {
             let buffer = |cg: &Self| format!("[rsp+{}]", 8 * (cg.depth - buffers + next_buffer));
             let class = match how {
                 Shown::FloatText { conversion, precision, flags, width } => {
@@ -2092,23 +2114,21 @@ impl CodeGen<'_> {
             };
             self.push("rax");
             classes.push(class);
+            next_buffer += room(how);
         }
-        classes.reverse();
-
         let fmt_lbl = self.string_literal(&format);
         self.emit(&format!("lea rax, [{fmt_lbl}]"));
         self.push("rax");
-        classes.insert(0, ArgClass::Int);
 
         let printf = self.d.extern_symbol("printf");
-        self.emit_call(&printf, &classes, true);
+        self.emit_call(&printf, &classes, true, Pushed::FirstLast);
         if total > 0 {
             self.emit(&format!("add rsp, {}", 8 * total));
             self.depth -= total;
         }
     }
 
-    /// Call `name` with `args` (evaluated right to left). An int result is left in rax, a float in
+    /// Call `name` with `args` (evaluated left to right). An int result is left in rax, a float in
     /// xmm0. Each argument goes as the callee takes it: as a Surf function's parameter is typed,
     /// as a C math function's prototype says (an int becomes a double), else by its own type.
     fn call(&mut self, name: &str, args: &[Expr], frame: &Frame) {
@@ -2260,8 +2280,8 @@ impl CodeGen<'_> {
             .collect();
         let windows = self.d.target.os == Os::Windows;
         let registers: &[&str] = if windows { &WIN_ARGS } else { &SYSV_ARGS };
-        // `-O1`, ints that all go in registers: the arguments that need working out are, right to
-        // left as always, and wait on the stack; then they're popped into their registers, and the
+        // `-O1`, ints that all go in registers: the arguments that need working out are, left to
+        // right as always, and wait on the stack; then they're popped into their registers, and the
         // simple ones (numbers, addresses, variables) are loaded straight into theirs. A simple
         // one that a call among the others could change (it's read from memory) is worked out in
         // its turn like them.
@@ -2271,18 +2291,20 @@ impl CodeGen<'_> {
             args.iter().map(|a| in_registers && self.simple(a, frame) && (!any_calls || self.unchanged_by_calls(a, frame))).collect();
         let direct = late.contains(&true);
         if direct {
-            for (arg, _) in args.iter().zip(&late).rev().filter(|(_, late)| !**late) {
+            for (arg, _) in args.iter().zip(&late).filter(|(_, late)| !**late) {
                 self.expr(arg, frame);
                 self.push("rax");
             }
-            for ((_, register), _) in args.iter().zip(registers).zip(&late).filter(|(_, late)| !**late) {
+            // (the last one pushed is on top)
+            let pushed: Vec<&str> = registers.iter().zip(&late).filter(|(_, late)| !**late).map(|(register, _)| *register).collect();
+            for register in pushed.into_iter().rev() {
                 self.pop(register);
             }
             for ((arg, register), _) in args.iter().zip(registers).zip(&late).filter(|(_, late)| **late) {
                 self.expr_into(arg, frame, register);
             }
         } else {
-            for (arg, class) in args.iter().zip(&classes).rev() {
+            for (arg, class) in args.iter().zip(&classes) {
                 match class {
                     ArgClass::Float => {
                         self.float(arg, frame);
@@ -2312,7 +2334,7 @@ impl CodeGen<'_> {
         if direct {
             self.emit_register_call(&target, !surf);
         } else {
-            self.emit_call(&target, &classes, !surf);
+            self.emit_call(&target, &classes, !surf, Pushed::Forward);
         }
 
         // C functions returning int leave the upper half of rax undefined (`-O1`: unless the result
@@ -2349,9 +2371,10 @@ impl CodeGen<'_> {
         }
     }
 
-    /// Emit a call whose arguments were pushed so that argument i is at [rsp + 8*i]; pops them.
-    fn emit_call(&mut self, symbol: &str, classes: &[ArgClass], variadic: bool) {
+    /// Emit a call whose arguments were pushed (in the order `pushed` says), and pop them.
+    fn emit_call(&mut self, symbol: &str, classes: &[ArgClass], variadic: bool, pushed: Pushed) {
         let n = classes.len();
+        let place = |i: usize| pushed.place(i, n);
         let windows = self.d.target.os == Os::Windows;
 
         // where each argument goes: (argument, register, is_float) or the outgoing stack
@@ -2391,11 +2414,14 @@ impl CodeGen<'_> {
         }
 
         // `-O1`, nothing pushed but the arguments, all going in registers: each popped into its
-        // register (argument 0 is on top), which leaves rsp where the frame ends: aligned, with the
+        // register (from the one on top), which leaves rsp where the frame ends: aligned, with the
         // frame's shadow space for the callee on Windows
         if self.opt >= Opt::O1 && self.depth == n && stack_args.is_empty() && (self.shadow || !windows) {
             self.shadow_used |= windows;
-            for i in 0..n {
+            // (from the one on top)
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by_key(|&i| place(i));
+            for i in order {
                 let targets: Vec<&(usize, String, bool)> = registers.iter().filter(|r| r.0 == i).collect();
                 match targets[..] {
                     [(_, reg, false)] => self.pop(reg),
@@ -2426,13 +2452,13 @@ impl CodeGen<'_> {
         }
         let base = 8 * area;
         for (j, i) in stack_args.iter().enumerate() {
-            let from = self.qword(&format!("[rsp+{}]", base + 8 * i));
+            let from = self.qword(&format!("[rsp+{}]", base + 8 * place(*i)));
             let to = self.qword(&format!("[rsp+{}]", 8 * (shadow + j)));
             self.emit(&format!("mov rax, {from}"));
             self.emit(&format!("mov {to}, rax"));
         }
         for (i, reg, float) in &registers {
-            let from = self.qword(&format!("[rsp+{}]", base + 8 * i));
+            let from = self.qword(&format!("[rsp+{}]", base + 8 * place(*i)));
             if *float {
                 self.emit(&format!("movq {reg}, {from}"));
             } else {
@@ -2529,7 +2555,7 @@ impl CodeGen<'_> {
                     self.c_functions.push("fmod".to_string());
                 }
                 let fmod = self.d.extern_symbol("fmod");
-                self.emit_call(&fmod, &[ArgClass::Float, ArgClass::Float], false);
+                self.emit_call(&fmod, &[ArgClass::Float, ArgClass::Float], false, Pushed::Backward);
             }
             _ => unreachable!("not a float operator: {op:?}"),
         }

@@ -124,7 +124,7 @@ int main() {
     printf("%ld %5d|%-4d|%x %s%c\n", steps[3], steps[0], steps[1], 255, "text", 33);
     // numbers worked out before the program runs
     print(sizeof(int) - 1, " ", 3 - sizeof(Triple));
-    // a call's arguments are worked out right to left
+    // a call's arguments are worked out left to right
     print(weigh(next(), next(), next()));
     print(weigh(next(), 0, next()));
     printf("%d %d\n", next(), next());

@@ -38,6 +38,21 @@ fn calls(e: &Expr) -> bool {
     }
 }
 
+/// Whether working out `e` does something that can be seen: calls a function, or checks a value
+/// (an index, a pointer, a divisor), which stops the program when it fails.
+fn acts(e: &Expr) -> bool {
+    match e {
+        Expr::Call { name, .. } if name == FN_ADDRESS => false,
+        Expr::Call { .. } | Expr::Method { .. } | Expr::At { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } => true,
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => acts(expr),
+        Expr::Binary { left, right, .. } => acts(left) || acts(right),
+        Expr::Ternary { cond, then, otherwise } => acts(cond) || acts(then) || acts(otherwise),
+        Expr::Chain { operands, .. } => operands.iter().any(acts),
+        Expr::Bind { .. } | Expr::Variant { .. } => unreachable!("`lower` leaves no binds"),
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => false,
+    }
+}
+
 /// The callee-saved registers variables can live in (`-O2`); ebx is the code's scratch register.
 const FREE_REGISTERS: [&str; 2] = ["esi", "edi"];
 
@@ -114,6 +129,9 @@ struct Frame {
     saves: Vec<(&'static str, Slot)>,
     /// parameters that live in registers: (register, where it's passed), loaded on entry
     loads: Vec<(&'static str, String)>,
+    /// the variables whose address is taken (`&x`): the only ones of its own that a function
+    /// called can change
+    pointed: std::collections::HashSet<String>,
 }
 
 impl Frame {
@@ -167,7 +185,7 @@ impl Frame {
             saves.push((*register, Slot::local(-(size as i32), VarKind::Int)));
         }
 
-        Frame { slots, size, singles, saves, loads }
+        Frame { slots, size, singles, saves, loads, pointed: common::pointed(body) }
     }
 
     /// Which variables of the function live in esi and edi (`-O2`): the most used (see
@@ -833,6 +851,72 @@ impl CodeGen<'_> {
         }
     }
 
+    /// Whether `e` has the same value whenever it's worked out, whatever's done meanwhile: a
+    /// number, an address, a variable of the function's own whose address isn't taken (no call
+    /// can change those), or arithmetic on them.
+    fn fixed(&self, e: &Expr, frame: &Frame) -> bool {
+        match e {
+            Expr::Literal(_) | Expr::Sizeof(_) => true,
+            Expr::Call { name, .. } => name == FN_ADDRESS,
+            Expr::Variable(name) => frame.slot(name).global.is_none() && !frame.pointed.contains(name),
+            Expr::Unary { op: Token::Ampersand, expr } => matches!(**expr, Expr::Variable(_)),
+            // (what's read through a pointer can be changed by a call)
+            Expr::Unary { op: Token::Star, .. } => false,
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => self.fixed(expr, frame),
+            // (a division that may fail is in an `At`)
+            Expr::Binary { left, right, .. } => self.fixed(left, frame) && self.fixed(right, frame),
+            _ => false,
+        }
+    }
+
+    /// Whether working out `values` left to right can give something different from right to
+    /// left (which is how they're pushed): one of them does something that can be seen, and
+    /// another could see it or be seen.
+    fn order_shows(&self, values: &[Expr], frame: &Frame) -> bool {
+        values.iter().any(acts) && values.iter().filter(|v| !self.fixed(v, frame)).count() >= 2
+    }
+
+    /// The first and the last of `values` whose order can be seen, if it can (see `order_shows`):
+    /// those and the ones between them are worked out left to right, the rest (`fixed`) whenever.
+    fn order_stretch(&self, values: &[Expr], frame: &Frame) -> Option<(usize, usize)> {
+        if !self.order_shows(values, frame) {
+            return None;
+        }
+        let first = values.iter().position(|v| !self.fixed(v, frame))?;
+        let last = values.iter().rposition(|v| !self.fixed(v, frame))?;
+        Some((first, last))
+    }
+
+    /// Argument `arg` worked out and pushed, or (`at`) put that many bytes above esp.
+    fn put_arg(&mut self, arg: &Expr, float: bool, at: Option<u32>, frame: &Frame) {
+        let d = self.d;
+        let place = at.map(|offset| Self::memory("esp", None, i64::from(offset)));
+        if float {
+            self.float(arg, frame);
+            match place {
+                Some(place) => self.emit(&format!("fstp {}", d.qword(&place))),
+                None => self.push_float(),
+            }
+            return;
+        }
+        match (place, self.pushable(arg, frame)) {
+            (None, Some(operand)) => {
+                self.emit(&format!("push {operand}"));
+                self.depth += 4;
+            }
+            (Some(place), Some(operand)) if Self::constant(arg).is_some() => self.emit(&format!("mov {}, {operand}", d.dword(&place))),
+            (None, None) => {
+                self.expr(arg, frame);
+                self.emit("push eax");
+                self.depth += 4;
+            }
+            (Some(place), _) => {
+                self.expr(arg, frame);
+                self.emit(&format!("mov {}, eax", d.dword(&place)));
+            }
+        }
+    }
+
     /// The value of `e` if it's an int written in the code (`5`, `-5`, `'a'`).
     fn constant(e: &Expr) -> Option<i64> {
         match e {
@@ -1421,7 +1505,8 @@ impl CodeGen<'_> {
         self.place_label(&end);
     }
 
-    /// Push the arguments right to left and call `name`; an int result is in eax, a float in
+    /// Work out the arguments left to right, put them on the stack (argument 0 at [esp]) and call
+    /// `name`; an int result is in eax, a float in
     /// st(0). Each argument goes as the callee takes it: as a Surf function's parameter is typed,
     /// as a C math function's prototype says (an int becomes a double), else by its own type.
     /// Doubles take 8 bytes (an `f32` parameter too; the callee makes it 4-byte).
@@ -1537,17 +1622,24 @@ impl CodeGen<'_> {
             .collect();
         let bytes: u32 = floats.iter().map(|&f| if f { 8 } else { 4 }).sum();
         let pad = self.align_call(bytes);
-        for (arg, &float) in args.iter().zip(&floats).rev() {
-            if float {
-                self.float(arg, frame);
-                self.push_float();
-            } else if let Some(operand) = self.pushable(arg, frame) {
-                self.emit(&format!("push {operand}"));
-                self.depth += 4;
-            } else {
-                self.expr(arg, frame);
-                self.emit("push eax");
-                self.depth += 4;
+        // the arguments are worked out left to right. Pushed, the last goes first: so where that
+        // can be seen, room is made for those whose order shows, and each is put in its place
+        let stretch = self.order_stretch(args, frame);
+        for i in (0..args.len()).rev() {
+            match stretch {
+                Some((first, last)) if (first..=last).contains(&i) => {
+                    if i == last {
+                        let room: u32 = floats[first..=last].iter().map(|&f| if f { 8 } else { 4 }).sum();
+                        self.emit(&format!("sub esp, {room}"));
+                        self.depth += room;
+                        let mut offset = 0;
+                        for j in first..=last {
+                            self.put_arg(&args[j], floats[j], Some(offset), frame);
+                            offset += if floats[j] { 8 } else { 4 };
+                        }
+                    }
+                }
+                _ => self.put_arg(&args[i], floats[i], None, frame),
             }
         }
         if runtime::is_runtime(name) {
@@ -1824,7 +1916,8 @@ impl CodeGen<'_> {
     fn print(&mut self, args: &[PrintArg], newline: bool, frame: &Frame) {
         let d = self.d;
 
-        // a leading string literal is the format; the rest are pushed in reverse order
+        // a leading string literal is the format; the values are worked out left to right, as a
+        // call's arguments are (see `call`), and the format is pushed last
         let template = match args.first() {
             Some(PrintArg::Literal(Literal::String(t))) => Some(t.as_str()),
             _ => None,
@@ -1854,14 +1947,41 @@ impl CodeGen<'_> {
             self.depth += total;
         }
         let buffers = self.depth; // the depth at which the first buffer is at [esp]
-        let mut next_buffer = total;
 
         // align for the call: the format and every value, 4 bytes each
         let bytes: u32 = 4 + 4 * shown.len() as u32;
         let pad = self.align_call(bytes);
+        // (each value's text: the first one's first)
+        let starts: Vec<u32> = shown
+            .iter()
+            .scan(0, |at, how| {
+                let start = *at;
+                *at += room(how);
+                Some(start)
+            })
+            .collect();
+        // each value, and where it goes: pushed, or put that many bytes above esp
+        let stretch = self.order_stretch(&values, frame);
+        let mut steps: Vec<(usize, Option<u32>)> = Vec::new();
+        for i in (0..values.len()).rev() {
+            match stretch {
+                Some((first, last)) if (first..=last).contains(&i) => {
+                    if i == last {
+                        steps.extend((first..=last).map(|j| (j, Some(4 * (j - first) as u32))));
+                    }
+                }
+                _ => steps.push((i, None)),
+            }
+        }
 
-        for ((value, how), ty) in values.iter().zip(&shown).zip(&types).rev() {
-            next_buffer -= room(how);
+        for (i, at) in steps {
+            if let (Some(0), Some((first, last))) = (at, stretch) {
+                let room = 4 * (last - first + 1) as u32;
+                self.emit(&format!("sub esp, {room}"));
+                self.depth += room;
+            }
+            let (value, how, ty) = (&values[i], &shown[i], &types[i]);
+            let next_buffer = starts[i];
             let buffer = |cg: &Self| format!("[esp+{}]", cg.depth - buffers + next_buffer);
             match how {
                 Shown::FloatText { conversion, precision, flags, width } => {
@@ -1896,8 +2016,13 @@ impl CodeGen<'_> {
                 }
                 Shown::Text | Shown::Number => self.expr(value, frame),
             }
-            self.emit("push eax");
-            self.depth += 4;
+            match at {
+                Some(offset) => self.emit(&format!("mov {}, eax", d.dword(&Self::memory("esp", None, i64::from(offset))))),
+                None => {
+                    self.emit("push eax");
+                    self.depth += 4;
+                }
+            }
         }
 
         let fmt_lbl = self.string_literal(&format);
@@ -1987,7 +2112,7 @@ impl CodeGen<'_> {
                 }
                 _ => panic!("Unsupported unary & expression: {:?}", expr),
             },
-            // cdecl: push args right-to-left, caller cleans up; the result is in eax
+            // cdecl: the arguments on the stack, the caller cleans up; the result is in eax
             Expr::Call { name, args } => self.call(name, args, frame),
             Expr::Sizeof(t) => self.emit(&format!("mov eax, {}", common::type_size(t, 4))),
             _ => panic!("Unsupported expression type for x86 generation: {:?}", expr),

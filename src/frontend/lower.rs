@@ -2981,7 +2981,7 @@ impl Lowering<'_> {
 
     /// A string put together from pieces (`f"..."`, `format!(...)`): the template's text and the
     /// values in its placeholders, each added to what's built so far (see `strings.sf`). The
-    /// values are worked out right to left, as `print`'s are.
+    /// values are worked out left to right, as `print`'s are.
     fn format(&mut self, args: &[Expr]) -> Expr {
         let template = match args.first() {
             Some(Expr::Literal(Literal::String(template))) => template.clone(),
@@ -4357,7 +4357,7 @@ impl Lowering<'_> {
     // ---------------------------------------------------------------- print
 
     /// `print(...)` with structs among its values (or `{:?}` placeholders): each value is kept in
-    /// a variable first (once, right to left as `print` evaluates them), then the format is written out with each struct's
+    /// a variable first (once, left to right as `print` evaluates them), then the format is written out with each struct's
     /// fields, as Rust's `{:?}` shows them (`Point { x: 1, y: 2 }`, strings in quotes). A view's
     /// struct is known only while running: the `print` is made for each struct it may be.
     fn print(&mut self, args: &[PrintArg], newline: bool, out: &mut Vec<IRNode>) {
@@ -4422,15 +4422,14 @@ impl Lowering<'_> {
             out.push(IRNode::Print { args: lowered, newline });
             return;
         }
-        // (right to left, as `print` evaluates its values)
+        // (left to right, as `print` evaluates its values)
         let mut kept = Vec::new();
-        for (value, ty) in values.iter().zip(&types).rev() {
+        for (value, ty) in values.iter().zip(&types) {
             let var_ty = if ty.in_memory() { pointer_to(self.area(ty)) } else { self.lower_type(&ty.declared()) };
             let var = self.temp(var_ty);
             out.push(IRNode::Assign { name: var.clone(), value: self.expr(value) });
             kept.push(Expr::Variable(var));
         }
-        kept.reverse();
         let mut segs = Vec::new();
         let mut next = 0;
         for piece in &pieces {

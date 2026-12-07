@@ -366,7 +366,12 @@ pub fn list_spellings(tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             i += 3;
             continue;
         }
-        any |= name == Some("List") || (*token == Token::Dot && matches!(word(tokens.get(i + 1)), Some("push" | "append" | "push_back" | "add" | "split" | "lines" | "join")));
+        any |= name == Some("List")
+            || (*token == Token::Dot
+                && matches!(
+                    word(tokens.get(i + 1)),
+                    Some("push" | "append" | "push_back" | "add" | "insert" | "pop" | "pop_at" | "remove" | "clear" | "extend" | "reserve" | "sort" | "split" | "lines" | "join")
+                ));
         out.push(tokens[i].clone());
         i += 1;
     }

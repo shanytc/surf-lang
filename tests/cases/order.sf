@@ -1,0 +1,106 @@
+// The order a program's parts are worked out in: left to right, always, on every target and at
+// every level. A call's arguments, a method's, `print`'s values, an f-string's, a struct's fields,
+// an array's and a list's values, and the two sides of an operator: what's written first is done
+// first, whatever each part does (calls a function, changes a variable, adds to a string).
+struct Point { x: int, y: int }
+
+impl Point {
+    fn add(&self, a: int, b: int) -> int {
+        return self.x * 100 + a * 10 + b;
+    }
+}
+
+int now = 0;
+let heard = "";
+
+// the next number: 1, 2, 3, ...
+fn tick() -> int {
+    now += 1;
+    return now;
+}
+
+fn ftick() -> float {
+    now += 1;
+    return now * 1.0;
+}
+
+// `name`, remembered as it's heard
+fn word(name: string) -> string {
+    heard = heard + name;
+    return name;
+}
+
+fn three(a: int, b: int, c: int) -> int {
+    return a * 100 + b * 10 + c;
+}
+
+// (more than fit in registers: the last go on the stack)
+fn seven(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int {
+    return (((((a * 10 + b) * 10 + c) * 10 + d) * 10 + e) * 10 + f) * 10 + g;
+}
+
+fn mixed(a: float, b: int, c: float) -> int {
+    return int(a) * 100 + b * 10 + int(c);
+}
+
+fn texts(a: string, b: string) -> string {
+    return a + "," + b;
+}
+
+fn main() {
+    // a call's arguments
+    print(three(tick(), tick(), tick()));
+    now = 0;
+    print(seven(tick(), tick(), tick(), tick(), tick(), tick(), tick()));
+    now = 0;
+    print(mixed(ftick(), tick(), ftick()));
+    now = 0;
+    print(three(three(tick(), tick(), tick()), tick(), tick()));
+    // a variable read before a call changes it, and after
+    now = 5;
+    print(three(now, tick(), now));
+
+    // `print`'s values, an f-string's, C's printf's
+    now = 0;
+    print(tick(), " ", tick(), " ", now);
+    now = 0;
+    print(f"{tick()}-{tick()}-{now}");
+    now = 0;
+    printf("%d %d\n", tick(), tick());
+
+    // strings put together, and given to a function
+    let joined = word("a") + word("b") + word("c");
+    print(joined, " ", heard);
+    heard = "";
+    print(texts(word("x"), word("y")), " ", heard);
+
+    // what a method is called on, then its arguments; a struct's fields as they're written
+    now = 0;
+    let p = Point { x: tick(), y: tick() };
+    let q = Point { y: tick(), x: tick() };
+    print(p.x, " ", p.y, " ", q.x, " ", q.y, " ", p.add(tick(), tick()));
+
+    // an array's values, a list's
+    now = 0;
+    let a = [tick(), tick(), tick()];
+    let xs = [tick(), tick()];
+    xs.push(tick());
+    print(a[0], a[1], a[2], " ", xs[0], xs[1], xs[2]);
+    let ys = [1, 2, 3, 4];
+    ys.push(5);
+    print(ys.pop(), " ", len(ys), " ", ys[3]);
+    print(len(ys), " ", ys.pop(), " ", len(ys));
+
+    // both sides of an operator
+    now = 0;
+    print(tick() - tick(), " ", tick() * 10 + tick(), " ", tick() < tick(), " ", tick() / tick());
+
+    // a function value, a lambda, a pipe
+    let f = three;
+    now = 0;
+    print(f(tick(), tick(), tick()));
+    let g = |a: int, b: int| a * 10 + b;
+    print(g(tick(), tick()));
+    now = 0;
+    print(tick() |> three(_, tick(), tick()));
+}

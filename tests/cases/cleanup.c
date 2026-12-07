@@ -57,8 +57,8 @@ int main(void) {
     printf("%s\n", temporary.name);
     untrack(&temporary);
     Holder holder = {1, tracker("inner")};
-    /* (Surf makes an array's values last to first) */
-    Tracker second = tracker("second"), first = tracker("first");
+    /* (Surf makes an array's values first to last) */
+    Tracker first = tracker("first"), second = tracker("second");
     Tracker again = tracker("again");
     untrack(&made);
     made = again;

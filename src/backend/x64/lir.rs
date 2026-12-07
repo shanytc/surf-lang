@@ -1189,11 +1189,8 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// after its code. Returns the result.
     fn inline(&mut self, name: &str, node: &IRNode, args: &[Expr], used: bool) -> Op {
         let IRNode::Function { params, return_type, body, .. } = node else { unreachable!() };
-        // (the arguments are worked out right to left, as always)
-        let mut values = vec![Op::I(0); args.len()];
-        for (i, arg) in args.iter().enumerate().rev() {
-            values[i] = self.expr(arg);
-        }
+        // (the arguments are worked out left to right, as always)
+        let values: Vec<Op> = args.iter().map(|arg| self.expr(arg)).collect();
         let in_memory = pointed(body);
         for (i, (param, declared)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
@@ -2168,8 +2165,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         let halves = surf && self.cg.lir.contains(name);
         let params = self.cg.types.param_types(name);
         let mut passed = vec![(Op::I(0), true); args.len()];
-        // (worked out right to left, as always)
-        for (i, arg) in args.iter().enumerate().rev() {
+        // (worked out left to right, as always)
+        for (i, arg) in args.iter().enumerate() {
             let value = self.expr(arg);
             let pointer = self.is_ptr(arg) || params.as_ref().is_some_and(|p| p.get(i).is_some_and(Ty::is_ptr));
             passed[i] = match (halves, pointer) {
@@ -2377,7 +2374,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.expr(e);
             }
             IRNode::Print { args, newline } => {
-                // printf(format, values): the values are worked out right to left, as a call's
+                // printf(format, values): the values are worked out left to right, as a call's
                 // arguments are; a character is passed as its text, made in the frame
                 let (template, values) = printed(args);
                 let types: Vec<Ty> = values
@@ -2392,7 +2389,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let ints = printf_ints(&format).unwrap_or_default();
                 let mut passed = Vec::new();
                 let mut characters = 0;
-                for (at, ((value, how), ty)) in values.iter().zip(&shown).zip(&types).enumerate().rev() {
+                for (at, ((value, how), ty)) in values.iter().zip(&shown).zip(&types).enumerate() {
                     let value = self.expr(value);
                     let value = match how {
                         Shown::Char => {
@@ -2413,8 +2410,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     passed.push((value, !int));
                 }
                 let format = self.expr(&Expr::Literal(Literal::String(format)));
-                passed.push((format, true));
-                passed.reverse();
+                passed.insert(0, (format, true));
                 self.call_ins(self.cg.d.extern_symbol("printf"), passed, None, true);
             }
             IRNode::Store { dst, value } => {

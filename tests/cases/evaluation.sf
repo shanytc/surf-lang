@@ -1,7 +1,7 @@
 // What optimizing mustn't change: a binary operator works out its left side first (`g + bump()`
-// reads `g` before `bump` changes it; `print` works its values out right to left); constants on
-// either side; pointers moved by constants; conditions with comparisons, `&&`, `||` and `!` in
-// `if`, loops and `?:`; conditions that are numbers.
+// reads `g` before `bump` changes it), and so do a call's arguments and `print`'s values (see
+// `order.sf`); constants on either side; pointers moved by constants; conditions with
+// comparisons, `&&`, `||` and `!` in `if`, loops and `?:`; conditions that are numbers.
 #define LEVEL 2
 
 int g = 10;
@@ -32,7 +32,7 @@ fn dead_float(n: int) {
 fn main() {
     let sum = g + bump();
     print(sum, " ", g);
-    // arguments are worked out right to left: `g` is read before `bump` changes it
+    // arguments are worked out left to right: `g` is read after `bump` changes it, then before
     let both = pair(bump(), g);
     print(both, " ", g, " ", pair(g, bump()));
     let x = 4;

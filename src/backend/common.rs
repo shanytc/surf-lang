@@ -226,6 +226,15 @@ pub fn mentions(body: &[IRNode], name: &str) -> bool {
     uses.contains_key(name) || pointed.contains(name)
 }
 
+/// The variables of a function's `body` whose address is taken (`&x`): the only ones of its own
+/// that a function it calls can change.
+pub fn pointed(body: &[IRNode]) -> HashSet<String> {
+    let mut uses: HashMap<String, u64> = HashMap::new();
+    let mut pointed: HashSet<String> = HashSet::new();
+    count_uses(body, 1, &mut uses, &mut pointed);
+    pointed
+}
+
 /// Like `register_candidates`, for variables used at least `least` times (1: all of them, for
 /// registers that cost nothing to use).
 pub fn register_candidates_used(body: &[IRNode], least: u64) -> Vec<String> {

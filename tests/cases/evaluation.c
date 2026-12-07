@@ -16,10 +16,10 @@ static void dead_float(int n) {
 int main(void) {
     int left = g, right = bump();
     printf("%d %d\n", left + right, g);
-    int second = g, first = bump();
+    int first = bump(), second = g;
     int both = pair(first, second);
-    int last = bump(), before = g;
-    printf("%d %d %d\n", both, g, pair(before, last));
+    int shown = g, before = g, last = bump();
+    printf("%d %d %d\n", both, shown, pair(before, last));
     int x = 4;
     int lx = x, rx = grow(&x);
     printf("%d %d\n", lx * rx, x);

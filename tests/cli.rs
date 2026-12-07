@@ -259,7 +259,7 @@ fn main() {
     }
 }
 ", "null pointer used at prog.sf:6:5"),
-        // twice in one call (whose arguments are worked out from the last to the first)
+        // twice in one call (whose arguments are worked out left to right)
         ("twice", "struct Node { value: int, next: *Node }
 
 fn add(a: int, b: int) -> int {
@@ -347,6 +347,19 @@ fn index_out_of_range_stops_the_program_with_its_location() {
         // loop; or two numbers, one after the other
         ("restarted", "int from[2] = {-1, 5};\n\nfn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int i = 0;\n    i = from[0];\n    for (; i < 3; i++) {\n        total += a[i];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:10:19"),
         ("twice", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int i = 2;\n    int j = 7;\n    i = -1;\n    for (; i < 3; i++) {\n        total += a[i];\n    }\n    print(total + j);\n}\n", -1, 3, "prog.sf:9:19"),
+        // two indexes past the end in one call: the first, as arguments are worked out left to right
+        ("first", "fn pair(a: int, b: int) -> int {
+    return a * 10 + b;
+}
+
+fn main() {
+    let a = [1, 2, 3];
+    let b = [4, 5];
+    let i = 7;
+    print(\"before\");
+    print(pair(a[i], b[i + 2]));
+}
+", 7, 3, "prog.sf:10:17"),
         // a counter used after its loop, where it's past the loop's bound
         ("after", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int i = 0;\n    for (i = 0; i < 3; i++) {\n        total += a[i];\n    }\n    total += a[i];\n    print(total);\n}\n", 3, 3, "prog.sf:9:15"),
         // an index that's the difference of two counters, or the product of two that go below 0

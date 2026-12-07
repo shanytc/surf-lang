@@ -46,7 +46,9 @@ SORTS = [
     ("bubble", 40), ("insertion", 60), ("selection", 60), ("quick", 1500), ("merge", 1500), ("heap", 1500),
     ("counting", 6000), ("radix", 4000), ("bucket", 400), ("shell", 1500), ("comb", 2000), ("intro", 1500),
 ]
-GCC_LEVELS = ["-O0", "-O2", "-Os"]
+GCC_LEVELS = ["-O0", "-O2", "-O3", "-Os"]
+# (timed: the size one isn't)
+GCC_TIMED = ["-O0", "-O2", "-O3"]
 SURF_LEVELS = [["-O2"], ["-O3"], ["-O3", "--no-checks"]]
 
 
@@ -194,7 +196,7 @@ def main():
                 continue
             defines = ["DEMO"] if demo else []
             row = [name]
-            for level in GCC_LEVELS[:2]:
+            for level in GCC_TIMED:
                 out = tmp / f"{name}-gcc{level}{exe}"
                 run([cc, level, "-w", *[f"-D{d}" for d in defines], f"-DROUNDS={rounds}", str(c), "-o", str(out), "-lm"])
                 row.append(best_time(out, tmp))
@@ -210,11 +212,14 @@ def main():
             for number, (sort, rounds) in enumerate(SORTS):
                 defines = ["DEMO", f"ROUNDS={rounds}", f"ONLY={number}"]
                 row = [sort]
-                out = tmp / f"sort-{sort}-gcc{exe}"
-                run([cc, "-O2", "-w", *[f"-D{d}" for d in defines], str(c), "-o", str(out)])
+                timed = []
+                for level in ["-O2", "-O3"]:
+                    out = tmp / f"sort-{sort}-gcc{level}{exe}"
+                    run([cc, level, "-w", *[f"-D{d}" for d in defines], str(c), "-o", str(out)])
+                    timed.append(best_time(out, tmp))
                 printed = run([str(out)]).stdout
                 moves = next(int(line.split()[1]) for line in printed.splitlines() if line.split()[:1] == [sort])
-                row += [moves, rounds, best_time(out, tmp)]
+                row += [moves, rounds, *timed]
                 for level in SURF_LEVELS:
                     out = tmp / f"sort-{sort}-surf{''.join(level)}{exe}"
                     run([surf, *level, *[x for d in defines for x in ("-D", d)], "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
@@ -225,16 +230,16 @@ def main():
     lines = [
         f"Code bytes ({machine}):",
         "",
-        "| Program | gcc `-O0` | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        "| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in sizes]
     lines += [
         "",
         "Bytes of each executable file (gcc's without its symbols, `-s`):",
         "",
-        "| Program | gcc `-O2` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ]
     lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in files]
     if times:
@@ -242,8 +247,8 @@ def main():
             "",
             "Run time of each demo, many times over (milliseconds, the best of five):",
             "",
-            "| Program | gcc `-O0` | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-            "|---|---:|---:|---:|---:|---:|",
+            "| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
+            "|---|---:|---:|---:|---:|---:|---:|",
         ]
         lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in times]
     if sorts:
@@ -253,8 +258,8 @@ def main():
             "of sorting them that many times (milliseconds, the best of five; starting the program is some",
             "of each):",
             "",
-            "| Sort | Moves | Times sorted | gcc `-O2` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
         lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in sorts]
     table = "\n".join(lines)
