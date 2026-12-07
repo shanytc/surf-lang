@@ -1,0 +1,126 @@
+// Searching: four ways to find a value among sorted ones, written once for any type, and
+// a count of how many values each looks at.
+//
+//     surf examples/algorithms/search.sf --run
+
+const COUNT = 1000;
+int looked = 0;                                 // values looked at by the last search
+
+// One after another: works on anything, sorted or not.
+fn linear<T>(values: *T, n: int, wanted: T) -> int? {
+    for i in 0..n {
+        looked += 1;
+        if values[i] == wanted {
+            return i;
+        }
+    }
+    return null;
+}
+
+// Halving: the middle value says which half the wanted one is in.
+fn binary<T>(values: *T, n: int, wanted: T) -> int? {
+    let low = 0;
+    let high = n - 1;
+    while low <= high {
+        let middle = low + (high - low) div 2;
+        looked += 1;
+        if values[middle] == wanted {
+            return middle;
+        }
+        if values[middle] < wanted {
+            low = middle + 1;
+        } else {
+            high = middle - 1;
+        }
+    }
+    return null;
+}
+
+// Jumping: steps of the square root of the count, then one after another in the last step.
+fn jump(values: *int, n: int, wanted: int) -> int? {
+    let step = int(sqrt(n));
+    let start = 0;
+    while start + step < n && values[start + step] <= wanted {
+        looked += 1;
+        start += step;
+    }
+    for i in start..min(start + step, n) {
+        looked += 1;
+        if values[i] == wanted {
+            return i;
+        }
+    }
+    return null;
+}
+
+// Guessing: where the value should be if the values are evenly spread.
+fn interpolation(values: *int, n: int, wanted: int) -> int? {
+    let low = 0;
+    let high = n - 1;
+    while low <= high && wanted >= values[low] && wanted <= values[high] {
+        looked += 1;
+        if values[high] == values[low] {
+            return values[low] == wanted ? low : null;
+        }
+        let guess = low + (wanted - values[low]) * (high - low) div (values[high] - values[low]);
+        if values[guess] == wanted {
+            return guess;
+        }
+        if values[guess] < wanted {
+            low = guess + 1;
+        } else {
+            high = guess - 1;
+        }
+    }
+    return null;
+}
+
+// The first place whose value isn't below `wanted`: where it is, or where it would go.
+fn lower_bound<T>(values: *T, n: int, wanted: T) -> int {
+    let low = 0;
+    let high = n;
+    while low < high {
+        let middle = low + (high - low) div 2;
+        if values[middle] < wanted {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+fn show(name: string, found: int?) {
+    let place = match found {
+        Some(i) => f"at {i}",
+        None => "not there",
+    };
+    print(f"{name:14} {place:10} looked at {looked}");
+    looked = 0;
+}
+
+fn main() {
+    int numbers[COUNT];
+    for i in 0..COUNT {
+        numbers[i] = i * 3 + 7;                 // 7, 10, 13, ...: sorted, evenly spread
+    }
+    print("2500 among 1000 sorted numbers:");
+    show("linear", linear(&numbers, COUNT, 2500));
+    show("binary", binary(&numbers, COUNT, 2500));
+    show("jump", jump(&numbers, COUNT, 2500));
+    show("interpolation", interpolation(&numbers, COUNT, 2500));
+    print("2501, which isn't one of them:");
+    show("linear", linear(&numbers, COUNT, 2501));
+    show("binary", binary(&numbers, COUNT, 2501));
+    show("jump", jump(&numbers, COUNT, 2501));
+    show("interpolation", interpolation(&numbers, COUNT, 2501));
+
+    // the same functions on other types
+    let words = ["apple", "cherry", "grape", "lemon", "mango", "peach", "plum"];
+    let heights = [1.52, 1.6, 1.68, 1.75, 1.83, 1.91];
+    print("words and floats:");
+    show("binary", binary(&words, 7, "mango"));
+    show("binary", binary(&words, 7, "kiwi"));
+    show("binary", binary(&heights, 6, 1.75));
+    print("kiwi goes at ", lower_bound(&words, 7, "kiwi"), ", 1.7 at ", lower_bound(&heights, 6, 1.7), ", 2500 at ", lower_bound(&numbers, COUNT, 2500));
+}

@@ -1,0 +1,136 @@
+// A linked list of any type: values chained by pointers, each node on the heap.
+//
+//     surf examples/algorithms/linked_list.sf --run
+
+struct Node<T> { value: T, next: *Node<T> }
+
+struct List<T> { head: *Node<T>, count: int }
+
+impl<T> List<T> {
+    fn push_front(&mut self, value: T) {
+        self.head = new Node<T> { value: value, next: self.head };
+        self.count += 1;
+    }
+
+    fn push_back(&mut self, value: T) {
+        let node: *Node<T> = new Node<T> { value: value, next: null };
+        self.count += 1;
+        if self.head == null {
+            self.head = node;
+            return;
+        }
+        let last = self.head;
+        while last.next != null {
+            last = last.next;
+        }
+        last.next = node;
+    }
+
+    // The first value, taken out; nothing if the list is empty.
+    fn pop_front(&mut self) -> T? {
+        let first = self.head;
+        if first == null {
+            return null;
+        }
+        let value = first.value;
+        self.head = first.next;
+        self.count -= 1;
+        delete first;
+        return value;
+    }
+
+    fn find(&self, wanted: T) -> int? {
+        let at = 0;
+        let node = self.head;
+        while let Some(n) = node {
+            if n.value == wanted {
+                return at;
+            }
+            at += 1;
+            node = n.next;
+        }
+        return null;
+    }
+
+    // Takes out the first node that holds `wanted`; whether there was one.
+    fn remove(&mut self, wanted: T) -> bool {
+        let link = &self.head;                  // the pointer that leads to the node looked at
+        while *link != null {
+            let node = *link;
+            if node.value == wanted {
+                *link = node.next;
+                self.count -= 1;
+                delete node;
+                return true;
+            }
+            link = &node.next;
+        }
+        return false;
+    }
+
+    // Turns every pointer around.
+    fn reverse(&mut self) {
+        let before: *Node<T> = null;
+        let node = self.head;
+        while node != null {
+            let after = node.next;
+            node.next = before;
+            before = node;
+            node = after;
+        }
+        self.head = before;
+    }
+
+    // Each value given to `f`, first to last.
+    fn each(&self, f: fn(T)) {
+        let node = self.head;
+        while node != null {
+            f(node.value);
+            node = node.next;
+        }
+    }
+
+    fn clear(&mut self) {
+        while self.head != null {
+            let node = self.head;
+            self.head = node.next;
+            delete node;
+        }
+        self.count = 0;
+    }
+}
+
+fn main() {
+    let numbers = List<int> { head: null, count: 0 };
+    for n in [3, 1, 4, 1, 5, 9, 2, 6] {
+        numbers.push_back(n);
+    }
+    numbers.push_front(0);
+    let line = "";
+    numbers.each(|n| { line = line + str(n) + " "; });
+    print(line, "(", numbers.count, " values)");
+
+    print("5 is at ", numbers.find(5) ?? -1, ", 7 is at ", numbers.find(7) ?? -1);
+    print("removed 1: ", numbers.remove(1), ", removed 7: ", numbers.remove(7));
+    numbers.reverse();
+    line = "";
+    numbers.each(|n| { line = line + str(n) + " "; });
+    print("reversed: ", line);
+
+    let total = 0;
+    numbers.each(|n| { total += n; });
+    let first = numbers.pop_front();
+    print("sum ", total, ", first out: ", first, ", left: ", numbers.count);
+    numbers.clear();
+    print("emptied: ", numbers.pop_front(), " ", numbers.count);
+
+    // the same list, of strings
+    let words = List<string> { head: null, count: 0 };
+    words.push_back("linked");
+    words.push_back("lists");
+    words.push_front("generic");
+    line = "";
+    words.each(|w| { line = line + w.upper() + " "; });
+    print(line, words.find("lists") ?? -1);
+    words.clear();
+}

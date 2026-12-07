@@ -1335,6 +1335,9 @@ impl Types {
                 };
                 if let Some(params) = function.and_then(|f| self.params.get(&f).cloned()) {
                     for (p, a) in params.iter().skip(1).zip(args) {
+                        // (a lambda given to a method takes its parameters' types from it)
+                        let wanted = self.var(p);
+                        self.expect(a, &wanted);
                         if let Some(t) = self.given(&self.var(p), a) {
                             self.set(p, t);
                         }

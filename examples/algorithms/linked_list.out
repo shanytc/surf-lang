@@ -1,0 +1,7 @@
+0 3 1 4 1 5 9 2 6 (9 values)
+5 is at 5, 7 is at -1
+removed 1: true, removed 7: false
+reversed: 6 2 9 5 1 4 3 0 
+sum 30, first out: Some(6), left: 7
+emptied: None 0
+GENERIC LINKED LISTS 2

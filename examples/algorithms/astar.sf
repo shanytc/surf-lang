@@ -1,0 +1,160 @@
+// A*: the shortest way through a map with walls. Like breadth-first search, but the squares
+// tried first are those whose steps so far plus the distance still to go (a guess that's
+// never too high) are fewest, kept in a heap.
+//
+//     surf examples/algorithms/astar.sf --run
+
+const WIDTH = 16;
+const HEIGHT = 8;
+const CELLS = 128;                              // WIDTH * HEIGHT
+const ROOM = 512;                               // squares waiting in the heap, at most
+
+let map = [
+    "S...#...........",
+    "....#..####.....",
+    "....#..#..#.....",
+    "....#..#..#..##.",
+    "..###..#.....#..",
+    ".......#######..",
+    ".#####.......#..",
+    ".............#.G",
+];
+
+enum Square { Open, Wall, Start, Goal }
+
+fn square(x: int, y: int) -> Square {
+    return match map[y][x] {
+        '#' => Wall,
+        'S' => Start,
+        'G' => Goal,
+        _ => Open,
+    };
+}
+
+// The squares to try, the one with the lowest score first: a binary heap of (score, cell).
+struct Heap { scores: [int; ROOM], cells: [int; ROOM], count: int }
+
+impl Heap {
+    fn push(&mut self, score: int, cell: int) {
+        let at = self.count;
+        self.count += 1;
+        // up, while its parent's score is higher
+        while at > 0 && self.scores[(at - 1) div 2] > score {
+            self.scores[at] = self.scores[(at - 1) div 2];
+            self.cells[at] = self.cells[(at - 1) div 2];
+            at = (at - 1) div 2;
+        }
+        self.scores[at] = score;
+        self.cells[at] = cell;
+    }
+
+    fn pop(&mut self) -> int? {
+        if self.count == 0 {
+            return null;
+        }
+        let top = self.cells[0];
+        self.count -= 1;
+        let score = self.scores[self.count];
+        let cell = self.cells[self.count];
+        // the last one goes down from the top, while a child's score is lower
+        let at = 0;
+        loop {
+            let child = at * 2 + 1;
+            if child >= self.count {
+                break;
+            }
+            if child + 1 < self.count && self.scores[child + 1] < self.scores[child] {
+                child += 1;
+            }
+            if self.scores[child] >= score {
+                break;
+            }
+            self.scores[at] = self.scores[child];
+            self.cells[at] = self.cells[child];
+            at = child;
+        }
+        self.scores[at] = score;
+        self.cells[at] = cell;
+        return top;
+    }
+}
+
+// How far `cell` is from the goal if nothing were in the way (steps go up, down, left, right).
+fn guess(cell: int, goal: int) -> int {
+    return abs(cell % WIDTH - goal % WIDTH) + abs(cell div WIDTH - goal div WIDTH);
+}
+
+// The shortest way from `start` to `goal`: its steps, with `from[cell]` the square before each
+// one on the way; nothing if there's no way. `tried` counts the squares looked at.
+fn find_way(start: int, goal: int, from: *int, tried: *int, guesses: bool) -> int? {
+    int steps[CELLS];
+    for i in 0..CELLS {
+        steps[i] = -1;
+        from[i] = -1;
+    }
+    let open = Heap { scores: [0; ROOM], cells: [0; ROOM], count: 0 };
+    steps[start] = 0;
+    open.push(0, start);
+    let moves = [1, -1, WIDTH, -WIDTH];
+    while let Some(at) = open.pop() {
+        *tried += 1;
+        if at == goal {
+            return steps[at];
+        }
+        for m in 0..4 {
+            let to = at + moves[m];
+            let x = at % WIDTH + (m == 0 ? 1 : m == 1 ? -1 : 0);
+            if to < 0 || to >= CELLS || x < 0 || x >= WIDTH || square(to % WIDTH, to div WIDTH) == Wall {
+                continue;
+            }
+            if steps[to] == -1 || steps[at] + 1 < steps[to] {
+                steps[to] = steps[at] + 1;
+                from[to] = at;
+                // (without the guess this is Dijkstra's search: every way is tried evenly)
+                open.push(steps[to] + (guesses ? guess(to, goal) : 0), to);
+            }
+        }
+    }
+    return null;
+}
+
+fn main() {
+    let start = 0;
+    let goal = 0;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            match square(x, y) {
+                Start => start = y * WIDTH + x,
+                Goal => goal = y * WIDTH + x,
+                _ => {}
+            }
+        }
+    }
+    int from[CELLS];
+    let tried = 0;
+    let steps = find_way(start, goal, &from, &tried, true);
+    let Some(length) = steps else {
+        print("no way");
+        return;
+    };
+    // the way, marked on the map
+    bool on_way[CELLS];
+    for i in 0..CELLS {
+        on_way[i] = false;
+    }
+    let at = from[goal];
+    while at != start {
+        on_way[at] = true;
+        at = from[at];
+    }
+    for y in 0..HEIGHT {
+        let line = "";
+        for x in 0..WIDTH {
+            line = line + (on_way[y * WIDTH + x] ? '*' : map[y][x]);
+        }
+        print(line);
+    }
+    let evenly = 0;
+    let same = find_way(start, goal, &from, &evenly, false);
+    print(length, " steps; ", tried, " squares tried with the guess, ", evenly, " without (", same ?? -1, " steps)");
+}

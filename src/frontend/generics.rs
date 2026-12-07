@@ -342,7 +342,13 @@ impl Generics {
                         // `T`, `*T`, `T*`: as many `*` fewer than the value's type has
                         let stars = written.iter().filter(|(t, _)| *t == Token::Star).count();
                         let pointers = given.chars().take_while(|c| *c == '*').count();
-                        (pointers >= stars && !given.starts_with('[') && given != "_").then(|| given[stars..].to_string())
+                        // (a pointer to an array is one to its values: `&numbers` for a `*T`)
+                        let pointed = given.get(stars..).unwrap_or_default();
+                        let pointed = match pointed.strip_prefix('[').and_then(|rest| rest.rsplit_once(';')) {
+                            Some((element, _)) if stars > 0 => element,
+                            _ => pointed,
+                        };
+                        (pointers >= stars && !pointed.starts_with('[') && !pointed.is_empty() && given != "_").then(|| pointed.to_string())
                     }
                 };
             }

@@ -1,0 +1,191 @@
+// A B-tree: a search tree whose nodes hold several keys each, in order, with a child between
+// every two. Every leaf is at the same depth. Databases and file systems keep their indexes
+// this way: a node is a block on disk, and a wide node means few blocks read per search.
+//
+//     surf examples/algorithms/btree.sf --run
+
+const T = 3;                                    // a node has T-1 to 2T-1 keys (the root may have fewer)
+const KEYS = 5;                                 // 2T - 1
+const CHILDREN = 6;                             // 2T
+
+struct Node {
+    keys: [int; KEYS],
+    children: [*Node; CHILDREN],
+    count: int,
+    leaf: bool,
+}
+
+struct BTree { root: *Node, size: int, nodes: int }
+
+impl BTree {
+    fn node(&mut self, leaf: bool) -> *Node {
+        self.nodes += 1;
+        return new Node { keys: [0; KEYS], children: [null; CHILDREN], count: 0, leaf: leaf };
+    }
+
+    // Whether `key` is in the tree; `looked` counts the nodes read.
+    fn contains(&self, key: int, looked: *int) -> bool {
+        let node = self.root;
+        while node != null {
+            *looked += 1;
+            let i = 0;
+            while i < node.count && key > node.keys[i] {
+                i += 1;
+            }
+            if i < node.count && key == node.keys[i] {
+                return true;
+            }
+            node = node.leaf ? null : node.children[i];
+        }
+        return false;
+    }
+
+    // Child `i` of `parent` is full: its middle key goes up into `parent`, and the keys after
+    // it into a new node beside it.
+    fn split(&mut self, parent: *Node, i: int) {
+        let full = parent.children[i];
+        let right = self.node(full.leaf);
+        right.count = T - 1;
+        for k in 0..T - 1 {
+            right.keys[k] = full.keys[k + T];
+        }
+        if !full.leaf {
+            for k in 0..T {
+                right.children[k] = full.children[k + T];
+            }
+        }
+        full.count = T - 1;
+        for k in (i + 1..=parent.count).rev() {
+            parent.children[k + 1] = parent.children[k];
+        }
+        parent.children[i + 1] = right;
+        for k in (i..parent.count).rev() {
+            parent.keys[k + 1] = parent.keys[k];
+        }
+        parent.keys[i] = full.keys[T - 1];
+        parent.count += 1;
+    }
+
+    fn insert(&mut self, key: int) {
+        if self.root == null {
+            self.root = self.node(true);
+        }
+        // a full root: the tree grows a level, at the top
+        if self.root.count == KEYS {
+            let top = self.node(false);
+            top.children[0] = self.root;
+            self.root = top;
+            self.split(top, 0);
+        }
+        // down to a leaf, splitting each full node on the way, so there's always room
+        let node = self.root;
+        loop {
+            let i = 0;
+            while i < node.count && key > node.keys[i] {
+                i += 1;
+            }
+            if i < node.count && key == node.keys[i] {
+                return;                         // there already
+            }
+            if node.leaf {
+                for k in (i..node.count).rev() {
+                    node.keys[k + 1] = node.keys[k];
+                }
+                node.keys[i] = key;
+                node.count += 1;
+                self.size += 1;
+                return;
+            }
+            if node.children[i].count == KEYS {
+                self.split(node, i);
+                if key == node.keys[i] {
+                    return;
+                }
+                if key > node.keys[i] {
+                    i += 1;
+                }
+            }
+            node = node.children[i];
+        }
+    }
+
+    // Every key in order, given to `visit`.
+    fn each(&self, node: *Node, visit: fn(int)) {
+        if node == null {
+            return;
+        }
+        for i in 0..node.count {
+            if !node.leaf {
+                self.each(node.children[i], visit);
+            }
+            visit(node.keys[i]);
+        }
+        if !node.leaf {
+            self.each(node.children[node.count], visit);
+        }
+    }
+
+    // How deep the leaves under `node` are, or -1 if they aren't all at one depth or a node has
+    // too few or too many keys.
+    fn depth(&self, node: *Node, root: bool) -> int {
+        if node.count > KEYS || (!root && node.count < T - 1) {
+            return -1;
+        }
+        if node.leaf {
+            return 1;
+        }
+        let first = self.depth(node.children[0], false);
+        for i in 1..=node.count {
+            if self.depth(node.children[i], false) != first {
+                return -1;
+            }
+        }
+        return first == -1 ? -1 : first + 1;
+    }
+
+    fn free(&mut self, node: *Node) {
+        if node == null {
+            return;
+        }
+        if !node.leaf {
+            for i in 0..=node.count {
+                self.free(node.children[i]);
+            }
+        }
+        delete node;
+    }
+}
+
+fn main() {
+    let tree = BTree { root: null, size: 0, nodes: 0 };
+    // 2000 keys in a scattered order (each number below 2003 once: 2003 is a prime)
+    let key = 1;
+    for i in 0..2000 {
+        key = key * 5 % 2003;
+        tree.insert(key);
+    }
+    tree.insert(key);                           // one of them again: nothing changes
+    print(tree.size, " keys in ", tree.nodes, " nodes, ", tree.depth(tree.root, true), " levels (-1 would mean the rules don't hold)");
+
+    let looked = 0;
+    let found = tree.contains(1234, &looked);
+    let read = looked;
+    looked = 0;
+    let missing = tree.contains(2500, &looked);
+    print("1234: ", found, " after ", read, " nodes; 2500: ", missing, " after ", looked);
+
+    let count = 0;
+    let last = 0;
+    let sorted = true;
+    let first_ten = "";
+    tree.each(tree.root, |k| {
+        sorted = sorted && k > last;
+        last = k;
+        count += 1;
+        if count <= 10 {
+            first_ten = first_ten + str(k) + " ";
+        }
+    });
+    print("in order: ", sorted, "; ", count, " keys, from ", first_ten, "... to ", last);
+    tree.free(tree.root);
+}

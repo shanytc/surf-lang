@@ -1,0 +1,197 @@
+// A red-black tree: a search tree that stays balanced. Every node is red or black; the root is
+// black, a red node's children are black, and every way down from a node passes the same number
+// of black nodes. So no way down is more than twice as long as another, and finding one of a
+// million values looks at about twenty.
+//
+//     surf examples/algorithms/red_black.sf --run
+
+enum Color { Red, Black }
+
+struct Node<K, V> {
+    key: K,
+    value: V,
+    color: Color,
+    left: *Node<K, V>,
+    right: *Node<K, V>,
+    parent: *Node<K, V>,
+}
+
+struct Tree<K, V> { root: *Node<K, V>, count: int }
+
+impl<K, V> Tree<K, V> {
+    fn get(&self, key: K) -> V? {
+        let node = self.root;
+        while let Some(n) = node {
+            if key == n.key {
+                return n.value;
+            }
+            node = key < n.key ? n.left : n.right;
+        }
+        return null;
+    }
+
+    // `x`'s right child takes its place, and `x` becomes that child's left child.
+    fn rotate_left(&mut self, x: *Node<K, V>) {
+        let y = x.right;
+        x.right = y.left;
+        if y.left != null {
+            y.left.parent = x;
+        }
+        y.parent = x.parent;
+        if x.parent == null {
+            self.root = y;
+        } else if x == x.parent.left {
+            x.parent.left = y;
+        } else {
+            x.parent.right = y;
+        }
+        y.left = x;
+        x.parent = y;
+    }
+
+    fn rotate_right(&mut self, x: *Node<K, V>) {
+        let y = x.left;
+        x.left = y.right;
+        if y.right != null {
+            y.right.parent = x;
+        }
+        y.parent = x.parent;
+        if x.parent == null {
+            self.root = y;
+        } else if x == x.parent.right {
+            x.parent.right = y;
+        } else {
+            x.parent.left = y;
+        }
+        y.right = x;
+        x.parent = y;
+    }
+
+    // Puts `value` under `key` (in place of what was there, if anything was).
+    fn insert(&mut self, key: K, value: V) {
+        let parent: *Node<K, V> = null;
+        let at = self.root;
+        while at != null {
+            parent = at;
+            if key == at.key {
+                at.value = value;
+                return;
+            }
+            at = key < at.key ? at.left : at.right;
+        }
+        let node: *Node<K, V> = new Node<K, V> { key: key, value: value, color: Red, left: null, right: null, parent: parent };
+        self.count += 1;
+        if parent == null {
+            self.root = node;
+        } else if key < parent.key {
+            parent.left = node;
+        } else {
+            parent.right = node;
+        }
+        // a red node under a red one: recolored going up, or put right with one or two turns
+        while node.parent != null && node.parent.color == Red {
+            let up = node.parent;
+            let top = up.parent;
+            let uncle = up == top.left ? top.right : top.left;
+            if uncle != null && uncle.color == Red {
+                up.color = Black;
+                uncle.color = Black;
+                top.color = Red;
+                node = top;
+            } else if up == top.left {
+                if node == up.right {
+                    node = up;
+                    self.rotate_left(node);
+                }
+                node.parent.color = Black;
+                top.color = Red;
+                self.rotate_right(top);
+            } else {
+                if node == up.left {
+                    node = up;
+                    self.rotate_right(node);
+                }
+                node.parent.color = Black;
+                top.color = Red;
+                self.rotate_left(top);
+            }
+        }
+        self.root.color = Black;
+    }
+
+    // Every key and value in order, given to `visit`.
+    fn each(&self, node: *Node<K, V>, visit: fn(K, V)) {
+        if node == null {
+            return;
+        }
+        self.each(node.left, visit);
+        visit(node.key, node.value);
+        self.each(node.right, visit);
+    }
+
+    fn height(&self, node: *Node<K, V>) -> int {
+        if node == null {
+            return 0;
+        }
+        return 1 + max(self.height(node.left), self.height(node.right));
+    }
+
+    // The black nodes on every way down from `node`, or -1 if the rules don't hold under it.
+    fn black_height(&self, node: *Node<K, V>) -> int {
+        if node == null {
+            return 1;
+        }
+        let red_child = (node.left != null && node.left.color == Red) || (node.right != null && node.right.color == Red);
+        if node.color == Red && red_child {
+            return -1;
+        }
+        let left = self.black_height(node.left);
+        let right = self.black_height(node.right);
+        if left == -1 || left != right {
+            return -1;
+        }
+        return left + (node.color == Black ? 1 : 0);
+    }
+
+    fn free(&mut self, node: *Node<K, V>) {
+        if node == null {
+            return;
+        }
+        self.free(node.left);
+        self.free(node.right);
+        delete node;
+    }
+}
+
+fn main() {
+    // numbers put in in order, the worst case for a plain search tree (a chain 1000 deep)
+    let squares = Tree<int, int> { root: null, count: 0 };
+    for i in 1..=1000 {
+        squares.insert(i, i * i);
+    }
+    let rules = squares.black_height(squares.root) != -1 && squares.root.color == Black;
+    print(squares.count, " keys, height ", squares.height(squares.root), ", black height ", squares.black_height(squares.root), ", rules hold: ", rules);
+    print("31 > ", squares.get(31), ", 1000 > ", squares.get(1000), ", 1001 > ", squares.get(1001));
+    let sum = 0;
+    let last = 0;
+    let sorted = true;
+    squares.each(squares.root, |key, value| {
+        sum += key;
+        sorted = sorted && key > last;
+        last = key;
+    });
+    print("in order: ", sorted, ", keys add up to ", sum);
+
+    // words counted
+    let counts = Tree<string, int> { root: null, count: 0 };
+    let text = ["the", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog", "the", "fox"];
+    for word in text {
+        counts.insert(word, (counts.get(word) ?? 0) + 1);
+    }
+    let line = "";
+    counts.each(counts.root, |word, n| { line = line + f"{word}:{n} "; });
+    print(line);
+    print(counts.count, " words, rules hold: ", counts.black_height(counts.root) != -1);
+    squares.free(squares.root);
+    counts.free(counts.root);
+}

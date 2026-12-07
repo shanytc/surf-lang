@@ -1,0 +1,15 @@
+2500 among 1000 sorted numbers:
+linear         at 831     looked at 832
+binary         at 831     looked at 10
+jump           at 831     looked at 52
+interpolation  at 831     looked at 1
+2501, which isn't one of them:
+linear         not there  looked at 1000
+binary         not there  looked at 10
+jump           not there  looked at 57
+interpolation  not there  looked at 1
+words and floats:
+binary         at 4       looked at 3
+binary         not there  looked at 3
+binary         at 3       looked at 3
+kiwi goes at 3, 1.7 at 3, 2500 at 831

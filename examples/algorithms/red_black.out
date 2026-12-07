@@ -1,0 +1,5 @@
+1000 keys, height 17, black height 10, rules hold: true
+31 > Some(961), 1000 > Some(1000000), 1001 > None
+in order: true, keys add up to 500500
+brown:1 dog:1 fox:2 jumps:1 lazy:1 over:1 quick:1 the:3 
+8 words, rules hold: true

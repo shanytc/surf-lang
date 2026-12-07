@@ -55,6 +55,7 @@ What works today:
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
 - [Snake](#snake-a-game-in-surf), a game in Surf you can play
 - [Sorts](#sorts-twelve-ways-to-sort): twelve ways to sort, each in a file and a style of its own, that you can watch at work
+- [Algorithms](#algorithms-searching-lists-graphs-and-trees): searching, a linked list, graphs (BFS, DFS, Dijkstra), A*, a red-black tree and a B-tree, written with generics, lambdas and optionals
 - [Programs written twice](#programs-written-twice-surf-and-gcc-compared), in C and in Surf the way the C is written, to compare what gcc and Surf make of them: a falling-blocks game, Mines, text tools and number work
 - [Optimizing](#optimizing), on by default, as C compilers do with `-O`: constants worked out while compiling, code that never runs left out, the most used variables in registers; and `-O3` makes 64-bit code the way optimizing C compilers do, smaller than gcc's `-O2` on the same program
 - [Type aliases and new types](#type-aliases-and-new-types): `typedef`, `type X = T`, `using`, and Go's `type Celsius float`, a type of its own with methods
@@ -2267,6 +2268,27 @@ exactly the same in both, on every target, assembler and linker, optimized or no
 [`plain.sf`](examples/snake/plain.sf) is the game once more, written as `snake.c` is (one file of
 structs, functions and pointers), so that what Surf and a C compiler make of the same program can
 be compared; its demo is checked against `snake.c`'s too.
+
+## Algorithms: searching, lists, graphs and trees
+[`examples/algorithms`](examples/algorithms) has the classics, each a program of its own that
+prints what it found and checks itself (a tree says whether its rules hold). They use what the
+language has for the job: generics for containers of any type, lambdas to visit each value,
+optionals for "not found", enums and `match`, strings.
+```console
+> surf examples/algorithms/graphs.sf -r
+```
+
+| Program | What it does | What it uses |
+|---|---|---|
+| [Searching](examples/algorithms/search.sf) | linear, binary, jump and interpolation search among 1,000 sorted numbers, with how many values each looks at; binary search and "where would it go" on words and floats | generic functions (`binary<T>`), `int?` for "not there", `match` |
+| [Linked list](examples/algorithms/linked_list.sf) | a list of any type: add at either end, find, remove, reverse, visit each value | `struct Node<T>`, `impl<T> List<T>`, `new` and `delete`, `while let`, lambdas that change the variables around them |
+| [Graphs](examples/algorithms/graphs.sf) | breadth-first and depth-first search, how many parts a map is in, the shortest way by distance (Dijkstra), an order that respects "this before that" (topological sort), and finding a circle | methods, lambdas as visitors, recursion, arrays of structs |
+| [A*](examples/algorithms/astar.sf) | the shortest way through a map with walls, drawn on the map, and how many squares it tried with and without its guess | an enum for squares, `match` on characters, a binary heap, `let ... else` |
+| [Red-black tree](examples/algorithms/red_black.sf) | a balanced search tree from any key to any value: 1,000 keys put in in order stay 17 deep; a count of words | `Tree<K, V>` with two types, rotations through pointers, `V?` |
+| [B-tree](examples/algorithms/btree.sf) | a search tree with several keys in a node, as databases keep their indexes: 2,000 keys, six nodes read to find one | arrays inside structs, `new`, ranges counted backwards |
+
+Each one's output is in a `.out` file beside it, and the tests run them all on every target,
+backend and level against it.
 
 ## Sorts: twelve ways to sort
 [`examples/sorts`](examples/sorts) sorts the same numbers twelve ways. Each sort is in a file of

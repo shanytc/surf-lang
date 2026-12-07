@@ -1,0 +1,8 @@
+breadth first from Ash: Ash:0 Fir:1 Cedar:1 Birch:1 Elm:2 Dale:2 
+depth first from Ash:   Ash Fir Elm Dale Cedar Birch 
+parts: 2, Gorse reached from Ash: false
+Ash to Elm: 20 km by Ash > Cedar > Fir > Elm
+Ash to Dale: 20 km by Ash > Cedar > Dale
+Ash to Holt: no way
+an order to dress in: socks shirt trousers belt shoes coat 
+with a coat under the shirt: impossible (was possible)

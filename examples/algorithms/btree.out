@@ -1,0 +1,3 @@
+2000 keys in 633 nodes, 6 levels (-1 would mean the rules don't hold)
+1234: true after 6 nodes; 2500: false after 6
+in order: true; 2000 keys, from 2 3 4 5 6 7 8 9 10 11 ... to 2002

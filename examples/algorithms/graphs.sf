@@ -1,0 +1,239 @@
+// Graphs: places joined by roads. Breadth-first and depth-first search, the parts a graph falls
+// into, an order that respects "this before that", and the shortest way by distance.
+//
+//     surf examples/algorithms/graphs.sf --run
+
+const MAX_NODES = 16;
+const MAX_EDGES = 64;
+const FAR = 1000000;
+
+struct Edge { to: int, length: int, next: int }         // `next`: the node's next edge, or -1
+
+struct Graph {
+    names: [string; MAX_NODES],
+    first: [int; MAX_NODES],                            // each node's first edge, or -1
+    edges: [Edge; MAX_EDGES],
+    nodes: int,
+    count: int,
+}
+
+impl Graph {
+    fn node(&mut self, name: string) -> int {
+        self.names[self.nodes] = name;
+        self.first[self.nodes] = -1;
+        self.nodes += 1;
+        return self.nodes - 1;
+    }
+
+    // A one-way road; `join` makes one each way.
+    fn arrow(&mut self, from: int, to: int, length: int) {
+        self.edges[self.count] = Edge { to: to, length: length, next: self.first[from] };
+        self.first[from] = self.count;
+        self.count += 1;
+    }
+
+    fn join(&mut self, a: int, b: int, length: int) {
+        self.arrow(a, b, length);
+        self.arrow(b, a, length);
+    }
+
+    // Breadth first: the nearest nodes first, by how many roads away. `visit` gets each node
+    // and how far it is.
+    fn bfs(&self, start: int, visit: fn(int, int)) {
+        int queue[MAX_NODES];
+        int steps[MAX_NODES];
+        for i in 0..MAX_NODES {
+            steps[i] = -1;
+        }
+        let head = 0;
+        let tail = 1;
+        queue[0] = start;
+        steps[start] = 0;
+        while head < tail {
+            let at = queue[head];
+            head += 1;
+            visit(at, steps[at]);
+            let e = self.first[at];
+            while e != -1 {
+                let to = self.edges[e].to;
+                if steps[to] == -1 {
+                    steps[to] = steps[at] + 1;
+                    queue[tail] = to;
+                    tail += 1;
+                }
+                e = self.edges[e].next;
+            }
+        }
+    }
+
+    // Depth first: as far as a road goes before trying the next one.
+    fn dfs(&self, at: int, seen: *bool, visit: fn(int)) {
+        seen[at] = true;
+        visit(at);
+        let e = self.first[at];
+        while e != -1 {
+            if !seen[self.edges[e].to] {
+                self.dfs(self.edges[e].to, seen, visit);
+            }
+            e = self.edges[e].next;
+        }
+    }
+
+    // How many parts the graph is in: nodes of different parts have no way between them.
+    fn parts(&self) -> int {
+        bool seen[MAX_NODES];
+        for i in 0..MAX_NODES {
+            seen[i] = false;
+        }
+        let parts = 0;
+        for i in 0..self.nodes {
+            if !seen[i] {
+                parts += 1;
+                self.dfs(i, &seen, |n| {});
+            }
+        }
+        return parts;
+    }
+
+    // Dijkstra: the shortest distance from `start` to every node; `from[n]` is the node before
+    // `n` on its shortest way.
+    fn shortest(&self, start: int, distance: *int, from: *int) {
+        bool done[MAX_NODES];
+        for i in 0..MAX_NODES {
+            distance[i] = FAR;
+            from[i] = -1;
+            done[i] = false;
+        }
+        distance[start] = 0;
+        for round in 0..self.nodes {
+            // the nearest node not yet done
+            let at = -1;
+            for i in 0..self.nodes {
+                if !done[i] && (at == -1 || distance[i] < distance[at]) {
+                    at = i;
+                }
+            }
+            if at == -1 || distance[at] == FAR {
+                break;
+            }
+            done[at] = true;
+            let e = self.first[at];
+            while e != -1 {
+                let edge = self.edges[e];
+                if distance[at] + edge.length < distance[edge.to] {
+                    distance[edge.to] = distance[at] + edge.length;
+                    from[edge.to] = at;
+                }
+                e = edge.next;
+            }
+        }
+    }
+
+    // The way to `to` that `from` describes, as text.
+    fn way(&self, from: *int, to: int) -> string {
+        if from[to] == -1 {
+            return self.names[to];
+        }
+        return self.way(from, from[to]) + " > " + self.names[to];
+    }
+}
+
+// An order of the nodes in which every arrow goes forward (Kahn's algorithm): a node is next
+// once all the nodes with an arrow to it are out. Nothing if the arrows go around in a circle.
+fn order(g: *Graph, out: *int) -> bool {
+    int waiting[MAX_NODES];                     // arrows into each node, not yet out
+    for i in 0..g.nodes {
+        waiting[i] = 0;
+    }
+    for e in 0..g.count {
+        waiting[g.edges[e].to] += 1;
+    }
+    let placed = 0;
+    let looked = 0;
+    for i in 0..g.nodes {
+        if waiting[i] == 0 {
+            out[placed] = i;
+            placed += 1;
+        }
+    }
+    while looked < placed {
+        let e = g.first[out[looked]];
+        looked += 1;
+        while e != -1 {
+            let to = g.edges[e].to;
+            waiting[to] -= 1;
+            if waiting[to] == 0 {
+                out[placed] = to;
+                placed += 1;
+            }
+            e = g.edges[e].next;
+        }
+    }
+    return placed == g.nodes;
+}
+
+fn main() {
+    // towns and the roads between them (km)
+    let map = Graph { names: [""; MAX_NODES], first: [0; MAX_NODES], edges: [Edge { to: 0, length: 0, next: 0 }; MAX_EDGES], nodes: 0, count: 0 };
+    let ash = map.node("Ash");
+    let birch = map.node("Birch");
+    let cedar = map.node("Cedar");
+    let dale = map.node("Dale");
+    let elm = map.node("Elm");
+    let fir = map.node("Fir");
+    let gorse = map.node("Gorse");
+    let holt = map.node("Holt");
+    map.join(ash, birch, 7);
+    map.join(ash, cedar, 9);
+    map.join(ash, fir, 14);
+    map.join(birch, cedar, 10);
+    map.join(birch, dale, 15);
+    map.join(cedar, dale, 11);
+    map.join(cedar, fir, 2);
+    map.join(dale, elm, 6);
+    map.join(elm, fir, 9);
+    map.join(gorse, holt, 3);                   // an island: no road to the others
+
+    let line = "";
+    map.bfs(ash, |n, steps| { line = line + map.names[n] + ":" + str(steps) + " "; });
+    print("breadth first from Ash: ", line);
+    bool seen[MAX_NODES];
+    for i in 0..MAX_NODES {
+        seen[i] = false;
+    }
+    line = "";
+    map.dfs(ash, &seen, |n| { line = line + map.names[n] + " "; });
+    print("depth first from Ash:   ", line);
+    print("parts: ", map.parts(), ", Gorse reached from Ash: ", seen[gorse]);
+
+    int distance[MAX_NODES];
+    int from[MAX_NODES];
+    map.shortest(ash, &distance, &from);
+    print("Ash to Elm: ", distance[elm], " km by ", map.way(&from, elm));
+    print("Ash to Dale: ", distance[dale], " km by ", map.way(&from, dale));
+    print("Ash to Holt: ", distance[holt] == FAR ? "no way" : "a way");
+
+    // getting dressed: an arrow from what goes on first
+    let clothes = Graph { names: [""; MAX_NODES], first: [0; MAX_NODES], edges: [Edge { to: 0, length: 0, next: 0 }; MAX_EDGES], nodes: 0, count: 0 };
+    let socks = clothes.node("socks");
+    let shirt = clothes.node("shirt");
+    let trousers = clothes.node("trousers");
+    let shoes = clothes.node("shoes");
+    let belt = clothes.node("belt");
+    let coat = clothes.node("coat");
+    clothes.arrow(socks, shoes, 1);
+    clothes.arrow(trousers, shoes, 1);
+    clothes.arrow(trousers, belt, 1);
+    clothes.arrow(shirt, belt, 1);
+    clothes.arrow(shirt, coat, 1);
+    clothes.arrow(belt, coat, 1);
+    int sequence[MAX_NODES];
+    let possible = order(&clothes, &sequence);
+    line = "";
+    for i in 0..clothes.nodes {
+        line = line + clothes.names[sequence[i]] + " ";
+    }
+    print("an order to dress in: ", line);
+    clothes.arrow(coat, shirt, 1);              // the coat before the shirt, too: a circle
+    print("with a coat under the shirt: ", order(&clothes, &sequence) ? "possible" : "impossible", " (was ", possible ? "possible" : "impossible", ")");
+}
