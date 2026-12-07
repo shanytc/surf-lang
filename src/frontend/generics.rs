@@ -1,0 +1,688 @@
+//! Generics: a function, struct or enum written once for any type.
+//!
+//! - Rust, TypeScript, Java, C#: `fn max<T>(a: T, b: T) -> T`, `struct Pair<T> { a: T, b: T }`,
+//!   `impl<T> Pair<T> { ... }`, `enum Either<A, B> { ... }`, Java's `<T> T max(T a, T b)`
+//! - C++: `template <typename T> T max(T a, T b) { ... }`, `template <class T, int N> struct ...`
+//! - Go: `type Pair[T any] struct { ... }`, used as `Pair[int]`
+//! - Python: `def first[T](a: T, b: T) -> T:`, `class Pair[T]:`
+//!
+//! Used with its types written (`Pair<int>`, `max<float>(1.5, 2.5)`), or left to be worked out
+//! from a call's values (`max(1, 2)`: see `infer`). A parameter can have a default
+//! (`struct Buffer<T = int>`) and can be a number (`struct Grid<T, const N: int>`).
+//!
+//! Each use with types of its own is a copy, as in Rust and C++: `max<int>` and `max<float>`
+//! are two functions, and `Pair<int>` is a struct of two ints. The copies are made here, of
+//! tokens, before the parser reads the program: a generic definition is cut out and kept as a
+//! template, each use becomes one name (`Pair<int>`: a name the parser reads as any other), and
+//! for each such name the template is written out once more with its parameters replaced by
+//! the types, until no new name appears. What a copy does with its types is checked as any code
+//! is, in the copy.
+
+use std::collections::HashMap;
+
+use super::token::Token;
+use crate::diagnostics::{Diagnostic, Span};
+
+type Tok = (Token, Span);
+
+/// One parameter of a generic: its name, and the type (or number) it is when none is given.
+#[derive(Debug, Clone)]
+struct Param {
+    name: String,
+    default: Option<Vec<Token>>,
+}
+
+/// A generic definition, cut out of the program.
+#[derive(Debug, Clone)]
+struct Template {
+    params: Vec<Param>,
+    /// its tokens, without its list of parameters
+    item: Vec<Tok>,
+    /// where its name is among them
+    name_at: usize,
+    /// whether it's a function (a use of it is followed by `(`)
+    function: bool,
+    /// the `impl` blocks written for it: each one's own names for the parameters, and its tokens
+    impls: Vec<(Vec<String>, Vec<Tok>)>,
+}
+
+fn word(tok: Option<&Tok>) -> Option<&str> {
+    match tok {
+        Some((Token::Identifier(w), _)) => Some(w.as_str()),
+        _ => None,
+    }
+}
+
+/// A token as it's written, for the name of a copy (`Pair<int>`, `Grid<int,3>`).
+fn text(token: &Token) -> String {
+    match token {
+        Token::Identifier(w) | Token::NumberLiteral(w) => w.clone(),
+        other => other.symbol().to_string(),
+    }
+}
+
+/// Where the list opened at `tokens[open]` (a `<` or a `[`) closes; a `>>` closes two.
+/// `None` if what's inside isn't a list of types and numbers.
+fn close_of(tokens: &[Tok], open: usize) -> Option<usize> {
+    let square = tokens[open].0 == Token::LBracket;
+    let mut depth = 0i32;
+    let mut i = open;
+    while i < tokens.len() {
+        match &tokens[i].0 {
+            Token::Less if !square => depth += 1,
+            Token::LBracket => depth += 1,
+            Token::Greater if !square => depth -= 1,
+            Token::Shr if !square => depth -= 2,
+            Token::RBracket => depth -= 1,
+            Token::Identifier(_) | Token::NumberLiteral(_) | Token::Comma | Token::Star | Token::Ampersand | Token::Colon | Token::Assign | Token::SemiColon | Token::ColonColon | Token::Question => {}
+            Token::Less | Token::Greater | Token::Shr => {}
+            _ if i == open => {}
+            _ => return None,
+        }
+        if depth <= 0 && i > open {
+            return (depth == 0).then_some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The parts of a list between `tokens[open]` and `tokens[close]`, split at its commas.
+fn parts(tokens: &[Tok], open: usize, close: usize) -> Vec<Vec<Tok>> {
+    let mut out = vec![Vec::new()];
+    let mut depth = 0i32;
+    for tok in &tokens[open + 1..close] {
+        match tok.0 {
+            Token::Less | Token::LBracket | Token::LParen => depth += 1,
+            Token::Greater | Token::RBracket | Token::RParen => depth -= 1,
+            Token::Shr => depth -= 2,
+            Token::Comma if depth == 0 => {
+                out.push(Vec::new());
+                continue;
+            }
+            _ => {}
+        }
+        out.last_mut().unwrap().push(tok.clone());
+    }
+    // (a `>>` that closes the list closes the one inside it too: that one's `>` is put back)
+    if tokens[close].0 == Token::Shr
+        && let Some(last) = out.last_mut()
+    {
+        last.push((Token::Greater, tokens[close].1));
+    }
+    if out.last().is_some_and(Vec::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+/// The parameters written in a list: `T`, `T: Shape`, `T extends Shape`, `T any` (Go),
+/// `typename T`, `class T = int`, `const N: int`, `int N` (C++).
+fn params(list: Vec<Vec<Tok>>) -> Vec<Param> {
+    list.into_iter()
+        .filter_map(|part| {
+            let (own, default) = match part.iter().position(|(t, _)| *t == Token::Assign) {
+                Some(at) => (&part[..at], Some(part[at + 1..].iter().map(|(t, _)| t.clone()).collect())),
+                None => (&part[..], None),
+            };
+            let words: Vec<&str> = own.iter().take_while(|(t, _)| *t != Token::Colon).filter_map(|t| word(Some(t))).collect();
+            let name = match &words[..] {
+                ["typename" | "class" | "const", name, ..] => name,
+                // (`int N`: a number; `T any`, `T extends Shape`: a type)
+                [kind, name] if super::parser::type_named(kind).is_some() => name,
+                [name, ..] => name,
+                [] => return None,
+            };
+            Some(Param { name: name.to_string(), default })
+        })
+        .collect()
+}
+
+/// (`head` is where the whole definition starts: its first word.)
+/// Where the item that starts at `tokens[start]` ends (the index after its last token): after
+/// the `}` that closes its first `{`, or at a `;` before any `{` (`struct Wrapper<T>(T);`); for
+/// Python's `def name(...):`, before the first line that isn't indented more than the `def`.
+fn item_end(tokens: &[Tok], start: usize, input: &[char], head: usize) -> (usize, Option<usize>) {
+    let column = |pos: usize| {
+        let line = input[..pos.min(input.len())].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
+        pos - line
+    };
+    let line = |pos: usize| input[..pos.min(input.len())].iter().filter(|&&c| c == '\n').count();
+    let mut round = 0i32;
+    let mut i = start;
+    while i < tokens.len() {
+        match tokens[i].0 {
+            Token::LParen | Token::LBracket => round += 1,
+            Token::RParen | Token::RBracket => round -= 1,
+            Token::SemiColon if round == 0 => return (i + 1, None),
+            Token::LBrace if round == 0 => {
+                let mut depth = 0i32;
+                while i < tokens.len() {
+                    match tokens[i].0 {
+                        Token::LBrace => depth += 1,
+                        Token::RBrace => {
+                            depth -= 1;
+                            if depth == 0 {
+                                let after = i + 1;
+                                return (if tokens.get(after).is_some_and(|(t, _)| *t == Token::SemiColon) { after + 1 } else { after }, None);
+                            }
+                        }
+                        Token::EOF => return (i, None),
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                return (i, None);
+            }
+            // Python: the `:` that ends the line
+            Token::Colon if round == 0 && tokens.get(i + 1).is_some_and(|(_, next)| line(next.start) > line(tokens[i].1.start)) => {
+                let indent = column(tokens[head].1.start);
+                let mut j = i + 1;
+                while j < tokens.len() && tokens[j].0 != Token::EOF && column(tokens[j].1.start) > indent {
+                    j += 1;
+                }
+                return (j, Some(i));
+            }
+            Token::EOF => return (i, None),
+            _ => {}
+        }
+        i += 1;
+    }
+    (i, None)
+}
+
+/// The tokens `tokens[from..end]` of a definition; one whose body is the lines indented under a
+/// `:` (Python; the `:` is `tokens[colon]`) gets braces around its body, so that where it ends
+/// doesn't depend on what's written after it (a copy is written elsewhere).
+fn braced(tokens: &[Tok], from: usize, end: usize, colon: Option<usize>) -> Vec<Tok> {
+    let mut item: Vec<Tok> = tokens[from..end].to_vec();
+    if let Some(colon) = colon.filter(|c| (from..end).contains(c)) {
+        item[colon - from].0 = Token::LBrace;
+        let last = item.last().map_or(Span::at(0), |(_, span)| *span);
+        item.push((Token::RBrace, last));
+    }
+    item
+}
+
+/// A Go struct's fields (`name Type`, one on each line, between the braces of `item`) written
+/// `name: Type,`.
+fn go_fields(item: &mut Vec<Tok>, input: &[char]) {
+    let line = |pos: usize| input[..pos.min(input.len())].iter().filter(|&&c| c == '\n').count();
+    let Some(open) = item.iter().position(|(t, _)| *t == Token::LBrace) else { return };
+    let mut out: Vec<Tok> = item[..=open].to_vec();
+    let mut k = open + 1;
+    while k < item.len() && item[k].0 != Token::RBrace {
+        let at = line(item[k].1.start);
+        out.push(item[k].clone());
+        out.push((Token::Colon, item[k].1));
+        k += 1;
+        while k < item.len() && item[k].0 != Token::RBrace && line(item[k].1.start) == at {
+            if item[k].0 != Token::Comma && item[k].0 != Token::SemiColon {
+                out.push(item[k].clone());
+            }
+            k += 1;
+        }
+        out.push((Token::Comma, item[k - 1].1));
+    }
+    out.extend(item[k..].iter().cloned());
+    *item = out;
+}
+
+/// What's kept of a program's generics once the copies its tokens ask for are written: the
+/// templates, for the copies that calls without types turn out to need (see `resolve`).
+#[derive(Debug, Clone, Default)]
+pub struct Generics {
+    templates: HashMap<String, Template>,
+    /// the copies made, by name (`max<int>`), and how many of them are written out
+    made: Vec<String>,
+    done: usize,
+    /// where each copy is among the tokens: its name, and its first token and the one after its last
+    copies: Vec<(String, usize, usize)>,
+    /// the tokens before the first copy: the program as written
+    base: usize,
+    /// what's wrong with how the generics are used (too many types)
+    pub errors: Vec<Diagnostic>,
+}
+
+impl Generics {
+    /// What to add to an error at `at` in the text, if that's inside a generic: which copies of
+    /// it there are, since the error is in one of them.
+    pub fn note_for(&self, at: usize) -> Option<String> {
+        let (name, _) = self.templates.iter().find(|(_, t)| {
+            let inside = |item: &[Tok]| matches!((item.first(), item.last()), (Some((_, first)), Some((_, last))) if first.start <= at && at < last.end.max(last.start + 1));
+            inside(&t.item) || t.impls.iter().any(|(_, item)| inside(item))
+        })?;
+        let copies: Vec<&String> = self.made.iter().filter(|copy| types_of(copy).0 == name).collect();
+        match &copies[..] {
+            [] => None,
+            [one] => Some(format!("this is in `{one}`: `{name}` written out for the types it's used with")),
+            many => Some(format!("`{name}` is written out for each use; this is in one of {}", many.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    /// Whether `name` is a generic function.
+    pub fn is_function(&self, name: &str) -> bool {
+        self.templates.get(name).is_some_and(|t| t.function)
+    }
+
+    /// Whether a generic function is called somewhere in `tokens` without its types.
+    pub fn open_calls(&self, tokens: &[Tok]) -> bool {
+        tokens.windows(3).any(|w| word(Some(&w[1])).is_some_and(|name| self.is_function(name)) && w[2].0 == Token::LParen && !matches!(word(Some(&w[0])), Some("fn")) && w[0].0 != Token::Dot)
+    }
+
+    /// `tokens` with each generic function declared once under its own name, taking as many
+    /// values of any type and giving something not known: a program that can be read to find
+    /// the types of the values each call without types is made with. (What such a call gives
+    /// isn't known in that reading: a call that needs it waits for the next one, when the call
+    /// it depends on has its copy.)
+    pub fn probe(&self, tokens: &[Tok]) -> Vec<Tok> {
+        let mut out = tokens.to_vec();
+        let eof = out.pop();
+        for (name, template) in &self.templates {
+            let Some(span) = template.item.first().map(|(_, span)| *span) else { continue };
+            if !template.function {
+                continue;
+            }
+            let takes = self.parameters(template).map_or(0, |p| p.len());
+            let mut stub = vec![Token::Identifier("fn".to_string()), Token::Identifier(name.clone()), Token::LParen];
+            for k in 0..takes {
+                if k > 0 {
+                    stub.push(Token::Comma);
+                }
+                stub.push(Token::Identifier(format!("a{k}")));
+            }
+            stub.extend([Token::RParen, Token::Arrow, Token::Identifier("_".to_string()), Token::LBrace, Token::RBrace]);
+            out.extend(stub.into_iter().map(|t| (t, span)));
+        }
+        out.extend(eof);
+        out
+    }
+
+    /// The parameters of generic function `template`, as written: the parts of its `(...)`.
+    fn parameters(&self, template: &Template) -> Option<Vec<Vec<Tok>>> {
+        let open = template.item.iter().position(|(t, _)| *t == Token::LParen)?;
+        let mut depth = 0i32;
+        let close = (open..template.item.len()).find(|&k| {
+            match template.item[k].0 {
+                Token::LParen => depth += 1,
+                Token::RParen => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        Some(parts(&template.item, open, close))
+    }
+
+    /// The types generic function `name` is used with in a call whose values have the types
+    /// named in `args` (`None` where that isn't known): each parameter's type is matched with
+    /// its value's (`a: T` with `int`, `p: *T` with `*float`, `pair: Pair<T>` with `Pair<int>`).
+    /// `None` if a type parameter is left without a type.
+    pub fn types_for(&self, name: &str, args: &[Option<String>]) -> Option<Vec<String>> {
+        let template = self.templates.get(name)?;
+        let mut found: Vec<Option<String>> = vec![None; template.params.len()];
+        for (written, given) in self.parameters(template)?.iter().zip(args) {
+            let Some(given) = given else { continue };
+            for (n, param) in template.params.iter().enumerate() {
+                if found[n].is_some() || !written.iter().any(|t| word(Some(t)) == Some(&param.name)) {
+                    continue;
+                }
+                // `Pair<T>`: the type's place in the list, and the value's type's at that place
+                let listed = |t: &Token| matches!(t, Token::Less | Token::LBracket);
+                let inside = written.iter().position(|(t, _)| listed(t)).and_then(|less| {
+                    let close = close_of(written, less)?;
+                    let place = parts(written, less, close).iter().position(|part| part.len() == 1 && word(part.first()) == Some(&param.name))?;
+                    let generic = word(written.get(less.checked_sub(1)?))?;
+                    let (base, types) = types_of(given);
+                    (base == generic).then(|| types.get(place).cloned()).flatten()
+                });
+                found[n] = match inside {
+                    Some(ty) => Some(ty),
+                    None if written.iter().any(|(t, _)| listed(t)) => None,
+                    None => {
+                        // `T`, `*T`, `T*`: as many `*` fewer than the value's type has
+                        let stars = written.iter().filter(|(t, _)| *t == Token::Star).count();
+                        let pointers = given.chars().take_while(|c| *c == '*').count();
+                        (pointers >= stars && !given.starts_with('[') && given != "_").then(|| given[stars..].to_string())
+                    }
+                };
+            }
+        }
+        template
+            .params
+            .iter()
+            .zip(found)
+            .map(|(param, found)| found.or_else(|| param.default.as_ref().map(|d| d.iter().map(text).collect())))
+            .collect()
+    }
+
+    /// `tokens` with each call in `found` (the function it's in, where its name is written, and
+    /// the types worked out for it) made a call of the copy for those types, and the copies it
+    /// needs written out. Whether anything changed.
+    pub fn resolve(&mut self, tokens: &mut Vec<Tok>, found: &[(String, usize, Vec<String>)]) -> bool {
+        let mut changed = false;
+        for (from, start, types) in found {
+            // (a call in a copy is looked for in that copy: the copies of one template have
+            // their tokens at the same places in the text)
+            let (first, last) = self
+                .copies
+                .iter()
+                .find(|(name, ..)| from == name || from.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(['.', ':'])))
+                .map_or((0, self.base), |(_, first, last)| (*first, *last));
+            let Some(at) = (first..last.min(tokens.len())).find(|&k| tokens[k].1.start == *start && word(tokens.get(k)).is_some_and(|w| self.is_function(w))) else { continue };
+            let whole = format!("{}<{}>", word(tokens.get(at)).unwrap_or_default(), types.join(","));
+            if !self.made.contains(&whole) {
+                self.made.push(whole.clone());
+            }
+            tokens[at].0 = Token::Identifier(whole);
+            changed = true;
+        }
+        let eof = tokens.pop();
+        self.write_out(tokens);
+        tokens.extend(eof);
+        changed
+    }
+
+    /// The copies named so far and not yet written, written after `tokens` (and those they name
+    /// in turn).
+    fn write_out(&mut self, tokens: &mut Vec<Tok>) {
+        while self.done < self.made.len() {
+            let name = self.made[self.done].clone();
+            self.done += 1;
+            let copy = uses(instance(&name, &self.templates), &self.templates, &mut self.made, &mut self.errors);
+            let first = tokens.len();
+            tokens.extend(copy);
+            self.copies.push((name, first, tokens.len()));
+        }
+    }
+}
+
+/// The program's tokens with its generics written out, a copy for each use (see the module's
+/// description), and what's kept of the generics if it has any. `input` is the program's text.
+pub fn expand(tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) {
+    // (most programs have none: nothing to do)
+    let maybe = tokens.windows(3).any(|w| {
+        // (`<T> T max(...)`: a `<` where a definition starts)
+        (matches!(w[0].0, Token::SemiColon | Token::RBrace) && w[1].0 == Token::Less && word(Some(&w[2])).is_some())
+            || tokens.first().is_some_and(|(t, _)| *t == Token::Less)
+            || matches!(word(Some(&w[0])), Some("template" | "impl")) && w[1].0 == Token::Less
+            || (matches!(word(Some(&w[0])), Some("fn" | "struct" | "class" | "enum" | "trait" | "interface" | "type" | "union")) && word(Some(&w[1])).is_some() && matches!(w[2].0, Token::Less | Token::LBracket))
+    });
+    if !maybe {
+        return (tokens, None);
+    }
+    let mut templates: HashMap<String, Template> = HashMap::new();
+    let mut rest: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut pending_impls: Vec<(String, Vec<String>, Vec<Tok>)> = Vec::new();
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = &tokens[i].0;
+        match token {
+            Token::LBrace => depth += 1,
+            Token::RBrace => depth -= 1,
+            _ => {}
+        }
+        if depth != 0 || *token == Token::LBrace || *token == Token::RBrace {
+            rest.push(tokens[i].clone());
+            i += 1;
+            continue;
+        }
+        let first = word(tokens.get(i));
+        let next = tokens.get(i + 1).map(|(t, _)| t);
+        // `template <typename T> ...` (C++)
+        if first == Some("template") && next == Some(&Token::Less) {
+            if let Some(close) = close_of(&tokens, i + 1) {
+                let list = params(parts(&tokens, i + 1, close));
+                let (end, colon) = item_end(&tokens, close + 1, input, i);
+                let item: Vec<Tok> = braced(&tokens, close + 1, end, colon);
+                // a struct's name follows `struct` or `class`; a function's is before its `(`
+                let keyword = item.iter().position(|t| matches!(word(Some(t)), Some("struct" | "class" | "union")));
+                let paren = item.iter().position(|(t, _)| *t == Token::LParen);
+                let brace = item.iter().position(|(t, _)| *t == Token::LBrace);
+                let (name_at, function) = match (keyword, paren) {
+                    (Some(k), _) if brace.is_none_or(|b| k < b) && paren.is_none_or(|p| k < p) => (k + 1, false),
+                    (_, Some(p)) if p > 0 => (p - 1, true),
+                    _ => (0, false),
+                };
+                if let Some(name) = word(item.get(name_at)) {
+                    templates.insert(name.to_string(), Template { params: list, item: item.clone(), name_at, function, impls: Vec::new() });
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        // `<T> T max(T a, T b) { ... }` (Java), `static <T> ...`, `public <T> ...`
+        let starts = rest.last().is_none_or(|(t, _)| matches!(t, Token::SemiColon | Token::RBrace) || matches!(t, Token::Identifier(w) if matches!(w.as_str(), "static" | "public" | "private")));
+        if *token == Token::Less && starts {
+            if let Some(close) = close_of(&tokens, i) {
+                let list = params(parts(&tokens, i, close));
+                let (end, colon) = item_end(&tokens, close + 1, input, i);
+                let item: Vec<Tok> = braced(&tokens, close + 1, end, colon);
+                let paren = item.iter().position(|(t, _)| *t == Token::LParen);
+                if let Some(p) = paren.filter(|p| *p > 0)
+                    && let Some(name) = word(item.get(p - 1))
+                    && !list.is_empty()
+                {
+                    templates.insert(name.to_string(), Template { params: list, item: item.clone(), name_at: p - 1, function: true, impls: Vec::new() });
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        // `impl<T> Pair<T> { ... }`, `impl<T> Shape for Pair<T> { ... }`
+        if first == Some("impl") && next == Some(&Token::Less) {
+            if let Some(close) = close_of(&tokens, i + 1) {
+                let own: Vec<String> = params(parts(&tokens, i + 1, close)).into_iter().map(|p| p.name).collect();
+                let (end, colon) = item_end(&tokens, close + 1, input, i);
+                let mut item = vec![tokens[i].clone()];
+                item.extend(braced(&tokens, close + 1, end, colon));
+                // the generic it's for: the last name with a list before the `{`
+                let brace = item.iter().position(|(t, _)| *t == Token::LBrace).unwrap_or(item.len());
+                let target = (0..brace).rev().find(|&k| word(item.get(k)).is_some() && item.get(k + 1).is_some_and(|(t, _)| *t == Token::Less));
+                if let Some(k) = target {
+                    pending_impls.push((word(item.get(k)).unwrap_or_default().to_string(), own, item));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        // `fn max<T>(...)`, `struct Pair<T> { ... }`, `enum Either<A, B> { ... }`,
+        // `type Pair[T any] struct { ... }` (Go), `def first[T](...)`, `class Pair[T]:` (Python)
+        if matches!(first, Some("fn" | "struct" | "class" | "enum" | "trait" | "interface" | "type" | "union"))
+            && word(tokens.get(i + 1)).is_some()
+            && matches!(tokens.get(i + 2).map(|(t, _)| t), Some(Token::Less | Token::LBracket))
+            && let Some(close) = close_of(&tokens, i + 2)
+        {
+            let square = tokens[i + 2].0 == Token::LBracket;
+            let function = first == Some("fn");
+            // (`fn` and a `[` list: only before the `(` of its parameters; `type X[...]` only before `struct`)
+            let after = tokens.get(close + 1).map(|(t, _)| t);
+            let fits = match (first, square) {
+                (Some("fn"), _) => after == Some(&Token::LParen),
+                (Some("type"), _) => square && matches!(word(tokens.get(close + 1)), Some("struct" | "interface")),
+                (_, true) => matches!(after, Some(Token::Colon | Token::LParen | Token::LBrace)),
+                _ => true,
+            };
+            let list = params(parts(&tokens, i + 2, close));
+            if fits && !list.is_empty() {
+                // (what's written before it, `pub` say, goes with it)
+                let (end, colon) = item_end(&tokens, close + 1, input, i);
+                let mut item: Vec<Tok> = tokens[i..i + 2].to_vec();
+                item.extend(braced(&tokens, close + 1, end, colon));
+                // (Go's `type Box[T any] struct { ... }` is kept as `struct Box { ... }`, its
+                // fields written `name: Type,`)
+                if first == Some("type") {
+                    item.remove(2);
+                    item[0].0 = Token::Identifier("struct".to_string());
+                    go_fields(&mut item, input);
+                }
+                let name = word(tokens.get(i + 1)).unwrap_or_default().to_string();
+                templates.insert(name, Template { params: list, item, name_at: 1, function, impls: Vec::new() });
+                i = end;
+                continue;
+            }
+        }
+        rest.push(tokens[i].clone());
+        i += 1;
+    }
+    if templates.is_empty() {
+        return (tokens, None);
+    }
+    for (name, own, item) in pending_impls {
+        match templates.get_mut(&name) {
+            Some(template) => template.impls.push((own, item)),
+            None => {
+                let at = rest.len().saturating_sub(1);
+                rest.splice(at..at, item);
+            }
+        }
+    }
+    // each use becomes a name, and each new name a copy of its template (whose own uses are
+    // looked at in turn)
+    let eof = rest.pop();
+    let mut made: Vec<String> = Vec::new();
+    let mut errors = Vec::new();
+    let mut out = uses(rest, &templates, &mut made, &mut errors);
+    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors };
+    generics.write_out(&mut out);
+    out.extend(eof);
+    (out, Some(generics))
+}
+
+/// `tokens` with each use of a generic (`Pair<int>`, `max<float>(...)`, `Pair[int]`, or the
+/// name alone of one whose parameters all have defaults) made one name; names not seen before
+/// are added to `made`.
+fn uses(tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Vec<String>, errors: &mut Vec<Diagnostic>) -> Vec<Tok> {
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some(template) = word(tokens.get(i)).and_then(|w| templates.get(w)) else {
+            out.push(tokens[i].clone());
+            i += 1;
+            continue;
+        };
+        let name = word(tokens.get(i)).unwrap_or_default();
+        let span = tokens[i].1;
+        // (`x.max`: a field or a method of that name; after `->` comes a function's result type)
+        let member = matches!(out.last().map(|(t, _)| t), Some(Token::Dot));
+        let listed = matches!(tokens.get(i + 1).map(|(t, _)| t), Some(Token::Less | Token::LBracket)).then(|| close_of(&tokens, i + 1)).flatten().filter(|&close| {
+            close > i + 2 && (!template.function || tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LParen))
+        });
+        let given: Vec<Vec<Tok>> = match listed {
+            _ if member => {
+                out.push(tokens[i].clone());
+                i += 1;
+                continue;
+            }
+            Some(close) => {
+                let given = parts(&tokens, i + 1, close);
+                i = close + 1;
+                given
+            }
+            // the name alone: a use only if every parameter has a default (a function's name
+            // alone is a call whose types are worked out: see `infer`)
+            None if !template.function && template.params.iter().all(|p| p.default.is_some()) => {
+                i += 1;
+                Vec::new()
+            }
+            None => {
+                out.push(tokens[i].clone());
+                i += 1;
+                continue;
+            }
+        };
+        // (more types than it takes: said once, and the first ones are used)
+        if given.len() > template.params.len() {
+            let count = |n: usize| format!("{n} type{}", if n == 1 { "" } else { "s" });
+            errors.push(
+                Diagnostic::error(format!("`{name}` takes {}, but {} are given", count(template.params.len()), given.len()))
+                    .label(span, format!("{} here", count(given.len())))
+                    .help(format!("write `{name}<{}>`", template.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))),
+            );
+        }
+        // what's given, each itself looked at for uses, then the defaults of the rest
+        let mut types: Vec<String> = Vec::new();
+        for (k, param) in template.params.iter().enumerate() {
+            let part: Vec<Tok> = match (given.get(k), &param.default) {
+                (Some(part), _) => part.clone(),
+                (None, Some(default)) => default.iter().map(|t| (t.clone(), span)).collect(),
+                (None, None) => Vec::new(),
+            };
+            let part = uses(part, templates, made, errors);
+            types.push(part.iter().map(|(t, _)| text(t)).collect::<Vec<_>>().join(" ").replace(" ", ""));
+        }
+        let whole = format!("{name}<{}>", types.join(","));
+        if !made.contains(&whole) {
+            made.push(whole.clone());
+        }
+        out.push((Token::Identifier(whole), span));
+    }
+    out
+}
+
+/// The types in a copy's name: `Pair<int,Pair<float>>` gives `int` and `Pair<float>`.
+fn types_of(name: &str) -> (&str, Vec<String>) {
+    let Some(open) = name.find('<') else { return (name, Vec::new()) };
+    let inside = &name[open + 1..name.len() - 1];
+    let mut out = vec![String::new()];
+    let mut depth = 0;
+    for c in inside.chars() {
+        match c {
+            '<' | '[' => depth += 1,
+            '>' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        out.last_mut().unwrap().push(c);
+    }
+    (&name[..open], out)
+}
+
+/// The copy named `name` (`Pair<int>`) of its template: the template's tokens with each
+/// parameter replaced by its type, the generic's own name by the copy's, and its `impl` blocks
+/// after it.
+fn instance(name: &str, templates: &HashMap<String, Template>) -> Vec<Tok> {
+    let (base, types) = types_of(name);
+    let Some(template) = templates.get(base) else { return Vec::new() };
+    written(template, base, name, &types)
+}
+
+/// `template` (the generic named `base`) written out as `name`, with `types` for its parameters.
+fn written(template: &Template, base: &str, name: &str, types: &[String]) -> Vec<Tok> {
+    let lexed = |text: &str| -> Vec<Token> {
+        let mut lexer = super::lexer::Lexer::new(text);
+        let mut out = Vec::new();
+        loop {
+            match lexer.next_token().0 {
+                Token::EOF => break,
+                token => out.push(token),
+            }
+        }
+        out
+    };
+    let write = |tokens: &[Tok], names: &[String], name_at: Option<usize>| -> Vec<Tok> {
+        let mut out = Vec::with_capacity(tokens.len());
+        for (k, (token, span)) in tokens.iter().enumerate() {
+            match token {
+                _ if Some(k) == name_at => out.push((Token::Identifier(name.to_string()), *span)),
+                Token::Identifier(w) => match names.iter().position(|p| p == w) {
+                    Some(n) => out.extend(lexed(types.get(n).map_or("int", String::as_str)).into_iter().map(|t| (t, *span))),
+                    // (its own name, alone: this copy)
+                    None if w == base && !matches!(tokens.get(k + 1).map(|(t, _)| t), Some(Token::Less | Token::LBracket)) => out.push((Token::Identifier(name.to_string()), *span)),
+                    None => out.push((token.clone(), *span)),
+                },
+                _ => out.push((token.clone(), *span)),
+            }
+        }
+        out
+    };
+    let own: Vec<String> = template.params.iter().map(|p| p.name.clone()).collect();
+    let mut out = write(&template.item, &own, Some(template.name_at));
+    for (names, item) in &template.impls {
+        out.extend(write(item, names, None));
+    }
+    out
+}

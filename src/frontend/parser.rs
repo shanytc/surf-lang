@@ -52,7 +52,7 @@ pub const GLOBALS_FUNCTION: &str = "__sf_globals";
 /// The type names, from C (`int`, `double`), Rust (`i32`, `f64`, `u8`), Go (`rune`, `byte`),
 /// Python (`str`) and Visual Basic (`Integer`, `Byte`), plus `auto` (C++) and `_` (Rust), whose
 /// types are worked out.
-fn type_named(name: &str) -> Option<Type> {
+pub(crate) fn type_named(name: &str) -> Option<Type> {
     Some(match name {
         "int" | "i32" | "Integer" => Type::Int,
         "float" | "f64" | "double" | "Double" => Type::Float,
@@ -166,6 +166,9 @@ struct CallSite {
     used: bool,
     /// the function it's in
     from: String,
+    /// how many checks were noted when the call had been read: those of its values are the
+    /// last ones before that
+    checks: usize,
 }
 
 /// A variable in scope: its IR name and where it was declared.
@@ -379,6 +382,11 @@ pub struct Parser {
     /// the lambda being read is a function written inside another, Python's way: its body is
     /// the lines indented under its `:`
     def_block: bool,
+    /// this reading of the program is only to find what types the calls of generic functions
+    /// without types are made with (see `generics`): what was found, each call by the function
+    /// it's in and where it's written
+    probing: bool,
+    probed: Vec<(String, usize, Vec<String>)>,
     /// uses of globals declared below them: checked to be declared once the file is read
     global_uses: Vec<(String, String, Span)>,
     /// what sets each global, in order (the body of `GLOBALS_FUNCTION`)
@@ -538,6 +546,8 @@ impl Parser {
             stage_lambda: false,
             holes: None,
             def_block: false,
+            probing: false,
+            probed: Vec::new(),
             global_uses: Vec::new(),
             global_inits: Vec::new(),
             at_top_level: false,
@@ -598,6 +608,26 @@ impl Parser {
 
     /// Parse a whole source file: the IR, or every error found, in source order.
     pub fn parse_program(&mut self) -> Result<Vec<IRNode>, Vec<Diagnostic>> {
+        // calls of generic functions without their types (`max(1, 2)`): the program is read
+        // once with each such function standing for all its copies, the types of each call's
+        // values say which copy it calls, and the program is read again with those calls named
+        // (and once more for the calls in the copies that makes, until none is left)
+        if !self.probing && !self.first_pass {
+            for _ in 0..8 {
+                let Some(stream) = self.lexer.probe() else { break };
+                let mut probe = Parser::from_stream(stream);
+                probe.probing = true;
+                probe.is_runtime = self.is_runtime;
+                let _ = probe.parse_program();
+                if !self.lexer.resolve(&probe.probed) {
+                    break;
+                }
+                let (is_runtime, file) = (self.is_runtime, self.file.clone());
+                *self = Parser::from_stream(self.lexer.clone());
+                self.is_runtime = is_runtime;
+                self.file = file;
+            }
+        }
         self.prescan();
         if !self.first_pass && !self.struct_names.is_empty() {
             self.find_class_members();
@@ -619,6 +649,10 @@ impl Parser {
             }
         }
         self.resolve_defs();
+        if self.probing && !self.first_pass {
+            self.probed = self.generic_calls(&nodes);
+            return Err(Vec::new());
+        }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
         self.check_undeclared();
         self.check_calls();
@@ -628,6 +662,16 @@ impl Parser {
 
         let mut errors = std::mem::take(&mut self.lexer.errors);
         errors.append(&mut self.errors);
+        // (an error inside a generic is in one of its copies: which ones there are)
+        if let Some(generics) = self.lexer.generics.as_ref() {
+            errors = errors
+                .into_iter()
+                .map(|e| match e.span().and_then(|s| generics.note_for(s.start)) {
+                    Some(note) => e.note(note),
+                    None => e,
+                })
+                .collect();
+        }
         errors.sort_by_key(|e| e.span().map_or(usize::MAX, |s| s.start));
         if !errors.is_empty() {
             return Err(errors);
@@ -1148,8 +1192,56 @@ impl Parser {
 
     /// Calls to Surf functions must pass as many arguments as the function has parameters.
     /// (Other names are C library functions, which aren't checked.)
+    /// The calls of generic functions without types in the program just read (`nodes`), each
+    /// with the function it's in, where it's written, and the types its values say it's made
+    /// with.
+    fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, Vec<String>)> {
+        let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
+        let types = super::types::Types::infer_with(nodes, HashMap::new(), &self.defs);
+        let mut found = Vec::new();
+        for call in &self.calls {
+            if !generics.is_function(&call.name) {
+                continue;
+            }
+            // (a value that's a call of the same function has its own values checked first:
+            // the last check at a place among the values is this call's)
+            let mut args: Vec<Option<String>> = vec![None; call.args];
+            let mut seen = vec![false; call.args];
+            for check in self.checks[..call.checks.min(self.checks.len())].iter().rev() {
+                if seen.iter().all(|s| *s) {
+                    break;
+                }
+                if let Check::Arg { func, index, value, span } = check
+                    && *func == call.name
+                    && span.start >= call.span.start
+                    && span.end <= call.span.end
+                    && *index < args.len()
+                    && !seen[*index]
+                {
+                    seen[*index] = true;
+                    let ty = types.of(value);
+                    args[*index] = (ty != super::types::Ty::Unknown).then(|| ty.name());
+                }
+            }
+            if let Some(types) = generics.types_for(&call.name, &args) {
+                found.push((call.from.clone(), call.span.start, types));
+            }
+        }
+        found
+    }
+
     fn check_calls(&mut self) {
         for call in std::mem::take(&mut self.calls) {
+            // a generic function whose types this call doesn't say, and its values don't either
+            if self.lexer.generics.as_ref().is_some_and(|g| g.is_function(&call.name)) && !self.functions.contains_key(&call.name) {
+                let name = &call.name;
+                self.errors.push(
+                    Diagnostic::error(format!("can't tell what types `{name}` is used with here"))
+                        .label(call.span, "its values don't say")
+                        .help(format!("write them: `{name}<int>(...)`")),
+                );
+                continue;
+            }
             if let Some((owner, method)) = structs::method_parts(&call.name) {
                 // `Point::new(...)`: a method of the struct that doesn't take one
                 let error = match self.defs.method(owner, method) {
@@ -4309,7 +4401,7 @@ impl Parser {
             self.moving(value, *span, Into::Arg(name.clone(), index));
         }
         let from = self.current_func.clone().unwrap_or_default();
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: name_span, used: true, from });
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: name_span, used: true, from, checks: self.checks.len() });
         Expr::Call { name, args: args.into_iter().map(|(value, _)| value).collect() }
     }
 
@@ -4916,11 +5008,11 @@ impl Parser {
         let args = args?;
         if !holes.is_empty() {
             let from = self.current_func.clone().unwrap_or_default();
-            self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from });
+            self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len() });
             return Ok(self.partial(Expr::Call { name, args }, holes));
         }
         let from = self.current_func.clone().unwrap_or_default();
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from });
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len() });
         if (name == "min" || name == "max") && args.len() > 2 {
             let mut args = args.into_iter();
             let first = args.next().unwrap();

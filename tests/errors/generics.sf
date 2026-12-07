@@ -1,0 +1,23 @@
+// generics: more types than a generic takes; a value of the wrong type for a copy; values that
+// say two different types; a type the generic's body can't work with (the error is in the copy,
+// and says which); a call whose values don't say the type; a generic that doesn't exist
+struct Pair<T> { a: T, b: T }
+struct Point { x: int, y: int }
+
+fn max<T>(a: T, b: T) -> T {
+    return a > b ? a : b;
+}
+
+fn zero<T>() -> T {
+    return 0;
+}
+
+fn main() {
+    let p = Pair<int, float> { a: 1, b: 2 };
+    let q = Pair<int> { a: 1, b: "two" };
+    print(max(1, "two"));
+    print(max(Point { x: 1, y: 2 }, Point { x: 3, y: 4 }).x);
+    let z = zero();
+    let w = zero<int>();
+    print(max<float>(1.5, 2.5), " ", w, " ", q.a);
+}

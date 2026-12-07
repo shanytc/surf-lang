@@ -49,6 +49,7 @@ What works today:
 - [Enums](#enums) in C's, Rust's, TypeScript's, Java's, Python's and Go's styles, whose values can carry data, and [`match` and `switch`](#match-and-switch) in each language's form, with patterns that take structs, arrays and enums apart
 - [`null` and optionals](#nothing-null-and-optionals): a null pointer used stops the program saying where, and a value that may be nothing says so in its type (`Option<int>`, `int?`, `int | null`), reached by `match`, `if let`, `??`, `?.`, `!` or a condition
 - [Functions as values, and lambdas](#functions-as-values-and-lambdas) in Rust's, JavaScript's, Java's, Python's, C++'s and Go's styles: closures that share the variables they use, methods taken as values, calls with `_` left out, and functions given to C
+- [Generics](#generics) in Rust's, C++'s, Java's, Go's and Python's styles: a copy per type, the types written or worked out from a call's values, with defaults, numbers as parameters and generic enums
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -1892,6 +1893,70 @@ fn main() {
 13 5 12 42
 111 3
 5 6 24
+```
+
+### Generics
+A function, a struct or an enum can be written once for any type:
+
+| Style | A generic function, and a generic struct |
+|---|---|
+| Rust, TypeScript, C# | `fn max<T>(a: T, b: T) -> T`, `struct Pair<T> { a: T, b: T }`, `impl<T> Pair<T> { ... }`, `class Stack<T> { ... }` |
+| Java | `<T> T max(T a, T b) { ... }` |
+| C++ | `template <typename T> T max(T a, T b) { ... }`, `template <class T, int N> struct Buffer { T items[N]; };` |
+| Go | `type Box[T any] struct { value T }`, used as `Box[int]` |
+| Python | `def max[T](a: T, b: T) -> T:`, `class Stack[T]:` |
+
+It's used with its types written, `Pair<int>` and `max<float>(1.5, 2.5)`, or, for a function,
+worked out from the values it's called with: `max(1, 2)` is `max<int>`. There can be several
+types (`Entry<K, V>`), a type can have a default (`struct Entry<K, V = int>`), and a parameter
+can be a number (`struct Grid<T, const N: int>`, C++'s `int N`). A use can be given a name:
+`type IntPair = Pair<int>;`, `using IntPair = Pair<int>;`, `typedef Pair<int> IntPair;`.
+
+Each use with types of its own is a copy, as in Rust and C++: `max<int>` and `max<float>` are
+two functions, each as fast as one written by hand, and `Pair<int>` is a struct of two ints
+(8 bytes; `Pair<float>` is 16). What a generic does with a value of type `T` (`a > b`,
+`x.area()`) is checked in each copy, for the type it's made with: an error there says which
+copies there are. A limit on a type can be written (`T: Shape`, Go's `T any`); it isn't checked
+by itself yet.
+
+Not yet: a method with a type parameter of its own (`fn map<U>(...)` inside an `impl`).
+```c
+struct Pair<T> { a: T, b: T }                   // a struct of two of any one type
+
+impl<T> Pair<T> {
+    fn swap(&self) -> Pair<T> {
+        return Pair<T> { a: self.b, b: self.a };
+    }
+}
+
+enum Maybe<T> { Nothing, Just(T) }
+
+fn max<T>(a: T, b: T) -> T {                    // a function of any type that `>` works on
+    return a > b ? a : b;
+}
+
+template <typename T> T twice(T x) { return x + x; }    // C++'s way
+
+def or_else[T](m: Maybe[T], other: T) -> T:     # Python's
+    match m:
+        case Just(v): return v
+        case Nothing: return other
+
+fn main() {
+    let p = Pair<int> { a: 1, b: 2 };           // `Pair<int>`: a struct of two ints
+    let words = Pair<string> { a: "x", b: "y" };
+    print(p.swap().a, " ", words.swap().a, " ", sizeof(Pair<int>), " ", sizeof(Pair<float>));
+
+    // the types written, or worked out from the values
+    print(max<float>(1.5, 2.5), " ", max(3, 7), " ", max("apple", "pear"), " ", twice(21), " ", twice("ab"));
+    print(or_else(Maybe<int>::Just(7), 0), " ", or_else(Maybe<int>::Nothing, -1));
+}
+```
+
+```bash
+2 y 8 16
+2.5 7 pear 42 abab
+7 -1
 ```
 
 ## Classes

@@ -10,6 +10,7 @@ pub mod runtime;
 pub mod strings;
 pub mod structs;
 pub mod cells;
+mod generics;
 pub mod lower;
 pub mod preprocess;
 pub mod optimize;

@@ -611,7 +611,7 @@ impl Parser {
             let function = structs::method_function(&name, &member);
             let args = self.arguments(&function)?;
             let from = self.current_func.clone().unwrap_or_default();
-            self.calls.push(CallSite { name: function.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from });
+            self.calls.push(CallSite { name: function.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len() });
             return Ok(Expr::Call { name: function, args });
         }
         let names: Vec<String> = self.enum_infos.get(&name).map(|i| i.variants.iter().map(|(v, _)| v.clone()).collect()).unwrap_or_default();

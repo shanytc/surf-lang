@@ -989,6 +989,19 @@ impl Parser {
                         return self.variant_pattern(owner, name, start, subject, style);
                     }
                     Some(Err(owners)) => {
+                        // (of several enums, as the copies of a generic one are: the one the
+                        // value looked at is declared as)
+                        let declared = match subject {
+                            Expr::Variable(v) => match self.vars.get(v).map(|info| &info.declared) {
+                                Some(Declared::Type(Type::Struct(owner) | Type::Enum(owner), _)) => Some(owner.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(owner) = declared.filter(|owner| owners.contains(owner)) {
+                            self.advance();
+                            return self.variant_pattern(owner, name, start, subject, style);
+                        }
                         return Err(Diagnostic::error(format!("`{name}` is a value of {}", enums::list_names(&owners)))
                             .label(start, "which one?")
                             .help(format!("say which enum: `{}::{name}`", owners[0])));

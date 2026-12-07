@@ -53,6 +53,8 @@ pub struct TokenStream {
     /// the names files are used by (`board` for `board.sf`): in `board.draw()`, `board.` can be
     /// left out (the parser does, unless a variable has that name)
     pub modules: HashSet<String>,
+    /// the program's generics, if it has any (see `generics`)
+    pub(crate) generics: Option<super::generics::Generics>,
 }
 
 impl TokenStream {
@@ -68,6 +70,27 @@ impl TokenStream {
     /// Every token, the last being `Token::EOF`.
     pub fn tokens(&self) -> &[Tok] {
         &self.tokens
+    }
+
+    /// The stream to read to find what types the calls of generic functions without types are
+    /// made with (see `Generics::probe`), if there are such calls.
+    pub(crate) fn probe(&self) -> Option<TokenStream> {
+        let generics = self.generics.as_ref()?;
+        if !generics.open_calls(&self.tokens) {
+            return None;
+        }
+        Some(TokenStream { tokens: generics.probe(&self.tokens), next: 0, errors: Vec::new(), ..self.clone() })
+    }
+
+    /// The calls in `found` made calls of the copies for their types (see `Generics::resolve`),
+    /// to be read again from the start. Whether anything changed.
+    pub(crate) fn resolve(&mut self, found: &[(String, usize, Vec<String>)]) -> bool {
+        let Some(generics) = self.generics.as_mut() else { return false };
+        let changed = generics.resolve(&mut self.tokens, found);
+        if changed {
+            self.next = 0;
+        }
+        changed
     }
 }
 
@@ -139,9 +162,15 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // the end of the file is after its last token (or at its start)
     let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
     p.out.push((Token::EOF, Span::at(eof)));
+    // (generics are written out here, a copy for each use: see `generics`)
+    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text);
+    if let Some(generics) = generics.as_mut() {
+        p.errors.append(&mut generics.errors);
+    }
     TokenStream {
+        generics,
         input: p.sources.text.clone(),
-        tokens: p.out,
+        tokens,
         next: 0,
         errors: p.errors,
         hit_unterminated_string: p.hit_unterminated_string,

@@ -1,0 +1,170 @@
+// Generics: a function, struct or enum written once for any type, each language's way. Each
+// use with types of its own is a copy: `max<int>` and `max<float>` are two functions, and
+// `Pair<int>` is a struct of two ints. The types are written (`max<float>(1.5, 2.5)`) or worked
+// out from a call's values (`max(1, 2)`).
+trait Shape { fn area(&self) -> float; }
+struct Square { side: float }
+impl Shape for Square { fn area(&self) -> float { return self.side * self.side; } }
+
+struct Pair<T> { a: T, b: T }
+
+impl<T> Pair<T> {
+    fn swap(&self) -> Pair<T> {
+        return Pair<T> { a: self.b, b: self.a };
+    }
+    fn first(&self) -> T {
+        return self.a;
+    }
+}
+
+// more than one type, one with a default, and a number
+struct Entry<K, V = int> { key: K, value: V }
+struct Grid<T, const N: int> { cells: [T; N], used: int }
+
+impl<T, const N: int> Grid<T, N> {
+    fn room(&self) -> int {
+        return N - self.used;
+    }
+}
+
+enum Either<A, B> { Left(A), Right(B) }
+enum Maybe<T> { Nothing, Just(T) }
+
+// C++
+template <typename T> T twice(T x) { return x + x; }
+
+template <class T, int N>
+struct Buffer {
+    T items[N];
+    int count;
+};
+
+// Go
+type Box[T any] struct {
+    value T
+}
+
+// TypeScript, Java, C#
+class Stack<T> {
+    items: [T; 4];
+    count: int;
+    push(item: T) {
+        this.items[this.count] = item;
+        this.count += 1;
+    }
+    top(): T {
+        return this.items[this.count - 1];
+    }
+}
+
+<T> T smaller(T a, T b) {
+    return a < b ? a : b;
+}
+
+// Python
+def bigger[T](a: T, b: T) -> T:
+    if a > b:
+        return a
+    return b
+
+// other names for a use
+type IntPair = Pair<int>;
+using FloatBox = Box<float>;
+typedef Box<int> IntBox;
+
+fn max<T>(a: T, b: T) -> T {
+    return a > b ? a : b;
+}
+
+fn pick<T>(first: bool, a: T, b: T) -> T {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+fn first_of<T>(p: Pair<T>) -> T {
+    return p.a;
+}
+
+fn deref<T>(p: *T) -> T {
+    return *p;
+}
+
+// a generic that uses others
+fn largest<T>(a: T, b: T, c: T) -> T {
+    return max(max(a, b), c);
+}
+
+fn make<T>(a: T, b: T) -> Pair<T> {
+    return Pair<T> { a: a, b: b };
+}
+
+// a limit on the type
+fn total_area<T: Shape>(a: T, b: T) -> float {
+    return a.area() + b.area();
+}
+
+fn describe<A, B>(e: Either<A, B>) -> string {
+    match e {
+        Left(a) => return f"left {a}",
+        Right(b) => return f"right {b}",
+    }
+}
+
+fn or_else<T>(m: Maybe<T>, other: T) -> T {
+    return match m {
+        Just(v) => v,
+        Nothing => other,
+    };
+}
+
+fn main() {
+    // structs
+    let p = Pair<int> { a: 1, b: 2 };
+    let q = p.swap();
+    let f = Pair<float> { a: 1.5, b: 2.5 };
+    print(p.a, " ", q.a, " ", q.first(), " ", f.swap().a, " ", sizeof(Pair<int>), " ", sizeof(Pair<float>));
+    let e = Entry<string> { key: "one", value: 1 };
+    let g = Entry<int, float> { key: 2, value: 2.5 };
+    print(e.key, " ", e.value, " ", g.key, " ", g.value);
+    let nested = Pair<Pair<int>> { a: p, b: q };
+    print(nested.b.a, " ", nested.swap().a.a);
+    let grid = Grid<float, 4> { cells: [0.0, 0.0, 0.0, 0.0], used: 1 };
+    print(grid.room(), " ", sizeof(Grid<float, 4>), " ", sizeof(Buffer<int, 8>));
+    let ip: IntPair = IntPair { a: 1, b: 2 };
+    let b = Box[int] { value: 5 };
+    let fb = FloatBox { value: 2.5 };
+    let ib = IntBox { value: 7 };
+    print(ip.a + ip.b, " ", b.value, " ", fb.value, " ", ib.value);
+    let s = Stack<string> { items: ["", "", "", ""], count: 0 };
+    s.push("a");
+    s.push("b");
+    print(s.top(), " ", s.count);
+
+    // functions, with their types written
+    print(max<int>(3, 7), " ", max<float>(2.5, 1.5), " ", max<string>("apple", "pear"), " ", pick<string>(false, "a", "b"));
+    print(twice<int>(21), " ", twice<float>(1.25), " ", twice<string>("ab"), " ", smaller<float>(1.5, 2.5));
+
+    // and worked out from the values
+    let n = 5;
+    print(max(3, 7), " ", max(2.5, 1.5), " ", max("apple", "pear"), " ", max(n, 4), " ", smaller(3, 2), " ", smaller("b", "a"));
+    print(largest(1, 9, 4), " ", largest(1.5, 0.5, 2.5), " ", max(max(1, 2), 3), " ", bigger(3, 9), " ", bigger("a", "b"));
+    print(first_of(p), " ", deref(&n), " ", first_of(make("x", "y")), " ", make(1.5, 2.5).b, " ", total_area(Square { side: 2.0 }, Square { side: 3.0 }));
+
+    // enums
+    let l = Either<int, string>::Left(5);
+    let r = Either<int, string>::Right("five");
+    let j = Maybe<int>::Just(7);
+    let none = Maybe<int>::Nothing;
+    print(describe(l), " ", describe(r), " ", or_else(j, 0), " ", or_else(none, -1), " ", or_else(Maybe<string>::Just("s"), "none"), " ", or_else(Maybe<string>::Nothing, "none"));
+
+    // many calls of the copies
+    let total = 0;
+    let longest = "";
+    for i in 0..1000 {
+        total += max(i, 500) + smaller(i, 250) + largest(i, 100, 900 - i);
+        longest = max(longest, str(i % 7));
+    }
+    print(total, " ", longest);
+}

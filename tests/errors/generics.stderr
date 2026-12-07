@@ -1,0 +1,48 @@
+error: `>` doesn't work on structs
+ --> generics.sf:8:12
+  |
+8 |     return a > b ? a : b;
+  |            ^^^^^ on a struct
+  |
+  = note: structs can be compared with `==` and `!=`, which compare each field
+  = note: `max` is written out for each use; this is in one of `max<float>`, `max<int>`, `max<Point>`
+
+error: `Pair` takes 1 type, but 2 are given
+  --> generics.sf:16:13
+   |
+16 |     let p = Pair<int, float> { a: 1, b: 2 };
+   |             ^^^^ 2 types here
+   |
+   = help: write `Pair<T>`
+
+error: mismatched types
+  --> generics.sf:17:34
+   |
+ 4 | struct Pair<T> { a: T, b: T }
+   |                        - `Pair<int>.b` is `int`
+...
+17 |     let q = Pair<int> { a: 1, b: "two" };
+   |                                  ^^^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("two")`
+
+error: mismatched types
+  --> generics.sf:18:18
+   |
+ 7 | fn max<T>(a: T, b: T) -> T {
+   |                    - `b` is declared as `int` here
+...
+18 |     print(max(1, "two"));
+   |                  ^^^^^ expected `int`, found `string`
+   |
+   = help: for the whole number it spells, write `int("two")`
+
+error: can't tell what types `zero` is used with here
+  --> generics.sf:20:13
+   |
+20 |     let z = zero();
+   |             ^^^^^^ its values don't say
+   |
+   = help: write them: `zero<int>(...)`
+
+error: could not compile `generics.sf` due to 5 previous errors
