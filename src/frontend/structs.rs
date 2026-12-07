@@ -59,6 +59,71 @@ pub struct StructDef {
     pub newtype: Option<Type>,
 }
 
+/// One of an enum's values: its name, its number (counting up from 0, or what's written), the
+/// text it stands for in an enum of strings (TypeScript's `Up = "UP"`), and the data it carries
+/// (Rust's `Circle(float)`: fields named `0`, `1`, ...; `Rect { w: int, h: int }`: by name).
+#[derive(Debug, Clone)]
+pub struct Variant {
+    pub name: String,
+    pub value: i64,
+    pub text: Option<String>,
+    pub fields: Vec<Field>,
+    /// its data is written with names (`Rect { w, h }`), not in order (`Circle(r)`)
+    pub named: bool,
+    pub span: Span,
+}
+
+/// An enum: a type whose values are one of its variants. Without data it's a number to the code
+/// generators (`Type::Enum`); with data it's kept in memory as a struct is (`Type::Struct` of its
+/// name): which variant it is (an int, the variant's number), then room for the biggest
+/// variant's data (see `lower`).
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub variants: Vec<Variant>,
+    pub span: Span,
+}
+
+impl EnumDef {
+    pub fn has_data(&self) -> bool {
+        self.variants.iter().any(|v| !v.fields.is_empty())
+    }
+
+    pub fn variant(&self, name: &str) -> Option<&Variant> {
+        self.variants.iter().find(|v| v.name == name)
+    }
+
+    /// Whether its values stand for strings (`enum Dir { Up = "UP" }`, `type Dir = "up" | "down"`).
+    pub fn of_strings(&self) -> bool {
+        self.variants.iter().any(|v| v.text.is_some())
+    }
+}
+
+/// What a value of an enum with data starts with: which variant it is. (A name no program can write.)
+pub const ENUM_TAG: &str = "#tag";
+
+/// The name of field `field` of variant `variant` in an enum's value, as `Expr::Field` reads it
+/// (`match` takes a variant's data out this way): a name no program can write.
+pub fn variant_field(variant: &str, field: &str) -> String {
+    format!("#{variant}.{field}")
+}
+
+/// The name of the field that says whether an enum's value is variant `variant`, as
+/// `Expr::Field` reads it (a pattern's test): a name no program can write.
+pub fn variant_test(variant: &str) -> String {
+    format!("?{variant}")
+}
+
+/// The variant `name` tests for (see `variant_test`), if it's such a name.
+pub fn variant_tested(name: &str) -> Option<&str> {
+    name.strip_prefix('?')
+}
+
+/// The variant and field that `name` reads (see `variant_field`), if it's such a name.
+pub fn variant_field_parts(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix('#')?.split_once('.')
+}
+
 /// The field holding a new type's value (a name no program can write).
 pub const NEWTYPE_FIELD: &str = "0";
 
@@ -99,6 +164,7 @@ pub struct Method {
 pub struct Defs {
     pub structs: Vec<StructDef>,
     pub traits: Vec<TraitDef>,
+    pub enums: Vec<EnumDef>,
     /// (struct, method name) -> the method; a constructor is named `constructor`
     pub methods: HashMap<(String, String), Method>,
     /// (struct, trait, where it's said): `impl Shape for Circle`, `class Circle implements Shape`
@@ -122,6 +188,15 @@ pub const DESTRUCTOR: &str = "destructor";
 impl Defs {
     pub fn strukt(&self, name: &str) -> Option<&StructDef> {
         self.structs.iter().find(|s| s.name == name)
+    }
+
+    pub fn enum_def(&self, name: &str) -> Option<&EnumDef> {
+        self.enums.iter().find(|e| e.name == name)
+    }
+
+    /// The type of field `field` of variant `variant` of enum `name` (see `variant_field`).
+    pub fn variant_field_type(&self, name: &str, variant: &str, field: &str) -> Option<Type> {
+        self.enum_def(name)?.variant(variant)?.fields.iter().find(|f| f.name == field).map(|f| f.ty.clone())
     }
 
     /// The type new type `name` is made from (Go's `type Meters float`), if it's one.

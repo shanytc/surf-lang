@@ -210,6 +210,7 @@ impl Lexer {
             }
             '~' => Token::Tilde,
             '?' => Token::Question,
+            '@' => Token::AtSign,
             '=' => self.either('=', Token::EqualEqual, Token::Assign),
             '!' => self.either('=', Token::BangEqual, Token::Bang),
             '.' if self.peek() == '.' => {

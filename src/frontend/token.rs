@@ -18,6 +18,7 @@ pub enum Token {
     Pipe,           // | // for bitwise OR
     PipeAssign,     // |=
     PipeForward,    // |> (the value before it goes into the call after it)
+    AtSign,         // @ (Rust's `n @ 1..=9` in a pattern)
     Format,         // a string with values in it (f"{x}", `${x}`): the lexer writes it as this, then `("template", values...)`
     Caret,         // ^ (bitwise XOR)
     CaretAssign,    // ^=
@@ -85,6 +86,7 @@ impl Token {
             Token::Pipe => "|",
             Token::PipeAssign => "|=",
             Token::PipeForward => "|>",
+            Token::AtSign => "@",
             Token::Format => "f\"",
             Token::Caret => "^",
             Token::CaretAssign => "^=",

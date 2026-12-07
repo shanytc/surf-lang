@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::format::{self, Hole, Piece};
 use super::strings::{self, Gives, Takes, TextMethod};
-use super::structs::{self, Defs, CONSTRUCTOR, DESTRUCTOR};
+use super::structs::{self, Defs, EnumDef, CONSTRUCTOR, DESTRUCTOR, ENUM_TAG};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
 use super::types::{big_literal, bits_literal, c_double_function, int_literal, MethodTarget, Ty, Types};
@@ -107,6 +107,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         unset: HashSet::new(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         borrowing: false,
+        empty_first: Vec::new(),
     };
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
@@ -191,6 +192,8 @@ enum Seg {
     Hole(String, Expr),
     /// the struct a trait view (at this address) sees, which is known only while running
     View(Expr, String),
+    /// a value (at this address) of an enum with data: its variant is known only while running
+    Enum(Expr, String),
     /// the values of an array (at this address), each shown in `hole` if it has decimals or a
     /// width: printed one at a time, in a loop
     Array { at: Expr, elem: Ty, len: usize, hole: Option<Hole> },
@@ -249,6 +252,9 @@ struct Lowering<'a> {
     /// set while a `for` loop's variable is given each value: a look at it, not a copy that holds
     /// its strings once more
     borrowing: bool,
+    /// what empties the temporary places of the function being lowered that hold strings (see
+    /// `expr`), run before its first statement
+    empty_first: Vec<IRNode>,
 }
 
 /// A scope's variables to clean up, newest last.
@@ -270,6 +276,8 @@ fn stored(ty: &Type) -> Type {
     match ty {
         // (a string is the address of its bytes)
         Type::String => Type::Pointer(Box::new(Type::U8)),
+        // (an enum without data is its value's number)
+        Type::Enum(_) => Type::Int,
         Type::Bool => Type::U8,
         Type::U32 => Type::Int,
         Type::I64 | Type::U64 => Type::Array(Box::new(Type::U8), 8),
@@ -409,6 +417,27 @@ fn param_var(func: &str, param: &str) -> String {
     format!("{func}_{param}{VAR_NAME_EXTENSION}")
 }
 
+/// `e` with each string written in the code that it may give (itself, the sides of a `? :`, what
+/// a kept value's expression gives) as the value of enum `name` called that; `None` if it gives
+/// no such string.
+fn enum_strings(e: &Expr, name: &str) -> Option<Expr> {
+    match e {
+        Expr::Literal(Literal::String(text)) => Some(Expr::Variant { enum_name: name.to_string(), variant: text.clone(), args: Vec::new() }),
+        Expr::At { expr, .. } => enum_strings(expr, name),
+        Expr::Ternary { cond, then, otherwise } => {
+            let (a, b) = (enum_strings(then, name), enum_strings(otherwise, name));
+            if a.is_none() && b.is_none() {
+                return None;
+            }
+            Some(Expr::Ternary { cond: cond.clone(), then: Box::new(a.unwrap_or((**then).clone())), otherwise: Box::new(b.unwrap_or((**otherwise).clone())) })
+        }
+        Expr::Bind { name: kept, value, body } => {
+            enum_strings(body, name).map(|body| Expr::Bind { name: kept.clone(), value: value.clone(), body: Box::new(body) })
+        }
+        _ => None,
+    }
+}
+
 /// The text of a string written in the code, if `e` is one.
 fn written_text(e: &Expr) -> Option<&String> {
     match e {
@@ -458,6 +487,11 @@ impl Lowering<'_> {
         if let Some(layout) = self.layouts.get(strukt) {
             return layout.clone();
         }
+        if let Some(def) = self.defs.enum_def(strukt).cloned() {
+            let layout = self.enum_layout(&def);
+            self.layouts.insert(strukt.to_string(), layout.clone());
+            return layout;
+        }
         let def = self.defs.strukt(strukt).unwrap_or_else(|| panic!("no struct `{strukt}`")).clone();
         // a class made from another, or that others are made from, starts with which class it is
         let (mut offset, mut align) = if self.defs.is_polymorphic(strukt) { (CLASS_HEADER, CLASS_HEADER) } else { (0, 1) };
@@ -476,9 +510,35 @@ impl Lowering<'_> {
         layout
     }
 
+    /// Where things are in a value of an enum with data: which variant it is (an int) first,
+    /// then room for the biggest variant's fields, each variant's laid out from the same place
+    /// as a struct's are (found by the names `structs::variant_field` gives them).
+    fn enum_layout(&mut self, def: &EnumDef) -> Layout {
+        let mut align = 4;
+        for v in &def.variants {
+            for f in &v.fields {
+                align = align.max(self.size_align(&f.ty).1);
+            }
+        }
+        let data = (4 + align - 1) / align * align;
+        let mut offsets = HashMap::from([(ENUM_TAG.to_string(), 0)]);
+        let mut size = data;
+        for v in &def.variants {
+            let mut offset = data;
+            for f in &v.fields {
+                let (bytes, a) = self.size_align(&f.ty);
+                offset = (offset + a - 1) / a * a;
+                offsets.insert(structs::variant_field(&v.name, &f.name), offset);
+                offset += bytes;
+            }
+            size = size.max(offset);
+        }
+        Layout { size: (size + align - 1) / align * align, align, offsets }
+    }
+
     fn size_align(&mut self, ty: &Type) -> (i64, i64) {
         match ty {
-            Type::Int | Type::Char | Type::F32 | Type::U32 => (4, 4),
+            Type::Int | Type::Char | Type::F32 | Type::U32 | Type::Enum(_) => (4, 4),
             Type::I8 | Type::U8 | Type::Bool => (1, 1),
             Type::I16 | Type::U16 => (2, 2),
             Type::Float | Type::I64 | Type::U64 => (8, 8),
@@ -1114,6 +1174,7 @@ impl Lowering<'_> {
     fn function_once(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
         self.func = name.to_string();
         self.holds = 0;
+        self.empty_first.clear();
         self.unset.clear();
         self.temps.clear();
         self.pointer_params.clear();
@@ -1166,6 +1227,9 @@ impl Lowering<'_> {
         out.extend(self.clean_up_scope());
         out.extend(self.release_held());
         self.drop_scopes.clear();
+        for (i, empty) in std::mem::take(&mut self.empty_first).into_iter().enumerate() {
+            out.insert(i, empty);
+        }
         if self.holds > 0 {
             // the hidden places for strings made along the way: empty to start with
             let held = self.holds_var();
@@ -1334,6 +1398,10 @@ impl Lowering<'_> {
                         }
                     } else if mentions_record(&ty) {
                         lowered.push(Local { ty: self.lower_type(&ty.declared()), ..local.clone() });
+                    } else if let (Ty::Enum(name), Some(Literal::String(text))) = (&ty, &local.init) {
+                        // `Dir d = "up";`: the value of an enum of strings that the string names
+                        lowered.push(Local { init: None, ..local.clone() });
+                        zeroes.push(IRNode::Assign { name: local.name.clone(), value: int(self.enum_named(name, text)) });
                     } else if ty == Ty::Str {
                         // a string: no string yet (or the text written for it), and let go of
                         // where its scope ends
@@ -1380,6 +1448,13 @@ impl Lowering<'_> {
                         let made = self.temp(bytes());
                         out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
                         out.extend(self.clean_up(&[(name.clone(), ty.clone())]));
+                        Expr::Variable(made)
+                    } else if self.globals.contains(name) && self.types.needs_drop(&ty) && !self.types.has_destructor(&ty) {
+                        // a global that holds strings lets go of them (it starts out empty)
+                        let made = self.temp(bytes());
+                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        let function = self.drop_function(&ty);
+                        out.push(statement(call(&function, vec![cast(self.var_address(name), bytes())])));
                         Expr::Variable(made)
                     } else {
                         value
@@ -1562,7 +1637,7 @@ impl Lowering<'_> {
         let consumed = std::mem::take(&mut self.consuming);
         self.last_temp = None;
         let lowered = self.lower_expr(e);
-        let made = matches!(e, Expr::StructLit { heap: Heap::No, .. } | Expr::Call { .. } | Expr::Method { .. } | Expr::ArrayLit { .. });
+        let made = matches!(e, Expr::StructLit { heap: Heap::No, .. } | Expr::Call { .. } | Expr::Method { .. } | Expr::ArrayLit { .. } | Expr::Variant { .. });
         if !consumed
             && made
             && let Some(at) = self.last_temp.take()
@@ -1570,7 +1645,17 @@ impl Lowering<'_> {
             let ty = self.types.of(e);
             if self.types.needs_drop(&ty) {
                 let function = self.drop_function(&ty);
-                self.after.push(statement(call(&function, vec![cast(at, bytes())])));
+                self.after.push(statement(call(&function, vec![cast(at.clone(), bytes())])));
+                // One that only holds strings may be in a part of the statement that doesn't
+                // run (a side of `? :`), or run again (a loop): its place is empty before the
+                // function's first statement and after each clean-up, and cleaning up an empty
+                // place does nothing.
+                if !self.types.has_destructor(&ty) {
+                    let size = self.size(&ty);
+                    let empty = statement(call(ZERO, vec![cast(at, bytes()), int(size)]));
+                    self.after.push(empty.clone());
+                    self.empty_first.push(empty);
+                }
             }
         }
         lowered
@@ -1623,6 +1708,22 @@ impl Lowering<'_> {
                     None => ty.array().map(|(e, _)| e).unwrap_or(Ty::Int),
                 };
                 self.array_value(elems, *len, *repeat, &elem)
+            }
+            // whether an enum's value is a variant (a pattern's test)
+            Expr::Field { base, field } if structs::variant_tested(field).is_some() => {
+                let variant = structs::variant_tested(field).unwrap();
+                let owner = match self.types.of(base).record() {
+                    Some(Ty::Struct(s)) => s,
+                    other => panic!("a variant's test on {other:?} reached `lower`"),
+                };
+                let value = self.defs.enum_def(&owner).and_then(|e| e.variant(variant)).map_or(0, |v| v.value);
+                let at = self.expr(base);
+                bin(self.enum_tag(at), Token::EqualEqual, int(value))
+            }
+            // what an enum's value knows of itself: `c.value`, `c.ordinal`
+            Expr::Field { base, field } if matches!(self.types.of(base), Ty::Enum(_)) => {
+                let Ty::Enum(name) = self.types.of(base) else { unreachable!() };
+                self.enum_field(base, &name, field)
             }
             Expr::Field { base, field } => {
                 let at = self.field_address(base, field);
@@ -1684,8 +1785,181 @@ impl Lowering<'_> {
             Expr::Chain { operands, ops } => Expr::Chain { operands: operands.iter().map(|o| self.expr(o)).collect(), ops: ops.clone() },
             Expr::Sizeof(t) => Expr::Sizeof(self.lower_type(t)),
             Expr::Bind { name, value, body } => self.bind(name, value, body),
+            Expr::Variant { enum_name, variant, args } => self.variant(enum_name, variant, args),
             Expr::Literal(_) | Expr::Variable(_) => e.clone(),
         }
+    }
+
+    // ---------------------------------------------------------------- enums
+    //
+    // An enum without data is a number: its value's. One with data is kept in memory as a struct
+    // is: which variant it is (an int), then the variant's fields, laid out as a struct's are.
+
+    /// The function giving the name of a value of enum `name` (its argument, the value's number)
+    /// as C's text; `print` shows a value by it. With `text`, the function giving what a value
+    /// of an enum of strings stands for (`Up = "UP"`), as a string.
+    fn enum_text_function(&mut self, name: &str, text: bool) -> String {
+        let function = format!("__sf_{}{}{name}", if text { 'v' } else { 'e' }, name.len());
+        let def = self.defs.enum_def(name).unwrap_or_else(|| panic!("no enum `{name}` reached `lower`")).clone();
+        let made = function.clone();
+        self.generate(&made, vec![("v".to_string(), Type::Int)], bytes(), move |l| {
+            let v = Expr::Variable(param_var(&function, "v"));
+            let mut body = Vec::new();
+            for variant in &def.variants {
+                let shown = match (&variant.text, text) {
+                    (Some(text), true) => l.string_literal(text),
+                    (None, true) => l.string_literal(&variant.name),
+                    (_, false) => Expr::Literal(Literal::String(variant.name.clone())),
+                };
+                body.push(IRNode::If { cond: bin(v.clone(), Token::EqualEqual, int(variant.value)), then_branch: vec![IRNode::Return(Some(shown))], else_branch: None });
+            }
+            let other = if text { cast(int(0), bytes()) } else { Expr::Literal(Literal::String("?".to_string())) };
+            body.push(IRNode::Return(Some(other)));
+            body
+        });
+        made
+    }
+
+    /// The number of the value of enum `name` that's called `variant` (-1 if none is).
+    fn enum_named(&self, name: &str, variant: &str) -> i64 {
+        self.defs.enum_def(name).and_then(|e| e.variant(variant)).map_or(-1, |v| v.value)
+    }
+
+    /// The name of enum value `value` (lowered), of enum `name`: C's text.
+    fn enum_name(&mut self, name: &str, value: Expr) -> Expr {
+        let function = self.enum_text_function(name, false);
+        call(&function, vec![value])
+    }
+
+    /// What enum value `e` (of enum `name`) knows of itself by `field` (see `Types::enum_field`).
+    fn enum_field(&mut self, e: &Expr, name: &str, field: &str) -> Expr {
+        let def = self.defs.enum_def(name).unwrap_or_else(|| panic!("no enum `{name}` reached `lower`")).clone();
+        let value = self.expr(e);
+        match field {
+            "value" if def.of_strings() => {
+                let function = self.enum_text_function(name, true);
+                call(&function, vec![value])
+            }
+            "value" => value,
+            // where it is among the enum's values
+            "ordinal" => {
+                let numbered = def.variants.iter().enumerate().all(|(i, v)| v.value == i as i64);
+                if numbered {
+                    return value;
+                }
+                let at = self.temp(Type::Int);
+                self.before.push(IRNode::Assign { name: at.clone(), value });
+                let mut place = int(0);
+                for (i, v) in def.variants.iter().enumerate().rev() {
+                    place = Expr::Ternary { cond: Box::new(bin(Expr::Variable(at.clone()), Token::EqualEqual, int(v.value))), then: Box::new(int(i as i64)), otherwise: Box::new(place) };
+                }
+                place
+            }
+            // its name, as a string (a new one)
+            _ => call("__sf_str_of_c", vec![self.enum_name(name, value)]),
+        }
+    }
+
+    /// `Color(n)`, `n as Color`: the value of enum `name` with number `e`, which must be one of
+    /// its values' (checked as the program runs, unless it's written in the code); `at` is
+    /// where it's written.
+    fn enum_from(&mut self, e: &Expr, name: &str, at: &str) -> Expr {
+        let def = self.defs.enum_def(name).unwrap_or_else(|| panic!("no enum `{name}` reached `lower`")).clone();
+        let value = self.expr(e);
+        if matches!(self.types.of(e), Ty::Enum(_)) || matches!(int_constant(e), Some(n) if def.variants.iter().any(|v| v.value == n)) {
+            return value;
+        }
+        let function = format!("__sf_f{}{name}", name.len());
+        let made = function.clone();
+        let owner = name.to_string();
+        self.generate(&made, vec![("n".to_string(), Type::Int), ("at".to_string(), bytes())], Type::Int, move |_| {
+            let n = Expr::Variable(param_var(&function, "n"));
+            let mut body: Vec<IRNode> = def
+                .variants
+                .iter()
+                .map(|v| IRNode::If { cond: bin(n.clone(), Token::EqualEqual, int(v.value)), then_branch: vec![IRNode::Return(Some(n.clone()))], else_branch: None })
+                .collect();
+            let said = vec![n.clone(), Expr::Literal(Literal::String(owner)), Expr::Variable(param_var(&function, "at"))];
+            body.push(statement(call(super::runtime::ENUM_NO_VALUE, said)));
+            body.push(IRNode::Return(Some(n)));
+            body
+        });
+        call(&made, vec![value, Expr::Literal(Literal::String(at.to_string()))])
+    }
+
+    /// A value of enum `name`: variant `variant`, with its data `args`.
+    fn variant(&mut self, name: &str, variant: &str, args: &[(Option<String>, Expr)]) -> Expr {
+        let def = self.defs.enum_def(name).unwrap_or_else(|| panic!("no enum `{name}` reached `lower`")).clone();
+        let value = def.variant(variant).map_or(0, |v| v.value);
+        if !def.has_data() {
+            return int(value);
+        }
+        let v = def.variant(variant).unwrap_or_else(|| panic!("no `{variant}` in `{name}` reached `lower`")).clone();
+        // the value is made in a temporary place by a function for its variant, from its data
+        // in the order it's declared
+        let target = self.temp_record(&Ty::Struct(name.to_string()));
+        let mut lowered = vec![target.clone()];
+        for (i, f) in v.fields.iter().enumerate() {
+            let given = args.iter().enumerate().find(|(k, (field, _))| match field {
+                Some(field) => *field == f.name,
+                None => *k == i,
+            });
+            let ty = Ty::from_declared(&f.ty);
+            lowered.push(match given {
+                Some((_, (_, value))) => self.value_into(value, &ty),
+                None => int(0),
+            });
+        }
+        let function = self.variant_function(&def, &v);
+        self.last_temp = Some(target);
+        call(&function, lowered)
+    }
+
+    /// The function making a value of `def`'s variant `v` at its first argument (which it
+    /// returns), from the variant's data.
+    fn variant_function(&mut self, def: &EnumDef, v: &structs::Variant) -> String {
+        let name = format!("__sf_m{}{}_{}", def.name.len(), def.name, v.name);
+        let t = Ty::Struct(def.name.clone());
+        let area = pointer_to(self.area(&t));
+        let size = self.size(&t);
+        let mut params = vec![("dst".to_string(), area.clone())];
+        for (i, f) in v.fields.iter().enumerate() {
+            let ty = Ty::from_declared(&f.ty);
+            params.push((format!("f{i}"), self.param_type(&ty)));
+        }
+        let (made, owner, v) = (name.clone(), def.name.clone(), v.clone());
+        self.generate(&made, params, area, move |l| {
+            let dst = Expr::Variable(param_var(&name, "dst"));
+            let mut body = vec![statement(call(ZERO, vec![dst.clone(), int(size)]))];
+            body.push(IRNode::Store { dst: deref(cast(dst.clone(), pointer_to(Type::Int))), value: int(v.value) });
+            for (i, f) in v.fields.iter().enumerate() {
+                let offset = l.offset(&owner, &structs::variant_field(&v.name, &f.name));
+                let at = l.at_offset(dst.clone(), offset, &f.ty);
+                let put = l.put(at, Expr::Variable(param_var(&name, &format!("f{i}"))), &Ty::from_declared(&f.ty), false);
+                body.push(put);
+            }
+            body.push(IRNode::Return(Some(dst)));
+            body
+        });
+        made
+    }
+
+    /// Which variant the enum value at `at` is: its number.
+    fn enum_tag(&self, at: Expr) -> Expr {
+        deref(cast(at, pointer_to(Type::Int)))
+    }
+
+    /// The statements that run `each` for the variant the value of enum `def` at `at` is, with
+    /// that variant (only variants `each` gives statements for).
+    fn by_variant(&mut self, def: &EnumDef, at: &Expr, mut each: impl FnMut(&mut Self, &structs::Variant) -> Vec<IRNode>) -> Vec<IRNode> {
+        let mut out = Vec::new();
+        for v in &def.variants {
+            let then_branch = each(self, v);
+            if !then_branch.is_empty() {
+                out.push(IRNode::If { cond: bin(self.enum_tag(at.clone()), Token::EqualEqual, int(v.value)), then_branch, else_branch: None });
+            }
+        }
+        out
     }
 
     // ---------------------------------------------------------------- strings
@@ -1704,6 +1978,8 @@ impl Lowering<'_> {
     fn new_string(&self, e: &Expr) -> bool {
         match e {
             Expr::At { expr, .. } => self.new_string(expr),
+            // (an enum's `c.name` is made each time; the text an enum of strings stands for is written in the code)
+            Expr::Field { base, field } if matches!(self.types.of(base), Ty::Enum(_)) => field != "value",
             Expr::Call { .. } | Expr::Method { .. } | Expr::Binary { .. } | Expr::Ternary { .. } | Expr::Bind { .. } => true,
             // `str(x)` makes one, unless `x` is a string already
             Expr::Cast { expr, .. } => self.types.of(expr) != Ty::Str || self.new_string(expr),
@@ -1846,6 +2122,7 @@ impl Lowering<'_> {
                 let x = self.expr(e);
                 call("__sf_str_of_float", vec![x])
             }
+            Ty::Enum(name) => self.enum_field(e, &name, "name"),
             _ => {
                 let plain = Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None };
                 let pieces = self.format_value(call("__sf_fmt_new", Vec::new()), e, &plain);
@@ -1903,6 +2180,10 @@ impl Lowering<'_> {
             Ty::Str => call("__sf_fmt_str", vec![built, value, width, int(0)]),
             Ty::Char => call("__sf_fmt_char", vec![built, value, width]),
             Ty::Bool => call("__sf_fmt_text", vec![built, bool_text(value)]),
+            Ty::Enum(name) => {
+                let shown = self.enum_name(&name, value);
+                call("__sf_fmt_text", vec![built, shown])
+            }
             Ty::Float => float(built, value, false),
             Ty::F32 => float(built, value, true),
             t if t.is_wide() || t == Ty::U32 => {
@@ -1969,6 +2250,16 @@ impl Lowering<'_> {
                 let text = self.string(left);
                 cast(call("__sf_str_at", vec![text, index, Expr::Literal(Literal::String(at))]), Type::Char)
             }
+            // an enum of strings compared with one of its strings: with the value it names
+            Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual), right }
+                if matches!((self.types.of(left), written_text(right)), (Ty::Enum(_), Some(_))) || matches!((written_text(left), self.types.of(right)), (Some(_), Ty::Enum(_))) =>
+            {
+                let (value, text) = if written_text(right).is_some() { (left, right) } else { (right, left) };
+                let Ty::Enum(name) = self.types.of(value) else { unreachable!() };
+                let named = self.enum_named(&name, written_text(text).unwrap());
+                let value = self.expr(value);
+                bin(value, op.clone(), int(named))
+            }
             // text compared: whether it's the same, or which comes first
             Expr::Binary { left, op, right }
                 if matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual)
@@ -2020,6 +2311,14 @@ impl Lowering<'_> {
                 let Expr::Method { receiver, method, args } = &**expr else { unreachable!() };
                 let m = strings::text_method(&self.types.of(receiver), method).unwrap();
                 self.text_method(receiver, m, args, Some(at))
+            }
+            // `Color(n)`, `n as Color`
+            Expr::Cast { expr, ty: Type::Enum(name) } => {
+                let (inner, at) = match &**expr {
+                    Expr::At { expr, at } => (&**expr, at.clone()),
+                    other => (other, String::new()),
+                };
+                self.enum_from(inner, name, &at)
             }
             // `int(s)`, `float(s)`, `bool(s)`, `s as *u8`
             Expr::Cast { expr, ty } if is_string(self, expr) && *ty != Type::String => {
@@ -2171,7 +2470,7 @@ impl Lowering<'_> {
         let found = self.types.of(e);
         if matches!(expected, Ty::Struct(_) | Ty::Array(..)) && self.types.needs_drop(&found) {
             // (a struct or array just made is taken over as it is, whatever it holds)
-            let made = matches!(e, Expr::StructLit { .. } | Expr::Call { .. } | Expr::Method { .. } | Expr::ArrayLit { .. });
+            let made = matches!(e, Expr::StructLit { .. } | Expr::Call { .. } | Expr::Method { .. } | Expr::ArrayLit { .. } | Expr::Variant { .. });
             if !self.types.has_destructor(&found) && !made {
                 // one that only holds strings is copied: the copy holds each of them once more
                 // (a `for` loop's variable only looks at each value)
@@ -2234,6 +2533,13 @@ impl Lowering<'_> {
         if *expected == Ty::Bool {
             return self.truth(e);
         }
+        // a string written in the code where a value of an enum of strings goes (`type Dir = "up" |
+        // "down"`): the value it names; also as what a `? :` or a `match` gives
+        if let Ty::Enum(name) = expected
+            && let Some(named) = enum_strings(e, name)
+        {
+            return self.expr(&named);
+        }
         // a string where C's text is needed (a `*u8`) goes as its bytes; text written in the code
         // is C's text there, as it is
         if self.types.of(e) == Ty::Str && expected.is_ptr() {
@@ -2266,7 +2572,7 @@ impl Lowering<'_> {
     fn fresh(&self, e: &Expr, expected: &Ty) -> bool {
         match e {
             Expr::StructLit { .. } => true,
-            Expr::Call { .. } | Expr::Method { .. } if self.types.of(e).in_memory() => true,
+            Expr::Call { .. } | Expr::Method { .. } | Expr::Variant { .. } if self.types.of(e).in_memory() => true,
             // a 64-bit number just worked out is in a place of its own; a variable's isn't
             _ if expected.is_wide() => matches!(e, Expr::Binary { .. } | Expr::Literal(_) | Expr::At { .. }),
             _ => matches!(expected, Ty::View(_)) && self.viewed(e).is_some(),
@@ -2393,6 +2699,10 @@ impl Lowering<'_> {
             MethodTarget::Float => return self.expr(&super::runtime::float_method(receiver.clone(), method, args.to_vec())),
             MethodTarget::Len => return int(ty.array().map_or(0, |(_, n)| n as i64)),
             MethodTarget::Text(m) => return self.text_method(receiver, m, args, None),
+            MethodTarget::Enum(field) => {
+                let Ty::Enum(name) = &ty else { unreachable!() };
+                return self.enum_field(receiver, name, &field);
+            }
             // a function called as a method: `x.double()` is `double(x)`
             MethodTarget::Function(function) => {
                 let mut all = vec![receiver.clone()];
@@ -2748,6 +3058,22 @@ impl Lowering<'_> {
             let at = Expr::Variable(param_var(&name, "at"));
             let mut body = Vec::new();
             match &t {
+                // an enum's value: what its variant carries
+                Ty::Struct(s) if l.defs.enum_def(s).is_some() => {
+                    let def = l.defs.enum_def(s).unwrap().clone();
+                    body = l.by_variant(&def, &at, |l, v| {
+                        let mut each = Vec::new();
+                        for f in &v.fields {
+                            let ty = Ty::from_declared(&f.ty);
+                            if l.types.needs_drop(&ty) {
+                                let function = l.drop_function(&ty);
+                                let offset = l.offset(&def.name, &structs::variant_field(&v.name, &f.name));
+                                each.push(statement(call(&function, vec![bin(cast(at.clone(), bytes()), Token::Plus, int(offset))])));
+                            }
+                        }
+                        each
+                    });
+                }
                 Ty::Struct(s) => {
                     let line: Vec<String> = l.defs.lineage(s).into_iter().map(str::to_string).collect();
                     for class in line {
@@ -2809,6 +3135,21 @@ impl Lowering<'_> {
             let at = Expr::Variable(param_var(&name, "at"));
             let mut body = Vec::new();
             match &t {
+                Ty::Struct(s) if l.defs.enum_def(s).is_some() => {
+                    let def = l.defs.enum_def(s).unwrap().clone();
+                    body = l.by_variant(&def, &at, |l, v| {
+                        let mut each = Vec::new();
+                        for f in &v.fields {
+                            let ty = Ty::from_declared(&f.ty);
+                            if l.types.needs_drop(&ty) {
+                                let function = l.keep_function(&ty);
+                                let offset = l.offset(&def.name, &structs::variant_field(&v.name, &f.name));
+                                each.push(statement(call(&function, vec![bin(at.clone(), Token::Plus, int(offset))])));
+                            }
+                        }
+                        each
+                    });
+                }
                 Ty::Struct(s) => {
                     let fields = l.defs.strukt(s).map(|d| d.fields.clone()).unwrap_or_default();
                     for f in fields {
@@ -3059,6 +3400,27 @@ impl Lowering<'_> {
     fn equal_function(&mut self, strukt: &str) -> String {
         let name = structs::equal_function(strukt);
         let area = pointer_to(self.area(&Ty::Struct(strukt.to_string())));
+        // two values of an enum: the same variant, carrying the same
+        if let Some(def) = self.defs.enum_def(strukt).cloned() {
+            let made = name.clone();
+            self.generate(&made, vec![("a".to_string(), area.clone()), ("b".to_string(), area)], Type::Int, move |l| {
+                let (a, b) = (Expr::Variable(param_var(&name, "a")), Expr::Variable(param_var(&name, "b")));
+                let mut body = vec![IRNode::If { cond: bin(l.enum_tag(a.clone()), Token::BangEqual, l.enum_tag(b.clone())), then_branch: vec![IRNode::Return(Some(int(0)))], else_branch: None }];
+                body.extend(l.by_variant(&def, &a, |l, v| {
+                    let mut each = Vec::new();
+                    for f in &v.fields {
+                        let offset = l.offset(&def.name, &structs::variant_field(&v.name, &f.name));
+                        let (fa, fb) = (l.at_offset(a.clone(), offset, &f.ty), l.at_offset(b.clone(), offset, &f.ty));
+                        let differ = l.differ(fa, fb, &Ty::from_declared(&f.ty));
+                        each.push(IRNode::If { cond: differ, then_branch: vec![IRNode::Return(Some(int(0)))], else_branch: None });
+                    }
+                    each
+                }));
+                body.push(IRNode::Return(Some(int(1))));
+                body
+            });
+            return made;
+        }
         let def = self.defs.strukt(strukt).unwrap().clone();
         let made = name.clone();
         self.generate(&made, vec![("a".to_string(), area.clone()), ("b".to_string(), area)], Type::Int, move |l| {
@@ -3121,6 +3483,11 @@ impl Lowering<'_> {
                         let value = self.expr(&values[i - first]);
                         return PrintArg::Expr(self.number_text(value, ty, hole));
                     }
+                    // an enum's value is shown by its name (C's `%d` shows its number)
+                    if let (Ty::Enum(name), false) = (ty, percent) {
+                        let value = self.expr(&values[i - first]);
+                        return PrintArg::Expr(self.enum_name(name, value));
+                    }
                     // a string is shown as C's text: its bytes
                     if *ty == Ty::Str {
                         return match written_text(&values[i - first]) {
@@ -3174,6 +3541,11 @@ impl Lowering<'_> {
         }
         let value = if *ty == Ty::Bool && !hole.is_some_and(|h| h.percent) { bool_text(value) } else { value };
         let value = if *ty == Ty::Str { call(STR_TEXT, vec![value]) } else { value };
+        if let (Ty::Enum(name), false) = (ty, hole.is_some_and(|h| h.percent)) {
+            let shown = self.enum_name(name, value);
+            segs.push(Seg::Hole("{}".to_string(), shown));
+            return;
+        }
         if ty.is_wide() || (*ty == Ty::U32 && !hole.is_some_and(|h| h.percent)) {
             let plain = hole.filter(|h| h.conversion != Some('?'));
             let decimals = plain.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
@@ -3211,6 +3583,10 @@ impl Lowering<'_> {
 
     /// The struct `strukt` at `at`, as `Point { x: 1, y: 2 }`.
     fn show_struct(&mut self, strukt: &str, at: Expr, segs: &mut Vec<Seg>) {
+        if self.defs.enum_def(strukt).is_some() {
+            segs.push(Seg::Enum(at, strukt.to_string()));
+            return;
+        }
         let def = self.defs.strukt(strukt).unwrap().clone();
         if let Some(base) = &def.newtype {
             // a new type: its value
@@ -3256,6 +3632,12 @@ impl Lowering<'_> {
     fn show_scalar(&mut self, value: Expr, ty: &Ty, hole: Option<&Hole>, segs: &mut Vec<Seg>) {
         let value = if *ty == Ty::Bool { bool_text(value) } else { value };
         let value = if *ty == Ty::Str { call(STR_TEXT, vec![value]) } else { value };
+        // (an enum's value in a struct or an array: its name)
+        if let Ty::Enum(name) = ty {
+            let shown = self.enum_name(name, value);
+            segs.push(Seg::Hole("{}".to_string(), shown));
+            return;
+        }
         if ty.beyond_int() {
             let decimals = hole.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
             let shown = self.number_text(value, ty, hole);
@@ -3271,7 +3653,38 @@ impl Lowering<'_> {
     /// The statements printing `segs` (ending the line if `newline`): for a view among them, a
     /// `print` for each struct it may see; for an array, its values printed in a loop.
     fn expand(&mut self, segs: Vec<Seg>, newline: bool) -> Vec<IRNode> {
-        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. })) {
+        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..))) {
+            // an enum's value: a `print` for each variant it may be, as Rust's `{:?}` shows it
+            // (`Circle(2.5)`, `Rect { w: 3, h: 4 }`, `Empty`)
+            if let Seg::Enum(at, name) = segs[i].clone() {
+                let def = self.defs.enum_def(&name).unwrap().clone();
+                let mut nodes: Option<Vec<IRNode>> = None;
+                for v in def.variants.iter().rev() {
+                    let mut shown = segs[..i].to_vec();
+                    let (open, close) = match (v.fields.is_empty(), v.named) {
+                        (true, _) => ("", ""),
+                        (_, true) => (" { ", " }"),
+                        _ => ("(", ")"),
+                    };
+                    shown.push(Seg::Text(format!("{}{open}", v.name)));
+                    for (k, f) in v.fields.iter().enumerate() {
+                        let label = if v.named { format!("{}: ", f.name) } else { String::new() };
+                        shown.push(Seg::Text(format!("{}{label}", if k > 0 { ", " } else { "" })));
+                        let offset = self.offset(&name, &structs::variant_field(&v.name, &f.name));
+                        let field = self.at_offset(at.clone(), offset, &f.ty);
+                        self.show_at(field, &Ty::from_declared(&f.ty), None, &mut shown);
+                    }
+                    shown.push(Seg::Text(close.to_string()));
+                    shown.extend(segs[i + 1..].iter().cloned());
+                    let then_branch = self.expand(shown, newline);
+                    let cond = bin(self.enum_tag(at.clone()), Token::EqualEqual, int(v.value));
+                    nodes = Some(match nodes {
+                        Some(rest) => vec![IRNode::If { cond, then_branch, else_branch: Some(rest) }],
+                        None => then_branch,
+                    });
+                }
+                return nodes.unwrap_or_default();
+            }
             if let Seg::View(view, interface) = segs[i].clone() {
                 // a view that sees no struct (never set)
                 let mut empty = segs.clone();
@@ -3324,7 +3737,7 @@ impl Lowering<'_> {
                     template.push_str(&hole);
                     values.push(PrintArg::Expr(value));
                 }
-                Seg::View(..) | Seg::Array { .. } => unreachable!(),
+                Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) => unreachable!(),
             }
         }
         if values.is_empty() {

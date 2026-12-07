@@ -94,6 +94,21 @@ pub(crate) enum Check {
     Chained { operands: Vec<(Expr, Span)> },
     /// a value in a string put together from pieces (`f"{value}"`, `format!("{}", value)`)
     InString { value: Expr, span: Span },
+    /// a `match` on `subject` (written at `span`): the enum values its cases take whole, and
+    /// whether a case takes anything; between them they must take every value
+    Covers { subject: Expr, span: Span, variants: Vec<String>, all: bool },
+    /// `[a, _, b]` as a pattern for `subject`: an array of that many values (or more, with `..`)
+    ArrayPattern { subject: Expr, count: usize, rest: bool, span: Span },
+    /// a value of enum `enum_name` as a pattern for `subject`
+    VariantPattern { subject: Expr, enum_name: String, span: Span },
+    /// the parts of an enum value's data a pattern names (in order: `0`, `1`; or by field), and
+    /// whether it leaves the rest out (`..`)
+    VariantParts { enum_name: String, variant: String, parts: Vec<(String, Span)>, rest: bool, span: Span },
+    /// `Point { x, y }` as a pattern for `subject`
+    StructPattern { subject: Expr, strukt: String, span: Span },
+    /// an enum's value (written at `span`) with the data given for it: each with its field's
+    /// name (and where) if written, and where the value is
+    Variant { enum_name: String, variant: String, args: Vec<(Option<(String, Span)>, Expr, Span)>, span: Span },
 }
 
 /// What a function does with its variables, in the order it's written: the type checker finds
@@ -336,6 +351,36 @@ impl Checker<'_> {
                     .help("write one `_`, or keep the value in a variable and pass pointers to it (`&value`)")
             }),
             Check::Truth { value, span, op } => self.truth(value, *span, op.as_ref()),
+            Check::Variant { enum_name, variant, args, span } => self.variant(enum_name, variant, args, *span),
+            Check::Covers { subject, span, variants, all } => self.covers(subject, *span, variants, *all),
+            Check::ArrayPattern { subject, count: wanted, rest, span } => {
+                let ty = self.types.of(subject);
+                match ty.array() {
+                    Some((_, len)) if len == *wanted || (*rest && len > *wanted) => None,
+                    Some((_, len)) => Some(
+                        Diagnostic::error(format!("this pattern has {} but the array has {len}", count(*wanted, "value")))
+                            .label(*span, format!("{} here", count(*wanted, "value")))
+                            .help("write a pattern for each value; `_` takes any"),
+                    ),
+                    None if ty == Ty::Unknown => None,
+                    None => Some(Diagnostic::error(format!("a `{}` isn't an array", ty.name())).label(*span, "an array's pattern")),
+                }
+            }
+            Check::VariantPattern { subject, enum_name, span } => {
+                let ty = self.types.of(subject);
+                (ty != Ty::Unknown && ty != self.types.enum_type(enum_name)).then(|| {
+                    Diagnostic::error(format!("a `{}` is never a value of `{enum_name}`", ty.name()))
+                        .label(*span, format!("a value of `{enum_name}`"))
+                        .help(format!("the value matched here is `{}`", ty.name()))
+                })
+            }
+            Check::VariantParts { enum_name, variant, parts, rest, span } => self.variant_parts(enum_name, variant, parts, *rest, *span),
+            Check::StructPattern { subject, strukt, span } => {
+                let ty = self.types.of(subject);
+                (ty != Ty::Unknown && ty.record() != Some(Ty::Struct(strukt.clone()))).then(|| {
+                    Diagnostic::error(format!("a `{}` is never a `{strukt}`", ty.name())).label(*span, format!("a `{strukt}`'s pattern"))
+                })
+            }
             Check::InString { value, span } => {
                 let ty = self.types.of(value);
                 (ty.is_record() && self.types.newtype_base(&ty).is_none()).then(|| {
@@ -405,6 +450,14 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // one of several values going into an enum (`cond ? "up" : "down"`, a `match`): each of them
+        if let Ty::Enum(_) = expected {
+            match value {
+                Expr::Ternary { then, otherwise, .. } => return self.mismatch(expected, then, span).or_else(|| self.mismatch(expected, otherwise, span)),
+                Expr::Bind { body, .. } => return self.mismatch(expected, body, span),
+                _ => {}
+            }
         }
         // `new Point(...)` going where a pointer to a `Point` is needed: it's made on the heap
         if let (Expr::StructLit { name: Some(name), heap: Heap::IfPointer, .. }, Ty::Ptr(pointee)) = (value, expected)
@@ -514,7 +567,23 @@ impl Checker<'_> {
         if fits(expected, &found, value) {
             return None;
         }
+        // a string written in the code is a value of an enum of strings, if it's one of them
+        if let (Ty::Enum(name), Expr::Literal(Literal::String(text))) = (expected, value) {
+            return self.not_a_value_of(name, text, span);
+        }
         let error = Diagnostic::error("mismatched types").label(span, format!("expected `{}`, found `{}`", expected.name(), found.name()));
+        // an enum's value isn't a number, nor a number one
+        if let Ty::Enum(name) = &found
+            && (expected.is_number() || *expected == Ty::Str)
+        {
+            let how = if *expected == Ty::Str { format!("`{text}.name` (or `str({text})`)") } else { format!("`{} as {}`", parenthesized(&text), expected.name()) };
+            return Some(error.note(format!("`{name}` is an enum: its values are names, not numbers")).help(format!("for its {}, write {how}", if *expected == Ty::Str { "name" } else { "number" })));
+        }
+        if let Ty::Enum(name) = expected
+            && found.is_integer()
+        {
+            return Some(error.note(format!("`{name}` is an enum: its values are names, not numbers")).help(format!("for the value with that number, write `{name}({text})`")));
+        }
         Some(match (expected, &found, value) {
             // "a" where a character is needed
             (Ty::Char, Ty::Str, Expr::Literal(Literal::String(s))) if s.chars().count() == 1 => {
@@ -605,6 +674,9 @@ impl Checker<'_> {
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
         if lt.is_record() || rt.is_record() {
             return self.record_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
+        }
+        if matches!(lt, Ty::Enum(_)) || matches!(rt, Ty::Enum(_)) {
+            return self.enum_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
         }
         if lt == Ty::Str || rt == Ty::Str {
             return self.string_operator(op, (&lt, *left_span), (&rt, *right_span));
@@ -716,6 +788,149 @@ impl Checker<'_> {
         }
     }
 
+    /// A `match` on `subject` must take every value: each of an enum's, or anything (`_`).
+    fn covers(&self, subject: &Expr, span: Span, variants: &[String], all: bool) -> Option<Diagnostic> {
+        if all {
+            return None;
+        }
+        let ty = self.types.of(subject);
+        let name = match &ty {
+            Ty::Enum(name) | Ty::Struct(name) if self.defs.enum_def(name).is_some() => name,
+            Ty::Unknown => return None,
+            Ty::Bool if ["true", "false"].iter().all(|b| variants.iter().any(|v| v == b)) => return None,
+            _ => {
+                return Some(
+                    Diagnostic::error("this `match` doesn't take every value")
+                        .label(span, format!("a `{}` can be something no case takes", ty.name()))
+                        .help("add a case for anything else: `_ => ...` (Rust), `case _:` (Python)"),
+                );
+            }
+        };
+        let missing: Vec<String> = self.defs.enum_def(name)?.variants.iter().filter(|v| !variants.contains(&v.name)).map(|v| v.name.clone()).collect();
+        (!missing.is_empty()).then(|| {
+            Diagnostic::error(format!("this `match` leaves out {}", list(&missing)))
+                .label(span, format!("a `{name}` can be {}", if missing.len() == 1 { "that" } else { "any of those" }))
+                .help(format!("add a case for {}, or one for anything else: `_ => ...`", if missing.len() == 1 { "it" } else { "each" }))
+        })
+    }
+
+    /// The parts of an enum value's data that a pattern names: all of them (or `..`), each one
+    /// the variant has.
+    fn variant_parts(&self, enum_name: &str, variant: &str, parts: &[(String, Span)], rest: bool, span: Span) -> Option<Diagnostic> {
+        let v = self.defs.enum_def(enum_name)?.variant(variant)?;
+        for (name, at) in parts {
+            if !v.fields.iter().any(|f| f.name == *name) {
+                let error = Diagnostic::error(if v.fields.is_empty() {
+                    format!("`{variant}` carries nothing")
+                } else if v.named {
+                    format!("`{variant}` has no field `{name}`")
+                } else {
+                    format!("`{variant}` carries {}", count(v.fields.len(), "value"))
+                });
+                return Some(error.label(*at, "nothing here to match").secondary(v.span, format!("`{variant}` is declared here")));
+            }
+        }
+        (!rest && parts.len() < v.fields.len()).then(|| {
+            let left: Vec<String> = v.fields.iter().filter(|f| !parts.iter().any(|(p, _)| *p == f.name)).map(|f| if v.named { f.name.clone() } else { f.ty.name() }).collect();
+            Diagnostic::error(format!("this pattern leaves out {} of `{variant}`", list(&left)))
+                .label(span, "not all of its data")
+                .help("name each part (`_` for one that doesn't matter), or end with `..` for the rest")
+        })
+    }
+
+    /// An enum's value with its data: as many values as the variant carries (by name, if it
+    /// names them), each of its field's type.
+    fn variant(&self, enum_name: &str, variant: &str, args: &[(Option<(String, Span)>, Expr, Span)], span: Span) -> Option<Diagnostic> {
+        let def = self.defs.enum_def(enum_name)?;
+        let v = def.variant(variant)?;
+        let shown = |f: &structs::Field| if v.named { format!("{}: {}", f.name, f.ty.name()) } else { f.ty.name() };
+        let written = if v.fields.is_empty() {
+            format!("{enum_name}::{variant}")
+        } else if v.named {
+            format!("{enum_name}::{variant} {{ {} }}", v.fields.iter().map(shown).collect::<Vec<_>>().join(", "))
+        } else {
+            format!("{enum_name}::{variant}({})", v.fields.iter().map(shown).collect::<Vec<_>>().join(", "))
+        };
+        if args.len() != v.fields.len() {
+            return Some(
+                Diagnostic::error(format!("`{variant}` carries {} but {}", count(v.fields.len(), "value"), given(args.len())))
+                    .label(span, format!("{} given", args.len()))
+                    .secondary(v.span, format!("`{variant}` is declared here"))
+                    .help(format!("write `{written}`")),
+            );
+        }
+        for (i, (name, value, at)) in args.iter().enumerate() {
+            let field = match name {
+                Some((name, name_span)) => match v.fields.iter().find(|f| f.name == *name) {
+                    Some(field) => field,
+                    None => {
+                        let names: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
+                        let error = Diagnostic::error(format!("`{variant}` has no field `{name}`")).label(*name_span, "unknown field");
+                        return Some(match closest(name, &names) {
+                            Some(similar) => error.help(format!("a field with a similar name exists: `{similar}`")),
+                            None => error.help(format!("write `{written}`")),
+                        });
+                    }
+                },
+                None => &v.fields[i],
+            };
+            if let Some(error) = self.mismatch(&Ty::from_declared(&field.ty), value, *at) {
+                self.more.borrow_mut().push(error.secondary(field.span, format!("`{variant}` carries a `{}` here", field.ty.name())));
+            }
+        }
+        None
+    }
+
+    /// The error if `text` isn't written as one of the values of enum `name` (an enum of strings).
+    fn not_a_value_of(&self, name: &str, text: &str, span: Span) -> Option<Diagnostic> {
+        let def = self.defs.enum_def(name)?;
+        if def.of_strings() && def.variant(text).is_some() {
+            return None;
+        }
+        let error = Diagnostic::error(format!("\"{text}\" isn't a value of `{name}`")).label(span, "not one of its values");
+        Some(if def.of_strings() && def.variants.iter().all(|v| v.text.as_deref() == Some(v.name.as_str())) {
+            error.note(format!("a `{name}` is {}", def.variants.iter().map(|v| format!("\"{}\"", v.name)).collect::<Vec<_>>().join(" or ")))
+        } else {
+            let names: Vec<String> = def.variants.iter().map(|v| v.name.clone()).collect();
+            error.help(format!("name one of its values: {}", names.iter().map(|v| format!("`{name}::{v}`")).collect::<Vec<_>>().join(", ")))
+        })
+    }
+
+    /// `left op right` where a side is an enum's value: two values of one enum are compared
+    /// (`==`, `<`: by their numbers); an enum's value isn't a number, so there's no arithmetic
+    /// on it.
+    fn enum_operator(&self, op: &Token, (lt, left, left_span): (&Ty, &Expr, Span), (rt, right, right_span): (&Ty, &Expr, Span)) -> Option<Diagnostic> {
+        let comparison = matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual);
+        let (name, span, other, other_value, other_span) = match (lt, rt) {
+            (Ty::Enum(name), _) => (name, left_span, rt, right, right_span),
+            (_, Ty::Enum(name)) => (name, right_span, lt, left, left_span),
+            _ => return None,
+        };
+        if comparison {
+            return match (other, other_value) {
+                (Ty::Enum(o), _) if o == name => None,
+                (Ty::Unknown, _) => None,
+                // one of an enum of strings' strings
+                (Ty::Str, Expr::Literal(Literal::String(text))) if matches!(op, Token::EqualEqual | Token::BangEqual) => self.not_a_value_of(name, text, other_span),
+                _ => Some(
+                    Diagnostic::error(format!("can't compare a `{name}` with a `{}`", other.name()))
+                        .label(other_span, format!("this is `{}`", other.name()))
+                        .secondary(span, format!("this is `{name}`"))
+                        .help(if other.is_number() { format!("compare with one of its values (`{name}::...`), or compare numbers: `{} as int`", self.text(span)) } else { format!("compare with one of `{name}`'s values") }),
+                ),
+            };
+        }
+        if matches!(op, Token::AndAnd | Token::OrOr) {
+            return None; // (reported as a condition)
+        }
+        Some(
+            Diagnostic::error(format!("`{}` doesn't work on an enum's value", op.symbol()))
+                .label(span, format!("this is `{name}`"))
+                .note(format!("`{name}`'s values are names, not numbers: they can be compared and matched"))
+                .help(format!("for its number, write `{} as int`; `{name}(n)` gives the value with number `n`", parenthesized(&self.text(span)))),
+        )
+    }
+
     /// `left op right` where a side is a string: strings are joined (`+`, with a string or a
     /// character), repeated (`*`, by a whole number) and compared (with a string or a character).
     fn string_operator(&self, op: &Token, (lt, left_span): (&Ty, Span), (rt, right_span): (&Ty, Span)) -> Option<Diagnostic> {
@@ -794,6 +1009,28 @@ impl Checker<'_> {
             (None, Some(base)) if convertible(&base, &found) || found == Ty::Unknown => return None,
             (Some(_), Some(_)) if found == to => return None,
             _ => {}
+        }
+        // an enum's value: its number (`c as int`), its name (`str(c)`); a number becomes the
+        // value that has it (`Color(2)`, checked as the program runs)
+        if let Ty::Enum(name) = &found {
+            return match &to {
+                t if t.is_integer() || *t == Ty::Str || *t == Ty::Unknown || t == &found => None,
+                _ => Some(error(format!("can't turn a `{name}` into a `{}`", to.name())).help(format!("an enum's value has a number (`{0} as int`) and a name (`{0}.name`)", parenthesized(&self.text(span))))),
+            };
+        }
+        if let Ty::Enum(name) = &to {
+            let def = self.defs.enum_def(name)?;
+            return match (&found, value) {
+                (f, _) if f.is_integer() => match super::types::int_literal(value) {
+                    Some(n) if !def.variants.iter().any(|v| i128::from(v.value) == i128::from(n)) => {
+                        Some(error(format!("no value of `{name}` has the number {n}")).note(format!("its values' numbers are {}", def.variants.iter().map(|v| format!("{} ({})", v.value, v.name)).collect::<Vec<_>>().join(", "))))
+                    }
+                    _ => None,
+                },
+                (Ty::Unknown, _) => None,
+                (Ty::Str, Expr::Literal(Literal::String(text))) => self.not_a_value_of(name, text, span),
+                _ => Some(error(format!("can't turn a `{}` into a `{name}`", found.name())).help(format!("`{name}(n)` gives the value with number `n`"))),
+            };
         }
         // a string: anything shown as `print` shows it becomes one (`str(n)`), and one becomes the
         // number it spells (`int(s)`, `float(s)`), whether it has text (`bool(s)`), or its bytes for C
@@ -967,6 +1204,17 @@ impl Checker<'_> {
     fn field(&self, base: &Expr, field: &str, span: Span, base_span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(base);
         let text = self.text(base_span);
+        // what an enum's value knows of itself
+        if let Ty::Enum(name) = &ty {
+            return self.types.enum_field(&ty, field).is_none().then(|| {
+                let error = Diagnostic::error(format!("a `{name}` has no field `{field}`")).label(span, "unknown field");
+                if self.defs.method(name, field).is_some() {
+                    error.help(format!("`{field}` is a method: `{text}.{field}()`"))
+                } else {
+                    error.note("an enum's value has `name` (as written), `value` (its number, or the text it stands for) and `ordinal` (its place among the enum's values)")
+                }
+            });
+        }
         if ty == Ty::Str {
             return (!matches!(field, "length" | "bytes")).then(|| {
                 let error = Diagnostic::error(format!("a string has no field `{field}`")).label(span, "unknown field");
@@ -1059,7 +1307,7 @@ impl Checker<'_> {
                 let (_, extra) = super::runtime::rust_method(method)?;
                 vec![(Ty::Unknown, None); extra]
             }
-            MethodTarget::Len => Vec::new(),
+            MethodTarget::Len | MethodTarget::Enum(_) => Vec::new(),
             // a string's or a character's method: how many values it takes, and what each is
             MethodTarget::Text(m) => {
                 let (least, most) = (m.takes.len() - m.optional, m.takes.len());
@@ -1665,6 +1913,16 @@ impl Checker<'_> {
                     .label(span, "a `u128` has no negative numbers, and no type holds its numbers and their negatives")
                     .help(format!("for a negative number, make it an `i128` first: `-({} as i128)`", self.text(span))),
             );
+        }
+        if let Ty::Enum(name) = &ty {
+            return Some(match op {
+                Some(op @ (Token::Minus | Token::Tilde)) => Diagnostic::error(format!("`{}` doesn't work on an enum's value", op.symbol()))
+                    .label(span, format!("this is `{name}`"))
+                    .help(format!("for its number, write `{} as int`", parenthesized(&self.text(span)))),
+                _ => Diagnostic::error(format!("a `{name}` isn't true or false"))
+                    .label(span, "an enum's value")
+                    .help(format!("compare it with one of its values: `{} == {name}::...`", self.text(span))),
+            });
         }
         if !ty.is_record() {
             return None;

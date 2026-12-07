@@ -1,0 +1,163 @@
+// Enums: a type whose values are one of a few named ones, declared any language's way. A value
+// is named `Color::Red`, `Color.Red` or just `Red`; `print` shows its name; it's not a number
+// (`c as int` gives its number, `Color(2)` the value with that number). An enum's values can
+// carry data (Rust's), taken out by `match`.
+struct Point { x: int, y: int }
+
+// C, C++
+enum Color { Red, Green = 5, Blue };
+enum class Level { Low, Mid, High }
+typedef enum { North, East, South, West } Dir;
+enum { KILO = 1000, MEGA = KILO * 1000 };
+
+// Rust: methods, and values that carry data
+enum Shape {
+    Empty,
+    Circle(float),
+    Rect { w: int, h: int },
+    Line(Point, Point),
+    Label(string),
+}
+
+impl Color {
+    fn warm(self) -> bool {
+        return self == Color::Red;
+    }
+}
+
+impl Shape {
+    fn area(self) -> float {
+        match self {
+            Shape::Circle(r) => return 3.0 * r * r,
+            Rect { w, h } => return float(w * h),
+            _ => return 0.0,
+        }
+    }
+}
+
+// TypeScript: an enum of strings, and a type that's one of several strings
+enum Tone { Soft = "pp", Loud = "ff" }
+type Way = "up" | "down" | "left";
+
+// Java: methods after the values
+enum Planet { MERCURY, VENUS, EARTH;
+    fn inner(self) -> bool { return self != Planet::EARTH; }
+}
+
+// Python
+class Fruit(Enum):
+    APPLE = 1
+    PEAR = 2
+    PLUM = auto()
+
+    def sweet(self) -> bool:
+        return self != Fruit.PEAR
+
+// Go
+type Weekday int
+const (
+    Monday Weekday = iota
+    Tuesday
+    Wednesday
+)
+
+const (
+    READ = 1 << iota
+    WRITE
+    EXEC
+)
+
+struct Pixel { at: Point, color: Color }
+
+static mut last: Shape = Shape::Empty;
+
+fn next(d: Dir) -> Dir {
+    return Dir((d as int + 1) % 4);
+}
+
+fn turn(w: Way) -> Way {
+    return match w {
+        "up" => "down",
+        "down" => "up",
+        "left" => "left",
+    };
+}
+
+fn describe(s: Shape) -> string {
+    match s {
+        Empty => return "nothing",
+        Circle(r) if r > 10.0 => return "a big circle",
+        Circle(_) => return "a circle",
+        Rect { w, h: 1 } => return f"a strip {w} long",
+        Rect { w, h } => return f"{w} by {h}",
+        Line(Point { x: 0, y: 0 }, end) => return f"from the origin to {end.x},{end.y}",
+        Line(a, b) => return f"a line of {b.x - a.x}",
+        Label(text) => return "says " + text,
+    }
+}
+
+fn grow(s: Shape, by: int) -> Shape {
+    return match s {
+        Circle(r) => Circle(r * by),
+        Rect { w, h } => Rect { w: w * by, h: h * by },
+        Label(text) => Label(text * by),
+        other => other,
+    };
+}
+
+fn main() {
+    // naming, showing, comparing
+    let c = Red;
+    Color d = Color::Blue;
+    let e = Color.Green;
+    print(c, " ", d, " ", e, " ", c == Red, " ", c != d, " ", c < d, " ", Level::High, " ", Level.Mid > Level::Low);
+    print(c as int, " ", int(d), " ", e as int + 1, " ", c.warm(), " ", d.warm(), " ", Color(5), " ", 6 as Color, " ", sizeof(Color));
+    print(c.name, " ", d.name(), " ", e.value, " ", d.ordinal, " ", str(c) + "!", " ", f"{d} and {e}", " ", KILO + MEGA);
+    let way = West;
+    print(way, " ", next(way), " ", next(next(way)), " ", [North, South], " ", Pixel { at: Point { x: 1, y: 2 }, color: Blue });
+
+    // the other ways to write one
+    let f = Fruit.PLUM;
+    print(f, " ", f.value, " ", f.sweet(), " ", Fruit.PEAR.sweet(), " ", Fruit(2), " ", f.ordinal, " ", Tuesday, " ", Wednesday as int, " ", READ | WRITE | EXEC);
+    Way w = "up";
+    let back = turn(w);
+    print(w, " ", back, " ", w == "up", " ", back != "up", " ", turn("left"), " ", Planet.VENUS.inner(), " ", EARTH.inner(), " ", Loud, " ", Loud.value, " ", Tone::Soft.value + "?");
+
+    // values that carry data
+    let shapes = [Shape::Empty, Circle(2.0), Shape::Circle(20.0), Rect { w: 3, h: 4 }, Shape.Rect { w: 9, h: 1 },
+                  Line(Point { x: 0, y: 0 }, Point { x: 5, y: 6 }), Line(Point { x: 1, y: 1 }, Point { x: 4, y: 1 }), Label("hi" + "!")];
+    for s in shapes {
+        print(describe(s), " | ", s, " | ", s.area());
+    }
+    let a = Circle(1.5);
+    let b = a;
+    print(a == b, " ", a == Circle(2.5), " ", a != Shape::Empty, " ", Label("x") == Label("x"), " ", Label("x") == Label("y"), " ", grow(a, 2), " ", grow(Rect { w: 1, h: 2 }, 3), " ", grow(Label("ab"), 2), " ", grow(Empty, 9));
+    last = Label("kept " + str(shapes[3].area()));
+    let copy = last;
+    last = grow(copy, 2);
+    print(copy, " ", last, " ", describe(last));
+
+    // many values, made, copied and taken apart
+    let total = 0.0;
+    let texts = 0;
+    let state = North;
+    for round in 0..3000 {
+        let s = match round % 4 {
+            0 => Circle(float(round % 7)),
+            1 => Rect { w: round % 5, h: round % 3 },
+            2 => Label(str(round)),
+            _ => Shape::Empty,
+        };
+        let bigger = grow(s, 2);
+        total += bigger.area();
+        match bigger {
+            Label(text) => texts += len(text),
+            Empty => state = next(state),
+            _ => {}
+        }
+        if round % 1000 == 999 {
+            print(round + 1, " ", total, " ", texts, " ", state);
+        }
+    }
+    last = Shape::Empty;
+}

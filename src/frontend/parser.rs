@@ -27,7 +27,9 @@ use super::{
     structs::{self, Defs},
 };
 
+mod enums;
 mod items;
+mod matching;
 
 type PResult<T> = Result<T, Diagnostic>;
 
@@ -318,6 +320,24 @@ pub struct Parser {
     alias_spans: HashMap<String, Span>,
     /// new types (Go's `type Meters float`), which are kept as structs
     newtype_names: HashSet<String>,
+    /// the program's enums, found before parsing (see `enums::prescan_enums`): each one's values,
+    /// and for each value's name the enums that have it (`Red` alone names `Color::Red`)
+    enum_infos: HashMap<String, enums::EnumInfo>,
+    variant_owners: HashMap<String, Vec<String>>,
+    /// the names C's `enum { A, B };` gives to ints
+    enum_constants: HashMap<String, i64>,
+    /// reading the one statement of a `match`'s case (`1 => return 2,`): a `,` ends it
+    in_arm: bool,
+    /// statements to run before the statement being read: a `match` used as a value whose cases
+    /// are blocks (see `matching::match_value`)
+    hoisted: Vec<IRNode>,
+    /// reading a block that's a value (a case's): an expression right before its `}` is that
+    /// value, kept in `block_value`
+    want_value: bool,
+    block_value: Option<Expr>,
+    /// reading a case's value where `->` may follow it (Java's `case RED -> ...`, Kotlin's
+    /// `1 -> ...`): it's not C's `p->field` there
+    case_value: bool,
     /// names of every function and method, found before parsing: `x.sqrt()` is Rust's float method
     /// only if no struct has a method `sqrt`
     method_names: HashSet<String>,
@@ -468,6 +488,14 @@ impl Parser {
             alias_cycles: HashSet::new(),
             alias_spans: HashMap::new(),
             newtype_names: HashSet::new(),
+            enum_infos: HashMap::new(),
+            variant_owners: HashMap::new(),
+            enum_constants: HashMap::new(),
+            in_arm: false,
+            case_value: false,
+            hoisted: Vec::new(),
+            want_value: false,
+            block_value: None,
             method_names: HashSet::new(),
             self_type: None,
             impl_methods: Vec::new(),
@@ -584,6 +612,8 @@ impl Parser {
             self.skip_visibility(); // Rust's `pub fn`, TypeScript's `export function`
             let item = if self.at_keyword("fn") {
                 self.parse_function().map(|f| vec![f])
+            } else if self.at_enum_item() {
+                self.parse_enum()
             } else if self.at_c_function() && !self.at_construction() {
                 self.parse_c_function().map(|f| vec![f])
             } else if self.at_type_item() {
@@ -1543,6 +1573,9 @@ impl Parser {
         if let Some(ty) = self.aliases.get(name) {
             return Some(ty.clone());
         }
+        if let Some(ty) = self.enum_type(name) {
+            return Some(ty);
+        }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
         if self.struct_names.contains(name) {
             Some(Type::Struct(name.to_string()))
@@ -1558,12 +1591,17 @@ impl Parser {
     fn value_type_here(&self, name: &str) -> bool {
         is_value_type(name)
             || self.newtype_names.contains(name)
+            || matches!(self.enum_type(name), Some(Type::Enum(_)))
             || self.aliases.get(name).is_some_and(|t| !matches!(t, Type::Infer | Type::Auto | Type::Void | Type::Struct(_) | Type::Trait(_)))
     }
 
     /// The type `name(x)` turns a value into: `int(c)`, and aliases of such types (`Meters(2)`
     /// for `type Meters = float`).
     fn conversion_type_here(&self, name: &str) -> Option<Type> {
+        // (`Color(2)`: the value of an enum with that number)
+        if let Some(ty @ Type::Enum(_)) = self.enum_type(name) {
+            return Some(ty);
+        }
         conversion_type(name).or_else(|| {
             self.aliases
                 .get(name)
@@ -1897,7 +1935,29 @@ impl Parser {
 
     // ---------------------------------------------------------------- statements
 
+    /// A statement; what a `match` used as a value in it needs done first comes before it.
     fn parse_statement(&mut self) -> PResult<Vec<IRNode>> {
+        let outer = std::mem::take(&mut self.hoisted);
+        let outer_want = std::mem::take(&mut self.want_value);
+        let start = self.cur_span;
+        let loops = matches!(&self.cur_token, Token::Identifier(w) if matches!(w.as_str(), "while" | "for" | "loop" | "do"));
+        let nodes = self.statement();
+        self.want_value = outer_want;
+        let mut before = std::mem::replace(&mut self.hoisted, outer);
+        let mut nodes = nodes?;
+        if before.is_empty() {
+            return Ok(nodes);
+        }
+        if loops {
+            return Err(Diagnostic::error("a `match` whose cases are blocks can't be in a loop's header")
+                .label(start, "this loop's header is worked out each time around")
+                .help("give each case a single expression, or work the value out inside the loop"));
+        }
+        before.append(&mut nodes);
+        Ok(before)
+    }
+
+    fn statement(&mut self) -> PResult<Vec<IRNode>> {
         // (nothing is piped across statements: a statement that failed leaves none of it behind)
         self.pipes.clear();
         self.pipe_first = None;
@@ -1920,6 +1980,9 @@ impl Parser {
             Token::Identifier(id) => id.clone(),
             _ => String::new(),
         };
+        if self.at_match() {
+            return self.parse_match(); // `match x { ... }`, `switch (x) { ... }`, `when (x) { ... }`
+        }
         match word.as_str() {
             "print" => Ok(vec![self.parse_print()?]),
             // Python's `pass`: nothing
@@ -1978,6 +2041,11 @@ impl Parser {
 
     /// The rest of a simple statement whose first expression, `target`, has been read.
     fn parse_simple_from(&mut self, target: Expr, target_span: Span) -> PResult<IRNode> {
+        // the last line of a block that's a value: the value
+        if self.want_value && self.cur_token == Token::RBrace {
+            self.block_value = Some(target);
+            return Ok(IRNode::Eval(int(0)));
+        }
         let op_span = self.cur_span;
         // `x div= 2`: the `=` is skipped below, like `+=`
         let div_assign = self.at_keyword("div") && *self.peek() == Token::Assign;
@@ -2538,7 +2606,8 @@ impl Parser {
         let start = self.cur_span.start;
         self.advance(); // `return`
         let value_start = self.cur_span.start;
-        let value = if matches!(self.cur_token, Token::SemiColon | Token::RBrace) || self.line_ends_statement() { None } else { Some(self.parse_logic()?) };
+        let ended = matches!(self.cur_token, Token::SemiColon | Token::RBrace) || (self.in_arm && self.cur_token == Token::Comma);
+        let value = if ended || self.line_ends_statement() { None } else { Some(self.parse_logic()?) };
         let span = Span::new(start, self.prev_end);
         let func = self.current_func.clone().unwrap_or_default();
         let shown = structs::display_name(&func);
@@ -2575,7 +2644,7 @@ impl Parser {
         self.flows.push(Flow::Exit { next_round: false });
         if self.cur_token == Token::SemiColon {
             self.advance();
-        } else if !self.line_ends_statement() {
+        } else if !self.line_ends_statement() && !(self.in_arm && self.cur_token == Token::Comma) {
             return Err(self.missing_separator("`;`"));
         }
         Ok(IRNode::Return(value))
@@ -3278,7 +3347,12 @@ impl Parser {
             return Err(Diagnostic::error(format!("`{word}` outside of a loop")).label(span, format!("can't `{word}` here")));
         }
         let depth = match label {
-            None => 0,
+            None if is_break => 0,
+            // (C's `switch` is a loop of its own that `break` leaves; `continue` is the loop's around it)
+            None => match self.loops.iter().rev().position(|l| l.as_deref() != Some(matching::SWITCH)) {
+                Some(depth) => depth,
+                None => return Err(Diagnostic::error("`continue` outside of a loop").label(span, "can't `continue` here")),
+            },
             Some((name, written, label_span)) => match self.loops.iter().rev().position(|l| l.as_deref() == Some(name.as_str())) {
                 Some(depth) => depth,
                 None => {
@@ -3818,7 +3892,8 @@ impl Parser {
         self.checks.push(Check::Cast { value: expr.clone(), ty: ty.clone(), span });
         // `int(s)` and `float(s)` of a string stop the program if it spells no number: the value
         // keeps where it's written (anything that might be a string: not a number or a character)
-        let number = matches!(ty, Type::Int | Type::Float | Type::F32);
+        // (and a number turned into an enum's value must be one of its values' numbers)
+        let number = matches!(ty, Type::Int | Type::Float | Type::F32 | Type::Enum(_));
         let plain = match &expr {
             Expr::Literal(Literal::Int(_) | Literal::Float(_) | Literal::Char(_)) | Expr::Unary { .. } | Expr::Cast { .. } | Expr::At { .. } | Expr::Chain { .. } => true,
             // (strings are joined by `+` and repeated by `*`; no other operator gives one)
@@ -3951,6 +4026,8 @@ impl Parser {
                 self.advance();
                 Expr::Literal(Literal::String(text))
             }
+            // `match x { 1 => "one", _ => "many" }` as a value
+            Token::Identifier(_) if self.at_match() => self.match_value()?,
             // f"{name} is {age}", `${name} is ${age}`: a string with values in it
             Token::Format => {
                 self.advance();
@@ -3989,6 +4066,28 @@ impl Parser {
                 }
                 self.expect_closing(Token::RParen, open, "`)`")?;
                 self.cast(value, ty, span)
+            }
+            // `Color::Red`, `Color.Red`, `Shape::Circle(2.5)`: an enum's value (or a function of the enum)
+            Token::Identifier(id) if matches!(self.peek(), Token::ColonColon | Token::Dot) && self.lookup(&id).is_none() && self.enum_type(&id).is_some() => {
+                self.enum_path(id)?
+            }
+            // `Red`: the value of the one enum that has a `Red`
+            Token::Identifier(id) if self.bare_variant(&id).is_some() => {
+                let span = self.cur_span;
+                self.advance();
+                match self.bare_variant(&id).unwrap() {
+                    Ok(owner) => self.variant_value(owner, id, span.start)?,
+                    Err(owners) => {
+                        return Err(Diagnostic::error(format!("`{id}` is a value of {}", enums::list_names(&owners)))
+                            .label(span, "which one?")
+                            .help(format!("say which enum: `{}::{id}`", owners[0])));
+                    }
+                }
+            }
+            // a name C's `enum { A, B };` gave to an int
+            Token::Identifier(id) if self.lookup(&id).is_none() && self.enum_constants.contains_key(&id) => {
+                self.advance();
+                int(self.enum_constants[&id])
             }
             // `new Point(1, 2)` (TypeScript, C++)
             Token::Identifier(_) if self.at_new() => self.new_expr()?,
@@ -4108,7 +4207,7 @@ impl Parser {
                 expr = self.parse_method(expr)?;
                 continue;
             }
-            if matches!(self.cur_token, Token::Dot | Token::Arrow) && matches!(self.peek(), Token::Identifier(_)) {
+            if matches!(self.cur_token, Token::Dot | Token::Arrow) && matches!(self.peek(), Token::Identifier(_)) && !(self.case_value && self.cur_token == Token::Arrow) {
                 expr = self.member_access(expr, Span::new(factor_start, self.prev_end))?;
                 continue;
             }
@@ -4412,6 +4511,8 @@ fn repeatable(e: &Expr) -> bool {
         Expr::Ternary { cond, then, otherwise } => repeatable(cond) && repeatable(then) && repeatable(otherwise),
         Expr::Chain { operands, .. } => operands.iter().all(repeatable),
         Expr::Call { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bind { .. } => false,
+        // (an enum's value without data is a number; one with data is made each time)
+        Expr::Variant { args, .. } => args.is_empty(),
     }
 }
 

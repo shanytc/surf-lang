@@ -71,6 +71,8 @@ pub enum Ty {
     Ptr(Box<Ty>),
     /// a struct, by name
     Struct(String),
+    /// an enum without data, by name (see `Type::Enum`): a number once lowered
+    Enum(String),
     /// a view of a struct that fits this trait (see `Type::Trait`)
     View(String),
     /// `n` values of a type, one after another (see `Type::Array`)
@@ -92,6 +94,9 @@ pub enum MethodTarget<'a> {
     Len,
     /// a method of strings or of characters (`s.upper()`, `c.isdigit()`): see `strings.rs`
     Text(super::strings::TextMethod),
+    /// what an enum's value knows of itself, as a method: `c.name()`, `c.value()`, `c.ordinal()`
+    /// (the same as the fields `c.name`, `c.value`)
+    Enum(String),
     /// a function of the program by that name, called as a method of its first argument:
     /// `x.double()` is `double(x)` (as in D and Nim)
     Function(String),
@@ -277,7 +282,7 @@ impl Ty {
             Ty::Str => "string".to_string(),
             Ty::Void => "void".to_string(),
             Ty::Ptr(t) => format!("*{}", t.name()),
-            Ty::Struct(name) | Ty::View(name) => name.clone(),
+            Ty::Struct(name) | Ty::View(name) | Ty::Enum(name) => name.clone(),
             Ty::Array(t, n) => format!("[{}; {n}]", t.name()),
         }
     }
@@ -303,6 +308,7 @@ impl Ty {
             Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
             Type::Infer | Type::Auto => Ty::Unknown,
             Type::Struct(name) => Ty::Struct(name.clone()),
+            Type::Enum(name) => Ty::Enum(name.clone()),
             Type::Trait(name) => Ty::View(name.clone()),
             Type::Array(inner, n) => Ty::Array(Box::new(Ty::from_declared(inner)), *n),
         }
@@ -330,6 +336,7 @@ impl Ty {
             Ty::Void => Type::Void,
             Ty::Ptr(t) => Type::Pointer(Box::new(t.declared())),
             Ty::Struct(name) => Type::Struct(name.clone()),
+            Ty::Enum(name) => Type::Enum(name.clone()),
             Ty::View(name) => Type::Trait(name.clone()),
             Ty::Array(t, n) => Type::Array(Box::new(t.declared()), *n),
         }
@@ -665,6 +672,10 @@ impl Types {
                     return false;
                 }
                 seen.push(s.clone());
+                // (an enum with data: what any of its values carries)
+                if let Some(e) = self.defs.enum_def(s) {
+                    return e.variants.iter().any(|v| v.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)));
+                }
                 self.defs.lineage(s).iter().any(|c| self.defs.methods.contains_key(&(c.to_string(), structs::DESTRUCTOR.to_string())))
                     || self.defs.strukt(s).is_some_and(|d| d.fields.iter().any(|f| self.drops(&Ty::from_declared(&f.ty), seen, strings)))
             }
@@ -696,6 +707,12 @@ impl Types {
 
     /// What `x.method(...)` calls among the methods of `receiver`, the type of `x`.
     fn own_method(&self, receiver: &Ty, method: &str) -> MethodTarget<'_> {
+        // an enum's methods (`impl Color { ... }`)
+        if let Ty::Enum(name) = receiver
+            && let Some(m) = self.defs.method(name, method)
+        {
+            return MethodTarget::Struct { strukt: name.clone(), method: m };
+        }
         match receiver.record() {
             Some(Ty::Struct(s)) => match self.defs.method(&s, method) {
                 Some(m) => MethodTarget::Struct { strukt: s, method: m },
@@ -715,6 +732,7 @@ impl Types {
             },
             Some(Ty::Array(..)) if method == "len" => MethodTarget::Len,
             _ if super::strings::text_method(receiver, method).is_some() => MethodTarget::Text(super::strings::text_method(receiver, method).unwrap()),
+            _ if self.enum_field(receiver, method).is_some() => MethodTarget::Enum(method.to_string()),
             _ if receiver.is_number() && super::runtime::rust_method(method).is_some() => MethodTarget::Float,
             _ => MethodTarget::Missing,
         }
@@ -722,6 +740,19 @@ impl Types {
 
     /// The type of field `field` of what `base` is (or points to), if it has one.
     pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
+        if let Some(ty) = self.enum_field(&self.of(base), field) {
+            return Some(ty);
+        }
+        // what a pattern reads of an enum's value: whether it's a variant, and a variant's data
+        if let Some(Ty::Struct(name)) = self.of(base).record()
+            && self.defs.enum_def(&name).is_some()
+        {
+            if structs::variant_tested(field).is_some() {
+                return Some(Ty::Bool);
+            }
+            let (variant, part) = structs::variant_field_parts(field)?;
+            return self.defs.variant_field_type(&name, variant, part).map(|t| Ty::from_declared(&t));
+        }
         // a string's `s.length` (JavaScript), and `s.bytes`: its bytes, for C
         if self.of(base) == Ty::Str {
             return match field {
@@ -739,6 +770,28 @@ impl Types {
             },
             Ty::View(name) => self.defs.field_type(&name, field).map(|t| Ty::from_declared(&t)),
             _ => None,
+        }
+    }
+
+    /// What an enum's value (of type `ty`) knows of itself by name `field`: its `name` (a string),
+    /// its `value` (its number, or its text in an enum of strings), its `ordinal` (where it is
+    /// among the enum's values, from 0). Also as methods (`c.name()`), and as `to_string()`.
+    pub fn enum_field(&self, ty: &Ty, field: &str) -> Option<Ty> {
+        let Ty::Enum(name) = ty else { return None };
+        let strings = self.defs.enum_def(name).is_some_and(|e| e.of_strings());
+        match field {
+            "name" | "to_string" | "toString" => Some(Ty::Str),
+            "value" if strings => Some(Ty::Str),
+            "value" | "ordinal" => Some(Ty::Int),
+            _ => None,
+        }
+    }
+
+    /// The type of a value of enum `name`: a struct if its values carry data.
+    pub fn enum_type(&self, name: &str) -> Ty {
+        match self.defs.enum_def(name) {
+            Some(e) if e.has_data() => Ty::Struct(name.to_string()),
+            _ => Ty::Enum(name.to_string()),
         }
     }
 
@@ -909,11 +962,14 @@ impl Types {
                     MethodTarget::Float => self.of(&super::runtime::float_method((**receiver).clone(), method, args.clone())),
                     MethodTarget::Len => Ty::Int,
                     MethodTarget::Text(m) => m.gives.ty(),
+                    MethodTarget::Enum(field) => self.enum_field(&receiver_ty, &field).unwrap_or(Ty::Unknown),
                     MethodTarget::Function(function) => self.returns(&function),
                     MethodTarget::Missing => Ty::Unknown,
                 }
             }
             Expr::Bind { body, .. } => self.of(body),
+            // an enum's value: the enum (a struct, if its values carry data)
+            Expr::Variant { enum_name, .. } => self.enum_type(enum_name),
             // C++'s `auto p = new Point(...)`: a pointer to it
             Expr::StructLit { name: Some(name), heap: Heap::Yes, .. } => Ty::ptr_to(Ty::Struct(name.clone())),
             Expr::StructLit { name: Some(name), .. } => Ty::Struct(name.clone()),

@@ -1,0 +1,112 @@
+error: this `match` leaves out `Blue`
+  --> matching.sf:11:5
+   |
+11 |     match c {
+   |     ^^^^^^^ a `Color` can be that
+   |
+   = help: add a case for it, or one for anything else: `_ => ...`
+
+error: this `match` doesn't take every value
+  --> matching.sf:15:5
+   |
+15 |     match n {
+   |     ^^^^^^^ a `int` can be something no case takes
+   |
+   = help: add a case for anything else: `_ => ...` (Rust), `case _:` (Python)
+
+error: this `match` doesn't take every value
+  --> matching.sf:19:5
+   |
+19 |     match ok {
+   |     ^^^^^^^^ a `bool` can be something no case takes
+   |
+   = help: add a case for anything else: `_ => ...` (Rust), `case _:` (Python)
+
+error: a `Color` is never a value of `Level`
+  --> matching.sf:23:16
+   |
+23 |         Level::Low => print("low"),
+   |                ^^^ a value of `Level`
+   |
+   = help: the value matched here is `Color`
+
+error: `Dot` carries nothing
+  --> matching.sf:27:12
+   |
+27 |         Dot(x) => print(x),
+   |            ^ nothing to take apart
+   |
+   = help: write `Dot` alone
+
+error: `Circle` carries 1 value
+  --> matching.sf:28:19
+   |
+ 8 | enum Shape { Dot, Circle(float), Rect { w: int, h: int } }
+   |                   ------ `Circle` is declared here
+...
+28 |         Circle(r, extra) => print(r),
+   |                   ^^^^^ nothing here to match
+
+error: this pattern leaves out `h` of `Rect`
+  --> matching.sf:29:9
+   |
+29 |         Rect { w } => print(w),
+   |         ^^^^^^^^^^ not all of its data
+   |
+   = help: name each part (`_` for one that doesn't matter), or end with `..` for the rest
+
+error: this pattern has 3 values but the array has 2
+  --> matching.sf:34:9
+   |
+34 |         [a, b, c] => print(a),
+   |         ^^^^^^^^^ 3 values here
+   |
+   = help: write a pattern for each value; `_` takes any
+
+error: a name can't stand for part of one of several patterns
+  --> matching.sf:38:9
+   |
+38 |         1 | x => print(x),
+   |         ^^^^^ several patterns, with a name in one
+   |
+   = help: give each its own case, or name the whole value: `n @ (1 | 2)` (Rust), `1 | 2 as n` (Python)
+
+error: this block gives no value
+  --> matching.sf:41:28
+   |
+41 |     let v = match n { 1 => { print("one"); } _ => 2 };
+   |                            ^^^^^^^^^^^^^^^^^ ends without a value
+   |
+   = help: end it with the value, without a `;`: `{ let n = f(); n * 2 }`
+
+error: a `match` whose cases are blocks can't be in a loop's header
+  --> matching.sf:42:5
+   |
+42 |     while match n { 1 => { let t = 2; t } _ => 0 } > 0 {
+   |     ^^^^^ this loop's header is worked out each time around
+   |
+   = help: give each case a single expression, or work the value out inside the loop
+
+error: expected `=>` after the pattern, found `->`
+  --> matching.sf:49:11
+   |
+49 |         1 -> print("one"),
+   |           ^^ expected `=>` after the pattern
+   |
+   = help: a case is `pattern => what to do`, such as `1 => print("one"),`
+
+error: expected `case` or `default`, found keyword `print`
+  --> matching.sf:53:9
+   |
+53 |         print("first");
+   |         ^^^^^ expected `case` or `default`
+   |
+   = help: a `switch` holds cases: `case 1: ...; break;` and `default: ...`
+
+error: `continue` outside of a loop
+  --> matching.sf:57:17
+   |
+57 |         case 1: continue;
+   |                 ^^^^^^^^ can't `continue` here
+
+error: could not compile `matching.sf` due to 14 previous errors

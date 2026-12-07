@@ -1,0 +1,170 @@
+error: `A` is in this enum twice
+  --> enums.sf:11:20
+   |
+11 | enum Twice { A, B, A }
+   |              -     ^ again here
+   |              |
+   |              first here
+
+error: `int` is a type already
+  --> enums.sf:12:6
+   |
+12 | enum int { X }
+   |      ^^^ a built-in type
+   |
+   = help: give it another name
+
+error: `Color` has no value `Purple`
+  --> enums.sf:15:20
+   |
+15 |     let c = Color::Purple;
+   |                    ^^^^^^ not one of its values
+   |
+   = note: its values are `Red`, `Green` and `Blue`
+
+error: `Red` is a value of `Color` and `Light`
+  --> enums.sf:16:13
+   |
+16 |     let d = Red;
+   |             ^^^ which one?
+   |
+   = help: say which enum: `Color::Red`
+
+error: `+` doesn't work on an enum's value
+  --> enums.sf:17:13
+   |
+17 |     let e = Green + 1;
+   |             ^^^^^ this is `Color`
+   |
+   = note: `Color`'s values are names, not numbers: they can be compared and matched
+   = help: for its number, write `Green as int`; `Color(n)` gives the value with number `n`
+
+error: mismatched types
+  --> enums.sf:18:13
+   |
+18 |     int n = Blue;
+   |     ---     ^^^^ expected `int`, found `Color`
+   |     |
+   |     `n` is declared as `int` here
+   |
+   = note: `Color` is an enum: its values are names, not numbers
+   = help: for its number, write `Blue as int`
+
+error: mismatched types
+  --> enums.sf:19:15
+   |
+19 |     Color f = 2;
+   |     -----     ^ expected `Color`, found `int`
+   |     |
+   |     `f` is declared as `Color` here
+   |
+   = note: `Color` is an enum: its values are names, not numbers
+   = help: for the value with that number, write `Color(2)`
+
+error: can't compare a `Color` with a `Level`
+  --> enums.sf:20:22
+   |
+20 |     let g = Green == Level::Low;
+   |             -----    ^^^^^^^^^^ this is `Level`
+   |             |
+   |             this is `Color`
+   |
+   = help: compare with one of `Color`'s values
+
+error: no value of `Color` has the number 7
+  --> enums.sf:21:19
+   |
+21 |     let h = Color(7);
+   |                   ^ this is `int`
+   |
+   = note: its values' numbers are 0 (Red), 1 (Green), 2 (Blue)
+
+error: a `Color` isn't true or false
+  --> enums.sf:22:8
+   |
+22 |     if Green {
+   |        ^^^^^ an enum's value
+   |
+   = help: compare it with one of its values: `Green == Color::...`
+
+error: `Circle` carries 1 value but 2 were given
+  --> enums.sf:25:13
+   |
+ 9 | enum Shape { Dot, Circle(float), Rect { w: int, h: int } }
+   |                   ------ `Circle` is declared here
+...
+25 |     let i = Circle(1.0, 2.0);
+   |             ^^^^^^^^^^^^^^^^ 2 given
+   |
+   = help: write `Shape::Circle(float)`
+
+error: `Rect` has no field `depth`
+  --> enums.sf:26:26
+   |
+26 |     let j = Rect { w: 1, depth: 2 };
+   |                          ^^^^^ unknown field
+   |
+   = help: write `Shape::Rect { w: int, h: int }`
+
+error: mismatched types
+  --> enums.sf:27:27
+   |
+ 9 | enum Shape { Dot, Circle(float), Rect { w: int, h: int } }
+   |                          ----- `Circle` carries a `float` here
+...
+27 |     let k = Shape::Circle("wide");
+   |                           ^^^^^^ expected `float`, found `string`
+   |
+   = help: for the number it spells, write `float("wide")`
+
+error: "left" isn't a value of `Way`
+  --> enums.sf:28:13
+   |
+28 |     Way w = "left";
+   |     ---     ^^^^^^ not one of its values
+   |     |
+   |     `w` is declared as `Way` here
+   |
+   = note: a `Way` is "up" or "down"
+
+error: "sideways" isn't a value of `Way`
+  --> enums.sf:29:18
+   |
+29 |     let l = w == "sideways";
+   |                  ^^^^^^^^^^ not one of its values
+   |
+   = note: a `Way` is "up" or "down"
+
+error: a `Color` has no field `colour`
+  --> enums.sf:30:18
+   |
+30 |     let m = Blue.colour;
+   |                  ^^^^^^ unknown field
+   |
+   = note: an enum's value has `name` (as written), `value` (its number, or the text it stands for) and `ordinal` (its place among the enum's values)
+
+error: can't turn a `Level` into a `float`
+  --> enums.sf:31:13
+   |
+31 |     let o = Level::Low as float;
+   |             ^^^^^^^^^^ this is `Level`
+   |
+   = help: an enum's value has a number (`(Level::Low) as int`) and a name (`(Level::Low).name`)
+
+error: `-` doesn't work on an enum's value
+  --> enums.sf:32:14
+   |
+32 |     let p = -Blue;
+   |              ^^^^ this is `Color`
+   |
+   = help: for its number, write `Blue as int`
+
+error: an enum's value is a number written in the code
+  --> enums.sf:35:20
+   |
+35 | enum Bad { First = 2.5 }
+   |                    ^^^ not a constant
+   |
+   = help: write a number, or work one out from the values before it: `Blue = Red + 2`
+
+error: could not compile `enums.sf` due to 19 previous errors

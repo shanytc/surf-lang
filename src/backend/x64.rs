@@ -45,7 +45,7 @@ fn calls(e: &Expr) -> bool {
         Expr::Binary { left, right, .. } => calls(left) || calls(right),
         Expr::Ternary { cond, then, otherwise } => calls(cond) || calls(then) || calls(otherwise),
         Expr::Chain { operands, .. } => operands.iter().any(calls),
-        Expr::Bind { .. } => unreachable!("`lower` leaves no binds"),
+        Expr::Bind { .. } | Expr::Variant { .. } => unreachable!("`lower` leaves no binds"),
         Expr::StructLit { .. } | Expr::ArrayLit { .. } => true,
         Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => false,
     }

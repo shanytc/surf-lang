@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 
 /// The cases run under valgrind (in tests/cases) that give back everything they get: strings in
 /// variables, structs, classes, arrays and globals.
-const CASES: &[&str] = &["strings", "fixed_arrays", "pipes", "classes", "inheritance", "globals", "cleanup"];
+const CASES: &[&str] = &["strings", "enums", "matching", "fixed_arrays", "pipes", "classes", "inheritance", "globals", "cleanup"];
 /// Cases that leave blocks of their own unfreed (a `malloc` or a `new` without its `free` or
 /// `delete`, as their C twins have): checked for reads and writes of memory they don't hold.
 const LEAVE_THEIR_OWN: &[&str] = &["structs", "class_lifetimes", "traits"];

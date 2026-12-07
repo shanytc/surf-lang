@@ -128,3 +128,6 @@ pub fn is_runtime(name: &str) -> bool {
 /// The runtime's source.
 /// The runtime's source: numbers, structs and arrays (`runtime.sf`), then strings (`strings.sf`).
 pub const SOURCE: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"));
+
+/// Stops the program: a number turned into an enum's value isn't one of its values' numbers.
+pub const ENUM_NO_VALUE: &str = "__sf_enum_no_value";

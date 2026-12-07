@@ -916,6 +916,20 @@ fn __sf_input(prompt: *u8) -> *u8 {
     return s;
 }
 
+// ---------------------------------------------------------------------------------- enums
+//
+// An enum's value is a number; `Color(n)` makes the value with number `n`, which must be one of
+// the enum's (lowering makes a function for each enum that checks it, and calls this if it isn't).
+
+// `error: 7 isn't the number of any value of `Color` at prog.sf:5:7` on stderr, then exit code 1.
+fn __sf_enum_no_value(n: int, name: *u8, at: *u8) {
+    fflush(0);
+    let text: *u8 = malloc(300 + strlen(name));
+    sprintf(text, "error: %d isn't the number of any value of `%s` at %s\n", n, name, at);
+    write(2, text, strlen(text));
+    exit(1);
+}
+
 // ---------------------------------------------------------------------------------- strings made of pieces
 //
 // `f"{name} is {age}"`, `format!("{} is {}", name, age)` and the like put a string together a

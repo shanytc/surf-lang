@@ -607,7 +607,7 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
 /// are areas by the time code is generated, see `frontend::lower`.)
 pub fn type_size(t: &Type, pointer: i64) -> i64 {
     match t {
-        Type::Int | Type::Char | Type::F32 | Type::U32 => 4,
+        Type::Int | Type::Char | Type::F32 | Type::U32 | Type::Enum(_) => 4,
         Type::I8 | Type::U8 | Type::Bool => 1,
         Type::I16 | Type::U16 => 2,
         Type::Float | Type::I64 | Type::U64 => 8,

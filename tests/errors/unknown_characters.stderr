@@ -4,10 +4,10 @@ error: unknown character `$`
 2 |     let price = 5 $ 3;
   |                   ^ Surf doesn't use this character
 
-error: unknown character `@`
+error: unknown character `§`
  --> unknown_characters.sf:4:14
   |
-4 |     print(ok @ 2);
+4 |     print(ok § 2);
   |              ^ Surf doesn't use this character
 
 error: could not compile `unknown_characters.sf` due to 2 previous errors

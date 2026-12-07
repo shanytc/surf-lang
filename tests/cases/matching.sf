@@ -1,0 +1,221 @@
+// `match` and `switch`: one of several blocks runs, chosen by a value, in each language's form.
+// Rust's and Python's `match` (and Go's `switch`, Kotlin's `when`) run one case; C's `switch`
+// falls from a case into the next unless it leaves with `break`. A case's pattern can be values,
+// ranges, several of those, a name for the value, a condition, and structs, arrays and enums
+// taken apart. A `match` is also a value.
+enum Color { Red, Green, Blue }
+enum Token { Number(int), Word(string), Op(char), End }
+struct Point { x: int, y: int }
+
+// Rust
+fn size(n: int) -> string {
+    match n {
+        0 => return "zero",
+        1 | 2 => return "small",
+        3..=9 => return "digit",
+        big if big > 1000 => return "huge",
+        other @ 10..100 => return f"tens({other})",
+        _ => return "many",
+    }
+}
+
+// C: cases fall through, `default` can be anywhere, and `break` leaves the switch
+fn c_style(n: int) -> int {
+    let total = 0;
+    switch (n) {
+        case 1:
+            total += 1;
+        case 2:
+            total += 10;
+            break;
+        case 3: case 4:
+            total += 100;
+            break;
+        default:
+            total = -1;
+            break;
+        case 5 ... 8:
+            total += 1000;
+        case 9:
+            if n == 9 {
+                break;
+            }
+            total += 5;
+    }
+    return total;
+}
+
+// Python
+fn warmth(c: Color) -> string {
+    match c:
+        case Color.Red:
+            return "warm"
+        case Green | Blue:
+            return "cool"
+}
+
+// Go: no falling through
+fn go_style(n: int) -> string {
+    let out = "";
+    switch n {
+    case 1, 2:
+        out = "low";
+    case 3:
+        out = "three";
+    default:
+        out = "other";
+    }
+    return out;
+}
+
+// Kotlin
+fn kotlin(n: int) -> string {
+    let out = "?";
+    when (n) {
+        1 -> out = "one";
+        2, 3 -> out = "few";
+        in 4..9 -> { out = "some"; }
+        else -> out = "lots";
+    }
+    return out;
+}
+
+// Java's arrows
+fn java(c: Color) -> int {
+    let v = 0;
+    switch (c) {
+        case Red -> v = 1;
+        case Green, Blue -> { v = 2; }
+    }
+    return v;
+}
+
+// as a value
+fn name(c: Color) -> string {
+    return match c {
+        Red => "red",
+        Green => "green",
+        Blue => "blue",
+    };
+}
+
+fn grade(n: int) -> string {
+    return match n {
+        90..=100 => "A",
+        80..90 => "B",
+        x if x < 0 => "?",
+        _ => {
+            let low = n < 50;
+            low ? "F" : "C"
+        }
+    };
+}
+
+fn show(t: Token) -> string {
+    return match t {
+        Number(n) if n < 0 => f"minus {-n}",
+        Number(n) => str(n),
+        Word(w) => "'" + w + "'",
+        Op('+' | '-') => "sum",
+        Op(c) => f"op {c}",
+        End => "end",
+    };
+}
+
+fn place(p: Point) -> string {
+    match p {
+        Point { x: 0, y: 0 } => return "origin",
+        Point { x: 0, y } => return f"y axis at {y}",
+        Point { x, y: 0 } => return f"x axis at {x}",
+        Point { x, y } if x == y => return "diagonal",
+        Point { .. } => return "elsewhere",
+    }
+}
+
+fn main() {
+    for n in [0, 1, 2, 5, 42, 500, 5000] {
+        print(n, " ", size(n));
+    }
+    print(c_style(1), " ", c_style(2), " ", c_style(3), " ", c_style(4), " ", c_style(6), " ", c_style(9), " ", c_style(99));
+    print(warmth(Red), " ", warmth(Blue), " ", go_style(1), go_style(3), go_style(7), " ", kotlin(1), kotlin(3), kotlin(5), kotlin(50), " ", java(Red), java(Blue));
+    print(name(Red), " ", name(Blue), " ", grade(95), grade(85), grade(-3), grade(60), grade(10));
+    print(show(Number(7)), " ", show(Number(-7)), " ", show(Word("hi")), " ", show(Op('-')), " ", show(Op('*')), " ", show(End));
+    print(place(Point { x: 0, y: 0 }), ", ", place(Point { x: 0, y: 4 }), ", ", place(Point { x: 3, y: 0 }), ", ", place(Point { x: 2, y: 2 }), ", ", place(Point { x: 1, y: 2 }));
+
+    // strings, characters, bools and arrays
+    let word = "yes";
+    match word {
+        "yes" | "y" => print("agreed"),
+        "no" => print("refused"),
+        _ => { print("unclear"); }
+    }
+    let kinds = "";
+    for ch in "a1 B?" {
+        kinds += match ch {
+            'a'..='z' => 'l',
+            'A'..='Z' => 'U',
+            '0'..='9' => 'd',
+            ' ' => '_',
+            _ => '?',
+        };
+    }
+    let triple = [1, 2, 3];
+    let ends = match triple {
+        [1, _, last] => last * 10,
+        [first, ..] => first,
+    };
+    print(kinds, " ", ends, " ", match true { true => "yes", false => "no" }, " ", match triple { [_, 2, _] => "two in the middle", _ => "no" });
+
+    // in every position a value can be, and inside each other
+    let c = Green;
+    let n = 7;
+    let kind = when (n % 2) { 0 -> "even"; else -> "odd" };
+    let luck = switch (n) { case 1, 2, 3 -> "small"; case 7 -> { let big = n * 100; yield f"lucky {big}"; } default -> "other"; };
+    print(kind, " ", luck, " ", match c { Red => 1, _ => 0 } + 10, " ", len(match c { Green => "four", _ => "" }), " ", match n { 7 => match c { Green => "both", _ => "seven" }, _ => "neither" });
+
+    // loops around and inside: `continue` and `break` in a switch
+    let total = 0;
+    for i in 0..10 {
+        switch (i % 3) {
+            case 0: continue;
+            case 1: total += i; break;
+            default: total += 100;
+        }
+    }
+    let first = -1;
+    for i in 0..10 {
+        match i * i {
+            49 => { first = i; break; }
+            _ => continue,
+        }
+    }
+    print(total, " ", first);
+
+    // a machine run by a switch: the same code in C gives the same numbers
+    let state = 0;
+    let sum = 0;
+    for step in 0..5000 {
+        switch (state) {
+            case 0:
+                sum += 1;
+                state = step % 5 == 0 ? 3 : 1;
+                break;
+            case 1:
+                sum += 2;
+            case 2:
+                sum += step % 7;
+                state = (state + step) % 4;
+                break;
+            case 3:
+                if step % 2 == 0 {
+                    state = 0;
+                    break;
+                }
+                sum -= 1;
+            default:
+                state = step % 3;
+        }
+        sum = sum % 1000003;
+    }
+    print(sum, " ", state);
+}

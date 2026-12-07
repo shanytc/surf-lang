@@ -826,6 +826,7 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
         Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
         Expr::Chain { operands, .. } => operands.iter().collect(),
         Expr::Bind { value, body, .. } => vec![value, body],
+        Expr::Variant { args, .. } => args.iter().map(|(_, e)| e).collect(),
     }
 }
 
@@ -842,5 +843,6 @@ pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
         Expr::Chain { operands, .. } => operands.iter_mut().collect(),
         Expr::Bind { value, body, .. } => vec![value, body],
+        Expr::Variant { args, .. } => args.iter_mut().map(|(_, e)| e).collect(),
     }
 }

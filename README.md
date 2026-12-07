@@ -46,6 +46,7 @@ What works today:
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
 - [Global variables](#global-variables) and [arrays](#arrays) of a fixed size, whose indexes are checked
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
+- [Enums](#enums) in C's, Rust's, TypeScript's, Java's, Python's and Go's styles, whose values can carry data, and [`match` and `switch`](#match-and-switch) in each language's form, with patterns that take structs, arrays and enums apart
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -1502,6 +1503,177 @@ fn main() {
 10.44
 23.0 is 73.4 F
 23 46.0
+```
+
+## Enums
+An enum is a type whose values are one of a few named ones. Declare it the way you know:
+
+| Style | Example |
+|---|---|
+| C, C++ | `enum Color { Red, Green = 5, Blue };`, `typedef enum { ... } Color;`, `enum class Color { ... }` |
+| Rust | `enum Color { Red, Green }`, methods in `impl Color { ... }`, values that carry data |
+| TypeScript | `enum Color { Red, Green }`, `enum Tone { Soft = "pp" }`, `type Way = "up" \| "down";` |
+| Java | `enum Planet { MERCURY, VENUS; ... methods ... }` |
+| Python | `class Fruit(Enum):` with `APPLE = 1`, `PEAR = auto()` under it |
+| Go | `type Weekday int` and `const ( Monday Weekday = iota; Tuesday )` |
+
+A value is named `Color::Red`, `Color.Red`, or just `Red` when only one enum has a `Red` (if two
+do, the error says to write which). An enum is a type of its own, not a number: `print` shows a
+value's name, `==` and `<` compare two values of one enum, and `c + 1` or `int n = c` is an
+error. `c as int` gives its number and `Color(5)` the value with that number (one no value has
+stops the program, saying where); `c.name`, `c.value` and `c.ordinal` are its name, its number
+(or its text, in an enum of strings) and its place. C's `enum { A, B };` without a name gives
+names to ints, and so does Go's `const ( KB = 1 << iota; MB )`.
+
+Rust's enums carry data: `Circle(float)`, `Rect { w: int, h: int }`. Such a value is made as it's
+declared (`Circle(2.5)`, `Rect { w: 3, h: 4 }`), printed that way, compared whole with `==`, and
+taken apart by [`match`](#match-and-switch).
+```c
+enum Color { Red, Green = 5, Blue };            // C: numbers count up from what's written
+
+enum Shape {                                    // Rust: values can carry data
+    Circle(float),
+    Rect { w: int, h: int },
+    Dot,
+}
+
+impl Shape {
+    fn area(self) -> float {
+        return match self {
+            Circle(r) => 3.14159 * r * r,
+            Rect { w, h } => float(w * h),
+            Dot => 0.0,
+        };
+    }
+}
+
+class Fruit(Enum):                              // Python
+    APPLE = 1
+    PEAR = auto()
+
+type Way = "up" | "down";                       // TypeScript: one of these strings
+
+fn main() {
+    let c = Red;
+    let d = Color::Blue;
+    print(c, " ", d, " ", Color.Green, " ", c == Red, " ", c < d);
+    print(d as int, " ", Color(5), " ", d.name, " ", Fruit.PEAR, " ", Fruit.PEAR.value);
+
+    let shapes = [Circle(1.0), Rect { w: 3, h: 4 }, Dot];
+    for s in shapes {
+        print(s, " has area ", s.area());
+    }
+    print(shapes[1] == Rect { w: 3, h: 4 }, " ", shapes[0] == Dot);
+
+    Way w = "up";
+    print(w, " ", w == "up");
+}
+```
+
+```bash
+Red Blue Green true true
+6 Green Blue PEAR 2
+Circle(1.0) has area 3.14159
+Rect { w: 3, h: 4 } has area 12.0
+Dot has area 0.0
+true false
+up true
+```
+
+### match and switch
+One of several blocks runs, chosen by a value:
+
+| Style | Example | What runs |
+|---|---|---|
+| Rust | `match x { 1 => a(), 2 \| 3 => b(), _ => c() }` | the first case that fits |
+| Python | `match x:` with `case 1:`, `case 2 \| 3:`, `case _:` under it | the first case that fits |
+| C, C++, Java, JavaScript | `switch (x) { case 1: ...; break; default: ... }` | from the case that fits on, until a `break` |
+| Go | `switch x { case 1, 2: ... default: ... }` | the case that fits |
+| Java | `switch (x) { case A, B -> ...; default -> ...; }` | the case that fits |
+| Kotlin | `when (x) { 1 -> ...; in 2..9 -> ...; else -> ... }` | the first case that fits |
+
+A case's pattern is a value (`1`, `'a'`, `"yes"`, `Color::Red`), a range (`1..=9`, `'a'..='z'`,
+C's `case 1 ... 9:`), several of those (`1 | 2`), `_` for anything, or a name that stands for the
+value (`n`, `n @ 1..=9`, Python's `1 | 2 as n`), maybe with a condition (`n if n > 100`). It can
+also take a value apart: an enum's data (`Circle(r)`, `Rect { w, h }`), a struct's fields
+(`Point { x: 0, y }`, Python's `Point(x=0, y=y)`) and an array's values (`[first, _, last]`,
+`[first, ..]`), each part a pattern again.
+
+A `match` has to take every value: each of an enum's, or anything (`_`); the error names what's
+left out, so a value added to an enum shows every `match` that forgot it. C's `switch` stays
+C's: if no case fits, nothing runs.
+
+A `match` is a value too (`let name = match c { Red => "red", _ => "other" };`), anywhere a
+value can be; a case is then an expression, or a block that ends with its value. So are Kotlin's
+`when` and Java's `switch` with `->` (whose block gives its value with `yield`).
+```c
+enum Token { Number(int), Word(string), End }
+struct Point { x: int, y: int }
+
+fn size(n: int) -> string {                     // Rust: one case runs
+    match n {
+        0 => return "zero",
+        1 | 2 => return "small",
+        3..=9 => return "digit",
+        big if big > 1000 => return "huge",
+        _ => return "many",
+    }
+}
+
+fn days(month: int) -> int {                    // C: a case falls into the next until `break`
+    let n = 31;
+    switch (month) {
+        case 2:
+            n -= 2;
+        case 4: case 6: case 9: case 11:
+            n -= 1;
+            break;
+        default:
+            break;
+    }
+    return n;
+}
+
+fn kind(c: char) -> string {                    // Python
+    match c:
+        case 'a' | 'e' | 'i' | 'o' | 'u':
+            return "vowel"
+        case _:
+            return "other"
+}
+
+fn show(t: Token) -> string {                   // a value, with what each case takes out
+    return match t {
+        Number(n) if n < 0 => f"minus {-n}",
+        Number(n) => str(n),
+        Word(w) => "'" + w + "'",
+        End => "end",
+    };
+}
+
+fn main() {
+    print(size(0), " ", size(2), " ", size(7), " ", size(50), " ", size(5000));
+    print(days(1), " ", days(2), " ", days(4), " ", kind('e'), " ", kind('x'));
+    print(show(Number(42)), " ", show(Number(-3)), " ", show(Word("hi")), " ", show(End));
+
+    let p = Point { x: 0, y: 7 };
+    match p {
+        Point { x: 0, y } => print("on the y axis at ", y),
+        Point { x, y } => print(x, ",", y),
+    }
+    let n = 7;
+    let parity = when (n % 2) { 0 -> "even"; else -> "odd" };       // Kotlin
+    let luck = switch (n) { case 7 -> "lucky"; default -> "plain"; };  // Java
+    print(parity, " ", luck);
+}
+```
+
+```bash
+zero small digit many huge
+31 28 30 vowel other
+42 minus 3 'hi' end
+on the y axis at 7
+odd lucky
 ```
 
 ## Classes

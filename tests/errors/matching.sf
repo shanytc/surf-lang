@@ -1,0 +1,59 @@
+// match and switch: a `match` that leaves values out (of an enum, of a number, of a bool), a
+// pattern for another enum, for data a value doesn't carry, with a part left out, an array's
+// with the wrong number of values, a name in one of several patterns, a case without `=>`, a
+// `switch` holding something that isn't a case, `continue` in a switch outside a loop, a block
+// used as a value that gives none, and a `match` with blocks in a loop's header
+enum Color { Red, Green, Blue }
+enum Level { Low, High }
+enum Shape { Dot, Circle(float), Rect { w: int, h: int } }
+
+fn show(c: Color, s: Shape, n: int, ok: bool) {
+    match c {
+        Red => print("red"),
+        Green => print("green"),
+    }
+    match n {
+        1 => print("one"),
+        2..=9 => print("some"),
+    }
+    match ok {
+        true => print("yes"),
+    }
+    match c {
+        Level::Low => print("low"),
+        _ => print("other"),
+    }
+    match s {
+        Dot(x) => print(x),
+        Circle(r, extra) => print(r),
+        Rect { w } => print(w),
+        _ => print("other"),
+    }
+    let pair = [1, 2];
+    match pair {
+        [a, b, c] => print(a),
+        _ => print("other"),
+    }
+    match n {
+        1 | x => print(x),
+        _ => print("other"),
+    }
+    let v = match n { 1 => { print("one"); } _ => 2 };
+    while match n { 1 => { let t = 2; t } _ => 0 } > 0 {
+        n -= 1;
+    }
+}
+
+fn cases(n: int) {
+    match n {
+        1 -> print("one"),
+        _ => print("other"),
+    }
+    switch (n) {
+        print("first");
+        case 1: break;
+    }
+    switch (n) {
+        case 1: continue;
+    }
+}

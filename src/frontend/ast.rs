@@ -111,6 +111,15 @@ pub enum Expr {
         value: Box<Expr>,
         body: Box<Expr>,
     },
+    /// a value of an enum: `Color::Red`, `Color.Red` or `Red`; with the data it carries, if its
+    /// variant has any (`Shape::Circle(2.5)`, `Rect { w: 3, h: 4 }`: each with its field's name
+    /// if written). The enum may be declared further down the file, so `lower` (which knows
+    /// every enum) makes it a number, or a call of the function that makes the value.
+    Variant {
+        enum_name: String,
+        variant: String,
+        args: Vec<(Option<String>, Expr)>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +168,9 @@ pub enum Type {
     Auto,
     /// a struct, by name
     Struct(String),
+    /// an enum whose values carry no data, by name: one of a few named numbers (an enum with data
+    /// is a `Struct`, see `structs::EnumDef`)
+    Enum(String),
     /// a view of any struct that fits this trait (as Rust's `&dyn Shape`): where the struct is,
     /// and which struct it is
     Trait(String),
@@ -189,7 +201,7 @@ impl Type {
             Type::Pointer(inner) => format!("*{}", inner.name()),
             Type::Infer => "_".to_string(),
             Type::Auto => "auto".to_string(),
-            Type::Struct(name) | Type::Trait(name) => name.clone(),
+            Type::Struct(name) | Type::Trait(name) | Type::Enum(name) => name.clone(),
             Type::Array(inner, n) => format!("[{}; {n}]", inner.name()),
         }
     }

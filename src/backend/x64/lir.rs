@@ -740,7 +740,7 @@ impl Check<'_, '_> {
             Expr::Call { name, .. } => self.call(name),
             Expr::Chain { ops, .. } => ops.iter().all(is_comparison),
             Expr::At { .. } | Expr::Cast { .. } | Expr::Ternary { .. } => true,
-            Expr::Field { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bounds { .. } | Expr::Bind { .. } => false,
+            Expr::Field { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bounds { .. } | Expr::Bind { .. } | Expr::Variant { .. } => false,
         };
         fine && children(e).into_iter().all(|c| self.expr(c))
     }
@@ -1968,7 +1968,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.either(yes, no)
             }
             Expr::Call { name, args } => self.call(name, args, true),
-            Expr::Field { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bounds { .. } | Expr::Bind { .. } => {
+            Expr::Field { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bounds { .. } | Expr::Bind { .. } | Expr::Variant { .. } => {
                 unreachable!("`lower` leaves none of these")
             }
         }

@@ -1,0 +1,35 @@
+// enums: a value that isn't one of the enum's, a name two enums have, arithmetic on a value, a
+// value where a number is needed and the other way round, values of two enums compared, a
+// number no value has, a value as a condition, the wrong data for a value that carries some, a
+// string that isn't one of an enum of strings, an unknown field of a value, a value that isn't
+// a number written in the code, the same value twice, and an enum named like a type
+enum Color { Red, Green, Blue }
+enum Light { Red, Amber }
+enum Level { Low, High }
+enum Shape { Dot, Circle(float), Rect { w: int, h: int } }
+type Way = "up" | "down";
+enum Twice { A, B, A }
+enum int { X }
+
+fn main() {
+    let c = Color::Purple;
+    let d = Red;
+    let e = Green + 1;
+    int n = Blue;
+    Color f = 2;
+    let g = Green == Level::Low;
+    let h = Color(7);
+    if Green {
+        print("green");
+    }
+    let i = Circle(1.0, 2.0);
+    let j = Rect { w: 1, depth: 2 };
+    let k = Shape::Circle("wide");
+    Way w = "left";
+    let l = w == "sideways";
+    let m = Blue.colour;
+    let o = Level::Low as float;
+    let p = -Blue;
+}
+
+enum Bad { First = 2.5 }

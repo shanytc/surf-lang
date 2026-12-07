@@ -29,12 +29,20 @@ pub(super) struct MethodCtx {
     /// TypeScript's and C++'s style: `this` without a parameter for it (unless `static`)
     pub implicit: bool,
     pub is_static: bool,
+    /// the owner is an enum without data: `self` is its value (a number), not a struct
+    pub of_enum: bool,
 }
 
 impl MethodCtx {
-    /// The type of `self`: the struct, or a view of the trait.
+    /// The type of `self`: the struct (or the enum's value), or a view of the trait.
     pub fn self_type(&self) -> Type {
-        if self.in_trait { Type::Trait(self.owner.clone()) } else { Type::Struct(self.owner.clone()) }
+        if self.in_trait {
+            Type::Trait(self.owner.clone())
+        } else if self.of_enum {
+            Type::Enum(self.owner.clone())
+        } else {
+            Type::Struct(self.owner.clone())
+        }
     }
 }
 
@@ -105,11 +113,22 @@ impl Parser {
                     }
                     depth += 1;
                 }
-                Token::RBrace => depth = depth.saturating_sub(1),
+                Token::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    // (the item is over: what follows, a function's body say, isn't its body)
+                    if depth == 0 {
+                        last_word = None;
+                    }
+                }
                 Token::Identifier(w) => {
                     let w = w.as_str();
                     if w == "fn" && let Some(name) = word(i + 1) {
                         self.method_names.insert(name.to_string());
+                        // (a function at the top isn't the body of the item before it, which may
+                        // have had no braces: Python's `class Color(Enum):`)
+                        if depth == 0 {
+                            last_word = None;
+                        }
                     }
                     if depth == 1
                         && matches!(item, Some("struct" | "class" | "trait" | "interface" | "impl" | "type"))
@@ -118,13 +137,19 @@ impl Parser {
                         self.method_names.insert(w.to_string()); // `area(): float { ... }`
                     }
                     if depth == 0 {
-                        if matches!(w, "struct" | "class" | "trait" | "interface" | "impl" | "type" | "typedef") {
+                        // (an enum's body holds its values: `Circle(float)` is no method)
+                        if matches!(w, "struct" | "class" | "trait" | "interface" | "impl" | "type" | "typedef" | "enum") {
                             last_word = Some(w);
                         }
                         let declares = matches!(tokens.get(i + 2), Some(Token::LBrace | Token::Colon | Token::LParen))
                             || matches!(word(i + 2), Some("implements" | "extends"));
                         match w {
-                            "struct" | "class" if declares => {
+                            // (`enum class Color` and Python's `class Color(Enum)` are enums: see `enums::prescan_enums`)
+                            "struct" | "class"
+                                if declares
+                                    && !(i > 0 && word(i - 1) == Some("enum"))
+                                    && !(tokens.get(i + 2) == Some(&Token::LParen) && matches!(word(i + 3), Some("Enum" | "IntEnum" | "StrEnum" | "Flag" | "IntFlag")) && tokens.get(i + 4) == Some(&Token::RParen)) =>
+                            {
                                 if let Some(name) = word(i + 1) {
                                     self.struct_names.insert(name.to_string());
                                 }
@@ -198,6 +223,7 @@ impl Parser {
             i += 1;
         }
         self.prescan_globals(&tokens);
+        self.prescan_enums(&tokens);
         // aliases' types, which can name structs, traits and other aliases
         // (a name declared twice is reported where it's declared again; the first one counts)
         let mut raw: HashMap<String, Vec<Token>> = HashMap::new();
@@ -533,6 +559,11 @@ impl Parser {
         self.advance(); // `type`
         let (name, span) = self.identifier("a name after `type`")?;
         let (ty, ty_span) = self.parse_type()?;
+        // Go's `type Color int` whose values a `const ( Red Color = iota ... )` lists: an enum
+        if self.enum_type(&name).is_some() {
+            self.optional_semicolon();
+            return Ok(Vec::new());
+        }
         let problem = match &ty {
             Type::Struct(_) => Some("to make a new type of a struct, write a struct holding it: `struct Name { inner: Point }`"),
             Type::Trait(_) => Some("a trait isn't a type of its own: a new type can't be made from it"),
@@ -647,7 +678,7 @@ impl Parser {
                 .note("`impl ... for` implements a trait")
                 .help(format!("to make `{strukt}` from `{interface}`, say so where it's declared: `class {strukt} extends {interface} {{ ... }}`")));
         }
-        if !self.struct_names.contains(&strukt) {
+        if !self.struct_names.contains(&strukt) && self.enum_type(&strukt).is_none() {
             let error = if self.trait_names.contains(&strukt) {
                 Diagnostic::error(format!("`{strukt}` is a trait, not a struct"))
                     .label(span, "a trait")
@@ -662,7 +693,8 @@ impl Parser {
             self.defs.impls.push((strukt.clone(), interface.clone(), *at));
         }
         let open = self.body_start(&strukt)?;
-        self.self_type = Some(Type::Struct(strukt.clone()));
+        // (an enum without data is a number, not a struct)
+        self.self_type = Some(self.enum_type(&strukt).unwrap_or(Type::Struct(strukt.clone())));
         let members = self.members(&strukt, Body::Impl, interface.as_ref().map(|(t, _)| t.as_str()), open);
         self.self_type = None;
         Ok(members?.nodes)
@@ -750,6 +782,11 @@ impl Parser {
                 self.skip_member();
             }
         }
+    }
+
+    /// The methods written inside an enum's body (Java), up to and including its `}`.
+    pub(super) fn enum_members(&mut self, owner: &str, open: Span) -> PResult<Vec<IRNode>> {
+        Ok(self.members(owner, Body::Impl, None, open)?.nodes)
     }
 
     /// After an error in a member: skip to the next one (past a `;` or a `{ ... }` block), or to
@@ -989,7 +1026,8 @@ impl Parser {
         }
         let in_trait = body == Body::Trait;
         let function = if in_trait { structs::default_function(owner, &name) } else { structs::method_function(owner, &name) };
-        let ctx = MethodCtx { owner: owner.to_string(), method: name.clone(), in_trait, implicit: implicit || method == owner, is_static };
+        let of_enum = matches!(self.enum_type(owner), Some(Type::Enum(_)));
+        let ctx = MethodCtx { owner: owner.to_string(), method: name.clone(), in_trait, implicit: implicit || method == owner, is_static, of_enum };
         let def = self.function_def(function.clone(), span, c_returns, Some(&ctx))?;
         if constructor && def.returns != Type::Void {
             return Err(Diagnostic::error("a constructor doesn't return a value").label(span, "a constructor").help("it sets the fields of `this` (or `self`)"));
