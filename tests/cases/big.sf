@@ -1,0 +1,116 @@
+// 128-bit ints: `i128` and `u128` (also `__int128`, `int128_t`). A whole number too big for 64
+// bits is one, `5u128` says so, and a 64-bit number next to one becomes one. With them every
+// pair of smaller types has a type that holds both: an `i64` and a `u64` make an `i128`, and
+// `-u` for a `u64` is an `i128`. Only a signed number with a `u128` asks for a conversion.
+fn factorial(n: int) -> u128 {
+    u128 result = 1;
+    for i in 2..=n {
+        result *= i as u128;
+    }
+    return result;
+}
+
+fn mix(h: u128, value: u128) -> u128 {
+    return (h ^ value) * 309485009821345068724781371;
+}
+
+struct Wallet {
+    owner: int,
+    coins: u128,
+    debt: i128,
+}
+
+fn main() {
+    i128 a = 170141183460469231731687303715884105727;
+    i128 b = -5;
+    u128 big = 340282366920938463463374607431768211455;
+    let c = 100000000000000000000;
+    u128 d = 5u128;
+    __int128 e = -170141183460469231731687303715884105727;
+    print(a, " ", b, " ", big, " ", c, " ", d, " ", e, " ", sizeof(i128), " ", sizeof(u128), " ", sizeof(Wallet));
+    print(a + b, " ", a - 1, " ", a + 1, " ", b * b, " ", c * c, " ", big + 1, " ", big div 3, " ", big % 1000000007, " ", e - 2);
+    print(c div 7, " ", c % 7, " ", -c div 7, " ", -c % 7, " ", a >> 100, " ", b >> 1, " ", d << 100, " ", big >> 127, " ", e >> 126);
+    print(a > b, " ", b < 0, " ", big > a, " ", b < big, " ", c == 100000000000000000000, " ", a & 0xFF, " ", ~big, " ", big ^ big, " ", big == b);
+
+    // 64-bit numbers with each other and with these
+    i64 x = -7;
+    u64 y = 18446744073709551615;
+    print(x + y, " ", y - x, " ", x * y, " ", -y, " ", x < y, " ", a + x, " ", c + y, " ", y as i128 * y, " ", d + y, " ", x == y);
+
+    // conversions, powers, functions
+    print(factorial(30), " ", factorial(34), " ", 2u128 ** 100, " ", 3i128 ** 80, " ", i128(1e30), " ", a as i64, " ", big as u8, " ", c as u64);
+    printf("%.1f %.6f %.6f %.1f\n", c as float, big as float / 1e30, e as float / 1e30, b as float);
+    let wallet = Wallet { owner: 1, coins: factorial(25), debt: -c };
+    wallet.coins += wallet.coins;
+    wallet.debt -= 1;
+    print(wallet, " ", wallet.coins > c, " ", wallet.debt < b);
+    u128 values[3] = {1, 18446744073709551616, 340282366920938463463374607431768211455};
+    let p = &values[1];
+    *p *= *p div 2;
+    print(values, " ", *p, " ", p[1] - p[0] > 0);
+
+    // a variable that starts at a number, conditions, abs, min and max, widths
+    let total = 0;
+    for i in 0..3 {
+        total += c;
+    }
+    let count = 0;
+    while total {
+        total = total div 1000;
+        count += 1;
+    }
+    print(total, " ", count, " ", min(a, b), " ", max(big, d), " ", abs(b), " ", abs(e), " ", bool(c), " ", !c, " ", c && b);
+    print("{:45}|{:5}|{:.1}", big, b, c);
+
+    // thousands of numbers through every operation, mixed into one sum
+    u128 state = 88172645463325252000000000000000000007;
+    u128 h = 144066263297769815596495629667062367629;
+    for round in 0..400 {
+        state ^= state << 23;
+        state ^= state >> 17;
+        state ^= state << 26;
+        u128 m = state;
+        state ^= state << 23;
+        state ^= state >> 17;
+        state ^= state << 26;
+        u128 n = state >> (round % 128);
+        if round % 7 == 0 {
+            m = m >> 70;
+        }
+        i128 s = m as i128;
+        i128 t = n as i128;
+        if round % 3 == 0 {
+            t = 0 - t;
+        }
+        let shift = round % 128;
+        h = mix(h, m + n);
+        h = mix(h, m - n);
+        h = mix(h, m * n);
+        if n != 0 {
+            h = mix(h, m div n);
+            h = mix(h, m % n);
+        }
+        h = mix(h, m << shift);
+        h = mix(h, m >> shift);
+        h = mix(h, (m & n) + (m | n) + (m ^ n) + ~m);
+        h = mix(h, (s + t) as u128);
+        h = mix(h, (s - t) as u128);
+        h = mix(h, (s * t) as u128);
+        if t != 0 && t != -1 {
+            h = mix(h, (s div t) as u128);
+            h = mix(h, (s % t) as u128);
+        }
+        h = mix(h, (s >> shift) as u128);
+        h = mix(h, (-s) as u128);
+        let bits = int(m < n) + int(m <= n) * 2 + int(m == n) * 4 + int(s < t) * 8 + int(s >= t) * 16 + int(s < n) * 32 + int(m > t) * 64;
+        h = mix(h, bits);
+        let as_float = m as float;
+        h = mix(h, u128(as_float / 3.0));
+        h = mix(h, (i128(s as float / 7.0)) as u128);
+        h = mix(h, (m as u64) + (s as i64) as u64);
+        if round % 100 == 99 {
+            print(round + 1, " ", h);
+        }
+    }
+    print(h, " ", state);
+}

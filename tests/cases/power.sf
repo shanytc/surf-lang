@@ -1,0 +1,43 @@
+// `**`: a power, as Python and JavaScript write it. It binds tighter than a `-` before it
+// (`-2 ** 2` is -4) and than `*`, and goes right to left (`2 ** 3 ** 2` is `2 ** 9`). Whole
+// numbers stay whole and wrap as `*` does; a float on either side, or a negative power written in
+// the code (`2 ** -1`), gives a float.
+fn cube(n: int) -> int {
+    return n ** 3;
+}
+
+fn area(r: float) -> float {
+    return 3.0 * r ** 2;
+}
+
+fn main() {
+    let n = 5;
+    let p = &n;
+    let pp = &p;
+    print(2 ** 10, " ", -2 ** 2, " ", (-2) ** 2, " ", 2 ** 3 ** 2, " ", n ** 2, " ", n**3, " ", 2 ** n, " ", 10 ** 0, " ", 0 ** 0);
+    print(2 * 3 ** 2, " ", 2 ** 2 * 3, " ", 3 ** 2 + 1, " ", -n ** 2, " ", 2 ** 3 == 8, " ", cube(4), " ", cube(-3), " ", 1 ** 1000);
+
+    // `*` before a value is still a pointer's
+    print(*p ** 2, " ", **pp ** 2, " ", n * *p, " ", n * **pp, " ", 2 ** *p);
+
+    // whole numbers wrap at their size
+    u32 u = 3;
+    i64 big = 3;
+    u64 two = 2;
+    print(2 ** 31, " ", 2 ** 32, " ", 3 ** 30, " ", u ** 20, " ", u ** 21, " ", 10 ** 9);
+    print(big ** 39, " ", two ** 63, " ", two ** 64, " ", 7 ** big, " ", 2L ** 40, " ", (-3L) ** 3);
+
+    // floats
+    printf("%.4f %.4f %.4f %.4f %.4f %.4f\n", 2 ** -1, 2.0 ** 3, 2 ** 0.5, n ** -2, 4 ** 0.5 * 3, area(2.0));
+    printf("%.4f %.4f %.4f\n", 1.5 ** 2, 9 ** 0.5, 10.0 ** -3);
+
+    // in loops, pipes and assignments
+    let squares = 0;
+    for i in 1..=4 {
+        squares += i ** 2;
+    }
+    let x = 2 ** 10 |> _ + 1;
+    let y = 2;
+    y = y ** y ** y;
+    print(squares, " ", x, " ", y);
+}

@@ -1173,3 +1173,452 @@ fn __sf_wide_max(a: *int, b: *int, out: *int, with_sign: int) -> *int {
     }
     return __sf_wide_set(out, a[0], a[1]);
 }
+
+// `base ** power` for whole numbers: by squaring, wrapping as `*` does. A negative power has no
+// whole number for an answer: `message` says so, and the program stops.
+fn __sf_pow_int(base: int, power: int, message: *u8) -> int {
+    if power < 0 {
+        __sf_division_by_zero(message);
+    }
+    let result = 1;
+    while power > 0 {
+        if (power & 1) != 0 {
+            result *= base;
+        }
+        base *= base;
+        power = power >> 1;
+    }
+    return result;
+}
+
+fn __sf_wide_pow(base: *int, power: int, out: *int, message: *u8) -> *int {
+    if power < 0 {
+        __sf_division_by_zero(message);
+    }
+    let square: [int; 2];
+    let result: [int; 2];
+    __sf_wide_set(square, base[0], base[1]);
+    __sf_wide_set(result, 1, 0);
+    while power > 0 {
+        if (power & 1) != 0 {
+            __sf_wide_mul(result, square, result);
+        }
+        __sf_wide_mul(square, square, square);
+        power = power >> 1;
+    }
+    return __sf_wide_set(out, result[0], result[1]);
+}
+
+// ---------------------------------------------------------------------------------- 128-bit numbers
+//
+// An `i128` or `u128` is 16 bytes in memory, its low part first: `n` ints (4). These are the
+// 64-bit functions above for numbers of `n` ints (up to 4), a part at a time.
+
+fn __sf_big_set4(out: *int, a: int, b: int, c: int, d: int) -> *int {
+    out[0] = a;
+    out[1] = b;
+    out[2] = c;
+    out[3] = d;
+    return out;
+}
+
+fn __sf_big_copy(out: *int, a: *int, n: int) -> *int {
+    for i in 0..n {
+        out[i] = a[i];
+    }
+    return out;
+}
+
+fn __sf_big_from_int(out: *int, value: int, n: int) -> *int {
+    out[0] = value;
+    for i in 1..n {
+        out[i] = value >> 31;
+    }
+    return out;
+}
+
+fn __sf_big_from_u32(out: *int, value: int, n: int) -> *int {
+    out[0] = value;
+    for i in 1..n {
+        out[i] = 0;
+    }
+    return out;
+}
+
+// A number of `have` ints as one of `n` (more): its sign fills the rest if `with_sign`, else zeros.
+fn __sf_big_extend(out: *int, a: *int, have: int, with_sign: int, n: int) -> *int {
+    let fill = with_sign ? a[have - 1] >> 31 : 0;
+    for i in 0..n {
+        out[i] = i < have ? a[i] : fill;
+    }
+    return out;
+}
+
+fn __sf_big_truth(a: *int, n: int) -> int {
+    for i in 0..n {
+        if a[i] != 0 {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+fn __sf_big_add(a: *int, b: *int, out: *int, n: int) -> *int {
+    let carry = 0;
+    for i in 0..n {
+        let sum = a[i] + b[i];
+        let passed = __sf_u32_less(sum, a[i]);
+        let more = sum + carry;
+        carry = passed | __sf_u32_less(more, sum);
+        out[i] = more;
+    }
+    return out;
+}
+
+fn __sf_big_sub(a: *int, b: *int, out: *int, n: int) -> *int {
+    let borrow = 0;
+    for i in 0..n {
+        let rest = a[i] - b[i];
+        let under = __sf_u32_less(a[i], b[i]);
+        let less = rest - borrow;
+        borrow = under | __sf_u32_less(rest, borrow);
+        out[i] = less;
+    }
+    return out;
+}
+
+fn __sf_big_neg(a: *int, out: *int, n: int) -> *int {
+    let carry = 1;
+    for i in 0..n {
+        let part = ~a[i] + carry;
+        carry = carry != 0 and part == 0 ? 1 : 0;
+        out[i] = part;
+    }
+    return out;
+}
+
+fn __sf_big_not(a: *int, out: *int, n: int) -> *int {
+    for i in 0..n {
+        out[i] = ~a[i];
+    }
+    return out;
+}
+
+fn __sf_big_and(a: *int, b: *int, out: *int, n: int) -> *int {
+    for i in 0..n {
+        out[i] = a[i] & b[i];
+    }
+    return out;
+}
+
+fn __sf_big_or(a: *int, b: *int, out: *int, n: int) -> *int {
+    for i in 0..n {
+        out[i] = a[i] | b[i];
+    }
+    return out;
+}
+
+fn __sf_big_xor(a: *int, b: *int, out: *int, n: int) -> *int {
+    for i in 0..n {
+        out[i] = a[i] ^ b[i];
+    }
+    return out;
+}
+
+// As long multiplication on paper: each part of `a` times each part of `b`, the parts that fit.
+fn __sf_big_mul(a: *int, b: *int, out: *int, n: int) -> *int {
+    let result: [int; 4];
+    for i in 0..n {
+        result[i] = 0;
+    }
+    for i in 0..n {
+        let carry = 0;
+        for j in 0..n - i {
+            let high = 0;
+            let low = __sf_u32_mul(a[i], b[j], &high);
+            let sum = result[i + j] + low;
+            high += __sf_u32_less(sum, low);
+            let more = sum + carry;
+            high += __sf_u32_less(more, sum);
+            result[i + j] = more;
+            carry = high;
+        }
+    }
+    return __sf_big_copy(out, result, n);
+}
+
+// Part `i` of `a` (of `n`), or `fill` past its end.
+fn __sf_big_part(a: *int, i: int, n: int, fill: int) -> int {
+    if i < 0 {
+        return 0;
+    }
+    return i < n ? a[i] : fill;
+}
+
+fn __sf_big_shl(a: *int, count: int, out: *int, n: int) -> *int {
+    let result: [int; 4];
+    count = count & (n * 32 - 1);
+    let parts = count >> 5;
+    let bits = count & 31;
+    for i in 0..n {
+        let low = __sf_big_part(a, i - parts, n, 0);
+        let below = __sf_big_part(a, i - parts - 1, n, 0);
+        result[i] = bits == 0 ? low : (low << bits) | __sf_u32_shr(below, 32 - bits);
+    }
+    return __sf_big_copy(out, result, n);
+}
+
+fn __sf_big_shr(a: *int, count: int, out: *int, with_sign: int, n: int) -> *int {
+    let result: [int; 4];
+    let fill = with_sign ? a[n - 1] >> 31 : 0;
+    count = count & (n * 32 - 1);
+    let parts = count >> 5;
+    let bits = count & 31;
+    for i in 0..n {
+        let low = __sf_big_part(a, i + parts, n, fill);
+        let above = __sf_big_part(a, i + parts + 1, n, fill);
+        result[i] = bits == 0 ? low : __sf_u32_shr(low, bits) | (above << (32 - bits));
+    }
+    return __sf_big_copy(out, result, n);
+}
+
+fn __sf_big_cmp(a: *int, b: *int, with_sign: int, n: int) -> int {
+    if a[n - 1] != b[n - 1] {
+        if with_sign {
+            return a[n - 1] < b[n - 1] ? -1 : 1;
+        }
+        return __sf_u32_less(a[n - 1], b[n - 1]) ? -1 : 1;
+    }
+    for i in (0..n - 1).rev() {
+        if a[i] != b[i] {
+            return __sf_u32_less(a[i], b[i]) ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+fn __sf_big_cmp_mixed(a: *int, b: *int, n: int) -> int {
+    if a[n - 1] < 0 {
+        return -1;
+    }
+    return __sf_big_cmp(a, b, 0, n);
+}
+
+// a / b and a % b for unsigned numbers (b isn't 0), into `q` and `r`: a bit at a time.
+fn __sf_big_divide(a: *int, b: *int, q: *int, r: *int, n: int) {
+    let quotient: [int; 4];
+    let rest: [int; 4];
+    for i in 0..n {
+        quotient[i] = 0;
+        rest[i] = 0;
+    }
+    for bit in (0..n * 32).rev() {
+        // the rest so far, doubled, with a's next bit (`over`: a bit went off its top)
+        let over = rest[n - 1] < 0;
+        for i in (1..n).rev() {
+            rest[i] = (rest[i] << 1) | __sf_u32_shr(rest[i - 1], 31);
+        }
+        rest[0] = (rest[0] << 1) | (__sf_u32_shr(a[bit >> 5], bit & 31) & 1);
+        if over or __sf_big_cmp(rest, b, 0, n) >= 0 {
+            __sf_big_sub(rest, b, rest, n);
+            quotient[bit >> 5] = quotient[bit >> 5] | (1 << (bit & 31));
+        }
+    }
+    __sf_big_copy(q, quotient, n);
+    __sf_big_copy(r, rest, n);
+}
+
+fn __sf_big_div(a: *int, b: *int, out: *int, with_sign: int, rest: int, message: *u8, n: int) -> *int {
+    if not __sf_big_truth(b, n) {
+        __sf_division_by_zero(message);
+    }
+    let x: [int; 4];
+    let y: [int; 4];
+    let q: [int; 4];
+    let r: [int; 4];
+    let a_negative = with_sign and a[n - 1] < 0;
+    let b_negative = with_sign and b[n - 1] < 0;
+    if a_negative {
+        __sf_big_neg(a, x, n);
+    } else {
+        __sf_big_copy(x, a, n);
+    }
+    if b_negative {
+        __sf_big_neg(b, y, n);
+    } else {
+        __sf_big_copy(y, b, n);
+    }
+    __sf_big_divide(x, y, q, r, n);
+    if rest {
+        if a_negative {
+            return __sf_big_neg(r, out, n);
+        }
+        return __sf_big_copy(out, r, n);
+    }
+    if a_negative != b_negative {
+        return __sf_big_neg(q, out, n);
+    }
+    return __sf_big_copy(out, q, n);
+}
+
+// As a float: rounded once, to the nearest one. The top 64 bits that count are turned into a
+// float (with a bit set for anything lost below them, so a tie rounds the right way), then put
+// back where they were.
+fn __sf_big_float(a: *int, with_sign: int, n: int) -> float {
+    let value: [int; 4];
+    let negative = with_sign and a[n - 1] < 0;
+    if negative {
+        __sf_big_neg(a, value, n);
+    } else {
+        __sf_big_copy(value, a, n);
+    }
+    // how many of its top bits are 0
+    let empty = 0;
+    while empty < n * 32 and (__sf_u32_shr(value[(n * 32 - 1 - empty) >> 5], (n * 32 - 1 - empty) & 31) & 1) == 0 {
+        empty += 1;
+    }
+    let result = 0.0;
+    if empty >= n * 32 - 64 {
+        result = __sf_wide_float(value, 0);
+    } else {
+        __sf_big_shl(value, empty, value, n);
+        let top: [int; 2];
+        top[0] = value[n - 2];
+        top[1] = value[n - 1];
+        for i in 0..n - 2 {
+            if value[i] != 0 {
+                top[0] = top[0] | 1;
+            }
+        }
+        result = __sf_wide_float(top, 0);
+        for i in 0..n * 32 - 64 - empty {
+            result = result * 2.0;
+        }
+    }
+    return negative ? 0.0 - result : result;
+}
+
+fn __sf_big_from_float(out: *int, x: float, n: int) -> *int {
+    let negative = x < 0.0;
+    if negative {
+        x = 0.0 - x;
+    }
+    for i in (0..n).rev() {
+        let scale = 1.0;
+        for k in 0..i {
+            scale = scale * 4294967296.0;
+        }
+        let part = floor(x / scale);
+        out[i] = __sf_float_u32(part);
+        x = x - part * scale;
+    }
+    if negative {
+        return __sf_big_neg(out, out, n);
+    }
+    return out;
+}
+
+fn __sf_big_text(a: *int, with_sign: int, base: int, upper: int, width: int, flags: int, out: *u8, n: int) -> *u8 {
+    let limbs: [int; 8];
+    let value: [int; 4];
+    let negative = with_sign and a[n - 1] < 0;
+    if negative {
+        __sf_big_neg(a, value, n);
+    } else {
+        __sf_big_copy(value, a, n);
+    }
+    for i in 0..n {
+        limbs[i * 2] = value[i] & 0xFFFF;
+        limbs[i * 2 + 1] = __sf_u32_shr(value[i], 16);
+    }
+    // the digits, last first
+    let digits: [u8; 130];
+    let count = 0;
+    loop {
+        let rest = 0;
+        let left = 0;
+        for i in (0..n * 2).rev() {
+            let part = rest * 65536 + limbs[i];
+            limbs[i] = part div base;
+            rest = part % base;
+            left = left | limbs[i];
+        }
+        let digit = rest < 10 ? rest + 48 : rest - 10 + (upper ? 65 : 97);
+        digits[count] = digit as u8;
+        count += 1;
+        if left == 0 {
+            break;
+        }
+    }
+    let sign = negative ? 45 : ((flags & 4) != 0 ? 43 : 0);
+    let size = count + (sign != 0 ? 1 : 0);
+    let pad = width > size ? width - size : 0;
+    let o = 0;
+    if (flags & 3) == 0 {
+        for i in 0..pad {
+            out[o] = b' ';
+            o += 1;
+        }
+    }
+    if sign != 0 {
+        out[o] = sign as u8;
+        o += 1;
+    }
+    if (flags & 3) == 1 {
+        for i in 0..pad {
+            out[o] = b'0';
+            o += 1;
+        }
+    }
+    for i in (0..count).rev() {
+        out[o] = digits[i];
+        o += 1;
+    }
+    if (flags & 2) != 0 {
+        for i in 0..pad {
+            out[o] = b' ';
+            o += 1;
+        }
+    }
+    out[o] = 0 as u8;
+    return out;
+}
+
+fn __sf_big_pow(base: *int, power: int, out: *int, message: *u8, n: int) -> *int {
+    if power < 0 {
+        __sf_division_by_zero(message);
+    }
+    let square: [int; 4];
+    let result: [int; 4];
+    __sf_big_copy(square, base, n);
+    __sf_big_from_u32(result, 1, n);
+    while power > 0 {
+        if (power & 1) != 0 {
+            __sf_big_mul(result, square, result, n);
+        }
+        __sf_big_mul(square, square, square, n);
+        power = power >> 1;
+    }
+    return __sf_big_copy(out, result, n);
+}
+
+fn __sf_big_abs(a: *int, out: *int, n: int) -> *int {
+    if a[n - 1] < 0 {
+        return __sf_big_neg(a, out, n);
+    }
+    return __sf_big_copy(out, a, n);
+}
+
+fn __sf_big_min(a: *int, b: *int, out: *int, with_sign: int, n: int) -> *int {
+    if __sf_big_cmp(b, a, with_sign, n) < 0 {
+        return __sf_big_copy(out, b, n);
+    }
+    return __sf_big_copy(out, a, n);
+}
+
+fn __sf_big_max(a: *int, b: *int, out: *int, with_sign: int, n: int) -> *int {
+    if __sf_big_cmp(b, a, with_sign, n) > 0 {
+        return __sf_big_copy(out, b, n);
+    }
+    return __sf_big_copy(out, a, n);
+}

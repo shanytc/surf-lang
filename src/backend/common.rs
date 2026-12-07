@@ -611,6 +611,7 @@ pub fn type_size(t: &Type, pointer: i64) -> i64 {
         Type::I8 | Type::U8 | Type::Bool => 1,
         Type::I16 | Type::U16 => 2,
         Type::Float | Type::I64 | Type::U64 => 8,
+        Type::I128 | Type::U128 => 16,
         Type::String | Type::Pointer(_) => pointer,
         Type::Array(inner, n) => type_size(inner, pointer) * *n as i64,
         // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser

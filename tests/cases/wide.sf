@@ -1,7 +1,7 @@
 // 64-bit ints: `i64` (also `long`, `long long`, `int64_t`, `isize`) and `u64` (`unsigned long`,
 // `uint64_t`, `usize`, `size_t`), 64 bits on every system. A whole number too big for an int is
 // an `i64` (or a `u64`), `10L` and `10u64` say the type, and an int or a `u32` next to one becomes
-// one. A signed number and a `u64` can be compared (by value), and need a conversion to be added.
+// one. A signed number and a `u64` are compared by value, and together make an `i128` (big.sf).
 struct Account {
     id: int,
     balance: i64,

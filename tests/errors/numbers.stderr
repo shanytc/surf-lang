@@ -53,40 +53,51 @@ error: `40000` doesn't fit in an `i16`
    = note: an `i16` holds -32768 to 32767
    = help: to keep only its lowest 16 bits, write `40000 as i16`
 
-error: `+` on a signed number and a `u64`
+error: `+` on a signed number and a `u128`
   --> numbers.sf:14:13
    |
 14 |     let f = x + y;
-   |             ^   ^ `u64`
+   |             ^   ^ `u128`
    |             |
    |             `i64`
    |
-   = note: no type holds every value of both: an `i64` stops at 9223372036854775807, and a `u64` has no negative numbers
-   = help: say which it is: `x as u64` (for a number that isn't negative) or `y as i64` (for one that fits)
+   = note: no type holds every value of both: an `i128` stops below 2^127, and a `u128` has no negative numbers
+   = help: say which it is: `x as u128` (for a number that isn't negative) or `y as i128` (for one that fits)
 
-error: `-` on a signed number and a `u64`
+error: `-` on a signed number and a `u128`
   --> numbers.sf:15:13
    |
 15 |     let g = y - x;
    |             ^   ^ `i64`
    |             |
-   |             `u64`
+   |             `u128`
    |
-   = note: no type holds every value of both: an `i64` stops at 9223372036854775807, and a `u64` has no negative numbers
-   = help: say which it is: `x as u64` (for a number that isn't negative) or `y as i64` (for one that fits)
+   = note: no type holds every value of both: an `i128` stops below 2^127, and a `u128` has no negative numbers
+   = help: say which it is: `x as u128` (for a number that isn't negative) or `y as i128` (for one that fits)
 
-error: `-` doesn't work on a `u64`
+error: `-` doesn't work on a `u128`
   --> numbers.sf:16:14
    |
 16 |     let h = -y;
-   |              ^ a `u64` has no negative numbers
+   |              ^ a `u128` has no negative numbers, and no type holds its numbers and their negatives
    |
-   = help: for a negative number, make it an `i64` first: `-(y as i64)`
+   = help: for a negative number, make it an `i128` first: `-(y as i128)`
+
+error: `-1` doesn't fit in a `u128`
+  --> numbers.sf:17:14
+   |
+17 |     u128 z = -1;
+   |     ----     ^^ out of range
+   |     |
+   |     `z` is declared as `u128` here
+   |
+   = note: a `u128` holds 0 to 340282366920938463463374607431768211455
+   = help: for the number its bits make, write `(-1) as u128`
 
 error: mismatched types
-  --> numbers.sf:17:13
+  --> numbers.sf:18:13
    |
-17 |     u32 i = 2.5;
+18 |     u32 i = 2.5;
    |     ---     ^^^ expected `u32`, found `float`
    |     |
    |     `i` is declared as `u32` here
@@ -94,9 +105,9 @@ error: mismatched types
    = help: to drop the fraction, write `u32(2.5)` (or `(2.5) as u32`)
 
 error: mismatched types
-  --> numbers.sf:18:13
+  --> numbers.sf:19:13
    |
-18 |     i64 j = 2.5;
+19 |     i64 j = 2.5;
    |     ---     ^^^ expected `i64`, found `float`
    |     |
    |     `j` is declared as `i64` here
@@ -104,59 +115,67 @@ error: mismatched types
    = help: to drop the fraction, write `i64(2.5)` (or `(2.5) as i64`)
 
 error: C's `%` placeholders show ints: this is `i64`
-  --> numbers.sf:19:17
+  --> numbers.sf:20:17
    |
-19 |     print("%d", x);
-   |                 ^ a 64-bit number
+20 |     print("%d", x);
+   |                 ^ a bigger number
    |
    = help: show it with `{}`, or call C's `printf` with `%lld`
 
-error: the number `99999999999999999999` is too big
-  --> numbers.sf:20:13
-   |
-20 |     let k = 99999999999999999999;
-   |             ^^^^^^^^^^^^^^^^^^^^ doesn't fit in 64 bits
-   |
-   = note: the biggest whole number is a `u64`'s 18446744073709551615
-
-error: `300` doesn't fit in a `u8`
+error: the number `999999999999999999999999999999999999999` is too big
   --> numbers.sf:21:13
    |
-21 |     let l = 300u8;
+21 |     let k = 999999999999999999999999999999999999999;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ doesn't fit in 128 bits
+   |
+   = note: the biggest whole number is a `u128`'s 340282366920938463463374607431768211455
+
+error: `300` doesn't fit in a `u8`
+  --> numbers.sf:22:13
+   |
+22 |     let l = 300u8;
    |             ^^^^^ too big for its suffix
    |
    = help: leave `u8` out, or write a smaller number
 
 error: `5000000000` doesn't fit in a `u32`
-  --> numbers.sf:22:13
+  --> numbers.sf:23:13
    |
-22 |     let m = 5000000000u;
+23 |     let m = 5000000000u;
    |             ^^^^^^^^^^^ too big for its suffix
    |
    = help: leave `u` out, or write a smaller number
 
-error: the type `i128` isn't supported yet
-  --> numbers.sf:23:5
+error: the type `i256` isn't supported yet
+  --> numbers.sf:24:5
    |
-23 |     i128 n = 1;
+24 |     i256 n = 1;
    |     ^^^^ not supported yet
    |
-   = help: the biggest whole numbers are `i64` and `u64`
+   = help: the biggest whole numbers are `i128` and `u128`
+
+error: `200000000000000000000000000000000000000` doesn't fit in an `i128`
+  --> numbers.sf:25:13
+   |
+25 |     let q = 200000000000000000000000000000000000000i128;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ too big for its suffix
+   |
+   = help: write a smaller number
 
 error: a call in the middle of a chain of `u32` or 64-bit comparisons
-  --> numbers.sf:24:17
+  --> numbers.sf:26:17
    |
-24 |     let o = 0 < next() < 9u32;
+26 |     let o = 0 < next() < 9u32;
    |                 ^^^^^^ would be called for each comparison
    |
    = help: keep its value in a variable first, and compare that
 
 error: a call in the middle of a chain of `u32` or 64-bit comparisons
-  --> numbers.sf:25:17
+  --> numbers.sf:27:17
    |
-25 |     let p = x < next() < x;
+27 |     let p = x < next() < x;
    |                 ^^^^^^ would be called for each comparison
    |
    = help: keep its value in a variable first, and compare that
 
-error: could not compile `numbers.sf` due to 17 previous errors
+error: could not compile `numbers.sf` due to 19 previous errors

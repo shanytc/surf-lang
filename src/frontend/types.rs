@@ -59,6 +59,9 @@ pub enum Ty {
     /// 64-bit ints, signed and not
     I64,
     U64,
+    /// 128-bit ints, signed and not
+    I128,
+    U128,
     /// a string: the address of its first byte (a `*u8` that `print` shows as text)
     Str,
     /// what a function without a return type gives, or what a `*void` points to
@@ -153,9 +156,43 @@ impl Ty {
         matches!(self, Ty::I16 | Ty::U16)
     }
 
-    /// 64-bit ints (`i64`, `u64`): 8 bytes in memory, worked on by the runtime's functions.
+    /// 64- and 128-bit ints: 8 or 16 bytes in memory, worked on by the runtime's functions.
     pub fn is_wide(&self) -> bool {
-        matches!(self, Ty::I64 | Ty::U64)
+        matches!(self, Ty::I64 | Ty::U64 | Ty::I128 | Ty::U128)
+    }
+
+    /// How many ints a 64- or 128-bit number is in memory.
+    pub fn parts(&self) -> i64 {
+        if matches!(self, Ty::I128 | Ty::U128) { 4 } else { 2 }
+    }
+
+    /// Whole numbers that aren't ints to the code generators' arithmetic: `u32` and the 64- and
+    /// 128-bit ones.
+    pub fn beyond_int(&self) -> bool {
+        *self == Ty::U32 || self.is_wide()
+    }
+
+    /// How many bits a whole number of this type has in arithmetic, and whether it has a sign.
+    fn size(&self) -> (u32, bool) {
+        match self {
+            Ty::U32 => (32, false),
+            Ty::I64 => (64, true),
+            Ty::U64 => (64, false),
+            Ty::I128 => (128, true),
+            Ty::U128 => (128, false),
+            _ => (32, true),
+        }
+    }
+
+    fn sized(bits: u32, signed: bool) -> Ty {
+        match (bits, signed) {
+            (32, true) => Ty::Int,
+            (32, false) => Ty::U32,
+            (64, true) => Ty::I64,
+            (64, false) => Ty::U64,
+            (_, true) => Ty::I128,
+            _ => Ty::U128,
+        }
     }
 
     /// Values kept in memory and handled by their address: structs, views, arrays and 64-bit ints.
@@ -165,14 +202,14 @@ impl Ty {
 
     /// Unsigned ints of 32 bits or more, whose comparisons, divisions and shifts aren't an int's.
     pub fn is_unsigned(&self) -> bool {
-        matches!(self, Ty::U32 | Ty::U64)
+        matches!(self, Ty::U32 | Ty::U64 | Ty::U128)
     }
 
     /// A whole number as arithmetic sees it: bools, bytes, 16-bit ints and characters are ints
     /// there (as in C); `u32`, `i64` and `u64` stay what they are.
     pub fn promoted(&self) -> Ty {
         match self {
-            Ty::U32 | Ty::I64 | Ty::U64 | Ty::Unknown => self.clone(),
+            Ty::U32 | Ty::I64 | Ty::U64 | Ty::I128 | Ty::U128 | Ty::Unknown => self.clone(),
             _ => Ty::Int,
         }
     }
@@ -186,15 +223,15 @@ impl Ty {
             Ty::U16 => (0..=65535).contains(&n),
             Ty::I16 => (-32768..=32767).contains(&n),
             Ty::U32 => (0..=i64::from(u32::MAX)).contains(&n),
-            Ty::U64 => n >= 0,
-            Ty::I64 => true,
+            Ty::U64 | Ty::U128 => n >= 0,
+            Ty::I64 | Ty::I128 => true,
             _ => (i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&n),
         }
     }
 
     /// Whole numbers: ints of every size, bytes and bools (and what isn't known, which is an int).
     pub fn is_integer(&self) -> bool {
-        matches!(self, Ty::Int | Ty::I8 | Ty::U8 | Ty::Bool | Ty::I16 | Ty::U16 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::Unknown)
+        matches!(self, Ty::Int | Ty::I8 | Ty::U8 | Ty::Bool | Ty::I16 | Ty::U16 | Ty::U32 | Ty::I64 | Ty::U64 | Ty::I128 | Ty::U128 | Ty::Unknown)
     }
 
     /// Pointers that `print` shows as text: strings and pointers to bytes (C's `char*`).
@@ -231,6 +268,8 @@ impl Ty {
             Ty::U32 => "u32".to_string(),
             Ty::I64 => "i64".to_string(),
             Ty::U64 => "u64".to_string(),
+            Ty::I128 => "i128".to_string(),
+            Ty::U128 => "u128".to_string(),
             Ty::Str => "string".to_string(),
             Ty::Void => "void".to_string(),
             Ty::Ptr(t) => format!("*{}", t.name()),
@@ -254,6 +293,8 @@ impl Ty {
             Type::U32 => Ty::U32,
             Type::I64 => Ty::I64,
             Type::U64 => Ty::U64,
+            Type::I128 => Ty::I128,
+            Type::U128 => Ty::U128,
             Type::Void => Ty::Void,
             Type::Pointer(inner) => Ty::ptr_to(Ty::from_declared(inner)),
             Type::Infer | Type::Auto => Ty::Unknown,
@@ -279,6 +320,8 @@ impl Ty {
             Ty::U32 => Type::U32,
             Ty::I64 => Type::I64,
             Ty::U64 => Type::U64,
+            Ty::I128 => Type::I128,
+            Ty::U128 => Type::U128,
             Ty::Str => Type::String,
             Ty::Void => Type::Void,
             Ty::Ptr(t) => Type::Pointer(Box::new(t.declared())),
@@ -291,8 +334,8 @@ impl Ty {
     /// The type of arithmetic on two numbers: a `float` if either is one, else an `f32` if either
     /// is one, else a whole number: an int for anything smaller (bytes and characters count as
     /// ints, as in C), and for a signed and an unsigned number the signed type that holds both
-    /// (an `int` and a `u32` make an `i64`). An `i64` and a `u64` have no such type: the type
-    /// checker asks for a conversion (here, a `u64`).
+    /// (an `int` and a `u32` make an `i64`, an `i64` and a `u64` an `i128`). A signed number and
+    /// a `u128` have no such type: the type checker asks for a conversion (here, a `u128`).
     pub fn arith(a: &Ty, b: &Ty) -> Ty {
         if *a == Ty::Float || *b == Ty::Float {
             return Ty::Float;
@@ -305,10 +348,20 @@ impl Ty {
             // what isn't known yet goes along with the other side
             (Ty::Unknown, t) | (t, Ty::Unknown) => t,
             (a, b) if a == b => a,
-            (Ty::U64, _) | (_, Ty::U64) => Ty::U64,
-            (Ty::I64, _) | (_, Ty::I64) => Ty::I64,
-            (Ty::Int, Ty::U32) | (Ty::U32, Ty::Int) => Ty::I64,
-            _ => Ty::Int,
+            (a, b) => {
+                let ((a_bits, a_signed), (b_bits, b_signed)) = (a.size(), b.size());
+                if a_signed == b_signed {
+                    return Ty::sized(a_bits.max(b_bits), a_signed);
+                }
+                let (signed, unsigned) = if a_signed { (a_bits, b_bits) } else { (b_bits, a_bits) };
+                if signed > unsigned {
+                    Ty::sized(signed, true)
+                } else if unsigned < 128 {
+                    Ty::sized(unsigned * 2, true)
+                } else {
+                    Ty::U128
+                }
+            }
         }
     }
 
@@ -340,6 +393,18 @@ impl Ty {
             // two kinds of whole number: the one arithmetic on both gives
             _ => Ty::arith(self, other),
         }
+    }
+}
+
+/// The 128 bits of a whole number too big for 64 bits written in the code, or written with the
+/// type (`5u128`): the parser writes it as its text turned into that type.
+pub fn big_literal(e: &Expr) -> Option<u128> {
+    match e {
+        Expr::Cast { expr, ty: Type::I128 | Type::U128 } => match &**expr {
+            Expr::Literal(Literal::String(digits)) => digits.parse().ok(),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -375,8 +440,13 @@ pub fn bits_literal(e: &Expr) -> Option<i64> {
 /// a `u64` that holds it (`u + 1` is a `u32`; `u > -1` compares an int with a `u32`).
 fn beside(e: &Expr, own: &Ty, other: &Ty) -> Ty {
     match (int_literal(e), other.promoted()) {
-        (Some(n), t @ (Ty::U32 | Ty::U64 | Ty::I64)) if t.holds(n) => t,
-        _ => own.clone(),
+        (Some(n), t) if t.beyond_int() && t.holds(n) => t,
+        // (a number of 128 bits: a `u128` next to one, as a smaller one is)
+        _ => match (big_literal(e), other) {
+            (Some(_), Ty::U128) => Ty::U128,
+            (Some(n), Ty::I128) if n < 1 << 127 => Ty::I128,
+            _ => own.clone(),
+        },
     }
 }
 
@@ -704,10 +774,11 @@ impl Types {
             Expr::Unary { op: Token::Bang, .. } if self.written => Ty::Bool,
             // `-2147483648` is an int, though 2147483648 isn't
             Expr::Unary { op: Token::Minus, .. } if int_literal(e).is_some_and(|n| Ty::Int.holds(n)) => Ty::Int,
-            // a `u32` negated is an `i64`: every such value fits there
+            // a `u32` negated is an `i64` and a `u64` an `i128`: every such value fits there
             Expr::Unary { op: Token::Minus, expr } => match self.of(expr).promoted() {
                 Ty::U32 | Ty::I64 => Ty::I64,
-                Ty::U64 => Ty::U64,
+                Ty::U64 | Ty::I128 => Ty::I128,
+                Ty::U128 => Ty::U128,
                 _ => Ty::Int,
             },
             Expr::Unary { op: Token::Tilde, expr } => match self.of(expr).promoted() {
@@ -715,6 +786,17 @@ impl Types {
                 t => t,
             },
             Expr::Unary { .. } => Ty::Int,
+            // `base ** power`: a float if either is one, and for a whole number to a negative power
+            // written in the code (`2 ** -1` is 0.5, as in Python); else as `*` of the two
+            Expr::Binary { left, op: Token::Power, right } => {
+                let (l, r) = self.sides(left, right);
+                match Ty::arith(&l, &r) {
+                    Ty::F32 => Ty::F32,
+                    t if t.is_float() => Ty::Float,
+                    _ if int_literal(right).is_some_and(|n| n < 0) => Ty::Float,
+                    t => t,
+                }
+            }
             Expr::Binary { left, op, right } if matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent | Token::IntDiv) => {
                 let (l, r) = self.sides(left, right);
                 if let Some(newtype) = self.newtype_side(&l, &r) {
@@ -870,7 +952,7 @@ impl Types {
     fn given(&self, held: &Ty, value: &Expr) -> Option<Ty> {
         match int_literal(value) {
             Some(_) if !self.hints => None,
-            Some(n) if matches!(held, Ty::U32 | Ty::I64 | Ty::U64) && held.holds(n) => None,
+            Some(n) if held.beyond_int() && held.holds(n) => None,
             _ => Some(self.of(value)),
         }
     }

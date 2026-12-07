@@ -12,6 +12,7 @@ pub enum Token {
     Minus,          // -
     MinusAssign,    // -=
     Star,           // *
+    Power,          // ** (the parser makes it from two `*` in a row after a value: `**p` and `**int` are two `*`)
     Ampersand,      // & // for dereferencing and bitwise AND
     AmpersandAssign, // &=
     Pipe,           // | // for bitwise OR
@@ -77,6 +78,7 @@ impl Token {
             Token::Minus => "-",
             Token::MinusAssign => "-=",
             Token::Star => "*",
+            Token::Power => "**",
             Token::Ampersand => "&",
             Token::AmpersandAssign => "&=",
             Token::Pipe => "|",

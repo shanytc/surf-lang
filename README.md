@@ -38,7 +38,7 @@ What works today:
 - [Loops](#loops) from C, Rust, Python and Go, with [ranges](#ranges), [labels, `loop` and `do`-`while`](#break-continue-loop-and-do-while)
 - [Operators](#conditions) from C, plus Python's `and`/`or`/`not` and chained comparisons (`0 < x < 10`)
 - [Pipes](#pipes-and-chaining) (`x |> f() |> g()`, with `_` for where the value goes), and any function called as a method of its first argument (`x.f()`)
-- [Bools and whole numbers of every size](#bools-and-whole-numbers-of-every-size): `bool`, `i16`, `u16`, `u32`, `i64`, `u64` (and C's `unsigned int`, `long long`, `size_t`), the same on every system; signed and unsigned numbers together are right by value
+- [Bools and whole numbers of every size](#bools-and-whole-numbers-of-every-size): `bool`, `i16`, `u16`, `u32`, `i64`, `u64`, `i128`, `u128` (and C's `unsigned int`, `long long`, `size_t`), the same on every system; signed and unsigned numbers together are right by value; [`**`](#powers) for powers
 - [Floats](#floats): `/` divides exactly as in Python 3 (`div` and `~/` for ints), printed as Python prints them, with math in C's, Rust's and Python's styles
 - [Pointers](#pointers) with `&`, `*` and `[]`; pointer arithmetic steps over whole elements
 - [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`, strings as bytes
@@ -284,6 +284,23 @@ fn main() {
 -6 false
 bit 2 is set
 255 30 15
+```
+
+### Powers
+`**` is a power, as in Python and JavaScript. It binds tighter than `*` and than a `-` before it
+(`-2 ** 2` is -4), and goes right to left (`2 ** 3 ** 2` is `2 ** 9`). Whole numbers stay whole and
+wrap as `*` does; a float on either side, or a negative power written in the code, gives a float.
+```c
+fn main() {
+    let n = 5;
+    print("{} {} {} {}\n", 2 ** 10, n ** 2, -2 ** 2, 2 ** 3 ** 2);
+    print("{} {} {}\n", 2 ** -1, 9 ** 0.5, 2 * n ** 2 + 1);
+}
+```
+
+```bash
+1024 25 -4 512
+0.5 3.0 51
 ```
 
 ### Loops
@@ -582,6 +599,7 @@ The type names come from several languages:
 | `u32` | `unsigned`, `unsigned int`, `uint`, `uint32_t` | an unsigned 32-bit integer, 0 to 4294967295 |
 | `i64` | `long`, `long long`, `int64_t`, `isize` | a 64-bit integer, on every system |
 | `u64` | `unsigned long`, `uint64_t`, `usize`, `size_t` | an unsigned 64-bit integer, on every system |
+| `i128`, `u128` | `__int128`, `int128_t`, `uint128_t` | 128-bit integers, signed and unsigned |
 | `string` | `str`, `String` | text: the address of its bytes (UTF-8), so `s[i]` is a `u8` |
 | `*int` | `int*` | a pointer to an `int`; `**int` (or `int**`) points to a `*int`, and so on |
 | `*void` | `void*` | a pointer to anything; give it a type before reading through it |
@@ -710,19 +728,20 @@ as `true` or `false` (C's `%d` as 1 or 0). It's still a number, as in C and Pyth
 anything can be a condition (`if count`, `if pointer`), and a number going into a `bool` becomes
 whether it isn't zero.
 
-Whole numbers come in every size: `i8` and `u8`, `i16` and `u16`, `int` and `u32`, `i64` and `u64`
-(with C's names too: `short`, `unsigned int`, `long long`, `size_t`, ...). `long`, `usize` and
+Whole numbers come in every size: `i8` and `u8`, `i16` and `u16`, `int` and `u32`, `i64` and `u64`,
+`i128` and `u128` (with C's names too: `short`, `unsigned int`, `long long`, `size_t`, ...). `long`, `usize` and
 `size_t` are 64 bits on every system, so a program gives the same results on each. The ones
 smaller than an int are ints in arithmetic, as in C, and wrap when they're stored. A number too big
-for an int is an `i64` (or a `u64`), a suffix says the type (`10u`, `10L`, `10u64`), and a variable
+for an int is an `i64`, and one too big for that a `u64` or a 128-bit one; a suffix says the type
+(`10u`, `10L`, `10u64`, `10i128`), and a variable
 that starts at a number takes the type of what it's given later (`total` below).
 
 Signed and unsigned numbers together are right by value: a comparison sees the numbers (`-1 < u`
 is true, where C says false), and arithmetic is done in the signed type that holds both (an `int`
-and a `u32` make an `i64`). Only an `i64` with a `u64` has no such type, and asks for a conversion.
-A number written in the code takes the other side's type if it fits (`u + 1` is a `u32`). 64-bit
-numbers work the same on 32-bit systems; for now they're worked on by Surf's runtime rather than
-in registers, so they're slower than ints.
+and a `u32` make an `i64`, an `i64` and a `u64` an `i128`). Only a signed number with a `u128` has
+no such type, and asks for a conversion. A number written in the code takes the other side's type
+if it fits (`u + 1` is a `u32`). 64- and 128-bit numbers work the same on 32-bit systems; for now
+they're worked on by Surf's runtime rather than in registers, so they're slower than ints.
 ```c
 fn hash(text: string) -> u32 {            // FNV-1a: arithmetic that wraps at 2^32
     u32 h = 2166136261;

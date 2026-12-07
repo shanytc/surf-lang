@@ -485,7 +485,19 @@ impl Lexer {
 
 /// What can follow a whole number to say its type, in lower case: C's (`10u`, `10l`, `10ull`;
 /// capitals too) and Rust's (`10i64`, `10u8`).
-pub const NUMBER_SUFFIXES: &[&str] = &["u", "l", "ul", "lu", "ll", "ull", "llu", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize"];
+pub const NUMBER_SUFFIXES: &[&str] =
+    &["u", "l", "ul", "lu", "ll", "ull", "llu", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "isize", "usize"];
+
+/// The value of a whole number too big for 64 bits, up to 128.
+pub fn big_number(text: &str) -> Option<u128> {
+    let mut chars = text.chars();
+    if let (Some('0'), Some(letter)) = (chars.next(), chars.next())
+        && let Some(radix) = radix(letter)
+    {
+        return u128::from_str_radix(&text[2..], radix).ok();
+    }
+    text.parse().ok()
+}
 
 /// A whole number's digits and its suffix, if it has one (`10u64` is `10` and `u64`).
 pub fn split_suffix(text: &str) -> (&str, Option<&str>) {

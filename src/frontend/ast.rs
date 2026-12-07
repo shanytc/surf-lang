@@ -145,6 +145,9 @@ pub enum Type {
     I64,
     /// an unsigned 64-bit int (`u64`, `usize`, `size_t`)
     U64,
+    /// 128-bit ints, signed and not
+    I128,
+    U128,
     /// a function that returns nothing; `*void` is a pointer to anything (C's `void*`)
     Void,
     /// `*int` (Rust, Go) or `int*` (C)
@@ -180,6 +183,8 @@ impl Type {
             Type::U32 => "u32".to_string(),
             Type::I64 => "i64".to_string(),
             Type::U64 => "u64".to_string(),
+            Type::I128 => "i128".to_string(),
+            Type::U128 => "u128".to_string(),
             Type::Void => "void".to_string(),
             Type::Pointer(inner) => format!("*{}", inner.name()),
             Type::Infer => "_".to_string(),

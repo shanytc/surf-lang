@@ -65,6 +65,8 @@ fn type_named(name: &str) -> Option<Type> {
         // (64 bits on every system, so that a program gives the same results on each)
         "i64" | "int64" | "int64_t" | "long" | "Long" | "isize" | "ssize_t" | "intptr_t" | "ptrdiff_t" => Type::I64,
         "u64" | "uint64" | "uint64_t" | "ulong" | "ULong" | "usize" | "size_t" | "uintptr_t" => Type::U64,
+        "i128" | "int128" | "int128_t" | "__int128" => Type::I128,
+        "u128" | "uint128" | "uint128_t" => Type::U128,
         "void" => Type::Void,
         "auto" => Type::Auto,
         "_" => Type::Infer,
@@ -76,14 +78,14 @@ fn type_named(name: &str) -> Option<Type> {
 fn missing_type(name: &str) -> Option<&'static str> {
     Some(match name {
         "wchar_t" | "char16_t" | "char32_t" => "use `char`: it holds any Unicode character",
-        "i128" | "u128" => "the biggest whole numbers are `i64` and `u64`",
+        "i256" | "u256" | "i512" | "u512" => "the biggest whole numbers are `i128` and `u128`",
         "f16" | "f128" | "Decimal" => "floats are `float` (8 bytes, also `f64`, `double`) and `f32` (4 bytes)",
         _ => return None,
     })
 }
 
 const TYPES_HELP: &str =
-    "the types are `int`, `u32`, `i64`, `u64`, `i16`, `u16`, `i8`, `u8`, `float`, `f32`, `char`, `bool`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
+    "the types are `int`, `u32`, `i64`, `u64`, `i128`, `u128`, `i16`, `u16`, `i8`, `u8`, `float`, `f32`, `char`, `bool`, `string`, and pointers to them: `*int` (or `int*`), `**int`, ...";
 
 /// C's words that make a whole number's type together: `unsigned int`, `long long`, `short int`,
 /// `unsigned char`, ...
@@ -112,6 +114,8 @@ fn suffix_type(suffix: &str) -> Type {
         "u" | "u32" => Type::U32,
         "l" | "ll" | "i64" | "isize" => Type::I64,
         "ul" | "lu" | "ull" | "llu" | "u64" | "usize" => Type::U64,
+        "i128" => Type::I128,
+        "u128" => Type::U128,
         "i8" => Type::I8,
         "u8" => Type::U8,
         "i16" => Type::I16,
@@ -129,7 +133,10 @@ fn is_value_type(name: &str) -> bool {
 /// `float(n)`.
 fn conversion_type(name: &str) -> Option<Type> {
     type_named(name).filter(|ty| {
-        matches!(ty, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::Bool | Type::Float | Type::F32)
+        matches!(
+            ty,
+            Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::I128 | Type::U128 | Type::Bool | Type::Float | Type::F32
+        )
     })
 }
 
@@ -369,6 +376,11 @@ pub struct Parser {
     simple_target: bool,
     /// the `print` a statement's pipe ended in
     piped_print: Option<IRNode>,
+    /// how deep in brackets the operand of a `*` or `&` before it is being read: a `**` there
+    /// comes after the whole of it (`*p ** 2` is `(*p) ** 2`)
+    deref_operand: Option<usize>,
+    /// set while the type after `as` is read: a `*` after it multiplies
+    after_as: bool,
 }
 
 /// A value being piped (`value |> ...`): what `_` is replaced by (the value itself, or the hidden
@@ -480,6 +492,8 @@ impl Parser {
             pipe_temps: 0,
             simple_target: false,
             piped_print: None,
+            deref_operand: None,
+            after_as: false,
         }
     }
 
@@ -1554,7 +1568,10 @@ impl Parser {
             self.aliases
                 .get(name)
                 .filter(|t| {
-                    matches!(t, Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::Bool | Type::Float | Type::F32)
+                    matches!(
+                        t,
+                        Type::Int | Type::Char | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::I128 | Type::U128 | Type::Bool | Type::Float | Type::F32
+                    )
                 })
                 .cloned()
         })
@@ -1610,7 +1627,8 @@ impl Parser {
             self.advance();
         }
         let (base, _) = self.base_type()?;
-        while self.cur_token == Token::Star {
+        // C's `int*`; but after `as`, a `*` multiplies (`n as i64 * 2`, as in Rust)
+        while self.cur_token == Token::Star && !self.after_as {
             stars += 1;
             self.advance();
         }
@@ -3744,7 +3762,10 @@ impl Parser {
         while self.at_as() && (*self.peek() == Token::Star || matches!(self.peek().clone(), Token::Identifier(word) if self.value_type_here(&word))) {
             let span = Span::new(start, self.prev_end);
             self.advance(); // `as`
-            let (ty, _) = self.parse_type()?;
+            self.after_as = true;
+            let ty = self.parse_type();
+            self.after_as = false;
+            let (ty, _) = ty?;
             expr = self.cast(expr, ty, span);
         }
         Ok(expr)
@@ -3808,7 +3829,7 @@ impl Parser {
                     self.advance(); // Rust's `&mut x` is `&x`
                 }
                 let start = self.cur_span.start;
-                let inner = self.parse_factor()?;
+                let inner = self.tight_factor()?;
                 if let Expr::Variable(name) = &inner
                     && let Some(VarInfo { source, readonly: Some((at, word)), .. }) = self.vars.get(name)
                 {
@@ -3827,7 +3848,7 @@ impl Parser {
             Token::Star => {
                 self.advance(); // `*`
                 let start = self.cur_span.start;
-                let inner = self.parse_factor()?;
+                let inner = self.tight_factor()?;
                 // Rust's `*self` and C++'s `*this`: the struct itself, which `self` already is
                 if let Expr::Variable(v) = &inner
                     && self.vars.get(v).is_some_and(|info| info.source == "self" && matches!(&info.declared, Declared::Type(Type::Struct(_) | Type::Trait(_), _)))
@@ -4018,7 +4039,35 @@ impl Parser {
             let index = Expr::Bounds { index: Box::new(index), at: self.location(open.start) };
             expr = Expr::Unary { op: Token::Star, expr: Box::new(bin(expr, Token::Plus, index)) };
         }
+        // `base ** power` (Python, JavaScript): two `*` in a row. It binds tighter than a `-`
+        // before it (`-2 ** 2` is -4) and goes right to left (`2 ** 3 ** 2` is `2 ** 9`): the
+        // power is a whole operand, with its own sign and powers.
+        if self.cur_token == Token::Star
+            && *self.peek() == Token::Star
+            && self.cur_span.end == self.peek_span().start
+            && self.deref_operand != Some(self.nesting)
+            && !self.star_starts_statement()
+        {
+            let base_span = Span::new(factor_start, self.prev_end);
+            let at = self.cur_span.start;
+            self.advance(); // `*`
+            self.advance(); // `*`
+            let power_start = self.cur_span.start;
+            let power = self.parse_factor()?;
+            let power_span = Span::new(power_start, self.prev_end);
+            self.checks.push(Check::Operator { op: Token::Power, left: (expr.clone(), base_span), right: (power.clone(), power_span) });
+            // (where it's written: a whole number to a negative power stops the program)
+            expr = Expr::At { expr: Box::new(bin(expr, Token::Power, power)), at: self.location(at) };
+        }
         Ok(expr)
+    }
+
+    /// The operand of a `*` or `&` written before it: a `**` after it isn't part of it.
+    fn tight_factor(&mut self) -> PResult<Expr> {
+        let outer = self.deref_operand.replace(self.nesting);
+        let inner = self.parse_factor();
+        self.deref_operand = outer;
+        inner
     }
 
     /// `name(args)`; the current token is the name and the next one `(`. Python's `min(a, b, c)`
@@ -4164,10 +4213,25 @@ impl Parser {
             return Ok(Expr::Literal(Literal::Float(text.parse().unwrap_or(0.0))));
         }
         let (digits, suffix) = super::lexer::split_suffix(text);
+        // 128 bits: the number's text, turned into its type (see `types::big_literal`)
+        let big = |n: u128, ty: Type| Expr::Cast { expr: Box::new(Expr::Literal(Literal::String(n.to_string()))), ty };
+        let wanted = suffix.map(suffix_type);
+        if let Some(ty @ (Type::I128 | Type::U128)) = &wanted {
+            return match super::lexer::big_number(digits) {
+                Some(n) if *ty == Type::U128 || other_base || n <= 1 << 127 => Ok(big(n, ty.clone())),
+                _ => Err(Diagnostic::error(format!("`{digits}` doesn't fit in {} `{}`", if *ty == Type::I128 { "an" } else { "a" }, ty.name()))
+                    .label(span, "too big for its suffix")
+                    .help("write a smaller number")),
+            };
+        }
         let Some(n) = super::lexer::whole_number(digits) else {
-            return Err(Diagnostic::error(format!("the number `{digits}` is too big"))
-                .label(span, "doesn't fit in 64 bits")
-                .note("the biggest whole number is a `u64`'s 18446744073709551615"));
+            // too big for 64 bits: an `i128`, or a `u128` if it's too big for that too
+            return match super::lexer::big_number(digits) {
+                Some(n) if suffix.is_none() => Ok(big(n, if n < 1 << 127 { Type::I128 } else { Type::U128 })),
+                _ => Err(Diagnostic::error(format!("the number `{digits}` is too big"))
+                    .label(span, if suffix.is_some() { "doesn't fit in what its suffix says" } else { "doesn't fit in 128 bits" })
+                    .note("the biggest whole number is a `u128`'s 340282366920938463463374607431768211455")),
+            };
         };
         let int = |n: i64| Expr::Literal(Literal::Int(n));
         // (a number of 64 bits is kept as those bits)
@@ -4335,6 +4399,8 @@ fn is_const_expr(expr: &Expr) -> bool {
         Expr::At { expr, .. } => is_const_expr(expr),
         Expr::Cast { expr, ty: Type::Int | Type::Char | Type::Bool } => is_const_expr(expr),
         Expr::Unary { op: Token::Minus | Token::Bang | Token::Tilde, expr } => is_const_expr(expr),
+        // (a power is worked out by the runtime)
+        Expr::Binary { op: Token::Power, .. } => false,
         Expr::Binary { left, right, .. } => is_const_expr(left) && is_const_expr(right),
         Expr::Ternary { cond, then, otherwise } => is_const_expr(cond) && is_const_expr(then) && is_const_expr(otherwise),
         Expr::Chain { operands, .. } => operands.iter().all(is_const_expr),

@@ -29,7 +29,7 @@ use super::format::{self, Hole, Piece};
 use super::structs::{self, Defs, CONSTRUCTOR, DESTRUCTOR};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
-use super::types::{bits_literal, c_double_function, int_literal, MethodTarget, Ty, Types};
+use super::types::{big_literal, bits_literal, c_double_function, int_literal, MethodTarget, Ty, Types};
 use super::{Expr, Heap, IRNode, Literal, Local, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
@@ -223,6 +223,7 @@ fn stored(ty: &Type) -> Type {
         Type::Bool => Type::U8,
         Type::U32 => Type::Int,
         Type::I64 | Type::U64 => Type::Array(Box::new(Type::U8), 8),
+        Type::I128 | Type::U128 => Type::Array(Box::new(Type::U8), 16),
         Type::Pointer(inner) => Type::Pointer(Box::new(stored(inner))),
         Type::Array(inner, n) => Type::Array(Box::new(stored(inner)), *n),
         other => other.clone(),
@@ -402,6 +403,7 @@ impl Lowering<'_> {
             Type::I8 | Type::U8 | Type::Bool => (1, 1),
             Type::I16 | Type::U16 => (2, 2),
             Type::Float | Type::I64 | Type::U64 => (8, 8),
+            Type::I128 | Type::U128 => (16, 8),
             Type::String | Type::Pointer(_) => (self.pointer, self.pointer),
             Type::Struct(s) => {
                 let layout = self.layout(s);
@@ -447,36 +449,74 @@ impl Lowering<'_> {
     // address as a struct is, and every operation on one is a call of the runtime, which writes
     // the result to a new place and gives its address.
 
-    /// The address of a new place for a 64-bit number.
+    /// The address of a new place for a 64- or 128-bit number (big enough for either).
     fn wide_temp(&mut self) -> Expr {
-        self.temp_record(&Ty::I64)
+        self.temp_record(&Ty::I128)
     }
 
-    /// The 64-bit number of bits `n`, made where it's used.
-    fn wide_constant(&mut self, n: i64) -> Expr {
-        let out = self.wide_temp();
-        call("__sf_wide_set", vec![out, int(i64::from(n as i32)), int(i64::from((n >> 32) as i32))])
+    /// A call of the runtime's function `op` for numbers of type `ty`: the 64-bit one
+    /// (`__sf_wide_add`), or for a 128-bit number the one for numbers of several ints
+    /// (`__sf_big_add`), which takes how many last.
+    fn wide(&mut self, op: &str, ty: &Ty, mut args: Vec<Expr>) -> Expr {
+        if ty.parts() == 2 {
+            call(&format!("__sf_wide_{op}"), args)
+        } else {
+            args.push(int(ty.parts()));
+            call(&format!("__sf_big_{op}"), args)
+        }
+    }
+
+    /// The number of bits `n` as a value of 64- or 128-bit type `ty`, made where it's used.
+    fn wide_constant(&mut self, n: i128, ty: &Ty) -> Expr {
+        let part = |i: u32| int(i64::from((n >> (32 * i)) as i32));
+        if ty.parts() == 2 {
+            self.wide_set(part(0), part(1), None)
+        } else {
+            let out = self.wide_temp();
+            call("__sf_big_set4", vec![out, part(0), part(1), part(2), part(3)])
+        }
+    }
+
+    /// A 64-bit number from its two halves, at `out` (or a new place).
+    fn wide_set(&mut self, low: Expr, high: Expr, out: Option<Expr>) -> Expr {
+        let out = match out {
+            Some(out) => out,
+            None => self.wide_temp(),
+        };
+        call("__sf_wide_set", vec![out, low, high])
+    }
+
+    /// The 128 bits of a whole number written in the code: `5`, `-5` (its sign filling them),
+    /// `10u64` (zeros above its 64), a number of 128 bits.
+    fn written(e: &Expr) -> Option<i128> {
+        match e {
+            Expr::Cast { expr, ty: Type::I64 } => match &**expr {
+                Expr::Literal(Literal::Int(n)) => Some(i128::from(*n)),
+                _ => None,
+            },
+            Expr::Cast { expr, ty: Type::U64 } => match &**expr {
+                Expr::Literal(Literal::Int(n)) => Some(i128::from(*n as u64)),
+                _ => None,
+            },
+            _ => big_literal(e).map(|n| n as i128).or_else(|| int_literal(e).map(i128::from)),
+        }
     }
 
     /// `e` as a value of number type `to`: lowered, and converted if it's kept another way.
     fn convert(&mut self, e: &Expr, to: &Ty) -> Expr {
         // a whole number written in the code: the constant itself
-        let written = match e {
-            Expr::Cast { expr, ty: Type::I64 | Type::U64 } => match &**expr {
-                Expr::Literal(Literal::Int(n)) => Some(*n),
-                _ => None,
-            },
-            _ => int_literal(e),
-        };
-        if let Some(n) = written {
+        if let Some(n) = Self::written(e) {
+            let int_sized = i64::try_from(n).is_ok_and(|n| Ty::Int.holds(n));
             if to.is_wide() {
-                return self.wide_constant(n);
+                return self.wide_constant(n, to);
             }
-            if *to == Ty::U32 || (to.is_integer() && !Ty::Int.holds(n)) {
+            if *to == Ty::U32 || (to.is_integer() && !int_sized) {
                 return int(i64::from(n as i32));
             }
-            if to.is_float() && !Ty::Int.holds(n) {
-                return Expr::Literal(Literal::Float(n as f64));
+            if to.is_float() && !int_sized {
+                // (a `u128` above an `i128`'s numbers is the number its bits spell)
+                let float = if self.types.of(e) == Ty::U128 { n as u128 as f64 } else { n as f64 };
+                return Expr::Literal(Literal::Float(float));
             }
         }
         let from = self.types.of(e);
@@ -487,21 +527,24 @@ impl Lowering<'_> {
     /// The lowered `value`, a number of type `from`, as one of type `to`.
     fn converted(&mut self, value: Expr, from: &Ty, to: &Ty) -> Expr {
         if to.is_wide() {
-            if from.is_wide() {
-                return value; // the same bits
+            if from.is_wide() && from.parts() >= to.parts() {
+                return value; // the same bits (the low ones)
             }
             let out = self.wide_temp();
-            return if from.is_float() {
-                call("__sf_wide_from_float", vec![out, value])
+            return if from.is_wide() {
+                // a 64-bit number as a 128-bit one: its sign, or zeros, above it
+                call("__sf_big_extend", vec![out, value, int(from.parts()), int(i64::from(!from.is_unsigned())), int(to.parts())])
+            } else if from.is_float() {
+                self.wide("from_float", to, vec![out, value])
             } else if *from == Ty::U32 {
-                call("__sf_wide_from_u32", vec![out, value])
+                self.wide("from_u32", to, vec![out, value])
             } else {
-                call("__sf_wide_from_int", vec![out, value])
+                self.wide("from_int", to, vec![out, value])
             };
         }
         if to.is_float() {
             let float = if from.is_wide() {
-                call("__sf_wide_float", vec![value, int(i64::from(*from == Ty::I64))])
+                self.wide("float", from, vec![value, int(i64::from(!from.is_unsigned()))])
             } else if *from == Ty::U32 {
                 call("__sf_u32_float", vec![value])
             } else {
@@ -525,9 +568,10 @@ impl Lowering<'_> {
 
     /// `e` as a condition: something that's zero or not.
     fn condition(&mut self, e: &Expr) -> Expr {
-        if self.types.of(e).is_wide() {
+        let ty = self.types.of(e);
+        if ty.is_wide() {
             let value = self.expr(e);
-            call("__sf_wide_truth", vec![value])
+            self.wide("truth", &ty, vec![value])
         } else {
             self.expr(e)
         }
@@ -536,9 +580,11 @@ impl Lowering<'_> {
     /// `e` (of type `ty`) lowered, if it's a `u32`'s or a 64-bit number's arithmetic, comparison
     /// or conversion.
     fn number_expr(&mut self, e: &Expr, ty: &Ty) -> Option<Expr> {
-        let special = |t: &Ty| matches!(t, Ty::U32 | Ty::I64 | Ty::U64);
+        let special = |t: &Ty| t.beyond_int();
         match e {
-            Expr::Literal(Literal::Int(n)) if ty.is_wide() => Some(self.wide_constant(*n)),
+            Expr::Literal(Literal::Int(n)) if ty.is_wide() => Some(self.wide_constant(i128::from(*n), ty)),
+            // a number of 128 bits written in the code
+            _ if big_literal(e).is_some() => big_literal(e).map(|n| self.wide_constant(n as i128, ty)),
             // 32 bits written in another base, by themselves: the int they make
             _ if bits_literal(e).is_some() => bits_literal(e).map(|n| int(i64::from(n as i32))),
             // `-2147483648`: an int, though the 2147483648 in it isn't one
@@ -567,17 +613,24 @@ impl Lowering<'_> {
             Expr::Unary { op: Token::Minus, expr } if ty.is_wide() => {
                 let value = self.convert(expr, ty);
                 let out = self.wide_temp();
-                Some(call("__sf_wide_neg", vec![value, out]))
+                Some(self.wide("neg", ty, vec![value, out]))
             }
             Expr::Unary { op: Token::Tilde, expr } if ty.is_wide() => {
                 let value = self.convert(expr, ty);
                 let out = self.wide_temp();
-                Some(call("__sf_wide_not", vec![value, out]))
+                Some(self.wide("not", ty, vec![value, out]))
             }
             Expr::Unary { op: Token::Bang, expr } if self.types.of(expr).is_wide() => {
+                let of = self.types.of(expr);
                 let value = self.expr(expr);
-                Some(bin(call("__sf_wide_truth", vec![value]), Token::EqualEqual, int(0)))
+                Some(bin(self.wide("truth", &of, vec![value]), Token::EqualEqual, int(0)))
             }
+            // `base ** power`: C's `pow` for floats, the runtime's for whole numbers
+            Expr::At { expr, at } if matches!(&**expr, Expr::Binary { op: Token::Power, .. }) => {
+                let Expr::Binary { left, right, .. } = &**expr else { unreachable!("checked above") };
+                Some(self.power(left, right, ty, at))
+            }
+            Expr::Binary { left, op: Token::Power, right } => Some(self.power(left, right, ty, "")),
             Expr::At { expr, at } => match &**expr {
                 Expr::Binary { left, op, right } => self.number_binary(left, op, right, Some(at)),
                 _ => None,
@@ -613,16 +666,16 @@ impl Lowering<'_> {
                 }
                 let mut values: Vec<Expr> = args.iter().map(|a| self.convert(a, ty)).collect();
                 Some(match (name.as_str(), ty) {
-                    ("abs", Ty::U32 | Ty::U64) => values.remove(0),
+                    ("abs", t) if t.is_unsigned() => values.remove(0),
                     ("abs", _) => {
                         values.push(self.wide_temp());
-                        call("__sf_wide_abs", values)
+                        self.wide("abs", ty, values)
                     }
                     (_, Ty::U32) => call(&format!("__sf_u32_{name}"), values),
                     _ => {
                         values.push(self.wide_temp());
-                        values.push(int(i64::from(*ty == Ty::I64)));
-                        call(&format!("__sf_wide_{name}"), values)
+                        values.push(int(i64::from(!ty.is_unsigned())));
+                        self.wide(name, ty, values)
                     }
                 })
             }
@@ -630,10 +683,27 @@ impl Lowering<'_> {
         }
     }
 
+    /// `base ** power`, of type `ty`, written at `at`.
+    fn power(&mut self, base: &Expr, power: &Expr, ty: &Ty, at: &str) -> Expr {
+        if ty.is_float() {
+            let (base, power) = (self.convert(base, &Ty::Float), self.convert(power, &Ty::Float));
+            let result = call("pow", vec![base, power]);
+            return if *ty == Ty::F32 { cast(result, Type::F32) } else { result };
+        }
+        let message = Expr::Literal(Literal::String(format!("error: a whole number to a negative power at {at}\\n")));
+        let (base, power) = (self.convert(base, ty), self.convert(power, &Ty::Int));
+        if ty.is_wide() {
+            let out = self.wide_temp();
+            self.wide("pow", ty, vec![base, power, out, message])
+        } else {
+            call("__sf_pow_int", vec![base, power, message])
+        }
+    }
+
     /// `left op right` lowered, if a side is a `u32` or a 64-bit number; `at` is where a division
     /// is written.
     fn number_binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Option<Expr> {
-        let special = |t: &Ty| matches!(t, Ty::U32 | Ty::I64 | Ty::U64);
+        let special = |t: &Ty| t.beyond_int();
         let (l, r) = self.types.sides(left, right);
         // `&&` and `||`: whether each side is something other than zero
         if matches!(op, Token::AndAnd | Token::OrOr) {
@@ -680,15 +750,15 @@ impl Lowering<'_> {
                 let (a, b) = (self.convert(left, &Ty::Float), self.convert(right, &Ty::Float));
                 return Some(bin(a, op.clone(), b));
             }
-            // a signed number and a `u64`: no type holds both, so the sign is looked at first
-            let signed = |t: &Ty| matches!(t.promoted(), Ty::Int | Ty::I64);
-            if l == Ty::U64 && signed(&r) {
-                let (a, b) = (self.convert(right, &Ty::I64), self.convert(left, &Ty::U64));
-                return Some(bin(int(0), op.clone(), call("__sf_wide_cmp_mixed", vec![a, b])));
+            // a signed number and a `u128`: no type holds both, so the sign is looked at first
+            let signed = |t: &Ty| !t.promoted().is_unsigned();
+            if l == Ty::U128 && signed(&r) {
+                let (a, b) = (self.convert(right, &Ty::I128), self.convert(left, &Ty::U128));
+                return Some(bin(int(0), op.clone(), call("__sf_big_cmp_mixed", vec![a, b, int(4)])));
             }
-            if r == Ty::U64 && signed(&l) {
-                let (a, b) = (self.convert(left, &Ty::I64), self.convert(right, &Ty::U64));
-                return Some(bin(call("__sf_wide_cmp_mixed", vec![a, b]), op.clone(), int(0)));
+            if r == Ty::U128 && signed(&l) {
+                let (a, b) = (self.convert(left, &Ty::I128), self.convert(right, &Ty::U128));
+                return Some(bin(call("__sf_big_cmp_mixed", vec![a, b, int(4)]), op.clone(), int(0)));
             }
             let (a, b) = (self.convert(left, &common), self.convert(right, &common));
             return Some(if common == Ty::U32 {
@@ -700,7 +770,7 @@ impl Lowering<'_> {
                     bin(flip(a), op.clone(), flip(b))
                 }
             } else {
-                bin(call("__sf_wide_cmp", vec![a, b, int(i64::from(common == Ty::I64))]), op.clone(), int(0))
+                bin(self.wide("cmp", &common, vec![a, b, int(i64::from(!common.is_unsigned()))]), op.clone(), int(0))
             });
         }
         match op {
@@ -722,11 +792,11 @@ impl Lowering<'_> {
                     (Ty::U32, _) => call("__sf_u32_shr", vec![a, count]),
                     (_, Token::Shl) => {
                         let out = self.wide_temp();
-                        call("__sf_wide_shl", vec![a, count, out])
+                        self.wide("shl", &shifted, vec![a, count, out])
                     }
                     _ => {
                         let out = self.wide_temp();
-                        call("__sf_wide_shr", vec![a, count, out, int(i64::from(shifted == Ty::I64))])
+                        self.wide("shr", &shifted, vec![a, count, out, int(i64::from(!shifted.is_unsigned()))])
                     }
                 })
             }
@@ -744,16 +814,16 @@ impl Lowering<'_> {
                     });
                 }
                 let out = self.wide_temp();
-                let signed = int(i64::from(common == Ty::I64));
+                let signed = int(i64::from(!common.is_unsigned()));
                 Some(match op {
-                    Token::Plus => call("__sf_wide_add", vec![a, b, out]),
-                    Token::Minus => call("__sf_wide_sub", vec![a, b, out]),
-                    Token::Star => call("__sf_wide_mul", vec![a, b, out]),
-                    Token::Ampersand => call("__sf_wide_and", vec![a, b, out]),
-                    Token::Pipe => call("__sf_wide_or", vec![a, b, out]),
-                    Token::Caret => call("__sf_wide_xor", vec![a, b, out]),
-                    Token::IntDiv => call("__sf_wide_div", vec![a, b, out, signed, int(0), message]),
-                    _ => call("__sf_wide_div", vec![a, b, out, signed, int(1), message]),
+                    Token::Plus => self.wide("add", &common, vec![a, b, out]),
+                    Token::Minus => self.wide("sub", &common, vec![a, b, out]),
+                    Token::Star => self.wide("mul", &common, vec![a, b, out]),
+                    Token::Ampersand => self.wide("and", &common, vec![a, b, out]),
+                    Token::Pipe => self.wide("or", &common, vec![a, b, out]),
+                    Token::Caret => self.wide("xor", &common, vec![a, b, out]),
+                    Token::IntDiv => self.wide("div", &common, vec![a, b, out, signed, int(0), message]),
+                    _ => self.wide("div", &common, vec![a, b, out, signed, int(1), message]),
                 })
             }
             _ => None,
@@ -777,11 +847,11 @@ impl Lowering<'_> {
             Some('b') => (2, 0),
             _ => (10, 0),
         };
-        let buffer = self.temp(Type::Array(Box::new(Type::U8), width.max(66) + 2));
+        let buffer = self.temp(Type::Array(Box::new(Type::U8), width.max(130) + 2));
         let out = cast(address_of(Expr::Variable(buffer)), bytes());
-        let signed = int(i64::from(*ty == Ty::I64));
-        let name = if *ty == Ty::U32 { "__sf_u32_text" } else { "__sf_wide_text" };
-        call(name, vec![value, signed, int(base), int(upper), int(width as i64), int(flags), out])
+        let signed = int(i64::from(!ty.is_unsigned()));
+        let args = vec![value, signed, int(base), int(upper), int(width as i64), int(flags), out];
+        if *ty == Ty::U32 { call("__sf_u32_text", args) } else { self.wide("text", ty, args) }
     }
 
     /// Argument `a` of the C function `name`, as C takes it. A 64-bit number goes whole where
@@ -840,7 +910,7 @@ impl Lowering<'_> {
             return value;
         }
         if ty.is_wide() {
-            return call("__sf_wide_truth", vec![value]);
+            return self.wide("truth", &ty, vec![value]);
         }
         let zero = if ty.is_float() { Expr::Literal(Literal::Float(0.0)) } else { int(0) };
         bin(value, Token::BangEqual, zero)
@@ -1103,8 +1173,13 @@ impl Lowering<'_> {
                         if ty.is_wide()
                             && let Some(Literal::Int(n)) = &local.init
                         {
+                            // (a 128-bit one's upper half is its sign, as the zeroes above are or -1s)
                             let (low, high) = (int(i64::from(*n as i32)), int(i64::from((*n >> 32) as i32)));
-                            zeroes.push(statement(call("__sf_wide_set", vec![at.clone(), low, high])));
+                            zeroes.push(statement(self.wide_set(low, high, Some(at.clone()))));
+                            if ty.parts() == 4 && *n < 0 {
+                                let upper = bin(cast(at.clone(), pointer_to(Type::Int)), Token::Plus, int(2));
+                                zeroes.push(statement(self.wide_set(int(-1), int(-1), Some(upper))));
+                            }
                         }
                         // `let m: Meters = 2.5;`: a new type's value written in the code
                         if let (Some(base), Some(init)) = (self.newtype(&ty), &local.init) {
@@ -1575,7 +1650,7 @@ impl Lowering<'_> {
         }
         // a number kept another way than the place it goes to (a `u32`, a 64-bit number): converted
         let found = self.types.of(e);
-        let special = |t: &Ty| matches!(t, Ty::U32 | Ty::I64 | Ty::U64);
+        let special = |t: &Ty| t.beyond_int();
         let number = |t: &Ty| t.is_number() || *t == Ty::Char;
         if (special(expected) || special(&found)) && number(expected) && number(&found) {
             return self.convert(e, expected);
@@ -2369,7 +2444,7 @@ impl Lowering<'_> {
                         return PrintArg::Expr(bool_text(value));
                     }
                     // a `u32` or a 64-bit number: its text (C's `%u` and `%x` show a `u32` themselves)
-                    if matches!(ty, Ty::I64 | Ty::U64) || (*ty == Ty::U32 && !percent) {
+                    if ty.is_wide() || (*ty == Ty::U32 && !percent) {
                         let value = self.expr(&values[i - first]);
                         return PrintArg::Expr(self.number_text(value, ty, hole));
                     }
@@ -2418,7 +2493,7 @@ impl Lowering<'_> {
             return self.show(inner, &Ty::from_declared(&base), hole, segs);
         }
         let value = if *ty == Ty::Bool && !hole.is_some_and(|h| h.percent) { bool_text(value) } else { value };
-        if matches!(ty, Ty::I64 | Ty::U64) || (*ty == Ty::U32 && !hole.is_some_and(|h| h.percent)) {
+        if ty.is_wide() || (*ty == Ty::U32 && !hole.is_some_and(|h| h.percent)) {
             let plain = hole.filter(|h| h.conversion != Some('?'));
             let decimals = plain.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
             let shown = self.number_text(value, ty, plain);
@@ -2499,7 +2574,7 @@ impl Lowering<'_> {
     /// width, else as Rust's `{:?}` shows it.
     fn show_scalar(&mut self, value: Expr, ty: &Ty, hole: Option<&Hole>, segs: &mut Vec<Seg>) {
         let value = if *ty == Ty::Bool { bool_text(value) } else { value };
-        if matches!(ty, Ty::U32 | Ty::I64 | Ty::U64) {
+        if ty.beyond_int() {
             let decimals = hole.is_some_and(|h| h.precision.is_some() || h.conversion == Some('f'));
             let shown = self.number_text(value, ty, hole);
             segs.push(Seg::Hole(if decimals { hole_text(hole.unwrap()) } else { "{}".to_string() }, shown));
