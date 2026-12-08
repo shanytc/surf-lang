@@ -14,6 +14,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use surf_lang::backend::Cpu;
 
 /// The cases run under valgrind (in tests/cases) that give back everything they get: strings in
 /// variables, structs, classes, arrays and globals.
@@ -41,7 +42,8 @@ fn programs_free_every_string_and_touch_nothing_freed() {
     let runs: Vec<(&str, common::Config)> = CASES
         .iter()
         .chain(LEAVE_THEIR_OWN)
-        .flat_map(|case| common::every_level().iter().filter(|c| c.target.is_64_bit()).map(move |c| (*case, *c)))
+        // (not AVX-512 code: valgrind's processor hasn't it, so such a program stops as it starts)
+        .flat_map(|case| common::every_level().iter().filter(|c| c.target.is_64_bit() && c.cpu != Cpu::Avx512).map(move |c| (*case, *c)))
         .collect();
     assert!(!runs.is_empty(), "no 64-bit configuration to check");
     let outcomes = common::parallel_map(&runs, |(case, config)| {

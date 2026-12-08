@@ -2485,58 +2485,59 @@ library, which isn't in the file).
 
 <!-- compare:start -->
 In green: where Surf's is smaller or faster than gcc's at every level that optimizes
-(`-O2` and `-O3`; for sizes `-Os` too).
+(`-O2` and `-O3`; for sizes `-Os` too). `sse2` and `avx2`: Surf's `--cpu`, the vector
+registers its `-O3` loops through arrays use (16 bytes at a time, the default, or 32).
 
 Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 
-| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Snake | 4,304 | 2,416 | 2,400 | 1,760 | 4,524 | 2,747 | 1,994 |
-| Blocks | 4,064 | 1,952 | 5,264 | 1,520 | 3,742 | 2,502 | 1,985 |
-| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 3,527 | 2,867 | 1,993 |
-| Words | 5,344 | 3,552 | 5,152 | 2,272 | 6,839 | 4,021 | 2,495 |
-| Crunch | 2,256 | 1,408 | 3,200 | 1,024 | 2,751 | 1,563 | 1,262 |
-| Sorts | 6,080 | 4,400 | 49,824 | 2,848 | 9,796 | 6,532 | 5,583 |
+| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Snake | 4,304 | 2,416 | 2,400 | 1,760 | 4,524 | 2,747 | 3,030 | 1,994 | 2,277 |
+| Blocks | 4,064 | 1,952 | 5,264 | 1,520 | 3,742 | 2,502 | 2,785 | 1,985 | 2,268 |
+| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 3,527 | 2,867 | 3,153 | 1,993 | 2,279 |
+| Words | 5,344 | 3,552 | 5,152 | 2,272 | 6,839 | 4,021 | 4,304 | 2,495 | 2,778 |
+| Crunch | 2,256 | 1,408 | 3,200 | 1,024 | 2,751 | 1,563 | 1,846 | 1,262 | 1,545 |
+| Sorts | 6,080 | 4,400 | 49,824 | 2,848 | 9,796 | 6,532 | 6,736 | 5,583 | 5,787 |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
-| Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|---:|
-| Snake | 11,776 | 11,776 | 11,264 | $\color{green}\textsf{\textbf{8,192}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
-| Blocks | 11,264 | 14,336 | 10,752 | $\color{green}\textsf{\textbf{7,680}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
-| Mines | 10,752 | 11,264 | 10,752 | $\color{green}\textsf{\textbf{7,168}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{4,608}}$ |
-| Words | 12,800 | 14,336 | 11,264 | 11,776 | $\color{green}\textsf{\textbf{8,192}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
-| Crunch | 10,752 | 12,288 | 10,240 | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ | $\color{green}\textsf{\textbf{4,096}}$ |
-| Sorts | 13,824 | 59,904 | 12,288 | 14,848 | $\color{green}\textsf{\textbf{10,752}}$ | $\color{green}\textsf{\textbf{9,728}}$ |
+| Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Snake | 11,776 | 11,776 | 11,264 | $\color{green}\textsf{\textbf{8,192}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{6,656}}$ | $\color{green}\textsf{\textbf{5,120}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
+| Blocks | 11,264 | 14,336 | 10,752 | $\color{green}\textsf{\textbf{7,680}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ | $\color{green}\textsf{\textbf{5,632}}$ |
+| Mines | 10,752 | 11,264 | 10,752 | $\color{green}\textsf{\textbf{7,168}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{6,656}}$ | $\color{green}\textsf{\textbf{4,608}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
+| Words | 12,800 | 14,336 | 11,264 | 11,776 | $\color{green}\textsf{\textbf{8,192}}$ | $\color{green}\textsf{\textbf{8,704}}$ | $\color{green}\textsf{\textbf{5,120}}$ | $\color{green}\textsf{\textbf{6,144}}$ |
+| Crunch | 10,752 | 12,288 | 10,240 | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ | $\color{green}\textsf{\textbf{5,120}}$ | $\color{green}\textsf{\textbf{4,096}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
+| Sorts | 13,824 | 59,904 | 12,288 | 14,848 | $\color{green}\textsf{\textbf{10,752}}$ | $\color{green}\textsf{\textbf{11,264}}$ | $\color{green}\textsf{\textbf{9,728}}$ | $\color{green}\textsf{\textbf{9,728}}$ |
 
 Run time of each demo, many times over (milliseconds, the best of five):
 
-| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|---:|
-| Blocks | 1,080 | 264 | 194 | 812 | 315 | 334 |
-| Mines | 557 | 223 | 163 | 450 | 164 | 173 |
-| Words | 492 | 194 | 188 | 384 | 218 | 255 |
-| Crunch | 338 | 146 | 194 | 373 | 214 | 210 |
-| Sorts | 489 | 198 | 263 | 303 | $\color{green}\textsf{\textbf{141}}$ | $\color{green}\textsf{\textbf{165}}$ |
+| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Blocks | 1,085 | 247 | 182 | 827 | 305 | 320 | 303 | 297 |
+| Mines | 544 | 210 | 147 | 351 | 156 | 168 | 168 | 162 |
+| Words | 456 | 190 | 181 | 364 | 222 | 241 | 236 | 225 |
+| Crunch | 336 | 147 | 155 | 351 | 207 | 201 | 203 | 192 |
+| Sorts | 414 | 202 | 273 | 306 | $\color{green}\textsf{\textbf{146}}$ | $\color{green}\textsf{\textbf{149}}$ | $\color{green}\textsf{\textbf{178}}$ | $\color{green}\textsf{\textbf{160}}$ |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (milliseconds, the best of five; starting the program is some
 of each):
 
-| Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 60 | 240 | 180 | 91 | 90 |
-| insertion | 986,430 | 60 | 43 | 43 | 152 | 46 | $\color{green}\textsf{\textbf{38}}$ |
-| selection | 1,994 | 60 | 218 | 72 | 90 | $\color{green}\textsf{\textbf{64}}$ | $\color{green}\textsf{\textbf{65}}$ |
-| quick | 11,559 | 1,500 | 57 | 56 | 106 | 69 | 74 |
-| merge | 21,952 | 1,500 | 101 | 77 | 213 | 123 | 114 |
-| heap | 20,167 | 1,500 | 122 | 111 | 307 | 195 | 150 |
-| counting | 2,000 | 6,000 | 77 | 96 | 149 | 88 | $\color{green}\textsf{\textbf{62}}$ |
-| radix | 6,000 | 4,000 | 110 | 109 | 186 | 117 | 124 |
-| bucket | 130,077 | 400 | 47 | 47 | 147 | 49 | $\color{green}\textsf{\textbf{45}}$ |
-| shell | 29,874 | 1,500 | 119 | 120 | 217 | 163 | 148 |
-| comb | 9,363 | 2,000 | 136 | 149 | 250 | 195 | 213 |
-| intro | 13,072 | 1,500 | 82 | 62 | 125 | 75 | 87 |
+| Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| bubble | 984,437 | 40 | 70 | 265 | 185 | 92 | 100 | 92 | 91 |
+| insertion | 986,430 | 60 | 45 | 48 | 156 | 55 | 49 | 49 | 50 |
+| selection | 1,994 | 60 | 224 | 77 | 96 | $\color{green}\textsf{\textbf{67}}$ | $\color{green}\textsf{\textbf{68}}$ | $\color{green}\textsf{\textbf{67}}$ | $\color{green}\textsf{\textbf{68}}$ |
+| quick | 11,559 | 1,500 | 59 | 58 | 110 | 70 | 78 | 75 | 68 |
+| merge | 21,952 | 1,500 | 106 | 72 | 215 | 124 | 136 | 116 | 110 |
+| heap | 20,167 | 1,500 | 123 | 112 | 248 | 160 | 160 | 162 | 158 |
+| counting | 2,000 | 6,000 | 68 | 71 | 116 | 70 | $\color{green}\textsf{\textbf{63}}$ | $\color{green}\textsf{\textbf{62}}$ | $\color{green}\textsf{\textbf{62}}$ |
+| radix | 6,000 | 4,000 | 112 | 111 | 191 | 138 | 122 | 126 | 126 |
+| bucket | 130,077 | 400 | 53 | 52 | 153 | $\color{green}\textsf{\textbf{50}}$ | 68 | $\color{green}\textsf{\textbf{49}}$ | 57 |
+| shell | 29,874 | 1,500 | 121 | 123 | 235 | 178 | 198 | 191 | 169 |
+| comb | 9,363 | 2,000 | 140 | 154 | 247 | 186 | 188 | 182 | 271 |
+| intro | 13,072 | 1,500 | 98 | 79 | 167 | 92 | 108 | 119 | 95 |
 <!-- compare:end -->
 
 ## Optimizing

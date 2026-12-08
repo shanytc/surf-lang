@@ -49,18 +49,34 @@ SORTS = [
 GCC_LEVELS = ["-O0", "-O2", "-O3", "-Os"]
 # (timed: the size one isn't)
 GCC_TIMED = ["-O0", "-O2", "-O3"]
-SURF_LEVELS = [["-O2"], ["-O3"], ["-O3", "--no-checks"]]
+# Surf's levels, each with its column's heading: at -O3 with the default --cpu (SSE2, 16 bytes at a
+# time) and with AVX2 (32), which make loops through arrays differently
+SURF_LEVELS = [
+    (["-O2"], "Surf `-O2`"),
+    (["-O3"], "Surf `-O3` sse2"),
+    (["-O3", "--cpu", "avx2"], "Surf `-O3` avx2"),
+    (["-O3", "--no-checks"], "Surf `-O3 --no-checks` sse2"),
+    (["-O3", "--no-checks", "--cpu", "avx2"], "Surf `-O3 --no-checks` avx2"),
+]
 
 
 def table_row(row, gcc, surf):
     r"""A table row: its name, then its numbers, a Surf one in green and bold where it's below every
-    one of gcc's at the levels that optimize (`gcc` and `surf`: positions among the numbers).
+    one of gcc's at the levels that optimize (`gcc` and `surf`: positions among the numbers; a time
+    that couldn't be taken, on a processor without AVX2, is None).
     (GitHub colors text only in its math: `$\color{green}...$`.)"""
     numbers = row[1:]
     best = min(numbers[i] for i in gcc)
     won = lambda n: rf"$\color{{green}}\textsf{{\textbf{{{n:,}}}}}$"
-    cells = [won(n) if i in surf and n < best else f"{n:,}" for i, n in enumerate(numbers)]
+    shown = lambda i, n: "n/a" if n is None else won(n) if i in surf and n < best else f"{n:,}"
+    cells = [shown(i, n) for i, n in enumerate(numbers)]
     return "| " + " | ".join([row[0]] + cells) + " |"
+
+
+def heading(first, gcc):
+    """A table's heading lines: its first columns, gcc's levels, then Surf's."""
+    names = [*first, *[f"gcc `{level}`" for level in gcc], *[name for _, name in SURF_LEVELS]]
+    return ["| " + " | ".join(names) + " |", "|---|" + "---:|" * (len(names) - 1)]
 
 
 def run(args, **kw):
@@ -144,8 +160,12 @@ def macho_code(data):
 # ---------------------------------------------------------------- building and timing
 def best_time(exe, cwd):
     """The shortest of five runs, in milliseconds (after one that isn't timed: a new program's
-    first run can be held up, by a virus scanner for one)."""
-    subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, cwd=cwd, check=True)
+    first run can be held up, by a virus scanner for one). None if it stops as it starts: built
+    for AVX2 on a processor without it."""
+    first = subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=cwd)
+    if first.returncode != 0 and b"this program needs a CPU with" in first.stderr:
+        return None
+    first.check_returncode()
     times = []
     for _ in range(5):
         start = time.perf_counter()
@@ -186,7 +206,7 @@ def main():
                 obj = tmp / f"{name}-gcc{level}.o"
                 run([cc, level, "-w", "-c", c.name, "-o", str(obj)], cwd=c.parent)
                 row.append(code_bytes(obj))
-            for level in SURF_LEVELS:
+            for level, _ in SURF_LEVELS:
                 obj = tmp / f"{name}-surf{''.join(level)}.obj"
                 # (the file named as it is in its folder: the program's error messages say where)
                 run([surf, *level, "-b", "nasm", "--emit", "obj", "-o", str(obj), sf.name], cwd=sf.parent)
@@ -198,7 +218,7 @@ def main():
                 out = tmp / f"{name}-file-gcc{level}{exe}"
                 run([cc, level, "-s", "-w", str(c), "-o", str(out), "-lm"])
                 row.append(out.stat().st_size)
-            for level in SURF_LEVELS:
+            for level, _ in SURF_LEVELS:
                 out = tmp / f"{name}-file-surf{''.join(level)}{exe}"
                 run([surf, *level, "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
                 row.append(out.stat().st_size)
@@ -211,7 +231,7 @@ def main():
                 out = tmp / f"{name}-gcc{level}{exe}"
                 run([cc, level, "-w", *[f"-D{d}" for d in defines], f"-DROUNDS={rounds}", str(c), "-o", str(out), "-lm"])
                 row.append(best_time(out, tmp))
-            for level in SURF_LEVELS:
+            for level, _ in SURF_LEVELS:
                 out = tmp / f"{name}-surf{''.join(level)}{exe}"
                 flags = [x for d in defines for x in ("-D", d)]
                 run([surf, *level, *flags, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
@@ -231,7 +251,7 @@ def main():
                 printed = run([str(out)]).stdout
                 moves = next(int(line.split()[1]) for line in printed.splitlines() if line.split()[:1] == [sort])
                 row += [moves, rounds, *timed]
-                for level in SURF_LEVELS:
+                for level, _ in SURF_LEVELS:
                     out = tmp / f"sort-{sort}-surf{''.join(level)}{exe}"
                     run([surf, *level, *[x for d in defines for x in ("-D", d)], "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
                     row.append(best_time(out, tmp))
@@ -240,31 +260,30 @@ def main():
     machine = f"{platform.system()} {platform.machine()}, {gcc_version}"
     lines = [
         "In green: where Surf's is smaller or faster than gcc's at every level that optimizes",
-        "(`-O2` and `-O3`; for sizes `-Os` too).",
+        "(`-O2` and `-O3`; for sizes `-Os` too). `sse2` and `avx2`: Surf's `--cpu`, the vector",
+        "registers its `-O3` loops through arrays use (16 bytes at a time, the default, or 32).",
         "",
         f"Code bytes ({machine}):",
         "",
-        "| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        *heading(["Program"], GCC_LEVELS),
     ]
-    lines += [table_row(row, gcc=[1, 2, 3], surf=[4, 5, 6]) for row in sizes]
+    surf = lambda first: list(range(first, first + len(SURF_LEVELS)))
+    lines += [table_row(row, gcc=[1, 2, 3], surf=surf(4)) for row in sizes]
     lines += [
         "",
         "Bytes of each executable file (gcc's without its symbols, `-s`):",
         "",
-        "| Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-        "|---|---:|---:|---:|---:|---:|---:|",
+        *heading(["Program"], GCC_LEVELS[1:]),
     ]
-    lines += [table_row(row, gcc=[0, 1, 2], surf=[3, 4, 5]) for row in files]
+    lines += [table_row(row, gcc=[0, 1, 2], surf=surf(3)) for row in files]
     if times:
         lines += [
             "",
             "Run time of each demo, many times over (milliseconds, the best of five):",
             "",
-            "| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            *heading(["Program"], GCC_TIMED),
         ]
-        lines += [table_row(row, gcc=[1, 2], surf=[3, 4, 5]) for row in times]
+        lines += [table_row(row, gcc=[1, 2], surf=surf(3)) for row in times]
     if sorts:
         lines += [
             "",
@@ -272,10 +291,9 @@ def main():
             "of sorting them that many times (milliseconds, the best of five; starting the program is some",
             "of each):",
             "",
-            "| Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|",
+            *heading(["Sort", "Moves", "Times sorted"], ["-O2", "-O3"]),
         ]
-        lines += [table_row(row, gcc=[2, 3], surf=[4, 5, 6]) for row in sorts]
+        lines += [table_row(row, gcc=[2, 3], surf=surf(4)) for row in sorts]
     table = "\n".join(lines)
     print(table)
     if args.readme:
