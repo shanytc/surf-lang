@@ -53,11 +53,13 @@ SURF_LEVELS = [["-O2"], ["-O3"], ["-O3", "--no-checks"]]
 
 
 def table_row(row, gcc, surf):
-    """A table row: its name, then its numbers, a Surf one in bold where it's below every one of
-    gcc's at the levels that optimize (`gcc` and `surf`: positions among the numbers)."""
+    r"""A table row: its name, then its numbers, a Surf one in green and bold where it's below every
+    one of gcc's at the levels that optimize (`gcc` and `surf`: positions among the numbers).
+    (GitHub colors text only in its math: `$\color{green}...$`.)"""
     numbers = row[1:]
     best = min(numbers[i] for i in gcc)
-    cells = [f"**{n:,}**" if i in surf and n < best else f"{n:,}" for i, n in enumerate(numbers)]
+    won = lambda n: rf"$\color{{green}}\textsf{{\textbf{{{n:,}}}}}$"
+    cells = [won(n) if i in surf and n < best else f"{n:,}" for i, n in enumerate(numbers)]
     return "| " + " | ".join([row[0]] + cells) + " |"
 
 
@@ -237,7 +239,7 @@ def main():
 
     machine = f"{platform.system()} {platform.machine()}, {gcc_version}"
     lines = [
-        "In **bold**: where Surf's is smaller or faster than gcc's at every level that optimizes",
+        "In green: where Surf's is smaller or faster than gcc's at every level that optimizes",
         "(`-O2` and `-O3`; for sizes `-Os` too).",
         "",
         f"Code bytes ({machine}):",
