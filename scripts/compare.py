@@ -52,6 +52,15 @@ GCC_TIMED = ["-O0", "-O2", "-O3"]
 SURF_LEVELS = [["-O2"], ["-O3"], ["-O3", "--no-checks"]]
 
 
+def table_row(row, gcc, surf):
+    """A table row: its name, then its numbers, a Surf one in bold where it's below every one of
+    gcc's at the levels that optimize (`gcc` and `surf`: positions among the numbers)."""
+    numbers = row[1:]
+    best = min(numbers[i] for i in gcc)
+    cells = [f"**{n:,}**" if i in surf and n < best else f"{n:,}" for i, n in enumerate(numbers)]
+    return "| " + " | ".join([row[0]] + cells) + " |"
+
+
 def run(args, **kw):
     r = subprocess.run(args, capture_output=True, text=True, **kw)
     if r.returncode != 0:
@@ -228,12 +237,15 @@ def main():
 
     machine = f"{platform.system()} {platform.machine()}, {gcc_version}"
     lines = [
+        "In **bold**: where Surf's is smaller or faster than gcc's at every level that optimizes",
+        "(`-O2` and `-O3`; for sizes `-Os` too).",
+        "",
         f"Code bytes ({machine}):",
         "",
         "| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in sizes]
+    lines += [table_row(row, gcc=[1, 2, 3], surf=[4, 5, 6]) for row in sizes]
     lines += [
         "",
         "Bytes of each executable file (gcc's without its symbols, `-s`):",
@@ -241,7 +253,7 @@ def main():
         "| Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
-    lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in files]
+    lines += [table_row(row, gcc=[0, 1, 2], surf=[3, 4, 5]) for row in files]
     if times:
         lines += [
             "",
@@ -250,7 +262,7 @@ def main():
             "| Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
             "|---|---:|---:|---:|---:|---:|---:|",
         ]
-        lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in times]
+        lines += [table_row(row, gcc=[1, 2], surf=[3, 4, 5]) for row in times]
     if sorts:
         lines += [
             "",
@@ -261,7 +273,7 @@ def main():
             "| Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |",
             "|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
-        lines += ["| " + " | ".join([row[0]] + [f"{n:,}" for n in row[1:]]) + " |" for row in sorts]
+        lines += [table_row(row, gcc=[2, 3], surf=[4, 5, 6]) for row in sorts]
     table = "\n".join(lines)
     print(table)
     if args.readme:

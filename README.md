@@ -2484,6 +2484,9 @@ program uses. The executable files are the programs as they're run (each also us
 library, which isn't in the file).
 
 <!-- compare:start -->
+In **bold**: where Surf's is smaller or faster than gcc's at every level that optimizes
+(`-O2` and `-O3`; for sizes `-Os` too).
+
 Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
@@ -2499,12 +2502,12 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 
 | Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| Snake | 11,776 | 11,776 | 11,264 | 8,192 | 6,144 | 4,608 |
-| Blocks | 11,264 | 14,336 | 10,752 | 7,680 | 6,144 | 4,608 |
-| Mines | 10,752 | 11,264 | 10,752 | 7,168 | 6,144 | 4,608 |
-| Words | 12,800 | 14,336 | 11,264 | 11,776 | 7,680 | 5,120 |
-| Crunch | 10,752 | 12,288 | 10,240 | 6,144 | 5,120 | 4,096 |
-| Sorts | 13,824 | 59,904 | 12,288 | 14,848 | 10,752 | 9,216 |
+| Snake | 11,776 | 11,776 | 11,264 | **8,192** | **6,144** | **4,608** |
+| Blocks | 11,264 | 14,336 | 10,752 | **7,680** | **6,144** | **4,608** |
+| Mines | 10,752 | 11,264 | 10,752 | **7,168** | **6,144** | **4,608** |
+| Words | 12,800 | 14,336 | 11,264 | 11,776 | **7,680** | **5,120** |
+| Crunch | 10,752 | 12,288 | 10,240 | **6,144** | **5,120** | **4,096** |
+| Sorts | 13,824 | 59,904 | 12,288 | 14,848 | **10,752** | **9,216** |
 
 Run time of each demo, many times over (milliseconds, the best of five):
 
@@ -2514,7 +2517,7 @@ Run time of each demo, many times over (milliseconds, the best of five):
 | Mines | 524 | 203 | 144 | 351 | 159 | 152 |
 | Words | 455 | 188 | 176 | 359 | 213 | 225 |
 | Crunch | 322 | 143 | 152 | 351 | 203 | 213 |
-| Sorts | 389 | 187 | 243 | 291 | 144 | 166 |
+| Sorts | 389 | 187 | 243 | 291 | **144** | **166** |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (milliseconds, the best of five; starting the program is some
@@ -2523,14 +2526,14 @@ of each):
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | bubble | 984,437 | 40 | 60 | 241 | 180 | 90 | 98 |
-| insertion | 986,430 | 60 | 44 | 44 | 151 | 46 | 40 |
-| selection | 1,994 | 60 | 215 | 72 | 93 | 66 | 65 |
+| insertion | 986,430 | 60 | 44 | 44 | 151 | 46 | **40** |
+| selection | 1,994 | 60 | 215 | 72 | 93 | **66** | **65** |
 | quick | 11,559 | 1,500 | 56 | 56 | 106 | 74 | 72 |
 | merge | 21,952 | 1,500 | 101 | 69 | 214 | 114 | 109 |
 | heap | 20,167 | 1,500 | 127 | 109 | 248 | 168 | 150 |
 | counting | 2,000 | 6,000 | 65 | 65 | 100 | 68 | 70 |
 | radix | 6,000 | 4,000 | 112 | 110 | 188 | 124 | 125 |
-| bucket | 130,077 | 400 | 58 | 57 | 153 | 59 | 56 |
+| bucket | 130,077 | 400 | 58 | 57 | 153 | 59 | **56** |
 | shell | 29,874 | 1,500 | 120 | 119 | 224 | 148 | 145 |
 | comb | 9,363 | 2,000 | 140 | 151 | 241 | 174 | 185 |
 | intro | 13,072 | 1,500 | 63 | 55 | 119 | 95 | 90 |
