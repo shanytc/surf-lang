@@ -45,6 +45,7 @@ What works today:
 - [Characters and bytes](#characters-and-bytes): Unicode `char`s as in Rust, `u8`/`i8`
 - [Read-only variables](#read-only-variables-mut-and-dim) in every language's style
 - [Global variables](#global-variables) and [arrays](#arrays) of a fixed size, whose indexes are checked
+- [Vectors](#vectors) (SIMD) in Rust's style (`i32x4`, `Simd<f32, 8>`) and C's (`vector_size`): numbers side by side, worked on lane by lane, with masks, sums and lanes picked, loaded from arrays and stored back
 - [Structs](#structs) with [methods](#methods), and [traits and interfaces](#traits-and-interfaces) whose methods are found while the program runs, in C's, Rust's, TypeScript's and Python's styles
 - [Enums](#enums) in C's, Rust's, TypeScript's, Java's, Python's and Go's styles, whose values can carry data, and [`match` and `switch`](#match-and-switch) in each language's form, with patterns that take structs, arrays and enums apart
 - [`null` and optionals](#nothing-null-and-optionals): a null pointer used stops the program saying where, and a value that may be nothing says so in its type (`Option<int>`, `int?`, `int | null`), reached by `match`, `if let`, `??`, `?.`, `!` or a condition
@@ -1025,6 +1026,54 @@ fn main() {
 4 4 2
 0 [1, 2, 3] 3
 1 [4, 5, 6] 6
+```
+
+## Vectors
+A vector holds a few numbers of one type side by side, from 2 to 64 of them in at most 64 bytes,
+and arithmetic works on all of them at once, lane by lane, as on each one alone: an `i32x4`'s
+lanes wrap around as ints do and a `u8x16`'s as bytes do, and a float's lanes are rounded as
+floats are. They're written as Rust's `std::simd` writes them (`i8x16` up to `f64x8`, or
+`Simd<i32, 4>`) and as C's vector extension does (`typedef int v4si __attribute__((vector_size(16)));`).
+A number on either side of an operator stands for a vector of it; comparisons give a mask, a
+vector of -1 where they hold and 0 where they don't, with `.select(a, b)`, `.any()` and `.all()`.
+`v[i]` is a lane, `.sum()`, `.min()` and `.max()` put the lanes together (a sum of floats adds them
+in order, from the first lane), `.swizzle([...])` picks lanes and `.rotate_left(n)` moves them;
+`i32x8::load(a, i)` and `a.simd(i)` read an array's (or a pointer's) values from index `i` on,
+checked as `a[i]` is, and `v.store(a, i)` writes them back. A vector's values are a fixed array's,
+so every target and level gives the same results; at `-O3` the loops that work on them are done in
+vector registers (see [Optimizing](#optimizing) and `--cpu`).
+```c
+typedef float v4sf __attribute__((vector_size(16)));
+
+fn main() {
+    let a = i32x4(1, -2, 3, 4);           // Rust's names
+    let b: Simd<i32, 4> = [10, 20, 30, 40];
+    let c = a * b + 1;                    // lane by lane; 1 is 1 in every lane
+    print(c, " ", c[2], " ", c.sum());
+
+    let big = a > 2;                      // a mask: -1 where it holds
+    print(big, " ", big.select(a, b), " ", big.any(), " ", big.all());
+
+    v4sf v = {1.5, 2.5, 3.5, 4.5};        // C's vector extension
+    let w = f32x4::splat(2.0);
+    print(v * w, " ", (v * w).sum(), " ", v.max(w));
+
+    let bytes = u8x16(250) + 10;          // bytes wrap around
+    print(bytes[0], " ", a.swizzle([3, 2, 1, 0]), " ", a.rotate_left(1), " ", a as f32x4);
+
+    int values[8] = {3, 1, 4, 1, 5, 9, 2, 6};
+    let x = i32x4::load(values, 4);      // values[4..8]
+    (x * 10).store(values, 0);
+    print(x, " ", values);
+}
+```
+
+```bash
+[11, -39, 91, 161] 91 224
+[0, 0, -1, -1] [10, 20, 3, 4] true false
+[3.0, 5.0, 7.0, 9.0] 24.0 [2.0, 2.5, 3.5, 4.5]
+4 [4, 3, -2, 1] [-2, 3, 4, 1] [1.0, -2.0, 3.0, 4.0]
+[5, 9, 2, 6] [50, 90, 20, 60, 5, 9, 2, 6]
 ```
 
 ## Pointers

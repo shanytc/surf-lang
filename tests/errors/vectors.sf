@@ -1,0 +1,29 @@
+// vectors: what works on them, and what doesn't
+typedef int v4si __attribute__((aligned(16)));
+
+fn main() {
+    let a = i32x4(1, 2, 3, 4);
+    let f = f32x4(1.5);
+    let b = a + i32x8(1);
+    let c = f & f;
+    let d = a + f;
+    let e = i32x4(1, 2);
+    let g = a as f32x8;
+    let h = a && a;
+    if a > a {
+        print(1);
+    }
+    let i = a.foo();
+    let j = a.swizzle([4, 0]);
+    let k = f.any();
+    let l = a.select(a, a);
+    let m = (a > a).select(a, f);
+    let n = a + "x";
+    Simd<i32, 3> o = i32x4(0);
+    Simd<bool, 4> p = i32x4(0);
+    let q = i32x4::spread(1);
+    let r = a.rotate_left(1.5);
+    let s = a.min(f);
+    let t: i32x4 = [1, 2, 3];
+    a.store(f, 0);
+}

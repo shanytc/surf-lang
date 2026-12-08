@@ -180,7 +180,10 @@ impl Parser {
                             // `typedef float Meters;` (C): the name is last
                             "typedef" if !(word(i + 1) == Some("struct") && (tokens.get(i + 2) == Some(&Token::LBrace) || tokens.get(i + 3) == Some(&Token::LBrace))) => {
                                 let mut written = until_semicolon(i + 1);
-                                if let Some(Token::Identifier(name)) = written.pop() {
+                                // C's vector: `typedef int v4si __attribute__((vector_size(16)));`
+                                if let Some((name, vector)) = super::c_vector(&written) {
+                                    raw_aliases.push((name, vector));
+                                } else if let Some(Token::Identifier(name)) = written.pop() {
                                     raw_aliases.push((name, written));
                                 }
                             }
@@ -359,6 +362,13 @@ impl Parser {
     /// A type written as `tokens`: `*`s or `&`/`&mut` before it, maybe `struct`/`dyn`/`impl`, a
     /// name, `*`s after it.
     fn tokens_type(&mut self, tokens: &[Token], raw: &HashMap<String, Vec<Token>>, visiting: &mut Vec<String>) -> Option<Type> {
+        // `Simd<i32, 4>`: a vector (and C's `vector_size` typedefs, written that way)
+        if let [Token::Identifier(simd), Token::Less, Token::Identifier(lane), Token::Comma, Token::NumberLiteral(n), Token::Greater] = tokens
+            && simd == "Simd"
+        {
+            let lane = self.type_named(lane)?;
+            return super::super::vectors::named(&format!("{}x{n}", super::super::vectors::lane_name(&lane)));
+        }
         let mut rest = tokens;
         if let Some((first, after)) = rest.split_first()
             && matches!(first, Token::Ampersand | Token::AndAnd)
@@ -535,6 +545,17 @@ impl Parser {
         let (name, span, ty, ty_span) = if keyword == "typedef" {
             let (ty, ty_span) = self.parse_type()?;
             let (name, span) = self.identifier("the new name of the type")?;
+            // (a vector's size, `__attribute__((vector_size(16)))`, was read with the aliases)
+            if self.at_keyword("__attribute__") {
+                if !matches!(self.aliases.get(&name), Some(Type::Vector(..))) {
+                    return Err(Diagnostic::error("the only `__attribute__` Surf knows is a vector's size")
+                        .label(self.cur_span, "not understood")
+                        .help("a vector of 4 ints is `typedef int v4si __attribute__((vector_size(16)));`, or `i32x4`"));
+                }
+                while !matches!(self.cur_token, Token::SemiColon | Token::EOF) {
+                    self.advance();
+                }
+            }
             (name, span, ty, ty_span)
         } else {
             let (name, span) = self.identifier(&format!("a name after `{keyword}`"))?;
@@ -1750,8 +1771,10 @@ impl Parser {
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
         self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
         let method = Expr::Method { receiver: Box::new(base), method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
-        // a string's method that stops the program if it fails (`s.parse()`) keeps where it's written
-        Ok(if super::super::strings::string_method(&name).is_some_and(|m| m.at) && !self.method_names.contains(&name) {
+        // a string's method that stops the program if it fails (`s.parse()`) keeps where it's
+        // written, and so do a vector's that read or write an array (`a.simd(i)`, `v.store(a, i)`)
+        let vector = matches!(name.as_str(), "simd" | "store");
+        Ok(if (vector || super::super::strings::string_method(&name).is_some_and(|m| m.at)) && !self.method_names.contains(&name) {
             Expr::At { expr: Box::new(method), at: self.location(span.start) }
         } else {
             method

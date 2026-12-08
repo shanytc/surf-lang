@@ -1,0 +1,108 @@
+// Vectors: a few numbers side by side, worked on lane by lane, written each language's way
+// (Rust's `i32x4` and `Simd<i32, 4>`, C's `vector_size`). Each lane does what its type does
+// alone: ints wrap around as ints, bytes as bytes; floats are rounded lane by lane.
+typedef int v4si __attribute__((vector_size(16)));
+
+struct Particle {
+    pos: f32x4,
+    vel: f32x4,
+}
+
+let offsets = i32x4(1, 10, 100, 1000);
+
+// floats shown as ints (hundredths), so that C prints them the same
+fn hundredths(v: f32x4) -> i32x4 {
+    return (v * 100.0) as i32x4;
+}
+
+fn dot(a: f64x4, b: f64x4) -> f64 {
+    return (a * b).sum();
+}
+
+fn step(p: *Particle, dt: f32) {
+    p.pos = p.pos + p.vel * dt;
+}
+
+fn clamp(v: i32x8, low: int, high: int) -> i32x8 {
+    return (v < low).select(i32x8::splat(low), (v > high).select(i32x8::splat(high), v));
+}
+
+fn main() {
+    // made every way
+    let a = i32x4(1, -2, 3, 4);
+    let b: i32x4 = [10, 20, 30, 40];
+    Simd<i32, 4> c = i32x4::splat(7);
+    v4si d = {5, 6, 7, 8};
+    let e = i32x4(9);
+    print(a, " ", b, " ", c, " ", d, " ", e, " ", offsets);
+
+    // arithmetic lane by lane, a number on either side standing for a vector of it
+    print(a + b, " ", b - a, " ", a * b, " ", b / a, " ", b % 7, " ", 100 - a, " ", -a, " ", a * 3 + d);
+    let big = i32x4(2147483647, -2147483647, 65536, 3);
+    print(big + 1, " ", big * big, " ", -big - 1, " ", big.sum());
+
+    // bits
+    print(a & b, " ", a | 5, " ", a ^ b, " ", ~a, " ", b << 2, " ", a >> 1, " ", (a << 30) >> 30);
+
+    // comparisons give masks: -1 where they hold
+    let m = a < i32x4(2, 2, 2, 5);
+    print(m, " ", m.select(a, b), " ", m.any(), " ", m.all(), " ", (a == a).all(), " ", (a != a).any(), " ", (b >= 20).select(b, -b));
+
+    // the lanes put together; lane by lane the greater, the lesser
+    print(a.sum(), " ", a.min(), " ", a.max(), " ", a.min(b), " ", a.max(c), " ", a.abs());
+
+    // lanes by number, picked, moved
+    let f = a;
+    f[2] = 100;
+    print(f[0] + f[2], " ", f, " ", a.len(), " ", a.swizzle([3, 2, 1, 0]), " ", a.swizzle([0, 0, 3, 3, 1, 2, 1, 2]));
+    print(a.rotate_left(1), " ", a.rotate_right(5), " ", a.rotate_left(-3));
+
+    // given new values
+    let g = a;
+    g += b;
+    g *= 2;
+    g -= 1;
+    g = g >> 1;
+    print(g);
+
+    // bytes wrap around at 8 bits, signed and not; 16 and 64 bits
+    let u = u8x16(250);
+    u = u + u8x16::splat(10);
+    let s = i8x16(100) + 100;
+    let w = u16x8(65535, 1, 2, 3, 4, 5, 6, 7) * 3;
+    let q = i64x2(9000000000000, -5) * 1000;
+    print(u, " ", s, " ", (s >> 1), " ", w, " ", q, " ", u.sum(), " ", s.min());
+
+    // floats, rounded lane by lane; a sum in lane order
+    let x = f32x4(1.5, -2.25, 3.0, 0.1);
+    let y = f32x4::splat(2.0);
+    print(hundredths(x + y), " ", hundredths(x * y), " ", hundredths(x / y), " ", hundredths(x.abs()), " ", hundredths(x.max(y)), " ", hundredths(-x));
+    let tiny = f64x4(1e16, 1.0, 1.0, -1e16);
+    print(int(dot(f64x4(1.0, 2.0, 3.0, 4.0), f64x4(0.5, 0.25, 2.0, 1.0)) * 100.0), " ", int(tiny.sum()), " ", (x > y).any(), " ", (x <= y).select(x, y) == x);
+
+    // conversions: each lane as another type, and the bits as they are
+    print(x as i32x4, " ", (a as f64x4 * 0.5) as Simd<i32, 4>, " ", x.to_bits(), " ", u32x4::from_bits(a), " ", hundredths(f32x4::from_bits(x.to_bits())));
+
+    // from arrays and pointers, and back
+    int numbers[12] = {3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8};
+    let v = i32x4::load(numbers, 3);
+    int *p = &numbers[0];
+    let v8 = i32x8::load(p, 2);
+    let v4 = numbers.simd(6);
+    (v * 10).store(numbers, 0);
+    (v4 + 1).store(p, 8);
+    print(v, " ", v8, " ", v4, " ", numbers[0], numbers[3], " ", numbers[8], numbers[11]);
+
+    // in structs, through pointers, in arrays, from functions
+    let ball = Particle { pos: f32x4(0.0, 1.0, 2.0, 3.0), vel: f32x4(0.5, -0.5, 1.0, 0.0) };
+    step(&ball, 2.0);
+    step(&ball, 0.5);
+    let many: [i32x4; 3] = [a, b, c];
+    many[1] = many[1] + many[2];
+    print(hundredths(ball.pos), " ", many[1], " ", many[2][3], " ", clamp(i32x8(-5, 0, 5, 10, 15, 20, 25, 30), 0, 20));
+
+    // wider: 512 bits
+    let wide = i32x16::splat(3) * i32x16(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+    let bytes = u8x64::splat(4) * u8x64::splat(70);
+    print(wide.sum(), " ", wide.max(), " ", bytes[63], " ", bytes.sum());
+}

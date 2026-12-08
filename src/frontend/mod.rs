@@ -14,6 +14,7 @@ mod generics;
 pub mod lower;
 pub mod preprocess;
 pub mod optimize;
+pub mod vectors;
 
 pub use lexer::Lexer;
 pub use parser::Parser;

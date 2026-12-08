@@ -181,6 +181,9 @@ pub enum Type {
     Trait(String),
     /// `n` values of a type, one after another (made by `lower`: a struct's bytes on the stack)
     Array(Box<Type>, usize),
+    /// a vector of `n` numbers of a type, worked on lane by lane (`i32x4`, `Simd<f32, 8>`): an
+    /// array of them once `vectors` has turned what's done with it into what's done with arrays
+    Vector(Box<Type>, usize),
 }
 
 impl Type {
@@ -208,6 +211,7 @@ impl Type {
             Type::Auto => "auto".to_string(),
             Type::Struct(name) | Type::Trait(name) | Type::Enum(name) => name.clone(),
             Type::Array(inner, n) => format!("[{}; {n}]", inner.name()),
+            Type::Vector(inner, n) => super::vectors::type_name(inner, *n),
             Type::Cell(inner) => inner.name(),
             Type::Function(params, result) => {
                 let params: Vec<String> = params.iter().map(Type::name).collect();

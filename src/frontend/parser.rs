@@ -77,6 +77,29 @@ pub(crate) fn type_named(name: &str) -> Option<Type> {
     })
 }
 
+/// The name C's `typedef` gives a vector, and its type written as Surf's (`Simd<i32, 4>`), from the
+/// typedef's words after `typedef`: `int v4si __attribute__((vector_size(16)))`. The size is in
+/// bytes; a lane's type is a number's (`float` is C's: 4 bytes).
+fn c_vector(written: &[Token]) -> Option<(String, Vec<Token>)> {
+    let at = written.iter().position(|t| matches!(t, Token::Identifier(w) if w == "__attribute__"))?;
+    let Token::Identifier(name) = written.get(at.checked_sub(1)?)? else { return None };
+    let words: Vec<String> = written[..at - 1].iter().map(|t| if let Token::Identifier(w) = t { Some(w.clone()) } else { None }).collect::<Option<_>>()?;
+    // (C's `float` is 4 bytes: what a C programmer writing this typedef means, though Surf's own
+    // `float` is 8)
+    let lane = match words.as_slice() {
+        [one] if one == "float" => Type::F32,
+        [one] if !C_NUMBER_WORDS.contains(&one.as_str()) || one == "int" => type_named(one)?,
+        _ => c_number_type(&words),
+    };
+    let size = written[at..].windows(3).find_map(|w| match w {
+        [Token::Identifier(word), Token::LParen, Token::NumberLiteral(n)] if word == "vector_size" || word == "__vector_size__" => n.parse::<usize>().ok(),
+        _ => None,
+    })?;
+    let lanes = size / super::vectors::lane_bytes(&lane)?;
+    let lane_word = super::vectors::lane_name(&lane).to_string();
+    Some((name.clone(), vec![Token::Identifier("Simd".to_string()), Token::Less, Token::Identifier(lane_word), Token::Comma, Token::NumberLiteral(lanes.to_string()), Token::Greater]))
+}
+
 /// Types other languages have that Surf doesn't (yet): what to use instead.
 fn missing_type(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -1809,7 +1832,8 @@ impl Parser {
         } else if self.trait_names.contains(name) {
             Some(Type::Trait(name.to_string()))
         } else {
-            None
+            // `i32x4`, `f64x2`, ...: a vector (see `vectors`)
+            super::vectors::named(name)
         }
     }
 
@@ -1817,6 +1841,8 @@ impl Parser {
     /// `x as T` and `(T)x`).
     fn value_type_here(&self, name: &str) -> bool {
         is_value_type(name)
+            || super::vectors::named(name).is_some()
+            || (name == "Simd" && self.type_named(name).is_none())
             || self.newtype_names.contains(name)
             || matches!(self.enum_type(name), Some(Type::Enum(_)))
             || self.aliases.get(name).is_some_and(|t| !matches!(t, Type::Infer | Type::Auto | Type::Void | Type::Struct(_) | Type::Trait(_)))
@@ -1940,7 +1966,9 @@ impl Parser {
         let name = if n == 2 && name == "fn" { "function".to_string() } else { name };
         n += 1;
         let mut long = false;
-        if (OPTIONAL_TYPES.contains(&name.as_str()) || FUNCTION_TYPES.contains(&name.as_str())) && matches!(at(self, n), Token::Less | Token::LBracket) {
+        // (`Simd<i32, 4>`: a vector)
+        let simd = name == "Simd" && self.type_named("Simd").is_none();
+        if (simd || OPTIONAL_TYPES.contains(&name.as_str()) || FUNCTION_TYPES.contains(&name.as_str())) && matches!(at(self, n), Token::Less | Token::LBracket) {
             let mut depth = 0usize;
             loop {
                 match at(self, n) {
@@ -2241,6 +2269,10 @@ impl Parser {
         }
         let name = name.clone();
         self.advance();
+        // Rust's `Simd<i32, 4>`: a vector (see `vectors`)
+        if name == "Simd" && self.cur_token == Token::Less && self.type_named(&name).is_none() {
+            return self.simd_type(span);
+        }
         // C's `unsigned int`, `long long`, `short int`, `unsigned char`: its words together
         if matches!(name.as_str(), "unsigned" | "signed" | "long" | "short") && self.aliases.get(&name).is_none() {
             let mut words = vec![name.clone()];
@@ -2271,6 +2303,36 @@ impl Parser {
             Some(similar) => error.help(format!("a type with a similar name exists: `{similar}`")),
             None => error.help(TYPES_HELP),
         })
+    }
+
+    /// `Simd<i32, 4>` after `Simd` (at `span`): a vector of 4 `i32`s.
+    fn simd_type(&mut self, span: Span) -> PResult<(Type, Span)> {
+        let open = self.cur_span;
+        self.advance(); // `<`
+        let (lane, lane_span) = self.parse_type()?;
+        self.expect(Token::Comma, "`,` and how many lanes")?;
+        let lanes = match self.cur_token.clone() {
+            Token::NumberLiteral(text) => text.parse::<usize>().ok(),
+            _ => None,
+        };
+        let count_span = self.cur_span;
+        let Some(lanes) = lanes else {
+            return Err(self.unexpected("how many lanes (a number)").help("for example `Simd<i32, 4>`"));
+        };
+        self.advance();
+        self.expect_closing(Token::Greater, open, "`>`")?;
+        let whole = Span::new(span.start, self.prev_end);
+        if super::vectors::lane_bytes(&lane).is_none() {
+            return Err(Diagnostic::error(format!("a vector's lanes can't be `{}`", lane.name()))
+                .label(lane_span, "not a lane's type")
+                .help("lanes are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32` or `f64`"));
+        }
+        if !super::vectors::fits(&lane, lanes) {
+            return Err(Diagnostic::error(format!("a vector can't have {lanes} lanes of `{}`", lane.name()))
+                .label(count_span, "not a number of lanes it can have")
+                .help("a vector has 2, 4, 8, 16, 32 or 64 lanes, in at most 512 bits (64 bytes)"));
+        }
+        Ok((Type::Vector(Box::new(lane), lanes), whole))
     }
 
     /// A block whose `{` (at `open`) was just read, in a scope of its own.
@@ -2592,6 +2654,8 @@ impl Parser {
                         Ok(IRNode::Call { name, args })
                     }
                     Expr::Method { .. } => Ok(IRNode::Eval(target)),
+                    // (one that keeps where it's written: `v.store(a, i)`)
+                    Expr::At { ref expr, .. } if matches!(**expr, Expr::Method { .. }) => Ok(IRNode::Eval(target)),
                     // `make() |> show(_, _);`: a call with a piped value kept for it
                     Expr::Bind { ref body, .. } if matches!(**body, Expr::Call { .. } | Expr::Method { .. } | Expr::Bind { .. }) => {
                         if let Some(call) = self.calls.last_mut() {
@@ -4283,7 +4347,7 @@ impl Parser {
         }
         match self.cur_token.clone() {
             Token::Dot if matches!(self.peek(), Token::Identifier(_)) => {
-                let own = if self.at_method() { self.parse_method(value)? } else { self.member_access(value, span)? };
+                let own = if self.at_method() { self.parse_method(value, span.start)? } else { self.member_access(value, span)? };
                 return self.postfix(own, span.start);
             }
             Token::Identifier(_) if self.at_as() => {
@@ -4472,6 +4536,9 @@ impl Parser {
 
     /// A call of `name` (written at `name_span`) with `args`, each with where it's written.
     fn call_with(&mut self, name: String, name_span: Span, args: Vec<(Expr, Span)>) -> Expr {
+        if super::vectors::lanewise_function(&name) && self.lookup(&name).is_none() {
+            self.checks.push(Check::Lanes { func: name.clone(), args: args.clone() });
+        }
         for (index, (value, span)) in args.iter().enumerate() {
             self.checks.push(Check::Arg { func: name.clone(), index, value: value.clone(), span: *span });
             self.moving(value, *span, Into::Arg(name.clone(), index));
@@ -4711,6 +4778,14 @@ impl Parser {
                 self.advance();
                 Expr::Cast { expr: Box::new(int(i64::from(b))), ty: Type::U8 }
             }
+            // a vector made: `i32x4(1, 2, 3, 4)`, `i32x4(7)`, `i32x4::splat(7)`, `i32x8::load(a, i)`
+            Token::Identifier(id)
+                if matches!(self.peek(), Token::LParen | Token::ColonColon)
+                    && self.lookup(&id).is_none()
+                    && matches!(self.type_named(&id), Some(Type::Vector(..))) =>
+            {
+                self.vector_expr(id)?
+            }
             // `char(65)`, `int(c)` (Go, Python), `chr(65)`, `ord(c)` (Python)
             Token::Identifier(id)
                 if *self.peek() == Token::LParen && self.lookup(&id).is_none() && (self.conversion_type_here(&id).is_some() || builtin_conversion(&id).is_some()) =>
@@ -4946,7 +5021,7 @@ impl Parser {
     fn postfix(&mut self, mut expr: Expr, factor_start: usize) -> PResult<Expr> {
         loop {
             if self.at_method() {
-                expr = self.parse_method(expr)?;
+                expr = self.parse_method(expr, factor_start)?;
                 continue;
             }
             // `make_adder(1)(2)`, `table[i](x)`: what the value before the `(` is, called
@@ -5145,6 +5220,53 @@ impl Parser {
         Ok(args)
     }
 
+    /// A vector made with its type's name `id` (the current token): `i32x4(1, 2, 3, 4)` from its
+    /// lanes, `i32x4(7)` and `i32x4::splat(7)` from one value, `i32x8::load(a, i)` from an array or
+    /// a pointer, `u32x4::from_bits(v)` from another vector's bits. A call named after the type
+    /// (`i32x4`, `i32x4::splat`, ...; see `vectors`), the type's own name with each of its spellings.
+    fn vector_expr(&mut self, id: String) -> PResult<Expr> {
+        let Some(ty @ Type::Vector(..)) = self.type_named(&id) else { unreachable!("checked by the caller") };
+        let name = ty.name();
+        let start = self.cur_span.start;
+        self.advance(); // the name
+        let function = if self.cur_token == Token::ColonColon {
+            self.advance();
+            let (word, span) = self.identifier("`splat`, `load` or `from_bits`")?;
+            if !matches!(word.as_str(), "splat" | "load" | "from_bits") {
+                return Err(Diagnostic::error(format!("`{id}` has no function `{word}`"))
+                    .label(span, "not one of its functions")
+                    .help(format!("a vector is made with `{id}(1, 2, ...)`, `{id}::splat(x)`, `{id}::load(array, i)` or `{id}::from_bits(v)`")));
+            }
+            if self.cur_token != Token::LParen {
+                return Err(self.unexpected("`(`"));
+            }
+            format!("{name}::{word}")
+        } else {
+            name
+        };
+        let args_start = self.cur_span.start;
+        let args = self.arguments(&function)?;
+        let lanes = match &ty {
+            Type::Vector(_, n) => *n,
+            _ => 0,
+        };
+        let (takes, example) = match function.rsplit_once("::").map(|(_, f)| f) {
+            Some("splat") => (vec![1], format!("{id}::splat(0)")),
+            Some("load") => (vec![2], format!("{id}::load(a, i)")),
+            Some("from_bits") => (vec![1], format!("{id}::from_bits(v)")),
+            _ => (vec![1, lanes], format!("{id}(0), or each of the {lanes} lanes: {id}({})", (1..=lanes).map(|k| k.to_string()).collect::<Vec<_>>().join(", "))),
+        };
+        if !takes.contains(&args.len()) {
+            let wanted = takes.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" or ");
+            return Err(Diagnostic::error(format!("`{function}(...)` takes {wanted} value{} but {} given", if takes == [1] { "" } else { "s" }, args.len()))
+                .label(Span::new(args_start, self.prev_end), format!("{} given", args.len()))
+                .help(format!("for example `{example}`")));
+        }
+        let call = Expr::Call { name: function.clone(), args };
+        // (what reads an array keeps where it's written: for the error when the lanes go past its end)
+        Ok(if function.ends_with("::load") { Expr::At { expr: Box::new(call), at: self.location(start) } } else { call })
+    }
+
     /// Python's `math` module: `math.sqrt(x)`, `math.floor(x)` (an int, as in Python),
     /// `math.log(x, base)`, `math.pi`, `math.inf`, ...; the current token is `math`.
     fn parse_math(&mut self) -> PResult<Expr> {
@@ -5221,15 +5343,22 @@ impl Parser {
     }
 
     /// `receiver.method(args)`, Rust's style; the current token is `.`.
-    fn parse_method(&mut self, receiver: Expr) -> PResult<Expr> {
+    fn parse_method(&mut self, receiver: Expr, receiver_start: usize) -> PResult<Expr> {
         self.advance(); // `.`
         let (method, start) = match &self.cur_token {
             Token::Identifier(m) => (m.clone(), self.cur_span.start),
             _ => unreachable!("at_method checked"),
         };
         let (function, extra) = runtime::rust_method(&method).unwrap();
+        let receiver_span = Span::new(receiver_start, self.prev_end);
         self.advance(); // the name
+        let args_start = self.cur_span.start;
         let args = self.arguments(function)?;
+        if super::vectors::lanewise_function(function) {
+            let mut all = vec![(receiver.clone(), receiver_span)];
+            all.extend(args.iter().map(|a| (a.clone(), Span::new(args_start, self.prev_end))));
+            self.checks.push(Check::Lanes { func: function.to_string(), args: all });
+        }
         if args.len() != extra {
             return Err(Diagnostic::error(format!("`.{method}()` takes {} but {}", count(extra, "value"), given(args.len())))
                 .label(Span::new(start, self.prev_end), format!("{} given", args.len())));

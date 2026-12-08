@@ -705,7 +705,7 @@ pub fn type_size(t: &Type, pointer: i64) -> i64 {
         Type::Float | Type::I64 | Type::U64 => 8,
         Type::I128 | Type::U128 => 16,
         Type::String | Type::Pointer(_) | Type::Function(..) | Type::Cell(_) => pointer,
-        Type::Array(inner, n) => type_size(inner, pointer) * *n as i64,
+        Type::Array(inner, n) | Type::Vector(inner, n) => type_size(inner, pointer) * *n as i64,
         // `sizeof(void)`, `sizeof(_)` and `sizeof(auto)` are rejected by the parser
         Type::Void | Type::Infer | Type::Auto | Type::Struct(_) | Type::Trait(_) => 0,
     }

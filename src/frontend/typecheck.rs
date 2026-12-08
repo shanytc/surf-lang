@@ -68,6 +68,9 @@ pub(crate) enum Check {
     Deref { pointer: Expr, span: Span, index: bool },
     /// `left op right`, each with where it's written
     Operator { op: Token, left: (Expr, Span), right: (Expr, Span) },
+    /// a number's function (`max(a, b)`, `a.max(b)`) given these: lane by lane if the first is a
+    /// vector, the others then of its type or numbers (see `vectors::lanewise_function`)
+    Lanes { func: String, args: Vec<(Expr, Span)> },
     /// `value as ty` (and the other ways to write it); `span` is the value's
     Cast { value: Expr, ty: Type, span: Span },
     /// `base[index]`: the index must be an int, and in range for an array if it's a constant
@@ -376,6 +379,7 @@ impl Checker<'_> {
             }
             Check::Deref { pointer, span, index } => self.deref(pointer, *span, *index),
             Check::Operator { op, left, right } => self.operator(op, left, right),
+            Check::Lanes { func, args } => super::vectors::check_lanes(func, args, &|e| self.types.of(e)),
             Check::Cast { value, ty, span } => self.cast(value, ty, *span),
             Check::Index { index, span, base } => self.index(index, *span).or_else(|| self.bound(base, index, *span)),
             Check::ArrayLit { elems, elem, span } => self.array_literal(elems, elem.as_ref(), *span),
@@ -831,6 +835,9 @@ impl Checker<'_> {
                 );
             }
         }
+        if matches!(lt, Ty::Vector(..)) || matches!(rt, Ty::Vector(..)) {
+            return super::vectors::check_operator(op, (&lt, *left_span), (&rt, *right_span));
+        }
         if lt.is_record() || rt.is_record() {
             return self.record_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
         }
@@ -1159,6 +1166,16 @@ impl Checker<'_> {
     /// `value as ty`: numbers become other numbers, pointers other pointers (or ints).
     fn cast(&self, value: &Expr, ty: &Type, span: Span) -> Option<Diagnostic> {
         let (found, to) = (self.types.of(value), Ty::from_declared(ty));
+        // a vector into another with as many lanes, each converted as a number is
+        match (&found, &to) {
+            (Ty::Vector(_, n), Ty::Vector(_, m)) if n == m => return None,
+            (Ty::Vector(..) | Ty::Unknown, Ty::Vector(..)) | (Ty::Vector(..), _) => {
+                return Some(Diagnostic::error(format!("a `{}` can't become a `{}`", found.name(), to.name()))
+                    .label(span, format!("this is `{}`", found.name()))
+                    .help("a vector turns into another with as many lanes, each lane converted (`v as f32x4`); its bits into another's with `.to_bits()` and `from_bits`"));
+            }
+            _ => {}
+        }
         let number = |t: &Ty| t.is_integer() || *t == Ty::Char;
         let error = |message: String| Diagnostic::error(message).label(span, format!("this is `{}`", found.name()));
         // a new type and what it's made from turn into each other (numbers into any numbers)
@@ -1286,6 +1303,8 @@ fn fits(expected: &Ty, found: &Ty, value: &Expr) -> bool {
         // an array where a pointer is needed: its first value's address (C)
         (Ty::Ptr(p), Ty::Array(e, _)) => pointees_fit(p, e),
         (Ty::Ptr(p), Ty::Str) => matches!(**p, Ty::Unknown | Ty::Void | Ty::I8 | Ty::U8),
+        // a vector's lanes written as an array: `let v: i32x4 = [1, 2, 3, 4]`
+        (Ty::Vector(lane, n), Ty::Array(e, m)) => n == m && ((lane.is_float() && e.is_number()) || (lane.is_integer() && e.is_integer()) || **e == Ty::Unknown),
         (e, f) if e.is_integer() && f.is_integer() => true,
         // an int becomes a float; floats of either size go into each other
         (e, f) if e.is_float() && f.is_number() => true,
@@ -1461,6 +1480,9 @@ impl Checker<'_> {
     /// `receiver.method(args)`.
     fn method(&self, receiver: &Expr, method: &str, args: &[(Expr, Span)], span: Span, call: Span, receiver_span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(receiver);
+        if let Some(found) = super::vectors::check_method(&ty, method, args, span, call, &|e| self.types.of(e)) {
+            return found.err();
+        }
         let text = self.text(receiver_span);
         // the parameters after `self`: (type, where it's written)
         let params: Vec<(Ty, Option<Span>)> = match self.types.method_target(&ty, method) {
@@ -1962,8 +1984,9 @@ impl Checker<'_> {
         let (fields, _) = self.anonymous.get(&at)?;
         match expected {
             Ty::Struct(name) => self.literal(name, fields, false, span),
-            // C's `int a[3] = {1, 2, 3};`: the values in order; those left out are 0
-            Ty::Array(elem, len) => {
+            // C's `int a[3] = {1, 2, 3};`: the values in order; those left out are 0 (and a
+            // vector's lanes the same way: `v4si v = {1, 2, 3, 4};`)
+            Ty::Array(elem, len) | Ty::Vector(elem, len) => {
                 if let Some((Some((_, at)), _, _)) = fields.iter().find(|(name, _, _)| name.is_some()) {
                     return Some(Diagnostic::error("an array's values have no names").label(*at, "a name").help("write the values in order: `{1, 2, 3}`"));
                 }
@@ -2098,6 +2121,15 @@ impl Checker<'_> {
     /// A condition, or the operand of `!`, `-` or `~` (`op`): not a struct.
     fn truth(&self, value: &Expr, span: Span, op: Option<&Token>) -> Option<Diagnostic> {
         let ty = self.types.of(value);
+        // a vector: `-v` and `~v` work lane by lane; it isn't true or false itself
+        if matches!(ty, Ty::Vector(..)) {
+            return match op {
+                Some(Token::Minus | Token::Tilde) => None,
+                _ => Some(Diagnostic::error(format!("a `{}` isn't true or false", ty.name()))
+                    .label(span, "a vector")
+                    .help(format!("a comparison of vectors gives a mask: `{0}.any()` says whether any lane is set, `{0}.all()` whether every one is", parenthesized(&self.text(span))))),
+            };
+        }
         if ty == Ty::U128 && op == Some(&Token::Minus) {
             return Some(
                 Diagnostic::error("`-` doesn't work on a `u128`")

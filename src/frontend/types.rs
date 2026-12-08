@@ -82,6 +82,8 @@ pub enum Ty {
     View(String),
     /// `n` values of a type, one after another (see `Type::Array`)
     Array(Box<Ty>, usize),
+    /// a vector of `n` numbers (see `Type::Vector`)
+    Vector(Box<Ty>, usize),
 }
 
 /// What `x.method(...)` calls, depending on `x`'s type.
@@ -299,7 +301,7 @@ impl Ty {
             Ty::Ptr(t) => format!("*{}", t.name()),
             Ty::Struct(name) | Ty::View(name) | Ty::Enum(name) => name.clone(),
             Ty::Array(t, n) => format!("[{}; {n}]", t.name()),
-            Ty::Fn(..) | Ty::Cell(_) => self.declared().name(),
+            Ty::Vector(..) | Ty::Fn(..) | Ty::Cell(_) => self.declared().name(),
         }
     }
 
@@ -327,6 +329,7 @@ impl Ty {
             Type::Enum(name) => Ty::Enum(name.clone()),
             Type::Trait(name) => Ty::View(name.clone()),
             Type::Array(inner, n) => Ty::Array(Box::new(Ty::from_declared(inner)), *n),
+            Type::Vector(inner, n) => Ty::Vector(Box::new(Ty::from_declared(inner)), *n),
             Type::Function(params, result) => Ty::Fn(params.iter().map(Ty::from_declared).collect(), Box::new(Ty::from_declared(result))),
             Type::Cell(inner) => Ty::Cell(Box::new(Ty::from_declared(inner))),
         }
@@ -357,6 +360,7 @@ impl Ty {
             Ty::Enum(name) => Type::Enum(name.clone()),
             Ty::View(name) => Type::Trait(name.clone()),
             Ty::Array(t, n) => Type::Array(Box::new(t.declared()), *n),
+            Ty::Vector(t, n) => Type::Vector(Box::new(t.declared()), *n),
             Ty::Fn(params, result) => Type::Function(params.iter().map(Ty::declared).collect(), Box::new(result.declared())),
             Ty::Cell(inner) => Type::Cell(Box::new(inner.declared())),
         }
@@ -413,6 +417,8 @@ impl Ty {
         match (self, other) {
             (Ty::Unknown, t) | (t, Ty::Unknown) => t.clone(),
             (a, b) if a == b => a.clone(),
+            // a vector stays one (`v[i]` uses it as a pointer to its lanes)
+            (v @ Ty::Vector(..), _) | (_, v @ Ty::Vector(..)) => v.clone(),
             // (an array that grows is a list: see `grows`)
             (c @ Ty::Cell(_), Ty::Array(..)) | (Ty::Array(..), c @ Ty::Cell(_)) => c.clone(),
             // a struct (or view) stays one: anything else assigned with it is reported (typecheck)
@@ -525,6 +531,12 @@ pub struct Types {
     hints: bool,
     /// the variables and functions whose pointers' types come from such hints
     hinted: HashSet<String>,
+    /// whether the program has vectors (see `vectors`): only then is each expression looked at
+    /// as one might be
+    vectors: bool,
+    /// the types of the parts of the expression being worked out, known already from looking at
+    /// it as a vector (by where each part is: it's there for as long as they're kept)
+    known: std::cell::RefCell<HashMap<usize, Ty>>,
 }
 
 impl Types {
@@ -546,7 +558,7 @@ impl Types {
     }
 
     fn build(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs, written: bool) -> Types {
-        let mut t = Types { autos, defs: defs.clone(), written, ..Types::default() };
+        let mut t = Types { autos, defs: defs.clone(), written, vectors: super::vectors::used(nodes, defs), ..Types::default() };
         // (a field is the class's that declares it: one made from it has the same)
         for s in &defs.structs {
             for f in s.fields.iter().filter(|f| f.ty.has_holes()) {
@@ -943,6 +955,70 @@ impl Types {
 
     /// Type of an expression.
     pub fn of(&self, e: &Expr) -> Ty {
+        if !self.vectors {
+            return self.of_value(e);
+        }
+        if let Some(t) = self.known.borrow().get(&(e as *const Expr as usize)) {
+            return t.clone();
+        }
+        self.vector_type(e)
+    }
+
+    /// What `e` is, looked at as a vector first (see `vectors`): an operator with a vector on
+    /// either side gives one (a comparison a mask), and so do a vector's methods and what makes
+    /// one. Each part is worked out once: what's known of them is kept while the rest is.
+    fn vector_type(&self, e: &Expr) -> Ty {
+        let vector = |t: &Ty| matches!(t, Ty::Vector(..));
+        let with = |parts: &[(&Expr, Ty)]| {
+            for (part, t) in parts {
+                self.known.borrow_mut().insert(*part as *const Expr as usize, t.clone());
+            }
+            let t = self.of_value(e);
+            for (part, _) in parts {
+                self.known.borrow_mut().remove(&(*part as *const Expr as usize));
+            }
+            t
+        };
+        match e {
+            Expr::Binary { left, op, right } if !matches!(op, Token::AndAnd | Token::OrOr) => {
+                let (l, r) = (self.of(left), self.of(right));
+                match (&l, &**right) {
+                    // a lane: `v[i]` is written `*(v + i)`
+                    (Ty::Vector(lane, _), Expr::Bounds { .. }) if *op == Token::Plus => Ty::ptr_to((**lane).clone()),
+                    _ if vector(&l) || vector(&r) => {
+                        let v = if vector(&l) { l } else { r };
+                        if super::vectors::comparison(op) { super::vectors::mask_of(&v) } else { v }
+                    }
+                    _ => with(&[(&**left, l), (&**right, r)]),
+                }
+            }
+            Expr::Unary { op: Token::Minus | Token::Tilde, expr } => {
+                let t = self.of(expr);
+                if vector(&t) { t } else { with(&[(&**expr, t)]) }
+            }
+            Expr::Call { name, .. } if super::vectors::made(name).is_some() => Ty::from_declared(&super::vectors::made(name).unwrap()),
+            // a number's function (`abs`, `max`, `sqrt`, ...) of a vector: lane by lane
+            Expr::Call { name, args } if super::vectors::lanewise_function(name) && args.first().is_some_and(|a| vector(&self.of(a))) => self.of(&args[0]),
+            Expr::Method { receiver, method, args } => {
+                let t = self.of(receiver);
+                if vector(&t) {
+                    return super::vectors::method_type(&t, method, args, &|e| self.of(e)).unwrap_or(Ty::Unknown);
+                }
+                // `a.simd(i)`: 16 bytes of an array's lanes from `a[i]` on
+                if method == "simd"
+                    && args.len() == 1
+                    && let Some(v) = super::vectors::simd_of(&t)
+                {
+                    return v;
+                }
+                with(&[(&**receiver, t)])
+            }
+            _ => self.of_value(e),
+        }
+    }
+
+    /// What `e` is (see `of`), vectors aside.
+    fn of_value(&self, e: &Expr) -> Ty {
         match e {
             // (lowered, text written in the code is C's: the address of its bytes)
             Expr::Literal(Literal::String(_)) => self.text(),

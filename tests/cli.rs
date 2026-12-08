@@ -208,6 +208,8 @@ fn division_by_zero_stops_the_program_with_its_location() {
         ("int", "fn half(a, b) -> int {\n    return a div b;\n}\n\nfn main() {\n    print(\"before\");\n    print(half(1, 0));\n}\n", "prog.sf:2:14"),
         ("float", "fn main() {\n    let zero = 0.0;\n    print(\"before\");\n    print(1.5 / zero);\n}\n", "prog.sf:4:15"),
         ("remainder", "fn main() {\n    let n = 0;\n    print(\"before\");\n    print(7 % n);\n}\n", "prog.sf:4:13"),
+        // a vector's lane
+        ("vector", "fn main() {\n    let a = i32x4(8, 6, 4, 2);\n    let b = i32x4(2, 1, 0, 1);\n    print(\"before\");\n    print(a / b);\n}\n", "prog.sf:5:13"),
         // a divisor that's a loop's counter, from 0
         ("counted", "fn main() {\n    let total = 0;\n    print(\"before\");\n    for d in 0..3 {\n        total += 10 div d;\n    }\n    print(total);\n}\n", "prog.sf:5:21"),
     ];
@@ -293,6 +295,8 @@ fn main() {
         ("number", "fn main() {\n    let s = \"12x\";\n    print(\"before\");\n    print(int(s));\n}\n", "can't turn \"12x\" into an int at prog.sf:4:15"),
         // in a loop done several elements at a time (-O3): checked only once it runs
         ("vector", "fn fill(p: *int, n: int) {\n    for (int i = 0; i < n; i++) p[i] = i * 3;\n}\n\nfn main() {\n    let p: *int = null;\n    fill(p, 0);\n    print(\"before\");\n    fill(p, 40);\n}\n", "null pointer used at prog.sf:2:34"),
+        // a vector loaded from a null pointer
+        ("vector-load", "fn main() {\n    let p: *int = null;\n    print(\"before\");\n    let v = i32x4::load(p, 0);\n    print(v);\n}\n", "null pointer used at prog.sf:4:13"),
         ("value", "enum Color { Red, Green }\n\nfn main() {\n    let n = 7;\n    print(\"before\");\n    print(Color(n));\n}\n", "7 isn't the number of any value of `Color` at prog.sf:6:17"),
     ];
     for (name, source, message) in cases {
@@ -379,6 +383,10 @@ fn main() {
         ("above", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = 3; i > 0; i--) {\n        total += a[i - 2];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:6:19"),
         // a counter kept from 0 up by the condition, and going up by steps
         ("both", "int from[2] = {5, -2};\n\nfn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int n = from[0];\n    for (int i = 0; i >= 0 && i < n; i += 2) {\n        total += a[i];\n    }\n    print(total);\n}\n", 4, 3, "prog.sf:9:19"),
+        // a vector's lanes read from an array, or written into one, past its end
+        ("vector-load", "fn main() {\n    int a[10];\n    print(\"before\");\n    let v = i32x4::load(a, 8);\n    print(v);\n}\n", 10, 10, "prog.sf:4:13"),
+        ("vector-store-lanes", "fn main() {\n    int a[10];\n    let v = i32x8(1);\n    print(\"before\");\n    v.store(a, 5);\n}\n", 10, 10, "prog.sf:5:7"),
+        ("vector-simd", "fn main() {\n    u8 a[20];\n    print(\"before\");\n    let v = a.simd(-1);\n    print(v);\n}\n", -1, 20, "prog.sf:4:15"),
         // in a loop done several elements at a time (-O3): it stops where it always does
         ("vector-store", "fn main() {\n    int a[100];\n    int b[200];\n    for (int i = 0; i < 200; i++) b[i] = i;\n    print(\"before\");\n    for (int i = 0; i < 150; i++) a[i] = b[i] * 2;\n    print(a[3]);\n}\n", 100, 100, "prog.sf:6:36"),
         ("vector-offset", "fn main() {\n    int a[100];\n    int b[200];\n    for (int i = 0; i < 200; i++) b[i] = i;\n    print(\"before\");\n    for (int i = 0; i < 100; i++) a[i] = b[i + 120];\n    print(a[3]);\n}\n", 200, 200, "prog.sf:6:43"),

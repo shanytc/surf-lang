@@ -87,6 +87,9 @@ const STR_HEADER: usize = 24;
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64) -> (Vec<IRNode>, Functions) {
+    // (vectors are arrays from here on, see `vectors`)
+    let (nodes, functions, defs) = super::vectors::expand(nodes, functions, defs);
+    let (functions, defs) = (&functions, &defs);
     // (a variable shared by a function and its lambdas lives in a cell from here on)
     let nodes = super::cells::share(nodes, defs);
     let types = Types::infer_with(&nodes, HashMap::new(), defs);
@@ -804,7 +807,7 @@ impl Lowering<'_> {
                 (layout.size, layout.align)
             }
             Type::Trait(_) => (2 * self.pointer, self.pointer),
-            Type::Array(inner, n) => {
+            Type::Array(inner, n) | Type::Vector(inner, n) => {
                 let (size, align) = self.size_align(inner);
                 (size * *n as i64, align)
             }

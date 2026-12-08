@@ -1,0 +1,161 @@
+error: the only `__attribute__` Surf knows is a vector's size
+ --> vectors.sf:2:18
+  |
+2 | typedef int v4si __attribute__((aligned(16)));
+  |                  ^^^^^^^^^^^^^ not understood
+  |
+  = help: a vector of 4 ints is `typedef int v4si __attribute__((vector_size(16)));`, or `i32x4`
+
+error: `+` works on vectors with as many lanes, and these have 4 and 8
+ --> vectors.sf:7:13
+  |
+7 |     let b = a + i32x8(1);
+  |             ^   ^^^^^^^^ 8 lanes
+  |             |
+  |             4 lanes
+
+error: `&` works on whole numbers, and `f32x4` has floats
+ --> vectors.sf:8:13
+  |
+8 |     let c = f & f;
+  |             ^ a `f32x4`
+
+error: `+` works on two vectors of one type, and these are `i32x4` and `f32x4`
+ --> vectors.sf:9:17
+  |
+9 |     let d = a + f;
+  |                 ^ a `f32x4`
+  |
+  = help: turn one into the other's type: `b as i32x4`
+
+error: `i32x4(...)` takes 1 or 4 values but 2 given
+  --> vectors.sf:10:18
+   |
+10 |     let e = i32x4(1, 2);
+   |                  ^^^^^^ 2 given
+   |
+   = help: for example `i32x4(0), or each of the 4 lanes: i32x4(1, 2, 3, 4)`
+
+error: a `i32x4` can't become a `f32x8`
+  --> vectors.sf:11:13
+   |
+11 |     let g = a as f32x8;
+   |             ^ this is `i32x4`
+   |
+   = help: a vector turns into another with as many lanes, each lane converted (`v as f32x4`); its bits into another's with `.to_bits()` and `from_bits`
+
+error: a `i32x4` isn't true or false
+  --> vectors.sf:12:13
+   |
+12 |     let h = a && a;
+   |             ^ a vector
+   |
+   = help: a comparison of vectors gives a mask: `a.any()` says whether any lane is set, `a.all()` whether every one is
+
+error: a `i32x4` isn't true or false
+  --> vectors.sf:12:18
+   |
+12 |     let h = a && a;
+   |                  ^ a vector
+   |
+   = help: a comparison of vectors gives a mask: `a.any()` says whether any lane is set, `a.all()` whether every one is
+
+error: a `i32x4` isn't true or false
+  --> vectors.sf:13:8
+   |
+13 |     if a > a {
+   |        ^^^^^ a vector
+   |
+   = help: a comparison of vectors gives a mask: `(a > a).any()` says whether any lane is set, `(a > a).all()` whether every one is
+
+error: no function `foo` to call on `i32x4`
+  --> vectors.sf:16:15
+   |
+16 |     let i = a.foo();
+   |               ^^^ not a vector's
+   |
+   = help: a vector's functions are `sum`, `min`, `max`, `abs`, `rotate_left`, `rotate_right`, `swizzle`, `to_bits`, `store` and `len`; a mask's also `select`, `any` and `all`
+
+error: `.swizzle()` takes the lanes it picks, written as numbers
+  --> vectors.sf:17:23
+   |
+17 |     let j = a.swizzle([4, 0]);
+   |                       ^^^^^^ not an array of numbers from 0 to 3
+   |
+   = help: for example `v.swizzle([3, 2, 1, 0])`
+
+error: `.any()` is a mask's
+  --> vectors.sf:18:15
+   |
+18 |     let k = f.any();
+   |               ^^^ not a mask
+   |
+   = help: a comparison of vectors gives a mask: `(a > b).any()`
+
+error: `.select()` picks from two vectors of the same type
+  --> vectors.sf:20:31
+   |
+20 |     let m = (a > a).select(a, f);
+   |                               ^ a `f32x4`, the first is a `i32x4`
+
+error: `+` works on a vector and a number, and this is `string`
+  --> vectors.sf:21:17
+   |
+21 |     let n = a + "x";
+   |             ^   ^^^ not a number
+   |             |
+   |             a `i32x4`
+
+error: a vector can't have 3 lanes of `int`
+  --> vectors.sf:22:15
+   |
+22 |     Simd<i32, 3> o = i32x4(0);
+   |               ^ not a number of lanes it can have
+   |
+   = help: a vector has 2, 4, 8, 16, 32 or 64 lanes, in at most 512 bits (64 bytes)
+
+error: a vector's lanes can't be `bool`
+  --> vectors.sf:23:10
+   |
+23 |     Simd<bool, 4> p = i32x4(0);
+   |          ^^^^ not a lane's type
+   |
+   = help: lanes are `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32` or `f64`
+
+error: `i32x4` has no function `spread`
+  --> vectors.sf:24:20
+   |
+24 |     let q = i32x4::spread(1);
+   |                    ^^^^^^ not one of its functions
+   |
+   = help: a vector is made with `i32x4(1, 2, ...)`, `i32x4::splat(x)`, `i32x4::load(array, i)` or `i32x4::from_bits(v)`
+
+error: how far the lanes move must be a whole number
+  --> vectors.sf:25:27
+   |
+25 |     let r = a.rotate_left(1.5);
+   |                           ^^^ a `float`
+
+error: `min` of a `i32x4` takes another `i32x4` or a number
+  --> vectors.sf:26:18
+   |
+26 |     let s = a.min(f);
+   |                  ^^^ a `f32x4`
+   |
+   = help: turn it into the first one's type: `x as i32x4`
+
+error: mismatched types
+  --> vectors.sf:27:20
+   |
+27 |     let t: i32x4 = [1, 2, 3];
+   |            -----   ^^^^^^^^^ expected `i32x4`, found `[int; 3]`
+   |            |
+   |            `t` is declared as `i32x4` here
+
+error: this vector's lanes go to an array (or a pointer) of `int`
+  --> vectors.sf:28:13
+   |
+28 |     a.store(f, 0);
+   |             ^ a `f32x4`
+
+error: could not compile `vectors.sf` due to 21 previous errors
