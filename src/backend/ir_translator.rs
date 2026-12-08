@@ -56,6 +56,69 @@ impl Opt {
     }
 }
 
+/// The x86 instruction sets the program may use (`--cpu`, like gcc's `-march`): what's faster
+/// with wider vector registers is done with them, and the program checks as it starts that the
+/// CPU has them (stopping with an error if not). Every level gives the same results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Cpu {
+    /// SSE2, which every 64-bit x86 CPU has: 128-bit vectors (the default)
+    #[default]
+    Sse2,
+    /// AVX2 (Intel since 2013, AMD since 2015): 256-bit vectors
+    Avx2,
+    /// AVX-512 (F, BW, DQ and VL): 512-bit vectors
+    Avx512,
+}
+
+impl Cpu {
+    /// The name `--cpu` takes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Cpu::Sse2 => "sse2",
+            Cpu::Avx2 => "avx2",
+            Cpu::Avx512 => "avx512",
+        }
+    }
+
+    /// The level as the program's start-up check counts it (see `common::CPU_CHECK`).
+    pub fn level(self) -> u32 {
+        self as u32
+    }
+
+    /// The best level the CPU this compiler runs on has (`--cpu native`).
+    pub fn native() -> Cpu {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            if std::arch::is_x86_feature_detected!("avx512f")
+                && std::arch::is_x86_feature_detected!("avx512bw")
+                && std::arch::is_x86_feature_detected!("avx512dq")
+                && std::arch::is_x86_feature_detected!("avx512vl")
+            {
+                return Cpu::Avx512;
+            }
+            if std::arch::is_x86_feature_detected!("avx2") {
+                return Cpu::Avx2;
+            }
+        }
+        Cpu::Sse2
+    }
+}
+
+impl std::str::FromStr for Cpu {
+    type Err = String;
+
+    /// `sse2`, `avx2`, `avx512` or `native` (this machine's), in any case.
+    fn from_str(name: &str) -> Result<Self, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "sse2" | "x86-64" => Ok(Cpu::Sse2),
+            "avx2" | "x86-64-v3" => Ok(Cpu::Avx2),
+            "avx512" | "avx-512" | "x86-64-v4" => Ok(Cpu::Avx512),
+            "native" => Ok(Cpu::native()),
+            _ => Err(format!("unknown cpu `{name}` (expected sse2, avx2, avx512 or native)")),
+        }
+    }
+}
+
 /// What the generated assembly assembles into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Format {
@@ -158,6 +221,18 @@ impl IRTranslator {
         target: Target,
         format: Format,
         opt: Opt) -> (String, Vec<String>) {
+        Self::translate_cpu(nodes, functions, backend, target, format, opt, Cpu::default())
+    }
+
+    /// Like `translate_opt`, for a CPU with the instruction sets of `cpu`.
+    pub fn translate_cpu(
+        nodes: &[IRNode],
+        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        backend: Backend,
+        target: Target,
+        format: Format,
+        opt: Opt,
+        cpu: Cpu) -> (String, Vec<String>) {
         // the types of the program as written: the optimizer and the code generators use the same
         let types = Types::infer(nodes);
         let optimized;
@@ -176,9 +251,9 @@ impl IRTranslator {
         );
         let dialect = Dialect::new(backend.syntax(), target, format);
         let (asm, libs) = if target.is_64_bit() {
-            x64::generate(nodes, functions, dialect, opt, &types)
+            x64::generate(nodes, functions, dialect, opt, cpu, &types)
         } else {
-            x86::generate(nodes, functions, dialect, opt, &types)
+            x86::generate(nodes, functions, dialect, opt, cpu, &types)
         };
         let asm = if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
         (asm, libs)

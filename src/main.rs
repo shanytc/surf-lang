@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use surf_lang::backend::{Backend, Format, IRTranslator as IR, Opt, Target};
+use surf_lang::backend::{Backend, Cpu, Format, IRTranslator as IR, Opt, Target};
 use surf_lang::diagnostics::{CompileError, Diagnostic};
 use surf_lang::frontend::{preprocess, Parser};
 use surf_lang::setup;
@@ -44,6 +44,9 @@ build options:
       --no-checks           don't check indexes, divisors and null pointers while the
                             program runs (as C doesn't): smaller and faster, but a
                             mistake goes unnoticed
+      --cpu <name>          the instruction sets the program may use: sse2 (default,
+                            every 64-bit x86 CPU), avx2, avx512, or native (this
+                            machine's); the program checks the CPU as it starts
 
 setup:
       --setup [target]      download, verify (SHA-256) and install tools, then exit;
@@ -92,6 +95,8 @@ struct Options {
     defines: Vec<(String, String)>,
     /// `-O0`, `-O1`, `-O2`, `-O3`: how much to optimize
     opt: Opt,
+    /// `--cpu`: the instruction sets the program may use
+    cpu: Cpu,
     /// `--no-checks` turns this off: indexes, divisors and null pointers aren't checked while the
     /// program runs
     checks: bool,
@@ -165,6 +170,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         linker_path: None,
         defines: Vec::new(),
         opt: Opt::default(),
+        cpu: Cpu::default(),
         checks: true,
     };
     let mut input: Option<PathBuf> = None;
@@ -181,7 +187,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         // `--flag=value` -> `--flag` `value`
         if let Some((flag, value)) = arg.split_once('=').filter(|(f, _)| f.starts_with("--")) {
             pending.push(value.to_string());
-            if !matches!(flag, "--backend" | "--target" | "--linker" | "--output" | "--emit" | "--assembler" | "--linker-path" | "--setup") {
+            if !matches!(flag, "--backend" | "--target" | "--linker" | "--output" | "--emit" | "--assembler" | "--linker-path" | "--setup" | "--cpu") {
                 return Err(format!("`{flag}` doesn't take a value"));
             }
             pending.push(flag.to_string());
@@ -203,6 +209,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "--assembler" => options.assembler = Some(PathBuf::from(value(&arg)?)),
             "--linker-path" => options.linker_path = Some(PathBuf::from(value(&arg)?)),
             "--no-checks" => options.checks = false,
+            "--cpu" => options.cpu = value(&arg)?.parse()?,
             "-D" => options.defines.push(define(&value(&arg)?)?),
             flag if flag.starts_with("-D") => options.defines.push(define(&flag[2..])?),
             flag if flag.starts_with("-O") => {
@@ -340,7 +347,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
-    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.checks, o.emit == Emit::Exe)?;
+    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.emit == Emit::Exe)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -387,7 +394,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
 /// Errors in the program come back rendered with their source lines (`file` names the source).
 #[allow(clippy::too_many_arguments)]
-fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, checks: bool, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
+fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
     let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
     let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
@@ -404,7 +411,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         if !checks {
             surf_lang::frontend::optimize::remove_checks(&mut ir);
         }
-        IR::translate_opt(&ir, &functions, backend, target, format, opt)
+        IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu)
     }));
     std::panic::set_hook(previous_hook);
     let (asm, libs) = result.map_err(|payload| {

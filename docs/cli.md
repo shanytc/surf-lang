@@ -24,6 +24,7 @@ target and backend, assembles it, and links it. Options can come in any order.
 | `--assembler <path>` | found automatically | use this assembler executable |
 | `--linker-path <path>` | found automatically | use this linker executable |
 | `--no-checks` | off | don't check indexes, divisors and null pointers while the program runs, as C doesn't: smaller and faster code, but an index out of range, a division by zero or a null pointer used goes unnoticed (or crashes) instead of stopping the program with its message |
+| `--cpu <name>` | `sse2` | the x86 instruction sets the program may use, as gcc's `-march` says: `sse2` (every 64-bit processor has it), `avx2` (Intel since 2013, AMD since 2015), `avx512` (AVX-512 F, BW, DQ and VL), or `native` (what the machine compiling has). At `-O3` on 64-bit targets, loops through arrays are done as many elements at a time as its vector registers hold (16, 32 or 64 bytes); a program built for more than SSE2 checks the processor as it starts and stops with `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` if it hasn't them. Every `--cpu` gives the same results |
 | `-D NAME[=value]` (also `-DNAME`) | | define `NAME` (as `1`, or as `value`) for the program's `#ifdef`s and macros; see [the preprocessor](../README.md#the-preprocessor-and-macros) |
 | `--setup [target]` | `all` | download and install tools, then exit; see [Installing tools](setup.md) |
 | `--force` | off | with `--setup`: reinstall even if already installed |

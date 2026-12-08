@@ -10,7 +10,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use surf_lang::backend::{Backend, Format, Opt, Target};
+use surf_lang::backend::{Backend, Format, Target};
 use surf_lang::toolchain;
 
 fn snake_dir() -> PathBuf {

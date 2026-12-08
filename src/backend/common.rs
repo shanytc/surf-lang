@@ -501,6 +501,85 @@ pub const UTF8_CODE_PAGE: u32 = 65001;
 pub const CODE_PAGE_GLOBAL: &str = "__sf_code_page";
 pub const RESTORE_CONSOLE: &str = "__sf_restore_console";
 
+/// The function `main` calls first in a program built for more than SSE2 (`--cpu avx2`,
+/// `avx512`): it finds the best level the CPU has (as `Cpu::level` counts: 1 AVX2, 2 AVX-512,
+/// each only if the system saves its registers too) and, below the program's, stops it with
+/// `runtime::CPU_MISSING`. It keeps every register a function must keep.
+pub const CPU_CHECK: &str = "__sf_cpu_check";
+
+/// The code of [`CPU_CHECK`] for a program that needs level `need`, 64-bit or 32-bit.
+pub fn cpu_check(d: Dialect, need: u32) -> String {
+    let wide = d.target.is_64_bit();
+    let symbol = d.function_symbol(CPU_CHECK);
+    let missing = d.function_symbol(runtime::CPU_MISSING);
+    // (`cpuid` and `xgetbv` as bytes: MASM32's assembler knows neither)
+    let (cpuid, xgetbv) = ("db 15, 162", "db 15, 1, 208");
+    // the level found, and the system's register-saving bits
+    let (level, saved, bx) = if wide { ("r9d", "r10d", "rbx") } else { ("esi", "edi", "ebx") };
+    let (done, fail) = ("__sf_cpu_done", "__sf_cpu_fail");
+    let mut lines: Vec<String> = Vec::new();
+    let mut ins = |s: &str| lines.push(format!("    {s}\n"));
+    ins(&format!("push {bx}"));
+    if !wide {
+        ins("push esi");
+        ins("push edi");
+    }
+    ins(&format!("xor {level}, {level}"));
+    ins("xor eax, eax");
+    ins(cpuid);
+    ins("cmp eax, 7");
+    ins(&format!("jb {done}"));
+    // AVX, and the system saving the vector registers (OSXSAVE, then XCR0's SSE and AVX bits)
+    ins("mov eax, 1");
+    ins(cpuid);
+    ins("and ecx, 402653184");
+    ins("cmp ecx, 402653184");
+    ins(&format!("jne {done}"));
+    ins("xor ecx, ecx");
+    ins(xgetbv);
+    ins(&format!("mov {saved}, eax"));
+    ins("and eax, 6");
+    ins("cmp eax, 6");
+    ins(&format!("jne {done}"));
+    // AVX2; then AVX-512 F, DQ, BW and VL, with XCR0's opmask and upper-register bits
+    ins("mov eax, 7");
+    ins("xor ecx, ecx");
+    ins(cpuid);
+    ins("test ebx, 32");
+    ins(&format!("jz {done}"));
+    ins(&format!("mov {level}, 1"));
+    ins("and ebx, 3221422080");
+    ins("cmp ebx, 3221422080");
+    ins(&format!("jne {done}"));
+    ins(&format!("and {saved}, 230"));
+    ins(&format!("cmp {saved}, 230"));
+    ins(&format!("jne {done}"));
+    ins(&format!("mov {level}, 2"));
+    lines.push(format!("{done}:\n"));
+    let mut ins = |s: &str| lines.push(format!("    {s}\n"));
+    ins(&format!("cmp {level}, {need}"));
+    if !wide {
+        ins("pop edi");
+        ins("pop esi");
+    }
+    ins(&format!("pop {bx}"));
+    ins(&format!("jb {fail}"));
+    ins("ret");
+    lines.push(format!("{fail}:\n"));
+    let mut ins = |s: &str| lines.push(format!("    {s}\n"));
+    // (the stack as a call wants it: 16-byte aligned, with Windows' 32 bytes of shadow space)
+    if wide {
+        let first = if d.target.os == Os::Windows { "ecx" } else { "edi" };
+        ins(&format!("mov {first}, {need}"));
+        ins("sub rsp, 40");
+    } else {
+        ins("sub esp, 8");
+        ins(&format!("push {need}"));
+    }
+    ins(&format!("call {missing}"));
+    format!("{}{}{}", d.function_start(&symbol), lines.concat(), d.function_end(&symbol))
+}
+
 /// Whether `main` sets the console to UTF-8 (see [`UTF8_CODE_PAGE`]).
 pub fn main_sets_utf8(target: Target) -> bool {
     target.os == Os::Windows

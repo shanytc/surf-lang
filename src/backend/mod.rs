@@ -8,5 +8,5 @@ mod x86;
 
 pub use common::library_for;
 pub use dialect::{Dialect, Syntax};
-pub use ir_translator::{IRTranslator, Backend, Format, Opt};
+pub use ir_translator::{IRTranslator, Backend, Cpu, Format, Opt};
 pub use target::{Arch, Os, Target};

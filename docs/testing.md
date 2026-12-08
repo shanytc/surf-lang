@@ -30,7 +30,11 @@ default level (`-O2`) and, on 64-bit targets, at `-O3` (see
 [Optimizing](../README.md#optimizing)), so optimizing can't change what a program does: the
 cases, the fuzzer's programs, the README's examples and Snake all run at each level, and so do
 the programs that must stop with an error (an index out of range, a division by zero); every
-case and Snake also assemble at each level for the targets the machine can't run. What can't be
+case and Snake also assemble at each level for the targets the machine can't run. On 64-bit
+targets everything also runs at `-O3` with each wider `--cpu` (`avx2`, `avx512`) the machine's
+processor has, since loops are done in vector registers that wide; each case is assembled with the
+ones it hasn't, and a program built for one of those must stop as it starts, saying so
+(`tests/cli.rs`). What can't be
 run is checked as far as it can be without running it: in every 64-bit target's code, each
 function gives the stack back as it found it and keeps it aligned where it calls
 (`tests/cases.rs`).

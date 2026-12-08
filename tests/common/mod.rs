@@ -18,27 +18,29 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use surf_lang::backend::{Backend, Format, Opt, Target};
+use surf_lang::backend::{Backend, Cpu, Format, Opt, Target};
 use surf_lang::toolchain::{self, Linker};
 
-/// One way of building a program: a target, a backend, that backend's default linker, and how
-/// much to optimize.
+/// One way of building a program: a target, a backend, that backend's default linker, how much
+/// to optimize, and the instruction sets the program may use (`--cpu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     pub target: Target,
     pub backend: Backend,
     pub linker: Linker,
     pub opt: Opt,
+    pub cpu: Cpu,
 }
 
 impl Config {
     pub fn new(target: Target, backend: Backend) -> Config {
-        Config { target, backend, linker: toolchain::default_linker(backend, target), opt: Opt::default() }
+        Config { target, backend, linker: toolchain::default_linker(backend, target), opt: Opt::default(), cpu: Cpu::default() }
     }
 
-    /// e.g. `windows-x64/nasm+msvc/O2`
+    /// e.g. `windows-x64/nasm+msvc/O2`, or `windows-x64/nasm+msvc/O3+avx2`
     pub fn label(&self) -> String {
-        format!("{}/{}+{}/{}", self.target, self.backend.name(), self.linker.name(), &self.opt.name()[1..])
+        let cpu = if self.cpu == Cpu::default() { String::new() } else { format!("+{}", self.cpu.name()) };
+        format!("{}/{}+{}/{}{cpu}", self.target, self.backend.name(), self.linker.name(), &self.opt.name()[1..])
     }
 
     /// Why this configuration can't be built here, if it can't.
@@ -90,15 +92,33 @@ pub fn levels(target: Target) -> Vec<Opt> {
     levels
 }
 
-/// Every configuration of `configs`, at each optimization level the tests check (see `levels`):
-/// an optimized program must do exactly what the unoptimized one does.
+/// The instruction sets above SSE2 that `-O3` programs are also checked with (see `cpus`).
+pub const WIDER: [Cpu; 2] = [Cpu::Avx2, Cpu::Avx512];
+
+/// The levels of `--cpu` the tests run programs with: the default, and each wider one this
+/// machine's CPU has (`-O3` on 64-bit targets does loops in vector registers as wide as those).
+pub fn cpus() -> Vec<Cpu> {
+    std::iter::once(Cpu::default()).chain(WIDER.into_iter().filter(|c| *c <= Cpu::native())).collect()
+}
+
+/// Every configuration of `configs`, at each optimization level the tests check (see `levels`),
+/// and at `-O3` on 64-bit targets with each wider `--cpu` this machine has (see `cpus`): an
+/// optimized program must do exactly what the unoptimized one does.
 pub fn every_level() -> &'static [Config] {
     static ALL: OnceLock<Vec<Config>> = OnceLock::new();
     ALL.get_or_init(|| {
-        configs()
-            .iter()
-            .flat_map(|c| levels(c.target).into_iter().map(move |opt| Config { opt, ..*c }))
-            .collect()
+        let mut all = Vec::new();
+        for c in configs() {
+            for opt in levels(c.target) {
+                all.push(Config { opt, ..*c });
+            }
+            if c.target.is_64_bit() {
+                for cpu in cpus().into_iter().skip(1) {
+                    all.push(Config { opt: Opt::O3, cpu, ..*c });
+                }
+            }
+        }
+        all
     })
 }
 
@@ -137,7 +157,12 @@ pub fn scratch_dir(name: &str) -> PathBuf {
 
 /// Compile Surf; compile errors (rendered) and compiler panics become an `Err`.
 pub fn compile_surf(src: &str, backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
-    match std::panic::catch_unwind(|| surf_lang::try_compile_at(src, backend, target, format, opt)) {
+    compile_surf_for(src, backend, target, format, opt, Cpu::default())
+}
+
+/// Like `compile_surf`, for a CPU with the instruction sets of `cpu`.
+pub fn compile_surf_for(src: &str, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), String> {
+    match std::panic::catch_unwind(|| surf_lang::try_compile_with(src, backend, target, format, opt, cpu)) {
         Ok(Ok(compiled)) => Ok(compiled),
         Ok(Err(errors)) => Err(format!("Surf reported errors:
 {}", errors.render("input.sf"))),
@@ -147,14 +172,19 @@ pub fn compile_surf(src: &str, backend: Backend, target: Target, format: Format,
 
 /// Compile and run a Surf program with `config`; returns its stdout.
 pub fn run_surf(name: &str, src: &str, config: &Config) -> Result<String, String> {
-    let (asm, libs) = compile_surf(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
+    let (asm, libs) = compile_surf_for(src, config.backend, config.target, config.linker.input_format(), config.opt, config.cpu)?;
     run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
 /// Compile the Surf program in file `path` (and the files it uses), with names `defines`
 /// defined (`-D`); compile errors (rendered) and compiler panics become an `Err`.
 pub fn compile_surf_file(path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt) -> Result<(String, Vec<String>), String> {
-    match std::panic::catch_unwind(|| surf_lang::try_compile_file(path, defines, backend, target, format, opt)) {
+    compile_surf_file_for(path, defines, backend, target, format, opt, Cpu::default())
+}
+
+/// Like `compile_surf_file`, for a CPU with the instruction sets of `cpu`.
+pub fn compile_surf_file_for(path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), String> {
+    match std::panic::catch_unwind(|| surf_lang::try_compile_file_with(path, defines, backend, target, format, opt, cpu)) {
         Ok(Ok(compiled)) => Ok(compiled),
         Ok(Err(errors)) => Err(format!("Surf reported errors:
 {}", errors.render(&path.file_name().unwrap().to_string_lossy()))),
@@ -164,7 +194,7 @@ pub fn compile_surf_file(path: &Path, defines: &[(String, String)], backend: Bac
 
 /// Compile and run the Surf program in file `path` with `config` and `defines`; returns its stdout.
 pub fn run_surf_file(name: &str, path: &Path, defines: &[(String, String)], config: &Config) -> Result<String, String> {
-    let (asm, libs) = compile_surf_file(path, defines, config.backend, config.target, config.linker.input_format(), config.opt)?;
+    let (asm, libs) = compile_surf_file_for(path, defines, config.backend, config.target, config.linker.input_format(), config.opt, config.cpu)?;
     run_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 
@@ -189,7 +219,7 @@ pub fn run_asm_with(name: &str, asm: &str, libs: &[String], target: Target, back
 
 /// Compile a Surf program with `config` into an executable; returns its path.
 pub fn build_surf(name: &str, src: &str, config: &Config) -> Result<PathBuf, String> {
-    let (asm, libs) = compile_surf(src, config.backend, config.target, config.linker.input_format(), config.opt)?;
+    let (asm, libs) = compile_surf_for(src, config.backend, config.target, config.linker.input_format(), config.opt, config.cpu)?;
     build_asm_with(name, &asm, &libs, config.target, config.backend, config.linker)
 }
 

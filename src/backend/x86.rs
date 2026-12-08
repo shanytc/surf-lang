@@ -15,7 +15,7 @@
 
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
-use crate::backend::Opt;
+use crate::backend::{Cpu, Opt};
 use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
@@ -224,12 +224,14 @@ pub fn generate(
     functions: &Functions,
     dialect:   Dialect,
     opt:       Opt,
+    cpu:       Cpu,
     types:     &Types,
 ) -> (String, Vec<String>) {
 
     // code first: codegen interns every literal it uses, so the data section is complete afterwards
     let mut cg = CodeGen {
         opt,
+        cpu,
         d: dialect,
         functions,
         types,
@@ -250,6 +252,12 @@ pub fn generate(
         globals: common::globals(nodes, dialect),
     };
 
+    // (a program built for more than SSE2 checks the CPU as it starts, as on 64-bit targets: see
+    // common::CPU_CHECK)
+    let check_cpu = cpu > Cpu::Sse2 && functions.contains_key("main");
+    if check_cpu {
+        cg.runtime.insert(runtime::CPU_MISSING.to_string());
+    }
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
     for n in nodes {
@@ -273,6 +281,9 @@ pub fn generate(
     if console {
         cg.restore_console();
     }
+    if check_cpu {
+        cg.out.push_str(&common::cpu_check(dialect, cpu.level()));
+    }
 
     let (mut externs, mut libraries) = common::externs_and_libraries(&emitted, functions, dialect);
     for f in &cg.c_functions {
@@ -290,6 +301,8 @@ pub fn generate(
 struct CodeGen<'a> {
     /// how much to optimize
     opt: Opt,
+    /// the instruction sets the program may use (`--cpu`)
+    cpu: Cpu,
     d: Dialect,
     functions: &'a Functions,
     types: &'a Types,
@@ -456,6 +469,9 @@ impl CodeGen<'_> {
             self.emit(&format!("fstp {}", d.dword(&slot.at(0))));
         }
 
+        if name == "main" && self.cpu > Cpu::Sse2 {
+            self.emit(&format!("call {}", d.function_symbol(common::CPU_CHECK)));
+        }
         if name == "main" {
             // doubles, rounded to nearest, whatever the system's default
             self.emit("sub esp, 4");

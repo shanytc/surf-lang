@@ -15,7 +15,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use surf_lang::backend::{Backend, Format, Opt, Target};
+use surf_lang::backend::{Backend, Cpu, Format, Opt, Target};
 use surf_lang::toolchain;
 
 fn cases_dir() -> PathBuf {
@@ -90,13 +90,14 @@ fn surf_matches_c_reference() {
 /// The test above builds only the targets this machine can run, so code for a target that only
 /// CI runs (32-bit Linux on a Windows machine, say) could fail to assemble unnoticed until it is
 /// pushed. Every case is also assembled for each of the other targets, with every installed
-/// assembler that supports it. Missing assemblers are skipped with a note.
+/// assembler that supports it; and for this machine's targets too with each `--cpu` its CPU
+/// hasn't (AVX-512 code, say). Missing assemblers are skipped with a note.
 #[test]
 fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
     let dir = cases_dir();
     let names = case_names(&dir);
     let mut tools = Vec::new();
-    for target in Target::ALL.into_iter().filter(|t| !t.runs_on_host()) {
+    for target in Target::ALL.into_iter().filter(|t| !t.runs_on_host() || t.is_64_bit()) {
         for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
             match toolchain::find_assembler(backend, target) {
                 Ok(tool) => tools.push((target, backend, tool)),
@@ -104,17 +105,29 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
             }
         }
     }
-    let builds: Vec<(&String, &(Target, Backend, PathBuf), Opt)> =
-        names.iter().flat_map(|n| tools.iter().flat_map(move |t| common::levels(t.0).into_iter().map(move |opt| (n, t, opt)))).collect();
-    let failures: Vec<String> = common::parallel_map(&builds, |(name, (target, backend, tool), opt)| {
+    // (and at -O3 with each wider --cpu, whatever this machine's CPU has)
+    let variants = |target: Target| {
+        let mut all: Vec<(Opt, Cpu)> = Vec::new();
+        if !target.runs_on_host() {
+            all.extend(common::levels(target).into_iter().map(|opt| (opt, Cpu::default())));
+        }
+        if target.is_64_bit() {
+            let run = if target.runs_on_host() { common::cpus() } else { Vec::new() };
+            all.extend(common::WIDER.into_iter().filter(|cpu| !run.contains(cpu)).map(|cpu| (Opt::O3, cpu)));
+        }
+        all
+    };
+    let builds: Vec<(&String, &(Target, Backend, PathBuf), (Opt, Cpu))> =
+        names.iter().flat_map(|n| tools.iter().flat_map(move |t| variants(t.0).into_iter().map(move |v| (n, t, v)))).collect();
+    let failures: Vec<String> = common::parallel_map(&builds, |(name, (target, backend, tool), (opt, cpu))| {
         let format = toolchain::default_linker(*backend, *target).input_format();
-        let (asm, _) = common::compile_surf_file(&surf_file(&dir, name), &[], *backend, *target, format, *opt)
-            .map_err(|e| format!("[{name}] {target}/{} {}: {e}", backend.name(), opt.name()))?;
-        let out = common::scratch_dir(&format!("cross/{name}/{target}-{}-{}", backend.name(), &opt.name()[1..]));
+        let (asm, _) = common::compile_surf_file_for(&surf_file(&dir, name), &[], *backend, *target, format, *opt, *cpu)
+            .map_err(|e| format!("[{name}] {target}/{} {} {}: {e}", backend.name(), opt.name(), cpu.name()))?;
+        let out = common::scratch_dir(&format!("cross/{name}/{target}-{}-{}-{}", backend.name(), &opt.name()[1..], cpu.name()));
         let asm_path = out.join("prog.asm");
         fs::write(&asm_path, asm).unwrap();
         let product = out.join(if format == Format::Executable { "prog.exe" } else { "prog.obj" });
-        toolchain::assemble(*backend, *target, tool, &asm_path, &product).map_err(|e| format!("[{name}] {target}/{} {}: {e}", backend.name(), opt.name()))
+        toolchain::assemble(*backend, *target, tool, &asm_path, &product).map_err(|e| format!("[{name}] {target}/{} {} {}: {e}", backend.name(), opt.name(), cpu.name()))
     })
     .into_iter()
     .filter_map(Result::err)

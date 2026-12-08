@@ -2491,33 +2491,33 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Snake | 4,304 | 2,416 | 2,400 | 1,760 | 4,524 | 2,700 | 1,947 |
-| Blocks | 4,064 | 1,952 | 5,264 | 1,520 | 3,742 | 2,471 | 1,954 |
-| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 3,527 | 2,776 | 1,902 |
-| Words | 5,344 | 3,552 | 5,152 | 2,272 | 6,839 | 3,974 | 2,448 |
-| Crunch | 2,256 | 1,408 | 3,200 | 1,024 | 2,751 | 1,504 | 1,226 |
-| Sorts | 6,080 | 4,400 | 49,824 | 2,848 | 9,772 | 6,253 | 5,304 |
+| Snake | 4,304 | 2,416 | 2,400 | 1,760 | 4,524 | 2,747 | 1,994 |
+| Blocks | 4,064 | 1,952 | 5,264 | 1,520 | 3,742 | 2,502 | 1,985 |
+| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 3,527 | 2,867 | 1,993 |
+| Words | 5,344 | 3,552 | 5,152 | 2,272 | 6,839 | 4,021 | 2,495 |
+| Crunch | 2,256 | 1,408 | 3,200 | 1,024 | 2,751 | 1,563 | 1,262 |
+| Sorts | 6,080 | 4,400 | 49,824 | 2,848 | 9,796 | 6,532 | 5,583 |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
 | Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| Snake | 11,776 | 11,776 | 11,264 | $\color{green}\textsf{\textbf{8,192}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{4,608}}$ |
-| Blocks | 11,264 | 14,336 | 10,752 | $\color{green}\textsf{\textbf{7,680}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{4,608}}$ |
+| Snake | 11,776 | 11,776 | 11,264 | $\color{green}\textsf{\textbf{8,192}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
+| Blocks | 11,264 | 14,336 | 10,752 | $\color{green}\textsf{\textbf{7,680}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
 | Mines | 10,752 | 11,264 | 10,752 | $\color{green}\textsf{\textbf{7,168}}$ | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{4,608}}$ |
-| Words | 12,800 | 14,336 | 11,264 | 11,776 | $\color{green}\textsf{\textbf{7,680}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
+| Words | 12,800 | 14,336 | 11,264 | 11,776 | $\color{green}\textsf{\textbf{8,192}}$ | $\color{green}\textsf{\textbf{5,120}}$ |
 | Crunch | 10,752 | 12,288 | 10,240 | $\color{green}\textsf{\textbf{6,144}}$ | $\color{green}\textsf{\textbf{5,120}}$ | $\color{green}\textsf{\textbf{4,096}}$ |
-| Sorts | 13,824 | 59,904 | 12,288 | 14,848 | $\color{green}\textsf{\textbf{10,752}}$ | $\color{green}\textsf{\textbf{9,216}}$ |
+| Sorts | 13,824 | 59,904 | 12,288 | 14,848 | $\color{green}\textsf{\textbf{10,752}}$ | $\color{green}\textsf{\textbf{9,728}}$ |
 
 Run time of each demo, many times over (milliseconds, the best of five):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|
-| Blocks | 1,116 | 246 | 180 | 755 | 382 | 331 |
-| Mines | 524 | 203 | 144 | 351 | 159 | 152 |
-| Words | 455 | 188 | 176 | 359 | 213 | 225 |
-| Crunch | 322 | 143 | 152 | 351 | 203 | 213 |
-| Sorts | 389 | 187 | 243 | 291 | $\color{green}\textsf{\textbf{144}}$ | $\color{green}\textsf{\textbf{166}}$ |
+| Blocks | 1,080 | 264 | 194 | 812 | 315 | 334 |
+| Mines | 557 | 223 | 163 | 450 | 164 | 173 |
+| Words | 492 | 194 | 188 | 384 | 218 | 255 |
+| Crunch | 338 | 146 | 194 | 373 | 214 | 210 |
+| Sorts | 489 | 198 | 263 | 303 | $\color{green}\textsf{\textbf{141}}$ | $\color{green}\textsf{\textbf{165}}$ |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (milliseconds, the best of five; starting the program is some
@@ -2525,23 +2525,24 @@ of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` | Surf `-O3 --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 60 | 241 | 180 | 90 | 98 |
-| insertion | 986,430 | 60 | 44 | 44 | 151 | 46 | $\color{green}\textsf{\textbf{40}}$ |
-| selection | 1,994 | 60 | 215 | 72 | 93 | $\color{green}\textsf{\textbf{66}}$ | $\color{green}\textsf{\textbf{65}}$ |
-| quick | 11,559 | 1,500 | 56 | 56 | 106 | 74 | 72 |
-| merge | 21,952 | 1,500 | 101 | 69 | 214 | 114 | 109 |
-| heap | 20,167 | 1,500 | 127 | 109 | 248 | 168 | 150 |
-| counting | 2,000 | 6,000 | 65 | 65 | 100 | 68 | 70 |
-| radix | 6,000 | 4,000 | 112 | 110 | 188 | 124 | 125 |
-| bucket | 130,077 | 400 | 58 | 57 | 153 | 59 | $\color{green}\textsf{\textbf{56}}$ |
-| shell | 29,874 | 1,500 | 120 | 119 | 224 | 148 | 145 |
-| comb | 9,363 | 2,000 | 140 | 151 | 241 | 174 | 185 |
-| intro | 13,072 | 1,500 | 63 | 55 | 119 | 95 | 90 |
+| bubble | 984,437 | 40 | 60 | 240 | 180 | 91 | 90 |
+| insertion | 986,430 | 60 | 43 | 43 | 152 | 46 | $\color{green}\textsf{\textbf{38}}$ |
+| selection | 1,994 | 60 | 218 | 72 | 90 | $\color{green}\textsf{\textbf{64}}$ | $\color{green}\textsf{\textbf{65}}$ |
+| quick | 11,559 | 1,500 | 57 | 56 | 106 | 69 | 74 |
+| merge | 21,952 | 1,500 | 101 | 77 | 213 | 123 | 114 |
+| heap | 20,167 | 1,500 | 122 | 111 | 307 | 195 | 150 |
+| counting | 2,000 | 6,000 | 77 | 96 | 149 | 88 | $\color{green}\textsf{\textbf{62}}$ |
+| radix | 6,000 | 4,000 | 110 | 109 | 186 | 117 | 124 |
+| bucket | 130,077 | 400 | 47 | 47 | 147 | 49 | $\color{green}\textsf{\textbf{45}}$ |
+| shell | 29,874 | 1,500 | 119 | 120 | 217 | 163 | 148 |
+| comb | 9,363 | 2,000 | 136 | 149 | 250 | 195 | 213 |
+| intro | 13,072 | 1,500 | 82 | 62 | 125 | 75 | 87 |
 <!-- compare:end -->
 
 ## Optimizing
 Like a C compiler, Surf optimizes unless told not to, and every level gives the same results:
-the tests build every program at `-O0`, at the default `-O2` and, for 64-bit targets, at `-O3`,
+the tests build every program at `-O0`, at the default `-O2` and, for 64-bit targets, at `-O3`
+(also with each `--cpu` the machine has),
 on every target, assembler and linker, and compare what each prints with C.
 
 | Level | What it does |
@@ -2549,7 +2550,7 @@ on every target, assembler and linker, and compare what each prints with C.
 | `-O0` | nothing: each operation becomes the same few instructions every time and every variable lives in memory, the easiest assembly to follow |
 | `-O1` | numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers (on 64-bit Windows a function's frame keeps the 32 bytes each call needs, rather than every call making room for them), and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`) |
 | `-O2` (also `-O`), the default | also works out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; a struct a function returns is written straight into the variable it's for; an index held in a register addresses its element directly (`[rsi+rbx*4]`); a function that calls nothing keeps its variables in the registers its arguments arrive in and has no frame; and each other function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
-| `-O3` | on 64-bit targets, makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called (in a loop, a somewhat bigger one too, and an argument the function never uses isn't worked out); a loop of up to 9 rounds with a small body is written out once for each round (the 3 x 3 squares around a square, say), and what a loop works out the same in every round is worked out once before it, checks included; `if (a[i] == 0) full = 0` and `if (a[i] == 0) holes++` are done without a jump; arrays are cleared and copied 16 bytes at a time; a division by a power of two is a shift; an address on the stack is never checked for null; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10); and a place in the frame whose address a function was given is used directly once that function's code is where the call was. A function with floats in it is made as at `-O2`, and so is everything on 32-bit targets |
+| `-O3` | on 64-bit targets, makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called (in a loop, a somewhat bigger one too, and an argument the function never uses isn't worked out); a loop of up to 9 rounds with a small body is written out once for each round (the 3 x 3 squares around a square, say), and what a loop works out the same in every round is worked out once before it, checks included; `if (a[i] == 0) full = 0` and `if (a[i] == 0) holes++` are done without a jump; arrays are cleared and copied 16 bytes at a time; a loop that counts through arrays doing the same to each element (`a[i] = b[i] * 3 + k`), or adding them up, counting them or keeping the greatest or the least of them, is done as many elements at a time as a vector register holds (16 bytes, or 32 or 64 with `--cpu`, below), the loop itself doing what's left, so it stops at a wrong index or a null pointer just where it always would; a division by a power of two is a shift; an address on the stack is never checked for null; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10); and a place in the frame whose address a function was given is used directly once that function's code is where the call was. A function with floats in it is made as at `-O2`, and so is everything on 32-bit targets |
 
 A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
 `-O2` (9), on 64-bit Windows:
@@ -2589,6 +2590,12 @@ fn fact(n: int) -> int {         sf_fact:
 > surf prog.sf -O3             # the smallest and fastest 64-bit code
 > surf prog.sf --no-checks     # as C: indexes, divisors and null pointers aren't checked
 ```
+`--cpu` says which of x86's vector instructions a program may use, as gcc's `-march` does:
+`sse2`, the default, which every 64-bit processor has (16 bytes at a time); `avx2`, which Intel's
+have had since 2013 and AMD's since 2015 (32); `avx512` (64); or `native`, what the machine that
+compiles has. A program built for more than SSE2 checks the processor as it starts, and stops
+with `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` if it hasn't
+them. Every `--cpu` gives the same results, as every level does.
 A program checks every index of an array against its length, every divisor against zero and
 every pointer it uses against null while it runs, and stops with a message when one is wrong.
 `--no-checks` leaves those checks out, as C does: the code is smaller and faster, and a mistake

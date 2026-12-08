@@ -17,8 +17,8 @@ fn algorithms_print_what_they_should() {
     let failures: Vec<String> = common::parallel_map(&runs, |(program, config)| {
         let expected = common::normalise(&fs::read(dir.join(format!("{program}.out"))).expect("the expected output"));
         let label = format!("{program} on {}", config.label());
-        // (a folder for each level: they run side by side)
-        match common::run_surf_file(&format!("algorithms-{program}{}", config.opt.name()), &dir.join(format!("{program}.sf")), &[], config) {
+        // (a folder for each level and --cpu: they run side by side)
+        match common::run_surf_file(&format!("algorithms-{program}{}-{}", config.opt.name(), config.cpu.name()), &dir.join(format!("{program}.sf")), &[], config) {
             Ok(output) if output == expected => None,
             Ok(output) => Some(format!("{label}:\n{}", common::diff_report(&expected, &output))),
             Err(error) => Some(format!("{label}: {error}")),

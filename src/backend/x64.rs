@@ -22,7 +22,7 @@
 
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
-use crate::backend::Opt;
+use crate::backend::{Cpu, Opt};
 use crate::backend::target::Os;
 use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
@@ -313,10 +313,12 @@ pub fn generate<'a>(
     functions: &'a Functions,
     dialect:   Dialect,
     opt:       Opt,
+    cpu:       Cpu,
     types:     &'a Types,
 ) -> (String, Vec<String>) {
     let mut cg = CodeGen {
         opt,
+        cpu,
         lir: HashSet::new(),
         results_read: HashSet::new(),
         inline: HashMap::new(),
@@ -346,6 +348,7 @@ pub fn generate<'a>(
         runtime: BTreeSet::new(),
         c_functions: Vec::new(),
         globals: common::globals(nodes, dialect),
+        lane_numbers: false,
     };
 
     if opt >= Opt::O3 {
@@ -367,6 +370,11 @@ pub fn generate<'a>(
     // replaced by its code isn't made)
     let on_demand = opt >= Opt::O3 && functions.contains_key("main");
     cg.called.insert("main".to_string());
+    // (a program built for more than SSE2 checks the CPU as it starts: see common::CPU_CHECK)
+    let check_cpu = cpu > Cpu::Sse2 && functions.contains_key("main");
+    if check_cpu {
+        cg.runtime.insert(runtime::CPU_MISSING.to_string());
+    }
     let mut done = BTreeSet::new();
     loop {
         let before = emitted.len();
@@ -397,6 +405,9 @@ pub fn generate<'a>(
     if console {
         cg.restore_console();
     }
+    if check_cpu {
+        cg.out.push_str(&common::cpu_check(dialect, cpu.level()));
+    }
 
     // (the C functions called by code put in place of a call are called too)
     let in_place: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if cg.inlined.contains(name)) && !emitted.iter().any(|e| std::ptr::eq(*e, *n))).collect();
@@ -406,6 +417,11 @@ pub fn generate<'a>(
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };
+    if cg.lane_numbers {
+        let data: Vec<u8> = (0..16u32).flat_map(u32::to_le_bytes).collect();
+        let symbol = dialect.function_symbol(lir::LANE_NUMBERS);
+        cg.globals.push(common::Global { name: lir::LANE_NUMBERS.to_string(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(data) });
+    }
     let mut asm = dialect.file_header(&externs, &libraries);
     asm.push_str(&common::data_section(dialect, &cg.literals, &globals, &cg.globals));
     asm.push_str(dialect.code_section());
@@ -449,6 +465,8 @@ impl Pushed {
 struct CodeGen<'a> {
     /// how much to optimize
     opt: Opt,
+    /// the instruction sets the program may use (`--cpu`)
+    cpu: Cpu,
     /// the functions made the second way (`-O3`, see `lir`): ints go to them and come back from
     /// them as 32-bit values, with anything in the upper half of their registers
     lir: HashSet<String>,
@@ -506,6 +524,8 @@ struct CodeGen<'a> {
     c_functions: Vec<String>,
     /// the program's global variables
     globals: Vec<common::Global>,
+    /// whether a loop done several elements at a time counts in its lanes (see `lir::LANE_NUMBERS`)
+    lane_numbers: bool,
 }
 
 impl CodeGen<'_> {
@@ -833,6 +853,9 @@ impl CodeGen<'_> {
             self.emit(&format!("mov {register}, {mem}"));
         }
         self.depth = 0;
+        if name == "main" && self.cpu > Cpu::Sse2 {
+            self.emit(&format!("call {}", self.d.function_symbol(common::CPU_CHECK)));
+        }
         if name == "main" && common::main_sets_utf8(self.d.target) {
             // the console reads what's printed as UTF-8 until the program ends (see
             // common::UTF8_CODE_PAGE); 32 bytes of shadow space, keeping rsp 16-byte aligned

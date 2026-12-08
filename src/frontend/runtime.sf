@@ -10,6 +10,21 @@ fn __sf_division_by_zero(message: *u8) {
     exit(1);
 }
 
+// `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` on stderr, then exit
+// code 1: `main`'s first step, when the CPU hasn't the instruction sets the program was built for
+// (`level` as `Cpu::level` counts them: 1 AVX2, 2 AVX-512).
+fn __sf_cpu_missing(level: int) {
+    fflush(0);
+    let text: *u8 = malloc(300);
+    if level == 2 {
+        sprintf(text, "error: this program needs a CPU with AVX-512 (it was built with --cpu avx512)\n");
+    } else {
+        sprintf(text, "error: this program needs a CPU with AVX2 (it was built with --cpu avx2)\n");
+    }
+    write(2, text, strlen(text));
+    exit(1);
+}
+
 // C's fabs (whose name is an x87 instruction's): -0.0 becomes 0.0, as in C.
 fn __sf_fabs(x: float) -> float {
     return x <= 0.0 ? 0.0 - x : x;

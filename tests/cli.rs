@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use surf_lang::backend::{Backend, Os, Target};
+use surf_lang::backend::{Backend, Cpu, Os, Target};
 use surf_lang::toolchain::{self, Linker};
 
 /// Uses recursion, the heap, pointers to pointers and printf: enough to exercise calls,
@@ -197,7 +197,7 @@ fn objects_for_every_target_assemble() {
 fn run_returns_the_programs_exit_code() {
     let dir = workspace("exit-code", "fn main() -> int {\n    print(\"bye\\n\");\n    return 7;\n}\n");
     for config in common::every_level() {
-        let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+        let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "--run"], &dir);
         assert_eq!((r.code, r.stdout.as_str()), (7, "bye\n"), "{}: {}", config.label(), r.stderr);
     }
 }
@@ -214,7 +214,7 @@ fn division_by_zero_stops_the_program_with_its_location() {
     for (name, source, at) in cases {
         let dir = workspace(&format!("division-{name}"), source);
         for config in common::every_level() {
-            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "--run"], &dir);
             let label = format!("{name} on {}", config.label());
             assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
             assert!(r.stderr.contains(&format!("error: division by zero at {at}\n")), "{label}: {}", r.stderr);
@@ -291,12 +291,14 @@ fn main() {
         // strings and enums: an index past the end, text that spells no number, a number no value has
         ("character", "fn main() {\n    let s = \"h\u{e9}llo\";\n    let i = 5;\n    print(\"before\");\n    print(s[i]);\n}\n", "index 5 is out of range for a string of length 5 at prog.sf:5:12"),
         ("number", "fn main() {\n    let s = \"12x\";\n    print(\"before\");\n    print(int(s));\n}\n", "can't turn \"12x\" into an int at prog.sf:4:15"),
+        // in a loop done several elements at a time (-O3): checked only once it runs
+        ("vector", "fn fill(p: *int, n: int) {\n    for (int i = 0; i < n; i++) p[i] = i * 3;\n}\n\nfn main() {\n    let p: *int = null;\n    fill(p, 0);\n    print(\"before\");\n    fill(p, 40);\n}\n", "null pointer used at prog.sf:2:34"),
         ("value", "enum Color { Red, Green }\n\nfn main() {\n    let n = 7;\n    print(\"before\");\n    print(Color(n));\n}\n", "7 isn't the number of any value of `Color` at prog.sf:6:17"),
     ];
     for (name, source, message) in cases {
         let dir = workspace(&format!("nothing-{name}"), source);
         for config in common::every_level() {
-            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "--run"], &dir);
             let label = format!("{name} on {}", config.label());
             assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
             assert!(r.stderr.contains(&format!("error: {message}\n")), "{label}: {}", r.stderr);
@@ -377,17 +379,48 @@ fn main() {
         ("above", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for (int i = 3; i > 0; i--) {\n        total += a[i - 2];\n    }\n    print(total);\n}\n", -1, 3, "prog.sf:6:19"),
         // a counter kept from 0 up by the condition, and going up by steps
         ("both", "int from[2] = {5, -2};\n\nfn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    int n = from[0];\n    for (int i = 0; i >= 0 && i < n; i += 2) {\n        total += a[i];\n    }\n    print(total);\n}\n", 4, 3, "prog.sf:9:19"),
+        // in a loop done several elements at a time (-O3): it stops where it always does
+        ("vector-store", "fn main() {\n    int a[100];\n    int b[200];\n    for (int i = 0; i < 200; i++) b[i] = i;\n    print(\"before\");\n    for (int i = 0; i < 150; i++) a[i] = b[i] * 2;\n    print(a[3]);\n}\n", 100, 100, "prog.sf:6:36"),
+        ("vector-offset", "fn main() {\n    int a[100];\n    int b[200];\n    for (int i = 0; i < 200; i++) b[i] = i;\n    print(\"before\");\n    for (int i = 0; i < 100; i++) a[i] = b[i + 120];\n    print(a[3]);\n}\n", 200, 200, "prog.sf:6:43"),
+        ("vector-sum", "fn main() {\n    int a[100];\n    for (int i = 0; i < 100; i++) a[i] = i;\n    int total = 0;\n    print(\"before\");\n    for (int i = 0; i < 120; i++) total += a[i];\n    print(total);\n}\n", 100, 100, "prog.sf:6:45"),
+        ("vector-bytes", "fn main() {\n    u8 a[50];\n    u8 b[90];\n    print(\"before\");\n    for (int i = 0; i < 90; i++) a[i] = b[i] ^ 7;\n    print(a[3]);\n}\n", 50, 50, "prog.sf:5:35"),
     ];
     for (name, source, index, len, at) in cases {
         let dir = workspace(&format!("index-{name}"), source);
         for config in common::every_level() {
-            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--run"], &dir);
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "--run"], &dir);
             let label = format!("{name} on {}", config.label());
             assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
             let message = format!("error: index {index} is out of range for an array of {len} at {at}\n");
             assert!(r.stderr.contains(&message), "{label}: {}", r.stderr);
         }
     }
+}
+
+/// `--cpu`: a program built for instruction sets this CPU has runs as it always does; one built
+/// for some it hasn't stops as it starts, saying so (whatever the target, backend and level). An
+/// unknown name is an error.
+#[test]
+fn programs_check_the_cpu_they_were_built_for() {
+    let source = "fn main() {\n    int a[40];\n    for (int i = 0; i < 40; i++) a[i] = i;\n    int total = 0;\n    for (int i = 0; i < 40; i++) total += a[i];\n    print(total);\n}\n";
+    let dir = workspace("cpu", source);
+    for config in common::every_level().iter().filter(|c| c.cpu == Cpu::default()) {
+        for cpu in common::WIDER {
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", cpu.name(), "--run"], &dir);
+            let label = format!("--cpu {} on {}", cpu.name(), config.label());
+            if cpu <= Cpu::native() {
+                assert_eq!((r.code, r.stdout.as_str()), (0, "780\n"), "{label}: {}", r.stderr);
+            } else {
+                assert_eq!((r.code, r.stdout.as_str()), (1, ""), "{label}: {}", r.stderr);
+                let needs = if cpu == Cpu::Avx2 { "AVX2" } else { "AVX-512" };
+                let message = format!("error: this program needs a CPU with {needs} (it was built with --cpu {})\n", cpu.name());
+                assert!(r.stderr.contains(&message), "{label}: {}", r.stderr);
+            }
+        }
+    }
+    let r = surf(&["prog.sf", "--cpu", "avx3"], &dir);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("unknown cpu `avx3` (expected sse2, avx2, avx512 or native)"), "{}", r.stderr);
 }
 
 /// `--no-checks`: the program runs the same (its indexes are in range, its divisors aren't 0),

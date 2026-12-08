@@ -19,6 +19,10 @@ pub const OUT_OF_RANGE: &str = "__sf_out_of_range";
 /// bytes) and then where the index is written.
 pub const OUT_OF_RANGE_AT: &str = "__sf_out_of_range_at";
 
+/// `__sf_cpu_missing(level)`: stops the program with `error: this program needs a CPU with AVX2 ...`
+/// (see `common::CPU_CHECK`).
+pub const CPU_MISSING: &str = "__sf_cpu_missing";
+
 /// Writes a float as text (Python's shortest, or a C format) into a buffer and returns it.
 pub const FLOAT_TEXT: &str = "__sf_float_text";
 
