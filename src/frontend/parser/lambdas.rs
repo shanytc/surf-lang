@@ -267,11 +267,14 @@ impl Parser {
         let outer_arm = std::mem::take(&mut self.in_arm);
         let outer_want = std::mem::take(&mut self.want_value);
         let outer_hoisted = std::mem::take(&mut self.hoisted);
+        // (a lambda in a global's value: its variables are its own, not globals)
+        let outer_top = std::mem::replace(&mut self.at_top_level, false);
         self.flows.push(Flow::Function);
         // (the lambda's own scope, inside those of the function around it: its variables are seen)
         self.push_scope();
         let made = self.lambda_function(&name, params, result);
         self.pop_scope(self.prev_end);
+        self.at_top_level = outer_top;
         self.hoisted = outer_hoisted;
         self.want_value = outer_want;
         self.in_arm = outer_arm;

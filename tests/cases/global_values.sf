@@ -1,0 +1,31 @@
+// Globals that hold strings made while the program runs: a string, a list of them, a struct
+// with one, a lambda that captured one. Each lets go of what it holds as `main` returns,
+// wherever it returns from, so the program gives back every block it got (tests/memory.rs runs
+// it under valgrind).
+struct Named { name: string, size: int }
+
+let log = "";
+let words: List<string> = [];
+let named = Named { name: "", size: 0 };
+let greet = |who: string| who;
+
+fn note(word: string) {
+    log = log + word + ";";
+    words.push(word + "!");
+}
+
+fn main() {
+    for i in 0..5 {
+        let word = f"w{i}";
+        note(word);
+        named = Named { name: word + word, size: i };
+        if i == 3 {
+            let tail = "x" + word;
+            greet = |who: string| who + tail;
+            print(log, " ", words, " ", named.name, " ", named.size, " ", greet("hi"));
+            // (`main` leaves from inside a loop and a branch: the globals let go here too)
+            return;
+        }
+    }
+    print("not reached");
+}

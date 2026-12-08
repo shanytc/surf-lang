@@ -121,6 +121,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         closures: closures(&nodes),
         unset: HashSet::new(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
+        global_order: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         borrowing: false,
         empty_first: Vec::new(),
         here: String::new(),
@@ -315,6 +316,8 @@ struct Lowering<'a> {
     unset: HashSet<String>,
     /// the program's global variables
     globals: HashSet<String>,
+    /// the same, in the order they're declared
+    global_order: Vec<String>,
     /// set while a `for` loop's variable is given each value: a look at it, not a copy that holds
     /// its strings once more
     borrowing: bool,
@@ -1451,6 +1454,26 @@ impl Lowering<'_> {
         })
     }
 
+    /// Where `main` returns, the globals let go of the strings they hold (newest first), so that
+    /// the program ends having given back every block it got. (A global whose value has a
+    /// destructor isn't cleaned up: as when it's given a new value.)
+    fn release_globals(&mut self) -> Vec<IRNode> {
+        if self.func != "main" {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for name in self.global_order.clone().iter().rev() {
+            let ty = self.types.var(name);
+            if ty.counted() {
+                out.push(statement(call(STR_RELEASE, vec![Expr::Variable(name.clone())])));
+            } else if ty.in_memory() && self.types.needs_drop(&ty) && !self.types.has_destructor(&ty) {
+                let function = self.drop_function(&ty);
+                out.push(statement(call(&function, vec![cast(self.var_address(name), bytes())])));
+            }
+        }
+        out
+    }
+
     fn function_once(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
         self.func = name.to_string();
         self.holds = 0;
@@ -1534,6 +1557,7 @@ impl Lowering<'_> {
         out.extend(self.statements(body));
         out.extend(self.clean_up_scope());
         out.extend(self.release_held());
+        out.extend(self.release_globals());
         self.drop_scopes.clear();
         for (i, empty) in std::mem::take(&mut self.empty_first).into_iter().enumerate() {
             out.insert(i, empty);
@@ -1604,6 +1628,7 @@ impl Lowering<'_> {
         let mut out = self.clean_up(&owned);
         if loops.is_none() {
             out.extend(self.release_held());
+            out.extend(self.release_globals());
         }
         out
     }
