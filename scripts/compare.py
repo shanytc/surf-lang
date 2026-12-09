@@ -51,13 +51,15 @@ GCC_LEVELS = ["-O0", "-O2", "-O3", "-Os"]
 # (timed: the size one isn't)
 GCC_TIMED = ["-O0", "-O2", "-O3"]
 # Surf's levels, each with its column's heading: at -O3 with the default --cpu (SSE2, 16 bytes at a
-# time) and with AVX2 (32), which make loops through arrays differently
+# time) and with AVX2 (32), which make loops through arrays differently; and -Os, the shortest code
 SURF_LEVELS = [
     (["-O2"], "Surf `-O2`"),
     (["-O3"], "Surf `-O3` sse2"),
     (["-O3", "--cpu", "avx2"], "Surf `-O3` avx2"),
     (["-O3", "--no-checks"], "Surf `-O3 --no-checks` sse2"),
     (["-O3", "--no-checks", "--cpu", "avx2"], "Surf `-O3 --no-checks` avx2"),
+    (["-Os"], "Surf `-Os`"),
+    (["-Os", "--no-checks"], "Surf `-Os --no-checks`"),
 ]
 
 

@@ -262,6 +262,40 @@ enum Iterable {
     Each { items: Expr, span: Span, enumerate: bool },
 }
 
+/// Where a range counting by one stops (see `by_one`).
+enum Stop {
+    /// before this value
+    At(Expr),
+    /// at this number, counting down: `(a..b).rev()`, whose start is `b - 1`
+    Down(i64),
+}
+
+/// A range that counts by one, up or down: its start, where it stops and whether it counts up.
+/// Any other iterable comes back as it was.
+fn by_one(iterable: Iterable) -> Result<(Expr, Stop, bool), Iterable> {
+    let number = |e: &Expr| match is_const_expr(e).then(|| const_eval(e)) {
+        Some(Ok(Literal::Int(c))) => Some(c),
+        _ => None,
+    };
+    match iterable {
+        Iterable::Range { start, end, inclusive: false } => Ok((start, Stop::At(end), true)),
+        Iterable::PyRange { start, stop, step: None } => Ok((start, Stop::At(stop), true)),
+        Iterable::PyRange { start, stop, step: Some((step, span)) } => match number(&step) {
+            Some(1) => Ok((start, Stop::At(stop), true)),
+            Some(-1) => Ok((start, Stop::At(stop), false)),
+            _ => Err(Iterable::PyRange { start, stop, step: Some((step, span)) }),
+        },
+        Iterable::Rev(inner) => match *inner {
+            Iterable::Range { start, end, inclusive: false } if number(&start).is_some_and(|a| a > i64::from(i32::MIN)) => {
+                let a = number(&start).unwrap();
+                Ok((end, Stop::Down(a), false))
+            }
+            inner => Err(Iterable::Rev(Box::new(inner))),
+        },
+        other => Err(other),
+    }
+}
+
 /// What a declaration says about whether its variables can change.
 #[derive(Debug, Clone, Default)]
 struct Mutability {
@@ -3735,6 +3769,50 @@ impl Parser {
         }
 
         let mut nodes = Vec::new();
+        // a range counting by one tests the loop variable itself: `i < stop`, with the stop worked
+        // out once, and `i` moved by 1 after each round (it can't wrap: it was past `stop` first)
+        let iterable = match by_one(iterable) {
+            Ok((start, stop, up)) => {
+                let (s, e) = (self.hidden("start"), self.hidden("stop"));
+                nodes.push(IRNode::VarDecl(vec![local(&s, None), local(&e, None)]));
+                let (test, move_by, stop) = match stop {
+                    // `(a..b).rev()`, `a` a number above the least int: from `b - 1` while at
+                    // least `a` (or from `a - 1`, no rounds, if `b` isn't above `a`)
+                    Stop::Down(a) => {
+                        nodes.push(assign(&e, start));
+                        let last = bin(Expr::Variable(e.clone()), Token::Minus, int(1));
+                        nodes.push(assign(&s, int(a - 1)));
+                        nodes.push(if_then(bin(Expr::Variable(e), Token::Greater, int(a)), vec![assign(&s, last)]));
+                        (Token::GreaterEqual, Token::Minus, int(a))
+                    }
+                    Stop::At(stop) => {
+                        nodes.push(assign(&s, start));
+                        let stop = if is_const_expr(&stop) {
+                            stop
+                        } else {
+                            nodes.push(assign(&e, stop));
+                            Expr::Variable(e)
+                        };
+                        if up { (Token::Less, Token::Plus, stop) } else { (Token::Greater, Token::Minus, stop) }
+                    }
+                };
+                self.in_for_header = true;
+                let var = self.declare(&name, name_span);
+                self.in_for_header = false;
+                self.loop_vars.insert(var.clone(), (name.clone(), name_span));
+                self.vars.insert(var.clone(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None, span: name_span });
+                nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
+                nodes.push(assign(&var, Expr::Variable(s)));
+                let body = self.loop_body("the `for` header", label)?;
+                nodes.push(IRNode::Loop {
+                    cond: Some(bin(Expr::Variable(var.clone()), test, stop)),
+                    body,
+                    step: vec![assign(&var, bin(Expr::Variable(var.clone()), move_by, int(1)))],
+                });
+                return Ok(nodes);
+            }
+            Err(iterable) => iterable,
+        };
         let (start, step, rounds) = self.lower_iterable(iterable, &mut nodes)?;
 
         // the loop variable belongs to the loop; the iterable was read before it existed

@@ -177,7 +177,7 @@ fn frame_free_functions_leave_the_stack_pointer_alone() {
     assert!(failures.is_empty(), "{} functions would crash:\n\n{}\n", failures.len(), failures.join("\n"));
 }
 
-/// The same kind of check for `-O3`, whose functions have no frame pointer: each one pushes the
+/// The same kind of check for `-O3` and `-Os`, whose functions have no frame pointer: each one pushes the
 /// registers it must give back, makes its frame once (`sub rsp`), and undoes exactly that before
 /// every `ret`; and where it calls something, rsp is a multiple of 16 there (it's 8 short of one
 /// on entry), with the 32 bytes a Windows callee may use. A mistake here crashes the program, and
@@ -189,8 +189,8 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
     let mut checked = 0;
     for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
         let format = toolchain::default_linker(Backend::NASM, target).input_format();
-        for name in case_names(&dir) {
-            let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, &name), &[], Backend::NASM, target, format, Opt::O3) else {
+        for (name, opt) in case_names(&dir).into_iter().flat_map(|n| [(n.clone(), Opt::O3), (n, Opt::Os)]) {
+            let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, &name), &[], Backend::NASM, target, format, opt) else {
                 continue; // (a case that doesn't compile fails `surf_matches_c_reference`)
             };
             // each function: the instructions from its name to the next function's
@@ -214,13 +214,29 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 // (on Windows a frame bigger than a page is touched a page at a time first, each
                 // touch a `test dword [rsp-4096], eax`)
                 let probes = code[saved.len()..].iter().take_while(|i| i.starts_with("test dword [rsp-")).count();
-                let frame: u64 = match code.get(saved.len() + probes) {
-                    Some(&"push rax") => 8,
-                    Some(i) => i.strip_prefix("sub rsp, ").and_then(|n| n.parse().ok()).unwrap_or(0),
-                    None => 0,
+                // (or, for more than four pages, a loop that takes and touches one at a time:
+                // `mov r11d, pages` / `sub rsp, 4096` / `test dword [rsp], eax` / `dec r11d` /
+                // `jnz` / the rest)
+                let looped: Option<u64> = match &code[saved.len()..] {
+                    [count, "sub rsp, 4096", "test dword [rsp], eax", "dec r11d", jump, ..] if jump.starts_with("jnz ") => count.strip_prefix("mov r11d, ").and_then(|n| n.parse().ok()),
+                    _ => None,
+                };
+                let (probes, frame): (usize, u64) = match looped {
+                    Some(pages) => {
+                        let rest = code.get(saved.len() + 5).and_then(|i| i.strip_prefix("sub rsp, ")).and_then(|n| n.parse().ok()).unwrap_or(0);
+                        (pages as usize, pages * 4096 + rest)
+                    }
+                    None => (
+                        probes,
+                        match code.get(saved.len() + probes) {
+                            Some(&"push rax") => 8,
+                            Some(i) => i.strip_prefix("sub rsp, ").and_then(|n| n.parse().ok()).unwrap_or(0),
+                            None => 0,
+                        },
+                    ),
                 };
                 let pages = if target.os == surf_lang::backend::Os::Windows { frame / 4096 } else { 0 };
-                if probes as u64 != pages {
+                if probes as u64 != pages || (looped.is_some() && pages <= 4) {
                     failures.push(format!("[{name}] {target}: `{label}` makes a frame of {frame} bytes after touching {probes} of its pages, not {pages}"));
                 }
                 let mut undo: Vec<String> = saved.iter().map(|r| format!("pop {r}")).collect();

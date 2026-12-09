@@ -31,6 +31,10 @@ pub enum Opt {
     /// `-O3`: also each function's values given registers for the whole function, with no frame
     /// pointer and ints as 32-bit values (64-bit targets; see `x64::lir`)
     O3,
+    /// `-Os`: as `-O3`, choosing the shorter code where `-O3` chooses the faster: `idiv` to divide,
+    /// loops neither unrolled nor done several elements at a time, and only functions shorter than
+    /// a call (or called from one place) put in place of their calls
+    Os,
 }
 
 impl Opt {
@@ -41,16 +45,18 @@ impl Opt {
             Opt::O1 => "-O1",
             Opt::O2 => "-O2",
             Opt::O3 => "-O3",
+            Opt::Os => "-Os",
         }
     }
 
-    /// The level of `-O<text>` (`-O` alone is `-O2`, and so is `-Os`).
+    /// The level of `-O<text>` (`-O` alone is `-O2`).
     pub fn parse(text: &str) -> Option<Opt> {
         match text {
             "0" => Some(Opt::O0),
             "1" => Some(Opt::O1),
-            "" | "2" | "s" => Some(Opt::O2),
+            "" | "2" => Some(Opt::O2),
             "3" => Some(Opt::O3),
+            "s" => Some(Opt::Os),
             _ => None,
         }
     }

@@ -323,6 +323,7 @@ pub fn generate<'a>(
         results_read: HashSet::new(),
         inline: HashMap::new(),
         unused_params: HashMap::new(),
+        private_globals: HashSet::new(),
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         shadow: false,
@@ -362,6 +363,7 @@ pub fn generate<'a>(
             .collect();
         cg.unused_params = lir::unused_params(nodes);
         cg.inline = lir::inlined(&cg, nodes);
+        cg.private_globals = lir::private_globals(&cg, nodes);
     }
 
     // the program's functions, then the runtime functions they use, which may use others
@@ -478,6 +480,9 @@ struct CodeGen<'a> {
     /// the parameters of each of the program's functions that its code never uses (`-O3`): a
     /// harmless argument for one isn't worked out (see `lir::harmless`)
     unused_params: HashMap<String, Vec<bool>>,
+    /// the symbols of the program's int globals whose address is never taken (`-O3`, see
+    /// `lir::private_globals`)
+    private_globals: HashSet<String>,
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

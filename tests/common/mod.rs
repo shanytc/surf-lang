@@ -82,12 +82,13 @@ pub fn configs() -> &'static [Config] {
     })
 }
 
-/// The optimization levels the tests check for `target`: `-O0`, the default, and `-O3` where
-/// it's another way of making the code (64-bit targets).
+/// The optimization levels the tests check for `target`: `-O0`, the default, and `-O3` and `-Os`
+/// where they're another way of making the code (64-bit targets).
 pub fn levels(target: Target) -> Vec<Opt> {
     let mut levels = vec![Opt::O0, Opt::default()];
     if target.is_64_bit() && !levels.contains(&Opt::O3) {
         levels.push(Opt::O3);
+        levels.push(Opt::Os);
     }
     levels
 }

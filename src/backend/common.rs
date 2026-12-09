@@ -724,6 +724,26 @@ pub fn stack_probes(target: Target, bytes: u32, sp: &str, dword: impl Fn(&str) -
     (1..=bytes / PAGE).map(|page| format!("test {}, eax", dword(&format!("[{sp}-{}]", page * PAGE)))).collect()
 }
 
+/// `stack_probes` for a 64-bit frame: past four pages, a loop (at `label`, a line of its own that
+/// ends with `:`) takes a page at a time from rsp and touches it, in 28 bytes rather than 8 for
+/// each page. The lines, and the bytes they've taken from rsp (the rest is the caller's to take).
+pub fn stack_probes_x64(target: Target, bytes: u32, label: &str, dword: impl Fn(&str) -> String) -> (Vec<String>, u32) {
+    const PAGE: u32 = 4096;
+    let pages = bytes / PAGE;
+    if target.os != Os::Windows || pages <= 4 {
+        return (stack_probes(target, bytes, "rsp", dword), 0);
+    }
+    let lines = vec![
+        format!("mov r11d, {pages}"),
+        format!("{label}:"),
+        format!("sub rsp, {PAGE}"),
+        format!("test {}, eax", dword("[rsp]")),
+        "dec r11d".to_string(),
+        format!("jnz {label}"),
+    ];
+    (lines, pages * PAGE)
+}
+
 /// The bytes of a value of type `t` in memory: what a pointer to it steps over.
 pub fn ty_size(t: &Ty, pointer: i64) -> i64 {
     match t {
