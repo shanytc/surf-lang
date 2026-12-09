@@ -1,0 +1,31 @@
+// Remainders and masks only compared with 0 (`x % 2 == 0`, `x & 6 == 0`: `test` of the bits, see
+// `x64::lir::bit_tests`), quotients and remainders by powers of two worked out where the numbers
+// are, and a call with 16 arguments in a loop: some passed from where they're kept in the frame,
+// which a loop mustn't keep in registers of its own (see `x64::lir::promote`).
+fn main() {
+    let xs = [0, 1, -1, 2, -2, 3, -3, 7, -7, 8, -8, 9, -9, 15, -15, 16, -16, 17, -17, 1000, -1000, 1001, -1001, 2147483647, -2147483647, -2147483648, 123456789, -123456789];
+    let mut sum = 0;
+    for i in 0..28 {
+        let x = xs[i];
+        let a = x div 2; let b = x % 2; let c = x div 4; let d = x % 4; let e = x div 8; let f = x % 8;
+        let g = x div -2; let h = x % -2; let k = x div 1024; let l = x % 1024; let m = x div -16; let n = x % -16;
+        let y = x;
+        let mut evens = 0;
+        if y % 2 == 0 { evens += 1; }
+        if y % 8 != 0 { evens += 10; }
+        if (y & 6) == 0 { evens += 100; }
+        let mut z = x;
+        z = z div 2;
+        let mut w = x;
+        w = w % 4;
+        printf("%d: %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", x, a, b, c, d, e, f, g, h, k, l, m, n, evens, z, w);
+        sum += a + b + c + d + e + f;
+    }
+    let mut n = 27;
+    let mut steps = 0;
+    while n != 1 {
+        if n % 2 == 0 { n = n div 2; } else { n = 3 * n + 1; }
+        steps += 1;
+    }
+    printf("%d %d\n", sum, steps);
+}

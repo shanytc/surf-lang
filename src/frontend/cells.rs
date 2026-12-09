@@ -132,7 +132,7 @@ fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
 }
 
 /// Every value written in `stmts` (each whole: what's inside it isn't visited), given to `f`.
-fn exprs_mut(stmts: &mut [IRNode], f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn exprs_mut(stmts: &mut [IRNode], f: &mut dyn FnMut(&mut Expr)) {
     for s in stmts {
         match s {
             IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => f(value),

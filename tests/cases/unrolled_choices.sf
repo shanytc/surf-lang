@@ -1,0 +1,22 @@
+// Loops written out once for each round, one inside the other, each value they store chosen by
+// a comparison of their counters (`i == j ? 1.0 : 0.0`): with both counters numbers in every
+// round, each choice is a number, and only the way the code takes may give it (a register set
+// to a number on the way not taken mustn't be mistaken for it).
+fn identity(m: *float) {
+    for i in 0..8 {
+        for j in 0..8 {
+            m[i * 8 + j] = i == j ? 1.0 : 0.0;
+        }
+    }
+}
+
+fn main() {
+    let a: [float; 64];
+    for k in 0..64 { a[k] = 5.0; }
+    identity(&a[0]);
+    let s = 0.0;
+    for k in 0..64 { s += a[k] * (k + 1); }
+    printf("%f\n", s);
+    for k in 0..16 { printf("%.0f ", a[k]); }
+    printf("\n");
+}
