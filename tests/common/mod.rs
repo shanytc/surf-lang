@@ -264,10 +264,12 @@ pub fn compile_c(name: &str, src: &str) -> Result<PathBuf, String> {
     std::fs::write(dir.join("ref.c"), src).map_err(|e| format!("cannot write ref.c: {e}"))?;
 
     let cc = c_compiler();
-    // -fwrapv: signed overflow wraps around, like Surf's 32-bit x86 arithmetic
+    // -fwrapv: signed overflow wraps around, like Surf's 32-bit x86 arithmetic;
+    // -ffp-contract=off: `a * b + c` rounded twice, as Surf does (clang on an ARM Mac fuses it
+    // into one multiply-add by default, which rounds once)
     let out = Command::new(&cc)
         .current_dir(&dir)
-        .args(["-O0", "-fwrapv", "-w", "-o", REF_EXE, "ref.c", "-lm"])
+        .args(["-O0", "-fwrapv", "-ffp-contract=off", "-w", "-o", REF_EXE, "ref.c", "-lm"])
         .output()
         .unwrap_or_else(|e| {
             panic!("cannot start C compiler `{cc}` ({e}); put gcc or clang on PATH or set SURF_CC")
