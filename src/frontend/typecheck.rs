@@ -318,6 +318,8 @@ impl Checker<'_> {
                     _ => Some(error("a function kept in a value may carry variables with it")),
                 }
             }
+            // `abs(z)`: the struct's own method for it (see `operators::function_method`)
+            Check::Arg { value, func, .. } if matches!(self.types.of(value), Ty::Struct(s) if super::operators::function_method(self.defs, &s, func).is_some()) => None,
             Check::Arg { value, span, func, .. }
                 if !self.functions.contains_key(func) && self.types.of(value).is_record() && self.types.of(value).array().is_none() =>
             {
@@ -469,7 +471,8 @@ impl Checker<'_> {
             ),
             Check::InString { value, span } => {
                 let ty = self.types.of(value);
-                (ty.is_record() && self.types.newtype_base(&ty).is_none()).then(|| {
+                let shown = matches!(&ty, Ty::Struct(s) if super::operators::display(self.defs, s).is_some());
+                (ty.is_record() && self.types.newtype_base(&ty).is_none() && !shown).then(|| {
                     Diagnostic::error(format!("a `{}` can't be shown in a string yet", ty.name()))
                         .label(*span, if ty.array().is_some() { "an array" } else { "a struct" })
                         .help("`print` shows one whole; in a string, show its parts: `f\"{p.x}, {p.y}\"`")
@@ -844,6 +847,15 @@ impl Checker<'_> {
         if matches!(lt, Ty::Enum(_)) || matches!(rt, Ty::Enum(_)) {
             return self.enum_operator(op, (&lt, left, *left_span), (&rt, right, *right_span));
         }
+        // `@`, the matrix product: only a struct's (`__matmul__`), dealt with above
+        if *op == Token::AtSign {
+            let span = Span::new(left_span.start.min(right_span.start), left_span.end.max(right_span.end));
+            return Some(
+                Diagnostic::error(format!("`@` doesn't work on `{}`", if lt.is_record() { rt.name() } else { lt.name() }))
+                    .label(span, "`@` multiplies matrices")
+                    .help("to multiply numbers, write `*`; to give a struct `@`, write its method `__matmul__`"),
+            );
+        }
         if lt == Ty::Str || rt == Ty::Str {
             return self.string_operator(op, (&lt, *left_span), (&rt, *right_span));
         }
@@ -1176,6 +1188,15 @@ impl Checker<'_> {
             }
             _ => {}
         }
+        // a struct as itself; a number (or bool) as a struct that makes numbers its own (`1 as complex`)
+        if let Ty::Struct(s) = &to {
+            if found == to || found == Ty::Unknown {
+                return None;
+            }
+            if (found.is_number() || found == Ty::Bool) && super::operators::coerce(self.defs, s).is_some() {
+                return None;
+            }
+        }
         let number = |t: &Ty| t.is_integer() || *t == Ty::Char;
         let error = |message: String| Diagnostic::error(message).label(span, format!("this is `{}`", found.name()));
         // a new type and what it's made from turn into each other (numbers into any numbers)
@@ -1221,6 +1242,8 @@ impl Checker<'_> {
                         .help(format!("`int(s)` gives the whole number a string spells; that turns into a `{0}`: `int({1}) as {0}`", to.name(), self.text(span))),
                 ),
                 (Ty::Str, _) => Some(error(format!("can't turn a string into a `{}`", to.name()))),
+                // (a struct with `__str__`: see `operators::display`)
+                (Ty::Struct(s), Ty::Str) if super::operators::display(self.defs, s).is_some() => None,
                 (f, _) if f.is_record() && self.types.newtype_base(f).is_none() => Some(
                     error(format!("can't make a string of a `{}` yet", found.name())).help("make one of its fields, such as `f\"{p.x}, {p.y}\"`"),
                 ),
@@ -2174,6 +2197,7 @@ impl Checker<'_> {
             };
         }
         Some(match op {
+            Some(Token::Minus) if self.types.free_negation(&ty).is_some() => return None,
             Some(Token::Minus) if matches!(ty, Ty::Struct(_)) => Diagnostic::error("`-` doesn't work on structs")
                 .label(span, format!("this is `{}`", ty.name()))
                 .help("to give a struct `-` alone, write its method: Python's `__neg__`, C++'s `operator-()`, or Rust's `impl Neg`"),
@@ -2228,6 +2252,10 @@ impl Checker<'_> {
         if lbase.is_some() || rbase.is_some() {
             return self.newtype_operator(op, (lt, left, left_span, lbase), (rt, right, right_span, rbase));
         }
+        // a free function of the operator (`fn __add__<A, B>(a: Matrix<A>, b: Matrix<B>)`)
+        if self.types.operator_method(lt, rt, op).is_none() && self.types.free_operator(lt, rt, op).is_some() {
+            return None;
+        }
         // a struct's operator (see `operators`): the other side as its method takes it
         if let Some((method, function)) = self.types.operator_method(lt, rt, op) {
             let reflected = method.starts_with("__r") && !matches!(lt, Ty::Struct(_));
@@ -2237,6 +2265,17 @@ impl Checker<'_> {
             // (Rust's `fn eq(&self, other: &V)`: the value's address is passed)
             if let Ty::Ptr(pointee) = &expected.ty
                 && **pointee == self.types.of(other)
+            {
+                return None;
+            }
+            // a number, made the struct by its `__coerce__` (`z + 1`)
+            let wanted = match &expected.ty {
+                Ty::Ptr(t) => (**t).clone(),
+                t => t.clone(),
+            };
+            if let Ty::Struct(s) = &wanted
+                && self.types.of(other).is_number()
+                && super::operators::coerce(self.defs, s).is_some()
             {
                 return None;
             }

@@ -686,6 +686,8 @@ impl Parser {
         self.resolve_defs();
         if self.probing && !self.first_pass {
             self.probed = self.generic_calls(&nodes);
+            let copies = self.operator_copies(&nodes);
+            self.probed_copies.extend(copies);
             // an array that grows is a list: its copy of `List`
             let types = super::types::Types::infer_with(&nodes, HashMap::new(), &self.defs);
             for (_, index) in &self.method_sites {
@@ -1240,6 +1242,64 @@ impl Parser {
     /// The calls of generic functions without types in the program just read (`nodes`), each
     /// with the function it's in, where it's written, and the types its values say it's made
     /// with.
+    /// The copies the operators on structs in `nodes` need (see `Types::free_operator`): the
+    /// struct a number on one side is made (`Matrix<float>` for `m * 2.5`) and the generic
+    /// function of the operator for the two sides (`__mul__<int,float>`).
+    fn operator_copies(&self, nodes: &[IRNode]) -> Vec<String> {
+        let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
+        let types = super::types::Types::infer_with(nodes, HashMap::new(), &self.defs);
+        let mut copies = Vec::new();
+        super::operators::each_expr(nodes, &mut |e| {
+            // `-m`: the generic `__neg__`'s copy for it
+            if let Expr::Unary { op: Token::Minus, expr } = e {
+                let t = types.of(expr);
+                if matches!(&t, super::types::Ty::Struct(s) if s.contains('<') && !s.contains('_')) && generics.is_function("__neg__") {
+                    if let Some(found) = generics.types_for("__neg__", &[Some(t.name())]) {
+                        copies.push(format!("__neg__<{}>", found.join(",")));
+                    }
+                }
+                return;
+            }
+            let Expr::Binary { left, op, right } = e else { return };
+            let Some(python) = super::operators::python_name(op) else { return };
+            let (l, r) = (types.of(left), types.of(right));
+            let generic = |t: &super::types::Ty| matches!(t, super::types::Ty::Struct(s) if s.contains('<'));
+            if !(generic(&l) || generic(&r)) || types.operator_method(&l, &r, op).is_some() || !generics.is_function(python) {
+                return;
+            }
+            // (a number: the struct of the other side's kind made for it)
+            let made = |number: &super::types::Ty, other: &super::types::Ty| -> Option<String> {
+                let super::types::Ty::Struct(s) = other else { return None };
+                let number = match number {
+                    super::types::Ty::Struct(n) => n.clone(),
+                    t => t.name(),
+                };
+                Some(format!("{}<{number}>", &s[..s.find('<')?]))
+            };
+            let side = |t: &super::types::Ty, other: &super::types::Ty, copies: &mut Vec<String>| -> Option<String> {
+                if super::operators::scalar(t) && generic(other) {
+                    let name = made(t, other)?;
+                    copies.push(name.clone());
+                    return Some(name);
+                }
+                (*t != super::types::Ty::Unknown).then(|| t.name())
+            };
+            // (a side whose type isn't known yet: a later reading, once it is)
+            let unknown = |t: &super::types::Ty| {
+                let name = t.name();
+                *t == super::types::Ty::Unknown || name == "_" || name.contains("<_") || name.contains(",_") || name.contains("_>")
+            };
+            if unknown(&l) || unknown(&r) {
+                return;
+            }
+            let (ln, rn) = (side(&l, &r, &mut copies), side(&r, &l, &mut copies));
+            if let Some(found) = generics.types_for(python, &[ln, rn]) {
+                copies.push(format!("{python}<{}>", found.join(",")));
+            }
+        });
+        copies
+    }
+
     fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, String, Vec<String>)> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
         let types = super::types::Types::infer_with(nodes, HashMap::new(), &self.defs);
@@ -1248,7 +1308,8 @@ impl Parser {
             // (`sum(xs)`, `sorted(xs)`: a list's function, called Python's way: see `lists.sf`)
             let listed = format!("list_{}", call.name);
             let of_lists = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && (generics.is_function(&listed) || self.functions.contains_key(&listed));
-            if !generics.is_function(&call.name) && !of_lists {
+            let of_matrices = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&format!("matrix_{}", call.name));
+            if !generics.is_function(&call.name) && !of_lists && !of_matrices {
                 continue;
             }
             // (a value that's a call of the same function has its own values checked first:
@@ -1270,6 +1331,18 @@ impl Parser {
                     let ty = types.of(value);
                     args[*index] = (ty != super::types::Ty::Unknown).then(|| ty.name());
                 }
+            }
+            // (`det(m)`: a matrix's function, called numpy's way: see `matrix.sf`)
+            let of_matrix_name = format!("matrix_{}", call.name);
+            if !generics.is_function(&call.name)
+                && !self.functions.contains_key(&call.name)
+                && generics.is_function(&of_matrix_name)
+                && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Matrix<")))
+            {
+                if let Some(types) = generics.types_for(&of_matrix_name, &args) {
+                    found.push((call.from.clone(), call.span.start, of_matrix_name, types));
+                }
+                continue;
             }
             if of_lists {
                 // (only of a list)
@@ -1294,10 +1367,13 @@ impl Parser {
             // what lists do that isn't a method of every list, and what strings do with lists:
             // functions of `lists.sf` (`xs.map(f)` is `list_map(xs, f)`, `s.split(",")` is
             // `list_split(s, ",")`)
-            let of_list = types.list_element(&ty).is_some();
+            let of_matrix = matches!(&ty, super::types::Ty::Struct(s) if s.starts_with("Matrix<"));
+            let of_list = types.list_element(&ty).is_some() || of_matrix;
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
                 ("split" | "lines" | "chars", super::types::Ty::Str) => format!("list_{method}"),
+                // (a matrix's: `m.det()` is `matrix_det(m)`, see `matrix.sf`)
+                _ if of_matrix => format!("matrix_{method}"),
                 _ if of_list => format!("list_{method}"),
                 _ => String::new(),
             };
@@ -4582,7 +4658,8 @@ impl Parser {
     }
 
     fn parse_term(&mut self) -> PResult<Expr> {
-        self.binary_level(&[Token::Star, Token::Slash, Token::Percent, Token::IntDiv], Self::parse_cast)
+        // (`@`: Python's matrix product, a struct's `__matmul__`)
+        self.binary_level(&[Token::Star, Token::Slash, Token::Percent, Token::IntDiv, Token::AtSign], Self::parse_cast)
     }
 
     /// An operand followed by any number of `as T` (Rust): `x as u8`, `n as char`. As in Rust,
@@ -4591,7 +4668,8 @@ impl Parser {
         let start = self.cur_span.start;
         let mut expr = self.parse_factor()?;
         // `as const` is TypeScript's read-only declaration, handled by the declaration
-        while self.at_as() && (*self.peek() == Token::Star || matches!(self.peek().clone(), Token::Identifier(word) if self.value_type_here(&word))) {
+        // (`x as complex`: a number made a struct by its `__coerce__`, see `operators`)
+        while self.at_as() && (*self.peek() == Token::Star || matches!(self.peek().clone(), Token::Identifier(word) if self.value_type_here(&word) || self.struct_names.contains(&word))) {
             let span = Span::new(start, self.prev_end);
             self.advance(); // `as`
             self.after_as = true;

@@ -10,6 +10,16 @@ fn __sf_division_by_zero(message: *u8) {
     exit(1);
 }
 
+// `error: <message>` on stderr, then exit code 1: what Surf's libraries do when they're used in a
+// way that can't work (`Matrix` shapes that don't fit).
+fn __sf_fail(message: *u8) {
+    fflush(0);
+    write(2, "error: ", 7);
+    write(2, message, strlen(message));
+    write(2, "\n", 1);
+    exit(1);
+}
+
 // `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` on stderr, then exit
 // code 1: `main`'s first step, when the CPU hasn't the instruction sets the program was built for
 // (`level` as `Cpu::level` counts them: 1 AVX2, 2 AVX-512).

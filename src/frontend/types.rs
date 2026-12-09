@@ -539,6 +539,17 @@ pub struct Types {
     known: std::cell::RefCell<HashMap<usize, Ty>>,
 }
 
+/// An operator that calls a free function (see `Types::free_operator`): the function, the types
+/// it takes, and what makes a number on either side its struct.
+#[derive(Debug, Clone)]
+pub struct FreeOperator {
+    pub function: String,
+    pub left: Ty,
+    pub right: Ty,
+    pub coerce_left: Option<String>,
+    pub coerce_right: Option<String>,
+}
+
 impl Types {
     pub fn infer(nodes: &[IRNode]) -> Types {
         Types::build(nodes, HashMap::new(), &Defs::default(), false)
@@ -994,12 +1005,20 @@ impl Types {
                         let (_, function) = self.operator_method(&l, &r, op).unwrap();
                         self.returns(&function)
                     }
+                    // a free function of the operator (`__add__<int,float>`): what it gives
+                    _ if self.free_operator(&l, &r, op).is_some() => {
+                        let free = self.free_operator(&l, &r, op).unwrap();
+                        self.returns(&free.function)
+                    }
                     // a struct's operator it has no method for (an error): taken as giving that
                     // struct, so what follows is checked without more errors
                     _ if (matches!(l, Ty::Struct(_)) || matches!(r, Ty::Struct(_)))
                         && !matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual) =>
                     {
-                        if matches!(l, Ty::Struct(_)) { l } else { r }
+                        let s = if matches!(l, Ty::Struct(_)) { l } else { r };
+                        // (not a generic struct's copy: its operators may be functions whose copies
+                        // aren't written yet, see `free_operator`)
+                        if matches!(&s, Ty::Struct(n) if n.contains('<')) { Ty::Unknown } else { s }
                     }
                     _ => with(&[(&**left, l), (&**right, r)]),
                 }
@@ -1012,12 +1031,29 @@ impl Types {
                 {
                     return self.returns(&method.function);
                 }
+                if let Some(f) = self.free_negation(&t) {
+                    return self.returns(&f);
+                }
+                if matches!(&t, Ty::Struct(n) if n.contains('<')) {
+                    return Ty::Unknown; // (see the binary operators above)
+                }
                 if matches!(t, Ty::Struct(_)) {
                     return t; // (an error, as for a binary operator above)
                 }
                 if vector(&t) { t } else { with(&[(&**expr, t)]) }
             }
             Expr::Call { name, .. } if super::vectors::made(name).is_some() => Ty::from_declared(&super::vectors::made(name).unwrap()),
+            // `abs(z)`: what the struct's method for it gives (see `operators::function_method`)
+            Expr::Call { name, args }
+                if args.len() == 1 && matches!(self.of(&args[0]), Ty::Struct(s) if super::operators::function_method(&self.defs, &s, name).is_some()) =>
+            {
+                let Ty::Struct(s) = self.of(&args[0]) else { unreachable!() };
+                let m = super::operators::function_method(&self.defs, &s, name).unwrap_or_default();
+                match self.defs.methods.get(&(s, m)) {
+                    Some(method) => self.returns(&method.function.clone()),
+                    None => Ty::Unknown,
+                }
+            }
             // a number's function (`abs`, `max`, `sqrt`, ...) of a vector: lane by lane
             Expr::Call { name, args } if super::vectors::lanewise_function(name) && args.first().is_some_and(|a| vector(&self.of(a))) => self.of(&args[0]),
             Expr::Method { receiver, method, args } => {
@@ -1059,7 +1095,69 @@ impl Types {
         {
             return found(s, m);
         }
+        // a number on the left of a struct that makes numbers its own (`2 * z`: see `coerce`)
+        if let Ty::Struct(s) = r
+            && l.is_number()
+            && super::operators::coerce(&self.defs, s).is_some()
+        {
+            let m = super::operators::method(&self.defs, s, op, false).or_else(|| {
+                (*op == Token::BangEqual).then(|| super::operators::method(&self.defs, s, &Token::EqualEqual, false)).flatten()
+            })?;
+            return found(s, m);
+        }
         None
+    }
+
+    /// The free function operator `op` calls with sides of types `l` and `r`, when neither side's
+    /// struct has a method for it: one named for the operator's Python method, written outside
+    /// any struct (C++'s `operator+(a, b)`; a generic one's copy, `__add__<int,float>`), that
+    /// takes the two. A number on one side is first made the struct of the other made for that
+    /// number's type (`m * 2.5`, `m` a `Matrix<int>`: `Matrix<float>::__coerce__(2.5)`): then
+    /// that struct is its type here, and the function that makes it is given.
+    pub fn free_operator(&self, l: &Ty, r: &Ty, op: &Token) -> Option<FreeOperator> {
+        let python = super::operators::python_name(op)?;
+        let named = |f: &str| f == python || f.strip_prefix(python).is_some_and(|rest| rest.starts_with('<'));
+        // a number, made the struct made like `other` for its type (`Matrix<int>` -> `Matrix<float>`)
+        let coerced = |number: &Ty, other: &Ty| -> Option<(Ty, String)> {
+            let Ty::Struct(s) = other else { return None };
+            let base = &s[..s.find('<')?];
+            let number_name = match number {
+                Ty::Struct(n) if n == "complex" => n.clone(),
+                t if t.is_number() || *t == Ty::Bool => t.name(),
+                _ => return None,
+            };
+            let made = format!("{base}<{number_name}>");
+            let function = super::operators::coerce(&self.defs, &made)?;
+            Some((Ty::Struct(made), function))
+        };
+        let scalar = |t: &Ty| t.is_number() || *t == Ty::Bool || matches!(t, Ty::Struct(n) if n == "complex");
+        let generic = |t: &Ty| matches!(t, Ty::Struct(s) if s.contains('<'));
+        let (mut l2, mut r2, mut coerce_left, mut coerce_right) = (l.clone(), r.clone(), None, None);
+        if scalar(l) && generic(r) {
+            let (t, f) = coerced(l, r)?;
+            (l2, coerce_left) = (t, Some(f));
+        } else if scalar(r) && generic(l) {
+            let (t, f) = coerced(r, l)?;
+            (r2, coerce_right) = (t, Some(f));
+        }
+        if !matches!(l2, Ty::Struct(_)) && !matches!(r2, Ty::Struct(_)) {
+            return None;
+        }
+        let mut names: Vec<&String> = self.params.keys().filter(|f| named(f)).collect();
+        names.sort();
+        let function = names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 2 && p[0] == l2 && p[1] == r2))?.clone();
+        Some(FreeOperator { function, left: l2, right: r2, coerce_left, coerce_right })
+    }
+
+    /// The free function `-` alone calls on a struct of type `t` without a method for it: one
+    /// named `__neg__` (or a generic one's copy, `__neg__<int>`) that takes it.
+    pub fn free_negation(&self, t: &Ty) -> Option<String> {
+        if !matches!(t, Ty::Struct(_)) {
+            return None;
+        }
+        let mut names: Vec<&String> = self.params.keys().filter(|f| *f == "__neg__" || f.starts_with("__neg__<")).collect();
+        names.sort();
+        names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 1 && p[0] == *t)).cloned()
     }
 
     /// What `e` is (see `of`), vectors aside.
@@ -1120,7 +1218,7 @@ impl Types {
                 }
                 // a struct's operator without a method (an error): taken as giving the struct
                 if let Some(s) = [&l, &r].into_iter().find(|t| matches!(t, Ty::Struct(_))) {
-                    return s.clone();
+                    return if matches!(s, Ty::Struct(n) if n.contains('<')) { Ty::Unknown } else { s.clone() };
                 }
                 match op {
                     // strings joined (with each other, or a character), `s * 3`, and what `s[i]`

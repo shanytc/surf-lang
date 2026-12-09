@@ -1559,6 +1559,16 @@ having the method that each language calls for it:
 `a + b` then calls `a`'s method with `b`. A number on the left of a struct calls the struct's
 Python method for that side (`2 * z` is `z.__rmul__(2)`). `!=` without a method of its own is
 `==`'s opposite. As everywhere else in Surf, the left side is worked out first.
+
+More of Python's methods:
+- `a @ b`, Python's matrix product, calls `__matmul__`.
+- A static `__coerce__(x: float)` makes a number into the struct. Then a number on either
+  side of its operators works without the `__r...__` methods: `z + 1` and `2 - z` are
+  `z + S.__coerce__(1)` and `S.__coerce__(2) - z`.
+- `__str__` (or `__repr__`, `toString`, `to_string`, `ToString`) is how `print`, `str(x)` and
+  `f"{x}"` show it.
+- `abs(x)` calls `__abs__`, and `sqrt(x)`, `exp(x)`, `floor(x)`, ... call the method of that
+  name.
 ```c
 use std::ops::{Add, Mul, Neg};
 
@@ -1615,6 +1625,97 @@ fn main() {
 -1.0 -1.0
 849 false
 true false
+```
+
+### Complex numbers
+`complex` is Python's: `3 + 4j`, `2.5j`, `complex(1, -2)`, `complex(2)`. Its parts are `.real`
+and `.imag`. It works with:
+- `+ - * /`, with a number on either side;
+- `==`, `abs(z)`, `sqrt(z)` (the root with a real part that isn't negative) and
+  `z.conjugate()` (or `z.conj()`);
+- C99's `creal`, `cimag`, `cabs`, `carg` and `csqrt`.
+
+It prints as Python prints it, `(3+4j)` or `4j`. A product rounds its parts as `a*c - b*d` and
+`a*d + b*c`, and a quotient is worked out by Smith's method, as C does, so results are the same
+on every system. `complex` is written in Surf ([`complex.sf`](src/frontend/complex.sf)), using
+the methods above.
+```c
+fn main() {
+    let z = 3 + 4j;
+    let w = complex(1, -2);
+    print(z * w, " ", z / w, " ", 1j * 1j, " ", 2 * z + 1);
+    print(abs(z), " ", z.conjugate(), " ", z.real, " ", sqrt(-4 + 0j));
+    let roots = [1 + 0j, -0.5 + 0.8660254037844386j, -0.5 - 0.8660254037844386j];
+    print(f"a cube root of 1: {roots[1]}, cubed {roots[1] * roots[1] * roots[1]}");
+}
+```
+
+```bash
+(11-2j) (-1+2j) (-1+0j) (7+8j)
+5.0 (3-4j) 3.0 2j
+a cube root of 1: (-0.5+0.8660254037844386j), cubed (0.9999999999999998+1.1102230246251565e-16j)
+```
+
+### Matrices
+`Matrix<T>` is numpy's 2-D array, for any type of number: bools, whole numbers, floats and
+`complex`. It's written in Surf ([`matrix.sf`](src/frontend/matrix.sf)) and added to a program
+that uses it. As in numpy:
+- Operators work value by value (`a * b`), and `a @ b` is the matrix product.
+- A number can be on either side, and a row or a column is stretched to fit a matrix
+  (broadcasting).
+- A result has numpy's type for its two sides: `Matrix<int> + Matrix<float>` is a
+  `Matrix<float>`, `+ 1j` makes it complex, and `/`, `inv`, `det`, ... give floats from whole
+  numbers.
+- Comparisons give a `Matrix<bool>`: `(a > 0).all()`.
+- It prints as numpy prints an array.
+- A matrix assigned to another variable is the same matrix; `m.copy()` makes a new one.
+
+Making them:
+- `Matrix<int>::of(2, 2, [1, 2, 3, 4])` (the values row after row), `zeros(r, c)`,
+  `ones(r, c)`, `full(r, c, x)`, `eye(n)`.
+
+Using them:
+- `m.rows`, `m.cols`, `m.get(i, j)` (negative counts from the end), `m.set(i, j, x)`.
+- `m.T` (or `m.transpose()`), `m.row(i)`, `m.col(j)`, `m.reshape(r, c)`.
+- `sum`, `prod`, `mean`, `min`, `max`, `any`, `all`, `trace`, `norm`, `allclose(b)`.
+
+Linear algebra, as methods or as numpy's functions (`m.det()` or `det(m)`):
+- `det`, `inv`, `solve(a, b)`, `power(n)`, `rank`;
+- `qr()` (`.q`, `.r`), `cholesky()`, `eigh()` (`.values` from the smallest, `.vectors`),
+  `svd()` (`.u`, `.s` from the largest, `.vt`);
+- `eig()` and `eigvals()`, whose eigenvalues are always `complex`, since a real matrix's may be.
+
+`qr`, `cholesky`, `eigh` and `svd` take real numbers. Where numpy would raise an error (shapes
+that don't fit, a singular matrix), the program stops with numpy's message.
+```c
+fn main() {
+    let a = Matrix<int>::of(2, 2, [1, 2, 3, 4]);
+    let b = Matrix<float>::of(2, 2, [0.5, -1.5, 2.25, 4.0]);
+    print(a + b);
+    print(a @ a, " ", a / 2);
+    print(a > 2, " ", (a > 0).all());
+    print(Matrix<int>::of(1, 3, [10, 20, 30]) + Matrix<int>::of(2, 1, [1, 2]));
+    print(a.det(), " ", a.inv());
+    let s = a.svd();
+    print(s.s, " ", (s.u @ (Matrix<int>::eye(2) * s.s) @ s.vt).allclose(a));
+    print(Matrix<int>::of(2, 2, [0, -1, 1, 0]).eigvals());
+}
+```
+
+```bash
+[[1.5  0.5 ]
+ [5.25 8.  ]]
+[[ 7 10]
+ [15 22]] [[0.5 1. ]
+ [1.5 2. ]]
+[[False False]
+ [ True  True]] true
+[[11 21 31]
+ [12 22 32]]
+-2.0 [[-2.   1. ]
+ [ 1.5 -0.5]]
+[[5.4649857  0.36596619]] true
+[[0.+1.j 0.-1.j]]
 ```
 
 ### Type aliases and new types

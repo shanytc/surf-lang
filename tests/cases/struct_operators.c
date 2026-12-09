@@ -55,7 +55,7 @@ int main(void) {
 
     int a = 12, bb = 10;
     printf("%d %d %d %d %d\n", a & bb, a | bb, a ^ bb, a << 2, a >> 1);
-    printf("%d %d %d %d %d\n", a % 5, a / 5, a * 3, a * 3 + 1, a + 7);
+    printf("%d %d %d %d %d %d\n", a % 5, a / 5, a * 3, a * 3 + 1, a + 7, (a * 100 + bb) * 100 + 3);
     printf("%s %s %s %s %s %s\n", b(a == bb), b(a != bb + 1000), b(a < bb), b(a <= bb), b(a > bb), b(a >= bb));
 
     counter = 0;

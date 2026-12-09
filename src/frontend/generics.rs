@@ -534,6 +534,11 @@ impl Generics {
 
     /// Whether a generic function is called somewhere in `tokens` without its types.
     pub fn open_calls(&self, tokens: &[Tok]) -> bool {
+        // (a generic function of an operator, `fn __add__<A, B>(...)`: which copies the program's
+        // operators need only a reading says)
+        if self.templates.iter().any(|(name, t)| t.function && name.starts_with("__") && name.ends_with("__")) {
+            return true;
+        }
         // (after a `.` too: `xs.sort()` is `sort(xs)`)
         tokens.windows(3).any(|w| word(Some(&w[1])).is_some_and(|name| self.is_function(name)) && w[2].0 == Token::LParen && !matches!(word(Some(&w[0])), Some("fn")))
     }
@@ -693,7 +698,9 @@ impl Generics {
                 .map_or((0, self.base), |(_, first, last)| (*first, *last));
             // (the name as written: the function's, or a method's that stands for one, as
             // `map` does for `list_map`)
-            let written = |w: &str| w == target || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"));
+            let written = |w: &str| {
+                w == target || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py")) || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
+            };
             let Some(at) = (first..last.min(tokens.len())).find(|&k| tokens[k].1.start == *start && word(tokens.get(k)).is_some_and(written)) else { continue };
             // (a function that isn't generic: the name alone)
             let whole = if self.is_function(target) { format!("{target}<{}>", types.join(",")) } else { target.clone() };
@@ -966,7 +973,7 @@ fn uses(tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Vec<
                 (None, Some(default)) => default.iter().map(|t| (t.clone(), span)).collect(),
                 (None, None) => Vec::new(),
             };
-            let part = uses(part, templates, made, errors);
+            let part = uses(numpy_types(part), templates, made, errors);
             types.push(part.iter().map(|(t, _)| text(t)).collect::<Vec<_>>().join(" ").replace(" ", ""));
         }
         let whole = format!("{name}<{}>", types.join(","));
@@ -1005,7 +1012,145 @@ fn types_of(name: &str) -> (&str, Vec<String>) {
 fn instance(name: &str, templates: &HashMap<String, Template>) -> Vec<Tok> {
     let (base, types) = types_of(name);
     let Some(template) = templates.get(base) else { return Vec::new() };
-    written(template, base, name, &types)
+    numpy_types(written(template, base, name, &types))
+}
+
+/// A number type's place among numpy's kinds (`bool` < whole numbers < floats < `complex`) and
+/// its size in bytes; `None` if it isn't one.
+fn number_kind(ty: &str) -> Option<(u8, u8, bool)> {
+    // (kind, bytes, signed)
+    Some(match ty {
+        "bool" => (0, 1, false),
+        "i8" => (1, 1, true),
+        "u8" => (1, 1, false),
+        "i16" => (1, 2, true),
+        "u16" => (1, 2, false),
+        "int" | "i32" => (1, 4, true),
+        "u32" => (1, 4, false),
+        "i64" => (1, 8, true),
+        "u64" => (1, 8, false),
+        "f32" => (2, 4, true),
+        "float" | "f64" => (2, 8, true),
+        "complex" => (3, 16, true),
+        _ => return None,
+    })
+}
+
+/// The type numpy gives an operator on numbers of types `a` and `b` (`promote<int, float>` is
+/// `float`); `None` if either isn't a number type.
+pub fn promote(a: &str, b: &str) -> Option<String> {
+    let ((ka, sa, ua), (kb, sb, ub)) = (number_kind(a)?, number_kind(b)?);
+    let int = |bytes: u8, signed: bool| -> &'static str {
+        match (bytes, signed) {
+            (1, true) => "i8",
+            (1, false) => "u8",
+            (2, true) => "i16",
+            (2, false) => "u16",
+            (4, true) => "int",
+            (4, false) => "u32",
+            (8, true) => "i64",
+            _ => "u64",
+        }
+    };
+    let canonical = |t: &str| match t {
+        "i32" => "int".to_string(),
+        "f64" => "float".to_string(),
+        t => t.to_string(),
+    };
+    if canonical(a) == canonical(b) {
+        return Some(canonical(a));
+    }
+    Some(match (ka.max(kb), ka.min(kb)) {
+        (3, _) => "complex".to_string(),
+        // a float and a whole number: a float big enough for the number (`f32` holds `i16`s)
+        (2, 1) => {
+            let (float, other) = if ka == 2 { (sa, sb) } else { (sb, sa) };
+            if float == 4 && other <= 2 { "f32".to_string() } else { "float".to_string() }
+        }
+        (2, _) if ka == kb => "float".to_string(),
+        (2, _) => canonical(if ka == 2 { a } else { b }),
+        (1, 1) if ua == ub => int(sa.max(sb), ua).to_string(),
+        // a signed and an unsigned whole number: a signed type that holds both, if there's one
+        (1, 1) => {
+            let (signed, unsigned) = if ua { (sa, sb) } else { (sb, sa) };
+            if unsigned < signed {
+                int(signed, true).to_string()
+            } else if unsigned < 8 {
+                int(unsigned * 2, true).to_string()
+            } else {
+                "float".to_string()
+            }
+        }
+        // a bool and something else: that
+        _ => canonical(if ka == 0 { b } else { a }),
+    })
+}
+
+/// The type numpy gives work that needs fractions (an inverse, a square root) on numbers of type
+/// `t`: `float` for a bool or a whole number, else `t` (`inexact<f32>` is `f32`).
+pub fn inexact(t: &str) -> Option<String> {
+    let (kind, ..) = number_kind(t)?;
+    Some(match kind {
+        0 | 1 => "float".to_string(),
+        _ if t == "f64" => "float".to_string(),
+        _ => t.to_string(),
+    })
+}
+
+/// `tokens` with numpy's type rules worked out where their types are known: `promote<int, float>`
+/// is `float`, `inexact<int>` is `float` (see `promote` and `inexact`).
+fn numpy_types(tokens: Vec<Tok>) -> Vec<Tok> {
+    // (`inexact<promote<int, int>>`: the inner one first, then the outer)
+    let mut tokens = tokens;
+    loop {
+        let before = tokens.len();
+        tokens = numpy_types_once(tokens);
+        if tokens.len() == before {
+            return tokens;
+        }
+    }
+}
+
+fn numpy_types_once(tokens: Vec<Tok>) -> Vec<Tok> {
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let is = |k: usize, t: &Token| tokens.get(k).is_some_and(|(x, _)| x == t);
+        let name = |k: usize| word(tokens.get(k));
+        let span = tokens[i].1;
+        // (the `>` that closes the list, or a `>>` that closes it and the one around it: that
+        // one's `>` is left)
+        let closes = |k: usize| is(k, &Token::Greater) || is(k, &Token::Shr);
+        let rest = |k: usize, out: &mut Vec<Tok>| {
+            if is(k, &Token::Shr) {
+                out.push((Token::Greater, tokens[k].1));
+            }
+        };
+        match name(i) {
+            Some("promote") if is(i + 1, &Token::Less) && is(i + 3, &Token::Comma) && closes(i + 5) => {
+                if let (Some(a), Some(b)) = (name(i + 2), name(i + 4))
+                    && let Some(t) = promote(a, b)
+                {
+                    out.push((Token::Identifier(t), span));
+                    rest(i + 5, &mut out);
+                    i += 6;
+                    continue;
+                }
+            }
+            Some("inexact") if is(i + 1, &Token::Less) && closes(i + 3) => {
+                if let Some(t) = name(i + 2).and_then(inexact) {
+                    out.push((Token::Identifier(t), span));
+                    rest(i + 3, &mut out);
+                    i += 4;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    out
 }
 
 /// `template` (the generic named `base`) written out as `name`, with `types` for its parameters.

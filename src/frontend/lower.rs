@@ -3048,9 +3048,15 @@ impl Lowering<'_> {
 
     fn format_lowered(&mut self, built: Expr, value: Expr, ty: &Ty, hole: &Hole) -> Expr {
         let width = int(hole.width.unwrap_or(0) as i64);
-        let decimals = hole.precision.is_some() || hole.conversion == Some('f');
+        let exponent = matches!(hole.conversion, Some('e' | 'E'));
+        let decimals = hole.precision.is_some() || hole.conversion == Some('f') || exponent;
         let float = |built: Expr, value: Expr, single: bool| {
-            let conversion = if decimals { i64::from(b'f') } else { 0 };
+            // (`{:.3e}`: C's `%e`, as Python's is)
+            let conversion = match hole.conversion {
+                Some(c @ ('e' | 'E')) => i64::from(c as u8),
+                _ if decimals => i64::from(b'f'),
+                _ => 0,
+            };
             let precision = hole.precision.map_or(-1, |p| p as i64);
             call("__sf_fmt_float", vec![built, value, int(i64::from(single)), int(conversion), int(precision), int(0), width.clone()])
         };
@@ -4795,8 +4801,8 @@ fn hole_text(hole: &Hole) -> String {
     if let Some(p) = hole.precision {
         spec.push_str(&format!(".{p}"));
     }
-    if hole.conversion == Some('f') {
-        spec.push('f');
+    if let Some(c @ ('f' | 'e' | 'E')) = hole.conversion {
+        spec.push(c);
     }
     if spec.is_empty() { "{}".to_string() } else { format!("{{:{spec}}}") }
 }

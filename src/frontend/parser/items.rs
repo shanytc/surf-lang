@@ -1736,6 +1736,12 @@ impl Parser {
         // Python's `super().__init__(...)`
         let name = if name == "__init__" && self.cur_token == Token::LParen { CONSTRUCTOR.to_string() } else { name };
         self.checks.push(Check::Member { base: base.clone(), name: name.clone(), span, from });
+        // numpy's `m.T`: a matrix turned around (`m.transpose()`), in a program with matrices
+        if self.cur_token != Token::LParen && name == "T" && self.struct_names.iter().any(|s| s.starts_with("Matrix<")) {
+            self.checks.push(Check::Method { receiver: base.clone(), method: "transpose".to_string(), args: Vec::new(), span, call: span, receiver_span: base_span });
+            self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
+            return Ok(Expr::Method { receiver: Box::new(base), method: "transpose".to_string(), args: Vec::new() });
+        }
         if self.cur_token != Token::LParen {
             self.checks.push(Check::Field { base: base.clone(), field: name.clone(), span, base_span });
             return Ok(Expr::Field { base: Box::new(base), field: name });

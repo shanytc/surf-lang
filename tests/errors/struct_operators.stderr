@@ -41,4 +41,12 @@ error: `-` doesn't work on structs
    |
    = help: to give a struct `-` alone, write its method: Python's `__neg__`, C++'s `operator-()`, or Rust's `impl Neg`
 
-error: could not compile `struct_operators.sf` due to 5 previous errors
+error: `@` doesn't work on `int`
+  --> struct_operators.sf:23:13
+   |
+23 |     let u = 2 @ 3;
+   |             ^^^^^ `@` multiplies matrices
+   |
+   = help: to multiply numbers, write `*`; to give a struct `@`, write its method `__matmul__`
+
+error: could not compile `struct_operators.sf` due to 6 previous errors

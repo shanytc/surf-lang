@@ -20,5 +20,6 @@ fn main() {
     let r = 2 + p;
     let s = p * p;
     let t = -p;
-    print(b.x, q.v, r.v, s.v, t.v);
+    let u = 2 @ 3;
+    print(b.x, q.v, r.v, s.v, t.v, u);
 }

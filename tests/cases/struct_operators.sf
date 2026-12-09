@@ -73,6 +73,8 @@ class Bits:
         return Bits(self.v * k + 1)
     def __radd__(self, k: int) -> Bits:
         return Bits(self.v + k)
+    def __matmul__(self, o: Bits) -> Bits:
+        return Bits(self.v * 100 + o.v)
     def __eq__(self, o: Bits) -> bool:
         return self.v == o.v
     def __ne__(self, o: Bits) -> bool:
@@ -133,7 +135,7 @@ fn main() {
     let a = Bits(12);
     let b = Bits(10);
     print((a & b).v, " ", (a | b).v, " ", (a ^ b).v, " ", (a << 2).v, " ", (a >> 1).v);
-    print((a % 5).v, " ", (a div 5).v, " ", (a * 3).v, " ", (3 * a).v, " ", (7 + a).v);
+    print((a % 5).v, " ", (a div 5).v, " ", (a * 3).v, " ", (3 * a).v, " ", (7 + a).v, " ", (a @ b @ Bits(3)).v);
     print(a == b, " ", a != b, " ", a < b, " ", a <= b, " ", a > b, " ", a >= b);
 
     // the left side first, whichever side has the method

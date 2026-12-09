@@ -251,6 +251,28 @@ fn division_by_zero_stops_the_program_with_its_location() {
     }
 }
 
+/// Matrices used where numpy raises an error stop the program with numpy's message, exit code 1,
+/// after what was printed before, on every target and level.
+#[test]
+fn matrix_errors_stop_the_program() {
+    let cases = [
+        ("shapes", "fn main() {\n    let a = Matrix<int>::zeros(2, 2);\n    let b = Matrix<int>::zeros(3, 3);\n    print(\"before\");\n    print(a + b);\n}\n", "error: operands could not be broadcast together with shapes (2,2) (3,3)\n"),
+        ("matmul", "fn main() {\n    let a = Matrix<int>::zeros(2, 3);\n    print(\"before\");\n    print(a @ a);\n}\n", "error: matmul: the shapes (2,3) and (2,3) don't fit (3 is not 2)\n"),
+        ("singular", "fn main() {\n    let a = Matrix<int>::of(2, 2, [1, 2, 2, 4]);\n    print(\"before\");\n    print(a.inv());\n}\n", "error: Singular matrix\n"),
+        ("index", "fn main() {\n    let a = Matrix<int>::eye(2);\n    print(\"before\");\n    print(a.get(2, 0));\n}\n", "error: index (2, 0) is out of bounds for a matrix of shape (2,2)\n"),
+        ("cholesky", "fn main() {\n    let a = Matrix<int>::of(2, 2, [1, 2, 2, 1]);\n    print(\"before\");\n    print(a.cholesky());\n}\n", "error: Matrix is not positive definite\n"),
+    ];
+    for (name, source, message) in cases {
+        let dir = workspace(&format!("matrix-{name}"), source);
+        for config in common::every_level() {
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "--run"], &dir);
+            let label = format!("{name} on {}", config.label());
+            assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
+            assert!(r.stderr.ends_with(message), "{label}: {}", r.stderr);
+        }
+    }
+}
+
 #[test]
 fn nothing_used_stops_the_program_with_its_location() {
     // (what stops it, and where the message says it is)

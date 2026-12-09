@@ -1,0 +1,71 @@
+// Matrices as numpy's: element-wise operators with numpy's result types (an int matrix and a
+// float one give a float one; `/` gives floats), numbers on either side, rows and columns
+// stretched to fit (broadcasting), `@`, comparisons giving bools, printing as numpy prints, and
+// linear algebra checked by putting each result back together.
+
+fn checked(name: string, ok: bool) {
+    print(f"{name}: {ok}");
+}
+
+fn main() {
+    let a = Matrix<int>::of(2, 2, [1, 2, 3, 4]);
+    let b = Matrix<float>::of(2, 2, [0.5, -1.5, 2.25, 4.0]);
+    print(a);
+    print(a + b);
+    print(a * 2, " ", 2 * a - 1);
+    print(a / 2);
+    print(a @ a);
+    print(-a + a.T);
+    print(a > 2, " ", (a > 0).all(), " ", (a > 3).any(), " ", (a == a.T).any());
+    print(Matrix<int>::eye(3) * 7);
+
+    // a row and a column stretched to fit
+    let row = Matrix<int>::of(1, 3, [10, 20, 30]);
+    let col = Matrix<int>::of(2, 1, [1, 2]);
+    print(row + col);
+    print(Matrix<int>::ones(2, 3) * row);
+
+    // bools and complex numbers
+    let flags = Matrix<bool>::of(2, 2, [true, false, false, true]);
+    print(flags + a);
+    let z = Matrix<complex>::of(2, 2, [1 + 1j, 2j, 3 + 0j, -1j]);
+    print(z @ z);
+    print(a * 1j);
+
+    // shapes, values, reductions
+    let m = Matrix<int>::of(2, 3, [1, 2, 3, 4, 5, 6]);
+    print(m.rows, "x", m.cols, " ", m.get(1, 2), " ", m.get(-1, -1), " ", m.sum(), " ", m.max(), " ", m.min(), " ", m.prod(), " ", m.mean());
+    print(m.reshape(3, 2));
+    print(m.row(1), " ", m.col(0).T, " ", m.trace());
+    m.set(0, 0, 100);
+    print(m.get(0, 0), " ", m @ m.T);
+
+    // solving
+    let s = Matrix<int>::of(3, 3, [2, 1, 1, 1, 3, 2, 1, 0, 0]);
+    let rhs = Matrix<int>::of(3, 1, [4, 5, 6]);
+    print("{:.6f}".format(s.det()), " ", s.rank(), " ", Matrix<int>::of(2, 2, [1, 2, 2, 4]).rank());
+    let x = solve(s, rhs);
+    checked("solve", (s @ x).allclose(rhs));
+    checked("inverse", (s @ s.inv()).allclose(Matrix<int>::eye(3)));
+    checked("power", s.power(3).allclose(s @ s @ s) && s.power(-1).allclose(s.inv()) && s.power(0).allclose(Matrix<int>::eye(3)));
+    print("{:.6f}".format(z.det().real), " ", "{:.6f}".format(z.det().imag), " ", "{:.6f}".format(a.norm()));
+
+    // decompositions
+    let spd = Matrix<int>::of(3, 3, [4, 1, 2, 1, 3, 0, 2, 0, 5]);
+    let qr = spd.qr();
+    checked("qr", (qr.q @ qr.r).allclose(spd) && (qr.q.T @ qr.q).allclose(Matrix<int>::eye(3)));
+    let l = spd.cholesky();
+    checked("cholesky", (l @ l.T).allclose(spd) && l.get(0, 1) == 0.0);
+    let e = spd.eigh();
+    checked("eigh", (spd @ e.vectors).allclose(e.vectors * e.values));
+    print("{:.6f} {:.6f} {:.6f}".format(e.values.get(0, 0), e.values.get(0, 1), e.values.get(0, 2)));
+    let wide = Matrix<int>::of(2, 3, [3, 2, 2, 2, 3, -2]);
+    let d = wide.svd();
+    checked("svd", (d.u @ (Matrix<int>::eye(2) * d.s) @ d.vt).allclose(wide));
+    print("{:.6f} {:.6f}".format(d.s.get(0, 0), d.s.get(0, 1)));
+    let rot = Matrix<int>::of(2, 2, [0, -1, 1, 0]);
+    print(rot.eigvals());
+    let g = Matrix<int>::of(3, 3, [2, 0, 0, 0, 3, 4, 0, 4, 9]);
+    let ge = g.eig();
+    checked("eig", (g @ ge.vectors).allclose(ge.vectors * ge.values));
+}

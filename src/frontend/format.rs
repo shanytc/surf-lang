@@ -96,9 +96,10 @@ fn brace_hole(chars: &[char], at: usize) -> Option<(Hole, usize)> {
         hole.conversion = Some('?');
     } else if !inside.is_empty() {
         let spec = inside.strip_prefix(':')?;
-        let (spec, f) = match spec.strip_suffix('f') {
-            Some(rest) => (rest, true),
-            None => (spec, false),
+        // (`{:.2f}`; Python's `{:.3e}`, `{:E}`: as C's `%e`)
+        let (spec, f) = match spec.chars().last() {
+            Some(c @ ('f' | 'e' | 'E')) => (&spec[..spec.len() - 1], Some(c)),
+            _ => (spec, None),
         };
         let (width, precision) = match spec.split_once('.') {
             Some((w, p)) => (w, Some(p)),
@@ -108,9 +109,7 @@ fn brace_hole(chars: &[char], at: usize) -> Option<(Hole, usize)> {
         if let Some(p) = precision {
             hole.precision = Some(number(p)??);
         }
-        if f {
-            hole.conversion = Some('f');
-        }
+        hole.conversion = f;
     }
     Some((hole, close + 1))
 }

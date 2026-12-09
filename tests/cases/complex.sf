@@ -1,0 +1,50 @@
+// Complex numbers, Python's way: `3 + 4j`, `complex(1, -2)`, `complex(2)`; operators with
+// numbers on either side; `abs`, `sqrt`, `.real`, `.imag`, `.conjugate()`; printed as Python
+// prints them (`(3+4j)`, `4j`), and in f-strings.
+
+struct Signal {
+    name: string,
+    gain: complex,
+}
+
+fn rotate(z: complex, turns: int) -> complex {
+    let r = z;
+    for k in 0..turns {
+        r = r * 1j;
+    }
+    return r;
+}
+
+// the value of a polynomial (its coefficients from the highest power) at `x`, by Horner's rule
+fn horner(cs: *complex, n: int, x: complex) -> complex {
+    let acc = cs[0];
+    for k in 1..n {
+        acc = acc * x + cs[k];
+    }
+    return acc;
+}
+
+fn main() {
+    let z = 3 + 4j;
+    let w = complex(1, -2);
+    print(z, " ", w, " ", complex(2), " ", complex(), " ", 2.5j, " ", -z, " ", complex(-0.0, 1));
+    print(z + w, " ", z - w, " ", z * w, " ", z / w, " ", 1j * 1j);
+    // a number on either side
+    print(z + 1, " ", 1 + z, " ", 2 * z, " ", z * 0.5, " ", 10 / z, " ", z / 2, " ", 1 - z);
+    print(abs(z), " ", abs(5 - 12j), " ", z.conjugate(), " ", z.conj(), " ", z.real, " ", z.imag);
+    print(sqrt(-4 + 0j), " ", sqrt(z), " ", sqrt(-3 - 4j), " ", csqrt(8 + 6j), " ", cabs(z), " ", creal(w), " ", cimag(w));
+    print(z == 3 + 4j, " ", z != w, " ", complex(3) == 3, " ", 3 == complex(3), " ", z == w);
+    print(rotate(z, 1), " ", rotate(z, 2), " ", rotate(z, 4));
+
+    // in arrays, structs and strings
+    let cs = [1 + 0j, -2 + 1j, 3j];
+    print(horner(&cs[0], 3, 2 - 1j), " ", horner(&cs[0], 3, 1j));
+    let s = Signal { name: "probe", gain: 0.5 - 0.5j };
+    s.gain = s.gain * s.gain;
+    print(f"{s.name}: {s.gain} ({abs(s.gain) * 100.0:.2f}%)", " ", str(z) + "!", " ", "{} and {}".format(z, w));
+    let total: complex = 0j;
+    for k in 1..5 {
+        total += complex(k, -k) / k;
+    }
+    print(total, " ", "{:.3f}".format(carg(1j) * 2.0));
+}

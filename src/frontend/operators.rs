@@ -15,7 +15,8 @@ use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::HashMap;
 
 /// Each operator: its token, Python's method, Rust's trait and method.
-const OPERATORS: [(Token, &str, &str, &str); 17] = [
+const OPERATORS: [(Token, &str, &str, &str); 18] = [
+    (Token::AtSign, "__matmul__", "", ""),
     (Token::Plus, "__add__", "Add", "add"),
     (Token::Minus, "__sub__", "Sub", "sub"),
     (Token::Star, "__mul__", "Mul", "mul"),
@@ -91,9 +92,90 @@ pub fn reflected(defs: &Defs, strukt: &str, op: &Token) -> Option<String> {
     defs.methods.contains_key(&(strukt.to_string(), name.clone())).then_some(name)
 }
 
+/// The function of struct `strukt`'s `__coerce__`, if it has one: what makes a number one of it
+/// (`complex::__coerce__(2.0)`), so that a number can be the other side of its operators.
+pub fn coerce(defs: &Defs, strukt: &str) -> Option<String> {
+    defs.methods.get(&(strukt.to_string(), "__coerce__".to_string())).map(|m| m.function.clone())
+}
+
+/// The method that makes struct `strukt` a string, if it has one: Python's `__str__` (or
+/// `__repr__`), Java's and TypeScript's `toString`, Rust's `to_string`, C#'s `ToString`.
+/// `print`, `str(x)` and `f"{x}"` show the struct by it.
+pub fn display(defs: &Defs, strukt: &str) -> Option<String> {
+    ["__str__", "__repr__", "toString", "to_string", "ToString"]
+        .into_iter()
+        .find(|m| defs.methods.get(&(strukt.to_string(), m.to_string())).is_some_and(|method| method.receiver))
+        .map(str::to_string)
+}
+
+/// The number functions a struct can have a method for: `abs(z)` calls its `__abs__` (or `abs`),
+/// `sqrt(z)` its `sqrt` (or `__sqrt__`), ...
+const FUNCTIONS: &[&str] = &["abs", "sqrt", "exp", "log", "sin", "cos", "tan", "floor", "ceil", "round", "trunc", "conj", "real", "imag"];
+
+/// The method of struct `strukt` that number function `function` called with it calls, if any.
+pub fn function_method(defs: &Defs, strukt: &str, function: &str) -> Option<String> {
+    if !FUNCTIONS.contains(&function) {
+        return None;
+    }
+    [format!("__{function}__"), function.to_string()].into_iter().find(|m| defs.methods.get(&(strukt.to_string(), m.clone())).is_some_and(|method| method.receiver))
+}
+
+/// Calls `f` with every expression in `nodes`, the parts of each after it.
+pub fn each_expr(nodes: &[IRNode], f: &mut impl FnMut(&Expr)) {
+    fn expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
+        f(e);
+        for c in super::optimize::children(e) {
+            expr(c, f);
+        }
+    }
+    for node in nodes {
+        match node {
+            IRNode::Function { body, .. } => each_expr(body, f),
+            IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value, f),
+            IRNode::Print { args, .. } => {
+                for a in args {
+                    if let PrintArg::Expr(e) = a {
+                        expr(e, f);
+                    }
+                }
+            }
+            IRNode::Loop { cond, body, step } => {
+                if let Some(c) = cond {
+                    expr(c, f);
+                }
+                each_expr(body, f);
+                each_expr(step, f);
+            }
+            IRNode::If { cond, then_branch, else_branch } => {
+                expr(cond, f);
+                each_expr(then_branch, f);
+                if let Some(b) = else_branch {
+                    each_expr(b, f);
+                }
+            }
+            IRNode::Call { args, .. } => {
+                for a in args {
+                    expr(a, f);
+                }
+            }
+            IRNode::Store { dst, value } => {
+                expr(dst, f);
+                expr(value, f);
+            }
+            IRNode::Return(None) | IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) => {}
+        }
+    }
+}
+
+/// Whether type `t` can be one side of a struct's operator as a number (see
+/// `Types::free_operator`): a number, a bool, or a `complex`.
+pub fn scalar(t: &Ty) -> bool {
+    t.is_number() || *t == Ty::Bool || matches!(t, Ty::Struct(n) if n == "complex")
+}
+
 /// Whether any struct of `defs` has an operator.
 pub fn used(defs: &Defs) -> bool {
-    defs.methods.keys().any(|(_, m)| m.starts_with("__") && m.ends_with("__") && m.len() > 4)
+    defs.methods.keys().any(|(_, m)| (m.starts_with("__") && m.ends_with("__") && m.len() > 4) || matches!(m.as_str(), "toString" | "to_string" | "ToString") || FUNCTIONS.contains(&m.as_str()))
         || defs.impls.iter().any(|(_, t, _)| rust_trait(t))
 }
 
@@ -168,7 +250,8 @@ impl Expand<'_> {
                 args: args
                     .iter()
                     .map(|a| match a {
-                        PrintArg::Expr(e) => PrintArg::Expr(self.expr(e)),
+                        PrintArg::Expr(e) => PrintArg::Expr(self.shown(e)),
+                        PrintArg::Variable(v) if self.display_of(&Expr::Variable(v.clone())).is_some() => PrintArg::Expr(self.shown(&Expr::Variable(v.clone()))),
                         other => other.clone(),
                     })
                     .collect(),
@@ -188,19 +271,110 @@ impl Expand<'_> {
         }
     }
 
+    /// The method that makes `e` a string, if it's a struct that has one (see `display`).
+    fn display_of(&self, e: &Expr) -> Option<String> {
+        match self.types.of(e) {
+            Ty::Struct(s) => display(self.defs, &s),
+            _ => None,
+        }
+    }
+
+    /// `e` as it's shown in a string: by its struct's method for that (`__str__`), if it has one.
+    fn shown(&mut self, e: &Expr) -> Expr {
+        let display = self.display_of(e);
+        let value = self.expr(e);
+        match display {
+            Some(m) => Expr::Method { receiver: Box::new(value), method: m, args: Vec::new() },
+            None => value,
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Expr {
         let method = |receiver: Expr, method: String, args: Vec<Expr>| Expr::Method { receiver: Box::new(receiver), method, args };
         match e {
+            // `str(z)`, `f"{z}"`: by the struct's `__str__`
+            Expr::Cast { ty, expr } if Ty::from_declared(ty) == Ty::Str && self.display_of(expr).is_some() => return self.shown(expr),
+            // `x as complex`: a struct as itself, a number made one by its `__coerce__`
+            Expr::Cast { ty, expr } if matches!(Ty::from_declared(ty), Ty::Struct(_)) => {
+                let to = Ty::from_declared(ty);
+                let from = self.types.of(expr);
+                let value = self.expr(expr);
+                if from == to {
+                    return value;
+                }
+                if let Ty::Struct(s) = &to
+                    && let Some(make) = coerce(self.defs, s)
+                {
+                    let wanted = self.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
+                    return Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] };
+                }
+                return value;
+            }
+            Expr::Call { name, args } if name == super::strings::FORMAT && args.len() > 1 => {
+                let mut out = vec![self.expr(&args[0])];
+                out.extend(args[1..].iter().map(|a| self.shown(a)));
+                return Expr::Call { name: name.clone(), args: out };
+            }
+            // `abs(z)`, `sqrt(z)`: the struct's method for it
+            Expr::Call { name, args } if args.len() == 1 => {
+                if let Ty::Struct(s) = self.types.of(&args[0])
+                    && let Some(m) = function_method(self.defs, &s, name)
+                {
+                    let value = self.expr(&args[0]);
+                    return method(value, m, Vec::new());
+                }
+            }
             Expr::Binary { left, op, right } if !matches!(op, Token::AndAnd | Token::OrOr) => {
                 let (lt, rt) = (self.types.of(left), self.types.of(right));
+                // a free function of the operator (see `Types::free_operator`), a number on one
+                // side made the struct first; the values are worked out left to right as any
+                // call's are
+                if self.types.operator_method(&lt, &rt, op).is_none()
+                    && let Some(free) = self.types.free_operator(&lt, &rt, op)
+                {
+                    let made = |x: &mut Self, value: Expr, number: &Ty, coerce: &Option<String>| match coerce {
+                        Some(f) => {
+                            let wanted = x.types.param_types(f).and_then(|p| p.first().cloned()).unwrap_or_else(|| number.clone());
+                            Expr::Call { name: f.clone(), args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] }
+                        }
+                        None => value,
+                    };
+                    let (l, r) = (self.expr(left), self.expr(right));
+                    let l = made(self, l, &lt, &free.coerce_left);
+                    let r = made(self, r, &rt, &free.coerce_right);
+                    return Expr::Call { name: free.function, args: vec![l, r] };
+                }
                 if let Some((name, function)) = self.types.operator_method(&lt, &rt, op) {
                     let (l, r) = (self.expr(left), self.expr(right));
-                    if matches!(&lt, Ty::Struct(s) if self.defs.methods.contains_key(&(s.clone(), name.clone()))) {
+                    let own = |t: &Ty| matches!(t, Ty::Struct(s) if self.defs.methods.contains_key(&(s.clone(), name.clone())));
+                    // a number made the struct first (`z + 1`, `2 * z`: see `coerce`)
+                    // (only where the method takes the struct: `__mul__(self, k: int)` takes the number)
+                    let takes_struct = self.types.param_types(&function).and_then(|p| p.get(1).cloned()).is_some_and(|p| matches!(p, Ty::Struct(_)) || matches!(&p, Ty::Ptr(t) if matches!(**t, Ty::Struct(_))));
+                    let coerced = |x: &mut Self, t: &Ty, value: Expr, number: &Ty| match t {
+                        Ty::Struct(s) if !matches!(number, Ty::Struct(_)) && takes_struct => match coerce(x.defs, s) {
+                            Some(make) => {
+                                let wanted = x.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
+                                Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] }
+                            }
+                            None => value,
+                        },
+                        _ => value,
+                    };
+                    // (`!=` with only `==`: its opposite)
+                    let wanted_ne = *op == Token::BangEqual && !matches!(name.as_str(), "__ne__" | "ne");
+                    let ne = |call: Expr| if wanted_ne { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+                    let right_reflects = reflected(self.defs, match &rt { Ty::Struct(s) => s, _ => "" }, op).as_deref() == Some(name.as_str());
+                    if !own(&lt) && own(&rt) && !right_reflects {
+                        // a number on the left, made the struct on the right
+                        let l = coerced(self, &rt, l, &lt);
                         let r = self.argument(&function, &rt, r);
-                        let call = method(l, name.clone(), vec![r]);
-                        // (`!=` with only `==`: its opposite)
-                        let wanted_ne = *op == Token::BangEqual && !matches!(name.as_str(), "__ne__" | "ne");
-                        return if wanted_ne { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+                        return ne(method(l, name, vec![r]));
+                    }
+                    if own(&lt) {
+                        let r = coerced(self, &lt, r, &rt);
+                        let r_ty = if matches!(rt, Ty::Struct(_)) { rt.clone() } else { lt.clone() };
+                        let r = self.argument(&function, &r_ty, r);
+                        return ne(method(l, name.clone(), vec![r]));
                     }
                     // the right side's reflected method: the left side worked out first, and kept
                     let kept = self.hidden();
@@ -214,6 +388,11 @@ impl Expand<'_> {
                 {
                     let value = self.expr(expr);
                     return method(value, name, Vec::new());
+                }
+                // (a free `__neg__`, see `Types::free_negation`)
+                if let Some(f) = self.types.free_negation(&self.types.of(expr)) {
+                    let value = self.expr(expr);
+                    return Expr::Call { name: f, args: vec![value] };
                 }
             }
             _ => {}

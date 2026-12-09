@@ -1,0 +1,127 @@
+// Complex numbers, as Python's `complex`: `complex(3, 4)`, `complex(2)`, `4j`, `3 + 4j`. Written
+// in Surf; a program that uses them has this file added to it. A number next to a complex number
+// in an operator is made one first (`__coerce__`), so `2 * z` and `z + 1` work as in Python.
+//
+// The arithmetic is done as C99's `double complex` does it (a product's parts rounded as
+// `a*c - b*d` and `a*d + b*c`; a quotient by Smith's method, which keeps the parts from
+// overflowing), so results are the same as C's on every system.
+
+struct complex {
+    real: float,
+    imag: float,
+}
+
+impl complex {
+    // `complex(3, 4)` (`complex(x)` and `4j` are made this way too)
+    fn new(real: float, imag: float) -> complex {
+        return complex { real: real, imag: imag };
+    }
+
+    // a number as a complex number, in an operator with one (`z + 1`, `2 * z`)
+    fn __coerce__(x: float) -> complex {
+        return complex { real: x, imag: 0.0 };
+    }
+
+    fn __add__(self, o: complex) -> complex {
+        return complex { real: self.real + o.real, imag: self.imag + o.imag };
+    }
+
+    fn __sub__(self, o: complex) -> complex {
+        return complex { real: self.real - o.real, imag: self.imag - o.imag };
+    }
+
+    fn __mul__(self, o: complex) -> complex {
+        return complex { real: self.real * o.real - self.imag * o.imag, imag: self.real * o.imag + self.imag * o.real };
+    }
+
+    fn __truediv__(self, o: complex) -> complex {
+        // Smith's method: divide by the larger part of `o` first
+        if fabs(o.real) >= fabs(o.imag) {
+            let r = o.imag / o.real;
+            let d = o.real + o.imag * r;
+            return complex { real: (self.real + self.imag * r) / d, imag: (self.imag - self.real * r) / d };
+        }
+        let r = o.real / o.imag;
+        let d = o.imag + o.real * r;
+        return complex { real: (self.real * r + self.imag) / d, imag: (self.imag * r - self.real) / d };
+    }
+
+    fn __neg__(self) -> complex {
+        return complex { real: -self.real, imag: -self.imag };
+    }
+
+    fn __eq__(self, o: complex) -> bool {
+        return self.real == o.real && self.imag == o.imag;
+    }
+
+    // `abs(z)`: its distance from 0
+    fn __abs__(self) -> float {
+        return hypot(self.real, self.imag);
+    }
+
+    fn conjugate(self) -> complex {
+        return complex { real: self.real, imag: -self.imag };
+    }
+
+    fn conj(self) -> complex {
+        return complex { real: self.real, imag: -self.imag };
+    }
+
+    // its angle from the positive real axis, in radians (Python's `cmath.phase`)
+    fn phase(self) -> float {
+        return atan2(self.imag, self.real);
+    }
+
+    // the square root with a real part that isn't negative (Python's `cmath.sqrt`)
+    fn sqrt(self) -> complex {
+        return csqrt(self);
+    }
+
+    // as Python shows it: `(3+4j)`, `(1.5-2j)`, `4j`
+    fn __str__(self) -> string {
+        let re = complex_text(self.real);
+        let im = complex_text(self.imag);
+        // (a real part of 0, not -0: the imaginary part alone)
+        if self.real == 0.0 && !re.startswith("-") {
+            return im + "j";
+        }
+        return "(" + re + (im.startswith("-") ? "" : "+") + im + "j)";
+    }
+}
+
+// C99's functions of complex numbers.
+fn creal(z: complex) -> float {
+    return z.real;
+}
+
+fn cimag(z: complex) -> float {
+    return z.imag;
+}
+
+fn cabs(z: complex) -> float {
+    return hypot(z.real, z.imag);
+}
+
+fn carg(z: complex) -> float {
+    return atan2(z.imag, z.real);
+}
+
+// The square root with a real part that isn't negative (C99's `csqrt`, Python's `cmath.sqrt`).
+fn csqrt(z: complex) -> complex {
+    if z.real == 0.0 && z.imag == 0.0 {
+        return complex { real: 0.0, imag: z.imag };
+    }
+    let t = sqrt((fabs(z.real) + hypot(z.real, z.imag)) / 2.0);
+    if z.real >= 0.0 {
+        return complex { real: t, imag: z.imag / (2.0 * t) };
+    }
+    return complex { real: fabs(z.imag) / (2.0 * t), imag: z.imag >= 0.0 ? t : -t };
+}
+// A part of a complex number as Python shows it: a whole number without its `.0`.
+fn complex_text(x: float) -> string {
+    let s = str(x);
+    if s.endswith(".0") {
+        return s[0:len(s) - 2];
+    }
+    return s;
+}

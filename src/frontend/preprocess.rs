@@ -28,6 +28,92 @@ type Tok = (Token, Span);
 /// Lists, written in Surf (added to a program that uses them).
 const LISTS: &str = include_str!("lists.sf");
 
+/// Complex numbers, written in Surf (added to a program that uses them).
+const COMPLEX: &str = include_str!("complex.sf");
+
+/// Matrices, written in Surf (added to a program that uses them).
+const MATRIX: &str = include_str!("matrix.sf");
+
+/// `tokens` with Python's ways of making a complex number made `complex::new(real, imag)`:
+/// `4j` and `2.5j` (`complex::new(0.0, 4)`), `complex(3, 4)`, `complex(2)`, `complex()`.
+/// Whether the program uses complex numbers (and has no `complex` of its own).
+fn complex_spellings(tokens: &mut Vec<Tok>) -> bool {
+    // (a `complex` of the program's own: a type, a function or a variable)
+    let declares = |k: &str| matches!(k, "struct" | "class" | "enum" | "type" | "union" | "fn" | "def" | "function" | "let" | "var" | "const" | "mut" | "auto");
+    let own = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "complex"))
+        // (`complex = 5`, but not `let z: complex = 1j`, where it's the type)
+        || tokens.windows(3).any(|w| {
+            is_word(&w[1].0, "complex") && w[2].0 == Token::Assign && !matches!(w[0].0, Token::Colon | Token::Arrow | Token::Less | Token::Comma | Token::Star | Token::Ampersand | Token::Identifier(_))
+        });
+    if own {
+        return false;
+    }
+    let mut used = false;
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    let mut inserts: HashMap<usize, Vec<Tok>> = HashMap::new();
+    let name = |span: Span| -> Vec<Tok> {
+        vec![(Token::Identifier("complex".to_string()), span), (Token::ColonColon, span), (Token::Identifier("new".to_string()), span)]
+    };
+    while i < tokens.len() {
+        if let Some(missing) = inserts.remove(&i) {
+            out.extend(missing);
+        }
+        let (token, span) = tokens[i].clone();
+        match &token {
+            Token::NumberLiteral(text) if text.ends_with(['j', 'J']) => {
+                used = true;
+                out.extend(name(span));
+                out.push((Token::LParen, span));
+                out.push((Token::NumberLiteral("0.0".to_string()), span));
+                out.push((Token::Comma, span));
+                out.push((Token::NumberLiteral(text[..text.len() - 1].to_string()), span));
+                out.push((Token::RParen, span));
+            }
+            Token::Identifier(w) if w == "complex" => {
+                used = true;
+                let before = out.last().map(|(t, _): &Tok| t.clone());
+                let called = tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LParen)
+                    && !matches!(before, Some(Token::Dot | Token::ColonColon))
+                    && !matches!(&before, Some(Token::Identifier(k)) if matches!(k.as_str(), "fn" | "def" | "function"));
+                if !called {
+                    out.push((token, span));
+                    i += 1;
+                    continue;
+                }
+                // `complex(...)`: how many values it's given (commas outside brackets)
+                let mut depth = 0;
+                let mut commas = 0;
+                let mut close = i + 1;
+                for (k, (t, _)) in tokens.iter().enumerate().skip(i + 1) {
+                    match t {
+                        Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                        Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                        Token::Comma if depth == 1 => commas += 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        close = k;
+                        break;
+                    }
+                }
+                // (what's missing is added before its `)`; what's inside is looked at as any tokens)
+                let end = tokens.get(close).map_or(span, |(_, s)| *s);
+                let zero = (Token::NumberLiteral("0.0".to_string()), end);
+                let missing = if close == i + 2 { vec![zero.clone(), (Token::Comma, end), zero] } else if commas == 0 { vec![(Token::Comma, end), zero] } else { Vec::new() };
+                inserts.insert(close, missing);
+                out.extend(name(span));
+                i += 1;
+                continue;
+            }
+            _ => out.push((token, span)),
+        }
+        i += 1;
+    }
+    *tokens = out;
+    used
+}
+
 /// What the preprocessor is told besides the program: names defined on the command line (`-D`),
 /// the target, and where files are looked for when the program isn't read from a file.
 #[derive(Debug, Clone)]
@@ -164,6 +250,16 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     drop_c_static(&mut p.out);
     // the end of the file is after its last token (or at its start)
     let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
+    // a program that uses matrices gets the file they're written in (see `matrix.sf`), unless it
+    // has a `Matrix` of its own; then one that uses complex numbers (as matrices do), theirs
+    let declares = |k: &str| matches!(k, "struct" | "class" | "enum" | "type" | "union");
+    let own_matrix = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Matrix"));
+    if !own_matrix && p.out.iter().any(|(t, _)| is_word(t, "Matrix")) {
+        p.file("matrix.sf", MATRIX, &dir, None);
+    }
+    if complex_spellings(&mut p.out) {
+        p.file("complex.sf", COMPLEX, &dir, None);
+    }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)
     let own = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "List"));

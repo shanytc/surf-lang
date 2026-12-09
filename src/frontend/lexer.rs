@@ -632,6 +632,10 @@ impl Lexer {
         let all: String = self.input[start..self.pos].iter().collect();
         // `10u`, `10L` (C), `10u64` (Rust): a whole number and its type
         let fraction = !other_base(&text) && text.contains(['.', 'e', 'E']);
+        // `4j`, `2.5j` (Python): an imaginary number (see `complex.sf`)
+        if !other_base(&text) && matches!(&all[text.len()..], "j" | "J") {
+            return Token::NumberLiteral(all);
+        }
         if !fraction && NUMBER_SUFFIXES.contains(&all[text.len()..].to_ascii_lowercase().as_str()) {
             return Token::NumberLiteral(all);
         }
