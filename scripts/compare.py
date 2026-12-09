@@ -61,22 +61,30 @@ SURF_LEVELS = [
 ]
 
 
-def table_row(row, gcc, surf):
-    r"""A table row: its name, then its numbers, a Surf one in green and bold where it's below every
-    one of gcc's at the levels that optimize (`gcc` and `surf`: positions among the numbers; a time
-    that couldn't be taken, on a processor without AVX2, is None).
-    (GitHub colors text only in its math: `$\color{green}...$`.)"""
+def table_row(row, gcc, surf, better):
+    """A table row: its name, then its numbers, a Surf one in bold with a check mark where it's
+    below every one of gcc's at the levels that optimize, then Surf's best against gcc's best
+    (`gcc` and `surf`: positions among the numbers; `better` and `worse`: the words for below and
+    above, "smaller" or "faster"; a time that couldn't be taken, on a processor without AVX2, is
+    None)."""
     numbers = row[1:]
     best = min(numbers[i] for i in gcc)
-    won = lambda n: rf"$\color{{green}}\textsf{{\textbf{{{n:,}}}}}$"
-    shown = lambda i, n: "n/a" if n is None else won(n) if i in surf and n < best else f"{n:,}"
+    shown = lambda i, n: "n/a" if n is None else f"**{n:,}** ✅" if i in surf and n < best else f"{n:,}"
     cells = [shown(i, n) for i, n in enumerate(numbers)]
-    return "| " + " | ".join([row[0]] + cells) + " |"
+    ours = min(numbers[i] for i in surf if numbers[i] is not None)
+    change = round(abs(ours - best) * 100 / best)
+    if ours < best:
+        verdict = f"✅ {change}% {better[0]}"
+    elif ours == best:
+        verdict = "the same"
+    else:
+        verdict = f"❌ {change}% {better[1]}"
+    return "| " + " | ".join([row[0]] + cells + [verdict]) + " |"
 
 
 def heading(first, gcc):
     """A table's heading lines: its first columns, gcc's levels, then Surf's."""
-    names = [*first, *[f"gcc `{level}`" for level in gcc], *[name for _, name in SURF_LEVELS]]
+    names = [*first, *[f"gcc `{level}`" for level in gcc], *[name for _, name in SURF_LEVELS], "Surf's best vs gcc's best"]
     return ["| " + " | ".join(names) + " |", "|---|" + "---:|" * (len(names) - 1)]
 
 
@@ -260,8 +268,9 @@ def main():
 
     machine = f"{platform.system()} {platform.machine()}, {gcc_version}"
     lines = [
-        "In green: where Surf's is smaller or faster than gcc's at every level that optimizes",
-        "(`-O2` and `-O3`; for sizes `-Os` too). `sse2` and `avx2`: Surf's `--cpu`, the vector",
+        "✅ and in bold: where Surf's is smaller or faster than gcc's at every level that optimizes",
+        "(`-O2` and `-O3`; for sizes `-Os` too). The last column sets Surf's best against gcc's best:",
+        "✅ where Surf wins, ❌ where gcc does. `sse2` and `avx2`: Surf's `--cpu`, the vector",
         "registers its `-O3` loops through arrays use (16 bytes at a time, the default, or 32).",
         "",
         f"Code bytes ({machine}):",
@@ -269,14 +278,14 @@ def main():
         *heading(["Program"], GCC_LEVELS),
     ]
     surf = lambda first: list(range(first, first + len(SURF_LEVELS)))
-    lines += [table_row(row, gcc=[1, 2, 3], surf=surf(4)) for row in sizes]
+    lines += [table_row(row, gcc=[1, 2, 3], surf=surf(4), better=("smaller", "larger")) for row in sizes]
     lines += [
         "",
         "Bytes of each executable file (gcc's without its symbols, `-s`):",
         "",
         *heading(["Program"], GCC_LEVELS[1:]),
     ]
-    lines += [table_row(row, gcc=[0, 1, 2], surf=surf(3)) for row in files]
+    lines += [table_row(row, gcc=[0, 1, 2], surf=surf(3), better=("smaller", "larger")) for row in files]
     if times:
         lines += [
             "",
@@ -284,7 +293,7 @@ def main():
             "",
             *heading(["Program"], GCC_TIMED),
         ]
-        lines += [table_row(row, gcc=[1, 2], surf=surf(3)) for row in times]
+        lines += [table_row(row, gcc=[1, 2], surf=surf(3), better=("faster", "slower")) for row in times]
     if sorts:
         lines += [
             "",
@@ -294,8 +303,10 @@ def main():
             "",
             *heading(["Sort", "Moves", "Times sorted"], ["-O2", "-O3"]),
         ]
-        lines += [table_row(row, gcc=[2, 3], surf=surf(4)) for row in sorts]
+        lines += [table_row(row, gcc=[2, 3], surf=surf(4), better=("faster", "slower")) for row in sorts]
     table = "\n".join(lines)
+    # (the check marks, on a console that isn't UTF-8 by default)
+    sys.stdout.reconfigure(encoding="utf-8")
     print(table)
     if args.readme:
         readme = ROOT / "README.md"
