@@ -7623,10 +7623,15 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     let returns = f.order.iter().any(|b| matches!(f.blocks[*b].term, Term::Ret(_)));
     let saved: Vec<u8> = preference(os).iter().copied().filter(|r| returns && callee_saved(os) & bit(*r) != 0 && reg.contains(r)).collect();
     let mut frame = if f.calls { f.outgoing + if windows { 32 } else { 0 } } else { 0 };
-    let mut slot_at = Vec::new();
-    for bytes in &f.slots {
-        slot_at.push(frame);
-        frame += bytes;
+    // (the smallest places first: those nearest rsp take a byte for where they are in each
+    // instruction that names them, not four, and an array's elements are reached from where it
+    // starts, wherever that is; nothing in the frame needs 16-byte alignment)
+    let mut slot_at = vec![0; f.slots.len()];
+    let mut by_size: Vec<usize> = (0..f.slots.len()).collect();
+    by_size.sort_by_key(|slot| f.slots[*slot]);
+    for slot in by_size {
+        slot_at[slot] = frame;
+        frame += f.slots[slot];
     }
     // (the callee-saved vector registers it uses: 16 bytes each in the frame)
     let mut saved_xmm = Vec::new();
