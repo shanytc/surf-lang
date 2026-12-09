@@ -1025,20 +1025,26 @@ pub fn utf8_encode(value: &str, value8: &str, buf: &str, tmp: &str, tmp8: &str, 
     code
 }
 
-/// The data section holding every literal (`lit<i> db ...,0`) and the 4-byte `globals` (0 at
-/// first); empty if there are none (FASM would otherwise write an empty PE section, which
-/// Windows rejects).
+/// The data section holding every literal (`lit<i> db ...,0`), the 4-byte `globals` (0 at first)
+/// and the global `variables` that start with values; then the zeroed section with the others,
+/// which take no room in the file. A section is left out if it would be empty (FASM would
+/// otherwise write an empty PE section, which Windows rejects).
 pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], variables: &[Global]) -> String {
-    if literals.is_empty() && globals.is_empty() && variables.is_empty() {
-        return String::new();
-    }
-    let mut s = dialect.data_section().to_string();
-    // the program's global variables, zeroed (the program sets them where it starts)
-    for v in variables {
-        match &v.data {
-            Some(data) => s.push_str(&dialect.bytes(&v.symbol, data, v.bytes)),
-            None => s.push_str(&dialect.zeroed(&v.symbol, v.bytes)),
+    let (valued, zeroed): (Vec<&Global>, Vec<&Global>) = variables.iter().partition(|v| v.data.is_some());
+    let mut s = String::new();
+    if !zeroed.is_empty() {
+        // the program's global variables, zeroed (the program sets them where it starts)
+        s.push_str(dialect.zeroed_section());
+        for v in zeroed {
+            s.push_str(&dialect.zeroed(&v.symbol, v.bytes));
         }
+    }
+    if literals.is_empty() && globals.is_empty() && valued.is_empty() {
+        return s;
+    }
+    s.push_str(dialect.data_section());
+    for v in valued {
+        s.push_str(&dialect.bytes(&v.symbol, v.data.as_ref().unwrap(), v.bytes));
     }
     for global in globals {
         s.push_str(&format!("{global} dd 0\n"));

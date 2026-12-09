@@ -194,14 +194,30 @@ impl Dialect {
         }
     }
 
-    /// `bytes` zeroed bytes labelled `symbol` in the data section, aligned for any value (8
-    /// bytes; 4 for 32-bit MASM, whose `.data` is only that aligned, which doubles don't need).
+    /// The section of data that starts as zeroes, which takes no room in the file (the system
+    /// zeroes it as it loads the program): `.bss`.
+    pub fn zeroed_section(self) -> &'static str {
+        match self.syntax {
+            Syntax::Masm => ".data?\n",
+            Syntax::Nasm => "section .bss\n",
+            // (no `data` in an object: FASM would mark the section as holding values too, and
+            // linkers would read 0s that aren't in the file)
+            Syntax::Fasm if self.target.os == Os::Windows && self.format != Format::Executable => {
+                "section '.bss' readable writeable align 8\n"
+            }
+            Syntax::Fasm if self.target.os == Os::Windows => "section '.bss' data readable writeable\n",
+            Syntax::Fasm => "section '.bss' writeable align 8\n",
+        }
+    }
+
+    /// `bytes` zeroed bytes labelled `symbol` in the zeroed section, aligned for any value (8
+    /// bytes; 4 for 32-bit MASM, whose sections are only that aligned, which doubles don't need).
     pub fn zeroed(self, symbol: &str, bytes: i64) -> String {
         match self.syntax {
-            Syntax::Masm if self.x64() => format!("align 8\n{symbol} db {bytes} dup(0)\n"),
-            Syntax::Masm => format!("align 4\n{symbol} db {bytes} dup(0)\n"),
-            Syntax::Nasm => format!("align 8, db 0\n{symbol}: times {bytes} db 0\n"),
-            Syntax::Fasm => format!("align 8\n{symbol} db {bytes} dup (0)\n"),
+            Syntax::Masm if self.x64() => format!("align 8\n{symbol} db {bytes} dup(?)\n"),
+            Syntax::Masm => format!("align 4\n{symbol} db {bytes} dup(?)\n"),
+            Syntax::Nasm => format!("alignb 8\n{symbol}: resb {bytes}\n"),
+            Syntax::Fasm => format!("align 8\n{symbol} rb {bytes}\n"),
         }
     }
 

@@ -109,6 +109,33 @@ fn every_target_backend_and_linker_runs() {
     }
 }
 
+/// Globals that start as zeroes take no room in the file (they are in `.bss`, which the system
+/// zeroes as it loads the program), with every target, backend and linker: a 400 KB array
+/// leaves the executable small, and starts as zeroes.
+#[test]
+fn zeroed_globals_take_no_room_in_the_executable() {
+    const ZEROED: &str = "int big[100000];\nint count;\nfn main() {\n    big[99999] = 7;\n    count += 3;\n    print(big[99999] + big[50000] + count);\n}\n";
+    let mut failures = Vec::new();
+    for target in Target::ALL.into_iter().filter(|t| common::target_usable(*t)) {
+        for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
+            for linker in Linker::ALL.into_iter().filter(|l| l.supports(backend, target)) {
+                let combo = format!("{target}/{}+{}", backend.name(), linker.name());
+                if toolchain::find_assembler(backend, target).is_err() || !linker_installed(linker, target) {
+                    continue;
+                }
+                let dir = workspace(&format!("zeroed-{}", combo.replace(['/', '+'], "-")), ZEROED);
+                let out = format!("out/{}", exe_name(target));
+                let r = surf(&["prog.sf", "-t", target.name(), "-b", backend.name(), "-l", linker.name(), "-o", &out, "--run"], &dir);
+                let bytes = std::fs::metadata(dir.join(&out)).map(|m| m.len()).unwrap_or(0);
+                if r.code != 0 || r.stdout != "10\n" || bytes == 0 || bytes > 100_000 {
+                    failures.push(format!("{combo}: exit {}, stdout {:?}, {bytes} bytes\n{}", r.code, r.stdout, r.stderr));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} combination(s) failed:\n\n{}", failures.len(), failures.join("\n\n"));
+}
+
 #[test]
 fn defaults_build_an_executable_named_after_the_input() {
     for config in common::configs() {
