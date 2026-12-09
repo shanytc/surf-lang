@@ -31,6 +31,8 @@ pub fn optimize(asm: &str) -> String {
         lines = swaps(lines);
         lines = dead_code(lines);
         lines = jumps(lines);
+        lines = set_branches(lines);
+        lines = jumps_over(lines);
         if lines == before {
             break;
         }
@@ -223,6 +225,95 @@ fn flags_dead(lines: &[String], from: usize) -> bool {
         }
     }
     false
+}
+
+/// The opposite condition's letters: `e` for `ne`, `ge` for `l`, ...
+fn opposite(cc: &str) -> Option<&'static str> {
+    const PAIRS: [(&str, &str); 10] = [("e", "ne"), ("z", "nz"), ("l", "ge"), ("le", "g"), ("b", "ae"), ("be", "a"), ("s", "ns"), ("o", "no"), ("p", "np"), ("c", "nc")];
+    PAIRS.iter().find_map(|(a, b)| if *a == cc { Some(*b) } else if *b == cc { Some(*a) } else { None })
+}
+
+/// A conditional jump over a `jmp`, `jl A` / `jmp B` / `A:`, is the opposite conditional jump:
+/// `jge B` / `A:` (labels in between, that nothing jumps to, go).
+fn jumps_over(lines: Vec<String>) -> Vec<String> {
+    let referenced: std::collections::HashSet<&str> = lines.iter().filter_map(|l| instr(l)).filter_map(|i| i.split_once(' ').map(|(_, o)| o.trim())).collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let conditional = instr(&lines[i]).map(parts).filter(|(m, o)| m.starts_with('j') && *m != "jmp" && o.len() == 1);
+        if let Some((m, o)) = conditional
+            && let Some(cc) = m.strip_prefix('j').and_then(opposite)
+        {
+            let a = o[0];
+            // unused labels, then `jmp B`, then labels with `A:` among them
+            let mut k = i + 1;
+            while k < lines.len() && label(&lines[k]).is_some_and(|l| !referenced.contains(l)) {
+                k += 1;
+            }
+            let over = lines.get(k).and_then(|l| instr(l)).and_then(|l| l.strip_prefix("jmp "));
+            let lands = lines[(k + 1).min(lines.len())..].iter().take_while(|l| label(l).is_some()).any(|l| label(l) == Some(a));
+            if let (Some(b), true) = (over, lands) {
+                out.push(format!("    j{cc} {b}"));
+                i = k + 1;
+                continue;
+            }
+        }
+        out.push(lines[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// A condition kept as a 0 or 1 and tested right away, `cmp eax, 102` / `sete bl` / `test ebx,
+/// ebx` / `je L`, jumps on the comparison itself: `setcc` leaves the flags as they were, so `jne L`
+/// does what `test` / `je` did (the 0 or 1 is still made, for what else reads it).
+fn set_branches(lines: Vec<String>) -> Vec<String> {
+    fn same(cc: &str) -> Option<&'static str> {
+        opposite(cc).and_then(opposite)
+    }
+    // the 32-bit register a byte register is the low part of
+    fn whole(byte: &str) -> Option<String> {
+        Some(match byte {
+            "al" | "bl" | "cl" | "dl" => format!("e{}x", &byte[..1]),
+            "sil" | "dil" | "bpl" => format!("e{}", &byte[..2]),
+            _ => format!("{}d", byte.strip_suffix('b').filter(|r| r.starts_with('r'))?),
+        })
+    }
+    let mut out = lines.clone();
+    let mut i = 0;
+    while i < out.len() {
+        let Some(set) = instr(&out[i]) else {
+            i += 1;
+            continue;
+        };
+        let (mnemonic, operands) = parts(set);
+        let (Some(cc), [byte]) = (mnemonic.strip_prefix("set"), operands.as_slice()) else {
+            i += 1;
+            continue;
+        };
+        let Some(reg) = whole(byte) else {
+            i += 1;
+            continue;
+        };
+        // (past a `movzx` of it)
+        let mut at = i + 1;
+        if out.get(at).and_then(|l| instr(l)).is_some_and(|l| l == format!("movzx {reg}, {byte}")) {
+            at += 1;
+        }
+        let tested = out.get(at).and_then(|l| instr(l)).is_some_and(|l| l == format!("test {reg}, {reg}"));
+        let jump = out.get(at + 1).and_then(|l| instr(l)).map(parts);
+        if let (true, Some((j @ ("je" | "jne"), target)), Some(cc_same), Some(cc_not)) = (tested, jump, same(cc), opposite(cc))
+            && target.len() == 1
+            && flags_dead(&out, at + 2)
+        {
+            let letters = if j == "je" { cc_not } else { cc_same };
+            let indent = &out[at + 1][..out[at + 1].len() - out[at + 1].trim_start().len()];
+            out[at + 1] = format!("{indent}j{letters} {}", target[0]);
+            out.remove(at);
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Whether `instruction` reads the flags (a conditional jump, `setcc`, `cmovcc`, ...).

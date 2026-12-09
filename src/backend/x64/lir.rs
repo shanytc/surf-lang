@@ -1500,6 +1500,11 @@ fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
 /// A function this small is put in place of its calls: it takes about what a call does
 /// (measured: the tests' programs and Snake are smallest, all together, around here).
 const SMALL: usize = 20;
+/// What a call takes (in `size`'s units), with its arguments put in place and the function's way
+/// in and out: a function called `k` times is shorter put in place of its calls if `k` copies of
+/// it take no more than it and `k` calls (measured, over the compared programs at `-Os`).
+const CALL: usize = 12;
+
 /// A call in a loop, where the time goes, is replaced by a function up to this size: the call
 /// itself, and saving registers for it, would take longer than the code, and the function's
 /// code where it's called is made for the values it's given there (measured: Blocks' `fits`, 82,
@@ -1537,8 +1542,14 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, 
             let once = callers.len() == 1 && cg.lir.contains(callers[0]);
             let size = size(body, &unused);
             // (for the shorter code, no bigger function in place of calls in loops)
-            let hot = if cg.opt == Opt::Os { SMALL } else { HOT };
-            (once || size <= hot).then(|| (name.clone(), (node, once || size <= SMALL)))
+            // (for the shorter code: where the function's code, once for each of its `k` calls,
+            // takes no more than the function and its calls do)
+            if cg.opt == Opt::Os {
+                let k = callers.len();
+                let shorter = once || (k - 1) * size <= k * CALL;
+                return shorter.then(|| (name.clone(), (node, true)));
+            }
+            (once || size <= HOT).then(|| (name.clone(), (node, once || size <= SMALL)))
         })
         .collect()
 }
@@ -3324,6 +3335,23 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 let mut parts = Vec::new();
                 chain(cond, op, &mut parts);
+                // (tests that can't fail or be seen can go in any order: the two ends of a range
+                // side by side, `x < 0 || y < 0 || x >= n || y >= n` tested as
+                // `x < 0 || x >= n || y < 0 || y >= n`, two unsigned comparisons)
+                if parts.iter().all(|part| harmless(part)) {
+                    let mut i = 0;
+                    while i + 2 < parts.len() {
+                        if self.range_test(parts[i], op, parts[i + 1]).is_none()
+                            && let Some(j) = (i + 2..parts.len()).find(|j| self.range_test(parts[i], op, parts[*j]).is_some())
+                        {
+                            let other = parts.remove(j);
+                            parts.insert(i + 1, other);
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
                 let and = *op == Token::AndAnd;
                 let mut i = 0;
                 while i < parts.len() {
@@ -5448,6 +5476,179 @@ fn merge_copies(f: &mut Func) {
     }
 }
 
+/// Two steps with numbers, the first made only for the second, are one: `(x * 2) * 4096` is
+/// `x * 8192`, `(x + 8) - 3` is `x + 5`, `(x << 1) << 12` is `x << 13`, `(x & 255) & 15` is
+/// `x & 15` (ints wrap the same way in either order).
+fn chains(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    // (an int number as it is in 32 bits, or a 64-bit one that an instruction can hold)
+    let number = |c: i64, wide: bool| if wide { fits(c).then_some(c) } else { Some(i64::from(c as i32)) };
+    for b in f.order.clone() {
+        let mut i = 0;
+        while i < f.blocks[b].ins.len() {
+            let ins = &f.blocks[b].ins;
+            // the second step: what it does, on 64 bits or not, where it goes, from what, with what
+            let (second, wide, dst, t, c2) = match &ins[i] {
+                Ins::Bin { op, wide, dst, a, b: Op::I(c) } if *op != BinOp::Sub => (Some(*op), *wide, *dst, *a, *c),
+                Ins::Bin { op: BinOp::Sub, wide, dst, a, b: Op::I(c) } => (Some(BinOp::Sub), *wide, *dst, *a, *c),
+                Ins::Shift { left: true, wide, dst, a, count: Op::I(c) } => (None, *wide, *dst, *a, *c),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let first = (0..i).rev().find(|j| ins[*j].defs().contains(&t));
+            let Some(j) = first.filter(|_| reads[t] == 1 && writes[t] == 1 && f.wide[t] == wide) else {
+                i += 1;
+                continue;
+            };
+            let (first_op, x, c1) = match &ins[j] {
+                Ins::Bin { op, wide: w, a, b: Op::I(c), .. } if *w == wide => (Some(*op), *a, *c),
+                Ins::Shift { left: true, wide: w, a, count: Op::I(c), .. } if *w == wide => (None, *a, *c),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            // (`x` the same in between)
+            if ins[j + 1..i].iter().any(|between| between.defs().contains(&x)) {
+                i += 1;
+                continue;
+            }
+            let bits = if wide { 64 } else { 32 };
+            // a shift left by `n` as a multiplication by 2^n
+            let times = |shift: i64| (0..bits).contains(&shift).then(|| 1i64.wrapping_shl(shift as u32));
+            let made = match (first_op, second) {
+                (Some(BinOp::Add | BinOp::Sub), Some(BinOp::Add | BinOp::Sub)) => {
+                    let sign = |op: Option<BinOp>, c: i64| if op == Some(BinOp::Sub) { c.wrapping_neg() } else { c };
+                    number(sign(first_op, c1).wrapping_add(sign(second, c2)), wide).map(|c| Ins::Bin { op: BinOp::Add, wide, dst, a: x, b: Op::I(c) })
+                }
+                (Some(op @ (BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor)), Some(op2)) if op == op2 => {
+                    let c = match op {
+                        BinOp::Mul => c1.wrapping_mul(c2),
+                        BinOp::And => c1 & c2,
+                        BinOp::Or => c1 | c2,
+                        _ => c1 ^ c2,
+                    };
+                    number(c, wide).map(|c| Ins::Bin { op, wide, dst, a: x, b: Op::I(c) })
+                }
+                (None, None) if c1 + c2 < bits => Some(Ins::Shift { left: true, wide, dst, a: x, count: Op::I(c1 + c2) }),
+                (None, Some(BinOp::Mul)) => times(c1).and_then(|m| number(m.wrapping_mul(c2), wide)).map(|c| Ins::Bin { op: BinOp::Mul, wide, dst, a: x, b: Op::I(c) }),
+                (Some(BinOp::Mul), None) => times(c2).and_then(|m| number(c1.wrapping_mul(m), wide)).map(|c| Ins::Bin { op: BinOp::Mul, wide, dst, a: x, b: Op::I(c) }),
+                _ => None,
+            };
+            match made {
+                Some(made) => {
+                    let block = &mut f.blocks[b];
+                    block.ins[i] = made;
+                    block.ins.remove(j);
+                    // (look again at what's now there: a third step may follow)
+                    i = j;
+                }
+                None => i += 1,
+            }
+        }
+    }
+}
+
+/// A test whose result is known on the way to it is skipped: after `if s == 2 ... else if s == 1
+/// && a ... else if s == 1 && b`, where `s == 1` failed once it fails again, so that way goes on
+/// to where the second test would send it. (A way to a block with nothing in it but a test of
+/// the same register against the same number: `a == k` decides any such test, `a != k` decides
+/// `==` and `!=`, and the same test, or its opposite, is decided either way.)
+fn known_tests(f: &mut Func) -> bool {
+    let decided = |cc: Cc, held: bool, other: Cc, k: i64| -> Option<bool> {
+        if other == cc {
+            return Some(held);
+        }
+        if other == cc.negated() {
+            return Some(!held);
+        }
+        match (cc, held) {
+            (Cc::E, true) | (Cc::Ne, false) => Some(other.holds(k, k)),
+            (Cc::E, false) | (Cc::Ne, true) => match other {
+                Cc::E => Some(false),
+                Cc::Ne => Some(true),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let mut changed = false;
+    for b in f.order.clone() {
+        let Term::Br { cc, wide, cmp: Cmp::Regs(a, Op::I(k)), yes, no } = f.blocks[b].term.clone() else { continue };
+        let mut targets = [yes, no];
+        for (target, held) in targets.iter_mut().zip([true, false]) {
+            let mut at = *target;
+            for _ in 0..8 {
+                let block = &f.blocks[at];
+                if !block.ins.is_empty() || at == b {
+                    break;
+                }
+                match &block.term {
+                    Term::Jmp(next) => at = *next,
+                    Term::Br { cc: other, wide: w, cmp: Cmp::Regs(a2, Op::I(k2)), yes: y2, no: n2 } if *a2 == a && *k2 == k && *w == wide => match decided(cc, held, *other, k) {
+                        Some(true) => at = *y2,
+                        Some(false) => at = *n2,
+                        None => break,
+                    },
+                    _ => break,
+                }
+            }
+            if at != *target {
+                *target = at;
+                changed = true;
+            }
+        }
+        if let Term::Br { yes, no, .. } = &mut f.blocks[b].term {
+            (*yes, *no) = (targets[0], targets[1]);
+        }
+    }
+    // (and a test decided by one further back, on the only way to it: each block on the way
+    // reached from one place, and nothing there changing the register)
+    let mut into: HashMap<B, Vec<B>> = HashMap::new();
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            into.entry(to).or_default().push(b);
+        }
+    }
+    for t in f.order.clone() {
+        let Term::Br { cc: other, wide, cmp: Cmp::Regs(a, Op::I(k)), yes: y2, no: n2 } = f.blocks[t].term.clone() else { continue };
+        let mut at = t;
+        let mut outcome = None;
+        for _ in 0..8 {
+            if f.blocks[at].ins.iter().any(|ins| ins.defs().contains(&a)) {
+                break;
+            }
+            let Some([p]) = into.get(&at).map(Vec::as_slice) else { break };
+            let p = *p;
+            if p == t {
+                break;
+            }
+            if let Term::Br { cc, wide: w, cmp: Cmp::Regs(a1, Op::I(k1)), yes, no } = &f.blocks[p].term
+                && *a1 == a
+                && *k1 == k
+                && *w == wide
+                && yes != no
+            {
+                outcome = decided(*cc, *yes == at, other, k);
+                if outcome.is_some() || f.blocks[p].ins.iter().any(|ins| ins.defs().contains(&a)) {
+                    break;
+                }
+            }
+            at = p;
+        }
+        if let Some(holds) = outcome {
+            f.blocks[t].term = Term::Jmp(if holds { y2 } else { n2 });
+            changed = true;
+        }
+    }
+    if changed {
+        f.clean();
+    }
+    changed
+}
+
 /// `term` going to block `to` instead of `from`.
 fn retarget(term: &mut Term, from: B, to: B) {
     match term {
@@ -6230,10 +6431,44 @@ impl Graph {
 
 /// Keep each of `spilled` in the frame: read into a register of its own for each instruction that
 /// uses it, and written back from one after each that sets it.
-fn spill(f: &mut Func, spilled: &[V]) {
+fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
+    let (reads, writes) = counts(f);
+    // (the place in the frame each is kept in)
+    let mut kept_at = Vec::new();
     for &v in spilled {
+        // (an address made of no register, read a few times: made again before each read, not
+        // kept in the frame; that's no longer than a read from the frame, and needs no write)
+        let made = f.order.iter().flat_map(|b| &f.blocks[*b].ins).find(|ins| ins.defs().contains(&v)).cloned();
+        if let Some(lea @ Ins::Lea { .. }) = made.filter(|ins| remade(ins) && writes[v] == 1 && reads[v] <= 3) {
+            for b in 0..f.blocks.len() {
+                let mut ins_out = Vec::new();
+                for mut ins in std::mem::take(&mut f.blocks[b].ins) {
+                    if ins.defs().contains(&v) {
+                        continue;
+                    }
+                    if ins.uses().contains(&v) {
+                        let held = f.fresh(true, true);
+                        let mut again = lea.clone();
+                        again.defs_mut().into_iter().for_each(|d| *d = held);
+                        ins_out.push(again);
+                        ins.uses_mut().into_iter().filter(|u| **u == v).for_each(|u| *u = held);
+                    }
+                    ins_out.push(ins);
+                }
+                if f.blocks[b].term.uses().contains(&v) {
+                    let held = f.fresh(true, true);
+                    let mut again = lea.clone();
+                    again.defs_mut().into_iter().for_each(|d| *d = held);
+                    ins_out.push(again);
+                    f.blocks[b].term.uses_mut().into_iter().filter(|u| **u == v).for_each(|u| *u = held);
+                }
+                f.blocks[b].ins = ins_out;
+            }
+            continue;
+        }
         let slot = f.slots.len();
         f.slots.push(8);
+        kept_at.push((slot, v));
         let wide = f.wide[v];
         let float = f.float[v];
         let size = if wide { 8 } else { 4 };
@@ -6288,6 +6523,7 @@ fn spill(f: &mut Func, spilled: &[V]) {
             f.blocks[b].ins = ins_out;
         }
     }
+    kept_at
 }
 
 /// A machine register for each virtual register of `f` (which changes: what's never read goes,
@@ -6303,12 +6539,11 @@ fn allocate(f: &mut Func, os: Os) -> Vec<u8> {
         match Graph::build(f, &live, os).color(f, os) {
             Ok(reg) => return reg,
             Err(spilled) => {
-                let first = f.slots.len();
-                spill(f, &spilled);
+                let kept_at = spill(f, &spilled);
                 // (a value kept in the frame for want of registers somewhere in the function is
                 // still kept in a register in each loop that uses it, read before the loop and
                 // written back after: it's in the frame only where registers run short)
-                let fresh: HashSet<usize> = (first..f.slots.len()).zip(&spilled).filter(|(_, v)| !made.contains(*v)).map(|(slot, _)| slot).collect();
+                let fresh: HashSet<usize> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).map(|(slot, _)| slot).collect();
                 if !fresh.is_empty() && !f.small {
                     made.extend(promote(f, &HashSet::new(), Some(&fresh)));
                     merge_copies(f);
@@ -7596,7 +7831,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     let mut f = Lower::new(cg, name, params, return_type, body).finish(body);
     f.clean();
     for _ in 0..8 {
-        if !(constants(&mut f) | thread(&mut f)) {
+        if !(constants(&mut f) | thread(&mut f) | known_tests(&mut f)) {
             break;
         }
         f.clean();
@@ -7612,8 +7847,11 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     numbers_stored(&mut f);
     direct_places(&mut f);
     reuse(&mut f);
+    // (with each value read once, tests of the same register are seen to be the same)
+    known_tests(&mut f);
     fuse(&mut f);
     bit_tests(&mut f);
+    chains(&mut f);
     leas(&mut f);
     let reg = allocate(&mut f, os);
 
