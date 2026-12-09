@@ -423,6 +423,9 @@ enum Ins {
     Load { dst: V, addr: Addr, size: u8, signed: bool },
     /// the low `size` bytes of `src` to the address
     Store { addr: Addr, src: Op, size: u8 },
+    /// `dst` = `a` plus the carry of comparison `cmp` (unsigned below), or (`sub`) `a` plus 1 less
+    /// that carry: `cmp` / `adc dst, 0` (`sbb dst, -1`)
+    Adc { dst: V, a: V, cmp: Cmp, sub: bool },
     Bin { op: BinOp, wide: bool, dst: V, a: V, b: Op },
     /// `dst` = `a op` what's at the address
     BinMem { op: BinOp, wide: bool, dst: V, a: V, addr: Addr },
@@ -538,6 +541,7 @@ impl Ins {
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
             | Ins::DivBy { dst, .. }
+            | Ins::Adc { dst, .. }
             | Ins::Set { dst, .. }
             | Ins::Ext { dst, .. }
             | Ins::Narrow { dst, .. }
@@ -571,6 +575,7 @@ impl Ins {
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
             | Ins::DivBy { dst, .. }
+            | Ins::Adc { dst, .. }
             | Ins::Set { dst, .. }
             | Ins::Ext { dst, .. }
             | Ins::Narrow { dst, .. }
@@ -622,6 +627,10 @@ impl Ins {
                 addr.uses(&mut out);
             }
             Ins::Set { cmp, .. } => cmp.uses(&mut out),
+            Ins::Adc { a, cmp, .. } => {
+                out.push(*a);
+                cmp.uses(&mut out);
+            }
             Ins::Shift { a, count, .. } => {
                 out.push(*a);
                 op(count, &mut out);
@@ -683,6 +692,10 @@ impl Ins {
                 addr.uses_mut(&mut out);
             }
             Ins::Set { cmp, .. } => cmp.uses_mut(&mut out),
+            Ins::Adc { a, cmp, .. } => {
+                out.push(a);
+                cmp.uses_mut(&mut out);
+            }
             Ins::Shift { a, count, .. } => {
                 out.push(a);
                 op(count, &mut out);
@@ -718,7 +731,7 @@ impl Ins {
     fn addrs_mut(&mut self) -> Vec<&mut Addr> {
         match self {
             Ins::Lea { addr, .. } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } => vec![addr],
-            Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
+            Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
             Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
             _ => Vec::new(),
         }
@@ -1045,6 +1058,19 @@ fn without_places(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The comparison that holds exactly when `op` doesn't (ints and pointers: no NaN).
+fn turned_round(op: &Token) -> Option<Token> {
+    Some(match op {
+        Token::EqualEqual => Token::BangEqual,
+        Token::BangEqual => Token::EqualEqual,
+        Token::Less => Token::GreaterEqual,
+        Token::GreaterEqual => Token::Less,
+        Token::Greater => Token::LessEqual,
+        Token::LessEqual => Token::Greater,
+        _ => return None,
+    })
 }
 
 /// Whether a statement only marks where the code is written.
@@ -1502,14 +1528,20 @@ fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
 const SMALL: usize = 20;
 /// What a call takes (in `size`'s units), with its arguments put in place and the function's way
 /// in and out: a function called `k` times is shorter put in place of its calls if `k` copies of
-/// it take no more than it and `k` calls (measured, over the compared programs at `-Os`).
-const CALL: usize = 12;
+/// it take no more than it and `k` calls. How much is weighed this way, at `-Os`, is
+/// `CodeGen::inline_call`: the program is made with each of `CALLS` and the shortest kept (see
+/// `ir_translator`), since `size` counts the program as written, not the instructions made of it.
+pub const CALLS: [usize; 4] = [6, 12, 24, 48];
 
 /// A call in a loop, where the time goes, is replaced by a function up to this size: the call
 /// itself, and saving registers for it, would take longer than the code, and the function's
 /// code where it's called is made for the values it's given there (measured: Blocks' `fits`, 82,
 /// in its loops, as C compilers do at `-O3`).
 const HOT: usize = 100;
+
+/// The biggest function called from one place that `-O3` puts in place of its call (measured:
+/// Blocks' `rate` and `land`, 248, stay functions, and what they call is put in them).
+const ONCE: usize = 200;
 
 /// How many virtual registers a function may have before no more code is put in place of its
 /// calls or loops made once for each round: what's worked out about registers takes time and
@@ -1539,14 +1571,16 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, 
             if name == "main" || !cg.lir.contains(name) || callers.iter().any(|c| *c == name) {
                 return None;
             }
-            let once = callers.len() == 1 && cg.lir.contains(callers[0]);
             let size = size(body, &unused);
+            // (at -O3, a big function called once stays a function: its caller's code would grow
+            // past `BUDGET`, and what's in place of calls in it gets its own)
+            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && (cg.opt == Opt::Os || size <= ONCE);
             // (for the shorter code, no bigger function in place of calls in loops)
             // (for the shorter code: where the function's code, once for each of its `k` calls,
             // takes no more than the function and its calls do)
             if cg.opt == Opt::Os {
                 let k = callers.len();
-                let shorter = once || (k - 1) * size <= k * CALL;
+                let shorter = once || (k - 1) * size <= k * cg.inline_call;
                 return shorter.then(|| (name.clone(), (node, true)));
             }
             (once || size <= HOT).then(|| (name.clone(), (node, once || size <= SMALL)))
@@ -2419,6 +2453,28 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
     }
 
+    /// `e` as a sum of what isn't a number and a number (`j + 3 - 1`: `j` and 2; a variable that's
+    /// a number in this round of a loop written out counts as one); `None` and the number if
+    /// it's all number; `e` itself and 0 if it can't be split that way.
+    fn number_part<'e>(&self, e: &'e Expr) -> (Option<&'e Expr>, i64) {
+        if let Some((c, c2)) = self.interval(e).filter(|(a, b)| a == b) {
+            return (None, c.min(c2));
+        }
+        match e {
+            Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if !self.is_ptr(left) && !self.is_ptr(right) => {
+                let (l, lk) = self.number_part(left);
+                let (r, rk) = self.number_part(right);
+                let rk = if *op == Token::Minus { -rk } else { rk };
+                match (l, r) {
+                    (Some(l), None) => (Some(l), lk + rk),
+                    (None, Some(r)) if *op == Token::Plus => (Some(r), lk + rk),
+                    _ => (Some(e), 0),
+                }
+            }
+            _ => (Some(e), 0),
+        }
+    }
+
     /// An index as 64 bits (or a number).
     fn index(&mut self, e: &Expr) -> Op {
         if let Some(c) = CodeGen::constant(e) {
@@ -2451,9 +2507,25 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let base = self.base(right);
                     self.indexed(base, index, CodeGen::element_size(&rt), false)
                 } else {
+                    let size = CodeGen::element_size(&lt);
+                    // (`a[j + 3]`: `[a + j*4 + 12]`, the number part of the index where the element
+                    // is, if `j` and `j + 3` are known not to be negative nor past the last int)
+                    if *op == Token::Plus
+                        && let (Some(rest), k) = self.number_part(right)
+                        && k != 0
+                        && let Some((least, most)) = self.interval(rest)
+                        && least >= 0
+                        && least + k >= 0
+                        && most + k <= i64::from(i32::MAX)
+                        && let Some(bytes) = k.checked_mul(size).filter(|b| fits(*b))
+                    {
+                        let (base, disp) = self.base(left);
+                        let index = self.index(rest);
+                        return (self.indexed((base, disp + bytes), index, size, false), ty);
+                    }
                     let base = self.base(left);
                     let index = self.index(right);
-                    self.indexed(base, index, CodeGen::element_size(&lt), *op == Token::Minus)
+                    self.indexed(base, index, size, *op == Token::Minus)
                 }
             }
             _ => {
@@ -2606,8 +2678,8 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// in each. Its counter, first number, step, rounds, and the statements of its body.
     fn unrolled(&self, starts: &HashMap<String, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<(String, i64, i64, i64, usize)> {
         // (measured: a 3 x 3 loop over a square's neighbours fits, a 4 x 4 one doesn't; four
-        // rounds of Blocks' `fits` do)
-        const ROUNDS: i64 = 9;
+        // rounds of Blocks' `fits` do, and the ten squares of one of its rows, as gcc -O3 does)
+        const ROUNDS: i64 = 16;
         const UNROLLED: usize = 300;
         let Some(Expr::Binary { left, .. }) = cond else { return None };
         let Expr::Variable(counter) = &**left else { return None };
@@ -4177,6 +4249,24 @@ impl<'c, 'a> Lower<'c, 'a> {
             return false;
         }
         let x = Expr::Variable(name.clone());
+        // (a variable that only holds 0 or 1 set to 0: `x & !holds`, the comparison turned round)
+        if self.flags.contains(name)
+            && matches!(value, Expr::Literal(Literal::Int(0)))
+            && let Expr::Binary { left, op, right } = cond
+            && let Some(turned) = turned_round(op)
+            && !self.is_float(left)
+            && !self.is_float(right)
+        {
+            let fails = Expr::Binary { left: left.clone(), op: turned, right: right.clone() };
+            let fails = self.expr(&fails);
+            let fails = self.reg(fails, false);
+            let old = self.expr(&x);
+            let old = self.reg(old, false);
+            let new = self.v(false);
+            self.emit(Ins::Bin { op: BinOp::And, wide: false, dst: new, a: old, b: Op::R(fails) });
+            self.assign(name, Op::R(new));
+            return true;
+        }
         // (a variable that only holds 0 or 1 set to 1: `x | holds`)
         if self.flags.contains(name) && matches!(value, Expr::Literal(Literal::Int(1))) {
             let holds = self.expr(cond);
@@ -5647,6 +5737,38 @@ fn known_tests(f: &mut Func) -> bool {
         f.clean();
     }
     changed
+}
+
+/// `count += x == 0` counts with the carry: `cmp x, 1` / `adc count, 0` (`x` is below 1, as an
+/// unsigned number, exactly when it's 0), and `count += x != 0` with `sbb count, -1`: no 0 or 1
+/// made in a register first.
+fn carries(f: &mut Func) {
+    let (reads, _) = counts(f);
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        let mut i = 1;
+        while i < ins.len() {
+            let made = match (&ins[i - 1], &ins[i]) {
+                (Ins::Set { cc: cc @ (Cc::E | Cc::Ne), wide: false, dst: bit, cmp }, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::R(other) }) if reads[*bit] == 1 && (*other == *bit || *a == *bit) => {
+                    let count = if *other == *bit { *a } else { *other };
+                    let one = match cmp {
+                        Cmp::Regs(x, Op::I(0)) => Some(Cmp::Regs(*x, Op::I(1))),
+                        Cmp::Left(addr, size, Op::I(0)) => Some(Cmp::Left(addr.clone(), *size, Op::I(1))),
+                        _ => None,
+                    };
+                    one.filter(|_| count != *bit).map(|cmp| Ins::Adc { dst: *dst, a: count, cmp, sub: *cc == Cc::Ne })
+                }
+                _ => None,
+            };
+            match made {
+                Some(adc) => {
+                    ins[i] = adc;
+                    ins.remove(i - 1);
+                }
+                None => i += 1,
+            }
+        }
+    }
 }
 
 /// `term` going to block `to` instead of `from`.
@@ -7348,6 +7470,15 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("idiv {}", self.r(*b, 4)));
                 self.moves(vec![(self.reg[*quot], RAX, Move::Half), (self.reg[*rem], RDX, Move::Half)]);
             }
+            // (the comparison first: a move leaves the flags as they are)
+            Ins::Adc { dst, a, cmp, sub } => {
+                self.compare(false, cmp);
+                if self.reg[*dst] != self.reg[*a] {
+                    self.emit(&format!("mov {}, {}", self.r(*dst, 4), self.r(*a, 4)));
+                }
+                let d = self.r(*dst, 4);
+                self.emit(&if *sub { format!("sbb {d}, -1") } else { format!("adc {d}, 0") });
+            }
             Ins::Set { cc, wide, dst, cmp } => {
                 // (cleared first where that's possible: shorter than widening the byte after)
                 let mut compared = Vec::new();
@@ -7851,6 +7982,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     known_tests(&mut f);
     fuse(&mut f);
     bit_tests(&mut f);
+    carries(&mut f);
     chains(&mut f);
     leas(&mut f);
     let reg = allocate(&mut f, os);

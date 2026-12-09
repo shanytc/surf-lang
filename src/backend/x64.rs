@@ -32,6 +32,8 @@ use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod lir;
+/// The weights `-Os` tries for a call against a function's code in its place (see `lir::CALLS`).
+pub use lir::CALLS;
 
 const SYSV_ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
@@ -315,6 +317,7 @@ pub fn generate<'a>(
     opt:       Opt,
     cpu:       Cpu,
     types:     &'a Types,
+    inline_call: usize,
 ) -> (String, Vec<String>) {
     let mut cg = CodeGen {
         opt,
@@ -324,6 +327,7 @@ pub fn generate<'a>(
         inline: HashMap::new(),
         unused_params: HashMap::new(),
         private_globals: HashSet::new(),
+        inline_call,
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         shadow: false,
@@ -483,6 +487,9 @@ struct CodeGen<'a> {
     /// the symbols of the program's int globals whose address is never taken (`-O3`, see
     /// `lir::private_globals`)
     private_globals: HashSet<String>,
+    /// what a call takes, in `lir::size`'s units, when `-Os` weighs putting a function in place of
+    /// its calls (see `lir::CALLS`)
+    inline_call: usize,
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

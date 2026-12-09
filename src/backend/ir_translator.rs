@@ -256,12 +256,51 @@ impl IRTranslator {
             "the {} backend can't produce {format:?} for {target}", backend.name()
         );
         let dialect = Dialect::new(backend.syntax(), target, format);
-        let (asm, libs) = if target.is_64_bit() {
-            x64::generate(nodes, functions, dialect, opt, cpu, &types)
-        } else {
-            x86::generate(nodes, functions, dialect, opt, cpu, &types)
-        };
-        let asm = if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
-        (asm, libs)
+        let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
+        if !target.is_64_bit() {
+            let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);
+            return (peephole(asm), libs);
+        }
+        // (-Os: the program made with each weight of a call against a function's code in its
+        // place, and the one with the fewest instructions kept; see `x64::lir::CALLS`)
+        let weights: &[usize] = if opt == Opt::Os { &x64::CALLS } else { &x64::CALLS[1..2] };
+        weights
+            .iter()
+            .map(|weight| {
+                let (asm, libs) = x64::generate(nodes, functions, dialect, opt, cpu, &types, *weight);
+                (peephole(asm), libs)
+            })
+            .min_by_key(|(asm, _)| code_bytes(asm))
+            .expect("a weight to try")
     }
+}
+
+/// About how many bytes the instructions of 64-bit assembly `asm` take (to choose the shortest of
+/// a few ways of making a program at `-Os`): a jump 2, a call 5, a push or pop 1 (2 with r8 to
+/// r15), anything else 3, a byte more for a 64-bit register or r8 to r15, a byte more for memory,
+/// and 4 more for a number or a distance beyond a byte's or a symbol's address.
+pub fn code_bytes(asm: &str) -> usize {
+    let mut total = 0;
+    for line in asm.lines() {
+        if !line.starts_with("    ") {
+            continue;
+        }
+        let text = line.trim();
+        let mnemonic = text.split_whitespace().next().unwrap_or_default();
+        if text.is_empty() || matches!(mnemonic, "db" | "dw" | "dd" | "dq" | "align" | "section" | "global" | "extern" | "default") || text.starts_with(['.', ';']) || text.contains(" db ") || text.contains(" dd ") || text.contains(" dq ") {
+            continue;
+        }
+        let operands = text[mnemonic.len()..].trim();
+        let numbers = operands.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).filter(|w| !w.is_empty());
+        let big = numbers.clone().any(|w| w.parse::<i64>().is_ok_and(|n| !(-128..=127).contains(&n)))
+            || operands.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w.starts_with("lit") || w.starts_with("sf_"));
+        let rex = numbers.clone().any(|w| w.starts_with('r') && w.len() <= 4 && !w.starts_with("rel"));
+        total += match mnemonic {
+            m if m.starts_with('j') => 2,
+            "call" => 5,
+            "push" | "pop" => 1 + usize::from(rex && operands.starts_with("r") && operands.chars().nth(1).is_some_and(|c| c.is_ascii_digit())),
+            _ => 3 + usize::from(rex) + usize::from(operands.contains('[')) + if big { 4 } else { 0 },
+        };
+    }
+    total
 }
