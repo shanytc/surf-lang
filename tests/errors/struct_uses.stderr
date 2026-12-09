@@ -182,6 +182,7 @@ error: `+` doesn't work on structs
    |           ^^^^^ on a struct
    |
    = note: structs can be compared with `==` and `!=`, which compare each field
+   = help: to give a struct `+`, write its method: Python's `__add__`, C++'s `operator+`, or Rust's `impl Add`
 
 error: `<` doesn't work on structs
   --> struct_uses.sf:47:18
@@ -190,12 +191,15 @@ error: `<` doesn't work on structs
    |                  ^^^^^ on a struct
    |
    = note: structs can be compared with `==` and `!=`, which compare each field
+   = help: to give a struct `<`, write its method: Python's `__lt__`, C++'s `operator<`, or Rust's `impl PartialOrd`
 
 error: `-` doesn't work on structs
   --> struct_uses.sf:47:26
    |
 47 |     print(p + p, p < p, -p);
    |                          ^ this is `Point`
+   |
+   = help: to give a struct `-` alone, write its method: Python's `__neg__`, C++'s `operator-()`, or Rust's `impl Neg`
 
 error: a `Point` isn't true or false
   --> struct_uses.sf:48:8

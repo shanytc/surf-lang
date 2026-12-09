@@ -2150,6 +2150,13 @@ impl Checker<'_> {
         if !ty.is_record() {
             return None;
         }
+        // `-a` on a struct with that operator (see `operators`)
+        if let Ty::Struct(s) = &ty
+            && op == Some(&Token::Minus)
+            && super::operators::method(&self.defs, s, &Token::Minus, true).is_some()
+        {
+            return None;
+        }
         // `-m` and `~n` on new types made from numbers (and ints)
         if let Some(base) = self.types.newtype_base(&ty) {
             let made = format!("`{}` is made from `{}`", ty.name(), base.name());
@@ -2167,6 +2174,9 @@ impl Checker<'_> {
             };
         }
         Some(match op {
+            Some(Token::Minus) if matches!(ty, Ty::Struct(_)) => Diagnostic::error("`-` doesn't work on structs")
+                .label(span, format!("this is `{}`", ty.name()))
+                .help("to give a struct `-` alone, write its method: Python's `__neg__`, C++'s `operator-()`, or Rust's `impl Neg`"),
             Some(op @ (Token::Minus | Token::Tilde)) => {
                 Diagnostic::error(format!("`{}` doesn't work on structs", op.symbol())).label(span, format!("this is `{}`", ty.name()))
             }
@@ -2218,6 +2228,20 @@ impl Checker<'_> {
         if lbase.is_some() || rbase.is_some() {
             return self.newtype_operator(op, (lt, left, left_span, lbase), (rt, right, right_span, rbase));
         }
+        // a struct's operator (see `operators`): the other side as its method takes it
+        if let Some((method, function)) = self.types.operator_method(lt, rt, op) {
+            let reflected = method.starts_with("__r") && !matches!(lt, Ty::Struct(_));
+            let (other, other_span) = if reflected { (left, left_span) } else { (right, right_span) };
+            let param = self.function_info.get(&function)?.params.get(1)?;
+            let expected = self.var_type(param)?;
+            // (Rust's `fn eq(&self, other: &V)`: the value's address is passed)
+            if let Ty::Ptr(pointee) = &expected.ty
+                && **pointee == self.types.of(other)
+            {
+                return None;
+            }
+            return self.mismatch(&expected.ty, other, other_span).map(|e| e.secondary(expected.span, format!("`{}` takes this", super::operators::shown(&method))));
+        }
         match op {
             Token::EqualEqual | Token::BangEqual if lt == rt || *lt == Ty::Unknown || *rt == Ty::Unknown => None,
             Token::EqualEqual | Token::BangEqual => Some(
@@ -2230,11 +2254,32 @@ impl Checker<'_> {
                     .label(span, "on an array")
                     .note("arrays can be compared with `==` and `!=`, which compare each value"),
             ),
-            _ => Some(
-                Diagnostic::error(format!("`{}` doesn't work on structs", op.symbol()))
-                    .label(span, "on a struct")
-                    .note("structs can be compared with `==` and `!=`, which compare each field"),
-            ),
+            _ => {
+                let error = Diagnostic::error(format!("`{}` doesn't work on structs", op.symbol())).label(span, "on a struct");
+                let python = super::operators::python_name(op);
+                let rust_trait = super::operators::trait_name(op);
+                let rust_method = rust_trait.map(|t| t.to_lowercase());
+                // a number on the left: the struct on the right needs Python's reflected method
+                if let (false, Ty::Struct(s), Some(python)) = (matches!(lt, Ty::Struct(_)), rt, python.filter(|_| rust_trait != Some("PartialOrd"))) {
+                    return Some(error.help(format!("with `{}` on the left, `{}` calls `{s}`'s `__r{}`: write that method", lt.name(), op.symbol(), &python[2..])));
+                }
+                // Rust's method, written outside an `impl` of the operator's trait
+                if let (Ty::Struct(s), Some(t), Some(m)) = (lt, rust_trait, &rust_method)
+                    && self.defs.methods.contains_key(&(s.clone(), m.clone()))
+                {
+                    return Some(
+                        error
+                            .note(format!("`{s}` has a method `{m}`, but it is `{}` only in an `impl {t} for {s}`", op.symbol()))
+                            .help(format!("write `impl {t} for {s} {{ type Output = {s}; fn {m}(self, other: {s}) -> {s} {{ ... }} }}`")),
+                    );
+                }
+                let error = error.note("structs can be compared with `==` and `!=`, which compare each field");
+                Some(match (python, rust_trait) {
+                    (Some(python), Some(t)) => error.help(format!("to give a struct `{0}`, write its method: Python's `{python}`, C++'s `operator{0}`, or Rust's `impl {t}`", op.symbol())),
+                    (Some(python), None) => error.help(format!("to give a struct `{}`, write its method: Python's `{python}`", op.symbol())),
+                    _ => error,
+                })
+            }
         }
     }
 }

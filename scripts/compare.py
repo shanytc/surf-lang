@@ -39,6 +39,7 @@ PROGRAMS = [
     ("Words", "examples/words/words.c", "examples/words/words.sf", 15000, True),
     ("Crunch", "examples/crunch/crunch.c", "examples/crunch/crunch.sf", 8, False),
     ("Sorts", "examples/sorts/sorts.c", "examples/sorts/sorts.sf", 30, True),
+    ("Matrix", "examples/matrix/matrix.c", "examples/matrix/matrix.sf", 6, False),
 ]
 # Sorts' twelve sorts, each timed by itself (-D ONLY=its number): how many times it sorts the
 # demo's 2,000 numbers, so that each takes long enough to measure

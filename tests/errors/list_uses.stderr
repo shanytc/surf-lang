@@ -80,6 +80,7 @@ error: `<` doesn't work on structs
     |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ on a struct
     |
     = note: structs can be compared with `==` and `!=`, which compare each field
+    = help: to give a struct `<`, write its method: Python's `__lt__`, C++'s `operator<`, or Rust's `impl PartialOrd`
     = note: this is in `list_sort_part<Point>`: `list_sort_part` written out for the types it's used with
 
 error: `<` doesn't work on structs
@@ -89,6 +90,7 @@ error: `<` doesn't work on structs
     |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^ on a struct
     |
     = note: structs can be compared with `==` and `!=`, which compare each field
+    = help: to give a struct `<`, write its method: Python's `__lt__`, C++'s `operator<`, or Rust's `impl PartialOrd`
     = note: this is in `list_sort_part<Point>`: `list_sort_part` written out for the types it's used with
 
 error: could not compile `list_uses.sf` due to 10 previous errors

@@ -88,6 +88,8 @@ const STR_HEADER: usize = 24;
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64) -> (Vec<IRNode>, Functions) {
     // (vectors are arrays from here on, see `vectors`)
+    // (and a struct's operators calls of their methods, see `operators`)
+    let nodes = super::operators::expand(nodes, defs);
     let (nodes, functions, defs) = super::vectors::expand(nodes, functions, defs);
     let (functions, defs) = (&functions, &defs);
     // (a variable shared by a function and its lambdas lives in a cell from here on)
@@ -3248,7 +3250,9 @@ impl Lowering<'_> {
     fn bind(&mut self, name: &str, value: &Expr, body: &Expr) -> Expr {
         // (a string it gives is a new one, held once: see `new_string`)
         let result = self.types.of(body);
-        if reads(body, name) < 2 {
+        // (an operand kept by `operators` is worked out first, however often it's read: it's
+        // left of what its method is called on)
+        if reads(body, name) < 2 && !super::operators::kept(name) {
             let mut body = body.clone();
             replace_variable(&mut body, name, value);
             return if result.counted() { self.string_owned(&body) } else { self.expr(&body) };

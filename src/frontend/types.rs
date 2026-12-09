@@ -531,8 +531,8 @@ pub struct Types {
     hints: bool,
     /// the variables and functions whose pointers' types come from such hints
     hinted: HashSet<String>,
-    /// whether the program has vectors (see `vectors`): only then is each expression looked at
-    /// as one might be
+    /// whether the program has vectors (see `vectors`) or structs with operators (see
+    /// `operators`): only then is each expression looked at as one might be
     vectors: bool,
     /// the types of the parts of the expression being worked out, known already from looking at
     /// it as a vector (by where each part is: it's there for as long as they're kept)
@@ -558,7 +558,7 @@ impl Types {
     }
 
     fn build(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs, written: bool) -> Types {
-        let mut t = Types { autos, defs: defs.clone(), written, vectors: super::vectors::used(nodes, defs), ..Types::default() };
+        let mut t = Types { autos, defs: defs.clone(), written, vectors: super::vectors::used(nodes, defs) || super::operators::used(defs), ..Types::default() };
         // (a field is the class's that declares it: one made from it has the same)
         for s in &defs.structs {
             for f in s.fields.iter().filter(|f| f.ty.has_holes()) {
@@ -989,11 +989,32 @@ impl Types {
                         let v = if vector(&l) { l } else { r };
                         if super::vectors::comparison(op) { super::vectors::mask_of(&v) } else { v }
                     }
+                    // a struct's operator: what its method gives (`!=` without one is `!(==)`)
+                    _ if self.operator_method(&l, &r, op).is_some() => {
+                        let (_, function) = self.operator_method(&l, &r, op).unwrap();
+                        self.returns(&function)
+                    }
+                    // a struct's operator it has no method for (an error): taken as giving that
+                    // struct, so what follows is checked without more errors
+                    _ if (matches!(l, Ty::Struct(_)) || matches!(r, Ty::Struct(_)))
+                        && !matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual) =>
+                    {
+                        if matches!(l, Ty::Struct(_)) { l } else { r }
+                    }
                     _ => with(&[(&**left, l), (&**right, r)]),
                 }
             }
             Expr::Unary { op: Token::Minus | Token::Tilde, expr } => {
                 let t = self.of(expr);
+                if let Ty::Struct(s) = &t
+                    && let Some(m) = super::operators::method(&self.defs, s, &Token::Minus, true)
+                    && let Some(method) = self.defs.methods.get(&(s.clone(), m))
+                {
+                    return self.returns(&method.function);
+                }
+                if matches!(t, Ty::Struct(_)) {
+                    return t; // (an error, as for a binary operator above)
+                }
                 if vector(&t) { t } else { with(&[(&**expr, t)]) }
             }
             Expr::Call { name, .. } if super::vectors::made(name).is_some() => Ty::from_declared(&super::vectors::made(name).unwrap()),
@@ -1015,6 +1036,30 @@ impl Types {
             }
             _ => self.of_value(e),
         }
+    }
+
+    /// The function of the method that operator `op` calls with sides of types `l` and `r`
+    /// (see `operators`), and its name: the left side's, or the right side's reflected one
+    /// (`__radd__`), or `==`'s for a `!=`.
+    pub fn operator_method(&self, l: &Ty, r: &Ty, op: &Token) -> Option<(String, String)> {
+        let found = |s: &str, m: String| self.defs.methods.get(&(s.to_string(), m.clone())).map(|method| (m, method.function.clone()));
+        if let Ty::Struct(s) = l {
+            if let Some(m) = super::operators::method(&self.defs, s, op, false) {
+                return found(s, m);
+            }
+            if *op == Token::BangEqual
+                && let Some(m) = super::operators::method(&self.defs, s, &Token::EqualEqual, false)
+            {
+                return found(s, m);
+            }
+        }
+        if let Ty::Struct(s) = r
+            && !matches!(l, Ty::Struct(x) if x == s)
+            && let Some(m) = super::operators::reflected(&self.defs, s, op)
+        {
+            return found(s, m);
+        }
+        None
     }
 
     /// What `e` is (see `of`), vectors aside.
@@ -1044,6 +1089,8 @@ impl Types {
             // `-2147483648` is an int, though 2147483648 isn't
             Expr::Unary { op: Token::Minus, .. } if int_literal(e).is_some_and(|n| Ty::Int.holds(n)) => Ty::Int,
             // a `u32` negated is an `i64` and a `u64` an `i128`: every such value fits there
+            // (an error: taken as giving the struct, so what follows has no more errors)
+            Expr::Unary { op: Token::Minus, expr } if matches!(self.of(expr), Ty::Struct(_)) => self.of(expr),
             Expr::Unary { op: Token::Minus, expr } => match self.of(expr).promoted() {
                 Ty::U32 | Ty::I64 => Ty::I64,
                 Ty::U64 | Ty::I128 => Ty::I128,
@@ -1070,6 +1117,10 @@ impl Types {
                 let (l, r) = self.sides(left, right);
                 if let Some(newtype) = self.newtype_side(&l, &r) {
                     return newtype; // `m * 2` is still `Meters`
+                }
+                // a struct's operator without a method (an error): taken as giving the struct
+                if let Some(s) = [&l, &r].into_iter().find(|t| matches!(t, Ty::Struct(_))) {
+                    return s.clone();
                 }
                 match op {
                     // strings joined (with each other, or a character), `s * 3`, and what `s[i]`

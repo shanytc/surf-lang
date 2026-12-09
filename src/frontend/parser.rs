@@ -100,6 +100,12 @@ fn c_vector(written: &[Token]) -> Option<(String, Vec<Token>)> {
     Some((name.clone(), vec![Token::Identifier("Simd".to_string()), Token::Less, Token::Identifier(lane_word), Token::Comma, Token::NumberLiteral(lanes.to_string()), Token::Greater]))
 }
 
+/// Whether C format `text` shows a float (`%f`, `%e`, `%g`, `%a`) and is written with `%`s only.
+fn float_format(text: &str) -> bool {
+    !text.contains('{')
+        && format::parse(text).iter().any(|p| matches!(p, format::Piece::Hole(h) if h.percent && matches!(h.conversion, Some('f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A'))))
+}
+
 /// Types other languages have that Surf doesn't (yet): what to use instead.
 fn missing_type(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -1715,7 +1721,8 @@ impl Parser {
             return Ok((name, span, ty, Some(at), how));
         }
         let start = self.cur_span.start;
-        let c_style = self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star);
+        // (C++'s `const Complex& o`: a reference, taken as the value)
+        let c_style = self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star | Token::Ampersand);
         let mut ty = if c_style { self.c_base_type()?.0 } else { Type::Infer };
         // `*p`, `**pp`; `&` is accepted and ignored
         let stars_start = self.cur_span.start;
@@ -2647,6 +2654,24 @@ impl Parser {
             }
             _ => {
                 return match target {
+                    // C's `printf` with a float in its format: printed by Surf (as `print` does,
+                    // without its line's end), so that every system shows a float the same way
+                    // (C libraries differ: Windows' writes `1e-015` and rounds halves its own way)
+                    Expr::Call { name, args }
+                        if name == "printf"
+                            && self.lookup("printf").is_none()
+                            && !self.functions.contains_key("printf")
+                            && matches!(args.first(), Some(Expr::Literal(Literal::String(f))) if float_format(f)) =>
+                    {
+                        if let Some(call) = self.calls.last_mut() {
+                            call.used = false;
+                        }
+                        let mut printed = args.into_iter();
+                        let Some(Expr::Literal(format)) = printed.next() else { unreachable!("checked above") };
+                        let mut values = vec![PrintArg::Literal(format)];
+                        values.extend(printed.map(PrintArg::Expr));
+                        Ok(IRNode::Print { args: values, newline: false })
+                    }
                     Expr::Call { name, args } => {
                         if let Some(call) = self.calls.last_mut() {
                             call.used = false; // a statement of its own

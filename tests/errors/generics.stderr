@@ -5,6 +5,7 @@ error: `>` doesn't work on structs
   |            ^^^^^ on a struct
   |
   = note: structs can be compared with `==` and `!=`, which compare each field
+  = help: to give a struct `>`, write its method: Python's `__gt__`, C++'s `operator>`, or Rust's `impl PartialOrd`
   = note: `max` is written out for each use; this is in one of `max<float>`, `max<int>`, `max<Point>`
 
 error: `Pair` takes 1 type, but 2 are given

@@ -1,0 +1,24 @@
+// Operators on structs that have no method for them, or the wrong kind of operand.
+struct V { x: int }
+
+impl V {
+    // `add` alone isn't `+`: Rust's `impl Add for V` is missing
+    fn add(self, o: V) -> V { return V { x: self.x + o.x }; }
+}
+
+class P:
+    def __init__(self, v: int):
+        self.v = v
+    def __add__(self, o: P) -> P:
+        return P(self.v + o.v)
+
+fn main() {
+    let a = V { x: 1 };
+    let b = a + a;
+    let p = P(1);
+    let q = p + 2;
+    let r = 2 + p;
+    let s = p * p;
+    let t = -p;
+    print(b.x, q.v, r.v, s.v, t.v);
+}

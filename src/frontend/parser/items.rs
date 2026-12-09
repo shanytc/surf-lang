@@ -896,6 +896,17 @@ impl Parser {
 
     /// One field or method, `access` unless it says otherwise (`private x: int`).
     fn member(&mut self, owner: &str, body: Body, implementing: Option<&str>, access: Access, members: &mut Members) -> PResult<()> {
+        // Rust's `type Output = Complex;` in `impl Add for Complex`: what the operator gives, which
+        // its method says
+        if body == Body::Impl && self.at_keyword("type") && matches!(self.peek(), Token::Identifier(_)) && *self.peek_nth(1) == Token::Assign {
+            while !matches!(self.cur_token, Token::SemiColon | Token::EOF | Token::RBrace) {
+                self.advance();
+            }
+            if self.cur_token == Token::SemiColon {
+                self.advance();
+            }
+            return Ok(());
+        }
         let mut is_static = false;
         let mut access = access;
         loop {
@@ -956,6 +967,12 @@ impl Parser {
                 }
                 let ty_span = if ty == base { base_span } else { Span::new(start, self.prev_end) };
                 let (name, span) = self.identifier("a field name")?;
+                // C++'s `Complex operator+(const Complex& o) const`: the method `__add__`
+                let name = if first && name == "operator" && self.cur_token != Token::LParen {
+                    self.operator_name(span)?
+                } else {
+                    name
+                };
                 if first && self.cur_token == Token::LParen {
                     return self.method(owner, body, implementing, name, span, true, is_static, Some((ty, ty_span)), access, members);
                 }
@@ -1008,6 +1025,19 @@ impl Parser {
             _ if self.on_new_line() => Ok(()),
             _ => Err(self.missing_separator("`,`")),
         }
+    }
+
+    /// The method C++'s `operator` (at `span`) and the operator after it name, as Python names it
+    /// (`operator+` is `__add__`, `operator-()` with nothing in its parentheses `__neg__`).
+    fn operator_name(&mut self, span: Span) -> PResult<String> {
+        let unary = *self.peek() == Token::LParen && *self.peek_nth(1) == Token::RParen;
+        let Some(name) = super::super::operators::cpp_method(&self.cur_token, unary) else {
+            return Err(Diagnostic::error(format!("`operator{}` isn't one Surf has", self.cur_token.symbol()))
+                .label(Span::new(span.start, self.cur_span.end), "not supported")
+                .help("the operators a struct can have: + - * / % & | ^ << >> == != < <= > >= and unary -"));
+        };
+        self.advance();
+        Ok(name.to_string())
     }
 
     /// Field `name` (at `span`) of type `ty` (written at `ty_span`).
@@ -1278,7 +1308,8 @@ impl Parser {
             self.flatten_trait(name, &mut done, &mut Vec::new());
         }
         for (strukt, interface, at) in self.defs.impls.clone() {
-            if self.defs.trait_def(&interface).is_some() {
+            // (Rust's operators: `impl Add for Complex`, see `operators`)
+            if self.defs.trait_def(&interface).is_some() || super::super::operators::rust_trait(&interface) {
                 continue;
             }
             // `class Cpu extends Base`: a class made from another
@@ -1313,7 +1344,7 @@ impl Parser {
             self.errors.push(error);
         }
         let traits: HashSet<String> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
-        self.defs.impls.retain(|(_, t, _)| traits.contains(t));
+        self.defs.impls.retain(|(_, t, _)| traits.contains(t) || super::super::operators::rust_trait(t));
         self.inherit_fields();
         for (strukt, interface, method, at) in std::mem::take(&mut self.impl_methods) {
             let Some(t) = self.defs.trait_def(&interface) else { continue };

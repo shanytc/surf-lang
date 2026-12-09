@@ -1,0 +1,44 @@
+error: `+` doesn't work on structs
+  --> struct_operators.sf:17:13
+   |
+17 |     let b = a + a;
+   |             ^^^^^ on a struct
+   |
+   = note: `V` has a method `add`, but it is `+` only in an `impl Add for V`
+   = help: write `impl Add for V { type Output = V; fn add(self, other: V) -> V { ... } }`
+
+error: mismatched types
+  --> struct_operators.sf:19:17
+   |
+12 |     def __add__(self, o: P) -> P:
+   |                          - `__add__` takes this
+...
+19 |     let q = p + 2;
+   |                 ^ expected `P`, found `int`
+
+error: `+` doesn't work on structs
+  --> struct_operators.sf:20:13
+   |
+20 |     let r = 2 + p;
+   |             ^^^^^ on a struct
+   |
+   = help: with `int` on the left, `+` calls `P`'s `__radd__`: write that method
+
+error: `*` doesn't work on structs
+  --> struct_operators.sf:21:13
+   |
+21 |     let s = p * p;
+   |             ^^^^^ on a struct
+   |
+   = note: structs can be compared with `==` and `!=`, which compare each field
+   = help: to give a struct `*`, write its method: Python's `__mul__`, C++'s `operator*`, or Rust's `impl Mul`
+
+error: `-` doesn't work on structs
+  --> struct_operators.sf:22:14
+   |
+22 |     let t = -p;
+   |              ^ this is `P`
+   |
+   = help: to give a struct `-` alone, write its method: Python's `__neg__`, C++'s `operator-()`, or Rust's `impl Neg`
+
+error: could not compile `struct_operators.sf` due to 5 previous errors

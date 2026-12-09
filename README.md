@@ -1549,6 +1549,74 @@ square Square { side: 2.0, name: "square" }
 9.0
 ```
 
+### Operators
+A struct gets `+`, `-`, `*`, `/`, `%`, `div`, `&`, `|`, `^`, `<<`, `>>`, `<`, `<=`, `>`, `>=`, `==`, `!=` and `-` alone by
+having the method that each language calls for it:
+- Python's `__add__`, `__sub__`, `__mul__`, `__truediv__`, `__eq__`, `__lt__`, `__neg__`, ...;
+- C++'s `operator+`, `operator-()` and so on;
+- Rust's `add`, `eq`, `neg`, ... in an `impl` of the operator's trait (`impl Add for Complex`).
+
+`a + b` then calls `a`'s method with `b`. A number on the left of a struct calls the struct's
+Python method for that side (`2 * z` is `z.__rmul__(2)`). `!=` without a method of its own is
+`==`'s opposite. As everywhere else in Surf, the left side is worked out first.
+```c
+use std::ops::{Add, Mul, Neg};
+
+struct Complex { re: float, im: float }
+
+impl Add for Complex {
+    type Output = Complex;
+    fn add(self, o: Complex) -> Complex {
+        return Complex { re: self.re + o.re, im: self.im + o.im };
+    }
+}
+impl Mul for Complex {
+    type Output = Complex;
+    fn mul(self, o: Complex) -> Complex {
+        return Complex { re: self.re * o.re - self.im * o.im, im: self.re * o.im + self.im * o.re };
+    }
+}
+impl Neg for Complex {
+    type Output = Complex;
+    fn neg(self) -> Complex { return Complex { re: -self.re, im: -self.im }; }
+}
+
+class Money:                          # Python
+    def __init__(self, cents: int):
+        self.cents = cents
+    def __add__(self, o: Money) -> Money:
+        return Money(self.cents + o.cents)
+    def __rmul__(self, k: int) -> Money:
+        return Money(self.cents * k)
+    def __lt__(self, o: Money) -> bool:
+        return self.cents < o.cents
+
+class Frac {                          // C++
+public:
+    int n, d;
+    Frac(int a, int b) { n = a; d = b; }
+    Frac operator+(const Frac& o) const { return Frac(n * o.d + o.n * d, d * o.d); }
+    bool operator==(const Frac& o) const { return n * o.d == o.n * d; }
+};
+
+fn main() {
+    let i = Complex { re: 0.0, im: 1.0 };
+    let z = i * i + -i;
+    print(z.re, " ", z.im);
+    let price = Money(250);
+    let total = 3 * price + Money(99);
+    print(total.cents, " ", total < price);
+    Frac half(1, 2);
+    print(half + half == Frac(1, 1), " ", half != Frac(2, 4));
+}
+```
+
+```bash
+-1.0 -1.0
+849 false
+true false
+```
+
 ### Type aliases and new types
 An alias is another name for a type, written the way C (`typedef`), Rust and TypeScript (`type ... =`)
 or C++ (`using`) write one: it's the same type, and mixes with it freely. Go's `type Celsius float`,
@@ -2508,7 +2576,7 @@ demos print the same, on every target, assembler, linker and level, and the tabl
 section compare what gcc and Surf make of them, each sort by itself too.
 
 ## Programs written twice: Surf and gcc compared
-Four more programs are written in C and then in Surf the way the C is written (the same text but
+Five more programs are written in C and then in Surf the way the C is written (the same text but
 for what Surf spells differently: `u8` for `char`, `div` for an int's `/`, no headers), so what gcc
 and Surf make of one program can be compared: its size, its speed, and what it prints.
 
@@ -2518,6 +2586,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Mines](examples/mines) | find the 40 mines in a 16 x 16 field (type `4 7` to show a square, `f 4 7` to flag it); its demo plays 40 games by rules and guesses | `surf examples/mines/mines.sf -r` |
 | [Words](examples/words) | text tools on its input: counts as `wc` does, the words used most (a hash table), the lines sorted (quicksort), the lines with a word (as `grep` does), each line's words turned around | `surf examples/words/words.sf` then `words < file.txt` |
 | [Crunch](examples/crunch) | number work: a Mandelbrot set drawn in text with whole numbers, the primes below two million, ten queens, Collatz chains, a product of matrices | `surf examples/crunch/crunch.sf -r` |
+| [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |
 
 [Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's
 twelve files in as many styles), but the sorts are the same, move for move.
