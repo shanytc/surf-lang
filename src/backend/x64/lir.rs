@@ -21,9 +21,12 @@
 //! what a loop's bounds say of its counters is used (`Lower::counters`): an index they keep in
 //! range isn't checked, and one that can't be negative needs no sign extension.
 //!
-//! A function with floats in it is made the first way (see `supported`); the two kinds call
-//! each other. Ints go to and come from a function made this way as 32-bit values; one made the
-//! first way, and a C function, gets them sign-extended.
+//! Floats are doubles in vector registers (xmm0 to xmm12; an `f32` is held as the double of its
+//! value and rounded after each operation, as the first generator does it, so both give the same
+//! results). A function the first way still makes (see `supported`: a very big one, one that calls
+//! through a function's value) and one made this way call each other. Ints go to and come from a
+//! function made this way as 32-bit values; one made the first way, and a C function, gets them
+//! sign-extended; floats go as doubles, in the registers each system's convention says.
 
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
 use crate::backend::common::{self, Shown, VarKind};
@@ -60,8 +63,18 @@ const NAMES32: [&str; 16] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "e
 const NAMES16: [&str; 16] = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di", "r8w", "r9w", "r10w", "r11w", "r12w", "r13w", "r14w", "r15w"];
 const NAMES8: [&str; 16] = ["al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"];
 
-/// Machine register `r`'s name as `size` bytes.
+/// The first of the vector registers among the machine registers: xmm0 is 16, xmm15 is 31. A
+/// float lives in one's low 8 bytes, as a double.
+const XMM: u8 = 16;
+const XMM_NAMES: [&str; 16] = ["xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"];
+/// The vector register the code that's written keeps for itself (as r11 among the others).
+const XMM_SCRATCH: &str = "xmm15";
+
+/// Machine register `r`'s name as `size` bytes (a vector register's is its own).
 fn name(r: u8, size: u8) -> &'static str {
+    if r >= XMM && r != NONE {
+        return XMM_NAMES[(r - XMM) as usize];
+    }
     let names = match size {
         8 => &NAMES64,
         4 => &NAMES32,
@@ -76,30 +89,87 @@ fn register(name: &str) -> u8 {
     NAMES64.iter().position(|n| *n == name).expect("a 64-bit register") as u8
 }
 
-fn bit(r: u8) -> u16 {
+fn bit(r: u8) -> u32 {
     1 << r
 }
 
 /// The registers virtual ones can get: all but rsp, and r11, which the code that's written keeps
 /// for itself (to pass an int whole on the stack, say).
-const ALLOCATABLE: u16 = !(1 << RSP | 1 << R11);
+const ALLOCATABLE: u32 = 0xFFFF & !(1 << RSP | 1 << R11);
 
-/// The registers a call may change.
-fn caller_saved(os: Os) -> u16 {
+/// The vector registers a float can get: xmm0 to xmm12 (13 to 15 are the vector loops' and the
+/// code's own: see `Emit::kernel`, `XMM_SCRATCH`).
+const FLOAT_ALLOCATABLE: u32 = 0x1FFF << XMM;
+
+/// Every vector register.
+const ALL_XMM: u32 = 0xFFFF << XMM;
+
+/// The registers a call may change: on Windows xmm0 to xmm5 of the vector ones, on System V all.
+fn caller_saved(os: Os) -> u32 {
     let common = bit(RAX) | bit(RCX) | bit(RDX) | bit(8) | bit(9) | bit(10) | bit(R11);
-    if os == Os::Windows { common } else { common | bit(RSI) | bit(RDI) }
+    if os == Os::Windows { common | 0x3F << XMM } else { common | bit(RSI) | bit(RDI) | ALL_XMM }
 }
 
-/// The registers a function gives back as it found them.
-fn callee_saved(os: Os) -> u16 {
+/// The registers a function gives back as it found them (on Windows xmm6 to xmm15 too, all 16
+/// bytes of each).
+fn callee_saved(os: Os) -> u32 {
     let common = bit(RBX) | bit(RBP) | bit(12) | bit(13) | bit(14) | bit(15);
-    if os == Os::Windows { common | bit(RSI) | bit(RDI) } else { common }
+    if os == Os::Windows { common | bit(RSI) | bit(RDI) | (0xFFC0 << XMM) } else { common }
 }
 
 /// The registers in the order they're tried: those with the shortest instructions first, and
 /// those that cost nothing to use (a call may change them) before those that must be saved.
 fn preference(os: Os) -> &'static [u8] {
     if os == Os::Windows { &[0, 1, 2, 8, 9, 10, 3, 6, 7, 5, 12, 13, 14, 15] } else { &[0, 1, 2, 6, 7, 8, 9, 10, 3, 5, 12, 13, 14, 15] }
+}
+
+/// The vector registers in the order they're tried for a float.
+fn float_preference(os: Os) -> &'static [u8] {
+    if os == Os::Windows {
+        &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+    } else {
+        &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+    }
+}
+
+/// The vector registers floats are passed in: on Windows the argument's place says which (xmm0
+/// for the first, xmm1 for the second, ...), on System V the first eight floats get xmm0 to xmm7.
+const FLOAT_ARGS: usize = 8;
+
+/// Where an argument goes: a register, or the stack (its place among the arguments there).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ArgAt {
+    Reg(u8),
+    Stack(usize),
+}
+
+/// Where each argument of a call goes, `floats` saying which are floats: on Windows by its place
+/// (the first four in rcx, rdx, r8, r9 or xmm0 to xmm3, every one counted on the stack after
+/// them), on System V the first six ints and the first eight floats in registers, the rest on the
+/// stack in order.
+fn arg_places(windows: bool, floats: &[bool]) -> Vec<ArgAt> {
+    let (mut ints, mut doubles, mut stack) = (0, 0, 0);
+    let mut out = Vec::with_capacity(floats.len());
+    for (i, &float) in floats.iter().enumerate() {
+        let at = if windows {
+            match (WIN_ARGS.get(i), float) {
+                (Some(_), true) => ArgAt::Reg(XMM + i as u8),
+                (Some(r), false) => ArgAt::Reg(register(r)),
+                (None, _) => ArgAt::Stack(i - WIN_ARGS.len()),
+            }
+        } else if float && doubles < FLOAT_ARGS {
+            doubles += 1;
+            ArgAt::Reg(XMM + doubles as u8 - 1)
+        } else if !float && ints < SYSV_ARGS.len() {
+            ints += 1;
+            ArgAt::Reg(register(SYSV_ARGS[ints - 1]))
+        } else {
+            stack += 1;
+            ArgAt::Stack(stack - 1)
+        };
+        out.push(at);
+    }
+    out
 }
 
 /// A register or a number.
@@ -374,9 +444,53 @@ enum Ins {
     /// that expects it as 64 bits: sign-extended on the way); `ret` gets the result. An argument
     /// whose value is kept in the frame is passed from there (`kept`: its place and whether it's
     /// 64 bits), so a call with many arguments doesn't need a register for each.
-    Call { symbol: String, args: Vec<(Op, bool)>, kept: Vec<Option<(usize, bool)>>, ret: Option<V>, variadic: bool },
+    Call { symbol: String, args: Vec<(Op, bool)>, kept: Vec<Option<(usize, bool, bool)>>, ret: Option<V>, variadic: bool },
     /// a loop done several elements at a time
     Vector(Box<Kernel>),
+    // floats: doubles in vector registers (an `f32` is held as the double of its value, and
+    // rounded after each operation, as the first generator does)
+    /// `dst` = the double with these bits
+    FConst { dst: V, bits: u64 },
+    /// `dst` = `src`, floats
+    FMov { dst: V, src: V },
+    /// `dst` = the float at the address: a double, or (`single`) an `f32` made a double
+    FLoad { dst: V, addr: Addr, single: bool },
+    /// the float `src` to the address: as a double, or (`single`) as an `f32`
+    FStore { addr: Addr, src: V, single: bool },
+    /// `dst` = `a op b`, rounded to an `f32`'s precision after if `single`
+    FBin { op: FOp, dst: V, a: V, b: V, single: bool },
+    /// `dst` = `-a`: its sign flipped (-0.0 is the negative of 0.0)
+    FNeg { dst: V, a: V },
+    /// `dst` (a float) = the int `src`
+    FFromInt { dst: V, src: V },
+    /// `dst` (an int) = the float `src` without its fraction
+    FToInt { dst: V, src: V },
+    /// `dst` = `src` rounded to an `f32`'s precision
+    FRound { dst: V, src: V },
+    /// `dst` (an int) = 1 if `a cc b` holds, else 0: false with a NaN, except `!=`
+    FSet { cc: Cc, dst: V, a: V, b: V },
+    /// the program stops with an error that says where (`at`) if the float `src` is 0 (a divisor)
+    FZero { src: V, at: String },
+}
+
+/// An operation on two floats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+impl FOp {
+    fn word(self) -> &'static str {
+        match self {
+            FOp::Add => "addsd",
+            FOp::Sub => "subsd",
+            FOp::Mul => "mulsd",
+            FOp::Div => "divsd",
+        }
+    }
 }
 
 /// How a block ends.
@@ -409,11 +523,20 @@ impl Ins {
             | Ins::Ext { dst, .. }
             | Ins::Narrow { dst, .. }
             | Ins::Utf8 { dst, .. }
-            | Ins::Range { dst, .. } => vec![*dst],
+            | Ins::Range { dst, .. }
+            | Ins::FConst { dst, .. }
+            | Ins::FMov { dst, .. }
+            | Ins::FLoad { dst, .. }
+            | Ins::FBin { dst, .. }
+            | Ins::FNeg { dst, .. }
+            | Ins::FFromInt { dst, .. }
+            | Ins::FToInt { dst, .. }
+            | Ins::FRound { dst, .. }
+            | Ins::FSet { dst, .. } => vec![*dst],
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
             Ins::Vector(k) => k.defs(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } => Vec::new(),
         }
     }
 
@@ -433,11 +556,20 @@ impl Ins {
             | Ins::Ext { dst, .. }
             | Ins::Narrow { dst, .. }
             | Ins::Utf8 { dst, .. }
-            | Ins::Range { dst, .. } => vec![dst],
+            | Ins::Range { dst, .. }
+            | Ins::FConst { dst, .. }
+            | Ins::FMov { dst, .. }
+            | Ins::FLoad { dst, .. }
+            | Ins::FBin { dst, .. }
+            | Ins::FNeg { dst, .. }
+            | Ins::FFromInt { dst, .. }
+            | Ins::FToInt { dst, .. }
+            | Ins::FRound { dst, .. }
+            | Ins::FSet { dst, .. } => vec![dst],
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
             Ins::Call { ret, .. } => ret.iter_mut().collect(),
             Ins::Vector(k) => k.defs_mut(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } => Vec::new(),
         }
     }
 
@@ -487,6 +619,17 @@ impl Ins {
                 }
             }
             Ins::Vector(k) => k.uses(&mut out),
+            Ins::FConst { .. } => {}
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
+            Ins::FLoad { addr, .. } => addr.uses(&mut out),
+            Ins::FStore { addr, src, .. } => {
+                addr.uses(&mut out);
+                out.push(*src);
+            }
+            Ins::FBin { a, b, .. } | Ins::FSet { a, b, .. } => {
+                out.push(*a);
+                out.push(*b);
+            }
         }
         out
     }
@@ -537,6 +680,17 @@ impl Ins {
                 }
             }
             Ins::Vector(k) => k.uses_mut(&mut out),
+            Ins::FConst { .. } => {}
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(src),
+            Ins::FLoad { addr, .. } => addr.uses_mut(&mut out),
+            Ins::FStore { addr, src, .. } => {
+                addr.uses_mut(&mut out);
+                out.push(src);
+            }
+            Ins::FBin { a, b, .. } | Ins::FSet { a, b, .. } => {
+                out.push(a);
+                out.push(b);
+            }
         }
         out
     }
@@ -544,7 +698,7 @@ impl Ins {
     /// Its memory operands (and the address a `lea` makes).
     fn addrs_mut(&mut self) -> Vec<&mut Addr> {
         match self {
-            Ins::Lea { addr, .. } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } => vec![addr],
+            Ins::Lea { addr, .. } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } => vec![addr],
             Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
             Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
             _ => Vec::new(),
@@ -566,7 +720,24 @@ impl Ins {
     fn pure(&self) -> bool {
         matches!(
             self,
-            Ins::Mov { .. } | Ins::Lea { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { cmp: Cmp::Regs(..), .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::Range { checked: false, .. } | Ins::DivBy { .. }
+            Ins::Mov { .. }
+                | Ins::Lea { .. }
+                | Ins::Bin { .. }
+                | Ins::Un { .. }
+                | Ins::Shift { .. }
+                | Ins::Set { cmp: Cmp::Regs(..), .. }
+                | Ins::Ext { .. }
+                | Ins::Narrow { .. }
+                | Ins::Range { checked: false, .. }
+                | Ins::DivBy { .. }
+                | Ins::FConst { .. }
+                | Ins::FMov { .. }
+                | Ins::FBin { .. }
+                | Ins::FNeg { .. }
+                | Ins::FFromInt { .. }
+                | Ins::FToInt { .. }
+                | Ins::FRound { .. }
+                | Ins::FSet { .. }
         )
     }
 }
@@ -816,6 +987,8 @@ struct Block {
 struct Func {
     /// each virtual register: whether it's 64 bits (a pointer) or 32 (an int)
     wide: Vec<bool>,
+    /// each virtual register: whether it's a float (a double in a vector register)
+    float: Vec<bool>,
     /// the ones made to hold a value kept in the frame for one instruction: they must get a register
     unspillable: Vec<bool>,
     blocks: Vec<Block>,
@@ -835,8 +1008,16 @@ struct Func {
 impl Func {
     fn fresh(&mut self, wide: bool, unspillable: bool) -> V {
         self.wide.push(wide);
+        self.float.push(false);
         self.unspillable.push(unspillable);
         self.wide.len() - 1
+    }
+
+    /// A virtual register for a float.
+    fn fresh_float(&mut self, unspillable: bool) -> V {
+        let v = self.fresh(false, unspillable);
+        self.float[v] = true;
+        v
     }
 
     /// Jumps to blocks that only jump on go straight there, and blocks nothing reaches are left
@@ -873,17 +1054,20 @@ impl Func {
     }
 }
 
-/// Whether `name` can be made this way: nothing in it is a float.
-pub(super) fn supported(cg: &CodeGen, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> bool {
-    if matches!(return_type, Type::Float | Type::F32) || cg.types.returns(name).resolved().is_float() {
-        return false;
-    }
+/// Whether `name` can be made this way: nothing in it is something only the first way makes (a
+/// call through a function's value, a chain of comparisons with a float).
+pub(super) fn supported(cg: &CodeGen, name: &str, params: &[(String, Type)], _return_type: &Type, body: &[IRNode]) -> bool {
     let mut vars: HashMap<String, VarKind> = cg.globals.iter().map(|g| (g.name.clone(), g.kind)).collect();
     for (param, declared) in params {
         vars.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}"), VarKind::of(declared, None));
     }
     for (local, kind, _) in common::locals(body) {
         vars.insert(local, kind);
+    }
+    // (a very big function is made the first way: what's worked out about registers here takes
+    // time that grows with the square of how many there are)
+    if size(body, &|_, _| false) > LARGE {
+        return false;
     }
     let check = Check { cg, vars };
     params.iter().all(|(param, _)| check.var(&format!("{name}_{param}{VAR_NAME_EXTENSION}"))) && check.stmts(body)
@@ -895,13 +1079,9 @@ struct Check<'c, 'a> {
 }
 
 impl Check<'_, '_> {
-    /// Whether `name` is a variable that isn't a float.
+    /// Whether `name` is a variable.
     fn var(&self, name: &str) -> bool {
-        match self.vars.get(name) {
-            Some(VarKind::Str) => true,
-            Some(VarKind::Int) => !self.cg.types.var(name).resolved().is_float(),
-            Some(VarKind::Float) | None => false,
-        }
+        self.vars.contains_key(name)
     }
 
     fn stmts(&self, nodes: &[IRNode]) -> bool {
@@ -911,21 +1091,9 @@ impl Check<'_, '_> {
     fn stmt(&self, node: &IRNode) -> bool {
         match node {
             IRNode::Function { .. } | IRNode::Break(_) | IRNode::Continue(_) => true,
-            IRNode::VarDecl(locals) => locals.iter().all(|l| matches!(l.ty, Type::Array(..)) || (self.var(&l.name) && !matches!(l.init, Some(Literal::Float(_))))),
+            IRNode::VarDecl(locals) => locals.iter().all(|l| matches!(l.ty, Type::Array(..)) || self.var(&l.name)),
             IRNode::Assign { name, value } => self.var(name) && self.expr(value),
-            IRNode::Print { args, newline } => {
-                let (template, values) = printed(args);
-                let types: Vec<Ty> = values
-                    .iter()
-                    .map(|v| match v {
-                        Expr::Variable(name) if self.vars.get(name) == Some(&VarKind::Str) => Ty::ptr_to(Ty::U8),
-                        Expr::Variable(name) if self.vars.get(name) == Some(&VarKind::Float) => Ty::Float,
-                        v => self.cg.types.of(v).resolved(),
-                    })
-                    .collect();
-                let (shown, _) = common::print_plan(template, &types, *newline);
-                shown.iter().all(|how| !matches!(how, Shown::FloatText { .. })) && values.iter().all(|v| self.expr(v))
-            }
+            IRNode::Print { args, .. } => printed(args).1.iter().all(|v| self.expr(v)),
             IRNode::Loop { cond, body, step } => cond.as_ref().is_none_or(|c| self.expr(c)) && self.stmts(body) && self.stmts(step),
             IRNode::If { cond, then_branch, else_branch } => self.expr(cond) && self.stmts(then_branch) && else_branch.as_ref().is_none_or(|e| self.stmts(e)),
             IRNode::Call { name, args } => self.call(name) && args.iter().all(|a| self.expr(a)),
@@ -936,7 +1104,7 @@ impl Check<'_, '_> {
                     Expr::Unary { op: Token::Star, expr } => &**expr,
                     _ => dst,
                 };
-                !stored(self.cg.types, address).is_float() && !self.cg.types.of(address).pointee().resolved().is_float() && self.expr(address) && self.expr(value)
+                self.expr(address) && self.expr(value)
             }
         }
     }
@@ -946,9 +1114,8 @@ impl Check<'_, '_> {
         if name == crate::frontend::lower::CALL || name == crate::frontend::lower::FN_ADDRESS {
             return false;
         }
-        let name = callee(self.cg, name);
-        let types = self.cg.types;
-        c_double_function(name).is_none() && !types.returns(name).resolved().is_float() && !types.param_types(name).is_some_and(|p| p.iter().any(Ty::is_float))
+        let _ = callee(self.cg, name);
+        true
     }
 
     fn expr(&self, e: &Expr) -> bool {
@@ -958,11 +1125,18 @@ impl Check<'_, '_> {
         {
             return self.expr(address);
         }
+        // a float: what `fexpr` makes
         if self.cg.types.of(e).resolved().is_float() {
-            return false;
+            let fine = match e {
+                Expr::Literal(_) | Expr::Variable(_) | Expr::Ternary { .. } | Expr::Cast { .. } | Expr::At { .. } => true,
+                Expr::Unary { op, .. } => matches!(op, Token::Minus | Token::Star),
+                Expr::Binary { op, .. } => matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent),
+                Expr::Call { name, .. } => self.call(name),
+                _ => false,
+            };
+            return fine && children(e).into_iter().all(|c| self.expr(c));
         }
         let fine = match e {
-            Expr::Literal(Literal::Float(_)) => false,
             Expr::Literal(_) | Expr::Sizeof(_) => true,
             Expr::Variable(name) => self.var(name),
             Expr::Binary { op, .. } => {
@@ -977,10 +1151,10 @@ impl Check<'_, '_> {
                 Expr::Unary { op: Token::Star, .. } => true,
                 _ => false,
             },
-            Expr::Unary { op: Token::Star, expr } => !stored(self.cg.types, expr).is_float(),
+            Expr::Unary { op: Token::Star, .. } => true,
             Expr::Unary { op, .. } => matches!(op, Token::Minus | Token::Bang | Token::Tilde),
             Expr::Call { name, .. } => self.call(name),
-            Expr::Chain { ops, .. } => ops.iter().all(is_comparison),
+            Expr::Chain { operands, ops } => ops.iter().all(is_comparison) && !operands.iter().any(|o| self.cg.types.of(o).resolved().is_float()),
             Expr::At { .. } | Expr::Cast { .. } | Expr::Ternary { .. } => true,
             Expr::Field { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bounds { .. } | Expr::Bind { .. } | Expr::Variant { .. } => false,
         };
@@ -1217,6 +1391,14 @@ const SMALL: usize = 20;
 /// itself, and saving registers for it, would take longer than the code.
 const HOT: usize = 32;
 
+/// How many virtual registers a function may have before no more code is put in place of its
+/// calls or loops made once for each round: what's worked out about registers takes time and
+/// room that grows with the square of their number.
+const BUDGET: usize = 6000;
+
+/// The size (see `size`) above which a function is made the first way.
+const LARGE: usize = 20000;
+
 /// The functions whose code is put in place of their calls (in functions made this way): those
 /// called from one place only and the small ones in place of every call (`true`), and the ones a
 /// little bigger in place of calls in a loop (`false`). None calls itself. A function all of
@@ -1327,6 +1509,8 @@ struct Lower<'c, 'a> {
     inlining: Vec<String>,
     /// the places in the frame for the text of the characters a `print` prints
     texts: Vec<usize>,
+    /// and for the text of the floats
+    float_texts: Vec<usize>,
     /// the counters of the loop about to be lowered, if it counts, each with the range it stays
     /// in (see `counters`)
     counted: Vec<(String, (i64, i64))>,
@@ -1347,7 +1531,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn new(cg: &'c mut CodeGen<'a>, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> Self {
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new() };
+        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -1364,6 +1548,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             main: name == "main",
             inlining: vec![name.to_string()],
             texts: Vec::new(),
+            float_texts: Vec::new(),
             counted: Vec::new(),
             once: false,
             unroll: None,
@@ -1374,7 +1559,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         let entry = lower.block();
         lower.f.order.push(entry);
         lower.exit = lower.block();
-        lower.result = lower.variable(lower.cg.types.returns(name).resolved().is_ptr());
+        let returned = lower.cg.types.returns(name).resolved();
+        lower.result = if returned.is_float() || matches!(return_type, Type::Float | Type::F32) { lower.float_variable() } else { lower.variable(returned.is_ptr()) };
         for global in lower.cg.globals.clone() {
             let ty = match global.kind {
                 VarKind::Float => Ty::Float,
@@ -1387,22 +1573,65 @@ impl<'c, 'a> Lower<'c, 'a> {
         // the parameters: the first ones arrive in registers, the rest on the stack (Windows
         // counts every parameter's 8 bytes there, System V only those that are)
         let in_memory = pointed(body);
-        let arrival: &[&str] = if windows { &WIN_ARGS } else { &SYSV_ARGS };
         let mut arriving = Vec::new();
         let mut after = Vec::new();
+        let param_ty = |lower: &Lower, param: &str, declared: &Type| {
+            let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
+            if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { lower.cg.types.var(&var).resolved() }
+        };
+        let floats: Vec<bool> = params.iter().map(|(param, declared)| param_ty(&lower, param, declared).is_float()).collect();
+        let places = arg_places(windows, &floats);
         for (i, (param, declared)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
-            let ty = if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { lower.cg.types.var(&var).resolved() };
+            let ty = param_ty(&lower, param, declared);
             let memory = in_memory.contains(&var);
             if !memory && !common::mentions(body, &var) {
                 continue; // (never used: it needs no place)
             }
             let (wide, size) = (ty.is_ptr(), size_of(&ty));
-            let stack = Addr::at(Base::Incoming(8 * if windows { i as i64 } else { i as i64 - arrival.len() as i64 }), 0);
-            let place = match (arrival.get(i), memory) {
+            // (Windows counts every parameter's 8 bytes on the stack, System V only those there)
+            let stack = match places[i] {
+                ArgAt::Stack(n) => Addr::at(Base::Incoming(8 * if windows { (n + WIN_ARGS.len()) as i64 } else { n as i64 }), 0),
+                ArgAt::Reg(_) => Addr::at(Base::Incoming(0), 0),
+            };
+            let register = match places[i] {
+                ArgAt::Reg(r) => Some(r),
+                ArgAt::Stack(_) => None,
+            };
+            // a float: it arrives as a double (an `f32` too)
+            if ty.is_float() {
+                let single = ty == Ty::F32;
+                let place = match (register, memory) {
+                    (Some(r), false) => {
+                        let raw = lower.float_variable();
+                        arriving.push((raw, r));
+                        Place::Reg(raw)
+                    }
+                    (Some(r), true) => {
+                        let (raw, slot) = (lower.fv(), lower.slot(8));
+                        arriving.push((raw, r));
+                        after.push(Ins::FStore { addr: Addr::slot(slot), src: raw, single });
+                        Place::Slot(slot)
+                    }
+                    (None, false) => {
+                        let dst = lower.float_variable();
+                        after.push(Ins::FLoad { dst, addr: stack, single: false });
+                        Place::Reg(dst)
+                    }
+                    (None, true) => {
+                        let (value, slot) = (lower.fv(), lower.slot(8));
+                        after.push(Ins::FLoad { dst: value, addr: stack, single: false });
+                        after.push(Ins::FStore { addr: Addr::slot(slot), src: value, single });
+                        Place::Slot(slot)
+                    }
+                };
+                lower.vars.insert(var, (place, ty));
+                continue;
+            }
+            let place = match (register, memory) {
                 (Some(register), false) => {
                     let raw = lower.v(wide);
-                    arriving.push((raw, self::register(register)));
+                    arriving.push((raw, register));
                     if ty.is_byte() || ty.is_word() {
                         // (a byte is its low 8 bits, whatever its caller left above them)
                         let narrowed = lower.variable(false);
@@ -1415,7 +1644,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 (Some(register), true) => {
                     let raw = lower.v(wide);
-                    arriving.push((raw, self::register(register)));
+                    arriving.push((raw, register));
                     let slot = lower.slot(8);
                     after.push(Ins::Store { addr: Addr::slot(slot), src: Op::R(raw), size });
                     Place::Slot(slot)
@@ -1474,6 +1703,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             let place = match area {
                 Some(bytes) => Place::Slot(self.slot(bytes)),
                 None if in_memory.contains(&local) => Place::Slot(self.slot(8)),
+                None if ty.is_float() => Place::Reg(self.float_variable()),
                 None => Place::Reg(self.variable(ty.is_ptr())),
             };
             self.vars.insert(local, (place, ty));
@@ -1485,28 +1715,53 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// after its code. Returns the result.
     fn inline(&mut self, name: &str, node: &IRNode, args: &[Expr], used: bool) -> Op {
         let IRNode::Function { params, return_type, body, .. } = node else { unreachable!() };
+
         // (the arguments are worked out left to right, as always; one for a parameter the code
         // never uses isn't, if that can't be seen)
-        let values: Vec<Option<Op>> = args.iter().enumerate().map(|(i, arg)| (!(self.unused(name, i) && harmless(arg))).then(|| self.expr(arg))).collect();
+        let tys: Vec<Ty> = params
+            .iter()
+            .map(|(param, declared)| {
+                let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
+                if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(&var).resolved() }
+            })
+            .collect();
+        // (a float parameter's argument as a float: an int converted)
+        let values: Vec<Option<Op>> = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                (!(self.unused(name, i) && harmless(arg))).then(|| if tys.get(i).is_some_and(Ty::is_float) { Op::R(self.fexpr(arg)) } else { self.expr(arg) })
+            })
+            .collect();
         let in_memory = pointed(body);
-        for (i, (param, declared)) in params.iter().enumerate() {
+        for (i, (param, _)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
-            let ty = if VarKind::of(declared, None) == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(&var).resolved() };
+            let ty = tys[i].clone();
             let memory = in_memory.contains(&var);
             if !memory && !common::mentions(body, &var) {
                 continue;
             }
-            let place = if memory { Place::Slot(self.slot(8)) } else { Place::Reg(self.variable(ty.is_ptr())) };
+            let place = if memory {
+                Place::Slot(self.slot(8))
+            } else if ty.is_float() {
+                Place::Reg(self.float_variable())
+            } else {
+                Place::Reg(self.variable(ty.is_ptr()))
+            };
+            let float = ty.is_float();
             self.vars.insert(var.clone(), (place, ty));
-            if let Some(Some(value)) = values.get(i) {
-                self.assign(&var, *value);
+            match values.get(i) {
+                Some(Some(Op::R(value))) if float => self.fassign(&var, *value),
+                Some(Some(value)) => self.assign(&var, *value),
+                _ => {}
             }
         }
         self.locals(body, &in_memory);
         self.at_once.extend(common::assigned_at_once(body));
 
         let after = self.block();
-        let result = self.variable(self.cg.types.returns(name).resolved().is_ptr());
+        let returned = self.cg.types.returns(name).resolved();
+        let result = if returned.is_float() || matches!(return_type, Type::Float | Type::F32) { self.float_variable() } else { self.variable(returned.is_ptr()) };
         if *return_type == Type::Void && used {
             self.emit(Ins::Mov { dst: result, src: Op::I(0) });
         }
@@ -1548,8 +1803,9 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// A call of `symbol` with `args` (see `Ins::Call`).
     fn call_ins(&mut self, symbol: String, args: Vec<(Op, bool)>, ret: Option<V>, variadic: bool) {
-        let in_registers = if self.windows { WIN_ARGS.len() } else { SYSV_ARGS.len() };
-        self.f.outgoing = self.f.outgoing.max(8 * args.len().saturating_sub(in_registers) as i64);
+        let floats: Vec<bool> = args.iter().map(|(arg, _)| matches!(arg, Op::R(v) if self.f.float[*v])).collect();
+        let on_stack = arg_places(self.windows, &floats).iter().filter(|at| matches!(at, ArgAt::Stack(_))).count();
+        self.f.outgoing = self.f.outgoing.max(8 * on_stack as i64);
         self.f.calls = true;
         let kept = vec![None; args.len()];
         self.emit(Ins::Call { symbol, args, kept, ret, variadic });
@@ -1724,6 +1980,201 @@ impl<'c, 'a> Lower<'c, 'a> {
             other => other,
         };
         self.emit(Ins::Store { addr, src, size });
+    }
+
+    // ---- floats ----
+
+    /// A virtual register for a float worked out on the way.
+    fn fv(&mut self) -> V {
+        self.is_var.push(false);
+        self.f.fresh_float(false)
+    }
+
+    /// One for a float variable.
+    fn float_variable(&mut self) -> V {
+        let v = self.fv();
+        self.is_var[v] = true;
+        v
+    }
+
+    fn is_float(&self, e: &Expr) -> bool {
+        self.cg.types.of(e).resolved().is_float()
+    }
+
+    fn fconst(&mut self, x: f64) -> V {
+        let dst = self.fv();
+        self.emit(Ins::FConst { dst, bits: x.to_bits() });
+        dst
+    }
+
+    /// `dst` = `src`, floats: the instruction that worked `src` out gives it to `dst` instead,
+    /// where it can (as `mov` does).
+    fn fmov(&mut self, dst: V, src: V) {
+        let block = &mut self.f.blocks[self.cur];
+        if !self.is_var[src]
+            && matches!(block.term, Term::Open)
+            && let Some(last) = block.ins.last_mut()
+            && !matches!(last, Ins::Params(_))
+            && last.defs() == [src]
+        {
+            for def in last.defs_mut() {
+                *def = dst;
+            }
+            return;
+        }
+        self.emit(Ins::FMov { dst, src });
+    }
+
+    /// The float of type `ty` at `addr`, as a double.
+    fn fload(&mut self, addr: Addr, ty: &Ty) -> V {
+        let dst = self.fv();
+        self.emit(Ins::FLoad { dst, addr, single: *ty == Ty::F32 });
+        dst
+    }
+
+    fn fread(&mut self, name: &str) -> V {
+        let (place, ty) = self.vars[name].clone();
+        match place {
+            Place::Reg(v) => v,
+            Place::Slot(slot) => self.fload(Addr::slot(slot), &ty),
+            Place::Global(symbol) => self.fload(Addr::at(Base::Symbol(symbol), 0), &ty),
+        }
+    }
+
+    /// Float variable `name` = `value` (an `f32`'s rounded to its precision, as storing it does).
+    fn fassign(&mut self, name: &str, value: V) {
+        let (place, ty) = self.vars[name].clone();
+        let addr = match place {
+            Place::Reg(dst) if ty == Ty::F32 => {
+                self.emit(Ins::FRound { dst, src: value });
+                return;
+            }
+            Place::Reg(dst) => {
+                self.fmov(dst, value);
+                return;
+            }
+            Place::Slot(slot) => Addr::slot(slot),
+            Place::Global(symbol) => Addr::at(Base::Symbol(symbol), 0),
+        };
+        self.emit(Ins::FStore { addr, src: value, single: ty == Ty::F32 });
+    }
+
+    /// The float `e` as a double in a register (an int converted, as the first generator does).
+    fn fexpr(&mut self, e: &Expr) -> V {
+        if !self.is_float(e) {
+            let value = self.expr(e);
+            let src = self.reg(value, false);
+            let dst = self.fv();
+            self.emit(Ins::FFromInt { dst, src });
+            return dst;
+        }
+        match e {
+            Expr::Literal(Literal::Float(x)) => self.fconst(*x),
+            Expr::Variable(name) => self.fread(name),
+            Expr::Unary { op: Token::Minus, expr } => {
+                let a = self.fexpr(expr);
+                let dst = self.fv();
+                self.emit(Ins::FNeg { dst, a });
+                dst
+            }
+            Expr::Unary { op: Token::Star, expr } => {
+                let (addr, ty) = self.place(expr);
+                self.fload(addr, &ty)
+            }
+            Expr::At { expr, at } => match &**expr {
+                Expr::Binary { left, op, right } => self.fbinary(expr, left, op, right, Some(at)),
+                other => self.fexpr(other),
+            },
+            Expr::Binary { left, op, right } => self.fbinary(e, left, op, right, None),
+            Expr::Ternary { cond, then, otherwise } => {
+                let dst = self.fv();
+                let (yes, no, end) = (self.block(), self.block(), self.block());
+                self.branch(cond, yes, no);
+                for (block, value) in [(yes, then), (no, otherwise)] {
+                    self.start(block);
+                    let value = self.fexpr(value);
+                    self.fmov(dst, value);
+                    self.jump(end);
+                }
+                self.start(end);
+                dst
+            }
+            Expr::Call { name, args } => match self.call(name, args, true) {
+                Op::R(v) if self.f.float[v] => v,
+                // (a function whose result is an int, read as a float)
+                other => {
+                    let src = self.reg(other, false);
+                    let dst = self.fv();
+                    self.emit(Ins::FFromInt { dst, src });
+                    dst
+                }
+            },
+            Expr::Cast { expr, ty } => {
+                let value = self.fexpr(expr);
+                if *ty != Type::F32 {
+                    return value;
+                }
+                let dst = self.fv();
+                self.emit(Ins::FRound { dst, src: value });
+                dst
+            }
+            _ => unreachable!("a float that isn't made this way: {e:?}"),
+        }
+    }
+
+    /// `left op right` for `+ - * / %` with a float side (`e` is the whole of it). `at` is where a
+    /// division is written, for the error when it divides by zero.
+    fn fbinary(&mut self, e: &Expr, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> V {
+        // (an `f32`'s result is rounded to its precision, as the first generator does)
+        let single = self.cg.types.of(e) == Ty::F32;
+        let a = self.fexpr(left);
+        let b = self.fexpr(right);
+        if let (Some(at), Token::Slash | Token::Percent) = (at, op) {
+            self.emit(Ins::FZero { src: b, at: at.clone() });
+        }
+        let op = match op {
+            Token::Plus => FOp::Add,
+            Token::Minus => FOp::Sub,
+            Token::Star => FOp::Mul,
+            Token::Slash => FOp::Div,
+            Token::Percent => {
+                // C's fmod: the remainder has the sign of the left side
+                if !self.cg.c_functions.iter().any(|f| f == "fmod") {
+                    self.cg.c_functions.push("fmod".to_string());
+                }
+                let symbol = self.cg.d.extern_symbol("fmod");
+                let dst = self.fv();
+                self.call_ins(symbol, vec![(Op::R(a), true), (Op::R(b), true)], Some(dst), false);
+                if !single {
+                    return dst;
+                }
+                let rounded = self.fv();
+                self.emit(Ins::FRound { dst: rounded, src: dst });
+                return rounded;
+            }
+            _ => unreachable!("not a float operator: {op:?}"),
+        };
+        let dst = self.fv();
+        self.emit(Ins::FBin { op, dst, a, b, single });
+        dst
+    }
+
+    /// 1 if `left cc right` holds, a side being a float (the other converted), else 0.
+    fn fcompare(&mut self, cc: Cc, left: &Expr, right: &Expr) -> Op {
+        let a = self.fexpr(left);
+        let b = self.fexpr(right);
+        let dst = self.v(false);
+        self.emit(Ins::FSet { cc, dst, a, b });
+        Op::R(dst)
+    }
+
+    /// 1 if the float `e` isn't 0 (a NaN isn't), else 0: a float as a condition.
+    fn ftruth(&mut self, e: &Expr) -> Op {
+        let a = self.fexpr(e);
+        let zero = self.fconst(0.0);
+        let dst = self.v(false);
+        self.emit(Ins::FSet { cc: Cc::Ne, dst, a, b: zero });
+        Op::R(dst)
     }
 
     // ---- addresses ----
@@ -2187,6 +2638,13 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> Op {
+        // a float where an int is wanted: without its fraction (`int(x)`, `x as int`)
+        if self.is_float(e) {
+            let src = self.fexpr(e);
+            let dst = self.v(false);
+            self.emit(Ins::FToInt { dst, src });
+            return Op::R(dst);
+        }
         match e {
             Expr::Literal(Literal::Int(i)) => Op::I(CodeGen::int(*i)),
             Expr::Literal(Literal::Char(c)) => Op::I(i64::from(*c)),
@@ -2237,6 +2695,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                     Op::R(dst)
                 }
             },
+            Expr::Unary { op: Token::Bang, expr } if self.is_float(expr) => {
+                let a = self.fexpr(expr);
+                let zero = self.fconst(0.0);
+                let dst = self.v(false);
+                self.emit(Ins::FSet { cc: Cc::E, dst, a, b: zero });
+                Op::R(dst)
+            }
             Expr::Unary { op: Token::Bang, expr } => {
                 let wide = self.is_ptr(expr);
                 let value = self.expr(expr);
@@ -2314,6 +2779,10 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// when it divides by zero.
     fn binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Op {
         let (lt, rt) = (self.cg.types.of(left).resolved(), self.cg.types.of(right).resolved());
+        // (a comparison with a float side compares floats)
+        if is_comparison(op) && (lt.is_float() || rt.is_float()) {
+            return self.fcompare(Cc::of(op), left, right);
+        }
         let (l, r) = (self.expr(left), self.expr(right));
         match op {
             // pointer ± int: by elements
@@ -2543,9 +3012,13 @@ impl<'c, 'a> Lower<'c, 'a> {
             let index = self.expr(index);
             return self.range(index, n, at, checked);
         }
-        let name = callee(self.cg, name);
+        // (`abs`, `min`, `max` of floats: the runtime's version for floats)
+        let user = self.cg.functions.contains_key(name) && !runtime::is_runtime(name);
+        let float_builtin = runtime::typed_builtin(name) && !user && self.cg.types.of(&Expr::Call { name: name.to_string(), args: args.to_vec() }).resolved().is_float();
+        let name = if float_builtin { runtime::typed_builtin_for(name, true) } else { callee(self.cg, name) };
         if let Some((node, always)) = self.cg.inline.get(name).copied()
             && (always || self.depth > 0)
+            && self.f.wide.len() < BUDGET
             && self.inlining.len() < 6
             && !self.inlining.iter().any(|f| f == name)
         {
@@ -2562,11 +3035,27 @@ impl<'c, 'a> Lower<'c, 'a> {
         // argument whole
         let halves = surf && self.cg.lir.contains(name);
         let params = self.cg.types.param_types(name);
+        // which arguments are floats: as the parameters are, or C's function of doubles says, or
+        // as the argument is (as the first generator decides it)
+        let signature = c_double_function(name);
+        let float_param = |i: usize, arg: &Expr| match (&params, signature) {
+            (Some(params), _) => params.get(i).is_some_and(Ty::is_float),
+            (None, Some(signature)) => signature.as_bytes().get(i) == Some(&b'd'),
+            _ => self.cg.types.of(arg).resolved().is_float(),
+        };
+        let floats: Vec<bool> = args.iter().enumerate().map(|(i, arg)| float_param(i, arg)).collect();
         let mut passed = vec![(Op::I(0), true); args.len()];
         // (worked out left to right, as always)
         for (i, arg) in args.iter().enumerate() {
             // (a parameter the function never uses gets 0 for a harmless argument)
             if surf && self.unused(name, i) && harmless(arg) {
+                if floats[i] {
+                    passed[i] = (Op::R(self.fconst(0.0)), true);
+                }
+                continue;
+            }
+            if floats[i] {
+                passed[i] = (Op::R(self.fexpr(arg)), true);
                 continue;
             }
             let value = self.expr(arg);
@@ -2589,7 +3078,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
             }
         }
-        let ret = used.then(|| self.v(self.cg.types.returns(name).resolved().is_ptr()));
+        let returns_float = self.cg.types.returns(name).resolved().is_float() || (!surf && signature.is_some());
+        let ret = used.then(|| if returns_float { self.fv() } else { self.v(self.cg.types.returns(name).resolved().is_ptr()) });
         self.call_ins(symbol, passed, ret, !surf);
         ret.map_or(Op::I(0), Op::R)
     }
@@ -2628,6 +3118,10 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// Go to `yes` if `cond` holds, else to `no`.
     fn branch(&mut self, cond: &Expr, yes: B, no: B) {
         match cond {
+            Expr::Binary { left, op, right } if is_comparison(op) && (self.is_float(left) || self.is_float(right)) => {
+                let holds = self.fcompare(Cc::of(op), left, right);
+                self.compare_branch(Cc::Ne, false, holds, Op::I(0), yes, no);
+            }
             Expr::Binary { left, op, right } if is_comparison(op) => {
                 let wide = self.is_ptr(left) || self.is_ptr(right);
                 let (l, r) = (self.expr(left), self.expr(right));
@@ -2667,6 +3161,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
             }
             Expr::Unary { op: Token::Bang, expr } => self.branch(expr, no, yes),
+            _ if self.is_float(cond) => {
+                let holds = self.ftruth(cond);
+                self.compare_branch(Cc::Ne, false, holds, Op::I(0), yes, no);
+            }
             _ => {
                 // an int or a pointer holds unless it's 0
                 let wide = self.is_ptr(cond);
@@ -3232,7 +3730,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let starts = self.starts(nodes, i);
                 self.counted = self.counters(&starts, cond, body, step);
                 self.once = cond.is_none() || self.counted_loop(&starts, cond, body, step).is_some();
-                self.unroll = self.unrolled(&starts, cond, body, step);
+                self.unroll = if self.f.wide.len() < BUDGET { self.unrolled(&starts, cond, body, step) } else { None };
                 // (done several elements at a time first, if that's worth it: if there are at
                 // least two rounds' worth)
                 if let Some(plan) = self.vector_plan(cond, body, step) {
@@ -3382,6 +3880,17 @@ impl<'c, 'a> Lower<'c, 'a> {
             IRNode::VarDecl(locals) => {
                 let declared: Vec<&crate::frontend::Local> = locals.iter().filter(|l| !matches!(l.ty, Type::Array(..)) && !self.at_once.contains(&l.name)).collect();
                 for local in declared {
+                    // (a float: its number, or 0)
+                    if self.vars.get(&local.name).is_some_and(|(_, ty)| ty.is_float()) {
+                        let x = match &local.init {
+                            Some(Literal::Float(x)) => *x,
+                            Some(Literal::Int(i)) => *i as f64,
+                            _ => 0.0,
+                        };
+                        let value = self.fconst(x);
+                        self.fassign(&local.name, value);
+                        continue;
+                    }
                     let value = match &local.init {
                         Some(Literal::Int(i)) => Op::I(CodeGen::int(*i)),
                         Some(Literal::Char(c)) => Op::I(i64::from(*c)),
@@ -3391,6 +3900,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                     };
                     self.assign(&local.name, value);
                 }
+            }
+            IRNode::Assign { name, value } if self.vars.get(name).is_some_and(|(_, ty)| ty.is_float()) => {
+                let value = self.fexpr(value);
+                self.fassign(name, value);
             }
             IRNode::Assign { name, value } => {
                 let value = self.expr(value);
@@ -3418,7 +3931,31 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let ints = printf_ints(&format).unwrap_or_default();
                 let mut passed = Vec::new();
                 let mut characters = 0;
+                let mut float_texts = 0;
                 for (at, ((value, how), ty)) in values.iter().zip(&shown).zip(&types).enumerate() {
+                    // a float: its text, made by the runtime in a place in the frame
+                    // (__sf_float_text(value, single, conversion, precision, flags, width, buffer))
+                    if let Shown::FloatText { conversion, precision, flags, width } = how {
+                        let x = self.fexpr(value);
+                        if float_texts == self.float_texts.len() {
+                            let slot = self.slot(i64::from(how.text_room()));
+                            self.float_texts.push(slot);
+                        }
+                        let slot = self.float_texts[float_texts];
+                        float_texts += 1;
+                        let buffer = self.v(true);
+                        self.emit(Ins::Lea { dst: buffer, addr: Addr::slot(slot) });
+                        let numbers = [i32::from(*ty == Ty::F32), i32::from(*conversion), *precision, *flags, *width];
+                        let mut args = vec![(Op::R(x), true)];
+                        args.extend(numbers.iter().map(|n| (Op::I(i64::from(*n)), false)));
+                        args.push((Op::R(buffer), true));
+                        self.cg.runtime.insert(runtime::FLOAT_TEXT.to_string());
+                        let symbol = self.cg.d.function_symbol(runtime::FLOAT_TEXT);
+                        let text = self.v(true);
+                        self.call_ins(symbol, args, Some(text), false);
+                        passed.push((Op::R(text), true));
+                        continue;
+                    }
                     let value = self.expr(value);
                     let value = match how {
                         Shown::Char => {
@@ -3433,7 +3970,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         }
                         Shown::Text | Shown::Number if ty.is_ptr() => self.wide(value),
                         Shown::Text | Shown::Number => value,
-                        Shown::FloatText { .. } => unreachable!("floats aren't made this way"),
+                        Shown::FloatText { .. } => unreachable!("a float's text is made above"),
                     };
                     let int = ints.get(at).copied().unwrap_or(false) && matches!(value, Op::R(v) if !self.f.wide[v]);
                     passed.push((value, !int));
@@ -3449,6 +3986,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                     Expr::Unary { op: Token::Star, expr } => &**expr,
                     _ => dst,
                 };
+                if stored(self.cg.types, address).resolved().is_float() {
+                    let value = self.fexpr(value);
+                    let (addr, ty) = self.place(address);
+                    self.emit(Ins::FStore { addr, src: value, single: ty == Ty::F32 });
+                    return;
+                }
                 let value = self.expr(value);
                 let (addr, ty) = self.place(address);
                 let value = if ty.is_ptr() { self.wide(value) } else { value };
@@ -3457,6 +4000,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             IRNode::Return(value) => {
                 let result = self.result;
                 match value {
+                    Some(e) if self.f.float[result] => {
+                        let value = self.fexpr(e);
+                        self.fmov(result, value);
+                    }
                     Some(e) => {
                         let value = self.expr(e);
                         let value = match self.returns {
@@ -3853,7 +4400,7 @@ fn hoist(f: &mut Func) {
                 }
                 match ins {
                     Ins::Call { .. } | Ins::Params(_) => calls = true,
-                    Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::Move16 { to: addr, .. } => match &addr.base {
+                    Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::Move16 { to: addr, .. } | Ins::FStore { addr, .. } => match &addr.base {
                         Base::Slot(slot) => {
                             slots.insert(*slot);
                         }
@@ -4099,7 +4646,7 @@ fn reuse(f: &mut Func) {
                 ins = Ins::Mov { dst: defs[0], src: Op::R(value) };
             }
             // what the instruction changes is no longer known
-            let memory = matches!(&ins, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Vector(_));
+            let memory = matches!(&ins, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Vector(_) | Ins::FStore { .. });
             let reads = |k: &Known| match k {
                 Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
                 Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
@@ -4233,7 +4780,7 @@ fn fuse(f: &mut Func) {
                     reader = Some(j);
                     break;
                 }
-                if matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_)) || next.defs().iter().any(|d| made_of.contains(d)) {
+                if matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::FStore { .. }) || next.defs().iter().any(|d| made_of.contains(d)) {
                     break;
                 }
             }
@@ -4409,7 +4956,7 @@ struct Graph {
     /// for each, those whose values are needed while it holds its own
     with: Vec<Bits>,
     /// the registers it can't be in: those changed by an instruction it lives across
-    forbidden: Vec<u16>,
+    forbidden: Vec<u32>,
     hints: Vec<Vec<Hint>>,
     /// how often it's used, counting loops (what's least used is kept in memory first)
     cost: Vec<u64>,
@@ -4422,7 +4969,6 @@ impl Graph {
         let n = f.wide.len();
         let words = n.div_ceil(64).max(1);
         let mut g = Graph { with: vec![vec![0; words]; n], forbidden: vec![0; n], hints: vec![Vec::new(); n], cost: vec![0; n], count: vec![0; n] };
-        let arguments: &[&str] = if os == Os::Windows { &WIN_ARGS } else { &SYSV_ARGS };
         for &b in &f.order {
             let block = &f.blocks[b];
             let weight = block.weight;
@@ -4432,19 +4978,20 @@ impl Graph {
                 g.note(v, weight);
             }
             if let Term::Ret(Some(v)) = block.term {
-                g.hints[v].push(Hint::Reg(RAX));
+                g.hints[v].push(Hint::Reg(if f.float[v] { XMM } else { RAX }));
             }
             for ins in block.ins.iter().rev() {
                 let (defs, uses) = (ins.defs(), ins.uses());
                 // a copy can share its source's register (they hold the same value)
                 let same = match ins {
-                    Ins::Mov { src: Op::R(s), .. } | Ins::Ext { src: s, .. } | Ins::Range { src: s, .. } => Some(*s),
+                    Ins::Mov { src: Op::R(s), .. } | Ins::Ext { src: s, .. } | Ins::Range { src: s, .. } | Ins::FMov { src: s, .. } => Some(*s),
                     _ => None,
                 };
                 for &d in &defs {
                     g.note(d, weight);
                     for other in ones(&live).chain(defs.iter().copied()) {
-                        if other != d && Some(other) != same {
+                        // (an int and a float are never in the same registers)
+                        if other != d && Some(other) != same && f.float[other] == f.float[d] {
                             put(&mut g.with[d], other);
                             put(&mut g.with[other], d);
                         }
@@ -4454,15 +5001,26 @@ impl Graph {
                 let mut changed = 0;
                 let mut spared = None;
                 match ins {
-                    Ins::Call { args, ret, .. } => {
+                    Ins::Call { args, ret, kept, .. } => {
                         changed = caller_saved(os);
-                        for ((arg, _), register) in args.iter().zip(arguments) {
-                            if let Op::R(v) = arg {
-                                g.hints[*v].push(Hint::Reg(self::register(register)));
+                        let floats: Vec<bool> = args.iter().zip(kept).map(|((arg, _), kept)| kept.is_some_and(|(_, _, float)| float) || matches!(arg, Op::R(v) if f.float[*v])).collect();
+                        for ((arg, _), at) in args.iter().zip(arg_places(os == Os::Windows, &floats)) {
+                            if let (Op::R(v), ArgAt::Reg(r)) = (arg, at) {
+                                g.hints[*v].push(Hint::Reg(r));
                             }
                         }
                         if let Some(ret) = ret {
-                            g.hints[*ret].push(Hint::Reg(RAX));
+                            g.hints[*ret].push(Hint::Reg(if f.float[*ret] { XMM } else { RAX }));
+                        }
+                    }
+                    // (a loop done in vector registers uses them all; a 16-byte move goes through xmm0)
+                    Ins::Vector(_) => changed = ALL_XMM,
+                    Ins::Move16 { .. } => changed = bit(XMM),
+                    Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
+                    Ins::FBin { op, dst, a, b, .. } => {
+                        g.same(*dst, *a);
+                        if matches!(op, FOp::Add | FOp::Mul) {
+                            g.same(*dst, *b);
                         }
                     }
                     // eax is divided (edx:eax, in fact), the result is in eax, the remainder in edx
@@ -4551,7 +5109,7 @@ impl Graph {
     /// A register for each virtual one, or the ones that can't get any.
     fn color(&self, f: &Func, os: Os) -> Result<Vec<u8>, Vec<V>> {
         let n = f.wide.len();
-        let allowed = |v: V| ALLOCATABLE & !self.forbidden[v];
+        let allowed = |v: V| if f.float[v] { FLOAT_ALLOCATABLE } else { ALLOCATABLE } & !self.forbidden[v];
         // the ones sure to get a register (fewer others around than registers they can be in) are
         // set aside first, the least used first, so the most used choose first; when none is
         // sure, the one least worth a register is set aside to try its luck last
@@ -4578,7 +5136,7 @@ impl Graph {
         }
         let mut reg = vec![NONE; n];
         let mut spilled = Vec::new();
-        let mut saved: u16 = 0;
+        let mut saved: u32 = 0;
         while let Some(v) = stack.pop() {
             let mut free = allowed(v);
             for u in ones(&self.with[v]) {
@@ -4591,7 +5149,7 @@ impl Graph {
             // makes a move unnecessary saves the move
             let score = |r: u8| {
                 let mut bytes = 0;
-                if r >= 8 {
+                if r >= 8 && (r < XMM || r >= XMM + 8) {
                     bytes += if f.wide[v] { self.count[v] / 2 } else { self.count[v] };
                 }
                 if callee_saved(os) & bit(r) != 0 && saved & bit(r) == 0 {
@@ -4608,7 +5166,8 @@ impl Graph {
                 }
                 bytes
             };
-            match preference(os).iter().copied().filter(|r| free & bit(*r) != 0).min_by_key(|r| score(*r)) {
+            let order = if f.float[v] { float_preference(os) } else { preference(os) };
+            match order.iter().copied().filter(|r| free & bit(*r) != 0).min_by_key(|r| score(*r)) {
                 Some(r) => {
                     reg[v] = r;
                     saved |= bit(r) & callee_saved(os);
@@ -4637,7 +5196,11 @@ fn spill(f: &mut Func, spilled: &[V]) {
         let slot = f.slots.len();
         f.slots.push(8);
         let wide = f.wide[v];
+        let float = f.float[v];
         let size = if wide { 8 } else { 4 };
+        // (a float: read and written as a double)
+        let load = |dst: V| if float { Ins::FLoad { dst, addr: Addr::slot(slot), single: false } } else { Ins::Load { dst, addr: Addr::slot(slot), size, signed: true } };
+        let store = |src: V| if float { Ins::FStore { addr: Addr::slot(slot), src, single: false } } else { Ins::Store { addr: Addr::slot(slot), src: Op::R(src), size } };
         for b in 0..f.blocks.len() {
             let mut ins_out = Vec::new();
             for mut ins in std::mem::take(&mut f.blocks[b].ins) {
@@ -4646,7 +5209,7 @@ fn spill(f: &mut Func, spilled: &[V]) {
                     for ((arg, _), kept) in args.iter_mut().zip(kept) {
                         if *arg == Op::R(v) {
                             *arg = Op::I(0);
-                            *kept = Some((slot, wide));
+                            *kept = Some((slot, wide, float));
                         }
                     }
                 }
@@ -4662,20 +5225,20 @@ fn spill(f: &mut Func, spilled: &[V]) {
                     ins_out.push(Ins::Store { addr: Addr::slot(slot), src: Op::I(c), size });
                     continue;
                 }
-                let held = f.fresh(wide, true);
+                let held = if float { f.fresh_float(true) } else { f.fresh(wide, true) };
                 if used {
-                    ins_out.push(Ins::Load { dst: held, addr: Addr::slot(slot), size, signed: true });
+                    ins_out.push(load(held));
                     ins.uses_mut().into_iter().filter(|u| **u == v).for_each(|u| *u = held);
                 }
                 ins.defs_mut().into_iter().filter(|d| **d == v).for_each(|d| *d = held);
                 ins_out.push(ins);
                 if set {
-                    ins_out.push(Ins::Store { addr: Addr::slot(slot), src: Op::R(held), size });
+                    ins_out.push(store(held));
                 }
             }
             if f.blocks[b].term.uses().contains(&v) {
-                let held = f.fresh(wide, true);
-                ins_out.push(Ins::Load { dst: held, addr: Addr::slot(slot), size, signed: true });
+                let held = if float { f.fresh_float(true) } else { f.fresh(wide, true) };
+                ins_out.push(load(held));
                 f.blocks[b].term.uses_mut().into_iter().filter(|u| **u == v).for_each(|u| *u = held);
             }
             f.blocks[b].ins = ins_out;
@@ -4934,6 +5497,8 @@ struct Emit<'c, 'a, 'f> {
     frame: i64,
     /// the callee-saved registers the function uses, pushed on entry
     saved: Vec<u8>,
+    /// the callee-saved vector registers it uses (Windows), each with where it's kept in the frame
+    saved_xmm: Vec<(u8, i64)>,
     windows: bool,
 }
 
@@ -5257,8 +5822,11 @@ impl Emit<'_, '_, '_> {
         match ins {
             Ins::Vector(k) => self.kernel(k),
             Ins::Params(list) => {
-                let moves = list.iter().filter(|(v, _)| self.reg[*v] != NONE).map(|(v, from)| (self.reg[*v], *from, if self.f.wide[*v] { Move::Whole } else { Move::Half })).collect();
+                let arrived = list.iter().filter(|(v, _)| self.reg[*v] != NONE);
+                let moves = arrived.clone().filter(|(v, _)| !self.f.float[*v]).map(|(v, from)| (self.reg[*v], *from, if self.f.wide[*v] { Move::Whole } else { Move::Half })).collect();
+                let float_moves = arrived.filter(|(v, _)| self.f.float[*v]).map(|(v, from)| (self.reg[*v], *from)).collect();
                 self.moves(moves);
+                self.float_moves(float_moves);
             }
             Ins::Mov { dst, src } => match src {
                 Op::I(c) => self.number(self.reg[*dst], *c, self.f.wide[*dst]),
@@ -5436,6 +6004,114 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("jz {fail}"));
                 self.cg.zero_fails.push((fail, at.clone()));
             }
+            // ---- floats ----
+            Ins::FConst { dst, bits } => {
+                let d = self.r(*dst, 8);
+                if *bits == 0 {
+                    self.emit(&format!("xorpd {d}, {d}"));
+                } else {
+                    self.emit(&format!("mov r11, {}", *bits as i64));
+                    self.emit(&format!("movq {d}, r11"));
+                }
+            }
+            Ins::FMov { dst, src } => {
+                if self.reg[*dst] != self.reg[*src] {
+                    self.emit(&format!("movapd {}, {}", self.r(*dst, 8), self.r(*src, 8)));
+                }
+            }
+            Ins::FLoad { dst, addr, single } => {
+                let mem = self.mem(addr);
+                if *single {
+                    self.emit(&format!("cvtss2sd {}, {}", self.r(*dst, 8), self.sized(4, &mem)));
+                } else {
+                    self.emit(&format!("movsd {}, {}", self.r(*dst, 8), self.sized(8, &mem)));
+                }
+            }
+            Ins::FStore { addr, src, single } => {
+                let mem = self.mem(addr);
+                if *single {
+                    self.emit(&format!("cvtsd2ss {XMM_SCRATCH}, {}", self.r(*src, 8)));
+                    self.emit(&format!("movss {}, {XMM_SCRATCH}", self.sized(4, &mem)));
+                } else {
+                    self.emit(&format!("movsd {}, {}", self.sized(8, &mem), self.r(*src, 8)));
+                }
+            }
+            Ins::FBin { op, dst, a, b, single } => {
+                let (d, x, y) = (self.r(*dst, 8), self.r(*a, 8), self.r(*b, 8));
+                let word = op.word();
+                if self.reg[*dst] == self.reg[*a] {
+                    self.emit(&format!("{word} {d}, {y}"));
+                } else if self.reg[*dst] != self.reg[*b] {
+                    self.emit(&format!("movapd {d}, {x}"));
+                    self.emit(&format!("{word} {d}, {y}"));
+                } else if matches!(op, FOp::Add | FOp::Mul) {
+                    // (dst is where `b` is: the same sum or product the other way round)
+                    self.emit(&format!("{word} {d}, {x}"));
+                } else {
+                    self.emit(&format!("movapd {XMM_SCRATCH}, {x}"));
+                    self.emit(&format!("{word} {XMM_SCRATCH}, {y}"));
+                    self.emit(&format!("movapd {d}, {XMM_SCRATCH}"));
+                }
+                if *single {
+                    self.emit(&format!("cvtsd2ss {d}, {d}"));
+                    self.emit(&format!("cvtss2sd {d}, {d}"));
+                }
+            }
+            Ins::FNeg { dst, a } => {
+                // the sign bit flipped (as the first generator does it)
+                self.emit(&format!("movq r11, {}", self.r(*a, 8)));
+                self.emit("btc r11, 63");
+                self.emit(&format!("movq {}, r11", self.r(*dst, 8)));
+            }
+            Ins::FFromInt { dst, src } => {
+                let d = self.r(*dst, 8);
+                // (cleared first: cvtsi2sd keeps the register's upper bytes, and would wait for them)
+                self.emit(&format!("xorpd {d}, {d}"));
+                self.emit(&format!("cvtsi2sd {d}, {}", self.r(*src, 4)));
+            }
+            Ins::FToInt { dst, src } => self.emit(&format!("cvttsd2si {}, {}", self.r(*dst, 4), self.r(*src, 8))),
+            Ins::FRound { dst, src } => {
+                let d = self.r(*dst, 8);
+                self.emit(&format!("cvtsd2ss {d}, {}", self.r(*src, 8)));
+                self.emit(&format!("cvtss2sd {d}, {d}"));
+            }
+            Ins::FSet { cc, dst, a, b } => {
+                // ucomisd sets CF and ZF as an unsigned comparison does, and CF, ZF and PF for a NaN
+                let (x, y) = (self.r(*a, 8), self.r(*b, 8));
+                let (first, second, set) = match cc {
+                    Cc::L => (y, x, "seta"),
+                    Cc::Le => (y, x, "setae"),
+                    Cc::G => (x, y, "seta"),
+                    Cc::Ge => (x, y, "setae"),
+                    Cc::E => (x, y, "sete"),
+                    _ => (x, y, "setne"),
+                };
+                let d8 = self.r(*dst, 1);
+                self.emit(&format!("ucomisd {first}, {second}"));
+                self.emit(&format!("{set} {d8}"));
+                match cc {
+                    Cc::E => {
+                        self.emit("setnp r11b");
+                        self.emit(&format!("and {d8}, r11b"));
+                    }
+                    Cc::Ne => {
+                        self.emit("setp r11b");
+                        self.emit(&format!("or {d8}, r11b"));
+                    }
+                    _ => {}
+                }
+                self.emit(&format!("movzx {}, {d8}", self.r(*dst, 4)));
+            }
+            Ins::FZero { src, at } => {
+                // (a NaN isn't 0)
+                let (fail, fine) = (self.cg.new_label(), self.cg.new_label());
+                self.emit(&format!("xorpd {XMM_SCRATCH}, {XMM_SCRATCH}"));
+                self.emit(&format!("ucomisd {}, {XMM_SCRATCH}", self.r(*src, 8)));
+                self.emit(&format!("jp {fine}"));
+                self.emit(&format!("je {fail}"));
+                self.cg.place_label(&fine);
+                self.cg.zero_fails.push((fail, at.clone()));
+            }
             Ins::Null { src, at } => {
                 let fail = self.cg.new_label();
                 self.emit(&format!("test {0}, {0}", self.r(*src, 8)));
@@ -5443,22 +6119,32 @@ impl Emit<'_, '_, '_> {
                 self.cg.null_fails.push((fail, at.clone()));
             }
             Ins::Call { symbol, args, kept, ret, variadic } => {
-                let registers: &[&str] = if self.windows { &WIN_ARGS } else { &SYSV_ARGS };
+                let is_float = |i: usize| kept[i].is_some_and(|(_, _, float)| float) || matches!(args[i].0, Op::R(v) if self.f.float[v]);
+                let floats: Vec<bool> = (0..args.len()).map(is_float).collect();
+                let places = arg_places(self.windows, &floats);
                 // an argument kept in the frame, into register `to`
-                let from_frame = |emit: &Self, to: u8, slot: usize, wide: bool, whole: bool| {
+                let from_frame = |emit: &Self, to: u8, slot: usize, wide: bool, whole: bool, float: bool| {
                     let at = emit.mem(&Addr::slot(slot));
-                    match (wide, whole) {
-                        (true, _) => format!("mov {}, {}", name(to, 8), emit.sized(8, &at)),
-                        (false, true) => format!("movsxd {}, {}", name(to, 8), emit.sized(4, &at)),
-                        (false, false) => format!("mov {}, {}", name(to, 4), emit.sized(4, &at)),
+                    match (float, wide, whole) {
+                        (true, ..) => format!("movsd {}, {}", name(to, 8), emit.sized(8, &at)),
+                        (false, true, _) => format!("mov {}, {}", name(to, 8), emit.sized(8, &at)),
+                        (false, false, true) => format!("movsxd {}, {}", name(to, 8), emit.sized(4, &at)),
+                        (false, false, false) => format!("mov {}, {}", name(to, 4), emit.sized(4, &at)),
                     }
                 };
                 // the arguments passed on the stack: above the 32 bytes a Windows callee may use
                 let shadow = if self.windows { 32 } else { 0 };
-                for (i, (arg, whole)) in args.iter().enumerate().skip(registers.len()) {
-                    let mem = CodeGen::memory("rsp", None, shadow + 8 * (i - registers.len()) as i64);
-                    if let Some((slot, wide)) = kept[i] {
-                        let load = from_frame(self, R11, slot, wide, *whole);
+                for (i, (arg, whole)) in args.iter().enumerate() {
+                    let ArgAt::Stack(place) = places[i] else { continue };
+                    let mem = CodeGen::memory("rsp", None, shadow + 8 * place as i64);
+                    if let Some((slot, wide, float)) = kept[i] {
+                        if float {
+                            let load = from_frame(self, XMM + 15, slot, wide, *whole, true);
+                            self.emit(&load);
+                            self.emit(&format!("movsd {}, {XMM_SCRATCH}", self.sized(8, &mem)));
+                            continue;
+                        }
+                        let load = from_frame(self, R11, slot, wide, *whole, false);
                         self.emit(&load);
                         let size = if wide || *whole { 8 } else { 4 };
                         self.emit(&format!("mov {}, {}", self.sized(size, &mem), name(R11, size)));
@@ -5466,6 +6152,7 @@ impl Emit<'_, '_, '_> {
                     }
                     match arg {
                         Op::I(c) => self.emit(&format!("mov {}, {c}", self.sized(8, &mem))),
+                        Op::R(v) if self.f.float[*v] => self.emit(&format!("movsd {}, {}", self.sized(8, &mem), self.r(*v, 8))),
                         Op::R(v) if self.f.wide[*v] => self.emit(&format!("mov {}, {}", self.sized(8, &mem), self.r(*v, 8))),
                         Op::R(v) if *whole => {
                             self.emit(&format!("movsxd r11, {}", self.r(*v, 4)));
@@ -5474,49 +6161,94 @@ impl Emit<'_, '_, '_> {
                         Op::R(v) => self.emit(&format!("mov {}, {}", self.sized(4, &mem), self.r(*v, 4))),
                     }
                 }
-                // those in registers, all at once; then the numbers (nothing is read from then on)
+                // those in registers, all at once (ints and floats apart); then the numbers and
+                // what's kept in the frame (nothing is read from registers from then on)
                 let mut moves = Vec::new();
-                for (((arg, whole), register), kept) in args.iter().zip(registers).zip(kept) {
-                    if kept.is_some() {
+                let mut float_moves = Vec::new();
+                for (i, (arg, whole)) in args.iter().enumerate() {
+                    let (ArgAt::Reg(to), None, Op::R(v)) = (places[i], kept[i], arg) else { continue };
+                    if self.f.float[*v] {
+                        float_moves.push((to, self.reg[*v]));
                         continue;
                     }
-                    if let Op::R(v) = arg {
-                        let how = if self.f.wide[*v] {
-                            Move::Whole
-                        } else if *whole {
-                            Move::Extended
-                        } else {
-                            Move::Half
-                        };
-                        moves.push((self::register(register), self.reg[*v], how));
-                    }
+                    let how = if self.f.wide[*v] {
+                        Move::Whole
+                    } else if *whole {
+                        Move::Extended
+                    } else {
+                        Move::Half
+                    };
+                    moves.push((to, self.reg[*v], how));
                 }
                 self.moves(moves);
-                for (((arg, whole), register), kept) in args.iter().zip(registers).zip(kept) {
-                    match (kept, arg) {
-                        (Some((slot, wide)), _) => {
-                            let load = from_frame(self, self::register(register), *slot, *wide, *whole);
+                self.float_moves(float_moves);
+                for (i, (arg, whole)) in args.iter().enumerate() {
+                    let ArgAt::Reg(to) = places[i] else { continue };
+                    match (kept[i], arg) {
+                        (Some((slot, wide, float)), _) => {
+                            let load = from_frame(self, to, slot, wide, *whole, float);
                             self.emit(&load);
                         }
-                        (None, Op::I(c)) => self.number(self::register(register), *c, *whole),
+                        (None, Op::I(c)) => self.number(to, *c, *whole),
                         (None, Op::R(_)) => {}
                     }
                 }
+                // a variadic function (printf) on Windows reads a float from the int register of its
+                // place too; on System V it's told in al how many vector registers hold arguments
+                if *variadic && self.windows {
+                    for (i, at) in places.iter().enumerate() {
+                        if let ArgAt::Reg(r) = at
+                            && *r >= XMM
+                        {
+                            self.emit(&format!("movq {}, {}", WIN_ARGS[i], name(*r, 8)));
+                        }
+                    }
+                }
                 if *variadic && !self.windows {
-                    self.emit("xor eax, eax"); // no float arguments
+                    let used = places.iter().filter(|at| matches!(at, ArgAt::Reg(r) if *r >= XMM)).count();
+                    if used == 0 {
+                        self.emit("xor eax, eax");
+                    } else {
+                        self.emit(&format!("mov eax, {used}"));
+                    }
                 }
                 self.emit(&format!("call {symbol}"));
                 if let Some(ret) = ret
                     && self.reg[*ret] != NONE
-                    && self.reg[*ret] != RAX
                 {
-                    let size = if self.f.wide[*ret] { 8 } else { 4 };
-                    self.emit(&format!("mov {}, {}", self.r(*ret, size), name(RAX, size)));
+                    if self.f.float[*ret] {
+                        if self.reg[*ret] != XMM {
+                            self.emit(&format!("movapd {}, xmm0", self.r(*ret, 8)));
+                        }
+                    } else if self.reg[*ret] != RAX {
+                        let size = if self.f.wide[*ret] { 8 } else { 4 };
+                        self.emit(&format!("mov {}, {}", self.r(*ret, size), name(RAX, size)));
+                    }
                 }
             }
         }
     }
 
+    /// Moves between vector registers that happen all at once (to, from), as `moves` does them
+    /// for the others: the one in the way of a cycle goes through the scratch register.
+    fn float_moves(&mut self, mut moves: Vec<(u8, u8)>) {
+        moves.retain(|(to, from)| to != from);
+        while !moves.is_empty() {
+            if let Some(i) = (0..moves.len()).find(|&i| !moves.iter().any(|m| m.1 == moves[i].0)) {
+                let (to, from) = moves.remove(i);
+                self.emit(&format!("movapd {}, {}", name(to, 8), name(from, 8)));
+                continue;
+            }
+            // a cycle: the first one's source to the scratch register, read from there instead
+            let from = moves[0].1;
+            self.emit(&format!("movapd {XMM_SCRATCH}, {}", name(from, 8)));
+            for m in &mut moves {
+                if m.1 == from {
+                    m.1 = XMM + 15;
+                }
+            }
+        }
+    }
     fn bin(&mut self, op: BinOp, wide: bool, dst: V, a: V, b: &Op) {
         let size = if wide { 8 } else { 4 };
         let (d, x) = (self.r(dst, size), self.r(a, size));
@@ -5588,10 +6320,18 @@ impl Emit<'_, '_, '_> {
     fn leave(&mut self, result: Option<V>) {
         if let Some(result) = result
             && self.reg[result] != NONE
-            && self.reg[result] != RAX
+            && self.reg[result] != self.result_register(result)
         {
-            let size = if self.f.wide[result] { 8 } else { 4 };
-            self.emit(&format!("mov {}, {}", name(RAX, size), self.r(result, size)));
+            if self.f.float[result] {
+                self.emit(&format!("movapd xmm0, {}", self.r(result, 8)));
+            } else {
+                let size = if self.f.wide[result] { 8 } else { 4 };
+                self.emit(&format!("mov {}, {}", name(RAX, size), self.r(result, size)));
+            }
+        }
+        // (the vector registers kept for the caller, back: see unction)
+        for (r, at) in self.saved_xmm.clone() {
+            self.emit(&format!("movups {}, {}", name(r, 8), CodeGen::memory("rsp", None, at)));
         }
         if self.frame == 8 {
             self.emit("pop rcx"); // (shorter than adding 8 to rsp; nothing is in rcx)
@@ -5604,10 +6344,15 @@ impl Emit<'_, '_, '_> {
         self.emit("ret");
     }
 
+    /// Where a function's result goes: rax, or xmm0 for a float.
+    fn result_register(&self, v: V) -> u8 {
+        if self.f.float[v] { XMM } else { RAX }
+    }
+
     /// Whether going to block `b` is just returning: then a `ret` stands for the jump.
     fn returns_at(&self, b: B) -> bool {
         let block = &self.f.blocks[b];
-        block.ins.is_empty() && self.frame == 0 && self.saved.is_empty() && matches!(block.term, Term::Ret(v) if v.is_none_or(|v| self.reg[v] == RAX || self.reg[v] == NONE))
+        block.ins.is_empty() && self.frame == 0 && self.saved.is_empty() && matches!(block.term, Term::Ret(v) if v.is_none_or(|v| self.reg[v] == self.result_register(v) || self.reg[v] == NONE))
     }
 
     fn body(&mut self) {
@@ -5669,6 +6414,7 @@ impl Emit<'_, '_, '_> {
 pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
     let os = cg.d.target.os;
     let windows = os == Os::Windows;
+
     let mut f = Lower::new(cg, name, params, return_type, body).finish(body);
     f.clean();
     for _ in 0..8 {
@@ -5695,6 +6441,14 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         slot_at.push(frame);
         frame += bytes;
     }
+    // (the callee-saved vector registers it uses: 16 bytes each in the frame)
+    let mut saved_xmm = Vec::new();
+    for r in float_preference(os) {
+        if returns && callee_saved(os) & bit(*r) != 0 && reg.contains(r) {
+            saved_xmm.push((*r, frame));
+            frame += 16;
+        }
+    }
     // (rsp is a multiple of 16 at each call: it's 8 short of one on entry)
     if f.calls && (8 + 8 * saved.len() as i64 + frame) % 16 != 0 {
         frame += 8;
@@ -5714,8 +6468,11 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         }
         cg.emit(&format!("sub rsp, {frame}"));
     }
+    for (r, at) in &saved_xmm {
+        cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
+    }
     let unclean = unclean(&f);
-    Emit { cg, f: &f, reg: &reg, unclean, slot_at, frame, saved, windows }.body();
+    Emit { cg, f: &f, reg: &reg, unclean, slot_at, frame, saved, saved_xmm, windows }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }
