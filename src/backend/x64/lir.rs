@@ -990,6 +990,63 @@ fn small_int(ty: &Ty) -> bool {
     matches!(ty, Ty::Int | Ty::U32 | Ty::U8 | Ty::I8 | Ty::U16 | Ty::I16 | Ty::Bool | Ty::Char)
 }
 
+/// The variables declared in `nodes` that only ever hold 0 or 1: each value they're given is one
+/// of those numbers (`found = 1`, `full = 0`, `swapped = true`, which is 1 made a bool).
+fn flags(nodes: &[IRNode]) -> HashSet<String> {
+    fn bit(e: &Expr) -> bool {
+        match e {
+            Expr::Literal(Literal::Int(0 | 1)) => true,
+            Expr::Cast { expr, .. } => bit(expr),
+            _ => false,
+        }
+    }
+    fn walk(nodes: &[IRNode], declared: &mut HashSet<String>, other: &mut HashSet<String>) {
+        for node in nodes {
+            match node {
+                IRNode::VarDecl(locals) => {
+                    for local in locals {
+                        if matches!(local.init, None | Some(Literal::Int(0 | 1))) && !matches!(local.ty, Type::Array(..)) {
+                            declared.insert(local.name.clone());
+                        } else {
+                            other.insert(local.name.clone());
+                        }
+                    }
+                }
+                IRNode::Assign { name, value } if !bit(value) => {
+                    other.insert(name.clone());
+                }
+                IRNode::Loop { body, step, .. } => {
+                    walk(body, declared, other);
+                    walk(step, declared, other);
+                }
+                IRNode::If { then_branch, else_branch, .. } => {
+                    walk(then_branch, declared, other);
+                    walk(else_branch.as_deref().unwrap_or_default(), declared, other);
+                }
+                _ => {}
+            }
+        }
+    }
+    let (mut declared, mut other) = (HashSet::new(), HashSet::new());
+    walk(nodes, &mut declared, &mut other);
+    declared.retain(|name| !other.contains(name));
+    declared
+}
+
+/// `text` (an expression written out by `Debug`) without where its parts are written (`at:
+/// "prog.sf:5:7"`): what's the same but for that is the same.
+fn without_places(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("at: \"") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 5..];
+        rest = after.find('"').map_or("", |end| &after[end + 1..]);
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether a statement only marks where the code is written.
 fn marker(node: &IRNode) -> bool {
     matches!(node, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_)))
@@ -1561,6 +1618,8 @@ struct Lower<'c, 'a> {
     returns: Type,
     /// the variables that needn't be set to 0 where they're declared
     at_once: HashSet<String>,
+    /// the variables that only ever hold 0 or 1 (see `flags`)
+    flags: HashSet<String>,
     /// whether the function gives 0 when it has no result: some caller reads one all the same
     zeroed: bool,
     /// whether it's `main`
@@ -1604,6 +1663,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             result: 0,
             returns: return_type.clone(),
             at_once: common::assigned_at_once(body),
+            flags: flags(body),
             zeroed: name == "main" || cg_reads_result,
             main: name == "main",
             inlining: vec![name.to_string()],
@@ -1818,6 +1878,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         self.locals(body, &in_memory);
         self.at_once.extend(common::assigned_at_once(body));
+        self.flags.extend(flags(body));
 
         let after = self.block();
         let returned = self.cg.types.returns(name).resolved();
@@ -3175,22 +3236,67 @@ impl<'c, 'a> Lower<'c, 'a> {
         self.end(Term::Br { cc, wide, cmp: Cmp::Regs(a, b), yes, no });
     }
 
-    /// `a op b` as one test of a range: `x >= 0 && x < n` (in an `&&` chain) or `x < 0 || x >= n`
-    /// (in an `||` one), for an int variable `x` and a number `n` above 0. As unsigned numbers,
-    /// `x` is below `n` exactly when it's in the range. Returns the variable and `n`.
-    fn range_test<'e>(&self, a: &'e Expr, op: &Token, b: &Expr) -> Option<(&'e str, i64)> {
-        let (Expr::Binary { left: x, op: low, right: zero }, Expr::Binary { left: y, op: high, right: limit }) = (a, b) else { return None };
+    /// `a op b` as one test of a range: `x >= lo && x < hi` (in an `&&` chain) or `x < lo || x >= hi`
+    /// (in an `||` one), for an int variable `x` and numbers `lo` and `hi` (or `x <= hi`, `x > hi`
+    /// for the last one in). As unsigned numbers, `x - lo` is below `hi - lo` exactly when `x` is
+    /// in the range (`c >= 'a' && c <= 'z'`: `c - 97` below 26). Returns the variable, `lo` and
+    /// how many numbers the range holds.
+    fn range_test<'e>(&self, a: &'e Expr, op: &Token, b: &Expr) -> Option<(&'e str, i64, i64)> {
+        let (Expr::Binary { left: x, op: low, right: from }, Expr::Binary { left: y, op: high, right: limit }) = (a, b) else { return None };
         let (Expr::Variable(first), Expr::Variable(second)) = (&**x, &**y) else { return None };
-        if first != second || CodeGen::constant(zero) != Some(0) || self.vars[first].1 != Ty::Int {
+        if first != second || self.vars.get(first).is_none_or(|(_, ty)| *ty != Ty::Int) {
             return None;
         }
-        let limit = CodeGen::constant(limit)?;
-        let n = match (op, low, high) {
+        let (lo, limit) = (CodeGen::constant(from)?, CodeGen::constant(limit)?);
+        let end = match (op, low, high) {
             (Token::AndAnd, Token::GreaterEqual, Token::Less) | (Token::OrOr, Token::Less, Token::GreaterEqual) => limit,
             (Token::AndAnd, Token::GreaterEqual, Token::LessEqual) | (Token::OrOr, Token::Less, Token::Greater) => limit.checked_add(1)?,
             _ => return None,
         };
-        (n > 0 && n <= i64::from(i32::MAX)).then_some((first.as_str(), n))
+        let n = end.checked_sub(lo)?;
+        let int = |c: i64| c >= i64::from(i32::MIN) && c <= i64::from(i32::MAX);
+        (n > 0 && n <= i64::from(i32::MAX) && int(lo) && int(end)).then_some((first.as_str(), lo, n))
+    }
+
+    /// The first `parts` of an `||` chain that are `x == number` (of an `&&` one, `x != number`),
+    /// for one int `x` (a variable, or what's read the same way in each: `t.bytes[i]`, read once
+    /// then, nothing changing it in between), if there are at least three and the numbers are
+    /// less than 64 apart: `x`, the least number, how far the greatest is from it, the bit of each
+    /// (from the least) and how many parts.
+    fn set_test<'e>(&self, parts: &[&'e Expr], and: bool) -> Option<(&'e Expr, i64, i64, u64, usize)> {
+        // (read with nothing done but the reading and its checks)
+        fn read_only(e: &Expr) -> bool {
+            match e {
+                Expr::Call { name, .. } if name != INDEX && name != NONNULL => false,
+                Expr::Literal(_) | Expr::Variable(_) => true,
+                _ => children(e).into_iter().all(read_only),
+            }
+        }
+        let wanted = if and { Token::BangEqual } else { Token::EqualEqual };
+        let mut tested: Option<(&'e Expr, String)> = None;
+        let mut numbers = Vec::new();
+        for part in parts {
+            let Expr::Binary { left, op, right } = part else { break };
+            let Some(c) = CodeGen::constant(right) else { break };
+            // (the same reading, wherever each is written: its checks fail first in the first)
+            let key = without_places(&format!("{left:?}"));
+            if *op != wanted || tested.as_ref().is_some_and(|(_, k)| *k != key) || !fits(c) {
+                break;
+            }
+            if tested.is_none() {
+                if !small_int(&self.cg.types.of(left).resolved()) || !read_only(left) {
+                    break;
+                }
+                tested = Some((&**left, key));
+            }
+            numbers.push(c);
+        }
+        let (lo, hi) = (*numbers.iter().min()?, *numbers.iter().max()?);
+        if numbers.len() < 3 || hi - lo >= 64 {
+            return None;
+        }
+        let mask = numbers.iter().fold(0u64, |m, c| m | 1 << (c - lo));
+        Some((tested?.0, lo, hi - lo, mask, numbers.len()))
     }
 
     /// Go to `yes` if `cond` holds, else to `no`.
@@ -3221,14 +3327,57 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let and = *op == Token::AndAnd;
                 let mut i = 0;
                 while i < parts.len() {
+                    // (`c == ' ' || c == 10 || c == 9`, or `!=` and `&&`: whether `c` is one of a
+                    // few numbers less than 64 apart, with a range test and a `bt` of their bits)
+                    if let Some((tested, lo, span, mask, count)) = self.set_test(&parts[i..], and) {
+                        i += count;
+                        let on = if i == parts.len() { None } else { Some(self.block()) };
+                        let (to_yes, to_no) = if and { (on.unwrap_or(yes), no) } else { (yes, on.unwrap_or(no)) };
+                        let (member, other) = if and { (to_no, to_yes) } else { (to_yes, to_no) };
+                        match self.expr(tested) {
+                            Op::I(c) => {
+                                let at = i64::from((c as i32).wrapping_sub(lo as i32));
+                                self.jump(if (0..=span).contains(&at) && mask >> at & 1 == 1 { member } else { other });
+                            }
+                            Op::R(v) => {
+                                let at = if lo == 0 {
+                                    v
+                                } else {
+                                    let moved = self.v(false);
+                                    self.emit(Ins::Bin { op: BinOp::Sub, wide: false, dst: moved, a: v, b: Op::I(lo) });
+                                    moved
+                                };
+                                let inside = self.block();
+                                self.compare_branch(Cc::B, false, Op::R(at), Op::I(span + 1), inside, other);
+                                self.start(inside);
+                                let wide = mask > i64::from(i32::MAX) as u64;
+                                let bits = self.v(wide);
+                                self.emit(Ins::Mov { dst: bits, src: Op::I(mask as i64) });
+                                self.end(Term::Br { cc: Cc::B, wide, cmp: Cmp::Bit(bits, Op::R(at)), yes: member, no: other });
+                            }
+                        }
+                        if let Some(on) = on {
+                            self.start(on);
+                        }
+                        continue;
+                    }
                     let range = parts.get(i + 1).and_then(|next| self.range_test(parts[i], op, next));
                     i += if range.is_some() { 2 } else { 1 };
                     // `a && b` fails as soon as one does; `a || b` holds as soon as one does
                     let on = if i == parts.len() { None } else { Some(self.block()) };
                     let (to_yes, to_no) = if and { (on.unwrap_or(yes), no) } else { (yes, on.unwrap_or(no)) };
                     match range {
-                        Some((variable, n)) => {
+                        Some((variable, lo, n)) => {
                             let x = self.read(variable);
+                            let x = match (x, lo) {
+                                (x, 0) => x,
+                                (Op::I(c), lo) => Op::I(i64::from((c as i32).wrapping_sub(lo as i32))),
+                                (Op::R(v), lo) => {
+                                    let moved = self.v(false);
+                                    self.emit(Ins::Bin { op: BinOp::Sub, wide: false, dst: moved, a: v, b: Op::I(lo) });
+                                    Op::R(moved)
+                                }
+                            };
                             self.compare_branch(if and { Cc::B } else { Cc::Ae }, false, x, Op::I(n), to_yes, to_no);
                         }
                         None => self.branch(parts[i - 1], to_yes, to_no),
@@ -4000,6 +4149,17 @@ impl<'c, 'a> Lower<'c, 'a> {
             return false;
         }
         let x = Expr::Variable(name.clone());
+        // (a variable that only holds 0 or 1 set to 1: `x | holds`)
+        if self.flags.contains(name) && matches!(value, Expr::Literal(Literal::Int(1))) {
+            let holds = self.expr(cond);
+            let holds = self.reg(holds, false);
+            let old = self.expr(&x);
+            let old = self.reg(old, false);
+            let new = self.v(false);
+            self.emit(Ins::Bin { op: BinOp::Or, wide: false, dst: new, a: old, b: Op::R(holds) });
+            self.assign(name, Op::R(new));
+            return true;
+        }
         let add = match value {
             Expr::Literal(Literal::Int(0)) => None,
             Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if matches!(&**left, Expr::Variable(v) if v == name) => match CodeGen::constant(right) {
@@ -4081,9 +4241,25 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let counted = std::mem::take(&mut self.counted);
                 // (a loop that runs at least once starts with its body)
                 let once = std::mem::take(&mut self.once);
-                self.jump(if cond.is_some() && !once { test } else { top });
+                // (a loop tested first is tested once before it, then after each round: a round
+                // takes one jump, and the loop entered runs at least once, so what it works out the
+                // same in every round can go before it, checks included; not for the shorter code,
+                // nor for a long test, written twice)
+                let rotated = match cond {
+                    Some(cond) if !once && !self.f.small => {
+                        let mut parts = 0;
+                        top_exprs(&[IRNode::Eval(cond.clone())], &mut |e| parts += size(&[IRNode::Eval(e.clone())], &|_, _| false));
+                        parts <= 12
+                    }
+                    _ => false,
+                };
+                if rotated {
+                    self.branch(cond.as_ref().unwrap(), top, exit);
+                } else {
+                    self.jump(if cond.is_some() && !once { test } else { top });
+                }
                 // (a loop tested first runs its test at least once: that's where it starts)
-                self.f.heads.push(if cond.is_some() && !once { test } else { top });
+                self.f.heads.push(if cond.is_some() && !once && !rotated { test } else { top });
                 self.start(top);
                 self.loops.push((next, exit));
                 for (name, range) in &counted {
@@ -4527,7 +4703,8 @@ fn divided_by_magic(x: i32, d: i32) -> i32 {
     } else {
         (product >> (32 + s)) as i32
     };
-    q.wrapping_add(((q as u32) >> 31) as i32)
+    // (by a positive number, 1 more where `x` is negative; by a negative one, where `q` is)
+    if d > 0 { q.wrapping_sub(x >> 31) } else { q.wrapping_add(((q as u32) >> 31) as i32) }
 }
 
 /// The most memory operands that use a place in the frame directly instead of through a
@@ -6672,13 +6849,21 @@ impl Emit<'_, '_, '_> {
     fn divide_by_magic(&mut self, rem: bool, dst: V, a: V, d: i32, positive: bool) {
         let (m, s) = magic(d);
         let adjust = (d > 0 && m < 0) || (d < 0 && m > 0);
+        // (dividing by a positive number, the quotient's sign is `a`'s: what's added to round
+        // toward zero is worked out from `a` in edx while the multiplication runs, not after it)
+        let sign = d > 0 && !positive;
         let mut x = self.r(a, 4).to_string();
-        // (`a` is read again after eax and edx are written only to adjust or for the remainder)
-        if (x == "eax" || x == "edx") && (adjust || rem) {
+        // (`a` is read again after eax and edx are written only to adjust, for the sign or for the
+        // remainder)
+        if (x == "eax" || x == "edx") && (adjust || rem || sign) {
             self.emit(&format!("mov r11d, {x}"));
             x = "r11d".to_string();
         }
         self.emit(&format!("movsxd rax, {x}"));
+        if sign {
+            self.emit(&format!("mov edx, {x}"));
+            self.emit("sar edx, 31");
+        }
         self.emit(&format!("imul rax, rax, {m}"));
         if adjust {
             self.emit("sar rax, 32");
@@ -6689,7 +6874,9 @@ impl Emit<'_, '_, '_> {
         } else {
             self.emit(&format!("sar rax, {}", 32 + s));
         }
-        if !(positive && d > 0) {
+        if sign {
+            self.emit("sub eax, edx");
+        } else if d < 0 {
             self.emit("mov edx, eax");
             self.emit("shr edx, 31");
             self.emit("add eax, edx");
@@ -6777,8 +6964,9 @@ impl Emit<'_, '_, '_> {
             Cmp::Left(addr, size, Op::I(c)) => self.emit(&format!("cmp {}, {c}", self.sized(*size, &self.mem(addr)))),
             Cmp::Left(addr, size, Op::R(b)) => self.emit(&format!("cmp {}, {}", self.sized(*size, &self.mem(addr)), self.r(*b, *size))),
             Cmp::Right(a, addr) => self.emit(&format!("cmp {}, {}", self.r(*a, size), self.sized(size, &self.mem(addr)))),
-            Cmp::Bit(a, Op::R(n)) => self.emit(&format!("bt {}, {}", self.r(*a, 4), self.r(*n, 4))),
-            Cmp::Bit(a, Op::I(n)) => self.emit(&format!("bt {}, {}", self.r(*a, 4), n & 31)),
+            // (a bit of 64: the number's register as 64 bits too, which `bt` reads modulo 64)
+            Cmp::Bit(a, Op::R(n)) => self.emit(&format!("bt {}, {}", self.r(*a, size), self.r(*n, size))),
+            Cmp::Bit(a, Op::I(n)) => self.emit(&format!("bt {}, {}", self.r(*a, size), n & (i64::from(size) * 8 - 1))),
             // (a byte's bits with the byte's register, shorter)
             Cmp::Test(a, bits) if (0..256).contains(bits) => self.emit(&format!("test {}, {bits}", self.r(*a, 1))),
             Cmp::Test(a, bits) => self.emit(&format!("test {}, {bits}", self.r(*a, 4))),
@@ -7257,6 +7445,23 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("shl {d}, {}", c.trailing_zeros()));
                 } else if matches!(c, 3 | 5 | 9) {
                     self.emit(&format!("lea {d}, [{0}+{0}*{1}]", self.r(a, 8), c - 1));
+                } else if !self.f.small
+                    && *c >= 7
+                    && *c < 1 << 30
+                    && let Some((k, word)) = [((*c + 1) as u64, "sub"), ((*c - 1) as u64, "add")].into_iter().find(|(n, _)| n.is_power_of_two()).map(|(n, word)| (n.trailing_zeros(), word))
+                {
+                    // `x * 31` is `(x << 5) - x`, `x * 33` `(x << 5) + x`: 2 cycles where `imul`
+                    // takes 3, which counts where each round waits for the last (a hash)
+                    let r11 = if size == 8 { "r11" } else { "r11d" };
+                    if together {
+                        self.emit(&format!("mov {r11}, {x}"));
+                        self.emit(&format!("shl {d}, {k}"));
+                        self.emit(&format!("{word} {d}, {r11}"));
+                    } else {
+                        self.emit(&format!("mov {d}, {x}"));
+                        self.emit(&format!("shl {d}, {k}"));
+                        self.emit(&format!("{word} {d}, {x}"));
+                    }
                 } else {
                     self.emit(&format!("imul {d}, {x}, {c}"));
                 }
