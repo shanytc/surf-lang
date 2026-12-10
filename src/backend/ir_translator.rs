@@ -297,6 +297,8 @@ pub fn code_bytes(asm: &str) -> usize {
             || operands.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w.starts_with("lit") || w.starts_with("sf_"));
         let rex = numbers.clone().any(|w| w.starts_with('r') && w.len() <= 4 && !w.starts_with("rel"));
         total += match mnemonic {
+            // (to a label, near; to a function, 4 bytes for where: a tail call)
+            m if m.starts_with('j') && !operands.starts_with("label_") && !operands.starts_with('.') => 5,
             m if m.starts_with('j') => 2,
             "call" => 5,
             "push" | "pop" => 1 + usize::from(rex && operands.starts_with("r") && operands.chars().nth(1).is_some_and(|c| c.is_ascii_digit())),

@@ -8046,6 +8046,11 @@ struct Emit<'c, 'a, 'f> {
     /// the callee-saved vector registers it uses (Windows), each with where it's kept in the frame
     saved_xmm: Vec<(u8, i64)>,
     windows: bool,
+    /// whether a call right before the function returns may be a jump to the function called
+    /// (not in `main`, nor where a pointer may point into the frame: see `tail_call`)
+    tail: bool,
+    /// the call being made is such a jump
+    in_tail: bool,
 }
 
 impl Emit<'_, '_, '_> {
@@ -8503,6 +8508,11 @@ impl Emit<'_, '_, '_> {
                         self.emit(&format!("mov r11, {c}"));
                         self.emit(&format!("mov {mem}, r11"));
                     }
+                    // (the shorter code: 0 is `and` with 0, -1 `or` with -1, a byte for the number
+                    // where `mov` takes 2 or 4; the flags they set are read by nothing: a
+                    // comparison is always made right before what reads it)
+                    Op::I(0) if self.f.small && *size >= 2 => self.emit(&format!("and {mem}, 0")),
+                    Op::I(-1) if self.f.small && *size >= 2 => self.emit(&format!("or {mem}, -1")),
                     Op::I(c) => {
                         let c = match size {
                             1 => c & 0xFF,
@@ -8892,6 +8902,21 @@ impl Emit<'_, '_, '_> {
                         self.emit(&format!("mov eax, {used}"));
                     }
                 }
+                // (a call the function then returns from: the frame given back, then a jump to the
+                // function, which returns to this one's caller)
+                if self.in_tail {
+                    for (r, at) in self.saved_xmm.clone() {
+                        self.emit(&format!("movups {}, {}", name(r, 8), CodeGen::memory("rsp", None, at)));
+                    }
+                    if self.frame > 0 {
+                        self.emit(&format!("add rsp, {}", self.frame));
+                    }
+                    for r in self.saved.clone().into_iter().rev() {
+                        self.emit(&format!("pop {}", name(r, 8)));
+                    }
+                    self.emit(&format!("jmp {symbol}"));
+                    return;
+                }
                 self.emit(&format!("call {symbol}"));
                 if let Some(ret) = ret
                     && self.reg[*ret] != NONE
@@ -9046,6 +9071,33 @@ impl Emit<'_, '_, '_> {
         if self.f.float[v] { XMM } else { RAX }
     }
 
+    /// Whether block `b` ends in a call the function then returns from, with nothing or with what
+    /// the call gave: a tail call, made a jump (see `in_tail`). Its arguments all go in registers
+    /// (the stack's above the return address are the caller's).
+    fn tail_call(&self, b: B) -> bool {
+        let block = &self.f.blocks[b];
+        let Some(Ins::Call { args, kept, ret, .. }) = block.ins.last() else { return false };
+        let floats: Vec<bool> = (0..args.len()).map(|i| kept[i].is_some_and(|(_, _, float)| float) || matches!(args[i].0, Op::R(v) if self.f.float[v])).collect();
+        if arg_places(self.windows, &floats).iter().any(|at| matches!(at, ArgAt::Stack(_))) {
+            return false;
+        }
+        // (for the shorter code, not where the frame given back would be written again: a jump to
+        // the one there is is shorter)
+        let bare = self.frame == 0 && self.saved.is_empty() && self.saved_xmm.is_empty();
+        let returned = match &block.term {
+            Term::Ret(v) => *v,
+            Term::Jmp(to) if self.f.blocks[*to].ins.is_empty() && (bare || !self.f.small) => match self.f.blocks[*to].term {
+                Term::Ret(v) => v,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        match returned {
+            None => true,
+            Some(v) => *ret == Some(v),
+        }
+    }
+
     /// Whether going to block `b` is just returning: then a `ret` stands for the jump.
     fn returns_at(&self, b: B) -> bool {
         let block = &self.f.blocks[b];
@@ -9084,8 +9136,21 @@ impl Emit<'_, '_, '_> {
                 }
             }
         }
+        // (a block reached only through calls made jumps isn't made: what returned after them)
+        let tails: Vec<bool> = (0..f.blocks.len()).map(|b| self.tail && self.tail_call(b)).collect();
+        let mut reached = vec![false; f.blocks.len()];
+        let mut todo = vec![f.order[0]];
+        while let Some(b) = todo.pop() {
+            if std::mem::replace(&mut reached[b], true) || tails[b] {
+                continue;
+            }
+            todo.extend(f.blocks[b].term.targets());
+        }
         for (i, &b) in f.order.iter().enumerate() {
-            let next = f.order.get(i + 1).copied();
+            if !reached[b] {
+                continue;
+            }
+            let next = f.order[i + 1..].iter().copied().find(|n| reached[*n]);
             let block = &f.blocks[b];
             // (not one a loop's block before it goes on into: the `nop`s would be run each round)
             let into = i > 0 && heads[f.order[i - 1]] && f.blocks[f.order[i - 1]].term.targets().contains(&b);
@@ -9095,8 +9160,15 @@ impl Emit<'_, '_, '_> {
             if let Some(label) = &labels[b] {
                 self.cg.place_label(label);
             }
-            for ins in &block.ins {
+            // (a call the function returns from is a jump, and the block ends there)
+            let tail = tails[b];
+            for (k, ins) in block.ins.iter().enumerate() {
+                self.in_tail = tail && k + 1 == block.ins.len();
                 self.ins(ins);
+                self.in_tail = false;
+            }
+            if tail {
+                continue;
             }
             let go = |emit: &mut Self, to: B| {
                 if Some(to) == next {
@@ -9219,7 +9291,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
     }
     let unclean = unclean(&f);
-    Emit { cg, f: &f, reg: &reg, unclean, slot_at, frame, saved, saved_xmm, windows }.body();
+    let tail = name != "main" && escaping_places(&f).is_empty();
+    Emit { cg, f: &f, reg: &reg, unclean, slot_at, frame, saved, saved_xmm, windows, tail, in_tail: false }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }
