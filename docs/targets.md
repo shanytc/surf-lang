@@ -108,7 +108,7 @@ thing whichever target builds it.
 Strings and characters are UTF-8, but a Windows console reads a program's output in its code page,
 an old one by default (437 in the US), where `é` would show as `├⌐`. So on Windows, a program that
 may print text beyond ASCII (a string or character that isn't ASCII, a `char` value, or text read
-with `getchar`, `fgets`, `scanf`, `_getch` and the like) has `main` switch the console to UTF-8 as
+with `getchar`, `fgets`, `scanf` and the like; not keys read with `_getch`) has `main` switch the console to UTF-8 as
 it starts, and a function registered with `atexit` writes out everything
 printed and switches the console back to the code page it had, however the program ends (a
 division by zero included). Text beyond ASCII shows correctly in any console without

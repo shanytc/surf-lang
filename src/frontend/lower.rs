@@ -109,6 +109,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         temps: Vec::new(),
         pointer_params: HashSet::new(),
         sret: None,
+        in_place: None,
         returns: Ty::Void,
         drop_scopes: Vec::new(),
         flags: HashMap::new(),
@@ -282,6 +283,8 @@ struct Lowering<'a> {
     pointer_params: HashSet<String>,
     /// the parameter holding where a returned struct goes
     sret: Option<String>,
+    /// the struct the function returns, made where the caller wants it (see `returned_in_place`)
+    in_place: Option<String>,
     /// what the function returns
     returns: Ty,
     /// the variables to clean up (whose values have destructors) of each scope (a function's
@@ -530,6 +533,10 @@ fn list_name(ty: &Ty) -> Option<String> {
 fn function_wrapper(name: &str) -> String {
     format!("__sf_w{}{name}", name.len())
 }
+
+/// Stand-ins for `Lowerer::returned_in_place`: a `return` with no value, and a call.
+static ZERO_LITERAL: Expr = Expr::Literal(Literal::Int(0));
+static CALL_MARK: Expr = Expr::Literal(Literal::Int(1));
 
 fn param_var(func: &str, param: &str) -> String {
     format!("{func}_{param}{VAR_NAME_EXTENSION}")
@@ -1547,10 +1554,18 @@ impl Lowering<'_> {
             }
         }
         self.returns = self.types.returns(name);
+        self.in_place = None;
         let returns = if self.returns.in_memory() {
             let area = pointer_to(self.area(&self.returns.clone()));
             lowered.push(("__sf_ret".to_string(), area.clone()));
             self.sret = Some(param_var(name, "__sf_ret"));
+            // (the struct it returns, made in the caller's place, not copied there)
+            if let Some(v) = self.returned_in_place(name, params, body) {
+                self.temps.push(Local { name: v.clone(), ty: area.clone(), init: None, data: None });
+                set_flags.push(IRNode::Assign { name: v.clone(), value: Expr::Variable(param_var(name, "__sf_ret")) });
+                self.pointer_params.insert(v.clone());
+                self.in_place = Some(v);
+            }
             area
         } else if mentions_record(&self.returns) {
             self.lower_type(&self.returns.declared())
@@ -1578,6 +1593,69 @@ impl Lowering<'_> {
             out.insert(0, IRNode::VarDecl(std::mem::take(&mut self.temps)));
         }
         IRNode::Function { name: name.to_string(), params: lowered, return_type: returns, body: out }
+    }
+
+    /// The local struct a function that returns one in the caller's place (`__sf_ret`) can make
+    /// right there, not in its frame: every `return` gives that variable, declared with nothing
+    /// in it, its type the function's, with nothing to clean up; and nothing the caller's place
+    /// could be is read while it's made: the parameters are numbers, and the function calls
+    /// nothing and names no global (C compilers' named return value). `Snake s = snake_new();`
+    fn returned_in_place(&self, name: &str, params: &[(String, Type)], body: &[IRNode]) -> Option<String> {
+        fn walk<'n>(nodes: &'n [IRNode], returns: &mut Vec<&'n Expr>, decls: &mut Vec<&'n Local>, exprs: &mut Vec<&'n Expr>) {
+            for n in nodes {
+                match n {
+                    IRNode::Return(Some(e)) => returns.push(e),
+                    IRNode::Return(None) => returns.push(&ZERO_LITERAL),
+                    IRNode::VarDecl(locals) => decls.extend(locals.iter()),
+                    IRNode::Loop { cond, body, step } => {
+                        exprs.extend(cond.iter());
+                        walk(body, returns, decls, exprs);
+                        walk(step, returns, decls, exprs);
+                    }
+                    IRNode::If { cond, then_branch, else_branch } => {
+                        exprs.push(cond);
+                        walk(then_branch, returns, decls, exprs);
+                        walk(else_branch.as_deref().unwrap_or_default(), returns, decls, exprs);
+                    }
+                    IRNode::Call { .. } | IRNode::Print { .. } => exprs.push(&CALL_MARK),
+                    IRNode::Assign { value, .. } | IRNode::Eval(value) => exprs.push(value),
+                    IRNode::Store { dst, value } => {
+                        exprs.push(dst);
+                        exprs.push(value);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fn calls_or_globals(e: &Expr) -> bool {
+            match e {
+                Expr::Call { .. } | Expr::Method { .. } => true,
+                Expr::Variable(v) if v.starts_with(super::parser::GLOBAL_PREFIX) => true,
+                _ => super::optimize::children(e).into_iter().any(calls_or_globals),
+            }
+        }
+        let (mut returns, mut decls, mut exprs) = (Vec::new(), Vec::new(), Vec::new());
+        walk(body, &mut returns, &mut decls, &mut exprs);
+        let unwrap = |e: &Expr| -> Option<String> {
+            match e {
+                Expr::Variable(v) => Some(v.clone()),
+                Expr::At { expr, .. } => match &**expr {
+                    Expr::Variable(v) => Some(v.clone()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let first = unwrap(returns.first()?)?;
+        if !returns.iter().all(|e| unwrap(e).as_deref() == Some(first.as_str())) {
+            return None;
+        }
+        let declared = decls.iter().filter(|l| l.name == first).count() == 1 && decls.iter().any(|l| l.name == first && l.init.is_none());
+        let ty = self.types.var(&first);
+        let plain = |t: &Ty| !t.in_memory() && !t.is_ptr() && !t.counted() && !mentions_record(t);
+        let numbers = params.iter().all(|(p, _)| plain(&self.types.var(&param_var(name, p))));
+        let quiet = !exprs.iter().any(|e| std::ptr::eq(*e, &CALL_MARK) || calls_or_globals(e));
+        (declared && numbers && quiet && ty == self.returns && !self.types.needs_drop(&ty) && !self.defs.borrowed.contains(&first)).then_some(first)
     }
 
     /// The statements of a block that's a scope of its own (a branch, or a loop's body if
@@ -1784,6 +1862,13 @@ impl Lowering<'_> {
                 let mut lowered = Vec::new();
                 for local in locals {
                     let ty = self.types.var(&local.name);
+                    // (the struct made in the caller's place: that's cleared, nothing is made here)
+                    if self.in_place.as_deref() == Some(local.name.as_str()) {
+                        let size = self.size(&ty);
+                        let zeroed = call(ZERO, vec![Expr::Variable(local.name.clone()), int(size)]);
+                        zeroes.push(statement(self.stamped(zeroed, &ty)));
+                        continue;
+                    }
                     if ty.in_memory() {
                         let size = self.size(&ty);
                         lowered.push(Local { name: local.name.clone(), ty: self.area(&ty), init: None, data: None });
@@ -1985,6 +2070,14 @@ impl Lowering<'_> {
             }
             // the value is worked out, then what the function holds is cleaned up, then it returns
             IRNode::Return(Some(e)) => match self.sret.clone() {
+                // (the struct made in the caller's place is there already)
+                Some(ret) if self.in_place.is_some() => {
+                    let cleanup = self.clean_up_leaving(None);
+                    out.append(&mut self.after);
+                    out.extend(cleanup);
+                    out.push(IRNode::Return(Some(Expr::Variable(ret))));
+                    let _ = e;
+                }
                 Some(ret) => {
                     let returns = self.returns.clone();
                     let value = self.value_into(e, &returns);

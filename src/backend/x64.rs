@@ -33,7 +33,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod lir;
 /// The weights `-Os` tries for a call against a function's code in its place (see `lir::CALLS`).
-pub use lir::CALLS;
+pub use lir::{CALLS, ONCE_LIMITS};
 
 const SYSV_ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
@@ -318,6 +318,7 @@ pub fn generate<'a>(
     cpu:       Cpu,
     types:     &'a Types,
     inline_call: usize,
+    once_limit: usize,
 ) -> (String, Vec<String>) {
     let mut cg = CodeGen {
         opt,
@@ -328,6 +329,7 @@ pub fn generate<'a>(
         unused_params: HashMap::new(),
         private_globals: HashSet::new(),
         inline_call,
+        once_limit,
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         shadow: false,
@@ -533,6 +535,9 @@ struct CodeGen<'a> {
     /// what a call takes, in `lir::size`'s units, when `-Os` weighs putting a function in place of
     /// its calls (see `lir::CALLS`)
     inline_call: usize,
+    /// at `-Os`, the biggest function called from one place put in place of its call (see
+    /// `lir::ONCE_LIMITS`)
+    once_limit: usize,
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

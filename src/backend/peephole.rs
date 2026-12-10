@@ -9,6 +9,8 @@
 //! - a store of rax to a variable followed by a load of it back into rax: just the store
 //! - `mov rax, rax`: nothing
 //! - `cmp rbx, 0`: `test rbx, rbx`
+//! - `or eax, esi` then `test eax, eax`: just the `or` (and `and`, `xor`), which sets the flags as
+//!   the `test` does
 //! - `imul eax, eax, 8`: `shl eax, 3`; `imul eax, eax, 5`: `lea eax, [rax+rax*4]`
 //! - `mov rcx, 300`: `mov ecx, 300` (shorter, the same for a number from 0 up); `mov rcx, 0`:
 //!   `xor ecx, ecx` when the flags aren't read
@@ -34,6 +36,7 @@ pub fn optimize(asm: &str) -> String {
         lines = set_branches(lines);
         lines = jumps_over(lines);
         lines = repeated_compares(lines);
+        lines = logic_tests(lines);
         if lines == before {
             break;
         }
@@ -72,6 +75,28 @@ fn parts(instruction: &str) -> (&str, Vec<&str>) {
         Some((mnemonic, rest)) => (mnemonic, rest.split(", ").map(str::trim).collect()),
         None => (instruction, Vec::new()),
     }
+}
+
+/// `test R, R` right after `and`, `or` or `xor` into R: the flags are already set that way (the
+/// carry and the overflow 0, the rest by what's in R), so the `test` goes.
+fn logic_tests(lines: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for line in lines {
+        if let Some((name, o)) = instr(&line).map(parts)
+            && name == "test"
+            && o.len() == 2
+            && o[0] == o[1]
+            && !o[0].contains('[')
+            && let Some((before, b)) = out.last().and_then(|l| instr(l)).map(parts)
+            && matches!(before, "and" | "or" | "xor")
+            && b.len() == 2
+            && b[0] == o[0]
+        {
+            continue;
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// Two instructions side by side, simplified.
@@ -653,6 +678,20 @@ mod tests {
         assert_eq!(clean(&["    sub esp, 8", "    imul eax, eax, 3", "    ret"]), vec!["    sub esp, 8", "    lea eax, [eax+eax*2]", "    ret"]);
         // another factor, another register, the flags read: kept
         for kept in [vec!["    imul eax, eax, 24", "    ret"], vec!["    imul eax, ebx, 8", "    ret"], vec!["    imul eax, eax, 8", "    jo a"]] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn tests_after_logic() {
+        assert_eq!(clean(&["    or eax, esi", "    test eax, eax", "    je a"]), vec!["    or eax, esi", "    je a"]);
+        assert_eq!(clean(&["    and r8d, 7", "    test r8d, r8d", "    jg a"]), vec!["    and r8d, 7", "    jg a"]);
+        // another register, a label between, an `add` (whose carry and overflow differ): kept
+        for kept in [
+            vec!["    or eax, esi", "    test ecx, ecx", "    je a"],
+            vec!["    or eax, esi", "b:", "    test eax, eax", "    je a"],
+            vec!["    add eax, esi", "    test eax, eax", "    jl a"],
+        ] {
             assert_eq!(clean(&kept), kept);
         }
     }

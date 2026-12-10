@@ -587,11 +587,12 @@ pub fn main_sets_utf8(d: Dialect) -> bool {
     d.target.os == Os::Windows && d.unicode
 }
 
-/// The C functions that read text (from the keyboard, a file, a pipe): what they read may be
-/// printed, and may not be ASCII.
+/// The C functions that read text (typed, from a file, a pipe): what they read may be printed,
+/// and may not be ASCII. (Not `_getch` and the like, which read keys: a key's character comes in
+/// the console's own code page, shown as it was typed without UTF-8.)
 const READ_TEXT: &[&str] = &[
     "getchar", "getc", "fgetc", "fgets", "gets", "gets_s", "scanf", "fscanf", "vscanf", "vfscanf", "fread", "read", "_read", "ReadFile",
-    "ReadConsoleA", "ReadConsoleW", "_getch", "_getche", "_getwch", "_getwche", "getwchar", "fgetwc", "getline", "getdelim",
+    "ReadConsoleA", "ReadConsoleW", "getwchar", "fgetwc", "getline", "getdelim",
 ];
 
 /// Whether the program may print text that isn't ASCII: the functions `main` reaches (calls, or

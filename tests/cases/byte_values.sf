@@ -1,0 +1,44 @@
+// Values only ever read as their lowest byte: a character picked in branches and stored in a
+// string, a byte of a sum stored as a byte, copies of those. For the shorter code (`-Os`) a number
+// given to such a value is given to its byte alone (`mov al, 46`), and a byte taken of it is the
+// value itself; what's stored is the same bytes. What's printed is what C prints.
+
+unsigned seed = 99;
+static int next(int n) {
+    seed = seed * 1103515245u + 12345u;
+    return (int)((seed >> 16) % (unsigned)n);
+}
+
+/* a character picked in branches, numbers past 127 and below 0 among them */
+static u8 pick(int s, int k) {
+    u8 c = '.';
+    if (s == 0) c = 'F';
+    else if (s == 1 && k > 3) c = 200;
+    else if (s == 1) c = (u8)(-56);
+    else if (s == 2) c = (u8)('0' + k);
+    else if (s == 3) c = (u8)(k * 37 + 250);
+    else if (s == 4 && k == 0) c = 0;
+    return c;
+}
+
+int main(void) {
+    u8 line[64];
+    int n = 0;
+    for (int i = 0; i < 30; i++) {
+        int s = next(6), k = next(12);
+        u8 c = 'x';
+        if (s == 0) c = 'F';
+        else if (s == 1) c = 255;
+        else if (s == 2) c = (u8)('0' + k * 30);
+        else if (s == 3) c = (u8)(-1 - k);
+        u8 d = c;
+        line[n] = d;
+        line[n + 1] = pick(s, k);
+        n += 2;
+    }
+    int sum = 0;
+    for (int i = 0; i < n; i++) sum = sum * 31 + line[i];
+    printf("%d %d %d %d %d\n", sum, line[0], line[1], line[58], line[59]);
+    for (int s = 0; s < 6; s++) printf("%d %d %d\n", pick(s, 0), pick(s, 5), pick(s, 11));
+    return 0;
+}

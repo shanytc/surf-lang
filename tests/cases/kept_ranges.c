@@ -50,6 +50,31 @@ static int masked(const int *a, int n) {
     return s;
 }
 
+/* a hash table's probe: the slot stays 0 to 4095 in its loop and after it, and the hash after
+   its loop until it's assigned again (below 0 then) */
+static int probe(const unsigned char *b, int n) {
+    int h = 0;
+    for (int i = 0; i < n; i++) h = (h * 31 + b[i]) % 1000003;
+    int slot = h % 4096;
+    int tries = 0;
+    while (b[slot % 300] % 7 != 0 && tries < 50) {
+        slot = (slot + 1) % 4096;
+        tries++;
+    }
+    int kept = slot % 64;
+    h = h - 2000000;
+    return kept * 100000 + h % 4096 * 10 + tries;
+}
+/* two loops in a row keeping one variable in range, then a value below 0 */
+static int two_loops(const unsigned char *b, int n) {
+    int h = 0;
+    for (int j = 0; j < n; j++) h = (h * 3 + b[j]) % 101;
+    for (int j = 0; j < n; j++) h = (h * 5 + b[j]) % 101;
+    int r = h % 64;
+    h = -h - 1;
+    return r * 1000 + h % 64;
+}
+
 /* loops that run once: their body, with `break` and `continue` going where they would */
 static int once(int x) {
     int s = 0, k;
@@ -83,5 +108,6 @@ int main(void) {
     printf("%d %d %d %d\n", from(0, b, 50), from(100, b, 50), from(5000, b, 50), from(-77, b, 50));
     printf("%d %d %d\n", from(-77, b, 0), twice(b, 300), masked(a, 100));
     printf("%d %d %d\n", once(1), once(4), once(9));
+    printf("%d %d %d %d\n", probe(b, 300), probe(b, 7), two_loops(b, 300), two_loops(b, 0));
     return 0;
 }

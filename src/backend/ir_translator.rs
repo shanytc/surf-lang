@@ -265,10 +265,12 @@ impl IRTranslator {
         // (-Os: the program made with each weight of a call against a function's code in its
         // place, and the one with the fewest instructions kept; see `x64::lir::CALLS`)
         let weights: &[usize] = if opt == Opt::Os { &x64::CALLS } else { &x64::CALLS[1..2] };
+        let limits: &[usize] = if opt == Opt::Os { &x64::ONCE_LIMITS } else { &x64::ONCE_LIMITS[..1] };
         weights
             .iter()
-            .map(|weight| {
-                let (asm, libs) = x64::generate(nodes, functions, dialect, opt, cpu, &types, *weight);
+            .flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit)))
+            .map(|(weight, limit)| {
+                let (asm, libs) = x64::generate(nodes, functions, dialect, opt, cpu, &types, weight, limit);
                 (peephole(asm), libs)
             })
             .min_by_key(|(asm, _)| code_bytes(asm))

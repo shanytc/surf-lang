@@ -481,6 +481,9 @@ enum Ins {
     Range { dst: V, src: V, len: i64, at: String, checked: bool },
     /// the program stops with an error that says where (`at`) if `src` is 0 (a divisor)
     Zero { src: V, at: String },
+    /// `bytes` bytes at the address in `to` cleared (or, with `from`, copied from there): `rep
+    /// stos` / `rep movsb`, in rdi, rcx and rax (rsi): the shorter code
+    Fill { to: V, from: Option<V>, bytes: i64 },
     /// the 16 bytes at `to` = those at `from`, or 0s if there's no `from` (SSE2, through xmm0:
     /// code made this way keeps nothing in the xmm registers)
     Move16 { to: Addr, from: Option<Addr> },
@@ -510,6 +513,8 @@ enum Ins {
     FBin { op: FOp, dst: V, a: V, b: V, single: bool },
     /// `dst` = `-a`: its sign flipped (-0.0 is the negative of 0.0)
     FNeg { dst: V, a: V },
+    /// `dst` = the float `a` without its sign: `andpd` with every bit but that one
+    FAbs { dst: V, a: V },
     /// `dst` (a float) = the int `src`
     FFromInt { dst: V, src: V },
     /// `dst` (an int) = the float `src` without its fraction
@@ -580,6 +585,7 @@ impl Ins {
             | Ins::FLoad { dst, .. }
             | Ins::FBin { dst, .. }
             | Ins::FNeg { dst, .. }
+            | Ins::FAbs { dst, .. }
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
             | Ins::FRound { dst, .. }
@@ -587,7 +593,7 @@ impl Ins {
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
             Ins::Vector(k) => k.defs(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -615,6 +621,7 @@ impl Ins {
             | Ins::FLoad { dst, .. }
             | Ins::FBin { dst, .. }
             | Ins::FNeg { dst, .. }
+            | Ins::FAbs { dst, .. }
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
             | Ins::FRound { dst, .. }
@@ -622,7 +629,7 @@ impl Ins {
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
             Ins::Call { ret, .. } => ret.iter_mut().collect(),
             Ins::Vector(k) => k.defs_mut(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -675,6 +682,10 @@ impl Ins {
                 out.push(*b);
             }
             Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } | Ins::DivBy { a: src, .. } => out.push(*src),
+            Ins::Fill { to, from, .. } => {
+                out.push(*to);
+                out.extend(*from);
+            }
             Ins::Call { args, .. } => {
                 for (arg, _) in args {
                     op(arg, &mut out);
@@ -682,7 +693,7 @@ impl Ins {
             }
             Ins::Vector(k) => k.uses(&mut out),
             Ins::FConst { .. } => {}
-            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
             Ins::FLoad { addr, .. } => addr.uses(&mut out),
             Ins::FStore { addr, src, .. } => {
                 addr.uses(&mut out);
@@ -745,6 +756,10 @@ impl Ins {
                 out.push(b);
             }
             Ins::Ext { src, .. } | Ins::Narrow { src, .. } | Ins::Range { src, .. } | Ins::Zero { src, .. } | Ins::Null { src, .. } | Ins::Utf8 { src, .. } | Ins::DivBy { a: src, .. } => out.push(src),
+            Ins::Fill { to, from, .. } => {
+                out.push(to);
+                out.extend(from.as_mut());
+            }
             Ins::Call { args, .. } => {
                 for (arg, _) in args {
                     op(arg, &mut out);
@@ -752,7 +767,7 @@ impl Ins {
             }
             Ins::Vector(k) => k.uses_mut(&mut out),
             Ins::FConst { .. } => {}
-            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(src),
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(src),
             Ins::FLoad { addr, .. } => addr.uses_mut(&mut out),
             Ins::FStore { addr, src, .. } => {
                 addr.uses_mut(&mut out);
@@ -806,6 +821,7 @@ impl Ins {
                 | Ins::FMov { .. }
                 | Ins::FBin { .. }
                 | Ins::FNeg { .. }
+                | Ins::FAbs { .. }
                 | Ins::FFromInt { .. }
                 | Ins::FToInt { .. }
                 | Ins::FRound { .. }
@@ -1697,6 +1713,11 @@ pub const CALLS: [usize; 4] = [6, 12, 24, 48];
 /// in its loops, as C compilers do at `-O3`).
 const HOT: usize = 100;
 
+/// At `-Os`, the biggest function called from one place put in place of its call: the program is
+/// made with each (and each of `CALLS`) and the shortest kept (measured: Matrix is shortest with
+/// everything in place, Sorts with nothing bigger than 200 in place).
+pub const ONCE_LIMITS: [usize; 2] = [usize::MAX, 200];
+
 /// The biggest function called from one place that `-O3` puts in place of its call (measured:
 /// Blocks' `rate` and `land`, 248, stay functions, and what they call is put in them).
 const ONCE: usize = 200;
@@ -1732,13 +1753,15 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, 
             let size = size(body, &unused);
             // (at -O3, a big function called once stays a function: its caller's code would grow
             // past `BUDGET`, and what's in place of calls in it gets its own)
-            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && (cg.opt == Opt::Os || size <= ONCE);
+            // (at -Os, one bigger than `CodeGen::once_limit` stays a function too: in a function
+            // grown too big, values are kept in the frame for want of registers)
+            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE);
             // (for the shorter code, no bigger function in place of calls in loops)
             // (for the shorter code: where the function's code, once for each of its `k` calls,
             // takes no more than the function and its calls do)
             if cg.opt == Opt::Os {
                 let k = callers.len();
-                let shorter = once || (k - 1) * size <= k * cg.inline_call;
+                let shorter = once || (k > 1 && (k - 1) * size <= k * cg.inline_call);
                 return shorter.then(|| (name.clone(), (node, true)));
             }
             (once || size <= HOT).then(|| (name.clone(), (node, once || size <= SMALL)))
@@ -2803,6 +2826,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                     _ => (1 - m, m - 1),
                 })
             }
+            // (`c ? a : b` is what either can be)
+            Expr::Ternary { then, otherwise, .. } if !self.is_ptr(then) => {
+                let (a, b) = (self.interval(then)?, self.interval(otherwise)?);
+                Some((a.0.min(b.0), a.1.max(b.1)))
+            }
             // (`x & mask` is 0 to the mask, if it isn't negative)
             Expr::Binary { left, op: Token::Ampersand, right } if !self.is_ptr(left) => {
                 let mask = CodeGen::constant(right).or_else(|| CodeGen::constant(left)).filter(|m| *m >= 0 && fits(*m))?;
@@ -3050,11 +3078,52 @@ impl<'c, 'a> Lower<'c, 'a> {
             return None;
         }
         let mut counted = Vec::new();
-        for (name, by) in steps {
-            let Some(first) = starts.get(name) else { continue };
+        for (name, by) in &steps {
+            let Some(first) = starts.get(*name) else { continue };
             let last = first + by * (rounds - 1);
             if fits(last) {
-                counted.push((name.clone(), (last.min(*first), last.max(*first))));
+                counted.push(((*name).clone(), (last.min(*first), last.max(*first))));
+            }
+        }
+        // (and a variable the body moves by a number, in one statement that isn't in a loop of
+        // its own, from a number: in a round it moves at most once, so all through the body,
+        // before that statement or after it, it's from where it starts to where that many moves
+        // take it: `line[n] = ' '; line[n + 1] = c; n += 2;`)
+        fn moves(nodes: &[IRNode], name: &str, found: &mut Vec<i64>, other: &mut bool) {
+            for node in nodes {
+                match node {
+                    IRNode::Assign { name: assigned, value } if assigned == name => match value {
+                        Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if matches!(&**left, Expr::Variable(v) if v == name) => match CodeGen::constant(right) {
+                            Some(c) => found.push(if *op == Token::Minus { -c } else { c }),
+                            None => *other = true,
+                        },
+                        _ => *other = true,
+                    },
+                    IRNode::VarDecl(locals) if locals.iter().any(|l| l.name == name) => *other = true,
+                    IRNode::If { then_branch, else_branch, .. } => {
+                        moves(then_branch, name, found, other);
+                        moves(else_branch.as_deref().unwrap_or_default(), name, found, other);
+                    }
+                    IRNode::Loop { body, step, .. } => *other |= assigns(body, name) || assigns(step, name),
+                    _ => {}
+                }
+            }
+        }
+        let mut names = HashSet::new();
+        assigned_names(body, &mut names);
+        let mut names: Vec<String> = names.into_iter().collect();
+        names.sort();
+        for name in names {
+            if steps.iter().any(|(stepped, _)| **stepped == name) || !matches!(self.vars.get(&name), Some((Place::Reg(_), Ty::Int))) {
+                continue;
+            }
+            let Some(first) = starts.get(&name).copied() else { continue };
+            let (mut found, mut other) = (Vec::new(), false);
+            moves(body, &name, &mut found, &mut other);
+            let ([by], false) = (&found[..], other) else { continue };
+            let last = first + by * rounds;
+            if fits(last) {
+                counted.push((name, (last.min(first), last.max(first))));
             }
         }
         Some(counted)
@@ -3270,6 +3339,29 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.either(yes, no)
             }
             Expr::Binary { left, op, right } => self.binary(left, op, right, None),
+            // (for the shorter code, a choice by a comparison of ints between two values neither of
+            // which can fail or change anything (`n == 200 ? 9 : n % 9`): both worked out, and a
+            // `cmov` picks one, with no jumps)
+            Expr::Ternary { cond, then, otherwise }
+                if self.f.small
+                    && harmless(then)
+                    && harmless(otherwise)
+                    && !self.is_float(e)
+                    && matches!(&**cond, Expr::Binary { left, op, right } if is_comparison(op) && !self.is_float(left) && !self.is_float(right)) =>
+            {
+                let Expr::Binary { left, op, right } = &**cond else { unreachable!() };
+                let wide = self.is_ptr(e);
+                let compared_wide = self.is_ptr(left) || self.is_ptr(right);
+                let (l, r) = (self.expr(left), self.expr(right));
+                let (l, r) = if compared_wide { (self.wide(l), self.wide(r)) } else { (l, r) };
+                let a = self.reg(l, compared_wide);
+                let (yes, no) = (self.expr(then), self.expr(otherwise));
+                let (yes, no) = if wide { (self.wide(yes), self.wide(no)) } else { (yes, no) };
+                let (yes, no) = (self.reg(yes, wide), self.reg(no, wide));
+                let dst = self.v(wide);
+                self.emit(Ins::Cmov { cc: Cc::of(op), wide: compared_wide, cmp: Cmp::Regs(a, r), dst, yes, no, long: wide });
+                Op::R(dst)
+            }
             Expr::Ternary { cond, then, otherwise } => {
                 let wide = self.is_ptr(e);
                 let dst = self.v(wide);
@@ -3312,6 +3404,35 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// when it divides by zero.
     fn binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Op {
         let (lt, rt) = (self.cg.types.of(left).resolved(), self.cg.types.of(right).resolved());
+        // (ints divided by a number above 0: a quotient by another such number is one quotient,
+        // by the product of the two if that fits, rounded toward 0 the same (`(x div 10) div 24`
+        // is `x div 240`); and a product by a multiple of the number, which can't wrap around, is
+        // the product by the multiple's other factor (`(col * 12288) div 64` is `col * 192`))
+        if *op == Token::IntDiv
+            && lt == Ty::Int
+            && let Some(by) = CodeGen::constant(right).filter(|by| *by > 0)
+        {
+            if let Expr::Binary { left: x, op: Token::IntDiv, right: first } = left
+                && self.cg.types.of(x).resolved() == Ty::Int
+                && let Some(both) = CodeGen::constant(first).filter(|a| *a > 0).and_then(|a| a.checked_mul(by)).filter(|both| fits(*both))
+            {
+                return self.binary(x, op, &Expr::Literal(Literal::Int(both)), at);
+            }
+            if let Expr::Binary { left: a, op: Token::Star, right: b } = left
+                && self.interval(left).is_some()
+            {
+                let factor = match (CodeGen::constant(a), CodeGen::constant(b)) {
+                    (_, Some(c)) if c % by == 0 => Some((a, c / by)),
+                    (Some(c), _) if c % by == 0 => Some((b, c / by)),
+                    _ => None,
+                };
+                if let Some((x, c)) = factor
+                    && self.cg.types.of(x).resolved() == Ty::Int
+                {
+                    return self.binary(x, &Token::Star, &Expr::Literal(Literal::Int(c)), at);
+                }
+            }
+        }
         // (a comparison with a float side compares floats)
         if is_comparison(op) && (lt.is_float() || rt.is_float()) {
             return self.fcompare(Cc::of(op), left, right);
@@ -3391,7 +3512,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool) -> Op {
         // (dividing by a number other than 0 can't fail: see `worth_dividing_by`)
         if let Op::I(by) = right
-            && worth_dividing_by(by, self.f.small)
+            && worth_dividing_by(by, self.f.small, positive)
         {
             let a = self.reg(left, false);
             let dst = self.v(false);
@@ -3436,6 +3557,18 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// `n` bytes at `to` set to 0 or (`from`) copied from there, 16 at a time: three moves at
     /// most one after the other, else a loop. Gives `to`, if that's `used`.
     fn block_bytes(&mut self, n: i64, to: &Expr, from: Option<&Expr>, used: bool) -> Op {
+        // (for the shorter code, more than 32 bytes with `rep stos` / `rep movsb`: 12 to 15 bytes
+        // of code, whatever their number)
+        if self.f.small && n > 32 {
+            let (base, disp) = self.base(to);
+            let at = self.address(base, disp);
+            let from = from.map(|from| {
+                let (base, disp) = self.base(from);
+                self.address(base, disp)
+            });
+            self.emit(Ins::Fill { to: at, from, bytes: n });
+            return if used { Op::R(at) } else { Op::I(0) };
+        }
         let (to, to_disp) = self.base(to);
         let (to, to_disp) = self.operand(to, to_disp, true);
         let from = from.map(|from| {
@@ -3557,6 +3690,17 @@ impl<'c, 'a> Lower<'c, 'a> {
         let user = self.cg.functions.contains_key(name) && !runtime::is_runtime(name);
         let float_builtin = runtime::typed_builtin(name) && !user && self.cg.types.of(&Expr::Call { name: name.to_string(), args: args.to_vec() }).resolved().is_float();
         let name = if float_builtin { runtime::typed_builtin_for(name, true) } else { callee(self.cg, name) };
+        // (a float without its sign: one instruction, no call; a NaN's sign, which nothing
+        // prints, is cleared as C's `fabs` does)
+        if matches!(name, "__sf_fabs" | "fabs")
+            && let [x] = args
+            && self.is_float(x)
+        {
+            let a = self.fexpr(x);
+            let dst = self.fv();
+            self.emit(Ins::FAbs { dst, a });
+            return Op::R(dst);
+        }
         if let Some((node, always)) = self.cg.inline.get(name).copied()
             && (always || self.depth > 0 || self.written_out > 0)
             && self.f.wide.len() < BUDGET
@@ -3607,21 +3751,24 @@ impl<'c, 'a> Lower<'c, 'a> {
                 (false, _) => (value, true),
             };
         }
-        // (printf reads only 32 bits of an int its format says is one)
+        // (printf reads only 32 bits of an int its format says is one: an int's register, or a
+        // number of 32 bits)
         if name == "printf"
             && !surf
             && let Some(Expr::Literal(Literal::String(format))) = args.first()
             && let Some(ints) = printf_ints(format)
         {
             for ((op, whole), int) in passed.iter_mut().skip(1).zip(ints) {
-                if int && matches!(op, Op::R(v) if !self.f.wide[*v]) {
+                if int && (matches!(op, Op::R(v) if !self.f.wide[*v]) || matches!(op, Op::I(c) if fits(*c))) {
                     *whole = false;
                 }
             }
         }
         let returns_float = self.cg.types.returns(name).resolved().is_float() || (!surf && signature.is_some());
         let ret = used.then(|| if returns_float { self.fv() } else { self.v(self.cg.types.returns(name).resolved().is_ptr()) });
-        self.call_ins(symbol, passed, ret, !surf);
+        // (a C function whose signature is known, `sqrt` say, takes no more than it says: no
+        // float passed in an int register too, as a variadic one's is on Windows)
+        self.call_ins(symbol, passed, ret, !surf && signature.is_none());
         ret.map_or(Op::I(0), Op::R)
     }
 
@@ -3694,7 +3841,14 @@ impl<'c, 'a> Lower<'c, 'a> {
             numbers.push(c);
         }
         let (lo, hi) = (*numbers.iter().min()?, *numbers.iter().max()?);
-        if numbers.len() < 3 || hi - lo >= 64 {
+        // (for the shorter code, a comparison and a jump take 5 bytes each; the range test and the
+        // `bt` of a mask 18, or 24 with a mask of 64 bits)
+        let least = match (self.f.small, hi - lo >= 32) {
+            (false, _) => 3,
+            (true, false) => 4,
+            (true, true) => 5,
+        };
+        if numbers.len() < least || hi - lo >= 64 {
             return None;
         }
         let mask = numbers.iter().fold(0u64, |m, c| m | 1 << (c - lo));
@@ -4447,9 +4601,23 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 _ => Vec::new(),
             };
-            self.stmt_in(nodes, i);
-            for (name, range) in left {
-                after.push((name.clone(), self.ranges.insert(name, range)));
+            let kept = self.stmt_in(nodes, i);
+            // (both hold: where the two know of one variable, what's in both)
+            let mut known: Vec<(String, (i64, i64))> = Vec::new();
+            for (name, range) in left.into_iter().chain(kept) {
+                match known.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, r)) if r.0.max(range.0) <= r.1.min(range.1) => *r = (r.0.max(range.0), r.1.min(range.1)),
+                    Some(_) => {}
+                    None => known.push((name, range)),
+                }
+            }
+            // (one entry for each variable, with what it had before the first loop: that's what
+            // it has again once assigned)
+            for (name, range) in known {
+                let before = self.ranges.insert(name.clone(), range);
+                if !after.iter().any(|(n, _)| *n == name) {
+                    after.push((name, before));
+                }
             }
         }
         for (name, before) in after.into_iter().rev() {
@@ -4506,9 +4674,12 @@ impl<'c, 'a> Lower<'c, 'a> {
         counts && checked && whole && at_i && !reads && n.checked_mul(CodeGen::element_size(&self.cg.types.of(base))) == Some(bytes)
     }
 
-    /// Statement `i` of `nodes` (a loop is made knowing what the statements before it set).
-    fn stmt_in(&mut self, nodes: &[IRNode], i: usize) {
+    /// Statement `i` of `nodes` (a loop is made knowing what the statements before it set). For a
+    /// loop, what it keeps variables in (see `kept_in_range`): that holds after it too, until
+    /// they're assigned again (`slot = hash % TABLE` after the loop that works out `hash`).
+    fn stmt_in(&mut self, nodes: &[IRNode], i: usize) -> Vec<(String, (i64, i64))> {
         let node = &nodes[i];
+        let mut kept_after = Vec::new();
         {
             if let IRNode::Loop { cond, body, step } = node {
                 // (`while i < n { ...; i += 1; }`: the body's last statement is the loop's step)
@@ -4524,10 +4695,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let starts = self.starts(nodes, i);
                 let start_ranges = self.start_ranges(nodes, i, &starts);
                 self.counted = self.counters(&starts, &start_ranges, cond, body, step);
-                if !self.f.small {
-                    let kept = self.kept_in_range(&start_ranges, body, step);
-                    self.counted.extend(kept);
-                }
+                let kept = self.kept_in_range(&start_ranges, body, step);
+                kept_after.clone_from(&kept);
+                self.counted.extend(kept);
                 // (in the test `a && b`, `b` is worked out where `a` holds)
                 (self.test_ranges, self.test_first) = match cond {
                     Some(Expr::Binary { op: Token::AndAnd, .. }) => {
@@ -4555,7 +4725,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         self.once = false;
                         self.vectorized(plan);
                         self.stmt(node);
-                        return;
+                        return kept_after;
                     }
                 }
                 // (an int a loop works out from its counter as `i * k + rest`: moved with it)
@@ -4567,11 +4737,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                         self.stmt(statement);
                     }
                     self.stmt(&reduced);
-                    return;
+                    return kept_after;
                 }
             }
             self.stmt(node);
         }
+        kept_after
     }
 
     /// What the statements right before statement `at` set variables to, as ranges: the numbers
@@ -5347,7 +5518,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         Shown::Text | Shown::Number => value,
                         Shown::FloatText { .. } => unreachable!("a float's text is made above"),
                     };
-                    let int = ints.get(at).copied().unwrap_or(false) && matches!(value, Op::R(v) if !self.f.wide[v]);
+                    let int = ints.get(at).copied().unwrap_or(false) && (matches!(value, Op::R(v) if !self.f.wide[v]) || matches!(value, Op::I(c) if fits(c)));
                     passed.push((value, !int));
                 }
                 let format = self.expr(&Expr::Literal(Literal::String(format)));
@@ -5461,7 +5632,7 @@ fn constants(f: &mut Func) -> bool {
                     changed = true;
                 }
                 // (a division by a number is done another way)
-                &Ins::Div { rem, dst, a, b } if known.get(&b).is_some_and(|c| worth_dividing_by(*c, f.small)) => {
+                &Ins::Div { rem, dst, a, b } if known.get(&b).is_some_and(|c| worth_dividing_by(*c, f.small, false)) => {
                     *ins = Ins::DivBy { rem, dst, a, by: known[&b], positive: false };
                     changed = true;
                 }
@@ -5612,9 +5783,13 @@ enum Divisor {
 /// Whether dividing by number `by` is done without `idiv` (`Ins::DivBy`): by any number but 0, a
 /// power of two with shifts, another by multiplying by about 2^32 / `by` (see `magic`), as C
 /// compilers do: `idiv` takes 12 to 26 cycles, a multiplication 3. But the multiplication's code
-/// is three times as long: for the shorter code (`small`), only by a power of two.
-fn worth_dividing_by(by: i64, small: bool) -> bool {
-    by as i32 != 0 && (!small || i64::from(by as i32).unsigned_abs().is_power_of_two())
+/// is three times as long: for the shorter code (`small`), only by a power of two, and only where
+/// the shifts are short: what's divided known not to be negative (`positive`: a shift or an
+/// `and`), or by 2 (whose remainder's tests `parity` finds). Rounding a negative number toward 0
+/// takes 13 to 24 bytes otherwise; `cdq` / `idiv` 3, and the number's `mov` (see `divisions`).
+fn worth_dividing_by(by: i64, small: bool, positive: bool) -> bool {
+    let d = i64::from(by as i32).unsigned_abs();
+    by as i32 != 0 && (!small || (d.is_power_of_two() && (positive || d <= 2)))
 }
 
 /// The number to multiply an int by, and how far to shift the top half of the product right,
@@ -6089,6 +6264,9 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
             }
         };
         let (mut calls, mut vector) = (false, false);
+        // (how often each is read or written in the loop, and those written)
+        let mut accesses: HashMap<Kept, usize> = HashMap::new();
+        let mut stored: HashSet<Kept> = HashSet::new();
         let mut passed: HashSet<usize> = HashSet::new();
         // (places in the frame used some other way: an element at an index, a copy of 16 bytes)
         let mut other_ways: HashSet<usize> = HashSet::new();
@@ -6110,6 +6288,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
                     Ins::Vector(_) => vector = true,
                     Ins::Load { dst, addr, size, .. } if key(addr).is_some() => {
                         let whole = (*size == 4 && !f.wide[*dst]) || (*size == 8 && f.wide[*dst]);
+                        *accesses.entry(key(addr).unwrap()).or_default() += 1;
                         note(key(addr).unwrap(), whole.then_some((*size, false)), i64::from(*size));
                     }
                     Ins::Store { addr, src, size } if key(addr).is_some() => {
@@ -6117,9 +6296,17 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
                             Op::R(v) => (*size == 4 && !f.wide[*v]) || (*size == 8 && f.wide[*v]),
                             Op::I(_) => *size == 4 || *size == 8,
                         };
+                        *accesses.entry(key(addr).unwrap()).or_default() += 1;
+                        stored.insert(key(addr).unwrap());
                         note(key(addr).unwrap(), whole.then_some((*size, false)), i64::from(*size));
                     }
-                    Ins::FLoad { addr, single, .. } | Ins::FStore { addr, single, .. } if key(addr).is_some() => note(key(addr).unwrap(), (!single).then_some((8, true)), if *single { 4 } else { 8 }),
+                    Ins::FLoad { addr, single, .. } | Ins::FStore { addr, single, .. } if key(addr).is_some() => {
+                        *accesses.entry(key(addr).unwrap()).or_default() += 1;
+                        if matches!(ins, Ins::FStore { .. }) {
+                            stored.insert(key(addr).unwrap());
+                        }
+                        note(key(addr).unwrap(), (!single).then_some((8, true)), if *single { 4 } else { 8 });
+                    }
                     _ => {
                         for addr in ins.clone().addrs_mut() {
                             touch_other(addr, &mut note);
@@ -6144,6 +6331,12 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
             Kept::Frame(slot, disp) => covered.get(slot).into_iter().flatten().all(|(d, bytes)| (*d == *disp && *bytes == i64::from(*size)) || *d + *bytes <= *disp || *disp + i64::from(*size) <= *d),
             Kept::Global(_) => true,
         });
+        // (for the shorter code, only one the loop reads more than once and doesn't write: one
+        // read before the loop for several in it; one it writes is changed where it is, `inc
+        // dword [m]`, see `fuse`)
+        if f.small {
+            kept.retain(|(k, ..)| accesses.get(k).copied().unwrap_or(0) > 1 && !stored.contains(k));
+        }
         if kept.is_empty() {
             continue;
         }
@@ -6179,7 +6372,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
         for &b in &f.order {
             if body.contains(&b) {
                 if matches!(f.blocks[b].term, Term::Ret(_)) {
-                    let stores: Vec<Ins> = regs.iter().filter(|(k, ..)| matches!(k, Kept::Global(_))).map(write).collect();
+                    let stores: Vec<Ins> = regs.iter().filter(|(k, ..)| matches!(k, Kept::Global(_)) && stored.contains(k)).map(write).collect();
                     f.blocks[b].ins.extend(stores);
                 }
                 for to in f.blocks[b].term.targets() {
@@ -6189,8 +6382,10 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
                 }
             }
         }
-        for to in exits {
-            let stores = regs.iter().map(write).collect();
+        // (a place the loop only reads holds what it held)
+        let written: Vec<&(Kept, u8, bool, V)> = regs.iter().filter(|(k, ..)| stored.contains(k)).collect();
+        for to in exits.into_iter().filter(|_| !written.is_empty()) {
+            let stores = written.iter().map(|r| write(r)).collect();
             f.blocks.push(Block { ins: stores, term: Term::Jmp(to), weight: f.blocks[to].weight });
             let out = f.blocks.len() - 1;
             for &b in &body {
@@ -6581,6 +6776,107 @@ fn known_tests(f: &mut Func) -> bool {
     changed
 }
 
+/// A byte (or 16 bits) of a value made of one already, the same way: a copy, not a second
+/// `movzx`/`movsx` (`(u8)('0' + n)` put in a `u8`).
+fn narrowed_twice(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let mut made: HashMap<V, (bool, u8)> = HashMap::new();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            if let Ins::Narrow { signed, size, dst, .. } = ins
+                && writes[*dst] == 1
+            {
+                made.insert(*dst, (*signed, *size));
+            }
+        }
+    }
+    for b in f.order.clone() {
+        for ins in f.blocks[b].ins.iter_mut() {
+            if let Ins::Narrow { signed, size, dst, src } = *ins
+                && made.get(&src) == Some(&(signed, size))
+            {
+                *ins = Ins::Mov { dst, src: Op::R(src) };
+            }
+        }
+    }
+}
+
+/// Two numbers stored side by side, one right after the other (`g->x = 0; g->y = 0`): one store
+/// of both, twice as wide, if the two make a number an instruction takes (sign-extended from 32
+/// bits for 8 bytes). The same bytes are written.
+fn merge_stores(f: &mut Func) {
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        let mut i = 1;
+        while i < ins.len() {
+            let merged = match (&ins[i - 1], &ins[i]) {
+                (Ins::Store { addr: a, src: Op::I(x), size }, Ins::Store { addr: b, src: Op::I(y), size: size2 })
+                    if size == size2 && matches!(size, 1 | 2 | 4) && a.base == b.base && a.index == b.index && (b.disp - a.disp).abs() == i64::from(*size) =>
+                {
+                    let bits = u32::from(*size) * 8;
+                    let mask = (1i128 << bits) - 1;
+                    let (low, high, at) = if b.disp > a.disp { (*x, *y, a.clone()) } else { (*y, *x, b.clone()) };
+                    let both = (i128::from(high) & mask) << bits | (i128::from(low) & mask);
+                    let wide = *size * 2;
+                    // (as the signed number of the wider size it is)
+                    let width = u32::from(wide) * 8;
+                    let value = if both >> (width - 1) & 1 == 1 { both - (1i128 << width) } else { both };
+                    (wide < 8 || i32::try_from(value).is_ok()).then(|| Ins::Store { addr: at, src: Op::I(value as i64), size: wide })
+                }
+                _ => None,
+            };
+            match merged {
+                Some(store) => {
+                    ins[i - 1] = store;
+                    ins.remove(i);
+                }
+                None => i += 1,
+            }
+        }
+    }
+}
+
+/// A value stored and read back from the same place, nothing between writing memory or changing
+/// the registers of the address or the value: the register it was stored from, moved (an 8-byte
+/// float, or an int of 4 or 8 bytes read as it was written), not a read of memory.
+fn forward_stores(f: &mut Func) {
+    for b in f.order.clone() {
+        // (what was last stored where, the place's registers, and whether a float)
+        let mut stored: Option<(Addr, V, u8, bool)> = None;
+        for ins in f.blocks[b].ins.iter_mut() {
+            let forwarded = match (&stored, &*ins) {
+                (Some((addr, src, 0, true)), Ins::FLoad { dst, addr: read, single: false }) if read == addr => Some(Ins::FMov { dst: *dst, src: *src }),
+                (Some((addr, src, size, false)), Ins::Load { dst, addr: read, size: s, .. }) if read == addr && s == size && *size >= 4 && f.wide[*src] == (*size == 8) && f.wide[*dst] == f.wide[*src] => {
+                    Some(Ins::Mov { dst: *dst, src: Op::R(*src) })
+                }
+                _ => None,
+            };
+            if let Some(mov) = forwarded {
+                *ins = mov;
+            }
+            // (what's known goes with a write of memory, a call, or a register it names changing)
+            let next = match &*ins {
+                Ins::FStore { addr, src, single: false } => Some((addr.clone(), *src, 0, true)),
+                Ins::Store { addr, src: Op::R(src), size } => Some((addr.clone(), *src, *size, false)),
+                _ => None,
+            };
+            if next.is_some() {
+                stored = next;
+                continue;
+            }
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FRound { .. } | Ins::FSet { .. });
+            if let Some((addr, src, ..)) = &stored {
+                let mut named = Vec::new();
+                addr.uses(&mut named);
+                named.push(*src);
+                if writes_memory || ins.defs().iter().any(|d| named.contains(d)) {
+                    stored = None;
+                }
+            }
+        }
+    }
+}
+
 /// `count += x == 0` counts with the carry: `cmp x, 1` / `adc count, 0` (`x` is below 1, as an
 /// unsigned number, exactly when it's 0), and `count += x != 0` with `sbb count, -1`: no 0 or 1
 /// made in a register first.
@@ -6814,6 +7110,132 @@ fn parity(f: &mut Func) -> bool {
     changed
 }
 
+/// For the shorter code, a division by a power of two of what may be negative, left so by the
+/// passes that find it isn't (`parity`): `idiv` by a register holding the number, as gcc -Os
+/// does: `cdq` / `idiv` take 3 bytes and the number's `mov` 5, where rounding toward 0 with
+/// shifts takes 13 to 24 (a quotient by 2 takes 12 that way, and stays).
+fn divisions(f: &mut Func) {
+    if !f.small {
+        return;
+    }
+    for b in f.order.clone() {
+        let mut out = Vec::with_capacity(f.blocks[b].ins.len());
+        for ins in std::mem::take(&mut f.blocks[b].ins) {
+            if let Ins::DivBy { rem, dst, a, by, positive: false } = ins {
+                let by = i64::from(by as i32);
+                let d = by.unsigned_abs();
+                if d.is_power_of_two() && d > 1 && (rem || d > 2) {
+                    let number = f.fresh(false, false);
+                    out.push(Ins::Mov { dst: number, src: Op::I(by) });
+                    out.push(Ins::Div { rem, dst, a, b: number });
+                    continue;
+                }
+            }
+            out.push(ins);
+        }
+        f.blocks[b].ins = out;
+    }
+}
+
+/// The ints only ever read as their lowest byte: stored as a byte, extended from it, or copied to
+/// such an int (a character worked out in branches and stored in a string). A number given to one
+/// need only be given to that byte.
+fn byte_only(f: &Func) -> Vec<bool> {
+    let mut only = vec![true; f.wide.len()];
+    let mut copies: Vec<(V, V)> = Vec::new();
+    for &b in &f.order {
+        let block = &f.blocks[b];
+        for ins in &block.ins {
+            if let Ins::Mov { dst, src: Op::R(src) } = ins {
+                copies.push((*dst, *src));
+                continue;
+            }
+            // (the one value read as a byte; any other read, the address's registers too, is whole)
+            let byte = match ins {
+                Ins::Store { src: Op::R(src), size: 1, .. } | Ins::MemBin { src: Op::R(src), size: 1, .. } | Ins::Narrow { src, size: 1, .. } => Some(*src),
+                _ => None,
+            };
+            let uses = ins.uses();
+            for u in &uses {
+                if Some(*u) != byte || uses.iter().filter(|x| *x == u).count() > 1 {
+                    only[*u] = false;
+                }
+            }
+        }
+        for u in block.term.uses() {
+            only[u] = false;
+        }
+    }
+    // (a copy is read the way what it's copied to is)
+    loop {
+        let mut changed = false;
+        for (to, from) in &copies {
+            if !only[*to] && only[*from] {
+                only[*from] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (v, float) in f.float.iter().enumerate() {
+        only[v] &= !float;
+    }
+    only
+}
+
+/// Two tests of the same kind, the second's block nothing else, both failing to the same place:
+/// one test of the two or'ed together, as gcc makes it. Both 0 is `(x | y) == 0`, both below the
+/// same power of two as unsigned numbers (`x < 16 && y < 16`, `x >= 0` among them) is
+/// `(x | y) < 16`: an `or` where a comparison and a jump were.
+fn or_tests(f: &mut Func) -> bool {
+    // a test: of what, its kind (0 for "is 0", else the power of two it's below), on how many
+    // bits, and where it goes when it holds and when it doesn't
+    let test = |term: &Term| -> Option<(V, i64, bool, B, B)> {
+        let Term::Br { cc, wide, cmp: Cmp::Regs(x, Op::I(c)), yes, no } = term else { return None };
+        let power = |m: i64| m > 0 && (m as u64).is_power_of_two();
+        let (kind, holds) = match (cc, *c) {
+            (Cc::E, 0) => (0, true),
+            (Cc::Ne, 0) => (0, false),
+            (Cc::B, m) if power(m) => (m, true),
+            (Cc::Ae, m) if power(m) => (m, false),
+            (Cc::Be, m) if power(m + 1) => (m + 1, true),
+            (Cc::A, m) if power(m + 1) => (m + 1, false),
+            _ => return None,
+        };
+        Some(if holds { (*x, kind, *wide, *yes, *no) } else { (*x, kind, *wide, *no, *yes) })
+    };
+    let mut changed = false;
+    loop {
+        let mut ways_in = vec![0usize; f.blocks.len()];
+        for &b in &f.order {
+            for to in f.blocks[b].term.targets() {
+                ways_in[to] += 1;
+            }
+        }
+        let mut found = None;
+        for &a in &f.order {
+            let Some((x, kind, wide, next, fail)) = test(&f.blocks[a].term) else { continue };
+            if next == a || ways_in[next] != 1 || !f.blocks[next].ins.is_empty() {
+                continue;
+            }
+            let Some((y, kind2, wide2, pass, fail2)) = test(&f.blocks[next].term) else { continue };
+            if kind == kind2 && wide == wide2 && fail == fail2 && next != pass {
+                found = Some((a, x, y, kind, wide, pass, fail));
+                break;
+            }
+        }
+        let Some((a, x, y, kind, wide, pass, fail)) = found else { break };
+        let both = f.fresh(wide, false);
+        f.blocks[a].ins.push(Ins::Bin { op: BinOp::Or, wide, dst: both, a: x, b: Op::R(y) });
+        f.blocks[a].term = Term::Br { cc: if kind == 0 { Cc::E } else { Cc::B }, wide, cmp: Cmp::Regs(both, Op::I(kind)), yes: pass, no: fail };
+        f.clean();
+        changed = true;
+    }
+    changed
+}
+
 /// A loop whose first block can go straight on to its last (`if composite[i] continue`, the last
 /// block the step and the test that goes round again) is laid out with the last block first:
 /// that way round takes one jump back instead of a jump forward and one back, as gcc lays it out.
@@ -6943,6 +7365,28 @@ enum Known {
     Shift(bool, bool, V, Op),
     /// an address worked out from registers
     Lea(Addr),
+    /// a number other than 0 (and whether on 64 bits), for the shorter code: `mov r, n` takes 5
+    /// bytes, a register that has it already none (`x / 4096` three times with `idiv`)
+    Number(i64, bool),
+}
+
+/// The registers what's known is made of.
+fn known_reads(k: &Known) -> Vec<V> {
+    match k {
+        Known::Number(..) => Vec::new(),
+        Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
+        Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
+        Known::Div(a, Divisor::Number(_), ..) => vec![*a],
+        Known::Load(addr, ..) | Known::Lea(addr) | Known::FLoad(addr, _) => {
+            let mut used = Vec::new();
+            addr.uses(&mut used);
+            used
+        }
+        Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) => match b {
+            Op::R(b) => vec![*a, *b],
+            Op::I(_) => vec![*a],
+        },
+    }
 }
 
 /// A sign extension, a range check or a read of memory that's made again with nothing changed
@@ -6973,8 +7417,32 @@ fn reuse(f: &mut Func) {
     }
     let mut at_end: Vec<Option<Vec<(Known, V)>>> = vec![None; f.blocks.len()];
     let wide = f.wide.clone();
-    for i in 0..f.order.len() {
-        let b = f.order[i];
+    let small = f.small;
+    // (in reverse postorder: every way into a block seen before it, but the ways round a loop;
+    // then any block the code can't get to, knowing nothing)
+    let mut order: Vec<B> = Vec::new();
+    {
+        let mut visited = vec![false; f.blocks.len()];
+        let mut stack: Vec<(B, usize)> = vec![(f.order[0], 0)];
+        visited[f.order[0]] = true;
+        while let Some((b, k)) = stack.pop() {
+            let targets = f.blocks[b].term.targets();
+            if k < targets.len() {
+                stack.push((b, k + 1));
+                let t = targets[k];
+                if !visited[t] {
+                    visited[t] = true;
+                    stack.push((t, 0));
+                }
+            } else {
+                order.push(b);
+            }
+        }
+        order.reverse();
+        order.extend(f.order.iter().copied().filter(|b| !visited[*b]));
+    }
+    for i in 0..order.len() {
+        let b = order[i];
         let mut known: Vec<(Known, V)> = match into[b][..] {
             [only] if i > 0 => at_end[only].clone().unwrap_or_default(),
             // (where several ways meet, all of them seen already: what each knows, in the same
@@ -6986,6 +7454,49 @@ fn reuse(f: &mut Func) {
                     .into_iter()
                     .filter(|k| !matches!(k.0, Known::Div(..)) && ways[1..].iter().all(|p| at_end[*p].as_ref().is_some_and(|other| other.iter().any(|o| same(k, o)))))
                     .collect()
+            }
+            // (a loop's first block, the ways round not seen yet: what's known coming in that the
+            // loop can't change, the registers it's in and is made of written nowhere in the loop,
+            // and memory read only if the loop writes none: `n = min(len[a], len[b])` before a
+            // loop and `len[a] - len[b]` after it read once)
+            ref ways if i > 0 && ways.iter().any(|p| at_end[*p].is_some()) => {
+                let seen: Vec<B> = ways.iter().copied().filter(|p| at_end[*p].is_some()).collect();
+                let round: Vec<B> = ways.iter().copied().filter(|p| at_end[*p].is_none()).collect();
+                // the loop: the blocks that get to a way round without going through this one
+                // (none can be got to from where the function starts but through it)
+                let mut body: HashSet<B> = HashSet::from([b]);
+                let mut todo = round;
+                let mut through = true;
+                while let Some(x) = todo.pop() {
+                    if x == f.order[0] {
+                        through = false;
+                        break;
+                    }
+                    if body.insert(x) {
+                        todo.extend(into[x].iter().copied());
+                    }
+                }
+                if !through {
+                    Vec::new()
+                } else {
+                    let mut written: HashSet<V> = HashSet::new();
+                    let mut memory = false;
+                    for x in &body {
+                        for ins in &f.blocks[*x].ins {
+                            written.extend(ins.defs());
+                            memory |= matches!(ins, Ins::Store { .. } | Ins::MemBin { .. } | Ins::FStore { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Call { .. } | Ins::Vector(_));
+                        }
+                    }
+                    let same = |a: &(Known, V), b: &(Known, V)| a.1 == b.1 && (a.0 == b.0 || matches!((&a.0, &b.0), (Known::Null(x), Known::Null(y)) if x == y));
+                    let first = at_end[seen[0]].clone().unwrap_or_default();
+                    first
+                        .into_iter()
+                        .filter(|k| !matches!(k.0, Known::Div(..)) && seen[1..].iter().all(|p| at_end[*p].as_ref().is_some_and(|other| other.iter().any(|o| same(k, o)))))
+                        .filter(|(k, value)| {
+                            !written.contains(value) && !known_reads(k).iter().any(|r| written.contains(r)) && !(memory && matches!(k, Known::Load(..) | Known::FLoad(..))) && !matches!(k, Known::Number(..))
+                        })
+                        .collect()
+                }
             }
             _ => Vec::new(),
         };
@@ -7041,6 +7552,7 @@ fn reuse(f: &mut Func) {
                 Ins::FLoad { addr, single, .. } => Some(Known::FLoad(addr.clone(), *single)),
                 Ins::Shift { left, wide, a, count, .. } => Some(Known::Shift(*left, *wide, *a, *count)),
                 Ins::Lea { addr, .. } => Some(Known::Lea(addr.clone())),
+                Ins::Mov { dst, src: Op::I(c) } if small && *c != 0 => Some(Known::Number(*c, wide[*dst])),
                 _ => None,
             };
             let defs = ins.defs();
@@ -7082,6 +7594,7 @@ fn reuse(f: &mut Func) {
                 _ => false,
             };
             let reads = |k: &Known| match k {
+                Known::Number(..) => Vec::new(),
                 Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
                 Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
                 Known::Div(a, Divisor::Number(_), ..) => vec![*a],
@@ -7095,7 +7608,11 @@ fn reuse(f: &mut Func) {
                     Op::I(_) => vec![*a],
                 },
             };
-            known.retain(|(k, value)| !defs.contains(value) && !matches!(k, Known::Load(read, ..) | Known::FLoad(read, _) if changes(read)) && !reads(k).iter().any(|r| defs.contains(r)));
+            // (nor a number across a call: kept, it would take a register the function saves)
+            let call = matches!(ins, Ins::Call { .. });
+            known.retain(|(k, value)| {
+                !defs.contains(value) && !matches!(k, Known::Load(read, ..) | Known::FLoad(read, _) if changes(read)) && !reads(k).iter().any(|r| defs.contains(r)) && !(call && matches!(k, Known::Number(..)))
+            });
             // (what's just been stored whole is what a read of the place gives)
             if let Ins::Store { addr, src: Op::R(src), size } = &ins
                 && *size == if wide.get(*src).copied().unwrap_or(false) { 8 } else { 4 }
@@ -7177,6 +7694,25 @@ fn fuse(f: &mut Func) {
                 i += 1;
                 continue;
             };
+            // ([m] = [m] op x for a value kept in the frame, which one register holds as it's
+            // read, changed and written back (see `spill`): `inc dword [m]`)
+            if i + 2 < block.ins.len()
+                && reads[value] == 2
+                && writes[value] == 2
+                && let Ins::Bin { op, dst, a, b: other, .. } = block.ins[i + 1].clone()
+                && dst == value
+                && a == value
+                && other != Op::R(value)
+                && !matches!(op, BinOp::Mul)
+                && let Ins::Store { addr: to, src: Op::R(stored), size: stored_size } = &block.ins[i + 2]
+                && *stored == value
+                && *to == addr
+                && *stored_size == size
+            {
+                block.ins.splice(i..i + 3, [Ins::MemBin { op, size, addr, src: other }]);
+                i += 1;
+                continue;
+            }
             if !once(value) {
                 i += 1;
                 continue;
@@ -7280,6 +7816,7 @@ impl PartialEq for Known {
             (Known::Shift(left, wide, a, b), Known::Shift(left2, wide2, a2, b2)) => left == left2 && wide == wide2 && a == a2 && b == b2,
             (Known::Lea(a), Known::Lea(b)) => a == b,
             (Known::FLoad(a, single), Known::FLoad(b, single2)) => a == b && single == single2,
+            (Known::Number(a, wide), Known::Number(b, wide2)) => a == b && wide == wide2,
             _ => false,
         }
     }
@@ -7504,7 +8041,14 @@ impl Graph {
                     // (a loop done in vector registers uses them all; a 16-byte move goes through xmm0)
                     Ins::Vector(_) => changed = ALL_XMM,
                     Ins::Move16 { .. } => changed = bit(XMM),
-                    Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
+                    Ins::Fill { to, from, .. } => {
+                        changed = bit(RAX) | bit(RCX) | bit(RDI) | if from.is_some() { bit(RSI) } else { 0 };
+                        g.hints[*to].push(Hint::Reg(RDI));
+                        if let Some(from) = from {
+                            g.hints[*from].push(Hint::Reg(RSI));
+                        }
+                    }
+                    Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FAbs { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
                     Ins::FBin { op, dst, a, b, .. } => {
                         g.same(*dst, *a);
                         if matches!(op, FOp::Add | FOp::Mul) {
@@ -7561,6 +8105,11 @@ impl Graph {
                     }
                     Ins::Mov { dst, src: Op::R(src) } | Ins::Ext { dst, src } | Ins::Narrow { dst, src, .. } | Ins::Range { dst, src, .. } => g.same(*dst, *src),
                     Ins::BinMem { dst, a, .. } => g.same(*dst, *a),
+                    // (in either value's register, the `cmov` is all: see `Emit::ins`)
+                    Ins::Cmov { dst, yes, no, .. } => {
+                        g.same(*dst, *no);
+                        g.same(*dst, *yes);
+                    }
                     Ins::Bin { op, dst, a, b, .. } => {
                         g.same(*dst, *a);
                         if let Op::R(b) = b
@@ -7632,6 +8181,13 @@ impl Graph {
         let mut reg = vec![NONE; n];
         let mut spilled = Vec::new();
         let mut saved: u32 = 0;
+        // (rdi and rsi are saved already where `rep stos` / `rep movs` use them: free for the
+        // addresses they're given)
+        let fills: u32 = callee_saved(os)
+            & f.order.iter().flat_map(|b| &f.blocks[*b].ins).fold(0, |m, ins| match ins {
+                Ins::Fill { from, .. } => m | bit(RDI) | if from.is_some() { bit(RSI) } else { 0 },
+                _ => m,
+            });
         while let Some(v) = stack.pop() {
             let mut free = allowed(v);
             for u in ones(&self.with[v]) {
@@ -7647,7 +8203,8 @@ impl Graph {
                 if r >= 8 && (r < XMM || r >= XMM + 8) {
                     bytes += if f.wide[v] { self.count[v] / 2 } else { self.count[v] };
                 }
-                if callee_saved(os) & bit(r) != 0 && saved & bit(r) == 0 {
+                let given = fills & bit(r) != 0 && self.hints[v].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r));
+                if callee_saved(os) & bit(r) != 0 && saved & bit(r) == 0 && !given {
                     bytes += if r >= 8 { 4 } else { 2 };
                 }
                 for hint in &self.hints[v] {
@@ -7691,10 +8248,17 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
     // (the place in the frame each is kept in)
     let mut kept_at = Vec::new();
     for &v in spilled {
-        // (an address made of no register, read a few times: made again before each read, not
-        // kept in the frame; that's no longer than a read from the frame, and needs no write)
+        // (an address made of no register: made again before each read, not kept in the frame,
+        // where that's no longer than the frame's write and reads: an address in the frame
+        // however often (5 bytes, as a read is), a global's (7 bytes) up to 6 times; and a float
+        // number, read from the program's data where it's needed, however often)
         let made = f.order.iter().flat_map(|b| &f.blocks[*b].ins).find(|ins| ins.defs().contains(&v)).cloned();
-        if let Some(lea @ Ins::Lea { .. }) = made.filter(|ins| remade(ins) && writes[v] == 1 && reads[v] <= 3) {
+        let number = matches!(made, Some(Ins::FConst { .. }));
+        let often = |ins: &Ins| match ins {
+            Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. } => 6,
+            _ => u32::MAX,
+        };
+        if let Some(lea @ (Ins::Lea { .. } | Ins::FConst { .. })) = made.filter(|ins| writes[v] == 1 && (number || (remade(ins) && reads[v] <= often(ins)))) {
             for b in 0..f.blocks.len() {
                 let mut ins_out = Vec::new();
                 for mut ins in std::mem::take(&mut f.blocks[b].ins) {
@@ -7702,7 +8266,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                         continue;
                     }
                     if ins.uses().contains(&v) {
-                        let held = f.fresh(true, true);
+                        let held = if number { f.fresh_float(true) } else { f.fresh(true, true) };
                         let mut again = lea.clone();
                         again.defs_mut().into_iter().for_each(|d| *d = held);
                         ins_out.push(again);
@@ -7711,7 +8275,7 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                     ins_out.push(ins);
                 }
                 if f.blocks[b].term.uses().contains(&v) {
-                    let held = f.fresh(true, true);
+                    let held = if number { f.fresh_float(true) } else { f.fresh(true, true) };
                     let mut again = lea.clone();
                     again.defs_mut().into_iter().for_each(|d| *d = held);
                     ins_out.push(again);
@@ -7800,7 +8364,7 @@ fn allocate(f: &mut Func, os: Os) -> Vec<u8> {
                 // still kept in a register in each loop that uses it, read before the loop and
                 // written back after: it's in the frame only where registers run short)
                 let fresh: HashSet<usize> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).map(|(slot, _)| slot).collect();
-                if !fresh.is_empty() && !f.small {
+                if !fresh.is_empty() {
                     made.extend(promote(f, &HashSet::new(), Some(&fresh)));
                     merge_copies(f);
                 }
@@ -8051,6 +8615,10 @@ struct Emit<'c, 'a, 'f> {
     tail: bool,
     /// the call being made is such a jump
     in_tail: bool,
+    /// xmm0 holds 0: the instruction before cleared 16 bytes with it
+    xmm0_zero: bool,
+    /// the ints only ever read as their lowest byte (see `byte_only`)
+    bytes: Vec<bool>,
 }
 
 impl Emit<'_, '_, '_> {
@@ -8400,6 +8968,10 @@ impl Emit<'_, '_, '_> {
     fn number(&mut self, r: u8, c: i64, whole: bool) {
         if c == 0 {
             self.emit(&format!("xor {0}, {0}", name(r, 4)));
+        } else if c == -1 && self.f.small {
+            // (for the shorter code, -1 is `or` with -1: 3 or 4 bytes where `mov` takes 5 to 7; the
+            // flags it sets are read by nothing, as `xor`'s aren't)
+            self.emit(&format!("or {}, -1", name(r, if whole { 8 } else { 4 })));
         } else if !whole || u32::try_from(c).is_ok() {
             self.emit(&format!("mov {}, {c}", name(r, 4)));
         } else {
@@ -8471,6 +9043,7 @@ impl Emit<'_, '_, '_> {
     }
 
     fn ins(&mut self, ins: &Ins) {
+        let xmm0_zero = std::mem::take(&mut self.xmm0_zero);
         match ins {
             Ins::Vector(k) => self.kernel(k),
             Ins::Params(list) => {
@@ -8481,6 +9054,9 @@ impl Emit<'_, '_, '_> {
                 self.float_moves(float_moves);
             }
             Ins::Mov { dst, src } => match src {
+                // (a number only read as a byte: that byte, `mov al, 46`, 2 bytes where `mov eax`
+                // takes 5; what the rest of the register holds is never read)
+                Op::I(c) if *c != 0 && self.bytes[*dst] => self.emit(&format!("mov {}, {}", self.r(*dst, 1), c & 0xff)),
                 Op::I(c) => self.number(self.reg[*dst], *c, self.f.wide[*dst]),
                 Op::R(src) if self.reg[*src] != self.reg[*dst] => {
                     let size = if self.f.wide[*dst] { 8 } else { 4 };
@@ -8524,6 +9100,24 @@ impl Emit<'_, '_, '_> {
                 }
             }
             Ins::Bin { op, wide, dst, a, b } => self.bin(*op, *wide, *dst, *a, b),
+            // (rdi first: the address may be in rcx or rax; rsi then, the same way)
+            Ins::Fill { to, from, bytes } => {
+                let moves: Vec<(u8, u8, Move)> = std::iter::once((RDI, self.reg[*to], Move::Whole)).chain(from.map(|f| (RSI, self.reg[f], Move::Whole))).collect();
+                self.moves(moves);
+                let (count, op) = match (from, bytes % 8, bytes % 4) {
+                    (None, 0, _) => (bytes / 8, "rep stosq"),
+                    (None, _, 0) => (bytes / 4, "rep stosd"),
+                    (None, ..) => (*bytes, "rep stosb"),
+                    (Some(_), 0, _) => (bytes / 8, "rep movsq"),
+                    (Some(_), _, 0) => (bytes / 4, "rep movsd"),
+                    (Some(_), ..) => (*bytes, "rep movsb"),
+                };
+                self.emit(&format!("mov ecx, {count}"));
+                if from.is_none() {
+                    self.emit("xor eax, eax");
+                }
+                self.emit(op);
+            }
             Ins::Move16 { to, from } => {
                 // (MASM and FASM want the size of a place that's a global's)
                 let syntax = self.cg.d.syntax;
@@ -8534,9 +9128,11 @@ impl Emit<'_, '_, '_> {
                 };
                 match from {
                     Some(from) => self.emit(&format!("movups xmm0, {}", sized(self.mem(from)))),
+                    None if xmm0_zero => {}
                     None => self.emit("xorps xmm0, xmm0"),
                 }
                 self.emit(&format!("movups {}, xmm0", sized(self.mem(to))));
+                self.xmm0_zero = from.is_none();
             }
             Ins::BinMem { op, wide, dst, a, addr } => {
                 let size = if *wide { 8 } else { 4 };
@@ -8653,6 +9249,13 @@ impl Emit<'_, '_, '_> {
                 }
             }
             Ins::Ext { dst, src } => self.emit(&format!("movsxd {}, {}", self.r(*dst, 8), self.r(*src, 4))),
+            // (into an int only read as its lowest byte: the same byte, in the same register or
+            // copied whole)
+            Ins::Narrow { size: 1, dst, src, .. } if self.bytes[*dst] => {
+                if self.reg[*dst] != self.reg[*src] {
+                    self.emit(&format!("mov {}, {}", self.r(*dst, 4), self.r(*src, 4)));
+                }
+            }
             Ins::Narrow { signed, size, dst, src } => self.emit(&format!("{} {}, {}", if *signed { "movsx" } else { "movzx" }, self.r(*dst, 4), self.r(*src, *size))),
             Ins::Range { dst, src, len, at, checked } => {
                 // (an index in range is the same number as 32 bits and as 64, once the upper half
@@ -8747,11 +9350,18 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("cvtss2sd {d}, {d}"));
                 }
             }
-            Ins::FNeg { dst, a } => {
-                // the sign bit flipped (as the first generator does it)
-                self.emit(&format!("movq r11, {}", self.r(*a, 8)));
-                self.emit("btc r11, 63");
-                self.emit(&format!("movq {}, r11", self.r(*dst, 8)));
+            // (the sign bit flipped, or cleared: a mask of it, or of every other bit, from the
+            // program's data into the scratch register, and `xorpd` or `andpd` with it)
+            Ins::FNeg { dst, a } | Ins::FAbs { dst, a } => {
+                let (bits, op) = if matches!(ins, Ins::FNeg { .. }) { (1u64 << 63, "xorpd") } else { (!(1u64 << 63), "andpd") };
+                let bytes: Vec<String> = bits.to_le_bytes().iter().map(u8::to_string).collect();
+                let lit = self.cg.literal(&bytes.join(","));
+                let mem = self.cg.qword(&format!("[{lit}]"));
+                self.emit(&format!("movsd {XMM_SCRATCH}, {mem}"));
+                if self.reg[*dst] != self.reg[*a] {
+                    self.emit(&format!("movapd {}, {}", self.r(*dst, 8), self.r(*a, 8)));
+                }
+                self.emit(&format!("{op} {}, {XMM_SCRATCH}", self.r(*dst, 8)));
             }
             Ins::FFromInt { dst, src } => {
                 let d = self.r(*dst, 8);
@@ -8841,6 +9451,8 @@ impl Emit<'_, '_, '_> {
                         continue;
                     }
                     match arg {
+                        // (a number passed as 32 bits: those 4 bytes, as an int's register's are)
+                        Op::I(c) if !*whole => self.emit(&format!("mov {}, {c}", self.sized(4, &mem))),
                         Op::I(c) => self.emit(&format!("mov {}, {c}", self.sized(8, &mem))),
                         Op::R(v) if self.f.float[*v] => self.emit(&format!("movsd {}, {}", self.sized(8, &mem), self.r(*v, 8))),
                         Op::R(v) if self.f.wide[*v] => self.emit(&format!("mov {}, {}", self.sized(8, &mem), self.r(*v, 8))),
@@ -9162,6 +9774,7 @@ impl Emit<'_, '_, '_> {
             }
             // (a call the function returns from is a jump, and the block ends there)
             let tail = tails[b];
+            self.xmm0_zero = false;
             for (k, ins) in block.ins.iter().enumerate() {
                 self.in_tail = tail && k + 1 == block.ins.len();
                 self.ins(ins);
@@ -9226,21 +9839,31 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     known_tests(&mut f);
     fuse(&mut f);
     bit_tests(&mut f);
+    forward_stores(&mut f);
+    narrowed_twice(&mut f);
+    merge_stores(&mut f);
     if parity(&mut f) {
         f.clean();
     }
     carries(&mut f);
+    or_tests(&mut f);
     chains(&mut f);
     leas(&mut f);
     low_bytes(&mut f);
     latches(&mut f);
+    divisions(&mut f);
     let reg = allocate(&mut f, os);
 
     // the frame, from rsp up: the room its calls need (the arguments they pass on the stack,
     // above the 32 bytes a Windows callee may use), then what's kept in memory
     // (a function that never returns gives no register back)
     let returns = f.order.iter().any(|b| matches!(f.blocks[*b].term, Term::Ret(_)));
-    let saved: Vec<u8> = preference(os).iter().copied().filter(|r| returns && callee_saved(os) & bit(*r) != 0 && reg.contains(r)).collect();
+    // (and rdi and rsi where `rep stos` / `rep movsb` use them)
+    let fills: u32 = f.order.iter().flat_map(|b| &f.blocks[*b].ins).fold(0, |m, ins| match ins {
+        Ins::Fill { from, .. } => m | bit(RDI) | if from.is_some() { bit(RSI) } else { 0 },
+        _ => m,
+    });
+    let saved: Vec<u8> = preference(os).iter().copied().filter(|r| returns && callee_saved(os) & bit(*r) != 0 && (reg.contains(r) || fills & bit(*r) != 0)).collect();
     let mut frame = if f.calls { f.outgoing + if windows { 32 } else { 0 } } else { 0 };
     // (the smallest places first: those nearest rsp take a byte for where they are in each
     // instruction that names them, not four, and an array's elements are reached from where it
@@ -9292,7 +9915,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     let unclean = unclean(&f);
     let tail = name != "main" && escaping_places(&f).is_empty();
-    Emit { cg, f: &f, reg: &reg, unclean, slot_at, frame, saved, saved_xmm, windows, tail, in_tail: false }.body();
+    let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
+    Emit { cg, f: &f, reg: &reg, unclean, slot_at, frame, saved, saved_xmm, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }
