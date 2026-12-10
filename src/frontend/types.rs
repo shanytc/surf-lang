@@ -521,6 +521,9 @@ fn beside(e: &Expr, own: &Ty, other: &Ty) -> Ty {
 #[derive(Debug, Default)]
 pub struct Types {
     vars: HashMap<String, Ty>,
+    /// variables a code generator makes for code it writes itself, and their types (see
+    /// `made_var`)
+    made: std::cell::RefCell<HashMap<String, Ty>>,
     /// variables whose whole type is written: inference leaves them alone
     fixed: HashSet<String>,
     returns: HashMap<String, Ty>,
@@ -959,7 +962,13 @@ impl Types {
 
     /// Type of a variable (IR name).
     pub fn var(&self, name: &str) -> Ty {
-        self.vars.get(name).cloned().unwrap_or(Ty::Unknown)
+        self.vars.get(name).cloned().or_else(|| self.made.borrow().get(name).cloned()).unwrap_or(Ty::Unknown)
+    }
+
+    /// A variable of type `ty` that a code generator makes for code it writes itself (the sums of
+    /// rounds done at once, say): its name is one the program can't have.
+    pub fn made_var(&self, name: &str, ty: Ty) {
+        self.made.borrow_mut().insert(name.to_string(), ty);
     }
 
     /// Type of a function's result (`Ty::Int` for C functions other than `malloc` and those
