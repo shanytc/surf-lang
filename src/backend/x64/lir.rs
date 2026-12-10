@@ -515,6 +515,9 @@ enum Ins {
     FNeg { dst: V, a: V },
     /// `dst` = the float `a` without its sign: `andpd` with every bit but that one
     FAbs { dst: V, a: V },
+    /// `dst` = the square root of the float `a`: `sqrtsd`, IEEE's correctly rounded root, the one
+    /// C's `sqrt` gives
+    FSqrt { dst: V, a: V },
     /// `dst` (a float) = the int `src`
     FFromInt { dst: V, src: V },
     /// `dst` (an int) = the float `src` without its fraction
@@ -586,6 +589,7 @@ impl Ins {
             | Ins::FBin { dst, .. }
             | Ins::FNeg { dst, .. }
             | Ins::FAbs { dst, .. }
+            | Ins::FSqrt { dst, .. }
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
             | Ins::FRound { dst, .. }
@@ -622,6 +626,7 @@ impl Ins {
             | Ins::FBin { dst, .. }
             | Ins::FNeg { dst, .. }
             | Ins::FAbs { dst, .. }
+            | Ins::FSqrt { dst, .. }
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
             | Ins::FRound { dst, .. }
@@ -693,7 +698,7 @@ impl Ins {
             }
             Ins::Vector(k) => k.uses(&mut out),
             Ins::FConst { .. } => {}
-            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FSqrt { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
             Ins::FLoad { addr, .. } => addr.uses(&mut out),
             Ins::FStore { addr, src, .. } => {
                 addr.uses(&mut out);
@@ -767,7 +772,7 @@ impl Ins {
             }
             Ins::Vector(k) => k.uses_mut(&mut out),
             Ins::FConst { .. } => {}
-            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(src),
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FSqrt { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(src),
             Ins::FLoad { addr, .. } => addr.uses_mut(&mut out),
             Ins::FStore { addr, src, .. } => {
                 addr.uses_mut(&mut out);
@@ -822,6 +827,7 @@ impl Ins {
                 | Ins::FBin { .. }
                 | Ins::FNeg { .. }
                 | Ins::FAbs { .. }
+                | Ins::FSqrt { .. }
                 | Ins::FFromInt { .. }
                 | Ins::FToInt { .. }
                 | Ins::FRound { .. }
@@ -915,12 +921,14 @@ enum LanesOf<S> {
 type Lanes = LanesOf<Op>;
 
 /// How a variable takes in the lanes of a value, round after round: their sum, their greatest or
-/// their least (with its own value).
+/// their least (with its own value); or, for a mask, the number it's given if any lane of any
+/// round is set (`if (a[i] == k) found = 1`), its own value if none is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fold {
     Sum,
     Max,
     Min,
+    Any(i64),
 }
 
 /// A variable that a kernel folds a value into: read before the rounds (`from`), written after
@@ -3318,6 +3326,40 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 range = wider;
             }
+            // (one only ever given remainders by `m` of itself, `h = (h * 31 + c) % m`, from 0 or
+            // more: 0 to m - 1 if that holds, as widening a step at a time never gets there)
+            if !steady {
+                let unmarked = |e: &'_ Expr| -> Option<i64> {
+                    let mut e = e;
+                    while let Expr::At { expr, .. } = e {
+                        e = expr;
+                    }
+                    match e {
+                        Expr::Binary { op: Token::Percent, right, .. } => CodeGen::constant(right).filter(|m| *m > 0 && fits(*m)),
+                        _ => None,
+                    }
+                };
+                let ms: Vec<Option<i64>> = given.iter().filter(|v| own(v)).map(|v| match v {
+                    Given::Value(e) => unmarked(e),
+                    Given::Declared(_) => None,
+                }).collect();
+                if let Some(Some(m)) = ms.first().copied()
+                    && ms.iter().all(|x| *x == Some(m))
+                    && range.0 >= 0
+                {
+                    let candidate = (0, range.1.max(m - 1));
+                    let before = self.ranges.insert(name.to_string(), candidate);
+                    let reads: Vec<Option<(i64, i64)>> = given.iter().filter(|v| own(v)).map(|v| decl(self, v)).collect();
+                    match before {
+                        Some(r) => self.ranges.insert(name.to_string(), r),
+                        None => self.ranges.remove(name),
+                    };
+                    if reads.iter().all(|r| r.is_some_and(|(a, b)| a >= candidate.0 && b <= candidate.1)) {
+                        range = candidate;
+                        steady = true;
+                    }
+                }
+            }
             if steady {
                 self.ranges.insert(name.to_string(), range);
                 found.push((name.to_string(), range));
@@ -4419,6 +4461,17 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::FAbs { dst, a });
             return Op::R(dst);
         }
+        // (C's `sqrt`: one instruction, the same correctly rounded root, no call)
+        if name == "sqrt"
+            && !user
+            && let [x] = args
+            && self.cg.types.of(&Expr::Call { name: name.to_string(), args: args.to_vec() }).resolved() == Ty::Float
+        {
+            let a = self.fexpr(x);
+            let dst = self.fv();
+            self.emit(Ins::FSqrt { dst, a });
+            return Op::R(dst);
+        }
         let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).map(|node| (*node, true));
         if let Some((node, always)) = self.cg.inline.get(name).copied().or(leaf)
             && (always || self.depth > 0 || self.written_out > 0)
@@ -5098,6 +5151,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                             fold(&mut plan, name, Fold::Sum, last)
                         }
                         }
+                        // `if (a[i] == k) found = 1`: whether any element is, as a number
+                        (_, value) if CodeGen::constant(value).is_some_and(fits) && plan.size != 1 => {
+                            let mask = self.mask(cond, &mut plan, &changed)?;
+                            fold(&mut plan, name, Fold::Any(CodeGen::constant(value).unwrap()), mask)
+                        }
                         // `if (x > s) s = x`, `if (s < x) s = x`: the greatest (and the least the
                         // other way round)
                         (Expr::Binary { left, op, right }, _) if plan.size != 1 && self.cg.types.of(value).resolved() == Ty::Int => {
@@ -5352,8 +5410,16 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let mut folds = Vec::new();
         let mut globals = Vec::new();
+        let mut any = Vec::new();
         for (name, how, value) in &plan.folds {
             let Op::R(v) = self.read(name) else { unreachable!("a variable folded is in a register") };
+            if let Fold::Any(number) = how {
+                // (the lanes' masks put together, then the number if any is set)
+                let set = self.v(false);
+                folds.push(Folded { how: *how, value: *value, from: v, to: set });
+                any.push((v, set, *number));
+                continue;
+            }
             folds.push(Folded { how: *how, value: *value, from: v, to: v });
             if matches!(self.vars.get(*name), Some((Place::Global(_), _))) {
                 globals.push((*name, v));
@@ -5371,6 +5437,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             _ => None,
         };
         self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds })));
+        for (v, set, number) in any {
+            let given = self.v(false);
+            self.emit(Ins::Mov { dst: given, src: Op::I(number) });
+            self.emit(Ins::Cmov { cc: Cc::Ne, wide: false, cmp: Cmp::Regs(set, Op::I(0)), dst: v, yes: given, no: v, long: false });
+        }
         for (name, v) in globals {
             self.assign(name, Op::R(v));
         }
@@ -8546,7 +8617,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FRound { .. } | Ins::FSet { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FRound { .. } | Ins::FSet { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -9905,7 +9976,7 @@ impl Graph {
                             g.hints[*from].push(Hint::Reg(RSI));
                         }
                     }
-                    Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FAbs { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
+                    Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FAbs { dst, a: src } | Ins::FSqrt { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
                     Ins::FBin { op, dst, a, b, .. } => {
                         g.same(*dst, *a);
                         if matches!(op, FOp::Add | FOp::Mul) {
@@ -10623,6 +10694,7 @@ impl Emit<'_, '_, '_> {
             match fold.how {
                 Fold::Sum => code.line(format!("{} xmm{acc}, {}", if cpu == Cpu::Sse2 { "movd" } else { "vmovd" }, self.r(fold.from, 4))),
                 Fold::Max | Fold::Min => code.splat(width, acc, self.r(fold.from, 4)),
+                Fold::Any(_) => code.bin(VBin::Xor, 4, width, acc, acc, acc),
             }
         }
         code.line(format!("movsxd r11, {}", self.r(k.counter, 4)));
@@ -10646,6 +10718,7 @@ impl Emit<'_, '_, '_> {
                 Fold::Sum => VBin::Add,
                 Fold::Max => VBin::Max,
                 Fold::Min => VBin::Min,
+                Fold::Any(_) => VBin::Or,
             };
             code.bin(op, 4, width, acc, acc, fold.value);
         }
@@ -10677,6 +10750,7 @@ impl Emit<'_, '_, '_> {
                 Fold::Sum => VBin::Add,
                 Fold::Max => VBin::Max,
                 Fold::Min => VBin::Min,
+                Fold::Any(_) => VBin::Or,
             };
             code.across(op, width, acc);
             code.line(format!("{} {}, xmm{acc}", if cpu == Cpu::Sse2 { "movd" } else { "vmovd" }, self.r(fold.to, 4)));
@@ -11232,6 +11306,15 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("movapd {}, {}", self.r(*dst, 8), self.r(*a, 8)));
                 }
                 self.emit(&format!("{op} {}, {XMM_SCRATCH}", self.r(*dst, 8)));
+            }
+            // (in the register it goes to: `sqrtsd` keeps the register's upper bytes, and would
+            // wait for another's)
+            Ins::FSqrt { dst, a } => {
+                let d = self.r(*dst, 8);
+                if self.reg[*dst] != self.reg[*a] {
+                    self.emit(&format!("movapd {d}, {}", self.r(*a, 8)));
+                }
+                self.emit(&format!("sqrtsd {d}, {d}"));
             }
             Ins::FFromInt { dst, src } => {
                 let d = self.r(*dst, 8);
