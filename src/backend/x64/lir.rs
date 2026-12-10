@@ -1911,8 +1911,12 @@ const LARGE: usize = 20000;
 /// The functions whose code is put in place of their calls (in functions made this way): those
 /// called from one place only and the small ones in place of every call (`true`), and the ones a
 /// little bigger in place of calls in a loop (`false`). None calls itself. A function all of
-/// whose calls are replaced isn't made at all (see `super::generate`).
-pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, (&'n IRNode, bool)> {
+/// whose calls are replaced isn't made at all (see `super::generate`). Second, at `-Os`: a small
+/// function that calls nothing, put in place of its calls in a function that calls nothing else
+/// (which then calls nothing: no registers saved for the calls, no arguments moved), by (the
+/// function it's put in, the function).
+#[allow(clippy::type_complexity)]
+pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String, (&'n IRNode, bool)>, HashMap<(String, String), &'n IRNode>) {
     let mut callers: HashMap<String, Vec<&str>> = HashMap::new();
     for node in nodes {
         if let IRNode::Function { name, body, .. } = node {
@@ -1920,7 +1924,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, 
         }
     }
     let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
-    nodes
+    let inline: HashMap<String, (&'n IRNode, bool)> = nodes
         .iter()
         .filter_map(|node| {
             let IRNode::Function { name, body, .. } = node else { return None };
@@ -1944,7 +1948,35 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> HashMap<String, 
             }
             (once || size <= HOT).then(|| (name.clone(), (node, once || size <= SMALL)))
         })
-        .collect()
+        .collect();
+    let mut leaves = HashMap::new();
+    if cg.opt == Opt::Os {
+        // (each function's calls, but those made in place: an index checked, a pointer, ...)
+        let mut calls: HashMap<&str, HashSet<String>> = HashMap::new();
+        for node in nodes {
+            if let IRNode::Function { name, body, .. } = node {
+                let mut made = HashSet::new();
+                each_call(body, &mut |called| {
+                    if !matches!(called, INDEX | NONNULL | ZERO | COPY) {
+                        made.insert(callee(cg, called).to_string());
+                    }
+                });
+                calls.insert(name, made);
+            }
+        }
+        for node in nodes {
+            let IRNode::Function { name, body, .. } = node else { continue };
+            if name == "main" || !cg.lir.contains(name) || inline.contains_key(name) || !calls[name.as_str()].is_empty() || size(body, &unused) > 48 {
+                continue;
+            }
+            for (caller, made) in &calls {
+                if cg.lir.contains(*caller) && !made.is_empty() && made.iter().all(|c| c == name) {
+                    leaves.insert((caller.to_string(), name.clone()), node);
+                }
+            }
+        }
+    }
+    (inline, leaves)
 }
 
 /// For each of the program's functions, which of its parameters its code never uses.
@@ -2038,6 +2070,8 @@ struct Lower<'c, 'a> {
     zeroed: bool,
     /// whether it's `main`
     main: bool,
+    /// the function made (not one put in place of a call in it)
+    function: String,
     /// the functions whose code is being put in place of a call, outermost first
     inlining: Vec<String>,
     /// the places in the frame for the text of the characters a `print` prints
@@ -2066,6 +2100,7 @@ struct Lower<'c, 'a> {
 
 impl<'c, 'a> Lower<'c, 'a> {
     fn new(cg: &'c mut CodeGen<'a>, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> Self {
+        let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
         let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os, low: HashSet::new() };
@@ -2088,6 +2123,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             flags: flags(body),
             zeroed: name == "main" || cg_reads_result,
             main: name == "main",
+            function,
             inlining: vec![name.to_string()],
             texts: Vec::new(),
             float_texts: Vec::new(),
@@ -3892,7 +3928,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::FAbs { dst, a });
             return Op::R(dst);
         }
-        if let Some((node, always)) = self.cg.inline.get(name).copied()
+        let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).map(|node| (*node, true));
+        if let Some((node, always)) = self.cg.inline.get(name).copied().or(leaf)
             && (always || self.depth > 0 || self.written_out > 0)
             && self.f.wide.len() < BUDGET
             && self.inlining.len() < 12
@@ -7034,6 +7071,102 @@ fn merge_stores(f: &mut Func) {
     }
 }
 
+/// Stores nothing reads: one to a place stored to again before anything reads memory (a struct
+/// cleared, then given its field), and those to a place in the frame that nothing reads at all,
+/// whose address nothing knows (a struct copied out field by field and left). After
+/// `forward_stores`, which leaves such stores where reads were.
+fn dead_stores(f: &mut Func) {
+    // (the places in the frame read, or whose address is worked out, anywhere)
+    let mut read: HashSet<usize> = HashSet::new();
+    let mut vector = false;
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            match ins {
+                Ins::Store { addr, .. } | Ins::FStore { addr, .. } => {
+                    // (a store to a place by name reads nothing of it; by a register it's elsewhere)
+                    if !matches!(addr.base, Base::Slot(_)) {
+                        continue;
+                    }
+                }
+                Ins::Call { kept, .. } => read.extend(kept.iter().flatten().map(|(slot, ..)| *slot)),
+                Ins::Utf8 { slot, .. } => {
+                    read.insert(*slot);
+                }
+                Ins::Vector(_) => vector = true,
+                other => {
+                    for addr in other.clone().addrs_mut() {
+                        if let Base::Slot(slot) = addr.base {
+                            read.insert(slot);
+                        }
+                    }
+                }
+            }
+        }
+        if let Term::Br { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } = &f.blocks[b].term
+            && let Base::Slot(slot) = addr.base
+        {
+            read.insert(slot);
+        }
+    }
+    read.extend(escaping_places(f));
+    for b in f.order.clone() {
+        let ins = std::mem::take(&mut f.blocks[b].ins);
+        let mut dead = vec![false; ins.len()];
+        // (the stores since memory was last read: each one's place, its bytes, where it is)
+        let mut stored: Vec<(Addr, u8, usize)> = Vec::new();
+        for (i, one) in ins.iter().enumerate() {
+            let store = match one {
+                Ins::Store { addr, size, .. } => Some((addr, *size)),
+                Ins::FStore { addr, single, .. } => Some((addr, if *single { 4 } else { 8 })),
+                _ => None,
+            };
+            if let Some((addr, size)) = store {
+                if !vector && matches!(addr.base, Base::Slot(slot) if !read.contains(&slot)) {
+                    dead[i] = true;
+                    continue;
+                }
+                stored.retain(|(before, before_size, at)| {
+                    let covered = before == addr && *before_size <= size;
+                    if covered {
+                        dead[*at] = true;
+                    }
+                    !covered
+                });
+                stored.push((addr.clone(), size, i));
+                continue;
+            }
+            let reads_memory = !matches!(
+                one,
+                Ins::Mov { .. }
+                    | Ins::Lea { .. }
+                    | Ins::Bin { .. }
+                    | Ins::Un { .. }
+                    | Ins::Shift { .. }
+                    | Ins::Set { cmp: Cmp::Regs(..), .. }
+                    | Ins::Cmov { cmp: Cmp::Regs(..), .. }
+                    | Ins::Ext { .. }
+                    | Ins::Narrow { .. }
+                    | Ins::Div { .. }
+                    | Ins::DivRem { .. }
+                    | Ins::DivBy { .. }
+                    | Ins::FConst { .. }
+                    | Ins::FMov { .. }
+            );
+            if reads_memory {
+                stored.clear();
+            } else {
+                let defs = one.defs();
+                stored.retain(|(addr, ..)| {
+                    let mut made_of = Vec::new();
+                    addr.uses(&mut made_of);
+                    !defs.iter().any(|d| made_of.contains(d))
+                });
+            }
+        }
+        f.blocks[b].ins = ins.into_iter().zip(dead).filter(|(_, dead)| !dead).map(|(one, _)| one).collect();
+    }
+}
+
 /// A value stored and read back from the same place, nothing between writing memory or changing
 /// the registers of the address or the value: the register it was stored from, moved (an 8-byte
 /// float, or an int of 4 or 8 bytes read as it was written), not a read of memory.
@@ -7434,6 +7567,42 @@ fn or_tests(f: &mut Func) -> bool {
     changed
 }
 
+/// For the shorter code, blocks that do the same and go on to the same place (`return 0` in two
+/// places, the same error in two): one of them, the others' ways in going there.
+fn same_blocks(f: &mut Func) {
+    if !f.small {
+        return;
+    }
+    loop {
+        let mut first: HashMap<String, B> = HashMap::new();
+        let mut instead: HashMap<B, B> = HashMap::new();
+        for &b in &f.order[1..] {
+            let block = &f.blocks[b];
+            if matches!(block.term, Term::Open) {
+                continue;
+            }
+            let key = format!("{:?}|{:?}", block.ins, block.term);
+            match first.get(&key) {
+                Some(&kept) => {
+                    instead.insert(b, kept);
+                }
+                None => {
+                    first.insert(key, b);
+                }
+            }
+        }
+        if instead.is_empty() {
+            return;
+        }
+        for b in f.order.clone() {
+            for (gone, kept) in &instead {
+                retarget(&mut f.blocks[b].term, *gone, *kept);
+            }
+        }
+        f.clean();
+    }
+}
+
 /// A loop whose first block can go straight on to its last (`if composite[i] continue`, the last
 /// block the step and the test that goes round again) is laid out with the last block first:
 /// that way round takes one jump back instead of a jump forward and one back, as gcc lays it out.
@@ -7699,8 +7868,8 @@ fn reuse(f: &mut Func) {
             _ => Vec::new(),
         };
         let mut kept: Vec<Ins> = Vec::with_capacity(f.blocks[b].ins.len());
-        // the last store, if nothing has read memory since: its place, its bytes, where it is
-        let mut stored: Option<(Addr, u8, usize)> = None;
+        // the stores since memory was last read: each one's place, its bytes, where it is
+        let mut stored: Vec<(Addr, u8, usize)> = Vec::new();
         let mut dead: Vec<usize> = Vec::new();
         for mut ins in std::mem::take(&mut f.blocks[b].ins) {
             for used in ins.uses_mut() {
@@ -7722,23 +7891,45 @@ fn reuse(f: &mut Func) {
             {
                 continue;
             }
-            // a store to a place stored to just before, with nothing read in between: only this
-            // one counts
-            let reads_memory = !matches!(&ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { cmp: Cmp::Regs(..), .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::Store { .. });
+            // a store to a place stored to before, with nothing read from memory since: only this
+            // one counts (what's between works on registers, or stores elsewhere)
+            let reads_memory = !matches!(
+                &ins,
+                Ins::Mov { .. }
+                    | Ins::Lea { .. }
+                    | Ins::Bin { .. }
+                    | Ins::Un { .. }
+                    | Ins::Shift { .. }
+                    | Ins::Set { cmp: Cmp::Regs(..), .. }
+                    | Ins::Cmov { cmp: Cmp::Regs(..), .. }
+                    | Ins::Ext { .. }
+                    | Ins::Narrow { .. }
+                    | Ins::Store { .. }
+                    | Ins::Div { .. }
+                    | Ins::DivRem { .. }
+                    | Ins::DivBy { .. }
+                    | Ins::FConst { .. }
+                    | Ins::FMov { .. }
+            );
             if let Ins::Store { addr, size, .. } = &ins {
-                if let Some((before, before_size, index)) = &stored
-                    && before == addr
-                    && before_size <= size
-                {
-                    dead.push(*index);
-                }
-                stored = Some((addr.clone(), *size, kept.len()));
-            } else if reads_memory || stored.as_ref().is_some_and(|(addr, ..)| {
-                let mut made_of = Vec::new();
-                addr.uses(&mut made_of);
-                ins.defs().iter().any(|d| made_of.contains(d))
-            }) {
-                stored = None;
+                stored.retain(|(before, before_size, index)| {
+                    let covered = before == addr && before_size <= size;
+                    if covered {
+                        dead.push(*index);
+                    }
+                    !covered
+                });
+                stored.push((addr.clone(), *size, kept.len()));
+            } else if reads_memory {
+                stored.clear();
+            } else {
+                // (a place whose address is made of a register written here is another place now)
+                let defs = ins.defs();
+                stored.retain(|(addr, ..)| {
+                    let mut made_of = Vec::new();
+                    addr.uses(&mut made_of);
+                    !defs.iter().any(|d| made_of.contains(d))
+                });
             }
             let key = match &ins {
                 Ins::Ext { src, .. } => Some(Known::Ext(*src)),
@@ -10044,6 +10235,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     fuse(&mut f);
     bit_tests(&mut f);
     forward_stores(&mut f);
+    dead_stores(&mut f);
     narrowed_twice(&mut f);
     merge_stores(&mut f);
     if parity(&mut f) {
@@ -10055,6 +10247,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     leas(&mut f);
     low_bytes(&mut f);
     latches(&mut f);
+    same_blocks(&mut f);
     divisions(&mut f);
     let reg = allocate(&mut f, os);
 

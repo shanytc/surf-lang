@@ -326,6 +326,7 @@ pub fn generate<'a>(
         lir: HashSet::new(),
         results_read: HashSet::new(),
         inline: HashMap::new(),
+        leaf_inline: HashMap::new(),
         unused_params: HashMap::new(),
         private_globals: HashSet::new(),
         inline_call,
@@ -370,7 +371,9 @@ pub fn generate<'a>(
             .collect();
         cg.unused_params = lir::unused_params(nodes);
         cg.static_texts = lir::static_texts(nodes);
-        cg.inline = lir::inlined(&cg, nodes);
+        let (inline, leaves) = lir::inlined(&cg, nodes);
+        cg.inline = inline;
+        cg.leaf_inline = leaves;
         cg.private_globals = lir::private_globals(&cg, nodes);
     }
 
@@ -528,6 +531,9 @@ struct CodeGen<'a> {
     /// the functions whose code may be put in place of their calls (`-O3`, see `lir::inlined`),
     /// and whether in place of every call (or only of those in a loop)
     inline: HashMap<String, (&'a IRNode, bool)>,
+    /// at `-Os`, small functions put in place of their calls in a function that calls nothing else
+    /// (by that function and the function), see `lir::inlined`
+    leaf_inline: HashMap<(String, String), &'a IRNode>,
     /// the parameters of each of the program's functions that its code never uses (`-O3`): a
     /// harmless argument for one isn't worked out (see `lir::harmless`)
     unused_params: HashMap<String, Vec<bool>>,
