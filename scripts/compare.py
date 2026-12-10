@@ -17,10 +17,17 @@ It prints them as Markdown tables. With --readme it writes them into README.md, 
 It needs gcc (or the compiler in $CC) and Surf's assembler for this machine (NASM); it builds
 surf with `cargo build --release` first, unless --surf names one. Only the standard
 library of Python 3.8 or later.
+
+On Windows it measures MinGW-w64's gcc too, if it finds one ($MINGW_CC, else MSYS2's in
+C:/msys64/ucrt64 or C:/msys64/mingw64, else x86_64-w64-mingw32-gcc on the PATH; MINGW_CC= turns
+that off): a native Windows gcc, which compiles the programs' `_WIN32` code as Surf does, where
+Cygwin's gcc compiles their POSIX code. Each gcc number is then the better of the two, marked †
+where it's MinGW's.
 """
 import argparse
 import os
 import platform
+import shutil
 import struct
 import subprocess
 import sys
@@ -63,6 +70,50 @@ SURF_LEVELS = [
 ]
 
 
+class Mingw(int):
+    """A number of MinGW-w64's gcc's, where it's better than the other gcc's: shown with a †."""
+
+
+class Compiler:
+    """A C compiler: what to run, with what environment (MinGW's own folder on the PATH, where
+    its compiler's DLLs are), and whether it's MinGW's."""
+
+    def __init__(self, path, mingw):
+        self.path, self.mingw = path, mingw
+        self.env = dict(os.environ)
+        folder = Path(path).parent if Path(path).parent != Path("") else None
+        if mingw and folder:
+            self.env["PATH"] = str(folder) + os.pathsep + self.env.get("PATH", "")
+        self.version = run([path, "--version"], env=self.env).stdout.splitlines()[0]
+
+
+def compilers():
+    """The gccs to measure: $CC (else gcc), and on Windows MinGW-w64's as well (see above)."""
+    cc = os.environ.get("CC", "gcc")
+    found = [Compiler(cc, False)]
+    found[0].mingw = any(w in found[0].version.lower() for w in ("mingw", "msys2"))
+    if os.name != "nt" or found[0].mingw:
+        return found
+    mingw = os.environ.get("MINGW_CC")
+    if mingw is None:
+        candidates = [r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe"]
+        mingw = next((c for c in candidates if Path(c).exists()), None) or shutil.which("x86_64-w64-mingw32-gcc")
+    if mingw:
+        found.append(Compiler(mingw, True))
+    return found
+
+
+def best_of(ccs, measure):
+    """The smallest of what `measure(cc)` gives for each compiler (None where it gives nothing),
+    marked as MinGW's where it's that one's."""
+    best = None
+    for cc in ccs:
+        n = measure(cc)
+        if n is not None and (best is None or n < best):
+            best = Mingw(n) if cc.mingw else n
+    return best
+
+
 def table_row(row, gcc, surf, better):
     """A table row: its name, then its numbers, a Surf one in bold with a check mark where it's
     below every one of gcc's at the levels that optimize, then Surf's best against gcc's best
@@ -71,7 +122,7 @@ def table_row(row, gcc, surf, better):
     None)."""
     numbers = row[1:]
     best = min(numbers[i] for i in gcc)
-    shown = lambda i, n: "n/a" if n is None else f"**{n:,}** ✅" if i in surf and n < best else f"{n:,}"
+    shown = lambda i, n: "n/a" if n is None else f"**{n:,}** ✅" if i in surf and n < best else f"{n:,}†" if isinstance(n, Mingw) else f"{n:,}"
     cells = [shown(i, n) for i, n in enumerate(numbers)]
     ours = min(numbers[i] for i in surf if numbers[i] is not None)
     change = round(abs(ours - best) * 100 / best)
@@ -197,7 +248,7 @@ def main():
         sys.exit(f"no program is called `{args.only}`: there are {', '.join(p[0] for p in PROGRAMS)}")
     if args.only and args.readme:
         sys.exit("--readme writes every program's numbers: leave out --only")
-    cc = os.environ.get("CC", "gcc")
+    ccs = compilers()
     exe = ".exe" if os.name == "nt" else ""
     # (programs are built from their own folders: a path given from here still has to work there)
     surf = str(Path(args.surf).resolve()) if args.surf else None
@@ -205,7 +256,9 @@ def main():
         run(["cargo", "build", "--release", "--quiet"], cwd=ROOT)
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         surf = str(target / "release" / f"surf{exe}")
-    gcc_version = run([cc, "--version"]).stdout.splitlines()[0]
+    gcc_version = " and ".join(f"{'MinGW-w64: ' if cc.mingw else ''}{cc.version}" for cc in ccs)
+    # (each compiler's files apart)
+    tag = lambda cc: "-mingw" if cc.mingw else ""
 
     sizes, files, times, sorts = [], [], [], []
     with tempfile.TemporaryDirectory() as tmp:
@@ -214,9 +267,11 @@ def main():
             c, sf = ROOT / c, ROOT / sf
             row = [name]
             for level in GCC_LEVELS:
-                obj = tmp / f"{name}-gcc{level}.o"
-                run([cc, level, "-w", "-c", c.name, "-o", str(obj)], cwd=c.parent)
-                row.append(code_bytes(obj))
+                def measure(cc):
+                    obj = tmp / f"{name}-gcc{level}{tag(cc)}.o"
+                    run([cc.path, level, "-w", "-c", c.name, "-o", str(obj)], cwd=c.parent, env=cc.env)
+                    return code_bytes(obj)
+                row.append(best_of(ccs, measure))
             for level, _ in SURF_LEVELS:
                 obj = tmp / f"{name}-surf{''.join(level)}.obj"
                 # (the file named as it is in its folder: the program's error messages say where)
@@ -226,9 +281,11 @@ def main():
             # the executable files (gcc's without its symbols, as Surf's are)
             row = [name]
             for level in GCC_LEVELS[1:]:
-                out = tmp / f"{name}-file-gcc{level}{exe}"
-                run([cc, level, "-s", "-w", str(c), "-o", str(out), "-lm"])
-                row.append(out.stat().st_size)
+                def measure(cc):
+                    out = tmp / f"{name}-file-gcc{level}{tag(cc)}{exe}"
+                    run([cc.path, level, "-s", "-w", str(c), "-o", str(out), "-lm"], env=cc.env)
+                    return out.stat().st_size
+                row.append(best_of(ccs, measure))
             for level, _ in SURF_LEVELS:
                 out = tmp / f"{name}-file-surf{''.join(level)}{exe}"
                 run([surf, *level, "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
@@ -239,9 +296,11 @@ def main():
             defines = ["DEMO"] if demo else []
             row = [name]
             for level in GCC_TIMED:
-                out = tmp / f"{name}-gcc{level}{exe}"
-                run([cc, level, "-w", *[f"-D{d}" for d in defines], f"-DROUNDS={rounds}", str(c), "-o", str(out), "-lm"])
-                row.append(best_time(out, tmp))
+                def measure(cc):
+                    out = tmp / f"{name}-gcc{level}{tag(cc)}{exe}"
+                    run([cc.path, level, "-w", *[f"-D{d}" for d in defines], f"-DROUNDS={rounds}", str(c), "-o", str(out), "-lm"], env=cc.env)
+                    return best_time(out, tmp)
+                row.append(best_of(ccs, measure))
             for level, _ in SURF_LEVELS:
                 out = tmp / f"{name}-surf{''.join(level)}{exe}"
                 flags = [x for d in defines for x in ("-D", d)]
@@ -256,10 +315,12 @@ def main():
                 row = [sort]
                 timed = []
                 for level in ["-O2", "-O3"]:
-                    out = tmp / f"sort-{sort}-gcc{level}{exe}"
-                    run([cc, level, "-w", *[f"-D{d}" for d in defines], str(c), "-o", str(out)])
-                    timed.append(best_time(out, tmp))
-                printed = run([str(out)]).stdout
+                    def measure(cc):
+                        out = tmp / f"sort-{sort}-gcc{level}{tag(cc)}{exe}"
+                        run([cc.path, level, "-w", *[f"-D{d}" for d in defines], str(c), "-o", str(out)], env=cc.env)
+                        return best_time(out, tmp)
+                    timed.append(best_of(ccs, measure))
+                printed = run([str(tmp / f"sort-{sort}-gcc-O3{tag(ccs[0])}{exe}")]).stdout
                 moves = next(int(line.split()[1]) for line in printed.splitlines() if line.split()[:1] == [sort])
                 row += [moves, rounds, *timed]
                 for level, _ in SURF_LEVELS:
@@ -274,6 +335,9 @@ def main():
         "(`-O2` and `-O3`; for sizes `-Os` too). The last column sets Surf's best against gcc's best:",
         "✅ where Surf wins, ❌ where gcc does. `sse2` and `avx2`: Surf's `--cpu`, the vector",
         "registers its `-O3` loops through arrays use (16 bytes at a time, the default, or 32).",
+        *(["Each gcc number is the better of two gccs': Cygwin's, which compiles the programs' POSIX",
+           "code, and MinGW-w64's, a native Windows gcc that compiles their `_WIN32` code as Surf does",
+           "(† where it's MinGW's)."] if len(ccs) > 1 else []),
         "",
         f"Code bytes ({machine}):",
         "",

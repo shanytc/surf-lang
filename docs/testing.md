@@ -63,6 +63,13 @@ Windows (Cygwin, MSYS2 or MinGW all work) and `cc` elsewhere; set `SURF_CC` to u
 e.g. `clang`. The C side is compiled with `-fwrapv`, so integer overflow wraps the way it does in
 Surf's 32-bit ints.
 
+On Windows, where MinGW-w64's gcc is installed too (MSYS2's, in `C:\msys64\ucrt64` or
+`C:\msys64\mingw64`, or the one `SURF_MINGW` names), each C program is also made with that one and
+must print the same as with the first: Cygwin's gcc compiles a program's POSIX code, MinGW's its
+`_WIN32` code, as Surf does. `SURF_MINGW=` (empty) leaves it out.
+[`scripts/compare.py`](../scripts/compare.py) measures both gccs too, and takes the better of the
+two for each of gcc's numbers.
+
 ## The suites
 
 | Suite | What it checks |

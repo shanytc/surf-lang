@@ -254,28 +254,68 @@ pub fn c_compiler() -> String {
 
 const REF_EXE: &str = if cfg!(windows) { "ref.exe" } else { "ref" };
 
-/// Compile and run a C reference program; returns its stdout.
+/// On Windows, MinGW-w64's gcc, a second C compiler for reference programs, if there is one:
+/// `SURF_MINGW` (empty for none), else MSYS2's (in `C:\msys64\ucrt64` or `mingw64`). It
+/// compiles a program's `_WIN32` code, as Surf does, where Cygwin's gcc compiles its POSIX code.
+pub fn mingw_compiler() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if let Ok(path) = std::env::var("SURF_MINGW") {
+        return (!path.is_empty()).then(|| PathBuf::from(path));
+    }
+    [r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe"]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists() && p.as_os_str() != c_compiler().as_str())
+}
+
+/// Compile and run a C reference program; returns its stdout. With a second C compiler
+/// (`mingw_compiler`), the program is made and run with that one too, and must print the same.
 pub fn run_c(name: &str, src: &str) -> Result<String, String> {
     let exe = compile_c(name, src)?;
-    run_exe(&exe, exe.parent().unwrap())
+    let printed = run_exe(&exe, exe.parent().unwrap())?;
+    if let Some(mingw) = mingw_compiler() {
+        let mingw = mingw.to_string_lossy().into_owned();
+        let exe = compile_c_with(&format!("{name}/mingw"), src, &mingw)?;
+        let theirs = run_exe(&exe, exe.parent().unwrap())?;
+        if theirs != printed {
+            let at = printed.lines().zip(theirs.lines()).position(|(a, b)| a != b).unwrap_or(printed.lines().count().min(theirs.lines().count()));
+            let line = |text: &str| text.lines().nth(at).unwrap_or("(nothing)").to_string();
+            return Err(format!(
+                "the C program prints differently made by `{mingw}`, at line {}:\n  {}: {:?}\n  {mingw}: {:?}",
+                at + 1,
+                c_compiler(),
+                line(&printed),
+                line(&theirs)
+            ));
+        }
+    }
+    Ok(printed)
 }
 
 /// Compile a C program (without running it); returns the executable's path.
 pub fn compile_c(name: &str, src: &str) -> Result<PathBuf, String> {
+    compile_c_with(name, src, &c_compiler())
+}
+
+/// Compile a C program with C compiler `cc`; returns the executable's path.
+pub fn compile_c_with(name: &str, src: &str, cc: &str) -> Result<PathBuf, String> {
     let dir = scratch_dir(&format!("{name}/c"));
     std::fs::write(dir.join("ref.c"), src).map_err(|e| format!("cannot write ref.c: {e}"))?;
 
-    let cc = c_compiler();
     // -fwrapv: signed overflow wraps around, like Surf's 32-bit x86 arithmetic;
     // -ffp-contract=off: `a * b + c` rounded twice, as Surf does (clang on an ARM Mac fuses it
     // into one multiply-add by default, which rounds once)
-    let out = Command::new(&cc)
-        .current_dir(&dir)
-        .args(["-O0", "-fwrapv", "-ffp-contract=off", "-w", "-o", REF_EXE, "ref.c", "-lm"])
-        .output()
-        .unwrap_or_else(|e| {
-            panic!("cannot start C compiler `{cc}` ({e}); put gcc or clang on PATH or set SURF_CC")
-        });
+    let mut command = Command::new(cc);
+    command.current_dir(&dir).args(["-O0", "-fwrapv", "-ffp-contract=off", "-w", "-o", REF_EXE, "ref.c", "-lm"]);
+    // (the compiler's own folder first on the PATH: MinGW's finds its DLLs there)
+    if let Some(folder) = Path::new(cc).parent().filter(|f| !f.as_os_str().is_empty()) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let joined = std::env::join_paths(std::iter::once(folder.to_path_buf()).chain(std::env::split_paths(&path))).expect("a PATH");
+        command.env("PATH", joined);
+    }
+    let out = command.output().unwrap_or_else(|e| panic!("cannot start C compiler `{cc}` ({e}); put gcc or clang on PATH or set SURF_CC"));
     if !out.status.success() {
         return Err(format!("C compiler `{cc}` failed:\n{}", tool_output(&out)));
     }
