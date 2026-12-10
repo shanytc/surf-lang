@@ -1044,6 +1044,71 @@ struct Plan<'e> {
     folds: Vec<(&'e str, Fold, usize)>,
 }
 
+/// The variables whose address `nodes` take other than to read a part of them right there
+/// (`*(&v + 8)`): to write to them, pass the address on or keep it. A loop that doesn't touch a
+/// variable in the frame whose address nothing else knows leaves what's in it as it is.
+fn frames_touched(nodes: &[IRNode], out: &mut HashSet<String>) {
+    // (every variable whose address is in `e`)
+    fn all(e: &Expr, out: &mut HashSet<String>) {
+        if let Expr::Unary { op: Token::Ampersand, expr } = e
+            && let Expr::Variable(v) = &**expr
+        {
+            out.insert(v.clone());
+        }
+        for c in crate::frontend::optimize::children(e) {
+            all(c, out);
+        }
+    }
+    fn read_at(e: &Expr) -> bool {
+        match e {
+            Expr::Cast { expr, .. } => read_at(expr),
+            Expr::Unary { op: Token::Ampersand, expr } => matches!(**expr, Expr::Variable(_)),
+            Expr::Binary { left, op: Token::Plus | Token::Minus, right } => CodeGen::constant(right).is_some() && read_at(left),
+            _ => false,
+        }
+    }
+    fn walk(e: &Expr, out: &mut HashSet<String>) {
+        match e {
+            // (`&*(&v + 8)`: the address itself, handed on or kept)
+            Expr::Unary { op: Token::Ampersand, expr: inner } if matches!(**inner, Expr::Unary { op: Token::Star, .. }) => all(inner, out),
+            Expr::Unary { op: Token::Star, expr } if read_at(expr) => {}
+            Expr::Unary { op: Token::Ampersand, expr } if matches!(**expr, Expr::Variable(_)) => {
+                let Expr::Variable(v) = &**expr else { unreachable!() };
+                out.insert(v.clone());
+            }
+            _ => {
+                for c in crate::frontend::optimize::children(e) {
+                    walk(c, out);
+                }
+            }
+        }
+    }
+    for node in nodes {
+        match node {
+            IRNode::Store { dst, value } => {
+                // (what's written to: every variable its address reaches)
+                let mut written = HashSet::new();
+                all(dst, &mut written);
+                out.extend(written);
+                walk(value, out);
+            }
+            IRNode::Loop { cond, body, step } => {
+                if let Some(cond) = cond {
+                    walk(cond, out);
+                }
+                frames_touched(body, out);
+                frames_touched(step, out);
+            }
+            IRNode::If { cond, then_branch, else_branch } => {
+                walk(cond, out);
+                frames_touched(then_branch, out);
+                frames_touched(else_branch.as_deref().unwrap_or_default(), out);
+            }
+            other => top_exprs(std::slice::from_ref(other), &mut |e| walk(e, out)),
+        }
+    }
+}
+
 /// The names `nodes` assign or declare, at any depth.
 fn assigned_names(nodes: &[IRNode], out: &mut HashSet<String>) {
     for node in nodes {
@@ -1841,14 +1906,29 @@ fn text_literal(e: &Expr) -> bool {
 }
 
 /// The variables of `body` whose address is only ever used to reach their elements (`&a + i`,
-/// read or written right there): nothing else knows where they are, so no pointer points into
-/// them. (`&a` passed to a function, kept in a variable or worked out any other way isn't.)
-fn unshared(body: &[IRNode]) -> HashSet<String> {
+/// read or written right there, or by a function it's handed to that doesn't keep it: see
+/// `unkept_params`): nothing else knows where they are, so no pointer points into them once the
+/// statement that names them is done. (`&a` passed to a function that may keep it, kept in a
+/// variable or worked out any other way isn't.)
+fn unshared(body: &[IRNode], unkept: &HashMap<String, Vec<u8>>) -> HashSet<String> {
+    // (whether argument `i` of a call of `name` is a parameter the function doesn't keep; a
+    // statement's call: nor one it only returns)
+    let handed = |name: &str, i: usize, statement: bool| -> bool {
+        let keeps = match name {
+            ZERO if i == 0 => 1,
+            COPY if i == 0 => 1,
+            COPY if i == 1 => 0,
+            _ => unkept.get(name).and_then(|k| k.get(i)).copied().unwrap_or(2),
+        };
+        keeps == 0 || (keeps == 1 && statement)
+    };
     // (an element's address: `&a`, or one with an int added or taken away, or as another pointer)
     fn element<'e>(e: &'e Expr) -> Option<&'e str> {
         match e {
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(name) => Some(name),
+                // (`&a[i]`: `&*(&a + i)`)
+                Expr::Unary { op: Token::Star, expr: address } => element(address),
                 _ => None,
             },
             Expr::Binary { left, op: Token::Plus | Token::Minus, right } if element(right).is_none() => element(left),
@@ -1870,23 +1950,36 @@ fn unshared(body: &[IRNode]) -> HashSet<String> {
                 }
             }
             Expr::Cast { expr, .. } => offsets(expr, out),
+            Expr::Unary { op: Token::Ampersand, expr } => {
+                if let Expr::Unary { op: Token::Star, expr: address } = &**expr {
+                    offsets(address, out);
+                }
+            }
             _ => {}
         }
     }
     // (an element read or written right there)
-    fn reached(address: &Expr, used: &mut HashSet<String>, shared: &mut HashSet<String>) -> bool {
+    fn reached(address: &Expr, used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) -> bool {
         let Some(name) = element(address) else { return false };
         used.insert(name.to_string());
         let mut parts = Vec::new();
         offsets(address, &mut parts);
         for part in parts {
-            expr(part, used, shared);
+            expr(part, used, shared, handed);
         }
         true
     }
-    fn expr(e: &Expr, used: &mut HashSet<String>, shared: &mut HashSet<String>) {
+    fn expr(e: &Expr, used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) {
+        // (`&*p`, as `&a[i]` is: the address itself, kept or handed on, not an element read
+        // there)
+        if let Expr::Unary { op: Token::Ampersand, expr: inner } = e
+            && let Expr::Unary { op: Token::Star, expr: address } = &**inner
+        {
+            expr(address, used, shared, handed);
+            return;
+        }
         if let Expr::Unary { op: Token::Star, expr: address } = e
-            && reached(address, used, shared)
+            && reached(address, used, shared, handed)
         {
             return;
         }
@@ -1895,13 +1988,24 @@ fn unshared(body: &[IRNode]) -> HashSet<String> {
         {
             shared.insert(name.clone());
         }
-
+        if let Expr::Call { name, args } = e {
+            call(name, args, false, used, shared, handed);
+            return;
+        }
         for inner in children(e) {
-            expr(inner, used, shared);
+            expr(inner, used, shared, handed);
+        }
+    }
+    // (an address handed to a parameter that isn't kept is reached through there)
+    fn call(name: &str, args: &[Expr], statement: bool, used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) {
+        for (i, arg) in args.iter().enumerate() {
+            if !(handed(name, i, statement) && reached(arg, used, shared, handed)) {
+                expr(arg, used, shared, handed);
+            }
         }
     }
     // (a store's destination is `*p`, or the address `p` itself)
-    fn nodes(list: &[IRNode], used: &mut HashSet<String>, shared: &mut HashSet<String>) {
+    fn nodes(list: &[IRNode], used: &mut HashSet<String>, shared: &mut HashSet<String>, handed: &dyn Fn(&str, usize, bool) -> bool) {
         for node in list {
             match node {
                 IRNode::Store { dst, value } => {
@@ -1909,34 +2013,177 @@ fn unshared(body: &[IRNode]) -> HashSet<String> {
                         Expr::Unary { op: Token::Star, expr } => &**expr,
                         _ => dst,
                     };
-                    if !reached(address, used, shared) {
-                        expr(address, used, shared);
+                    if !reached(address, used, shared, handed) {
+                        expr(address, used, shared, handed);
                     }
-                    expr(value, used, shared);
+                    expr(value, used, shared, handed);
                 }
                 IRNode::Loop { cond, body, step } => {
                     if let Some(cond) = cond {
-                        expr(cond, used, shared);
+                        expr(cond, used, shared, handed);
                     }
-                    nodes(body, used, shared);
-                    nodes(step, used, shared);
+                    nodes(body, used, shared, handed);
+                    nodes(step, used, shared, handed);
                 }
                 IRNode::If { cond, then_branch, else_branch } => {
-                    expr(cond, used, shared);
-                    nodes(then_branch, used, shared);
-                    nodes(else_branch.as_deref().unwrap_or_default(), used, shared);
+                    expr(cond, used, shared, handed);
+                    nodes(then_branch, used, shared, handed);
+                    nodes(else_branch.as_deref().unwrap_or_default(), used, shared, handed);
                 }
-                // (clearing a new array doesn't keep its address)
-                IRNode::Call { name, args } if name == ZERO && matches!(args.first(), Some(Expr::Unary { op: Token::Ampersand, expr }) if matches!(&**expr, Expr::Variable(_))) => {
-                    args[1..].iter().for_each(|a| expr(a, used, shared));
-                }
-                other => top_exprs(std::slice::from_ref(other), &mut |e| expr(e, used, shared)),
+                // (a call as a statement, its result unused: clearing a new array, copying a
+                // struct, or a function that doesn't keep what it's handed)
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => call(name, args, true, used, shared, handed),
+                other => top_exprs(std::slice::from_ref(other), &mut |e| expr(e, used, shared, handed)),
             }
         }
     }
     let (mut used, mut shared) = (HashSet::new(), HashSet::new());
-    nodes(body, &mut used, &mut shared);
+    nodes(body, &mut used, &mut shared, &handed);
     &used - &shared
+}
+
+/// How each of the program's functions keeps each of its parameters: 0 if it's a pointer the
+/// function only reads or writes through (`*(p + i)`, `p[i]`, a check that it isn't null) or hands
+/// on to a parameter that isn't kept either, and never gives a value, takes the address of or
+/// compares; 1 if it also returns it (as C's `memcpy` does: a call as a statement keeps nothing
+/// then); 2 if it may keep it. Worked out for all the functions at once, each assumed to keep
+/// nothing until what it does says otherwise (so a function handing a pointer to itself doesn't
+/// keep it for that). See `unshared`.
+pub(super) fn unkept_params(nodes: &[IRNode]) -> HashMap<String, Vec<u8>> {
+    let functions: Vec<(&String, Vec<String>, &[IRNode])> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            IRNode::Function { name, params, body, .. } => Some((name, params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect(), &body[..])),
+            _ => None,
+        })
+        .collect();
+    let mut keeps: HashMap<String, Vec<u8>> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            IRNode::Function { name, params, .. } => Some((name.clone(), params.iter().map(|(_, ty)| if matches!(ty, Type::Pointer(_)) { 0 } else { 2 }).collect())),
+            _ => None,
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for (name, params, body) in &functions {
+            for (i, p) in params.iter().enumerate() {
+                if keeps[*name][i] == 2 {
+                    continue;
+                }
+                let found = Keeping { p, keeps: &keeps }.nodes(body);
+                if found > keeps[*name][i] {
+                    keeps.get_mut(*name).unwrap()[i] = found;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return keeps;
+        }
+    }
+}
+
+/// How a function's code keeps its parameter `p` (see `unkept_params`).
+struct Keeping<'k> {
+    p: &'k str,
+    keeps: &'k HashMap<String, Vec<u8>>,
+}
+
+impl Keeping<'_> {
+    /// Whether `e` is `p`, or an address in what it points to (`p + i`, as another pointer,
+    /// checked not to be null).
+    fn on(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Variable(v) => v == self.p,
+            Expr::Unary { op: Token::Ampersand, expr } => matches!(&**expr, Expr::Unary { op: Token::Star, expr: address } if self.on(address)),
+            Expr::Cast { expr, .. } | Expr::At { expr, .. } => self.on(expr),
+            Expr::Binary { left, op: Token::Plus | Token::Minus, .. } if self.on(left) => true,
+            Expr::Binary { op: Token::Plus, right, .. } => self.on(right),
+            Expr::Call { name, args } if name == NONNULL => args.first().is_some_and(|x| self.on(x)),
+            _ => false,
+        }
+    }
+
+    /// Such an address, with what's added to it looked at as any other expression.
+    fn address(&self, e: &Expr) -> u8 {
+        match e {
+            Expr::Variable(_) => 0,
+            Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+                Expr::Unary { op: Token::Star, expr: address } => self.address(address),
+                _ => 2,
+            },
+            Expr::Cast { expr, .. } | Expr::At { expr, .. } => self.address(expr),
+            Expr::Binary { left, right, .. } if self.on(left) => self.address(left).max(self.expr(right)),
+            Expr::Binary { left, right, .. } => self.expr(left).max(self.address(right)),
+            Expr::Call { args, .. } => self.address(&args[0]).max(args[1..].iter().map(|a| self.expr(a)).max().unwrap_or(0)),
+            _ => 2,
+        }
+    }
+
+    fn expr(&self, e: &Expr) -> u8 {
+        match e {
+            Expr::Variable(v) if v == self.p => 2,
+            Expr::Unary { op: Token::Star, expr } if self.on(expr) => self.address(expr),
+            Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == self.p) => 2,
+            // (`&*p`: the pointer itself, as a value)
+            Expr::Unary { op: Token::Ampersand, expr } if self.on(e) => {
+                let Expr::Unary { expr: address, .. } = &**expr else { unreachable!() };
+                self.address(address).max(2)
+            }
+            Expr::Call { name, args } => self.call(name, args, false),
+            _ => children(e).into_iter().map(|c| self.expr(c)).max().unwrap_or(0),
+        }
+    }
+
+    /// A call: `p` handed to a parameter that keeps it as much as it says (a statement's call
+    /// keeps nothing it only returns).
+    fn call(&self, name: &str, args: &[Expr], statement: bool) -> u8 {
+        args.iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                if !self.on(arg) {
+                    return self.expr(arg);
+                }
+                let keeps = match name {
+                    NONNULL if i == 0 => 1,
+                    ZERO if i == 0 => 1,
+                    COPY if i == 0 => 1,
+                    COPY if i == 1 => 0,
+                    _ => self.keeps.get(name).and_then(|k| k.get(i)).copied().unwrap_or(2),
+                };
+                let keeps = match keeps {
+                    1 if statement => 0,
+                    1 => 2,
+                    k => k,
+                };
+                keeps.max(self.address(arg))
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn nodes(&self, nodes: &[IRNode]) -> u8 {
+        nodes
+            .iter()
+            .map(|node| match node {
+                IRNode::Assign { name, value } => if name == self.p { 2 } else { self.expr(value) },
+                IRNode::Store { dst: Expr::Unary { op: Token::Star, expr }, value } if self.on(expr) => self.address(expr).max(self.expr(value)),
+                IRNode::Store { dst, value } => self.expr(dst).max(self.expr(value)),
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => self.call(name, args, true),
+                IRNode::Return(Some(e)) if self.on(e) => self.address(e).max(1),
+                IRNode::Loop { cond, body, step } => cond.as_ref().map_or(0, |c| self.expr(c)).max(self.nodes(body)).max(self.nodes(step)),
+                IRNode::If { cond, then_branch, else_branch } => self.expr(cond).max(self.nodes(then_branch)).max(self.nodes(else_branch.as_deref().unwrap_or_default())),
+                IRNode::Function { .. } => 0,
+                other => {
+                    let mut most = 0;
+                    top_exprs(std::slice::from_ref(other), &mut |e| most = most.max(self.expr(e)));
+                    most
+                }
+            })
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// The variables of `body` whose address is taken (`&x`): they live in memory.
@@ -2354,7 +2601,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // the parameters: the first ones arrive in registers, the rest on the stack (Windows
         // counts every parameter's 8 bytes there, System V only those that are)
         let in_memory = pointed(body);
-        lower.unshared = unshared(body);
+        lower.unshared = unshared(body, &lower.cg.unkept);
         let mut arriving = Vec::new();
         let mut after = Vec::new();
         let param_ty = |lower: &Lower, param: &str, declared: &Type| {
@@ -2496,7 +2743,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         // `a[j]` is `a[i + 1]`, an address the caller may have read already)
         let mut substituted: Option<Vec<IRNode>> = None;
         let mut stand_in = vec![false; params.len()];
-        {
+        // (for the faster code: for the shorter, a variable read where the code reads its
+        // parameter tends to take longer instructions than a copy of it)
+        if !self.f.small {
             let addressed = pointed(body);
             for (i, (param, _)) in params.iter().enumerate() {
                 let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
@@ -2546,7 +2795,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             })
             .collect();
         let in_memory = pointed(body);
-        self.unshared.extend(unshared(body));
+        self.unshared.extend(unshared(body, &self.cg.unkept));
         for (i, (param, _)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
             let ty = tys[i].clone();
@@ -4049,6 +4298,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut changed = HashSet::new();
         assigned_names(body, &mut changed);
         assigned_names(step, &mut changed);
+        frames_touched(body, &mut changed);
+        frames_touched(step, &mut changed);
         for test in tests {
             let Expr::Binary { left, op, right } = test else { continue };
             let Expr::Variable(name) = &**left else { continue };
@@ -5182,9 +5433,13 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// Whether `e` has the same value all through a loop that assigns `changed`: numbers and
     /// variables in registers that the loop leaves alone, put together without reading memory,
-    /// calling anything or dividing; and addresses of variables in memory.
+    /// calling anything or dividing; addresses of variables in memory; and what's read from a
+    /// variable in the frame whose address nothing else knows (`unshared`: a struct's field,
+    /// `spare.at`), which can't fail, when `changed` has it among the variables the loop writes to
+    /// or lets anything else reach (see `frames_touched`).
     fn invariant(&self, e: &Expr, changed: &HashSet<String>) -> bool {
         match e {
+            Expr::Unary { op: Token::Star, expr } => self.frame_read(expr).is_some_and(|v| !changed.contains(v)),
             Expr::Literal(Literal::Int(_) | Literal::Char(_)) => true,
             Expr::Variable(v) => !changed.contains(v) && (self.fixed.contains_key(v) || matches!(self.vars.get(v), Some((Place::Reg(_), _)))),
             Expr::Unary { op: Token::Ampersand, expr } => matches!(&**expr, Expr::Variable(v) if matches!(self.vars.get(v), Some((Place::Slot(_) | Place::Global(_), _)))),
@@ -5196,10 +5451,26 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
     }
 
+    /// The variable in the frame that `address` is the address of a part of (`&v`, or that and a
+    /// number, as any kind of pointer), if nothing else knows where it is (`unshared`).
+    fn frame_read<'v>(&self, address: &'v Expr) -> Option<&'v str> {
+        match address {
+            Expr::Cast { expr, ty: Type::Pointer(_) } => self.frame_read(expr),
+            Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+                Expr::Variable(v) if matches!(self.vars.get(v), Some((Place::Slot(_), _))) && self.unshared.contains(v) => Some(v),
+                _ => None,
+            },
+            Expr::Binary { left, op: Token::Plus | Token::Minus, right } if CodeGen::constant(right).is_some() => self.frame_read(left),
+            _ => None,
+        }
+    }
+
     /// What pointer `p` starts from and how many bytes on from there it is (see `ArrayRef`), and
     /// whether that's a pointer variable's value.
     fn root(&self, p: &Expr, changed: &HashSet<String>) -> Option<(String, i64, bool)> {
         match p {
+            // (a pointer in a struct in the frame that stays the same: `spare.at`)
+            Expr::Unary { op: Token::Star, .. } if self.is_ptr(p) && self.invariant(p, changed) => Some((without_places(&format!("{p:?}")), 0, true)),
             Expr::Cast { expr, ty: Type::Pointer(_) | Type::String } => self.root(expr, changed),
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(v) if matches!(self.vars.get(v), Some((Place::Slot(_) | Place::Global(_), _))) => Some((format!("&{v}"), 0, false)),
@@ -5255,6 +5526,20 @@ impl<'c, 'a> Lower<'c, 'a> {
         plan.size = size;
         let Expr::Binary { left, op: Token::Plus, right } = address else { return None };
         let (pointer, index) = if self.is_ptr(left) { (&**left, &**right) } else { (&**right, &**left) };
+        // (a pointer checked where it's read, `spare.at[i]`: checked once, before the rounds, as
+        // a check of its own in the loop is)
+        let pointer = match pointer {
+            Expr::Call { name, args } if name == NONNULL => match &args[..] {
+                [p, Expr::Literal(Literal::String(at))] if self.invariant(p, changed) => {
+                    if !plan.nulls.iter().any(|(q, _)| format!("{q:?}") == format!("{p:?}")) {
+                        plan.nulls.push((p, at.as_str()));
+                    }
+                    p
+                }
+                _ => return None,
+            },
+            other => other,
+        };
         // (an index checked against the number of elements: in range for every round, or the
         // rounds stop before it isn't)
         let (index, len) = match index {
@@ -5476,6 +5761,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let mut changed = HashSet::new();
         assigned_names(body, &mut changed);
+        frames_touched(body, &mut changed);
         changed.insert(counter.clone());
         if self.is_ptr(limit) || !self.invariant(limit, &changed) {
             return None;
@@ -7890,7 +8176,10 @@ fn hoist(f: &mut Func) {
                     }
                     moved.push(ins);
                 } else {
-                    first &= ins.pure() || matches!(ins, Ins::Load { .. });
+                    // (what's stored before a check can't be seen if the check fails: the program
+                    // stops there; so a check after stores can still go before the loop. Not after
+                    // a call, which may print)
+                    first &= ins.pure() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. });
                     kept.push(ins);
                 }
             }
@@ -12336,6 +12625,12 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     numbers_stored(&mut f);
     direct_places(&mut f);
     reuse(&mut f);
+    // (and again, for the faster code: a pointer read from a place that `promote` or
+    // `direct_places` found no pointer reaches is the same in every round now, and so are its
+    // checks)
+    if !f.small {
+        hoist(&mut f);
+    }
     // (with each value read once, tests of the same register are seen to be the same)
     known_tests(&mut f);
     fuse(&mut f);

@@ -328,6 +328,7 @@ pub fn generate<'a>(
         inline: HashMap::new(),
         leaf_inline: HashMap::new(),
         unused_params: HashMap::new(),
+        unkept: HashMap::new(),
         private_globals: HashSet::new(),
         inline_call,
         once_limit,
@@ -370,6 +371,7 @@ pub fn generate<'a>(
             })
             .collect();
         cg.unused_params = lir::unused_params(nodes);
+        cg.unkept = lir::unkept_params(nodes);
         cg.static_texts = lir::static_texts(nodes);
         let (inline, leaves) = lir::inlined(&cg, nodes);
         cg.inline = inline;
@@ -539,6 +541,9 @@ struct CodeGen<'a> {
     /// the parameters of each of the program's functions that its code never uses (`-O3`): a
     /// harmless argument for one isn't worked out (see `lir::harmless`)
     unused_params: HashMap<String, Vec<bool>>,
+    /// how each of the program's functions keeps each of its parameters (`-O3`, see
+    /// `lir::unkept_params`)
+    unkept: HashMap<String, Vec<u8>>,
     /// the symbols of the program's int globals whose address is never taken (`-O3`, see
     /// `lir::private_globals`)
     private_globals: HashSet<String>,
