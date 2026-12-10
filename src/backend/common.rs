@@ -46,6 +46,32 @@ pub fn c_function(name: &str, target: Target) -> &str {
     }
 }
 
+/// What a `printf` of text alone is (no `%` in it, nothing else given): one character, which
+/// `putchar` prints (`printf("\n")`), or a line, which `puts` prints with its line feed
+/// (`printf("Done.\n")`, the text without it). What's printed is the same, and the call is
+/// shorter and quicker. (Not where what `printf` returns is used.)
+pub enum PlainPrint {
+    Char(u8),
+    Line(String),
+}
+
+pub fn plain_print(name: &str, args: &[Expr]) -> Option<PlainPrint> {
+    let [Expr::Literal(Literal::String(text))] = args else { return None };
+    if name != "printf" {
+        return None;
+    }
+    let bytes = string_bytes(text);
+    if bytes.contains(&b'%') || bytes.contains(&0) {
+        return None;
+    }
+    match &bytes[..] {
+        [one] => Some(PlainPrint::Char(*one)),
+        // (the text written ends with the escape `\n`, not with an escaped backslash and an `n`)
+        [.., b'\n'] if text.ends_with("\\n") && !text.ends_with("\\\\n") && bytes.len() > 1 => Some(PlainPrint::Line(text[..text.len() - 2].to_string())),
+        _ => None,
+    }
+}
+
 /// Add C function `name` to the program's `externs`, and its library to `libraries`.
 pub fn add_extern(name: &str, target: Target, externs: &mut Vec<String>, libraries: &mut Vec<String>) {
     let name = c_function(name, target).to_string();
@@ -500,6 +526,10 @@ pub const UTF8_CODE_PAGE: u32 = 65001;
 /// (registered with `atexit`, so it runs however the program ends).
 pub const CODE_PAGE_GLOBAL: &str = "__sf_code_page";
 pub const RESTORE_CONSOLE: &str = "__sf_restore_console";
+/// The runtime's function that `main` calls first on 64-bit Windows: keeps the console's code
+/// page, switches it to UTF-8 and registers [`RESTORE_CONSOLE`]. (One call in `main`: the rest
+/// is the runtime's, as C's start-up code is the C library's.)
+pub const UTF8_CONSOLE: &str = "__sf_utf8_console";
 
 /// The function `main` calls first in a program built for more than SSE2 (`--cpu avx2`,
 /// `avx512`): it finds the best level the CPU has (as `Cpu::level` counts: 1 AVX2, 2 AVX-512,
@@ -761,6 +791,12 @@ fn collect_libs(stmt: &IRNode, defined: &Functions, target: Target, libs: &mut V
                 let made = name == crate::frontend::lower::CALL || name == crate::frontend::lower::FN_ADDRESS;
                 if !made && !defined.contains_key(name) && runtime::stand_in(name, target).is_none() && !runtime::typed_builtin(name) {
                     add(name, libs, extrns);
+                    // (what a `printf` of text alone may be made with: see `plain_print`)
+                    match plain_print(name, args) {
+                        Some(PlainPrint::Char(_)) => add("putchar", libs, extrns),
+                        Some(PlainPrint::Line(_)) => add("puts", libs, extrns),
+                        None => {}
+                    }
                 }
                 for a in args {
                     walk_expr(a, defined, target, libs, extrns);

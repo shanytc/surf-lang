@@ -255,7 +255,8 @@ fn families(operand: &str) -> Vec<String> {
 }
 
 /// A comparison made again, nothing between changing the flags or what it compares (`cmp a, b` /
-/// `setl r8b` / `cmp a, b` / `cmovl ...`): it goes. Moves, `lea`, `set` and `cmov` leave the flags.
+/// `setl r8b` / `cmp a, b` / `cmovl ...`): it goes. Moves, `lea`, `set` and `cmov` leave the flags,
+/// and so does a conditional jump for what follows it (`cmp a, b` / `je` / `cmp a, b` / `setg`).
 fn repeated_compares(lines: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
     // the last comparison, the registers it reads, and whether it reads memory
@@ -276,7 +277,7 @@ fn repeated_compares(lines: Vec<String>) -> Vec<String> {
             continue;
         }
         if let Some((_, read, memory)) = &last {
-            let keeps = matches!(mnemonic, "mov" | "lea" | "movzx" | "movsx" | "movsxd") || mnemonic.starts_with("set") || mnemonic.starts_with("cmov");
+            let keeps = matches!(mnemonic, "mov" | "lea" | "movzx" | "movsx" | "movsxd") || mnemonic.starts_with("set") || mnemonic.starts_with("cmov") || (mnemonic.starts_with('j') && mnemonic != "jmp");
             let to = ops.first().copied().unwrap_or_default();
             let changes = if to.contains('[') { *memory } else { families(to).iter().any(|f| read.contains(f)) };
             if !keeps || changes {

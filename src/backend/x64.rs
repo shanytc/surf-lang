@@ -431,9 +431,11 @@ pub fn generate<'a>(
     if console {
         let start = cg.out.len();
         cg.restore_console();
+        cg.utf8_console();
         if split {
             runtime_code.push_str(&cg.out.split_off(start));
             runtime_symbols.push(dialect.function_symbol(common::RESTORE_CONSOLE));
+            runtime_symbols.push(dialect.function_symbol(common::UTF8_CONSOLE));
         }
     }
     if check_cpu {
@@ -929,15 +931,9 @@ impl CodeGen<'_> {
         }
         if name == "main" && common::main_sets_utf8(self.d) {
             // the console reads what's printed as UTF-8 until the program ends (see
-            // common::UTF8_CODE_PAGE); 32 bytes of shadow space, keeping rsp 16-byte aligned
-            let saved = self.dword(&format!("[{}]", self.d.function_symbol(common::CODE_PAGE_GLOBAL)));
+            // common::UTF8_CONSOLE); 32 bytes of shadow space, keeping rsp 16-byte aligned
             self.emit("sub rsp, 32");
-            self.emit(&format!("call {}", self.d.extern_symbol(common::GET_CODE_PAGE)));
-            self.emit(&format!("mov {saved}, eax"));
-            self.emit(&format!("mov ecx, {}", common::UTF8_CODE_PAGE));
-            self.emit(&format!("call {}", self.d.extern_symbol(common::SET_CODE_PAGE)));
-            self.emit(&format!("lea rcx, [{}]", self.d.function_symbol(common::RESTORE_CONSOLE)));
-            self.emit(&format!("call {}", self.d.extern_symbol("atexit")));
+            self.emit(&format!("call {}", self.d.function_symbol(common::UTF8_CONSOLE)));
             self.emit("add rsp, 32");
         }
 
@@ -1079,6 +1075,29 @@ impl CodeGen<'_> {
         self.emit(&format!("call {}", self.d.extern_symbol("fflush")));
         self.emit(&format!("mov ecx, {saved}"));
         self.emit(&format!("call {}", self.d.extern_symbol(common::SET_CODE_PAGE)));
+        self.emit("mov rsp, rbp");
+        self.emit("pop rbp");
+        self.emit("ret");
+        self.out.push_str(&self.d.function_end(&symbol));
+    }
+
+    /// The function `main` calls first on Windows (see `common::UTF8_CONSOLE`): keeps the
+    /// console's code page, switches it to UTF-8 and registers `restore_console`.
+    fn utf8_console(&mut self) {
+        let symbol = self.d.function_symbol(common::UTF8_CONSOLE);
+        let saved = self.dword(&format!("[{}]", self.d.function_symbol(common::CODE_PAGE_GLOBAL)));
+        self.out.push_str(&self.d.function_start(&symbol));
+        // (a frame, as every function this generator makes has: 32 bytes of shadow space, and
+        // rsp 16-byte aligned at each call)
+        self.emit("push rbp");
+        self.emit("mov rbp, rsp");
+        self.emit("sub rsp, 32");
+        self.emit(&format!("call {}", self.d.extern_symbol(common::GET_CODE_PAGE)));
+        self.emit(&format!("mov {saved}, eax"));
+        self.emit(&format!("mov ecx, {}", common::UTF8_CODE_PAGE));
+        self.emit(&format!("call {}", self.d.extern_symbol(common::SET_CODE_PAGE)));
+        self.emit(&format!("lea rcx, [{}]", self.d.function_symbol(common::RESTORE_CONSOLE)));
+        self.emit(&format!("call {}", self.d.extern_symbol("atexit")));
         self.emit("mov rsp, rbp");
         self.emit("pop rbp");
         self.emit("ret");
