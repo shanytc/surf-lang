@@ -1051,6 +1051,14 @@ fn assigned_names(nodes: &[IRNode], out: &mut HashSet<String>) {
     }
 }
 
+/// Whether `e` reads variable `name`.
+fn reads_var(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::Variable(v) => v == name,
+        _ => children(e).into_iter().any(|c| reads_var(c, name)),
+    }
+}
+
 /// A 0, for the lanes of a value taken away from nothing.
 static ZERO_EXPR: Expr = Expr::Literal(Literal::Int(0));
 
@@ -2476,7 +2484,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         self.inlining.push(name.to_string());
         self.cg.inlined.insert(name.to_string());
+        let steady = self.steady_ranges(body);
         self.stmts(body);
+        for (var, _) in steady {
+            self.ranges.remove(&var);
+        }
         self.inlining.pop();
         for (var, before) in kept_ranges {
             match before {
@@ -2500,6 +2512,7 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// The function's statements, then its end.
     fn finish(mut self, body: &[IRNode]) -> Func {
+        self.steady_ranges(body);
         self.stmts(body);
         let (exit, result) = (self.exit, self.result);
         self.start(exit);
@@ -3136,6 +3149,37 @@ impl<'c, 'a> Lower<'c, 'a> {
                     _ => (1 - m, m - 1),
                 })
             }
+            // (an index is what it is, checked or not; and a value with where it's written)
+            Expr::Bounds { index, .. } => self.interval(index),
+            Expr::At { expr, .. } => self.interval(expr),
+            // (`x div d`, d a number above 0, is between what the ends are divided by it)
+            Expr::Binary { left, op: Token::IntDiv, right } if !self.is_ptr(left) => {
+                let d = CodeGen::constant(right).filter(|d| *d > 0 && fits(*d))?;
+                let (least, most) = self.interval(left)?;
+                Some((least / d, most / d))
+            }
+            // (`max(a, b)`: at least the greater of their least, and at most the greater of their
+            // most, an int's most where one isn't known; `min` the other way round)
+            Expr::Call { name, args } if args.len() == 2 && matches!(callee(self.cg, name), "max" | "min" | "__sf_max_int" | "__sf_min_int") => {
+                if args.iter().any(|a| self.cg.types.of(a).resolved() != Ty::Int) {
+                    return None;
+                }
+                let (a, b) = (self.interval(&args[0]), self.interval(&args[1]));
+                let (int_min, int_max) = (i64::from(i32::MIN), i64::from(i32::MAX));
+                if callee(self.cg, name).contains("max") {
+                    match (a, b) {
+                        (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.max(b.1))),
+                        (Some(k), None) | (None, Some(k)) => Some((k.0, int_max)),
+                        (None, None) => None,
+                    }
+                } else {
+                    match (a, b) {
+                        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1))),
+                        (Some(k), None) | (None, Some(k)) => Some((int_min, k.1)),
+                        (None, None) => None,
+                    }
+                }
+            }
             // (`c ? a : b` is what either can be)
             Expr::Ternary { then, otherwise, .. } if !self.is_ptr(then) => {
                 let (a, b) = (self.interval(then)?, self.interval(otherwise)?);
@@ -3148,6 +3192,111 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// The int variables `body` declares (in registers) that stay in one range all through it,
+    /// whatever runs when: each value given one is in that range, worked out with the variable
+    /// itself in it where it reads itself (Rust's comb sort: `gap` given `n`, 2000, then
+    /// `max(gap * 10 div 13, 1)`, stays 0 to 2000, a declaration's 0 among them). Each, with its
+    /// range. A loop's counter has a narrower one in the loop's body (see `counters`).
+    fn steady_ranges(&mut self, body: &[IRNode]) -> Vec<(String, (i64, i64))> {
+        // (what's given: a value, or a declaration's number, 0 if it has none; None for another)
+        enum Given<'n> {
+            Value(&'n Expr),
+            Declared(Option<i64>),
+        }
+        fn gather<'n>(nodes: &'n [IRNode], values: &mut HashMap<&'n str, Vec<Given<'n>>>, declared: &mut HashSet<&'n str>) {
+            for node in nodes {
+                match node {
+                    IRNode::Assign { name, value } => values.entry(name.as_str()).or_default().push(Given::Value(value)),
+                    IRNode::VarDecl(locals) => {
+                        for l in locals {
+                            declared.insert(l.name.as_str());
+                            let number = match &l.init {
+                                None => Some(0),
+                                Some(Literal::Int(i)) => Some(CodeGen::int(*i)),
+                                Some(Literal::Char(c)) => Some(i64::from(*c)),
+                                Some(_) => None,
+                            };
+                            values.entry(l.name.as_str()).or_default().push(Given::Declared(number));
+                        }
+                    }
+                    IRNode::Loop { body, step, .. } => {
+                        gather(body, values, declared);
+                        gather(step, values, declared);
+                    }
+                    IRNode::If { then_branch, else_branch, .. } => {
+                        gather(then_branch, values, declared);
+                        gather(else_branch.as_deref().unwrap_or_default(), values, declared);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (mut values, mut declared) = (HashMap::new(), HashSet::new());
+        gather(body, &mut values, &mut declared);
+        let mut names: Vec<&str> = declared
+            .into_iter()
+            .filter(|n| matches!(self.vars.get(*n), Some((Place::Reg(_), Ty::Int))) && !self.ranges.contains_key(*n) && !self.fixed.contains_key(*n))
+            .collect();
+        names.sort();
+        let mut found = Vec::new();
+        // (again while more are found: one's range may need another's, `stop = n - gap`)
+        for _ in 0..4 {
+        let before = found.len();
+        for &name in &names {
+            if found.iter().any(|(known, _)| known == name) {
+                continue;
+            }
+            let given = &values[name];
+            // (each in an int's range: a number written that an int can't hold isn't that number)
+            let int = |r: (i64, i64)| (r.0 >= i64::from(i32::MIN) && r.1 <= i64::from(i32::MAX)).then_some(r);
+            let decl = |this: &Self, v: &Given| -> Option<(i64, i64)> {
+                match v {
+                    Given::Declared(n) => n.map(|n| (n, n)),
+                    Given::Value(e) => this.interval(e).and_then(int),
+                }
+            };
+            let own = |v: &Given| matches!(v, Given::Value(e) if reads_var(e, name));
+            // the range of the values that don't read the variable, then those that do, read
+            // with it in that range, widened twice at most
+            let mut range: Option<(i64, i64)> = None;
+            let mut fine = true;
+            for v in given.iter().filter(|v| !own(v)) {
+                match decl(self, v) {
+                    Some((a, b)) => range = Some(range.map_or((a, b), |(x, y)| (x.min(a), y.max(b)))),
+                    None => fine = false,
+                }
+            }
+            let (Some(mut range), true) = (range, fine) else { continue };
+            let mut steady = false;
+            for _ in 0..3 {
+                let before = self.ranges.insert(name.to_string(), range);
+                let reads: Vec<Option<(i64, i64)>> = given.iter().filter(|v| own(v)).map(|v| decl(self, v)).collect();
+                match before {
+                    Some(r) => self.ranges.insert(name.to_string(), r),
+                    None => self.ranges.remove(name),
+                };
+                if reads.iter().any(Option::is_none) {
+                    break;
+                }
+                let wider = reads.iter().flatten().fold(range, |(x, y), (a, b)| (x.min(*a), y.max(*b)));
+                if wider == range {
+                    steady = true;
+                    break;
+                }
+                range = wider;
+            }
+            if steady {
+                self.ranges.insert(name.to_string(), range);
+                found.push((name.to_string(), range));
+            }
+        }
+        if found.len() == before {
+            break;
+        }
+        }
+        found
     }
 
     /// Variables a loop only ever sets to `e % m` (`m` a number above 0), each starting in 0 to
@@ -3263,18 +3412,23 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
         let mut found: Vec<(String, (i64, i64))> = Vec::new();
+        // (a limit the loop doesn't change is in its range all through: `i < n - gap`)
+        let mut changed = HashSet::new();
+        assigned_names(body, &mut changed);
+        assigned_names(step, &mut changed);
         for test in tests {
             let Expr::Binary { left, op, right } = test else { continue };
             let Expr::Variable(name) = &**left else { continue };
             if !matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) || self.is_ptr(right) || assigns(body, name) {
                 continue;
             }
+            let limit = CodeGen::constant(right).map(|c| (c, c)).or_else(|| if self.invariant(right, &changed) { self.interval(right) } else { None });
             // (below anything is below the greatest int, above anything above the least)
-            let (least, most) = match (op, CodeGen::constant(right)) {
-                (Token::Less, Some(limit)) => (min, limit - 1),
-                (Token::LessEqual, Some(limit)) => (min, limit),
-                (Token::Greater, Some(limit)) => (limit + 1, max),
-                (Token::GreaterEqual, Some(limit)) => (limit, max),
+            let (least, most) = match (op, limit) {
+                (Token::Less, Some((_, most))) => (min, most - 1),
+                (Token::LessEqual, Some((_, most))) => (min, most),
+                (Token::Greater, Some((least, _))) => (least + 1, max),
+                (Token::GreaterEqual, Some((least, _))) => (least, max),
                 (Token::Less, None) => (min, max - 1),
                 (Token::Greater, None) => (min + 1, max),
                 _ => continue,
@@ -4516,6 +4670,89 @@ impl<'c, 'a> Lower<'c, 'a> {
         Some(plan.values.len() - 1)
     }
 
+    /// `nodes` with each call of a function whose code goes in its place (see `inline`) written
+    /// out as that code, its parameters the arguments, where that's simple: the function returns
+    /// nothing, declares nothing and assigns no parameter, and each argument is read where it
+    /// would be worked out: one that reads memory is read once, by the code's first statement
+    /// (after its checks of pointers), and one read more than once or not at all is worked out
+    /// without effects. For `vector_plan`, which then sees what a loop does. None if there's no
+    /// such call.
+    fn written_out(&self, nodes: &[IRNode], depth: usize) -> Option<Vec<IRNode>> {
+        fn reads(e: &Expr, name: &str) -> usize {
+            match e {
+                Expr::Variable(v) => usize::from(v == name),
+                _ => children(e).into_iter().map(|c| reads(c, name)).sum(),
+            }
+        }
+        fn replaced(e: &mut Expr, name: &str, value: &Expr) {
+            if matches!(e, Expr::Variable(v) if v == name) {
+                *e = value.clone();
+                return;
+            }
+            for c in crate::frontend::optimize::children_mut(e) {
+                replaced(c, name, value);
+            }
+        }
+        fn simple(nodes: &[IRNode]) -> bool {
+            nodes.iter().all(|n| match n {
+                IRNode::Store { .. } | IRNode::Assign { .. } | IRNode::Eval(_) | IRNode::Call { .. } => true,
+                IRNode::If { then_branch, else_branch, .. } => simple(then_branch) && simple(else_branch.as_deref().unwrap_or_default()),
+                _ => false,
+            })
+        }
+        if depth > 3 {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut any = false;
+        for node in nodes {
+            let IRNode::Call { name, args } = node else {
+                out.push(node.clone());
+                continue;
+            };
+            let name = callee(self.cg, name);
+            let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).copied();
+            let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.inline.get(name).map(|(node, _)| *node).or(leaf) else {
+                out.push(node.clone());
+                continue;
+            };
+            if self.inlining.iter().any(|f| f == name) || args.len() != params.len() || !simple(body) {
+                return None;
+            }
+            let vars: Vec<String> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).collect();
+            if vars.iter().any(|v| assigns(body, v)) {
+                return None;
+            }
+            // (the code's first statement, after its checks)
+            let first = body.iter().position(|n| !marker(n) && !matches!(n, IRNode::Eval(Expr::Call { name, .. }) if name == NONNULL));
+            for (var, arg) in vars.iter().zip(args) {
+                let mut count = 0;
+                let mut at_first = 0;
+                for (k, n) in body.iter().enumerate() {
+                    let mut here = 0;
+                    top_exprs(std::slice::from_ref(n), &mut |e| here += reads(e, var));
+                    count += here;
+                    if Some(k) == first {
+                        at_first = here;
+                    }
+                }
+                if !harmless(arg) && !(count == 1 && at_first == 1) {
+                    return None;
+                }
+            }
+            let mut code = body.clone();
+            crate::frontend::cells::exprs_mut(&mut code, &mut |e| {
+                for (var, arg) in vars.iter().zip(args) {
+                    replaced(e, var, arg);
+                }
+            });
+            let code = self.written_out(&code, depth + 1).unwrap_or(code);
+            out.extend(code);
+            any = true;
+        }
+        any.then_some(out)
+    }
+
     /// -1 in the lanes where comparison `cond` holds (of ints), 0 in the others.
     fn mask<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
         let Expr::Binary { left, op, right } = cond else { return None };
@@ -4561,7 +4798,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             // a variable folded: an int in a register, folded once and read nowhere else (the
             // loop assigns it, so no value of the kernel reads it)
             let mut fold = |plan: &mut Plan<'e>, name: &'e String, how: Fold, value: usize| {
-                let fine = name != counter && matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) && folded.insert(name.clone());
+                // (or a global int no pointer reaches: read before the kernel, written after)
+                let private = matches!(self.vars.get(name), Some((Place::Global(symbol), Ty::Int)) if self.cg.private_globals.contains(symbol));
+                let fine = name != counter && (matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) || private) && folded.insert(name.clone());
                 plan.folds.push((name.as_str(), how, value));
                 fine
             };
@@ -4875,9 +5114,13 @@ impl<'c, 'a> Lower<'c, 'a> {
             });
         }
         let mut folds = Vec::new();
+        let mut globals = Vec::new();
         for (name, how, value) in &plan.folds {
             let Op::R(v) = self.read(name) else { unreachable!("a variable folded is in a register") };
             folds.push(Folded { how: *how, value: *value, from: v, to: v });
+            if matches!(self.vars.get(*name), Some((Place::Global(_), _))) {
+                globals.push((*name, v));
+            }
         }
         self.depth += 1;
         let rounds = self.block();
@@ -4891,6 +5134,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             _ => None,
         };
         self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds })));
+        for (name, v) in globals {
+            self.assign(name, Op::R(v));
+        }
         if let Some((last, arrays, values)) = again {
             let (tail, done) = (self.block(), self.block());
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
@@ -5124,7 +5370,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.unroll = self.unrolled(&starts, cond, body, step).filter(|(.., rounds, _)| (wide < BUDGET && !small) || *rounds == 1);
                 // (done several elements at a time first, if that's worth it: if there are at
                 // least two rounds' worth)
-                if let Some(plan) = self.vector_plan(cond, body, step).filter(|_| !self.f.small) {
+                // (with the calls whose code goes in their place written out: `put(a, k, v)` is
+                // `a[k] = v; moves += 1`)
+                let written = if self.f.small { None } else { self.written_out(body, 0) };
+                let planned: &[IRNode] = written.as_deref().unwrap_or(body);
+                if let Some(plan) = self.vector_plan(cond, planned, step).filter(|_| !self.f.small) {
                     let lanes = vector_bytes(self.cg.cpu) / i64::from(plan.size);
                     let few = self.counted.iter().any(|(name, (least, most))| name == plan.counter && most - least + 1 < 2 * lanes);
                     if !few {
@@ -5593,6 +5843,12 @@ impl<'c, 'a> Lower<'c, 'a> {
         if let Some(address) = store_at
             && moved.iter().any(|(name, _)| common::mentions(&[IRNode::Eval(address.clone())], name))
         {
+            return false;
+        }
+        // (nor are the values compared read through what's moved, as a merge's are: each round's
+        // reads would wait on the last round's choice, a load, a comparison and a `cmov` each
+        // time, where a jump the processor guesses right goes on at once)
+        if moved.iter().any(|(name, _)| common::mentions(&[IRNode::Eval((**left).clone()), IRNode::Eval((**right).clone())], name)) {
             return false;
         }
         let wide = lt.is_ptr() || rt.is_ptr();
@@ -6421,7 +6677,45 @@ fn direct_places(f: &mut Func) {
             }
         }
         // (a global takes no index: `[symbol+rax*4]` can't be written)
-        places.retain(|v, (base, _)| as_base[*v] == reads[*v] && as_base[*v] <= DIRECT && !(indexed[*v] && matches!(base, Base::Symbol(_))));
+        // (for the faster code, however many: a place named is one `promote` can keep in a
+        // register through a loop; and a copy of such a register is one too, written once: the
+        // `self` of methods put in place of calls, each given the one before)
+        let most = if f.small { DIRECT } else { u32::MAX };
+        let mut copies: Vec<(V, V)> = Vec::new();
+        if !f.small {
+            loop {
+                let before = places.len();
+                for &b in &f.order {
+                    for ins in &f.blocks[b].ins {
+                        if let Ins::Mov { dst, src: Op::R(src) } = ins
+                            && writes[*dst] == 1
+                            && !places.contains_key(dst)
+                            && let Some(place) = places.get(src).cloned()
+                        {
+                            places.insert(*dst, place);
+                            copies.push((*src, *dst));
+                        }
+                    }
+                }
+                if places.len() == before {
+                    break;
+                }
+            }
+        }
+        // (each read of one an address in an instruction, or a copy that's one too)
+        loop {
+            let before = places.len();
+            let copied = |v: V, places: &HashMap<V, (Base, i64)>| copies.iter().filter(|(from, to)| *from == v && places.contains_key(to)).count() as u32;
+            let keep: Vec<V> = places
+                .iter()
+                .filter(|(v, (base, _))| as_base[**v] + copied(**v, &places) == reads[**v] && as_base[**v] <= most && !(indexed[**v] && matches!(base, Base::Symbol(_))))
+                .map(|(v, _)| *v)
+                .collect();
+            places.retain(|v, _| keep.contains(v));
+            if places.len() == before {
+                break;
+            }
+        }
         if places.is_empty() {
             return;
         }
@@ -8316,6 +8610,62 @@ fn latches(f: &mut Func) {
         }
         f.order.insert(first_at, last);
         i += 2;
+    }
+}
+
+/// A loop whose test block goes one of two ways, each way then going on to one small block that
+/// tests one end (a merge: which value goes next, then whether either side is done), the loop's
+/// last block testing the other: the small block is copied into each way, and the blocks are
+/// laid out as gcc lays them out, one way, the last block, the test, the other way. Round the
+/// loop either way then takes one jump: the test's to the first way, which goes on into the last
+/// block and the test, or the other way's back to the last block. (Not for the shorter code.)
+fn two_way_loops(f: &mut Func) {
+    if f.small {
+        return;
+    }
+    let mut into = vec![0usize; f.blocks.len()];
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            into[to] += 1;
+        }
+    }
+    for k in f.order.clone() {
+        let Some(k_at) = f.order.iter().position(|b| *b == k) else { continue };
+        // the last block: a test going back to the loop's test block, before it
+        let Term::Br { yes, no, .. } = f.blocks[k].term else { continue };
+        let Some(h) = [yes, no].into_iter().find(|t| f.order[..k_at].contains(t)) else { continue };
+        if !f.blocks[k].ins.is_empty() || h == k {
+            continue;
+        }
+        let Term::Br { yes: a, no: b, .. } = f.blocks[h].term else { continue };
+        if a == b || [a, b].iter().any(|x| *x == k || *x == h || into[*x] != 1) {
+            continue;
+        }
+        // (both ways go on to one small block, which tests and goes on to the last one or out)
+        let (Term::Jmp(j), Term::Jmp(j2)) = (&f.blocks[a].term, &f.blocks[b].term) else { continue };
+        let j = *j;
+        if j != *j2 || into[j] != 2 || into[k] != 1 || f.blocks[j].ins.len() > 3 || [a, b, h, k].contains(&j) {
+            continue;
+        }
+        let Term::Br { yes: jy, no: jn, .. } = f.blocks[j].term else { continue };
+        if jy != k && jn != k || jy == jn {
+            continue;
+        }
+        // the copies
+        for way in [a, b] {
+            let ins = f.blocks[j].ins.clone();
+            f.blocks[way].ins.extend(ins);
+            f.blocks[way].term = f.blocks[j].term.clone();
+        }
+        f.blocks[j].ins.clear();
+        f.blocks[j].term = Term::Never;
+        into[k] = 2;
+        // the order: the first way, the last block, the test, the other way
+        f.order.retain(|x| *x != a && *x != k && *x != j && *x != b);
+        let h_at = f.order.iter().position(|x| *x == h).unwrap();
+        f.order.insert(h_at + 1, b);
+        f.order.insert(h_at, k);
+        f.order.insert(h_at, a);
     }
 }
 
@@ -10880,6 +11230,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (each value kept in a register through a loop is read before it and written after it: not
     // for the shorter code)
     if !f.small {
+        direct_places(&mut f);
         promote(&mut f, &cg.private_globals, None);
     }
     // (values never read go first: a register cleared and then given a value is written once,
@@ -10920,6 +11271,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     leas(&mut f);
     low_bytes(&mut f);
     latches(&mut f);
+    two_way_loops(&mut f);
     sink_stores(&mut f);
     same_blocks(&mut f);
     divisions(&mut f);
