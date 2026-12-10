@@ -30,6 +30,20 @@ pub fn c_double_function(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The parameters of C (and Windows) functions that take 32-bit ints, one letter each: `i` for
+/// such an int (the function reads its 32 bits, so an int is passed as it is, not widened), `w`
+/// for anything else (passed whole).
+pub fn c_int_params(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Sleep" | "usleep" | "exit" | "putchar" | "abs" | "srand" | "toupper" | "tolower" | "isalpha" | "isdigit" | "isspace" | "isalnum"
+        | "isupper" | "islower" | "ispunct" | "isprint" | "isxdigit" | "GetStdHandle" | "SetConsoleOutputCP" | "SetConsoleCP" => "i",
+        "SetConsoleMode" => "wi",
+        "memset" => "wiw",
+        "fputc" | "putc" => "iw",
+        _ => return None,
+    })
+}
+
 /// Nested pointers deeper than this are treated as pointers to ints (keeps inference finite).
 const MAX_DEPTH: usize = 6;
 

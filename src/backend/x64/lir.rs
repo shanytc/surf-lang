@@ -1462,7 +1462,7 @@ fn top_exprs(nodes: &[IRNode], f: &mut dyn FnMut(&Expr)) {
 /// one if each value given it is such a string, such a variable or an element of such an array,
 /// and nothing else knows where it is (no `&v`; an array's address only reaches its elements); a
 /// parameter isn't (its arguments aren't looked at).
-pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String>) {
+pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
     let mut assigned: Vec<(&str, &Expr)> = Vec::new();
     let mut stored: Vec<(&Expr, &Expr)> = Vec::new();
     let mut vars: HashSet<String> = HashSet::new();
@@ -1597,7 +1597,100 @@ pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String
             break;
         }
     }
-    (vars, arrays)
+    let nonnull = never_null(nodes, &vars, &arrays);
+    (vars, arrays, nonnull)
+}
+
+/// The globals of `static_texts`' variables that are never null once the program has started:
+/// `GLOBALS_FUNCTION` gives each such a string (and calls none of the program's functions, which
+/// could read them first), and each other value given one is such a string, or a variable given
+/// one just before in the same statements (`t = __sf_str_retain(NAMES[k]); title = t`). Their
+/// text is the string itself (see `__sf_str_text`).
+fn never_null(nodes: &[IRNode], vars: &HashSet<String>, arrays: &HashSet<String>) -> HashSet<String> {
+    fn given(e: &Expr, fresh: &HashSet<String>, nonnull: &HashSet<String>, arrays: &HashSet<String>) -> bool {
+        match e {
+            _ if text_literal(e) => true,
+            Expr::At { expr, .. } => given(expr, fresh, nonnull, arrays),
+            Expr::Variable(v) => fresh.contains(v) || nonnull.contains(v),
+            Expr::Call { name, args } if name == "__sf_str_retain" && args.len() == 1 => given(&args[0], fresh, nonnull, arrays),
+            Expr::Unary { op: Token::Star, expr } => element_of(expr).is_some_and(|a| arrays.contains(a)),
+            _ => false,
+        }
+    }
+    let program: HashSet<&str> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, .. } if !runtime::is_runtime(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let Some(IRNode::Function { body: start, .. }) = nodes.iter().find(|n| matches!(n, IRNode::Function { name, .. } if name == crate::frontend::GLOBALS_FUNCTION)) else {
+        return HashSet::new();
+    };
+    let mut calls_program = false;
+    each_call(start, &mut |called| calls_program |= program.contains(called));
+    if calls_program {
+        return HashSet::new();
+    }
+    let globals: HashSet<&str> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.as_str())),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut fresh = HashSet::new();
+    for node in start {
+        if let IRNode::Assign { name, value } = node {
+            if given(value, &fresh, &HashSet::new(), arrays) {
+                fresh.insert(name.clone());
+            } else {
+                fresh.remove(name);
+            }
+        }
+    }
+    let mut nonnull: HashSet<String> = fresh.into_iter().filter(|g| globals.contains(g.as_str()) && vars.contains(g)).collect();
+    // (each value given them elsewhere: in each list of statements, what was given such a string
+    // earlier in that list)
+    fn check(nodes: &[IRNode], nonnull: &HashSet<String>, arrays: &HashSet<String>, bad: &mut HashSet<String>) {
+        let mut fresh = HashSet::new();
+        for node in nodes {
+            match node {
+                IRNode::Assign { name, value } => {
+                    let ok = given(value, &fresh, nonnull, arrays);
+                    if nonnull.contains(name) && !ok {
+                        bad.insert(name.clone());
+                    }
+                    if ok {
+                        fresh.insert(name.clone());
+                    } else {
+                        fresh.remove(name);
+                    }
+                }
+                IRNode::Loop { body, step, .. } => {
+                    fresh.clear();
+                    check(body, nonnull, arrays, bad);
+                    check(step, nonnull, arrays, bad);
+                }
+                IRNode::If { then_branch, else_branch, .. } => {
+                    fresh.clear();
+                    check(then_branch, nonnull, arrays, bad);
+                    check(else_branch.as_deref().unwrap_or_default(), nonnull, arrays, bad);
+                }
+                IRNode::Function { name, body, .. } if name != crate::frontend::GLOBALS_FUNCTION => check(body, nonnull, arrays, bad),
+                _ => {}
+            }
+        }
+    }
+    loop {
+        let mut bad = HashSet::new();
+        check(nodes, &nonnull, arrays, &mut bad);
+        if bad.is_empty() {
+            return nonnull;
+        }
+        nonnull.retain(|g| !bad.contains(g));
+    }
 }
 
 /// The variable whose address `e` is (`&v`, or that as another pointer).
@@ -3909,10 +4002,14 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             return Op::I(0);
         }
-        // (the text of a string that's never null is the string: see `__sf_str_text`)
+        // (the text of a string that's never null is the string: see `__sf_str_text`; a global
+        // not while the globals are being set)
+        let setting = self.function == crate::frontend::GLOBALS_FUNCTION || self.inlining.iter().any(|f| f == crate::frontend::GLOBALS_FUNCTION);
         if name == "__sf_str_text"
             && let [text] = args
-            && (text_literal(text) || matches!(text, Expr::Unary { op: Token::Star, expr } if element_of(expr).is_some_and(|a| self.cg.static_texts.1.contains(a))))
+            && (text_literal(text)
+                || matches!(text, Expr::Unary { op: Token::Star, expr } if element_of(expr).is_some_and(|a| self.cg.static_texts.1.contains(a)))
+                || matches!(text, Expr::Variable(g) if !setting && self.cg.static_texts.2.contains(g)))
         {
             return self.expr(text);
         }
@@ -3976,9 +4073,12 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             let value = self.expr(arg);
             let pointer = self.is_ptr(arg) || params.as_ref().is_some_and(|p| p.get(i).is_some_and(Ty::is_ptr));
+            // (a C function known to take a 32-bit int there reads just that: not widened)
+            let int_param = !surf && crate::frontend::types::c_int_params(name).is_some_and(|sig| sig.as_bytes().get(i) == Some(&b'i'));
             passed[i] = match (halves, pointer) {
                 (true, true) => (self.wide(value), true),
                 (true, false) => (value, false),
+                (false, false) if int_param && !matches!(value, Op::R(v) if self.f.wide[v]) => (value, false),
                 (false, _) => (value, true),
             };
         }
@@ -4868,41 +4968,117 @@ impl<'c, 'a> Lower<'c, 'a> {
         let IRNode::Call { name, args } = &nodes[at] else { return false };
         let (true, [Expr::Unary { op: Token::Ampersand, expr }, bytes]) = (name == ZERO, &args[..]) else { return false };
         let (Expr::Variable(array), Some(bytes)) = (&**expr, CodeGen::constant(bytes)) else { return false };
-        if !self.unshared.contains(array) || !matches!(self.vars.get(array), Some((Place::Slot(_), _))) {
+        if !matches!(self.vars.get(array), Some((Place::Slot(_), _))) {
             return false;
         }
-        // (after declarations and numbers given to variables)
+        let unshared = self.unshared.contains(array);
+        // (after statements that don't name the array: nothing else knows where it is)
         let mut j = at + 1;
-        while matches!(nodes.get(j), Some(IRNode::VarDecl(_))) || matches!(nodes.get(j), Some(IRNode::Assign { value, .. }) if CodeGen::constant(value).is_some()) {
+        while nodes.get(j).is_some_and(|n| !matches!(n, IRNode::Loop { .. }) && !common::mentions(std::slice::from_ref(n), array)) {
             j += 1;
         }
-        let Some(IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::Less, right }), body, step }) = nodes.get(j) else { return false };
-        let (Expr::Variable(i), Some(n)) = (&**left, CodeGen::constant(right)) else { return false };
-        if self.starts(nodes, j).get(i) != Some(&0) || n <= 0 {
+        if let Some(filled) = self.fills(nodes, j, array) {
+            return unshared && filled == bytes;
+        }
+        // (a loop whose body fills the array first, from its first element on, then gives the
+        // rest numbers as indexes, before anything reads it; the array not named after the loop:
+        // a line of text made and printed in each round)
+        let Some(IRNode::Loop { cond, body, step }) = nodes.get(j) else { return false };
+        if common::mentions(&nodes[j + 1..], array) || common::mentions(step, array) || cond.as_ref().is_some_and(|c| common::mentions(&[IRNode::Eval(c.clone())], array)) {
             return false;
         }
-        let counts = matches!(&step[..], [IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus, right } }]
-            if name == i && matches!(&**left, Expr::Variable(v) if v == i) && CodeGen::constant(right) == Some(1));
-        // (the body: pointers checked, then the element written)
-        let Some((IRNode::Store { dst, value }, checks)) = body.split_last() else { return false };
-        let checked = checks.iter().all(|c| matches!(c, IRNode::Eval(Expr::Call { name, .. }) if name == NONNULL));
+        let mut k = 0;
+        while body.get(k).is_some_and(|n| !matches!(n, IRNode::Loop { .. }) && !common::mentions(std::slice::from_ref(n), array)) {
+            k += 1;
+        }
+        let Some(mut filled) = self.fills(body, k, array) else { return false };
+        let mut rest = k + 1;
+        for node in &body[k + 1..] {
+            if filled >= bytes {
+                break;
+            }
+            rest += 1;
+            match self.element_store(node, array) {
+                Some((index, value, size)) if !common::mentions(&[IRNode::Eval(value.clone())], array) => {
+                    let at = match index {
+                        Expr::Call { name, args } if name == INDEX => args.first().and_then(CodeGen::constant),
+                        other => CodeGen::constant(other),
+                    };
+                    if at.is_none_or(|at| at * size != filled) {
+                        return false;
+                    }
+                    filled += size;
+                }
+                _ => return false,
+            }
+        }
+        // (where the array's address goes elsewhere, only after it's filled, and only to what
+        // reads text without keeping where it is: printing it)
+        let printed = |n: &IRNode| match n {
+            IRNode::Print { .. } => true,
+            IRNode::Call { name, .. } | IRNode::Eval(Expr::Call { name, .. }) => matches!(name.as_str(), "printf" | "puts" | "fputs" | "strlen"),
+            _ => false,
+        };
+        filled == bytes && (unshared || body[rest..].iter().all(|n| !common::mentions(std::slice::from_ref(n), array) || printed(n)))
+    }
+
+    /// The element of `array` that statement `node` stores to: its index, the value, and the
+    /// element's bytes.
+    fn element_store<'n>(&self, node: &'n IRNode, array: &str) -> Option<(&'n Expr, &'n Expr, i64)> {
+        let IRNode::Store { dst, value } = node else { return None };
         let address = match dst {
             Expr::Unary { op: Token::Star, expr } => &**expr,
             _ => dst,
         };
-        let Expr::Binary { left: base, op: Token::Plus, right: index } = address else { return false };
+        let Expr::Binary { left: base, op: Token::Plus, right: index } = address else { return None };
         let start = match &**base {
             Expr::Cast { expr, ty: Type::Pointer(_) } => &**expr,
             other => other,
         };
         let whole = matches!(start, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == array));
-        let at_i = match &**index {
-            Expr::Variable(v) => v == i,
-            Expr::Call { name, args } => name == INDEX && matches!(args.first(), Some(Expr::Variable(v)) if v == i),
-            _ => false,
-        };
-        let reads = common::mentions(&[IRNode::Eval(value.clone())], array);
-        counts && checked && whole && at_i && !reads && n.checked_mul(CodeGen::element_size(&self.cg.types.of(base))) == Some(bytes)
+        whole.then(|| (&**index, value, CodeGen::element_size(&self.cg.types.of(base))))
+    }
+
+    /// The bytes of `array` that loop `nodes[j]` writes, from its first element on, if that's all
+    /// it does to it: it counts `i` from 0 up to a number by 1, and its body writes element `i`
+    /// (each way through it, by an `if`'s branches, with only pointer checks before), reading
+    /// nothing of the array.
+    fn fills(&self, nodes: &[IRNode], j: usize, array: &str) -> Option<i64> {
+        let Some(IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::Less, right }), body, step }) = nodes.get(j) else { return None };
+        let (Expr::Variable(i), Some(n)) = (&**left, CodeGen::constant(right)) else { return None };
+        if self.starts(nodes, j).get(i) != Some(&0) || n <= 0 {
+            return None;
+        }
+        let counts = matches!(&step[..], [IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus, right } }]
+            if name == i && matches!(&**left, Expr::Variable(v) if v == i) && CodeGen::constant(right) == Some(1));
+        if !counts {
+            return None;
+        }
+        // (each way through `nodes` ends in a store to element `i`: the element's bytes)
+        fn writes(lower: &Lower, nodes: &[IRNode], array: &str, i: &str) -> Option<i64> {
+            match nodes.split_last()? {
+                (IRNode::If { cond, then_branch, else_branch: Some(else_branch) }, before) => {
+                    let checked = before.iter().all(|c| matches!(c, IRNode::Eval(Expr::Call { name, .. }) if name == NONNULL));
+                    if !checked || common::mentions(&[IRNode::Eval(cond.clone())], array) {
+                        return None;
+                    }
+                    let (a, b) = (writes(lower, then_branch, array, i)?, writes(lower, else_branch, array, i)?);
+                    (a == b).then_some(a)
+                }
+                (last, checks) => {
+                    let checked = checks.iter().all(|c| matches!(c, IRNode::Eval(Expr::Call { name, .. }) if name == NONNULL));
+                    let (index, value, size) = lower.element_store(last, array)?;
+                    let at_i = match index {
+                        Expr::Variable(v) => v == i,
+                        Expr::Call { name, args } => name == INDEX && matches!(args.first(), Some(Expr::Variable(v)) if v == i),
+                        _ => false,
+                    };
+                    (checked && at_i && !common::mentions(&[IRNode::Eval(value.clone())], array)).then_some(size)
+                }
+            }
+        }
+        let size = writes(self, body, array, i)?;
+        n.checked_mul(size)
     }
 
     /// Statement `i` of `nodes` (a loop is made knowing what the statements before it set). For a
@@ -5899,6 +6075,32 @@ fn counts(f: &Func) -> (Vec<u32>, Vec<u32>) {
 /// here or in the only block that leads here), the number is used in its place, and what can
 /// then be worked out is: `n = 10; if n > 0 ...` (a function's code put in place of a call with
 /// a number, say) is no test at all. Returns whether anything changed.
+/// `f`'s blocks in reverse postorder: every way into a block seen before it, but the ways round a
+/// loop (a loop's body after its test, wherever it's laid out); then any block the code can't get
+/// to.
+fn reverse_postorder(f: &Func) -> Vec<B> {
+    let mut order: Vec<B> = Vec::new();
+    let mut visited = vec![false; f.blocks.len()];
+    let mut stack: Vec<(B, usize)> = vec![(f.order[0], 0)];
+    visited[f.order[0]] = true;
+    while let Some((b, k)) = stack.pop() {
+        let targets = f.blocks[b].term.targets();
+        if k < targets.len() {
+            stack.push((b, k + 1));
+            let t = targets[k];
+            if !visited[t] {
+                visited[t] = true;
+                stack.push((t, 0));
+            }
+        } else {
+            order.push(b);
+        }
+    }
+    order.reverse();
+    order.extend(f.order.iter().copied().filter(|b| !visited[*b]));
+    order
+}
+
 fn constants(f: &mut Func) -> bool {
     let mut changed = false;
     let mut into = vec![Vec::new(); f.blocks.len()];
@@ -5922,10 +6124,41 @@ fn constants(f: &mut Func) -> bool {
         }
     }
     let mut at_end: Vec<Option<HashMap<V, i64>>> = vec![None; f.blocks.len()];
-    for i in 0..f.order.len() {
-        let b = f.order[i];
+    let order = reverse_postorder(f);
+    for i in 0..order.len() {
+        let b = order[i];
         let mut known: HashMap<V, i64> = match into[b][..] {
             [only] if i > 0 => at_end[only].clone().unwrap_or_default(),
+            // (where ways meet: the numbers every way seen gives alike; and where some are ways
+            // round a loop not seen yet, only those in registers the loop doesn't write: a
+            // loop's step of -1 given before it)
+            ref ways if i > 0 && ways.iter().any(|p| at_end[*p].is_some()) => {
+                let seen: Vec<B> = ways.iter().copied().filter(|p| at_end[*p].is_some()).collect();
+                let mut common = at_end[seen[0]].clone().unwrap_or_default();
+                common.retain(|v, c| seen[1..].iter().all(|p| at_end[*p].as_ref().is_some_and(|known| known.get(v) == Some(c))));
+                let round: Vec<B> = ways.iter().copied().filter(|p| at_end[*p].is_none()).collect();
+                if !round.is_empty() {
+                    let mut body: HashSet<B> = HashSet::from([b]);
+                    let mut todo = round;
+                    let mut through = true;
+                    while let Some(x) = todo.pop() {
+                        if x == f.order[0] {
+                            through = false;
+                            break;
+                        }
+                        if body.insert(x) {
+                            todo.extend(into[x].iter().copied());
+                        }
+                    }
+                    if through {
+                        let written: HashSet<V> = body.iter().flat_map(|x| f.blocks[*x].ins.iter().flat_map(Ins::defs)).collect();
+                        common.retain(|v, _| !written.contains(v));
+                    } else {
+                        common.clear();
+                    }
+                }
+                common
+            }
             _ => HashMap::new(),
         };
         known.extend(&always);
@@ -6832,6 +7065,20 @@ fn leas(f: &mut Func) {
                         _ => None,
                     }
                 }
+                // (`x << 2` added to `y`, made for that alone: `lea eax, [rdx+rcx*4]`)
+                (Ins::Shift { left: true, wide: w, dst: t, a: x, count: Op::I(k @ 1..=3) }, Ins::Bin { op: BinOp::Add, wide, dst, a, b: Op::R(b) })
+                    if w == wide && reads[*t] == 1 && (*a == *t) != (*b == *t) && f.wide[*dst] == f.wide[*t] =>
+                {
+                    let y = if *a == *t { *b } else { *a };
+                    Some(Ins::Lea { dst: *dst, addr: Addr { base: Base::Reg(y), index: Some((*x, 1 << k)), disp: 0 } })
+                }
+                // (and `x * 4`, which is that shift)
+                (Ins::Bin { op: BinOp::Mul, wide: w, dst: t, a: x, b: Op::I(m @ (2 | 4 | 8)) }, Ins::Bin { op: BinOp::Add, wide, dst, a, b: Op::R(b) })
+                    if w == wide && reads[*t] == 1 && (*a == *t) != (*b == *t) && f.wide[*dst] == f.wide[*t] =>
+                {
+                    let y = if *a == *t { *b } else { *a };
+                    Some(Ins::Lea { dst: *dst, addr: Addr { base: Base::Reg(y), index: Some((*x, *m)), disp: 0 } })
+                }
                 _ => None,
             };
             match made {
@@ -7181,7 +7428,10 @@ fn dead_stores(f: &mut Func) {
             read.insert(slot);
         }
     }
-    read.extend(escaping_places(f));
+    let escaping = escaping_places(f);
+    read.extend(escaping.iter().copied());
+    // (a place in the frame no pointer can reach)
+    let private = |addr: &Addr| matches!(addr.base, Base::Slot(slot) if !escaping.contains(&slot));
     for b in f.order.clone() {
         let ins = std::mem::take(&mut f.blocks[b].ins);
         let mut dead = vec![false; ins.len()];
@@ -7225,7 +7475,15 @@ fn dead_stores(f: &mut Func) {
                     | Ins::FConst { .. }
                     | Ins::FMov { .. }
             );
-            if reads_memory {
+            if let Ins::Call { kept, .. } = one {
+                // (a call reads no place no pointer reaches, but those it's given)
+                let defs = one.defs();
+                stored.retain(|(addr, ..)| {
+                    let mut made_of = Vec::new();
+                    addr.uses(&mut made_of);
+                    private(addr) && !kept.iter().flatten().any(|(slot, ..)| addr.base == Base::Slot(*slot)) && !defs.iter().any(|d| made_of.contains(d))
+                });
+            } else if reads_memory {
                 stored.clear();
             } else {
                 let defs = one.defs();
@@ -7237,6 +7495,311 @@ fn dead_stores(f: &mut Func) {
             }
         }
         f.blocks[b].ins = ins.into_iter().zip(dead).filter(|(_, dead)| !dead).map(|(one, _)| one).collect();
+    }
+}
+
+/// Places in the frame that are only ever written, by name or through their address worked out
+/// once and used for nothing else (the struct a constructor makes, copied whole to its variable
+/// and left): their stores go, and the addresses worked out for them.
+fn write_only(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let mut alias: HashMap<V, usize> = HashMap::new();
+    for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
+        if let Ins::Lea { dst, addr: Addr { base: Base::Slot(slot), index: None, .. } } = ins
+            && writes[*dst] == 1
+        {
+            alias.insert(*dst, *slot);
+        }
+    }
+    // (the place an instruction only writes, if that's all it does with a place's address)
+    let target = |ins: &Ins| -> Option<usize> {
+        let (addr, src) = match ins {
+            Ins::Store { addr, src, .. } => (addr, if let Op::R(v) = src { Some(*v) } else { None }),
+            Ins::FStore { addr, .. } => (addr, None),
+            Ins::Move16 { to, from: None } => (to, None),
+            Ins::Fill { to, from: None, .. } => return alias.get(to).copied(),
+            _ => return None,
+        };
+        let slot = match addr.base {
+            Base::Slot(slot) => slot,
+            Base::Reg(v) => *alias.get(&v)?,
+            _ => return None,
+        };
+        let others = addr.index.iter().map(|(v, _)| *v).chain(src);
+        others.into_iter().all(|v| !alias.contains_key(&v)).then_some(slot)
+    };
+    let mut read: HashSet<usize> = HashSet::new();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            match ins {
+                Ins::Lea { dst, .. } if alias.contains_key(dst) => continue,
+                Ins::Vector(_) => return,
+                Ins::Call { kept, .. } => read.extend(kept.iter().flatten().map(|(slot, ..)| *slot)),
+                Ins::Utf8 { slot, .. } => {
+                    read.insert(*slot);
+                }
+                _ => {}
+            }
+            if target(ins).is_some() {
+                continue;
+            }
+            for addr in ins.clone().addrs_mut() {
+                if let Base::Slot(slot) = addr.base {
+                    read.insert(slot);
+                }
+            }
+            read.extend(ins.uses().iter().filter_map(|v| alias.get(v)));
+        }
+        let term = &f.blocks[b].term;
+        if let Term::Br { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } = term
+            && let Base::Slot(slot) = addr.base
+        {
+            read.insert(slot);
+        }
+        read.extend(term.uses().iter().filter_map(|v| alias.get(v)));
+    }
+    for b in f.order.clone() {
+        f.blocks[b].ins.retain(|ins| match ins {
+            Ins::Lea { dst, .. } if alias.get(dst).is_some_and(|slot| !read.contains(slot)) => false,
+            _ => target(ins).is_none_or(|slot| read.contains(&slot)),
+        });
+    }
+}
+
+/// Bytes of a place in the frame known to be 0, from each place's start: ranges, apart.
+type Zeros = HashMap<usize, Vec<(i64, i64)>>;
+
+fn zero_add(zeros: &mut Zeros, slot: usize, lo: i64, hi: i64) {
+    let ranges = zeros.entry(slot).or_default();
+    ranges.push((lo, hi));
+    ranges.sort();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    for (lo, hi) in ranges.drain(..) {
+        match merged.last_mut() {
+            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+            _ => merged.push((lo, hi)),
+        }
+    }
+    *ranges = merged;
+}
+
+fn zero_take(zeros: &mut Zeros, slot: usize, lo: i64, hi: i64) {
+    if let Some(ranges) = zeros.get_mut(&slot) {
+        let mut left = Vec::new();
+        for (a, b) in ranges.drain(..) {
+            if b <= lo || hi <= a {
+                left.push((a, b));
+                continue;
+            }
+            if a < lo {
+                left.push((a, lo));
+            }
+            if hi < b {
+                left.push((hi, b));
+            }
+        }
+        *ranges = left;
+    }
+}
+
+fn zero_covers(zeros: &Zeros, slot: usize, lo: i64, hi: i64) -> bool {
+    zeros.get(&slot).is_some_and(|ranges| ranges.iter().any(|(a, b)| *a <= lo && hi <= *b))
+}
+
+/// Stores of 0 to bytes known to be 0 already: a place in the frame cleared (`rep stos`, 16 bytes
+/// at a time) and then given 0s field by field (Blocks' `Game g;`, then `reset(&g)` put in place).
+/// What's known holds until something can change the place: a store of anything else there, or,
+/// once its address is somewhere other than an address (an argument, a copy, a store), a call or
+/// a store through a pointer. A store of 0 anywhere leaves 0s 0. What's known goes on to a block
+/// from the ways into it seen before it (and into a loop that stores nothing but 0s and calls
+/// nothing).
+fn known_zero(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    // (the registers that are a place's address: written once, by `lea`)
+    let mut alias: HashMap<V, (usize, i64)> = HashMap::new();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            if let Ins::Lea { dst, addr: Addr { base: Base::Slot(slot), index: None, disp } } = ins
+                && writes[*dst] == 1
+            {
+                alias.insert(*dst, (*slot, *disp));
+            }
+        }
+    }
+    let place = |addr: &Addr| -> Option<(usize, i64)> {
+        if addr.index.is_some() {
+            return None;
+        }
+        match addr.base {
+            Base::Slot(slot) => Some((slot, addr.disp)),
+            Base::Reg(v) => alias.get(&v).map(|(slot, d)| (*slot, d + addr.disp)),
+            _ => None,
+        }
+    };
+    let slot_of = |addr: &Addr| -> Option<usize> {
+        match addr.base {
+            Base::Slot(slot) => Some(slot),
+            Base::Reg(v) => alias.get(&v).map(|(slot, _)| *slot),
+            _ => None,
+        }
+    };
+    let mut into: Vec<Vec<B>> = vec![Vec::new(); f.blocks.len()];
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            into[to].push(b);
+        }
+    }
+    let mut at_end: Vec<Option<(Zeros, HashSet<usize>)>> = vec![None; f.blocks.len()];
+    for i in 0..f.order.len() {
+        let b = f.order[i];
+        let seen: Vec<B> = into[b].iter().copied().filter(|p| at_end[*p].is_some()).collect();
+        let (mut zeros, mut exposed): (Zeros, HashSet<usize>) = if i == 0 || seen.is_empty() {
+            (HashMap::new(), HashSet::new())
+        } else {
+            // (what all the ways seen know)
+            let (first, mut exposed) = at_end[seen[0]].clone().unwrap();
+            let mut zeros: Zeros = HashMap::new();
+            for (slot, ranges) in &first {
+                for (lo, hi) in ranges {
+                    if seen[1..].iter().all(|p| zero_covers(&at_end[*p].as_ref().unwrap().0, *slot, *lo, *hi)) {
+                        zero_add(&mut zeros, *slot, *lo, *hi);
+                    }
+                }
+            }
+            for p in &seen[1..] {
+                exposed.extend(at_end[*p].as_ref().unwrap().1.iter().copied());
+            }
+            // (ways round a loop not seen yet: only into a loop that stores nothing but 0s and
+            // calls nothing)
+            let round: Vec<B> = into[b].iter().copied().filter(|p| at_end[*p].is_none()).collect();
+            if !round.is_empty() {
+                let mut body: HashSet<B> = HashSet::from([b]);
+                let mut todo = round;
+                let mut through = true;
+                while let Some(x) = todo.pop() {
+                    if x == f.order[0] {
+                        through = false;
+                        break;
+                    }
+                    if body.insert(x) {
+                        todo.extend(into[x].iter().copied());
+                    }
+                }
+                let quiet = through
+                    && body.iter().all(|x| {
+                        f.blocks[*x].ins.iter().all(|ins| match ins {
+                            Ins::Store { src: Op::I(0), .. } | Ins::Move16 { from: None, .. } | Ins::Fill { from: None, .. } => true,
+                            Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Call { .. } | Ins::Vector(_) | Ins::Params(_) | Ins::Utf8 { .. } => false,
+                            other => other.uses().iter().all(|v| !alias.contains_key(v)) || matches!(other, Ins::Load { .. } | Ins::FLoad { .. }),
+                        })
+                    });
+                if !quiet {
+                    zeros.clear();
+                }
+            }
+            (zeros, exposed)
+        };
+        // (a loop that only writes 0s, from where `i` is 0 while `i < n`, to bytes known to be 0
+        // already: it goes, `i` given the number it would end with, if anything reads it)
+        if let Term::Br { cc: Cc::L | Cc::B, cmp: Cmp::Regs(counter, Op::I(n)), yes, no, .. } = f.blocks[b].term.clone()
+            && yes == b
+            && no != b
+            && n > 0
+            // (the index the counter itself, or it as 64 bits: an unchecked `Range` or an `Ext`)
+            && let (widened, [Ins::Store { addr, src: Op::I(0), size }, Ins::Bin { op: BinOp::Add, dst, a, b: Op::I(1), .. }]) = match &f.blocks[b].ins[..] {
+                [Ins::Range { dst, src, checked: false, .. } | Ins::Ext { dst, src }, rest @ ..] if *src == counter => (Some(*dst), rest),
+                all => (None, all),
+            }
+            && *dst == counter
+            && *a == counter
+            && let Some((index, scale)) = addr.index
+            && (index == counter || Some(index) == widened)
+            && let [before] = into[b].iter().copied().filter(|p| *p != b).collect::<Vec<B>>()[..]
+            && matches!(f.blocks[before].term, Term::Jmp(to) if to == b)
+            && f.blocks[before].ins.iter().rev().find(|ins| ins.defs().contains(&counter)).is_some_and(|ins| matches!(ins, Ins::Mov { src: Op::I(0), .. }))
+            && let Some((slot, d)) = match addr.base {
+                Base::Slot(slot) => Some((slot, 0)),
+                Base::Reg(v) => alias.get(&v).copied(),
+                _ => None,
+            }
+            && zero_covers(&zeros, slot, d + addr.disp, d + addr.disp + (n - 1) * scale + i64::from(*size))
+        {
+            // (the loop reads it three times: the store, the step and the test)
+            f.blocks[b].ins = if reads[counter] > 3 { vec![Ins::Mov { dst: counter, src: Op::I(n) }] } else { Vec::new() };
+            f.blocks[b].term = Term::Jmp(no);
+        }
+        let mut gone = vec![false; f.blocks[b].ins.len()];
+        for (k, ins) in f.blocks[b].ins.iter().enumerate() {
+            // (a write of what may not be 0: what's known of the bytes it may write goes)
+            let write = |zeros: &mut Zeros, exposed: &HashSet<usize>, addr: &Addr, size: i64| match (place(addr), slot_of(addr)) {
+                (Some((slot, d)), _) => zero_take(zeros, slot, d, d + size),
+                (None, Some(slot)) => {
+                    zeros.remove(&slot);
+                }
+                (None, None) => zeros.retain(|slot, _| !exposed.contains(slot)),
+            };
+            match ins {
+                Ins::Fill { to, from: None, bytes } => {
+                    if let Some((slot, d)) = alias.get(to) {
+                        zero_add(&mut zeros, *slot, *d, d + bytes);
+                    }
+                }
+                Ins::Fill { to, from: Some(_), bytes } => match alias.get(to) {
+                    Some((slot, d)) => zero_take(&mut zeros, *slot, *d, d + bytes),
+                    None => zeros.retain(|slot, _| !exposed.contains(slot)),
+                },
+                Ins::Move16 { to, from: None } => {
+                    if let Some((slot, d)) = place(to) {
+                        zero_add(&mut zeros, slot, d, d + 16);
+                    }
+                }
+                Ins::Move16 { to, from: Some(_) } => write(&mut zeros, &exposed, to, 16),
+                Ins::Store { addr, src: Op::I(0), size } => {
+                    if let Some((slot, d)) = place(addr)
+                        && zero_covers(&zeros, slot, d, d + i64::from(*size))
+                    {
+                        gone[k] = true;
+                    }
+                }
+                Ins::Store { addr, size, .. } | Ins::MemBin { addr, size, .. } => write(&mut zeros, &exposed, addr, i64::from(*size)),
+                Ins::FStore { addr, single, .. } => write(&mut zeros, &exposed, addr, if *single { 4 } else { 8 }),
+                Ins::Utf8 { slot, .. } => {
+                    zeros.remove(slot);
+                }
+                Ins::Vector(_) => zeros.clear(),
+                _ => {}
+            }
+            // (a place's address anywhere but in an address: it's somewhere else now)
+            let mut addressing = Vec::new();
+            for addr in ins.clone().addrs_mut() {
+                addr.uses(&mut addressing);
+            }
+            if let Ins::Fill { to, from, .. } = ins {
+                addressing.push(*to);
+                addressing.extend(*from);
+            }
+            let stored_address = matches!(ins, Ins::Store { src: Op::R(v), .. } if alias.contains_key(v));
+            for v in ins.uses() {
+                if let Some((slot, _)) = alias.get(&v)
+                    && (!addressing.contains(&v) || stored_address)
+                {
+                    exposed.insert(*slot);
+                }
+            }
+            if let Ins::Call { kept, .. } = ins {
+                exposed.extend(kept.iter().flatten().map(|(slot, ..)| *slot));
+                zeros.retain(|slot, _| !exposed.contains(slot));
+            }
+        }
+        let ins = std::mem::take(&mut f.blocks[b].ins);
+        f.blocks[b].ins = ins.into_iter().zip(gone).filter(|(_, gone)| !gone).map(|(ins, _)| ins).collect();
+        // (a term's comparison with a place's address: it's elsewhere, as above)
+        for v in f.blocks[b].term.uses() {
+            if let Some((slot, _)) = alias.get(&v) {
+                exposed.insert(*slot);
+            }
+        }
+        at_end[b] = Some((zeros, exposed));
     }
 }
 
@@ -7640,6 +8203,42 @@ fn or_tests(f: &mut Func) -> bool {
     changed
 }
 
+/// For the shorter code, the same store at the end of every way into a block (`line[col] = ' '` in
+/// one branch, `'#'` in another): each way gives a register the value, and the block stores it
+/// once (`mov dl, 32` where a store took 5 bytes). The address's registers hold at the block what
+/// they held at the end of each way.
+fn sink_stores(f: &mut Func) {
+    if !f.small {
+        return;
+    }
+    let mut into: Vec<Vec<B>> = vec![Vec::new(); f.blocks.len()];
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            into[to].push(b);
+        }
+    }
+    for b in f.order.clone() {
+        let ways = into[b].clone();
+        if ways.len() < 2 || ways.contains(&b) || b == f.order[0] {
+            continue;
+        }
+        let store = |p: B| match (&f.blocks[p].term, f.blocks[p].ins.last()) {
+            (Term::Jmp(_), Some(Ins::Store { addr, src, size })) => Some((addr.clone(), *src, *size)),
+            _ => None,
+        };
+        let Some((addr, _, size)) = store(ways[0]) else { continue };
+        if !ways.iter().all(|p| store(*p).is_some_and(|(a, _, s)| a == addr && s == size)) || size > 8 {
+            continue;
+        }
+        let value = f.fresh(size == 8, false);
+        for p in &ways {
+            let Some(Ins::Store { src, .. }) = f.blocks[*p].ins.pop() else { unreachable!() };
+            f.blocks[*p].ins.push(Ins::Mov { dst: value, src });
+        }
+        f.blocks[b].ins.insert(0, Ins::Store { addr, src: Op::R(value), size });
+    }
+}
+
 /// For the shorter code, blocks that do the same and go on to the same place (`return 0` in two
 /// places, the same error in two): one of them, the others' ways in going there.
 fn same_blocks(f: &mut Func) {
@@ -7743,7 +8342,7 @@ fn escaping_places(f: &Func) -> HashSet<usize> {
     let mut from: HashMap<V, usize> = HashMap::new();
     loop {
         let before = from.len();
-        for ins in f.blocks.iter().flat_map(|b| &b.ins) {
+        for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
             let made = match ins {
                 Ins::Lea { dst, addr: Addr { base: Base::Slot(slot), .. } } => Some((*dst, *slot)),
                 Ins::Lea { dst, addr: Addr { base: Base::Reg(r), .. } } | Ins::Mov { dst, src: Op::R(r) } | Ins::Bin { dst, a: r, .. } => from.get(r).map(|slot| (*dst, *slot)),
@@ -7758,7 +8357,7 @@ fn escaping_places(f: &Func) -> HashSet<usize> {
         }
     }
     let mut escaping = HashSet::new();
-    for block in &f.blocks {
+    for block in f.order.iter().map(|b| &f.blocks[*b]) {
         for ins in &block.ins {
             let worked_with = match ins {
                 Ins::Lea { addr: Addr { base: Base::Reg(_), index: None, .. }, .. } | Ins::Mov { .. } | Ins::Bin { .. } | Ins::Set { cmp: Cmp::Regs(..), .. } | Ins::Ext { .. } => true,
@@ -7858,29 +8457,7 @@ fn reuse(f: &mut Func) {
     let mut at_end: Vec<Option<Vec<(Known, V)>>> = vec![None; f.blocks.len()];
     let wide = f.wide.clone();
     let small = f.small;
-    // (in reverse postorder: every way into a block seen before it, but the ways round a loop;
-    // then any block the code can't get to, knowing nothing)
-    let mut order: Vec<B> = Vec::new();
-    {
-        let mut visited = vec![false; f.blocks.len()];
-        let mut stack: Vec<(B, usize)> = vec![(f.order[0], 0)];
-        visited[f.order[0]] = true;
-        while let Some((b, k)) = stack.pop() {
-            let targets = f.blocks[b].term.targets();
-            if k < targets.len() {
-                stack.push((b, k + 1));
-                let t = targets[k];
-                if !visited[t] {
-                    visited[t] = true;
-                    stack.push((t, 0));
-                }
-            } else {
-                order.push(b);
-            }
-        }
-        order.reverse();
-        order.extend(f.order.iter().copied().filter(|b| !visited[*b]));
-    }
+    let order = reverse_postorder(f);
     for i in 0..order.len() {
         let b = order[i];
         let mut known: Vec<(Known, V)> = match into[b][..] {
@@ -9434,6 +10011,12 @@ impl Emit<'_, '_, '_> {
             // (for the shorter code, -1 is `or` with -1: 3 or 4 bytes where `mov` takes 5 to 7; the
             // flags it sets are read by nothing, as `xor`'s aren't)
             self.emit(&format!("or {}, -1", name(r, if whole { 8 } else { 4 })));
+        } else if self.f.small && ((1..=127).contains(&c) || (whole && (-128..0).contains(&c))) {
+            // (and a small number by way of the stack: `push 5` / `pop rcx`, 3 bytes where `mov
+            // ecx, 5` takes 5 and `mov rcx, -11` 7; sign-extended to 64 bits, so below 0 only where
+            // all 64 are wanted)
+            self.emit(&format!("push {c}"));
+            self.emit(&format!("pop {}", name(r, 8)));
         } else if !whole || u32::try_from(c).is_ok() {
             self.emit(&format!("mov {}, {c}", name(r, 4)));
         } else {
@@ -10299,6 +10882,14 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     if !f.small {
         promote(&mut f, &cg.private_globals, None);
     }
+    // (values never read go first: a register cleared and then given a value is written once,
+    // and copies of it are seen through)
+    loop {
+        let live = faint(&f);
+        if !remove_dead(&mut f, &live) {
+            break;
+        }
+    }
     merge_copies(&mut f);
     numbers_stored(&mut f);
     direct_places(&mut f);
@@ -10308,7 +10899,16 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     fuse(&mut f);
     bit_tests(&mut f);
     forward_stores(&mut f);
+    // (and again: addresses worked out that nothing reads now that places are named directly)
+    loop {
+        let live = faint(&f);
+        if !remove_dead(&mut f, &live) {
+            break;
+        }
+    }
+    write_only(&mut f);
     dead_stores(&mut f);
+    known_zero(&mut f);
     narrowed_twice(&mut f);
     merge_stores(&mut f);
     if parity(&mut f) {
@@ -10320,6 +10920,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     leas(&mut f);
     low_bytes(&mut f);
     latches(&mut f);
+    sink_stores(&mut f);
     same_blocks(&mut f);
     divisions(&mut f);
     let reg = allocate(&mut f, os);

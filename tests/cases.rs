@@ -208,8 +208,11 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                     continue; // (made the first way, with a frame pointer)
                 }
                 checked += 1;
-                // what it pushes, then the frame it makes (`push rax` makes one of 8 bytes)
-                let saved: Vec<&str> = code.iter().map_while(|i| i.strip_prefix("push ").filter(|r| *r != "rax")).collect();
+                // what it pushes, then the frame it makes (`push rax` makes one of 8 bytes; a
+                // number pushed is popped into a register at once: `push 5` / `pop rbx` is
+                // `mov ebx, 5`)
+                let register = |r: &str| r.starts_with(|c: char| c.is_ascii_alphabetic());
+                let saved: Vec<&str> = code.iter().map_while(|i| i.strip_prefix("push ").filter(|r| *r != "rax" && register(r))).collect();
                 // (on Windows a frame bigger than a page is touched a page at a time first, each
                 // touch a `test dword [rsp-4096], eax`)
                 let probes = code[saved.len()..].iter().take_while(|i| i.starts_with("test dword [rsp-")).count();
@@ -246,7 +249,14 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 });
                 undo.reverse();
                 for (at, _) in code.iter().enumerate().filter(|(_, i)| **i == "ret") {
-                    let mut before: Vec<&str> = code[..at].iter().rev().take_while(|i| i.starts_with("pop ") || i.starts_with("add rsp, ")).copied().collect();
+                    let mut before: Vec<&str> = Vec::new();
+                    for k in (0..at).rev() {
+                        let number = k > 0 && code[k - 1].strip_prefix("push ").is_some_and(|r| !register(r));
+                        if !(code[k].starts_with("pop ") || code[k].starts_with("add rsp, ")) || (code[k].starts_with("pop ") && number) {
+                            break;
+                        }
+                        before.push(code[k]);
+                    }
                     before.reverse();
                     if before != undo {
                         failures.push(format!("[{name}] {target}: `{label}` sets up {saved:?} and {frame} bytes but ends with {before:?}"));

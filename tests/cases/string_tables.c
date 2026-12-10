@@ -8,12 +8,16 @@ const char *SHORT[1] = {"x"};
 const char *MADE[2] = {"one", "two"};
 static const char *last = "";
 static const char *title = "";
+static const char *later = "";
 
 static void show(int i) {
     printf("%d [%s] %d\n", i, NAMES[i], (int)strlen(NAMES[i]));
 }
 
 int main(void) {
+    printf("[%s]\n", later);
+    later = NAMES[4];
+    printf("[%s]\n", later);
     for (int i = 0; i < 6; i++) show(i);
     title = NAMES[3];
     NAMES[3] = "merge";

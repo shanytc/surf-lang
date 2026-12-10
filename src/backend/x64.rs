@@ -548,7 +548,7 @@ struct CodeGen<'a> {
     once_limit: usize,
     /// the variables and the global arrays that only ever hold strings written in the code (see
     /// `lir::static_texts`)
-    static_texts: (HashSet<String>, HashSet<String>),
+    static_texts: (HashSet<String>, HashSet<String>, HashSet<String>),
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

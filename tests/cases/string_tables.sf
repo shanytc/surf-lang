@@ -9,12 +9,17 @@ let SHORT = ["x"];
 let MADE = ["one", "two"];
 static mut last: string = "";
 static mut title: string = "";
+// (one given no string where the program starts: none until it's given one)
+static mut later: string;
 
 static void show(int i) {
     printf("%d [%s] %d\n", i, NAMES[i], (int)strlen(NAMES[i]));
 }
 
 int main(void) {
+    printf("[%s]\n", later);
+    later = NAMES[4];
+    printf("[%s]\n", later);
     for (int i = 0; i < 6; i++) show(i);
     title = NAMES[3];
     NAMES[3] = "merge";

@@ -18,7 +18,7 @@ pub mod vectors;
 pub mod operators;
 
 pub use lexer::Lexer;
-pub use parser::Parser;
+pub use parser::{Parser, GLOBALS_FUNCTION};
 pub use ir::{Data, IRNode, Local};
 pub use ast::{Type, Expr, Heap, Literal, PrintArg};
 pub use token::Token;
