@@ -330,6 +330,7 @@ pub fn generate<'a>(
         private_globals: HashSet::new(),
         inline_call,
         once_limit,
+        static_texts: Default::default(),
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         shadow: false,
@@ -368,6 +369,7 @@ pub fn generate<'a>(
             })
             .collect();
         cg.unused_params = lir::unused_params(nodes);
+        cg.static_texts = lir::static_texts(nodes);
         cg.inline = lir::inlined(&cg, nodes);
         cg.private_globals = lir::private_globals(&cg, nodes);
     }
@@ -452,7 +454,7 @@ pub fn generate<'a>(
     if cg.lane_numbers {
         let data: Vec<u8> = (0..16u32).flat_map(u32::to_le_bytes).collect();
         let symbol = dialect.function_symbol(lir::LANE_NUMBERS);
-        cg.globals.push(common::Global { name: lir::LANE_NUMBERS.to_string(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(data) });
+        cg.globals.push(common::Global { name: lir::LANE_NUMBERS.to_string(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(crate::frontend::Data::Bytes(data)) });
     }
     // (each object names what the other defines: the runtime's functions, the program's functions
     // and data)
@@ -538,6 +540,9 @@ struct CodeGen<'a> {
     /// at `-Os`, the biggest function called from one place put in place of its call (see
     /// `lir::ONCE_LIMITS`)
     once_limit: usize,
+    /// the variables and the global arrays that only ever hold strings written in the code (see
+    /// `lir::static_texts`)
+    static_texts: (HashSet<String>, HashSet<String>),
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

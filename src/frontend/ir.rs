@@ -6,9 +6,20 @@ pub struct Local {
     pub name: String,
     pub ty: Type,
     pub init: Option<Literal>,
-    /// a global that starts with constants (`const int DX[] = {0, 1, 0, -1};`, `int limit = 10;`):
-    /// its first bytes, which the program holds as data instead of setting them when it starts
-    pub data: Option<Vec<u8>>,
+    /// a global that starts with constants (`const int DX[] = {0, 1, 0, -1};`, `int limit = 10;`,
+    /// `let NAMES = ["bubble", "heap"];`): what it holds first, which the program holds as data
+    /// instead of setting it when it starts
+    pub data: Option<Data>,
+}
+
+/// What a global that starts with constants holds at first (see `Local::data`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Data {
+    /// its first bytes (the rest are 0)
+    Bytes(Vec<u8>),
+    /// addresses, each as wide as a pointer: of a global (by its name) and a number of bytes past
+    /// its start (the rest are 0)
+    Addresses(Vec<(String, i64)>),
 }
 #[derive(Debug, Clone)]
 pub enum IRNode {

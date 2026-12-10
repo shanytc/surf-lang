@@ -52,6 +52,11 @@ fn __sf_fabs(x: float) -> float {
 // is returned. `conversion` is 0 for Python's shortest text (`2.5`, `0.1`, `1e+16`; for an f32's
 // value if `single`), or C's `f`, `e`, `g` (or `F`, `E`, `G`) with `precision` digits (-1: 6).
 // `flags`: 1 `+`, 2 `0` (pad with zeros), 4 `#`, 8 `-` (left-aligned).
+// `__sf_float_text` told what to do in one int (see `runtime::float_spec`): shorter calls.
+fn __sf_float_spec(x: float, spec: int, out: *u8) -> *u8 {
+    return __sf_float_text(x, (spec >> 8) & 1, spec & 255, ((spec >> 16) & 255) - 1, (spec >> 9) & 15, spec >> 24, out);
+}
+
 fn __sf_float_text(x: float, single: int, conversion: int, precision: int, flags: int, width: int, out: *u8) -> *u8 {
     let text: *u8 = malloc(1400);
     let size = __sf_float_body(x, single, conversion, precision, flags, text);

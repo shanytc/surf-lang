@@ -34,7 +34,7 @@ use crate::backend::dialect::Syntax;
 use crate::backend::ir_translator::Opt;
 use crate::backend::Cpu;
 use crate::backend::target::Os;
-use crate::frontend::lower::{COPY, INDEX, NONNULL, ZERO};
+use crate::frontend::lower::{COPY, DROP_PREFIX, INDEX, NONNULL, ZERO};
 use crate::frontend::optimize::children;
 use crate::frontend::runtime;
 use crate::frontend::types::{c_double_function, Ty, Types};
@@ -1452,6 +1452,184 @@ fn top_exprs(nodes: &[IRNode], f: &mut dyn FnMut(&Expr)) {
             IRNode::Function { body, .. } => top_exprs(body, f),
             IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) | IRNode::Return(None) => {}
         }
+    }
+}
+
+/// The variables that only ever hold strings written in the code (or nothing), and the global
+/// arrays of strings that hold only those (their first strings are data: see `frontend::lower`'s
+/// `constant_globals`). Such a string is held by no one (its count is below 0): holding it once
+/// more or letting it go changes nothing, so neither is done (see `Lower::call`). A variable is
+/// one if each value given it is such a string, such a variable or an element of such an array,
+/// and nothing else knows where it is (no `&v`; an array's address only reaches its elements); a
+/// parameter isn't (its arguments aren't looked at).
+pub(super) fn static_texts(nodes: &[IRNode]) -> (HashSet<String>, HashSet<String>) {
+    let mut assigned: Vec<(&str, &Expr)> = Vec::new();
+    let mut stored: Vec<(&Expr, &Expr)> = Vec::new();
+    let mut vars: HashSet<String> = HashSet::new();
+    let mut arrays: HashSet<String> = HashSet::new();
+    let mut excluded: HashSet<String> = HashSet::new();
+    fn walk<'n>(nodes: &'n [IRNode], assigned: &mut Vec<(&'n str, &'n Expr)>, stored: &mut Vec<(&'n Expr, &'n Expr)>, vars: &mut HashSet<String>, excluded: &mut HashSet<String>) {
+        for node in nodes {
+            match node {
+                IRNode::Assign { name, value } => {
+                    assigned.push((name, value));
+                    vars.insert(name.clone());
+                }
+                IRNode::Store { dst, value } => stored.push((dst, value)),
+                IRNode::VarDecl(locals) => {
+                    for local in locals {
+                        vars.insert(local.name.clone());
+                        if !matches!(local.init, None | Some(Literal::Int(0))) || local.data.is_some() {
+                            excluded.insert(local.name.clone());
+                        }
+                    }
+                }
+                IRNode::Function { name, params, body, .. } => {
+                    excluded.extend(params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")));
+                    walk(body, assigned, stored, vars, excluded);
+                }
+                IRNode::Loop { body, step, .. } => {
+                    walk(body, assigned, stored, vars, excluded);
+                    walk(step, assigned, stored, vars, excluded);
+                }
+                IRNode::If { then_branch, else_branch, .. } => {
+                    walk(then_branch, assigned, stored, vars, excluded);
+                    walk(else_branch.as_deref().unwrap_or_default(), assigned, stored, vars, excluded);
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(nodes, &mut assigned, &mut stored, &mut vars, &mut excluded);
+    for node in nodes {
+        if let IRNode::VarDecl(locals) = node {
+            for local in locals {
+                if matches!(local.data, Some(crate::frontend::Data::Addresses(_))) {
+                    arrays.insert(local.name.clone());
+                }
+            }
+        }
+    }
+    // what knows where a variable or an array is, other than an array's elements and letting its
+    // strings go: it may be written through that
+    fn addresses(e: &Expr, out: &mut HashSet<String>) {
+        if let Expr::Unary { op: Token::Star, expr } = e
+            && let Some(_) = element_of(expr)
+        {
+            let Expr::Binary { right, .. } = &**expr else { unreachable!() };
+            return addresses(right, out);
+        }
+        if let Expr::Call { name, args } = e
+            && name == "__sf_str_release_all"
+            && let [at, n] = &args[..]
+            && address_of_var(at).is_some()
+        {
+            return addresses(n, out);
+        }
+        if let Some(v) = address_of_var(e) {
+            out.insert(v.to_string());
+            return;
+        }
+        for c in crate::frontend::optimize::children(e) {
+            addresses(c, out);
+        }
+    }
+    // (statements: a store to an element reads its index; letting an array's strings go reads
+    // where it is only for that)
+    fn scan(nodes: &[IRNode], taken: &mut HashSet<String>) {
+        for node in nodes {
+            match node {
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) if name == "__sf_str_release_all" && args.len() == 2 && address_of_var(&args[0]).is_some() => addresses(&args[1], taken),
+                // (letting an array of strings' values go: each one let go)
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) if name.starts_with(DROP_PREFIX) && args.len() == 1 && address_of_var(&args[0]).is_some() => {}
+                IRNode::Store { dst, value } => {
+                    let address = match dst {
+                        Expr::Unary { op: Token::Star, expr } => &**expr,
+                        other => other,
+                    };
+                    match (element_of(address), address) {
+                        (Some(_), Expr::Binary { right, .. }) => addresses(right, taken),
+                        _ => addresses(dst, taken),
+                    }
+                    addresses(value, taken);
+                }
+                IRNode::Function { body, .. } => scan(body, taken),
+                IRNode::Loop { cond, body, step } => {
+                    if let Some(cond) = cond {
+                        addresses(cond, taken);
+                    }
+                    scan(body, taken);
+                    scan(step, taken);
+                }
+                IRNode::If { cond, then_branch, else_branch } => {
+                    addresses(cond, taken);
+                    scan(then_branch, taken);
+                    scan(else_branch.as_deref().unwrap_or_default(), taken);
+                }
+                other => top_exprs(std::slice::from_ref(other), &mut |e| addresses(e, taken)),
+            }
+        }
+    }
+    let mut taken = HashSet::new();
+    scan(nodes, &mut taken);
+    vars.retain(|v| !excluded.contains(v) && !taken.contains(v));
+    arrays.retain(|a| !taken.contains(a));
+    loop {
+        let before = (vars.len(), arrays.len());
+        for (name, value) in &assigned {
+            if vars.contains(*name) && !static_text(value, &vars, &arrays) {
+                vars.remove(*name);
+            }
+        }
+        for (dst, value) in &stored {
+            let address = match dst {
+                Expr::Unary { op: Token::Star, expr } => &**expr,
+                other => other,
+            };
+            if let Some(array) = element_of(address)
+                && arrays.contains(array)
+                && !static_text(value, &vars, &arrays)
+            {
+                arrays.remove(array);
+            }
+        }
+        if (vars.len(), arrays.len()) == before {
+            break;
+        }
+    }
+    (vars, arrays)
+}
+
+/// The variable whose address `e` is (`&v`, or that as another pointer).
+fn address_of_var(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+            Expr::Variable(v) => Some(v),
+            _ => None,
+        },
+        Expr::Cast { expr, .. } => address_of_var(expr),
+        _ => None,
+    }
+}
+
+/// The array whose element's address `e` is: `&a + i` (the address as another pointer too).
+fn element_of(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Binary { left, op: Token::Plus, .. } => address_of_var(left),
+        _ => None,
+    }
+}
+
+/// Whether `e` is a string written in the code, a variable of `vars` or an element of an array of
+/// `arrays` (see `static_texts`), or one of those held once more.
+fn static_text(e: &Expr, vars: &HashSet<String>, arrays: &HashSet<String>) -> bool {
+    match e {
+        _ if text_literal(e) => true,
+        Expr::At { expr, .. } => static_text(expr, vars, arrays),
+        Expr::Variable(v) => vars.contains(v),
+        Expr::Call { name, args } if name == "__sf_str_retain" && args.len() == 1 => static_text(&args[0], vars, arrays),
+        Expr::Unary { op: Token::Star, expr } => element_of(expr).is_some_and(|a| arrays.contains(a)),
+        _ => false,
     }
 }
 
@@ -3679,12 +3857,25 @@ impl<'c, 'a> Lower<'c, 'a> {
             return self.range(index, n, at, checked);
         }
         // (a string written in the code is held by no one, its count below 0: holding it once more
-        // or letting it go changes nothing, and `__sf_str_retain` gives it back as it is)
+        // or letting it go changes nothing, and `__sf_str_retain` gives it back as it is; and so
+        // for a variable or an array that only ever holds those, see `static_texts`)
         if matches!(name, "__sf_str_retain" | "__sf_str_release")
             && let [text] = args
-            && (text_literal(text) || matches!(text, Expr::Variable(v) if self.text_params.contains(v)))
+            && (text_literal(text) || matches!(text, Expr::Variable(v) if self.text_params.contains(v)) || static_text(text, &self.cg.static_texts.0, &self.cg.static_texts.1))
         {
             return if name == "__sf_str_retain" { self.expr(text) } else { Op::I(0) };
+        }
+        if (name == "__sf_str_release_all" && args.len() == 2 || name.starts_with(DROP_PREFIX) && args.len() == 1)
+            && address_of_var(&args[0]).is_some_and(|a| self.cg.static_texts.1.contains(a))
+        {
+            return Op::I(0);
+        }
+        // (the text of a string that's never null is the string: see `__sf_str_text`)
+        if name == "__sf_str_text"
+            && let [text] = args
+            && (text_literal(text) || matches!(text, Expr::Unary { op: Token::Star, expr } if element_of(expr).is_some_and(|a| self.cg.static_texts.1.contains(a))))
+        {
+            return self.expr(text);
         }
         // (`abs`, `min`, `max` of floats: the runtime's version for floats)
         let user = self.cg.functions.contains_key(name) && !runtime::is_runtime(name);
@@ -5491,12 +5682,19 @@ impl<'c, 'a> Lower<'c, 'a> {
                         float_texts += 1;
                         let buffer = self.v(true);
                         self.emit(Ins::Lea { dst: buffer, addr: Addr::slot(slot) });
-                        let numbers = [i32::from(*ty == Ty::F32), i32::from(*conversion), *precision, *flags, *width];
-                        let mut args = vec![(Op::R(x), true)];
-                        args.extend(numbers.iter().map(|n| (Op::I(i64::from(*n)), false)));
-                        args.push((Op::R(buffer), true));
-                        self.cg.runtime.insert(runtime::FLOAT_TEXT.to_string());
-                        let symbol = self.cg.d.function_symbol(runtime::FLOAT_TEXT);
+                        // (what it's told in one int, where that fits: `__sf_float_spec`)
+                        let (function, args) = match runtime::float_spec(*ty == Ty::F32, i32::from(*conversion), *precision, *flags, *width) {
+                            Some(spec) => (runtime::FLOAT_SPEC, vec![(Op::R(x), true), (Op::I(spec), false), (Op::R(buffer), true)]),
+                            None => {
+                                let numbers = [i32::from(*ty == Ty::F32), i32::from(*conversion), *precision, *flags, *width];
+                                let mut args = vec![(Op::R(x), true)];
+                                args.extend(numbers.iter().map(|n| (Op::I(i64::from(*n)), false)));
+                                args.push((Op::R(buffer), true));
+                                (runtime::FLOAT_TEXT, args)
+                            }
+                        };
+                        self.cg.runtime.insert(function.to_string());
+                        let symbol = self.cg.d.function_symbol(function);
                         let text = self.v(true);
                         self.call_ins(symbol, args, Some(text), false);
                         passed.push((Op::R(text), true));
@@ -9451,6 +9649,12 @@ impl Emit<'_, '_, '_> {
                         continue;
                     }
                     match arg {
+                        // (for the shorter code, 0 is `and` with 0 and -1 `or` with -1: 5 bytes
+                        // where `mov` takes 8; the flags they set are read by nothing)
+                        Op::I(c @ (0 | -1)) if self.f.small => {
+                            let size = if *whole { 8 } else { 4 };
+                            self.emit(&format!("{} {}, {c}", if *c == 0 { "and" } else { "or" }, self.sized(size, &mem)));
+                        }
                         // (a number passed as 32 bits: those 4 bytes, as an int's register's are)
                         Op::I(c) if !*whole => self.emit(&format!("mov {}, {c}", self.sized(4, &mem))),
                         Op::I(c) => self.emit(&format!("mov {}, {c}", self.sized(8, &mem))),

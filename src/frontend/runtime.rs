@@ -25,6 +25,16 @@ pub const CPU_MISSING: &str = "__sf_cpu_missing";
 
 /// Writes a float as text (Python's shortest, or a C format) into a buffer and returns it.
 pub const FLOAT_TEXT: &str = "__sf_float_text";
+/// `FLOAT_TEXT` told what to do in one int (see `float_spec`): fewer arguments at each call.
+pub const FLOAT_SPEC: &str = "__sf_float_spec";
+
+/// What `FLOAT_SPEC` is told, if it fits: the conversion in the lowest byte, then whether it's an
+/// f32's value and the flags (4 bits), the precision plus 1 in the third byte, the width in the
+/// fourth (below 128).
+pub fn float_spec(single: bool, conversion: i32, precision: i32, flags: i32, width: i32) -> Option<i64> {
+    let fits = (0..256).contains(&conversion) && (0..256).contains(&(precision + 1)) && (0..16).contains(&flags) && (0..128).contains(&width);
+    fits.then(|| i64::from(conversion) | i64::from(single) << 8 | i64::from(flags) << 9 | i64::from(precision + 1) << 16 | i64::from(width) << 24)
+}
 
 /// The runtime function that stands in for function `name` on `target` when the program has
 /// none by that name: `fabs` is also an x87 instruction's name, which MASM and FASM won't take as

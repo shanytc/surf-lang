@@ -31,7 +31,7 @@ use super::structs::{self, Defs, EnumDef, CONSTRUCTOR, DESTRUCTOR, ENUM_TAG};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
 use super::types::{big_literal, bits_literal, c_double_function, int_literal, MethodTarget, Ty, Types};
-use super::{Expr, Heap, IRNode, Literal, Local, PrintArg, Token, Type};
+use super::{Data, Expr, Heap, IRNode, Literal, Local, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
 /// Function name -> (parameters, return type).
@@ -137,7 +137,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     };
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
-    let constants = constant_globals(&nodes, &types);
+    let constants = constant_globals(&mut l, &nodes, &types);
     let mut out = Vec::new();
     for n in &nodes {
         match n {
@@ -533,6 +533,9 @@ fn list_name(ty: &Ty) -> Option<String> {
 fn function_wrapper(name: &str) -> String {
     format!("__sf_w{}{name}", name.len())
 }
+
+/// The start of the names of the functions that let an array's values go (see `drop_function`).
+pub const DROP_PREFIX: &str = "__sf_drop_";
 
 /// Stand-ins for `Lowerer::returned_in_place`: a `return` with no value, and a call.
 static ZERO_LITERAL: Expr = Expr::Literal(Literal::Int(0));
@@ -2815,7 +2818,7 @@ impl Lowering<'_> {
                 }
                 data.extend(&text_bytes);
                 data.push(0);
-                self.text_data.push(Local { name: name.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(data) });
+                self.text_data.push(Local { name: name.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
                 self.texts.insert(text.to_string(), name.clone());
                 name
             }
@@ -2934,7 +2937,7 @@ impl Lowering<'_> {
                 data.extend(part.to_le_bytes());
             }
             data.extend(vec![0; self.pointer as usize]);
-            self.text_data.push(Local { name: object.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(data) });
+            self.text_data.push(Local { name: object.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
         }
         let at = bin(cast(address_of(Expr::Variable(object)), bytes()), Token::Plus, int(STR_HEADER as i64));
         let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function_wrapper(name)))]);
@@ -4095,7 +4098,8 @@ impl Lowering<'_> {
                 if let Some(name) = self.array_functions.get(&key) {
                     return name.clone();
                 }
-                let name = format!("__sf_a{}", self.array_functions.len());
+                // (`__sf_drop_`: what lets an array's values go, see `x64::lir::static_texts`)
+                let name = format!("{DROP_PREFIX}{}", self.array_functions.len());
                 self.array_functions.insert(key, name.clone());
                 name
             }
@@ -4847,7 +4851,7 @@ fn int_constant(e: &Expr) -> Option<i64> {
 /// The globals that `GLOBALS_FUNCTION` sets to constants, and the bytes each starts with: an int
 /// or a character set to a number, or an array of ints, characters or bytes set to a list of
 /// numbers (the elements left out are 0). They're the program's data, as C's are.
-fn constant_globals(nodes: &[IRNode], types: &Types) -> HashMap<String, Vec<u8>> {
+fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMap<String, Data> {
     let number = |e: &Expr| int_constant(e).or(bits_literal(e).map(|n| i64::from(n as i32))).or(match e {
         Expr::Literal(Literal::Char(c)) => Some(i64::from(*c)),
         _ => None,
@@ -4883,7 +4887,25 @@ fn constant_globals(nodes: &[IRNode], types: &Types) -> HashMap<String, Vec<u8>>
             _ => None,
         };
         if let Some(bytes) = bytes {
-            constants.insert(name.clone(), bytes);
+            constants.insert(name.clone(), Data::Bytes(bytes));
+            continue;
+        }
+        // (an array of strings written in the code, `["bubble", "heap"]`: their texts' addresses,
+        // each held by no one, as a string written in the code always is)
+        if let (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: false, .. }) = (types.var(name), value)
+            && *element == Ty::Str
+            && elems.len() == len
+            && elems.iter().all(|e| matches!(e, Expr::Literal(Literal::String(_))))
+        {
+            let at = elems
+                .iter()
+                .map(|e| {
+                    let Expr::Literal(Literal::String(text)) = e else { unreachable!() };
+                    l.string_literal(text);
+                    (l.texts[text.as_str()].clone(), STR_HEADER as i64)
+                })
+                .collect();
+            constants.insert(name.clone(), Data::Addresses(at));
         }
     }
     constants

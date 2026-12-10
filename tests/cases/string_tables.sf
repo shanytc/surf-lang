@@ -1,0 +1,36 @@
+// Global arrays of strings written in the code: the program holds their texts' addresses as data
+// (the linker writes them) instead of setting them where it starts. Read, copied, written with
+// other strings and swapped, as any array of strings is; texts that aren't ASCII and an empty
+// one among them. What's printed is what C prints.
+
+let NAMES = ["bubble", "insertion", "", "selection", "quick", "héllo wörld"];
+let SHORT = ["x"];
+// (given strings made as the program runs: these are counted)
+let MADE = ["one", "two"];
+static mut last: string = "";
+static mut title: string = "";
+
+static void show(int i) {
+    printf("%d [%s] %d\n", i, NAMES[i], (int)strlen(NAMES[i]));
+}
+
+int main(void) {
+    for (int i = 0; i < 6; i++) show(i);
+    title = NAMES[3];
+    NAMES[3] = "merge";
+    printf("%s %s %s\n", title, NAMES[3], SHORT[0]);
+    let t = NAMES[0];
+    NAMES[0] = NAMES[1];
+    NAMES[1] = t;
+    for (int i = 0; i < 6; i++) show(i);
+    SHORT[0] = title;
+    printf("%s %s\n", SHORT[0], title);
+    for (int i = 0; i < 4; i++) {
+        let s = NAMES[i] + "!" + str(i);
+        MADE[i % 2] = s;
+        last = MADE[(i + 1) % 2] + "?";
+        s = "gone";
+        printf("%s %s %s %s\n", MADE[0], MADE[1], last, s);
+    }
+    return 0;
+}

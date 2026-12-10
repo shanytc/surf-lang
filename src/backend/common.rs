@@ -5,7 +5,7 @@ use crate::backend::target::{Os, Target};
 use crate::frontend::format::{self, Hole, Piece};
 use crate::frontend::runtime;
 use crate::frontend::types::Ty;
-use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
+use crate::frontend::{Data, Expr, IRNode, Literal, PrintArg, Token, Type};
 use std::collections::{HashMap, HashSet};
 
 /// Function name -> (parameters, return type).
@@ -132,8 +132,8 @@ pub struct Global {
     pub symbol: String,
     pub kind: VarKind,
     pub bytes: i64,
-    /// the bytes it starts with, if they're constants (the rest are 0)
-    pub data: Option<Vec<u8>>,
+    /// what it starts with, if that's constants (the rest is 0)
+    pub data: Option<Data>,
 }
 
 /// The program's global variables (`IRNode::VarDecl`s outside functions), for `dialect`: each
@@ -1191,7 +1191,13 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
     }
     s.push_str(dialect.data_section());
     for v in valued {
-        s.push_str(&dialect.bytes(&v.symbol, v.data.as_ref().unwrap(), v.bytes));
+        match v.data.as_ref().unwrap() {
+            Data::Bytes(data) => s.push_str(&dialect.bytes(&v.symbol, data, v.bytes)),
+            Data::Addresses(at) => {
+                let at: Vec<(String, i64)> = at.iter().map(|(name, offset)| (dialect.function_symbol(name), *offset)).collect();
+                s.push_str(&dialect.addresses(&v.symbol, &at, v.bytes));
+            }
+        }
     }
     for global in globals {
         s.push_str(&format!("{global} dd 0\n"));

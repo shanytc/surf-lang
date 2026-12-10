@@ -19,6 +19,6 @@ pub mod operators;
 
 pub use lexer::Lexer;
 pub use parser::Parser;
-pub use ir::{IRNode, Local};
+pub use ir::{Data, IRNode, Local};
 pub use ast::{Type, Expr, Heap, Literal, PrintArg};
 pub use token::Token;

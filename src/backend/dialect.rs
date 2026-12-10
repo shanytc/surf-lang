@@ -250,6 +250,32 @@ impl Dialect {
         text
     }
 
+    /// Global `symbol` of `bytes` bytes, starting with the addresses `at` (a symbol and a number
+    /// of bytes past it, each as wide as a pointer: the linker writes them), the rest 0.
+    pub fn addresses(self, symbol: &str, at: &[(String, i64)], bytes: i64) -> String {
+        let (word, size) = if self.x64() { ("dq", 8) } else { ("dd", 4) };
+        let mut text = match self.syntax {
+            Syntax::Masm if self.x64() => "align 8\n".to_string(),
+            Syntax::Masm => "align 4\n".to_string(),
+            Syntax::Nasm => "align 8, db 0\n".to_string(),
+            Syntax::Fasm => "align 8\n".to_string(),
+        };
+        for (i, (target, offset)) in at.iter().enumerate() {
+            let label = match (i, self.syntax) {
+                (0, Syntax::Nasm) => format!("{symbol}: "),
+                (0, _) => format!("{symbol} "),
+                _ => "    ".to_string(),
+            };
+            text.push_str(&format!("{label}{word} {target}+{offset}\n"));
+        }
+        let rest = (bytes - size * at.len() as i64).max(0) as usize;
+        for line in vec![0u8; rest].chunks(16) {
+            let values: Vec<String> = line.iter().map(u8::to_string).collect();
+            text.push_str(&format!("    db {}\n", values.join(", ")));
+        }
+        text
+    }
+
     pub fn code_section(self) -> &'static str {
         match self.syntax {
             Syntax::Masm => "\n.code\n",
