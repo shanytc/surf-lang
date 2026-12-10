@@ -458,6 +458,9 @@ enum Ins {
     MemBin { op: BinOp, size: u8, addr: Addr, src: Op },
     /// `dst` = `-a` (`neg`) or `~a`, 32 bits
     Un { neg: bool, dst: V, a: V },
+    /// `dst` = how many 0 bits `a` ends with, 32 bits (`tzcnt`, which processors without it run as
+    /// `bsf`: the same for what isn't 0; see `halving`)
+    Ctz { dst: V, a: V },
     /// `dst` = `a << count` (`left`) or `a >> count` (keeping the sign)
     Shift { left: bool, wide: bool, dst: V, a: V, count: Op },
     /// `dst` = `a / b` or (`rem`) `a % b`, 32 bits, toward zero
@@ -573,6 +576,7 @@ impl Ins {
             | Ins::Bin { dst, .. }
             | Ins::BinMem { dst, .. }
             | Ins::Un { dst, .. }
+            | Ins::Ctz { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
             | Ins::DivBy { dst, .. }
@@ -610,6 +614,7 @@ impl Ins {
             | Ins::Bin { dst, .. }
             | Ins::BinMem { dst, .. }
             | Ins::Un { dst, .. }
+            | Ins::Ctz { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
             | Ins::DivBy { dst, .. }
@@ -681,7 +686,7 @@ impl Ins {
                 out.push(*a);
                 op(count, &mut out);
             }
-            Ins::Un { a, .. } => out.push(*a),
+            Ins::Un { a, .. } | Ins::Ctz { a, .. } => out.push(*a),
             Ins::Div { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(*a);
                 out.push(*b);
@@ -755,7 +760,7 @@ impl Ins {
                 out.push(a);
                 op(count, &mut out);
             }
-            Ins::Un { a, .. } => out.push(a),
+            Ins::Un { a, .. } | Ins::Ctz { a, .. } => out.push(a),
             Ins::Div { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(a);
                 out.push(b);
@@ -815,6 +820,7 @@ impl Ins {
                 | Ins::Lea { .. }
                 | Ins::Bin { .. }
                 | Ins::Un { .. }
+                | Ins::Ctz { .. }
                 | Ins::Shift { .. }
                 | Ins::Set { cmp: Cmp::Regs(..), .. }
                 | Ins::Cmov { cmp: Cmp::Regs(..), .. }
@@ -1156,6 +1162,71 @@ fn turned_round(op: &Token) -> Option<Token> {
 }
 
 /// Whether a statement only marks where the code is written.
+/// What `halving` finds: the number, the test of its parity (and whether that holds for the even
+/// ones), what's done to an odd one, and the counters.
+struct Halving<'a> {
+    n: String,
+    parity: &'a Expr,
+    even: bool,
+    odd: &'a [IRNode],
+    counters: Vec<String>,
+}
+
+/// The variable `j` of a loop test `j > 0 && ...` (or `0 < j`) that the loop lowers by 1 at most in
+/// a round: one `j = j - 1` in its body or its step, not in an `if` or a loop there, and nothing
+/// else gives `j` a value.
+fn counted_down(cond: &Expr, body: &[IRNode], step: &[IRNode]) -> Option<String> {
+    let mut first = cond;
+    while let Expr::Binary { left, op: Token::AndAnd, .. } = first {
+        first = left;
+    }
+    let j = match bare(first) {
+        Expr::Binary { left, op: Token::Greater, right } if CodeGen::constant(right) == Some(0) => match bare(left) {
+            Expr::Variable(j) => j,
+            _ => return None,
+        },
+        Expr::Binary { left, op: Token::Less, right } if CodeGen::constant(left) == Some(0) => match bare(right) {
+            Expr::Variable(j) => j,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let down = |node: &IRNode| {
+        matches!(node, IRNode::Assign { name, value } if name == j
+            && matches!(bare(value), Expr::Binary { left, op: Token::Minus, right } if matches!(bare(left), Expr::Variable(v) if v == j) && CodeGen::constant(right) == Some(1)))
+    };
+    let nodes: Vec<&IRNode> = body.iter().chain(step).collect();
+    let downs = nodes.iter().filter(|node| down(node)).count();
+    let other = nodes.iter().filter(|node| !down(node)).any(|node| assigns(std::slice::from_ref(*node), j));
+    (downs == 1 && !other).then(|| j.clone())
+}
+
+/// A test `a && b && ...`'s first part, and the rest (if there is more).
+fn first_and_rest(cond: &Expr) -> (Expr, Option<Expr>) {
+    fn chain<'e>(e: &'e Expr, parts: &mut Vec<&'e Expr>) {
+        match e {
+            Expr::Binary { left, op: Token::AndAnd, right } => {
+                chain(left, parts);
+                chain(right, parts);
+            }
+            _ => parts.push(e),
+        }
+    }
+    let mut parts = Vec::new();
+    chain(cond, &mut parts);
+    let rest = parts[1..].iter().map(|e| (*e).clone()).reduce(|a, b| Expr::Binary { left: Box::new(a), op: Token::AndAnd, right: Box::new(b) });
+    (parts[0].clone(), rest)
+}
+
+/// `e` without the places in the code around it.
+fn bare(e: &Expr) -> &Expr {
+    let mut e = e;
+    while let Expr::At { expr, .. } = e {
+        e = expr;
+    }
+    e
+}
+
 fn marker(node: &IRNode) -> bool {
     matches!(node, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_)))
 }
@@ -3729,6 +3800,138 @@ impl<'c, 'a> Lower<'c, 'a> {
         Some((guard, starts, fast, known))
     }
 
+    /// A loop that halves an even number and does something that leaves it even to an odd one,
+    /// counting the rounds, until it's an odd number (Collatz's `while (n != 1) { if (n % 2 == 0)
+    /// n = n div 2; else n = 3 * n + 1; steps++; }`): see `halving_loop`. The number and the
+    /// counters must be ints in registers; what's done to an odd number `a * n + b`, `a` and `b`
+    /// odd numbers.
+    fn halving<'h>(&self, cond: &Expr, body: &'h [IRNode]) -> Option<Halving<'h>> {
+        let int_reg = |v: &str| matches!(self.vars.get(v), Some((Place::Reg(_), Ty::Int))) && !self.fixed.contains_key(v);
+        let (n, c) = match cond {
+            Expr::Binary { left, op: Token::BangEqual, right } => match (bare(left), bare(right)) {
+                (Expr::Variable(n), r) => (n, CodeGen::constant(r)?),
+                (l, Expr::Variable(n)) => (n, CodeGen::constant(l)?),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if c % 2 == 0 || !int_reg(n) {
+            return None;
+        }
+        let is_n = |e: &Expr| matches!(bare(e), Expr::Variable(v) if v == n);
+        let mut test = None;
+        let mut counters: Vec<String> = Vec::new();
+        for node in body.iter().filter(|node| !marker(node)) {
+            match node {
+                IRNode::If { cond, then_branch, else_branch: Some(else_branch) } if test.is_none() => test = Some((cond, &then_branch[..], &else_branch[..])),
+                IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus, right } }
+                    if name != n
+                        && int_reg(name)
+                        && !counters.contains(name)
+                        && matches!((bare(left), bare(right)), (Expr::Variable(v), Expr::Literal(Literal::Int(1))) | (Expr::Literal(Literal::Int(1)), Expr::Variable(v)) if v == name) =>
+                {
+                    counters.push(name.clone())
+                }
+                _ => return None,
+            }
+        }
+        let (parity, then_branch, else_branch) = test?;
+        // (whether the test holds for the even numbers: `n % 2 == 0`, `(n & 1) == 0`; for the odd
+        // ones, `n % 2 != 0`, `(n & 1) == 1`; not `n % 2 == 1`, which a negative one isn't)
+        let Expr::Binary { left, op, right } = bare(parity) else { return None };
+        let rem = match bare(left) {
+            Expr::Binary { left: x, op: Token::Percent, right: m } if is_n(x) && CodeGen::constant(m) == Some(2) => true,
+            Expr::Binary { left: x, op: Token::Ampersand, right: m } if is_n(x) && CodeGen::constant(m) == Some(1) => false,
+            _ => return None,
+        };
+        let even = match (op, CodeGen::constant(right)?) {
+            (Token::EqualEqual, 0) => true,
+            (Token::BangEqual, 0) => false,
+            (Token::EqualEqual, 1) if !rem => false,
+            (Token::BangEqual, 1) if !rem => true,
+            _ => return None,
+        };
+        let (halves, odd) = if even { (then_branch, else_branch) } else { (else_branch, then_branch) };
+        let only = |nodes: &'h [IRNode]| -> Option<&'h Expr> {
+            let real: Vec<&IRNode> = nodes.iter().filter(|node| !marker(node)).collect();
+            match real[..] {
+                [IRNode::Assign { name, value }] if name == n => Some(bare(value)),
+                _ => None,
+            }
+        };
+        // the even one halved: `n div 2`, `n >> 1`
+        let half = match only(halves)? {
+            Expr::Binary { left, op: Token::IntDiv, right } => is_n(left) && CodeGen::constant(right) == Some(2),
+            Expr::Binary { left, op: Token::Shr, right } => is_n(left) && CodeGen::constant(right) == Some(1),
+            _ => false,
+        };
+        // the odd one `a * n + b`: even (an odd number times an odd one is odd, and so it is as 32
+        // bits)
+        let odd_number = |e: &Expr| CodeGen::constant(e).is_some_and(|c| c % 2 != 0);
+        let product = |e: &Expr| match bare(e) {
+            Expr::Binary { left, op: Token::Star, right } => (odd_number(left) && is_n(right)) || (is_n(left) && odd_number(right)),
+            _ => false,
+        };
+        let stepped = match only(odd)? {
+            Expr::Binary { left, op: Token::Plus, right } => (product(left) && odd_number(right)) || (odd_number(left) && product(right)),
+            Expr::Binary { left, op: Token::Minus, right } => product(left) && odd_number(right),
+            _ => false,
+        };
+        (half && stepped).then(|| Halving { n: n.clone(), parity, even, odd, counters })
+    }
+
+    /// The loop `halving` finds, with each run of halvings at once: an even number is that
+    /// number's 0 bits at its end shifted out (`tzcnt`, `sar`), the counters given as many; and
+    /// after an odd number's step, which leaves it even, that follows. What it gives each variable
+    /// is what the rounds one at a time do: those in a run see an even number, never the odd one
+    /// the loop ends at, nor an odd number's step; and the shifts are exact. (A 0 is halved
+    /// forever, as before: what `tzcnt` gives for 0 shifts nothing out of it.) No branch for
+    /// each halving, which a processor can't foresee.
+    fn halving_loop(&mut self, cond: &Expr, halving: Halving) {
+        let exit = self.block();
+        self.depth += 1;
+        let (test, odd, run) = (self.block(), self.block(), self.block());
+        self.counted.clear();
+        self.once = false;
+        self.test_ranges.clear();
+        self.test_first.clear();
+        self.branch(cond, test, exit);
+        self.start(test);
+        if halving.even {
+            self.branch(halving.parity, run, odd);
+        } else {
+            self.branch(halving.parity, odd, run);
+        }
+        self.start(odd);
+        self.stmts(halving.odd);
+        for counter in &halving.counters {
+            let value = self.read(counter);
+            let a = self.reg(value, false);
+            let sum = self.v(false);
+            self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: sum, a, b: Op::I(1) });
+            self.assign(counter, Op::R(sum));
+        }
+        self.jump(run);
+        self.start(run);
+        let value = self.read(&halving.n);
+        let a = self.reg(value, false);
+        let zeros = self.v(false);
+        self.emit(Ins::Ctz { dst: zeros, a });
+        let shifted = self.v(false);
+        self.emit(Ins::Shift { left: false, wide: false, dst: shifted, a, count: Op::R(zeros) });
+        self.assign(&halving.n, Op::R(shifted));
+        for counter in &halving.counters {
+            let value = self.read(counter);
+            let a = self.reg(value, false);
+            let sum = self.v(false);
+            self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: sum, a, b: Op::R(zeros) });
+            self.assign(counter, Op::R(sum));
+        }
+        self.branch(cond, test, exit);
+        self.depth -= 1;
+        self.start(exit);
+    }
+
     /// Variables a loop only ever sets to `e % m` (`m` a number above 0), each starting in 0 to
     /// m - 1, where `e` can't be negative while the variable is there: they stay there all through
     /// the loop's body (Words' hash `h = (h * 31 + c) % 1000003`, `c` a byte). Their remainders
@@ -4841,8 +5044,16 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             Expr::Binary { left, op, right } if is_comparison(op) => {
                 let wide = self.is_ptr(left) || self.is_ptr(right);
+                // (`x > 0` of an `x` that's 0 or more is `x != 0`, `x <= 0` `x == 0`: what the
+                // flags of an `add` or `sub` that made `x` say, without a `test`; see `Emit`)
+                let natural = !wide && CodeGen::constant(right) == Some(0) && self.interval(left).is_some_and(|(least, _)| least >= 0);
+                let cc = match op {
+                    Token::Greater if natural => Cc::Ne,
+                    Token::LessEqual if natural => Cc::E,
+                    _ => Cc::of(op),
+                };
                 let (l, r) = (self.expr(left), self.expr(right));
-                self.compare_branch(Cc::of(op), wide, l, r, yes, no);
+                self.compare_branch(cc, wide, l, r, yes, no);
             }
             Expr::Binary { op: op @ (Token::AndAnd | Token::OrOr), .. } => {
                 // the whole chain `a && b && c` (or `a || b || c`), left to right
@@ -6658,6 +6869,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.assign(&counter, Op::I(first + by * rounds));
                 self.start(exit);
             }
+            IRNode::Loop { cond: Some(cond), body, step } if step.is_empty() && !self.f.small && self.halving(cond, body).is_some() => {
+                let Some(halving) = self.halving(cond, body) else { unreachable!() };
+                self.halving_loop(cond, halving);
+            }
             IRNode::Loop { cond, body, step } => {
                 // the condition is tested after the step: a round takes one jump
                 let exit = self.block();
@@ -6744,8 +6959,25 @@ impl<'c, 'a> Lower<'c, 'a> {
                 } else {
                     self.jump(if cond.is_some() && !once { test } else { top });
                 }
+                // (`j > 0 && rest`, `j` counted down, for a loop entered at its test: a test of
+                // `j` for the way in and one after a round, where it's 0 or more (`counted_down`),
+                // each going on to the rest of the test, which comes before the body as it did)
+                let split = match cond {
+                    Some(cond) if !rotated && !once && wide_test.is_none() && !self.f.small => counted_down(cond, body, step)
+                        .filter(|j| matches!(self.vars.get(j), Some((Place::Reg(_), Ty::Int))) && !self.fixed.contains_key(j))
+                        .filter(|j| self.ranges.get(j).is_none_or(|(_, most)| *most >= 0))
+                        .map(|j| {
+                            let (first, rest) = first_and_rest(cond);
+                            (j, first, rest, self.block())
+                        }),
+                    _ => None,
+                };
                 // (a loop tested first runs its test at least once: that's where it starts)
-                self.f.heads.push(if cond.is_some() && !once && !rotated { test } else { top });
+                self.f.heads.push(match &split {
+                    Some((.., shared)) => *shared,
+                    None if cond.is_some() && !once && !rotated => test,
+                    None => top,
+                });
                 self.start(top);
                 self.loops.push((next, exit));
                 for (name, range) in &counted {
@@ -6767,12 +6999,63 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 self.loops.pop();
                 match cond {
+                    Some(_) if split.is_some() => {
+                        let Some((j, first, rest, shared)) = split else { unreachable!() };
+                        // after a round, `j > 0` is `j != 0`, which the flags of `dec` say (see
+                        // `branch`)
+                        let had = self.ranges.get(&j).copied();
+                        self.ranges.insert(j.clone(), had.map_or((0, i64::from(i32::MAX)), |(least, most)| (least.max(0), most)));
+                        self.branch(&first, shared, exit);
+                        match had {
+                            Some(range) => self.ranges.insert(j.clone(), range),
+                            None => self.ranges.remove(&j),
+                        };
+                        // the way in
+                        self.start(test);
+                        self.branch(&first, shared, exit);
+                        // the rest, knowing what the first part says (as `branch` would)
+                        self.start(shared);
+                        let (ranges, first_text) = test_ranges;
+                        let mut before: Vec<(String, Option<(i64, i64)>)> = Vec::new();
+                        if without_places(&format!("{first:?}")) == first_text {
+                            for (name, range) in &ranges {
+                                let known = self.ranges.get(name).map_or(*range, |r| (r.0.max(range.0), r.1.min(range.1)));
+                                before.push((name.clone(), self.ranges.insert(name.clone(), known)));
+                            }
+                        }
+                        match rest {
+                            Some(rest) => self.branch(&rest, top, exit),
+                            None => self.jump(top),
+                        }
+                        for (name, range) in before.into_iter().rev() {
+                            match range {
+                                Some(range) => self.ranges.insert(name, range),
+                                None => self.ranges.remove(&name),
+                            };
+                        }
+                    }
                     Some(cond) => {
                         self.start(test);
                         (self.test_ranges, self.test_first) = test_ranges;
+                        // (a loop tested before it, or that runs at least once: after a round, a
+                        // `j` it counts down is 0 or more, as above)
+                        let down = counted_down(cond, body, step)
+                            .filter(|j| (rotated || once) && matches!(self.vars.get(j), Some((Place::Reg(_), Ty::Int))) && !self.fixed.contains_key(j))
+                            .filter(|j| self.ranges.get(j).is_none_or(|(_, most)| *most >= 0));
+                        let had = down.as_ref().map(|j| {
+                            let had = self.ranges.get(j).copied();
+                            self.ranges.insert(j.clone(), had.map_or((0, i64::from(i32::MAX)), |(least, most)| (least.max(0), most)));
+                            had
+                        });
                         match wide_test {
                             Some((cc, wide, limit)) => self.compare_branch(cc, true, Op::R(wide), limit, top, exit),
                             None => self.branch(cond, top, exit),
+                        }
+                        if let (Some(j), Some(had)) = (down, had) {
+                            match had {
+                                Some(range) => self.ranges.insert(j, range),
+                                None => self.ranges.remove(&j),
+                            };
                         }
                     }
                     None => self.jump(top),
@@ -8468,6 +8751,7 @@ fn dead_stores(f: &mut Func) {
                     | Ins::Lea { .. }
                     | Ins::Bin { .. }
                     | Ins::Un { .. }
+                    | Ins::Ctz { .. }
                     | Ins::Shift { .. }
                     | Ins::Set { cmp: Cmp::Regs(..), .. }
                     | Ins::Cmov { cmp: Cmp::Regs(..), .. }
@@ -8835,7 +9119,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FRound { .. } | Ins::FSet { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FRound { .. } | Ins::FSet { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -9678,6 +9962,7 @@ fn reuse(f: &mut Func) {
                     | Ins::Lea { .. }
                     | Ins::Bin { .. }
                     | Ins::Un { .. }
+                    | Ins::Ctz { .. }
                     | Ins::Shift { .. }
                     | Ins::Set { cmp: Cmp::Regs(..), .. }
                     | Ins::Cmov { cmp: Cmp::Regs(..), .. }
@@ -11353,6 +11638,7 @@ impl Emit<'_, '_, '_> {
                     (_, Op::R(src)) => self.emit(&format!("{} {mem}, {}", op.word(), self.r(*src, *size))),
                 }
             }
+            Ins::Ctz { dst, a } => self.emit(&format!("tzcnt {}, {}", self.r(*dst, 4), self.r(*a, 4))),
             Ins::Un { neg, dst, a } => {
                 if self.reg[*dst] != self.reg[*a] {
                     self.emit(&format!("mov {}, {}", self.r(*dst, 4), self.r(*a, 4)));
@@ -11996,7 +12282,14 @@ impl Emit<'_, '_, '_> {
                 Term::Open | Term::Never => {}
                 Term::Jmp(to) => go(self, *to),
                 Term::Br { cc, wide, cmp, yes, no } => {
-                    self.compare(*wide, cmp);
+                    // (`dec r` / `test r, r` / `jne`: `inc`, `dec`, `add` and `sub` leave the flags
+                    // saying whether `r` is 0, as `test` would)
+                    let flagged = matches!(cc, Cc::E | Cc::Ne)
+                        && matches!((cmp, block.ins.last()), (Cmp::Regs(x, Op::I(0)), Some(Ins::Bin { op: BinOp::Add | BinOp::Sub, wide: w, dst, a, b: Op::I(c) }))
+                            if self.reg[*x] == self.reg[*dst] && self.reg[*dst] == self.reg[*a] && *c != 0 && w == wide);
+                    if !flagged {
+                        self.compare(*wide, cmp);
+                    }
                     if Some(*yes) == next {
                         self.emit(&format!("j{} {}", cc.negated().letters(), labels[*no].as_ref().expect("a block jumped to has a label")));
                     } else {
