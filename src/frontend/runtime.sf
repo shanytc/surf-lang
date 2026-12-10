@@ -52,6 +52,72 @@ fn __sf_fabs(x: float) -> float {
 // is returned. `conversion` is 0 for Python's shortest text (`2.5`, `0.1`, `1e+16`; for an f32's
 // value if `single`), or C's `f`, `e`, `g` (or `F`, `E`, `G`) with `precision` digits (-1: 6).
 // `flags`: 1 `+`, 2 `0` (pad with zeros), 4 `#`, 8 `-` (left-aligned).
+// printf with floats made as every target makes them: `format` is C's, with `%<spec>r` for a
+// float's text (`spec` as `__sf_float_spec` takes it); `values` are the values, 8 bytes each (a
+// float's bits). The text between is printed as it is, and each other conversion by printf with
+// its values (more than one for a `*`). On 64-bit targets: a value passed whole, printf reads
+// what the conversion says of it.
+fn __sf_printf(format: *u8, values: *i64) {
+    let floats: *float = values as *float;
+    let text: *u8 = malloc(1400);
+    let piece: *u8 = malloc(64);
+    let i = 0;
+    let k = 0;
+    while format[i] != 0 {
+        if format[i] != b'%' {
+            let start = i;
+            while format[i] != 0 and format[i] != b'%' {
+                i++;
+            }
+            printf("%.*s", i - start, format + start);
+        } else if format[i + 1] == b'%' {
+            printf("%%");
+            i += 2;
+        } else {
+            let start = i;
+            let stars = 0;
+            let spec = 0;
+            i++;
+            while __sf_in_conversion(format[i]) {
+                if format[i] == b'*' {
+                    stars++;
+                }
+                if format[i] >= b'0' and format[i] <= b'9' {
+                    spec = spec * 10 + (format[i] - b'0');
+                }
+                i++;
+            }
+            let letter = format[i];
+            i++;
+            if letter == b'r' {
+                printf("%s", __sf_float_spec(floats[k], spec, text));
+                k++;
+            } else {
+                let n = i - start;
+                for j in 0..n {
+                    piece[j] = format[start + j];
+                }
+                piece[n] = 0;
+                if stars == 0 {
+                    printf(piece, values[k]);
+                } else if stars == 1 {
+                    printf(piece, values[k], values[k + 1]);
+                } else {
+                    printf(piece, values[k], values[k + 1], values[k + 2]);
+                }
+                k += stars + 1;
+            }
+        }
+    }
+    free(piece);
+    free(text);
+}
+
+// Whether `c` is part of a printf conversion before its letter: a flag, a digit, `.`, `*`, a size.
+fn __sf_in_conversion(c: int) -> bool {
+    return c == b'-' or c == b'+' or c == b' ' or c == b'#' or c == b'.' or c == b'*' or (c >= b'0' and c <= b'9') or c == b'l' or c == b'h' or c == b'z' or c == b'j' or c == b't' or c == b'L' or c == b'q' or c == b'I';
+}
+
 // `__sf_float_text` told what to do in one int (see `runtime::float_spec`): shorter calls.
 fn __sf_float_spec(x: float, spec: int, out: *u8) -> *u8 {
     return __sf_float_text(x, (spec >> 8) & 1, spec & 255, ((spec >> 16) & 255) - 1, (spec >> 9) & 15, spec >> 24, out);

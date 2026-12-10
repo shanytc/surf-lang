@@ -27,6 +27,9 @@ pub const CPU_MISSING: &str = "__sf_cpu_missing";
 pub const FLOAT_TEXT: &str = "__sf_float_text";
 /// `FLOAT_TEXT` told what to do in one int (see `float_spec`): fewer arguments at each call.
 pub const FLOAT_SPEC: &str = "__sf_float_spec";
+/// `__sf_printf(format, values)`: printf with each float's text made by the runtime (`%<spec>r`
+/// in the format, see `float_spec`), the values 8 bytes each in a block (64-bit targets).
+pub const PRINTF: &str = "__sf_printf";
 
 /// What `FLOAT_SPEC` is told, if it fits: the conversion in the lowest byte, then whether it's an
 /// f32's value and the flags (4 bits), the precision plus 1 in the third byte, the width in the

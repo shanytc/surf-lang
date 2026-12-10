@@ -2069,6 +2069,8 @@ struct Lower<'c, 'a> {
     /// whether the function gives 0 when it has no result: some caller reads one all the same
     zeroed: bool,
     /// whether it's `main`
+    /// the place in the frame where its prints put their values for the runtime's printf
+    print_block: Option<usize>,
     main: bool,
     /// the function made (not one put in place of a call in it)
     function: String,
@@ -2122,6 +2124,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             at_once: common::assigned_at_once(body),
             flags: flags(body),
             zeroed: name == "main" || cg_reads_result,
+            print_block: None,
             main: name == "main",
             function,
             inlining: vec![name.to_string()],
@@ -5701,6 +5704,76 @@ impl<'c, 'a> Lower<'c, 'a> {
                     })
                     .collect();
                 let (shown, format) = common::print_plan(template, &types, *newline);
+                // (for the shorter code, where that's shorter: each value in a block of 8 bytes for
+                // it, and the runtime's printf, which makes the floats' texts; a float takes a store
+                // there, where its text made first takes 18 bytes, and any other value a store
+                // where it would take a move)
+                let floats = shown.iter().filter(|how| matches!(how, Shown::FloatText { .. })).count();
+                let others = shown.len() - floats;
+                if self.f.small
+                    && floats > 0
+                    && 13 * floats > 8 + 3 * others
+                    && let Some(runtime_format) = common::runtime_print_format(template, &types, *newline)
+                {
+                    // (one block for the function's prints, as big as the biggest, where no value
+                    // calls a function whose code may be put here, and print here too)
+                    let calls_one = values.iter().any(|v| {
+                        let mut found = false;
+                        common::walk_expr(v, &mut |e| {
+                            if let Expr::Call { name, .. } = e {
+                                found |= self.cg.inline.contains_key(name.as_str()) || self.cg.leaf_inline.contains_key(&(self.function.clone(), name.clone()));
+                            }
+                        });
+                        found
+                    });
+                    let bytes = 8 * shown.len() as i64;
+                    let block = match self.print_block {
+                        Some(block) if !calls_one => {
+                            self.f.slots[block] = self.f.slots[block].max(bytes);
+                            block
+                        }
+                        _ => {
+                            let block = self.slot(bytes);
+                            if !calls_one {
+                                self.print_block = Some(block);
+                            }
+                            block
+                        }
+                    };
+                    let mut characters = 0;
+                    for (k, ((value, how), ty)) in values.iter().zip(&shown).zip(&types).enumerate() {
+                        let addr = Addr { base: Base::Slot(block), index: None, disp: 8 * k as i64 };
+                        if let Shown::FloatText { .. } = how {
+                            let x = self.fexpr(value);
+                            self.emit(Ins::FStore { addr, src: x, single: false });
+                            continue;
+                        }
+                        let value = self.expr(value);
+                        let value = match how {
+                            Shown::Char => {
+                                if characters == self.texts.len() {
+                                    let slot = self.slot(i64::from(how.text_room()));
+                                    self.texts.push(slot);
+                                }
+                                let (src, dst, slot) = (self.reg(value, false), self.v(true), self.texts[characters]);
+                                characters += 1;
+                                self.emit(Ins::Utf8 { dst, src, slot });
+                                Op::R(dst)
+                            }
+                            _ if ty.is_ptr() => self.wide(value),
+                            _ => value,
+                        };
+                        let size = if ty.is_ptr() || matches!(value, Op::R(v) if self.f.wide[v]) { 8 } else { 4 };
+                        self.store(addr, value, size);
+                    }
+                    let format = self.expr(&Expr::Literal(Literal::String(runtime_format)));
+                    let at = self.v(true);
+                    self.emit(Ins::Lea { dst: at, addr: Addr::slot(block) });
+                    self.cg.runtime.insert(runtime::PRINTF.to_string());
+                    let symbol = self.cg.d.function_symbol(runtime::PRINTF);
+                    self.call_ins(symbol, vec![(format, true), (Op::R(at), true)], None, false);
+                    return;
+                }
                 // (printf reads only 32 bits of an int its format says is one)
                 let ints = printf_ints(&format).unwrap_or_default();
                 let mut passed = Vec::new();

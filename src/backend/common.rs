@@ -705,7 +705,7 @@ fn walk_nodes(nodes: &[IRNode], expr: &mut dyn FnMut(&Expr), node: &mut dyn FnMu
     }
 }
 
-fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     for c in crate::frontend::optimize::children(e) {
         walk_expr(c, f);
@@ -1026,6 +1026,24 @@ impl Shown {
 /// the template's placeholders (see `frontend::format`) filled in, or, without placeholders, its
 /// text followed by the values. The line is ended unless it already ends with `\n`.
 pub fn print_plan(template: Option<&str>, types: &[Ty], newline: bool) -> (Vec<Shown>, String) {
+    plan(template, types, newline, false).expect("a format")
+}
+
+/// The format of `print_plan` for the runtime's printf (`runtime::PRINTF`): each float's text is
+/// `%<spec>r`, what the runtime's `__sf_float_spec` is told; `None` where a float's spec doesn't
+/// fit in one int.
+pub fn runtime_print_format(template: Option<&str>, types: &[Ty], newline: bool) -> Option<String> {
+    plan(template, types, newline, true).map(|(_, format)| format)
+}
+
+fn plan(template: Option<&str>, types: &[Ty], newline: bool, runtime_floats: bool) -> Option<(Vec<Shown>, String)> {
+    // (a float's conversion for the runtime's printf)
+    let float = |how: Shown, ty: &Ty, conversion: String| match how {
+        Shown::FloatText { conversion: c, precision, flags, width } if runtime_floats => {
+            runtime::float_spec(*ty == Ty::F32, i32::from(c), precision, flags, width).map(|spec| format!("%{spec}r"))
+        }
+        _ => Some(conversion),
+    };
     let pieces = template.map(format::parse).unwrap_or_default();
     let holes = pieces.iter().any(|p| matches!(p, Piece::Hole(_)));
     let mut shown = Vec::new();
@@ -1036,9 +1054,10 @@ pub fn print_plan(template: Option<&str>, types: &[Ty], newline: bool) -> (Vec<S
             match piece {
                 Piece::Text(text) => printf.push_str(&text.replace('%', "%%")),
                 Piece::Hole(hole) => {
-                    let (how, conversion) = hole_conversion(hole, types.next().unwrap_or(&Ty::Int));
+                    let ty = types.next().unwrap_or(&Ty::Int);
+                    let (how, conversion) = hole_conversion(hole, ty);
                     shown.push(how);
-                    printf.push_str(&conversion);
+                    printf.push_str(&float(how, ty, conversion)?);
                 }
             }
         }
@@ -1054,13 +1073,13 @@ pub fn print_plan(template: Option<&str>, types: &[Ty], newline: bool) -> (Vec<S
     for ty in types {
         let how = Shown::of(ty);
         shown.push(how);
-        printf.push_str(&how.conversion(""));
+        printf.push_str(&float(how, ty, how.conversion(""))?);
     }
     // (the format is still source text: `\n` is a backslash and an n)
     if newline && !printf.ends_with(r"\n") {
         printf.push_str(r"\n");
     }
-    (shown, printf)
+    Some((shown, printf))
 }
 
 /// How a value of type `ty` fills `hole`, and the printf conversion for it.
