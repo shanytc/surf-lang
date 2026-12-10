@@ -33,6 +33,7 @@ pub fn optimize(asm: &str) -> String {
         lines = jumps(lines);
         lines = set_branches(lines);
         lines = jumps_over(lines);
+        lines = repeated_compares(lines);
         if lines == before {
             break;
         }
@@ -201,6 +202,65 @@ fn low_half(register: &str) -> Option<String> {
         Some(rest) => format!("e{rest}"),
         None => register.to_string(),
     })
+}
+
+/// The register a name is part of (`eax`, `ax` and `al` are part of `rax`: `a`; `r8d` of `r8`).
+fn family(name: &str) -> Option<String> {
+    const OLD: &[(&str, &[&str])] = &[
+        ("a", &["rax", "eax", "ax", "al", "ah"]),
+        ("b", &["rbx", "ebx", "bx", "bl", "bh"]),
+        ("c", &["rcx", "ecx", "cx", "cl", "ch"]),
+        ("d", &["rdx", "edx", "dx", "dl", "dh"]),
+        ("si", &["rsi", "esi", "si", "sil"]),
+        ("di", &["rdi", "edi", "di", "dil"]),
+        ("bp", &["rbp", "ebp", "bp", "bpl"]),
+        ("sp", &["rsp", "esp", "sp", "spl"]),
+    ];
+    if let Some((f, _)) = OLD.iter().find(|(_, names)| names.contains(&name)) {
+        return Some((*f).to_string());
+    }
+    let rest = name.strip_prefix('r')?;
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    (digits > 0 && matches!(&rest[digits..], "" | "d" | "w" | "b")).then(|| format!("r{}", &rest[..digits]))
+}
+
+/// The registers named in `operand` (`dword [rbx+rax*4]`: `b` and `a`).
+fn families(operand: &str) -> Vec<String> {
+    operand.split(|c: char| !c.is_alphanumeric()).filter_map(family).collect()
+}
+
+/// A comparison made again, nothing between changing the flags or what it compares (`cmp a, b` /
+/// `setl r8b` / `cmp a, b` / `cmovl ...`): it goes. Moves, `lea`, `set` and `cmov` leave the flags.
+fn repeated_compares(lines: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    // the last comparison, the registers it reads, and whether it reads memory
+    let mut last: Option<(String, Vec<String>, bool)> = None;
+    for line in lines {
+        let Some(ins) = instr(&line) else {
+            last = None;
+            out.push(line);
+            continue;
+        };
+        let (mnemonic, ops) = parts(ins);
+        if matches!(mnemonic, "cmp" | "test") {
+            if last.as_ref().is_some_and(|(seen, ..)| seen == ins) {
+                continue;
+            }
+            last = Some((ins.to_string(), ops.iter().flat_map(|o| families(o)).collect(), ops.iter().any(|o| o.contains('['))));
+            out.push(line);
+            continue;
+        }
+        if let Some((_, read, memory)) = &last {
+            let keeps = matches!(mnemonic, "mov" | "lea" | "movzx" | "movsx" | "movsxd") || mnemonic.starts_with("set") || mnemonic.starts_with("cmov");
+            let to = ops.first().copied().unwrap_or_default();
+            let changes = if to.contains('[') { *memory } else { families(to).iter().any(|f| read.contains(f)) };
+            if !keeps || changes {
+                last = None;
+            }
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// Whether the flags are no longer needed at line `from` of `lines`: an instruction that sets them

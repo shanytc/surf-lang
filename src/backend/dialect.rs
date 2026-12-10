@@ -145,7 +145,9 @@ impl Dialect {
                 }
             }
             Syntax::Nasm => {
-                s.push_str(if self.x64() { "bits 64\ndefault rel\n\n" } else { "bits 32\n\n" });
+                // (code aligned with `nop`s of several bytes, as MASM does: those before a loop
+                // are run on the way in)
+                s.push_str(if self.x64() { "bits 64\ndefault rel\n%use smartalign\nalignmode p6\n\n" } else { "bits 32\n\n" });
                 for e in externs {
                     s.push_str(&format!("extern {}\n", self.extern_symbol(e)));
                 }
@@ -250,7 +252,7 @@ impl Dialect {
             Syntax::Masm => "\n.code\n",
             Syntax::Nasm => "\nsection .text\n",
             Syntax::Fasm if self.target.os == Os::Windows => "\nsection '.text' code readable executable\n",
-            Syntax::Fasm => "\nsection '.text' executable\n",
+            Syntax::Fasm => "\nsection '.text' executable align 16\n",
         }
     }
 
