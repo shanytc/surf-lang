@@ -382,6 +382,11 @@ pub fn generate<'a>(
         cg.runtime.insert(runtime::CPU_MISSING.to_string());
     }
     let mut done = BTreeSet::new();
+    // (the runtime's functions go in an object of their own, linked with the program's as C's
+    // library is with a C program: see `toolchain::RUNTIME_PART`; not in an executable FASM writes)
+    let split = dialect.format == crate::Format::Object;
+    let mut runtime_code = String::new();
+    let (mut own, mut runtime_symbols): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     loop {
         let before = emitted.len();
         for n in nodes {
@@ -392,13 +397,21 @@ pub fn generate<'a>(
             {
                 cg.function(name, params, return_type, body);
                 emitted.push(n);
+                if name != "main" {
+                    own.push(dialect.function_symbol(name));
+                }
             }
         }
         while let Some(wanted) = cg.runtime.iter().find(|f| !done.contains(*f)).cloned() {
             done.insert(wanted.clone());
             let node = common::function_named(nodes, &wanted);
             if let IRNode::Function { name, params, return_type, body } = node {
+                let start = cg.out.len();
                 cg.function(name, params, return_type, body);
+                if split {
+                    runtime_code.push_str(&cg.out.split_off(start));
+                    runtime_symbols.push(dialect.function_symbol(name));
+                }
             }
             emitted.push(node);
         }
@@ -407,12 +420,23 @@ pub fn generate<'a>(
             break;
         }
     }
-    let console = common::main_sets_utf8(dialect.target) && functions.contains_key("main");
+    let console = common::main_sets_utf8(dialect) && functions.contains_key("main");
     if console {
+        let start = cg.out.len();
         cg.restore_console();
+        if split {
+            runtime_code.push_str(&cg.out.split_off(start));
+            runtime_symbols.push(dialect.function_symbol(common::RESTORE_CONSOLE));
+        }
     }
     if check_cpu {
-        cg.out.push_str(&common::cpu_check(dialect, cpu.level()));
+        let check = common::cpu_check(dialect, cpu.level());
+        if split {
+            runtime_code.push_str(&check);
+            runtime_symbols.push(dialect.function_symbol(common::CPU_CHECK));
+        } else {
+            cg.out.push_str(&check);
+        }
     }
 
     // (the C functions called by code put in place of a call are called too)
@@ -428,11 +452,30 @@ pub fn generate<'a>(
         let symbol = dialect.function_symbol(lir::LANE_NUMBERS);
         cg.globals.push(common::Global { name: lir::LANE_NUMBERS.to_string(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(data) });
     }
+    // (each object names what the other defines: the runtime's functions, the program's functions
+    // and data)
+    let data: Vec<String> = cg.globals.iter().map(|g| g.symbol.clone()).chain(globals.iter().cloned()).chain((0..cg.literals.len()).map(|i| format!("lit{i}"))).collect();
+    let split = split && !runtime_code.is_empty();
     let mut asm = dialect.file_header(&externs, &libraries);
+    if split {
+        asm.push_str(&dialect.imports(&runtime_symbols, &[]));
+        asm.push_str(&dialect.exports(&own));
+        asm.push_str(&dialect.exports(&data));
+    }
     asm.push_str(&common::data_section(dialect, &cg.literals, &globals, &cg.globals));
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
+    if split {
+        asm.push_str(&format!("\n{}\n", crate::toolchain::RUNTIME_PART));
+        asm.push_str(&dialect.runtime_header(&externs));
+        let program: Vec<String> = own.iter().cloned().chain(std::iter::once(dialect.function_symbol("main"))).collect();
+        asm.push_str(&dialect.imports(&program, &data));
+        asm.push_str(&dialect.exports(&runtime_symbols));
+        asm.push_str(dialect.code_section());
+        asm.push_str(&runtime_code);
+        asm.push_str(&dialect.file_footer(&externs));
+    }
     (asm, libraries)
 }
 
@@ -868,7 +911,7 @@ impl CodeGen<'_> {
         if name == "main" && self.cpu > Cpu::Sse2 {
             self.emit(&format!("call {}", self.d.function_symbol(common::CPU_CHECK)));
         }
-        if name == "main" && common::main_sets_utf8(self.d.target) {
+        if name == "main" && common::main_sets_utf8(self.d) {
             // the console reads what's printed as UTF-8 until the program ends (see
             // common::UTF8_CODE_PAGE); 32 bytes of shadow space, keeping rsp 16-byte aligned
             let saved = self.dword(&format!("[{}]", self.d.function_symbol(common::CODE_PAGE_GLOBAL)));

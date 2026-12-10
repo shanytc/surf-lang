@@ -255,7 +255,8 @@ impl IRTranslator {
             backend.supports(target, format),
             "the {} backend can't produce {format:?} for {target}", backend.name()
         );
-        let dialect = Dialect::new(backend.syntax(), target, format);
+        let mut dialect = Dialect::new(backend.syntax(), target, format);
+        dialect.unicode = crate::backend::common::prints_unicode(nodes);
         let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
         if !target.is_64_bit() {
             let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);

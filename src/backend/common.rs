@@ -580,9 +580,135 @@ pub fn cpu_check(d: Dialect, need: u32) -> String {
     format!("{}{}{}", d.function_start(&symbol), lines.concat(), d.function_end(&symbol))
 }
 
-/// Whether `main` sets the console to UTF-8 (see [`UTF8_CODE_PAGE`]).
-pub fn main_sets_utf8(target: Target) -> bool {
-    target.os == Os::Windows
+/// Whether `main` sets the console to UTF-8 (see [`UTF8_CODE_PAGE`]): on Windows, for a program
+/// that may print text that isn't ASCII. (What's printed is the same bytes either way; only how a
+/// console shows them depends on it.)
+pub fn main_sets_utf8(d: Dialect) -> bool {
+    d.target.os == Os::Windows && d.unicode
+}
+
+/// The C functions that read text (from the keyboard, a file, a pipe): what they read may be
+/// printed, and may not be ASCII.
+const READ_TEXT: &[&str] = &[
+    "getchar", "getc", "fgetc", "fgets", "gets", "gets_s", "scanf", "fscanf", "vscanf", "vfscanf", "fread", "read", "_read", "ReadFile",
+    "ReadConsoleA", "ReadConsoleW", "_getch", "_getche", "_getwch", "_getwche", "getwchar", "fgetwc", "getline", "getdelim",
+];
+
+/// Whether the program may print text that isn't ASCII: the functions `main` reaches (calls, or
+/// names) have a string or character that isn't ASCII, use `char` values (any Unicode character),
+/// or call a C function that reads text.
+pub fn prints_unicode(nodes: &[IRNode]) -> bool {
+    let mut functions: HashMap<&str, &IRNode> = HashMap::new();
+    for n in nodes {
+        if let IRNode::Function { name, .. } = n {
+            functions.insert(name.as_str(), n);
+        }
+    }
+    fn ty_is_char(t: &Type) -> bool {
+        match t {
+            Type::Char => true,
+            Type::Array(inner, _) | Type::Pointer(inner) => ty_is_char(inner),
+            _ => false,
+        }
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut todo: Vec<&str> = vec!["main"];
+    // (global variables' first values too)
+    let mut found = nodes.iter().any(|n| match n {
+        IRNode::VarDecl(locals) => locals.iter().any(|l| ty_is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127)),
+        _ => false,
+    });
+    while let Some(name) = todo.pop() {
+        if found {
+            break;
+        }
+        if !seen.insert(name) {
+            continue;
+        }
+        let Some(IRNode::Function { params, return_type, body, .. }) = functions.get(name) else {
+            found |= READ_TEXT.contains(&name);
+            continue;
+        };
+        if ty_is_char(return_type) || params.iter().any(|(_, t)| ty_is_char(t)) {
+            found = true;
+            break;
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut check = |e: &Expr| {
+            walk_expr(e, &mut |e| match e {
+                Expr::Literal(Literal::String(s)) if !s.is_ascii() => found = true,
+                Expr::Literal(Literal::Char(c)) if *c > 127 => found = true,
+                Expr::Cast { ty, .. } if ty_is_char(ty) => found = true,
+                Expr::Call { name, .. } => names.push(name.clone()),
+                Expr::Variable(v) => names.push(v.clone()),
+                _ => {}
+            });
+        };
+        walk_nodes(body, &mut check, &mut |n| match n {
+            IRNode::Call { name, .. } => Some(name.clone()),
+            IRNode::VarDecl(locals) => locals.iter().any(|l| ty_is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127)).then(|| "\u{0}char".to_string()),
+            _ => None,
+        });
+        if names.iter().any(|n| n == "\u{0}char") {
+            found = true;
+        }
+        for n in names {
+            if let Some((key, _)) = functions.get_key_value(n.as_str()) {
+                todo.push(*key);
+            } else if READ_TEXT.contains(&n.as_str()) {
+                found = true;
+            }
+        }
+    }
+    found
+}
+
+/// Calls `expr` with each expression of `nodes` (each part of each, at any depth), and `node`
+/// with each statement, which may name a function it calls (or `"\u{0}char"`: see
+/// `prints_unicode`).
+fn walk_nodes(nodes: &[IRNode], expr: &mut dyn FnMut(&Expr), node: &mut dyn FnMut(&IRNode) -> Option<String>) {
+    for n in nodes {
+        if let Some(called) = node(n) {
+            expr(&Expr::Variable(called));
+        }
+        match n {
+            IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value),
+            IRNode::Store { dst, value } => {
+                expr(dst);
+                expr(value);
+            }
+            IRNode::Print { args, .. } => {
+                for a in args {
+                    match a {
+                        PrintArg::Expr(e) => expr(e),
+                        PrintArg::Literal(l) => expr(&Expr::Literal(l.clone())),
+                        PrintArg::Variable(v) => expr(&Expr::Variable(v.clone())),
+                    }
+                }
+            }
+            IRNode::Call { args, .. } => args.iter().for_each(|a| expr(a)),
+            IRNode::Loop { cond, body, step } => {
+                if let Some(c) = cond {
+                    expr(c);
+                }
+                walk_nodes(body, expr, node);
+                walk_nodes(step, expr, node);
+            }
+            IRNode::If { cond, then_branch, else_branch } => {
+                expr(cond);
+                walk_nodes(then_branch, expr, node);
+                walk_nodes(else_branch.as_deref().unwrap_or_default(), expr, node);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    for c in crate::frontend::optimize::children(e) {
+        walk_expr(c, f);
+    }
 }
 
 /// The Windows functions `main` calls for [`UTF8_CODE_PAGE`]. They're imported by their plain
@@ -599,7 +725,7 @@ pub fn externs_and_libraries(nodes: &[&IRNode], functions: &Functions, dialect: 
         externs.insert("exit".to_string());
         libraries.push(library_for("exit").to_string());
     }
-    if main_sets_utf8(target) && functions.contains_key("main") {
+    if main_sets_utf8(dialect) && functions.contains_key("main") {
         for f in ["fflush", "atexit", GET_CODE_PAGE, SET_CODE_PAGE] {
             if !libraries.iter().any(|l| l == library_for(f)) {
                 libraries.push(library_for(f).to_string());

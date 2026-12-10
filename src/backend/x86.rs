@@ -277,7 +277,7 @@ pub fn generate(
         }
         emitted.push(node);
     }
-    let console = common::main_sets_utf8(dialect.target) && functions.contains_key("main");
+    let console = common::main_sets_utf8(dialect) && functions.contains_key("main");
     if console {
         cg.restore_console();
     }
@@ -479,7 +479,7 @@ impl CodeGen<'_> {
             self.emit(&format!("fldcw {}", d.word("[esp]")));
             self.emit("add esp, 4");
         }
-        if name == "main" && common::main_sets_utf8(d.target) {
+        if name == "main" && common::main_sets_utf8(d) {
             // the console reads what's printed as UTF-8 until the program ends (see
             // common::UTF8_CODE_PAGE)
             let saved = d.dword(&format!("[{}]", d.function_symbol(common::CODE_PAGE_GLOBAL)));

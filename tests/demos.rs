@@ -86,9 +86,8 @@ fn demos_assemble_for_the_targets_this_machine_cannot_run() {
         let (asm, _) = common::compile_surf_file(&source(name, "sf"), defines, *backend, *target, format, *opt).map_err(|e| format!("{what}: {e}"))?;
         let out = common::scratch_dir(&format!("demos/cross/{name}-{target}-{}-{}{}", backend.name(), defines.len(), &opt.name()[1..]));
         let asm_path = out.join("prog.asm");
-        fs::write(&asm_path, asm).unwrap();
         let product = out.join(if format == Format::Executable { "prog.exe" } else { "prog.obj" });
-        toolchain::assemble(*backend, *target, tool, &asm_path, &product).map_err(|e| format!("{what}: {e}"))
+        toolchain::assemble_text(*backend, *target, tool, &asm, &asm_path, &product).map(|_| ()).map_err(|e| format!("{what}: {e}"))
     })
     .into_iter()
     .filter_map(Result::err)

@@ -232,16 +232,17 @@ pub fn build_asm_with(name: &str, asm: &str, libs: &[String], target: Target, ba
 
     let dir = scratch_dir(&format!("{name}/{target}-{}-{}", backend.name(), linker.name()));
     let asm_path = dir.join("prog.asm");
-    std::fs::write(&asm_path, asm).map_err(|e| format!("cannot write prog.asm: {e}"))?;
     let exe = dir.join(format!("prog{}", target.exe_suffix()));
 
     if linker == Linker::Direct {
-        toolchain::assemble(backend, target, &assembler, &asm_path, &exe)?;
+        toolchain::assemble_text(backend, target, &assembler, asm, &asm_path, &exe)?;
     } else {
+        // (the program's object and its runtime's, linked together)
         let obj = dir.join(format!("prog.{}", target.obj_extension()));
-        toolchain::assemble(backend, target, &assembler, &asm_path, &obj)?;
+        let objs = toolchain::assemble_text(backend, target, &assembler, asm, &asm_path, &obj)?;
+        let objs: Vec<&Path> = objs.iter().map(PathBuf::as_path).collect();
         let tools = toolchain::find_linker(linker, target).unwrap_or_else(|e| panic!("{e}"));
-        toolchain::link(linker, target, &tools, &obj, libs, &exe)?;
+        toolchain::link_all(linker, target, &tools, &objs, libs, &exe)?;
     }
     Ok(exe)
 }

@@ -4783,6 +4783,10 @@ fn constant_globals(nodes: &[IRNode], types: &Types) -> HashMap<String, Vec<u8>>
                 let values: Option<Vec<i64>> = elems.iter().map(number).collect();
                 values.filter(|v| v.len() <= len).map(|v| v.iter().flat_map(|n| n.to_le_bytes()[..size].to_vec()).collect())
             }),
+            // (`[0; 48]`: the number in each element)
+            (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: true, len: count, .. }) if *count == len && elems.len() == 1 => width(&element).and_then(|size| {
+                number(&elems[0]).map(|n| std::iter::repeat_n(n.to_le_bytes()[..size].to_vec(), len).flatten().collect())
+            }),
             _ => None,
         };
         if let Some(bytes) = bytes {

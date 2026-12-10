@@ -242,6 +242,10 @@ enum Cc {
     B,
     /// not below, as unsigned numbers
     Ae,
+    /// above, as unsigned numbers (and floats compared: see `Cmp::Float`)
+    A,
+    /// not above, as unsigned numbers
+    Be,
 }
 
 impl Cc {
@@ -263,6 +267,10 @@ impl Cc {
             Cc::Le => Cc::Ge,
             Cc::G => Cc::L,
             Cc::Ge => Cc::Le,
+            Cc::B => Cc::A,
+            Cc::A => Cc::B,
+            Cc::Ae => Cc::Be,
+            Cc::Be => Cc::Ae,
             other => other,
         }
     }
@@ -278,6 +286,8 @@ impl Cc {
             Cc::G => Cc::Le,
             Cc::B => Cc::Ae,
             Cc::Ae => Cc::B,
+            Cc::A => Cc::Be,
+            Cc::Be => Cc::A,
         }
     }
 
@@ -292,6 +302,8 @@ impl Cc {
             Cc::Ge => "ge",
             Cc::B => "b",
             Cc::Ae => "ae",
+            Cc::A => "a",
+            Cc::Be => "be",
         }
     }
 
@@ -306,6 +318,8 @@ impl Cc {
             Cc::Ge => a >= b,
             Cc::B => (a as u32) < (b as u32),
             Cc::Ae => (a as u32) >= (b as u32),
+            Cc::A => (a as u32) > (b as u32),
+            Cc::Be => (a as u32) <= (b as u32),
         }
     }
 }
@@ -323,6 +337,9 @@ enum Cmp {
     Bit(V, Op),
     /// some bits of a register: `test` (`Cc::E` where they're all 0)
     Test(V, i64),
+    /// two floats: `ucomisd`, which sets the flags as an unsigned comparison does (`Cc::A` where
+    /// the first is greater, `Cc::Ae` where it's greater or equal: neither where one is a NaN)
+    Float(V, V),
 }
 
 impl Cmp {
@@ -351,6 +368,10 @@ impl Cmp {
                 }
             }
             Cmp::Test(a, _) => out.push(*a),
+            Cmp::Float(a, b) => {
+                out.push(*a);
+                out.push(*b);
+            }
         }
     }
 
@@ -379,6 +400,10 @@ impl Cmp {
                 }
             }
             Cmp::Test(a, _) => out.push(a),
+            Cmp::Float(a, b) => {
+                out.push(a);
+                out.push(b);
+            }
         }
     }
 }
@@ -1414,6 +1439,23 @@ fn top_exprs(nodes: &[IRNode], f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// Whether `e` is a string written in the code: the address of its text after its header in the
+/// program's data, `(u8*)&__sf_textN + 24` (see `frontend::lower`'s `string_literal`).
+fn text_literal(e: &Expr) -> bool {
+    match e {
+        Expr::At { expr, .. } => text_literal(expr),
+        Expr::Binary { left, op: Token::Plus, right } => {
+            let start = match &**left {
+                Expr::Cast { expr, .. } => &**expr,
+                other => other,
+            };
+            matches!(start, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v.starts_with("__sf_text")))
+                && matches!(**right, Expr::Literal(Literal::Int(24)))
+        }
+        _ => false,
+    }
+}
+
 /// The variables of `body` whose address is only ever used to reach their elements (`&a + i`,
 /// read or written right there): nothing else knows where they are, so no pointer points into
 /// them. (`&a` passed to a function, kept in a variable or worked out any other way isn't.)
@@ -1780,6 +1822,8 @@ struct Lower<'c, 'a> {
     unshared: HashSet<String>,
     /// counters of the loops around, each as 64 bits too (see `IRNode::Loop` in `stmt`)
     shadows: HashMap<String, V>,
+    /// parameters of the code put in place of calls that hold a string written in the code
+    text_params: HashSet<String>,
     /// the block the function ends in, and the register its result is in there
     exit: B,
     result: V,
@@ -1835,6 +1879,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             written_out: 0,
             unshared: HashSet::new(),
             shadows: HashMap::new(),
+            text_params: HashSet::new(),
             exit: 0,
             result: 0,
             returns: return_type.clone(),
@@ -1973,7 +2018,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // the CPU has what the program was built for (see common::CPU_CHECK)
             lower.call_ins(lower.cg.d.function_symbol(common::CPU_CHECK), Vec::new(), None, false);
         }
-        if lower.main && common::main_sets_utf8(lower.cg.d.target) {
+        if lower.main && common::main_sets_utf8(lower.cg.d) {
             // the console reads what's printed as UTF-8 until the program ends (see
             // common::UTF8_CODE_PAGE): its code page is kept, and put back by a function that
             // runs however the program ends
@@ -2072,6 +2117,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (and one given a counter that's kept as 64 bits too is that counter: see `index`)
         let mut kept_ranges = Vec::new();
         let mut kept_shadows = Vec::new();
+        let mut kept_texts = Vec::new();
         for (i, (param, _)) in params.iter().enumerate() {
             let var = format!("{name}_{param}{VAR_NAME_EXTENSION}");
             if let (Some(arg), Some((Place::Reg(_), Ty::Int))) = (args.get(i), self.vars.get(&var))
@@ -2083,8 +2129,16 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if let Expr::Variable(counter) = arg
                     && let Some(wide) = self.shadows.get(counter).copied()
                 {
-                    kept_shadows.push((var.clone(), self.shadows.insert(var, wide)));
+                    kept_shadows.push((var.clone(), self.shadows.insert(var.clone(), wide)));
                 }
+            }
+            // (and one given a string written in the code holds it)
+            if args.get(i).is_some_and(|arg| text_literal(arg) || matches!(arg, Expr::Variable(v) if self.text_params.contains(v)))
+                && matches!(self.vars.get(&var), Some((Place::Reg(_), _)))
+                && !assigns(body, &var)
+                && self.text_params.insert(var.clone())
+            {
+                kept_texts.push(var.clone());
             }
         }
         self.inlining.push(name.to_string());
@@ -2102,6 +2156,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                 Some(wide) => self.shadows.insert(var, wide),
                 None => self.shadows.remove(&var),
             };
+        }
+        for var in kept_texts {
+            self.text_params.remove(&var);
         }
         (self.exit, self.result, self.returns, self.loops) = caller;
         self.start(after);
@@ -2728,8 +2785,102 @@ impl<'c, 'a> Lower<'c, 'a> {
                 };
                 (least >= i64::from(i32::MIN) && most <= i64::from(i32::MAX)).then_some((least, most))
             }
+            // (what a byte or a 16-bit int read from memory can be)
+            Expr::Unary { op: Token::Star, expr } => match stored(self.cg.types, expr).resolved() {
+                Ty::U8 | Ty::Bool => Some((0, 255)),
+                Ty::I8 => Some((-128, 127)),
+                Ty::U16 => Some((0, 65535)),
+                Ty::I16 => Some((-32768, 32767)),
+                _ => None,
+            },
+            // (a remainder is nearer 0 than what it's of, and the sign of that: `% m` of what isn't
+            // negative is 0 to m - 1)
+            Expr::Binary { left, op: Token::Percent, right } if !self.is_ptr(left) => {
+                let m = CodeGen::constant(right).filter(|m| *m > 0 && fits(*m))?;
+                Some(match self.interval(left) {
+                    Some((least, most)) if least >= 0 => (0, most.min(m - 1)),
+                    Some((least, most)) if most <= 0 => (least.max(1 - m), 0),
+                    _ => (1 - m, m - 1),
+                })
+            }
+            // (`x & mask` is 0 to the mask, if it isn't negative)
+            Expr::Binary { left, op: Token::Ampersand, right } if !self.is_ptr(left) => {
+                let mask = CodeGen::constant(right).or_else(|| CodeGen::constant(left)).filter(|m| *m >= 0 && fits(*m))?;
+                Some((0, mask))
+            }
             _ => None,
         }
+    }
+
+    /// Variables a loop only ever sets to `e % m` (`m` a number above 0), each starting in 0 to
+    /// m - 1, where `e` can't be negative while the variable is there: they stay there all through
+    /// the loop's body (Words' hash `h = (h * 31 + c) % 1000003`, `c` a byte). Their remainders
+    /// then need no rounding toward 0 (see `division`).
+    fn kept_in_range(&mut self, starts: &HashMap<String, (i64, i64)>, body: &[IRNode], step: &[IRNode]) -> Vec<(String, (i64, i64))> {
+        fn values<'n>(nodes: &'n [IRNode], name: &str, out: &mut Vec<&'n Expr>, declared: &mut bool) {
+            for node in nodes {
+                match node {
+                    IRNode::Assign { name: n, value } if n == name => out.push(value),
+                    IRNode::VarDecl(locals) if locals.iter().any(|l| l.name == name) => *declared = true,
+                    IRNode::Loop { body, step, .. } => {
+                        values(body, name, out, declared);
+                        values(step, name, out, declared);
+                    }
+                    IRNode::If { then_branch, else_branch, .. } => {
+                        values(then_branch, name, out, declared);
+                        values(else_branch.as_deref().unwrap_or_default(), name, out, declared);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut names = HashSet::new();
+        assigned_names(body, &mut names);
+        assigned_names(step, &mut names);
+        let mut names: Vec<String> = names.into_iter().collect();
+        names.sort();
+        let mut kept = Vec::new();
+        for name in names {
+            if !matches!(self.vars.get(&name), Some((Place::Reg(_), Ty::Int))) || self.counted.iter().any(|(c, _)| *c == name) {
+                continue;
+            }
+            let (mut found, mut declared) = (Vec::new(), false);
+            values(body, &name, &mut found, &mut declared);
+            values(step, &name, &mut found, &mut declared);
+            let Some(m) = found.first().and_then(|v| match v {
+                Expr::Binary { op: Token::Percent, right, .. } => CodeGen::constant(right),
+                _ => None,
+            }) else {
+                continue;
+            };
+            if declared || m <= 0 || !fits(m) {
+                continue;
+            }
+            let range = (0, m - 1);
+            let start = starts.get(&name).copied().or_else(|| self.ranges.get(&name).copied());
+            if !start.is_some_and(|(least, most)| least >= 0 && most < m) {
+                continue;
+            }
+            // (each value worked out with the variable there, and the loop's counters in their ranges)
+            let mut before = vec![(name.clone(), self.ranges.insert(name.clone(), range))];
+            for (counter, r) in self.counted.clone() {
+                before.push((counter.clone(), self.ranges.insert(counter, r)));
+            }
+            let holds = found.iter().all(|v| match v {
+                Expr::Binary { left, op: Token::Percent, right } => CodeGen::constant(right) == Some(m) && self.interval(left).is_some_and(|(least, _)| least >= 0),
+                _ => false,
+            });
+            for (n, b) in before.into_iter().rev() {
+                match b {
+                    Some(r) => self.ranges.insert(n, r),
+                    None => self.ranges.remove(&n),
+                };
+            }
+            if holds {
+                kept.push((name, range));
+            }
+        }
+        kept
     }
 
     /// The counters of a loop that counts, each with the range it stays in while the loop's body
@@ -2853,8 +3004,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         let (_, (least, most)) = self.counted_loop(starts, cond, body, step)?.into_iter().find(|(name, _)| name == counter)?;
         let rounds = (most - least) / by.abs() + 1;
         let first = starts[counter];
-        // (a loop's own code is left alone: the counter would be changed under it)
-        if rounds > ROUNDS || rounds as usize * size(body, &|_, _| false) > UNROLLED || assigns(body, counter) {
+        // (a loop's own code is left alone: the counter would be changed under it; a loop that
+        // runs once is its body, however long)
+        if rounds > ROUNDS || (rounds > 1 && rounds as usize * size(body, &|_, _| false) > UNROLLED) || assigns(body, counter) {
             return None;
         }
         // (the statements of the body: in a `while`, the last is the step, see `stmts`)
@@ -3393,6 +3545,14 @@ impl<'c, 'a> Lower<'c, 'a> {
             let index = self.expr(index);
             return self.range(index, n, at, checked);
         }
+        // (a string written in the code is held by no one, its count below 0: holding it once more
+        // or letting it go changes nothing, and `__sf_str_retain` gives it back as it is)
+        if matches!(name, "__sf_str_retain" | "__sf_str_release")
+            && let [text] = args
+            && (text_literal(text) || matches!(text, Expr::Variable(v) if self.text_params.contains(v)))
+        {
+            return if name == "__sf_str_retain" { self.expr(text) } else { Op::I(0) };
+        }
         // (`abs`, `min`, `max` of floats: the runtime's version for floats)
         let user = self.cg.functions.contains_key(name) && !runtime::is_runtime(name);
         let float_builtin = runtime::typed_builtin(name) && !user && self.cg.types.of(&Expr::Call { name: name.to_string(), args: args.to_vec() }).resolved().is_float();
@@ -3545,8 +3705,23 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn branch(&mut self, cond: &Expr, yes: B, no: B) {
         match cond {
             Expr::Binary { left, op, right } if is_comparison(op) && (self.is_float(left) || self.is_float(right)) => {
-                let holds = self.fcompare(Cc::of(op), left, right);
-                self.compare_branch(Cc::Ne, false, holds, Op::I(0), yes, no);
+                // (`<`, `<=`, `>`, `>=`: a jump on what `ucomisd` says, no 0 or 1 made first; `==`
+                // and `!=` need a NaN told apart too)
+                let (a, b) = (self.fexpr(left), self.fexpr(right));
+                let cc = match op {
+                    Token::Greater => Some((Cc::A, a, b)),
+                    Token::GreaterEqual => Some((Cc::Ae, a, b)),
+                    Token::Less => Some((Cc::A, b, a)),
+                    Token::LessEqual => Some((Cc::Ae, b, a)),
+                    _ => None,
+                };
+                if let Some((cc, x, y)) = cc {
+                    self.end(Term::Br { cc, wide: false, cmp: Cmp::Float(x, y), yes, no });
+                } else {
+                    let dst = self.v(false);
+                    self.emit(Ins::FSet { cc: Cc::of(op), dst, a, b });
+                    self.compare_branch(Cc::Ne, false, Op::R(dst), Op::I(0), yes, no);
+                }
             }
             Expr::Binary { left, op, right } if is_comparison(op) => {
                 let wide = self.is_ptr(left) || self.is_ptr(right);
@@ -4349,6 +4524,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let starts = self.starts(nodes, i);
                 let start_ranges = self.start_ranges(nodes, i, &starts);
                 self.counted = self.counters(&starts, &start_ranges, cond, body, step);
+                if !self.f.small {
+                    let kept = self.kept_in_range(&start_ranges, body, step);
+                    self.counted.extend(kept);
+                }
                 // (in the test `a && b`, `b` is worked out where `a` holds)
                 (self.test_ranges, self.test_first) = match cond {
                     Some(Expr::Binary { op: Token::AndAnd, .. }) => {
@@ -4362,7 +4541,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 };
                 self.once = cond.is_none() || self.counted_loop(&starts, cond, body, step).is_some();
                 // (neither for the shorter code: both make a loop's code several times as long)
-                self.unroll = if self.f.wide.len() < BUDGET && !self.f.small { self.unrolled(&starts, cond, body, step) } else { None };
+                // (but a loop that runs once is its body, for the shorter code too: `for round in
+                // 0..ROUNDS` with ROUNDS 1, its `round == ROUNDS - 1` a number)
+                let (wide, small) = (self.f.wide.len(), self.f.small);
+                self.unroll = self.unrolled(&starts, cond, body, step).filter(|(.., rounds, _)| (wide < BUDGET && !small) || *rounds == 1);
                 // (done several elements at a time first, if that's worth it: if there are at
                 // least two rounds' worth)
                 if let Some(plan) = self.vector_plan(cond, body, step).filter(|_| !self.f.small) {
@@ -8279,6 +8461,7 @@ impl Emit<'_, '_, '_> {
             // (a byte's bits with the byte's register, shorter)
             Cmp::Test(a, bits) if (0..256).contains(bits) => self.emit(&format!("test {}, {bits}", self.r(*a, 1))),
             Cmp::Test(a, bits) => self.emit(&format!("test {}, {bits}", self.r(*a, 4))),
+            Cmp::Float(a, b) => self.emit(&format!("ucomisd {}, {}", self.r(*a, 8), self.r(*b, 8))),
         }
     }
 
@@ -8503,8 +8686,12 @@ impl Emit<'_, '_, '_> {
                 if *bits == 0 {
                     self.emit(&format!("xorpd {d}, {d}"));
                 } else {
-                    self.emit(&format!("mov r11, {}", *bits as i64));
-                    self.emit(&format!("movq {d}, r11"));
+                    // (its 8 bytes in the program's data, read by one `movsd`: 8 bytes of code
+                    // where `mov r11, n` / `movq` take 15, as C compilers do)
+                    let bytes: Vec<String> = bits.to_le_bytes().iter().map(u8::to_string).collect();
+                    let lit = self.cg.literal(&bytes.join(","));
+                    let mem = self.cg.qword(&format!("[{lit}]"));
+                    self.emit(&format!("movsd {d}, {mem}"));
                 }
             }
             Ins::FMov { dst, src } => {

@@ -40,7 +40,10 @@ as `win64`, `linux` and `macos`.
 - The output is named after the input and written to the **current directory**:
   `surf src\demo.sf` makes `demo.exe` on Windows, `demo` on Linux and macOS.
 - Intermediate files are kept next to the output, with the same name: `demo.asm` (always) and the
-  object file when a linker is used (`demo.obj` on Windows, `demo.o` elsewhere).
+  object file when a linker is used (`demo.obj` on Windows, `demo.o` elsewhere). A 64-bit program
+  that uses Surf's runtime (printing floats, strings, lists, the console set up on Windows...) has
+  it in an object of its own, linked with the program's as C's library is with a C program:
+  `demo.runtime.asm` and `demo.runtime.obj` beside them.
 - `-o` picks the output path; folders are created as needed:
 
 ```console
@@ -155,6 +158,14 @@ is an object-file source (`format MS COFF` / `MS64 COFF`).
 wrote hello.obj (fasm object for windows-x64)
 > surf hello.sf -t linux-x64 --emit obj
 wrote hello.o (nasm object for linux-x64)
+```
+
+A 64-bit program that uses Surf's runtime gets its runtime's object too (`--emit asm`, its assembly),
+to link with the program's:
+
+```console
+> surf floats.sf --emit obj
+wrote floats.obj and floats.runtime.obj (masm objects for windows-x64: the program and its runtime, linked together)
 ```
 
 Link it yourself with any linker for its system, for example:

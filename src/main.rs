@@ -352,9 +352,18 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
     }
-    std::fs::write(&asm_path, &asm).map_err(|e| format!("cannot write {}: {e}", asm_path.display()))?;
+    // (the program's own part, and its runtime's in a file beside it: `prog.runtime.asm`)
+    let (own, runtime) = toolchain::split_runtime(&asm);
+    let runtime_asm = runtime.map(|_| toolchain::runtime_object(&asm_path));
+    std::fs::write(&asm_path, own).map_err(|e| format!("cannot write {}: {e}", asm_path.display()))?;
+    if let (Some(path), Some(text)) = (&runtime_asm, runtime) {
+        std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     if o.emit == Emit::Asm {
-        eprintln!("wrote {} ({} assembly for {target})", asm_path.display(), backend.name());
+        match &runtime_asm {
+            Some(path) => eprintln!("wrote {} and {} ({} assembly for {target}: the program and its runtime)", asm_path.display(), path.display(), backend.name()),
+            None => eprintln!("wrote {} ({} assembly for {target})", asm_path.display(), backend.name()),
+        }
         return Ok(None);
     }
 
@@ -374,8 +383,15 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     toolchain::assemble(backend, target, &assembler, &asm_path, &obj_path)?;
+    let runtime_obj = toolchain::runtime_object(&obj_path);
+    if let Some(path) = &runtime_asm {
+        toolchain::assemble(backend, target, &assembler, path, &runtime_obj)?;
+    }
     if o.emit == Emit::Obj {
-        eprintln!("wrote {} ({} object for {target})", obj_path.display(), backend.name());
+        match &runtime_asm {
+            Some(_) => eprintln!("wrote {} and {} ({} objects for {target}: the program and its runtime, linked together)", obj_path.display(), runtime_obj.display(), backend.name()),
+            None => eprintln!("wrote {} ({} object for {target})", obj_path.display(), backend.name()),
+        }
         return Ok(None);
     }
 
@@ -386,7 +402,8 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if o.verbose {
         eprintln!("linker: {} ({})", linker.name(), tools.linker.display());
     }
-    toolchain::link(linker, target, &tools, &obj_path, &libs, &output)?;
+    let objects: Vec<&Path> = if runtime_asm.is_some() { vec![&obj_path, &runtime_obj] } else { vec![&obj_path] };
+    toolchain::link_all(linker, target, &tools, &objects, &libs, &output)?;
     eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
     Ok(Some(output))
 }

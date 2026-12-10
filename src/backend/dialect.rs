@@ -22,11 +22,14 @@ pub struct Dialect {
     pub syntax: Syntax,
     pub target: Target,
     pub format: Format,
+    /// whether the program may print text that isn't ASCII (see `common::prints_unicode`): only
+    /// then does `main` set a Windows console to UTF-8
+    pub unicode: bool,
 }
 
 impl Dialect {
     pub fn new(syntax: Syntax, target: Target, format: Format) -> Dialect {
-        Dialect { syntax, target, format }
+        Dialect { syntax, target, format, unicode: true }
     }
 
     fn x64(self) -> bool {
@@ -268,6 +271,59 @@ impl Dialect {
             Syntax::Masm => format!("{symbol} endp\n\n"),
             _ => "\n".to_string(),
         }
+    }
+
+    /// The start of the runtime's own object (see `toolchain::RUNTIME_PART`): as `file_header`, but with
+    /// nothing of the program's (`main`).
+    pub fn runtime_header(self, externs: &[String]) -> String {
+        let mut s = String::new();
+        match self.syntax {
+            Syntax::Masm => {
+                for e in externs {
+                    s.push_str(&format!("extrn {}:proc\n", self.extern_symbol(e)));
+                }
+            }
+            Syntax::Nasm => {
+                s.push_str(if self.x64() { "bits 64\ndefault rel\n%use smartalign\nalignmode p6\n\n" } else { "bits 32\n\n" });
+                for e in externs {
+                    s.push_str(&format!("extern {}\n", self.extern_symbol(e)));
+                }
+            }
+            Syntax::Fasm => {
+                let format = match (self.target.os, self.x64()) {
+                    (Os::Windows, false) => "MS COFF",
+                    (Os::Windows, true) => "MS64 COFF",
+                    (_, false) => "ELF",
+                    (_, true) => "ELF64",
+                };
+                s.push_str(&format!("format {format}\n\n"));
+                for e in externs {
+                    s.push_str(&format!("extrn {}\n", self.extern_symbol(e)));
+                }
+            }
+        }
+        s
+    }
+
+    /// Symbols defined in this object that the other one uses.
+    pub fn exports(self, symbols: &[String]) -> String {
+        let word = if self.syntax == Syntax::Nasm { "global" } else { "public" };
+        symbols.iter().map(|s| format!("{word} {s}\n")).collect()
+    }
+
+    /// Symbols the other object defines: its functions (`code`) and its data.
+    pub fn imports(self, code: &[String], data: &[String]) -> String {
+        let mut s = String::new();
+        for (list, kind) in [(code, "proc"), (data, "byte")] {
+            for symbol in list {
+                s.push_str(&match self.syntax {
+                    Syntax::Masm => format!("extrn {symbol}:{kind}\n"),
+                    Syntax::Nasm => format!("extern {symbol}\n"),
+                    Syntax::Fasm => format!("extrn {symbol}\n"),
+                });
+            }
+        }
+        s
     }
 
     /// Everything after the last function. For FASM writing an executable: a stub per imported

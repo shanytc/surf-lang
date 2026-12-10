@@ -291,7 +291,52 @@ pub fn assemble(backend: Backend, target: Target, tool: &Path, asm: &Path, out: 
 
 /// Link the object `obj` (for `target`) into the console executable `exe`.
 pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, libs: &[String], exe: &Path) -> Result<(), String> {
-    let (obj, exe) = (absolute(obj)?, absolute(exe)?);
+    link_all(linker, target, tools, &[obj], libs, exe)
+}
+
+/// The line between a program's own assembly and its runtime's: each part is assembled into an
+/// object of its own and the two are linked, as a C program and C's library are (see
+/// `backend::x64::generate`).
+pub const RUNTIME_PART: &str = "; ---------------- the runtime: an object of its own ----------------";
+
+/// Generated assembly as the program's own part and its runtime's, if it has one (each assembled
+/// into an object of its own: see `dialect::RUNTIME_PART`).
+pub fn split_runtime(asm: &str) -> (&str, Option<&str>) {
+    match asm.find(RUNTIME_PART) {
+        Some(at) => (&asm[..at], Some(&asm[at..])),
+        None => (asm, None),
+    }
+}
+
+/// Where the runtime's object goes, beside the program's: `prog.obj`'s is `prog.runtime.obj`.
+pub fn runtime_object(obj: &Path) -> PathBuf {
+    let ext = obj.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    obj.with_extension(format!("runtime.{ext}"))
+}
+
+/// Write generated assembly to `asm_path` and assemble it into `product`: the program's own part
+/// there, and its runtime's (if it has one) beside them (see `runtime_object`). The objects made,
+/// the program's first.
+pub fn assemble_text(backend: Backend, target: Target, tool: &Path, asm: &str, asm_path: &Path, product: &Path) -> Result<Vec<PathBuf>, String> {
+    let (own, runtime) = split_runtime(asm);
+    std::fs::write(asm_path, own).map_err(|e| format!("cannot write {}: {e}", asm_path.display()))?;
+    assemble(backend, target, tool, asm_path, product)?;
+    let mut made = vec![product.to_path_buf()];
+    if let Some(text) = runtime {
+        let (path, obj) = (runtime_object(asm_path), runtime_object(product));
+        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        assemble(backend, target, tool, &path, &obj)?;
+        made.push(obj);
+    }
+    Ok(made)
+}
+
+/// Link object files (in one folder) into an executable, as `link` does one.
+pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Path], libs: &[String], exe: &Path) -> Result<(), String> {
+    let objs = objs.iter().map(|o| absolute(o)).collect::<Result<Vec<PathBuf>, String>>()?;
+    let exe = absolute(exe)?;
+    let obj = objs[0].clone();
+    let names: Vec<std::ffi::OsString> = objs.iter().map(|o| std::ffi::OsString::from(file_name(o))).collect();
     let mut cmd = Command::new(&tools.linker);
     cmd.current_dir(parent_dir(&obj));
     let mut temp_dir = None;
@@ -299,12 +344,12 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
     match linker {
         Linker::Masm => {
             let lib_dir = tools.lib_dir.clone().unwrap_or_else(|| masm32_dir().join("lib"));
-            cmd.arg("/nologo").arg(file_name(&obj));
+            cmd.arg("/nologo").args(&names);
             // import libraries made here with MASM32's lib.exe, ahead of MASM32's own: its
             // kernel32.lib names Windows functions the stdcall way (`_SetConsoleOutputCP@4`) while
             // Surf imports them by their plain names, as C functions are, and its msvcrt.lib
             // predates some functions (`_set_output_format`)
-            let info = read_coff(&obj)?;
+            let info = read_coffs(&objs)?;
             if !info.imports.is_empty() {
                 let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
                 let dir = unique_temp_dir("surf-implib")?;
@@ -317,13 +362,13 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
             cmd.arg(format!("/OUT:{}", exe.display()));
         }
         Linker::Msvc | Linker::Lld => {
-            let info = read_coff(&obj)?;
+            let info = read_coffs(&objs)?;
             let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
             let dir = unique_temp_dir("surf-implib")?;
             let implibs = import_libraries(librarian, &info.imports, x64, &dir);
             temp_dir = Some(dir);
             let implibs = implibs?;
-            cmd.arg("/nologo").arg(file_name(&obj)).args(&implibs);
+            cmd.arg("/nologo").args(&names).args(&implibs);
             cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"]);
             cmd.arg(if x64 { "/MACHINE:X64" } else { "/MACHINE:X86" });
             if !x64 && !info.safeseh {
@@ -333,13 +378,13 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
             cmd.arg(format!("/OUT:{}", exe.display()));
         }
         Linker::GoLink => {
-            let info = read_coff(&obj)?;
+            let info = read_coffs(&objs)?;
             if x64 {
                 cmd.args(["/console", "/entry", "main", "/fo"]);
             } else {
                 cmd.args(["/console", "/mix", "/entry", "_main", "/fo"]);
             }
-            cmd.arg(&exe).arg(file_name(&obj));
+            cmd.arg(&exe).args(&names);
             cmd.args(dlls_for(&info.imports).into_iter().map(|(dll, _)| dll));
         }
         Linker::Cc => {
@@ -351,7 +396,7 @@ pub fn link(linker: Linker, target: Target, tools: &LinkerTools, obj: &Path, lib
                 (Os::Windows, _) => return Err("the cc linker is for Linux and macOS targets".to_string()),
             };
             // -lm: C's math functions (sqrt, ...) are in their own library on Linux
-            cmd.arg(file_name(&obj)).arg("-o").arg(&exe).arg("-lm");
+            cmd.args(&names).arg("-o").arg(&exe).arg("-lm");
         }
         Linker::Direct => return Err("nothing to link: with the direct linker FASM writes the executable itself".to_string()),
     }
@@ -377,6 +422,22 @@ struct CoffInfo {
     imports: Vec<String>,
     /// whether it carries the SafeSEH-compatible marker (`@feat.00` bit 0)
     safeseh: bool,
+    /// undecorated names of the external symbols it defines
+    defined: Vec<String>,
+}
+
+/// What linking needs to know about COFF objects linked together: what they import that none of
+/// them defines (the program's object uses its runtime's functions, the runtime's its data).
+fn read_coffs(objs: &[PathBuf]) -> Result<CoffInfo, String> {
+    let infos = objs.iter().map(|o| read_coff(o)).collect::<Result<Vec<CoffInfo>, String>>()?;
+    let defined: Vec<String> = infos.iter().flat_map(|i| i.defined.iter().cloned()).collect();
+    let mut imports: Vec<String> = Vec::new();
+    for name in infos.iter().flat_map(|i| i.imports.iter()) {
+        if !defined.contains(name) && !imports.contains(name) {
+            imports.push(name.clone());
+        }
+    }
+    Ok(CoffInfo { imports, safeseh: infos.iter().all(|i| i.safeseh), defined })
 }
 
 /// Read the symbol table of an x86 or x64 COFF object.
@@ -395,7 +456,7 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
     let count = u32_at(12).ok_or_else(corrupt)? as usize;
     let strings = symbols + count * 18;
 
-    let mut info = CoffInfo { imports: Vec::new(), safeseh: false };
+    let mut info = CoffInfo { imports: Vec::new(), safeseh: false, defined: Vec::new() };
     let mut i = 0;
     while i < count {
         let at = symbols + i * 18;
@@ -413,6 +474,11 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
 
         if name == "@feat.00" && value & 1 != 0 {
             info.safeseh = true;
+        }
+        // (defined external: in a section, class IMAGE_SYM_CLASS_EXTERNAL)
+        if section > 0 && storage_class == 2 {
+            let plain = if decorated { name.strip_prefix('_').unwrap_or(&name).to_string() } else { name.clone() };
+            info.defined.push(plain);
         }
         // undefined external: section 0, class IMAGE_SYM_CLASS_EXTERNAL, value 0
         if section == 0 && storage_class == 2 && value == 0 {
