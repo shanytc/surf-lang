@@ -125,6 +125,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         c_lambdas: Vec::new(),
         list_wanted: None,
         closures: closures(&nodes),
+        deferred: HashMap::new(),
         unset: HashSet::new(),
         filled: HashSet::new(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
@@ -322,6 +323,9 @@ struct Lowering<'a> {
     list_wanted: Option<String>,
     /// each function made of a lambda: the variables of the function around it that it uses
     closures: HashMap<String, Vec<String>>,
+    /// what each `defer` runs, lowered where it's written, by the name it has among the
+    /// variables its scope cleans up (see `clean_up`)
+    deferred: HashMap<String, Vec<IRNode>>,
     /// string variables declared by the statement just before the one that gives them their first
     /// value (`let s = ...`): nothing to let go of there
     unset: HashSet<String>,
@@ -529,6 +533,17 @@ fn list_name(ty: &Ty) -> Option<String> {
     match ty {
         Ty::Cell(inner) => match &**inner {
             Ty::Struct(name) if name.starts_with("List<") => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The struct a counted place of type `ty` holds (a list's, a `WaitGroup`'s), if it's one.
+fn shared_name(ty: &Ty) -> Option<String> {
+    match ty {
+        Ty::Cell(inner) => match &**inner {
+            Ty::Struct(name) => Some(name.clone()),
             _ => None,
         },
         _ => None,
@@ -1684,10 +1699,15 @@ impl Lowering<'_> {
         self.clean_up(&owned)
     }
 
-    /// Clean up `owned` (newest last) where it's still held.
+    /// Clean up `owned` (newest last) where it's still held; and run what a `defer` among them
+    /// put off.
     fn clean_up(&mut self, owned: &[(String, Ty)]) -> Vec<IRNode> {
         let mut out = Vec::new();
         for (var, ty) in owned.iter().rev() {
+            if let Some(deferred) = self.deferred.get(var) {
+                out.extend(deferred.iter().cloned());
+                continue;
+            }
             if ty.counted() {
                 out.push(statement(call(STR_RELEASE, vec![Expr::Variable(var.clone())])));
                 continue;
@@ -1943,9 +1963,10 @@ impl Lowering<'_> {
                                 zeroes.push(IRNode::Assign { name: local.name.clone(), value });
                             }
                             _ if self.unset.contains(&local.name) => {}
-                            // a list declared without values (`std::vector<int> xs;`): an empty one
-                            _ if list_name(&ty).is_some_and(|list| self.defs.method(&list, "new").is_some()) => {
-                                let new = self.defs.method(&list_name(&ty).unwrap_or_default(), "new").map(|m| m.function.clone()).unwrap_or_default();
+                            // a list declared without values (`std::vector<int> xs;`): an empty one;
+                            // and so a `WaitGroup` (Go's `var wg sync.WaitGroup;`)
+                            _ if shared_name(&ty).is_some_and(|shared| self.defs.method(&shared, "new").is_some()) => {
+                                let new = self.defs.method(&shared_name(&ty).unwrap_or_default(), "new").map(|m| m.function.clone()).unwrap_or_default();
                                 zeroes.push(IRNode::Assign { name: local.name.clone(), value: call(&new, Vec::new()) });
                             }
                             _ => zeroes.push(IRNode::Assign { name: local.name.clone(), value: cast(int(0), bytes()) }),
@@ -2144,6 +2165,19 @@ impl Lowering<'_> {
             IRNode::Continue(n) => {
                 out.extend(self.clean_up_leaving(Some(*n)));
                 out.push(IRNode::Continue(*n));
+            }
+            // `defer`: what it runs is lowered here, and runs wherever its scope ends (see
+            // `clean_up`): after what's declared before it, before what's declared after it is
+            // cleaned up. (Nothing known here about pointers is known there.)
+            IRNode::If { cond: Expr::Call { name, .. }, then_branch, .. } if name == structs::DEFER => {
+                let known = std::mem::take(&mut self.nonnull);
+                let body = self.scoped(then_branch, false);
+                self.nonnull = known;
+                let key = format!("{}{}", structs::DEFER, self.deferred.len());
+                self.deferred.insert(key.clone(), body);
+                if let Some(scope) = self.drop_scopes.last_mut() {
+                    scope.owned.push((key, Ty::Void));
+                }
             }
             IRNode::If { cond: written, then_branch: then_written, else_branch: else_written } => {
                 let cond = self.condition(written);
@@ -2760,7 +2794,7 @@ impl Lowering<'_> {
     /// what an operator or a conversion makes.
     fn new_string(&self, e: &Expr) -> bool {
         // (an array where a list is wanted: a new list of its values)
-        if self.types.of(e).array().is_some() {
+        if self.list_of_array(e).is_some() {
             return true;
         }
         match e {
@@ -2774,6 +2808,14 @@ impl Lowering<'_> {
             Expr::Cast { expr, .. } => self.types.of(expr) != Ty::Str || self.new_string(expr),
             _ => false,
         }
+    }
+
+    /// The elements' type and how many there are, if `e` is an array where a counted value is
+    /// wanted (a list: see `string_value`). Not a shared variable's place that holds an array,
+    /// which a lambda that changes the array captures (see `cells`): that's counted as it is.
+    fn list_of_array(&self, e: &Expr) -> Option<(Ty, usize)> {
+        let ty = self.types.of(e);
+        if matches!(ty, Ty::Cell(_) | Ty::Ptr(_)) { None } else { ty.array() }
     }
 
     /// String `e` for a place that holds it: held once for that.
@@ -2847,7 +2889,7 @@ impl Lowering<'_> {
     fn string_value(&mut self, e: &Expr) -> Expr {
         // an array where a list is wanted (`let xs: List<int> = [1, 2, 3];`): a new list of its
         // values (see `lists.sf`)
-        if let Some((element, n)) = self.types.of(e).array() {
+        if let Some((element, n)) = self.list_of_array(e) {
             let list = self.list_wanted.take().unwrap_or_else(|| format!("List<{}>", element.name()));
             let from = self.defs.method(&list, "from").map(|m| m.function.clone()).unwrap_or_else(|| panic!("no `{list}` for a list of an array's values"));
             let values = self.expr(e);

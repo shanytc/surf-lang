@@ -431,6 +431,44 @@ impl Parser {
         self.closure_of(name, node)
     }
 
+    /// `call` as a function that takes nothing and gives nothing: the work of a thread started
+    /// by Go's `go f(x)`, C++'s `std::thread t(f, x)` or Python's `threading.Thread(target=f,
+    /// args=(x,))`. Each value it's given (and the function, if it's a value) is worked out now,
+    /// before the statement, into a variable of its own, as those languages do; the call is
+    /// made when the lambda is.
+    pub(super) fn thread_work(&mut self, call: Expr) -> Expr {
+        let now = |parser: &mut Self, arg: Expr| -> Expr {
+            if matches!(arg, Expr::Literal(_) | Expr::Sizeof(_)) {
+                return arg;
+            }
+            let v = parser.hidden("given");
+            parser.hoisted.push(IRNode::VarDecl(vec![Local { name: v.clone(), ty: Type::Infer, init: None, data: None }]));
+            parser.hoisted.push(IRNode::Assign { name: v.clone(), value: arg });
+            Expr::Variable(v)
+        };
+        let call = match call {
+            Expr::Call { name, args } => Expr::Call { name, args: args.into_iter().map(|a| now(self, a)).collect() },
+            Expr::Method { receiver, method, args } => {
+                let receiver = if method == structs::CALL_VALUE { Box::new(now(self, *receiver)) } else { receiver };
+                Expr::Method { receiver, method, args: args.into_iter().map(|a| now(self, a)).collect() }
+            }
+            other => other,
+        };
+        self.lambda_count += 1;
+        let name = format!("__sf_lambda{}", self.lambda_count);
+        let params = vec![(structs::ENV.to_string(), Type::Pointer(Box::new(Type::U8)))];
+        let vars = vec![format!("{name}_{}{VAR_NAME_EXTENSION}", structs::ENV)];
+        self.functions.insert(name.clone(), (params.clone(), Type::Void));
+        self.function_info.insert(name.clone(), FuncInfo { params: vars, returns_span: None });
+        self.lifted_flows.push(Flow::Function);
+        let stmt = match call {
+            Expr::Call { name, args } => IRNode::Call { name, args },
+            other => IRNode::Eval(other),
+        };
+        let node = IRNode::Function { name: name.clone(), params, return_type: Type::Void, body: vec![stmt] };
+        self.closure_of(name, node)
+    }
+
     /// The function made of a lambda (named `name`): its parameters declared, its body read.
     fn lambda_function(&mut self, name: &str, params: Vec<LambdaParam>, result: Option<(Type, Span)>) -> PResult<IRNode> {
         // (it takes the lambda's own value first, as every function called through a value does)
@@ -502,6 +540,7 @@ impl Parser {
             let statement = self.at_declaration_start()
                 || self.at_match()
                 || matches!(word.as_str(), "print" | "if" | "return" | "while" | "for" | "loop" | "do" | "break" | "continue" | "delete" | "pass")
+                || (matches!(word.as_str(), "defer" | "go") && self.lookup(&word).is_none() && matches!(self.peek(), Token::Identifier(_) | Token::LBrace))
                 || matches!(self.cur_token, Token::SemiColon | Token::PlusPlus | Token::MinusMinus | Token::Label(_));
             if statement {
                 stmts.extend(self.parse_statement()?);

@@ -428,6 +428,49 @@ gave up after 3 tries
 a do-while body runs at least once: i = 10
 ```
 
+### defer
+`defer` puts off a call or a block until the block it's written in ends, however it ends: its
+last line, `return`, `break` or `continue`. Several run the last one first. Go's `defer f(x)` works
+out `x` when the `defer` is reached; Swift's and Zig's `defer { ... }` runs its block as it is at
+the end. A `defer` not yet reached when the block ends doesn't run, and a `return`'s value is
+worked out before the `defer`s run. (One in a function's own block runs at the function's end,
+as Go's do; one in an inner block, when that block ends, as Swift's do.)
+```c
+fn count_to(n: int) -> int {
+    defer print("counted");
+    defer {
+        print("closing");
+    }
+    if n > 3 {
+        return -1;                          // both defers run here, last first
+    }
+    defer print("checked {}", n);           // only when n <= 3
+    return n;
+}
+
+fn main() {
+    print(count_to(9));
+    print(count_to(2));
+    let x = 1;
+    for round in 0..2 {
+        defer print("end of round {} (x was {})", round, x);
+        x += 10;
+    }
+}
+```
+
+```bash
+closing
+counted
+-1
+checked 2
+closing
+counted
+2
+end of round 0 (x was 1)
+end of round 1 (x was 11)
+```
+
 ### Recursion
 Every call gets its own stack frame, so functions can call themselves.
 ```c
@@ -2315,9 +2358,22 @@ gives nothing gives 0 to `join`. Threads are the system's own (Windows' `CreateT
 - An error in any thread (an index out of range, a null pointer) stops the whole program with
   the usual message, and the program ends when `main` does, with any threads still running.
 
+Every language's way of starting one works, and they mix:
+
+| Style | A thread running `work(5)` |
+|---|---|
+| Rust | `let t = thread::spawn(\|\| work(5)); t.join();` |
+| Go | `go work(5)`, with `var wg sync.WaitGroup;` `wg.Add(1)`, `defer wg.Done()`, `wg.Wait()` |
+| C++ | `std::thread t(work, 5); t.join();`, `std::thread(work, 5)`, `std::vector<std::thread>`, `t.detach()` |
+| Python | `t = threading.Thread(target=work, args=(5,))`, `t.start()`, `t.join()` |
+| C | `pthread_create(&t, NULL, work, &arg); pthread_join(t, &result);`, C11's `thrd_create`, `thrd_join` |
+
+The values given to `go`, `std::thread` and `threading.Thread` are worked out when the thread
+is made, as those languages do; a lambda sees what it captures as any lambda does. C's
+`pthread_*` and `thrd_*` are Surf's own, so they work the same on Windows too.
+
 Threads are written in Surf itself ([`threads.sf`](src/frontend/threads.sf)), added to a
-program that starts one. Coming next: Go's `go f(x)`, Python's `threading.Thread`, C++'s
-`std::thread`, locks, channels, atomics and parallel loops.
+program that starts one. Coming next: locks, channels, atomics and parallel loops.
 ```c
 fn steps(n: int) -> int {                   // Collatz: how many steps down to 1
     let count = 0;
@@ -2342,6 +2398,20 @@ fn main() {
     let talker = thread::spawn(|| { print("hello from a thread"); });
     talker.join();
     print(greeting.join());
+
+    var wg sync.WaitGroup;                  // Go: a WaitGroup, `go` and `defer`
+    let found = [0; 3];
+    for k in 0..3 {
+        wg.Add(1);
+        go func() {
+            defer wg.Done();
+            found[k] = steps(27 + k * 10);
+        }();
+    }
+    wg.Wait();
+    std::thread last(steps, 7);             // C++
+    last.join();
+    print(found);
 }
 ```
 
@@ -2352,6 +2422,7 @@ fn main() {
 18
 hello from a thread
 worker 118
+[111, 21, 104]
 ```
 
 ## Classes

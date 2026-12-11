@@ -1949,7 +1949,7 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        if self.struct_names.contains(name) && (name.starts_with("List<") || name.starts_with("Thread<")) {
+        if self.struct_names.contains(name) && (name.starts_with("List<") || name.starts_with("Thread<") || name == "WaitGroup") {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)
             Some(Type::Cell(Box::new(Type::Struct(name.to_string()))))
@@ -2648,6 +2648,10 @@ impl Parser {
         if self.at_let_else() {
             return self.parse_let_else(); // `let Some(x) = opt else { return; };`, `guard let x = opt else { ... }`
         }
+        // C++'s `std::thread t(f, x);`
+        if self.at_cpp_thread() && matches!(self.peek_nth(2), Token::Identifier(_)) {
+            return self.parse_cpp_thread();
+        }
         if self.at_declaration_start() {
             return self.parse_declaration(); // `let x = 1;`, `int x = 1;`, `const x = 1;`, ...
         }
@@ -2677,6 +2681,10 @@ impl Parser {
                 Ok(vec![self.parse_delete()?])
             }
             "if" => Ok(vec![self.parse_if()?]),
+            // Go's `go f(x)`: the call on a new thread (see `threads.sf`)
+            "go" if self.lookup("go").is_none() && self.current_func.is_some() && matches!(self.peek(), Token::Identifier(_)) => self.parse_go(),
+            // Go's `defer f(x)`, Swift's and Zig's `defer { ... }`
+            "defer" if self.lookup("defer").is_none() && self.current_func.is_some() && !matches!(self.peek(), Token::Assign | Token::Dot | Token::LParen) => self.parse_defer(),
             "return" => Ok(vec![self.parse_return()?]),
             "while" | "for" | "loop" | "do" => self.parse_loop(None),
             "break" | "continue" => Ok(vec![self.parse_break()?]),
@@ -2687,6 +2695,225 @@ impl Parser {
                 Ok(vec![node])
             }
         }
+    }
+
+    /// Whether C++'s `std::thread` starts here.
+    fn at_cpp_thread(&mut self) -> bool {
+        self.at_keyword("std") && self.lookup("std").is_none() && *self.peek() == Token::ColonColon && matches!(self.peek_nth(1), Token::Identifier(w) if w == "thread")
+    }
+
+    /// C++'s `std::thread t(f, x);` (or `{f, x}`): variable `t`, holding a thread that runs `f(x)`.
+    fn parse_cpp_thread(&mut self) -> PResult<Vec<IRNode>> {
+        self.advance(); // `std`
+        self.advance(); // `::`
+        self.advance(); // `thread`
+        let Token::Identifier(name) = self.cur_token.clone() else { return Err(self.unexpected("the thread's name")) };
+        let span = self.cur_span;
+        self.advance();
+        let thread = self.cpp_thread_value()?;
+        self.optional_semicolon();
+        let var = self.declare(&name, span);
+        self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+        Ok(vec![IRNode::VarDecl(vec![local(&var, None)]), assign(&var, thread)])
+    }
+
+    /// What follows C++'s `std::thread`: `(f, x)` or `{f, x}`, a thread that runs `f(x)`, started
+    /// now (its values worked out first, as C++ copies them: see `thread_work`).
+    fn cpp_thread_value(&mut self) -> PResult<Expr> {
+        let open = self.cur_span;
+        let close = match self.cur_token {
+            Token::LParen => Token::RParen,
+            Token::LBrace => Token::RBrace,
+            _ => return Err(self.unexpected("`(`")),
+        };
+        self.advance();
+        let mut values = Vec::new();
+        while self.cur_token != close && self.cur_token != Token::EOF {
+            values.push(self.nested(Self::parse_logic)?);
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect(close, "the end of the thread's values")?;
+        if values.is_empty() {
+            return Err(Diagnostic::error("a thread needs a function to run").label(open, "nothing given here").help("for example `std::thread t(work, 5);`"));
+        }
+        let callee = values.remove(0);
+        let call = self.call_of(callee, values);
+        let work = self.thread_work(call);
+        Ok(Expr::Call { name: "thread_spawn_void".to_string(), args: vec![work] })
+    }
+
+    /// Whether Python's `threading.Thread(` starts here (or `Thread(target=`, after `from
+    /// threading import Thread`).
+    fn at_python_thread(&mut self) -> bool {
+        let dotted = self.at_keyword("threading")
+            && self.lookup("threading").is_none()
+            && *self.peek() == Token::Dot
+            && matches!(self.peek_nth(1), Token::Identifier(w) if w == "Thread")
+            && *self.peek_nth(2) == Token::LParen;
+        let bare = self.at_keyword("Thread") && *self.peek() == Token::LParen && matches!(self.peek_nth(1), Token::Identifier(w) if w == "target") && *self.peek_nth(2) == Token::Assign;
+        dotted || bare
+    }
+
+    /// Python's `threading.Thread(target=f, args=(x,))`: a thread that will run `f(x)` once it's
+    /// started (`t.start()`); its values are worked out now, as Python does.
+    fn python_thread(&mut self) -> PResult<Expr> {
+        let start = self.cur_span;
+        if self.at_keyword("threading") {
+            self.advance(); // `threading`
+            self.advance(); // `.`
+        }
+        self.advance(); // `Thread`
+        self.expect(Token::LParen, "`(`")?;
+        let mut target = None;
+        let mut given = Vec::new();
+        while self.cur_token != Token::RParen && self.cur_token != Token::EOF {
+            let Token::Identifier(key) = self.cur_token.clone() else { return Err(self.unexpected("`target=`")) };
+            let key_span = self.cur_span;
+            self.advance();
+            self.expect(Token::Assign, "`=`")?;
+            match key.as_str() {
+                "target" => target = Some(self.nested(Self::parse_logic)?),
+                "args" => given = self.python_values()?,
+                // (what it's called, and whether the program waits for it: Surf's programs end with `main`)
+                "name" | "daemon" => {
+                    self.nested(Self::parse_logic)?;
+                }
+                _ => {
+                    return Err(Diagnostic::error(format!("a thread doesn't take `{key}`"))
+                        .label(key_span, "not one of `target`, `args`, `name`, `daemon`")
+                        .help("give the values in `args=(...)`"));
+                }
+            }
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect(Token::RParen, "`)`")?;
+        let Some(target) = target else {
+            return Err(Diagnostic::error("a thread needs a function to run")
+                .label(Span::new(start.start, self.prev_end), "no `target=` here")
+                .help("for example `threading.Thread(target=work, args=(5,))`"));
+        };
+        let call = self.call_of(target, given);
+        let work = self.thread_work(call);
+        Ok(Expr::Call { name: "__sf_thread_made".to_string(), args: vec![work] })
+    }
+
+    /// Python's values in `(a, b)`, `(a,)` or `[a, b]`.
+    fn python_values(&mut self) -> PResult<Vec<Expr>> {
+        let close = match self.cur_token {
+            Token::LParen => Token::RParen,
+            Token::LBracket => Token::RBracket,
+            _ => return Ok(vec![self.nested(Self::parse_logic)?]),
+        };
+        self.advance();
+        let mut values = Vec::new();
+        while self.cur_token != close && self.cur_token != Token::EOF {
+            values.push(self.nested(Self::parse_logic)?);
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect(close, "the end of the values")?;
+        Ok(values)
+    }
+
+    /// A call of `callee` (a function's name, or a function as a value: a lambda, a variable
+    /// holding one) with `args`.
+    fn call_of(&mut self, callee: Expr, args: Vec<Expr>) -> Expr {
+        match callee {
+            Expr::Call { name, args: named } if name == structs::FUNCTION && matches!(named.first(), Some(Expr::Literal(Literal::String(_)))) => {
+                let Some(Expr::Literal(Literal::String(function))) = named.into_iter().next() else { unreachable!("checked above") };
+                Expr::Call { name: function, args }
+            }
+            other => Expr::Method { receiver: Box::new(other), method: structs::CALL_VALUE.to_string(), args },
+        }
+    }
+
+    /// Go's `go f(x)`: `f(x)` on a new thread that nothing waits for, its values (and `f`)
+    /// worked out first (see `thread_work`).
+    fn parse_go(&mut self) -> PResult<Vec<IRNode>> {
+        let start = self.cur_span;
+        self.advance(); // `go`
+        let call = self.parse_logic()?;
+        // (a call made for what it does: what it gives isn't used)
+        if matches!(call, Expr::Call { .. })
+            && let Some(made) = self.calls.last_mut()
+        {
+            made.used = false;
+        }
+        if !matches!(call, Expr::Call { .. } | Expr::Method { .. }) {
+            return Err(Diagnostic::error("`go` starts a call on a new thread")
+                .label(Span::new(start.start, self.prev_end), "this isn't a call")
+                .help("for example `go work(i)` or `go func() { ... }()`"));
+        }
+        self.optional_semicolon();
+        let work = self.thread_work(call);
+        Ok(vec![IRNode::Call { name: "__sf_go".to_string(), args: vec![work] }])
+    }
+
+    /// `defer`: what runs where the block it's written in ends, however it ends (its last
+    /// statement, `return`, `break`, `continue`), the last `defer` first. Swift's and Zig's
+    /// `defer { ... }`, and Go's `defer f(x)`, whose values (`x`) are worked out here, when the
+    /// `defer` is reached, and the call made at the end. (Go waits for the function's end: the
+    /// same thing for a `defer` in a function's own block, where Go's are written.)
+    fn parse_defer(&mut self) -> PResult<Vec<IRNode>> {
+        let start = self.cur_span;
+        self.advance(); // `defer`
+        let deferred = |body: Vec<IRNode>| IRNode::If { cond: Expr::Call { name: structs::DEFER.to_string(), args: Vec::new() }, then_branch: body, else_branch: None };
+        if self.cur_token == Token::LBrace {
+            let open = self.cur_span;
+            self.advance();
+            let body = self.parse_block(open)?;
+            return Ok(vec![deferred(body)]);
+        }
+        // (each value worked out now, into a variable of its own)
+        let mut nodes = Vec::new();
+        let mut now = |parser: &mut Self, arg: Expr| -> Expr {
+            if matches!(arg, Expr::Literal(_) | Expr::Sizeof(_)) {
+                return arg;
+            }
+            let v = parser.hidden("deferred");
+            nodes.push(IRNode::VarDecl(vec![local(&v, None)]));
+            nodes.push(assign(&v, arg));
+            Expr::Variable(v)
+        };
+        // `defer print(x)`
+        if self.at_keyword("print") {
+            let IRNode::Print { args, newline } = self.parse_print()? else { unreachable!("a print") };
+            let args = args.into_iter().map(|a| match a {
+                PrintArg::Expr(e) => PrintArg::Expr(now(self, e)),
+                other => other,
+            }).collect();
+            nodes.push(deferred(vec![IRNode::Print { args, newline }]));
+            return Ok(nodes);
+        }
+        let call_start = self.cur_span.start;
+        let e = self.parse_logic()?;
+        let span = Span::new(call_start, self.prev_end);
+        let args = match &e {
+            Expr::Call { args, .. } | Expr::Method { args, .. } => args.clone(),
+            _ => {
+                return Err(Diagnostic::error("`defer` puts off a call or a block")
+                    .label(Span::new(start.start, self.prev_end), "this isn't a call")
+                    .help("write the call, `defer f(x)`, or a block, `defer { ... }`"));
+            }
+        };
+        let kept: Vec<Expr> = args.into_iter().map(|arg| now(self, arg)).collect();
+        let e = match e {
+            Expr::Call { name, .. } => Expr::Call { name, args: kept },
+            Expr::Method { receiver, method, .. } => Expr::Method { receiver, method, args: kept },
+            other => other,
+        };
+        let call = self.parse_simple_from(e, span)?;
+        self.optional_semicolon();
+        nodes.push(deferred(vec![call]));
+        Ok(nodes)
     }
 
     /// An assignment (`x = 1`, `x += 1`, `*p = 1`, `a[i] = 1`), an increment (`i++`, `--i`) or a
@@ -5060,6 +5287,15 @@ impl Parser {
                 let strukt = self.struct_here(&id).unwrap();
                 self.struct_expr(strukt)?
             }
+            // C++'s `std::thread(f, x)`: a thread running `f(x)` (see `cpp_thread_value`)
+            Token::Identifier(_) if self.at_cpp_thread() && matches!(self.peek_nth(2), Token::LParen | Token::LBrace) => {
+                self.advance(); // `std`
+                self.advance(); // `::`
+                self.advance(); // `thread`
+                self.cpp_thread_value()?
+            }
+            // Python's `threading.Thread(target=f, args=(x,))` (see `python_thread`)
+            Token::Identifier(_) if self.at_python_thread() => self.python_thread()?,
             // `__sf_cell(sizeof(T))` (in `lists.sf`): a new counted place for a `T`
             Token::Identifier(id) if id == "__sf_cell" && *self.peek() == Token::LParen => {
                 self.advance();

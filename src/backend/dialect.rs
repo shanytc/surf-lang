@@ -133,6 +133,10 @@ impl Dialect {
         let mut s = String::new();
         match self.syntax {
             Syntax::Masm if self.x64() => {
+                // (names as they're written: `Add` and `add` are two methods)
+                s.push_str("option casemap:none
+
+");
                 for e in externs {
                     s.push_str(&format!("extrn {}:proc\n", self.extern_symbol(e)));
                 }
@@ -305,6 +309,7 @@ impl Dialect {
         let mut s = String::new();
         match self.syntax {
             Syntax::Masm => {
+                s.push_str("option casemap:none\n\n");
                 for e in externs {
                     s.push_str(&format!("extrn {}:proc\n", self.extern_symbol(e)));
                 }

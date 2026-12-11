@@ -12,19 +12,41 @@
 // and each `print` takes the lock below while it prints (see `frontend::threads`).
 
 struct Thread<T> {
-    os: *u8,        // the system's handle of the thread (Windows), or its pthread_t
+    os: *u8,        // the system's handle of the thread (Windows), or its pthread_t (0: not started)
     result: T,      // what the thread's function gave, once it's done
     joined: bool,
+    waiting: fn(),  // what a thread made but not yet started will run (Python's `Thread(...)`)
 }
 
 impl<T> Thread<T> {
     // Waits for the thread to end; gives what its function gave.
     fn join(&mut self) -> T {
+        if self.os == 0 as *u8 {
+            __sf_fail("a thread can't be waited for before it's started");
+        }
         if !self.joined {
             __sf_thread_wait(self.os);
             self.joined = true;
         }
         return self.result;
+    }
+
+    // Python's `t.start()`: a thread made with `threading.Thread(...)` starts.
+    fn start(&mut self) {
+        if self.os != 0 as *u8 {
+            __sf_fail("a thread can be started only once");
+        }
+        self.os = __sf_thread_start(self.waiting);
+    }
+
+    // C++'s `t.detach()`: nothing will wait for it (it goes on, and the system forgets it once
+    // it ends); and `t.joinable()`, whether something still can.
+    fn detach(&mut self) {
+        self.joined = true;
+    }
+
+    fn joinable(&self) -> bool {
+        return !self.joined;
     }
 }
 
@@ -47,6 +69,153 @@ fn thread_spawn_void(work: fn()) -> Thread<int> {
     let t: Thread<int> = __sf_cell(sizeof(Thread<int>));
     t.os = __sf_thread_start(work);
     return t;
+}
+
+// Python's `threading.Thread(target=f, args=(x,))`: a thread that will run `work` (which makes
+// the call) once it's started.
+fn __sf_thread_made(work: fn()) -> Thread<int> {
+    let t: Thread<int> = __sf_cell(sizeof(Thread<int>));
+    t.waiting = work;
+    return t;
+}
+
+// Go's `go f(x)`: `work` (which makes the call) on a new thread that nothing waits for.
+fn __sf_go(work: fn()) {
+    let os = __sf_thread_start(work);
+    __sf_thread_forget(os, false);
+}
+
+// ---------------------------------------------------------------------------------- C's threads
+
+// POSIX's pthreads and C11's threads, the same on every system (Windows has neither): a
+// `pthread_t` or `thrd_t` is the address of one of these, which holds the `Thread`.
+struct __sf_c_thread {
+    pointer: Thread<*void>, // a pthread's: `void *f(void *arg)`
+    number: Thread<int>,    // a C11 thread's: `int f(void *arg)`
+}
+
+type pthread_t = *void;
+type thrd_t = *void;
+type pthread_attr_t = *void;
+
+// C11's results
+let thrd_success: int = 0;
+let thrd_error: int = 2;
+
+fn __sf_c_thread_new() -> *__sf_c_thread {
+    let c: *__sf_c_thread = malloc(sizeof(__sf_c_thread));
+    memset(c, 0, sizeof(__sf_c_thread));
+    return c;
+}
+
+fn __sf_c_thread_free(c: *__sf_c_thread) {
+    __sf_forget(&c.pointer);
+    __sf_forget(&c.number);
+    free(c);
+}
+
+// `pthread_create(&t, attr, f, arg)`: `f(arg)` on a new thread (`attr` is left as the system's).
+fn __sf_pthread_create(id: **void, attr: *void, f: fn(*void) -> *void, arg: *void) -> int {
+    let c = __sf_c_thread_new();
+    c.pointer = thread_spawn(|| f(arg));
+    *id = c as *void;
+    return 0;
+}
+
+// `pthread_join(t, &result)`: waits for thread `t`; what its function gave goes to `result`
+// (unless that's NULL).
+fn __sf_pthread_join(id: *void, result: **void) -> int {
+    let c = id as *__sf_c_thread;
+    let given = c.pointer.join();
+    if result != 0 as **void {
+        *result = given;
+    }
+    __sf_c_thread_free(c);
+    return 0;
+}
+
+fn __sf_pthread_detach(id: *void) -> int {
+    __sf_c_thread_free(id as *__sf_c_thread);
+    return 0;
+}
+
+// `thrd_create(&t, f, arg)`, `thrd_join(t, &result)`: the same, for `int f(void *arg)`.
+fn __sf_thrd_create(id: **void, f: fn(*void) -> int, arg: *void) -> int {
+    let c = __sf_c_thread_new();
+    c.number = thread_spawn(|| f(arg));
+    *id = c as *void;
+    return 0;
+}
+
+fn __sf_thrd_join(id: *void, result: *int) -> int {
+    let c = id as *__sf_c_thread;
+    let given = c.number.join();
+    if result != 0 as *int {
+        *result = given;
+    }
+    __sf_c_thread_free(c);
+    return 0;
+}
+
+fn __sf_thrd_detach(id: *void) -> int {
+    __sf_c_thread_free(id as *__sf_c_thread);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------- WaitGroup
+
+// Go's `sync.WaitGroup`: how much work is going on, which `add` and `done` change, and which
+// `wait` waits for to come down to 0. A counted place, as a list is: a `WaitGroup` given to a
+// function or a thread is the same one.
+struct WaitGroup {
+    count: int,
+    lock: *u8,
+    zero: *u8,      // told when the count comes down to 0
+}
+
+impl WaitGroup {
+    fn new() -> WaitGroup {
+        let wg: WaitGroup = __sf_cell(sizeof(WaitGroup));
+        wg.lock = __sf_lock_new();
+        wg.zero = __sf_cond_new();
+        return wg;
+    }
+
+    fn add(&mut self, n: int) {
+        __sf_lock(self.lock);
+        self.count += n;
+        if self.count < 0 {
+            __sf_fail("a WaitGroup's count went below 0 (more `done`s than were added)");
+        }
+        if self.count == 0 {
+            __sf_cond_wake_all(self.zero);
+        }
+        __sf_unlock(self.lock);
+    }
+
+    fn done(&mut self) {
+        self.add(-1);
+    }
+
+    fn wait(&mut self) {
+        __sf_lock(self.lock);
+        while self.count > 0 {
+            __sf_cond_wait(self.zero, self.lock);
+        }
+        __sf_unlock(self.lock);
+    }
+
+    // (Go's names)
+    fn Add(&mut self, n: int) { self.add(n); }
+    fn Done(&mut self) { self.add(-1); }
+    fn Wait(&mut self) { self.wait(); }
+}
+
+impl Drop for WaitGroup {
+    fn drop(&mut self) {
+        __sf_lock_free(self.lock);
+        __sf_cond_free(self.zero);
+    }
 }
 
 // ---------------------------------------------------------------------------------- the system's
@@ -108,7 +277,8 @@ fn __sf_thread_self() -> *u8 {
     return GetCurrentThreadId() as *u8;
 }
 
-// A lock (an SRWLOCK, which starts unlocked as 0s).
+// A lock (an SRWLOCK, which starts unlocked as 0s), and a condition a thread can wait for
+// while it lets go of a lock (a CONDITION_VARIABLE, 0s too); each 64 bytes at most.
 fn __sf_lock_init(lock: *u8) {
 }
 
@@ -118,6 +288,27 @@ fn __sf_lock(lock: *u8) {
 
 fn __sf_unlock(lock: *u8) {
     ReleaseSRWLockExclusive(lock);
+}
+
+fn __sf_cond_init(cond: *u8) {
+}
+
+fn __sf_cond_wait(cond: *u8, lock: *u8) {
+    SleepConditionVariableSRW(cond, lock, -1, 0);
+}
+
+fn __sf_cond_wake_all(cond: *u8) {
+    WakeAllConditionVariable(cond);
+}
+
+fn __sf_cond_wake(cond: *u8) {
+    WakeConditionVariable(cond);
+}
+
+fn __sf_lock_done(lock: *u8) {
+}
+
+fn __sf_cond_done(cond: *u8) {
 }
 
 #else
@@ -151,7 +342,7 @@ fn __sf_thread_self() -> *u8 {
     return pthread_self();
 }
 
-// A lock (a pthread_mutex_t, which is 64 bytes at most).
+// A lock (a pthread_mutex_t) and a condition (a pthread_cond_t), each 64 bytes at most.
 fn __sf_lock_init(lock: *u8) {
     pthread_mutex_init(lock, 0);
 }
@@ -164,7 +355,56 @@ fn __sf_unlock(lock: *u8) {
     pthread_mutex_unlock(lock);
 }
 
+fn __sf_cond_init(cond: *u8) {
+    pthread_cond_init(cond, 0);
+}
+
+fn __sf_cond_wait(cond: *u8, lock: *u8) {
+    pthread_cond_wait(cond, lock);
+}
+
+fn __sf_cond_wake_all(cond: *u8) {
+    pthread_cond_broadcast(cond);
+}
+
+fn __sf_cond_wake(cond: *u8) {
+    pthread_cond_signal(cond);
+}
+
+fn __sf_lock_done(lock: *u8) {
+    pthread_mutex_destroy(lock);
+}
+
+fn __sf_cond_done(cond: *u8) {
+    pthread_cond_destroy(cond);
+}
+
 #endif
+
+// A new lock or condition on the heap, and one let go of.
+fn __sf_lock_new() -> *u8 {
+    let lock: *u8 = malloc(64);
+    memset(lock, 0, 64);
+    __sf_lock_init(lock);
+    return lock;
+}
+
+fn __sf_cond_new() -> *u8 {
+    let cond: *u8 = malloc(64);
+    memset(cond, 0, 64);
+    __sf_cond_init(cond);
+    return cond;
+}
+
+fn __sf_lock_free(lock: *u8) {
+    __sf_lock_done(lock);
+    free(lock);
+}
+
+fn __sf_cond_free(cond: *u8) {
+    __sf_cond_done(cond);
+    free(cond);
+}
 
 // ---------------------------------------------------------------------------------- printing
 

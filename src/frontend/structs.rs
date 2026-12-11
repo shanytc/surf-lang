@@ -119,6 +119,9 @@ pub const CALL_VALUE: &str = "#call";
 pub const CLOSURE: &str = "#closure";
 /// A new place for a shared variable, as `Expr::Call` writes it: `#cell(sizeof(int))` (see `cells`).
 pub const CELL: &str = "#cell";
+/// What `defer` runs, as the parser writes it: `if #defer() { ... }`, which `lower` runs where
+/// the block the `defer` is in ends, and nowhere else.
+pub const DEFER: &str = "#defer";
 /// The first parameter of a function made of a lambda: the lambda's own value, which holds what
 /// it captured.
 pub const ENV: &str = "__sf_env";

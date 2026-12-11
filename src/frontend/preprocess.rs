@@ -37,21 +37,53 @@ const MATRIX: &str = include_str!("matrix.sf");
 /// Threads, written in Surf (added to a program that starts them).
 const THREADS: &str = include_str!("threads.sf");
 
+/// Python's modules that are Surf's own (`import threading`): nothing to read.
+const BUILT_IN_MODULES: [&str; 1] = ["threading"];
+
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
 pub const LIBRARIES: [&str; 4] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf"];
 
 /// `tokens` with each language's way of starting a thread made `thread_spawn(f)` (see
-/// `threads.sf`): Rust's `thread::spawn(f)` and `std::thread::spawn(f)`. Whether the program
-/// starts threads.
+/// `threads.sf`): Rust's `thread::spawn(f)` and `std::thread::spawn(f)`; and Go's
+/// `sync.WaitGroup` made `WaitGroup`. Whether the program uses threads (those, Go's `go f(x)`,
+/// a `WaitGroup`).
 fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
-    let mut used = false;
+    // (Go's `go f(x)`: a `go` followed by a name, which no variable called `go` can be)
+    let mut used = tokens.windows(2).any(|w| is_word(&w[0].0, "go") && matches!(w[1].0, Token::Identifier(_)))
+        || tokens.windows(3).any(|w| (is_word(&w[0].0, "threading") && w[1].0 == Token::Dot && is_word(&w[2].0, "Thread")) || (is_word(&w[0].0, "std") && w[1].0 == Token::ColonColon && is_word(&w[2].0, "thread")))
+        || tokens.iter().any(|(t, _)| is_word(t, "WaitGroup"));
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
         let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
         let path = |k: usize| tokens.get(i + k).is_some_and(|(t, _)| *t == Token::ColonColon);
         // (`std::thread::spawn`, `thread::spawn`)
+        let dot = |k: usize| tokens.get(i + k).is_some_and(|(t, _)| *t == Token::Dot);
+        // C's `pthread_create(...)`, `thrd_join(...)`: Surf's own, the same on every system
+        if let Some((Token::Identifier(w), span)) = tokens.get(i)
+            && matches!(w.as_str(), "pthread_create" | "pthread_join" | "pthread_detach" | "thrd_create" | "thrd_join" | "thrd_detach")
+        {
+            used = true;
+            out.push((Token::Identifier(format!("__sf_{w}")), *span));
+            i += 1;
+            continue;
+        }
+        // C++'s `std::thread` as a type (`std::vector<std::thread>`): a thread that gives nothing
+        if at(0, "std") && path(1) && at(2, "thread") && tokens.get(i + 3).is_some_and(|(t, _)| matches!(t, Token::Greater | Token::Comma | Token::Ampersand | Token::Star | Token::RParen)) {
+            used = true;
+            let span = tokens[i].1;
+            out.extend([(Token::Identifier("Thread".to_string()), span), (Token::Less, span), (Token::Identifier("int".to_string()), span), (Token::Greater, span)]);
+            i += 3;
+            continue;
+        }
+        // `sync.WaitGroup`
+        if at(0, "sync") && dot(1) && at(2, "WaitGroup") {
+            used = true;
+            out.push((Token::Identifier("WaitGroup".to_string()), tokens[i].1));
+            i += 3;
+            continue;
+        }
         let skip = if at(0, "std") && path(1) && at(2, "thread") && path(3) && at(4, "spawn") {
             5
         } else if at(0, "thread") && path(1) && at(2, "spawn") && !matches!(out.last(), Some((Token::ColonColon | Token::Dot, _))) {
@@ -978,7 +1010,11 @@ impl Pre {
                         break;
                     }
                     let span = Span::new(start, tokens[k - 1].1.end);
-                    self.modules.extend(names.iter().cloned());
+                    // (Python's `threading`: Surf's own, see `threads.sf`)
+                    let built_in = names.len() == 1 && BUILT_IN_MODULES.contains(&names[0].as_str());
+                    if !built_in {
+                        self.modules.extend(names.iter().cloned());
+                    }
                     if k < end && is_word(&tokens[k].0, "as") {
                         if let Some(alias) = ident(k + 1) {
                             self.modules.insert(alias);
@@ -986,7 +1022,9 @@ impl Pre {
                         k += 2;
                     }
                     let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
-                    self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names.join("/")), span);
+                    if !built_in {
+                        self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names.join("/")), span);
+                    }
                     if k < end && tokens[k].0 == Token::Comma {
                         k += 1;
                     } else {
@@ -1015,6 +1053,9 @@ impl Pre {
                     }
                 }
                 let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
+                if names.len() == 1 && BUILT_IN_MODULES.contains(&names[0].as_str()) {
+                    return end;
+                }
                 self.modules.extend(names.iter().cloned());
                 let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
                 self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names.join("/")), span);

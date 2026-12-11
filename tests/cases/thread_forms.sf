@@ -1,0 +1,128 @@
+// Threads started each language's way: Go's `go f(x)` (a function, a lambda) with a
+// `sync.WaitGroup` and `defer wg.Done()`; C++'s `std::thread` (declared, made as a value, kept
+// in a vector); Python's `threading.Thread(target=f, args=(x,))` with `start` and `join`; and
+// C's `pthread_create` / `pthread_join` and C11's `thrd_create` / `thrd_join`. The values a
+// thread is given are worked out when it starts, as those languages do.
+#include <pthread.h>
+#include <threads.h>
+import threading
+
+fn square(id: int, out: *int, wg: WaitGroup) {
+    defer wg.Done();
+    out[id] = id * id;
+}
+
+fn remember(x: int, out: *int, wg: WaitGroup) {
+    out[0] = x;
+    wg.done();
+}
+
+fn cube(id: int, out: *int) {
+    out[id] = id * id * id;
+}
+
+def tenfold(n, out):
+    out[n] = n * 10
+
+def python_threads():
+    let tens: list[int] = [0, 0, 0, 0]
+    let pool = []
+    for i in range(4):
+        let t = threading.Thread(target=tenfold, args=(i, tens))
+        pool.append(t)
+        t.start()
+    for t in pool:
+        t.join()
+    print(tens)
+
+int c_squares[4];
+
+void *c_square(void *arg) {
+    int n = *(int *)arg;
+    c_squares[n] = n * n + 1;
+    return arg;
+}
+
+int triple(void *arg) {
+    return *(int *)arg * 3;
+}
+
+fn main() {
+    // Go: a function on each thread
+    var wg sync.WaitGroup;
+    let squares = [0; 6];
+    for i in 0..6 {
+        wg.Add(1);
+        go square(i, &squares[0], wg);
+    }
+    wg.Wait();
+    print(squares);
+
+    // Go: a lambda, each seeing its own round's `k`
+    let done = WaitGroup::new();
+    let sums = [0; 4];
+    for k in 0..4 {
+        done.add(1);
+        go func() {
+            defer done.done();
+            let s = 0;
+            for j in 0..1000 {
+                s += j * k;
+            }
+            sums[k] = s;
+        }();
+    }
+    done.wait();
+    print(sums);
+
+    // Go: what a thread is given is what it was at the `go`
+    let x = 5;
+    let seen = [0; 1];
+    let one = WaitGroup::new();
+    one.add(1);
+    go remember(x, &seen[0], one);
+    x = 6;
+    one.wait();
+    print(seen[0], " ", x);
+
+    // C++
+    let cubes = [0; 5];
+    std::thread a(cube, 0, &cubes[0]);
+    std::thread b{cube, 1, &cubes[0]};
+    auto c = std::thread(cube, 2, &cubes[0]);
+    std::thread d([&]() { cubes[3] = 27; });
+    a.join();
+    b.join();
+    c.join();
+    d.join();
+    std::vector<std::thread> more;
+    more.push_back(std::thread(cube, 4, &cubes[0]));
+    for t in more {
+        t.join();
+    }
+    print(cubes, " ", a.joinable());
+
+    // Python
+    python_threads();
+
+    // C
+    pthread_t threads[4];
+    int ids[4];
+    for (int i = 0; i < 4; i++) {
+        ids[i] = i;
+        pthread_create(&threads[i], NULL, c_square, &ids[i]);
+    }
+    int total = 0;
+    for (int i = 0; i < 4; i++) {
+        void *back;
+        pthread_join(threads[i], &back);
+        total += *(int *)back;
+    }
+    printf("%d %d %d %d %d\n", c_squares[0], c_squares[1], c_squares[2], c_squares[3], total);
+    thrd_t t;
+    int seven = 7;
+    int result = 0;
+    thrd_create(&t, triple, &seven);
+    thrd_join(t, &result);
+    printf("%d\n", result);
+}

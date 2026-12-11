@@ -1,0 +1,61 @@
+// `defer`: Go's `defer f(x)`, whose values are worked out when the `defer` is reached, and
+// Swift's and Zig's `defer { ... }`; each runs where the block it's in ends, however it ends
+// (its end, `return`, `break`, `continue`), the last first, after a returned value is worked out.
+// One not yet reached when the block ends doesn't run. A lambda that changes an array it
+// captured, called where it's made in a loop.
+fn show(what: string) {
+    print(what);
+}
+
+fn early(n: int) -> int {
+    defer show("early: the first defer runs last");
+    defer {
+        print("early: a block");
+    }
+    if n > 5 {
+        return n * 2;
+    }
+    defer show("early: only when n <= 5");
+    return n;
+}
+
+fn values() {
+    let x = 1;
+    defer print("the value it had then: {}", x);
+    defer { print("the value at the end: {}", x); }
+    x = 2;
+}
+
+fn rounds() {
+    for i in 0..4 {
+        defer print("round {} ends", i);
+        if i == 1 {
+            continue;
+        }
+        if i == 3 {
+            break;
+        }
+        print("round {}", i);
+    }
+}
+
+fn texts() -> string {
+    let s = "made " + str(3);
+    defer show(s + " (deferred)");
+    return s + "!";
+}
+
+fn main() {
+    print(early(9));
+    print(early(2));
+    values();
+    rounds();
+    print(texts());
+
+    let sums = [0; 4];
+    for k in 0..4 {
+        let f = func() { sums[k] = k * 10; };
+        f();
+    }
+    print(sums);
+}
