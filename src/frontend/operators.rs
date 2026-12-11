@@ -175,7 +175,7 @@ pub fn scalar(t: &Ty) -> bool {
 
 /// Whether any struct of `defs` has an operator.
 pub fn used(defs: &Defs) -> bool {
-    defs.methods.keys().any(|(_, m)| (m.starts_with("__") && m.ends_with("__") && m.len() > 4) || matches!(m.as_str(), "toString" | "to_string" | "ToString") || FUNCTIONS.contains(&m.as_str()))
+    defs.methods.keys().any(|(_, m)| (m.starts_with("__") && m.ends_with("__") && m.len() > 4) || matches!(m.as_str(), "toString" | "to_string" | "ToString" | "deref") || FUNCTIONS.contains(&m.as_str()))
         || defs.impls.iter().any(|(_, t, _)| rust_trait(t))
 }
 
@@ -381,6 +381,19 @@ impl Expand<'_> {
                     let l_arg = self.argument(&function, &lt, Expr::Variable(kept.clone()));
                     return Expr::Bind { name: kept, value: Box::new(l), body: Box::new(method(r, name, vec![l_arg])) };
                 }
+            }
+            // `*g` of a struct with a `deref` method (Rust's `Deref`: a `MutexGuard`): what its
+            // `deref` gives the address of
+            Expr::Unary { op: Token::Star, expr } if matches!(self.types.of(expr), Ty::Struct(s) if self.defs.method(&s, "deref").is_some()) => {
+                let value = self.expr(expr);
+                return Expr::Unary { op: Token::Star, expr: Box::new(method(value, "deref".to_string(), Vec::new())) };
+            }
+            // `g.push(x)` of a struct with a `deref` method and no `push`: `(*g.deref()).push(x)`
+            Expr::Method { receiver, method: name, args } if self.types.auto_deref(&self.types.of(receiver), name).is_some() => {
+                let value = self.expr(receiver);
+                let inner = Expr::Unary { op: Token::Star, expr: Box::new(method(value, "deref".to_string(), Vec::new())) };
+                let args = args.iter().map(|a| self.expr(a)).collect();
+                return method(inner, name.clone(), args);
             }
             Expr::Unary { op: Token::Minus, expr } => {
                 if let Ty::Struct(s) = self.types.of(expr)

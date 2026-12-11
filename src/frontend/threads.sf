@@ -162,6 +162,478 @@ fn __sf_thrd_detach(id: *void) -> int {
     return 0;
 }
 
+// ---------------------------------------------------------------------------------- locks
+
+// A lock that one thread holds at a time: C++'s `std::mutex`, Go's `sync.Mutex`, Python's
+// `threading.Lock()`. A counted place, as a list is: a `Lock` given to a function or captured by
+// a thread's lambda is the same lock. The thread that holds it can take it again, and it's let
+// go of when that thread has let go of it as many times (C++'s `std::recursive_mutex`, Python's
+// `RLock`; a lock that isn't one would never be let go of then).
+struct Lock {
+    os: *u8,
+    owner: *u8,     // the thread that holds it (only that thread writes its own name here)
+    depth: int,     // how many times it has taken it
+}
+
+impl Lock {
+    fn new() -> Lock {
+        let l: Lock = __sf_cell(sizeof(Lock));
+        l.os = __sf_lock_new();
+        return l;
+    }
+
+    fn lock(&mut self) {
+        let me = __sf_thread_self();
+        if self.owner == me {
+            self.depth += 1;
+            return;
+        }
+        __sf_lock(self.os);
+        self.owner = me;
+        self.depth = 1;
+    }
+
+    fn unlock(&mut self) {
+        if self.owner != __sf_thread_self() {
+            __sf_fail("a lock was let go of by a thread that doesn't hold it");
+        }
+        self.depth -= 1;
+        if self.depth == 0 {
+            self.owner = 0 as *u8;
+            __sf_unlock(self.os);
+        }
+    }
+
+    // Takes the lock if no other thread holds it; whether it did.
+    fn try_lock(&mut self) -> bool {
+        let me = __sf_thread_self();
+        if self.owner == me {
+            self.depth += 1;
+            return true;
+        }
+        if !__sf_try_lock(self.os) {
+            return false;
+        }
+        self.owner = me;
+        self.depth = 1;
+        return true;
+    }
+
+    // (Go's names, its reading lock taken as the lock; Python's. Go's `m.Lock()` is made
+    // `m.lock()` before the program is read: a method can't have its struct's name.)
+    fn Unlock(&mut self) { self.unlock(); }
+    fn TryLock(&mut self) -> bool { return self.try_lock(); }
+    fn RLock(&mut self) { self.lock(); }
+    fn RUnlock(&mut self) { self.unlock(); }
+    fn acquire(&mut self) -> bool { self.lock(); return true; }
+    fn release(&mut self) { self.unlock(); }
+    fn locked(&self) -> bool { return self.depth > 0; }
+    fn __enter__(&mut self) { self.lock(); }
+    fn __exit__(&mut self) { self.unlock(); }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        __sf_lock_free(self.os);
+    }
+}
+
+// Rust's `Mutex<T>`: a value kept behind a lock. `m.lock().unwrap()` takes the lock and gives a
+// guard through which the value is read and changed (`*g += 1`), until the guard goes (its block
+// ends, or the statement, for one that isn't kept). A counted place, as a list is (`Arc::new(m)`
+// and `Arc::clone(&m)` are `m`).
+struct Mutex<T> {
+    os: *u8,
+    value: T,
+}
+
+impl<T> Mutex<T> {
+    fn new(value: T) -> Mutex<T> {
+        let m: Mutex<T> = __sf_cell(sizeof(Mutex<T>));
+        m.os = __sf_lock_new();
+        m.value = value;
+        return m;
+    }
+
+    fn lock(&mut self) -> MutexLocked<T> {
+        __sf_lock(self.os);
+        return MutexLocked<T> { os: self.os, value: &self.value };
+    }
+}
+
+impl<T> Drop for Mutex<T> {
+    fn drop(&mut self) {
+        __sf_lock_free(self.os);
+    }
+}
+
+// What `Mutex::lock` gives (Rust's `LockResult`): `unwrap()` (or `expect(...)`) is the guard.
+struct MutexLocked<T> {
+    os: *u8,
+    value: *T,
+}
+
+impl<T> MutexLocked<T> {
+    fn unwrap(&self) -> MutexGuard<T> {
+        return MutexGuard<T> { os: self.os, value: self.value };
+    }
+
+    fn expect(&self, why: string) -> MutexGuard<T> {
+        return MutexGuard<T> { os: self.os, value: self.value };
+    }
+}
+
+// The lock held, and the value it keeps (`*g`); let go of when the guard goes.
+struct MutexGuard<T> {
+    os: *u8,
+    value: *T,
+}
+
+impl<T> MutexGuard<T> {
+    fn deref(&self) -> *T {
+        return self.value;
+    }
+}
+
+impl<T> Drop for MutexGuard<T> {
+    fn drop(&mut self) {
+        __sf_unlock(self.os);
+    }
+}
+
+// Rust's `Mutex::new(value)`.
+fn mutex_new<T>(value: T) -> Mutex<T> {
+    return Mutex<T>::new(value);
+}
+
+// Rust's `Arc::new(x)` and `Arc::clone(&x)` (and `Rc`'s): `x`, which is shared and counted already.
+fn arc_new<T>(x: T) -> T {
+    return x;
+}
+
+// C++'s `std::lock_guard<std::mutex> g(m);` (and `std::unique_lock`, `std::scoped_lock`): `m` is
+// held from here until `g` goes, where its block ends (or until `g.unlock()`).
+struct LockGuard {
+    of: Lock,
+    held: bool,
+}
+
+impl LockGuard {
+    fn new(of: Lock) -> LockGuard {
+        of.lock();
+        return LockGuard { of: of, held: true };
+    }
+
+    fn unlock(&mut self) {
+        if self.held {
+            self.held = false;
+            self.of.unlock();
+        }
+    }
+
+    fn lock(&mut self) {
+        if !self.held {
+            self.of.lock();
+            self.held = true;
+        }
+    }
+
+    fn owns_lock(&self) -> bool {
+        return self.held;
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        if self.held {
+            self.of.unlock();
+        }
+    }
+}
+
+// C's `pthread_mutex_t` and C11's `mtx_t`: the address of a lock of the system's, made the first
+// time it's used (so `PTHREAD_MUTEX_INITIALIZER`, which is NULL, is a lock), by whichever thread
+// gets there first.
+type pthread_mutex_t = *void;
+type pthread_mutexattr_t = *void;
+type mtx_t = *void;
+
+let mtx_plain: int = 0;
+let mtx_recursive: int = 1;
+let mtx_timed: int = 2;
+let thrd_busy: int = 1;
+
+fn __sf_c_lock_of(m: **u8) -> *u8 {
+    let made = __sf_atomic_load_ptr(m);
+    if made != 0 as *u8 {
+        return made;
+    }
+    let mine = __sf_lock_new();
+    let was = __sf_atomic_cas_ptr(m, 0 as *u8, mine);
+    if was != 0 as *u8 {
+        __sf_lock_free(mine);
+        return was;
+    }
+    return mine;
+}
+
+fn __sf_pthread_mutex_init(m: **void, attr: *void) -> int {
+    *m = __sf_lock_new() as *void;
+    return 0;
+}
+
+fn __sf_pthread_mutex_lock(m: **void) -> int {
+    __sf_lock(__sf_c_lock_of(m as **u8));
+    return 0;
+}
+
+fn __sf_pthread_mutex_unlock(m: **void) -> int {
+    __sf_unlock(__sf_c_lock_of(m as **u8));
+    return 0;
+}
+
+// (EBUSY, 16, when another thread holds it)
+fn __sf_pthread_mutex_trylock(m: **void) -> int {
+    return __sf_try_lock(__sf_c_lock_of(m as **u8)) ? 0 : 16;
+}
+
+fn __sf_pthread_mutex_destroy(m: **void) -> int {
+    if *m != 0 as *void {
+        __sf_lock_free(*m as *u8);
+        *m = 0 as *void;
+    }
+    return 0;
+}
+
+fn __sf_mtx_init(m: **void, kind: int) -> int {
+    *m = __sf_lock_new() as *void;
+    return thrd_success;
+}
+
+fn __sf_mtx_lock(m: **void) -> int {
+    __sf_lock(__sf_c_lock_of(m as **u8));
+    return thrd_success;
+}
+
+fn __sf_mtx_unlock(m: **void) -> int {
+    __sf_unlock(__sf_c_lock_of(m as **u8));
+    return thrd_success;
+}
+
+fn __sf_mtx_trylock(m: **void) -> int {
+    return __sf_try_lock(__sf_c_lock_of(m as **u8)) ? thrd_success : thrd_busy;
+}
+
+fn __sf_mtx_destroy(m: **void) {
+    __sf_pthread_mutex_destroy(m);
+}
+
+// ---------------------------------------------------------------------------------- atomics
+
+// A number changed as one step no other thread can come between: Rust's `AtomicI32`,
+// `AtomicUsize` (and the others), Go's `atomic.Int64` (and the others). A counted place, as a list
+// is (`Arc::new(a)` is `a`). Every step is the strongest there is, whatever Rust's `Ordering` says.
+struct Atomic {
+    value: i64,
+}
+
+// What Rust's `compare_exchange` gives: whether it was done, and what was there.
+struct AtomicResult {
+    done: bool,
+    was: i64,
+}
+
+impl AtomicResult {
+    fn is_ok(&self) -> bool { return self.done; }
+    fn is_err(&self) -> bool { return !self.done; }
+    fn unwrap(&self) -> i64 {
+        if !self.done {
+            __sf_fail("compare_exchange found another value");
+        }
+        return self.was;
+    }
+    fn unwrap_or_else(&self, f: fn(i64) -> i64) -> i64 { return self.done ? self.was : f(self.was); }
+}
+
+impl Atomic {
+    // (Go's `var n atomic.Int64;`: 0)
+    fn new() -> Atomic {
+        let a: Atomic = __sf_cell(sizeof(Atomic));
+        return a;
+    }
+
+    // Rust's `AtomicI32::new(value)`
+    fn of(value: i64) -> Atomic {
+        let a = Atomic::new();
+        a.value = value;
+        return a;
+    }
+
+    // Rust's: what was there before, for those that change it
+    fn fetch_add(&mut self, n: i64, order: int) -> i64 { return __sf_add64(&self.value, n); }
+    fn fetch_sub(&mut self, n: i64, order: int) -> i64 { return __sf_add64(&self.value, -n); }
+    fn load(&self, order: int) -> i64 { return __sf_load64(&self.value); }
+    fn store(&mut self, value: i64, order: int) { __sf_store64(&self.value, value); }
+    fn swap(&mut self, value: i64, order: int) -> i64 { return __sf_swap64(&self.value, value); }
+    fn compare_exchange(&mut self, current: i64, new: i64, success: int, failure: int) -> AtomicResult {
+        let was = __sf_cas64(&self.value, current, new);
+        return AtomicResult { done: was == current, was: was };
+    }
+    fn into_inner(&self) -> i64 { return __sf_load64(&self.value); }
+
+    // Go's: `Add` gives the new value
+    fn Add(&mut self, n: i64) -> i64 { return __sf_add64(&self.value, n) + n; }
+    fn Load(&self) -> i64 { return __sf_load64(&self.value); }
+    fn Store(&mut self, value: i64) { __sf_store64(&self.value, value); }
+    fn Swap(&mut self, value: i64) -> i64 { return __sf_swap64(&self.value, value); }
+    fn CompareAndSwap(&mut self, old: i64, new: i64) -> bool { return __sf_cas64(&self.value, old, new) == old; }
+}
+
+// Go's `atomic.AddInt32(&n, d)` and the others, on a number of the program's: `Add` gives the new
+// value, `CompareAndSwap` whether it was done.
+fn atomic_AddInt32(at: *int, n: int) -> int { return __sf_atomic_add(at, n) + n; }
+fn atomic_AddUint32(at: *int, n: int) -> int { return __sf_atomic_add(at, n) + n; }
+fn atomic_LoadInt32(at: *int) -> int { return __sf_atomic_load(at); }
+fn atomic_LoadUint32(at: *int) -> int { return __sf_atomic_load(at); }
+fn atomic_StoreInt32(at: *int, value: int) { __sf_atomic_store(at, value); }
+fn atomic_StoreUint32(at: *int, value: int) { __sf_atomic_store(at, value); }
+fn atomic_SwapInt32(at: *int, value: int) -> int { return __sf_atomic_swap(at, value); }
+fn atomic_CompareAndSwapInt32(at: *int, old: int, new: int) -> bool { return __sf_atomic_cas(at, old, new) == old; }
+fn atomic_AddInt64(at: *i64, n: i64) -> i64 { return __sf_add64(at, n) + n; }
+fn atomic_AddUint64(at: *i64, n: i64) -> i64 { return __sf_add64(at, n) + n; }
+fn atomic_LoadInt64(at: *i64) -> i64 { return __sf_load64(at); }
+fn atomic_LoadUint64(at: *i64) -> i64 { return __sf_load64(at); }
+fn atomic_StoreInt64(at: *i64, value: i64) { __sf_store64(at, value); }
+fn atomic_StoreUint64(at: *i64, value: i64) { __sf_store64(at, value); }
+fn atomic_SwapInt64(at: *i64, value: i64) -> i64 { return __sf_swap64(at, value); }
+fn atomic_CompareAndSwapInt64(at: *i64, old: i64, new: i64) -> bool { return __sf_cas64(at, old, new) == old; }
+
+// C11's `atomic_fetch_add(&n, d)` and the others, on an `atomic_int` (C++'s `std::atomic<int>`'s
+// methods are these too, see `parser`): what was there before; `atomic_compare_exchange_strong(
+// &n, &expected, desired)` gives whether it was done, and puts what was there in `expected`.
+fn atomic_fetch_add(at: *int, n: int) -> int { return __sf_atomic_add(at, n); }
+fn atomic_fetch_sub(at: *int, n: int) -> int { return __sf_atomic_add(at, -n); }
+fn atomic_load(at: *int) -> int { return __sf_atomic_load(at); }
+fn atomic_store(at: *int, value: int) { __sf_atomic_store(at, value); }
+fn atomic_exchange(at: *int, value: int) -> int { return __sf_atomic_swap(at, value); }
+fn atomic_compare_exchange_strong(at: *int, expected: *int, desired: int) -> bool {
+    let was = __sf_atomic_cas(at, *expected, desired);
+    if was == *expected {
+        return true;
+    }
+    *expected = was;
+    return false;
+}
+fn atomic_compare_exchange_weak(at: *int, expected: *int, desired: int) -> bool { return atomic_compare_exchange_strong(at, expected, desired); }
+fn atomic_fetch_and(at: *int, n: int) -> int {
+    let was = __sf_atomic_load(at);
+    while __sf_atomic_cas(at, was, was & n) != was {
+        was = __sf_atomic_load(at);
+    }
+    return was;
+}
+fn atomic_fetch_or(at: *int, n: int) -> int {
+    let was = __sf_atomic_load(at);
+    while __sf_atomic_cas(at, was, was | n) != was {
+        was = __sf_atomic_load(at);
+    }
+    return was;
+}
+fn atomic_fetch_xor(at: *int, n: int) -> int {
+    let was = __sf_atomic_load(at);
+    while __sf_atomic_cas(at, was, was ^ n) != was {
+        was = __sf_atomic_load(at);
+    }
+    return was;
+}
+
+// 64-bit numbers changed atomically: one instruction on a 64-bit processor; on a 32-bit one,
+// one lock for them all (a number whose `__sf_atomic_swap` gives 0 to whoever gets it).
+#ifdef __x86_64__
+
+fn __sf_add64(at: *i64, n: i64) -> i64 {
+    let old: i64 = 0;
+    __sf_atomic_add64(at, &n, &old);
+    return old;
+}
+
+fn __sf_swap64(at: *i64, value: i64) -> i64 {
+    let old: i64 = 0;
+    __sf_atomic_swap64(at, &value, &old);
+    return old;
+}
+
+fn __sf_cas64(at: *i64, expected: i64, new: i64) -> i64 {
+    let old: i64 = 0;
+    __sf_atomic_cas64(at, &expected, &new, &old);
+    return old;
+}
+
+fn __sf_load64(at: *i64) -> i64 {
+    let value: i64 = 0;
+    __sf_atomic_load64(at, &value);
+    return value;
+}
+
+fn __sf_store64(at: *i64, value: i64) {
+    __sf_atomic_store64(at, &value);
+}
+
+#else
+
+let __sf_wide_lock: int = 0;
+
+fn __sf_wide_take() {
+    while __sf_atomic_swap(&__sf_wide_lock, 1) != 0 {
+        __sf_thread_yield();
+    }
+}
+
+fn __sf_wide_give() {
+    __sf_atomic_store(&__sf_wide_lock, 0);
+}
+
+fn __sf_add64(at: *i64, n: i64) -> i64 {
+    __sf_wide_take();
+    let old = *at;
+    *at = old + n;
+    __sf_wide_give();
+    return old;
+}
+
+fn __sf_swap64(at: *i64, value: i64) -> i64 {
+    __sf_wide_take();
+    let old = *at;
+    *at = value;
+    __sf_wide_give();
+    return old;
+}
+
+fn __sf_cas64(at: *i64, expected: i64, new: i64) -> i64 {
+    __sf_wide_take();
+    let old = *at;
+    if old == expected {
+        *at = new;
+    }
+    __sf_wide_give();
+    return old;
+}
+
+fn __sf_load64(at: *i64) -> i64 {
+    __sf_wide_take();
+    let value = *at;
+    __sf_wide_give();
+    return value;
+}
+
+fn __sf_store64(at: *i64, value: i64) {
+    __sf_wide_take();
+    *at = value;
+    __sf_wide_give();
+}
+
+#endif
+
 // ---------------------------------------------------------------------------------- WaitGroup
 
 // Go's `sync.WaitGroup`: how much work is going on, which `add` and `done` change, and which
@@ -277,6 +749,11 @@ fn __sf_thread_self() -> *u8 {
     return GetCurrentThreadId() as *u8;
 }
 
+// Lets another thread run.
+fn __sf_thread_yield() {
+    Sleep(0);
+}
+
 // A lock (an SRWLOCK, which starts unlocked as 0s), and a condition a thread can wait for
 // while it lets go of a lock (a CONDITION_VARIABLE, 0s too); each 64 bytes at most.
 fn __sf_lock_init(lock: *u8) {
@@ -288,6 +765,11 @@ fn __sf_lock(lock: *u8) {
 
 fn __sf_unlock(lock: *u8) {
     ReleaseSRWLockExclusive(lock);
+}
+
+// (a BOOLEAN: its other bytes are anything)
+fn __sf_try_lock(lock: *u8) -> bool {
+    return (TryAcquireSRWLockExclusive(lock) & 255) != 0;
 }
 
 fn __sf_cond_init(cond: *u8) {
@@ -342,6 +824,10 @@ fn __sf_thread_self() -> *u8 {
     return pthread_self();
 }
 
+fn __sf_thread_yield() {
+    sched_yield();
+}
+
 // A lock (a pthread_mutex_t) and a condition (a pthread_cond_t), each 64 bytes at most.
 fn __sf_lock_init(lock: *u8) {
     pthread_mutex_init(lock, 0);
@@ -353,6 +839,10 @@ fn __sf_lock(lock: *u8) {
 
 fn __sf_unlock(lock: *u8) {
     pthread_mutex_unlock(lock);
+}
+
+fn __sf_try_lock(lock: *u8) -> bool {
+    return pthread_mutex_trylock(lock) == 0;
 }
 
 fn __sf_cond_init(cond: *u8) {

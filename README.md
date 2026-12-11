@@ -2373,7 +2373,63 @@ is made, as those languages do; a lambda sees what it captures as any lambda doe
 `pthread_*` and `thrd_*` are Surf's own, so they work the same on Windows too.
 
 Threads are written in Surf itself ([`threads.sf`](src/frontend/threads.sf)), added to a
-program that starts one. Coming next: locks, channels, atomics and parallel loops.
+program that starts one. Coming next: channels and parallel loops.
+
+### Locks and atomics
+Two threads that change the same thing take turns with a lock, or change it with an atomic:
+one step that no other thread can come between.
+
+| Style | A lock | An atomic count |
+|---|---|---|
+| C++ | `std::mutex m;`, `std::lock_guard<std::mutex> g(m);`, `std::unique_lock`, `m.lock()` | `std::atomic<int> n{0};`, `n++`, `n += 2`, `n.fetch_add(1)`, `n.load()`, `n.compare_exchange_strong(e, d)` |
+| Rust | `Arc::new(Mutex::new(0))`, `*m.lock().unwrap() += 1` | `AtomicI64::new(0)`, `n.fetch_add(1, Ordering::SeqCst)`, `static N: AtomicUsize` |
+| Go | `var mu sync.Mutex;`, `mu.Lock()`, `defer mu.Unlock()` | `var n atomic.Int64;`, `n.Add(1)`, `atomic.AddInt64(&x, 1)` |
+| Python | `lock = threading.Lock()`, `with lock:` | |
+| C | `pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;`, `pthread_mutex_lock(&m)`, C11's `mtx_lock` | `atomic_int n = 0;`, `atomic_fetch_add(&n, 1)`, `_Atomic(int)` |
+
+- A lock is let go of where its guard goes: C++'s `lock_guard` and Rust's `MutexGuard` where
+  their block ends (or the statement, for one that isn't kept), Python's `with` where its block
+  does. A thread may take a lock it holds again, and lets go of it as many times.
+- Rust's `Mutex<T>` keeps its value: `*guard` reads and changes it, and the value's own methods
+  are called through the guard (`list.lock().unwrap().push(x)`), as Rust's `Deref` does. A
+  struct with a `deref` method is read so with `*` anywhere.
+- C's and C++'s atomics are ints: each use of one is a single atomic step, `n++` and `n += 2`
+  too; every step is the strongest there is, whatever `Ordering` or `memory_order` says.
+```c
+let total = 0;
+std::mutex m;
+
+fn add(times: int) {
+    for i in 0..times {
+        std::lock_guard<std::mutex> held(m);    // let go of at the end of each round
+        total += 1;
+    }
+}
+
+fn main() {
+    let hits = Arc::new(Mutex::new(0));
+    std::atomic<int> count{0};
+    let threads = [];
+    for k in 0..4 {
+        let hits = Arc::clone(&hits);
+        threads.push(thread::spawn(move || {
+            add(1000);
+            for i in 0..1000 {
+                *hits.lock().unwrap() += 2;
+                count++;
+            }
+        }));
+    }
+    for t in threads {
+        t.join();
+    }
+    print(total, " ", *hits.lock().unwrap(), " ", count);
+}
+```
+
+```bash
+4000 8000 4000
+```
 ```c
 fn steps(n: int) -> int {                   // Collatz: how many steps down to 1
     let count = 0;

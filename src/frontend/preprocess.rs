@@ -52,7 +52,23 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
     // (Go's `go f(x)`: a `go` followed by a name, which no variable called `go` can be)
     let mut used = tokens.windows(2).any(|w| is_word(&w[0].0, "go") && matches!(w[1].0, Token::Identifier(_)))
         || tokens.windows(3).any(|w| (is_word(&w[0].0, "threading") && w[1].0 == Token::Dot && is_word(&w[2].0, "Thread")) || (is_word(&w[0].0, "std") && w[1].0 == Token::ColonColon && is_word(&w[2].0, "thread")))
-        || tokens.iter().any(|(t, _)| is_word(t, "WaitGroup"));
+        || tokens.iter().any(|(t, _)| is_word(t, "WaitGroup") || is_word(t, "PTHREAD_MUTEX_INITIALIZER"));
+    // (a `Lock` of the program's own: no lock is any language's `Lock` then)
+    let own_lock = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Lock"));
+    used |= !own_lock && tokens.iter().any(|(t, _)| is_word(t, "Lock") || is_word(t, "LockGuard"));
+    // (Rust's `Mutex<T>`, unless the program has a `Mutex` of its own)
+    let own_mutex = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Mutex"));
+    used |= !own_mutex && tokens.windows(3).any(|w| is_word(&w[0].0, "Mutex") && w[1].0 == Token::ColonColon && is_word(&w[2].0, "new"));
+    // (atomics: Rust's `AtomicI32`, ..., Go's `atomic.Int64`, ..., C11's `atomic_fetch_add`, ...)
+    let rust_atomic = |w: &str| matches!(w, "AtomicI8" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicU8" | "AtomicU16" | "AtomicU32" | "AtomicU64" | "AtomicUsize" | "AtomicIsize" | "AtomicBool");
+    let go_atomic_type = |w: &str| matches!(w, "Int32" | "Int64" | "Uint32" | "Uint64" | "Uintptr" | "Bool");
+    let go_atomic_function = |w: &str| ["Add", "Load", "Store", "Swap", "CompareAndSwap"].iter().any(|p| w.strip_prefix(p).is_some_and(|rest| matches!(rest, "Int32" | "Int64" | "Uint32" | "Uint64")));
+    let own_atomic = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Atomic"));
+    used |= tokens.iter().any(|(t, _)| matches!(t, Token::Identifier(w) if rust_atomic(w) || w.starts_with("atomic_") || w == "_Atomic"))
+        || tokens.windows(3).any(|w| is_word(&w[0].0, "atomic") && w[1].0 == Token::Dot && matches!(&w[2].0, Token::Identifier(n) if go_atomic_type(n) || go_atomic_function(n)));
+    // the `>` (or half a `>>`) that closes each Rust `Arc<` and `Rc<` left out: `Arc<T>` is `T`
+    let mut closes: Vec<i32> = Vec::new();
+    let lock = |span: Span| (Token::Identifier("Lock".to_string()), span);
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -60,9 +76,14 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
         let path = |k: usize| tokens.get(i + k).is_some_and(|(t, _)| *t == Token::ColonColon);
         // (`std::thread::spawn`, `thread::spawn`)
         let dot = |k: usize| tokens.get(i + k).is_some_and(|(t, _)| *t == Token::Dot);
-        // C's `pthread_create(...)`, `thrd_join(...)`: Surf's own, the same on every system
+        // C's `pthread_create(...)`, `thrd_join(...)`, `pthread_mutex_lock(...)`: Surf's own, the
+        // same on every system
         if let Some((Token::Identifier(w), span)) = tokens.get(i)
-            && matches!(w.as_str(), "pthread_create" | "pthread_join" | "pthread_detach" | "thrd_create" | "thrd_join" | "thrd_detach")
+            && matches!(
+                w.as_str(),
+                "pthread_create" | "pthread_join" | "pthread_detach" | "thrd_create" | "thrd_join" | "thrd_detach" | "pthread_mutex_init" | "pthread_mutex_lock" | "pthread_mutex_unlock"
+                    | "pthread_mutex_trylock" | "pthread_mutex_destroy" | "mtx_init" | "mtx_lock" | "mtx_unlock" | "mtx_trylock" | "mtx_destroy"
+            )
         {
             used = true;
             out.push((Token::Identifier(format!("__sf_{w}")), *span));
@@ -76,6 +97,261 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
             out.extend([(Token::Identifier("Thread".to_string()), span), (Token::Less, span), (Token::Identifier("int".to_string()), span), (Token::Greater, span)]);
             i += 3;
             continue;
+        }
+        // Rust's `std::sync::`: the names after it are Surf's (`Mutex`, `Arc`)
+        if at(0, "std") && path(1) && at(2, "sync") && path(3) {
+            i += 4;
+            continue;
+        }
+        // Rust's `Arc::new(x)`, `Arc::clone(&x)`, `Rc::...`: `x`, shared and counted already
+        if (at(0, "Arc") || at(0, "Rc")) && path(1) && (at(2, "new") || at(2, "clone")) && tokens.get(i + 3).is_some_and(|(t, _)| *t == Token::LParen) {
+            out.push((Token::Identifier("arc_new".to_string()), tokens[i].1));
+            out.push(tokens[i + 3].clone());
+            let amp = tokens.get(i + 4).is_some_and(|(t, _)| *t == Token::Ampersand);
+            i += if amp { 5 } else { 4 };
+            continue;
+        }
+        // Rust's `t.join().unwrap()` (or `.expect(...)`): `t.join()`, which gives what the thread gave
+        let joined = out.len() >= 4 && matches!(&out[out.len() - 4..], [(Token::Dot, _), (Token::Identifier(j), _), (Token::LParen, _), (Token::RParen, _)] if j == "join");
+        if joined && matches!(tokens[i].0, Token::Dot) && (at(1, "unwrap") || at(1, "expect")) && tokens.get(i + 2).is_some_and(|(t, _)| *t == Token::LParen) {
+            let mut depth = 0;
+            let mut k = i + 2;
+            while k < tokens.len() {
+                match tokens[k].0 {
+                    Token::LParen => depth += 1,
+                    Token::RParen => depth -= 1,
+                    _ => {}
+                }
+                k += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            i = k;
+            continue;
+        }
+        // C++'s `std::atomic<int>`, `std::atomic_int`, C11's `atomic_int`, `_Atomic(int)`: `_Atomic int`
+        // (a bool's is an int, as an atomic is changed 4 bytes at a time: see `Parser::mark_atomic`)
+        {
+            let span = tokens[i].1;
+            let atomic = (Token::Identifier("_Atomic".to_string()), span);
+            let int = (Token::Identifier("int".to_string()), span);
+            let named = |w: &str| matches!(w, "atomic_int" | "atomic_uint" | "atomic_bool");
+            if at(0, "std") && path(1) && tokens.get(i + 2).is_some_and(|(t, _)| matches!(t, Token::Identifier(w) if named(w))) {
+                used = true;
+                out.extend([atomic, int]);
+                i += 3;
+                continue;
+            }
+            if tokens.get(i).is_some_and(|(t, _)| matches!(t, Token::Identifier(w) if named(w))) && !matches!(out.last(), Some((Token::Dot | Token::ColonColon, _))) {
+                used = true;
+                out.extend([atomic, int]);
+                i += 1;
+                continue;
+            }
+            // `std::atomic<T>`, `_Atomic(T)`: `_Atomic T`
+            let angle = at(0, "std") && path(1) && at(2, "atomic") && tokens.get(i + 3).is_some_and(|(t, _)| *t == Token::Less);
+            let paren = at(0, "_Atomic") && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LParen);
+            if angle || paren {
+                let (mut k, close) = if angle { (i + 4, Token::Greater) } else { (i + 2, Token::RParen) };
+                let mut inner = Vec::new();
+                while k < tokens.len() && tokens[k].0 != close {
+                    inner.push(tokens[k].clone());
+                    k += 1;
+                }
+                if k < tokens.len() {
+                    used = true;
+                    out.push(atomic);
+                    if matches!(&inner[..], [(Token::Identifier(w), _)] if w == "bool") {
+                        out.push(int);
+                    } else {
+                        out.extend(inner);
+                    }
+                    i = k + 1;
+                    // C++'s `std::atomic<int> n{0};` and `n(0);`: `n = 0;`
+                    if matches!(tokens.get(i), Some((Token::Identifier(_), _))) && tokens.get(i + 1).is_some_and(|(t, _)| matches!(t, Token::LBrace | Token::LParen)) {
+                        let closer = if tokens[i + 1].0 == Token::LBrace { Token::RBrace } else { Token::RParen };
+                        let end = (i + 2..tokens.len()).find(|&m| tokens[m].0 == closer);
+                        if let Some(end) = end {
+                            out.push(tokens[i].clone());
+                            out.push((Token::Assign, tokens[i + 1].1));
+                            if end == i + 2 {
+                                out.push((Token::NumberLiteral("0".to_string()), tokens[i + 1].1));
+                            } else {
+                                out.extend(tokens[i + 2..end].iter().map(|(t, s)| (if is_word(t, "false") { Token::NumberLiteral("0".to_string()) } else if is_word(t, "true") { Token::NumberLiteral("1".to_string()) } else { t.clone() }, *s)));
+                            }
+                            i = end + 1;
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        // Rust's `AtomicI32::new(5)`: `Atomic::of(5)`; `AtomicI32` as a type: `Atomic`; `Ordering::SeqCst`
+        // (and the others): 0, as every step is the strongest (see `threads.sf`)
+        if !own_atomic && let Some((Token::Identifier(w), span)) = tokens.get(i) && rust_atomic(w) {
+            let span = *span;
+            out.push((Token::Identifier("Atomic".to_string()), span));
+            if path(1) && at(2, "new") {
+                out.extend([(Token::ColonColon, span), (Token::Identifier("of".to_string()), span)]);
+                i += 3;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if at(0, "atomic") && path(1) && (at(2, "Ordering") || tokens.get(i + 2).is_some_and(|(t, _)| matches!(t, Token::Identifier(w) if rust_atomic(w)))) {
+            i += 2;
+            continue;
+        }
+        if at(0, "Ordering") && path(1) && (at(2, "SeqCst") || at(2, "Relaxed") || at(2, "Acquire") || at(2, "Release") || at(2, "AcqRel")) {
+            out.push((Token::NumberLiteral("0".to_string()), tokens[i].1));
+            i += 3;
+            continue;
+        }
+        // Go's `atomic.Int64` (a type): `Atomic`; `atomic.AddInt64(&n, 1)`: `atomic_AddInt64(&n, 1)`
+        if at(0, "atomic") && dot(1) && let Some((Token::Identifier(w), _)) = tokens.get(i + 2) {
+            let span = tokens[i].1;
+            if go_atomic_type(w) && !own_atomic {
+                out.push((Token::Identifier("Atomic".to_string()), span));
+                i += 3;
+                continue;
+            }
+            if go_atomic_function(w) {
+                out.push((Token::Identifier(format!("atomic_{w}")), span));
+                i += 3;
+                continue;
+            }
+        }
+        // Rust's `Mutex::new(x)`: `mutex_new(x)`, whose type comes from `x` (see `threads.sf`)
+        if !own_mutex && at(0, "Mutex") && path(1) && at(2, "new") && tokens.get(i + 3).is_some_and(|(t, _)| *t == Token::LParen) {
+            out.push((Token::Identifier("mutex_new".to_string()), tokens[i].1));
+            i += 3;
+            continue;
+        }
+        // `Arc<T>` in a type: `T`
+        if (at(0, "Arc") || at(0, "Rc")) && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::Less) {
+            closes.push(0);
+            i += 2;
+            continue;
+        }
+        if !closes.is_empty() {
+            match tokens[i].0 {
+                Token::Less => {
+                    for c in closes.iter_mut() {
+                        *c += 1;
+                    }
+                }
+                Token::Greater | Token::Shr => {
+                    let n = if tokens[i].0 == Token::Shr { 2 } else { 1 };
+                    let mut dropped = 0;
+                    for _ in 0..n {
+                        for c in closes.iter_mut() {
+                            *c -= 1;
+                        }
+                        if closes.last() == Some(&-1) {
+                            closes.pop();
+                            dropped += 1;
+                        }
+                    }
+                    let span = tokens[i].1;
+                    for _ in dropped..n {
+                        out.push((Token::Greater, span));
+                    }
+                    i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        // C's `PTHREAD_MUTEX_INITIALIZER`: a lock not yet made (see `threads.sf`)
+        if at(0, "PTHREAD_MUTEX_INITIALIZER") {
+            out.push((Token::Identifier("NULL".to_string()), tokens[i].1));
+            i += 1;
+            continue;
+        }
+        if !own_lock {
+            let span = tokens[i].1;
+            // Go's `mu.Lock()`: `lock` (a `Lock`'s method can't have its name)
+            if at(0, "Lock") && matches!(out.last(), Some((Token::Dot, _))) && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LParen) {
+                out.push((Token::Identifier("lock".to_string()), span));
+                i += 1;
+                continue;
+            }
+            // C++'s `std::mutex`, `std::recursive_mutex`; Go's `sync.Mutex`, `sync.RWMutex`: a `Lock`
+            if at(0, "std") && path(1) && (at(2, "mutex") || at(2, "recursive_mutex") || at(2, "timed_mutex")) {
+                used = true;
+                out.push(lock(span));
+                i += 3;
+                continue;
+            }
+            if at(0, "sync") && dot(1) && (at(2, "Mutex") || at(2, "RWMutex")) {
+                used = true;
+                out.push(lock(span));
+                i += 3;
+                continue;
+            }
+            // Python's `threading.Lock()`, `threading.RLock()`, and `Lock()` after `from
+            // threading import Lock`: a new `Lock`
+            let paren = |k: usize| tokens.get(i + k).is_some_and(|(t, _)| *t == Token::LParen) && tokens.get(i + k + 1).is_some_and(|(t, _)| *t == Token::RParen);
+            let after_dot = matches!(out.last(), Some((Token::Dot | Token::ColonColon, _)));
+            let skip = if at(0, "threading") && dot(1) && (at(2, "Lock") || at(2, "RLock")) && paren(3) {
+                3
+            } else if (at(0, "Lock") || at(0, "RLock")) && paren(1) && !after_dot {
+                1
+            } else {
+                0
+            };
+            if skip > 0 {
+                used = true;
+                out.extend([lock(span), (Token::ColonColon, span), (Token::Identifier("new".to_string()), span)]);
+                i += skip;
+                continue;
+            }
+            // C++'s `std::lock_guard<std::mutex> g(m);` (`unique_lock`, `scoped_lock`, with or without
+            // the `<...>`, `(m)` or `{m}`): `let g = LockGuard::new(m);`
+            if at(0, "std") && path(1) && (at(2, "lock_guard") || at(2, "unique_lock") || at(2, "scoped_lock")) {
+                let mut k = i + 3;
+                if tokens.get(k).is_some_and(|(t, _)| *t == Token::Less) {
+                    let mut depth = 0;
+                    while k < tokens.len() {
+                        match tokens[k].0 {
+                            Token::Less => depth += 1,
+                            Token::Greater => depth -= 1,
+                            Token::Shr => depth -= 2,
+                            _ => {}
+                        }
+                        k += 1;
+                        if depth <= 0 {
+                            break;
+                        }
+                    }
+                }
+                let named = matches!(tokens.get(k), Some((Token::Identifier(_), _)));
+                let opens = tokens.get(k + 1).is_some_and(|(t, _)| matches!(t, Token::LParen | Token::LBrace));
+                if named && opens {
+                    used = true;
+                    let name = tokens[k].clone();
+                    out.extend([(Token::Identifier("let".to_string()), span), name, (Token::Assign, span)]);
+                    out.extend([(Token::Identifier("LockGuard".to_string()), span), (Token::ColonColon, span), (Token::Identifier("new".to_string()), span), (Token::LParen, span)]);
+                    // (the values, up to the bracket that closes)
+                    let mut depth = 0;
+                    let mut m = k + 2;
+                    while m < tokens.len() {
+                        match tokens[m].0 {
+                            Token::LParen | Token::LBrace | Token::LBracket => depth += 1,
+                            Token::RParen | Token::RBrace | Token::RBracket if depth == 0 => break,
+                            Token::RParen | Token::RBrace | Token::RBracket => depth -= 1,
+                            _ => {}
+                        }
+                        out.push(tokens[m].clone());
+                        m += 1;
+                    }
+                    out.push((Token::RParen, tokens.get(m).map_or(span, |(_, s)| *s)));
+                    i = m + 1;
+                    continue;
+                }
+            }
         }
         // `sync.WaitGroup`
         if at(0, "sync") && dot(1) && at(2, "WaitGroup") {

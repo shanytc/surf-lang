@@ -774,6 +774,8 @@ impl Checker<'_> {
         let error = match &ty {
             // (`s[i]` is a string's character number `i`)
             Ty::Str if index => return None,
+            // (a struct with a `deref` method: what it gives the address of)
+            Ty::Struct(s) if !index && self.defs.method(s, "deref").is_some() => return None,
             Ty::Str => Diagnostic::error("can't dereference a string")
                 .label(span, "a string, not a pointer")
                 .help(format!("`{0}[0]` is its first character, and `{0}.bytes` its bytes as C reads them", self.text(span))),

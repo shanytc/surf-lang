@@ -774,6 +774,11 @@ impl Types {
 
     /// What `x.method(...)` calls when `x` has type `receiver`.
     pub fn method_target(&self, receiver: &Ty, method: &str) -> MethodTarget<'_> {
+        // (a struct with a `deref` method and none of this name: the method of what it gives,
+        // as Rust's `Deref` does, `guard.push(x)`; see `operators`)
+        if let Some(inner) = self.auto_deref(receiver, method) {
+            return self.method_target(&inner, method);
+        }
         match self.own_method(receiver, method) {
             // no method of its own: a function that takes it first
             MethodTarget::Missing if self.params.get(method).is_some_and(|params| !params.is_empty()) => MethodTarget::Function(method.to_string()),
@@ -971,6 +976,27 @@ impl Types {
         self.made.borrow_mut().insert(name.to_string(), ty);
     }
 
+    /// What `x.method(...)` is called on, for an `x` of type `ty`, if not `x` itself: what a
+    /// struct's `deref` method gives the address of, when the struct has no `method` of its own.
+    pub fn auto_deref(&self, ty: &Ty, method: &str) -> Option<Ty> {
+        let Ty::Struct(s) = ty else { return None };
+        if method == "deref" || self.defs.method(s, "deref").is_none() || self.defs.method(s, method).is_some() || self.defs.field(s, method).is_some() {
+            return None;
+        }
+        Some(self.deref_of(ty))
+    }
+
+    /// What `*x` is for an `x` of type `ty`: what a pointer points to, or what a struct's
+    /// `deref` method gives the address of (Rust's `Deref`: a `MutexGuard`).
+    pub fn deref_of(&self, ty: &Ty) -> Ty {
+        if let Ty::Struct(s) = ty
+            && let Some(m) = self.defs.method(s, "deref")
+        {
+            return self.returns(&m.function).pointee();
+        }
+        ty.pointee()
+    }
+
     /// Type of a function's result (`Ty::Int` for C functions other than `malloc` and those
     /// that give a double, see [`c_double_function`]).
     pub fn returns(&self, func: &str) -> Ty {
@@ -978,7 +1004,7 @@ impl Types {
             Some(t) => t.clone(),
             None if func == "malloc" => Ty::ptr_to(Ty::Unknown),
             // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
-            None if matches!(func, "CreateThread" | "pthread_self") => Ty::ptr_to(Ty::U8),
+            None if matches!(func, "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
             // a string made of pieces (`f"..."`, `format!`), and a line the user types
             None if func == super::strings::FORMAT || super::strings::reads_a_line(func) => Ty::Str,
             None if func == "parseFloat" => Ty::Float,
@@ -1205,7 +1231,7 @@ impl Types {
                 Expr::Unary { op: Token::Star, expr: inner } => self.of(inner),
                 _ => Ty::ptr_to(Ty::Unknown),
             },
-            Expr::Unary { op: Token::Star, expr } => self.of(expr).pointee(),
+            Expr::Unary { op: Token::Star, expr } => self.deref_of(&self.of(expr)),
             Expr::Unary { op: Token::Minus | Token::Tilde, expr } if self.newtype_base(&self.of(expr)).is_some() => self.of(expr),
             Expr::Unary { op: Token::Minus, expr } if self.of(expr).is_float() => self.of(expr),
             Expr::Unary { op: Token::Bang, .. } if self.written => Ty::Bool,

@@ -518,6 +518,10 @@ impl Parser {
                 entry.1 = Type::Infer;
             }
         }
+        // (a call that's the lambda's value: if it gives nothing, so does the lambda, see `check_calls`)
+        if matches!(value, Expr::Call { .. }) && !self.calls.is_empty() {
+            self.lambda_values.push((self.calls.len() - 1, func.clone()));
+        }
         self.checks.push(Check::Return { func, value: value.clone(), span });
         self.flows.push(Flow::Exit { next_round: false });
         IRNode::Return(Some(value))

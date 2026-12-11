@@ -1,0 +1,113 @@
+// Atomics each language's way, each counted by several threads at once: C11's `atomic_int` and
+// `_Atomic(int)` (`atomic_fetch_add`, `++` on one), C++'s `std::atomic<int>` (`++`, `+=`, `-=`,
+// `fetch_add`, `load`, `store`, `exchange`, `compare_exchange_strong`, read as an int), Rust's
+// `AtomicI64` in an `Arc` and a `static AtomicUsize` (`fetch_add`, `load`, `compare_exchange`
+// with an `Ordering`), Go's `atomic.Int64` and `atomic.AddInt64(&n, 2)` on a number of its own.
+#include <stdatomic.h>
+#include <pthread.h>
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, AtomicI64, Ordering};
+
+atomic_int c_hits = 0;
+_Atomic(int) c_other = 10;
+
+void *c_work(void *arg) {
+    for (int i = 0; i < 10000; i++) {
+        atomic_fetch_add(&c_hits, 1);
+        c_other++;
+    }
+    return NULL;
+}
+
+std::atomic<int> cpp_count{0};
+
+fn cpp_work(n: int) {
+    for i in 0..n {
+        cpp_count++;
+        cpp_count += 2;
+        cpp_count.fetch_add(1);
+        cpp_count -= 1;
+    }
+}
+
+static HITS: AtomicUsize = AtomicUsize::new(0);
+
+fn bump(n: int, ops: Atomic, wg: WaitGroup) {
+    defer wg.Done();
+    for i in 0..n {
+        ops.Add(1);
+    }
+}
+
+fn main() {
+    // C11
+    pthread_t t[4];
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, c_work, NULL);
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    printf("%d %d\n", c_hits, atomic_load(&c_other));
+
+    // C++
+    let ts = [];
+    for k in 0..4 {
+        ts.push(thread::spawn(|| cpp_work(10000)));
+    }
+    for th in ts {
+        th.join();
+    }
+    print(cpp_count, " ", cpp_count.load());
+    std::atomic<bool> ready{false};
+    std::atomic<int> local(5);
+    int expected = 5;
+    bool swapped = local.compare_exchange_strong(expected, 9);
+    int seen = local;
+    int again = 5;
+    bool not_swapped = local.compare_exchange_strong(again, 1);
+    print(swapped, " ", seen, " ", not_swapped, " ", again, " ", ready);
+    std::thread w([&]() { local.store(42); ready.store(1); });
+    w.join();
+    print(local.exchange(1), " ", local, " ", ready.load());
+
+    // Rust
+    let counter = Arc::new(AtomicI64::new(0));
+    let mut handles = vec![];
+    for _ in 0..8 {
+        let c = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            for _ in 0..10000 {
+                c.fetch_add(1, Ordering::SeqCst);
+                HITS.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    print(counter.load(Ordering::SeqCst), " ", HITS.load(Ordering::SeqCst));
+    let r = counter.compare_exchange(80000, 5, Ordering::SeqCst, Ordering::SeqCst);
+    let r2 = counter.compare_exchange(80000, 7, Ordering::SeqCst, Ordering::SeqCst);
+    print(r.is_ok(), " ", r2.is_err(), " ", counter.load(Ordering::SeqCst));
+
+    // Go
+    var ops atomic.Int64;
+    var wg sync.WaitGroup;
+    for k in 0..4 {
+        wg.Add(1);
+        go bump(25000, ops, wg);
+    }
+    wg.Wait();
+    let plain: i64 = 0;
+    let small = 0;
+    var wg2 sync.WaitGroup;
+    for k in 0..4 {
+        wg2.Add(1);
+        go func() {
+            defer wg2.Done();
+            for i in 0..10000 {
+                atomic.AddInt64(&plain, 2);
+                atomic.AddInt32(&small, 1);
+            }
+        }();
+    }
+    wg2.Wait();
+    print(ops.Load(), " ", atomic.LoadInt64(&plain), " ", small, " ", atomic.CompareAndSwapInt32(&small, 40000, 1), " ", small);
+}

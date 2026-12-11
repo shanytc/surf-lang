@@ -140,6 +140,34 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
     let constants = constant_globals(&mut l, &nodes, &types);
+    // a global declared without a value that's a new one of its type when it has none (a list,
+    // a `Lock`: `std::mutex m;`): made where the program starts
+    let given: HashSet<&String> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, body, .. } if name == GLOBALS_FUNCTION => Some(body.iter().filter_map(|s| match s {
+                IRNode::Assign { name, .. } => Some(name),
+                _ => None,
+            })),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut made_new = Vec::new();
+    for n in &nodes {
+        if let IRNode::VarDecl(locals) = n {
+            for local in locals {
+                let new = shared_name(&types.var(&local.name)).and_then(|shared| defs.method(&shared, "new")).filter(|m| types.param_types(&m.function).is_some_and(|p| p.is_empty()));
+                if let Some(new) = new
+                    && local.init.is_none()
+                    && local.data.is_none()
+                    && !given.contains(&local.name)
+                {
+                    made_new.push(IRNode::Assign { name: local.name.clone(), value: call(&new.function, Vec::new()) });
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
     for n in &nodes {
         match n {
@@ -147,6 +175,9 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                 let kept: Vec<IRNode>;
                 let body = if name == GLOBALS_FUNCTION {
                     kept = body.iter().filter(|s| !matches!(s, IRNode::Assign { name, .. } if constants.contains_key(name))).cloned().collect();
+                    &kept
+                } else if name == "main" && !made_new.is_empty() {
+                    kept = made_new.iter().cloned().chain(body.iter().cloned()).collect();
                     &kept
                 } else {
                     body

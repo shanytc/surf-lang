@@ -79,6 +79,47 @@ fn __sf_atomic_store(at: *int, value: int) {
     *at = value;
 }
 
+// The same for 64-bit numbers (64-bit targets: see `threads.sf`), given and giving back through
+// addresses: `*old = *at; *at += *n`, `*old = *at; *at = *value`, `*old = *at; if *old ==
+// *expected { *at = *new }`, `*out = *at`, `*at = *value`.
+fn __sf_atomic_add64(at: *i64, n: *i64, old: *i64) {
+    *old = *at;
+    *at = *old + *n;
+}
+
+fn __sf_atomic_swap64(at: *i64, value: *i64, old: *i64) {
+    *old = *at;
+    *at = *value;
+}
+
+fn __sf_atomic_cas64(at: *i64, expected: *i64, new: *i64, old: *i64) {
+    *old = *at;
+    if *old == *expected {
+        *at = *new;
+    }
+}
+
+fn __sf_atomic_load64(at: *i64, out: *i64) {
+    *out = *at;
+}
+
+fn __sf_atomic_store64(at: *i64, value: *i64) {
+    *at = *value;
+}
+
+// The same as `__sf_atomic_load` and `__sf_atomic_cas` for an address.
+fn __sf_atomic_load_ptr(at: **u8) -> *u8 {
+    return *at;
+}
+
+fn __sf_atomic_cas_ptr(at: **u8, expected: *u8, new: *u8) -> *u8 {
+    let old = *at;
+    if old == expected {
+        *at = new;
+    }
+    return old;
+}
+
 // ---------------------------------------------------------------------------------- float text
 //
 // Floats are turned into text here, not by the C library, so every system prints the same:

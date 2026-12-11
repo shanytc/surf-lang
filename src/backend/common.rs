@@ -34,6 +34,7 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("WaitForSingleObject", "kernel32.lib"),
     ("ExitThread", "kernel32.lib"),
     ("GetCurrentThreadId", "kernel32.lib"),
+    ("TryAcquireSRWLockExclusive", "kernel32.lib"),
     ("AcquireSRWLockExclusive", "kernel32.lib"),
     ("ReleaseSRWLockExclusive", "kernel32.lib"),
     ("SleepConditionVariableSRW", "kernel32.lib"),
@@ -530,7 +531,15 @@ pub fn main_calls_exit(target: Target) -> bool {
 /// between (see `runtime.sf`): their Surf bodies say what they do, and each code generator
 /// writes them itself with x86's locked instructions instead (`atomic_code`).
 pub fn is_atomic(name: &str) -> bool {
-    matches!(name, "__sf_atomic_add" | "__sf_atomic_swap" | "__sf_atomic_cas" | "__sf_atomic_load" | "__sf_atomic_store")
+    matches!(name, "__sf_atomic_add" | "__sf_atomic_swap" | "__sf_atomic_cas" | "__sf_atomic_load" | "__sf_atomic_store" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr")
+        || is_atomic64(name)
+}
+
+/// The runtime's 64-bit atomic functions (64-bit targets only, see `threads.sf`): each takes the
+/// addresses of the place, of what it's given and of where what was there goes, so that they're
+/// called as any function of addresses is (`__sf_atomic_add64(at, &n, &old)`).
+fn is_atomic64(name: &str) -> bool {
+    matches!(name, "__sf_atomic_add64" | "__sf_atomic_swap64" | "__sf_atomic_cas64" | "__sf_atomic_load64" | "__sf_atomic_store64")
 }
 
 /// The instructions of atomic function `name` (see `is_atomic`), after its label: `at` is an
@@ -541,6 +550,36 @@ pub fn is_atomic(name: &str) -> bool {
 /// put them (64-bit Windows: rcx, rdx, r8; System V: rdi, rsi, rdx; 32-bit: the stack), and an
 /// int given back is sign-extended in rax, as this generator's own functions leave it.
 pub fn atomic_code(name: &str, d: Dialect) -> Vec<String> {
+    // (an address's size: on 32-bit targets, an int's)
+    let name = match name {
+        "__sf_atomic_load_ptr" if d.target.arch == Arch::X86 => "__sf_atomic_load",
+        "__sf_atomic_cas_ptr" if d.target.arch == Arch::X86 => "__sf_atomic_cas",
+        other => other,
+    };
+    if is_atomic64(name) {
+        // (the arguments' registers: the place, then the others' addresses)
+        let [at, a, b, c] = if d.target.os == Os::Windows { ["rcx", "rdx", "r8", "r9"] } else { ["rdi", "rsi", "rdx", "rcx"] };
+        let place = d.qword(&format!("[{at}]"));
+        let read = |r: &str| d.qword(&format!("[{r}]"));
+        let mut code = match name {
+            "__sf_atomic_add64" => vec![format!("mov rax, {}", read(a)), format!("lock xadd {place}, rax"), format!("mov {}, rax", read(b))],
+            "__sf_atomic_swap64" => vec![format!("mov rax, {}", read(a)), format!("xchg {place}, rax"), format!("mov {}, rax", read(b))],
+            // (`at`, `&expected`, `&new`, `&old`)
+            "__sf_atomic_cas64" => vec![format!("mov rax, {}", read(a)), format!("mov r10, {}", read(b)), format!("lock cmpxchg {place}, r10"), format!("mov {}, rax", read(c))],
+            "__sf_atomic_load64" => vec![format!("mov rax, {place}"), format!("mov {}, rax", read(a))],
+            _ => vec![format!("mov rax, {}", read(a)), format!("xchg {place}, rax")],
+        };
+        code.push("ret".to_string());
+        return code;
+    }
+    if name.ends_with("_ptr") {
+        let (at, first, second) = if d.target.os == Os::Windows { ("rcx", "rdx", "r8") } else { ("rdi", "rsi", "rdx") };
+        let place = d.qword(&format!("[{at}]"));
+        return match name {
+            "__sf_atomic_load_ptr" => vec![format!("mov rax, {place}"), "ret".to_string()],
+            _ => vec![format!("mov rax, {first}"), format!("lock cmpxchg {place}, {second}"), "ret".to_string()],
+        };
+    }
     let (at, first, second, mut code) = match (d.target.arch, d.target.os) {
         (Arch::X86, _) => {
             let mut code = vec![format!("mov ecx, {}", d.dword("[esp+4]"))];

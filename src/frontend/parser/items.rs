@@ -322,8 +322,16 @@ impl Parser {
     pub(super) fn parse_global(&mut self) -> PResult<Vec<IRNode>> {
         self.at_top_level = true;
         self.current_func = None;
+        // C11's `_Atomic int n = 0;` (and C++'s `std::atomic<int>`, see `preprocess`)
+        let atomic = self.at_keyword("_Atomic").then_some(self.cur_span);
+        if atomic.is_some() {
+            self.advance();
+        }
         let parsed = self.parse_declaration();
         self.at_top_level = false;
+        if let (Some(at), Ok(nodes)) = (atomic, &parsed) {
+            self.mark_atomic(nodes, at)?;
+        }
         let mut nodes = parsed?.into_iter();
         let Some(IRNode::VarDecl(locals)) = nodes.next() else { return Ok(Vec::new()) };
         let mut computed: Vec<IRNode> = nodes.collect();

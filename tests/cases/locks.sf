@@ -1,0 +1,142 @@
+// Locks each language's way, each guarding a count that four threads add to at once: C++'s
+// `std::mutex` with `std::lock_guard` (and `std::unique_lock`, let go of early), Go's
+// `sync.Mutex` with `Lock`/`defer Unlock`, Python's `threading.Lock()` with `with lock:`, C's
+// `pthread_mutex_t` (`PTHREAD_MUTEX_INITIALIZER`) and C11's `mtx_t`, and Rust's
+// `Arc<Mutex<T>>` (a number, and a list changed through the guard). A lock its thread takes
+// again; `try_lock`.
+#include <pthread.h>
+#include <threads.h>
+import threading
+use std::sync::{Arc, Mutex};
+
+let cpp_total = 0;
+std::mutex cpp_lock;
+
+fn cpp_add(n: int) {
+    for i in 0..n {
+        std::lock_guard<std::mutex> held(cpp_lock);
+        cpp_total += 1;
+    }
+}
+
+fn cpp_add_twice(n: int) {
+    for i in 0..n {
+        std::unique_lock<std::mutex> held(cpp_lock);
+        cpp_total += 2;
+        held.unlock();
+    }
+}
+
+var go_lock sync.Mutex;
+let go_total = 0;
+
+fn go_add(n: int, wg: WaitGroup) {
+    defer wg.Done();
+    for i in 0..n {
+        go_lock.Lock();
+        go_total += 1;
+        go_lock.Unlock();
+    }
+}
+
+let py_total = 0;
+let py_lock = threading.Lock();
+
+def py_add(n):
+    for i in range(n):
+        with py_lock:
+            py_total += 1
+
+pthread_mutex_t c_lock = PTHREAD_MUTEX_INITIALIZER;
+int c_total = 0;
+mtx_t c11_lock;
+int c11_total = 0;
+
+void *c_add(void *arg) {
+    int n = *(int *)arg;
+    for (int i = 0; i < n; i++) {
+        pthread_mutex_lock(&c_lock);
+        c_total++;
+        pthread_mutex_unlock(&c_lock);
+        mtx_lock(&c11_lock);
+        c11_total += 3;
+        mtx_unlock(&c11_lock);
+    }
+    return NULL;
+}
+
+fn main() {
+    let ts = [];
+    for k in 0..4 {
+        ts.push(thread::spawn(|| cpp_add(20000)));
+    }
+    for t in ts {
+        t.join();
+    }
+    let more = [];
+    for k in 0..2 {
+        more.push(thread::spawn(|| cpp_add_twice(10000)));
+    }
+    for t in more {
+        t.join();
+    }
+    print(cpp_total);
+
+    var wg sync.WaitGroup;
+    for k in 0..4 {
+        wg.Add(1);
+        go go_add(20000, wg);
+    }
+    wg.Wait();
+    print(go_total);
+
+    let pool = [];
+    for k in 0..4 {
+        let t = threading.Thread(target=py_add, args=(20000,));
+        pool.push(t);
+        t.start();
+    }
+    for t in pool {
+        t.join();
+    }
+    print(py_total);
+
+    mtx_init(&c11_lock, mtx_plain);
+    pthread_t th[4];
+    int n = 20000;
+    for (int i = 0; i < 4; i++) pthread_create(&th[i], NULL, c_add, &n);
+    for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
+    printf("%d %d\n", c_total, c11_total);
+
+    let counter = Arc::new(Mutex::new(0));
+    let words: Vec<String> = vec!["start".to_string()];
+    let names = Arc::new(Mutex::new(words));
+    let mut handles = vec![];
+    for k in 0..4 {
+        let counter = Arc::clone(&counter);
+        let names = Arc::clone(&names);
+        handles.push(thread::spawn(move || {
+            for _ in 0..10000 {
+                let mut num = counter.lock().unwrap();
+                *num += 1;
+            }
+            for _ in 0..10000 {
+                *counter.lock().unwrap() += 1;
+            }
+            names.lock().unwrap().push("t".to_string());
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    print(*counter.lock().unwrap(), " ", names.lock().unwrap().len());
+
+    let again = Lock::new();
+    again.lock();
+    again.lock();
+    print(again.try_lock(), " ", again.locked());
+    again.unlock();
+    again.unlock();
+    again.unlock();
+    print(again.locked());
+}

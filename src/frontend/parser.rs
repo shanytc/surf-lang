@@ -434,6 +434,14 @@ pub struct Parser {
     /// lambdas read so far (each one's function is named by its number), the functions made of
     /// them, and what's known of how their variables are used (see `lambdas.rs`)
     lambda_count: usize,
+    /// the calls (their place among `calls`) that are a lambda's value (`|| work(5)`), with the
+    /// lambda: one of a function that gives nothing makes the lambda give nothing
+    lambda_values: Vec<(usize, String)>,
+    /// the lambdas made so
+    void_lambdas: HashSet<String>,
+    /// C11's `_Atomic int` variables (C++'s `std::atomic<int>`): each use one atomic step (see
+    /// `rewrite_atomics`)
+    atomic_vars: HashSet<String>,
     lifted: Vec<IRNode>,
     lifted_flows: Vec<Flow>,
     /// the lambda being read is what a value is piped into (`x |> |v| v * 2 |> print`): its
@@ -608,6 +616,9 @@ impl Parser {
             global_names: HashSet::new(),
             function_names: HashSet::new(),
             lambda_count: 0,
+            lambda_values: Vec::new(),
+            void_lambdas: HashSet::new(),
+            atomic_vars: HashSet::new(),
             lifted: Vec::new(),
             lifted_flows: Vec::new(),
             stage_lambda: false,
@@ -735,8 +746,10 @@ impl Parser {
             return Err(Vec::new());
         }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
+        self.rewrite_atomics(&mut nodes);
         self.check_undeclared();
         self.check_calls();
+        self.make_void_lambdas(&mut nodes);
         let type_errors =
             typecheck::check(&nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input);
         self.errors.extend(type_errors);
@@ -783,7 +796,7 @@ impl Parser {
                 self.parse_c_function().map(|f| vec![f])
             } else if self.at_type_item() {
                 self.parse_type_item()
-            } else if self.at_declaration_start() {
+            } else if self.at_declaration_start() || self.at_keyword("_Atomic") {
                 self.parse_global()
             } else {
                 Err(self.top_level_error())
@@ -1439,8 +1452,69 @@ impl Parser {
         found
     }
 
+    /// The variables declared by `nodes` (after C11's `_Atomic`, written at `at`) noted as atomic.
+    fn mark_atomic(&mut self, nodes: &[IRNode], at: Span) -> PResult<()> {
+        for node in nodes {
+            if let IRNode::VarDecl(locals) = node {
+                for local in locals {
+                    if !matches!(local.ty, Type::Int | Type::U32 | Type::Infer) {
+                        return Err(Diagnostic::error("C's and C++'s atomics are ints for now")
+                            .label(at, "an atomic of another type")
+                            .help("for a 64-bit one, use Rust's `AtomicI64::new(0)` or Go's `atomic.Int64`"));
+                    }
+                    self.atomic_vars.insert(local.name.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each use of an atomic variable (see `mark_atomic`) made one atomic step: its value read with
+    /// `__sf_atomic_load(&n)`, `n = x` a store, `n += x` (`-=`, `&=`, `|=`, `^=`, `++`, `--`) one
+    /// step, and C++'s methods (`n.fetch_add(x)`, ...) C11's functions (see `threads.sf`).
+    fn rewrite_atomics(&mut self, nodes: &mut [IRNode]) {
+        if self.atomic_vars.is_empty() {
+            return;
+        }
+        let atomic = std::mem::take(&mut self.atomic_vars);
+        for node in nodes.iter_mut() {
+            if let IRNode::Function { body, .. } = node {
+                atomic_stmts(body, &atomic);
+            }
+        }
+        // (the methods aren't an int's: they're C11's functions now)
+        self.checks.retain(|c| !matches!(c, Check::Method { receiver: Expr::Variable(v), .. } if atomic.contains(v)));
+        self.atomic_vars = atomic;
+    }
+
+    /// The lambdas whose value is the call of a function that gives nothing (see `check_calls`)
+    /// made to make the call and give nothing.
+    fn make_void_lambdas(&mut self, nodes: &mut [IRNode]) {
+        if self.void_lambdas.is_empty() {
+            return;
+        }
+        for node in nodes.iter_mut() {
+            let IRNode::Function { name, return_type, body, .. } = node else { continue };
+            if !self.void_lambdas.contains(name) {
+                continue;
+            }
+            *return_type = Type::Void;
+            for stmt in body.iter_mut() {
+                if let IRNode::Return(Some(Expr::Call { name, args })) = stmt {
+                    *stmt = IRNode::Call { name: std::mem::take(name), args: std::mem::take(args) };
+                }
+            }
+            if let Some(entry) = self.functions.get_mut(name) {
+                entry.1 = Type::Void;
+            }
+        }
+        let lambdas = &self.void_lambdas;
+        self.checks.retain(|c| !matches!(c, Check::Return { func, .. } if lambdas.contains(func)));
+    }
+
     fn check_calls(&mut self) {
-        for call in std::mem::take(&mut self.calls) {
+        let lambda_values: HashMap<usize, String> = std::mem::take(&mut self.lambda_values).into_iter().collect();
+        for (index, call) in std::mem::take(&mut self.calls).into_iter().enumerate() {
             // a generic function whose types this call doesn't say, and its values don't either
             if self.lexer.generics.as_ref().is_some_and(|g| g.is_function(&call.name)) && !self.functions.contains_key(&call.name) {
                 let name = &call.name;
@@ -1507,6 +1581,15 @@ impl Parser {
                 continue;
             };
             let shown = structs::display_name(&call.name);
+            // (a lambda whose value is the call of a function that gives nothing gives nothing:
+            // Rust's `|| work(5)`)
+            if call.used
+                && *returns == Type::Void
+                && let Some(lambda) = lambda_values.get(&index)
+            {
+                self.void_lambdas.insert(lambda.clone());
+                continue;
+            }
             if call.used && *returns == Type::Void {
                 let name = &call.name;
                 self.errors.push(
@@ -1949,7 +2032,7 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        if self.struct_names.contains(name) && (name.starts_with("List<") || name.starts_with("Thread<") || name == "WaitGroup") {
+        if self.struct_names.contains(name) && (name.starts_with("List<") || name.starts_with("Thread<") || name.starts_with("Mutex<") || name == "WaitGroup" || name == "Lock" || name == "Atomic") {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)
             Some(Type::Cell(Box::new(Type::Struct(name.to_string()))))
@@ -2652,6 +2735,14 @@ impl Parser {
         if self.at_cpp_thread() && matches!(self.peek_nth(2), Token::Identifier(_)) {
             return self.parse_cpp_thread();
         }
+        // C11's `_Atomic int n = 0;` (and C++'s `std::atomic<int> n{0};`, see `preprocess`)
+        if self.at_keyword("_Atomic") && self.lookup("_Atomic").is_none() {
+            let start = self.cur_span;
+            self.advance();
+            let nodes = self.parse_declaration()?;
+            self.mark_atomic(&nodes, start)?;
+            return Ok(nodes);
+        }
         if self.at_declaration_start() {
             return self.parse_declaration(); // `let x = 1;`, `int x = 1;`, `const x = 1;`, ...
         }
@@ -2683,6 +2774,8 @@ impl Parser {
             "if" => Ok(vec![self.parse_if()?]),
             // Go's `go f(x)`: the call on a new thread (see `threads.sf`)
             "go" if self.lookup("go").is_none() && self.current_func.is_some() && matches!(self.peek(), Token::Identifier(_)) => self.parse_go(),
+            // Python's `with lock:`
+            "with" if self.lookup("with").is_none() && self.current_func.is_some() && !matches!(self.peek(), Token::Assign | Token::Dot | Token::LParen) => self.parse_with(),
             // Go's `defer f(x)`, Swift's and Zig's `defer { ... }`
             "defer" if self.lookup("defer").is_none() && self.current_func.is_some() && !matches!(self.peek(), Token::Assign | Token::Dot | Token::LParen) => self.parse_defer(),
             "return" => Ok(vec![self.parse_return()?]),
@@ -2835,6 +2928,45 @@ impl Parser {
         }
     }
 
+    /// Python's `with x:` (and `with x as name:`): `x.__enter__()` (given to `name`), the block,
+    /// and `x.__exit__()` where the block ends, however it ends (see `parse_defer`). A `Lock`
+    /// takes and lets go of the lock so.
+    fn parse_with(&mut self) -> PResult<Vec<IRNode>> {
+        self.advance(); // `with`
+        let value = self.nested(Self::parse_logic)?;
+        let named = if self.at_keyword("as") {
+            self.advance();
+            let Token::Identifier(name) = self.cur_token.clone() else { return Err(self.unexpected("a name")) };
+            let span = self.cur_span;
+            self.advance();
+            Some((name, span))
+        } else {
+            None
+        };
+        let open = self.block_start("`with`")?;
+        let held = self.hidden("with");
+        let mut nodes = vec![IRNode::VarDecl(vec![local(&held, None)]), assign(&held, value)];
+        let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(held.clone())), method: name.to_string(), args: Vec::new() };
+        self.push_scope();
+        let mut inner = Vec::new();
+        match named {
+            Some((name, span)) => {
+                let var = self.declare(&name, span);
+                self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+                inner.push(IRNode::VarDecl(vec![local(&var, None)]));
+                inner.push(assign(&var, method("__enter__")));
+            }
+            None => inner.push(IRNode::Eval(method("__enter__"))),
+        }
+        inner.push(deferred(vec![IRNode::Eval(method("__exit__"))]));
+        let body = self.parse_block_in_scope(open);
+        self.pop_scope(self.prev_end);
+        inner.extend(body?);
+        // (a block of its own, which the `__exit__` ends)
+        nodes.push(IRNode::If { cond: int(1), then_branch: inner, else_branch: None });
+        Ok(nodes)
+    }
+
     /// Go's `go f(x)`: `f(x)` on a new thread that nothing waits for, its values (and `f`)
     /// worked out first (see `thread_work`).
     fn parse_go(&mut self) -> PResult<Vec<IRNode>> {
@@ -2865,7 +2997,6 @@ impl Parser {
     fn parse_defer(&mut self) -> PResult<Vec<IRNode>> {
         let start = self.cur_span;
         self.advance(); // `defer`
-        let deferred = |body: Vec<IRNode>| IRNode::If { cond: Expr::Call { name: structs::DEFER.to_string(), args: Vec::new() }, then_branch: body, else_branch: None };
         if self.cur_token == Token::LBrace {
             let open = self.cur_span;
             self.advance();
@@ -3095,6 +3226,17 @@ impl Parser {
         {
             self.assigned_fields.push((m.owner.clone(), field.clone(), target_span));
         }
+        // `*f() += 1`: the place worked out once, before the statement (Rust's `*m.lock().unwrap() += 1`
+        // takes the lock once)
+        let target = match (&operator, target) {
+            (Some(_), Expr::Unary { op: Token::Star, expr }) if makes_calls(&expr) => {
+                let kept = self.hidden("place");
+                self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
+                self.hoisted.push(assign(&kept, *expr));
+                Expr::Unary { op: Token::Star, expr: Box::new(Expr::Variable(kept)) }
+            }
+            (_, target) => target,
+        };
         let value = match operator {
             None => value,
             Some((op, op_span)) => {
@@ -5930,6 +6072,135 @@ fn repeatable(e: &Expr) -> bool {
 }
 
 /// A variable without a written type, set to the constant `init` (or 0).
+/// `stmts` with each use of a variable in `atomic` one atomic step (see `Parser::rewrite_atomics`).
+fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<String>) {
+    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(v.to_string())) };
+    let called = |name: &str, args: Vec<Expr>| IRNode::Call { name: name.to_string(), args };
+    for stmt in stmts.iter_mut() {
+        if let IRNode::Assign { name, value } = stmt
+            && atomic.contains(name)
+        {
+            let at = address(name);
+            *stmt = match value {
+                Expr::Binary { left, op, right }
+                    if matches!(&**left, Expr::Variable(v) if v == name) && matches!(op, Token::Plus | Token::Minus | Token::Ampersand | Token::Pipe | Token::Caret) =>
+                {
+                    let mut right = (**right).clone();
+                    atomic_expr(&mut right, atomic);
+                    match op {
+                        Token::Plus => called("__sf_atomic_add", vec![at, right]),
+                        Token::Minus => called("__sf_atomic_add", vec![at, Expr::Unary { op: Token::Minus, expr: Box::new(right) }]),
+                        Token::Ampersand => called("atomic_fetch_and", vec![at, right]),
+                        Token::Pipe => called("atomic_fetch_or", vec![at, right]),
+                        _ => called("atomic_fetch_xor", vec![at, right]),
+                    }
+                }
+                _ => {
+                    let mut value = value.clone();
+                    atomic_expr(&mut value, atomic);
+                    called("__sf_atomic_store", vec![at, value])
+                }
+            };
+            continue;
+        }
+        match stmt {
+            IRNode::If { cond, then_branch, else_branch } => {
+                atomic_expr(cond, atomic);
+                atomic_stmts(then_branch, atomic);
+                if let Some(else_branch) = else_branch {
+                    atomic_stmts(else_branch, atomic);
+                }
+            }
+            IRNode::Loop { cond, body, step } => {
+                if let Some(cond) = cond {
+                    atomic_expr(cond, atomic);
+                }
+                atomic_stmts(body, atomic);
+                atomic_stmts(step, atomic);
+            }
+            IRNode::Print { args, .. } => {
+                for a in args.iter_mut() {
+                    match a {
+                        PrintArg::Variable(v) if atomic.contains(v) => *a = PrintArg::Expr(Expr::Call { name: "__sf_atomic_load".to_string(), args: vec![address(v)] }),
+                        PrintArg::Expr(e) => atomic_expr(e, atomic),
+                        _ => {}
+                    }
+                }
+            }
+            IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => atomic_expr(value, atomic),
+            IRNode::Store { dst, value } => {
+                atomic_expr(dst, atomic);
+                atomic_expr(value, atomic);
+            }
+            IRNode::Call { args, .. } => args.iter_mut().for_each(|a| atomic_expr(a, atomic)),
+            _ => {}
+        }
+    }
+}
+
+/// `e` with each use of a variable in `atomic` one atomic step: its value read atomically (not
+/// where its address is taken, nor where a lambda captures it), C++'s methods C11's functions.
+fn atomic_expr(e: &mut Expr, atomic: &HashSet<String>) {
+    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(v.to_string())) };
+    match e {
+        Expr::Variable(v) if atomic.contains(v) => {
+            *e = Expr::Call { name: "__sf_atomic_load".to_string(), args: vec![address(v)] };
+            return;
+        }
+        Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if atomic.contains(v)) => return,
+        Expr::Call { name, .. } if name == structs::CLOSURE => return,
+        Expr::Method { receiver, method, args } if matches!(&**receiver, Expr::Variable(v) if atomic.contains(v)) => {
+            let Expr::Variable(v) = &**receiver else { unreachable!("matched above") };
+            let at = address(v);
+            let mut args = args.clone();
+            for a in args.iter_mut() {
+                atomic_expr(a, atomic);
+            }
+            let first = args.first().cloned().unwrap_or(Expr::Literal(Literal::Int(0)));
+            let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+            let made = match method.as_str() {
+                "load" => Some(call("__sf_atomic_load", vec![at])),
+                "store" => Some(call("atomic_store", vec![at, first])),
+                "fetch_add" => Some(call("atomic_fetch_add", vec![at, first])),
+                "fetch_sub" => Some(call("atomic_fetch_sub", vec![at, first])),
+                "exchange" => Some(call("atomic_exchange", vec![at, first])),
+                "fetch_and" => Some(call("atomic_fetch_and", vec![at, first])),
+                "fetch_or" => Some(call("atomic_fetch_or", vec![at, first])),
+                "fetch_xor" => Some(call("atomic_fetch_xor", vec![at, first])),
+                "compare_exchange_strong" | "compare_exchange_weak" if args.len() >= 2 => {
+                    let expected = Expr::Unary { op: Token::Ampersand, expr: Box::new(first) };
+                    Some(call("atomic_compare_exchange_strong", vec![at, expected, args[1].clone()]))
+                }
+                _ => None,
+            };
+            if let Some(made) = made {
+                *e = made;
+                return;
+            }
+        }
+        _ => {}
+    }
+    for child in crate::frontend::optimize::children_mut(e) {
+        atomic_expr(child, atomic);
+    }
+}
+
+/// Whether working out `e` calls something (a function or a method: not the checks of an index
+/// or a pointer, which only stop the program).
+fn makes_calls(e: &Expr) -> bool {
+    let call = match e {
+        Expr::Method { .. } => true,
+        Expr::Call { name, .. } => !name.starts_with('#') && name != crate::frontend::lower::INDEX && name != crate::frontend::lower::NONNULL,
+        _ => false,
+    };
+    call || crate::frontend::optimize::children(e).into_iter().any(makes_calls)
+}
+
+/// What `defer` puts off: `if #defer() { body }`, which `lower` runs where the block it's in ends.
+fn deferred(body: Vec<IRNode>) -> IRNode {
+    IRNode::If { cond: Expr::Call { name: structs::DEFER.to_string(), args: Vec::new() }, then_branch: body, else_branch: None }
+}
+
 fn local(name: &str, init: Option<i64>) -> Local {
     Local { name: name.to_string(), ty: Type::Infer, init: init.map(Literal::Int), data: None }
 }
