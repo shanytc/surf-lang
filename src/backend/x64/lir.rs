@@ -12004,6 +12004,47 @@ fn allocate(f: &mut Func, os: Os) -> Vec<u8> {
     panic!("internal error: a function's values couldn't be given registers")
 }
 
+/// The ints that can't be below 0, whatever their value: every instruction that gives one a value
+/// gives it one that isn't (an `and` with a number that isn't, a byte or 16 bits read without
+/// their sign, a comparison's 0 or 1, an index checked, a number that isn't, the remainder of one
+/// by a number above 0, one shifted right, a copy of one). Such an int is the same number as 64
+/// bits once its register's upper half is 0 (see `Ins::Ext`).
+fn not_negative(f: &Func) -> Vec<bool> {
+    let n = f.wide.len();
+    // (assumed of each until an instruction gives it a value that may be below 0)
+    let mut fine = vec![true; n];
+    let mut defined = vec![false; n];
+    loop {
+        let mut changed = false;
+        for &b in &f.order {
+            for ins in &f.blocks[b].ins {
+                let ok = match ins {
+                    Ins::Bin { op: BinOp::And, wide: false, b: Op::I(c), .. } => (0..=i64::from(i32::MAX)).contains(c),
+                    Ins::Load { size: 1 | 2, signed: false, .. } => true,
+                    Ins::Narrow { signed: false, .. } => true,
+                    Ins::Set { .. } => true,
+                    Ins::Range { checked: true, .. } => true,
+                    Ins::Mov { src: Op::I(c), .. } => (0..=i64::from(i32::MAX)).contains(c),
+                    Ins::Mov { src: Op::R(r), .. } => !f.wide[*r] && fine[*r] && defined[*r],
+                    Ins::DivBy { rem: true, a, by, positive, .. } => *by > 0 && (*positive || (fine[*a] && defined[*a])),
+                    Ins::Shift { left: false, wide: false, a, .. } => fine[*a] && defined[*a],
+                    _ => false,
+                };
+                for d in ins.defs() {
+                    defined[d] = true;
+                    if !ok && fine[d] {
+                        fine[d] = false;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return fine.iter().zip(&defined).map(|(f, d)| *f && *d).collect();
+        }
+    }
+}
+
 /// The ints whose register's upper half may hold something other than 0: what arrives from
 /// outside (parameters, results of calls), and the copies of those (a copy to the same register
 /// is no instruction). Every instruction that writes an int's register clears that half.
@@ -12229,6 +12270,8 @@ struct Emit<'c, 'a, 'f> {
     f: &'f Func,
     reg: &'f [u8],
     unclean: Vec<bool>,
+    /// (see `not_negative`)
+    natural: Vec<bool>,
     /// where each place in the frame is, from rsp
     slot_at: Vec<i64>,
     /// the bytes the frame takes below the saved registers
@@ -13042,6 +13085,13 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("movzx {}, {}", self.r(*dst, 4), self.r(*dst, 1)));
                 }
             }
+            // (one that can't be below 0: its 32 bits, the upper half 0, which writing the lower
+            // half makes it; nothing where it's there already)
+            Ins::Ext { dst, src } if self.natural[*src] && !self.f.wide[*src] => {
+                if self.reg[*dst] != self.reg[*src] || self.unclean[*src] {
+                    self.emit(&format!("mov {}, {}", self.r(*dst, 4), self.r(*src, 4)));
+                }
+            }
             Ins::Ext { dst, src } => self.emit(&format!("movsxd {}, {}", self.r(*dst, 8), self.r(*src, 4))),
             // (into an int only read as its lowest byte: the same byte, in the same register or
             // copied whole)
@@ -13778,9 +13828,10 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
     }
     let unclean = unclean(&f);
+    let natural = not_negative(&f);
     let tail = name != "main" && escaping_places(&f).is_empty();
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
-    Emit { cg, f: &f, reg: &reg, unclean, slot_at, frame, saved, saved_xmm, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
+    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }
