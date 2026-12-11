@@ -2729,6 +2729,8 @@ struct Lower<'c, 'a> {
     fixed: HashMap<String, i64>,
     /// the counters of the loops whose bodies are being lowered, each with its range
     ranges: HashMap<String, (i64, i64)>,
+    /// those of the innermost one
+    innermost: Vec<String>,
     /// for the next loop's test `a && b && ...`: what `a` says of the variables (and how they
     /// move), which holds where the rest of the test is worked out (see `branch`); and `a` itself
     test_ranges: Vec<(String, (i64, i64))>,
@@ -2757,6 +2759,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             param_texts: HashMap::new(),
             unversioned: 0,
             unjammed: 0,
+            innermost: Vec::new(),
             vector_start: None,
             exit: 0,
             result: 0,
@@ -3697,6 +3700,41 @@ impl<'c, 'a> Lower<'c, 'a> {
                         let (base, disp) = self.base(left);
                         let index = self.index(&rest);
                         return (self.indexed((base, disp + bytes), index, size, false), ty);
+                    }
+                    // (`a[i + gap]`, `i` a loop's counter and `gap` not: `[r + i*4]`, `r` = `a + gap*4`,
+                    // which is the same all through the loop and made once before it (not for the
+                    // shorter code, which makes nothing once before a loop), if neither
+                    // `i`, `gap` nor their sum can be past an int, so the sum is the same as 64
+                    // bits)
+                    if *op == Token::Plus
+                        && !self.f.small
+                        && let Expr::Binary { left: p, op: Token::Plus, right: q } = bare(right)
+                        && !self.is_ptr(p)
+                        && !self.is_ptr(q)
+                        && CodeGen::constant(p).is_none()
+                        && CodeGen::constant(q).is_none()
+                        && let (Some(ip), Some(iq)) = (self.interval(p), self.interval(q))
+                        && ip.0 + iq.0 >= i64::from(i32::MIN)
+                        && ip.1 + iq.1 <= i64::from(i32::MAX)
+                    {
+                        let counter = |e: &Expr| matches!(bare(e), Expr::Variable(v) if self.innermost.contains(v));
+                        // (and what's added a variable of the program's: a product, `i * n + k`, or
+                        // the variable made for one, is moved round to round already, see `reduced`)
+                        let plain = |e: &Expr| matches!(bare(e), Expr::Variable(v) if !v.contains(".reduced"));
+                        let split = match (counter(p), counter(q)) {
+                            (true, false) if plain(q) => Some((p, q)),
+                            (false, true) if plain(p) => Some((q, p)),
+                            _ => None,
+                        };
+                        if let Some((moving, same)) = split {
+                            let base = self.base(left);
+                            let by = self.index(same);
+                            let moved = self.indexed(base, by, size, false);
+                            let start = self.v(true);
+                            self.emit(Ins::Lea { dst: start, addr: moved });
+                            let index = self.index(moving);
+                            return (self.indexed((Base::Reg(start), 0), index, size, false), ty);
+                        }
                     }
                     let base = self.base(left);
                     let index = self.index(right);
@@ -8201,7 +8239,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                 for (name, range) in &counted {
                     self.ranges.insert(name.clone(), *range);
                 }
+                let outer_counters = std::mem::replace(&mut self.innermost, counted.iter().map(|(name, _)| name.clone()).collect());
                 self.stmts(body);
+                self.innermost = outer_counters;
                 for (name, _) in &counted {
                     self.ranges.remove(name);
                 }
