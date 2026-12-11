@@ -977,6 +977,8 @@ impl Types {
         match self.returns.get(func) {
             Some(t) => t.clone(),
             None if func == "malloc" => Ty::ptr_to(Ty::Unknown),
+            // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
+            None if matches!(func, "CreateThread" | "pthread_self") => Ty::ptr_to(Ty::U8),
             // a string made of pieces (`f"..."`, `format!`), and a line the user types
             None if func == super::strings::FORMAT || super::strings::reads_a_line(func) => Ty::Str,
             None if func == "parseFloat" => Ty::Float,

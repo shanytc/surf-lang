@@ -225,6 +225,8 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // text written in the code that's used as a string: data, with a string's header before it
     out.extend(std::mem::take(&mut l.text_data).into_iter().map(|local| IRNode::VarDecl(vec![local])));
     stored_types(&mut out);
+    // (a program that starts threads counts atomically and prints each `print` whole)
+    super::threads::prepare(&mut out);
     let functions = out
         .iter()
         .filter_map(|n| match n {

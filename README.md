@@ -2300,6 +2300,60 @@ fn main() {
 [9.5, 2.25] ["Ann", "Bob"] Team { name: "red", scores: [3, 4, 5] }
 ```
 
+### Threads
+A thread runs a function (a lambda, usually) at the same time as the rest of the program:
+Rust's `thread::spawn(f)` (or `std::thread::spawn(f)`) starts one, and `t.join()` waits for it
+to end and gives what `f` gave: a number, a string, a struct, a list, anything. A function that
+gives nothing gives 0 to `join`. Threads are the system's own (Windows' `CreateThread`, POSIX's
+`pthread_create`), so they really run at once on a computer's cores.
+
+- A lambda sees the variables around it as any lambda does, and the strings, lists and
+  lambdas two threads hold are counted with atomic steps, so either can let go of them first.
+  A program that starts no threads is made exactly as before: its counts aren't atomic.
+- Each `print` comes out whole: what two threads print never mixes within one `print`
+  (which of them prints first can change from run to run).
+- An error in any thread (an index out of range, a null pointer) stops the whole program with
+  the usual message, and the program ends when `main` does, with any threads still running.
+
+Threads are written in Surf itself ([`threads.sf`](src/frontend/threads.sf)), added to a
+program that starts one. Coming next: Go's `go f(x)`, Python's `threading.Thread`, C++'s
+`std::thread`, locks, channels, atomics and parallel loops.
+```c
+fn steps(n: int) -> int {                   // Collatz: how many steps down to 1
+    let count = 0;
+    while n != 1 {
+        n = n % 2 == 0 ? n div 2 : 3 * n + 1;
+        count += 1;
+    }
+    return count;
+}
+
+fn main() {
+    let threads = [];
+    for k in 0..4 {                         // four threads at once, each with its own k
+        threads.push(thread::spawn(|| steps(27 + k)));
+    }
+    for t in threads {
+        print(t.join());                    // waits for each, in order
+    }
+
+    let name = "worker";
+    let greeting = std::thread::spawn(|| name + " " + str(steps(97)));
+    let talker = thread::spawn(|| { print("hello from a thread"); });
+    talker.join();
+    print(greeting.join());
+}
+```
+
+```bash
+111
+18
+18
+18
+hello from a thread
+worker 118
+```
+
 ## Classes
 ### Classes in every style
 A class is a struct with its methods inside, written the way C++, Java, TypeScript or Python writes

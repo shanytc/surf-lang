@@ -16,6 +16,7 @@ pub mod preprocess;
 pub mod optimize;
 pub mod vectors;
 pub mod operators;
+pub mod threads;
 
 pub use lexer::Lexer;
 pub use parser::{Parser, GLOBALS_FUNCTION};

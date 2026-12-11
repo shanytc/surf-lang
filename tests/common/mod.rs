@@ -309,6 +309,10 @@ pub fn compile_c_with(name: &str, src: &str, cc: &str) -> Result<PathBuf, String
     // into one multiply-add by default, which rounds once)
     let mut command = Command::new(cc);
     command.current_dir(&dir).args(["-O0", "-fwrapv", "-ffp-contract=off", "-w", "-o", REF_EXE, "ref.c", "-lm"]);
+    // (a program with threads: POSIX's, which MinGW's gcc has too)
+    if src.contains("#include <pthread.h>") {
+        command.arg("-pthread");
+    }
     // (the compiler's own folder first on the PATH: MinGW's finds its DLLs there)
     if let Some(folder) = Path::new(cc).parent().filter(|f| !f.as_os_str().is_empty()) {
         let path = std::env::var_os("PATH").unwrap_or_default();

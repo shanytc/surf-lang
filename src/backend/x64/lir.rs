@@ -1591,6 +1591,10 @@ impl Func {
 /// Whether `name` can be made this way: nothing in it is something only the first way makes (a
 /// call through a function's value, a chain of comparisons with a float).
 pub(super) fn supported(cg: &CodeGen, name: &str, params: &[(String, Type)], _return_type: &Type, body: &[IRNode]) -> bool {
+    // (the runtime's atomic functions are written by hand, and never put in place of a call)
+    if common::is_atomic(name) {
+        return false;
+    }
     let mut vars: HashMap<String, VarKind> = cg.globals.iter().map(|g| (g.name.clone(), g.kind)).collect();
     for (param, declared) in params {
         vars.insert(format!("{name}_{param}{VAR_NAME_EXTENSION}"), VarKind::of(declared, None));
@@ -1962,7 +1966,7 @@ fn never_null(nodes: &[IRNode], vars: &HashSet<String>, arrays: &HashSet<String>
             _ if text_literal(e) => true,
             Expr::At { expr, .. } => given(expr, fresh, nonnull, arrays),
             Expr::Variable(v) => fresh.contains(v) || nonnull.contains(v),
-            Expr::Call { name, args } if name == "__sf_str_retain" && args.len() == 1 => given(&args[0], fresh, nonnull, arrays),
+            Expr::Call { name, args } if matches!(name.as_str(), "__sf_str_retain" | "__sf_str_retain_mt") && args.len() == 1 => given(&args[0], fresh, nonnull, arrays),
             Expr::Unary { op: Token::Star, expr } => element_of(expr).is_some_and(|a| arrays.contains(a)),
             _ => false,
         }
@@ -2070,7 +2074,7 @@ fn static_text(e: &Expr, vars: &HashSet<String>, arrays: &HashSet<String>) -> bo
         _ if text_literal(e) => true,
         Expr::At { expr, .. } => static_text(expr, vars, arrays),
         Expr::Variable(v) => vars.contains(v),
-        Expr::Call { name, args } if name == "__sf_str_retain" && args.len() == 1 => static_text(&args[0], vars, arrays),
+        Expr::Call { name, args } if matches!(name.as_str(), "__sf_str_retain" | "__sf_str_retain_mt") && args.len() == 1 => static_text(&args[0], vars, arrays),
         Expr::Unary { op: Token::Star, expr } => element_of(expr).is_some_and(|a| arrays.contains(a)),
         _ => false,
     }
@@ -5717,12 +5721,13 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // (a string written in the code is held by no one, its count below 0: holding it once more
         // or letting it go changes nothing, and `__sf_str_retain` gives it back as it is; and so
-        // for a variable or an array that only ever holds those, see `static_texts`)
-        if matches!(name, "__sf_str_retain" | "__sf_str_release")
+        // for a variable or an array that only ever holds those, see `static_texts`; and so for
+        // their atomic versions in a program with threads, see `threads`)
+        if matches!(name, "__sf_str_retain" | "__sf_str_release" | "__sf_str_retain_mt" | "__sf_str_release_mt")
             && let [text] = args
             && (text_literal(text) || matches!(text, Expr::Variable(v) if self.text_params.contains(v)) || static_text(text, &self.cg.static_texts.0, &self.cg.static_texts.1))
         {
-            return if name == "__sf_str_retain" { self.expr(text) } else { Op::I(0) };
+            return if name.starts_with("__sf_str_retain") { self.expr(text) } else { Op::I(0) };
         }
         if (name == "__sf_str_release_all" && args.len() == 2 || name.starts_with(DROP_PREFIX) && args.len() == 1)
             && address_of_var(&args[0]).is_some_and(|a| self.cg.static_texts.1.contains(a))

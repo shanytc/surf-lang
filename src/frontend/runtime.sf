@@ -40,6 +40,45 @@ fn __sf_fabs(x: float) -> float {
     return x <= 0.0 ? 0.0 - x : x;
 }
 
+// ---------------------------------------------------------------------------------- atomics
+//
+// An int in memory changed as one step that no other thread can come between (see `threads.sf`).
+// These bodies say what each does; the code generators write the functions themselves, with x86's
+// locked instructions (`common::atomic_code`), and never put one in place of a call.
+
+// `*at += n`; gives what `*at` was.
+fn __sf_atomic_add(at: *int, n: int) -> int {
+    let old = *at;
+    *at = old + n;
+    return old;
+}
+
+// `*at = value`; gives what `*at` was.
+fn __sf_atomic_swap(at: *int, value: int) -> int {
+    let old = *at;
+    *at = value;
+    return old;
+}
+
+// `*at = new` if `*at` is `expected`; gives what `*at` was (`expected` if it's done).
+fn __sf_atomic_cas(at: *int, expected: int, new: int) -> int {
+    let old = *at;
+    if old == expected {
+        *at = new;
+    }
+    return old;
+}
+
+// `*at`, read from memory each time (not kept in a register by a loop waiting for it to change).
+fn __sf_atomic_load(at: *int) -> int {
+    return *at;
+}
+
+// `*at = value`, seen by other threads before anything written after it.
+fn __sf_atomic_store(at: *int, value: int) {
+    *at = value;
+}
+
 // ---------------------------------------------------------------------------------- float text
 //
 // Floats are turned into text here, not by the C library, so every system prints the same:

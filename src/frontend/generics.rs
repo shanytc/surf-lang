@@ -699,7 +699,10 @@ impl Generics {
             // (the name as written: the function's, or a method's that stands for one, as
             // `map` does for `list_map`)
             let written = |w: &str| {
-                w == target || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py")) || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
+                w == target
+                    || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
+                    || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
+                    || target.strip_suffix("_void") == Some(w)
             };
             let Some(at) = (first..last.min(tokens.len())).find(|&k| tokens[k].1.start == *start && word(tokens.get(k)).is_some_and(written)) else { continue };
             // (a function that isn't generic: the name alone)

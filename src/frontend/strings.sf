@@ -101,6 +101,60 @@ fn __sf_str_retain(s: *u8) -> *u8 {
     return s;
 }
 
+// `__sf_str_retain`, `__sf_str_release` and `__sf_str_offset` in a program that starts threads
+// (`threads.sf`): their bodies are these (see `parser::THREADED`). A count goes up and down as one
+// step that no other thread comes between, so two threads holding the same string, list or
+// lambda count it right; and no thread writes where a string's last character looked up was,
+// which another may be reading at the same time.
+fn __sf_str_retain_mt(s: *u8) -> *u8 {
+    if s != 0 {
+        let head = s as *int;
+        if head[-6] >= 0 {
+            __sf_atomic_add(&head[-6], 1);
+        }
+    }
+    return s;
+}
+
+fn __sf_str_release_mt(s: *u8) {
+    if s == 0 {
+        return;
+    }
+    let head = s as *int;
+    if head[-6] < 0 {
+        return;
+    }
+    if __sf_atomic_add(&head[-6], -1) == 1 {
+        if head[-5] == -1 {
+            let slot = (s - 16) as **u8;
+            if *slot != 0 {
+                __sf_call(sizeof(int), s - 16);
+            }
+        }
+        free(s - 24);
+    }
+}
+
+fn __sf_str_offset_mt(s: *u8, i: int) -> int {
+    if s == 0 {
+        return 0;
+    }
+    let head = s as *int;
+    if head[-4] == head[-5] {
+        return i;
+    }
+    let k = 0;
+    let at = 0;
+    while k < i {
+        at += 1;
+        while (s[at] & 0xC0) == 0x80 {
+            at += 1;
+        }
+        k += 1;
+    }
+    return at;
+}
+
 // A function written in the program, as a value: its object `f` (in the program's data, held by
 // no one) starts with the address of its code.
 fn __sf_fn_static(f: *u8, code: *u8) -> *u8 {

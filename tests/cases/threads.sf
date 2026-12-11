@@ -1,0 +1,89 @@
+// Threads started with Rust's `thread::spawn`, each giving back what its function gives with
+// `join`: ints, a string made from a captured one, a float, a struct, a list, a char; many
+// threads at once joined in order; one that prints; one joined twice; one never joined; and
+// threads that all hold the same string over and over (counted with atomic steps).
+struct Point {
+    x: int,
+    y: int,
+}
+
+fn sum_to(n: int) -> int {
+    let total = 0;
+    for i in 0..n {
+        total += i;
+    }
+    return total;
+}
+
+fn steps(n: int) -> int {
+    let count = 0;
+    while n != 1 {
+        n = n % 2 == 0 ? n div 2 : 3 * n + 1;
+        count += 1;
+    }
+    return count;
+}
+
+fn churn(s: string, rounds: int) -> int {
+    let kept = 0;
+    for i in 0..rounds {
+        let copy = s;
+        let again = copy;
+        kept += len(again);
+    }
+    return kept;
+}
+
+fn main() {
+    let a = thread::spawn(|| sum_to(1000));
+    let b = std::thread::spawn(|| sum_to(2000));
+    print(a.join() + b.join());
+
+    let name = "worker";
+    let s = thread::spawn(|| name + " " + str(7));
+    print(s.join());
+
+    let f = thread::spawn(|| 1.5 * 4.0);
+    print(f.join());
+
+    let p = thread::spawn(|| Point { x: 3, y: 4 });
+    let got = p.join();
+    print(got.x * 10 + got.y);
+
+    let l = thread::spawn(|| {
+        let xs = [1, 2, 3];
+        xs.push(sum_to(5));
+        return xs;
+    });
+    print(l.join());
+
+    let c = thread::spawn(|| 'z');
+    print(c.join());
+
+    let many = [];
+    for k in 0..8 {
+        many.push(thread::spawn(|| steps(27 + k)));
+    }
+    for t in many {
+        print(t.join());
+    }
+
+    let talker = thread::spawn(|| { print("hello from a thread"); });
+    talker.join();
+
+    print(a.join());
+
+    let quiet = thread::spawn(|| sum_to(100));
+
+    let shared = "shared " + str(42);
+    let holders = [];
+    for k in 0..4 {
+        holders.push(thread::spawn(|| churn(shared, 50000)));
+    }
+    let total = 0;
+    for t in holders {
+        total += t.join();
+    }
+    print(total);
+    print(shared);
+}

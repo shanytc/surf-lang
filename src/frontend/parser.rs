@@ -803,7 +803,10 @@ impl Parser {
 
     /// An error if `name` (written at `span`) is one of the runtime's (see `runtime`).
     fn check_reserved(&mut self, name: &str, span: Span) {
-        if runtime::is_runtime(name) && !self.is_runtime {
+        // (Surf's libraries written in Surf may use them: `threads.sf`)
+        let sources = &self.lexer.sources;
+        let library = sources.files.get(sources.file_at(span.start)).is_some_and(|f| super::preprocess::LIBRARIES.contains(&f.name.as_str()));
+        if runtime::is_runtime(name) && !self.is_runtime && !library {
             self.report(
                 Diagnostic::error(format!("names starting with `{}` are reserved", runtime::PREFIX))
                     .label(span, "Surf's runtime uses these names")
@@ -1390,6 +1393,11 @@ impl Parser {
                 }
                 continue;
             }
+            // (a thread started on a function that gives nothing: `threads.sf` starts it another way)
+            if call.name == "thread_spawn" && args.first().is_some_and(|a| a.as_deref() == Some("fn()")) {
+                found.push((call.from.clone(), call.span.start, "thread_spawn_void".to_string(), Vec::new()));
+                continue;
+            }
             if let Some(types) = generics.types_for(&call.name, &args) {
                 found.push((call.from.clone(), call.span.start, call.name.clone(), types));
             }
@@ -1941,8 +1949,9 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        if self.struct_names.contains(name) && name.starts_with("List<") {
-            // a list: the address of a counted place that holds its struct (see `lists.sf`)
+        if self.struct_names.contains(name) && (name.starts_with("List<") || name.starts_with("Thread<")) {
+            // a list: the address of a counted place that holds its struct (see `lists.sf`); and
+            // so a thread (see `threads.sf`)
             Some(Type::Cell(Box::new(Type::Struct(name.to_string()))))
         } else if self.struct_names.contains(name) {
             Some(Type::Struct(name.to_string()))

@@ -1,7 +1,7 @@
 //! Pieces shared by the 32-bit (`x86.rs`) and 64-bit (`x64.rs`) code generators.
 
 use crate::backend::dialect::Dialect;
-use crate::backend::target::{Os, Target};
+use crate::backend::target::{Arch, Os, Target};
 use crate::frontend::format::{self, Hole, Piece};
 use crate::frontend::runtime;
 use crate::frontend::types::Ty;
@@ -29,6 +29,17 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("Sleep", "kernel32.lib"),
     ("GetConsoleMode", "kernel32.lib"),
     ("SetConsoleMode", "kernel32.lib"),
+    // (threads: see `threads.sf`)
+    ("CreateThread", "kernel32.lib"),
+    ("WaitForSingleObject", "kernel32.lib"),
+    ("ExitThread", "kernel32.lib"),
+    ("GetCurrentThreadId", "kernel32.lib"),
+    ("AcquireSRWLockExclusive", "kernel32.lib"),
+    ("ReleaseSRWLockExclusive", "kernel32.lib"),
+    ("SleepConditionVariableSRW", "kernel32.lib"),
+    ("WakeConditionVariable", "kernel32.lib"),
+    ("WakeAllConditionVariable", "kernel32.lib"),
+    ("GetActiveProcessorCount", "kernel32.lib"),
 ];
 
 /// The function called `name` among `nodes` (the program and the runtime).
@@ -513,6 +524,61 @@ pub fn locals(body: &[IRNode]) -> Vec<(String, VarKind, Option<i64>)> {
 /// process with `main`'s result. On Linux and macOS, C's startup code calls `main` and does this.
 pub fn main_calls_exit(target: Target) -> bool {
     target.os == Os::Windows
+}
+
+/// The runtime's functions that change an int in memory as one step no other thread can come
+/// between (see `runtime.sf`): their Surf bodies say what they do, and each code generator
+/// writes them itself with x86's locked instructions instead (`atomic_code`).
+pub fn is_atomic(name: &str) -> bool {
+    matches!(name, "__sf_atomic_add" | "__sf_atomic_swap" | "__sf_atomic_cas" | "__sf_atomic_load" | "__sf_atomic_store")
+}
+
+/// The instructions of atomic function `name` (see `is_atomic`), after its label: `at` is an
+/// int's address, the others ints. `add` gives what was there before (`lock xadd`), `swap`
+/// puts its value there and gives the old one, `cas(at, expected, new)` puts `new` there if
+/// `expected` is, and gives what was there, `load` reads it and `store` writes it (with `xchg`,
+/// so nothing written before it is seen after it). The arguments are where the target's calls
+/// put them (64-bit Windows: rcx, rdx, r8; System V: rdi, rsi, rdx; 32-bit: the stack), and an
+/// int given back is sign-extended in rax, as this generator's own functions leave it.
+pub fn atomic_code(name: &str, d: Dialect) -> Vec<String> {
+    let (at, first, second, mut code) = match (d.target.arch, d.target.os) {
+        (Arch::X86, _) => {
+            let mut code = vec![format!("mov ecx, {}", d.dword("[esp+4]"))];
+            if name == "__sf_atomic_cas" {
+                code.push(format!("mov eax, {}", d.dword("[esp+8]")));
+                code.push(format!("mov edx, {}", d.dword("[esp+12]")));
+            } else if name != "__sf_atomic_load" {
+                code.push(format!("mov edx, {}", d.dword("[esp+8]")));
+            }
+            ("ecx", "edx", "edx", code)
+        }
+        (_, Os::Windows) => ("rcx", "edx", "r8d", Vec::new()),
+        _ => ("rdi", "esi", "edx", Vec::new()),
+    };
+    let place = d.dword(&format!("[{at}]"));
+    match name {
+        "__sf_atomic_add" => {
+            code.push(format!("mov eax, {first}"));
+            code.push(format!("lock xadd {place}, eax"));
+        }
+        "__sf_atomic_swap" => {
+            code.push(format!("mov eax, {first}"));
+            code.push(format!("xchg {place}, eax"));
+        }
+        "__sf_atomic_cas" => {
+            if d.target.arch == Arch::X64 {
+                code.push(format!("mov eax, {first}"));
+            }
+            code.push(format!("lock cmpxchg {place}, {second}"));
+        }
+        "__sf_atomic_load" => code.push(format!("mov eax, {place}")),
+        _ => code.push(format!("xchg {place}, {first}")),
+    }
+    if d.target.arch == Arch::X64 && name != "__sf_atomic_store" {
+        code.push("movsxd rax, eax".to_string());
+    }
+    code.push("ret".to_string());
+    code
 }
 
 /// The Windows console's code page while `main` runs (UTF-8), and the slot that keeps the one it

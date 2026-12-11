@@ -1,0 +1,200 @@
+// Threads: functions run at the same time as the rest of the program. Written in Surf; a program
+// that starts threads has this file added to it (see `preprocess`), and a copy of `Thread` is
+// made for each type of value its threads give (see `generics`).
+//
+// A thread runs a function as a value (a lambda, usually) on one of the system's threads:
+// Windows' CreateThread, or POSIX's pthread_create. `thread::spawn(f)` gives a `Thread<T>`,
+// which holds what `f` gives once it's done; `t.join()` waits for that and gives it. A `Thread`
+// is a counted place, as a list is: the thread itself holds it until it ends, so it's freed with
+// whichever lets go of it last, the thread or the program.
+//
+// A program that starts threads counts who holds each string, list and lambda with atomic steps,
+// and each `print` takes the lock below while it prints (see `frontend::threads`).
+
+struct Thread<T> {
+    os: *u8,        // the system's handle of the thread (Windows), or its pthread_t
+    result: T,      // what the thread's function gave, once it's done
+    joined: bool,
+}
+
+impl<T> Thread<T> {
+    // Waits for the thread to end; gives what its function gave.
+    fn join(&mut self) -> T {
+        if !self.joined {
+            __sf_thread_wait(self.os);
+            self.joined = true;
+        }
+        return self.result;
+    }
+}
+
+// (what the thread gave is let go of with the `Thread`, as any field is)
+impl<T> Drop for Thread<T> {
+    fn drop(&mut self) {
+        __sf_thread_forget(self.os, self.joined);
+    }
+}
+
+// `thread::spawn(f)`: `f` run on a new thread.
+fn thread_spawn<T>(work: fn() -> T) -> Thread<T> {
+    let t: Thread<T> = __sf_cell(sizeof(Thread<T>));
+    t.os = __sf_thread_start(|| { t.result = work(); });
+    return t;
+}
+
+// The same for a function that gives nothing: its `join` gives 0.
+fn thread_spawn_void(work: fn()) -> Thread<int> {
+    let t: Thread<int> = __sf_cell(sizeof(Thread<int>));
+    t.os = __sf_thread_start(work);
+    return t;
+}
+
+// ---------------------------------------------------------------------------------- the system's
+
+// Whether a thread has been started: until then the program is the only thread there is, and
+// `print` takes no lock.
+let __sf_threads_started: bool = false;
+
+// A new thread that runs `body`, which it holds until it's done; gives the system's handle of it.
+fn __sf_thread_start(body: fn()) -> *u8 {
+    if !__sf_threads_started {
+        __sf_lock_init(&__sf_print_mutex as *u8);
+        __sf_threads_started = true;
+    }
+    let slot: *fn() = malloc(sizeof(fn()));
+    memset(slot, 0, sizeof(fn()));
+    *slot = body;
+    let os = __sf_thread_os(slot as *u8);
+    if os == 0 as *u8 {
+        __sf_fail("can't start a thread");
+    }
+    return os;
+}
+
+// What a new thread does (`slot` is where its function is): runs the function, then lets go of it.
+fn __sf_thread_body(slot: *u8) {
+    let at = slot as *fn();
+    let body = *at;
+    body();
+    __sf_forget(at);
+    free(slot);
+}
+
+#ifdef _WIN32
+
+fn __sf_thread_os(slot: *u8) -> *u8 {
+    return CreateThread(0, 0, __sf_thread_main, slot, 0, 0);
+}
+
+// Where the system starts a thread. (It ends the thread itself: on 32-bit Windows the system
+// calls this as a `stdcall` function, which a `return` here isn't.)
+fn __sf_thread_main(slot: *u8) -> int {
+    __sf_thread_body(slot);
+    ExitThread(0);
+    return 0;
+}
+
+fn __sf_thread_wait(os: *u8) {
+    WaitForSingleObject(os, -1);
+}
+
+// The program has let go of its `Thread`, and so has the thread: the system's handle goes too.
+fn __sf_thread_forget(os: *u8, joined: bool) {
+    CloseHandle(os);
+}
+
+// Which thread this is.
+fn __sf_thread_self() -> *u8 {
+    return GetCurrentThreadId() as *u8;
+}
+
+// A lock (an SRWLOCK, which starts unlocked as 0s).
+fn __sf_lock_init(lock: *u8) {
+}
+
+fn __sf_lock(lock: *u8) {
+    AcquireSRWLockExclusive(lock);
+}
+
+fn __sf_unlock(lock: *u8) {
+    ReleaseSRWLockExclusive(lock);
+}
+
+#else
+
+fn __sf_thread_os(slot: *u8) -> *u8 {
+    let id: *u8 = 0 as *u8;
+    if pthread_create(&id, 0, __sf_thread_main, slot) != 0 {
+        return 0 as *u8;
+    }
+    return id;
+}
+
+fn __sf_thread_main(slot: *u8) -> *u8 {
+    __sf_thread_body(slot);
+    return 0 as *u8;
+}
+
+fn __sf_thread_wait(os: *u8) {
+    pthread_join(os, 0);
+}
+
+// The program has let go of its `Thread`, and so has the thread: a thread never waited for is
+// told the system can forget it once it ends.
+fn __sf_thread_forget(os: *u8, joined: bool) {
+    if !joined {
+        pthread_detach(os);
+    }
+}
+
+fn __sf_thread_self() -> *u8 {
+    return pthread_self();
+}
+
+// A lock (a pthread_mutex_t, which is 64 bytes at most).
+fn __sf_lock_init(lock: *u8) {
+    pthread_mutex_init(lock, 0);
+}
+
+fn __sf_lock(lock: *u8) {
+    pthread_mutex_lock(lock);
+}
+
+fn __sf_unlock(lock: *u8) {
+    pthread_mutex_unlock(lock);
+}
+
+#endif
+
+// ---------------------------------------------------------------------------------- printing
+
+// The lock each `print` takes while it prints: which thread has it, and how many times (a value
+// printed may be worked out by a function that prints too).
+let __sf_print_mutex: [i64; 8];
+let __sf_print_owner: *u8 = 0 as *u8;
+let __sf_print_depth: int = 0;
+
+fn __sf_print_lock() {
+    if !__sf_threads_started {
+        return;
+    }
+    let me = __sf_thread_self();
+    if __sf_print_owner == me {
+        __sf_print_depth += 1;
+        return;
+    }
+    __sf_lock(&__sf_print_mutex as *u8);
+    __sf_print_owner = me;
+    __sf_print_depth = 1;
+}
+
+fn __sf_print_unlock() {
+    if !__sf_threads_started || __sf_print_owner != __sf_thread_self() {
+        return;
+    }
+    __sf_print_depth -= 1;
+    if __sf_print_depth == 0 {
+        __sf_print_owner = 0 as *u8;
+        __sf_unlock(&__sf_print_mutex as *u8);
+    }
+}

@@ -1071,6 +1071,16 @@ impl CodeGen<'_> {
     }
 
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
+        // (one of the runtime's atomic functions: written by hand, see `common::atomic_code`)
+        if common::is_atomic(name) {
+            let symbol = self.d.function_symbol(name);
+            self.out.push_str(&self.d.function_start(&symbol));
+            for line in common::atomic_code(name, self.d) {
+                self.emit(&line);
+            }
+            self.out.push_str(&self.d.function_end(&symbol));
+            return;
+        }
         if self.lir.contains(name) {
             // (the runtime's own functions report their failures the usual way)
             self.trap_now = self.trapping && !runtime::is_runtime(name);

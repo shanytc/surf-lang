@@ -34,6 +34,44 @@ const COMPLEX: &str = include_str!("complex.sf");
 /// Matrices, written in Surf (added to a program that uses them).
 const MATRIX: &str = include_str!("matrix.sf");
 
+/// Threads, written in Surf (added to a program that starts them).
+const THREADS: &str = include_str!("threads.sf");
+
+/// The names of Surf's libraries written in Surf, as files of a program they're added to: they
+/// may name things as the runtime does (`__sf_...`).
+pub const LIBRARIES: [&str; 4] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf"];
+
+/// `tokens` with each language's way of starting a thread made `thread_spawn(f)` (see
+/// `threads.sf`): Rust's `thread::spawn(f)` and `std::thread::spawn(f)`. Whether the program
+/// starts threads.
+fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let mut used = false;
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
+        let path = |k: usize| tokens.get(i + k).is_some_and(|(t, _)| *t == Token::ColonColon);
+        // (`std::thread::spawn`, `thread::spawn`)
+        let skip = if at(0, "std") && path(1) && at(2, "thread") && path(3) && at(4, "spawn") {
+            5
+        } else if at(0, "thread") && path(1) && at(2, "spawn") && !matches!(out.last(), Some((Token::ColonColon | Token::Dot, _))) {
+            3
+        } else {
+            0
+        };
+        if skip > 0 {
+            used = true;
+            out.push((Token::Identifier("thread_spawn".to_string()), tokens[i].1));
+            i += skip;
+            continue;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    *tokens = out;
+    used
+}
+
 /// `tokens` with Python's ways of making a complex number made `complex::new(real, imag)`:
 /// `4j` and `2.5j` (`complex::new(0.0, 4)`), `complex(3, 4)`, `complex(2)`, `complex()`.
 /// Whether the program uses complex numbers (and has no `complex` of its own).
@@ -256,6 +294,10 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     let own_matrix = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Matrix"));
     if !own_matrix && p.out.iter().any(|(t, _)| is_word(t, "Matrix")) {
         p.file("matrix.sf", MATRIX, &dir, None);
+    }
+    // a program that starts threads gets the file they're started and waited for in
+    if thread_spellings(&mut p.out) {
+        p.file("threads.sf", THREADS, &dir, None);
     }
     if complex_spellings(&mut p.out) {
         p.file("complex.sf", COMPLEX, &dir, None);
