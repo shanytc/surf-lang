@@ -6,6 +6,7 @@ name: CI
 #            that use strings: tests/memory.rs)
 #   macOS:   macos-x64 with NASM (Apple Silicon runners run it through Rosetta 2)
 # SURF_REQUIRE_ALL makes a missing tool fail the tests instead of skipping that target.
+# The `ci` profile (Cargo.toml) is an optimized build with debug assertions and overflow checks on.
 
 on:
   push:
@@ -47,13 +48,13 @@ jobs:
         shell: pwsh
         run: |
           choco install nasm -y --no-progress
-          cargo run --quiet -- --setup fasm
+          cargo run --profile ci --quiet -- --setup fasm
 
       - name: Show tools
         shell: bash
         run: |
-          cargo run --quiet -- --setup nasm || true
+          cargo run --profile ci --quiet -- --setup nasm || true
           cc --version || gcc --version || true
 
       - name: Test
-        run: cargo test --no-fail-fast
+        run: cargo test --profile ci --no-fail-fast
