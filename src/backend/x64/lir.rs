@@ -469,7 +469,7 @@ enum Ins {
     DivRem { quot: V, rem: V, a: V, b: V },
     /// `dst` = `a / by` or (`rem`) `a % by`, 32 bits, toward zero, for `by` a power of two or its
     /// negative: with shifts instead of `idiv` (`positive`: `a` is known not to be negative)
-    DivBy { rem: bool, dst: V, a: V, by: i64, positive: bool },
+    DivBy { rem: bool, dst: V, a: V, by: i64, positive: bool, small: bool },
     /// `dst` = 1 if the comparison holds, else 0
     Set { cc: Cc, wide: bool, dst: V, cmp: Cmp },
     /// `dst` = `yes` if the comparison of registers holds, else `no` (`long`: 64 bits): `cmov`
@@ -5433,7 +5433,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             Token::IntDiv | Token::Percent => {
                 let divisor = self.interval(right);
                 let positive = self.interval(left).is_some_and(|(least, _)| least >= 0);
-                self.division(l, r, *op == Token::Percent, at, divisor, positive)
+                // (0 to 2^25 - 1: see `small_magic`)
+                let small = self.interval(left).is_some_and(|(least, most)| least >= 0 && most < 1 << SMALL_DIVIDEND);
+                self.division(l, r, *op == Token::Percent, at, divisor, positive, small)
             }
             op if is_comparison(op) => self.compare(Cc::of(op), lt.is_ptr() || rt.is_ptr(), l, r),
             _ => unreachable!("an operator that isn't made this way: {op:?}"),
@@ -5442,14 +5444,14 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// `left / right` (or the remainder). `divisor`: the least and the most `right` can be, if
     /// that's known.
-    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool) -> Op {
+    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool, small: bool) -> Op {
         // (dividing by a number other than 0 can't fail: see `worth_dividing_by`)
         if let Op::I(by) = right
             && worth_dividing_by(by, self.f.small, positive)
         {
             let a = self.reg(left, false);
             let dst = self.v(false);
-            self.emit(Ins::DivBy { rem, dst, a, by, positive });
+            self.emit(Ins::DivBy { rem, dst, a, by, positive, small });
             return Op::R(dst);
         }
         let a = self.reg(left, false);
@@ -8566,7 +8568,7 @@ fn constants(f: &mut Func) -> bool {
                 }
                 // (a division by a number is done another way)
                 &Ins::Div { rem, dst, a, b } if known.get(&b).is_some_and(|c| worth_dividing_by(*c, f.small, false)) => {
-                    *ins = Ins::DivBy { rem, dst, a, by: known[&b], positive: false };
+                    *ins = Ins::DivBy { rem, dst, a, by: known[&b], positive: false, small: false };
                     changed = true;
                 }
                 _ => {}
@@ -8757,6 +8759,21 @@ fn magic(d: i32) -> (i32, u32) {
     }
     let m = q2.wrapping_add(1) as i32;
     (if d < 0 { m.wrapping_neg() } else { m }, p - 32)
+}
+
+/// How many bits a dividend `small_magic` divides has at most.
+const SMALL_DIVIDEND: u32 = 25;
+
+/// For every `x` from 0 to 2^`bits` - 1 and `d` above 1: a multiplier `m` below 2^31 (an
+/// `imul`'s number) and a shift `k` with `x * m >> k` = `x / d`, if there's one. `m` is 2^k / d
+/// rounded up; that's exact for those `x` when `m * d` is at most 2^k + 2^(k - bits) (Granlund
+/// and Montgomery). The greatest `k` that keeps `m` below 2^31.
+fn small_magic(d: u64, bits: u32) -> Option<(i64, u32)> {
+    (bits..63).rev().find_map(|k| {
+        let m = (1u128 << k).div_ceil(u128::from(d));
+        let err = m * u128::from(d) - (1u128 << k);
+        (m < 1 << 31 && err <= 1u128 << (k - bits)).then_some((m as i64, k))
+    })
 }
 
 /// `x / d` as `Emit::divide_by` works it out with `magic` (for its test).
@@ -10522,7 +10539,7 @@ fn divisions(f: &mut Func) {
     for b in f.order.clone() {
         let mut out = Vec::with_capacity(f.blocks[b].ins.len());
         for ins in std::mem::take(&mut f.blocks[b].ins) {
-            if let Ins::DivBy { rem, dst, a, by, positive: false } = ins {
+            if let Ins::DivBy { rem, dst, a, by, positive: false, .. } = ins {
                 let by = i64::from(by as i32);
                 let d = by.unsigned_abs();
                 if d.is_power_of_two() && d > 1 && (rem || d > 2) {
@@ -12555,11 +12572,11 @@ impl Emit<'_, '_, '_> {
     /// with shifts where the two registers are (r11 helping where they're the same): a negative
     /// number is made larger by the divisor less one first, so that the quotient rounds toward
     /// zero (`x / 2`: `x` plus its sign bit), and the remainder takes that back.
-    fn divide_by(&mut self, rem: bool, dst: V, a: V, by: i64, positive: bool) {
+    fn divide_by(&mut self, rem: bool, dst: V, a: V, by: i64, positive: bool, small: bool) {
         let by = i64::from(by as i32);
         let d = by.unsigned_abs();
         if !d.is_power_of_two() {
-            return self.divide_by_magic(rem, dst, a, by as i32, positive);
+            return self.divide_by_magic(rem, dst, a, by as i32, positive, small);
         }
         let (mask, k) = (d - 1, d.trailing_zeros());
         let (x, x8) = (self.r(a, 4).to_string(), self.r(a, 8).to_string());
@@ -12628,7 +12645,36 @@ impl Emit<'_, '_, '_> {
     /// isn't `d`'s, shifted right, and 1 more when that's negative (to round toward zero; not
     /// needed when `a` isn't negative and `d` is positive). The remainder is `a` less the quotient
     /// times `d`. Worked out in eax and edx, `a` kept in r11 if it's in one of them.
-    fn divide_by_magic(&mut self, rem: bool, dst: V, a: V, d: i32, positive: bool) {
+    fn divide_by_magic(&mut self, rem: bool, dst: V, a: V, d: i32, positive: bool, small: bool) {
+        // (`a` from 0 to 2^25 - 1, `d` above 0: the quotient is `a` times a number below 2^31,
+        // shifted right, nothing added or taken back; see `small_magic`)
+        if let Some((m, k)) = (small && d > 1).then(|| small_magic(d as u64, SMALL_DIVIDEND)).flatten() {
+            let mut x = self.r(a, 4).to_string();
+            if (x == "eax" || x == "edx") && rem {
+                self.emit(&format!("mov r11d, {x}"));
+                x = "r11d".to_string();
+            }
+            // (all 64 bits of rax: `a`, its upper half 0)
+            self.emit(&format!("mov eax, {x}"));
+            self.emit(&format!("imul rax, rax, {m}"));
+            self.emit(&format!("shr rax, {k}"));
+            if rem {
+                self.emit(&format!("imul edx, eax, {d}"));
+                let to = self.r(dst, 4).to_string();
+                if to == x {
+                    self.emit(&format!("sub {to}, edx"));
+                } else if to == "edx" {
+                    self.emit("neg edx");
+                    self.emit(&format!("add edx, {x}"));
+                } else {
+                    self.emit(&format!("mov {to}, {x}"));
+                    self.emit(&format!("sub {to}, edx"));
+                }
+            } else if self.reg[dst] != RAX {
+                self.emit(&format!("mov {}, eax", self.r(dst, 4)));
+            }
+            return;
+        }
         let (m, s) = magic(d);
         let adjust = (d > 0 && m < 0) || (d < 0 && m > 0);
         // (dividing by a positive number, the quotient's sign is `a`'s: what's added to round
@@ -12927,7 +12973,7 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("mov {}, {}", self.r(*dst, 4), name(result, 4)));
                 }
             }
-            Ins::DivBy { rem, dst, a, by, positive } => self.divide_by(*rem, *dst, *a, *by, *positive),
+            Ins::DivBy { rem, dst, a, by, positive, small } => self.divide_by(*rem, *dst, *a, *by, *positive, *small),
             Ins::DivRem { quot, rem, a, b } => {
                 if self.reg[*a] != RAX {
                     self.emit(&format!("mov eax, {}", self.r(*a, 4)));
