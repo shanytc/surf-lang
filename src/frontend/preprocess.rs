@@ -37,8 +37,8 @@ const MATRIX: &str = include_str!("matrix.sf");
 /// Threads, written in Surf (added to a program that starts them).
 const THREADS: &str = include_str!("threads.sf");
 
-/// Python's modules that are Surf's own (`import threading`): nothing to read.
-const BUILT_IN_MODULES: [&str; 1] = ["threading"];
+/// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
+const BUILT_IN_MODULES: [&str; 2] = ["threading", "queue"];
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
@@ -380,6 +380,337 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
     used
 }
 
+/// Go's type at `tokens[k]` after `chan` (or in `make(chan ...)`), as Surf writes it, and where
+/// it ends: `int`, `*Node`, `[]int`, `struct{}` (a `bool`), `chan int` (`Channel<int>`, as are
+/// `<-chan int` and `chan<- int`).
+fn go_type(tokens: &[Tok], k: usize) -> Option<(Vec<Tok>, usize)> {
+    let (token, span) = tokens.get(k)?.clone();
+    let word = |k: usize, w: &str| tokens.get(k).is_some_and(|(t, _)| is_word(t, w));
+    let arrow = |k: usize| matches!((tokens.get(k), tokens.get(k + 1)), (Some((Token::Less, a)), Some((Token::Minus, b))) if a.end == b.start);
+    match token {
+        Token::Identifier(w) if w == "struct" && tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LBrace) && tokens.get(k + 2).is_some_and(|(t, _)| *t == Token::RBrace) => {
+            Some((vec![(Token::Identifier("bool".to_string()), span)], k + 3))
+        }
+        Token::Identifier(w) if w == "chan" => {
+            let from = if arrow(k + 1) { k + 3 } else { k + 1 };
+            let (inner, end) = go_type(tokens, from)?;
+            let mut out = vec![(Token::Identifier("Channel".to_string()), span), (Token::Less, span)];
+            out.extend(inner);
+            out.push((Token::Greater, span));
+            Some((out, end))
+        }
+        Token::Less if arrow(k) && word(k + 2, "chan") => go_type(tokens, k + 2),
+        Token::Identifier(_) => Some((vec![(token, span)], k + 1)),
+        Token::Star => {
+            let (inner, end) = go_type(tokens, k + 1)?;
+            let mut out = vec![(token, span)];
+            out.extend(inner);
+            Some((out, end))
+        }
+        Token::LBracket if tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::RBracket) => {
+            let (inner, end) = go_type(tokens, k + 2)?;
+            let mut out = vec![(token, span), tokens[k + 1].clone()];
+            out.extend(inner);
+            Some((out, end))
+        }
+        _ => None,
+    }
+}
+
+/// Where the bracket opened at `tokens[open]` closes (`tokens.len()` if it doesn't).
+fn closing(tokens: &[Tok], open: usize) -> usize {
+    let mut depth = 0i32;
+    for (k, (t, _)) in tokens.iter().enumerate().skip(open) {
+        match t {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return k;
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+/// `tokens` with each language's way of making and using a channel made Surf's (see
+/// `threads.sf`):
+/// - Go: `make(chan int)` and `make(chan int, 10)` (`channel_new<int>(10)`), `chan int` as a type
+///   (`Channel<int>`, as are `<-chan int` and `chan<- int`), `<-` (a token of its own, which the
+///   parser reads), `close(ch)` (`ch.close()`), `struct{}{}` (`true`)
+/// - Rust: `let (tx, rx) = mpsc::channel();` (`let rx = channel_new(-1); let tx =
+///   channel_sender(rx);`, what it carries worked out from what's sent), `mpsc::channel::<T>()`,
+///   `mpsc::sync_channel(n)`, `Sender<T>`, `SyncSender<T>`, `Receiver<T>` (`Channel<T>`), and
+///   `while let Ok(v) = rx.recv()` (`while let Some(v) = rx.recv().ok()`)
+/// - Python: `queue.Queue()`, `queue.Queue(maxsize=10)`, `queue.Queue[int]()`, `Queue()` after
+///   `from queue import Queue` (`queue_new(0)`)
+///
+/// Whether the program uses channels.
+fn channel_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let declares = |k: &Token| matches!(k, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union"));
+    let own = |name: &str| tokens.windows(2).any(|w| declares(&w[0].0) && is_word(&w[1].0, name));
+    let adjacent_arrow = |tokens: &[Tok], k: usize| matches!((tokens.get(k), tokens.get(k + 1)), (Some((Token::Less, a)), Some((Token::Minus, b))) if a.end == b.start);
+    // Go's: `chan` followed by a type (not a variable named `chan`)
+    let go = (0..tokens.len()).any(|k| {
+        is_word(&tokens[k].0, "chan")
+            && !matches!(k.checked_sub(1).map(|p| &tokens[p].0), Some(Token::Dot | Token::Arrow | Token::ColonColon))
+            && (matches!(tokens.get(k + 1), Some((Token::Identifier(_) | Token::Star | Token::LBracket, _))) || adjacent_arrow(tokens, k + 1))
+    });
+    let rust = tokens.iter().any(|(t, _)| is_word(t, "mpsc"));
+    let from_queue = tokens.windows(3).any(|w| is_word(&w[0].0, "from") && is_word(&w[1].0, "queue") && is_word(&w[2].0, "import"));
+    let python = !own("Queue") && (from_queue || tokens.windows(3).any(|w| is_word(&w[0].0, "queue") && w[1].0 == Token::Dot && is_word(&w[2].0, "Queue")));
+    if !go && !rust && !python {
+        return false;
+    }
+    let word = |t: &str, span: Span| (Token::Identifier(t.to_string()), span);
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
+        let is = |k: usize, t: Token| tokens.get(i + k).is_some_and(|(found, _)| *found == t);
+        let span = tokens[i].1;
+        let after_dot = matches!(out.last(), Some((Token::Dot | Token::Arrow | Token::ColonColon, _)));
+        if go {
+            // `make(chan T)`, `make(chan T, n)`: `channel_new<T>(0)`, `channel_new<T>(n)`
+            // (`go_type` gives `Channel<T>`: `T` is what's inside)
+            if at(0, "make") && is(1, Token::LParen) && at(2, "chan")
+                && let Some((channel, end)) = go_type(tokens, i + 2)
+                && channel.len() > 3
+            {
+                let ty = channel[2..channel.len() - 1].to_vec();
+                let close = closing(tokens, i + 1);
+                out.extend([word("channel_new", span), (Token::Less, span)]);
+                out.extend(ty);
+                out.extend([(Token::Greater, span), (Token::LParen, span)]);
+                if tokens.get(end).is_some_and(|(t, _)| *t == Token::Comma) {
+                    out.extend(tokens[end + 1..close.min(tokens.len())].iter().cloned());
+                } else {
+                    out.push((Token::NumberLiteral("0".to_string()), span));
+                }
+                out.push((Token::RParen, tokens.get(close).map_or(span, |(_, s)| *s)));
+                i = close + 1;
+                continue;
+            }
+            // `chan T`, `<-chan T`, `chan<- T` as a type: `Channel<T>`
+            let typed = (at(0, "chan") && !after_dot) || (adjacent_arrow(tokens, i) && at(2, "chan"));
+            if typed && let Some((ty, end)) = go_type(tokens, i)
+            {
+                out.extend(ty);
+                i = end;
+                continue;
+            }
+            // `struct{}{}`: a value that says nothing, `true`
+            if at(0, "struct") && is(1, Token::LBrace) && is(2, Token::RBrace) && is(3, Token::LBrace) && is(4, Token::RBrace) {
+                out.push(word("true", span));
+                i += 5;
+                continue;
+            }
+            // `close(ch)`: `(ch).close()`
+            if at(0, "close") && is(1, Token::LParen) && !after_dot && !matches!(out.last(), Some((Token::Identifier(k), _)) if matches!(k.as_str(), "fn" | "def" | "func")) {
+                let close = closing(tokens, i + 1);
+                if close < tokens.len() {
+                    out.extend(tokens[i + 1..=close].iter().cloned());
+                    out.extend([(Token::Dot, span), word("close", span), (Token::LParen, span), (Token::RParen, span)]);
+                    i = close + 1;
+                    continue;
+                }
+            }
+            if adjacent_arrow(tokens, i) {
+                out.push((Token::ChanArrow, Span::new(span.start, tokens[i + 1].1.end)));
+                i += 2;
+                continue;
+            }
+        }
+        if rust {
+            // `std::sync::mpsc::` and `mpsc::` before a channel's names
+            let names = |k: usize| at(k, "channel") || at(k, "sync_channel") || at(k, "Sender") || at(k, "SyncSender") || at(k, "Receiver");
+            if at(0, "std") && is(1, Token::ColonColon) && at(2, "sync") && is(3, Token::ColonColon) && at(4, "mpsc") && is(5, Token::ColonColon) && names(6) {
+                i += 6;
+                continue;
+            }
+            if at(0, "mpsc") && is(1, Token::ColonColon) && names(2) {
+                i += 2;
+                continue;
+            }
+            // `let (tx, rx) = channel();` (after `mpsc::` went), with `mut`s and a type maybe
+            if at(0, "let") && is(1, Token::LParen) {
+                let mut k = i + 2;
+                let mut names = Vec::new();
+                while names.len() < 2 {
+                    if tokens.get(k).is_some_and(|(t, _)| is_word(t, "mut")) {
+                        k += 1;
+                    }
+                    let Some((Token::Identifier(name), name_span)) = tokens.get(k) else { break };
+                    names.push((name.clone(), *name_span));
+                    k += 1;
+                    if names.len() == 1 && tokens.get(k).is_some_and(|(t, _)| *t == Token::Comma) {
+                        k += 1;
+                    }
+                }
+                let closed = names.len() == 2 && tokens.get(k).is_some_and(|(t, _)| *t == Token::RParen);
+                // `: (Sender<T>, Receiver<T>)`: `T`
+                let mut ty: Option<Vec<Tok>> = None;
+                k += 1;
+                if closed && tokens.get(k).is_some_and(|(t, _)| *t == Token::Colon) {
+                    let end = closing(tokens, k + 1);
+                    let less = (k + 1..end).find(|&m| tokens[m].0 == Token::Less);
+                    if let Some(less) = less {
+                        let mut depth = 0;
+                        let mut inner = Vec::new();
+                        for (t, s) in &tokens[less + 1..end] {
+                            match t {
+                                Token::Less => depth += 1,
+                                Token::Greater if depth == 0 => break,
+                                Token::Greater => depth -= 1,
+                                _ => {}
+                            }
+                            inner.push((t.clone(), *s));
+                        }
+                        ty = Some(inner);
+                    }
+                    k = end + 1;
+                }
+                let skip_path = |mut k: usize| {
+                    for path in [["std", "sync"].as_slice(), ["mpsc"].as_slice()] {
+                        if path.iter().enumerate().all(|(n, w)| tokens.get(k + 2 * n).is_some_and(|(t, _)| is_word(t, w)) && tokens.get(k + 2 * n + 1).is_some_and(|(t, _)| *t == Token::ColonColon)) {
+                            k += 2 * path.len();
+                        }
+                    }
+                    k
+                };
+                if closed && tokens.get(k).is_some_and(|(t, _)| *t == Token::Assign) {
+                    let m = skip_path(k + 1);
+                    let sync = tokens.get(m).is_some_and(|(t, _)| is_word(t, "sync_channel"));
+                    if sync || tokens.get(m).is_some_and(|(t, _)| is_word(t, "channel")) {
+                        let mut n = m + 1;
+                        // `::<T>`
+                        if tokens.get(n).is_some_and(|(t, _)| *t == Token::ColonColon) && tokens.get(n + 1).is_some_and(|(t, _)| *t == Token::Less) {
+                            let mut depth = 0;
+                            let mut inner = Vec::new();
+                            n += 2;
+                            while let Some((t, s)) = tokens.get(n) {
+                                n += 1;
+                                match t {
+                                    Token::Less => depth += 1,
+                                    Token::Greater if depth == 0 => break,
+                                    Token::Greater => depth -= 1,
+                                    _ => {}
+                                }
+                                inner.push((t.clone(), *s));
+                            }
+                            ty = Some(inner);
+                        }
+                        if tokens.get(n).is_some_and(|(t, _)| *t == Token::LParen) {
+                            let close = closing(tokens, n);
+                            let end = close + 1;
+                            if tokens.get(end).is_some_and(|(t, _)| *t == Token::SemiColon) {
+                                let (sender, receiver) = (&names[0], &names[1]);
+                                // (what's made is where `channel` is written, the receiver given to the sender too)
+                                let span = tokens[m].1;
+                                out.extend([word("let", span), (Token::Identifier(receiver.0.clone()), receiver.1), (Token::Assign, span), word("channel_new", span)]);
+                                if let Some(ty) = ty {
+                                    out.push((Token::Less, span));
+                                    out.extend(ty);
+                                    out.push((Token::Greater, span));
+                                }
+                                out.push((Token::LParen, span));
+                                if sync {
+                                    out.extend(tokens[n + 1..close].iter().cloned());
+                                } else {
+                                    out.extend([(Token::Minus, span), (Token::NumberLiteral("1".to_string()), span)]);
+                                }
+                                out.extend([(Token::RParen, span), (Token::SemiColon, span)]);
+                                out.extend([word("let", span), (Token::Identifier(sender.0.clone()), sender.1), (Token::Assign, span), word("channel_sender", span)]);
+                                out.extend([(Token::LParen, span), (Token::Identifier(receiver.0.clone()), span), (Token::RParen, span), (Token::SemiColon, span)]);
+                                i = end + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            // `SyncSender<T>`: `Sender<T>`; `Receiver<T>`: `Channel<T>`
+            if is(1, Token::Less) && (at(0, "SyncSender") || at(0, "Receiver")) && !after_dot {
+                out.push(word(if at(0, "Receiver") { "Channel" } else { "Sender" }, span));
+                i += 1;
+                continue;
+            }
+            // `while let Ok(v) = e {` (and `if let`): `while let Some(v) = (e).ok() {`
+            if at(0, "let") && at(1, "Ok") && is(2, Token::LParen) && matches!(out.last(), Some((Token::Identifier(w), _)) if w == "while" || w == "if") {
+                let close = closing(tokens, i + 2);
+                if tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::Assign) {
+                    // (the value: up to the `{` outside brackets)
+                    let mut depth = 0;
+                    let mut end = close + 2;
+                    while let Some((t, _)) = tokens.get(end) {
+                        match t {
+                            Token::LParen | Token::LBracket => depth += 1,
+                            Token::RParen | Token::RBracket => depth -= 1,
+                            Token::LBrace if depth == 0 => break,
+                            _ => {}
+                        }
+                        end += 1;
+                    }
+                    out.extend([tokens[i].clone(), word("Some", tokens[i + 1].1)]);
+                    out.extend(tokens[i + 2..=close + 1].iter().cloned());
+                    out.push((Token::LParen, span));
+                    out.extend(tokens[close + 2..end].iter().cloned());
+                    out.extend([(Token::RParen, span), (Token::Dot, span), word("ok", span), (Token::LParen, span), (Token::RParen, span)]);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        if python {
+            // `queue.Queue(...)`, `Queue(...)`, `queue.Queue[int](...)`: `queue_new(maxsize)`
+            let (named, skip) = if at(0, "queue") && is(1, Token::Dot) && (at(2, "Queue") || at(2, "SimpleQueue")) {
+                (true, 3)
+            } else if from_queue && (at(0, "Queue") || at(0, "SimpleQueue")) && !after_dot {
+                (true, 1)
+            } else {
+                (false, 0)
+            };
+            if named {
+                let mut k = i + skip;
+                let mut ty = None;
+                if tokens.get(k).is_some_and(|(t, _)| *t == Token::LBracket) {
+                    let close = closing(tokens, k);
+                    ty = Some(tokens[k + 1..close.min(tokens.len())].to_vec());
+                    k = close + 1;
+                }
+                if tokens.get(k).is_some_and(|(t, _)| *t == Token::LParen) {
+                    let close = closing(tokens, k);
+                    out.push(word("queue_new", span));
+                    if let Some(ty) = ty {
+                        out.push((Token::Less, span));
+                        out.extend(ty);
+                        out.push((Token::Greater, span));
+                    }
+                    out.push((Token::LParen, span));
+                    let mut inside = &tokens[k + 1..close.min(tokens.len())];
+                    if matches!(inside, [(Token::Identifier(w), _), (Token::Assign, _), ..] if w == "maxsize") {
+                        inside = &inside[2..];
+                    }
+                    if inside.is_empty() {
+                        out.push((Token::NumberLiteral("0".to_string()), span));
+                    } else {
+                        out.extend(inside.iter().cloned());
+                    }
+                    out.push((Token::RParen, span));
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    *tokens = out;
+    true
+}
+
 /// `tokens` with Python's ways of making a complex number made `complex::new(real, imag)`:
 /// `4j` and `2.5j` (`complex::new(0.0, 4)`), `complex(3, 4)`, `complex(2)`, `complex()`.
 /// Whether the program uses complex numbers (and has no `complex` of its own).
@@ -603,8 +934,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if !own_matrix && p.out.iter().any(|(t, _)| is_word(t, "Matrix")) {
         p.file("matrix.sf", MATRIX, &dir, None);
     }
-    // a program that starts threads gets the file they're started and waited for in
-    if thread_spellings(&mut p.out) {
+    // a program that starts threads (or uses channels) gets the file they're started and waited for in
+    let channels = channel_spellings(&mut p.out);
+    if thread_spellings(&mut p.out) || channels {
         p.file("threads.sf", THREADS, &dir, None);
     }
     if complex_spellings(&mut p.out) {

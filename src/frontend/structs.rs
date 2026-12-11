@@ -206,6 +206,9 @@ pub struct Defs {
     /// variables (IR names) that see values others own: `for x in a` (`a`'s values aren't cleaned
     /// up through `x`, see `lower`)
     pub borrowed: std::collections::HashSet<String>,
+    /// the lambdas written with Rust's `move`: the shared values they use (a list, a channel's
+    /// `Sender`, ...) are theirs, the variables outside them no longer hold them (see `lower`)
+    pub moving: std::collections::HashSet<String>,
 }
 
 /// The method `Point(...)` and `new Point(...)` run when a struct has one (TypeScript's

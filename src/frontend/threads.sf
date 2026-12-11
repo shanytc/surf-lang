@@ -690,6 +690,502 @@ impl Drop for WaitGroup {
     }
 }
 
+// ---------------------------------------------------------------------------------- channels
+
+// A channel: values that threads send and others receive, in the order they were sent. Go's
+// `make(chan T)` and `make(chan T, n)`, Rust's `mpsc::channel()` and `mpsc::sync_channel(n)`,
+// Python's `queue.Queue()`. A counted place, as a list is: a channel given to a function or
+// captured by a thread's lambda is the same channel.
+//
+// How many values it holds before a sender waits for room is its `limit`: none at all (Go's
+// `make(chan T)`, Rust's `sync_channel(0)`: a sender waits until a receiver has taken its value),
+// `n`, or no limit (-1: Rust's `channel()`, Python's `Queue()`). Once it's closed (Go's
+// `close(ch)`, or when the last of Rust's `Sender`s goes), receivers get what's left in it, then
+// nothing; sending on it stops the program.
+struct Channel<T> {
+    lock: *u8,
+    changed: *u8,       // told when a value is put in or taken out, a receiver waits, or it's closed
+    items: *T,          // `room` places: the values are `count` of them from `first` on (going round)
+    room: int,
+    first: int,
+    count: int,
+    limit: int,
+    closed: bool,
+    sent: int,          // how many values have been put in, and taken out
+    taken: int,
+    waiting: int,       // receivers waiting for a value
+    senders: int,       // Rust's: how many `Sender`s there are
+    unfinished: int,    // Python's: values put in that `task_done` hasn't said are done
+}
+
+impl<T> Channel<T> {
+    fn new(limit: int) -> Channel<T> {
+        let c: Channel<T> = __sf_cell(sizeof(Channel<T>));
+        c.lock = __sf_lock_new();
+        c.changed = __sf_cond_new();
+        c.limit = limit;
+        return c;
+    }
+
+    // `value` put in after the others (the lock held, and room made).
+    fn add_value(&mut self, value: T) {
+        if self.count == self.room {
+            let room = self.room * 2 > 8 ? self.room * 2 : 8;
+            let bigger: *T = malloc(room * sizeof(T));
+            memset(bigger, 0, room * sizeof(T));
+            for i in 0..self.count {
+                memcpy(&bigger[i], &self.items[(self.first + i) % self.room], sizeof(T));
+            }
+            if self.items != null {
+                free(self.items);
+            }
+            self.items = bigger;
+            self.room = room;
+            self.first = 0;
+        }
+        self.items[(self.first + self.count) % self.room] = value;
+        self.count += 1;
+        self.sent += 1;
+        self.unfinished += 1;
+        self.told();
+    }
+
+    // The first value, taken out (the lock held, and a value there).
+    fn take_value(&mut self) -> T {
+        let value = self.items[self.first];
+        __sf_forget(&self.items[self.first]);
+        memset(&self.items[self.first], 0, sizeof(T));
+        self.first = (self.first + 1) % self.room;
+        self.count -= 1;
+        self.taken += 1;
+        self.told();
+        return value;
+    }
+
+    // Whoever waits for this channel (or a `select` on it) looks again.
+    fn told(&mut self) {
+        __sf_cond_wake_all(self.changed);
+        __sf_select_changed();
+    }
+
+    // Whether a value sent now goes in without waiting: there's room for it, or (with no room
+    // at all) a receiver waiting for it.
+    fn has_room(&self) -> bool {
+        if self.limit < 0 {
+            return true;
+        }
+        if self.limit == 0 {
+            return self.count < self.waiting;
+        }
+        return self.count < self.limit;
+    }
+
+    // Go's `ch <- value`: waits for room (or for a receiver to take it, with none).
+    fn send(&mut self, value: T) {
+        __sf_lock(self.lock);
+        if self.closed {
+            __sf_fail("a value was sent on a closed channel");
+        }
+        while self.limit > 0 && self.count >= self.limit {
+            __sf_cond_wait(self.changed, self.lock);
+            if self.closed {
+                __sf_fail("a value was sent on a closed channel");
+            }
+        }
+        self.add_value(value);
+        self.handed_over();
+        __sf_unlock(self.lock);
+    }
+
+    // (with no room at all, a sender waits for a receiver to take its value)
+    fn handed_over(&mut self) {
+        if self.limit == 0 {
+            let mine = self.sent;
+            while self.taken < mine {
+                __sf_cond_wait(self.changed, self.lock);
+            }
+        }
+    }
+
+    // Sends `value` if that needn't wait (see `has_room`); whether it did (`select`).
+    fn try_send(&mut self, value: T) -> bool {
+        __sf_lock(self.lock);
+        if self.closed {
+            __sf_fail("a value was sent on a closed channel");
+        }
+        if !self.has_room() {
+            __sf_unlock(self.lock);
+            return false;
+        }
+        self.add_value(value);
+        self.handed_over();
+        __sf_unlock(self.lock);
+        return true;
+    }
+
+    // Go's `v, ok := <-ch`: waits for a value; once the channel is closed and empty, gives
+    // nothing (T's 0) and `ok` is false.
+    fn receive_ok(&mut self, ok: *bool) -> T {
+        let value: T;
+        __sf_lock(self.lock);
+        self.waiting += 1;
+        if self.limit == 0 {
+            self.told();
+        }
+        while self.count == 0 && !self.closed {
+            __sf_cond_wait(self.changed, self.lock);
+        }
+        self.waiting -= 1;
+        *ok = self.count > 0;
+        if self.count > 0 {
+            value = self.take_value();
+        }
+        __sf_unlock(self.lock);
+        return value;
+    }
+
+    // Go's `<-ch`.
+    fn receive(&mut self) -> T {
+        let ok = false;
+        return self.receive_ok(&ok);
+    }
+
+    // Takes a value if one is there, or says the channel is closed and empty (`ready`), without
+    // waiting; `ok` as in `receive_ok`.
+    fn try_receive(&mut self, ready: *bool, ok: *bool) -> T {
+        let value: T;
+        __sf_lock(self.lock);
+        *ready = self.count > 0 || self.closed;
+        *ok = self.count > 0;
+        if self.count > 0 {
+            value = self.take_value();
+        }
+        __sf_unlock(self.lock);
+        return value;
+    }
+
+    // Go's `close(ch)`.
+    fn close(&mut self) {
+        __sf_lock(self.lock);
+        if self.closed {
+            __sf_fail("a channel was closed twice");
+        }
+        self.closed = true;
+        self.told();
+        __sf_unlock(self.lock);
+    }
+
+    // Go's `len(ch)` and `cap(ch)`.
+    fn len(&mut self) -> int {
+        __sf_lock(self.lock);
+        let n = self.count;
+        __sf_unlock(self.lock);
+        return n;
+    }
+
+    fn cap(&self) -> int {
+        return self.limit < 0 ? 0 : self.limit;
+    }
+
+    // Rust's receiver: `rx.recv()`, which waits; `rx.try_recv()`, which doesn't. What they give
+    // says whether there was a value (none once every `Sender` is gone and it's empty).
+    fn recv(&mut self) -> Received<T> {
+        let ok = false;
+        let value = self.receive_ok(&ok);
+        return Received<T> { value: value, ok: ok };
+    }
+
+    fn try_recv(&mut self) -> Received<T> {
+        let ready = false;
+        let ok = false;
+        let value = self.try_receive(&ready, &ok);
+        return Received<T> { value: value, ok: ok };
+    }
+
+    // A `Sender` made, and one gone: with the last, the channel closes.
+    fn sender_made(&mut self) {
+        __sf_lock(self.lock);
+        self.senders += 1;
+        __sf_unlock(self.lock);
+    }
+
+    fn sender_gone(&mut self) {
+        __sf_lock(self.lock);
+        self.senders -= 1;
+        if self.senders == 0 {
+            self.closed = true;
+            self.told();
+        }
+        __sf_unlock(self.lock);
+    }
+
+    // Python's `queue.Queue`: `put` and `get` (which wait, for room and for a value), the
+    // same without waiting (which stop the program when they would), `empty()`, `full()`,
+    // `qsize()`; and `task_done()`, said for each value got once it's dealt with, which
+    // `join()` waits for.
+    fn put(&mut self, value: T) {
+        self.send(value);
+    }
+
+    fn get(&mut self) -> T {
+        return self.receive();
+    }
+
+    fn put_nowait(&mut self, value: T) {
+        if !self.try_send(value) {
+            __sf_fail("a value was put in a full queue");
+        }
+    }
+
+    fn get_nowait(&mut self) -> T {
+        let ready = false;
+        let ok = false;
+        let value = self.try_receive(&ready, &ok);
+        if !ok {
+            __sf_fail("a value was taken from an empty queue");
+        }
+        return value;
+    }
+
+    fn empty(&mut self) -> bool {
+        return self.len() == 0;
+    }
+
+    fn full(&mut self) -> bool {
+        return self.limit > 0 && self.len() >= self.limit;
+    }
+
+    fn qsize(&mut self) -> int {
+        return self.len();
+    }
+
+    fn task_done(&mut self) {
+        __sf_lock(self.lock);
+        self.unfinished -= 1;
+        if self.unfinished < 0 {
+            __sf_fail("task_done() was called more times than values were put in");
+        }
+        if self.unfinished == 0 {
+            self.told();
+        }
+        __sf_unlock(self.lock);
+    }
+
+    fn join(&mut self) {
+        __sf_lock(self.lock);
+        while self.unfinished > 0 {
+            __sf_cond_wait(self.changed, self.lock);
+        }
+        __sf_unlock(self.lock);
+    }
+}
+
+// (the values still in it are let go of with it)
+impl<T> Drop for Channel<T> {
+    fn drop(&mut self) {
+        for i in 0..self.count {
+            __sf_forget(&self.items[(self.first + i) % self.room]);
+        }
+        free(self.items);
+        __sf_lock_free(self.lock);
+        __sf_cond_free(self.changed);
+    }
+}
+
+// Go's `make(chan T)` and `make(chan T, n)`; Rust's `mpsc::channel()` (`limit` -1) and
+// `mpsc::sync_channel(n)`. What a channel made without saying carries (`mpsc::channel()`) is
+// what's sent on it (see `Parser::generic_calls`).
+fn channel_new<T>(limit: int) -> Channel<T> {
+    return Channel<T>::new(limit);
+}
+
+// Python's `queue.Queue(maxsize)`: no limit when `maxsize` isn't above 0.
+fn queue_new<T>(maxsize: int) -> Channel<T> {
+    return Channel<T>::new(maxsize > 0 ? maxsize : -1);
+}
+
+// Rust's `rx.iter()`: the channel itself (`for v in rx.iter()` is `for v in rx`); and
+// `rx.iter().collect()`, a list of every value received until it's closed.
+fn channel_iter<T>(c: Channel<T>) -> Channel<T> {
+    return c;
+}
+
+fn channel_collect<T>(c: Channel<T>) -> List<T> {
+    let out = List<T>::new();
+    let ok = true;
+    while true {
+        let value = c.receive_ok(&ok);
+        if !ok {
+            break;
+        }
+        out.push(value);
+    }
+    return out;
+}
+
+// A new `Sender` for channel `c` (Rust's `mpsc::channel()` gives the first).
+fn channel_sender<T>(c: Channel<T>) -> Sender<T> {
+    c.sender_made();
+    let s: Sender<T> = __sf_cell(sizeof(Sender<T>));
+    s.of = c;
+    return s;
+}
+
+// Rust's `Sender<T>` (and `SyncSender<T>`): sends on its channel, which closes once every
+// `Sender` is gone. `tx.clone()` is another.
+struct Sender<T> {
+    of: Channel<T>,
+}
+
+impl<T> Sender<T> {
+    fn send(&mut self, value: T) -> Sent {
+        self.of.send(value);
+        return Sent { ok: true };
+    }
+
+    fn clone(&mut self) -> Sender<T> {
+        return channel_sender<T>(self.of);
+    }
+}
+
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        self.of.sender_gone();
+    }
+}
+
+// What Rust's `tx.send(v)` gives: it was sent (`unwrap()`, `expect(...)`, `is_ok()`).
+struct Sent {
+    ok: bool,
+}
+
+impl Sent {
+    fn unwrap(&self) {
+    }
+
+    fn expect(&self, why: string) {
+    }
+
+    fn is_ok(&self) -> bool {
+        return self.ok;
+    }
+
+    fn is_err(&self) -> bool {
+        return !self.ok;
+    }
+}
+
+// What Rust's `rx.recv()` gives: a value, or none (`ok` false) once the channel is closed and empty.
+struct Received<T> {
+    value: T,
+    ok: bool,
+}
+
+impl<T> Received<T> {
+    fn unwrap(&self) -> T {
+        if !self.ok {
+            __sf_fail("`unwrap()` on a value received from a channel that's closed (every sender is gone)");
+        }
+        return self.value;
+    }
+
+    fn expect(&self, why: string) -> T {
+        if !self.ok {
+            __sf_fail(why);
+        }
+        return self.value;
+    }
+
+    fn unwrap_or(&self, other: T) -> T {
+        return self.ok ? self.value : other;
+    }
+
+    fn is_ok(&self) -> bool {
+        return self.ok;
+    }
+
+    fn is_err(&self) -> bool {
+        return !self.ok;
+    }
+
+    // (`while let Ok(v) = rx.recv()` is `while let Some(v) = rx.recv().ok()`)
+    fn ok(&self) -> Option<T> {
+        if self.ok {
+            return Some(self.value);
+        }
+        return None;
+    }
+}
+
+// Go's `select`: waits until one of its cases can go on, trying them in the order they're
+// written. A select that finds none ready waits for a channel to change: each channel tells
+// (`told`) while a select waits.
+let __sf_selecting: int = 0;        // how many selects there are (changed atomically)
+let __sf_select_turn: int = 0;      // counts the changes to channels while selects wait
+let __sf_select_lock: *u8;          // made the first time it's used (see `__sf_c_lock_of`)
+let __sf_select_cond: *u8;
+
+fn __sf_select_changed() {
+    if __sf_atomic_load(&__sf_selecting) == 0 {
+        return;
+    }
+    let lock = __sf_c_lock_of(&__sf_select_lock);
+    __sf_lock(lock);
+    __sf_select_turn += 1;
+    __sf_cond_wake_all(__sf_c_cond_of(&__sf_select_cond));
+    __sf_unlock(lock);
+}
+
+// A select starts: what the count of changes is, before its cases are tried.
+fn __sf_select_begin() {
+    __sf_atomic_add(&__sf_selecting, 1);
+}
+
+// Which case a select tries first: the next one each time (counted for every select there is).
+let __sf_select_turns: int = 0;
+
+fn __sf_select_first() -> int {
+    return __sf_atomic_add(&__sf_select_turns, 1) & 1073741823;
+}
+
+fn __sf_select_seen() -> int {
+    let lock = __sf_c_lock_of(&__sf_select_lock);
+    __sf_lock(lock);
+    let turn = __sf_select_turn;
+    __sf_unlock(lock);
+    return turn;
+}
+
+// No case could go on: waits for a change after `seen`.
+fn __sf_select_wait(seen: int) {
+    let lock = __sf_c_lock_of(&__sf_select_lock);
+    let cond = __sf_c_cond_of(&__sf_select_cond);
+    __sf_lock(lock);
+    while __sf_select_turn == seen {
+        __sf_cond_wait(cond, lock);
+    }
+    __sf_unlock(lock);
+}
+
+fn __sf_select_end() {
+    __sf_atomic_add(&__sf_selecting, -1);
+}
+
+// A condition made the first time it's used, as `__sf_c_lock_of` makes a lock.
+fn __sf_c_cond_of(c: **u8) -> *u8 {
+    let made = __sf_atomic_load_ptr(c);
+    if made != 0 as *u8 {
+        return made;
+    }
+    let mine = __sf_cond_new();
+    let was = __sf_atomic_cas_ptr(c, 0 as *u8, mine);
+    if was != 0 as *u8 {
+        __sf_cond_free(mine);
+        return was;
+    }
+    return mine;
+}
+
 // ---------------------------------------------------------------------------------- the system's
 
 // Whether a thread has been started: until then the program is the only thread there is, and

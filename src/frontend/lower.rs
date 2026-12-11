@@ -89,6 +89,8 @@ const STR_HEADER: usize = 24;
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64) -> (Vec<IRNode>, Functions) {
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
+    // (a loop through a channel receives its values, see `threads`)
+    let nodes = super::threads::channel_loops(nodes, defs);
     let nodes = super::operators::expand(nodes, defs);
     let (nodes, functions, defs) = super::vectors::expand(nodes, functions, defs);
     let (functions, defs) = (&functions, &defs);
@@ -2130,6 +2132,21 @@ impl Lowering<'_> {
                     None => out.push(statement(call("free", vec![pointer]))),
                 }
             }
+            // Rust's `drop(x)`: what `x` holds is let go of now (with a channel's last `Sender`, it
+            // closes; with a lock's guard, the lock is)
+            IRNode::Call { name, args } if name == "drop" && !self.made_by_program(name) && matches!(args.as_slice(), [Expr::Variable(_)]) => {
+                let Some(Expr::Variable(var)) = args.first() else { unreachable!("checked above") };
+                let ty = self.types.var(var);
+                if ty.counted() {
+                    out.push(statement(call(STR_RELEASE, vec![Expr::Variable(var.clone())])));
+                    out.push(IRNode::Assign { name: var.clone(), value: cast(int(0), bytes()) });
+                } else if let Some(flag) = self.flags.get(var).cloned() {
+                    let function = self.drop_function(&ty);
+                    let at = cast(self.var_address(var), bytes());
+                    out.push(IRNode::If { cond: Expr::Variable(flag.clone()), then_branch: vec![statement(call(&function, vec![at]))], else_branch: None });
+                    out.push(IRNode::Assign { name: flag, value: int(0) });
+                }
+            }
             IRNode::Call { name, args } => {
                 let e = self.call(name, args);
                 // (a string it gives that nobody takes is let go of when the function ends)
@@ -2859,7 +2876,29 @@ impl Lowering<'_> {
     /// String `e` to look at.
     fn string(&mut self, e: &Expr) -> Expr {
         let value = self.string_value(e);
-        if self.new_string(e) { self.held(value) } else { value }
+        if !self.new_string(e) {
+            return value;
+        }
+        let slot = self.holds;
+        let held = self.held(value);
+        // (a `move` lambda given to a call is let go of once the statement is done, not when the
+        // function returns: what it took goes when whatever it was given to lets go of it too,
+        // as a channel's `Sender` given to a thread, see `Defs::moving`)
+        let moving = matches!(e, Expr::Call { name, args } if name == structs::CLOSURE
+            && matches!(args.first(), Some(Expr::Literal(Literal::String(f))) if self.defs.moving.contains(f))
+            && args.iter().skip(1).any(|v| matches!(v, Expr::Variable(v) if self.takes_shared(v))));
+        if moving {
+            let place = deref(bin(cast(address_of(Expr::Variable(self.holds_var())), pointer_to(bytes())), Token::Plus, int(slot as i64)));
+            self.after.push(statement(call(STR_RELEASE, vec![place.clone()])));
+            self.after.push(IRNode::Store { dst: place, value: cast(int(0), bytes()) });
+        }
+        held
+    }
+
+    /// Whether a `move` lambda that captures `var` takes what it holds: a shared value (a list, a
+    /// channel's `Sender`, ...), not the cell of a variable the lambda shares (see `cells`).
+    fn takes_shared(&self, var: &str) -> bool {
+        !super::cells::is_cell(var) && matches!(self.types.var(var).resolved(), Ty::Cell(inner) if matches!(*inner, Ty::Struct(_)))
     }
 
     /// `value`, a new string, kept in the function's next hidden place: let go of when another is
@@ -3065,6 +3104,16 @@ impl Lowering<'_> {
     fn closure(&mut self, function: &str) -> Expr {
         let captured = self.closures.get(function).cloned().unwrap_or_default();
         let maker = self.closure_maker(function, &captured);
+        // (a `move` lambda takes the shared values it uses: the variables let go of them once
+        // the statement is done, see `Defs::moving`)
+        if self.defs.moving.contains(function) {
+            for var in &captured {
+                if self.takes_shared(var) {
+                    self.after.push(statement(call(STR_RELEASE, vec![Expr::Variable(var.clone())])));
+                    self.after.push(IRNode::Assign { name: var.clone(), value: cast(int(0), bytes()) });
+                }
+            }
+        }
         let mut args = Vec::new();
         for var in &captured {
             let ty = self.types.var(var).resolved();

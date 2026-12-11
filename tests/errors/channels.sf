@@ -1,0 +1,28 @@
+// channels: a `Sender` taken by a `move` lambda can't be used after it, or moved in a loop; a
+// channel nothing is sent on doesn't say what it carries; a `select` has one `default`
+use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        tx.send(1).unwrap();
+    });
+    tx.send(2).unwrap();
+    let (tx2, rx2) = mpsc::channel();
+    for i in 0..3 {
+        thread::spawn(move || {
+            tx2.send(i).unwrap();
+        });
+    }
+    let (tx3, rx3) = mpsc::channel();
+    let ch = make(chan int, 1);
+    select {
+    case ch <- 1:
+        print("sent");
+    default:
+        print("full");
+    default:
+        print("again");
+    }
+}

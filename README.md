@@ -2481,6 +2481,86 @@ worker 118
 [111, 21, 104]
 ```
 
+### Channels
+A channel carries values from threads that send them to threads that receive them, in the order
+they were sent:
+
+| Style | Make one | Send | Receive |
+|---|---|---|---|
+| Go | `make(chan int)`, `make(chan int, 10)`, `chan int` as a type | `ch <- v` | `<-ch`, `v, ok := <-ch`, `for v := range ch`, `select` |
+| Rust | `let (tx, rx) = mpsc::channel();`, `mpsc::sync_channel(10)` | `tx.send(v).unwrap()` | `rx.recv().unwrap()`, `for v in rx`, `while let Ok(v) = rx.recv()`, `rx.try_recv()`, `rx.iter().collect()` |
+| Python | `q = queue.Queue()`, `queue.Queue(maxsize=10)` | `q.put(v)` | `q.get()`, with `q.task_done()` for each and `q.join()` to wait for all |
+
+- `make(chan int)` has no room: a sender waits until a receiver has taken its value. One with
+  room for some makes a sender wait only while it's full; Rust's `channel()` and Python's
+  `Queue()` never do.
+- Go's `close(ch)` closes a channel: receivers get what's left in it, then `ok` is false and
+  `range` ends. Rust's closes when its last `Sender` goes: at `drop(tx)`, or when the thread
+  whose `move` lambda took it ends. Sending on a closed channel stops the program.
+- What Rust's and Python's channels carry needn't be written: it's what's sent on them
+  (`mpsc::channel::<int>()` and `queue.Queue[int]()` say it).
+- `select` waits until one of its cases can go on, unless it has a `default`. Each time it runs
+  it starts from the next case, so that a channel that's always ready (a closed one) doesn't keep
+  the others from their turn; a nil channel's case is never taken.
+- A `move` lambda takes the lists, `Sender`s and other shared values it uses, as in Rust: using
+  one after that is an error.
+- Go's `x := value` declares `x`, as `let x = value` does.
+```c
+fn squares(out: chan<- int, n: int) {        // Go: a thread sends, then closes the channel
+    for i in 1..=n {
+        out <- i * i;
+    }
+    close(out);
+}
+
+fn main() {
+    let ch = make(chan int);
+    go squares(ch, 5);
+    sum := 0;
+    for v := range ch {                       // each value, until it's closed
+        sum += v;
+    }
+    print(sum);
+
+    let (tx, rx) = mpsc::channel();           // Rust: it carries what's sent on it
+    for id in 1..=3 {
+        let tx = tx.clone();
+        thread::spawn(move || {               // the lambda takes this Sender
+            tx.send(id * 10).unwrap();
+        });
+    }
+    drop(tx);                                 // with every Sender gone, it's closed
+    let total = 0;
+    for v in rx {
+        total += v;
+    }
+    print(total);
+
+    let jobs = make(chan int, 2);             // room for two
+    for i := 0; i < 3; i++ {
+        select {
+        case jobs <- i:
+            print("queued ", i);
+        default:
+            print("full at ", i);
+        }
+    }
+
+    let q = queue.Queue();                    // Python
+    q.put("done");
+    print(q.get(), " ", q.empty());
+}
+```
+
+```bash
+55
+60
+queued 0
+queued 1
+full at 2
+done true
+```
+
 ## Classes
 ### Classes in every style
 A class is a struct with its methods inside, written the way C++, Java, TypeScript or Python writes

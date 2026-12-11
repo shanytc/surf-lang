@@ -60,6 +60,11 @@ pub enum Token {
     MinusMinus,     // --
     Colon,          // :   (after a loop label)
     ColonColon,     // ::  (Rust's paths: Point::new)
+    /// `:=` (Go's `x := 5`: a new variable)
+    ColonAssign,
+    /// `<-` (Go's channels: `ch <- v` sends, `<-ch` receives; made of `<` and `-` written
+    /// together, in a program that uses Go's channels, see `preprocess`)
+    ChanArrow,
     /// `'outer`: a Rust-style loop label
     Label(String),
     /// `#define`, `#include`, ... at the start of a line: the word (see `preprocess`)
@@ -130,6 +135,8 @@ impl Token {
             Token::MinusMinus => "--",
             Token::Colon => ":",
             Token::ColonColon => "::",
+            Token::ColonAssign => ":=",
+            Token::ChanArrow => "<-",
             Token::Dollar => "$",
             Token::Identifier(_)
             | Token::StringLiteral(_)

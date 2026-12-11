@@ -1,0 +1,36 @@
+error: `tx` was moved, so it can't be used here
+  --> channels.sf:11:5
+   |
+ 8 |     thread::spawn(move || {
+   |                   --------- `tx` is moved here
+...
+11 |     tx.send(2).unwrap();
+   |     ^^ used after the move
+   |
+   = note: `tx` holds a `Sender<int>`, which is cleaned up by whoever holds it last
+   = help: to keep using `tx`, give the lambda a clone: `let tx2 = tx.clone();` before it, used in it
+
+error: `tx2` is moved in a loop
+  --> channels.sf:14:23
+   |
+14 |         thread::spawn(move || {
+   |                       ^^^^^^^^^ moved here, in one round
+   |
+   = note: the next round would have nothing to move
+   = help: give `tx2` a new value before the round ends, or move it once, outside the loop
+
+error: can't tell what this channel carries
+  --> channels.sf:18:28
+   |
+18 |     let (tx3, rx3) = mpsc::channel();
+   |                            ^^^^^^^ nothing is sent on it here
+   |
+   = help: say it where it's made: `mpsc::channel::<int>()`, `queue.Queue[int]()`, `make(chan int)`
+
+error: a `select` has one `default`
+  --> channels.sf:20:5
+   |
+20 |     select {
+   |     ^^^^^^ this `select` has more
+
+error: could not compile `channels.sf` due to 4 previous errors

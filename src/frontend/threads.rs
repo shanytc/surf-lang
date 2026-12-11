@@ -7,8 +7,12 @@
 //! lock while it prints, so what two threads print never mixes within one `print`. A program
 //! without threads is made exactly as it would be without this.
 
+use std::collections::HashMap;
+
 use super::optimize::children_mut;
-use super::{Expr, IRNode};
+use super::structs::Defs;
+use super::types::Types;
+use super::{Expr, IRNode, Local, Token, Type};
 
 /// The function of `threads.sf` that starts a thread: a program that has it starts threads.
 pub const START: &str = "__sf_thread_start";
@@ -80,6 +84,110 @@ fn in_expr(e: &mut Expr) {
     for child in children_mut(e) {
         in_expr(child);
     }
+}
+
+/// Program `nodes` (as read) with each loop through a channel (`for v in rx`, Go's
+/// `for v := range ch`: see `Parser::for_each`) made one that receives each value until the
+/// channel is closed and empty; and Go's `for i := range xs` through anything else giving the
+/// index (see `parser::GO_RANGE`).
+pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+    let mut marked = false;
+    super::optimize::visit(&nodes, &mut |_| {}, &mut |e| marked |= matches!(e, Expr::Call { name, .. } if name == super::parser::GO_RANGE));
+    if !marked && !defs.structs.iter().any(|s| s.name.starts_with("Channel<")) {
+        return nodes;
+    }
+    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            IRNode::Function { name, params, return_type, body } => {
+                let mut body = through(body, &types);
+                // Go's `len(ch)`: how many values it holds
+                super::cells::exprs_mut(&mut body, &mut |e| channel_len(e, &types));
+                IRNode::Function { name, params, return_type, body }
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// `e`, and what's inside it, with `len(ch)` of a channel its `ch.len()`.
+fn channel_len(e: &mut Expr, types: &Types) {
+    if let Expr::Call { name, args } = e
+        && name == "len"
+        && args.len() == 1
+        && types.channel_element(&types.of(&args[0])).is_some()
+    {
+        let channel = args.remove(0);
+        *e = Expr::Method { receiver: Box::new(channel), method: "len".to_string(), args: Vec::new() };
+    }
+    for child in children_mut(e) {
+        channel_len(child, types);
+    }
+}
+
+/// `stmts` with their loops through channels made so (see `channel_loops`).
+fn through(stmts: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
+    let mut out: Vec<IRNode> = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        match stmt {
+            IRNode::If { cond, then_branch, else_branch } => {
+                out.push(IRNode::If { cond, then_branch: through(then_branch, types), else_branch: else_branch.map(|e| through(e, types)) });
+            }
+            IRNode::Loop { cond, body, step } => {
+                let body = through(body, types);
+                let step = through(step, types);
+                // `at < len(all)`, the values taken from `all` (see `Parser::for_each`)
+                let all = match &cond {
+                    Some(Expr::Binary { left, op: Token::Less, right }) => match (&**left, &**right) {
+                        (Expr::Variable(_), Expr::Call { name, args }) if name == "len" => match args.as_slice() {
+                            [Expr::Variable(all)] => Some(all.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let channel = all.as_ref().is_some_and(|all| types.channel_element(&types.var(all)).is_some());
+                match (all, body.split_first()) {
+                    (Some(all), Some((IRNode::Assign { name: value, .. }, rest))) if channel => {
+                        // (`for v in &rx`: `rx`)
+                        if let Some(IRNode::Assign { value: items, .. }) = out.iter_mut().rev().find(|n| matches!(n, IRNode::Assign { name, .. } if *name == all))
+                            && let Expr::Unary { op: Token::Ampersand, expr } = items
+                        {
+                            *items = std::mem::replace(&mut **expr, Expr::Variable(String::new()));
+                        }
+                        let ok = format!("{all}.got");
+                        out.push(IRNode::VarDecl(vec![Local { name: ok.clone(), ty: Type::Infer, init: None, data: None }]));
+                        out.push(IRNode::Assign { name: ok.clone(), value: Expr::Cast { expr: Box::new(Expr::Literal(super::Literal::Int(0))), ty: Type::Bool } });
+                        let address = Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(ok.clone())) };
+                        let received = Expr::Method { receiver: Box::new(Expr::Variable(all)), method: "receive_ok".to_string(), args: vec![address] };
+                        let mut each = vec![
+                            IRNode::Assign { name: value.clone(), value: received },
+                            IRNode::If { cond: Expr::Unary { op: Token::Bang, expr: Box::new(Expr::Variable(ok)) }, then_branch: vec![IRNode::Break(0)], else_branch: None },
+                        ];
+                        each.extend(rest.iter().cloned());
+                        out.push(IRNode::Loop { cond: None, body: each, step });
+                    }
+                    _ => {
+                        // Go's `for i := range xs`: the index
+                        let body = body
+                            .into_iter()
+                            .map(|n| match n {
+                                IRNode::Assign { name, value: Expr::Call { name: marker, mut args } } if marker == super::parser::GO_RANGE && args.len() == 2 => {
+                                    IRNode::Assign { name, value: args.remove(1) }
+                                }
+                                other => other,
+                            })
+                            .collect();
+                        out.push(IRNode::Loop { cond, body, step });
+                    }
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn rename(name: &mut String) {

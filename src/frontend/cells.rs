@@ -179,6 +179,11 @@ fn cell(var: &str) -> String {
     format!("{var}.cell")
 }
 
+/// Whether `var` is the cell a shared variable lives in (see `share`).
+pub fn is_cell(var: &str) -> bool {
+    var.ends_with(".cell")
+}
+
 /// A new cell for a value of type `ty`.
 fn new_cell(ty: &Type) -> Expr {
     Expr::Call { name: structs::CELL.to_string(), args: vec![Expr::Sizeof(ty.clone())] }

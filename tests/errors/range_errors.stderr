@@ -2,7 +2,7 @@ error: can't loop through a `*_`
  --> range_errors.sf:3:14
   |
 3 |     for x in a {
-  |              ^ not an array, a list, a string or a range
+  |              ^ not an array, a list, a string, a channel or a range
   |
   = note: a pointer doesn't know how many values it points to
   = help: go through the indexes: `for i in 0..n { ... p[i] ... }`

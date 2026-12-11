@@ -1,0 +1,163 @@
+// Channels each language's way, values sent by threads and received by others. Go's
+// `make(chan T)` (with no room, and with room for some), `ch <- v`, `<-ch`, `v, ok := <-ch`,
+// `close`, `for v := range ch`, `len`, a pipeline through `<-chan`/`chan<-` parameters, and
+// `select` (receiving, sending, `default`, a nil channel for one that's done). Rust's
+// `mpsc::channel()` (what it carries worked out from what's sent), `move` lambdas that take a
+// `Sender`, `tx.clone()`, `drop(tx)`, `for v in rx` (until every `Sender` is gone),
+// `rx.iter().collect()`, `mpsc::sync_channel(n)`, `while let Ok(v) = rx.recv()`, `try_recv`.
+// Python's `queue.Queue()` with `put`, `get`, `task_done`, `join`, `empty`, `qsize`, `full`.
+use std::sync::mpsc;
+use std::thread;
+import threading
+import queue
+
+fn squares(ch: chan int, n: int) {
+    for i in 0..n {
+        ch <- i * i;
+    }
+    close(ch);
+}
+
+fn fill(ch: chan int, from: int) {
+    for i in 0..3 {
+        ch <- from + i;
+    }
+    close(ch);
+}
+
+// each number that comes in, doubled
+fn twice(input: <-chan int, output: chan<- int) {
+    for v := range input {
+        output <- v * 2;
+    }
+    close(output);
+}
+
+let jobs = queue.Queue();
+let done = queue.Queue(maxsize=1);
+
+def py_worker():
+    let total = 0
+    for i in range(4):
+        let item = jobs.get()
+        total += item
+        jobs.task_done()
+    done.put(total)
+
+fn main() {
+    // Go
+    let ch = make(chan int);
+    go squares(ch, 6);
+    for v := range ch {
+        print(v);
+    }
+    let numbers = make(chan int, 4);
+    let doubled = make(chan int);
+    go twice(numbers, doubled);
+    go func() {
+        for i := 1; i <= 100; i++ {
+            numbers <- i;
+        }
+        close(numbers);
+    }();
+    sum := 0;
+    for v := range doubled {
+        sum += v;
+    }
+    print(sum);
+    let buf = make(chan string, 3);
+    buf <- "a";
+    buf <- "b";
+    x := <-buf;
+    print(x, " ", len(buf));
+    close(buf);
+    y, ok := <-buf;
+    z, more := <-buf;
+    print(y, " ", ok, " [", z, "] ", more);
+
+    let a = make(chan int);
+    let b = make(chan int);
+    go fill(a, 100);
+    go fill(b, 200);
+    total := 0;
+    for a != nil || b != nil {
+        select {
+        case v, open := <-a:
+            if !open {
+                a = nil;
+                continue;
+            }
+            total += v;
+        case v, open := <-b:
+            if !open {
+                b = nil;
+                continue;
+            }
+            total += v;
+        }
+    }
+    print(total);
+    let c = make(chan string, 1);
+    for i := 0; i < 3; i++ {
+        select {
+        case c <- "first":
+            print("sent ", i);
+        default:
+            print("full ", i);
+        }
+    }
+    for i := 0; i < 2; i++ {
+        select {
+        case s := <-c:
+            print(s);
+        default:
+            print("empty");
+        }
+    }
+
+    // Rust
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for i in 0..5 {
+            tx.send(i * 10).unwrap();
+        }
+    });
+    for got in rx {
+        print(got);
+    }
+    let (tx2, rx2) = mpsc::channel();
+    let mut handles = vec![];
+    for id in 0..3 {
+        let tx = tx2.clone();
+        handles.push(thread::spawn(move || {
+            tx.send(format!("worker {}", id)).unwrap();
+        }));
+    }
+    drop(tx2);
+    for h in handles {
+        h.join().unwrap();
+    }
+    let mut all: Vec<String> = rx2.iter().collect();
+    all.sort();
+    print(all);
+    let (stx, srx) = mpsc::sync_channel::<i64>(1);
+    thread::spawn(move || {
+        stx.send(7).unwrap();
+        stx.send(8).unwrap();
+    });
+    print(srx.recv().unwrap() + srx.recv().unwrap());
+    while let Ok(v) = srx.recv() {
+        print("more ", v);
+    }
+    print(srx.try_recv().is_err());
+
+    // Python
+    let t = threading.Thread(target=py_worker);
+    t.start();
+    for item in [5, 6, 7, 8] {
+        jobs.put(item);
+    }
+    jobs.join();
+    print(done.get(), " ", jobs.empty(), " ", jobs.qsize(), " ", done.full());
+    t.join();
+}

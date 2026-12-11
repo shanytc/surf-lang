@@ -27,6 +27,8 @@ use super::{
     structs::{self, Defs},
 };
 
+mod channels;
+pub use channels::GO_RANGE;
 mod enums;
 mod items;
 mod lambdas;
@@ -513,6 +515,8 @@ pub struct Parser {
     deref_operand: Option<usize>,
     /// set while the type after `as` is read: a `*` after it multiplies
     after_as: bool,
+    /// set while Go's `for v := range x` is read: `v` is what `channels::GO_RANGE` gives
+    go_range_each: bool,
 }
 
 /// A value being piped (`value |> ...`): what `_` is replaced by (the value itself, or the hidden
@@ -649,6 +653,7 @@ impl Parser {
             piped_print: None,
             deref_operand: None,
             after_as: false,
+            go_range_each: false,
         }
     }
 
@@ -1411,6 +1416,13 @@ impl Parser {
                 found.push((call.from.clone(), call.span.start, "thread_spawn_void".to_string(), Vec::new()));
                 continue;
             }
+            // (a channel made without saying what it carries: what's sent on it says)
+            if matches!(call.name.as_str(), "channel_new" | "queue_new") {
+                if let Some(ty) = self.channel_carries(nodes, &types, call) {
+                    found.push((call.from.clone(), call.span.start, call.name.clone(), vec![ty]));
+                }
+                continue;
+            }
             if let Some(types) = generics.types_for(&call.name, &args) {
                 found.push((call.from.clone(), call.span.start, call.name.clone(), types));
             }
@@ -1424,12 +1436,15 @@ impl Parser {
             // `list_split(s, ",")`)
             let of_matrix = matches!(&ty, super::types::Ty::Struct(s) if s.starts_with("Matrix<"));
             let of_list = types.list_element(&ty).is_some() || of_matrix;
+            // (and a channel's: `rx.iter()` is `channel_iter(rx)`, see `threads.sf`)
+            let of_channel = types.channel_element(&ty).is_some();
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
                 ("split" | "lines" | "chars", super::types::Ty::Str) => format!("list_{method}"),
                 // (a matrix's: `m.det()` is `matrix_det(m)`, see `matrix.sf`)
                 _ if of_matrix => format!("matrix_{method}"),
                 _ if of_list => format!("list_{method}"),
+                _ if of_channel => format!("channel_{method}"),
                 _ => String::new(),
             };
             let target = if !listed.is_empty() && (generics.is_function(&listed) || self.functions.contains_key(&listed)) { listed } else { method.clone() };
@@ -1437,7 +1452,7 @@ impl Parser {
                 if !generics.is_function(method) || !matches!(types.method_target(&ty, method), super::types::MethodTarget::Function(_) | super::types::MethodTarget::Missing) {
                     continue;
                 }
-            } else if of_list && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
+            } else if (of_list || of_channel) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
                 continue;
             }
             let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| ty.name());
@@ -1450,6 +1465,78 @@ impl Parser {
             }
         }
         found
+    }
+
+    /// What the channel made by `call` carries when it doesn't say (Rust's `mpsc::channel()`,
+    /// Python's `queue.Queue()`, see `threads.sf`): the type of the first value sent on it, through
+    /// the variable it's put in, the `Sender`s made for that and their clones.
+    fn channel_carries(&self, nodes: &[IRNode], types: &super::types::Types, call: &CallSite) -> Option<String> {
+        use std::cell::RefCell;
+        let func = if call.from.is_empty() { GLOBALS_FUNCTION } else { call.from.as_str() };
+        let body = nodes.iter().find_map(|n| match n {
+            IRNode::Function { name, body, .. } if name == func => Some(body),
+            _ => None,
+        })?;
+        // which of the function's calls of it this is, and the variable each one's value is put in
+        let nth = self.calls.iter().filter(|c| c.from == call.from && c.name == call.name).position(|c| c.span == call.span)?;
+        let direct: RefCell<HashMap<*const Expr, String>> = RefCell::new(HashMap::new());
+        let made: RefCell<Vec<Option<String>>> = RefCell::new(Vec::new());
+        crate::frontend::optimize::visit(
+            body,
+            &mut |node| {
+                if let IRNode::Assign { name, value } = node
+                    && matches!(value, Expr::Call { name: n, .. } if *n == call.name)
+                {
+                    direct.borrow_mut().insert(value as *const Expr, name.clone());
+                }
+            },
+            &mut |e| {
+                if let Expr::Call { name: n, .. } = e
+                    && *n == call.name
+                {
+                    made.borrow_mut().push(direct.borrow().get(&(e as *const Expr)).cloned());
+                }
+            },
+        );
+        let channel = made.into_inner().get(nth).cloned().flatten()?;
+        // the variables that send on it: it, its `Sender`s (`channel_sender(rx)`), their clones
+        let mut senders = vec![channel];
+        loop {
+            let found = std::cell::Cell::new(false);
+            let more: RefCell<Vec<String>> = RefCell::new(Vec::new());
+            crate::frontend::optimize::visit(
+                nodes,
+                &mut |node| {
+                    if let IRNode::Assign { name, value } = node
+                        && !senders.contains(name)
+                    {
+                        let from = match value {
+                            Expr::Call { name: f, args } if f.starts_with("channel_sender") => args.first(),
+                            Expr::Method { receiver, method, .. } if method == "clone" => Some(&**receiver),
+                            _ => None,
+                        };
+                        if matches!(from, Some(Expr::Variable(v)) if senders.contains(v)) {
+                            more.borrow_mut().push(name.clone());
+                            found.set(true);
+                        }
+                    }
+                },
+                &mut |_| {},
+            );
+            senders.extend(more.into_inner());
+            if !found.get() {
+                break;
+            }
+        }
+        self.checks.iter().find_map(|check| match check {
+            Check::Method { receiver, method, args, .. }
+                if matches!(method.as_str(), "send" | "put" | "put_nowait" | "try_send") && matches!(receiver, Expr::Variable(v) if senders.contains(v)) =>
+            {
+                let ty = types.of(&args.first()?.0);
+                (ty != super::types::Ty::Unknown).then(|| ty.name())
+            }
+            _ => None,
+        })
     }
 
     /// The variables declared by `nodes` (after C11's `_Atomic`, written at `at`) noted as atomic.
@@ -1518,6 +1605,17 @@ impl Parser {
             // a generic function whose types this call doesn't say, and its values don't either
             if self.lexer.generics.as_ref().is_some_and(|g| g.is_function(&call.name)) && !self.functions.contains_key(&call.name) {
                 let name = &call.name;
+                // (a channel nothing is sent on, see `channel_carries`)
+                if matches!(name.as_str(), "channel_new" | "queue_new" | "channel_sender") {
+                    if name != "channel_sender" {
+                        self.errors.push(
+                            Diagnostic::error("can't tell what this channel carries")
+                                .label(call.span, "nothing is sent on it here")
+                                .help("say it where it's made: `mpsc::channel::<int>()`, `queue.Queue[int]()`, `make(chan int)`"),
+                        );
+                    }
+                    continue;
+                }
                 self.errors.push(
                     Diagnostic::error(format!("can't tell what types `{name}` is used with here"))
                         .label(call.span, "its values don't say")
@@ -2032,7 +2130,8 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        if self.struct_names.contains(name) && (name.starts_with("List<") || name.starts_with("Thread<") || name.starts_with("Mutex<") || name == "WaitGroup" || name == "Lock" || name == "Atomic") {
+        let shared = ["List<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
+        if self.struct_names.contains(name) && shared {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)
             Some(Type::Cell(Box::new(Type::Struct(name.to_string()))))
@@ -2746,6 +2845,16 @@ impl Parser {
         if self.at_declaration_start() {
             return self.parse_declaration(); // `let x = 1;`, `int x = 1;`, `const x = 1;`, ...
         }
+        // Go's `x := 1` and `v, ok := <-ch`
+        if self.current_func.is_some() && self.at_short_declaration() {
+            let nodes = self.parse_short_declaration()?;
+            self.optional_semicolon();
+            return Ok(nodes);
+        }
+        // Go's `select { case v := <-ch: ... }`
+        if self.at_keyword("select") && self.lookup("select").is_none() && *self.peek() == Token::LBrace {
+            return self.parse_select();
+        }
         let word = match &self.cur_token {
             Token::Identifier(id) => id.clone(),
             _ => String::new(),
@@ -3096,6 +3205,15 @@ impl Parser {
             other => other,
         };
         let op_span = self.cur_span;
+        // Go's `ch <- v`: `v` sent on channel `ch`
+        if self.cur_token == Token::ChanArrow {
+            self.advance();
+            let start = self.cur_span.start;
+            let value = self.nested(Self::parse_logic)?;
+            let value_span = Span::new(start, self.prev_end);
+            let send = self.channel_call(target, target_span, "send", vec![(value, value_span)], Span::new(target_span.start, self.prev_end));
+            return Ok(IRNode::Eval(send));
+        }
         // `x div= 2`: the `=` is skipped below, like `+=`
         let div_assign = self.at_keyword("div") && *self.peek() == Token::Assign;
         if div_assign {
@@ -4052,6 +4170,9 @@ impl Parser {
         if in_loop {
             return self.parse_for_in(label, paren);
         }
+        if paren.is_none() && self.at_go_range() {
+            return self.parse_go_range(label);
+        }
         // the header ends with `)` in C, `{` in Go
         let header_end = if paren.is_some() { Token::RParen } else { Token::LBrace };
 
@@ -4060,6 +4181,14 @@ impl Parser {
         let mut step = Vec::new();
         let three_parts = if self.cur_token == Token::SemiColon {
             self.advance();
+            true
+        } else if self.at_short_declaration() {
+            // Go's `for i := 0; i < n; i++`
+            self.in_for_header = true;
+            let decls = self.parse_short_declaration();
+            self.in_for_header = false;
+            init = decls?;
+            self.expect(Token::SemiColon, "`;` after the loop's first part")?;
             true
         } else if self.at_declaration_start() {
             // `let i = 0;`, `int i = 0;`, ...
@@ -4217,6 +4346,8 @@ impl Parser {
     /// A loop through each value of an array (`items`, written at `span`): `value` is each one,
     /// and with `enumerate` (Python), the first name is its index.
     fn for_each(&mut self, label: Option<String>, first: (String, Span), second: Option<(String, Span)>, items: Expr, span: Span, enumerate: bool) -> PResult<Vec<IRNode>> {
+        // (Go's `for v := range x`, not the loops inside it)
+        let go_range = std::mem::take(&mut self.go_range_each);
         let (index, value) = match (enumerate, second) {
             (true, Some(value)) => (Some(first), value),
             (true, None) => {
@@ -4256,7 +4387,12 @@ impl Parser {
         let body = self.loop_body("the `for` header", label)?;
         let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
         let from = if bytes { method("bytes") } else { Expr::Variable(all.clone()) };
-        let element = Expr::Unary { op: Token::Star, expr: Box::new(bin(from, Token::Plus, Expr::Variable(at.clone()))) };
+        let element = if go_range {
+            // (Go's `for v := range x`: a channel's value, or the index, see `channels::GO_RANGE`)
+            Expr::Call { name: channels::GO_RANGE.to_string(), args: vec![from, Expr::Variable(at.clone())] }
+        } else {
+            Expr::Unary { op: Token::Star, expr: Box::new(bin(from, Token::Plus, Expr::Variable(at.clone()))) }
+        };
         let mut each = vec![assign(vars.last().unwrap(), element)];
         if index.is_some() {
             each.push(assign(&vars[0], Expr::Variable(at.clone())));
@@ -5297,6 +5433,14 @@ impl Parser {
                 self.checks.push(Check::Deref { pointer: inner.clone(), span: Span::new(start, self.prev_end), index: false });
                 Expr::Unary { op: Token::Star, expr: Box::new(inner) }
             }
+            // Go's `<-ch`: a value received from channel `ch` (see `channels.rs`)
+            Token::ChanArrow => {
+                self.advance();
+                let start = self.cur_span.start;
+                let channel = self.parse_factor()?;
+                let span = Span::new(start, self.prev_end);
+                self.channel_call(channel, span, "receive", Vec::new(), Span::new(factor_start, self.prev_end))
+            }
             Token::Minus | Token::Bang | Token::Tilde => {
                 // -x, !x (logical not), ~x (bitwise not)
                 let op = self.cur_token.clone();
@@ -5455,9 +5599,19 @@ impl Parser {
             }
             // lambdas, each language's way (see `lambdas.rs`)
             Token::Pipe | Token::OrOr => self.rust_lambda(factor_start)?,
+            // Rust's `move |...| ...`: the lambda takes the shared values it uses (see `Defs::moving`)
             Token::Identifier(id) if id == "move" && matches!(self.peek(), Token::Pipe | Token::OrOr) && self.lookup("move").is_none() => {
                 self.advance();
-                self.rust_lambda(factor_start)?
+                let name = format!("__sf_lambda{}", self.lambda_count + 1);
+                let lambda = self.rust_lambda(factor_start)?;
+                let span = Span::new(factor_start, self.prev_end);
+                if let Expr::Call { args, .. } = &lambda {
+                    for captured in args.iter().skip(1) {
+                        self.flows.push(Flow::Move { value: captured.clone(), span, into: Into::Lambda });
+                    }
+                }
+                self.defs.moving.insert(name);
+                lambda
             }
             Token::Identifier(id) if id == "lambda" && self.lookup("lambda").is_none() => self.python_lambda(factor_start)?,
             Token::Identifier(id) if id == "func" && *self.peek() == Token::LParen && self.lookup("func").is_none() => self.go_lambda(factor_start)?,

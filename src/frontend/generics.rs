@@ -539,8 +539,9 @@ impl Generics {
         if self.templates.iter().any(|(name, t)| t.function && name.starts_with("__") && name.ends_with("__")) {
             return true;
         }
-        // (after a `.` too: `xs.sort()` is `sort(xs)`)
+        // (after a `.` too: `xs.sort()` is `sort(xs)`; and a channel's, `rx.iter()` is `channel_iter(rx)`)
         tokens.windows(3).any(|w| word(Some(&w[1])).is_some_and(|name| self.is_function(name)) && w[2].0 == Token::LParen && !matches!(word(Some(&w[0])), Some("fn")))
+            || tokens.windows(3).any(|w| w[0].0 == Token::Dot && word(Some(&w[1])).is_some_and(|name| self.is_function(&format!("channel_{name}"))) && w[2].0 == Token::LParen)
     }
 
     /// Whether something in `tokens` may make an array a list (`xs.push(4)`), if the program has
@@ -702,6 +703,7 @@ impl Generics {
                 w == target
                     || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
                     || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
+                    || target.strip_prefix("channel_").is_some_and(|rest| rest == w)
                     || target.strip_suffix("_void") == Some(w)
             };
             let Some(at) = (first..last.min(tokens.len())).find(|&k| tokens[k].1.start == *start && word(tokens.get(k)).is_some_and(written)) else { continue };
@@ -977,7 +979,13 @@ fn uses(tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Vec<
                 (None, None) => Vec::new(),
             };
             let part = uses(numpy_types(part), templates, made, errors);
-            types.push(part.iter().map(|(t, _)| text(t)).collect::<Vec<_>>().join(" ").replace(" ", ""));
+            // (a type with several names is named one way: `Vec<String>` is `List<string>`, as a
+            // list of strings worked out from its values is)
+            let built_in = match part.as_slice() {
+                [(Token::Identifier(w), _)] => crate::frontend::parser::type_named(w).filter(|t| !matches!(t, crate::frontend::Type::Infer | crate::frontend::Type::Auto | crate::frontend::Type::Void)).map(|t| t.name()),
+                _ => None,
+            };
+            types.push(built_in.unwrap_or_else(|| part.iter().map(|(t, _)| text(t)).collect::<Vec<_>>().join(" ").replace(" ", "")));
         }
         let whole = format!("{name}<{}>", types.join(","));
         if !made.contains(&whole) {

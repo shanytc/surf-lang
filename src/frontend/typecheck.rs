@@ -164,6 +164,9 @@ pub(crate) enum Into {
     Receiver { receiver: Expr, method: String },
     /// a field, an array's value, a returned value, a struct or array written out
     Other,
+    /// a lambda written with Rust's `move`, which takes the shared values it uses (a list, a
+    /// channel's `Sender`: see `Defs::moving`)
+    Lambda,
 }
 
 /// Run `checks` on the program `nodes`: one error for each that fails.
@@ -295,13 +298,14 @@ impl Checker<'_> {
             }
             Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
                 let ty = self.types.of(value);
-                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none()).then(|| {
+                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.channel_element(&ty).is_none()).then(|| {
                     let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
                     if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
             }
             // a function given to a C function: one C can call as it is
-            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && matches!(self.types.of(value), Ty::Fn(..)) => {
+            // (Rust's `drop(f)` lets go of it: see `lower`)
+            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && func != "drop" && matches!(self.types.of(value), Ty::Fn(..)) => {
                 let mut written = value;
                 while let Expr::At { expr, .. } = written {
                     written = expr;
@@ -684,7 +688,7 @@ impl Checker<'_> {
             return self.not_a_value_of(name, text, span);
         }
         // nothing where a value that's never nothing goes
-        if is_nothing(value) && !expected.is_ptr() && *expected != Ty::Unknown {
+        if is_nothing(value) && !expected.is_ptr() && *expected != Ty::Unknown && self.types.channel_element(expected).is_none() {
             return Some(
                 Diagnostic::error("mismatched types")
                     .label(span, format!("expected `{}`, found nothing", expected.name()))
@@ -819,7 +823,8 @@ impl Checker<'_> {
         // an optional compared with nothing (`opt == null`, `opt != None`)
         if matches!(op, Token::EqualEqual | Token::BangEqual) && (is_nothing(left) || is_nothing(right)) {
             let other = if is_nothing(left) { &rt } else { &lt };
-            if self.types.optional_inner(other).is_some() || other.is_ptr() || *other == Ty::Unknown {
+            // (and Go's nil channel, which a `select` never takes)
+            if self.types.optional_inner(other).is_some() || other.is_ptr() || *other == Ty::Unknown || self.types.channel_element(other).is_some() {
                 return None;
             }
             let span = if is_nothing(left) { *right_span } else { *left_span };
@@ -1804,17 +1809,34 @@ impl Checker<'_> {
                         && reported.insert(var.clone())
                     {
                         let name = source(var);
+                        // (into a `move` lambda: it has the value now)
+                        let help = if self.text(*at).starts_with("move") {
+                            format!("to keep using `{name}`, give the lambda a clone: `let {name}2 = {name}.clone();` before it, used in it")
+                        } else {
+                            format!("to keep using `{name}`, pass a pointer to it (`&{name}`) instead of moving it")
+                        };
                         errors.push(
                             Diagnostic::error(format!("`{name}` was moved, so it can't be used here"))
                                 .label(*span, "used after the move")
                                 .secondary(*at, format!("`{name}` is moved here"))
                                 .note(format!("`{name}` holds a `{}`, which is cleaned up by whoever holds it last", self.types.var(var).name()))
-                                .help(format!("to keep using `{name}`, pass a pointer to it (`&{name}`) instead of moving it")),
+                                .help(help),
                         );
                     }
                 }
                 Flow::Use { .. } => {}
                 Flow::Move { value, span, into } if !gone => {
+                    // (what a `move` lambda takes: a shared value, nothing else, from a variable of
+                    // the function's own)
+                    if matches!(into, Into::Lambda) {
+                        if let Expr::Variable(var) = value
+                            && matches!(self.types.var(var), Ty::Cell(_))
+                            && !var.starts_with(super::parser::GLOBAL_PREFIX)
+                        {
+                            moved.insert(var.clone(), *span);
+                        }
+                        continue;
+                    }
                     if !self.takes_over(into) || !self.types.has_destructor(&self.types.of(value)) {
                         continue;
                     }
@@ -1900,7 +1922,7 @@ impl Checker<'_> {
     fn takes_over(&self, into: &Into) -> bool {
         let param = match into {
             Into::Var(var) => return !matches!(self.types.var(var), Ty::View(_)),
-            Into::Other => return true,
+            Into::Other | Into::Lambda => return true,
             Into::Arg(func, index) => {
                 let Some(info) = self.function_info.get(func) else { return false };
                 info.params.get(*index).cloned()
@@ -2422,10 +2444,11 @@ impl Checker<'_> {
     fn iterate(&self, value: &Expr, span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(value);
         // (a string: each of its characters)
-        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() {
+        // (a channel: each value received, until it's closed and empty)
+        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.channel_element(&ty).is_some() {
             return None;
         }
-        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a string or a range");
+        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a string, a channel or a range");
         Some(if ty.is_ptr() {
             error
                 .note("a pointer doesn't know how many values it points to")

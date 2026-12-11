@@ -852,6 +852,19 @@ impl Types {
         }
     }
 
+    /// The type of the values channel type `ty` carries (see `threads.sf`), if it's one (or a
+    /// pointer to one).
+    pub fn channel_element(&self, ty: &Ty) -> Option<Ty> {
+        match ty {
+            Ty::Cell(inner) => match &**inner {
+                Ty::Struct(name) if name.starts_with("Channel<") => Some(Ty::from_declared(&self.defs.field_type(name, "items")?).pointee()),
+                _ => None,
+            },
+            Ty::Ptr(inner) => self.channel_element(inner),
+            _ => None,
+        }
+    }
+
     /// A method's name without `()`, where a field would be (`counter.add`): the method as a
     /// value that keeps the struct it was taken from: a function of what the method takes after
     /// `self`.
@@ -1280,6 +1293,8 @@ impl Types {
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
                     // a list's value number `i` (`xs[i]` is written `*(xs + i)`)
                     Token::Plus if self.list_element(&l).is_some() => Ty::ptr_to(self.list_element(&l).unwrap_or(Ty::Unknown)),
+                    // (and a channel's next value, in a loop through it: see `threads::channel_loops`)
+                    Token::Plus if self.channel_element(&l).is_some() => Ty::ptr_to(self.channel_element(&l).unwrap_or(Ty::Unknown)),
                     // the distance between two pointers, in elements
                     Token::Minus if l.is_ptr() && r.is_ptr() => Ty::Int,
                     Token::Plus | Token::Minus if l.is_ptr() => l,
@@ -1346,6 +1361,11 @@ impl Types {
                 _ => Ty::Unknown,
             },
             // a lambda: what the function made of it takes (after the lambda's own value) and gives
+            // Go's `for v := range x`: a channel's value, or an index
+            Expr::Call { name, args } if name == super::parser::GO_RANGE => match args.first().map(|a| self.channel_element(&self.of(a))) {
+                Some(Some(element)) => element,
+                _ => Ty::Int,
+            },
             Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {
                 Some(Expr::Literal(Literal::String(function))) => {
                     let params = self.param_types(function).unwrap_or_default();

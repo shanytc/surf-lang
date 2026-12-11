@@ -177,7 +177,11 @@ impl Lexer {
                 '-' => { self.next_char(); Token::MinusMinus }
                 _ => Token::Minus,
             },
-            ':' => self.either(':', Token::ColonColon, Token::Colon),
+            ':' => match self.peek() {
+                ':' => { self.next_char(); Token::ColonColon }
+                '=' => { self.next_char(); Token::ColonAssign }
+                _ => Token::Colon,
+            },
             '*' => self.either('=', Token::StarAssign, Token::Star),
             '/' => self.either('=', Token::SlashAssign, Token::Slash),
             '%' => self.either('=', Token::PercentAssign, Token::Percent),

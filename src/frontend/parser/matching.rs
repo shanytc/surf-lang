@@ -850,7 +850,7 @@ impl Parser {
     }
 
     /// A case's statements: up to the next `case`, `default` or the `}`.
-    fn case_statements(&mut self) -> PResult<Vec<IRNode>> {
+    pub(super) fn case_statements(&mut self) -> PResult<Vec<IRNode>> {
         let mut body = Vec::new();
         while !(self.at_keyword("case") || self.at_keyword("default") || matches!(self.cur_token, Token::RBrace | Token::EOF)) {
             match self.parse_statement() {
