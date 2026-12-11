@@ -1345,6 +1345,11 @@ fn counted_down(cond: &Expr, body: &[IRNode], step: &[IRNode]) -> Option<String>
     (downs == 1 && !other).then(|| j.clone())
 }
 
+/// Whether variable `v` is named in `e`.
+fn names_in(e: &Expr, v: &str) -> bool {
+    matches!(e, Expr::Variable(x) if x == v) || crate::frontend::optimize::children(e).into_iter().any(|c| names_in(c, v))
+}
+
 /// A test `a && b && ...`'s first part, and the rest (if there is more).
 fn first_and_rest(cond: &Expr) -> (Expr, Option<Expr>) {
     fn chain<'e>(e: &'e Expr, parts: &mut Vec<&'e Expr>) {
@@ -4667,7 +4672,22 @@ impl<'c, 'a> Lower<'c, 'a> {
                 match e {
                     Expr::Unary { op: Token::Star, expr } if n != 0 => {
                         if let Expr::Binary { left, op: Token::Plus, right } = &mut **expr {
-                            let index: &mut Box<Expr> = if pointer(left) { right } else { left };
+                            let at_left = pointer(left);
+                            // (an index not checked, moved by a number: the pointer moved instead,
+                            // so the rounds' elements are at one index, a number of bytes apart,
+                            // `[b + r*4 + 12]`; the index is in an int's range in every round, as
+                            // `jam` makes sure, so that's the same element)
+                            {
+                                let (pointer_side, index_side): (&mut Box<Expr>, &mut Box<Expr>) = if at_left { (left, right) } else { (right, left) };
+                                let checked = matches!(&**index_side, Expr::Call { name, .. } if name == INDEX);
+                                let by = Affine::of(index_side, j, k, &|e| !names_in(e, j) && !names_in(e, k)).and_then(|a| a.number_by(1));
+                                if !checked && let Some(by) = by.filter(|b| *b != 0) {
+                                    let old = std::mem::replace(pointer_side, Box::new(Expr::Literal(Literal::Int(0))));
+                                    *pointer_side = Box::new(Expr::Binary { left: old, op: Token::Plus, right: Box::new(Expr::Literal(Literal::Int(n * by))) });
+                                    return;
+                                }
+                            }
+                            let index: &mut Box<Expr> = if at_left { right } else { left };
                             let index: &mut Expr = match &mut **index {
                                 Expr::Call { name, args } if name == INDEX && !args.is_empty() => &mut args[0],
                                 other => other,
@@ -8894,6 +8914,64 @@ fn direct_places(f: &mut Func) {
     }
 }
 
+/// An address worked out by a `lea` for one instruction after it in its block, which uses it only
+/// as the base of its memory operands: those are the `lea`'s address itself (`mov dword [rax+4], 7`
+/// for `lea rcx, [rax+4]` / `mov dword [rcx], 7`), its registers unchanged in between. Loops
+/// unrolled through an array make those.
+fn folded_addresses(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        let mut i = 0;
+        while i < ins.len() {
+            // (or a number added to an address, which is one)
+            let (t, place) = match &ins[i] {
+                Ins::Lea { dst, addr } => (*dst, addr.clone()),
+                Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::I(c) } => (*dst, Addr::at(Base::Reg(*a), *c)),
+                Ins::Bin { op: BinOp::Sub, wide: true, dst, a, b: Op::I(c) } if fits(-*c) => (*dst, Addr::at(Base::Reg(*a), -*c)),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let user = (i + 1..ins.len()).find(|j| ins[*j].uses().contains(&t));
+            let mut registers: Vec<V> = Vec::new();
+            place.uses(&mut registers);
+            let folded = user.filter(|j| {
+                f.wide[t] && reads[t] == 1 && writes[t] == 1 && !ins[i + 1..*j].iter().any(|between| between.defs().iter().any(|d| registers.contains(d) || *d == t))
+            });
+            match folded {
+                Some(j) if fold_address(&mut ins[j], t, &place) => {
+                    ins.remove(i);
+                }
+                _ => i += 1,
+            }
+        }
+    }
+}
+
+/// Instruction `ins`'s memory operands based on `t` made from address `place` instead (see
+/// `folded_addresses`), if `ins` uses `t` only so and each can be written that way.
+fn fold_address(ins: &mut Ins, t: V, place: &Addr) -> bool {
+    let uses = ins.uses().iter().filter(|u| **u == t).count();
+    let addrs = ins.addrs_mut();
+    let bases = addrs.iter().filter(|a| a.base == Base::Reg(t)).count();
+    let fine = addrs.iter().all(|a| {
+        !matches!(a.index, Some((i, _)) if i == t)
+            && (a.base != Base::Reg(t)
+                || (fits(a.disp + place.disp) && (a.index.is_none() || place.index.is_none()) && (a.index.is_none() || !matches!(place.base, Base::Symbol(_)))))
+    });
+    if uses == 0 || uses != bases || !fine {
+        return false;
+    }
+    for a in addrs {
+        if a.base == Base::Reg(t) {
+            *a = Addr { base: place.base.clone(), index: a.index.or(place.index), disp: a.disp + place.disp };
+        }
+    }
+    true
+}
+
 /// The address of a place in the frame or of a global is never null: a null check of a register
 /// that only ever holds one (written once, by a `lea` or a copy of such a register) goes. A
 /// function's code put in place of a call given `&s` checks `s`'s address that way.
@@ -11869,6 +11947,28 @@ impl Graph {
     }
 }
 
+/// Whether `ins` uses `v`, the address `place` (of a place in the frame or of a global), only as
+/// the base of its memory operands; those then name the place itself (`mov [rsp+296], rbx` for
+/// `lea rax, [rsp+296]` / `mov [rax], rbx`), and the address needn't be made.
+fn named_directly(ins: &mut Ins, v: V, place: &Addr) -> bool {
+    let uses = ins.uses().iter().filter(|u| **u == v).count();
+    let addrs = ins.addrs_mut();
+    let bases = addrs.iter().filter(|a| a.base == Base::Reg(v)).count();
+    let fine = addrs.iter().all(|a| {
+        !matches!(a.index, Some((i, _)) if i == v)
+            && (a.base != Base::Reg(v) || (fits(a.disp + place.disp) && (a.index.is_none() || !matches!(place.base, Base::Symbol(_)))))
+    });
+    if uses == 0 || uses != bases || !fine {
+        return false;
+    }
+    for a in addrs {
+        if a.base == Base::Reg(v) {
+            *a = Addr { base: place.base.clone(), index: a.index, disp: a.disp + place.disp };
+        }
+    }
+    true
+}
+
 /// Keep each of `spilled` in the frame: read into a register of its own for each instruction that
 /// uses it, and written back from one after each that sets it.
 fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
@@ -11891,6 +11991,12 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
                 let mut ins_out = Vec::new();
                 for mut ins in std::mem::take(&mut f.blocks[b].ins) {
                     if ins.defs().contains(&v) {
+                        continue;
+                    }
+                    if let Ins::Lea { addr: place, .. } = &lea
+                        && named_directly(&mut ins, v, place)
+                    {
+                        ins_out.push(ins);
                         continue;
                     }
                     if ins.uses().contains(&v) {
@@ -13710,6 +13816,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     addresses_not_null(&mut f);
     hoist(&mut f);
+    folded_addresses(&mut f);
     // (each value kept in a register through a loop is read before it and written after it: not
     // for the shorter code)
     if !f.small {

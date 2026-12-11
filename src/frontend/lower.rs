@@ -126,6 +126,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         list_wanted: None,
         closures: closures(&nodes),
         unset: HashSet::new(),
+        filled: HashSet::new(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         global_order: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         borrowing: false,
@@ -322,6 +323,9 @@ struct Lowering<'a> {
     /// string variables declared by the statement just before the one that gives them their first
     /// value (`let s = ...`): nothing to let go of there
     unset: HashSet<String>,
+    /// arrays declared by the statement just before the one that gives them values written out
+    /// that fill them whole (`let a = [0; 12]`, see `fills_whole`): not cleared first
+    filled: HashSet<String>,
     /// the program's global variables
     globals: HashSet<String>,
     /// the same, in the order they're declared
@@ -1500,6 +1504,7 @@ impl Lowering<'_> {
         self.lone_return = matches!(body.iter().filter(|s| !marker(s)).collect::<Vec<_>>()[..], [IRNode::Return(_)]);
         self.empty_first.clear();
         self.unset.clear();
+        self.filled.clear();
         self.temps.clear();
         self.pointer_params.clear();
         self.sret = None;
@@ -1758,6 +1763,12 @@ impl Lowering<'_> {
             {
                 self.unset.insert(name.clone());
             }
+            if let (IRNode::VarDecl(locals), Some(IRNode::Assign { name, value })) = (s, stmts.get(i + 1))
+                && locals.iter().any(|l| l.name == *name && l.init.is_none())
+                && self.fills_whole(name, value)
+            {
+                self.filled.insert(name.clone());
+            }
             self.stmt(s, &mut out);
         }
         out
@@ -1876,8 +1887,10 @@ impl Lowering<'_> {
                         let size = self.size(&ty);
                         lowered.push(Local { name: local.name.clone(), ty: self.area(&ty), init: None, data: None });
                         let at = address_of(Expr::Variable(local.name.clone()));
-                        let zeroed = call(ZERO, vec![at.clone(), int(size)]);
-                        zeroes.push(statement(self.stamped(zeroed, &ty)));
+                        if !self.filled.remove(&local.name) {
+                            let zeroed = call(ZERO, vec![at.clone(), int(size)]);
+                            zeroes.push(statement(self.stamped(zeroed, &ty)));
+                        }
                         // a value with a destructor is cleaned up where its scope ends, once it has one
                         if self.types.needs_drop(&ty) && !self.defs.borrowed.contains(&local.name) {
                             let flag = self.temp(Type::Int);
@@ -1965,6 +1978,8 @@ impl Lowering<'_> {
                         out.push(statement(call(STR_RELEASE, vec![Expr::Variable(name.clone())])));
                         out.push(IRNode::Assign { name: name.clone(), value: Expr::Variable(made) });
                     }
+                } else if let Some(made) = self.array_in_place(name, value, &ty) {
+                    out.push(statement(made));
                 } else if ty.in_memory() {
                     self.borrowing = self.defs.borrowed.contains(name);
                     let value = self.value_into(value, &ty);
@@ -4298,6 +4313,40 @@ impl Lowering<'_> {
         call(&function, args)
     }
 
+    /// `a = [0; 12]`, `a = [7; 12]`, `a = [1, 2, 3]` for an array of numbers: made where the
+    /// variable is, not in a temporary that's then copied there (each value is worked out before
+    /// any is put there, so one that reads the array reads what it held); an array of zeroes is
+    /// cleared.
+    fn array_in_place(&mut self, name: &str, value: &Expr, ty: &Ty) -> Option<Expr> {
+        let (elem, len, elems, repeat) = number_array(ty, value)?;
+        if self.flags.contains_key(name) {
+            return None;
+        }
+        let at = self.var_address(name);
+        if repeat && matches!(int_constant(&elems[0]), Some(0)) {
+            let size = self.size(ty);
+            return Some(call(ZERO, vec![at, int(size)]));
+        }
+        let lowered: Vec<Expr> = elems.iter().map(|v| self.value_into(v, elem)).collect();
+        let function = if repeat { self.fill_function(elem, len) } else { self.array_function(elem, len, elems.len()) };
+        let area = pointer_to(self.area(ty));
+        let mut args = vec![cast(at, area)];
+        args.extend(lowered);
+        Some(call(&function, args))
+    }
+
+    /// Whether array variable `name` given `value` (see `array_in_place`) has each of its bytes
+    /// written: by values written out (the rest cleared), or the one value in each place
+    /// with nothing between them, or zeroes.
+    fn fills_whole(&mut self, name: &str, value: &Expr) -> bool {
+        let ty = self.types.var(name);
+        let Some((elem, len, elems, repeat)) = number_array(&ty, value) else { return false };
+        if self.in_place.as_deref() == Some(name) || self.flags.contains_key(name) {
+            return false;
+        }
+        !repeat || matches!(int_constant(&elems[0]), Some(0)) || self.size(&ty) == len as i64 * self.size(elem)
+    }
+
     /// The type of a parameter holding a value of type `t` (a struct's or array's address).
     fn param_type(&mut self, t: &Ty) -> Type {
         if t.in_memory() { pointer_to(self.area(t)) } else { self.lower_type(&t.declared()) }
@@ -4335,6 +4384,8 @@ impl Lowering<'_> {
         let array = Ty::Array(Box::new(elem.clone()), len);
         let area = pointer_to(self.area(&array));
         let size = self.size(&array);
+        // (each byte written by a value: nothing cleared first)
+        let whole = count == len && size == len as i64 * self.size(elem);
         let mut params = vec![("dst".to_string(), area.clone())];
         for i in 0..count {
             params.push((format!("v{i}"), self.param_type(elem)));
@@ -4343,7 +4394,7 @@ impl Lowering<'_> {
         self.generate(&made, params, area, move |l| {
             let dst = Expr::Variable(param_var(&name, "dst"));
             let lowered = l.lower_type(&elem.declared());
-            let mut body = vec![IRNode::Call { name: ZERO.to_string(), args: vec![dst.clone(), int(size)] }];
+            let mut body = if whole { Vec::new() } else { vec![IRNode::Call { name: ZERO.to_string(), args: vec![dst.clone(), int(size)] }] };
             for i in 0..count {
                 let at = bin(cast(dst.clone(), pointer_to(lowered.clone())), Token::Plus, int(i as i64));
                 let put = l.put(at, Expr::Variable(param_var(&name, &format!("v{i}"))), &elem, false);
@@ -4837,6 +4888,14 @@ impl Lowering<'_> {
         args.extend(values);
         vec![IRNode::Print { args, newline }]
     }
+}
+
+/// An array of numbers given values written out (`[0; 12]`, `[1, 2, 3]`): the type of its
+/// elements, how many it holds, the values, and whether the one value is in each place.
+fn number_array<'a>(ty: &'a Ty, value: &'a Expr) -> Option<(&'a Ty, usize, &'a [Expr], bool)> {
+    let (Ty::Array(elem, len), Expr::ArrayLit { elems, len: count, repeat, .. }) = (ty, value) else { return None };
+    let numbers = matches!(**elem, Ty::Int | Ty::Float | Ty::F32 | Ty::Char | Ty::I8 | Ty::U8 | Ty::Bool | Ty::I16 | Ty::U16 | Ty::U32);
+    (numbers && count == len && !elems.is_empty()).then_some((&**elem, *len, &elems[..], *repeat))
 }
 
 /// The value of an int written in the code (`5`, `-5`).

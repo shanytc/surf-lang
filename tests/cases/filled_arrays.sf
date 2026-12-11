@@ -1,0 +1,57 @@
+// Arrays given values written out, made where the variable is rather than in a temporary copied
+// there: zeroes, one value in each place, values listed with the rest 0, values that read the
+// array they replace, the same again in each round of a loop, and bytes, bools and floats.
+fn show(a: [int; 6]) {
+    print(a);
+}
+
+fn main() {
+    let total = 0;
+    for round in 0..4 {
+        let a: [int; 6] = [round; 6];
+        let z = [0; 5];
+        let b = [round + 1, 2, 3];
+        let g = [4]int{round, 9};
+        a[round] += 10;
+        z[round] = round + 1;
+        b[2] += a[round];
+        g[3] = b[2];
+        for i in 0..6 {
+            total = (total * 7 + a[i]) % 1000003;
+        }
+        for i in 0..5 {
+            total = (total * 5 + z[i]) % 1000003;
+        }
+        for i in 0..3 {
+            total = (total * 3 + b[i]) % 1000003;
+        }
+        for i in 0..4 {
+            total = (total * 11 + g[i]) % 1000003;
+        }
+        if round == 2 {
+            show(a);
+            print(z, b, g);
+        }
+    }
+    print(total);
+
+    // values that read what they replace
+    let c = [1, 2, 3, 4];
+    c = [c[3], c[2], c[1], c[0]];
+    print(c);
+    c = [c[0] + c[1]; 4];
+    print(c);
+    c = [0; 4];
+    print(c, c == [0, 0, 0, 0]);
+
+    // bytes (5 of them), bools and floats
+    let bytes = [200 as u8; 5];
+    bytes[4] = 7 as u8;
+    let flags = [true; 3];
+    flags[1] = false;
+    let halves = [0.5; 3];
+    halves[2] = 2.25;
+    let listed = [1.5, 2.5];
+    print(bytes, flags, halves, listed);
+    print(bytes == [200 as u8, 200 as u8, 200 as u8, 200 as u8, 7 as u8]);
+}
