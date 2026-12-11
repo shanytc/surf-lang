@@ -21,6 +21,7 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     // Win32 kernel (examples)
     ("CreateFileA", "kernel32.lib"),
     ("GetConsoleOutputCP", "kernel32.lib"),
+    ("AddVectoredExceptionHandler", "kernel32.lib"),
     ("GetStdHandle", "kernel32.lib"),
     ("WriteFile", "kernel32.lib"),
     ("SetConsoleOutputCP", "kernel32.lib"),
@@ -740,6 +741,39 @@ pub fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     for c in crate::frontend::optimize::children(e) {
         walk_expr(c, f);
     }
+}
+
+/// Failed checks as traps (see `x64::CodeGen::trapping`): the function `main` calls first to set
+/// up what catches them, what catches them, and the table of where they are.
+pub const TRAPS_INSTALL: &str = "__sf_traps_install";
+pub const TRAPPED: &str = "__sf_trapped";
+pub const TRAPS: &str = "__sf_traps";
+
+/// Whether `nodes` check anything as the program runs: an index (`INDEX`), a pointer
+/// (`NONNULL`), or a divisor (a division that says where it's written, `At`). `--no-checks`
+/// leaves none of these.
+pub fn has_checks(nodes: &[IRNode]) -> bool {
+    use crate::frontend::lower::{INDEX, NONNULL};
+    fn expr(e: &Expr) -> bool {
+        match e {
+            Expr::Call { name, .. } if name == INDEX || name == NONNULL => true,
+            Expr::At { expr: inner, .. } if matches!(&**inner, Expr::Binary { op: Token::IntDiv | Token::Percent | Token::Slash, .. }) => true,
+            _ => crate::frontend::optimize::children(e).into_iter().any(expr),
+        }
+    }
+    fn statements(list: &[IRNode]) -> bool {
+        list.iter().any(|n| match n {
+            IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value),
+            IRNode::Store { dst, value } => expr(dst) || expr(value),
+            IRNode::Call { name, args } => name == INDEX || name == NONNULL || args.iter().any(expr),
+            IRNode::Print { args, .. } => args.iter().any(|a| matches!(a, PrintArg::Expr(e) if expr(e))),
+            IRNode::Loop { cond, body, step } => cond.as_ref().is_some_and(expr) || statements(body) || statements(step),
+            IRNode::If { cond, then_branch, else_branch } => expr(cond) || statements(then_branch) || else_branch.as_deref().is_some_and(statements),
+            IRNode::Function { body, .. } => statements(body),
+            _ => false,
+        })
+    }
+    statements(nodes)
 }
 
 /// The Windows functions `main` calls for [`UTF8_CODE_PAGE`]. They're imported by their plain

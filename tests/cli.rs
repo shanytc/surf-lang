@@ -454,6 +454,41 @@ fn main() {
     }
 }
 
+/// A failed check is a trap (`ud2`, caught as the program runs: see `x64::CodeGen::trapping`) where
+/// the program is optimized for a 64-bit Windows or Linux, and a jump to code that reports it
+/// everywhere else; and a program that checks nothing (`--no-checks`) has no traps, nor what
+/// catches them. (What's reported is the same either way: the tests above.)
+#[test]
+fn failed_checks_are_traps_where_they_can_be_caught() {
+    let source = "fn main() {
+    let a = [1, 2, 3];
+    let total = 0;
+    for i in 0..5 {
+        total += a[i];
+    }
+    print(total);
+}
+";
+    let dir = workspace("traps", source);
+    for target in Target::ALL {
+        for backend in Backend::ALL.into_iter().filter(|b| b.supports_target(target)) {
+            for (opt, checks) in [("-O0", true), ("-O3", true), ("-Os", true), ("-O3", false)] {
+                let mut args = vec!["prog.sf", "-t", target.name(), "-b", backend.name(), opt, "--emit", "asm", "-o", "prog.asm"];
+                if !checks {
+                    args.push("--no-checks");
+                }
+                let r = surf(&args, &dir);
+                let label = format!("{} {} {opt} checks={checks}", target.name(), backend.name());
+                assert_eq!(r.code, 0, "{label}: {}", r.stderr);
+                let asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
+                let traps = checks && opt != "-O0" && target.is_64_bit() && matches!(target.os, Os::Windows | Os::Linux);
+                assert_eq!(asm.contains("    ud2"), traps, "{label}: a `ud2` in the program's code");
+                assert_eq!(asm.contains("__sf_traps"), traps, "{label}: the traps' table");
+            }
+        }
+    }
+}
+
 /// `--cpu`: a program built for instruction sets this CPU has runs as it always does; one built
 /// for some it hasn't stops as it starts, saying so (whatever the target, backend and level). An
 /// unknown name is an error.

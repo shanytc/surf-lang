@@ -2826,8 +2826,13 @@ with `error: this program needs a CPU with AVX2 (it was built with --cpu avx2)` 
 them. Every `--cpu` gives the same results, as every level does.
 A program checks every index of an array against its length, every divisor against zero and
 every pointer it uses against null while it runs, and stops with a message when one is wrong.
-`--no-checks` leaves those checks out, as C does: the code is smaller and faster, and a mistake
-goes unnoticed.
+At `-O3` and `-Os` on 64-bit Windows and Linux, a check that fails is a trap: a `ud2` (2 bytes)
+after the function's code, or right after the check at `-Os`, instead of code that hands the
+runtime what to report; the program sets up what catches it as it starts (Windows' vectored
+exception handler, Linux's `SIGILL`), and a table in its data says what each trap reports, so the
+message is the same, and the code is 5% to 17% smaller (Words at `-Os`: 2,931 bytes, 2,426 with
+traps). `--no-checks` leaves those checks out, as C does: the code is smaller and faster still,
+and a mistake goes unnoticed.
 
 Snake's executables at each level (bytes):
 

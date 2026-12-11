@@ -153,7 +153,7 @@ fn frame_free_functions_leave_the_stack_pointer_alone() {
             // each function: from its name to its `ret`
             let mut function: Option<(&str, Vec<&str>)> = None;
             for line in asm.lines() {
-                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit")) {
+                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit") && !l.starts_with("__sf_trap_")) {
                     function = Some((label, Vec::new()));
                 } else if let Some((label, code)) = &mut function {
                     let instruction = line.trim();
@@ -195,7 +195,7 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
             // each function: the instructions from its name to the next function's
             let mut functions: Vec<(&str, Vec<&str>)> = Vec::new();
             for line in asm.lines() {
-                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit")) {
+                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit") && !l.starts_with("__sf_trap_")) {
                     functions.push((label, Vec::new()));
                 } else if let Some((_, code)) = functions.last_mut()
                     && line.starts_with("    ")

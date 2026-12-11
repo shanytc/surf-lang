@@ -2889,6 +2889,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             // the CPU has what the program was built for (see common::CPU_CHECK)
             lower.call_ins(lower.cg.d.function_symbol(common::CPU_CHECK), Vec::new(), None, false);
         }
+        if lower.main && lower.cg.trapping {
+            // the failed checks are traps, which this sets up to be caught (see
+            // `CodeGen::trap_handler`)
+            lower.call_ins(lower.cg.d.function_symbol(common::TRAPS_INSTALL), Vec::new(), None, false);
+        }
         if lower.main && common::main_sets_utf8(lower.cg.d) {
             // the console reads what's printed as UTF-8 until the program ends (see
             // common::UTF8_CONSOLE): the runtime keeps its code page and puts it back however
@@ -12249,6 +12254,24 @@ impl Emit<'_, '_, '_> {
         self.cg.emit(text);
     }
 
+    /// A trap for the check just compared (see `CodeGen::trapping`): `j<fails>` to a `ud2` after
+    /// the function's code; for the shorter code, `j<holds>` over a `ud2` right there (4 bytes, not
+    /// a jump that may take 6).
+    fn trap(&mut self, fails: &str, holds: &str, kind: u8, reg: u8, site: String) {
+        let label = self.cg.trap_label();
+        if self.f.small {
+            let over = self.cg.new_label();
+            self.emit(&format!("j{holds} {over}"));
+            self.cg.place_trap(&label);
+            self.emit("ud2");
+            self.cg.place_label(&over);
+        } else {
+            self.emit(&format!("j{fails} {label}"));
+            self.cg.trap_stubs.push(label.clone());
+        }
+        self.cg.trap(label, kind, reg, site);
+    }
+
     /// Virtual register `v`'s machine register, as `size` bytes.
     fn r(&self, v: V, size: u8) -> &'static str {
         name(self.reg[v], size)
@@ -13038,8 +13061,16 @@ impl Emit<'_, '_, '_> {
                 if !*checked {
                     return;
                 }
-                let fail = self.cg.new_label();
                 self.emit(&format!("cmp {index}, {len}"));
+                if self.cg.trap_now {
+                    // (a trap: what's reported is the array's length and where the index is written,
+                    // as one piece of data, as `range_errors` has it)
+                    let length: Vec<String> = (*len as i32).to_le_bytes().iter().map(u8::to_string).collect();
+                    let site = self.cg.literal(&format!("{}, {}", length.join(", "), common::encode_string(at)));
+                    self.trap("ae", "b", super::TRAP_RANGE, self.reg[*dst], site);
+                    return;
+                }
+                let fail = self.cg.new_label();
                 self.emit(&format!("jae {fail}"));
                 self.cg.range_fails.push((fail, *len, at.clone(), (index != "eax").then(|| index.to_string())));
             }
@@ -13059,8 +13090,13 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("mov {}, r11", self.r(*dst, 8)));
             }
             Ins::Zero { src, at } => {
-                let fail = self.cg.new_label();
                 self.emit(&format!("test {0}, {0}", self.r(*src, 4)));
+                if self.cg.trap_now {
+                    let message = self.cg.string_literal(&format!("error: division by zero at {at}\\n"));
+                    self.trap("z", "nz", super::TRAP_ZERO, 0, message);
+                    return;
+                }
+                let fail = self.cg.new_label();
                 self.emit(&format!("jz {fail}"));
                 self.cg.zero_fails.push((fail, at.clone()));
             }
@@ -13193,8 +13229,13 @@ impl Emit<'_, '_, '_> {
                 self.cg.zero_fails.push((fail, at.clone()));
             }
             Ins::Null { src, at } => {
-                let fail = self.cg.new_label();
                 self.emit(&format!("test {0}, {0}", self.r(*src, 8)));
+                if self.cg.trap_now {
+                    let site = self.cg.string_literal(at);
+                    self.trap("z", "nz", super::TRAP_NULL, 0, site);
+                    return;
+                }
+                let fail = self.cg.new_label();
                 self.emit(&format!("jz {fail}"));
                 self.cg.null_fails.push((fail, at.clone()));
             }
