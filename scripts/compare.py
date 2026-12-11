@@ -6,6 +6,10 @@ For each program and level it measures the size of the code (the bytes of every 
 instructions in the program's object file: the program's own code, without the C library's or the
 start-up code that every executable carries), the size of the executable file, and the time its
 demo takes (run ROUNDS times over); and for Sorts, the time of each of its twelve sorts by itself.
+A run's time is its own: the processor's cycles it takes on Windows, the processor time it takes
+elsewhere (not the time that passes, which other programs take some of), the least of seven;
+a program's builds, gcc's and Surf's, are run in turns, a run of each and then another, so
+what the rest of the machine does meanwhile (which slows the processor's clock) falls on all alike.
 It prints them as Markdown tables. With --readme it writes them into README.md, between the
 `<!-- compare:start -->` and `<!-- compare:end -->` lines.
 
@@ -32,7 +36,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -103,14 +106,14 @@ def compilers():
     return found
 
 
-def best_of(ccs, measure):
+def best_of(ccs, measure, mingw=lambda cc: cc.mingw):
     """The smallest of what `measure(cc)` gives for each compiler (None where it gives nothing),
     marked as MinGW's where it's that one's."""
     best = None
     for cc in ccs:
         n = measure(cc)
         if n is not None and (best is None or n < best):
-            best = Mingw(n) if cc.mingw else n
+            best = Mingw(n) if mingw(cc) else n
     return best
 
 
@@ -220,20 +223,57 @@ def macho_code(data):
 
 
 # ---------------------------------------------------------------- building and timing
-def best_time(exe, cwd):
-    """The shortest of five runs, in milliseconds (after one that isn't timed: a new program's
-    first run can be held up, by a virus scanner for one). None if it stops as it starts: built
-    for AVX2 on a processor without it."""
-    first = subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=cwd)
-    if first.returncode != 0 and b"this program needs a CPU with" in first.stderr:
-        return None
-    first.check_returncode()
-    times = []
-    for _ in range(5):
-        start = time.perf_counter()
-        subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, cwd=cwd, check=True)
-        times.append(time.perf_counter() - start)
-    return round(min(times) * 1000)
+# (what a run costs: its own processor time, not the time that passes, which other programs and
+# the system take some of too; on Windows its cycles, which also don't change with the clock rate)
+CYCLES = platform.system() == "Windows"
+UNIT = "millions of the processor's cycles" if CYCLES else "milliseconds of the processor's time"
+RUNS = 7
+
+
+def run_cost(exe, cwd):
+    """What one run of `exe` costs: millions of cycles on Windows (QueryProcessCycleTime), else
+    milliseconds of processor time, the program's own and the system's for it (getrusage)."""
+    if CYCLES:
+        import ctypes
+        from ctypes import wintypes
+        p = subprocess.Popen([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, cwd=cwd)
+        if p.wait() != 0:
+            sys.exit(f"{exe} failed")
+        cycles = ctypes.c_ulonglong()
+        if not ctypes.windll.kernel32.QueryProcessCycleTime(wintypes.HANDLE(int(p._handle)), ctypes.byref(cycles)):
+            sys.exit("QueryProcessCycleTime failed")
+        return cycles.value / 1e6
+    import resource
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, cwd=cwd, check=True)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000
+
+
+def best_times(exes, cwd):
+    """Each of `exes`' least cost of RUNS runs (see `run_cost`), the runs taken in turns, a run of
+    each in each round, so what the rest of the machine does while they run (another program
+    using processors, which slows this one's clock) falls on all of them alike; after a run of each
+    that isn't counted (a new program's first run can be held up, by a virus scanner for one).
+    None for one that stops as it starts: built for AVX2 on a processor without it."""
+    best = {}
+    for exe in exes:
+        first = subprocess.run([str(exe)], stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=cwd)
+        if first.returncode != 0 and b"this program needs a CPU with" in first.stderr:
+            best[exe] = None
+            continue
+        first.check_returncode()
+        best[exe] = float("inf")
+    for _ in range(RUNS):
+        for exe in exes:
+            if best[exe] is not None:
+                best[exe] = min(best[exe], run_cost(exe, cwd))
+    return {exe: None if cost is None else round(cost) for exe, cost in best.items()}
+
+
+def best_of_built(ccs, built, costs):
+    """The least of `costs` of the executables `built[i]`, each made by `ccs[i]` (see `best_of`)."""
+    return best_of(list(range(len(ccs))), lambda i: costs[built[i]], lambda i: ccs[i].mingw)
 
 
 def main():
@@ -294,40 +334,46 @@ def main():
             if args.sizes or rounds is None:
                 continue
             defines = ["DEMO"] if demo else []
-            row = [name]
+            # (every build of the program first, then all timed in turns: see `best_times`)
+            gcc_built = {}
             for level in GCC_TIMED:
-                def measure(cc):
+                for i, cc in enumerate(ccs):
                     out = tmp / f"{name}-gcc{level}{tag(cc)}{exe}"
                     run([cc.path, level, "-w", *[f"-D{d}" for d in defines], f"-DROUNDS={rounds}", str(c), "-o", str(out), "-lm"], env=cc.env)
-                    return best_time(out, tmp)
-                row.append(best_of(ccs, measure))
+                    gcc_built[(level, i)] = out
+            surf_built = []
             for level, _ in SURF_LEVELS:
                 out = tmp / f"{name}-surf{''.join(level)}{exe}"
                 flags = [x for d in defines for x in ("-D", d)]
                 run([surf, *level, *flags, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
-                row.append(best_time(out, tmp))
+                surf_built.append(out)
+            costs = best_times([*gcc_built.values(), *surf_built], tmp)
+            row = [name]
+            for level in GCC_TIMED:
+                row.append(best_of_built(ccs, [gcc_built[(level, i)] for i in range(len(ccs))], costs))
+            row += [costs[out] for out in surf_built]
             times.append(row)
             if name != "Sorts":
                 continue
             # each sort by itself, and the moves it makes (which the demo prints)
             for number, (sort, rounds) in enumerate(SORTS):
                 defines = ["DEMO", f"ROUNDS={rounds}", f"ONLY={number}"]
-                row = [sort]
-                timed = []
+                gcc_built = {}
                 for level in ["-O2", "-O3"]:
-                    def measure(cc):
+                    for i, cc in enumerate(ccs):
                         out = tmp / f"sort-{sort}-gcc{level}{tag(cc)}{exe}"
                         run([cc.path, level, "-w", *[f"-D{d}" for d in defines], str(c), "-o", str(out)], env=cc.env)
-                        return best_time(out, tmp)
-                    timed.append(best_of(ccs, measure))
-                printed = run([str(tmp / f"sort-{sort}-gcc-O3{tag(ccs[0])}{exe}")]).stdout
-                moves = next(int(line.split()[1]) for line in printed.splitlines() if line.split()[:1] == [sort])
-                row += [moves, rounds, *timed]
+                        gcc_built[(level, i)] = out
+                surf_built = []
                 for level, _ in SURF_LEVELS:
                     out = tmp / f"sort-{sort}-surf{''.join(level)}{exe}"
                     run([surf, *level, *[x for d in defines for x in ("-D", d)], "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
-                    row.append(best_time(out, tmp))
-                sorts.append(row)
+                    surf_built.append(out)
+                costs = best_times([*gcc_built.values(), *surf_built], tmp)
+                timed = [best_of_built(ccs, [gcc_built[(level, i)] for i in range(len(ccs))], costs) for level in ["-O2", "-O3"]]
+                printed = run([str(tmp / f"sort-{sort}-gcc-O3{tag(ccs[0])}{exe}")]).stdout
+                moves = next(int(line.split()[1]) for line in printed.splitlines() if line.split()[:1] == [sort])
+                sorts.append([sort, moves, rounds, *timed, *[costs[out] for out in surf_built]])
 
     machine = f"{platform.system()} {platform.machine()}, {gcc_version}"
     lines = [
@@ -355,7 +401,8 @@ def main():
     if times:
         lines += [
             "",
-            "Run time of each demo, many times over (milliseconds, the best of five):",
+            f"Run time of each demo, many times over ({UNIT} a run takes, the least of {RUNS}, the",
+            "builds of a program run in turns):",
             "",
             *heading(["Program"], GCC_TIMED),
         ]
@@ -364,8 +411,8 @@ def main():
         lines += [
             "",
             "Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time",
-            "of sorting them that many times (milliseconds, the best of five; starting the program is some",
-            "of each):",
+            f"of sorting them that many times ({UNIT} a run takes, the least of {RUNS}, in turns; starting",
+            "the program is some of each):",
             "",
             *heading(["Sort", "Moves", "Times sorted"], ["-O2", "-O3"]),
         ]
