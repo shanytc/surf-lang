@@ -6899,12 +6899,26 @@ impl<'c, 'a> Lower<'c, 'a> {
         // every index in range, the first and the last the loop reaches (in an int's range, for
         // an index worked out from the counter: the loop's, as 32 bits, is then the same)
         let final_counter = self.wide_plus(limit, i64::from(plan.inclusive) - 1);
+        // (what's known of the counter all through the loop, and of what's added: an index known
+        // to be in range all through needs no check)
+        let counter_range = self.counted.iter().find(|(name, _)| name == plan.counter).map(|(_, range)| *range);
         for r in &plan.refs {
             let (least, most) = match r.len {
                 Some(len) => (0, len - 1),
                 None if stride != 1 || r.by != 0 || r.plus.is_some() => (i64::from(i32::MIN), i64::from(i32::MAX)),
                 None => continue,
             };
+            let plus = match r.plus {
+                Some(plus) => self.interval(plus),
+                None => Some((0, 0)),
+            };
+            if let (Some((low, high)), Some((plus_low, plus_high))) = (counter_range, plus)
+                && low <= high
+                && least <= low * stride + r.by + plus_low
+                && high * stride + r.by + plus_high <= most
+            {
+                continue;
+            }
             for (from, bound, cc) in [(Op::R(at), least, Cc::Ge), (final_counter, most, Cc::Le)] {
                 let from = match from {
                     Op::R(v) => v,
