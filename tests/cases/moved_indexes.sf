@@ -1,0 +1,85 @@
+// Elements read at a loop's counter plus what the loop doesn't change (`a[i + gap]`, `gap`
+// positive, negative or 0), loops through arrays several elements at a time that end on a whole
+// number of rounds or not, from 0 or from another number, and `2 * x + 1`.
+fn comb(a: *int, n: int) -> int {
+    let gap = n;
+    let swapped = true;
+    let swaps = 0;
+    while gap > 1 || swapped {
+        gap = max(gap * 10 div 13, 1);
+        swapped = false;
+        for i in 0..n - gap {
+            if a[i] > a[i + gap] {
+                let t = a[i];
+                a[i] = a[i + gap];
+                a[i + gap] = t;
+                swapped = true;
+                swaps += 1;
+            }
+        }
+    }
+    return swaps;
+}
+
+fn behind(a: *int, n: int, back: int) -> int {
+    let total = 0;
+    for i in back..n {
+        total += a[i + -back] * (i + 1);
+    }
+    return total;
+}
+
+fn tree(n: int) -> int {
+    let x = 0;
+    let steps = 0;
+    while x < n {
+        x = 2 * x + 1;
+        steps += 1;
+    }
+    return x * 100 + steps;
+}
+
+fn main() {
+    let a: [int; 300];
+    let state = 7;
+    for i in 0..300 {
+        state = (state * 75 + 74) % 65537;
+        a[i] = state % 1000 - 500;
+    }
+    let swaps = comb(a, 300);
+    let sorted = 1;
+    for i in 0..299 {
+        if a[i] > a[i + 1] {
+            sorted = 0;
+        }
+    }
+    print(swaps, " ", sorted, " ", a[0], " ", a[299]);
+    for back in 0..4 {
+        print(behind(a, 300, back));
+    }
+    print(tree(1000), " ", tree(1), " ", tree(0));
+
+    // copies a whole number of rounds long, and not, from 0 and from another number
+    let b: [int; 40];
+    let c: [int; 40];
+    for i in 0..40 {
+        b[i] = i * i - 50;
+    }
+    for i in 0..32 {
+        c[i] = b[i] * 3;
+    }
+    for i in 4..20 {
+        c[i] += b[i];
+    }
+    for i in 3..20 {
+        c[i] -= 1;
+    }
+    for i in 32..40 {
+        c[i] = b[i] + 7;
+    }
+    let total = 0;
+    for i in 0..40 {
+        total = total * 7 + c[i];
+    }
+    print(total);
+}

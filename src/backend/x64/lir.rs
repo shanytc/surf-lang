@@ -2690,6 +2690,9 @@ struct Lower<'c, 'a> {
     unversioned: u32,
     /// above 0 while a loop is made as written after the version of it `jammed` makes
     unjammed: u32,
+    /// the number the counter of the loop about to be done several elements at a time starts
+    /// from, if it's one (see `vectorized`)
+    vector_start: Option<i64>,
     /// the block the function ends in, and the register its result is in there
     exit: B,
     result: V,
@@ -2754,6 +2757,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             param_texts: HashMap::new(),
             unversioned: 0,
             unjammed: 0,
+            vector_start: None,
             exit: 0,
             result: 0,
             returns: return_type.clone(),
@@ -3601,25 +3605,42 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
     }
 
-    /// `e` as a sum of what isn't a number and a number (`j + 3 - 1`: `j` and 2; a variable that's
-    /// a number in this round of a loop written out counts as one); `None` and the number if
-    /// it's all number; `e` itself and 0 if it can't be split that way.
-    fn number_part<'e>(&self, e: &'e Expr) -> (Option<&'e Expr>, i64) {
+    /// `e` as a sum of what isn't a number and a number (`j + 3 - 1`: `j` and 2; `(y - 1) * 16 +
+    /// (x + 1)`: `y * 16 + x` and -15; a variable that's a number in this round of a loop written
+    /// out counts as one); `None` and the number if it's all number; `e` itself and 0 if it can't
+    /// be split that way. The same number as `e` where no step of either overflows.
+    fn number_part(&self, e: &Expr) -> (Option<Expr>, i64) {
         if let Some((c, c2)) = self.interval(e).filter(|(a, b)| a == b) {
             return (None, c.min(c2));
         }
+        let whole = || (Some(e.clone()), 0);
         match e {
             Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } if !self.is_ptr(left) && !self.is_ptr(right) => {
                 let (l, lk) = self.number_part(left);
                 let (r, rk) = self.number_part(right);
                 let rk = if *op == Token::Minus { -rk } else { rk };
+                let Some(k) = lk.checked_add(rk) else { return whole() };
                 match (l, r) {
-                    (Some(l), None) => (Some(l), lk + rk),
-                    (None, Some(r)) if *op == Token::Plus => (Some(r), lk + rk),
-                    _ => (Some(e), 0),
+                    (Some(l), None) => (Some(l), k),
+                    (None, Some(r)) if *op == Token::Plus => (Some(r), k),
+                    (Some(l), Some(r)) => (Some(Expr::Binary { left: Box::new(l), op: op.clone(), right: Box::new(r) }), k),
+                    _ => whole(),
                 }
             }
-            _ => (Some(e), 0),
+            // (`(y - 1) * 16`: `y * 16` and -16)
+            Expr::Binary { left, op: Token::Star, right } if !self.is_ptr(left) && !self.is_ptr(right) => {
+                let (factor, m) = match (CodeGen::constant(left), CodeGen::constant(right)) {
+                    (None, Some(m)) => (&**left, m),
+                    (Some(m), None) => (&**right, m),
+                    _ => return whole(),
+                };
+                let (rest, k) = self.number_part(factor);
+                match (rest, k.checked_mul(m)) {
+                    (Some(rest), Some(km)) if k != 0 => (Some(Expr::Binary { left: Box::new(rest), op: Token::Star, right: Box::new(Expr::Literal(Literal::Int(m))) }), km),
+                    _ => whole(),
+                }
+            }
+            _ => whole(),
         }
     }
 
@@ -3664,16 +3685,17 @@ impl<'c, 'a> Lower<'c, 'a> {
                     // (`a[j + 3]`: `[a + j*4 + 12]`, the number part of the index where the element
                     // is, if `j` and `j + 3` are known not to be negative nor past the last int)
                     if *op == Token::Plus
+                        && self.interval(right).is_some()
                         && let (Some(rest), k) = self.number_part(right)
                         && k != 0
-                        && let Some((least, most)) = self.interval(rest)
+                        && let Some((least, most)) = self.interval(&rest)
                         && least >= 0
                         && least + k >= 0
                         && most + k <= i64::from(i32::MAX)
                         && let Some(bytes) = k.checked_mul(size).filter(|b| fits(*b))
                     {
                         let (base, disp) = self.base(left);
-                        let index = self.index(rest);
+                        let index = self.index(&rest);
                         return (self.indexed((base, disp + bytes), index, size, false), ty);
                     }
                     let base = self.base(left);
@@ -6695,6 +6717,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// than a round's elements; then the pointers the loop uses are checked as it would. So the
     /// loop finds any error where it always would, after doing what it always did before it.
     fn vectorized(&mut self, plan: Plan) {
+        let start = self.vector_start.take();
         if plan.float {
             self.float_vectorized(plan);
             return;
@@ -6850,6 +6873,13 @@ impl<'c, 'a> Lower<'c, 'a> {
             [Op::I(last)] if folds.is_empty() && self.rewritable(&plan) => Some((last, arrays.clone(), values.clone())),
             _ => None,
         };
+        // (rounds from a number to a last one a whole number of rounds on: the counter is then
+        // where the last round leaves it, and nothing's left for the loop itself, nor for one
+        // more round)
+        let ends_at = match (&lasts[..], start) {
+            ([Op::I(last)], Some(start)) if start <= *last && (last + lanes - start) % lanes == 0 => Some(last + lanes),
+            _ => None,
+        };
         self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds })));
         for (v, set, number) in any {
             let given = self.v(false);
@@ -6859,7 +6889,10 @@ impl<'c, 'a> Lower<'c, 'a> {
         for (name, v) in globals {
             self.assign(name, Op::R(v));
         }
-        if let Some((last, arrays, values)) = again {
+        if let Some(end) = ends_at {
+            self.emit(Ins::Mov { dst: counter, src: Op::I(end) });
+        }
+        if let Some((last, arrays, values)) = again.filter(|_| ends_at.is_none()) {
             let (tail, done) = (self.block(), self.block());
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
             self.start(tail);
@@ -7485,6 +7518,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     if !few {
                         self.unroll = None;
                         self.once = false;
+                        self.vector_start = starts.get(plan.counter).copied();
                         self.vectorized(plan);
                         self.stmt(node);
                         return kept_after;
@@ -8803,6 +8837,23 @@ fn magic(d: i32) -> (i32, u32) {
 /// How many bits a dividend `small_magic` divides has at most.
 const SMALL_DIVIDEND: u32 = 25;
 
+/// Whether a division by `by` (`Ins::DivBy`, not of what's known to be small) is a 64-bit
+/// multiplication by a number of up to 33 bits and a shift: by a number above 1, not a power of
+/// two, whose 32-bit multiplier (see `magic`) would need the dividend added back after it. Then
+/// `m` = 2^`s` / `by` rounded up, `s` = 31 + the bits of `by`, gives `x * m >> s` = `x / by`
+/// rounded down for every int `x` (`m * by - 2^s` is below 2^(s - 31), Granlund and Montgomery),
+/// with no overflow (`m` is at most 2^32); taking `x`'s sign (-1 or 0) away rounds toward 0. Its
+/// latency: the sign extension, the multiplication, one shift and one subtraction.
+fn wide_division(by: i64, small: bool) -> Option<(u64, u32)> {
+    if by <= 1 || by > i64::from(i32::MAX) || (by as u64).is_power_of_two() || (small && small_magic(by as u64, SMALL_DIVIDEND).is_some()) || magic(by as i32).0 >= 0 {
+        return None;
+    }
+    let bits = 64 - (by as u64 - 1).leading_zeros();
+    let shift = 31 + bits;
+    let m = (1u128 << shift).div_ceil(by as u128) as u64;
+    (m <= 1 << 32).then_some((m, shift))
+}
+
 /// For every `x` from 0 to 2^`bits` - 1 and `d` above 1: a multiplier `m` below 2^31 (an
 /// `imul`'s number) and a shift `k` with `x * m >> k` = `x / d`, if there's one. `m` is 2^k / d
 /// rounded up; that's exact for those `x` when `m * d` is at most 2^k + 2^(k - bits) (Granlund
@@ -9589,9 +9640,9 @@ fn bit_tests(f: &mut Func) {
     }
 }
 
-/// A number added to a sum, or to a multiplication by 3, 5 or 9, made right before for that alone
-/// is part of one `lea`: `lea eax, [rcx+rcx*2+1]` for `3 * n + 1`, `lea eax, [rcx+rdx+4]` for
-/// `a + b + 4`.
+/// A number added to a sum, or to a multiplication by 2, 3, 5 or 9, made right before for that
+/// alone is part of one `lea`: `lea eax, [rcx+rcx*2+1]` for `3 * n + 1`, `lea eax, [rcx+rcx+1]`
+/// for `2 * n + 1`, `lea eax, [rcx+rdx+4]` for `a + b + 4`.
 fn leas(f: &mut Func) {
     let (reads, _) = counts(f);
     for b in f.order.clone() {
@@ -9603,6 +9654,10 @@ fn leas(f: &mut Func) {
                     let c = if *op == BinOp::Add { Some(*c) } else { c.checked_neg() };
                     let addr = match first {
                         Ins::Bin { op: BinOp::Mul, wide: w, a: x, b: Op::I(m @ (3 | 5 | 9)), .. } if w == wide => Some(Addr { base: Base::Reg(*x), index: Some((*x, m - 1)), disp: 0 }),
+                        // (`2 * x + 1`: `lea eax, [rcx+rcx+1]`)
+                        Ins::Bin { op: BinOp::Mul, wide: w, a: x, b: Op::I(2), .. } | Ins::Shift { left: true, wide: w, a: x, count: Op::I(1), .. } if w == wide => {
+                            Some(Addr { base: Base::Reg(*x), index: Some((*x, 1)), disp: 0 })
+                        }
                         Ins::Bin { op: BinOp::Add, wide: w, a: x, b: Op::R(y), .. } if w == wide => Some(Addr { base: Base::Reg(*x), index: Some((*y, 1)), disp: 0 }),
                         Ins::Lea { addr: addr @ Addr { base: Base::Reg(_), .. }, .. } => Some(addr.clone()),
                         _ => None,
@@ -11783,6 +11838,12 @@ impl Graph {
                     // (by a power of two, where the registers are; by another number, in eax and
                     // edx: see `Emit::divide_by`)
                     Ins::DivBy { by, .. } if i64::from(*by as i32).unsigned_abs().is_power_of_two() => {}
+                    // (a 64-bit multiplication, the dividend read again after rax and rdx are written)
+                    Ins::DivBy { dst, a, by, small, .. } if wide_division(i64::from(*by as i32), *small).is_some() => {
+                        changed = bit(RAX) | bit(RDX);
+                        g.forbidden[*a] |= changed;
+                        g.hints[*dst].push(Hint::Reg(RAX));
+                    }
                     Ins::DivBy { dst, a, .. } => {
                         changed = bit(RAX) | bit(RDX);
                         g.hints[*a].push(Hint::Reg(RAX));
@@ -12844,6 +12905,37 @@ impl Emit<'_, '_, '_> {
             self.emit(&format!("mov eax, {x}"));
             self.emit(&format!("imul rax, rax, {m}"));
             self.emit(&format!("shr rax, {k}"));
+            if rem {
+                self.emit(&format!("imul edx, eax, {d}"));
+                let to = self.r(dst, 4).to_string();
+                if to == x {
+                    self.emit(&format!("sub {to}, edx"));
+                } else if to == "edx" {
+                    self.emit("neg edx");
+                    self.emit(&format!("add edx, {x}"));
+                } else {
+                    self.emit(&format!("mov {to}, {x}"));
+                    self.emit(&format!("sub {to}, edx"));
+                }
+            } else if self.reg[dst] != RAX {
+                self.emit(&format!("mov {}, eax", self.r(dst, 4)));
+            }
+            return;
+        }
+        if let Some((m, s)) = wide_division(i64::from(d), small) {
+            // (`a` is in neither rax nor rdx: see `Graph::build`)
+            let x = self.r(a, 4).to_string();
+            self.emit(&format!("movsxd rax, {x}"));
+            if !positive {
+                self.emit(&format!("mov edx, {x}"));
+                self.emit("sar edx, 31");
+            }
+            self.emit(&format!("mov r11, {m}"));
+            self.emit("imul rax, r11");
+            self.emit(&format!("sar rax, {s}"));
+            if !positive {
+                self.emit("sub eax, edx");
+            }
             if rem {
                 self.emit(&format!("imul edx, eax, {d}"));
                 let to = self.r(dst, 4).to_string();

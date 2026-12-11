@@ -1,0 +1,24 @@
+// Divisions and remainders by numbers whose 32-bit multiplier would need the dividend added back
+// (7, 1000003, ...): one 64-bit multiplication and a shift, rounding toward 0 for negative
+// dividends too, at the ends of the ints and all through them.
+fn show(x: int) {
+    printf("%d: %d %d %d %d %d %d %d %d\n", x, x div 7, x % 7, x div 641, x % 641, x div 1000003, x % 1000003, x div 2147483647, x % 2147483647);
+}
+
+fn main() {
+    let edges = [-2147483647 - 1, -2147483647, -1000004, -1000003, -1000002, -642, -641, -8, -7, -6, -1, 0, 1, 6, 7, 8, 640, 641, 1000002, 1000003, 1000004, 2147483646, 2147483647];
+    for x in edges {
+        show(x);
+    }
+    // a checksum kept below a prime, of numbers that may be negative
+    let state = 12345;
+    let checksum = 0;
+    let quotients = 0;
+    for i in 0..100000 {
+        state = state * 1103515245 + 12345;
+        let x = state;
+        checksum = (checksum * 31 + x) % 1000003;
+        quotients += x div 1000003 + x div 7 - x % 13 + x div 100;
+    }
+    printf("%d %d\n", checksum, quotients);
+}

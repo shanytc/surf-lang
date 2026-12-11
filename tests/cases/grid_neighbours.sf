@@ -1,0 +1,48 @@
+// A grid's neighbours read at `(y + dy) * W + (x + dx)`: the numbers in the index, in the sum and
+// in the product alike, are part of the address, inside the grid and on its edges, with the
+// neighbours' tests and without them.
+const W: int = 16;
+
+fn around(cells: *u8, x: int, y: int) -> int {
+    let count = 0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let nx = x + dx;
+            let ny = y + dy;
+            if nx < 0 || nx >= W || ny < 0 || ny >= W {
+                continue;
+            }
+            count += cells[ny * W + nx] as int;
+        }
+    }
+    return count;
+}
+
+fn inside(cells: *u8, x: int, y: int) -> int {
+    return cells[(y - 1) * W + (x - 1)] as int + cells[(y - 1) * W + x] as int + cells[(y - 1) * W + (x + 1)] as int
+        + cells[y * W + (x - 1)] as int * 10 + cells[y * W + (x + 1)] as int * 10
+        + cells[(y + 1) * W + (x - 1)] as int * 100 + cells[(y + 1) * W + x] as int * 100 + cells[(1 + y) * W + (x + 1)] as int * 100;
+}
+
+fn main() {
+    let cells: [u8; 256];
+    let state = 3;
+    for i in 0..256 {
+        state = (state * 75 + 74) % 65537;
+        cells[i] = (state % 3) as u8;
+    }
+    let total = 0;
+    let checked = 0;
+    for y in 0..W {
+        for x in 0..W {
+            total = total * 3 + around(cells, x, y);
+            total = total % 1000003;
+        }
+    }
+    for y in 1..W - 1 {
+        for x in 1..W - 1 {
+            checked = (checked * 7 + inside(cells, x, y)) % 1000003;
+        }
+    }
+    print(total, " ", checked);
+}
