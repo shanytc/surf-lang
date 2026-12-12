@@ -48,6 +48,11 @@ impl<T> Thread<T> {
     fn joinable(&self) -> bool {
         return !self.joined;
     }
+
+    // Python's `future.result()`: waits for it, and gives what it gave.
+    fn result(&mut self) -> T {
+        return self.join();
+    }
 }
 
 // (what the thread gave is let go of with the `Thread`, as any field is)
@@ -255,31 +260,16 @@ impl<T> Mutex<T> {
         return m;
     }
 
-    fn lock(&mut self) -> MutexLocked<T> {
+    // (Rust's `m.lock().unwrap()` is `m.lock()`: see `preprocess`)
+    fn lock(&mut self) -> MutexGuard<T> {
         __sf_lock(self.os);
-        return MutexLocked<T> { os: self.os, value: &self.value };
+        return MutexGuard<T> { os: self.os, value: &self.value };
     }
 }
 
 impl<T> Drop for Mutex<T> {
     fn drop(&mut self) {
         __sf_lock_free(self.os);
-    }
-}
-
-// What `Mutex::lock` gives (Rust's `LockResult`): `unwrap()` (or `expect(...)`) is the guard.
-struct MutexLocked<T> {
-    os: *u8,
-    value: *T,
-}
-
-impl<T> MutexLocked<T> {
-    fn unwrap(&self) -> MutexGuard<T> {
-        return MutexGuard<T> { os: self.os, value: self.value };
-    }
-
-    fn expect(&self, why: string) -> MutexGuard<T> {
-        return MutexGuard<T> { os: self.os, value: self.value };
     }
 }
 
@@ -437,24 +427,6 @@ struct Atomic {
     value: i64,
 }
 
-// What Rust's `compare_exchange` gives: whether it was done, and what was there.
-struct AtomicResult {
-    done: bool,
-    was: i64,
-}
-
-impl AtomicResult {
-    fn is_ok(&self) -> bool { return self.done; }
-    fn is_err(&self) -> bool { return !self.done; }
-    fn unwrap(&self) -> i64 {
-        if !self.done {
-            __sf_fail("compare_exchange found another value");
-        }
-        return self.was;
-    }
-    fn unwrap_or_else(&self, f: fn(i64) -> i64) -> i64 { return self.done ? self.was : f(self.was); }
-}
-
 impl Atomic {
     // (Go's `var n atomic.Int64;`: 0)
     fn new() -> Atomic {
@@ -475,9 +447,13 @@ impl Atomic {
     fn load(&self, order: int) -> i64 { return __sf_load64(&self.value); }
     fn store(&mut self, value: i64, order: int) { __sf_store64(&self.value, value); }
     fn swap(&mut self, value: i64, order: int) -> i64 { return __sf_swap64(&self.value, value); }
-    fn compare_exchange(&mut self, current: i64, new: i64, success: int, failure: int) -> AtomicResult {
+    // (Rust's `Result` as an optional: what was there, if it was swapped; nothing if it wasn't)
+    fn compare_exchange(&mut self, current: i64, new: i64, success: int, failure: int) -> Option<i64> {
         let was = __sf_cas64(&self.value, current, new);
-        return AtomicResult { done: was == current, was: was };
+        if was == current {
+            return Some(was);
+        }
+        return None;
     }
     fn into_inner(&self) -> i64 { return __sf_load64(&self.value); }
 
@@ -888,18 +864,26 @@ impl<T> Channel<T> {
     }
 
     // Rust's receiver: `rx.recv()`, which waits; `rx.try_recv()`, which doesn't. What they give
-    // says whether there was a value (none once every `Sender` is gone and it's empty).
-    fn recv(&mut self) -> Received<T> {
+    // is a value, or nothing (Rust's `Err`): once every `Sender` is gone and it's empty, or (not
+    // waiting) when there's none yet. `unwrap()`, `is_ok()`, `while let Ok(v) = rx.recv()` are an
+    // optional's (see `Parser::method_call`).
+    fn recv(&mut self) -> Option<T> {
         let ok = false;
         let value = self.receive_ok(&ok);
-        return Received<T> { value: value, ok: ok };
+        if ok {
+            return Some(value);
+        }
+        return None;
     }
 
-    fn try_recv(&mut self) -> Received<T> {
+    fn try_recv(&mut self) -> Option<T> {
         let ready = false;
         let ok = false;
         let value = self.try_receive(&ready, &ok);
-        return Received<T> { value: value, ok: ok };
+        if ok {
+            return Some(value);
+        }
+        return None;
     }
 
     // A `Sender` made, and one gone: with the last, the channel closes.
@@ -1038,9 +1022,10 @@ struct Sender<T> {
 }
 
 impl<T> Sender<T> {
-    fn send(&mut self, value: T) -> Sent {
+    // (whether it was sent: always; Rust's `tx.send(v).unwrap()` is `tx.send(v)`, see `preprocess`)
+    fn send(&mut self, value: T) -> bool {
         self.of.send(value);
-        return Sent { ok: true };
+        return true;
     }
 
     fn clone(&mut self) -> Sender<T> {
@@ -1051,69 +1036,6 @@ impl<T> Sender<T> {
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
         self.of.sender_gone();
-    }
-}
-
-// What Rust's `tx.send(v)` gives: it was sent (`unwrap()`, `expect(...)`, `is_ok()`).
-struct Sent {
-    ok: bool,
-}
-
-impl Sent {
-    fn unwrap(&self) {
-    }
-
-    fn expect(&self, why: string) {
-    }
-
-    fn is_ok(&self) -> bool {
-        return self.ok;
-    }
-
-    fn is_err(&self) -> bool {
-        return !self.ok;
-    }
-}
-
-// What Rust's `rx.recv()` gives: a value, or none (`ok` false) once the channel is closed and empty.
-struct Received<T> {
-    value: T,
-    ok: bool,
-}
-
-impl<T> Received<T> {
-    fn unwrap(&self) -> T {
-        if !self.ok {
-            __sf_fail("`unwrap()` on a value received from a channel that's closed (every sender is gone)");
-        }
-        return self.value;
-    }
-
-    fn expect(&self, why: string) -> T {
-        if !self.ok {
-            __sf_fail(why);
-        }
-        return self.value;
-    }
-
-    fn unwrap_or(&self, other: T) -> T {
-        return self.ok ? self.value : other;
-    }
-
-    fn is_ok(&self) -> bool {
-        return self.ok;
-    }
-
-    fn is_err(&self) -> bool {
-        return !self.ok;
-    }
-
-    // (`while let Ok(v) = rx.recv()` is `while let Some(v) = rx.recv().ok()`)
-    fn ok(&self) -> Option<T> {
-        if self.ok {
-            return Some(self.value);
-        }
-        return None;
     }
 }
 
@@ -1186,6 +1108,356 @@ fn __sf_c_cond_of(c: **u8) -> *u8 {
     return mine;
 }
 
+// ---------------------------------------------------------------------------------- parallel loops
+
+// A parallel loop: rounds 0 up to (not with) `n`, split into pieces, at most 64 whatever the
+// machine (so that what's worked out piece by piece, a sum of floats too, comes out the same on
+// every machine), each piece's rounds done in order by one thread. Threads take the pieces in
+// turn, as many as the machine has cores (this one among them): more cores only make it faster.
+// `piece(p, from, to)` does piece `p`, rounds `from` up to `to`. Gives how many pieces there were.
+fn __sf_parallel(n: int, piece: fn(int, int, int)) -> int {
+    if n <= 0 {
+        return 0;
+    }
+    let pieces = n < 64 ? n : 64;
+    let next = Atomic::new();
+    let work = || {
+        while true {
+            let p = next.fetch_add(1, 0) as int;
+            if p >= pieces {
+                break;
+            }
+            piece(p, (n as i64 * p / pieces) as int, (n as i64 * (p + 1) / pieces) as int);
+        }
+    };
+    let helpers = __sf_cores() - 1;
+    if helpers > pieces - 1 {
+        helpers = pieces - 1;
+    }
+    let done = WaitGroup::new();
+    done.add(helpers);
+    for k in 0..helpers {
+        __sf_go(|| {
+            work();
+            done.done();
+        });
+    }
+    work();
+    done.wait();
+    return pieces;
+}
+
+// `value` as a value of `x`'s type (OpenMP's reductions start each piece from 0, or 1 for `*`).
+fn __sf_like<T>(x: T, value: int) -> T {
+    return value as T;
+}
+
+// OpenMP's `#pragma omp critical` and `atomic`: what follows them, one thread at a time.
+let __sf_omp_mutex: *u8;
+
+fn __sf_omp_lock() {
+    __sf_lock(__sf_c_lock_of(&__sf_omp_mutex));
+}
+
+fn __sf_omp_unlock() {
+    __sf_unlock(__sf_c_lock_of(&__sf_omp_mutex));
+}
+
+// Rayon's parallel iterators: `xs.par_iter()` (`into_par_iter()`) goes through a list's values,
+// `(a..b).into_par_iter()` through a range's numbers, `xs.par_iter_mut()` through the places of
+// a list's values. What's done with them (`map`, `filter`, `for_each`, `sum`, `min`, `max`,
+// `count`, `reduce`, `collect`) is done in pieces on several threads (see `__sf_parallel`), and
+// what comes out keeps their order. (`it.map(f)` is `par_map(it, f)`: see `Parser::generic_calls`.)
+struct ParIter<T> {
+    items: List<T>,
+}
+
+struct ParRange {
+    from: int,
+    to: int,
+}
+
+struct ParIterMut<T> {
+    items: List<T>,
+}
+
+fn list_par_iter<T>(xs: List<T>) -> ParIter<T> {
+    return ParIter<T> { items: xs };
+}
+
+fn list_into_par_iter<T>(xs: List<T>) -> ParIter<T> {
+    return ParIter<T> { items: xs };
+}
+
+fn list_par_iter_mut<T>(xs: List<T>) -> ParIterMut<T> {
+    return ParIterMut<T> { items: xs };
+}
+
+fn par_range(from: int, to: int) -> ParRange {
+    return ParRange { from: from, to: to };
+}
+
+fn par_map<T, U>(it: ParIter<T>, f: fn(T) -> U) -> ParIter<U> {
+    let xs = it.items;
+    let n = xs.count;
+    let out = List<U>::new();
+    out.reserve(n);
+    out.count = n;
+    __sf_parallel(n, |p, from, to| {
+        for i in from..to {
+            out.items[i] = f(xs.items[i]);
+        }
+    });
+    return ParIter<U> { items: out };
+}
+
+fn par_filter<T>(it: ParIter<T>, f: fn(T) -> bool) -> ParIter<T> {
+    let xs = it.items;
+    let n = xs.count;
+    let keep: *bool = malloc(n + 1);
+    __sf_parallel(n, |p, from, to| {
+        for i in from..to {
+            keep[i] = f(xs.items[i]);
+        }
+    });
+    let out = List<T>::new();
+    for i in 0..n {
+        if keep[i] {
+            out.push(xs.items[i]);
+        }
+    }
+    free(keep);
+    return ParIter<T> { items: out };
+}
+
+fn par_for_each<T>(it: ParIter<T>, f: fn(T)) {
+    let xs = it.items;
+    __sf_parallel(xs.count, |p, from, to| {
+        for i in from..to {
+            f(xs.items[i]);
+        }
+    });
+}
+
+// (each piece's sum, then the pieces' sums in order)
+fn par_sum<T>(it: ParIter<T>) -> T {
+    let xs = it.items;
+    let parts: *T = malloc(64 * sizeof(T));
+    let pieces = __sf_parallel(xs.count, |p, from, to| {
+        let s: T = 0 as T;
+        for i in from..to {
+            s += xs.items[i];
+        }
+        parts[p] = s;
+    });
+    let total: T = 0 as T;
+    for p in 0..pieces {
+        total += parts[p];
+    }
+    free(parts);
+    return total;
+}
+
+fn par_product<T>(it: ParIter<T>) -> T {
+    let xs = it.items;
+    let parts: *T = malloc(64 * sizeof(T));
+    let pieces = __sf_parallel(xs.count, |p, from, to| {
+        let s: T = 1 as T;
+        for i in from..to {
+            s *= xs.items[i];
+        }
+        parts[p] = s;
+    });
+    let total: T = 1 as T;
+    for p in 0..pieces {
+        total *= parts[p];
+    }
+    free(parts);
+    return total;
+}
+
+// (Rust's: nothing for no values)
+fn par_min<T>(it: ParIter<T>) -> Option<T> {
+    let xs = it.items;
+    if xs.count == 0 {
+        return None;
+    }
+    let parts: *T = malloc(64 * sizeof(T));
+    let pieces = __sf_parallel(xs.count, |p, from, to| {
+        let best = xs.items[from];
+        for i in from + 1..to {
+            if xs.items[i] < best {
+                best = xs.items[i];
+            }
+        }
+        parts[p] = best;
+    });
+    let best = parts[0];
+    for p in 1..pieces {
+        if parts[p] < best {
+            best = parts[p];
+        }
+    }
+    free(parts);
+    return Some(best);
+}
+
+fn par_max<T>(it: ParIter<T>) -> Option<T> {
+    let xs = it.items;
+    if xs.count == 0 {
+        return None;
+    }
+    let parts: *T = malloc(64 * sizeof(T));
+    let pieces = __sf_parallel(xs.count, |p, from, to| {
+        let best = xs.items[from];
+        for i in from + 1..to {
+            if best < xs.items[i] {
+                best = xs.items[i];
+            }
+        }
+        parts[p] = best;
+    });
+    let best = parts[0];
+    for p in 1..pieces {
+        if best < parts[p] {
+            best = parts[p];
+        }
+    }
+    free(parts);
+    return Some(best);
+}
+
+fn par_count<T>(it: ParIter<T>) -> int {
+    return it.items.count;
+}
+
+fn par_collect<T>(it: ParIter<T>) -> List<T> {
+    return it.items;
+}
+
+// `reduce(|| identity, |a, b| ...)`: each piece's values combined, then the pieces' in order.
+fn par_reduce<T>(it: ParIter<T>, identity: fn() -> T, op: fn(T, T) -> T) -> T {
+    let xs = it.items;
+    let parts = List<T>::new();
+    parts.reserve(64);
+    parts.count = 64;
+    let pieces = __sf_parallel(xs.count, |p, from, to| {
+        let s = identity();
+        for i in from..to {
+            s = op(s, xs.items[i]);
+        }
+        parts.items[p] = s;
+    });
+    let total = identity();
+    for p in 0..pieces {
+        total = op(total, parts.items[p]);
+    }
+    return total;
+}
+
+// A range's: its numbers, each given to `f` (or kept), in pieces.
+fn par_range_for_each(r: ParRange, f: fn(int)) {
+    let from = r.from;
+    __sf_parallel(r.to - r.from, |p, lo, hi| {
+        for i in lo..hi {
+            f(from + i);
+        }
+    });
+}
+
+fn par_range_map<U>(r: ParRange, f: fn(int) -> U) -> ParIter<U> {
+    let from = r.from;
+    let n = r.to > r.from ? r.to - r.from : 0;
+    let out = List<U>::new();
+    out.reserve(n);
+    out.count = n;
+    __sf_parallel(n, |p, lo, hi| {
+        for i in lo..hi {
+            out.items[i] = f(from + i);
+        }
+    });
+    return ParIter<U> { items: out };
+}
+
+fn par_range_filter(r: ParRange, f: fn(int) -> bool) -> ParIter<int> {
+    return par_filter<int>(par_range_collect_all(r), f);
+}
+
+fn par_range_collect_all(r: ParRange) -> ParIter<int> {
+    let out = List<int>::new();
+    for i in r.from..r.to {
+        out.push(i);
+    }
+    return ParIter<int> { items: out };
+}
+
+fn par_range_collect(r: ParRange) -> List<int> {
+    return par_range_collect_all(r).items;
+}
+
+fn par_range_sum(r: ParRange) -> int {
+    return par_sum<int>(par_range_collect_all(r));
+}
+
+fn par_range_count(r: ParRange) -> int {
+    return r.to > r.from ? r.to - r.from : 0;
+}
+
+// `xs.par_iter_mut().for_each(|x| *x *= 2)`: each value's place, in pieces.
+fn par_mut_for_each<T>(it: ParIterMut<T>, f: fn(*T)) {
+    let xs = it.items;
+    __sf_parallel(xs.count, |p, from, to| {
+        for i in from..to {
+            f(&xs.items[i]);
+        }
+    });
+}
+
+// Python's pools: `ThreadPoolExecutor()`, `multiprocessing.Pool()`, used with `with ... as ex:`.
+// `ex.map(f, xs)` gives what `f` gives for each value, in order, worked out in pieces on several
+// threads (`pool_map`); `ex.submit(f, x)` runs `f(x)` on a thread of its own, and the `result()`
+// of what it gives waits for it.
+struct Pool {
+    workers: int,
+}
+
+impl Pool {
+    fn __enter__(&self) -> Pool {
+        return Pool { workers: self.workers };
+    }
+
+    fn __exit__(&self) {
+    }
+
+    fn shutdown(&self) {
+    }
+
+    fn close(&self) {
+    }
+
+    fn join(&self) {
+    }
+}
+
+fn pool_new(workers: int) -> Pool {
+    return Pool { workers: workers };
+}
+
+fn pool_map<T, U>(pool: Pool, f: fn(T) -> U, xs: List<T>) -> List<U> {
+    return par_map<T, U>(ParIter<T> { items: xs }, f).items;
+}
+
+// C++17's algorithms with an execution policy: `std::for_each(std::execution::par, v.begin(),
+// v.end(), f)` (each value's place given to `f`), `std::transform(..., out.begin(), f)`,
+// `std::reduce(..., init)` and `std::transform_reduce(..., init, std::plus<>(), f)`.
+fn par_transform<T, U>(xs: List<T>, out: List<U>, f: fn(T) -> U) {
+    __sf_parallel(xs.count, |p, from, to| {
+        for i in from..to {
+            out.items[i] = f(xs.items[i]);
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------------- the system's
 
 // Whether a thread has been started: until then the program is the only thread there is, and
@@ -1248,6 +1520,11 @@ fn __sf_thread_self() -> *u8 {
 // Lets another thread run.
 fn __sf_thread_yield() {
     Sleep(0);
+}
+
+// How many threads the machine runs at once (its cores).
+fn __sf_cores() -> int {
+    return GetActiveProcessorCount(65535);
 }
 
 // A lock (an SRWLOCK, which starts unlocked as 0s), and a condition a thread can wait for
@@ -1322,6 +1599,15 @@ fn __sf_thread_self() -> *u8 {
 
 fn __sf_thread_yield() {
     sched_yield();
+}
+
+// (`sysconf(_SC_NPROCESSORS_ONLN)`)
+fn __sf_cores() -> int {
+#ifdef __APPLE__
+    return sysconf(58) as int;
+#else
+    return sysconf(84) as int;
+#endif
 }
 
 // A lock (a pthread_mutex_t) and a condition (a pthread_cond_t), each 64 bytes at most.

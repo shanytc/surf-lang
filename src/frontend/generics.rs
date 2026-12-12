@@ -46,6 +46,11 @@ struct Template {
     impls: Vec<(Vec<String>, Vec<Tok>)>,
 }
 
+/// What the functions of `threads.sf` that stand for some types' methods start with: a
+/// channel's (`rx.iter()` is `channel_iter(rx)`), a parallel iterator's (`it.map(f)` is
+/// `par_map(it, f)`), a pool's.
+const LIBRARY_PREFIXES: [&str; 5] = ["channel_", "par_", "par_mut_", "par_range_", "pool_"];
+
 fn word(tok: Option<&Tok>) -> Option<&str> {
     match tok {
         Some((Token::Identifier(w), _)) => Some(w.as_str()),
@@ -541,7 +546,7 @@ impl Generics {
         }
         // (after a `.` too: `xs.sort()` is `sort(xs)`; and a channel's, `rx.iter()` is `channel_iter(rx)`)
         tokens.windows(3).any(|w| word(Some(&w[1])).is_some_and(|name| self.is_function(name)) && w[2].0 == Token::LParen && !matches!(word(Some(&w[0])), Some("fn")))
-            || tokens.windows(3).any(|w| w[0].0 == Token::Dot && word(Some(&w[1])).is_some_and(|name| self.is_function(&format!("channel_{name}"))) && w[2].0 == Token::LParen)
+            || tokens.windows(3).any(|w| w[0].0 == Token::Dot && word(Some(&w[1])).is_some_and(|name| LIBRARY_PREFIXES.iter().any(|p| self.is_function(&format!("{p}{name}")))) && w[2].0 == Token::LParen)
     }
 
     /// Whether something in `tokens` may make an array a list (`xs.push(4)`), if the program has
@@ -553,7 +558,7 @@ impl Generics {
             && self.done == self.made.len()
             && !self.grown
             && tokens.windows(2).any(|w| {
-                (w[0].0 == Token::Dot && matches!(word(Some(&w[1])), Some("push" | "append" | "add" | "push_back" | "insert" | "pop" | "remove" | "clear" | "extend" | "sort")))
+                (w[0].0 == Token::Dot && matches!(word(Some(&w[1])), Some("push" | "append" | "add" | "push_back" | "insert" | "pop" | "remove" | "clear" | "extend" | "sort" | "par_iter" | "par_iter_mut" | "into_par_iter")))
                     || (word(Some(&w[0])).is_some_and(named) && w[1].0 == Token::LParen)
             })
     }
@@ -703,7 +708,7 @@ impl Generics {
                 w == target
                     || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
                     || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
-                    || target.strip_prefix("channel_").is_some_and(|rest| rest == w)
+                    || LIBRARY_PREFIXES.iter().any(|p| target.strip_prefix(p).is_some_and(|rest| rest == w))
                     || target.strip_suffix("_void") == Some(w)
             };
             let Some(at) = (first..last.min(tokens.len())).find(|&k| tokens[k].1.start == *start && word(tokens.get(k)).is_some_and(written)) else { continue };

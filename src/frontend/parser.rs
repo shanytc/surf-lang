@@ -1436,8 +1436,10 @@ impl Parser {
             // `list_split(s, ",")`)
             let of_matrix = matches!(&ty, super::types::Ty::Struct(s) if s.starts_with("Matrix<"));
             let of_list = types.list_element(&ty).is_some() || of_matrix;
-            // (and a channel's: `rx.iter()` is `channel_iter(rx)`, see `threads.sf`)
+            // (and a channel's: `rx.iter()` is `channel_iter(rx)`; a parallel iterator's,
+            // `it.map(f)` is `par_map(it, f)`; a pool's: see `threads.sf`)
             let of_channel = types.channel_element(&ty).is_some();
+            let library = super::types::Types::library_prefix(&ty);
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
                 ("split" | "lines" | "chars", super::types::Ty::Str) => format!("list_{method}"),
@@ -1445,6 +1447,7 @@ impl Parser {
                 _ if of_matrix => format!("matrix_{method}"),
                 _ if of_list => format!("list_{method}"),
                 _ if of_channel => format!("channel_{method}"),
+                _ if library.is_some() => format!("{}{method}", library.unwrap_or_default()),
                 _ => String::new(),
             };
             let target = if !listed.is_empty() && (generics.is_function(&listed) || self.functions.contains_key(&listed)) { listed } else { method.clone() };
@@ -1452,7 +1455,7 @@ impl Parser {
                 if !generics.is_function(method) || !matches!(types.method_target(&ty, method), super::types::MethodTarget::Function(_) | super::types::MethodTarget::Missing) {
                     continue;
                 }
-            } else if (of_list || of_channel) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
+            } else if (of_list || of_channel || library.is_some()) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
                 continue;
             }
             let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| ty.name());

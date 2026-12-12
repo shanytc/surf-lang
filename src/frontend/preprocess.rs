@@ -38,7 +38,7 @@ const MATRIX: &str = include_str!("matrix.sf");
 const THREADS: &str = include_str!("threads.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 2] = ["threading", "queue"];
+const BUILT_IN_MODULES: [&str; 4] = ["threading", "queue", "concurrent.futures", "multiprocessing"];
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
@@ -66,6 +66,10 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
     let own_atomic = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Atomic"));
     used |= tokens.iter().any(|(t, _)| matches!(t, Token::Identifier(w) if rust_atomic(w) || w.starts_with("atomic_") || w == "_Atomic"))
         || tokens.windows(3).any(|w| is_word(&w[0].0, "atomic") && w[1].0 == Token::Dot && matches!(&w[2].0, Token::Identifier(n) if go_atomic_type(n) || go_atomic_function(n)));
+    // (Rust's `m.lock().unwrap()` and `tx.send(v).unwrap()`: in a program with Rust's `Mutex` and
+    // `mpsc` channels)
+    let rust_mutex = !own_mutex && tokens.iter().any(|(t, _)| is_word(t, "Mutex"));
+    let rust_channels = tokens.iter().any(|(t, _)| is_word(t, "mpsc") || is_word(t, "channel_sender"));
     // the `>` (or half a `>>`) that closes each Rust `Arc<` and `Rc<` left out: `Arc<T>` is `T`
     let mut closes: Vec<i32> = Vec::new();
     let lock = |span: Span| (Token::Identifier("Lock".to_string()), span);
@@ -111,8 +115,24 @@ fn thread_spellings(tokens: &mut Vec<Tok>) -> bool {
             i += if amp { 5 } else { 4 };
             continue;
         }
-        // Rust's `t.join().unwrap()` (or `.expect(...)`): `t.join()`, which gives what the thread gave
-        let joined = out.len() >= 4 && matches!(&out[out.len() - 4..], [(Token::Dot, _), (Token::Identifier(j), _), (Token::LParen, _), (Token::RParen, _)] if j == "join");
+        // Rust's `t.join().unwrap()` (or `.expect(...)`): `t.join()`, which gives what the thread
+        // gave; and so `m.lock().unwrap()` (the guard) and `tx.send(v).unwrap()`
+        let joined = matches!(out.last(), Some((Token::RParen, _))) && {
+            let mut depth = 0;
+            let open = (0..out.len()).rev().find(|&k| {
+                match out[k].0 {
+                    Token::RParen => depth += 1,
+                    Token::LParen => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            open.is_some_and(|k| {
+                k >= 2
+                    && out[k - 2].0 == Token::Dot
+                    && matches!(&out[k - 1].0, Token::Identifier(m) if (m == "join" && k + 1 == out.len() - 1) || (m == "lock" && rust_mutex) || (m == "send" && rust_channels))
+            })
+        };
         if joined && matches!(tokens[i].0, Token::Dot) && (at(1, "unwrap") || at(1, "expect")) && tokens.get(i + 2).is_some_and(|(t, _)| *t == Token::LParen) {
             let mut depth = 0;
             let mut k = i + 2;
@@ -637,30 +657,12 @@ fn channel_spellings(tokens: &mut Vec<Tok>) -> bool {
                 i += 1;
                 continue;
             }
-            // `while let Ok(v) = e {` (and `if let`): `while let Some(v) = (e).ok() {`
+            // `while let Ok(v) = rx.recv() {` (and `if let`): `while let Some(v) = ...`, as what
+            // `recv()` gives is an optional (see `threads.sf`)
             if at(0, "let") && at(1, "Ok") && is(2, Token::LParen) && matches!(out.last(), Some((Token::Identifier(w), _)) if w == "while" || w == "if") {
-                let close = closing(tokens, i + 2);
-                if tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::Assign) {
-                    // (the value: up to the `{` outside brackets)
-                    let mut depth = 0;
-                    let mut end = close + 2;
-                    while let Some((t, _)) = tokens.get(end) {
-                        match t {
-                            Token::LParen | Token::LBracket => depth += 1,
-                            Token::RParen | Token::RBracket => depth -= 1,
-                            Token::LBrace if depth == 0 => break,
-                            _ => {}
-                        }
-                        end += 1;
-                    }
-                    out.extend([tokens[i].clone(), word("Some", tokens[i + 1].1)]);
-                    out.extend(tokens[i + 2..=close + 1].iter().cloned());
-                    out.push((Token::LParen, span));
-                    out.extend(tokens[close + 2..end].iter().cloned());
-                    out.extend([(Token::RParen, span), (Token::Dot, span), word("ok", span), (Token::LParen, span), (Token::RParen, span)]);
-                    i = end;
-                    continue;
-                }
+                out.extend([tokens[i].clone(), word("Some", tokens[i + 1].1)]);
+                i += 2;
+                continue;
             }
         }
         if python {
@@ -709,6 +711,442 @@ fn channel_spellings(tokens: &mut Vec<Tok>) -> bool {
     }
     *tokens = out;
     true
+}
+
+/// The values in the brackets opened at `tokens[open]`, split at the commas outside other
+/// brackets (each as where it starts and ends), and where the brackets close.
+fn arguments(tokens: &[Tok], open: usize) -> (Vec<(usize, usize)>, usize) {
+    let close = closing(tokens, open);
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = open + 1;
+    for k in open + 1..close.min(tokens.len()) {
+        match tokens[k].0 {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+            Token::Comma if depth == 0 => {
+                parts.push((start, k));
+                start = k + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < close {
+        parts.push((start, close));
+    }
+    (parts, close)
+}
+
+/// Where the statement starting at `tokens[at]` ends (just after it): a block in braces, or up
+/// to its `;`.
+fn statement_end(tokens: &[Tok], at: usize) -> usize {
+    if tokens.get(at).is_some_and(|(t, _)| *t == Token::LBrace) {
+        return closing(tokens, at) + 1;
+    }
+    let mut depth = 0i32;
+    let mut k = at;
+    while k < tokens.len() {
+        match tokens[k].0 {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+            Token::SemiColon if depth == 0 => return k + 1,
+            _ => {}
+        }
+        k += 1;
+    }
+    tokens.len()
+}
+
+/// Tokens of Surf's own, written where `span` is (for code made of a program's).
+fn words(text: &str, span: Span) -> Vec<Tok> {
+    let mut lexer = Lexer::new(text);
+    let mut out = Vec::new();
+    loop {
+        let (t, _) = lexer.next_token();
+        if t == Token::EOF {
+            return out;
+        }
+        out.push((t, span));
+    }
+}
+
+/// `tokens` with each C++ lambda's `T& x` (a parameter it can change) made `T* x`, and `x` in its
+/// body `(*x)`; `const T& x` is taken as the value. Whether there was one.
+fn reference_params(tokens: &mut Vec<Tok>) -> bool {
+    let mut found = false;
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].0 == Token::LParen && matches!(out.last(), Some((Token::RBracket, _))) {
+            let close = closing(tokens, i);
+            let mut refs = Vec::new();
+            let mut params = Vec::new();
+            for k in i..=close.min(tokens.len() - 1) {
+                let (t, s) = &tokens[k];
+                if *t == Token::Ampersand && matches!(tokens.get(k + 1), Some((Token::Identifier(_), _))) && matches!(tokens.get(k + 2), Some((Token::Comma | Token::RParen, _))) {
+                    let constant = (i..k).rev().take_while(|&m| tokens[m].0 != Token::Comma && tokens[m].0 != Token::LParen).any(|m| is_word(&tokens[m].0, "const"));
+                    if !constant && let Some((Token::Identifier(name), _)) = tokens.get(k + 1) {
+                        refs.push(name.clone());
+                        params.push((Token::Star, *s));
+                    }
+                    continue;
+                }
+                params.push((t.clone(), *s));
+            }
+            if !refs.is_empty() && tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LBrace) {
+                found = true;
+                let body_end = closing(tokens, close + 1);
+                out.extend(params);
+                for k in close + 1..=body_end.min(tokens.len() - 1) {
+                    let (t, s) = &tokens[k];
+                    let member = matches!(tokens.get(k - 1), Some((Token::Dot | Token::Arrow, _)));
+                    if let Token::Identifier(n) = t
+                        && refs.contains(n)
+                        && !member
+                    {
+                        out.extend([(Token::LParen, *s), (Token::Star, *s), (t.clone(), *s), (Token::RParen, *s)]);
+                        continue;
+                    }
+                    out.push((t.clone(), *s));
+                }
+                i = body_end + 1;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    *tokens = out;
+    found
+}
+
+/// `tokens` with each language's way of writing a parallel loop made calls of `threads.sf`'s,
+/// which split the work into pieces that threads take in turn (see `__sf_parallel`):
+/// - OpenMP: `#pragma omp parallel for` (`reduction(+:sum)`, `reduction(max:m)`, ...) before a
+///   C `for` loop counting up by one; `#pragma omp critical` and `atomic` (the statement after
+///   it under one lock); `omp_get_max_threads()`. Other pragmas leave what follows as it is.
+/// - Rust's rayon: `(a..b).into_par_iter()` (`par_range(a, b)`), closures' `|&x|` (`|x|`),
+///   `.sum::<i64>()` (`.sum()`); the methods themselves are `threads.sf`'s.
+/// - Python's pools: `ThreadPoolExecutor(...)`, `multiprocessing.Pool(...)` (`pool_new(0)`),
+///   `list(ex.map(f, xs))` (`ex.map(f, xs)`), `ex.submit(f, x)` (`thread_spawn(|| f(x))`).
+/// - C++17's algorithms (`std::execution::par` or not): `std::for_each(v.begin(), v.end(), f)`,
+///   `std::transform(a.begin(), a.end(), b.begin(), f)`, `std::reduce(...)`,
+///   `std::transform_reduce(..., init, std::plus<>(), f)`; and a C++ lambda's `int& x`, a
+///   pointer whose value `x` stands for.
+///
+/// Whether the program has any.
+fn parallel_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let has = |w: &str| tokens.iter().any(|(t, _)| is_word(t, w));
+    let omp = has("__sf_omp");
+    let rayon = has("par_iter") || has("into_par_iter") || has("par_iter_mut");
+    let pools = has("ThreadPoolExecutor") || has("ProcessPoolExecutor") || tokens.windows(3).any(|w| is_word(&w[0].0, "multiprocessing") && w[1].0 == Token::Dot && is_word(&w[2].0, "Pool"));
+    let from_pool = tokens.windows(4).any(|w| is_word(&w[0].0, "from") && is_word(&w[1].0, "multiprocessing") && is_word(&w[2].0, "import") && is_word(&w[3].0, "Pool"));
+    let algorithms = tokens.windows(3).any(|w| is_word(&w[0].0, "std") && w[1].0 == Token::ColonColon && matches!(&w[2].0, Token::Identifier(n) if matches!(n.as_str(), "for_each" | "transform" | "reduce" | "transform_reduce" | "execution")));
+    // (a C++ lambda's `int& x`: `[...](int& x)`)
+    let references = tokens.windows(4).any(|w| w[0].0 == Token::RBracket && w[1].0 == Token::LParen) && tokens.windows(3).any(|w| matches!(w[0].0, Token::Identifier(_)) && w[1].0 == Token::Ampersand && matches!(w[2].0, Token::Identifier(_)));
+    if references {
+        reference_params(tokens);
+    }
+    if !omp && !rayon && !pools && !from_pool && !algorithms {
+        return false;
+    }
+    let mut used = true;
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut made = 0;
+    // what goes after a loop's or statement's last token (an OpenMP loop's ending, ...), the
+    // innermost's first
+    let mut inserts: HashMap<usize, Vec<Tok>> = HashMap::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some(ending) = inserts.remove(&i) {
+            out.extend(ending);
+        }
+        let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
+        let is = |k: usize, t: Token| tokens.get(i + k).is_some_and(|(found, _)| *found == t);
+        let span = tokens[i].1;
+        let after_dot = matches!(out.last(), Some((Token::Dot | Token::Arrow | Token::ColonColon, _)));
+        let text = |from: usize, to: usize| -> String { tokens[from..to].iter().map(|(t, _)| token_text(t)).collect::<Vec<_>>().join(" ") };
+        // OpenMP's pragmas
+        if at(0, "__sf_omp") && is(1, Token::LParen) {
+            let close = closing(tokens, i + 1);
+            let clauses = &tokens[i + 2..close.min(tokens.len())];
+            let clause = |w: &str| clauses.iter().any(|(t, _)| is_word(t, w));
+            let next = close + 1;
+            if clause("for") && tokens.get(next).is_some_and(|(t, _)| is_word(t, "for")) && let Some((head, body, end, ending)) = omp_for(tokens, next, clauses, made, span) {
+                made += 1;
+                out.extend(head);
+                inserts.entry(end).or_default().splice(0..0, ending);
+                i = body;
+                continue;
+            }
+            if (clause("critical") || clause("atomic")) && next < tokens.len() {
+                let end = statement_end(tokens, next);
+                out.extend(words("__sf_omp_lock();", span));
+                if tokens[next].0 == Token::LBrace {
+                    out.extend(words("if (1)", span));
+                }
+                inserts.entry(end).or_default().splice(0..0, words("__sf_omp_unlock();", span));
+                i = next;
+                continue;
+            }
+            i = close + 1;
+            continue;
+        }
+        if omp && !after_dot && is(1, Token::LParen) {
+            let made_call = match tokens[i].0 {
+                Token::Identifier(ref w) if w == "omp_get_max_threads" || w == "omp_get_num_procs" => Some("__sf_cores"),
+                _ => None,
+            };
+            if let Some(name) = made_call {
+                out.push((Token::Identifier(name.to_string()), span));
+                i += 1;
+                continue;
+            }
+        }
+        if rayon {
+            // `(a..b).into_par_iter()`, `(a..=b).par_iter()`: `par_range(a, b)`
+            if is(0, Token::LParen) {
+                let close = closing(tokens, i);
+                let dots = (i + 1..close.min(tokens.len())).find(|&k| matches!(tokens[k].0, Token::DotDot | Token::DotDotEq));
+                let then = |k: usize, w: &str| tokens.get(close + k).is_some_and(|(t, _)| is_word(t, w));
+                let parallel = tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::Dot) && (then(2, "into_par_iter") || then(2, "par_iter"));
+                if let Some(dots) = dots.filter(|_| parallel) {
+                    let inclusive = tokens[dots].0 == Token::DotDotEq;
+                    out.extend(words("par_range(", span));
+                    out.extend(tokens[i + 1..dots].iter().cloned());
+                    out.push((Token::Comma, span));
+                    out.push((Token::LParen, span));
+                    out.extend(tokens[dots + 1..close].iter().cloned());
+                    out.push((Token::RParen, span));
+                    if inclusive {
+                        out.extend(words("+ 1", span));
+                    }
+                    out.push((Token::RParen, span));
+                    // (past `.into_par_iter()`)
+                    i = close + 5;
+                    continue;
+                }
+            }
+            // a closure's `|&x|`: `|x|`
+            if is(0, Token::Ampersand) && matches!(out.last(), Some((Token::Pipe, _))) && matches!(tokens.get(i + 1), Some((Token::Identifier(_), _))) && is(2, Token::Pipe) {
+                i += 1;
+                continue;
+            }
+            // `.sum::<i64>()`: `.sum()`; `.copied()`, `.cloned()`: nothing
+            if is(0, Token::ColonColon) && is(1, Token::Less) && matches!(out.last(), Some((Token::Identifier(w), _)) if matches!(w.as_str(), "sum" | "product" | "collect" | "min" | "max" | "count")) {
+                let mut depth = 0;
+                let mut k = i + 1;
+                while k < tokens.len() {
+                    match tokens[k].0 {
+                        Token::Less => depth += 1,
+                        Token::Greater => depth -= 1,
+                        Token::Shr => depth -= 2,
+                        _ => {}
+                    }
+                    k += 1;
+                    if depth <= 0 {
+                        break;
+                    }
+                }
+                i = k;
+                continue;
+            }
+            if is(0, Token::Dot) && (at(1, "copied") || at(1, "cloned")) && is(2, Token::LParen) && is(3, Token::RParen) {
+                i += 4;
+                continue;
+            }
+        }
+        if pools || from_pool {
+            // `ThreadPoolExecutor(...)` (after `concurrent.futures.` or not), `multiprocessing.Pool(...)`
+            let skip = if at(0, "concurrent") && is(1, Token::Dot) && at(2, "futures") && is(3, Token::Dot) && (at(4, "ThreadPoolExecutor") || at(4, "ProcessPoolExecutor")) {
+                Some(4)
+            } else if (at(0, "ThreadPoolExecutor") || at(0, "ProcessPoolExecutor")) && !after_dot {
+                Some(0)
+            } else if at(0, "multiprocessing") && is(1, Token::Dot) && at(2, "Pool") {
+                Some(2)
+            } else if from_pool && at(0, "Pool") && !after_dot {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(skip) = skip.filter(|s| is(s + 1, Token::LParen)) {
+                let close = closing(tokens, i + skip + 1);
+                out.extend(words("pool_new(0)", span));
+                i = close + 1;
+                continue;
+            }
+            // `list(ex.map(f, xs))`: `ex.map(f, xs)`, a list already
+            if at(0, "list") && is(1, Token::LParen) && matches!(tokens.get(i + 2), Some((Token::Identifier(_), _))) && is(3, Token::Dot) && (at(4, "map") || at(4, "imap")) && !after_dot {
+                let close = closing(tokens, i + 1);
+                out.extend(tokens[i + 2..close].iter().cloned());
+                i = close + 1;
+                continue;
+            }
+            // `ex.submit(f, x)`: `thread_spawn(|| f(x))`, whose `result()` waits for it
+            if matches!(tokens.get(i), Some((Token::Identifier(_), _))) && is(1, Token::Dot) && at(2, "submit") && is(3, Token::LParen) && !after_dot {
+                let (parts, close) = arguments(tokens, i + 3);
+                if let Some(&(f_from, f_to)) = parts.first() {
+                    out.extend(words("thread_spawn(||", span));
+                    out.extend(tokens[f_from..f_to].iter().cloned());
+                    out.push((Token::LParen, span));
+                    for (n, &(a, b)) in parts.iter().skip(1).enumerate() {
+                        if n > 0 {
+                            out.push((Token::Comma, span));
+                        }
+                        out.extend(tokens[a..b].iter().cloned());
+                    }
+                    out.extend(words("))", span));
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        if algorithms && at(0, "std") && is(1, Token::ColonColon) && is(3, Token::LParen) {
+            let name = match &tokens[i + 2].0 {
+                Token::Identifier(n) if matches!(n.as_str(), "for_each" | "transform" | "reduce" | "transform_reduce") => n.clone(),
+                _ => String::new(),
+            };
+            if !name.is_empty() {
+                let (mut parts, close) = arguments(tokens, i + 3);
+                // (the execution policy goes: every one is parallel here)
+                if parts.first().is_some_and(|&(a, b)| text(a, b).replace(' ', "").contains("execution::")) {
+                    parts.remove(0);
+                }
+                // `v.begin()`, `v.end()`: `v`
+                let list_of = |(a, b): (usize, usize)| -> Option<String> {
+                    let written = text(a, b).replace(' ', "");
+                    written.strip_suffix(".begin()").map(str::to_string)
+                };
+                let whole = |(a, b): (usize, usize)| text(a, b);
+                let made_text = match (name.as_str(), parts.len()) {
+                    ("for_each", 3) => list_of(parts[0]).map(|v| format!("par_mut_for_each(list_par_iter_mut({v}), {})", whole(parts[2]))),
+                    ("transform", 4) => list_of(parts[0]).zip(list_of(parts[2])).map(|(a, b)| format!("par_transform({a}, {b}, {})", whole(parts[3]))),
+                    ("reduce", 2..=4) => list_of(parts[0]).map(|v| {
+                        let init = parts.get(2).map_or("0".to_string(), |&p| whole(p));
+                        format!("({init} + par_sum(list_par_iter({v})))")
+                    }),
+                    ("transform_reduce", 5) => list_of(parts[0]).map(|v| format!("({} + par_sum(par_map(list_par_iter({v}), {})))", whole(parts[2]), whole(parts[4]))),
+                    _ => None,
+                };
+                if let Some(made_text) = made_text {
+                    // (what's inside keeps where it's written: made again from the program's tokens)
+                    out.extend(words(&made_text, span));
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    if let Some(ending) = inserts.remove(&tokens.len()) {
+        out.extend(ending);
+    }
+    used |= made > 0;
+    *tokens = out;
+    used
+}
+
+/// OpenMP's `#pragma omp parallel for` (its `clauses`) before the `for` loop at `tokens[at]`, as
+/// Surf: the rounds in pieces on several threads (see `__sf_parallel`), each of its reductions'
+/// variables a piece's own (starting from nothing: 0, or 1 for `*`) and the pieces' values
+/// combined in order after. `None` for a loop that doesn't count up by one, which stays as it is.
+/// What goes before the loop's body (numbered `n`, for its hidden names), where the body starts
+/// and ends, and what goes after it.
+fn omp_for(tokens: &[Tok], at: usize, clauses: &[Tok], n: usize, span: Span) -> Option<(Vec<Tok>, usize, usize, Vec<Tok>)> {
+    let text = |from: usize, to: usize| -> String { tokens[from..to].iter().map(|(t, _)| token_text(t)).collect::<Vec<_>>().join(" ") };
+    let open = at + 1;
+    if tokens.get(open).is_none_or(|(t, _)| *t != Token::LParen) {
+        return None;
+    }
+    let close = closing(tokens, open);
+    // `for (int i = a; i < b; i++)`: the type (if written), the variable, where it starts and stops
+    let semis: Vec<usize> = (open + 1..close).filter(|&k| tokens[k].0 == Token::SemiColon).collect();
+    let [first, second] = semis[..] else { return None };
+    let assign = (open + 1..first).find(|&k| tokens[k].0 == Token::Assign)?;
+    let Some((Token::Identifier(var), _)) = tokens.get(assign - 1) else { return None };
+    let var = var.clone();
+    let ty = if assign - 1 > open + 1 { text(open + 1, assign - 1) } else { "int".to_string() };
+    let start = text(assign + 1, first);
+    let cond = &tokens[first + 1..second];
+    let (stop, inclusive) = match cond {
+        [(Token::Identifier(v), _), (Token::Less, _), rest @ ..] if *v == var => (rest.iter().map(|(t, _)| token_text(t)).collect::<Vec<_>>().join(" "), false),
+        [(Token::Identifier(v), _), (Token::LessEqual, _), rest @ ..] if *v == var => (rest.iter().map(|(t, _)| token_text(t)).collect::<Vec<_>>().join(" "), true),
+        _ => return None,
+    };
+    let step = text(second + 1, close).replace(' ', "");
+    if ![format!("{var}++"), format!("++{var}"), format!("{var}+=1")].contains(&step) {
+        return None;
+    }
+    let body_end = statement_end(tokens, close + 1);
+    // `reduction(op: a, b)`
+    let mut reductions: Vec<(String, String)> = Vec::new();
+    let mut k = 0;
+    while k < clauses.len() {
+        if is_word(&clauses[k].0, "reduction") && clauses.get(k + 1).is_some_and(|(t, _)| *t == Token::LParen) {
+            let end = closing(clauses, k + 1);
+            let colon = (k + 2..end).find(|&m| clauses[m].0 == Token::Colon);
+            if let Some(colon) = colon {
+                let op: String = clauses[k + 2..colon].iter().map(|(t, _)| token_text(t)).collect();
+                for (t, _) in &clauses[colon + 1..end] {
+                    if let Token::Identifier(name) = t {
+                        reductions.push((op.clone(), name.clone()));
+                    }
+                }
+            }
+            k = end;
+        }
+        k += 1;
+    }
+    let h = |what: &str| format!("__omp{n}_{what}");
+    let mut s = String::new();
+    s += &format!("let {} = {start}; ", h("from"));
+    for (_, v) in &reductions {
+        s += &format!("let {} = [{v}; 64]; ", h(v));
+    }
+    let rounds = if inclusive { format!("({stop}) + 1 - {}", h("from")) } else { format!("({stop}) - {}", h("from")) };
+    s += &format!("let {} = __sf_parallel({rounds}, |{}, {}, {}| {{ ", h("pieces"), h("p"), h("lo"), h("hi"));
+    for (op, v) in &reductions {
+        let identity = match op.as_str() {
+            "*" | "&&" => "1",
+            "&" => "-1",
+            "max" | "min" => "",
+            _ => "0",
+        };
+        if identity.is_empty() {
+            s += &format!("let {v} = {v}; ");
+        } else {
+            s += &format!("let {v} = __sf_like({v}, {identity}); ");
+        }
+    }
+    let mut out = words(&s, span);
+    out.extend(words(&format!("for ({ty} {var} = {from} + {lo}; {var} < {from} + {hi}; {var}++)", from = h("from"), lo = h("lo"), hi = h("hi")), span));
+    let mut after = String::new();
+    for (_, v) in &reductions {
+        after += &format!("{}[{}] = {v}; ", h(v), h("p"));
+    }
+    after += "}); ";
+    for (op, v) in &reductions {
+        let part = format!("{}[{}]", h(v), h("q"));
+        let combined = match op.as_str() {
+            "max" => format!("{part} > {v} ? {part} : {v}"),
+            "min" => format!("{part} < {v} ? {part} : {v}"),
+            "-" => format!("{v} + {part}"),
+            op => format!("{v} {op} {part}"),
+        };
+        after += &format!("for (int {q} = 0; {q} < {pieces}; {q}++) {v} = {combined}; ", q = h("q"), pieces = h("pieces"));
+    }
+    Some((out, close + 1, body_end, words(&after, span)))
+}
+
+/// A token as it's written.
+fn token_text(t: &Token) -> String {
+    match t {
+        Token::Identifier(w) | Token::NumberLiteral(w) => w.clone(),
+        Token::StringLiteral(s) => format!("{s:?}"),
+        Token::CharLiteral(c) => format!("{c:?}"),
+        other => other.symbol().to_string(),
+    }
 }
 
 /// `tokens` with Python's ways of making a complex number made `complex::new(real, imag)`:
@@ -936,7 +1374,8 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     // a program that starts threads (or uses channels) gets the file they're started and waited for in
     let channels = channel_spellings(&mut p.out);
-    if thread_spellings(&mut p.out) || channels {
+    let parallel = parallel_spellings(&mut p.out);
+    if thread_spellings(&mut p.out) || channels || parallel {
         p.file("threads.sf", THREADS, &dir, None);
     }
     if complex_spellings(&mut p.out) {
@@ -1375,6 +1814,14 @@ impl Pre {
                 {
                     self.once.insert(p.to_path_buf());
                 }
+                // OpenMP's `#pragma omp parallel for ...`: `__sf_omp(parallel for ...)`, for what
+                // follows it (see `parallel_spellings`)
+                if active && line.first().is_some_and(|(t, _)| is_word(t, "omp")) {
+                    self.out.push((Token::Identifier("__sf_omp".to_string()), span));
+                    self.out.push((Token::LParen, span));
+                    self.out.extend(line[1..].iter().cloned());
+                    self.out.push((Token::RParen, whole));
+                }
             }
             "error" => {
                 let message = match line {
@@ -1577,8 +2024,8 @@ impl Pre {
                 }
                 let names: Vec<String> = names.into_iter().skip_while(|n| matches!(n.as_str(), "crate" | "self" | "super")).collect();
                 let span = Span::new(at.start, tokens[end.min(tokens.len() - 1)].1.end);
-                // Rust's own library: nothing to read
-                if names.first().is_some_and(|n| matches!(n.as_str(), "std" | "core" | "alloc")) || names.is_empty() {
+                // Rust's own library: nothing to read (nor rayon's, Surf's own: see `threads.sf`)
+                if names.first().is_some_and(|n| matches!(n.as_str(), "std" | "core" | "alloc" | "rayon")) || names.is_empty() {
                     return end + 1;
                 }
                 let found = (1..=names.len()).rev().find(|&n| {
@@ -1619,7 +2066,7 @@ impl Pre {
                     }
                     let span = Span::new(start, tokens[k - 1].1.end);
                     // (Python's `threading`: Surf's own, see `threads.sf`)
-                    let built_in = names.len() == 1 && BUILT_IN_MODULES.contains(&names[0].as_str());
+                    let built_in = BUILT_IN_MODULES.contains(&names.join(".").as_str());
                     if !built_in {
                         self.modules.extend(names.iter().cloned());
                     }
@@ -1661,7 +2108,7 @@ impl Pre {
                     }
                 }
                 let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
-                if names.len() == 1 && BUILT_IN_MODULES.contains(&names[0].as_str()) {
+                if BUILT_IN_MODULES.contains(&names.join(".").as_str()) {
                     return end;
                 }
                 self.modules.extend(names.iter().cloned());

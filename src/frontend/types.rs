@@ -828,8 +828,12 @@ impl Types {
     /// list of its values' type, as in Python and JavaScript (see `lists.sf`). The name of the
     /// list's struct (`List<int>`), which the program may not have a copy of yet.
     pub fn grows(&self, receiver: &Ty, method: &str, args: &[Expr]) -> Option<String> {
-        const GROWING: [&str; 12] = ["push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort"];
+        // (and what goes through one in parallel, rayon's: a `vec![...]` is a list there)
+        const GROWING: [&str; 15] = ["push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort", "par_iter", "par_iter_mut", "into_par_iter"];
         let Ty::Array(element, n) = receiver else { return None };
+        // (a list's function standing for the method: `v.list_par_iter<int>()`)
+        let method = method.split('<').next().unwrap_or(method);
+        let method = method.strip_prefix("list_").unwrap_or(method);
         if !GROWING.contains(&method) {
             return None;
         }
@@ -852,7 +856,19 @@ impl Types {
         }
     }
 
-    /// The type of the values channel type `ty` carries (see `threads.sf`), if it's one (or a
+    /// What the functions of `threads.sf` that stand for the methods of a value of type `ty` start
+/// with (`it.map(f)` is `par_map(it, f)` for a parallel iterator), if it's one of those.
+pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
+    match ty {
+        Ty::Struct(name) if name.starts_with("ParIter<") => Some("par_"),
+        Ty::Struct(name) if name.starts_with("ParIterMut<") => Some("par_mut_"),
+        Ty::Struct(name) if name == "ParRange" => Some("par_range_"),
+        Ty::Struct(name) if name == "Pool" => Some("pool_"),
+        _ => None,
+    }
+}
+
+/// The type of the values channel type `ty` carries (see `threads.sf`), if it's one (or a
     /// pointer to one).
     pub fn channel_element(&self, ty: &Ty) -> Option<Ty> {
         match ty {

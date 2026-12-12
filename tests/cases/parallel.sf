@@ -1,0 +1,89 @@
+// Parallel loops each language's way, their work split into pieces (at most 64, whatever the
+// machine) that threads take in turn: Rust's rayon (`par_iter().map(f).collect()`, `sum`,
+// `filter(...).count()`, `max()`, `reduce`, `par_iter_mut`, a range's `into_par_iter`),
+// OpenMP's `#pragma omp parallel for` (alone, with `reduction(+:...)` and `reduction(max:...)`,
+// and around a `#pragma omp critical`), C++17's `std::for_each`, `std::transform` and
+// `std::reduce` with `std::execution::par`, Python's `ThreadPoolExecutor` (`map`, `submit`) and
+// `multiprocessing.Pool`.
+use rayon::prelude::*;
+from concurrent.futures import ThreadPoolExecutor
+import multiprocessing
+#include <algorithm>
+#include <execution>
+#include <vector>
+
+fn collatz(n: int) -> int {
+    let steps = 0;
+    while n != 1 {
+        n = n % 2 == 0 ? n div 2 : 3 * n + 1;
+        steps += 1;
+    }
+    return steps;
+}
+
+void omp_part(void) {
+    int n = 2000;
+    int sum = 0;
+    int a[2000];
+    #pragma omp parallel for
+    for (int i = 0; i < n; i++) a[i] = (i * 37) % 1000;
+    #pragma omp parallel for reduction(+:sum)
+    for (int i = 0; i < n; i++) sum += a[i];
+    int best = -1;
+    #pragma omp parallel for reduction(max:best)
+    for (int i = 0; i < n; i++) if (a[i] % 7 == 3 && a[i] > best) best = a[i];
+    int count = 0;
+    #pragma omp parallel for
+    for (int i = 0; i < n; i++) {
+        if (a[i] % 3 == 0) {
+            #pragma omp critical
+            count++;
+        }
+    }
+    printf("%d %d %d\n", sum, best, count);
+}
+
+def cube(x):
+    return x * x * x
+
+def py_part():
+    let xs = [1, 2, 3, 4, 5, 6]
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        print(list(ex.map(cube, xs)))
+        let f = ex.submit(collatz, 97)
+        print(f.result())
+    with multiprocessing.Pool(2) as p:
+        print(p.map(cube, xs))
+
+fn main() {
+    // Rust's rayon
+    let v = vec![];
+    for i in 1..=3000 {
+        v.push(i);
+    }
+    let steps: Vec<int> = v.par_iter().map(|&x| collatz(x)).collect();
+    print(steps[26], " ", steps.len());
+    let total: int = v.par_iter().sum();
+    let longest = steps.par_iter().max().unwrap();
+    let evens = v.par_iter().filter(|&x| x % 2 == 0).count();
+    print(total, " ", longest, " ", evens);
+    let mut w = vec![1, 2, 3, 4];
+    w.par_iter_mut().for_each(|x| *x *= 10);
+    let squares: i64 = (0..1000).into_par_iter().map(|i| i * i).sum::<i64>();
+    let added = v.par_iter().reduce(|| 0, |a, b| a + b);
+    print(w, " ", squares, " ", added);
+
+    // OpenMP
+    omp_part();
+
+    // C++17
+    std::vector<int> c = {5, 3, 8, 1};
+    std::for_each(std::execution::par, c.begin(), c.end(), [](int& x) { x = x * x; });
+    std::vector<int> d = {0, 0, 0, 0};
+    std::transform(std::execution::par, c.begin(), c.end(), d.begin(), [](int x) { return x + 1; });
+    int sum = std::reduce(std::execution::par, d.begin(), d.end(), 100);
+    print(c, " ", d, " ", sum);
+
+    // Python
+    py_part();
+}

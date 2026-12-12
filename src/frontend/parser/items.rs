@@ -1803,8 +1803,10 @@ impl Parser {
                         otherwise: Box::new(otherwise),
                     }));
                 }
-                ("is_some" | "isPresent" | "has_value", 0) => return Ok(test(structs::SOME, base)),
-                ("is_none", 0) => return Ok(test(structs::NONE, base)),
+                // (and Rust's `Result`'s, for what's an optional here: `rx.recv().is_ok()`)
+                ("is_some" | "isPresent" | "has_value" | "is_ok", 0) => return Ok(test(structs::SOME, base)),
+                ("is_none" | "is_err", 0) => return Ok(test(structs::NONE, base)),
+                ("ok", 0) => return Ok(base),
                 _ => {}
             }
         }

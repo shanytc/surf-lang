@@ -502,7 +502,16 @@ impl Parser {
             let at = self.cur_span.start;
             // (a lambda that a value is piped into ends where the next `|>` starts)
             let value = if std::mem::take(&mut self.stage_lambda) { self.parse_shift()? } else { self.nested(Self::parse_logic)? };
-            vec![self.lambda_return(value, Span::new(at, self.prev_end))]
+            let assigns = matches!(
+                self.cur_token,
+                Token::Assign | Token::PlusAssign | Token::MinusAssign | Token::StarAssign | Token::SlashAssign | Token::PercentAssign | Token::AmpersandAssign | Token::PipeAssign | Token::CaretAssign | Token::ShlAssign | Token::ShrAssign
+            );
+            if assigns {
+                // Rust's `|x| *x *= 10`, `|x| total += x`: an assignment, and the lambda gives nothing
+                vec![self.parse_simple_from(value, Span::new(at, self.prev_end))?]
+            } else {
+                vec![self.lambda_return(value, Span::new(at, self.prev_end))]
+            }
         };
         let return_type = self.return_type.clone();
         Ok(IRNode::Function { name: name.to_string(), params: all, return_type, body })

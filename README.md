@@ -2561,6 +2561,61 @@ full at 2
 done true
 ```
 
+### Parallel loops
+A loop whose rounds don't depend on each other can run on all of the machine's cores at once:
+
+| Style | A parallel loop |
+|---|---|
+| Rust (rayon) | `xs.par_iter().map(f).collect()`, `.sum()`, `.filter(f).count()`, `.max()`, `.reduce(\|\| 0, f)`, `xs.par_iter_mut().for_each(\|x\| *x *= 2)`, `(0..n).into_par_iter().for_each(f)` |
+| C, C++ (OpenMP) | `#pragma omp parallel for` before a `for` loop, with `reduction(+:sum)` (and `*`, `max`, `min`, `&`, `\|`, `^`, `&&`, `\|\|`); `#pragma omp critical` |
+| C++17 | `std::for_each(std::execution::par, v.begin(), v.end(), f)`, `std::transform(...)`, `std::reduce(...)`, `std::transform_reduce(...)` |
+| Python | `with ThreadPoolExecutor() as ex:` and `ex.map(f, xs)`, `ex.submit(f, x).result()`; `multiprocessing.Pool().map(f, xs)` |
+
+- The rounds are split into pieces, at most 64 whatever the machine, which threads take in
+  turn, as many threads as the machine has cores: more cores only make it faster.
+- A sum (OpenMP's reduction, rayon's `sum`) adds each piece up, then the pieces in order, so it
+  comes out the same on every machine, floats too; a float sum may differ in its last digits
+  from the same sum done one by one.
+- What comes out keeps its order: `map` gives each value's result where the value was.
+- Each round has to stand on its own: two rounds changing the same variable (other than a
+  reduction's) is a race, as it is in those languages.
+```c
+fn steps(n: int) -> int {                   // Collatz: how many steps down to 1
+    let count = 0;
+    while n != 1 {
+        n = n % 2 == 0 ? n div 2 : 3 * n + 1;
+        count += 1;
+    }
+    return count;
+}
+
+int main() {
+    let numbers = vec![];
+    for i in 1..=100000 {
+        numbers.push(i);
+    }
+    // Rust's rayon: each number's steps, worked out on all the cores, in order
+    let all: Vec<int> = numbers.par_iter().map(|&n| steps(n)).collect();
+    print(all[26], " ", all.par_iter().max().unwrap());
+
+    long total = 0;                         // OpenMP: a sum, each thread's pieces added up
+    #pragma omp parallel for reduction(+:total)
+    for (int i = 0; i < 100000; i++) total += all[i];
+    print(total);
+
+    std::vector<int> v = {1, 2, 3, 4};      // C++17
+    std::for_each(std::execution::par, v.begin(), v.end(), [](int& x) { x *= x; });
+    print(v);
+    return 0;
+}
+```
+
+```bash
+111 350
+10753840
+[1, 4, 9, 16]
+```
+
 ## Classes
 ### Classes in every style
 A class is a struct with its methods inside, written the way C++, Java, TypeScript or Python writes
