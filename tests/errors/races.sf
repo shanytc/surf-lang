@@ -1,0 +1,56 @@
+// data races: a variable a thread changes while something else uses it (a parallel loop's body,
+// threads started in a loop, a thread whose starter uses the variable after); and what's left
+// alone: a lock taken, an atomic, an array's values, a reduction, a value only given before
+use rayon::prelude::*;
+use std::thread;
+#include <stdio.h>
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let total = 0;
+    v.par_iter().for_each(|x| {
+        total += x;
+    });
+
+    let hits = 0;
+    for k in 0..4 {
+        thread::spawn(|| {
+            hits += 1;
+        });
+    }
+
+    let result = 0;
+    var wg sync.WaitGroup;
+    wg.Add(1);
+    go func() {
+        defer wg.Done();
+        result = 42;
+    }();
+    wg.Wait();
+    print(result);
+
+    // fine: under a lock, an atomic, an array's values, a reduction, set before it starts
+    var mu sync.Mutex;
+    let guarded = 0;
+    for k in 0..4 {
+        go func() {
+            mu.Lock();
+            guarded += 1;
+            mu.Unlock();
+        }();
+    }
+    std::atomic<int> count{0};
+    let found = [0; 4];
+    for k in 0..4 {
+        go func() {
+            count++;
+            found[k] = k * k;
+        }();
+    }
+    long sum = 0;
+    #pragma omp parallel for reduction(+:sum)
+    for (int i = 0; i < 100; i++) sum += i;
+    let given = 5;
+    let t = thread::spawn(|| given * 2);
+    print(t.join(), " ", sum, " ", count, " ", found, " ", guarded);
+}

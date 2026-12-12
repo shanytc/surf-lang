@@ -2616,6 +2616,40 @@ int main() {
 [1, 4, 9, 16]
 ```
 
+### Data races
+A variable that a thread changes while something else uses it gives different results from run
+to run. Surf finds what's surely one as it compiles: a lambda run on another thread (by any of
+the ways above, or as a parallel loop's body) that gives a variable of the function around it a
+new value, when the lambda runs on several threads at once (a parallel loop, threads started in
+a loop) or the function uses the variable after starting it. What's left alone: globals, an
+array's values and a struct's fields (threads may change different ones), a lambda that takes a
+lock, atomics, OpenMP's reductions.
+```rust
+fn main() {
+    let v = vec![1, 2, 3];
+    let total = 0;
+    v.par_iter().for_each(|x| {
+        total += x;
+    });
+    print(total);
+}
+```
+
+```text
+error: `total` is changed by a parallel loop's pieces at the same time
+ --> prog.sf:5:9
+  |
+3 |     let total = 0;
+  |         ----- `total` is declared here
+...
+5 |         total += x;
+  |         ^^^^^ changed here, on another thread
+  |
+  = help: for a sum, make it a reduction (OpenMP's `reduction(+:total)`, rayon's `.sum()`); else make it an atomic, or keep it behind a lock
+
+error: could not compile `prog.sf` due to 1 previous error
+```
+
 ## Classes
 ### Classes in every style
 A class is a struct with its methods inside, written the way C++, Java, TypeScript or Python writes

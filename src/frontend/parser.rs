@@ -29,6 +29,7 @@ use super::{
 
 mod channels;
 pub use channels::GO_RANGE;
+mod races;
 mod enums;
 mod items;
 mod lambdas;
@@ -517,6 +518,9 @@ pub struct Parser {
     after_as: bool,
     /// set while Go's `for v := range x` is read: `v` is what `channels::GO_RANGE` gives
     go_range_each: bool,
+    /// each variable of a function around a lambda that the lambda gives a value (the lambda,
+    /// the variable, where): checked for threads changing what others use (see `races`)
+    lambda_writes: Vec<(String, String, Span)>,
 }
 
 /// A value being piped (`value |> ...`): what `_` is replaced by (the value itself, or the hidden
@@ -654,6 +658,7 @@ impl Parser {
             deref_operand: None,
             after_as: false,
             go_range_each: false,
+            lambda_writes: Vec::new(),
         }
     }
 
@@ -758,6 +763,8 @@ impl Parser {
         let type_errors =
             typecheck::check(&nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input);
         self.errors.extend(type_errors);
+        let races = self.races(&nodes);
+        self.errors.extend(races);
 
         let mut errors = std::mem::take(&mut self.lexer.errors);
         errors.append(&mut self.errors);
@@ -3338,6 +3345,13 @@ impl Parser {
                 self.flows.push(Flow::Use { var: name.clone(), span: target_span });
             }
             self.flows.push(Flow::Assign(name.clone()));
+            // (a lambda changing a variable of the function around it: see `races`)
+            if let Some(func) = self.current_func.clone().filter(|f| f.starts_with("__sf_lambda"))
+                && !name.starts_with(&format!("{func}_"))
+                && !name.starts_with(GLOBAL_PREFIX)
+            {
+                self.lambda_writes.push((func, name.clone(), target_span));
+            }
         }
         // `self.x = ...` in a constructor makes field `x` if the struct doesn't declare it (Python)
         if let (Some(m), Some(me), Expr::Field { base, field }) = (&self.method, &self.self_var, &target)

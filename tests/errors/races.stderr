@@ -1,0 +1,34 @@
+error: `total` is changed by a parallel loop's pieces at the same time
+  --> races.sf:12:9
+   |
+10 |     let total = 0;
+   |         ----- `total` is declared here
+...
+12 |         total += x;
+   |         ^^^^^ changed here, on another thread
+   |
+   = help: for a sum, make it a reduction (OpenMP's `reduction(+:total)`, rayon's `.sum()`); else make it an atomic, or keep it behind a lock
+
+error: `hits` is changed by threads started in a loop, at the same time
+  --> races.sf:18:13
+   |
+15 |     let hits = 0;
+   |         ---- `hits` is declared here
+...
+18 |             hits += 1;
+   |             ^^^^ changed here, on another thread
+   |
+   = help: make `hits` an atomic (`AtomicI64::new(0)`, `std::atomic<int>`), keep it behind a lock (`Mutex::new(...)`, `std::mutex`), or send what each thread finds on a channel
+
+error: `result` is changed by a thread while `main` uses it too
+  --> races.sf:27:9
+   |
+22 |     let result = 0;
+   |         ------ `result` is declared here
+...
+27 |         result = 42;
+   |         ^^^^^^ changed here, on another thread
+   |
+   = help: make `result` an atomic (`AtomicI64::new(0)`, `std::atomic<int>`), keep it behind a lock (`Mutex::new(...)`, `std::mutex`), or have the thread give it back (`t.join()`, a channel)
+
+error: could not compile `races.sf` due to 3 previous errors
