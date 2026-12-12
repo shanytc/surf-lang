@@ -19,6 +19,74 @@ impl BigInt {
         return big_from_i64(x);
     }
 
+    // (an int: with no 64-bit arithmetic)
+    fn __coerce_int__(x: int) -> BigInt {
+        return big_of_int(x);
+    }
+
+    // ---- with an int on the other side (`n * 2`, `n / 10`, `n == 0`): the number used as it
+    // is, with no big integer made of it (see `operators::int_method`)
+
+    fn __add_int__(self, n: int) -> BigInt {
+        return self.__add__(big_of_int(n));
+    }
+
+    fn __sub_int__(self, n: int) -> BigInt {
+        return self.__add__(big_of_int(0 - n));
+    }
+
+    fn __mul_int__(self, n: int) -> BigInt {
+        let m = n as u32;
+        if n < 0 {
+            m = 0 - m;
+        }
+        return bigint_make(self.negative != (n < 0), bigint_mag_mul_small(self.digits, m, 0));
+    }
+
+    // (toward zero)
+    fn __truediv_int__(self, n: int) -> BigInt {
+        if n == 0 {
+            __sf_fail("division by zero");
+        }
+        let m = n as u32;
+        if n < 0 {
+            m = 0 - m;
+        }
+        let r: u32 = 0;
+        return bigint_make(self.negative != (n < 0), bigint_mag_div_small(self.digits, m, &r));
+    }
+
+    fn __floordiv_int__(self, n: int) -> BigInt {
+        return self.__truediv_int__(n);
+    }
+
+    // (with the sign of the number divided)
+    fn __mod_int__(self, n: int) -> BigInt {
+        if n == 0 {
+            __sf_fail("division by zero");
+        }
+        let m = n as u32;
+        if n < 0 {
+            m = 0 - m;
+        }
+        let r: u32 = 0;
+        bigint_mag_div_small(self.digits, m, &r);
+        let d = bigint_room(1);
+        d.items[0] = r;
+        return bigint_make(self.negative, d);
+    }
+
+    fn __eq_int__(self, n: int) -> bool {
+        if n == 0 {
+            return self.digits.count == 0;
+        }
+        let m = n as u32;
+        if n < 0 {
+            m = 0 - m;
+        }
+        return self.digits.count == 1 && self.digits.items[0] == m && self.negative == (n < 0);
+    }
+
     fn __add__(self, o: BigInt) -> BigInt {
         if self.negative == o.negative {
             return bigint_make(self.negative, bigint_mag_add(self.digits, o.digits));
@@ -546,6 +614,17 @@ fn big_Multiply(a: BigInt, b: BigInt) -> BigInt { return a.__mul__(b); }
 // `BigInt(x)`, `bigint(x)` (JavaScript's `BigInt(5)`): a whole number as a big one.
 fn big_of(x: i64) -> BigInt {
     return big_from_i64(x);
+}
+
+// A whole number of 32 bits as a big one.
+fn big_of_int(v: int) -> BigInt {
+    let m = v as u32;
+    if v < 0 {
+        m = 0 - m;
+    }
+    let d = bigint_room(1);
+    d.items[0] = m;
+    return bigint_make(v < 0, d);
 }
 
 // A whole number as a big one.

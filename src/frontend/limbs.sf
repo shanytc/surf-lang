@@ -75,3 +75,50 @@ fn __sf_limb_div1(q: *u32, a: *u32, n: int, d: u32) -> u32 {
     }
     return rest as u32;
 }
+
+// `o = a * b`, the whole product (`a` of `sizes & 65535` digits and `b` of `sizes >> 16`, at least
+// one each; `o` of both together): row by row, as `mul1` and then `addmul1` for each of `b`'s
+// digits, in one call. Gives 0.
+fn __sf_limb_mul(o: *u32, a: *u32, b: *u32, sizes: int) -> u32 {
+    let na = sizes & 65535;
+    let nb = sizes >> 16;
+    for j in 0..nb {
+        let carry: u64 = 0;
+        for i in 0..na {
+            let below = j == 0 ? 0 : (o[i + j] as u64);
+            let t = (a[i] as u64) * (b[j] as u64) + below + carry;
+            o[i + j] = t as u32;
+            carry = t >> 32;
+        }
+        o[j + na] = carry as u32;
+    }
+    return 0;
+}
+
+// `w = w div 10^k` in place (`n` digits, `k` from 1 to 90), nine decimal digits at a time: gives
+// what the last division leaves (by 10^(k - 9 * ((k - 1) div 9))), with its top bit set if one
+// before it left anything.
+fn __sf_limb_divpow10(w: *u32, n: int, k: int) -> u32 {
+    let any: u32 = 0;
+    let rest: u64 = 0;
+    while k > 0 {
+        let step = k > 9 ? 9 : k;
+        let d: u64 = 1;
+        for s in 0..step {
+            d = d * 10;
+        }
+        if rest != 0 {
+            any = 1;
+        }
+        rest = 0;
+        let i = n - 1;
+        while i >= 0 {
+            let cur = (rest << 32) | (w[i] as u64);
+            w[i] = (cur div d) as u32;
+            rest = cur % d;
+            i -= 1;
+        }
+        k -= step;
+    }
+    return (rest as u32) | (any << 31);
+}

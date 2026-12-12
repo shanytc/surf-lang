@@ -240,6 +240,14 @@ pub fn coerce_from(defs: &Defs, strukt: &str, from: &Ty) -> Option<String> {
     coerce(defs, strukt)
 }
 
+/// Struct `strukt`'s method for operator method `method` with a whole number of 32 bits on the
+/// other side (`__mul__`: `__mul_int__(self, n: int)`), if it has one: used in its place, the
+/// number isn't made a struct first (`n * 2`, `n == 0`).
+pub fn int_method(defs: &Defs, strukt: &str, method: &str) -> Option<String> {
+    let name = format!("{}_int__", method.strip_suffix("__")?);
+    defs.methods.get(&(strukt.to_string(), name.clone())).filter(|m| m.receiver).map(|_| name)
+}
+
 /// The method that makes struct `strukt` a string, if it has one: Python's `__str__` (or
 /// `__repr__`), Java's and TypeScript's `toString`, Rust's `to_string`, C#'s `ToString`.
 /// `print`, `str(x)` and `f"{x}"` show the struct by it.
@@ -538,6 +546,26 @@ impl Expand<'_> {
                     // (`!=` with only `==`: its opposite)
                     let wanted_ne = *op == Token::BangEqual && !matches!(name.as_str(), "__ne__" | "ne");
                     let ne = |call: Expr| if wanted_ne { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+                    // a 32-bit whole number with a struct that has a method for it (`__mul_int__`):
+                    // that, with no struct made of the number (one on the left only where the
+                    // order can't matter: `+`, `*`, `==` and `!=` of a number that's a name or
+                    // written in the code)
+                    let int_like = |t: &Ty| matches!(t, Ty::Int | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16);
+                    if let Ty::Struct(s) = &lt
+                        && int_like(&rt)
+                        && let Some(m) = int_method(self.defs, s, &name)
+                    {
+                        return ne(method(l, m, vec![r]));
+                    }
+                    let plain = matches!(&**left, Expr::Literal(_) | Expr::Variable(_));
+                    if let Ty::Struct(s) = &rt
+                        && int_like(&lt)
+                        && plain
+                        && matches!(op, Token::Plus | Token::Star | Token::EqualEqual | Token::BangEqual)
+                        && let Some(m) = int_method(self.defs, s, &name)
+                    {
+                        return ne(method(r, m, vec![l]));
+                    }
                     // a narrower struct made the wider one first (`n + d`, a big integer and a decimal)
                     if let (Ty::Struct(a), Ty::Struct(b)) = (&lt, &rt) {
                         if let Some(make) = widen(self.defs, a, b) {

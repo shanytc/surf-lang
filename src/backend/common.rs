@@ -542,7 +542,7 @@ pub fn hand_code(name: &str, d: Dialect) -> Vec<String> {
 /// The runtime's functions that big integers spend their time in (see `runtime.sf`): runs of
 /// 32-bit digits added, subtracted, multiplied by a digit and divided by one.
 pub fn is_limb(name: &str) -> bool {
-    matches!(name, "__sf_limb_add" | "__sf_limb_sub" | "__sf_limb_mul1" | "__sf_limb_addmul1" | "__sf_limb_submul1" | "__sf_limb_div1")
+    matches!(name, "__sf_limb_add" | "__sf_limb_sub" | "__sf_limb_mul1" | "__sf_limb_addmul1" | "__sf_limb_submul1" | "__sf_limb_div1" | "__sf_limb_mul" | "__sf_limb_divpow10")
 }
 
 /// The instructions of digit-run function `name` (see `is_limb`), after its label: the four
@@ -557,6 +557,16 @@ fn limb_code(name: &str, d: Dialect) -> Vec<String> {
     let mut emit = |line: &str| c.push(line.to_string());
     let dw = |mem: &str| d.dword(mem);
     if d.target.arch == Arch::X64 {
+        // (the registers that must be given back, first: `mul`'s and `divpow10`'s, which need
+        // more than the rest)
+        let kept: &[&str] = match name {
+            "__sf_limb_mul" => &["rbx", "rsi", "rdi", "rbp"],
+            "__sf_limb_divpow10" => &["rbx"],
+            _ => &[],
+        };
+        for r in kept {
+            emit(&format!("push {r}"));
+        }
         // (r8, r9: the addresses; r10: the third address or the count; r11: the count or the digit)
         if d.target.os == Os::Windows {
             for line in ["mov r10, r8", "mov r11, r9", "mov r8, rcx", "mov r9, rdx"] {
@@ -584,6 +594,100 @@ fn limb_code(name: &str, d: Dialect) -> Vec<String> {
                 emit(&format!("{end}:"));
                 emit("setc al");
                 emit("movzx eax, al");
+            }
+            "__sf_limb_mul" => {
+                // (rsi: `a`'s digits, rdi: `b`'s, rbx: the row, rbp: where it goes, r11: its digit
+                // of `b`, rcx: the column, rdx: what's carried; no jump but at a loop's end, as the
+                // passes over the code expect of these)
+                let [rows, mul, add] = ["rows", "mul", "add"].map(|l| format!("{symbol}_{l}"));
+                for line in ["mov esi, r11d", "and esi, 65535", "mov edi, r11d", "shr edi, 16"] {
+                    emit(line);
+                }
+                // (the first row written, each other added to what's below it)
+                emit(&format!("mov r11d, {}", dw("[r10]")));
+                emit("xor ecx, ecx");
+                emit("xor edx, edx");
+                emit(&format!("{mul}:"));
+                emit(&format!("mov eax, {}", dw("[r9+rcx*4]")));
+                emit("imul rax, r11");
+                emit("add rax, rdx");
+                emit(&format!("mov {}, eax", dw("[r8+rcx*4]")));
+                emit("shr rax, 32");
+                emit("mov rdx, rax");
+                emit("inc rcx");
+                emit("cmp ecx, esi");
+                emit(&format!("jb {mul}"));
+                emit(&format!("mov {}, edx", dw("[r8+rsi*4]")));
+                emit("mov ebx, 1");
+                emit("cmp ebx, edi");
+                emit(&format!("jae {end}"));
+                emit(&format!("{rows}:"));
+                emit(&format!("mov r11d, {}", dw("[r10+rbx*4]")));
+                emit("lea rbp, [r8+rbx*4]");
+                emit("xor ecx, ecx");
+                emit("xor edx, edx");
+                emit(&format!("{add}:"));
+                emit(&format!("mov eax, {}", dw("[r9+rcx*4]")));
+                emit("imul rax, r11");
+                emit("add rax, rdx");
+                emit(&format!("mov edx, {}", dw("[rbp+rcx*4]")));
+                emit("add rax, rdx");
+                emit(&format!("mov {}, eax", dw("[rbp+rcx*4]")));
+                emit("shr rax, 32");
+                emit("mov rdx, rax");
+                emit("inc rcx");
+                emit("cmp ecx, esi");
+                emit(&format!("jb {add}"));
+                emit(&format!("mov {}, edx", dw("[rbp+rsi*4]")));
+                emit("inc ebx");
+                emit("cmp ebx, edi");
+                emit(&format!("jb {rows}"));
+                emit(&format!("{end}:"));
+                for line in ["xor eax, eax", "pop rbp", "pop rdi", "pop rsi", "pop rbx"] {
+                    emit(line);
+                }
+            }
+            "__sf_limb_divpow10" => {
+                // (rbx: the divisor, r11: whether a division before the last left anything)
+                let [outer, last, pow] = ["outer", "last", "pow"].map(|l| format!("{symbol}_{l}"));
+                emit("xor r11d, r11d");
+                let divide = |emit: &mut dyn FnMut(&str), k: usize| {
+                    let (top, skip) = (format!("{symbol}_div{k}"), format!("{symbol}_skip{k}"));
+                    emit("mov ecx, r9d");
+                    emit("xor edx, edx");
+                    emit("test ecx, ecx");
+                    emit(&format!("jz {skip}"));
+                    emit(&format!("{top}:"));
+                    emit(&format!("mov eax, {}", dw("[r8+rcx*4-4]")));
+                    emit("div ebx");
+                    emit(&format!("mov {}, eax", dw("[r8+rcx*4-4]")));
+                    emit("dec rcx");
+                    emit(&format!("jnz {top}"));
+                    emit(&format!("{skip}:"));
+                };
+                emit("cmp r10d, 9");
+                emit(&format!("jle {last}"));
+                emit("mov ebx, 1000000000");
+                emit(&format!("{outer}:"));
+                divide(&mut emit, 1);
+                emit("or r11d, edx");
+                emit("sub r10d, 9");
+                emit("cmp r10d, 9");
+                emit(&format!("jg {outer}"));
+                emit(&format!("{last}:"));
+                emit("mov ebx, 1");
+                emit("mov ecx, r10d");
+                emit(&format!("{pow}:"));
+                emit("imul ebx, ebx, 10");
+                emit("dec ecx");
+                emit(&format!("jnz {pow}"));
+                divide(&mut emit, 2);
+                emit("mov eax, edx");
+                emit("test r11d, r11d");
+                emit(&format!("jz {end}"));
+                emit("bts eax, 31");
+                emit(&format!("{end}:"));
+                emit("pop rbx");
             }
             "__sf_limb_div1" => {
                 emit("mov r11d, r11d");
@@ -666,6 +770,116 @@ fn limb_code(name: &str, d: Dialect) -> Vec<String> {
             emit(&format!("{end}:"));
             emit("setc al");
             emit("movzx eax, al");
+        }
+        "__sf_limb_mul" => {
+            // ([esp]: the row, [esp+4]: `a`'s digits; esi, edi: `a` and where the row goes, ebp:
+            // its digit of `b`, ecx: digits left, ebx: what's carried; no jump but at a loop's
+            // end, as the passes over the code expect of these)
+            let [rows, mul, add] = ["rows", "mul", "add"].map(|l| format!("{symbol}_{l}"));
+            let arg = |k: usize| dw(&format!("[esp+{}]", 28 + 4 * k));
+            emit("sub esp, 8");
+            emit(&format!("mov eax, {}", arg(3)));
+            emit("and eax, 65535");
+            emit(&format!("mov {}, eax", dw("[esp+4]")));
+            emit(&format!("mov edi, {}", arg(0)));
+            emit(&format!("mov esi, {}", arg(1)));
+            emit(&format!("mov ecx, {}", arg(2)));
+            emit(&format!("mov ebp, {}", dw("[ecx]")));
+            emit(&format!("mov ecx, {}", dw("[esp+4]")));
+            emit("xor ebx, ebx");
+            emit(&format!("{mul}:"));
+            emit(&format!("mov eax, {}", dw("[esi]")));
+            emit("mul ebp");
+            emit("add eax, ebx");
+            emit("adc edx, 0");
+            emit(&format!("mov {}, eax", dw("[edi]")));
+            emit("mov ebx, edx");
+            emit("add esi, 4");
+            emit("add edi, 4");
+            emit("dec ecx");
+            emit(&format!("jnz {mul}"));
+            emit(&format!("mov {}, ebx", dw("[edi]")));
+            emit(&format!("mov {}, 1", dw("[esp]")));
+            emit(&format!("mov eax, {}", arg(3)));
+            emit("shr eax, 16");
+            emit("cmp eax, 1");
+            emit(&format!("jbe {end}"));
+            emit(&format!("{rows}:"));
+            emit(&format!("mov eax, {}", dw("[esp]")));
+            emit(&format!("mov edi, {}", arg(0)));
+            emit("lea edi, [edi+eax*4]");
+            emit(&format!("mov ecx, {}", arg(2)));
+            emit(&format!("mov ebp, {}", dw("[ecx+eax*4]")));
+            emit(&format!("mov esi, {}", arg(1)));
+            emit(&format!("mov ecx, {}", dw("[esp+4]")));
+            emit("xor ebx, ebx");
+            emit(&format!("{add}:"));
+            emit(&format!("mov eax, {}", dw("[esi]")));
+            emit("mul ebp");
+            emit("add eax, ebx");
+            emit("adc edx, 0");
+            emit(&format!("add eax, {}", dw("[edi]")));
+            emit("adc edx, 0");
+            emit(&format!("mov {}, eax", dw("[edi]")));
+            emit("mov ebx, edx");
+            emit("add esi, 4");
+            emit("add edi, 4");
+            emit("dec ecx");
+            emit(&format!("jnz {add}"));
+            emit(&format!("mov {}, ebx", dw("[edi]")));
+            emit(&format!("inc {}", dw("[esp]")));
+            emit(&format!("mov eax, {}", dw("[esp]")));
+            emit(&format!("mov ecx, {}", arg(3)));
+            emit("shr ecx, 16");
+            emit("cmp eax, ecx");
+            emit(&format!("jb {rows}"));
+            emit(&format!("{end}:"));
+            emit("add esp, 8");
+            emit("xor eax, eax");
+        }
+        "__sf_limb_divpow10" => {
+            // (esi: the digits, ebp: the decimal digits left to drop, ebx: the divisor, edi:
+            // whether a division before the last left anything)
+            let [outer, last, pow] = ["outer", "last", "pow"].map(|l| format!("{symbol}_{l}"));
+            emit(&format!("mov esi, {}", arg(0)));
+            emit(&format!("mov ebp, {}", arg(2)));
+            emit("xor edi, edi");
+            let divide = |emit: &mut dyn FnMut(&str), k: usize| {
+                let (top, skip) = (format!("{symbol}_div{k}"), format!("{symbol}_skip{k}"));
+                emit(&format!("mov ecx, {}", arg(1)));
+                emit("xor edx, edx");
+                emit("test ecx, ecx");
+                emit(&format!("jz {skip}"));
+                emit(&format!("{top}:"));
+                emit(&format!("mov eax, {}", dw("[esi+ecx*4-4]")));
+                emit("div ebx");
+                emit(&format!("mov {}, eax", dw("[esi+ecx*4-4]")));
+                emit("dec ecx");
+                emit(&format!("jnz {top}"));
+                emit(&format!("{skip}:"));
+            };
+            emit("cmp ebp, 9");
+            emit(&format!("jle {last}"));
+            emit("mov ebx, 1000000000");
+            emit(&format!("{outer}:"));
+            divide(&mut emit, 1);
+            emit("or edi, edx");
+            emit("sub ebp, 9");
+            emit("cmp ebp, 9");
+            emit(&format!("jg {outer}"));
+            emit(&format!("{last}:"));
+            emit("mov ebx, 1");
+            emit("mov ecx, ebp");
+            emit(&format!("{pow}:"));
+            emit("imul ebx, ebx, 10");
+            emit("dec ecx");
+            emit(&format!("jnz {pow}"));
+            divide(&mut emit, 2);
+            emit("mov eax, edx");
+            emit("test edi, edi");
+            emit(&format!("jz {end}"));
+            emit("bts eax, 31");
+            emit(&format!("{end}:"));
         }
         "__sf_limb_div1" => {
             emit(&format!("mov edi, {}", arg(0)));

@@ -1648,8 +1648,8 @@ impl Check<'_, '_> {
     }
 
     fn call(&self, name: &str) -> bool {
-        // (a call through a function value, or a function's address: the other generator's)
-        if name == crate::frontend::lower::CALL || name == crate::frontend::lower::FN_ADDRESS {
+        // (a call through a function value: the other generator's)
+        if name == crate::frontend::lower::CALL {
             return false;
         }
         let _ = callee(self.cg, name);
@@ -1697,6 +1697,40 @@ impl Check<'_, '_> {
             Expr::Field { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Bounds { .. } | Expr::Bind { .. } | Expr::Variant { .. } => false,
         };
         fine && children(e).into_iter().all(|c| self.expr(c))
+    }
+}
+
+/// A comparison of `u32`s as `lower` writes it, each side with its top bit turned over
+/// (`(a ^ MIN) < (b ^ MIN)`, a signed comparison that orders them as unsigned numbers): the
+/// processor's unsigned comparison instead, of `a` and `b` themselves (a number on one side turned
+/// back over).
+fn unsigned_sides(op: &Token, left: &Expr, right: &Expr) -> Option<(Cc, Expr, Expr)> {
+    const MIN: i64 = i32::MIN as i64;
+    fn flipped(e: &Expr) -> Option<&Expr> {
+        match e {
+            Expr::Binary { left, op: Token::Caret, right } if matches!(**right, Expr::Literal(Literal::Int(MIN))) => Some(left),
+            Expr::Binary { left, op: Token::Caret, right } if matches!(**left, Expr::Literal(Literal::Int(MIN))) => Some(right),
+            _ => None,
+        }
+    }
+    let cc = match op {
+        Token::Less => Cc::B,
+        Token::LessEqual => Cc::Be,
+        Token::Greater => Cc::A,
+        Token::GreaterEqual => Cc::Ae,
+        _ => return None,
+    };
+    let back = |e: &Expr| -> Option<Expr> {
+        match e {
+            Expr::Literal(Literal::Int(k)) => Some(Expr::Literal(Literal::Int(i64::from((*k as i32) ^ i32::MIN)))),
+            _ => None,
+        }
+    };
+    match (flipped(left), flipped(right)) {
+        (Some(a), Some(b)) => Some((cc, a.clone(), b.clone())),
+        (Some(a), None) => Some((cc, a.clone(), back(right)?)),
+        (None, Some(b)) => Some((cc, back(left)?, b.clone())),
+        _ => None,
     }
 }
 
@@ -2566,6 +2600,13 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 return None;
             }
             let size = size(body, &unused);
+            // (a function of Surf's libraries called from the program's own code is called, as a
+            // C program calls its library's, unless it's no bigger than a call; their methods,
+            // the operators' wrappers, are put in place of their calls as any function is)
+            let program_calls = callers.iter().any(|c| !crate::frontend::preprocess::library_code(c));
+            if size > SMALL && program_calls && crate::frontend::preprocess::library_function(name) {
+                return None;
+            }
             // (at -O3, a big function called once stays a function: its caller's code would grow
             // past `BUDGET`, and what's in place of calls in it gets its own)
             // (at -Os, one bigger than `CodeGen::once_limit` stays a function too: in a function
@@ -5366,16 +5407,21 @@ impl<'c, 'a> Lower<'c, 'a> {
                     && matches!(&**cond, Expr::Binary { left, op, right } if is_comparison(op) && !self.is_float(left) && !self.is_float(right)) =>
             {
                 let Expr::Binary { left, op, right } = &**cond else { unreachable!() };
+                // (`u32`s: compared as unsigned numbers, see `unsigned_sides`)
+                let (cc, left, right) = match unsigned_sides(op, left, right) {
+                    Some(sides) => sides,
+                    None => (Cc::of(op), (**left).clone(), (**right).clone()),
+                };
                 let wide = self.is_ptr(e);
-                let compared_wide = self.is_ptr(left) || self.is_ptr(right);
-                let (l, r) = (self.expr(left), self.expr(right));
+                let compared_wide = self.is_ptr(&left) || self.is_ptr(&right);
+                let (l, r) = (self.expr(&left), self.expr(&right));
                 let (l, r) = if compared_wide { (self.wide(l), self.wide(r)) } else { (l, r) };
                 let a = self.reg(l, compared_wide);
                 let (yes, no) = (self.expr(then), self.expr(otherwise));
                 let (yes, no) = if wide { (self.wide(yes), self.wide(no)) } else { (yes, no) };
                 let (yes, no) = (self.reg(yes, wide), self.reg(no, wide));
                 let dst = self.v(wide);
-                self.emit(Ins::Cmov { cc: Cc::of(op), wide: compared_wide, cmp: Cmp::Regs(a, r), dst, yes, no, long: wide });
+                self.emit(Ins::Cmov { cc, wide: compared_wide, cmp: Cmp::Regs(a, r), dst, yes, no, long: wide });
                 Op::R(dst)
             }
             // (the less or the greater of two values, the very two compared (`a < b ? a : b`):
@@ -5471,6 +5517,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (a comparison with a float side compares floats)
         if is_comparison(op) && (lt.is_float() || rt.is_float()) {
             return self.fcompare(Cc::of(op), left, right);
+        }
+        // (`u32`s: compared as unsigned numbers, see `unsigned_sides`)
+        if let Some((cc, a, b)) = unsigned_sides(op, left, right) {
+            let (l, r) = (self.expr(&a), self.expr(&b));
+            return self.compare(cc, false, l, r);
         }
         let (l, r) = (self.expr(left), self.expr(right));
         match op {
@@ -5651,6 +5702,20 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// A call of `name`; its value, if that's `used`.
     fn call(&mut self, name: &str, args: &[Expr], used: bool) -> Op {
+        // a function's address: where its code is (the function made, as one that's called)
+        if name == crate::frontend::lower::FN_ADDRESS
+            && let [Expr::Literal(Literal::String(function))] = args
+        {
+            if runtime::is_runtime(function) {
+                self.cg.runtime.insert(function.clone());
+            } else {
+                self.cg.called.insert(function.clone());
+            }
+            let dst = self.v(true);
+            let symbol = self.cg.d.function_symbol(function);
+            self.emit(Ins::Lea { dst, addr: Addr::at(Base::Symbol(symbol), 0) });
+            return Op::R(dst);
+        }
         // (a `printf` of text alone: `putchar` or `puts`, see `common::plain_print`)
         if !used && !self.cg.functions.contains_key(name) {
             match common::plain_print(name, args) {
@@ -5984,6 +6049,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.emit(Ins::FSet { cc: Cc::of(op), dst, a, b });
                     self.compare_branch(Cc::Ne, false, Op::R(dst), Op::I(0), yes, no);
                 }
+            }
+            Expr::Binary { left, op, right } if is_comparison(op) && unsigned_sides(op, left, right).is_some() => {
+                let (cc, a, b) = unsigned_sides(op, left, right).expect("checked");
+                let (l, r) = (self.expr(&a), self.expr(&b));
+                self.compare_branch(cc, false, l, r, yes, no);
             }
             Expr::Binary { left, op, right } if is_comparison(op) => {
                 let wide = self.is_ptr(left) || self.is_ptr(right);
