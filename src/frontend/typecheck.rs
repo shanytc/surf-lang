@@ -564,6 +564,10 @@ impl Checker<'_> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
         }
+        // Rust's `a.modpow(&e, &m)`: a number passed by its reference is the number itself
+        if matches!(expected, Ty::Struct(_)) && self.types.by_value(value) == *expected {
+            return None;
+        }
         // a number where a struct that makes numbers its own is wanted (`let n: bigint = 5`)
         if let Ty::Struct(s) = expected {
             match self.coerces(s, &self.types.of(value), span) {
@@ -835,7 +839,8 @@ impl Checker<'_> {
 
     /// Pointers can be added to and subtracted from (`p + 1`, `q - p`), not multiplied, ...
     fn operator(&self, op: &Token, (left, left_span): &(Expr, Span), (right, right_span): &(Expr, Span)) -> Option<Diagnostic> {
-        let (lt, rt) = (self.types.of(left), self.types.of(right));
+        // (Rust's `&a + &b`: the numbers themselves, see `Types::by_value`)
+        let (lt, rt) = (self.types.by_value(left), self.types.by_value(right));
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
         // a function: called, kept and passed on, and nothing else
         if let Some((span, ty)) = [(left_span, &lt), (right_span, &rt)].into_iter().find(|(_, ty)| matches!(ty, Ty::Fn(..))) {
@@ -2336,6 +2341,10 @@ impl Checker<'_> {
                 && let Some(made) = self.coerces(s, &self.types.of(other), other_span)
             {
                 return made.err();
+            }
+            // Java's and C#'s `n + " "`: as with a number, a string is made of it first
+            if self.types.of(other) == Ty::Str && wanted != Ty::Str {
+                return self.string_operator(op, (lt, left_span), (rt, right_span));
             }
             return self.mismatch(&expected.ty, other, other_span).map(|e| e.secondary(expected.span, format!("`{}` takes this", super::operators::shown(&method))));
         }

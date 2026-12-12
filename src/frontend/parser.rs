@@ -2100,6 +2100,26 @@ impl Parser {
         matches!(&self.cur_token, Token::Identifier(word) if word != "_" && (self.type_named(word).is_some() || missing_type(word).is_some()))
     }
 
+    /// Whether Go's names `, b, c T` follow a declaration's first name, with a type after the
+    /// last (not `var a, b = 1, 2`).
+    fn go_shared_type(&mut self) -> bool {
+        let mut k = 0;
+        loop {
+            if !matches!(self.peek_nth(k), Token::Identifier(_)) {
+                return false;
+            }
+            if *self.peek_nth(k + 1) != Token::Comma {
+                break;
+            }
+            k += 2;
+        }
+        match self.peek_nth(k + 1).clone() {
+            Token::LBracket | Token::Star => true,
+            Token::Identifier(word) => self.type_named(&word).is_some() || missing_type(&word).is_some() || matches!(word.as_str(), "map" | "chan"),
+            _ => false,
+        }
+    }
+
     /// Whether C's way of declaring a function held in a variable starts here:
     /// `int (*name)(int, int)`.
     fn at_c_function_pointer(&mut self) -> bool {
@@ -2332,11 +2352,16 @@ impl Parser {
         if self.cur_token == Token::Ampersand || self.cur_token == Token::AndAnd {
             let double = self.cur_token == Token::AndAnd;
             self.advance();
-            if self.at_keyword("mut") {
+            let shared = !self.at_keyword("mut");
+            if !shared {
                 self.advance();
             }
             let (inner, _) = self.parse_type()?;
             let span = Span::new(start, self.prev_end);
+            // (`&BigInt`: a number, which can't be changed through it, is passed as it is)
+            if shared && !double && matches!(&inner, Type::Struct(s) if super::operators::NUMBER_STRUCTS.contains(&s.as_str())) {
+                return Ok((inner, span));
+            }
             let pointer = |t: Type| if matches!(t, Type::Trait(_)) { t } else { Type::Pointer(Box::new(t)) };
             let ty = pointer(inner);
             return Ok((if double { pointer(ty) } else { ty }, span));
@@ -3568,46 +3593,61 @@ impl Parser {
             }
             let (source, span) = self.identifier("a variable name")?;
             let mut how = how.clone();
-            let pointee = self.pending_pointee.take();
-            if pointee.is_some() {
-                how.readonly = None;
-            }
-            // C's `int a[10]`, `int m[3][4]`, `int a[] = {...}`
-            if self.cur_token == Token::LBracket
-                && let Some((ty, at)) = written.clone()
-            {
-                let ty = self.c_array(ty)?;
-                written = Some((ty, Span::new(at.start, self.prev_end)));
-            }
-            // Go's `var a [10]int`, `var x int = 5`: the type right after the name
-            if self.go_var && written.is_none() && (self.cur_token == Token::LBracket || self.cur_token == Token::Star || self.at_type_name()) {
-                written = Some(self.parse_type()?);
-            }
-            // `x: int` (Rust, TypeScript), `x as Integer` (Visual Basic), `x: const`
-            if self.cur_token == Token::Colon || self.at_as() {
-                self.advance(); // `:` or `as`
-                let (ty, readonly) = self.parse_annotation()?;
-                if let Some((ty, at)) = ty {
-                    if let Some((_, first)) = written {
-                        self.declare(&source, span);
-                        return Err(Diagnostic::error(format!("the type of `{source}` is written twice"))
-                            .label(at, "second type")
-                            .secondary(first, "first type")
-                            .help(format!("write it once: `let {source}: {}` or `{} {source}`", ty.name(), ty.name())));
+            // Go's `var a, b, c T`: the type after the last name is every name's
+            if self.go_var && written.is_none() && self.cur_token == Token::Comma && self.go_shared_type() {
+                let mut names = vec![(source, span)];
+                while self.cur_token == Token::Comma {
+                    self.advance();
+                    names.push(self.identifier("a variable name")?);
+                }
+                let ty = self.parse_type()?;
+                for (source, span) in names {
+                    let (local, init) = self.declarator(source, span, Some(ty.clone()), how.clone())?;
+                    locals.push(local);
+                    init_stmts.extend(init);
+                }
+            } else {
+                let pointee = self.pending_pointee.take();
+                if pointee.is_some() {
+                    how.readonly = None;
+                }
+                // C's `int a[10]`, `int m[3][4]`, `int a[] = {...}`
+                if self.cur_token == Token::LBracket
+                    && let Some((ty, at)) = written.clone()
+                {
+                    let ty = self.c_array(ty)?;
+                    written = Some((ty, Span::new(at.start, self.prev_end)));
+                }
+                // Go's `var a [10]int`, `var x int = 5`: the type right after the name
+                if self.go_var && written.is_none() && (self.cur_token == Token::LBracket || self.cur_token == Token::Star || self.at_type_name()) {
+                    written = Some(self.parse_type()?);
+                }
+                // `x: int` (Rust, TypeScript), `x as Integer` (Visual Basic), `x: const`
+                if self.cur_token == Token::Colon || self.at_as() {
+                    self.advance(); // `:` or `as`
+                    let (ty, readonly) = self.parse_annotation()?;
+                    if let Some((ty, at)) = ty {
+                        if let Some((_, first)) = written {
+                            self.declare(&source, span);
+                            return Err(Diagnostic::error(format!("the type of `{source}` is written twice"))
+                                .label(at, "second type")
+                                .secondary(first, "first type")
+                                .help(format!("write it once: `let {source}: {}` or `{} {source}`", ty.name(), ty.name())));
+                        }
+                        written = Some((ty, at));
                     }
-                    written = Some((ty, at));
+                    if readonly.is_some() {
+                        how.readonly = readonly;
+                    }
                 }
-                if readonly.is_some() {
-                    how.readonly = readonly;
+                let (local, init) = self.declarator(source, span, written, how)?;
+                if let Some(at) = pointee {
+                    self.const_pointees.insert(local.name.clone(), at);
                 }
-            }
-            let (local, init) = self.declarator(source, span, written, how)?;
-            if let Some(at) = pointee {
-                self.const_pointees.insert(local.name.clone(), at);
-            }
-            locals.push(local);
-            init_stmts.extend(init);
+                locals.push(local);
+                init_stmts.extend(init);
 
+            }
             match self.cur_token {
                 Token::Comma => self.advance(),
                 Token::SemiColon => {

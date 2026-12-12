@@ -984,6 +984,44 @@ fn main() {
 1.2676506002282294e+30 24691357802469135780
 ```
 
+Other languages' big integers are written as they write them, and are these:
+
+| Language | Made | Its own names |
+|---|---|---|
+| Java | `BigInteger.valueOf(5)`, `new BigInteger("123")`, `BigInteger.ONE` (`ZERO`, `TWO`, `TEN`) | `add`, `subtract`, `multiply`, `divide`, `remainder`, `mod`, `pow`, `modPow`, `gcd`, `sqrt`, `negate`, `abs`, `signum`, `compareTo`, `equals`, `max`, `min`, `shiftLeft`, `shiftRight`, `bitLength`, `isProbablePrime`, `nextProbablePrime`, `intValue`, `longValue`, `doubleValue`, `toString` |
+| C# | `new BigInteger(5)`, `BigInteger.Parse("123")`, `BigInteger.One` (`Zero`, `MinusOne`) | `BigInteger.Pow(a, n)`, `ModPow`, `GreatestCommonDivisor`, `Remainder`, `Divide`, `Add`, `Subtract`, `Multiply`, `Negate`, `Abs`, `Max`, `Min`, `Compare`; `a.IsZero`, `IsOne`, `IsEven`, `IsPowerOfTwo`, `Sign`; `CompareTo`, `Equals`, `ToString()` |
+| Go (`math/big`) | `big.NewInt(5)`, `new(big.Int)`, `var z big.Int`, `z.SetString("123", 10)` | `z.Add(x, y)` (and `Sub`, `Mul`, `Quo`, `Rem`, `Div`, `Mod`, `Exp`, `Neg`, `Abs`, `Sqrt`, `Lsh`, `Rsh`, `GCD`, `Set`, `SetInt64`): `z` made the result, which it gives; `x.Cmp(y)`, `Sign`, `BitLen`, `ProbablyPrime`, `Int64`, `String` |
+| Rust (num-bigint) | `BigInt::from(5)`, `"123".parse::<BigInt>()`, `n.to_bigint()`, `BigInt::zero()`, `one()` | `&a + &b` and `x: &BigInt` (the number itself), `pow`, `modpow`, `gcd`, `lcm`, `div_floor`, `mod_floor`, `sqrt`, `bits`, `is_zero`, `is_one`, `is_even`, `is_odd`, `abs`, `clone`, `to_string` |
+
+Their imports (`import java.math.BigInteger;`, `using System.Numerics;`, `import "math/big"`,
+`use num_bigint::BigInt;`) are known and read nothing. Each keeps its language's signs: Java's
+`mod`, Go's `Div` and `Mod` and Rust's `div_floor` and `mod_floor` round down, so a remainder is
+never below zero for a positive divisor; `remainder`, `Quo` and `Rem` go toward zero, as `/` and
+`%` do.
+```c
+import java.math.BigInteger;
+
+fn main() {
+    // Java
+    BigInteger a = new BigInteger("123456789012345678901234567890");
+    BigInteger b = BigInteger.valueOf(987654321);
+    print(a.multiply(b).add(BigInteger.ONE), " ", a.negate().mod(b), " ", a.gcd(b));
+    // Rust's num-bigint, and C#
+    let c = BigInt::from(2).pow(100);
+    print(&c + &a, " ", c.bits(), " ", BigInteger.Pow(c, 2) > a);
+    // Go's math/big
+    z := new(big.Int);
+    z.Exp(big.NewInt(3), big.NewInt(100), nil);
+    print(z, " ", z.ProbablyPrime(20), " ", BigInteger.valueOf(97).isProbablePrime(10));
+}
+```
+
+```bash
+121932631124828532112482853211126352691 412808652 9
+1391107389240575080397937773266 101 true
+515377520732011331036461129765621272702107522001 false true
+```
+
 ### Read-only variables, `mut` and `dim`
 Variables can change unless they're declared read-only, which every language's way does:
 
@@ -3113,10 +3151,10 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Snake | 4,160† | 2,208† | 2,400 | 1,648† | 3,813 | 2,852 | 2,868 | 2,514 | 2,514 | 1,662 | **1,425** ✅ | ✅ 14% smaller |
 | Blocks | 3,984† | 1,952 | 5,264 | 1,472† | 3,079 | 9,527 | 9,543 | 8,779 | 8,779 | 1,478 | **1,388** ✅ | ✅ 6% smaller |
 | Mines | 3,344 | 1,584 | 2,032 | 1,296 | 2,876 | 2,472 | 2,488 | 2,244 | 2,260 | **1,294** ✅ | **1,222** ✅ | ✅ 6% smaller |
-| Words | 5,328† | 3,552 | 5,152 | 2,112† | 4,861 | 3,233 | 3,057 | 2,750 | 2,654 | 2,426 | **2,106** ✅ | ✅ 0% smaller |
-| Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,016 | 2,317 | 2,333 | 2,241 | 2,241 | **944** ✅ | **894** ✅ | ✅ 13% smaller |
-| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,383 | 6,766 | 6,734 | 7,580 | 7,532 | 2,943 | **2,604** ✅ | ✅ 9% smaller |
-| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,118 | 13,598 | 13,694 | 13,529 | 13,625 | 6,582 | **5,924** ✅ | ✅ 5% smaller |
+| Words | 5,328† | 3,552 | 5,152 | 2,112† | 6,306 | 3,649 | 3,441 | 3,070 | 2,974 | 2,426 | **2,106** ✅ | ✅ 0% smaller |
+| Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,203 | 2,443 | 2,459 | 2,363 | 2,363 | 1,057 | **1,007** ✅ | ✅ 2% smaller |
+| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,644 | 6,766 | 6,734 | 7,580 | 7,532 | 3,090 | **2,737** ✅ | ✅ 4% smaller |
+| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,674 | 14,110 | 14,206 | 13,801 | 13,897 | 6,797 | **6,083** ✅ | ✅ 3% smaller |
 | Threads | 688 | 432 | 528† | 368 | 826 | 460 | 465 | 393 | 398 | 460 | 393 | ❌ 7% larger |
 | Bignum | 3,696 | 3,072 | 4,080 | 1,936 | 5,272 | 23,767 | 23,767 | 23,176 | 23,176 | 5,110 | 5,094 | ❌ 163% larger |
 
@@ -3130,7 +3168,7 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Words | 12,800 | 14,336 | 11,264 | 11,776 | **9,728** ✅ | **9,728** ✅ | **6,144** ✅ | **6,656** ✅ | **8,704** ✅ | **5,120** ✅ | ✅ 55% smaller |
 | Crunch | 10,752 | 12,288 | 10,240 | **6,144** ✅ | **6,656** ✅ | **7,168** ✅ | **4,608** ✅ | **6,144** ✅ | **5,632** ✅ | **3,584** ✅ | ✅ 65% smaller |
 | Sorts | 13,824 | 43,520† | 12,288 | 13,824 | 13,312 | 13,312 | 12,288 | 12,800 | **8,704** ✅ | **7,680** ✅ | ✅ 38% smaller |
-| Matrix | 19,456 | 24,064 | 15,872 | 37,888 | 27,136 | 27,648 | 22,016 | 23,552 | 17,920 | **13,824** ✅ | ✅ 13% smaller |
+| Matrix | 19,456 | 24,064 | 15,872 | 37,888 | 27,136 | 27,136 | 22,016 | 23,552 | 18,432 | **13,824** ✅ | ✅ 13% smaller |
 | Threads | 9,728 | 9,728 | 9,728 | **7,168** ✅ | **7,168** ✅ | **7,168** ✅ | **5,632** ✅ | **6,656** ✅ | **6,144** ✅ | **5,120** ✅ | ✅ 47% smaller |
 | Bignum | 12,288 | 13,312 | 11,264 | 25,600 | 54,272 | 54,784 | 49,664 | 49,664 | 20,992 | 17,920 | ❌ 59% larger |
 

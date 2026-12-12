@@ -9,4 +9,6 @@ fn main() {
     print(a + 0.5);
     let b: bigint = 2.5;
     print(half(1.5), " ", a * 2.0 < a);
+    // (as with a number, `+` joins strings: `str(a)` is its digits)
+    print(a + " apples");
 }

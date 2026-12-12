@@ -41,11 +41,30 @@ const THREADS: &str = include_str!("threads.sf");
 const BIGNUM: &str = include_str!("bignum.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 4] = ["threading", "queue", "concurrent.futures", "multiprocessing"];
+const BUILT_IN_MODULES: [&str; 6] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger"];
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
 pub const LIBRARIES: [&str; 5] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf"];
+
+/// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
+pub fn library_struct(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let mut names = HashSet::new();
+        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM] {
+            for line in text.lines() {
+                let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
+                if let Some(rest) = line.strip_prefix("struct ") {
+                    let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    names.insert(word);
+                }
+            }
+        }
+        names
+    });
+    names.contains(name)
+}
 
 /// Whether function `name` (an IR name; a generic's copy, `list_map<int,int>`, by its own) is one
 /// of Surf's libraries' (`lists.sf`, `bignum.sf`, ...). Their code goes in the runtime's object,
@@ -55,14 +74,12 @@ pub fn library_function(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::new();
+        // (the functions written at the top level: not the methods in an `impl`, whose IR names
+        // are their struct's, as a program's own functions can be named the same)
         for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM] {
-            for (k, _) in text.match_indices("fn ") {
-                let before = text[..k].chars().next_back();
-                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                    continue;
-                }
-                let word: String = text[k + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                if !word.is_empty() {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
+                    let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
                     names.insert(word);
                 }
             }
@@ -1177,30 +1194,244 @@ fn token_text(t: &Token) -> String {
     }
 }
 
-/// `tokens` with `bigint` made `BigInt` (see `bignum.sf`). Whether the program uses big integers:
-/// says `bigint` or `BigInt`, or writes one (`123n`, or a number too big for 128 bits, which the
-/// parser makes one: see `Parser::number`).
-fn bignum_spellings(tokens: &mut [Tok]) -> bool {
+/// `tokens` with every language's way of writing a big integer made Surf's (see `bignum.sf`):
+/// JavaScript's `BigInt(5)` and `123n`; Java's and C#'s `BigInteger` (`BigInteger.valueOf(5)`,
+/// `new BigInteger("123")`, `BigInteger.ONE`, C#'s `BigInteger.Parse(s)` and `BigInteger.Pow(a, n)`,
+/// its properties `a.IsZero` and `a.Sign`, `using System.Numerics;`); Go's `math/big`
+/// (`big.NewInt(5)`, `new(big.Int)`, `*big.Int`, `z.Exp(x, y, nil)`; `go`: the program imports it);
+/// Rust's num-bigint (`BigInt::from(5)`, `"123".parse::<BigInt>()`, `n.to_bigint()`, `BigUint`).
+/// Whether the program uses big integers (and has none of its own).
+fn bignum_spellings(tokens: &mut Vec<Tok>, go: bool) -> bool {
     let declares = |k: &Token| matches!(k, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union"));
-    let own = tokens.windows(2).any(|w| declares(&w[0].0) && (is_word(&w[1].0, "BigInt") || is_word(&w[1].0, "bigint")));
+    let own = tokens.windows(2).any(|w| declares(&w[0].0) && ["BigInt", "bigint", "BigInteger", "BigUint"].iter().any(|n| is_word(&w[1].0, n)));
     if own {
         return false;
     }
+    let go = go || tokens.windows(4).any(|w| is_word(&w[0].0, "big") && w[1].0 == Token::Dot && is_word(&w[2].0, "NewInt") && w[3].0 == Token::LParen);
+    let csharp = tokens.iter().any(|(t, _)| is_word(t, "BigInteger"));
+    let word = |w: &str, span: Span| (Token::Identifier(w.to_string()), span);
+    // `big_of(n)` (`n` maybe negative)
+    let number = |n: i64, span: Span| -> Vec<Tok> {
+        let mut t = vec![word("big_of", span), (Token::LParen, span)];
+        if n < 0 {
+            t.push((Token::Minus, span));
+        }
+        t.push((Token::NumberLiteral(n.abs().to_string()), span));
+        t.push((Token::RParen, span));
+        t
+    };
+    // (where the group opened at `tokens[k]` closes)
+    let close = |k: usize| -> usize {
+        let mut depth = 0;
+        let mut j = k;
+        while j < tokens.len() {
+            if opens(&tokens[j].0) {
+                depth += 1;
+            } else if closes(&tokens[j].0) {
+                depth -= 1;
+                if depth == 0 {
+                    return j;
+                }
+            }
+            j += 1;
+        }
+        tokens.len() - 1
+    };
+    // (how many tokens Rust's `.unwrap()` or `.expect("...")` at `tokens[k]` takes: they're left out)
+    let unwrap = |k: usize| -> usize {
+        let at = |j: usize, w: &str| tokens.get(j).is_some_and(|(t, _)| is_word(t, w));
+        if tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) && (at(k + 1, "unwrap") || at(k + 1, "expect")) && tokens.get(k + 2).is_some_and(|(t, _)| *t == Token::LParen) {
+            close(k + 2) + 1 - k
+        } else {
+            0
+        }
+    };
     let mut used = false;
-    for k in 0..tokens.len() {
-        let called = tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LParen) && !matches!(k.checked_sub(1).map(|p| &tokens[p].0), Some(Token::Dot | Token::ColonColon | Token::Identifier(_)));
-        let text_given = called && matches!(tokens.get(k + 2), Some((Token::StringLiteral(_), _))) && tokens.get(k + 3).is_some_and(|(t, _)| *t == Token::RParen);
-        match &mut tokens[k].0 {
-            Token::Identifier(w) if w == "bigint" || w == "BigInt" => {
-                // `BigInt(5)`: `big_of(5)`; `BigInt("123")`: `big_parse("123")`
-                *w = if text_given { "big_parse" } else if called { "big_of" } else { "BigInt" }.to_string();
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    // (Go's `nil`s that are big integers: see `Exp` below)
+    let mut nothing: HashSet<usize> = HashSet::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
+        let is = |k: usize, t: Token| tokens.get(i + k).is_some_and(|(x, _)| *x == t);
+        let span = tokens[i].1;
+        // C#'s `using System.Numerics;`: nothing to read
+        if at(0, "using") && at(1, "System") && is(2, Token::Dot) && at(3, "Numerics") && is(4, Token::SemiColon) {
+            used = true;
+            i += 5;
+            continue;
+        }
+        // Java's and C#'s `new BigInteger(...)`: `BigInteger(...)`
+        if at(0, "new") && at(1, "BigInteger") && is(2, Token::LParen) {
+            i += 1;
+            continue;
+        }
+        if go {
+            // `new(big.Int)`: 0
+            if at(0, "new") && is(1, Token::LParen) && at(2, "big") && is(3, Token::Dot) && at(4, "Int") && is(5, Token::RParen) {
                 used = true;
+                out.extend(number(0, span));
+                i += 6;
+                continue;
+            }
+            // `*big.Int`, `big.Int`: the type
+            let star = usize::from(is(0, Token::Star));
+            if at(star, "big") && is(star + 1, Token::Dot) && at(star + 2, "Int") && !is(star + 3, Token::LParen) {
+                used = true;
+                out.push(word("BigInt", span));
+                i += star + 3;
+                continue;
+            }
+            // `big.NewInt(5)`
+            if at(0, "big") && is(1, Token::Dot) && at(2, "NewInt") && is(3, Token::LParen) {
+                used = true;
+                out.push(word("big_of", span));
+                i += 3;
+                continue;
+            }
+            // `z.Exp(x, y, nil)`, `z.GCD(nil, nil, a, b)`: `nil` is no modulus, no cofactor
+            if is(0, Token::Dot) && (at(1, "Exp") || at(1, "GCD")) && is(2, Token::LParen) {
+                let end = close(i + 2);
+                for k in i + 3..end {
+                    if is_word(&tokens[k].0, "nil") && matches!(tokens[k - 1].0, Token::LParen | Token::Comma) && matches!(tokens[k + 1].0, Token::RParen | Token::Comma) {
+                        nothing.insert(k);
+                    }
+                }
+            }
+            if nothing.contains(&i) {
+                out.extend(number(0, span));
+                i += 1;
+                continue;
+            }
+        }
+        // Rust's `"123".parse::<BigInt>()` and `n.to_bigint()` (each maybe `.unwrap()`ed): the
+        // value before it made a big integer
+        let parsed = is(0, Token::Dot) && at(1, "parse") && is(2, Token::ColonColon) && is(3, Token::Less) && (at(4, "BigInt") || at(4, "BigUint")) && is(5, Token::Greater) && is(6, Token::LParen) && is(7, Token::RParen);
+        let converted = is(0, Token::Dot) && (at(1, "to_bigint") || at(1, "to_biguint")) && is(2, Token::LParen) && is(3, Token::RParen);
+        if parsed || converted {
+            let from = receiver_start(&out);
+            let receiver: Vec<Tok> = out.split_off(from);
+            used = true;
+            out.push(word(if parsed { "big_parse" } else { "big_of" }, span));
+            out.push((Token::LParen, span));
+            out.extend(receiver);
+            out.push((Token::RParen, span));
+            i += if parsed { 8 } else { 4 };
+            i += unwrap(i);
+            continue;
+        }
+        // C#'s properties `a.IsZero`, `a.IsOne`, `a.IsEven`, `a.IsPowerOfTwo`, `a.Sign`: its methods
+        if csharp && is(0, Token::Dot) && !is(2, Token::LParen) {
+            let method = ["IsZero", "IsOne", "IsEven", "IsPowerOfTwo", "Sign"].iter().position(|w| at(1, w)).map(|k| ["is_zero", "is_one", "is_even", "is_power_of_two", "signum"][k]);
+            if let Some(method) = method {
+                out.extend([(Token::Dot, span), word(method, tokens[i + 1].1), (Token::LParen, span), (Token::RParen, span)]);
+                i += 2;
+                continue;
+            }
+        }
+        // Rust's `&BigInt::from(5)`: a reference to a number just made is the number
+        if is(0, Token::Ampersand) && (at(1, "BigInt") || at(1, "BigUint")) && is(2, Token::ColonColon) && !matches!(out.last().map(|t| &t.0), Some(Token::Identifier(_) | Token::NumberLiteral(_) | Token::RParen | Token::RBracket)) {
+            i += 1;
+            continue;
+        }
+        let big = at(0, "BigInt") || at(0, "bigint") || at(0, "BigInteger") || at(0, "BigUint");
+        if big && (is(1, Token::Dot) || is(1, Token::ColonColon))
+            && let Some((Token::Identifier(name), _)) = tokens.get(i + 2)
+        {
+            let called = is(3, Token::LParen);
+            // `BigInteger.ONE`, `BigInteger.MinusOne`, Rust's `BigInt::zero()`
+            let constant = match name.as_str() {
+                "ZERO" | "Zero" | "zero" => Some(0),
+                "ONE" | "One" | "one" => Some(1),
+                "TWO" => Some(2),
+                "TEN" => Some(10),
+                "MinusOne" => Some(-1),
+                _ => None,
+            };
+            if let Some(n) = constant {
+                used = true;
+                out.extend(number(n, span));
+                i += if called && is(4, Token::RParen) { 5 } else { 3 };
+                continue;
+            }
+            // `BigInteger.valueOf(5)`, `BigInt::from(5)`; `BigInteger.Parse(s)`, `BigInt::from_str(s)`
+            let made = match name.as_str() {
+                "valueOf" | "from" => Some("big_of"),
+                "Parse" | "from_str" => Some("big_parse"),
+                _ => None,
+            };
+            if let Some(made) = made
+                && called
+            {
+                used = true;
+                let end = close(i + 3);
+                out.push(word(made, span));
+                out.extend(tokens[i + 3..=end].iter().cloned());
+                i = end + 1;
+                // (Rust's `from_str` gives a `Result`)
+                if name == "from_str" {
+                    i += unwrap(i);
+                }
+                continue;
+            }
+            // C#'s `BigInteger.Pow(a, n)`: `big_Pow(a, n)` (see `bignum.sf`)
+            let statics = ["Pow", "Abs", "ModPow", "GreatestCommonDivisor", "Remainder", "Divide", "Max", "Min", "Compare", "Negate", "Add", "Subtract", "Multiply"];
+            if called && is(1, Token::Dot) && statics.contains(&name.as_str()) {
+                used = true;
+                out.push(word(&format!("big_{name}"), span));
+                i += 3;
+                continue;
+            }
+        }
+        match &tokens[i].0 {
+            Token::Identifier(_) if big => {
+                // `BigInt(5)`: `big_of(5)`; `BigInt("123")`: `big_parse("123")`
+                let called = is(1, Token::LParen) && !matches!(out.last().map(|t| &t.0), Some(Token::Dot | Token::ColonColon | Token::Identifier(_)));
+                let text_given = called && matches!(tokens.get(i + 2), Some((Token::StringLiteral(_), _))) && is(3, Token::RParen);
+                out.push(word(if text_given { "big_parse" } else if called { "big_of" } else { "BigInt" }, span));
+                used = true;
+                i += 1;
+                continue;
             }
             Token::NumberLiteral(text) if super::lexer::big_written(text) => used = true,
             _ => {}
         }
+        out.push(tokens[i].clone());
+        i += 1;
     }
+    *tokens = out;
     used
+}
+
+/// Where the value that ends `out` starts: a name or literal, and what's after it (`.f`, `(...)`,
+/// `[...]`), as in `line.trim()` or `"123"`.
+fn receiver_start(out: &[Tok]) -> usize {
+    let mut k = out.len();
+    loop {
+        // (a group, back to where it opened)
+        while k > 0 && closes(&out[k - 1].0) {
+            let mut depth = 0;
+            while k > 0 {
+                k -= 1;
+                if closes(&out[k].0) {
+                    depth += 1;
+                } else if opens(&out[k].0) {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        if k > 0 && matches!(out[k - 1].0, Token::Identifier(_) | Token::StringLiteral(_) | Token::NumberLiteral(_)) {
+            k -= 1;
+        }
+        if k > 0 && out[k - 1].0 == Token::Dot {
+            k -= 1;
+            continue;
+        }
+        return k;
+    }
 }
 
 /// `tokens` with Python's ways of making a complex number made `complex::new(real, imag)`:
@@ -1435,7 +1666,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if complex_spellings(&mut p.out) {
         p.file("complex.sf", COMPLEX, &dir, None);
     }
-    if bignum_spellings(&mut p.out) {
+    if bignum_spellings(&mut p.out, p.go_big) {
         p.file("bignum.sf", BIGNUM, &dir, None);
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
@@ -1551,6 +1782,8 @@ struct Pre {
     modules: HashSet<String>,
     /// the main file's folder: other files are named from it
     root: PathBuf,
+    /// Go's `import "math/big"` was read (see `bignum_spellings`)
+    go_big: bool,
 }
 
 /// Whether `token` opens a group: `(`, `[` or `{`.
@@ -2082,7 +2315,8 @@ impl Pre {
                 let names: Vec<String> = names.into_iter().skip_while(|n| matches!(n.as_str(), "crate" | "self" | "super")).collect();
                 let span = Span::new(at.start, tokens[end.min(tokens.len() - 1)].1.end);
                 // Rust's own library: nothing to read (nor rayon's, Surf's own: see `threads.sf`)
-                if names.first().is_some_and(|n| matches!(n.as_str(), "std" | "core" | "alloc" | "rayon")) || names.is_empty() {
+                // (nor num-bigint's, Surf's own big integers: see `bignum.sf`)
+                if names.first().is_some_and(|n| matches!(n.as_str(), "std" | "core" | "alloc" | "rayon" | "num" | "num_bigint" | "num_traits" | "num_integer")) || names.is_empty() {
                     return end + 1;
                 }
                 let found = (1..=names.len()).rev().find(|&n| {
@@ -2172,6 +2406,12 @@ impl Pre {
                 let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
                 self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names.join("/")), span);
                 end
+            }
+            // Go's `import "math/big"`: Surf's own (see `bignum.sf`)
+            _ if matches!(tokens.get(i + 1), Some((Token::StringLiteral(path), _)) if path == "math/big") => {
+                self.go_big = true;
+                let next = i + 2;
+                if tokens.get(next).is_some_and(|(t, _)| *t == Token::SemiColon) { next + 1 } else { next }
             }
             _ => {
                 // JavaScript: `import { a } from "./b"`, `import * as b from "./b"`, `import b from "./b"`, `import "./b"`

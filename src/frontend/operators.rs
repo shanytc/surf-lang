@@ -93,6 +93,10 @@ pub fn reflected(defs: &Defs, strukt: &str, op: &Token) -> Option<String> {
     defs.methods.contains_key(&(strukt.to_string(), name.clone())).then_some(name)
 }
 
+/// Surf's own numbers that are structs (see `bignum.sf`): Rust's shared reference to one,
+/// `&BigInt`, is the number itself (it can't be changed through it, so it's passed as it is).
+pub const NUMBER_STRUCTS: [&str; 1] = ["BigInt"];
+
 /// The function of struct `strukt`'s `__coerce__`, if it has one: what makes a number one of it
 /// (`complex::__coerce__(2.0)`), so that a number can be the other side of its operators.
 pub fn coerce(defs: &Defs, strukt: &str) -> Option<String> {
@@ -336,7 +340,15 @@ impl Expand<'_> {
                 }
             }
             Expr::Binary { left, op, right } if !matches!(op, Token::AndAnd | Token::OrOr) => {
-                let (lt, rt) = (self.types.of(left), self.types.of(right));
+                // (Rust's `&a + &b`: the numbers themselves, see `Types::by_value`)
+                let (lt, rt) = (self.types.by_value(left), self.types.by_value(right));
+                let value = |e: &Expr| -> Expr {
+                    match e {
+                        Expr::Unary { op: Token::Ampersand, expr } if !matches!(self.types.by_value(e), Ty::Ptr(_)) => (**expr).clone(),
+                        _ => e.clone(),
+                    }
+                };
+                let (left, right) = (&Box::new(value(left)), &Box::new(value(right)));
                 // a free function of the operator (see `Types::free_operator`), a number on one
                 // side made the struct first; the values are worked out left to right as any
                 // call's are

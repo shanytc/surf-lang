@@ -1072,7 +1072,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         };
         match e {
             Expr::Binary { left, op, right } if !matches!(op, Token::AndAnd | Token::OrOr) => {
-                let (l, r) = (self.of(left), self.of(right));
+                let (l, r) = (self.by_value(left), self.by_value(right));
                 match (&l, &**right) {
                     // a lane: `v[i]` is written `*(v + i)`
                     (Ty::Vector(lane, _), Expr::Bounds { .. }) if *op == Token::Plus => Ty::ptr_to((**lane).clone()),
@@ -1157,6 +1157,19 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// The function of the method that operator `op` calls with sides of types `l` and `r`
     /// (see `operators`), and its name: the left side's, or the right side's reflected one
     /// (`__radd__`), or `==`'s for a `!=`.
+    /// The type of `e` as a value: a reference to a struct that makes numbers its own written
+    /// `&x` (Rust's `&a + &b`, `a.modpow(&e, &m)`) is the number itself (see `operators::coerce`).
+    pub fn by_value(&self, e: &Expr) -> Ty {
+        let t = self.of(e);
+        if let (Expr::Unary { op: Token::Ampersand, .. }, Ty::Ptr(inner)) = (e, &t)
+            && let Ty::Struct(s) = &**inner
+            && super::operators::coerce(&self.defs, s).is_some()
+        {
+            return (**inner).clone();
+        }
+        t
+    }
+
     pub fn operator_method(&self, l: &Ty, r: &Ty, op: &Token) -> Option<(String, String)> {
         let found = |s: &str, m: String| self.defs.methods.get(&(s.to_string(), m.clone())).map(|method| (m, method.function.clone()));
         if let Ty::Struct(s) = l {

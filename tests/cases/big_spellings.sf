@@ -1,0 +1,102 @@
+// Big integers as other languages write them: Java's and C#'s `BigInteger`, Go's `math/big` and
+// Rust's num-bigint, each with its own names for making one, its methods and its signs (Java's
+// `mod` and Go's `Div` and `Mod` never give a negative remainder; `remainder`, `Quo` and `Rem` go
+// toward zero, as `/` and `%` do).
+import java.math.BigInteger;
+using System.Numerics;
+import "math/big"
+use num_bigint::BigInt;
+use num_traits::{Zero, One};
+
+// Java
+fn java() {
+    BigInteger a = new BigInteger("123456789012345678901234567890");
+    BigInteger b = BigInteger.valueOf(987654321);
+    BigInteger c = a.multiply(b).add(BigInteger.ONE).subtract(BigInteger.TEN);
+    print(c);
+    print(c.divide(b), " ", c.remainder(b), " ", c.negate().mod(b), " ", c.negate().remainder(b));
+    print(a.compareTo(b), " ", b.compareTo(a), " ", a.equals(a), " ", a.signum(), " ", BigInteger.ZERO.signum());
+    print(BigInteger.TWO.pow(200));
+    print(b.modPow(BigInteger.valueOf(65537), a), " ", a.gcd(b), " ", a.sqrt(), " ", a.bitLength());
+    print(a.shiftLeft(5), " ", a.shiftRight(5), " ", a.negate().abs(), " ", a.max(b), " ", a.min(b));
+    print(BigInteger.valueOf(1000003).isProbablePrime(20), " ", BigInteger.valueOf(1000001).isProbablePrime(20));
+    print(new BigInteger("170141183460469231731687303715884105727").isProbablePrime(50), " ", BigInteger.valueOf(1000000).nextProbablePrime());
+    print(b.intValue(), " ", a.longValue(), " ", b.doubleValue(), " ", a.toString());
+}
+
+// C#
+fn csharp() {
+    BigInteger a = BigInteger.Parse("123456789012345678901234567890");
+    BigInteger b = new BigInteger(987654321);
+    BigInteger c = a * b + BigInteger.One;
+    print(c, " ", BigInteger.Pow(b, 5));
+    print(BigInteger.ModPow(b, 65537, a), " ", BigInteger.GreatestCommonDivisor(a, b));
+    print(BigInteger.Remainder(a, b), " ", BigInteger.Divide(a, b), " ", BigInteger.Add(a, b), " ", BigInteger.Subtract(b, a), " ", BigInteger.Multiply(b, b));
+    print(BigInteger.Max(a, b), " ", BigInteger.Min(a, b), " ", BigInteger.Compare(a, b), " ", BigInteger.Negate(a), " ", BigInteger.Abs(BigInteger.MinusOne));
+    print(a.IsZero, " ", BigInteger.One.IsOne, " ", a.IsEven, " ", a.Sign, " ", BigInteger.Pow(2, 64).IsPowerOfTwo, " ", BigInteger.Zero.Sign);
+    print(a.ToString() + " " + str(a.CompareTo(b)) + " " + str(a.Equals(a)));
+}
+
+// Go
+fn golang() {
+    x := big.NewInt(987654321);
+    y := new(big.Int);
+    y.SetString("123456789012345678901234567890", 10);
+    z := new(big.Int);
+    z.Mul(x, y);
+    z.Add(z, big.NewInt(1));
+    print(z.String());
+    var p *big.Int = big.NewInt(2);
+    p.Exp(p, big.NewInt(100), nil);
+    q := new(big.Int);
+    q.Exp(big.NewInt(3), big.NewInt(1000), big.NewInt(1000000007));
+    print(p, " ", q);
+    g := new(big.Int);
+    g.GCD(nil, nil, x, y);
+    print(g, " ", x.Cmp(y), " ", y.Cmp(x), " ", x.Cmp(x), " ", x.Sign(), " ", y.BitLen());
+    var a, b, c, d big.Int;
+    a.Quo(big.NewInt(-7), big.NewInt(2));
+    b.Rem(big.NewInt(-7), big.NewInt(2));
+    c.Div(big.NewInt(-7), big.NewInt(2));
+    d.Mod(big.NewInt(-7), big.NewInt(2));
+    print(a.String(), " ", b.String(), " ", c.String(), " ", d.String());
+    l := new(big.Int);
+    l.Lsh(big.NewInt(3), 100);
+    r := new(big.Int);
+    r.Rsh(l, 99);
+    n := new(big.Int);
+    n.Neg(y);
+    print(l, " ", r, " ", n, " ", x.Int64(), " ", big.NewInt(1000003).ProbablyPrime(20), " ", n.ProbablyPrime(20));
+}
+
+// Rust: `&a + &b` and `x: &BigInt` are the numbers themselves
+fn square(x: &BigInt) -> BigInt {
+    return x * x;
+}
+
+fn bump(x: &mut BigInt) {
+    *x = &*x + BigInt::from(1);
+}
+
+fn rust() {
+    let a: BigInt = "123456789012345678901234567890".parse::<BigInt>().unwrap();
+    let b = BigInt::from(987654321);
+    print(a.clone() * b.clone() + BigInt::one(), " ", &a + &b, " ", &a * &a - &b, " ", square(&b));
+    let n: i64 = 77;
+    let d = n.to_bigint().unwrap();
+    print(d, " ", d.pow(30), " ", BigInt::zero().is_zero(), " ", &a < &b, " ", &a == &a);
+    let e = BigInt::from_str("-5000000000000000000000").unwrap();
+    print(e.div_floor(&b), " ", e.mod_floor(&b), " ", e.abs(), " ", &e / &b, " ", &e % &b);
+    print(a.gcd(&b), " ", a.lcm(&b), " ", b.modpow(&BigInt::from(65537), &a));
+    print(a.bits(), " ", a.is_even(), " ", b.is_odd(), " ", a.sqrt());
+    let mut f = BigInt::from(41);
+    bump(&mut f);
+    print(f);
+}
+
+fn main() {
+    java();
+    csharp();
+    golang();
+    rust();
+}

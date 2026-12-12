@@ -225,7 +225,8 @@ pub fn remove_checks(program: &mut [IRNode]) {
 /// The functions of `program` that `main` can't reach (through calls, or their names used as
 /// values) left out. A program without `main` (a file of functions for others to link with)
 /// keeps them all, and so do the runtime's functions, which code generation picks from as it
-/// needs them.
+/// needs them (but not the methods of Surf's libraries' structs, `BigInt`'s say: a call is
+/// written for each use of one).
 fn drop_unused_functions(program: &mut Vec<IRNode>) {
     let bodies: HashMap<&str, &[IRNode]> = program
         .iter()
@@ -269,9 +270,14 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
     }
     drop(bodies);
     program.retain(|n| match n {
-        IRNode::Function { name, .. } => reached.contains(name) || super::runtime::is_runtime(name),
+        IRNode::Function { name, .. } => reached.contains(name) || (super::runtime::is_runtime(name) && !library_method(name)),
         _ => true,
     });
+}
+
+/// Whether function `name` is a method of a struct of Surf's libraries (`BigInt`, `List_of_int`).
+fn library_method(name: &str) -> bool {
+    super::structs::method_parts(name).is_some_and(|(owner, _)| super::preprocess::library_struct(owner.split("_of_").next().unwrap_or(owner)))
 }
 
 struct Optimizer<'a> {

@@ -3594,6 +3594,13 @@ impl Lowering<'_> {
     /// `e` going where a value of type `expected` is needed: a struct literal in braces alone
     /// takes that type, and a struct (or a pointer to one) becomes a view of a trait.
     fn value_into(&mut self, e: &Expr, expected: &Ty) -> Expr {
+        // Rust's `f(&n)`, for a number that's a struct: the number itself (see `Types::by_value`)
+        if let Expr::Unary { op: Token::Ampersand, expr } = e
+            && matches!(expected, Ty::Struct(_))
+            && self.types.by_value(e) == *expected
+        {
+            return self.value_into(expr, expected);
+        }
         // a number where a struct that makes numbers its own is wanted: made one (`let n: bigint = 5`)
         if let Ty::Struct(s) = expected
             && self.types.of(e).is_number()

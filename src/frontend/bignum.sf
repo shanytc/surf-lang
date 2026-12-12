@@ -159,7 +159,389 @@ impl BigInt {
         let r = v as i64;
         return self.negative ? 0 - r : r;
     }
+
+    // ---- what other languages call them: Java's and C#'s `BigInteger`, Go's `big.Int`, Rust's
+    // num-bigint. Each language's division and remainder keeps its own signs: Java's `mod` and
+    // Go's `Div` and `Mod` never give a negative remainder (Euclid's); Java's `remainder` and
+    // Go's `Quo` and `Rem` go toward zero, as `/` and `%` do.
+
+    // -1, 0 or 1: as `o` is bigger, the same or smaller
+    fn compareTo(self, o: BigInt) -> int { return bigint_cmp(self, o); }
+    fn CompareTo(self, o: BigInt) -> int { return bigint_cmp(self, o); }
+    fn cmp(self, o: BigInt) -> int { return bigint_cmp(self, o); }
+    fn Cmp(self, o: BigInt) -> int { return bigint_cmp(self, o); }
+    fn equals(self, o: BigInt) -> bool { return self.__eq__(o); }
+    fn Equals(self, o: BigInt) -> bool { return self.__eq__(o); }
+
+    // -1, 0 or 1: its sign
+    fn signum(self) -> int { return self.negative ? -1 : self.digits.count > 0 ? 1 : 0; }
+    fn Sign(self) -> int { return self.signum(); }
+
+    fn add(self, o: BigInt) -> BigInt { return self.__add__(o); }
+    fn subtract(self, o: BigInt) -> BigInt { return self.__sub__(o); }
+    fn multiply(self, o: BigInt) -> BigInt { return self.__mul__(o); }
+    fn divide(self, o: BigInt) -> BigInt { return self.__truediv__(o); }
+    fn remainder(self, o: BigInt) -> BigInt { return self.__mod__(o); }
+    fn negate(self) -> BigInt { return self.__neg__(); }
+    fn abs(self) -> BigInt { return self.__abs__(); }
+
+    // Java's `a.mod_floor(m)` (see `preprocess`), Rust's `mod_floor` for a positive `m`: Euclid's
+    // remainder, never below 0
+    fn mod_floor(self, m: BigInt) -> BigInt {
+        let r = self.__mod__(m);
+        return r.negative ? r.__add__(m.__abs__()) : r;
+    }
+
+    fn max(self, o: BigInt) -> BigInt { return bigint_cmp(self, o) >= 0 ? self : o; }
+    fn min(self, o: BigInt) -> BigInt { return bigint_cmp(self, o) <= 0 ? self : o; }
+
+    // the greatest whole number dividing both (Euclid's algorithm), never below 0
+    fn gcd(self, o: BigInt) -> BigInt {
+        let a = self.__abs__();
+        let b = o.__abs__();
+        while b.digits.count > 0 {
+            let r = a.__mod__(b);
+            a = b;
+            b = r;
+        }
+        return a;
+    }
+
+    // `self ** e % m`, by squaring (Java's `modPow`, Rust's `modpow`, Go's `Exp(x, e, m)`)
+    fn modPow(self, e: BigInt, m: BigInt) -> BigInt {
+        let result = big_from_i64(1).mod_floor(m);
+        let base = self.mod_floor(m);
+        let left = e;
+        while left.digits.count > 0 {
+            if (left.digits.items[0] & 1) != 0 {
+                result = result.__mul__(base).mod_floor(m);
+            }
+            left = bigint_shift_right(left, 1);
+            if left.digits.count > 0 {
+                base = base.__mul__(base).mod_floor(m);
+            }
+        }
+        return result;
+    }
+
+    fn modpow(self, e: BigInt, m: BigInt) -> BigInt { return self.modPow(e, m); }
+
+    // the whole square root, rounded down (Newton's method; Java's and Rust's `sqrt`)
+    fn sqrt(self) -> BigInt {
+        if self.negative {
+            __sf_fail("the square root of a negative big integer");
+        }
+        if self.digits.count == 0 {
+            return self;
+        }
+        // (from a power of 2 above the root, down to it)
+        let x = bigint_shift_left(big_from_i64(1), (self.bit_length() + 1) div 2 + 1);
+        while true {
+            let next = bigint_shift_right(x.__add__(self.__truediv__(x)), 1);
+            if bigint_cmp(next, x) >= 0 {
+                return x;
+            }
+            x = next;
+        }
+        return x;
+    }
+
+    // how many bits it takes, without the sign (Java's `bitLength`, Rust's `bits`, Go's `BitLen`)
+    fn bit_length(self) -> int {
+        let n = self.digits.count;
+        if n == 0 {
+            return 0;
+        }
+        let top = self.digits.items[n - 1];
+        let bits = 0;
+        while top != 0 {
+            top = top >> 1;
+            bits += 1;
+        }
+        return (n - 1) * 32 + bits;
+    }
+
+    fn bitLength(self) -> int { return self.bit_length(); }
+    fn bits(self) -> int { return self.bit_length(); }
+    fn BitLen(self) -> int { return self.bit_length(); }
+
+    // times 2^n, and divided by it (toward zero, for one that isn't negative)
+    fn shiftLeft(self, n: int) -> BigInt { return bigint_shift_left(self, n); }
+    fn shiftRight(self, n: int) -> BigInt { return bigint_shift_right(self, n); }
+
+    // Java's `intValue()`, `longValue()`, `doubleValue()`; Go's `Int64()`; Rust's `to_i64()`
+    fn intValue(self) -> int { return self.__int__() as int; }
+    fn longValue(self) -> i64 { return self.__int__(); }
+    fn doubleValue(self) -> float { return self.__float__(); }
+    fn Int64(self) -> i64 { return self.__int__(); }
+
+    // Rust's `is_zero()`, `is_one()`, `is_even()`, `is_odd()`; C#'s `IsZero`, `IsOne`, `IsEven`,
+    // `IsPowerOfTwo` (properties there: see `preprocess::bignum_spellings`)
+    fn is_zero(self) -> bool { return self.digits.count == 0; }
+    fn is_one(self) -> bool { return !self.negative && self.digits.count == 1 && self.digits.items[0] == 1; }
+    fn is_even(self) -> bool { return self.digits.count == 0 || (self.digits.items[0] & 1) == 0; }
+    fn is_odd(self) -> bool { return !self.is_even(); }
+
+    fn is_power_of_two(self) -> bool {
+        if self.negative || self.digits.count == 0 {
+            return false;
+        }
+        let n = self.digits.count;
+        for i in 0..n - 1 {
+            if self.digits.items[i] != 0 {
+                return false;
+            }
+        }
+        let top = self.digits.items[n - 1];
+        return (top & (top - 1)) == 0;
+    }
+
+    // Java's, C#'s names for its text (C#'s `ToString()`, Java's `toString()`)
+    fn toString(self) -> string { return bigint_text(self); }
+    fn ToString(self) -> string { return bigint_text(self); }
+    fn String(self) -> string { return bigint_text(self); }
+
+    // Java's `a.mod(m)`
+    fn mod(self, m: BigInt) -> BigInt { return self.mod_floor(m); }
+
+    // Rust's `a.clone()`: the same number (it's a value already)
+    fn clone(self) -> BigInt { return self; }
+
+    // Rust's `div_floor` (num-integer): divided, toward minus infinity
+    fn div_floor(self, o: BigInt) -> BigInt {
+        let q = self.__truediv__(o);
+        let r = self.__mod__(o);
+        if r.digits.count > 0 && r.negative != o.negative {
+            return q.__sub__(big_from_i64(1));
+        }
+        return q;
+    }
+
+    // the smallest number both divide (never below 0)
+    fn lcm(self, o: BigInt) -> BigInt {
+        if self.digits.count == 0 || o.digits.count == 0 {
+            return big_from_i64(0);
+        }
+        return self.__truediv__(self.gcd(o)).__mul__(o).__abs__();
+    }
+
+    // Whether it's prime, most likely: Miller and Rabin's test with the first twelve primes as
+    // bases, always right below 3.3 * 10^24 and wrong with a chance below 4^-12 above (Java's
+    // `isProbablePrime(certainty)`, of the number's size; Go's `ProbablyPrime(n)`, of a positive one)
+    fn isProbablePrime(self, certainty: int) -> bool {
+        let n = self.__abs__();
+        let small = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+        if n.digits.count == 0 || n.is_one() {
+            return false;
+        }
+        for p in small {
+            let bp = big_from_i64(p);
+            if n.__eq__(bp) {
+                return true;
+            }
+            if n.__mod__(bp).digits.count == 0 {
+                return false;
+            }
+        }
+        // `n - 1` as `d * 2^s`, `d` odd
+        let less = n.__sub__(big_from_i64(1));
+        let d = less;
+        let s = 0;
+        while d.is_even() {
+            d = bigint_shift_right(d, 1);
+            s += 1;
+        }
+        for a in small {
+            let x = big_from_i64(a).modPow(d, n);
+            if x.is_one() || x.__eq__(less) {
+                continue;
+            }
+            let witness = true;
+            for r in 1..s {
+                x = x.__mul__(x).__mod__(n);
+                if x.__eq__(less) {
+                    witness = false;
+                    break;
+                }
+            }
+            if witness {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    fn ProbablyPrime(self, n: int) -> bool { return !self.negative && self.isProbablePrime(n); }
+
+    // the first prime above it (Java's `nextProbablePrime()`)
+    fn nextProbablePrime(self) -> BigInt {
+        if self.negative {
+            __sf_fail("the next prime after a negative number");
+        }
+        let n = self.__add__(big_from_i64(1));
+        while !n.isProbablePrime(100) {
+            n = n.__add__(big_from_i64(1));
+        }
+        return n;
+    }
+
+    fn next_prime(self) -> BigInt { return self.nextProbablePrime(); }
+
+    // Go's: `z.Add(x, y)` makes `z` `x + y`, and gives it (`z.Mul(z, x)` too)
+    fn Add(&mut self, x: BigInt, y: BigInt) -> BigInt {
+        *self = x.__add__(y);
+        return *self;
+    }
+
+    fn Sub(&mut self, x: BigInt, y: BigInt) -> BigInt {
+        *self = x.__sub__(y);
+        return *self;
+    }
+
+    fn Mul(&mut self, x: BigInt, y: BigInt) -> BigInt {
+        *self = x.__mul__(y);
+        return *self;
+    }
+
+    // (toward zero)
+    fn Quo(&mut self, x: BigInt, y: BigInt) -> BigInt {
+        *self = x.__truediv__(y);
+        return *self;
+    }
+
+    fn Rem(&mut self, x: BigInt, y: BigInt) -> BigInt {
+        *self = x.__mod__(y);
+        return *self;
+    }
+
+    // (Euclid's: the remainder never below 0, the quotient to match)
+    fn Mod(&mut self, x: BigInt, y: BigInt) -> BigInt {
+        *self = x.mod_floor(y);
+        return *self;
+    }
+
+    fn Div(&mut self, x: BigInt, y: BigInt) -> BigInt {
+        *self = x.__sub__(x.mod_floor(y)).__truediv__(y);
+        return *self;
+    }
+
+    // `z.Exp(x, y, m)`: `x ** y % m`; `m` nil (or 0): `x ** y`
+    fn Exp(&mut self, x: BigInt, y: BigInt, m: BigInt) -> BigInt {
+        *self = m.digits.count == 0 ? x.__pow__(y) : x.modPow(y, m);
+        return *self;
+    }
+
+    fn Neg(&mut self, x: BigInt) -> BigInt {
+        *self = x.__neg__();
+        return *self;
+    }
+
+    fn Abs(&mut self, x: BigInt) -> BigInt {
+        *self = x.__abs__();
+        return *self;
+    }
+
+    fn Set(&mut self, x: BigInt) -> BigInt {
+        *self = x;
+        return *self;
+    }
+
+    fn SetInt64(&mut self, x: i64) -> BigInt {
+        *self = big_from_i64(x);
+        return *self;
+    }
+
+    // `z.SetString("123", 10)`: in base 10 only (Go's also gives whether it was a number)
+    fn SetString(&mut self, s: string, base: int) -> BigInt {
+        if base != 10 {
+            __sf_fail("only base 10 is read for big integers");
+        }
+        *self = big_parse(s);
+        return *self;
+    }
+
+    // `z.Lsh(x, n)`, `z.Rsh(x, n)`: times 2^n, divided by it
+    fn Lsh(&mut self, x: BigInt, n: int) -> BigInt {
+        *self = bigint_shift_left(x, n);
+        return *self;
+    }
+
+    fn Rsh(&mut self, x: BigInt, n: int) -> BigInt {
+        *self = bigint_shift_right(x, n);
+        return *self;
+    }
+
+    fn Sqrt(&mut self, x: BigInt) -> BigInt {
+        *self = x.sqrt();
+        return *self;
+    }
+
+    // `z.GCD(nil, nil, a, b)`: the greatest whole number dividing both
+    fn GCD(&mut self, x: BigInt, y: BigInt, a: BigInt, b: BigInt) -> BigInt {
+        *self = a.gcd(b);
+        return *self;
+    }
 }
+
+// `n` times 2^k (`k` bits more), its sign kept.
+fn bigint_shift_left(n: BigInt, k: int) -> BigInt {
+    if n.digits.count == 0 || k <= 0 {
+        return n;
+    }
+    let whole = k div 32;
+    let part = k % 32;
+    let out = bigint_room(n.digits.count + whole + 1);
+    let x = n.digits.items;
+    let o = out.items;
+    for i in 0..n.digits.count {
+        let v = x[i];
+        o[i + whole] = o[i + whole] | (v << part);
+        if part > 0 {
+            o[i + whole + 1] = v >> (32 - part);
+        }
+    }
+    return bigint_make(n.negative, out);
+}
+
+// `n` divided by 2^k, its magnitude's lowest `k` bits left out (toward zero).
+fn bigint_shift_right(n: BigInt, k: int) -> BigInt {
+    if k <= 0 {
+        return n;
+    }
+    let whole = k div 32;
+    let part = k % 32;
+    if whole >= n.digits.count {
+        return big_from_i64(0);
+    }
+    let count = n.digits.count - whole;
+    let out = bigint_room(count);
+    let x = n.digits.items;
+    let o = out.items;
+    for i in 0..count {
+        let v = x[i + whole] >> part;
+        if part > 0 && i + whole + 1 < n.digits.count {
+            v = v | (x[i + whole + 1] << (32 - part));
+        }
+        o[i] = v;
+    }
+    return bigint_make(n.negative, out);
+}
+
+// C#'s `BigInteger.Pow(a, n)`, `.Abs(a)`, `.ModPow(a, e, m)`, `.GreatestCommonDivisor(a, b)`,
+// `.Remainder(a, b)`, `.Divide(a, b)`, `.Max(a, b)`, `.Min(a, b)`, `.Compare(a, b)`, `.Negate(a)`
+fn big_Pow(a: BigInt, n: int) -> BigInt { return a.pow(n); }
+fn big_Abs(a: BigInt) -> BigInt { return a.__abs__(); }
+fn big_ModPow(a: BigInt, e: BigInt, m: BigInt) -> BigInt { return a.modPow(e, m); }
+fn big_GreatestCommonDivisor(a: BigInt, b: BigInt) -> BigInt { return a.gcd(b); }
+fn big_Remainder(a: BigInt, b: BigInt) -> BigInt { return a.__mod__(b); }
+fn big_Divide(a: BigInt, b: BigInt) -> BigInt { return a.__truediv__(b); }
+fn big_Max(a: BigInt, b: BigInt) -> BigInt { return a.max(b); }
+fn big_Min(a: BigInt, b: BigInt) -> BigInt { return a.min(b); }
+fn big_Compare(a: BigInt, b: BigInt) -> int { return bigint_cmp(a, b); }
+fn big_Negate(a: BigInt) -> BigInt { return a.__neg__(); }
+fn big_Add(a: BigInt, b: BigInt) -> BigInt { return a.__add__(b); }
+fn big_Subtract(a: BigInt, b: BigInt) -> BigInt { return a.__sub__(b); }
+fn big_Multiply(a: BigInt, b: BigInt) -> BigInt { return a.__mul__(b); }
 
 // `BigInt(x)`, `bigint(x)` (JavaScript's `BigInt(5)`): a whole number as a big one.
 fn big_of(x: i64) -> BigInt {

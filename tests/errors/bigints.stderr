@@ -39,4 +39,13 @@ error: a float can't become a big integer
    = note: it would lose what's after its point, and a float mixed in would lose the big number's exactness
    = help: say which you mean: `float(n)` for a float, or `bigint(x as i64)` to drop the fraction
 
-error: could not compile `bigints.sf` due to 4 previous errors
+error: can't add a `BigInt` and a string
+  --> bigints.sf:13:11
+   |
+13 |     print(a + " apples");
+   |           ^ this is `BigInt`
+   |
+   = note: `+` joins a string with a string or a character
+   = help: to make a string of it, write `str(a)`
+
+error: could not compile `bigints.sf` due to 5 previous errors
