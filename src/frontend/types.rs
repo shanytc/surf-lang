@@ -1172,6 +1172,16 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     pub fn operator_method(&self, l: &Ty, r: &Ty, op: &Token) -> Option<(String, String)> {
         let found = |s: &str, m: String| self.defs.methods.get(&(s.to_string(), m.clone())).map(|method| (m, method.function.clone()));
+        // a narrower struct on the left of a wider one: the wider one's (`n + d`, a big integer
+        // and a decimal: see `operators::widen`)
+        if let (Ty::Struct(a), Ty::Struct(b)) = (l, r)
+            && super::operators::widen(&self.defs, a, b).is_some()
+        {
+            let m = super::operators::method(&self.defs, b, op, false).or_else(|| {
+                (*op == Token::BangEqual).then(|| super::operators::method(&self.defs, b, &Token::EqualEqual, false)).flatten()
+            })?;
+            return found(b, m);
+        }
         if let Ty::Struct(s) = l {
             if let Some(m) = super::operators::method(&self.defs, s, op, false) {
                 return found(s, m);

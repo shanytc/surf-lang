@@ -3601,6 +3601,18 @@ impl Lowering<'_> {
         {
             return self.value_into(expr, expected);
         }
+        // a float written in the code where a decimal is wanted: the decimal its digits write; a
+        // narrower number struct where a wider one is: made that (see `operators::widen`)
+        if let Ty::Struct(s) = expected {
+            if let Some(exact) = super::operators::float_as_decimal(self.defs, e, s) {
+                return self.value_into(&exact, expected);
+            }
+            if let Ty::Struct(from) = self.types.of(e)
+                && let Some(make) = super::operators::widen(self.defs, &from, s)
+            {
+                return self.value_into(&Expr::Call { name: make, args: vec![e.clone()] }, expected);
+            }
+        }
         // a number where a struct that makes numbers its own is wanted: made one (`let n: bigint = 5`)
         if let Ty::Struct(s) = expected
             && self.types.of(e).is_number()

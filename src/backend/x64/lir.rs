@@ -2744,6 +2744,10 @@ struct Lower<'c, 'a> {
     test_ranges: Vec<(String, (i64, i64))>,
     test_first: String,
     windows: bool,
+    /// whether the function is Surf's libraries' own code (`bignum.sf`'s, `decimal.sf`'s, ...):
+    /// all of it runs where the program's loops call it, so the functions it calls that are
+    /// put in place of calls in loops are put in place of its calls anywhere
+    library: bool,
 }
 
 impl<'c, 'a> Lower<'c, 'a> {
@@ -2788,6 +2792,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             ranges: HashMap::new(),
             test_ranges: Vec::new(),
             test_first: String::new(),
+            library: crate::frontend::preprocess::library_code(name),
             windows,
         };
         let entry = lower.block();
@@ -5777,7 +5782,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).map(|node| (*node, true));
         if let Some((node, always)) = self.cg.inline.get(name).copied().or(leaf)
-            && (always || self.depth > 0 || self.written_out > 0)
+            && (always || self.depth > 0 || self.written_out > 0 || self.library)
             && self.f.wide.len() < BUDGET
             && self.inlining.len() < 12
             && !self.inlining.iter().any(|f| f == name)

@@ -209,6 +209,10 @@ pub struct Defs {
     /// the lambdas written with Rust's `move`: the shared values they use (a list, a channel's
     /// `Sender`, ...) are theirs, the variables outside them no longer hold them (see `lower`)
     pub moving: std::collections::HashSet<String>,
+    /// the text each float written in the code is written with, by its bits (`1.10`, which the
+    /// float doesn't keep: a decimal made of it has its written digits, see
+    /// `operators::float_as_decimal`); `None` where one number is written two ways
+    pub float_texts: HashMap<u64, Option<String>>,
 }
 
 /// The method `Point(...)` and `new Point(...)` run when a struct has one (TypeScript's

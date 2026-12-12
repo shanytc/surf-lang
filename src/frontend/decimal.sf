@@ -1,0 +1,1412 @@
+// Decimals: numbers kept in tens, as Python's `decimal.Decimal` and C#'s `decimal` are:
+// `Decimal("0.1")`, `0.1m`, `decimal`. Written in Surf; a program that uses them has this file
+// added to it (and `bignum.sf`). A whole number next to a decimal in an operator is made one
+// first (`__coerce__`), so `d * 2` and `1 + d` work, and so is a big integer; a float isn't: it
+// would bring its binary fraction in (`Decimal(x)` takes the digits `print(x)` shows).
+//
+// A decimal is a whole number of at most 28 digits, its coefficient, times a power of ten, and a
+// sign: 3.30 is 330 times 10^-2, which is why it prints as 3.30 and not 3.3. Each result is the
+// exact one rounded once to 28 digits, half to even, as Python's default context does (with
+// exponents from -999999 to 999999): Python's results, digit for digit. A number written with
+// more than 28 digits is rounded to 28 as it's made (Python keeps them all until it's used).
+
+struct Decimal {
+    lo: u32,
+    mid: u32,
+    hi: u32,
+    exponent: int,
+    negative: bool,
+}
+
+// 10^k for k from 0 to 28: three 32-bit digits each, the lowest first
+u32 decimal_tens[87] = {1, 0, 0, 10, 0, 0, 100, 0, 0, 1000, 0, 0, 10000, 0, 0, 100000, 0, 0, 1000000, 0, 0,
+    10000000, 0, 0, 100000000, 0, 0, 1000000000, 0, 0, 1410065408, 2, 0, 1215752192, 23, 0,
+    3567587328, 232, 0, 1316134912, 2328, 0, 276447232, 23283, 0, 2764472320, 232830, 0,
+    1874919424, 2328306, 0, 1569325056, 23283064, 0, 2808348672, 232830643, 0, 2313682944, 2328306436, 0,
+    1661992960, 1808227885, 5, 3735027712, 902409669, 54, 2990538752, 434162106, 542,
+    4135583744, 46653770, 5421, 2701131776, 466537709, 54210, 1241513984, 370409800, 542101,
+    3825205248, 3704098002, 5421010, 3892314112, 2681241660, 54210108, 268435456, 1042612833, 542101086};
+
+impl Decimal {
+    // a whole number as a decimal, in an operator with one (`d * 2`, `1 + d`)
+    fn __coerce__(x: i64) -> Decimal {
+        return decimal_of_i64(x);
+    }
+
+    // `Decimal("1.5")` (see `decimal_parse`)
+    fn __from_str__(text: string) -> Decimal {
+        return decimal_parse(text);
+    }
+
+    // `Decimal(x)` of a float: the digits `print(x)` shows
+    fn __from_float__(x: float) -> Decimal {
+        return decimal_of_float(x);
+    }
+
+    // a big integer, in an operator with a decimal or made one (rounded to 28 digits)
+    fn __from_BigInt__(b: BigInt) -> Decimal {
+        return decimal_of_big(b);
+    }
+
+    fn __add__(self, o: Decimal) -> Decimal {
+        return decimal_add(self, o, o.negative);
+    }
+
+    fn __sub__(self, o: Decimal) -> Decimal {
+        return decimal_add(self, o, !o.negative);
+    }
+
+    fn __mul__(self, o: Decimal) -> Decimal {
+        return decimal_mul(self, o);
+    }
+
+    fn __truediv__(self, o: Decimal) -> Decimal {
+        return decimal_div(self, o);
+    }
+
+    // `a // b`: how many whole times, toward 0 (Python's decimals, as Surf's ints)
+    fn __floordiv__(self, o: Decimal) -> Decimal {
+        let rest = decimal_zero(0, false);
+        return decimal_divmod(self, o, &rest);
+    }
+
+    // `a % b`: what's left, with `a`'s sign
+    fn __mod__(self, o: Decimal) -> Decimal {
+        let rest = decimal_zero(0, false);
+        decimal_divmod(self, o, &rest);
+        return rest;
+    }
+
+    // `d ** n`, for a whole number `n`
+    fn __pow__(self, e: Decimal) -> Decimal {
+        return decimal_pow(self, e);
+    }
+
+    // (-0 is 0, as Python's `-Decimal("0")`)
+    fn __neg__(self) -> Decimal {
+        return Decimal { lo: self.lo, mid: self.mid, hi: self.hi, exponent: self.exponent, negative: !self.negative && !decimal_is_zero(self) };
+    }
+
+    fn __abs__(self) -> Decimal {
+        return Decimal { lo: self.lo, mid: self.mid, hi: self.hi, exponent: self.exponent, negative: false };
+    }
+
+    fn __eq__(self, o: Decimal) -> bool {
+        return decimal_cmp(self, o) == 0;
+    }
+
+    fn __lt__(self, o: Decimal) -> bool {
+        return decimal_cmp(self, o) < 0;
+    }
+
+    fn __le__(self, o: Decimal) -> bool {
+        return decimal_cmp(self, o) <= 0;
+    }
+
+    fn __gt__(self, o: Decimal) -> bool {
+        return decimal_cmp(self, o) > 0;
+    }
+
+    fn __ge__(self, o: Decimal) -> bool {
+        return decimal_cmp(self, o) >= 0;
+    }
+
+    // its digits, as `print` shows them: `3.30`, `1E+3`
+    fn __str__(self) -> string {
+        return decimal_text(self);
+    }
+
+    fn to_string(self) -> string {
+        return decimal_text(self);
+    }
+
+    fn ToString(self) -> string {
+        return decimal_text(self);
+    }
+
+    // `float(d)`: the nearest float to it
+    fn __float__(self) -> float {
+        return float(decimal_text(self));
+    }
+
+    // `int(d)`, `d as i64`: its whole part (toward 0), its lowest 64 bits if it's bigger
+    fn __int__(self) -> i64 {
+        let w: [u32; 4];
+        decimal_limbs(self, &w[0]);
+        if self.exponent < 0 {
+            let last = 0;
+            let sticky = false;
+            decimal_drop(&w[0], 4, 0 - self.exponent, &last, &sticky);
+        } else if self.exponent >= 64 {
+            return 0;
+        } else {
+            // (only the lowest 64 bits kept: the ones the rest can't change)
+            let k = self.exponent;
+            while k > 0 {
+                let step = k > 9 ? 9 : k;
+                __sf_limb_mul1(&w[0], &w[0], 2, decimal_tens[3 * step]);
+                k -= step;
+            }
+        }
+        let v = (w[0] as u64) | ((w[1] as u64) << 32);
+        let r = v as i64;
+        return self.negative ? 0 - r : r;
+    }
+
+    // ---- Python's names
+
+    // `d.quantize(Decimal("0.01"))`: rounded (half to even) to the exponent `e` has
+    fn quantize(self, e: Decimal) -> Decimal {
+        return decimal_quantize(self, e.exponent, 0);
+    }
+
+    // (`d.quantize(e, rounding=ROUND_HALF_UP)`: one of `decimal_round_up`'s ways)
+    fn quantize_rounding(self, e: Decimal, mode: int) -> Decimal {
+        return decimal_quantize(self, e.exponent, mode);
+    }
+
+    // `round(d)`: the nearest whole number (half to even)
+    fn __round__(self) -> Decimal {
+        return decimal_whole(self, 0);
+    }
+
+
+    fn __floor__(self) -> Decimal {
+        return decimal_whole(self, 6);
+    }
+
+    fn __ceil__(self) -> Decimal {
+        return decimal_whole(self, 5);
+    }
+
+    fn __trunc__(self) -> Decimal {
+        return decimal_whole(self, 3);
+    }
+
+    fn to_integral_value(self) -> Decimal {
+        return decimal_whole(self, 0);
+    }
+
+    fn to_integral(self) -> Decimal {
+        return decimal_whole(self, 0);
+    }
+
+    fn sqrt(self) -> Decimal {
+        return decimal_sqrt(self);
+    }
+
+    // the same number without 0s at the end of its digits: 1.500 is 1.5, 100 is 1E+2
+    fn normalize(self) -> Decimal {
+        if decimal_is_zero(self) {
+            return decimal_zero(0, self.negative);
+        }
+        let w: [u32; 4];
+        let n = decimal_limbs(self, &w[0]);
+        let e = self.exponent;
+        while e < 999999 && decimal_mod10(&w[0], n) == 0 {
+            __sf_limb_div1(&w[0], &w[0], n, 10);
+            e += 1;
+        }
+        return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: e, negative: self.negative };
+    }
+
+    fn is_zero(self) -> bool {
+        return decimal_is_zero(self);
+    }
+
+    fn is_signed(self) -> bool {
+        return self.negative;
+    }
+
+    fn copy_abs(self) -> Decimal {
+        return self.__abs__();
+    }
+
+    fn copy_negate(self) -> Decimal {
+        return Decimal { lo: self.lo, mid: self.mid, hi: self.hi, exponent: self.exponent, negative: !self.negative };
+    }
+
+    // the exponent of its top digit: 2 for 123, -3 for 0.00123
+    fn adjusted(self) -> int {
+        if decimal_is_zero(self) {
+            return self.exponent;
+        }
+        return self.exponent + decimal_digits(self.lo, self.mid, self.hi) - 1;
+    }
+
+    // -1, 0 or 1, as a decimal
+    fn compare(self, o: Decimal) -> Decimal {
+        return decimal_of_int(decimal_cmp(self, o));
+    }
+
+    fn max(self, o: Decimal) -> Decimal {
+        return decimal_cmp(self, o) >= 0 ? self : o;
+    }
+
+    fn min(self, o: Decimal) -> Decimal {
+        return decimal_cmp(self, o) <= 0 ? self : o;
+    }
+
+    // ---- C#'s names
+
+    fn CompareTo(self, o: Decimal) -> int {
+        return decimal_cmp(self, o);
+    }
+
+    fn Equals(self, o: Decimal) -> bool {
+        return decimal_cmp(self, o) == 0;
+    }
+}
+
+// ---------------------------------------------------------------------------------- made
+
+// `0.1m`, a decimal written in the code: its parts, worked out as it's compiled
+fn decimal_make(lo: u32, mid: u32, hi: u32, exponent: int, negative: bool) -> Decimal {
+    return Decimal { lo: lo, mid: mid, hi: hi, exponent: exponent, negative: negative };
+}
+
+fn decimal_zero(exponent: int, negative: bool) -> Decimal {
+    return Decimal { lo: 0, mid: 0, hi: 0, exponent: exponent, negative: negative };
+}
+
+// 0 with an exponent kept where Python's go
+fn decimal_zero_in_range(exponent: int, negative: bool) -> Decimal {
+    if exponent < -1000026 {
+        exponent = -1000026;
+    }
+    if exponent > 999999 {
+        exponent = 999999;
+    }
+    return decimal_zero(exponent, negative);
+}
+
+fn decimal_of_i64(v: i64) -> Decimal {
+    let negative = v < 0;
+    let m = v as u64;
+    if negative {
+        m = 0 - m;
+    }
+    return Decimal { lo: m as u32, mid: (m >> 32) as u32, hi: 0, exponent: 0, negative: negative };
+}
+
+fn decimal_of_int(v: int) -> Decimal {
+    let m = v as u32;
+    if v < 0 {
+        m = 0 - m;
+    }
+    return Decimal { lo: m, mid: 0, hi: 0, exponent: 0, negative: v < 0 };
+}
+
+// `Decimal(x)` of a float: the digits `print(x)` shows (C#'s way: `Decimal(0.1)` is 0.1)
+fn decimal_of_float(x: float) -> Decimal {
+    if x != x || x - x != 0.0 {
+        __sf_fail("a float that isn't a number (nan or inf) made a decimal");
+    }
+    let d = decimal_parse(str(x));
+    // (no 0s at the end: 2.50 is 2.5, and a whole one, 1e+20, is its digits)
+    let w: [u32; 4];
+    let n = decimal_limbs(d, &w[0]);
+    let e = d.exponent;
+    if n == 0 {
+        return decimal_zero(0, d.negative);
+    }
+    while e < 0 && decimal_mod10(&w[0], n) == 0 {
+        __sf_limb_div1(&w[0], &w[0], n, 10);
+        e += 1;
+    }
+    if e > 0 && decimal_digits(w[0], w[1], w[2]) + e <= 28 {
+        decimal_scale(&w[0], n, e);
+        e = 0;
+    }
+    return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: e, negative: d.negative };
+}
+
+// a big integer as a decimal (rounded to 28 digits)
+fn decimal_of_big(b: BigInt) -> Decimal {
+    return decimal_fit_big(b, 0, b.negative, false);
+}
+
+// The decimal `text` writes: `-1.25`, `3E+5`, `.5`, `1_000.5`, with spaces around it or not;
+// rounded to 28 digits (Python's `Decimal("...")`, C#'s `decimal.Parse`).
+fn decimal_parse(text: string) -> Decimal {
+    let p = text.as_ptr();
+    let at = 0;
+    let end = text.byte_len();
+    while at < end && (p[at] == 32 || (p[at] >= 9 && p[at] <= 13)) {
+        at += 1;
+    }
+    while end > at && (p[end - 1] == 32 || (p[end - 1] >= 9 && p[end - 1] <= 13)) {
+        end -= 1;
+    }
+    let negative = false;
+    if at < end && (p[at] == 45 || p[at] == 43) {
+        negative = p[at] == 45;
+        at += 1;
+    }
+    let w: [u32; 4];
+    let chunk = 0;
+    let chunk_digits = 0;
+    // (digits kept, digits after the 28th, digits after the point, any digits at all)
+    let kept = 0;
+    let dropped = 0;
+    let fraction = 0;
+    let seen = 0;
+    let point = false;
+    let last = 0;
+    let sticky = false;
+    while at < end {
+        let c = p[at] as int;
+        at += 1;
+        if c == 95 && seen > 0 {
+            continue;
+        }
+        if c == 46 && !point {
+            point = true;
+            continue;
+        }
+        if c < 48 || c > 57 {
+            at -= 1;
+            break;
+        }
+        let digit = c - 48;
+        seen += 1;
+        if point {
+            fraction += 1;
+        }
+        if kept == 0 && digit == 0 {
+            continue;
+        }
+        if kept < 28 {
+            chunk = chunk * 10 + digit;
+            chunk_digits += 1;
+            kept += 1;
+            if chunk_digits == 9 {
+                decimal_push(&w[0], chunk, 9);
+                chunk = 0;
+                chunk_digits = 0;
+            }
+        } else {
+            // (past 28 digits: only what rounding needs)
+            if dropped == 0 {
+                last = digit;
+            } else if digit != 0 {
+                sticky = true;
+            }
+            dropped += 1;
+        }
+    }
+    if chunk_digits > 0 {
+        decimal_push(&w[0], chunk, chunk_digits);
+    }
+    let e = 0;
+    if seen > 0 && at < end && (p[at] == 101 || p[at] == 69) {
+        at += 1;
+        let minus = false;
+        if at < end && (p[at] == 45 || p[at] == 43) {
+            minus = p[at] == 45;
+            at += 1;
+        }
+        let digits = 0;
+        while at < end && p[at] >= 48 && p[at] <= 57 {
+            if e < 100000000 {
+                e = e * 10 + (p[at] - 48) as int;
+            }
+            digits += 1;
+            at += 1;
+        }
+        if digits == 0 {
+            seen = 0;
+        }
+        if minus {
+            e = 0 - e;
+        }
+    }
+    if seen == 0 || at != end {
+        __sf_fail(f"can't turn \"{text}\" into a decimal");
+    }
+    return decimal_finish(&w[0], e - fraction + dropped, negative, last, sticky);
+}
+
+// `w = w * 10^k + chunk` (`chunk` of `k` digits)
+fn decimal_push(w: *u32, chunk: int, k: int) {
+    __sf_limb_mul1(w, w, 4, decimal_tens[3 * k]);
+    let c = chunk as u32;
+    let i = 0;
+    while c != 0 && i < 4 {
+        let s = w[i] + c;
+        c = s < c ? 1 : 0;
+        w[i] = s;
+        i += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------------- arithmetic
+
+// `a + b`, with `b`'s sign `negative` (`a - b` is `a` and `-b`); Python's way: the exact sum,
+// rounded once. (Two with the same exponent, the usual case, are added or taken from each other
+// here, small enough to be put in place of its calls; the rest by `decimal_add_any`.)
+fn decimal_add(a: Decimal, b: Decimal, negative: bool) -> Decimal {
+    if a.exponent == b.exponent && a.exponent <= 999972 {
+        let lo = a.lo;
+        let mid = a.mid;
+        let hi = a.hi;
+        if a.negative == negative {
+            // (added, if it stays within 28 digits)
+            let l = lo + b.lo;
+            let carry: u32 = l < lo ? 1 : 0;
+            let m = mid + b.mid;
+            let up: u32 = m < mid ? 1 : 0;
+            m = m + carry;
+            if m < carry {
+                up = 1;
+            }
+            let h = hi + b.hi + up;
+            if h < 542101086 {
+                return Decimal { lo: l, mid: m, hi: h, exponent: a.exponent, negative: negative };
+            }
+        } else if hi > b.hi || (hi == b.hi && (mid > b.mid || (mid == b.mid && lo > b.lo))) {
+            // (the smaller taken from the bigger: `a`'s sign)
+            let l = lo - b.lo;
+            let borrow: u32 = lo < b.lo ? 1 : 0;
+            let m = mid - b.mid;
+            let down: u32 = mid < b.mid ? 1 : 0;
+            if m < borrow {
+                down = 1;
+            }
+            return Decimal { lo: l, mid: m - borrow, hi: hi - b.hi - down, exponent: a.exponent, negative: a.negative };
+        } else if hi != b.hi || mid != b.mid || lo != b.lo {
+            let l = b.lo - lo;
+            let borrow: u32 = b.lo < lo ? 1 : 0;
+            let m = b.mid - mid;
+            let down: u32 = b.mid < mid ? 1 : 0;
+            if m < borrow {
+                down = 1;
+            }
+            return Decimal { lo: l, mid: m - borrow, hi: b.hi - hi - down, exponent: a.exponent, negative: negative };
+        }
+    }
+    return decimal_add_any(a, b, negative);
+}
+
+fn decimal_add_any(a: Decimal, b: Decimal, negative: bool) -> Decimal {
+    let az = decimal_is_zero(a);
+    let bz = decimal_is_zero(b);
+    let exponent = a.exponent < b.exponent ? a.exponent : b.exponent;
+    let w: [u32; 8];
+    if az && bz {
+        return decimal_zero_in_range(exponent, a.negative && negative);
+    }
+    if az || bz {
+        // (0 and a number: the number, given the lower exponent, at most 29 places below its own)
+        let d = az ? b : a;
+        let sign = az ? negative : a.negative;
+        if exponent < d.exponent - 29 {
+            exponent = d.exponent - 29;
+        }
+        let n = decimal_limbs(d, &w[0]);
+        n = decimal_scale(&w[0], n, d.exponent - exponent);
+        return decimal_fit(&w[0], n, exponent, sign);
+    }
+    // `t` the one with the higher exponent, `s` the other
+    let t = a;
+    let tneg = a.negative;
+    let s = b;
+    let sneg = negative;
+    if a.exponent < b.exponent {
+        t = b;
+        tneg = negative;
+        s = a;
+        sneg = a.negative;
+    }
+    let v: [u32; 8];
+    let nt = decimal_limbs(t, &w[0]);
+    let ns = decimal_limbs(s, &v[0]);
+    let se = s.exponent;
+    // (an `s` far below `t`'s last digit counts only as something there: 1, just below where
+    // rounding looks)
+    let td = decimal_digits(t.lo, t.mid, t.hi);
+    let floor = t.exponent + (td - 30 < -1 ? td - 30 : -1);
+    if decimal_digits(s.lo, s.mid, s.hi) + se - 1 < floor {
+        v[0] = 1;
+        v[1] = 0;
+        v[2] = 0;
+        ns = 1;
+        se = floor;
+    }
+    nt = decimal_scale(&w[0], nt, t.exponent - se);
+    let n = nt > ns ? nt : ns;
+    let sign = tneg;
+    if tneg == sneg {
+        w[n] = __sf_limb_add(&w[0], &w[0], &v[0], n);
+        n += 1;
+    } else {
+        let c = decimal_cmp_limbs(&w[0], &v[0], n);
+        if c == 0 {
+            // (equal and opposite: 0)
+            return decimal_zero_in_range(exponent, false);
+        }
+        if c > 0 {
+            __sf_limb_sub(&w[0], &w[0], &v[0], n);
+        } else {
+            __sf_limb_sub(&w[0], &v[0], &w[0], n);
+            sign = sneg;
+        }
+    }
+    return decimal_fit(&w[0], n, se, sign);
+}
+
+fn decimal_mul(a: Decimal, b: Decimal) -> Decimal {
+    let negative = a.negative != b.negative;
+    let exponent = a.exponent + b.exponent;
+    let w: [u32; 8];
+    let x: [u32; 4];
+    let y: [u32; 4];
+    let nx = decimal_limbs(a, &x[0]);
+    let ny = decimal_limbs(b, &y[0]);
+    if nx == 0 || ny == 0 {
+        return decimal_fit(&w[0], 0, exponent, negative);
+    }
+    w[nx] = __sf_limb_mul1(&w[0], &x[0], nx, y[0]);
+    for j in 1..ny {
+        w[j + nx] = __sf_limb_addmul1(&w[j], &x[0], nx, y[j]);
+    }
+    return decimal_fit(&w[0], nx + ny, exponent, negative);
+}
+
+// `a / b`: Python's way, 29 or 30 digits of the quotient worked out and then rounded; when it's
+// exact, with the 0s at its end taken off back toward the exponent `a / b` would have
+fn decimal_div(a: Decimal, b: Decimal) -> Decimal {
+    let negative = a.negative != b.negative;
+    if decimal_is_zero(b) {
+        if decimal_is_zero(a) {
+            __sf_fail("0 divided by 0, as decimals");
+        }
+        __sf_fail("division by zero");
+    }
+    if decimal_is_zero(a) {
+        return decimal_zero_in_range(a.exponent - b.exponent, negative);
+    }
+    let shift = decimal_digits(b.lo, b.mid, b.hi) - decimal_digits(a.lo, a.mid, a.hi) + 29;
+    let exponent = a.exponent - b.exponent - shift;
+    let u: [u32; 8];
+    let v: [u32; 4];
+    let q: [u32; 8];
+    let r: [u32; 4];
+    let nu = decimal_limbs(a, &u[0]);
+    nu = decimal_scale(&u[0], nu, shift);
+    let nv = decimal_limbs(b, &v[0]);
+    let inexact = false;
+    if nv == 1 {
+        inexact = __sf_limb_div1(&q[0], &u[0], nu, v[0]) != 0;
+    } else {
+        inexact = decimal_divide(&q[0], &u[0], nu, &v[0], nv, &r[0]);
+    }
+    let nq = nu;
+    while nq > 0 && q[nq - 1] == 0 {
+        nq -= 1;
+    }
+    if inexact {
+        // (a last digit of 0 or 5 made 1 or 6: the rounding then knows something's below it)
+        if decimal_mod5(&q[0], nq) == 0 {
+            decimal_increment(&q[0]);
+        }
+    } else {
+        let ideal = a.exponent - b.exponent;
+        // (nine 0s at a time while there are, then one)
+        let t: [u32; 8];
+        while exponent + 9 <= ideal && __sf_limb_div1(&t[0], &q[0], nq, 1000000000) == 0 {
+            for i in 0..nq {
+                q[i] = t[i];
+            }
+            exponent += 9;
+        }
+        while exponent < ideal && decimal_mod10(&q[0], nq) == 0 {
+            __sf_limb_div1(&q[0], &q[0], nq, 10);
+            exponent += 1;
+        }
+    }
+    return decimal_fit(&q[0], nq, exponent, negative);
+}
+
+// `a // b` (toward 0), with `a % b` (with `a`'s sign) going to `rest`: Python's way
+fn decimal_divmod(a: Decimal, b: Decimal, rest: *Decimal) -> Decimal {
+    if decimal_is_zero(b) {
+        if decimal_is_zero(a) {
+            __sf_fail("0 divided by 0, as decimals");
+        }
+        __sf_fail("division by zero");
+    }
+    let negative = a.negative != b.negative;
+    let ideal = a.exponent < b.exponent ? a.exponent : b.exponent;
+    let w: [u32; 8];
+    if decimal_is_zero(a) {
+        *rest = decimal_zero_in_range(ideal, a.negative);
+        return decimal_zero(0, negative);
+    }
+    let gap = (a.exponent + decimal_digits(a.lo, a.mid, a.hi)) - (b.exponent + decimal_digits(b.lo, b.mid, b.hi));
+    if gap <= -2 {
+        // (`a` well below `b`: 0 times, all of `a` left over)
+        let n = decimal_limbs(a, &w[0]);
+        n = decimal_scale(&w[0], n, a.exponent - ideal);
+        *rest = decimal_fit(&w[0], n, ideal, a.negative);
+        return decimal_zero(0, negative);
+    }
+    if gap <= 28 {
+        let y: [u32; 8];
+        let q: [u32; 8];
+        let r: [u32; 8];
+        let nx = decimal_limbs(a, &w[0]);
+        let ny = decimal_limbs(b, &y[0]);
+        if a.exponent >= b.exponent {
+            nx = decimal_scale(&w[0], nx, a.exponent - b.exponent);
+        } else {
+            ny = decimal_scale(&y[0], ny, b.exponent - a.exponent);
+        }
+        if decimal_cmp_limbs(&w[0], &y[0], 8) < 0 {
+            for i in 0..8 {
+                r[i] = w[i];
+            }
+        } else if ny == 1 {
+            r[0] = __sf_limb_div1(&q[0], &w[0], nx, y[0]);
+        } else {
+            decimal_divide(&q[0], &w[0], nx, &y[0], ny, &r[0]);
+        }
+        if q[3] == 0 && q[4] == 0 && q[5] == 0 && q[6] == 0 && q[7] == 0 && decimal_under(&q[0], 28) {
+            *rest = decimal_fit(&r[0], 8, ideal, a.negative);
+            return Decimal { lo: q[0], mid: q[1], hi: q[2], exponent: 0, negative: negative };
+        }
+    }
+    __sf_fail("a decimal divided whole has more than 28 digits");
+    return decimal_zero(0, false);
+}
+
+// `x ** e`, for a whole number `e`: the exact power, rounded once (Python's result)
+fn decimal_pow(x: Decimal, e: Decimal) -> Decimal {
+    // (the whole number `e` is)
+    let w: [u32; 4];
+    let n = decimal_limbs(e, &w[0]);
+    let k = e.exponent;
+    while k < 0 && n > 0 && decimal_mod10(&w[0], n) == 0 {
+        __sf_limb_div1(&w[0], &w[0], n, 10);
+        k += 1;
+    }
+    if k < 0 && n > 0 {
+        __sf_fail("a decimal to a power that isn't a whole number");
+    }
+    if n > 0 && (w[1] != 0 || w[2] != 0 || w[0] > 999999 || k > 6 || decimal_digits(w[0], 0, 0) + k > 7) {
+        __sf_fail("a decimal to a power too big to work out");
+    }
+    let power = n == 0 ? 0 : (w[0] as int);
+    while k > 0 {
+        power = power * 10;
+        k -= 1;
+    }
+    let odd = (power & 1) == 1;
+    let negative = x.negative && odd;
+    if decimal_is_zero(x) {
+        if power == 0 {
+            __sf_fail("0 to the power 0, as decimals");
+        }
+        if e.negative {
+            __sf_fail("0 to a power below 0, as decimals");
+        }
+        return decimal_zero(0, negative);
+    }
+    if power == 0 {
+        return decimal_of_int(1);
+    }
+    let c = decimal_big(x);
+    if c.digits.count * power > 3000 {
+        __sf_fail("a decimal to a power too big to work out");
+    }
+    let p = c.__pow__(big_of(power as i64));
+    if !e.negative {
+        return decimal_fit_big(p, x.exponent * power, negative, false);
+    }
+    // (below 0: 1 over the exact power, rounded once, as division is)
+    let digits = bigint_text(p).len();
+    let scale = big_of(10).__pow__(big_of((digits + 29) as i64));
+    let q = scale.__truediv__(p);
+    let left = scale.__mod__(p);
+    let exponent = 0 - (digits + 29) - x.exponent * power;
+    if left.digits.count > 0 {
+        return decimal_fit_big(q, exponent, negative, true);
+    }
+    // (exact: without the 0s at its end)
+    let ten = big_of(10);
+    while q.__mod__(ten).digits.count == 0 {
+        q = q.__truediv__(ten);
+        exponent += 1;
+    }
+    return decimal_fit_big(q, exponent, negative, false);
+}
+
+// The square root, Python's way: worked out with one digit more than kept, and that digit made
+// 1 or 6 if it isn't exact, then rounded half to even
+fn decimal_sqrt(d: Decimal) -> Decimal {
+    if decimal_is_zero(d) {
+        return decimal_zero_in_range(d.exponent >> 1, d.negative);
+    }
+    if d.negative {
+        __sf_fail("the square root of a decimal below 0");
+    }
+    let length = decimal_digits(d.lo, d.mid, d.hi);
+    let e = d.exponent >> 1;
+    let c = decimal_big(d);
+    let l = 0;
+    if (d.exponent & 1) != 0 {
+        c = c.__mul__(big_of(10));
+        l = (length >> 1) + 1;
+    } else {
+        l = (length + 1) >> 1;
+    }
+    let shift = 29 - l;
+    let exact = true;
+    if shift >= 0 {
+        c = c.__mul__(big_of(100).__pow__(big_of(shift as i64)));
+    } else {
+        let unit = big_of(100).__pow__(big_of((0 - shift) as i64));
+        exact = c.__mod__(unit).digits.count == 0;
+        c = c.__truediv__(unit);
+    }
+    e -= shift;
+    // (Newton's method, from above: the whole square root)
+    let r = big_of(10).__pow__(big_of(29));
+    while true {
+        let q = c.__truediv__(r);
+        if r.__le__(q) {
+            break;
+        }
+        r = bigint_shift_right(r.__add__(q), 1);
+    }
+    exact = exact && r.__mul__(r).__eq__(c);
+    if exact {
+        if shift >= 0 {
+            r = r.__truediv__(big_of(10).__pow__(big_of(shift as i64)));
+        } else {
+            r = r.__mul__(big_of(10).__pow__(big_of((0 - shift) as i64)));
+        }
+        e += shift;
+        return decimal_fit_big(r, e, false, false);
+    }
+    return decimal_fit_big(r, e, false, true);
+}
+
+// ---------------------------------------------------------------------------------- rounding
+
+// Whether a number whose dropped digits start with `last` (and more that aren't all 0:
+// `sticky`) is rounded up (away from 0), the way `mode` says: 0 half to even (Python's and
+// C#'s), 1 half up (away from 0), 2 half down, 3 down (toward 0), 4 up, 5 ceiling, 6 floor,
+// 7 Python's ROUND_05UP; `odd` if the digit kept last is, `five` if it's 0 or 5.
+fn decimal_round_up(mode: int, last: int, sticky: bool, odd: bool, five: bool, negative: bool) -> bool {
+    let any = last != 0 || sticky;
+    if mode == 0 {
+        return last > 5 || (last == 5 && (sticky || odd));
+    }
+    if mode == 1 {
+        return last >= 5;
+    }
+    if mode == 2 {
+        return last > 5 || (last == 5 && sticky);
+    }
+    if mode == 4 {
+        return any;
+    }
+    if mode == 5 {
+        return any && !negative;
+    }
+    if mode == 6 {
+        return any && negative;
+    }
+    if mode == 7 {
+        return any && five;
+    }
+    return false;
+}
+
+// The number `w` (`n` digits of 32 bits, at least 4 to read, those past `n` 0) times 10^exponent,
+// rounded to 28 decimal digits (half to even) and kept to Python's range of exponents.
+fn decimal_fit(w: *u32, n: int, exponent: int, negative: bool) -> Decimal {
+    while n > 0 && w[n - 1] == 0 {
+        n -= 1;
+    }
+    // (within 28 digits and well within the exponents: as it is)
+    if n <= 3 && exponent >= -999999 && exponent <= 999972 && (n < 3 || decimal_under(w, 28)) {
+        return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: exponent, negative: negative };
+    }
+    let last = 0;
+    let sticky = false;
+    if n > 0 {
+        let bits = 32 * (n - 1) + decimal_bit_length(w[n - 1]);
+        // (the digits it has, or one or two fewer: 1233 / 4096 is just below log10(2))
+        let digits = (((bits - 1) * 1233) >> 12) + 1;
+        let least = exponent + digits - 28;
+        if least < -1000026 {
+            least = -1000026;
+        }
+        if least > exponent {
+            decimal_drop(w, n, least - exponent, &last, &sticky);
+            exponent = least;
+        }
+        // (one more while it still has 29)
+        while !decimal_under(w, 28) {
+            decimal_drop(w, 4, 1, &last, &sticky);
+            exponent += 1;
+        }
+    }
+    return decimal_finish(w, exponent, negative, last, sticky);
+}
+
+// A big integer `b` times 10^exponent, rounded to 28 digits. `inexact` says there's more below
+// it, which `b` (29 digits or more, then) shows by a last digit of 1 or 6 where it's 0 or 5
+// (Python's way: the rounding then never takes it for exactly half-way, or for exact).
+fn decimal_fit_big(b: BigInt, exponent: int, negative: bool, inexact: bool) -> Decimal {
+    let w: [u32; 8];
+    if b.digits.count > 6 {
+        // (a long one: all but about 40 of its digits dropped first, as a big integer's
+        // division; the rounding looks only at what's above them)
+        let bits = 32 * (b.digits.count - 1) + decimal_bit_length(b.digits.items[b.digits.count - 1]);
+        let k = (((bits - 1) * 1233) >> 12) + 1 - 40;
+        let unit = big_of(10).__pow__(big_of(k as i64));
+        if b.__mod__(unit).digits.count > 0 {
+            inexact = true;
+        }
+        b = b.__truediv__(unit);
+        exponent += k;
+    }
+    for i in 0..b.digits.count {
+        w[i] = b.digits.items[i];
+    }
+    if inexact && decimal_mod5(&w[0], b.digits.count) == 0 {
+        decimal_increment(&w[0]);
+    }
+    return decimal_fit(&w[0], b.digits.count, exponent, negative);
+}
+
+// The last step: `w` (at most 28 digits, 4 to read) times 10^exponent, rounded up by the digits
+// dropped from it (`last`, the top one of them, and `sticky`), checked against Python's range.
+fn decimal_finish(w: *u32, exponent: int, negative: bool, last: int, sticky: bool) -> Decimal {
+    // (below the least exponent: digits dropped up to it)
+    if exponent < -1000026 {
+        decimal_drop(w, 4, -1000026 - exponent, &last, &sticky);
+        exponent = -1000026;
+    }
+    if decimal_round_up(0, last, sticky, (w[0] & 1) != 0, false, negative) {
+        decimal_increment(w);
+        // (999...9 rounded up: 10^28, which is 10^27 one place up)
+        if w[0] == 268435456 && w[1] == 1042612833 && w[2] == 542101086 {
+            w[0] = 3892314112;
+            w[1] = 2681241660;
+            w[2] = 54210108;
+            exponent += 1;
+        }
+    }
+    if w[0] == 0 && w[1] == 0 && w[2] == 0 {
+        return decimal_zero_in_range(exponent, negative);
+    }
+    if exponent > 999972 && exponent + decimal_digits(w[0], w[1], w[2]) - 1 > 999999 {
+        __sf_fail("a decimal too big: past 10^999999");
+    }
+    return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: exponent, negative: negative };
+}
+
+// `d` rounded the way `mode` says (see `decimal_round_up`) to the exponent `exponent` (higher
+// than its own), without the check of its digits
+fn decimal_rescale(d: Decimal, exponent: int, mode: int) -> Decimal {
+    let w: [u32; 4];
+    decimal_limbs(d, &w[0]);
+    let last = 0;
+    let sticky = false;
+    decimal_drop(&w[0], 4, exponent - d.exponent, &last, &sticky);
+    if decimal_round_up(mode, last, sticky, (w[0] & 1) != 0, decimal_mod5(&w[0], 3) == 0, d.negative) {
+        decimal_increment(&w[0]);
+    }
+    return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: exponent, negative: d.negative };
+}
+
+// `d.quantize(...)`: `d` with exponent `exponent`, rounded the way `mode` says or with 0s added
+fn decimal_quantize(d: Decimal, exponent: int, mode: int) -> Decimal {
+    if exponent < -1000026 || exponent > 999999 {
+        __sf_fail("a decimal quantized to an exponent past Python's range");
+    }
+    if decimal_is_zero(d) {
+        return decimal_zero_in_range(exponent, d.negative);
+    }
+    if d.exponent + decimal_digits(d.lo, d.mid, d.hi) - exponent > 28 {
+        __sf_fail("a decimal quantized to more than 28 digits");
+    }
+    if d.exponent >= exponent {
+        let w: [u32; 8];
+        let n = decimal_limbs(d, &w[0]);
+        decimal_scale(&w[0], n, d.exponent - exponent);
+        return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: exponent, negative: d.negative };
+    }
+    let r = decimal_rescale(d, exponent, mode);
+    if r.lo == 268435456 && r.mid == 1042612833 && r.hi == 542101086 {
+        __sf_fail("a decimal quantized to more than 28 digits");
+    }
+    return r;
+}
+
+// `d` as a whole number (exponent 0 or more), rounded the way `mode` says
+fn decimal_whole(d: Decimal, mode: int) -> Decimal {
+    if d.exponent >= 0 {
+        return d;
+    }
+    return decimal_rescale(d, 0, mode);
+}
+
+// Python's `round(d, places)`: as `quantize` to that many places
+fn decimal_round_places(d: Decimal, places: int) -> Decimal {
+    return decimal_quantize(d, 0 - places, 0);
+}
+
+// C#'s `Math.Round(d, places)` (and `decimal.Round`): rounded to that many places if it has
+// more, as it is if it doesn't (C# adds no 0s)
+fn decimal_round_cs(d: Decimal, places: int, mode: int) -> Decimal {
+    if d.exponent >= 0 - places {
+        return d;
+    }
+    return decimal_rescale(d, 0 - places, mode);
+}
+
+// ---------------------------------------------------------------------------------- compared
+
+fn decimal_is_zero(d: Decimal) -> bool {
+    return d.lo == 0 && d.mid == 0 && d.hi == 0;
+}
+
+// -1, 0 or 1: `a` against `b`
+fn decimal_cmp(a: Decimal, b: Decimal) -> int {
+    let az = decimal_is_zero(a);
+    let bz = decimal_is_zero(b);
+    if az || bz {
+        if az && bz {
+            return 0;
+        }
+        if az {
+            return b.negative ? 1 : -1;
+        }
+        return a.negative ? -1 : 1;
+    }
+    if a.negative != b.negative {
+        return a.negative ? -1 : 1;
+    }
+    let c = 0;
+    if a.exponent == b.exponent {
+        c = decimal_cmp3(a, b);
+    } else {
+        // (their top digits' places first; the same place, the one with the higher exponent
+        // given the other's, at most 27 places down)
+        let ta = a.exponent + decimal_digits(a.lo, a.mid, a.hi);
+        let tb = b.exponent + decimal_digits(b.lo, b.mid, b.hi);
+        if ta != tb {
+            c = ta < tb ? -1 : 1;
+        } else {
+            let x: [u32; 8];
+            let y: [u32; 8];
+            let nx = decimal_limbs(a, &x[0]);
+            let ny = decimal_limbs(b, &y[0]);
+            if a.exponent > b.exponent {
+                decimal_scale(&x[0], nx, a.exponent - b.exponent);
+            } else {
+                decimal_scale(&y[0], ny, b.exponent - a.exponent);
+            }
+            c = decimal_cmp_limbs(&x[0], &y[0], 8);
+        }
+    }
+    return a.negative ? 0 - c : c;
+}
+
+// their coefficients
+fn decimal_cmp3(a: Decimal, b: Decimal) -> int {
+    if a.hi != b.hi {
+        return a.hi < b.hi ? -1 : 1;
+    }
+    if a.mid != b.mid {
+        return a.mid < b.mid ? -1 : 1;
+    }
+    if a.lo != b.lo {
+        return a.lo < b.lo ? -1 : 1;
+    }
+    return 0;
+}
+
+// two numbers of `n` 32-bit digits
+fn decimal_cmp_limbs(x: *u32, y: *u32, n: int) -> int {
+    let i = n - 1;
+    while i >= 0 {
+        if x[i] != y[i] {
+            return x[i] < y[i] ? -1 : 1;
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------- text
+
+// Its text as Python's `str` gives it: its digits with the point where its exponent puts it
+// (3.30, 0.000001, 1000), or with one digit before the point and the exponent after when that's
+// far off (1E+3, 1E-7, 1.5E+30); `-` before one below 0 (and before -0).
+fn decimal_text(d: Decimal) -> string {
+    let digits: [u8; 32];
+    let count = decimal_digit_text(d, &digits[0]);
+    let left = d.exponent + count;
+    let dot = d.exponent <= 0 && left > -6 ? left : 1;
+    let out: [u8; 64];
+    let at = 0;
+    if d.negative {
+        out[0] = 45;
+        at = 1;
+    }
+    if dot <= 0 {
+        out[at] = 48;
+        out[at + 1] = 46;
+        at += 2;
+        for i in 0..(0 - dot) {
+            out[at] = 48;
+            at += 1;
+        }
+        for i in 0..count {
+            out[at] = digits[i];
+            at += 1;
+        }
+    } else if dot >= count {
+        for i in 0..count {
+            out[at] = digits[i];
+            at += 1;
+        }
+        for i in 0..(dot - count) {
+            out[at] = 48;
+            at += 1;
+        }
+    } else {
+        for i in 0..dot {
+            out[at] = digits[i];
+            at += 1;
+        }
+        out[at] = 46;
+        at += 1;
+        for i in dot..count {
+            out[at] = digits[i];
+            at += 1;
+        }
+    }
+    if left != dot {
+        let e = left - dot;
+        out[at] = 69;
+        out[at + 1] = e < 0 ? 45 : 43;
+        at += 2;
+        at = decimal_int_text(e < 0 ? 0 - e : e, &out[0], at);
+    }
+    out[at] = 0;
+    return str(&out[0]);
+}
+
+// The coefficient's digits at `out`, the top one first: how many
+fn decimal_digit_text(d: Decimal, out: *u8) -> int {
+    let w: [u32; 4];
+    let n = decimal_limbs(d, &w[0]);
+    if n == 0 {
+        out[0] = 48;
+        return 1;
+    }
+    // (nine digits at a time, the lowest first)
+    let chunks: [int; 4];
+    let k = 0;
+    while n > 0 {
+        chunks[k] = __sf_limb_div1(&w[0], &w[0], n, 1000000000) as int;
+        k += 1;
+        while n > 0 && w[n - 1] == 0 {
+            n -= 1;
+        }
+    }
+    // (the top chunk without 0s before it, the others with nine digits each)
+    let at = decimal_int_text(chunks[k - 1], out, 0);
+    let i = k - 2;
+    while i >= 0 {
+        let c = chunks[i];
+        let place = 8;
+        while place >= 0 {
+            out[at + place] = (48 + c % 10) as u8;
+            c = c div 10;
+            place -= 1;
+        }
+        at += 9;
+        i -= 1;
+    }
+    return at;
+}
+
+// The digits of `v` (0 or more) at `out[at]`: where they end
+fn decimal_int_text(v: int, out: *u8, at: int) -> int {
+    if v == 0 {
+        out[at] = 48;
+        return at + 1;
+    }
+    let held: [u8; 12];
+    let k = 0;
+    while v > 0 {
+        held[k] = (48 + v % 10) as u8;
+        v = v div 10;
+        k += 1;
+    }
+    while k > 0 {
+        k -= 1;
+        out[at] = held[k];
+        at += 1;
+    }
+    return at;
+}
+
+// ---------------------------------------------------------------------------------- the digits
+
+// Its coefficient's 32-bit digits at `w` (three): how many there are without the 0s at the top.
+fn decimal_limbs(d: Decimal, w: *u32) -> int {
+    w[0] = d.lo;
+    w[1] = d.mid;
+    w[2] = d.hi;
+    if d.hi != 0 {
+        return 3;
+    }
+    if d.mid != 0 {
+        return 2;
+    }
+    return d.lo != 0 ? 1 : 0;
+}
+
+// Its coefficient as a big integer.
+fn decimal_big(d: Decimal) -> BigInt {
+    let digits = bigint_room(3);
+    digits.items[0] = d.lo;
+    digits.items[1] = d.mid;
+    digits.items[2] = d.hi;
+    return bigint_make(false, digits);
+}
+
+// How many bits `x` takes (0 for 0).
+fn decimal_bit_length(x: u32) -> int {
+    let n = 0;
+    if x >= 65536 {
+        n += 16;
+        x = x >> 16;
+    }
+    if x >= 256 {
+        n += 8;
+        x = x >> 8;
+    }
+    if x >= 16 {
+        n += 4;
+        x = x >> 4;
+    }
+    if x >= 4 {
+        n += 2;
+        x = x >> 2;
+    }
+    if x >= 2 {
+        n += 1;
+        x = x >> 1;
+    }
+    return n + (x as int);
+}
+
+// How many decimal digits a coefficient has (1 for 0).
+fn decimal_digits(lo: u32, mid: u32, hi: u32) -> int {
+    let bits = 0;
+    if hi != 0 {
+        bits = 64 + decimal_bit_length(hi);
+    } else if mid != 0 {
+        bits = 32 + decimal_bit_length(mid);
+    } else if lo != 0 {
+        bits = decimal_bit_length(lo);
+    } else {
+        return 1;
+    }
+    let d = (((bits - 1) * 1233) >> 12) + 1;
+    // (one more while it's at least 10^d)
+    while d < 28 && !decimal_below(lo, mid, hi, d) {
+        d += 1;
+    }
+    return d;
+}
+
+// Whether a coefficient is below 10^k.
+fn decimal_below(lo: u32, mid: u32, hi: u32, k: int) -> bool {
+    let t = 3 * k;
+    if hi != decimal_tens[t + 2] {
+        return hi < decimal_tens[t + 2];
+    }
+    if mid != decimal_tens[t + 1] {
+        return mid < decimal_tens[t + 1];
+    }
+    return lo < decimal_tens[t];
+}
+
+// Whether `w` (four 32-bit digits) is below 10^k.
+fn decimal_under(w: *u32, k: int) -> bool {
+    return w[3] == 0 && decimal_below(w[0], w[1], w[2], k);
+}
+
+// `w` (`n` digits, room for more) times 10^k: how many digits it has then.
+fn decimal_scale(w: *u32, n: int, k: int) -> int {
+    while k > 0 && n > 0 {
+        let step = k > 9 ? 9 : k;
+        let carry: u32 = __sf_limb_mul1(w, w, n, decimal_tens[3 * step]);
+        if carry != 0 {
+            w[n] = carry;
+            n += 1;
+        }
+        k -= step;
+    }
+    return n;
+}
+
+// `w` (`n` digits) divided by 10^k, in place: what's dropped goes to `last`, the top digit of it,
+// and `sticky`, whether anything below that (or dropped before) isn't 0.
+fn decimal_drop(w: *u32, n: int, k: int, last: *int, sticky: *bool) {
+    if k <= 0 {
+        return;
+    }
+    if k > 90 {
+        // (more digits than it has: all of them)
+        let any = false;
+        for i in 0..n {
+            if w[i] != 0 {
+                any = true;
+            }
+            w[i] = 0;
+        }
+        *sticky = *sticky || *last != 0 || any;
+        *last = 0;
+        return;
+    }
+    // (nine digits at a time: of all but the last nine or fewer, only whether any isn't 0)
+    let any = *sticky || *last != 0;
+    while k > 9 {
+        if __sf_limb_div1(w, w, n, 1000000000) != 0 {
+            any = true;
+        }
+        k -= 9;
+    }
+    let r = __sf_limb_div1(w, w, n, decimal_tens[3 * k]) as int;
+    let unit = decimal_tens[3 * (k - 1)] as int;
+    let top = r div unit;
+    *sticky = any || r != top * unit;
+    *last = top;
+}
+
+// `w + 1`, in place.
+fn decimal_increment(w: *u32) {
+    for i in 0..8 {
+        w[i] = w[i] + 1;
+        if w[i] != 0 {
+            return;
+        }
+    }
+}
+
+// `w` (`n` digits) modulo 5: 2^16 is 1 more than a multiple of 5, so its 16-bit halves added up.
+fn decimal_mod5(w: *u32, n: int) -> int {
+    let s = 0;
+    for i in 0..n {
+        s += ((w[i] >> 16) as int) + ((w[i] & 65535) as int);
+    }
+    return s % 5;
+}
+
+// ... and modulo 10.
+fn decimal_mod10(w: *u32, n: int) -> int {
+    let five = decimal_mod5(w, n);
+    let odd = n > 0 && (w[0] & 1) != 0;
+    // (the number below 10 that's `five` modulo 5 and odd or even as `w` is)
+    let r = five;
+    if (r & 1) != (odd ? 1 : 0) {
+        r += 5;
+    }
+    return r;
+}
+
+// `q = u div v` (`nu` and `nv` 32-bit digits, `nv` at least 2, `u` at least `v`) by Knuth's
+// algorithm D, what's left going to `r` (`nv` digits): whether anything is.
+fn decimal_divide(q: *u32, u: *u32, nu: int, v: *u32, nv: int, r: *u32) -> bool {
+    let un: [u32; 10];
+    let vn: [u32; 4];
+    // both shifted left so the divisor's top digit has its top bit set
+    let s = 32 - decimal_bit_length(v[nv - 1]);
+    if s > 0 {
+        for i in 1..nv {
+            let k = nv - i;
+            vn[k] = (v[k] << s) | (v[k - 1] >> (32 - s));
+        }
+        vn[0] = v[0] << s;
+        un[nu] = u[nu - 1] >> (32 - s);
+        for i in 1..nu {
+            let k = nu - i;
+            un[k] = (u[k] << s) | (u[k - 1] >> (32 - s));
+        }
+        un[0] = u[0] << s;
+    } else {
+        for i in 0..nv {
+            vn[i] = v[i];
+        }
+        for i in 0..nu {
+            un[i] = u[i];
+        }
+        un[nu] = 0;
+    }
+    let pair: [u32; 2];
+    let half: [u32; 2];
+    let top = vn[nv - 1];
+    let j = nu - nv;
+    while j >= 0 {
+        // (the top two digits of what's left divided by the divisor's top one: at most 2 too
+        // many, taken back below)
+        let qhat: u32 = 4294967295;
+        if un[j + nv] < top {
+            pair[0] = un[j + nv - 1];
+            pair[1] = un[j + nv];
+            __sf_limb_div1(&half[0], &pair[0], 2, top);
+            qhat = half[0];
+        }
+        let borrow: u32 = __sf_limb_submul1(&un[j], &vn[0], nv, qhat);
+        let have = un[j + nv];
+        un[j + nv] = have - borrow;
+        if have < borrow {
+            // (below 0: the divisor added back until it isn't)
+            while un[j + nv] != 0 {
+                qhat -= 1;
+                let carry: u32 = __sf_limb_add(&un[j], &un[j], &vn[0], nv);
+                un[j + nv] = un[j + nv] + carry;
+            }
+        }
+        q[j] = qhat;
+        j -= 1;
+    }
+    // what's left: the low digits, shifted back
+    let any = false;
+    for i in 0..nv {
+        let x = un[i] >> s;
+        if s > 0 {
+            x = x | (un[i + 1] << (32 - s));
+        }
+        r[i] = x;
+        if x != 0 {
+            any = true;
+        }
+    }
+    return any;
+}
+
+// ---------------------------------------------------------------------------------- C#'s
+
+// `decimal.Add(a, b)`, ...
+fn decimal_Add(a: Decimal, b: Decimal) -> Decimal { return decimal_add(a, b, b.negative); }
+fn decimal_Subtract(a: Decimal, b: Decimal) -> Decimal { return decimal_add(a, b, !b.negative); }
+fn decimal_Multiply(a: Decimal, b: Decimal) -> Decimal { return decimal_mul(a, b); }
+fn decimal_Divide(a: Decimal, b: Decimal) -> Decimal { return decimal_div(a, b); }
+fn decimal_Remainder(a: Decimal, b: Decimal) -> Decimal { return a.__mod__(b); }
+fn decimal_Negate(a: Decimal) -> Decimal { return a.__neg__(); }
+fn decimal_Compare(a: Decimal, b: Decimal) -> int { return decimal_cmp(a, b); }
+fn decimal_Max(a: Decimal, b: Decimal) -> Decimal { return decimal_cmp(a, b) >= 0 ? a : b; }
+fn decimal_Min(a: Decimal, b: Decimal) -> Decimal { return decimal_cmp(a, b) <= 0 ? a : b; }

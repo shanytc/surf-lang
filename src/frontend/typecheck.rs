@@ -513,6 +513,12 @@ impl Checker<'_> {
         let function = super::operators::coerce(self.defs, s)?;
         let takes = self.function_info.get(&function).and_then(|f| f.params.first().cloned()).map(|p| self.types.var(&p));
         if takes.as_ref().is_some_and(|t| t.is_integer()) && found.is_float() {
+            if s == "Decimal" {
+                return Some(Err(Diagnostic::error("a float can't become a decimal by itself")
+                    .label(span, format!("this is `{}`", found.name()))
+                    .note("a float's binary fraction mixed in would lose the decimal's exactness")
+                    .help("say which you mean: `float(d)` for a float, or `Decimal(x)` for the decimal of the digits `x` prints")));
+            }
             let shown = if s == "BigInt" { "a big integer".to_string() } else { format!("a `{s}`") };
             return Some(Err(Diagnostic::error(format!("a float can't become {shown}"))
                 .label(span, format!("this is `{}`", found.name()))
@@ -567,6 +573,18 @@ impl Checker<'_> {
         // Rust's `a.modpow(&e, &m)`: a number passed by its reference is the number itself
         if matches!(expected, Ty::Struct(_)) && self.types.by_value(value) == *expected {
             return None;
+        }
+        // a float written in the code where a decimal is wanted: the decimal its digits write; a
+        // narrower number struct where a wider one is (a big integer where a decimal is)
+        if let Ty::Struct(s) = expected {
+            if super::operators::float_as_decimal(self.defs, value, s).is_some() {
+                return None;
+            }
+            if let Ty::Struct(from) = self.types.of(value)
+                && super::operators::widen(self.defs, &from, s).is_some()
+            {
+                return None;
+            }
         }
         // a number where a struct that makes numbers its own is wanted (`let n: bigint = 5`)
         if let Ty::Struct(s) = expected {
@@ -1241,6 +1259,10 @@ impl Checker<'_> {
                 return None;
             }
             if (found.is_number() || found == Ty::Bool) && super::operators::coerce(self.defs, s).is_some() {
+                return None;
+            }
+            // a string, a float or a narrower struct, by the struct's function for it (`Decimal(s)`)
+            if super::operators::maker(self.defs, s, &found).is_some() {
                 return None;
             }
         }
@@ -2337,6 +2359,11 @@ impl Checker<'_> {
                 Ty::Ptr(t) => (**t).clone(),
                 t => t.clone(),
             };
+            if let Ty::Struct(s) = &wanted
+                && super::operators::float_as_decimal(self.defs, other, s).is_some()
+            {
+                return None;
+            }
             if let Ty::Struct(s) = &wanted
                 && let Some(made) = self.coerces(s, &self.types.of(other), other_span)
             {

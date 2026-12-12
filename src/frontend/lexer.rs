@@ -640,6 +640,10 @@ impl Lexer {
         if !other_base(&text) && matches!(&all[text.len()..], "j" | "J") {
             return Token::NumberLiteral(all);
         }
+        // `1.5m` (C#): a decimal (see `decimal.sf`)
+        if !other_base(&text) && matches!(&all[text.len()..], "m" | "M") {
+            return Token::NumberLiteral(all);
+        }
         // `123n` (JavaScript): a big integer (see `bignum.sf`)
         if !other_base(&text) && !text.contains(['.', 'e', 'E']) && &all[text.len()..] == "n" {
             return Token::NumberLiteral(all);
@@ -686,6 +690,17 @@ pub fn big_digits(text: &str) -> Option<&str> {
         return Some(digits);
     }
     (text.len() > 39 && text.chars().all(|c| c.is_ascii_digit()) && big_number(text).is_none()).then_some(text)
+}
+
+/// The digits of a decimal written in the code (`1.5m`, C#'s; see `decimal.sf`), and whether
+/// it's below 0 (only a decimal made from a string's digits is written with its `-`).
+pub fn decimal_digits(text: &str) -> Option<(&str, bool)> {
+    let digits = text.strip_suffix(['m', 'M'])?;
+    let (digits, negative) = match digits.strip_prefix('-') {
+        Some(rest) => (rest, true),
+        None => (digits, false),
+    };
+    (!other_base(digits) && digits.starts_with(|c: char| c.is_ascii_digit() || c == '.')).then_some((digits, negative))
 }
 
 /// Whether `text` is a big integer written in the code (see `big_digits`).

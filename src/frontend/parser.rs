@@ -114,7 +114,7 @@ fn missing_type(name: &str) -> Option<&'static str> {
     Some(match name {
         "wchar_t" | "char16_t" | "char32_t" => "use `char`: it holds any Unicode character",
         "i256" | "u256" | "i512" | "u512" => "the biggest whole numbers are `i128` and `u128`",
-        "f16" | "f128" | "Decimal" => "floats are `float` (8 bytes, also `f64`, `double`) and `f32` (4 bytes)",
+        "f16" | "f128" => "floats are `float` (8 bytes, also `f64`, `double`) and `f32` (4 bytes)",
         _ => return None,
     })
 }
@@ -6150,13 +6150,23 @@ impl Parser {
     /// A number literal. Ints are 32-bit (`2147483648` is allowed so `-2147483648` can be written).
     /// One in another base is the 32 bits it writes, as C takes `0xFFFFFFFF` for an `int`: -1.
     fn number(&mut self, text: &str, span: Span) -> PResult<Expr> {
+        // a decimal: `1.5m` (see `decimal.sf`), made as it's compiled
+        if let Some((digits, negative)) = super::lexer::decimal_digits(text) {
+            return super::operators::decimal_literal(digits, negative).ok_or_else(|| {
+                Diagnostic::error(format!("invalid decimal `{text}`")).label(span, "not a decimal").help("write its digits, maybe a point and an exponent: `1.5m`, `2e-3m`")
+            });
+        }
         // a big integer: `123n`, or a number too big for 128 bits (see `bignum.sf`)
         if let Some(digits) = super::lexer::big_digits(text) {
             return Ok(Expr::Call { name: "big_parse".to_string(), args: vec![Expr::Literal(Literal::String(digits.replace('_', "")))] });
         }
         let other_base = super::lexer::other_base(text);
         if !other_base && text.contains(['.', 'e', 'E']) {
-            return Ok(Expr::Literal(Literal::Float(text.parse().unwrap_or(0.0))));
+            let value: f64 = text.parse().unwrap_or(0.0);
+            // (its written text, for a decimal made of it)
+            let written = text.replace('_', "");
+            self.defs.float_texts.entry(value.to_bits()).and_modify(|t| if t.as_deref() != Some(written.as_str()) { *t = None }).or_insert(Some(written));
+            return Ok(Expr::Literal(Literal::Float(value)));
         }
         let (digits, suffix) = super::lexer::split_suffix(text);
         // 128 bits: the number's text, turned into its type (see `types::big_literal`)

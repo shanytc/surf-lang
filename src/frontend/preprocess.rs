@@ -40,19 +40,22 @@ const THREADS: &str = include_str!("threads.sf");
 /// Big integers, written in Surf (added to a program that uses them).
 const BIGNUM: &str = include_str!("bignum.sf");
 
+/// Decimals, written in Surf (added to a program that uses them, with `bignum.sf`).
+const DECIMAL: &str = include_str!("decimal.sf");
+
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 6] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger"];
+const BUILT_IN_MODULES: [&str; 7] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal"];
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 5] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf"];
+pub const LIBRARIES: [&str; 6] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf"];
 
 /// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
 pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::new();
-        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM] {
+        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -76,7 +79,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::new();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM] {
+        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -87,6 +90,301 @@ pub fn library_function(name: &str) -> bool {
         names
     });
     names.contains(name.split('<').next().unwrap_or(name))
+}
+
+/// `tokens` with each language's way of writing decimals made Surf's (see `decimal.sf`): C#'s
+/// `decimal` and Python's `decimal.Decimal` made `Decimal`; `Decimal(x)` made `(x as Decimal)`,
+/// which picks its way by what `x` is (a string's digits, a float's, a whole number, a big
+/// integer), and `Decimal("1.5")` the decimal `1.5m` as it's compiled; Python's `ROUND_HALF_UP`
+/// (...) and C#'s `MidpointRounding.AwayFromZero` (...) the number of their way of rounding;
+/// `d.quantize(e, rounding=...)` `d.quantize_rounding(e, ...)`; C#'s `decimal.Parse(s)`,
+/// `decimal.Round` and `Math.Round(d, places, mode)` (C#'s rounding: no 0s added),
+/// `Math.Floor`, `decimal.Zero`, ... Whether the program uses decimals.
+fn decimal_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let declares = |k: &Token| matches!(k, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union"));
+    if tokens.windows(2).any(|w| declares(&w[0].0) && (is_word(&w[1].0, "Decimal") || is_word(&w[1].0, "decimal"))) {
+        return false;
+    }
+    let literal = |t: &Token| matches!(t, Token::NumberLiteral(text) if super::lexer::decimal_digits(text).is_some());
+    // (`decimal` as a variable's name, `decimal = 2`, `let decimal`, `int decimal`: left alone)
+    let variable = tokens.windows(3).any(|w| (is_word(&w[1].0, "decimal") && w[2].0 == Token::Assign && !matches!(w[0].0, Token::Colon | Token::Arrow)) || (matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "let" | "var" | "int" | "const" | "auto" | "mut")) && is_word(&w[1].0, "decimal")));
+    let used = tokens.iter().any(|(t, _)| literal(t) || is_word(t, "Decimal") || is_word(t, "MidpointRounding"))
+        || (!variable && tokens.iter().any(|(t, _)| is_word(t, "decimal")));
+    if used {
+        *tokens = spell_decimals(tokens, variable);
+    }
+    used
+}
+
+/// `tokens` with decimals spelled Surf's way (see `decimal_spellings`); `variable` if `decimal`
+/// is a variable's name.
+fn spell_decimals(tokens: &[Tok], variable: bool) -> Vec<Tok> {
+    let word = |w: &str, span: Span| (Token::Identifier(w.to_string()), span);
+    let number = |text: String, span: Span| (Token::NumberLiteral(text), span);
+    // (where the group opened at `tokens[k]` closes, and the commas at its top level)
+    let close = |k: usize| -> (usize, Vec<usize>) {
+        let mut depth = 0;
+        let mut commas = Vec::new();
+        let mut j = k;
+        while j < tokens.len() {
+            if opens(&tokens[j].0) {
+                depth += 1;
+            } else if closes(&tokens[j].0) {
+                depth -= 1;
+                if depth == 0 {
+                    return (j, commas);
+                }
+            } else if depth == 1 && tokens[j].0 == Token::Comma {
+                commas.push(j);
+            }
+            j += 1;
+        }
+        (tokens.len() - 1, commas)
+    };
+    // the number of each way of rounding (see `decimal_round_up`)
+    let mode = |name: &str| -> Option<i64> {
+        Some(match name {
+            "ROUND_HALF_EVEN" | "ToEven" => 0,
+            "ROUND_HALF_UP" | "AwayFromZero" => 1,
+            "ROUND_HALF_DOWN" => 2,
+            "ROUND_DOWN" | "ToZero" => 3,
+            "ROUND_UP" => 4,
+            "ROUND_CEILING" | "ToPositiveInfinity" => 5,
+            "ROUND_FLOOR" | "ToNegativeInfinity" => 6,
+            "ROUND_05UP" => 7,
+            _ => return None,
+        })
+    };
+    let module = |w: &Token| is_word(w, "decimal") || is_word(w, "Decimal");
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
+        let is = |k: usize, t: Token| tokens.get(i + k).is_some_and(|(x, _)| *x == t);
+        let span = tokens[i].1;
+        // Python's `decimal.Decimal`, `decimal.ROUND_UP`: as if imported
+        if at(0, "decimal") && is(1, Token::Dot) && tokens.get(i + 2).is_some_and(|(t, _)| is_word(t, "Decimal") || matches!(t, Token::Identifier(n) if n.starts_with("ROUND_"))) {
+            i += 2;
+            continue;
+        }
+        // the ways of rounding: Python's `ROUND_HALF_UP`, C#'s `MidpointRounding.AwayFromZero`
+        if let Some((Token::Identifier(name), _)) = tokens.get(i)
+            && let Some(m) = mode(name).filter(|_| name.starts_with("ROUND_"))
+        {
+            out.push(number(m.to_string(), span));
+            i += 1;
+            continue;
+        }
+        if at(0, "MidpointRounding") && is(1, Token::Dot)
+            && let Some((Token::Identifier(name), _)) = tokens.get(i + 2)
+            && let Some(m) = mode(name)
+        {
+            out.push(number(m.to_string(), span));
+            i += 3;
+            continue;
+        }
+        // `d.quantize(e, rounding=ROUND_HALF_UP)`: `d.quantize_rounding(e, 1)`
+        if is(0, Token::Dot) && at(1, "quantize") && is(2, Token::LParen) {
+            let (end, commas) = close(i + 2);
+            if let Some(&comma) = commas.first() {
+                out.push(tokens[i].clone());
+                out.push(word("quantize_rounding", tokens[i + 1].1));
+                // (the way: what's after `rounding=`, if it's named)
+                let mut way = comma + 1;
+                if tokens.get(way).is_some_and(|(t, _)| is_word(t, "rounding")) && tokens.get(way + 1).is_some_and(|(t, _)| *t == Token::Assign) {
+                    way += 2;
+                }
+                let way_end = commas.get(1).copied().unwrap_or(end);
+                out.push(tokens[i + 2].clone());
+                out.extend(spell_decimals(&tokens[i + 3..comma], variable));
+                out.push(tokens[comma].clone());
+                out.extend(spell_decimals(&tokens[way..way_end], variable));
+                out.push(tokens[end].clone());
+                i = end + 1;
+                continue;
+            }
+        }
+        // C#'s `decimal.Zero`, `decimal.One`, `decimal.MinusOne`
+        if module(&tokens[i].0) && is(1, Token::Dot)
+            && let Some((Token::Identifier(name), _)) = tokens.get(i + 2)
+        {
+            let constant = match name.as_str() {
+                "Zero" => Some("0m"),
+                "One" => Some("1m"),
+                "MinusOne" => Some("-1m"),
+                _ => None,
+            };
+            if let Some(c) = constant {
+                out.push(number(c.to_string(), span));
+                i += 3;
+                continue;
+            }
+            // `decimal.Parse(s)`, `decimal.Truncate(d)`, `decimal.Add(a, b)`, ...
+            let function = match name.as_str() {
+                "Parse" => Some("decimal_parse"),
+                "Truncate" => Some("trunc"),
+                "Floor" => Some("floor"),
+                "Ceiling" => Some("ceil"),
+                _ => None,
+            };
+            if let Some(f) = function
+                && is(3, Token::LParen)
+            {
+                out.push(word(f, span));
+                i += 3;
+                continue;
+            }
+            if matches!(name.as_str(), "Add" | "Subtract" | "Multiply" | "Divide" | "Remainder" | "Negate" | "Compare" | "Max" | "Min") && is(3, Token::LParen) {
+                out.push(word(&format!("decimal_{name}"), span));
+                i += 3;
+                continue;
+            }
+        }
+        // C#'s `Math.Round(d, places, mode)`, `decimal.Round(...)`: `decimal_round_cs(d, places, mode)`
+        let rounds = (at(0, "Math") || module(&tokens[i].0)) && is(1, Token::Dot) && at(2, "Round") && is(3, Token::LParen);
+        if rounds {
+            let (end, commas) = close(i + 3);
+            // (the arguments, spelled, and what's missing: 0 places, rounding half to even)
+            let mut args: Vec<Vec<Tok>> = Vec::new();
+            let mut start = i + 4;
+            for &c in commas.iter().chain(std::iter::once(&end)) {
+                args.push(spell_decimals(&tokens[start..c], variable));
+                start = c + 1;
+            }
+            let mode_given = args.len() == 2 && at_mode(&tokens[commas[0] + 1..end]);
+            let (places, way) = match args.len() {
+                1 => (vec![number("0".to_string(), span)], vec![number("0".to_string(), span)]),
+                2 if mode_given => (vec![number("0".to_string(), span)], args[1].clone()),
+                2 => (args[1].clone(), vec![number("0".to_string(), span)]),
+                _ => (args[1].clone(), args[2].clone()),
+            };
+            out.push(word("decimal_round_cs", span));
+            out.push(tokens[i + 3].clone());
+            out.extend(args[0].iter().cloned());
+            out.push((Token::Comma, span));
+            out.extend(places);
+            out.push((Token::Comma, span));
+            out.extend(way);
+            out.push(tokens[end].clone());
+            i = end + 1;
+            continue;
+        }
+        // Python's `round(d, places)`: `decimal_round_places(d, places)` (Surf's `round` takes one)
+        if at(0, "round") && is(1, Token::LParen) && !matches!(out.last().map(|t| &t.0), Some(Token::Dot)) && close(i + 1).1.len() == 1 {
+            out.push(word("decimal_round_places", span));
+            i += 1;
+            continue;
+        }
+        // C#'s `Math.Floor(d)`, `Math.Ceiling`, `Math.Truncate`, `Math.Abs`: Surf's own
+        if at(0, "Math") && is(1, Token::Dot) && is(3, Token::LParen)
+            && let Some((Token::Identifier(name), _)) = tokens.get(i + 2)
+        {
+            let function = match name.as_str() {
+                "Floor" => Some("floor"),
+                "Ceiling" => Some("ceil"),
+                "Truncate" => Some("trunc"),
+                "Abs" => Some("abs"),
+                _ => None,
+            };
+            if let Some(f) = function {
+                out.push(word(f, span));
+                i += 3;
+                continue;
+            }
+        }
+        // C#'s cast `(decimal)x`: `(x as Decimal)`, `x` a name or literal with what follows it
+        // (`.f`, `(...)`, `[...]`), a group, or either after `-`
+        if is(0, Token::LParen) && tokens.get(i + 1).is_some_and(|(t, _)| module(t)) && is(2, Token::RParen) && !(at(1, "decimal") && variable) {
+            let mut k = i + 3;
+            while tokens.get(k).is_some_and(|(t, _)| *t == Token::Minus) {
+                k += 1;
+            }
+            let end = match tokens.get(k).map(|t| &t.0) {
+                Some(t) if opens(t) => Some(close(k).0 + 1),
+                Some(Token::Identifier(_) | Token::NumberLiteral(_) | Token::StringLiteral(_)) => {
+                    let mut e = k + 1;
+                    loop {
+                        match tokens.get(e).map(|t| &t.0) {
+                            Some(Token::Dot) if matches!(tokens.get(e + 1).map(|t| &t.0), Some(Token::Identifier(_))) => e += 2,
+                            Some(t) if opens(t) && *t != Token::LBrace => e = close(e).0 + 1,
+                            _ => break,
+                        }
+                    }
+                    Some(e)
+                }
+                _ => None,
+            };
+            if let Some(end) = end {
+                out.push((Token::LParen, span));
+                out.extend(spell_decimals(&tokens[i + 3..end], variable));
+                out.push(word("as", tokens[i + 1].1));
+                out.push(word("Decimal", tokens[i + 1].1));
+                out.push((Token::RParen, tokens[end - 1].1));
+                i = end;
+                continue;
+            }
+        }
+        // C#'s `Convert.ToDecimal(x)` and `new decimal(x)`: `Decimal(x)`
+        if at(0, "Convert") && is(1, Token::Dot) && at(2, "ToDecimal") && is(3, Token::LParen) {
+            i += 2;
+            out.push(word("Decimal", span));
+            i += 1;
+            continue;
+        }
+        if at(0, "new") && tokens.get(i + 1).is_some_and(|(t, _)| module(t)) && is(2, Token::LParen) {
+            i += 1;
+            continue;
+        }
+        // `Decimal(x)`: `(x as Decimal)`; `Decimal("1.5")`: the decimal `1.5m`
+        let after_dot = matches!(out.last().map(|t| &t.0), Some(Token::Dot | Token::ColonColon));
+        if module(&tokens[i].0) && is(1, Token::LParen) && !after_dot && !(at(0, "decimal") && variable) {
+            let (end, _) = close(i + 1);
+            if end == i + 3
+                && let Token::StringLiteral(text) = &tokens[i + 2].0
+            {
+                let digits = text.trim().replace('_', "");
+                let (sign, body) = match digits.strip_prefix('-') {
+                    Some(rest) => ("-", rest.to_string()),
+                    None => ("", digits.strip_prefix('+').unwrap_or(&digits).to_string()),
+                };
+                if super::operators::decimal_parts(&body).is_some() {
+                    out.push(number(format!("{sign}{body}m"), span));
+                    i = end + 1;
+                    continue;
+                }
+            }
+            let inner = spell_decimals(&tokens[i + 2..end], variable);
+            out.push((Token::LParen, span));
+            out.push((Token::LParen, span));
+            out.extend(inner);
+            out.push((Token::RParen, tokens[end].1));
+            out.push(word("as", tokens[end].1));
+            out.push(word("Decimal", tokens[end].1));
+            out.push((Token::RParen, tokens[end].1));
+            i = end + 1;
+            continue;
+        }
+        // C#'s and Surf's `decimal`, the type
+        if at(0, "decimal") && !variable && !after_dot {
+            out.push(word("Decimal", span));
+            i += 1;
+            continue;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Whether `tokens` (an argument) is C#'s `MidpointRounding.X` (or the number made of it).
+fn at_mode(tokens: &[Tok]) -> bool {
+    tokens.first().is_some_and(|(t, _)| is_word(t, "MidpointRounding"))
+}
+
+/// Whether function `name` (an IR name) is Surf's libraries' own code: one of their functions, or
+/// a method of one of their structs (`__sf_m6BigInt___add__`, a `List<int>`'s copy's).
+pub fn library_code(name: &str) -> bool {
+    library_function(name) || super::structs::method_parts(name).is_some_and(|(owner, _)| library_struct(owner.split("_of_").next().unwrap_or(owner)))
 }
 
 /// `tokens` with each language's way of starting a thread made `thread_spawn(f)` (see
@@ -1666,8 +1964,12 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if complex_spellings(&mut p.out) {
         p.file("complex.sf", COMPLEX, &dir, None);
     }
-    if bignum_spellings(&mut p.out, p.go_big) {
+    let decimals = decimal_spellings(&mut p.out);
+    if bignum_spellings(&mut p.out, p.go_big) || decimals {
         p.file("bignum.sf", BIGNUM, &dir, None);
+    }
+    if decimals {
+        p.file("decimal.sf", DECIMAL, &dir, None);
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)

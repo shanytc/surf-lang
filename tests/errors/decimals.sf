@@ -1,0 +1,16 @@
+// decimals and floats don't mix: a float's binary fraction would lose the decimal's exactness
+// (a float written in the code is the decimal its digits write; a float's value is said which
+// way: `float(d)`, or `Decimal(x)` for the digits `x` prints)
+fn total(d: decimal) -> decimal {
+    return d * 2;
+}
+
+fn main() {
+    let price = 19.99m;
+    let rate = 0.05;
+    print(price * rate);
+    let tax: decimal = rate;
+    print(total(rate), " ", price + 0.05, " ", price < rate);
+    // (and a decimal and a big integer: the big integer made a decimal)
+    print(price + 10n);
+}

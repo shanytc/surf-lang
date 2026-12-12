@@ -1,0 +1,94 @@
+// Decimals: money and numbers kept in tens, in Surf, whose decimals (`decimal`, `0.1m`, Python's
+// `Decimal`) are its own: 28 digits, rounded half to even, as Python's are. The same work as
+// decimals.c, which writes them by hand in C (a coefficient of 32-bit digits and an exponent,
+// rounded the same way), to compare the two in size and speed: the monthly payments of many
+// loans and the interest each pays month by month, to the cent; a long harmonic sum; e and the
+// square root of 2 to 28 digits.
+//
+//   run it:            surf decimals.sf -r
+//   for timing:        surf -D ROUNDS=5 decimals.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what decimals.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller); both print Python's results.
+
+#ifdef DEMO
+#define LOANS 30
+#define HARMONIC 3000
+#else
+#define LOANS 1500
+#define HARMONIC 150000
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+// The monthly payment of a loan of `principal` at `rate` a year over `months`, to the cent:
+// p * r * g / (g - 1), with r the rate a month and g = (1 + r)^months.
+fn payment(principal: decimal, r: decimal, months: int) -> decimal {
+    let growth = 1m;
+    let step = 1 + r;
+    for k in 0..months {
+        growth = growth * step;
+    }
+    return (principal * r * growth / (growth - 1)).quantize(0.01m);
+}
+
+fn main() {
+    let paid = 0m;
+    let interest = 0m;
+    let left = 0m;
+    let harmonic = 0m;
+    let e = 0m;
+    let root = 0m;
+    for round in 0..ROUNDS {
+        // loans: each month's interest to the cent, the rest of the payment off what's owed
+        paid = 0m;
+        interest = 0m;
+        left = 0m;
+        for i in 0..LOANS {
+            let principal = Decimal(5000 + 250 * (i % 97));
+            let r = Decimal(300 + 7 * (i % 61)) / 1200000;
+            let months = 12 * (5 + i % 26);
+            let pay = payment(principal, r, months);
+            let owed = principal;
+            for month in 0..months {
+                let due = (owed * r).quantize(0.01m);
+                interest = interest + due;
+                owed = owed - (pay - due);
+            }
+            paid = paid + pay * months;
+            left = left + owed;
+        }
+        // 1 + 1/2 + 1/3 + ...
+        harmonic = 0m;
+        for k in 1..=HARMONIC {
+            harmonic = harmonic + 1m / k;
+        }
+        // e: 1 + 1 + 1/2! + 1/3! + ..., until the terms are below 10^-30
+        e = 0m;
+        let term = 1m;
+        let k = 0;
+        while term > 1e-30m {
+            e = e + term;
+            k += 1;
+            term = term / k;
+        }
+        // the square root of 2, by Newton's method
+        root = 1m;
+        for step in 0..8 {
+            root = (root + 2 / root) / 2;
+        }
+    }
+    let lines = [f"loans: {paid} paid, {interest} of it interest, {left} left over", f"harmonic: {harmonic}", f"e: {e}", f"square root of 2: {root}"];
+    // (and all their digits added up)
+    let checksum = 0;
+    for line in lines {
+        print(line);
+        for c in line.bytes() {
+            if c >= 48 && c <= 57 {
+                checksum += (c - 48) as int;
+            }
+        }
+    }
+    print("Checksum: ", checksum);
+}

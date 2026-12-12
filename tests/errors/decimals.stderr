@@ -1,0 +1,42 @@
+error: a float can't become a decimal by itself
+  --> decimals.sf:11:19
+   |
+11 |     print(price * rate);
+   |                   ^^^^ this is `float`
+   |
+   = note: a float's binary fraction mixed in would lose the decimal's exactness
+   = help: say which you mean: `float(d)` for a float, or `Decimal(x)` for the decimal of the digits `x` prints
+
+error: a float can't become a decimal by itself
+  --> decimals.sf:12:24
+   |
+12 |     let tax: decimal = rate;
+   |              -------   ^^^^ this is `float`
+   |              |
+   |              `tax` is declared as `Decimal` here
+   |
+   = note: a float's binary fraction mixed in would lose the decimal's exactness
+   = help: say which you mean: `float(d)` for a float, or `Decimal(x)` for the decimal of the digits `x` prints
+
+error: a float can't become a decimal by itself
+  --> decimals.sf:13:17
+   |
+ 4 | fn total(d: decimal) -> decimal {
+   |             ------- `d` is declared as `Decimal` here
+...
+13 |     print(total(rate), " ", price + 0.05, " ", price < rate);
+   |                 ^^^^ this is `float`
+   |
+   = note: a float's binary fraction mixed in would lose the decimal's exactness
+   = help: say which you mean: `float(d)` for a float, or `Decimal(x)` for the decimal of the digits `x` prints
+
+error: a float can't become a decimal by itself
+  --> decimals.sf:13:56
+   |
+13 |     print(total(rate), " ", price + 0.05, " ", price < rate);
+   |                                                        ^^^^ this is `float`
+   |
+   = note: a float's binary fraction mixed in would lose the decimal's exactness
+   = help: say which you mean: `float(d)` for a float, or `Decimal(x)` for the decimal of the digits `x` prints
+
+error: could not compile `decimals.sf` due to 4 previous errors

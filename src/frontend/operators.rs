@@ -93,9 +93,134 @@ pub fn reflected(defs: &Defs, strukt: &str, op: &Token) -> Option<String> {
     defs.methods.contains_key(&(strukt.to_string(), name.clone())).then_some(name)
 }
 
-/// Surf's own numbers that are structs (see `bignum.sf`): Rust's shared reference to one,
-/// `&BigInt`, is the number itself (it can't be changed through it, so it's passed as it is).
-pub const NUMBER_STRUCTS: [&str; 1] = ["BigInt"];
+/// Surf's own numbers that are structs (see `bignum.sf`, `decimal.sf`): Rust's shared reference
+/// to one, `&BigInt`, is the number itself (it can't be changed through it, so it's passed as it is).
+pub const NUMBER_STRUCTS: [&str; 2] = ["BigInt", "Decimal"];
+
+/// The function that makes a value of struct `from` one of struct `to`, when `from` widens to
+/// it (a big integer to a decimal): `to`'s `__from_<from>__`. In an operator with one of each,
+/// the narrower is made the wider first (`n + d`, `n` a big integer and `d` a decimal).
+pub fn widen(defs: &Defs, from: &str, to: &str) -> Option<String> {
+    if from == to {
+        return None;
+    }
+    defs.methods.get(&(to.to_string(), format!("__from_{from}__"))).filter(|m| !m.receiver).map(|m| m.function.clone())
+}
+
+/// The function that makes a value of type `from` (a string, a float) struct `to`: its
+/// `__from_str__` or `__from_float__` (`Decimal("1.5")`, `Decimal(x)`).
+pub fn maker(defs: &Defs, to: &str, from: &Ty) -> Option<String> {
+    let name = match from {
+        Ty::Str => "__from_str__",
+        t if t.is_float() => "__from_float__",
+        Ty::Struct(s) => return widen(defs, s, to),
+        _ => return None,
+    };
+    defs.methods.get(&(to.to_string(), name.to_string())).filter(|m| !m.receiver).map(|m| m.function.clone())
+}
+
+/// The coefficient (rounded to 28 digits, half to even) and exponent of the decimal written
+/// `text`: digits, maybe a point and an exponent (`0.05`, `1e-7`, `1_000.5`), as `decimal.sf`
+/// keeps them. `None` if it isn't one.
+pub fn decimal_parts(text: &str) -> Option<(u128, i64)> {
+    let (mantissa, power) = match text.find(['e', 'E']) {
+        Some(i) => (&text[..i], text[i + 1..].trim_start_matches('+').parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let fraction: String = fraction.chars().filter(|c| *c != '_').collect();
+    let digits: String = whole.chars().filter(|c| *c != '_').chain(fraction.chars()).collect();
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut exponent = power - fraction.len() as i64;
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Some((0, exponent));
+    }
+    let (kept, dropped) = significant.split_at(significant.len().min(28));
+    let mut c: u128 = kept.parse().ok()?;
+    exponent += dropped.len() as i64;
+    if let Some(first) = dropped.bytes().next() {
+        let last = first - b'0';
+        let sticky = dropped.bytes().skip(1).any(|d| d != b'0');
+        if last > 5 || (last == 5 && (sticky || c % 2 == 1)) {
+            c += 1;
+            if c == 10u128.pow(28) {
+                c = 10u128.pow(27);
+                exponent += 1;
+            }
+        }
+    }
+    Some((c, exponent))
+}
+
+/// The decimal written `text` (see `decimal_parts`), below 0 if `negative`: made as it's
+/// compiled (`decimal_make` of its parts), or by `decimal_parse` when it runs if its exponent is
+/// out of the usual range.
+pub fn decimal_literal(text: &str, negative: bool) -> Option<Expr> {
+    use super::Literal;
+    use super::Type;
+    let (c, e) = decimal_parts(text)?;
+    if !(-999_999..=999_972).contains(&e) {
+        let sign = if negative { "-" } else { "" };
+        return Some(Expr::Call { name: "decimal_parse".to_string(), args: vec![Expr::Literal(Literal::String(format!("{sign}{text}")))] });
+    }
+    let part = |k: u32| Expr::Cast { expr: Box::new(Expr::Literal(Literal::Int(i64::from((c >> (32 * k)) as u32)))), ty: Type::U32 };
+    let sign = Expr::Cast { expr: Box::new(Expr::Literal(Literal::Int(i64::from(negative)))), ty: Type::Bool };
+    Some(Expr::Call { name: "decimal_make".to_string(), args: vec![part(0), part(1), part(2), Expr::Literal(Literal::Int(e)), sign] })
+}
+
+/// `Decimal(x)` of a float written in the code, as it's compiled: what `decimal_of_float` makes
+/// of it when the program runs (the shortest digits that give the float, without 0s at their end
+/// after the point; a whole one of at most 28 digits with them all: `Decimal(1e20)`).
+pub fn float_decimal(e: &Expr, wanted: &str) -> Option<Expr> {
+    let (x, negative) = match e {
+        Expr::Literal(super::Literal::Float(x)) => (*x, x.is_sign_negative()),
+        Expr::Unary { op: Token::Minus, expr } => match &**expr {
+            Expr::Literal(super::Literal::Float(x)) => (*x, !x.is_sign_negative()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if wanted != "Decimal" || !x.is_finite() {
+        return None;
+    }
+    // (Rust's `{:e}`: the shortest digits, one before the point, and the exponent)
+    let shown = format!("{:e}", x.abs());
+    let (mantissa, power) = shown.split_once('e')?;
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let mut exponent = power.parse::<i64>().ok()? - (digits.len() as i64 - 1);
+    let mut digits = digits;
+    if exponent > 0 && digits.len() as i64 + exponent <= 28 {
+        digits.push_str(&"0".repeat(exponent as usize));
+        exponent = 0;
+    }
+    decimal_literal(&format!("{digits}e{exponent}"), negative)
+}
+
+/// A float written in the code where a decimal is wanted (`price + 0.05`): the decimal its
+/// digits write, exactly (`1.10` with its 0: see `Defs::float_texts`; else the shortest digits
+/// that give the float).
+pub fn float_as_decimal(defs: &Defs, e: &Expr, wanted: &str) -> Option<Expr> {
+    if wanted != "Decimal" {
+        return None;
+    }
+    let digits = |x: f64| -> String {
+        match defs.float_texts.get(&x.abs().to_bits()) {
+            Some(Some(text)) => text.clone(),
+            _ => format!("{}", x.abs()),
+        }
+    };
+    match e {
+        Expr::Literal(super::Literal::Float(x)) if x.is_finite() => decimal_literal(&digits(*x), x.is_sign_negative()),
+        Expr::Unary { op: Token::Minus, expr } => match &**expr {
+            Expr::Literal(super::Literal::Float(x)) if x.is_finite() => decimal_literal(&digits(*x), !x.is_sign_negative()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// The function of struct `strukt`'s `__coerce__`, if it has one: what makes a number one of it
 /// (`complex::__coerce__(2.0)`), so that a number can be the other side of its operators.
@@ -303,9 +428,22 @@ impl Expand<'_> {
             Expr::Cast { ty, expr } if matches!(Ty::from_declared(ty), Ty::Struct(_)) => {
                 let to = Ty::from_declared(ty);
                 let from = self.types.of(expr);
+                // (a float written in the code: the decimal of its shortest digits, as when it runs)
+                if let Ty::Struct(s) = &to
+                    && let Some(exact) = float_decimal(expr, s)
+                {
+                    return exact;
+                }
                 let value = self.expr(expr);
                 if from == to {
                     return value;
+                }
+                // a string, a float or a narrower struct, by the struct's function for it
+                // (`Decimal("1.5")`, `Decimal(x)`, `Decimal(n)` of a big integer)
+                if let Ty::Struct(s) = &to
+                    && let Some(make) = maker(self.defs, s, &from)
+                {
+                    return Expr::Call { name: make, args: vec![value] };
                 }
                 if let Ty::Struct(s) = &to
                     && let Some(make) = coerce(self.defs, s)
@@ -374,6 +512,8 @@ impl Expand<'_> {
                     // (only where the method takes the struct: `__mul__(self, k: int)` takes the number)
                     let takes_struct = self.types.param_types(&function).and_then(|p| p.get(1).cloned()).is_some_and(|p| matches!(p, Ty::Struct(_)) || matches!(&p, Ty::Ptr(t) if matches!(**t, Ty::Struct(_))));
                     let coerced = |x: &mut Self, t: &Ty, value: Expr, number: &Ty| match t {
+                        // (a float written in the code, next to a decimal: the decimal its digits write)
+                        Ty::Struct(s) if takes_struct && float_as_decimal(x.defs, &value, s).is_some() => float_as_decimal(x.defs, &value, s).unwrap_or(value),
                         Ty::Struct(s) if !matches!(number, Ty::Struct(_)) && takes_struct => match coerce(x.defs, s) {
                             Some(make) => {
                                 let wanted = x.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
@@ -386,6 +526,19 @@ impl Expand<'_> {
                     // (`!=` with only `==`: its opposite)
                     let wanted_ne = *op == Token::BangEqual && !matches!(name.as_str(), "__ne__" | "ne");
                     let ne = |call: Expr| if wanted_ne { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+                    // a narrower struct made the wider one first (`n + d`, a big integer and a decimal)
+                    if let (Ty::Struct(a), Ty::Struct(b)) = (&lt, &rt) {
+                        if let Some(make) = widen(self.defs, a, b) {
+                            let l = Expr::Call { name: make, args: vec![l] };
+                            let r = self.argument(&function, &rt, r);
+                            return ne(method(l, name, vec![r]));
+                        }
+                        if let Some(make) = widen(self.defs, b, a) {
+                            let r = Expr::Call { name: make, args: vec![r] };
+                            let r = self.argument(&function, &lt, r);
+                            return ne(method(l, name, vec![r]));
+                        }
+                    }
                     let right_reflects = reflected(self.defs, match &rt { Ty::Struct(s) => s, _ => "" }, op).as_deref() == Some(name.as_str());
                     if !own(&lt) && own(&rt) && !right_reflects {
                         // a number on the left, made the struct on the right

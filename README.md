@@ -1022,6 +1022,74 @@ fn main() {
 515377520732011331036461129765621272702107522001 false true
 ```
 
+### Decimals
+Numbers kept in tens, for money and anything that must add up as it's written: `decimal` (or
+Python's `Decimal`). One is written `0.1m`, as C# writes it; it's made of its digits
+(`Decimal("19.99")`), of a whole number or a big integer, or of a float's shortest digits
+(`Decimal(x)`: those `print(x)` shows); and a float written in the code where a decimal is
+wanted is the decimal its digits write (`price + 0.05`, `let rate: decimal = 0.0825`).
+
+- It keeps 28 digits and an exponent, as Python's decimals do: each result is the exact one rounded
+  once to 28 digits, half to even (`1m / 3` is 0.3333333333333333333333333333), and the digits are
+  Python's, to the last. A number written with more than 28 digits is rounded to 28 as it's made.
+- `+ - * / div % **` and comparisons work on them: `div` and `%` toward zero as Surf's ints do,
+  `**` with a whole number. A whole number or a big integer next to one is made one first
+  (`d * 2`); a float isn't: `d * x` is an error asking which is meant, `float(d)` or `Decimal(x)`.
+- Its zeros at the end say how exact it is, and are kept: `1.10m + 2.20m` is `3.30`. `print`
+  shows one as Python's `str` does, with an exponent when the point is far off (`1E+3`, `1E-7`).
+- `round(d, 2)` and `d.quantize(0.01m)` round to cents (half to even, or with
+  `rounding=ROUND_HALF_UP` and Python's other ways), and `round(d)`, `floor`, `ceil` and `trunc`
+  to whole numbers; `d.sqrt()`, `normalize()`, `adjusted()`; `float(d)` and `d as i64`.
+- The work is done as for big integers, 32 bits at a time: see [Decimals](examples/decimals) in
+  the tables below.
+```c
+fn main() {
+    let price = 19.99m;
+    let rate: decimal = 0.0825;                 // a float written where a decimal is wanted: its digits
+    let tax = (price * 3 * rate).quantize(0.01m);
+    print(price * 3, " + ", tax, " = ", price * 3 + tax);
+    let total = 0m;
+    for i in 0..10 {
+        total += 0.1;
+    }
+    print(total, " ", total == 1, " ", 1m / 3, " ", 2m ** 100);
+    print(Decimal("1.10") * 2, " ", round(2.675m, 2), " ", 7.5m div 2, " ", -7.5m % 2, " ", Decimal(2).sqrt());
+}
+```
+
+```bash
+59.97 + 4.95 = 64.92
+1.0 true 0.3333333333333333333333333333 1.267650600228229401496703205E+30
+2.20 2.68 3 -1.5 1.414213562373095048801688724
+```
+
+Python's and C#'s decimals are written as they write them, and are these:
+
+| Language | Made | Its own names |
+|---|---|---|
+| Python (`from decimal import Decimal`) | `Decimal("1.5")`, `Decimal(5)`, `Decimal(x)`, `decimal.Decimal(...)` | `quantize(e)`, `quantize(e, rounding=ROUND_HALF_UP)` (and `ROUND_HALF_EVEN`, `ROUND_HALF_DOWN`, `ROUND_UP`, `ROUND_DOWN`, `ROUND_CEILING`, `ROUND_FLOOR`, `ROUND_05UP`), `round(d, n)`, `sqrt`, `normalize`, `to_integral_value`, `adjusted`, `is_zero`, `is_signed`, `copy_abs`, `copy_negate`, `compare`, `max`, `min` |
+| C# | `1.5m`, `decimal`, `decimal.Parse("1.5")`, `(decimal)x`, `Convert.ToDecimal(x)`, `decimal.Zero` (`One`, `MinusOne`) | `Math.Round(d, n)` and `decimal.Round` (with `MidpointRounding.AwayFromZero` and C#'s other ways; C#'s rounding adds no zeros: `Math.Round(1.5m, 2)` is 1.5), `Math.Floor`, `Math.Ceiling`, `Math.Truncate`, `Math.Abs`, `decimal.Add` (`Subtract`, `Multiply`, `Divide`, `Remainder`, `Negate`, `Compare`, `Max`, `Min`), `CompareTo`, `Equals`, `ToString()` |
+
+C#'s own decimals keep 28 or 29 digits and print no exponent; these are Python's in both, so `2m / 3
+* 3` is 2.000000000000000000000000000 where C# says 2.0000000000000000000000000001.
+```c
+from decimal import Decimal, ROUND_HALF_UP
+
+fn main() {
+    // Python
+    let amount = Decimal("1234.56");
+    print((amount * Decimal("0.0725")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), " ", amount / 7);
+    // C#
+    decimal price = 19.99m;
+    print(Math.Round(price * 1.0825m, 2), " ", Math.Round(2.5m), " ", Math.Round(2.5m, MidpointRounding.AwayFromZero), " ", decimal.Parse("1.50") + 1);
+}
+```
+
+```bash
+89.51 176.3657142857142857142857143
+21.64 2 3 2.50
+```
+
 ### Read-only variables, `mut` and `dim`
 Variables can change unless they're declared read-only, which every language's way does:
 
@@ -3119,6 +3187,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Crunch](examples/crunch) | number work: a Mandelbrot set drawn in text with whole numbers, the primes below two million, ten queens, Collatz chains, a product of matrices | `surf examples/crunch/crunch.sf -r` |
 | [Threads](examples/threads) | the primes below two million counted by four threads at once: each takes the next block of numbers from a counter under a lock, and adds what it finds to atomic counts | `surf examples/threads/threads.sf -r` |
 | [Bignum](examples/bignum) | whole numbers too big for any machine word: 3000!, the 30000th Fibonacci number, 7 to the 20000th and pi to 3000 digits; C's written by hand (digits in base 10^9), Surf's its own big integers | `surf examples/bignum/bignum.sf -r` |
+| [Decimals](examples/decimals) | money and numbers kept in tens: the monthly payments of 1,500 loans and the interest each pays month by month to the cent, a harmonic sum of 150,000 terms, e and the square root of 2 to 28 digits; C's written by hand (32-bit digits, rounded half to even as Python's), Surf's its own decimals | `surf examples/decimals/decimals.sf -r` |
 | [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |
 
 [Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's
@@ -3157,6 +3226,7 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,674 | 14,110 | 14,206 | 13,801 | 13,897 | 6,797 | **6,083** ✅ | ✅ 3% smaller |
 | Threads | 688 | 432 | 528† | 368 | 826 | 460 | 465 | 393 | 398 | 460 | 393 | ❌ 7% larger |
 | Bignum | 3,696 | 3,072 | 4,080 | 1,936 | 5,272 | 23,767 | 23,767 | 23,176 | 23,176 | 5,110 | 5,094 | ❌ 163% larger |
+| Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **5,037** ✅ | 25,521 | 25,521 | 25,179 | 25,195 | **4,982** ✅ | **4,967** ✅ | ✅ 37% smaller |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
@@ -3170,21 +3240,23 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Sorts | 13,824 | 43,520† | 12,288 | 13,824 | 13,312 | 13,312 | 12,288 | 12,800 | **8,704** ✅ | **7,680** ✅ | ✅ 38% smaller |
 | Matrix | 19,456 | 24,064 | 15,872 | 37,888 | 27,136 | 27,136 | 22,016 | 23,552 | 18,432 | **13,824** ✅ | ✅ 13% smaller |
 | Threads | 9,728 | 9,728 | 9,728 | **7,168** ✅ | **7,168** ✅ | **7,168** ✅ | **5,632** ✅ | **6,656** ✅ | **6,144** ✅ | **5,120** ✅ | ✅ 47% smaller |
-| Bignum | 12,288 | 13,312 | 11,264 | 25,600 | 54,272 | 54,784 | 49,664 | 49,664 | 20,992 | 17,920 | ❌ 59% larger |
+| Bignum | 12,288 | 13,312 | 11,264 | 25,600 | 56,832 | 56,832 | 51,712 | 52,224 | 20,992 | 17,920 | ❌ 59% larger |
+| Decimals | 19,968 | 29,184 | 17,408 | 31,744 | 55,296 | 55,808 | 49,664 | 49,664 | 22,016 | 17,920 | ❌ 3% larger |
 
 Run time of each demo, many times over (millions of the processor's cycles a run takes, the least of 7, the
 builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,436† | 616† | 521† | 2,531 | 565 | 556 | **515** ✅ | **509** ✅ | 1,275 | 988 | ✅ 2% faster |
-| Mines | 1,712† | 659 | 395† | 1,126 | 395 | 395 | **383** ✅ | **383** ✅ | 625 | 586 | ✅ 3% faster |
-| Words | 1,501† | 522† | 506† | 1,240 | 565 | 615 | **486** ✅ | 508 | 805 | 708 | ✅ 4% faster |
-| Crunch | 1,059† | 406† | 366† | 1,162 | **249** ✅ | **255** ✅ | **247** ✅ | **247** ✅ | 456 | 523 | ✅ 33% faster |
-| Sorts | 1,299 | 533† | 318† | 964 | **304** ✅ | **291** ✅ | **280** ✅ | **301** ✅ | 571 | 568 | ✅ 12% faster |
-| Matrix | 529† | 126† | 109† | 700 | 109 | 109 | **108** ✅ | 111 | 139 | 138 | ✅ 1% faster |
-| Threads | 1,315† | 1,234† | 1,235† | 1,277 | 1,243 | 1,241 | 1,237 | 1,238 | 1,247 | 1,262 | ❌ 0% slower |
-| Bignum | 3,349† | 634† | 631† | 802 | **620** ✅ | 673 | **620** ✅ | **620** ✅ | 742 | 686 | ✅ 2% faster |
+| Blocks | 3,500† | 644† | 543† | 2,577 | 565 | 561 | **524** ✅ | **522** ✅ | 1,335 | 1,008 | ✅ 4% faster |
+| Mines | 1,746† | 688 | 405† | 1,171 | 408 | **403** ✅ | **395** ✅ | **391** ✅ | 641 | 592 | ✅ 3% faster |
+| Words | 1,544† | 529† | 515† | 1,261 | 574 | 621 | **496** ✅ | 520 | 912 | 721 | ✅ 4% faster |
+| Crunch | 1,081 | 416† | 378† | 1,166 | **248** ✅ | **259** ✅ | **250** ✅ | **246** ✅ | 473 | 537 | ✅ 35% faster |
+| Sorts | 1,307† | 543† | 320† | 1,003 | **311** ✅ | **306** ✅ | **295** ✅ | **306** ✅ | 630 | 587 | ✅ 8% faster |
+| Matrix | 544† | 129† | 113† | 705 | **110** ✅ | **111** ✅ | **111** ✅ | **111** ✅ | 144 | 141 | ✅ 3% faster |
+| Threads | 1,730† | 1,657† | 1,624† | 1,849 | 1,625 | 1,795 | 1,626 | 1,844 | 1,625 | 1,718 | ❌ 0% slower |
+| Bignum | 3,440† | 645† | 647† | 829 | **637** ✅ | 658 | **634** ✅ | **629** ✅ | 671 | 667 | ✅ 2% faster |
+| Decimals | 874† | 424† | 369† | 2,140 | 612 | 622 | 626 | 619 | 668 | 675 | ❌ 66% slower |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3192,18 +3264,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 151† | 173† | 596 | 195 | 194 | 152 | 194 | 347 | 375 | ❌ 1% slower |
-| insertion | 986,430 | 60 | 78† | 64† | 500 | 105 | **61** ✅ | **61** ✅ | 64 | 318 | 276 | ✅ 5% faster |
-| selection | 1,994 | 60 | 607† | 204† | 298 | **145** ✅ | **203** ✅ | **142** ✅ | **203** ✅ | 209 | 209 | ✅ 30% faster |
-| quick | 11,559 | 1,500 | 151† | 148† | 327 | **141** ✅ | **139** ✅ | **141** ✅ | **140** ✅ | 208 | 218 | ✅ 6% faster |
-| merge | 21,952 | 1,500 | 189† | 196† | 674 | **178** ✅ | **176** ✅ | 195 | **177** ✅ | 618 | 409 | ✅ 7% faster |
-| heap | 20,167 | 1,500 | 375† | 316† | 814 | 322 | 318 | 318 | 318 | 466 | 484 | ❌ 1% slower |
-| counting | 2,000 | 6,000 | 175† | 178† | 317 | **155** ✅ | **152** ✅ | **158** ✅ | **162** ✅ | 242 | 236 | ✅ 13% faster |
-| radix | 6,000 | 4,000 | 321† | 319† | 631 | **312** ✅ | **302** ✅ | **311** ✅ | **306** ✅ | 463 | 417 | ✅ 5% faster |
-| bucket | 130,077 | 400 | 121† | 121† | 475 | **120** ✅ | **117** ✅ | **99** ✅ | **100** ✅ | 306 | 268 | ✅ 18% faster |
-| shell | 29,874 | 1,500 | 361† | 365† | 718 | 378 | 382 | 364 | 369 | 515 | 454 | ❌ 1% slower |
-| comb | 9,363 | 2,000 | 436† | 461† | 803 | **407** ✅ | **404** ✅ | **411** ✅ | **426** ✅ | 570 | 565 | ✅ 7% faster |
-| intro | 13,072 | 1,500 | 161† | 151† | 453 | **128** ✅ | **127** ✅ | **150** ✅ | **131** ✅ | 218 | 229 | ✅ 16% faster |
+| bubble | 984,437 | 40 | 155† | 176† | 636 | 199 | 199 | **153** ✅ | 202 | 385 | 353 | ✅ 1% faster |
+| insertion | 986,430 | 60 | 81† | 66† | 512 | 108 | **65** ✅ | **63** ✅ | **64** ✅ | 367 | 281 | ✅ 5% faster |
+| selection | 1,994 | 60 | 609† | 210† | 306 | **149** ✅ | 211 | **148** ✅ | 211 | 217 | 217 | ✅ 30% faster |
+| quick | 11,559 | 1,500 | 155† | 153† | 329 | **145** ✅ | **145** ✅ | **146** ✅ | **146** ✅ | 320 | 211 | ✅ 5% faster |
+| merge | 21,952 | 1,500 | 196† | 202† | 707 | **184** ✅ | **178** ✅ | 206 | **182** ✅ | 700 | 445 | ✅ 9% faster |
+| heap | 20,167 | 1,500 | 381† | 320† | 819 | 326 | 321 | 323 | 328 | 517 | 489 | ❌ 0% slower |
+| counting | 2,000 | 6,000 | 178† | 183† | 346 | **161** ✅ | **159** ✅ | **163** ✅ | **166** ✅ | 256 | 247 | ✅ 11% faster |
+| radix | 6,000 | 4,000 | 321† | 324† | 627 | **315** ✅ | **313** ✅ | **317** ✅ | **309** ✅ | 487 | 439 | ✅ 4% faster |
+| bucket | 130,077 | 400 | 124† | 124† | 495 | 124 | 124 | **101** ✅ | **101** ✅ | 358 | 316 | ✅ 19% faster |
+| shell | 29,874 | 1,500 | 369† | 367† | 781 | 381 | 381 | **363** ✅ | 370 | 627 | 487 | ✅ 1% faster |
+| comb | 9,363 | 2,000 | 441† | 482† | 823 | **412** ✅ | **414** ✅ | **412** ✅ | **430** ✅ | 561 | 557 | ✅ 7% faster |
+| intro | 13,072 | 1,500 | 166† | 155† | 479 | **130** ✅ | **130** ✅ | **153** ✅ | **133** ✅ | 323 | 218 | ✅ 16% faster |
 <!-- compare:end -->
 
 ## Optimizing
