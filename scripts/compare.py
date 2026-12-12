@@ -50,6 +50,7 @@ PROGRAMS = [
     ("Crunch", "examples/crunch/crunch.c", "examples/crunch/crunch.sf", 8, False),
     ("Sorts", "examples/sorts/sorts.c", "examples/sorts/sorts.sf", 30, True),
     ("Matrix", "examples/matrix/matrix.c", "examples/matrix/matrix.sf", 6, False),
+    ("Threads", "examples/threads/threads.c", "examples/threads/threads.sf", 3, False),
 ]
 # Sorts' twelve sorts, each timed by itself (-D ONLY=its number): how many times it sorts the
 # demo's 2,000 numbers, so that each takes long enough to measure
@@ -58,6 +59,12 @@ SORTS = [
     ("counting", 6000), ("radix", 4000), ("bucket", 400), ("shell", 1500), ("comb", 2000), ("intro", 1500),
 ]
 GCC_LEVELS = ["-O0", "-O2", "-O3", "-Os"]
+
+
+def threads(c):
+    """What gcc needs to link C program `c`: `-pthread` if it starts threads."""
+    return ["-pthread"] if "<pthread.h>" in c.read_text() else []
+
 # (timed: the size one isn't)
 GCC_TIMED = ["-O0", "-O2", "-O3"]
 # Surf's levels, each with its column's heading: at -O3 with the default --cpu (SSE2, 16 bytes at a
@@ -323,7 +330,7 @@ def main():
             for level in GCC_LEVELS[1:]:
                 def measure(cc):
                     out = tmp / f"{name}-file-gcc{level}{tag(cc)}{exe}"
-                    run([cc.path, level, "-s", "-w", str(c), "-o", str(out), "-lm"], env=cc.env)
+                    run([cc.path, level, "-s", "-w", str(c), "-o", str(out), "-lm", *threads(c)], env=cc.env)
                     return out.stat().st_size
                 row.append(best_of(ccs, measure))
             for level, _ in SURF_LEVELS:
@@ -339,7 +346,7 @@ def main():
             for level in GCC_TIMED:
                 for i, cc in enumerate(ccs):
                     out = tmp / f"{name}-gcc{level}{tag(cc)}{exe}"
-                    run([cc.path, level, "-w", *[f"-D{d}" for d in defines], f"-DROUNDS={rounds}", str(c), "-o", str(out), "-lm"], env=cc.env)
+                    run([cc.path, level, "-w", *[f"-D{d}" for d in defines], f"-DROUNDS={rounds}", str(c), "-o", str(out), "-lm", *threads(c)], env=cc.env)
                     gcc_built[(level, i)] = out
             surf_built = []
             for level, _ in SURF_LEVELS:

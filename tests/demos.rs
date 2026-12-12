@@ -18,8 +18,9 @@ use std::path::PathBuf;
 use surf_lang::backend::{Backend, Format, Target};
 use surf_lang::toolchain;
 
-/// The programs: falling blocks, mines, text tools, number work and twelve ways to sort.
-const DEMOS: [&str; 6] = ["blocks", "mines", "words", "crunch", "sorts", "matrix"];
+/// The programs: falling blocks, mines, text tools, number work, twelve ways to sort, matrices,
+/// and work shared by threads.
+const DEMOS: [&str; 7] = ["blocks", "mines", "words", "crunch", "sorts", "matrix", "threads"];
 
 fn source(name: &str, extension: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join(name).join(format!("{name}.{extension}"))
