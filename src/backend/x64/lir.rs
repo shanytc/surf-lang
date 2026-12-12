@@ -2570,7 +2570,11 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // past `BUDGET`, and what's in place of calls in it gets its own)
             // (at -Os, one bigger than `CodeGen::once_limit` stays a function too: in a function
             // grown too big, values are kept in the frame for want of registers)
-            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE);
+            // (a function of Surf's libraries bigger than `HOT` is put in place of its one call only
+            // in another of their functions: not in a method, whose code is put in the program's in
+            // place of its calls, as a C program calls its library's functions)
+            let library = crate::frontend::preprocess::library_code(name) && size > HOT && !crate::frontend::preprocess::library_function(callers[0]);
+            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE) && !library;
             // (for the shorter code, no bigger function in place of calls in loops)
             // (for the shorter code: where the function's code, once for each of its `k` calls,
             // takes no more than the function and its calls do)
@@ -5663,6 +5667,27 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 None => {}
             }
+        }
+        // a small struct copied (5 to 32 bytes, in 4s): 4 bytes at a time, for the speed; a
+        // struct just made was written a field at a time, 4 bytes or fewer each (see `lower`'s
+        // literals), and a bigger read of what's just been written in smaller pieces waits for
+        // them to reach the cache, where reads the size of the writes are given them at once
+        if name == COPY
+            && !self.f.small
+            && let [to, from, Expr::Literal(Literal::Int(n))] = args
+            && (5..=32).contains(n)
+            && n % 4 == 0
+        {
+            let (to, to_disp) = self.base(to);
+            let (to, to_disp) = self.operand(to, to_disp, false);
+            let (from, from_disp) = self.base(from);
+            let (from, from_disp) = self.operand(from, from_disp, false);
+            for offset in (0..*n).step_by(4) {
+                let value = self.v(false);
+                self.emit(Ins::Load { dst: value, addr: Addr::at(from.clone(), from_disp + offset), size: 4, signed: false });
+                self.emit(Ins::Store { addr: Addr::at(to.clone(), to_disp + offset), src: Op::R(value), size: 4 });
+            }
+            return if used { Op::R(self.address(to, to_disp)) } else { Op::I(0) };
         }
         // a few bytes zeroed or copied: done here, up to 8 bytes at a time (only where it's
         // shorter than the call: one or two pieces)

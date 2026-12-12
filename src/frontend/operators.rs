@@ -228,6 +228,18 @@ pub fn coerce(defs: &Defs, strukt: &str) -> Option<String> {
     defs.methods.get(&(strukt.to_string(), "__coerce__".to_string())).map(|m| m.function.clone())
 }
 
+/// The function that makes a number of type `from` struct `strukt`: its `__coerce_int__` for an
+/// int, if it has one (which needs no 64-bit arithmetic, done by calls of the runtime), else its
+/// `__coerce__`.
+pub fn coerce_from(defs: &Defs, strukt: &str, from: &Ty) -> Option<String> {
+    if matches!(from, Ty::Int | Ty::I8 | Ty::U8 | Ty::Bool | Ty::I16 | Ty::U16)
+        && let Some(m) = defs.methods.get(&(strukt.to_string(), "__coerce_int__".to_string())).filter(|m| !m.receiver)
+    {
+        return Some(m.function.clone());
+    }
+    coerce(defs, strukt)
+}
+
 /// The method that makes struct `strukt` a string, if it has one: Python's `__str__` (or
 /// `__repr__`), Java's and TypeScript's `toString`, Rust's `to_string`, C#'s `ToString`.
 /// `print`, `str(x)` and `f"{x}"` show the struct by it.
@@ -446,7 +458,7 @@ impl Expand<'_> {
                     return Expr::Call { name: make, args: vec![value] };
                 }
                 if let Ty::Struct(s) = &to
-                    && let Some(make) = coerce(self.defs, s)
+                    && let Some(make) = coerce_from(self.defs, s, &from)
                 {
                     let wanted = self.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
                     return Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] };
@@ -514,7 +526,7 @@ impl Expand<'_> {
                     let coerced = |x: &mut Self, t: &Ty, value: Expr, number: &Ty| match t {
                         // (a float written in the code, next to a decimal: the decimal its digits write)
                         Ty::Struct(s) if takes_struct && float_as_decimal(x.defs, &value, s).is_some() => float_as_decimal(x.defs, &value, s).unwrap_or(value),
-                        Ty::Struct(s) if !matches!(number, Ty::Struct(_)) && takes_struct => match coerce(x.defs, s) {
+                        Ty::Struct(s) if !matches!(number, Ty::Struct(_)) && takes_struct => match coerce_from(x.defs, s, number) {
                             Some(make) => {
                                 let wanted = x.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
                                 Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] }

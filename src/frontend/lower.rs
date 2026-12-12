@@ -3616,7 +3616,7 @@ impl Lowering<'_> {
         // a number where a struct that makes numbers its own is wanted: made one (`let n: bigint = 5`)
         if let Ty::Struct(s) = expected
             && self.types.of(e).is_number()
-            && let Some(make) = super::operators::coerce(self.defs, s)
+            && let Some(make) = super::operators::coerce_from(self.defs, s, &self.types.of(e))
         {
             return self.value_into(&Expr::Call { name: make, args: vec![e.clone()] }, expected);
         }
@@ -4069,14 +4069,46 @@ impl Lowering<'_> {
         let made = name.clone();
         self.generate(&made, params, area, move |l| {
             let dst = Expr::Variable(param_var(&name, "dst"));
-            let zeroed = call(ZERO, vec![dst.clone(), int(size)]);
-            let mut body = vec![statement(l.stamped(zeroed, &t))];
+            // (an unsigned field of 1 or 2 bytes with nothing after it to the next 4: written with
+            // those bytes as 4 (0s after it), so that the struct read back 4 bytes at a time is
+            // read as written, see `lir`'s copies)
+            let offsets: Vec<i64> = def.fields.iter().map(|f| l.offset(&def.name, &f.name)).collect();
+            let widened = |i: usize| -> bool {
+                let ty = Ty::from_declared(&def.fields[i].ty);
+                let next = offsets.iter().copied().filter(|&o| o > offsets[i]).min().unwrap_or(size);
+                matches!(ty, Ty::Bool | Ty::U8 | Ty::U16) && offsets[i] % 4 == 0 && next >= offsets[i] + 4
+            };
+            // (every byte written by the fields: nothing to zero first)
+            let plain = indices.len() == def.fields.len() && !l.defs.is_polymorphic(&def.name) && def.fields.iter().all(|f| {
+                let ty = Ty::from_declared(&f.ty);
+                !ty.in_memory() && !ty.counted()
+            });
+            let mut covered = vec![false; size as usize];
+            if plain {
+                for i in 0..def.fields.len() {
+                    let ty = Ty::from_declared(&def.fields[i].ty);
+                    let bytes = if widened(i) { 4 } else { l.size(&ty) };
+                    for b in offsets[i]..(offsets[i] + bytes).min(size) {
+                        covered[b as usize] = true;
+                    }
+                }
+            }
+            let mut body = Vec::new();
+            if !(plain && covered.iter().all(|c| *c)) {
+                let zeroed = call(ZERO, vec![dst.clone(), int(size)]);
+                body.push(statement(l.stamped(zeroed, &t)));
+            }
             for i in indices {
                 let field = &def.fields[i];
                 let value = Expr::Variable(param_var(&name, &format!("f{i}")));
                 let offset = l.offset(&def.name, &field.name);
-                let at = l.at_offset(dst.clone(), offset, &field.ty);
                 let ty = Ty::from_declared(&field.ty);
+                if widened(i) {
+                    let at = l.at_offset(dst.clone(), offset, &Type::U32);
+                    body.push(IRNode::Store { dst: deref(at), value: cast(value, Type::U32) });
+                    continue;
+                }
+                let at = l.at_offset(dst.clone(), offset, &field.ty);
                 if ty.in_memory() {
                     let size = l.size(&ty);
                     body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, value, int(size)] });
@@ -5058,7 +5090,7 @@ fn int_constant(e: &Expr) -> Option<i64> {
 }
 
 /// The globals that `GLOBALS_FUNCTION` sets to constants, and the bytes each starts with: an int
-/// or a character set to a number, or an array of ints, characters or bytes set to a list of
+/// or a character set to a number, or an array of ints, `u32`s, characters or bytes set to a list of
 /// numbers (the elements left out are 0). They're the program's data, as C's are.
 fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMap<String, Data> {
     let number = |e: &Expr| int_constant(e).or(bits_literal(e).map(|n| i64::from(n as i32))).or(match e {
@@ -5066,7 +5098,7 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
         _ => None,
     });
     let width = |t: &Ty| match t {
-        Ty::Int | Ty::Char => Some(4),
+        Ty::Int | Ty::Char | Ty::U32 => Some(4),
         Ty::U8 | Ty::I8 => Some(1),
         Ty::U16 | Ty::I16 => Some(2),
         _ => None,

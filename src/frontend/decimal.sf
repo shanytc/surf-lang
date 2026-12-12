@@ -33,6 +33,11 @@ impl Decimal {
         return decimal_of_i64(x);
     }
 
+    // (an int: with no 64-bit arithmetic)
+    fn __coerce_int__(x: int) -> Decimal {
+        return decimal_of_int(x);
+    }
+
     // `Decimal("1.5")` (see `decimal_parse`)
     fn __from_str__(text: string) -> Decimal {
         return decimal_parse(text);
@@ -135,7 +140,7 @@ impl Decimal {
         decimal_limbs(self, &w[0]);
         if self.exponent < 0 {
             let last = 0;
-            let sticky = false;
+            let sticky = 0;
             decimal_drop(&w[0], 4, 0 - self.exponent, &last, &sticky);
         } else if self.exponent >= 64 {
             return 0;
@@ -835,7 +840,7 @@ fn decimal_fit(w: *u32, n: int, exponent: int, negative: bool) -> Decimal {
         return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: exponent, negative: negative };
     }
     let last = 0;
-    let sticky = false;
+    let sticky = 0;
     if n > 0 {
         let bits = 32 * (n - 1) + decimal_bit_length(w[n - 1]);
         // (the digits it has, or one or two fewer: 1233 / 4096 is just below log10(2))
@@ -854,7 +859,7 @@ fn decimal_fit(w: *u32, n: int, exponent: int, negative: bool) -> Decimal {
             exponent += 1;
         }
     }
-    return decimal_finish(w, exponent, negative, last, sticky);
+    return decimal_finish(w, exponent, negative, last, sticky != 0);
 }
 
 // A big integer `b` times 10^exponent, rounded to 28 digits. `inexact` says there's more below
@@ -888,7 +893,9 @@ fn decimal_fit_big(b: BigInt, exponent: int, negative: bool, inexact: bool) -> D
 fn decimal_finish(w: *u32, exponent: int, negative: bool, last: int, sticky: bool) -> Decimal {
     // (below the least exponent: digits dropped up to it)
     if exponent < -1000026 {
-        decimal_drop(w, 4, -1000026 - exponent, &last, &sticky);
+        let below = sticky ? 1 : 0;
+        decimal_drop(w, 4, -1000026 - exponent, &last, &below);
+        sticky = below != 0;
         exponent = -1000026;
     }
     if decimal_round_up(0, last, sticky, (w[0] & 1) != 0, false, negative) {
@@ -916,9 +923,9 @@ fn decimal_rescale(d: Decimal, exponent: int, mode: int) -> Decimal {
     let w: [u32; 4];
     decimal_limbs(d, &w[0]);
     let last = 0;
-    let sticky = false;
+    let sticky = 0;
     decimal_drop(&w[0], 4, exponent - d.exponent, &last, &sticky);
-    if decimal_round_up(mode, last, sticky, (w[0] & 1) != 0, decimal_mod5(&w[0], 3) == 0, d.negative) {
+    if decimal_round_up(mode, last, sticky != 0, (w[0] & 1) != 0, decimal_mod5(&w[0], 3) == 0, d.negative) {
         decimal_increment(&w[0]);
     }
     return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: exponent, negative: d.negative };
@@ -1263,8 +1270,9 @@ fn decimal_scale(w: *u32, n: int, k: int) -> int {
 }
 
 // `w` (`n` digits) divided by 10^k, in place: what's dropped goes to `last`, the top digit of it,
-// and `sticky`, whether anything below that (or dropped before) isn't 0.
-fn decimal_drop(w: *u32, n: int, k: int, last: *int, sticky: *bool) {
+// and `sticky`, 1 if anything below that (or dropped before) isn't 0. (An int, not a bool: it's
+// read back whole where it's held.)
+fn decimal_drop(w: *u32, n: int, k: int, last: *int, sticky: *int) {
     if k <= 0 {
         return;
     }
@@ -1277,12 +1285,12 @@ fn decimal_drop(w: *u32, n: int, k: int, last: *int, sticky: *bool) {
             }
             w[i] = 0;
         }
-        *sticky = *sticky || *last != 0 || any;
+        *sticky = (*sticky != 0 || *last != 0 || any) ? 1 : 0;
         *last = 0;
         return;
     }
     // (nine digits at a time: of all but the last nine or fewer, only whether any isn't 0)
-    let any = *sticky || *last != 0;
+    let any = *sticky != 0 || *last != 0;
     while k > 9 {
         if __sf_limb_div1(w, w, n, 1000000000) != 0 {
             any = true;
@@ -1292,7 +1300,7 @@ fn decimal_drop(w: *u32, n: int, k: int, last: *int, sticky: *bool) {
     let r = __sf_limb_div1(w, w, n, decimal_tens[3 * k]) as int;
     let unit = decimal_tens[3 * (k - 1)] as int;
     let top = r div unit;
-    *sticky = any || r != top * unit;
+    *sticky = (any || r != top * unit) ? 1 : 0;
     *last = top;
 }
 

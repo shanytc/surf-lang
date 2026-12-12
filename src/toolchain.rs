@@ -371,6 +371,11 @@ pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
             cmd.arg("/nologo").args(&names).args(&implibs);
             cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"]);
             cmd.arg(if x64 { "/MACHINE:X64" } else { "/MACHINE:X86" });
+            // (`SURF_LINK_MAP` set: a map of where each function is, beside the executable, for
+            // a profiler to say which function a sampled address is in)
+            if std::env::var_os("SURF_LINK_MAP").is_some() {
+                cmd.arg(format!("/MAP:{}", exe.with_extension("map").display()));
+            }
             if !x64 && !info.safeseh {
                 // objects without @feat.00 (MASM 6.14's) can't take part in SafeSEH
                 cmd.arg("/SAFESEH:NO");
