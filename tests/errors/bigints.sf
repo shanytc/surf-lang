@@ -1,0 +1,12 @@
+// big integers and floats don't mix: a float would lose its fraction, and a big number its
+// exactness (say which you mean: `float(n)`, or `bigint(x as i64)`)
+fn half(n: bigint) -> bigint {
+    return n / 2;
+}
+
+fn main() {
+    let a = 12345678901234567890123n;
+    print(a + 0.5);
+    let b: bigint = 2.5;
+    print(half(1.5), " ", a * 2.0 < a);
+}

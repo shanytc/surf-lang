@@ -1,0 +1,95 @@
+// Bignum: whole numbers too big for any machine word, in Surf, whose big integers (`bigint`,
+// `123n`) are its own. The same work as bignum.c, which writes them by hand in C (digits in base
+// 10^9, the school methods), to compare the two in size and speed: 3000!, the 30000th Fibonacci
+// number, 7 to the 20000th, and pi to 3000 digits (Machin's formula), each shown by its number
+// of digits and the sum of them.
+//
+//   run it:            surf bignum.sf -r
+//   for timing:        surf -D ROUNDS=5 bignum.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what bignum.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller).
+
+#ifdef DEMO
+#define FACTORIAL 300
+#define FIBONACCI 3000
+#define POWER 2000
+#define PI_DIGITS 300
+#else
+#define FACTORIAL 3000
+#define FIBONACCI 30000
+#define POWER 20000
+#define PI_DIGITS 3000
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+// how many decimal digits, and their sum
+fn shown(what: string, n: bigint) {
+    let digits = str(n);
+    let sum = 0;
+    for c in digits.bytes() {
+        sum += (c - 48) as int;
+    }
+    print(f"{what}: {digits.len()} digits, adding up to {sum}");
+}
+
+// unit * atan(1/x), by its series: unit/x - unit/(3x^3) + unit/(5x^5) - ...
+fn atan_inverse(x: int, unit: bigint) -> bigint {
+    let term = unit / x;
+    let sum = term;
+    let k = 1;
+    while true {
+        term = term / (x * x);
+        if term == 0 {
+            break;
+        }
+        let part = term / (2 * k + 1);
+        if k % 2 == 1 {
+            sum = sum - part;
+        } else {
+            sum = sum + part;
+        }
+        k += 1;
+    }
+    return sum;
+}
+
+fn main() {
+    for round in 0..ROUNDS {
+        let show = round == ROUNDS - 1;
+        let f: bigint = 1;
+        for i in 2..=FACTORIAL {
+            f = f * i;
+        }
+        if show {
+            shown("factorial", f);
+        }
+
+        let a: bigint = 0;
+        let b: bigint = 1;
+        for i in 0..FIBONACCI {
+            let c = a + b;
+            a = b;
+            b = c;
+        }
+        if show {
+            shown("fibonacci", a);
+        }
+
+        let seven: bigint = 7;
+        let p = seven.pow(POWER);
+        if show {
+            shown("power", p);
+        }
+
+        let ten: bigint = 10;
+        let unit = ten.pow(PI_DIGITS + 10);
+        let pi = (atan_inverse(5, unit) * 16 - atan_inverse(239, unit) * 4) / 10000000000;
+        if show {
+            shown("pi", pi);
+            print("Checksum: ", pi % 1000000000);
+        }
+    }
+}

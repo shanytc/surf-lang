@@ -37,12 +37,40 @@ const MATRIX: &str = include_str!("matrix.sf");
 /// Threads, written in Surf (added to a program that starts them).
 const THREADS: &str = include_str!("threads.sf");
 
+/// Big integers, written in Surf (added to a program that uses them).
+const BIGNUM: &str = include_str!("bignum.sf");
+
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
 const BUILT_IN_MODULES: [&str; 4] = ["threading", "queue", "concurrent.futures", "multiprocessing"];
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 4] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf"];
+pub const LIBRARIES: [&str; 5] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf"];
+
+/// Whether function `name` (an IR name; a generic's copy, `list_map<int,int>`, by its own) is one
+/// of Surf's libraries' (`lists.sf`, `bignum.sf`, ...). Their code goes in the runtime's object,
+/// as C's library's code is outside a C program's (see `x64::generate`); a method's already is,
+/// by its name (see `runtime::is_runtime`).
+pub fn library_function(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let mut names = HashSet::new();
+        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM] {
+            for (k, _) in text.match_indices("fn ") {
+                let before = text[..k].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let word: String = text[k + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !word.is_empty() {
+                    names.insert(word);
+                }
+            }
+        }
+        names
+    });
+    names.contains(name.split('<').next().unwrap_or(name))
+}
 
 /// `tokens` with each language's way of starting a thread made `thread_spawn(f)` (see
 /// `threads.sf`): Rust's `thread::spawn(f)` and `std::thread::spawn(f)`; and Go's
@@ -1149,6 +1177,32 @@ fn token_text(t: &Token) -> String {
     }
 }
 
+/// `tokens` with `bigint` made `BigInt` (see `bignum.sf`). Whether the program uses big integers:
+/// says `bigint` or `BigInt`, or writes one (`123n`, or a number too big for 128 bits, which the
+/// parser makes one: see `Parser::number`).
+fn bignum_spellings(tokens: &mut [Tok]) -> bool {
+    let declares = |k: &Token| matches!(k, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union"));
+    let own = tokens.windows(2).any(|w| declares(&w[0].0) && (is_word(&w[1].0, "BigInt") || is_word(&w[1].0, "bigint")));
+    if own {
+        return false;
+    }
+    let mut used = false;
+    for k in 0..tokens.len() {
+        let called = tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LParen) && !matches!(k.checked_sub(1).map(|p| &tokens[p].0), Some(Token::Dot | Token::ColonColon | Token::Identifier(_)));
+        let text_given = called && matches!(tokens.get(k + 2), Some((Token::StringLiteral(_), _))) && tokens.get(k + 3).is_some_and(|(t, _)| *t == Token::RParen);
+        match &mut tokens[k].0 {
+            Token::Identifier(w) if w == "bigint" || w == "BigInt" => {
+                // `BigInt(5)`: `big_of(5)`; `BigInt("123")`: `big_parse("123")`
+                *w = if text_given { "big_parse" } else if called { "big_of" } else { "BigInt" }.to_string();
+                used = true;
+            }
+            Token::NumberLiteral(text) if super::lexer::big_written(text) => used = true,
+            _ => {}
+        }
+    }
+    used
+}
+
 /// `tokens` with Python's ways of making a complex number made `complex::new(real, imag)`:
 /// `4j` and `2.5j` (`complex::new(0.0, 4)`), `complex(3, 4)`, `complex(2)`, `complex()`.
 /// Whether the program uses complex numbers (and has no `complex` of its own).
@@ -1380,6 +1434,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     if complex_spellings(&mut p.out) {
         p.file("complex.sf", COMPLEX, &dir, None);
+    }
+    if bignum_spellings(&mut p.out) {
+        p.file("bignum.sf", BIGNUM, &dir, None);
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)

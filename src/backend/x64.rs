@@ -422,9 +422,15 @@ pub fn generate<'a>(
                 && (!on_demand || cg.called.contains(name))
                 && done.insert(name.clone())
             {
+                let start = cg.out.len();
                 cg.function(name, params, return_type, body);
                 emitted.push(n);
-                if name != "main" {
+                // (one of Surf's libraries' functions goes with the runtime's, as C's library is
+                // outside a C program: see `preprocess::library_function`)
+                if split && crate::frontend::preprocess::library_function(name) {
+                    runtime_code.push_str(&cg.out.split_off(start));
+                    runtime_symbols.push(dialect.function_symbol(name));
+                } else if name != "main" {
                     own.push(dialect.function_symbol(name));
                 }
             }
@@ -1071,19 +1077,20 @@ impl CodeGen<'_> {
     }
 
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {
-        // (one of the runtime's atomic functions: written by hand, see `common::atomic_code`)
-        if common::is_atomic(name) {
+        // (one of the runtime's functions written by hand, see `common::hand_written`)
+        if common::hand_written(name) {
             let symbol = self.d.function_symbol(name);
             self.out.push_str(&self.d.function_start(&symbol));
-            for line in common::atomic_code(name, self.d) {
+            for line in common::hand_code(name, self.d) {
                 self.emit(&line);
             }
             self.out.push_str(&self.d.function_end(&symbol));
             return;
         }
         if self.lir.contains(name) {
-            // (the runtime's own functions report their failures the usual way)
-            self.trap_now = self.trapping && !runtime::is_runtime(name);
+            // (the runtime's own functions report their failures the usual way, and so do Surf's
+            // libraries', which go with them: see `preprocess::library_function`)
+            self.trap_now = self.trapping && !runtime::is_runtime(name) && !crate::frontend::preprocess::library_function(name);
             lir::function(self, name, params, return_type, body);
             self.trap_now = false;
             return;

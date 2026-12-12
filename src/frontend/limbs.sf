@@ -1,0 +1,77 @@
+// The runtime's last part: what big integers spend their time in (see `bignum.sf`), runs of `n`
+// 32-bit digits, the lowest first, added, multiplied and divided. These bodies say what each
+// does; each code generator writes them itself, with the processor's own 32 x 32 -> 64-bit
+// multiply and 64 / 32-bit divide (`common::limb_code`), and never puts one in place of a call.
+// (Kept after `runtime.sf` and `strings.sf`, so that it moves no line of theirs: the places their
+// run-time errors name.)
+
+// `o = a + b` (`n` digits each); gives the carry out of the top.
+fn __sf_limb_add(o: *u32, a: *u32, b: *u32, n: int) -> u32 {
+    let carry: u64 = 0;
+    for i in 0..n {
+        let s = (a[i] as u64) + (b[i] as u64) + carry;
+        o[i] = s as u32;
+        carry = s >> 32;
+    }
+    return carry as u32;
+}
+
+// `o = a - b`; gives what's borrowed at the top (1, if `b` is bigger).
+fn __sf_limb_sub(o: *u32, a: *u32, b: *u32, n: int) -> u32 {
+    let borrow: u64 = 0;
+    for i in 0..n {
+        let take = (b[i] as u64) + borrow;
+        let have = a[i] as u64;
+        o[i] = (have + 4294967296 - take) as u32;
+        borrow = have < take ? 1 : 0;
+    }
+    return borrow as u32;
+}
+
+// `o = a * m`; gives the digit above.
+fn __sf_limb_mul1(o: *u32, a: *u32, n: int, m: u32) -> u32 {
+    let carry: u64 = 0;
+    for i in 0..n {
+        let t = (a[i] as u64) * (m as u64) + carry;
+        o[i] = t as u32;
+        carry = t >> 32;
+    }
+    return carry as u32;
+}
+
+// `o += a * m`; gives the digit above.
+fn __sf_limb_addmul1(o: *u32, a: *u32, n: int, m: u32) -> u32 {
+    let carry: u64 = 0;
+    for i in 0..n {
+        let t = (a[i] as u64) * (m as u64) + (o[i] as u64) + carry;
+        o[i] = t as u32;
+        carry = t >> 32;
+    }
+    return carry as u32;
+}
+
+// `o -= a * m`; gives what's borrowed from the digit above.
+fn __sf_limb_submul1(o: *u32, a: *u32, n: int, m: u32) -> u32 {
+    let borrow: u64 = 0;
+    for i in 0..n {
+        let p = (a[i] as u64) * (m as u64) + borrow;
+        let low = p & 4294967295;
+        let have = o[i] as u64;
+        o[i] = (have + 4294967296 - low) as u32;
+        borrow = (p >> 32) + (have < low ? 1 : 0);
+    }
+    return borrow as u32;
+}
+
+// `q = a div d`, the top digit first; gives the remainder.
+fn __sf_limb_div1(q: *u32, a: *u32, n: int, d: u32) -> u32 {
+    let rest: u64 = 0;
+    let i = n - 1;
+    while i >= 0 {
+        let cur = (rest << 32) | (a[i] as u64);
+        q[i] = (cur div (d as u64)) as u32;
+        rest = cur % (d as u64);
+        i -= 1;
+    }
+    return rest as u32;
+}

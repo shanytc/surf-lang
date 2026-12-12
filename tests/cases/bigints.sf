@@ -1,0 +1,38 @@
+// Big integers: whole numbers of any size. Written `123n` (JavaScript) or as a number too big for
+// 128 bits, declared `bigint` (or `BigInt`), made of a whole number (`BigInt(42)`, a whole number
+// where a big one is wanted) or of text (`bigint("...")`). `+ - * / % **` and comparisons, `/` and
+// `%` toward zero as Surf's ints; a whole number next to a big one is made one first.
+fn factorial(n: int) -> bigint {
+    let f: bigint = 1;
+    for i in 2..=n {
+        f = f * i;
+    }
+    return f;
+}
+
+fn fibonacci(n: int) -> bigint {
+    let a = 0n;
+    let b = 1n;
+    for i in 0..n {
+        let c = a + b;
+        a = b;
+        b = c;
+    }
+    return a;
+}
+
+fn main() {
+    let a = 123456789012345678901234567890n;
+    let b = 987654321n;
+    print(a + b, " ", a - b, " ", b - a, " ", a * b);
+    print(a / b, " ", a % b, " ", -a / b, " ", -a % b, " ", a / -b, " ", a % -b);
+    let c = 340282366920938463463374607431768211457000;
+    print(c, " ", c / a, " ", c % a, " ", a * a / c);
+    print(factorial(100));
+    print(fibonacci(300));
+    print(2n ** 200, " ", (-3n) ** 41, " ", a.pow(3) / a / a == a);
+    print(a > b, " ", a < b, " ", -a < b, " ", a == a + 0, " ", a != a + 1, " ", 0n == -0n);
+    let d: bigint = 7;
+    print(d * 6, " ", 100 - d, " ", d == 7, " ", 3 < d, " ", BigInt(42) + bigint("8"), " ", abs(-d));
+    print(float(2n ** 80), " ", (2n ** 64 + 5) as i64, " ", str(a).len(), " ", f"{b}!");
+}

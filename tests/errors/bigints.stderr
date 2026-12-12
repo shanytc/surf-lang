@@ -1,0 +1,42 @@
+error: a float can't become a big integer
+ --> bigints.sf:9:15
+  |
+9 |     print(a + 0.5);
+  |               ^^^ this is `float`
+  |
+  = note: it would lose what's after its point, and a float mixed in would lose the big number's exactness
+  = help: say which you mean: `float(n)` for a float, or `bigint(x as i64)` to drop the fraction
+
+error: a float can't become a big integer
+  --> bigints.sf:10:21
+   |
+10 |     let b: bigint = 2.5;
+   |            ------   ^^^ this is `float`
+   |            |
+   |            `b` is declared as `BigInt` here
+   |
+   = note: it would lose what's after its point, and a float mixed in would lose the big number's exactness
+   = help: say which you mean: `float(n)` for a float, or `bigint(x as i64)` to drop the fraction
+
+error: a float can't become a big integer
+  --> bigints.sf:11:16
+   |
+ 3 | fn half(n: bigint) -> bigint {
+   |            ------ `n` is declared as `BigInt` here
+...
+11 |     print(half(1.5), " ", a * 2.0 < a);
+   |                ^^^ this is `float`
+   |
+   = note: it would lose what's after its point, and a float mixed in would lose the big number's exactness
+   = help: say which you mean: `float(n)` for a float, or `bigint(x as i64)` to drop the fraction
+
+error: a float can't become a big integer
+  --> bigints.sf:11:31
+   |
+11 |     print(half(1.5), " ", a * 2.0 < a);
+   |                               ^^^ this is `float`
+   |
+   = note: it would lose what's after its point, and a float mixed in would lose the big number's exactness
+   = help: say which you mean: `float(n)` for a float, or `bigint(x as i64)` to drop the fraction
+
+error: could not compile `bigints.sf` due to 4 previous errors

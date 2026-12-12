@@ -1591,8 +1591,8 @@ impl Func {
 /// Whether `name` can be made this way: nothing in it is something only the first way makes (a
 /// call through a function's value, a chain of comparisons with a float).
 pub(super) fn supported(cg: &CodeGen, name: &str, params: &[(String, Type)], _return_type: &Type, body: &[IRNode]) -> bool {
-    // (the runtime's atomic functions are written by hand, and never put in place of a call)
-    if common::is_atomic(name) {
+    // (the runtime's atomic and digit-run functions are written by hand, and never put in place of a call)
+    if common::hand_written(name) {
         return false;
     }
     let mut vars: HashMap<String, VarKind> = cg.globals.iter().map(|g| (g.name.clone(), g.kind)).collect();
@@ -2548,7 +2548,11 @@ const LARGE: usize = 20000;
 pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String, (&'n IRNode, bool)>, HashMap<(String, String), &'n IRNode>) {
     let mut callers: HashMap<String, Vec<&str>> = HashMap::new();
     for node in nodes {
-        if let IRNode::Function { name, body, .. } = node {
+        // (a big number's digit-run function is written by hand: it calls none of what its Surf
+        // body says, which isn't made)
+        if let IRNode::Function { name, body, .. } = node
+            && !common::is_limb(name)
+        {
             each_call(body, &mut |called| callers.entry(callee(cg, called).to_string()).or_default().push(name));
         }
     }

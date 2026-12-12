@@ -640,6 +640,10 @@ impl Lexer {
         if !other_base(&text) && matches!(&all[text.len()..], "j" | "J") {
             return Token::NumberLiteral(all);
         }
+        // `123n` (JavaScript): a big integer (see `bignum.sf`)
+        if !other_base(&text) && !text.contains(['.', 'e', 'E']) && &all[text.len()..] == "n" {
+            return Token::NumberLiteral(all);
+        }
         if !fraction && NUMBER_SUFFIXES.contains(&all[text.len()..].to_ascii_lowercase().as_str()) {
             return Token::NumberLiteral(all);
         }
@@ -672,6 +676,23 @@ pub fn big_number(text: &str) -> Option<u128> {
 }
 
 /// A whole number's digits and its suffix, if it has one (`10u64` is `10` and `u64`).
+/// The digits of a big integer written in the code, if `text` is one: JavaScript's `123n`, or
+/// decimal digits too many for 128 bits (see `bignum.sf`).
+pub fn big_digits(text: &str) -> Option<&str> {
+    if let Some(digits) = text.strip_suffix('n')
+        && !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '_')
+    {
+        return Some(digits);
+    }
+    (text.len() > 39 && text.chars().all(|c| c.is_ascii_digit()) && big_number(text).is_none()).then_some(text)
+}
+
+/// Whether `text` is a big integer written in the code (see `big_digits`).
+pub fn big_written(text: &str) -> bool {
+    big_digits(text).is_some()
+}
+
 pub fn split_suffix(text: &str) -> (&str, Option<&str>) {
     let digits_end = if other_base(text) {
         let radix = radix(text.chars().nth(1).unwrap_or_default()).unwrap_or(10);

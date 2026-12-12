@@ -502,6 +502,26 @@ impl Checker<'_> {
     }
 
     /// The type of variable `var`, if it's written (or `auto`).
+    /// Whether a value of type `found` (written at `span`) becomes a struct `s` by its
+    /// `__coerce__` (see `operators::coerce`): `None` if it isn't a number or the struct makes
+    /// none its own; else whether it fits what `__coerce__` takes: a float doesn't fit a whole
+    /// number (a big integer's), which would lose its fraction.
+    fn coerces(&self, s: &str, found: &Ty, span: Span) -> Option<Result<(), Diagnostic>> {
+        if !found.is_number() {
+            return None;
+        }
+        let function = super::operators::coerce(self.defs, s)?;
+        let takes = self.function_info.get(&function).and_then(|f| f.params.first().cloned()).map(|p| self.types.var(&p));
+        if takes.as_ref().is_some_and(|t| t.is_integer()) && found.is_float() {
+            let shown = if s == "BigInt" { "a big integer".to_string() } else { format!("a `{s}`") };
+            return Some(Err(Diagnostic::error(format!("a float can't become {shown}"))
+                .label(span, format!("this is `{}`", found.name()))
+                .note("it would lose what's after its point, and a float mixed in would lose the big number's exactness")
+                .help("say which you mean: `float(n)` for a float, or `bigint(x as i64)` to drop the fraction")));
+        }
+        Some(Ok(()))
+    }
+
     fn var_type(&self, var: &str) -> Option<Expected> {
         let info = self.vars.get(var)?;
         match &info.declared {
@@ -543,6 +563,14 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // a number where a struct that makes numbers its own is wanted (`let n: bigint = 5`)
+        if let Ty::Struct(s) = expected {
+            match self.coerces(s, &self.types.of(value), span) {
+                Some(Ok(())) => return None,
+                Some(Err(error)) => return Some(error),
+                None => {}
+            }
         }
         // `[]` where no list is wanted: an array holds at least one value
         if matches!(value, Expr::ArrayLit { len: 0, .. }) && self.types.list_element(expected).is_none() {
@@ -1194,6 +1222,13 @@ impl Checker<'_> {
                     .help("a vector turns into another with as many lanes, each lane converted (`v as f32x4`); its bits into another's with `.to_bits()` and `from_bits`"));
             }
             _ => {}
+        }
+        // a struct that says what number it is as one (`float(n)` for a big integer: its `__float__`)
+        if let Ty::Struct(s) = &found
+            && to.is_number()
+            && self.defs.method(s, if to.is_float() { "__float__" } else { "__int__" }).is_some()
+        {
+            return None;
         }
         // a struct as itself; a number (or bool) as a struct that makes numbers its own (`1 as complex`)
         if let Ty::Struct(s) = &to {
@@ -2298,10 +2333,9 @@ impl Checker<'_> {
                 t => t.clone(),
             };
             if let Ty::Struct(s) = &wanted
-                && self.types.of(other).is_number()
-                && super::operators::coerce(self.defs, s).is_some()
+                && let Some(made) = self.coerces(s, &self.types.of(other), other_span)
             {
-                return None;
+                return made.err();
             }
             return self.mismatch(&expected.ty, other, other_span).map(|e| e.secondary(expected.span, format!("`{}` takes this", super::operators::shown(&method))));
         }

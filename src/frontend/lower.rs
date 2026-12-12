@@ -3594,6 +3594,13 @@ impl Lowering<'_> {
     /// `e` going where a value of type `expected` is needed: a struct literal in braces alone
     /// takes that type, and a struct (or a pointer to one) becomes a view of a trait.
     fn value_into(&mut self, e: &Expr, expected: &Ty) -> Expr {
+        // a number where a struct that makes numbers its own is wanted: made one (`let n: bigint = 5`)
+        if let Ty::Struct(s) = expected
+            && self.types.of(e).is_number()
+            && let Some(make) = super::operators::coerce(self.defs, s)
+        {
+            return self.value_into(&Expr::Call { name: make, args: vec![e.clone()] }, expected);
+        }
         // an array where a list is wanted: a new list of its values, to look at
         if expected.counted() && self.types.of(e).array().is_some() {
             self.list_wanted = list_name(expected);
@@ -3928,7 +3935,7 @@ impl Lowering<'_> {
                 let lowered = self.lower_type(&field_ty);
                 cast(call(&function, vec![view]), pointer_to(lowered))
             }
-            _ => panic!("a field of `{}` reached `lower`", ty.name()),
+            _ => panic!("a field of `{}` reached `lower` (in `{}`: {:?})", ty.name(), self.func, base),
         }
     }
 

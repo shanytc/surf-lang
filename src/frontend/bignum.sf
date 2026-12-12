@@ -1,0 +1,549 @@
+// Big integers: whole numbers of any size, as Python's int is, JavaScript's BigInt (`123n`) and
+// Java's BigInteger. Written in Surf; a program that uses them (`bigint`, `BigInt`, `123n`, a
+// number too big for 128 bits) has this file added to it. A whole number next to a big one in an
+// operator is made one first (`__coerce__`), so `n * 2` and `1 + n` work.
+//
+// A big integer is its sign and its magnitude's digits in base 2^32, the lowest first, with none
+// left over at the top (0 has none). Its value never changes: each operator makes a new one.
+// `/` and `div` give the whole-number quotient and `%` the remainder, toward zero, as Surf's ints
+// do (`-7n / 2n` is `-3n`, `-7n % 2n` is `-1n`).
+
+struct BigInt {
+    negative: bool,
+    digits: List<u32>,
+}
+
+impl BigInt {
+    // a whole number as a big one, in an operator with one (`n + 1`, `2 * n`)
+    fn __coerce__(x: i64) -> BigInt {
+        return big_from_i64(x);
+    }
+
+    fn __add__(self, o: BigInt) -> BigInt {
+        if self.negative == o.negative {
+            return bigint_make(self.negative, bigint_mag_add(self.digits, o.digits));
+        }
+        let c = bigint_mag_cmp(self.digits, o.digits);
+        if c >= 0 {
+            return bigint_make(self.negative, bigint_mag_sub(self.digits, o.digits));
+        }
+        return bigint_make(o.negative, bigint_mag_sub(o.digits, self.digits));
+    }
+
+    fn __sub__(self, o: BigInt) -> BigInt {
+        return self.__add__(o.__neg__());
+    }
+
+    fn __neg__(self) -> BigInt {
+        return BigInt { negative: !self.negative && self.digits.count > 0, digits: self.digits };
+    }
+
+    fn __mul__(self, o: BigInt) -> BigInt {
+        return bigint_make(self.negative != o.negative, bigint_mag_mul(self.digits, o.digits));
+    }
+
+    // (toward zero, as Surf's ints)
+    fn __truediv__(self, o: BigInt) -> BigInt {
+        // (by one digit: that digit's division alone)
+        if o.digits.count == 1 {
+            let r: u32 = 0;
+            return bigint_make(self.negative != o.negative, bigint_mag_div_small(self.digits, o.digits.items[0], &r));
+        }
+        let rest = List<u32>::new();
+        let q = bigint_mag_divmod(self.digits, o.digits, &rest);
+        return bigint_make(self.negative != o.negative, q);
+    }
+
+    fn __floordiv__(self, o: BigInt) -> BigInt {
+        return self.__truediv__(o);
+    }
+
+    // (with the sign of the number divided, as Surf's ints)
+    fn __mod__(self, o: BigInt) -> BigInt {
+        if o.digits.count == 1 {
+            let r: u32 = 0;
+            bigint_mag_div_small(self.digits, o.digits.items[0], &r);
+            return big_from_i64(self.negative ? 0 - (r as i64) : r as i64);
+        }
+        let rest = List<u32>::new();
+        bigint_mag_divmod(self.digits, o.digits, &rest);
+        return bigint_make(self.negative, rest);
+    }
+
+    // `n ** e` (`e` a whole number that isn't negative)
+    fn __pow__(self, e: BigInt) -> BigInt {
+        if e.negative {
+            __sf_fail("a big integer to a negative power");
+        }
+        if e.digits.count > 1 {
+            __sf_fail("a big integer to a power too big to work out");
+        }
+        return self.pow(e.digits.count == 0 ? 0 : e.digits.items[0] as i64);
+    }
+
+    fn pow(self, e: i64) -> BigInt {
+        let result = big_from_i64(1);
+        let base = self;
+        let left = e;
+        while left > 0 {
+            if (left & 1) != 0 {
+                result = result.__mul__(base);
+            }
+            left = left >> 1;
+            if left > 0 {
+                base = base.__mul__(base);
+            }
+        }
+        return result;
+    }
+
+    fn __eq__(self, o: BigInt) -> bool {
+        return self.negative == o.negative && bigint_mag_cmp(self.digits, o.digits) == 0;
+    }
+
+    fn __lt__(self, o: BigInt) -> bool {
+        return bigint_cmp(self, o) < 0;
+    }
+
+    fn __le__(self, o: BigInt) -> bool {
+        return bigint_cmp(self, o) <= 0;
+    }
+
+    fn __gt__(self, o: BigInt) -> bool {
+        return bigint_cmp(self, o) > 0;
+    }
+
+    fn __ge__(self, o: BigInt) -> bool {
+        return bigint_cmp(self, o) >= 0;
+    }
+
+    // `abs(n)`
+    fn __abs__(self) -> BigInt {
+        return BigInt { negative: false, digits: self.digits };
+    }
+
+    // its digits, as `print` shows it: `-123`
+    fn __str__(self) -> string {
+        return bigint_text(self);
+    }
+
+    fn to_string(self) -> string {
+        return bigint_text(self);
+    }
+
+    // `float(n)`: the nearest float (from its top 96 bits)
+    fn __float__(self) -> float {
+        let n = self.digits.count;
+        let f = 0.0;
+        let low = n > 3 ? n - 3 : 0;
+        let i = n - 1;
+        while i >= low {
+            f = f * 4294967296.0 + (self.digits.items[i] as float);
+            i -= 1;
+        }
+        for k in 0..low {
+            f = f * 4294967296.0;
+        }
+        return self.negative ? -f : f;
+    }
+
+    // `n as i64`, `int(n)`: its lowest 64 bits, as a whole number's (as wrapping ints do)
+    fn __int__(self) -> i64 {
+        let v: u64 = 0;
+        if self.digits.count > 0 {
+            v = self.digits.items[0] as u64;
+        }
+        if self.digits.count > 1 {
+            v = v | ((self.digits.items[1] as u64) << 32);
+        }
+        let r = v as i64;
+        return self.negative ? 0 - r : r;
+    }
+}
+
+// `BigInt(x)`, `bigint(x)` (JavaScript's `BigInt(5)`): a whole number as a big one.
+fn big_of(x: i64) -> BigInt {
+    return big_from_i64(x);
+}
+
+// A whole number as a big one.
+fn big_from_i64(v: i64) -> BigInt {
+    let negative = v < 0;
+    let m = v as u64;
+    if negative {
+        m = 0 - m;
+    }
+    let d = bigint_room(2);
+    d.items[0] = m as u32;
+    d.items[1] = (m >> 32) as u32;
+    return bigint_make(negative, d);
+}
+
+// The big integer written `text` in decimal (`-123`, `123n`'s digits).
+fn big_parse(text: string) -> BigInt {
+    let p = text.as_ptr();
+    let n = text.byte_len();
+    let at = 0;
+    let negative = false;
+    if n > 0 && (p[0] == 45 || p[0] == 43) {
+        negative = p[0] == 45;
+        at = 1;
+    }
+    let d = bigint_room(0);
+    // nine digits at a time: the number so far times 10^9, plus them
+    while at < n {
+        let chunk: u64 = 0;
+        let scale: u64 = 1;
+        let k = 0;
+        while k < 9 && at < n {
+            let c = p[at] as int;
+            at += 1;
+            if c == 95 {
+                continue;
+            }
+            if c < 48 || c > 57 {
+                __sf_fail("a big integer written with something that isn't a digit");
+            }
+            chunk = chunk * 10 + (c - 48) as u64;
+            scale = scale * 10;
+            k += 1;
+        }
+        d = bigint_mag_mul_small(d, scale as u32, chunk as u32);
+    }
+    return bigint_make(negative, d);
+}
+
+// ---------------------------------------------------------------------------------- the digits
+
+// `n` digits, each 0.
+fn bigint_room(n: int) -> List<u32> {
+    let d = List<u32>::new();
+    d.reserve(n);
+    d.count = n;
+    return d;
+}
+
+// `n` digits, not yet written (for what writes each of them).
+fn bigint_raw(n: int) -> List<u32> {
+    let d = List<u32>::new();
+    if n > 0 {
+        d.items = malloc(n * 4);
+        d.room = n;
+        d.count = n;
+    }
+    return d;
+}
+
+// The digits without the 0s at the top.
+fn bigint_trim(d: List<u32>) {
+    while d.count > 0 && d.items[d.count - 1] == 0 {
+        d.count -= 1;
+    }
+}
+
+fn bigint_make(negative: bool, d: List<u32>) -> BigInt {
+    bigint_trim(d);
+    return BigInt { negative: negative && d.count > 0, digits: d };
+}
+
+// -1, 0 or 1: `a` against `b`.
+fn bigint_cmp(a: BigInt, b: BigInt) -> int {
+    if a.negative != b.negative {
+        return a.negative ? -1 : 1;
+    }
+    let c = bigint_mag_cmp(a.digits, b.digits);
+    return a.negative ? -c : c;
+}
+
+// The same for magnitudes.
+fn bigint_mag_cmp(a: List<u32>, b: List<u32>) -> int {
+    if a.count != b.count {
+        return a.count < b.count ? -1 : 1;
+    }
+    let x = a.items;
+    let y = b.items;
+    let i = a.count - 1;
+    while i >= 0 {
+        if x[i] != y[i] {
+            return x[i] < y[i] ? -1 : 1;
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+fn bigint_mag_add(a: List<u32>, b: List<u32>) -> List<u32> {
+    if a.count < b.count {
+        return bigint_mag_add(b, a);
+    }
+    let out = bigint_raw(a.count + 1);
+    let x = a.items;
+    let o = out.items;
+    let carry: u32 = __sf_limb_add(o, x, b.items, b.count);
+    for i in b.count..a.count {
+        let s = x[i] + carry;
+        carry = s < carry ? 1 : 0;
+        o[i] = s;
+    }
+    o[a.count] = carry;
+    return out;
+}
+
+// `a - b`, for `a` at least `b`.
+fn bigint_mag_sub(a: List<u32>, b: List<u32>) -> List<u32> {
+    let out = bigint_raw(a.count);
+    let x = a.items;
+    let o = out.items;
+    let borrow: u32 = __sf_limb_sub(o, x, b.items, b.count);
+    for i in b.count..a.count {
+        let have = x[i];
+        o[i] = have - borrow;
+        borrow = have < borrow ? 1 : 0;
+    }
+    return out;
+}
+
+fn bigint_mag_mul(a: List<u32>, b: List<u32>) -> List<u32> {
+    if a.count == 0 || b.count == 0 {
+        return bigint_room(0);
+    }
+    if b.count == 1 {
+        return bigint_mag_mul_small(a, b.items[0], 0);
+    }
+    if a.count == 1 {
+        return bigint_mag_mul_small(b, a.items[0], 0);
+    }
+    // (the first row written, each other added to what's below it)
+    let out = bigint_raw(a.count + b.count);
+    let x = a.items;
+    let y = b.items;
+    let o = out.items;
+    let m = b.count;
+    o[m] = __sf_limb_mul1(o, y, m, x[0]);
+    for i in 1..a.count {
+        let xi = x[i];
+        o[i + m] = xi == 0 ? 0 : __sf_limb_addmul1(o + i, y, m, xi);
+    }
+    return out;
+}
+
+// `a * m + add`, for one digit `m` (and `add`).
+fn bigint_mag_mul_small(a: List<u32>, m: u32, add: u32) -> List<u32> {
+    let out = bigint_raw(a.count + 1);
+    let o = out.items;
+    o[a.count] = __sf_limb_mul1(o, a.items, a.count, m);
+    // (`add` carried up from the lowest digit)
+    let c: u32 = add;
+    let i = 0;
+    while c != 0 {
+        let s = o[i] + c;
+        c = s < c ? 1 : 0;
+        o[i] = s;
+        i += 1;
+    }
+    return out;
+}
+
+// `a div d` for one digit `d`; the remainder goes to `rest`.
+fn bigint_mag_div_small(a: List<u32>, d: u32, rest: *u32) -> List<u32> {
+    let out = bigint_raw(a.count);
+    *rest = __sf_limb_div1(out.items, a.items, a.count, d);
+    return out;
+}
+
+// `a div b`, the remainder going to `rest` (Knuth's algorithm D, as in Hacker's Delight).
+fn bigint_mag_divmod(a: List<u32>, b: List<u32>, rest: *List<u32>) -> List<u32> {
+    if b.count == 0 {
+        __sf_fail("division by zero");
+    }
+    if bigint_mag_cmp(a, b) < 0 {
+        let copy = bigint_room(a.count);
+        memcpy(copy.items, a.items, a.count * 4);
+        *rest = copy;
+        return bigint_room(0);
+    }
+    if b.count == 1 {
+        let r: u32 = 0;
+        let q = bigint_mag_div_small(a, b.items[0], &r);
+        let left = bigint_room(1);
+        left.items[0] = r;
+        *rest = left;
+        return q;
+    }
+    let n = b.count;
+    let m = a.count - n;
+    // both shifted left so the divisor's top digit has its top bit set
+    let s = 0;
+    let top = b.items[n - 1];
+    while (top & 2147483648) == 0 {
+        top = top << 1;
+        s += 1;
+    }
+    let v = bigint_room(n);
+    let u = bigint_room(a.count + 1);
+    let bx = b.items;
+    let ax = a.items;
+    let vx = v.items;
+    let ux = u.items;
+    if s > 0 {
+        for i in 1..n {
+            let k = n - i;
+            vx[k] = (bx[k] << s) | (bx[k - 1] >> (32 - s));
+        }
+        vx[0] = bx[0] << s;
+        ux[a.count] = ax[a.count - 1] >> (32 - s);
+        for i in 1..a.count {
+            let k = a.count - i;
+            ux[k] = (ax[k] << s) | (ax[k - 1] >> (32 - s));
+        }
+        ux[0] = ax[0] << s;
+    } else {
+        memcpy(vx, bx, n * 4);
+        memcpy(ux, ax, a.count * 4);
+    }
+    let q = bigint_raw(m + 1);
+    let qx = q.items;
+    let pair: *u32 = malloc(8);
+    let qpair: *u32 = malloc(8);
+    let base: u64 = 4294967296;
+    let vtop = vx[n - 1] as u64;
+    let vnext = vx[n - 2] as u64;
+    let j = m;
+    while j >= 0 {
+        // (the top two digits of what's left divided by `v`'s top one: the processor's own divide,
+        // unless the top digit is `v`'s, when the quotient is 2^32 - 1 or less)
+        let qhat: u64 = base - 1;
+        let rhat: u64 = 0;
+        if ux[j + n] < vx[n - 1] {
+            pair[0] = ux[j + n - 1];
+            pair[1] = ux[j + n];
+            rhat = __sf_limb_div1(qpair, pair, 2, vx[n - 1]) as u64;
+            qhat = qpair[0] as u64;
+        } else {
+            rhat = (ux[j + n - 1] as u64) + vtop;
+        }
+        while rhat < base && qhat * vnext > ((rhat << 32) | (ux[j + n - 2] as u64)) {
+            qhat -= 1;
+            rhat += vtop;
+            if rhat >= base {
+                break;
+            }
+        }
+        // what's left: `u` less `qhat` times `v`, at `j`
+        let borrow: u32 = __sf_limb_submul1(ux + j, vx, n, qhat as u32);
+        let have = ux[j + n];
+        ux[j + n] = have - borrow;
+        if have < borrow {
+            // (one too many: `v` added back)
+            qhat -= 1;
+            ux[j + n] = ux[j + n] + __sf_limb_add(ux + j, ux + j, vx, n);
+        }
+        qx[j] = qhat as u32;
+        j -= 1;
+    }
+    free(pair);
+    free(qpair);
+    // the remainder: `u`'s low digits, shifted back
+    let left = bigint_room(n);
+    let lx = left.items;
+    if s > 0 {
+        for i in 0..n - 1 {
+            lx[i] = (ux[i] >> s) | (ux[i + 1] << (32 - s));
+        }
+        lx[n - 1] = ux[n - 1] >> s;
+    } else {
+        memcpy(lx, ux, n * 4);
+    }
+    bigint_trim(left);
+    *rest = left;
+    return q;
+}
+
+// The decimal digits of `n`. Its digits in base 10^9 (nine decimal digits each) are found first,
+// the lowest first: a small number's by dividing it by 10^9 again and again; a big one's by
+// dividing it by a power 10^(9 * 2^k) of about its square root, whose quotient and remainder are
+// each worked out the same way (long division by a big number does many digits a step, where
+// dividing by 10^9 does one).
+fn bigint_text(n: BigInt) -> string {
+    if n.digits.count == 0 {
+        return "0";
+    }
+    // 10^9, 10^18, 10^36, ...: up to one at least as long as `n`
+    let powers: List<List<u32>> = List<List<u32>>::new();
+    let p = bigint_room(1);
+    p.items[0] = 1000000000;
+    powers.push(p);
+    while p.count * 2 - 1 <= n.digits.count {
+        p = bigint_mag_mul(p, p);
+        bigint_trim(p);
+        powers.push(p);
+    }
+    let chunks = List<u32>::new();
+    bigint_chunks(n.digits, powers.count - 1, false, powers, chunks);
+    while chunks.count > 1 && chunks.items[chunks.count - 1] == 0 {
+        chunks.count -= 1;
+    }
+    let text: *u8 = malloc(chunks.count * 9 + 2);
+    let at = 0;
+    if n.negative {
+        text[0] = 45;
+        at = 1;
+    }
+    let i = chunks.count - 1;
+    // (the top chunk without 0s before it, the others with nine digits each)
+    let top = chunks.items[i];
+    let digits: *u8 = malloc(10);
+    let k = 0;
+    while top > 0 {
+        digits[k] = (48 + top % 10) as u8;
+        top = top div 10;
+        k += 1;
+    }
+    while k > 0 {
+        k -= 1;
+        text[at] = digits[k];
+        at += 1;
+    }
+    i -= 1;
+    while i >= 0 {
+        let c = chunks.items[i];
+        let place = 8;
+        while place >= 0 {
+            text[at + place] = (48 + c % 10) as u8;
+            c = c div 10;
+            place -= 1;
+        }
+        at += 9;
+        i -= 1;
+    }
+    text[at] = 0;
+    let s = str(text);
+    free(text);
+    free(digits);
+    return s;
+}
+
+// `x`'s digits in base 10^9, the lowest first, added to `out`: `x` is below 10^(9 * 2^k)
+// (`powers[k]`), and with `exact` there are 2^k of them (0s at the top).
+fn bigint_chunks(x: List<u32>, k: int, exact: bool, powers: List<List<u32>>, out: List<u32>) {
+    if k <= 3 {
+        // (a small number: divided by 10^9 again and again, in place)
+        let work = bigint_raw(x.count);
+        memcpy(work.items, x.items, x.count * 4);
+        let wanted = exact ? 1 << k : 0;
+        let made = 0;
+        while work.count > 0 || made < wanted {
+            out.push(__sf_limb_div1(work.items, work.items, work.count, 1000000000));
+            bigint_trim(work);
+            made += 1;
+        }
+        return;
+    }
+    let rest = List<u32>::new();
+    let q = bigint_mag_divmod(x, powers.items[k - 1], &rest);
+    bigint_trim(q);
+    bigint_chunks(rest, k - 1, true, powers, out);
+    if exact || q.count > 0 {
+        bigint_chunks(q, k - 1, exact, powers, out);
+    }
+}

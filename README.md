@@ -944,6 +944,46 @@ true false 2 -32768
 24000000000 1248
 ```
 
+### Big integers
+A whole number of any size: `bigint` (or `BigInt`). It's written `123n`, as JavaScript writes one;
+it's made of a whole number (`BigInt(5)`, or a whole number where a big one is wanted: `let n:
+bigint = 5`) or of its digits (`bigint("123")`); and a number written in the code too big for 128
+bits is one by itself (one that fits is an `i128`, as above).
+
+- `+ - * / % **` and comparisons work on them, and a whole number next to one is made one first
+  (`n * 2`, `1 + n`). `/` (and `div`) gives the whole-number quotient and `%` the remainder,
+  toward zero as Surf's ints do.
+- A float doesn't mix with them: `n + 0.5` is an error asking which is meant, `float(n)` (the
+  nearest float) or the float made a whole number first. `n as i64` is its lowest 64 bits.
+- An operator makes a new one; `print`, `str(n)` and `f"{n}"` show its digits.
+- The work is done 32 bits at a time with the processor's own multiply and divide, written by hand
+  for each target as libraries such as GMP do theirs: see [Bignum](examples/bignum) in the tables
+  below.
+```c
+fn factorial(n: int) -> bigint {
+    let f: bigint = 1;                  // a whole number where a big one is wanted becomes one
+    for i in 2..=n {
+        f = f * i;
+    }
+    return f;
+}
+
+fn main() {
+    print(factorial(30));
+    let big = 2n ** 100;                // `123n`: a big integer, as JavaScript writes one
+    print(big, " ", big / 3, " ", big % 1000, " ", -big / 7);
+    print(170141183460469231731687303715884105727000, " ", big > factorial(25));
+    print(float(big), " ", BigInt("12345678901234567890") * 2);
+}
+```
+
+```bash
+265252859812191058636308480000000
+1267650600228229401496703205376 422550200076076467165567735125 376 -181092942889747057356671886482
+170141183460469231731687303715884105727000 true
+1.2676506002282294e+30 24691357802469135780
+```
+
 ### Read-only variables, `mut` and `dim`
 Variables can change unless they're declared read-only, which every language's way does:
 
@@ -3029,7 +3069,7 @@ demos print the same, on every target, assembler, linker and level, and the tabl
 section compare what gcc and Surf make of them, each sort by itself too.
 
 ## Programs written twice: Surf and gcc compared
-Six more programs are written in C and then in Surf the way the C is written (the same text but
+Seven more programs are written in C and then in Surf the way the C is written (the same text but
 for what Surf spells differently: `u8` for `char`, `div` for an int's `/`, no headers), so what gcc
 and Surf make of one program can be compared: its size, its speed, and what it prints.
 
@@ -3040,6 +3080,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Words](examples/words) | text tools on its input: counts as `wc` does, the words used most (a hash table), the lines sorted (quicksort), the lines with a word (as `grep` does), each line's words turned around | `surf examples/words/words.sf` then `words < file.txt` |
 | [Crunch](examples/crunch) | number work: a Mandelbrot set drawn in text with whole numbers, the primes below two million, ten queens, Collatz chains, a product of matrices | `surf examples/crunch/crunch.sf -r` |
 | [Threads](examples/threads) | the primes below two million counted by four threads at once: each takes the next block of numbers from a counter under a lock, and adds what it finds to atomic counts | `surf examples/threads/threads.sf -r` |
+| [Bignum](examples/bignum) | whole numbers too big for any machine word: 3000!, the 30000th Fibonacci number, 7 to the 20000th and pi to 3000 digits; C's written by hand (digits in base 10^9), Surf's its own big integers | `surf examples/bignum/bignum.sf -r` |
 | [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |
 
 [Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's
@@ -3050,10 +3091,11 @@ check that the Surf version's prints exactly what the C version's does, on every
 assembler, linker and level ([`tests/demos.rs`](tests/demos.rs)). The tables below come from
 [`scripts/compare.py`](scripts/compare.py), which builds every program with both compilers and
 measures it; run `python3 scripts/compare.py --readme` to measure on your own machine. The code's
-bytes are those of the program's own instructions in its object file, without the C library or the
-start-up code every executable carries; Surf's include the few functions of its runtime the
-program uses. The executable files are the programs as they're run (each also uses the system's C
-library, which isn't in the file).
+bytes are those of the program's own instructions in its object file, on both sides: not the C
+library's, nor the start-up code every executable carries, and not Surf's runtime's or its
+libraries' (its lists, threads and big numbers), which Surf puts in an object of their own, as C's
+library is outside a C program. The executable files are the programs as they're run, with all
+the code Surf links in (each also uses the system's C library, which isn't in the file).
 
 <!-- compare:start -->
 ✅ and in bold: where Surf's is smaller or faster than gcc's at every level that optimizes
@@ -3071,11 +3113,12 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Snake | 4,160† | 2,208† | 2,400 | 1,648† | 3,813 | 2,852 | 2,868 | 2,514 | 2,514 | 1,662 | **1,425** ✅ | ✅ 14% smaller |
 | Blocks | 3,984† | 1,952 | 5,264 | 1,472† | 3,079 | 9,527 | 9,543 | 8,779 | 8,779 | 1,478 | **1,388** ✅ | ✅ 6% smaller |
 | Mines | 3,344 | 1,584 | 2,032 | 1,296 | 2,876 | 2,472 | 2,488 | 2,244 | 2,260 | **1,294** ✅ | **1,222** ✅ | ✅ 6% smaller |
-| Words | 5,328† | 3,552 | 5,152 | 2,112† | 6,306 | 3,649 | 3,441 | 3,070 | 2,974 | 2,426 | **2,106** ✅ | ✅ 0% smaller |
-| Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,203 | 2,443 | 2,459 | 2,363 | 2,363 | 1,057 | **1,007** ✅ | ✅ 2% smaller |
-| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,644 | 6,766 | 6,734 | 7,580 | 7,532 | 3,090 | **2,737** ✅ | ✅ 4% smaller |
-| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,674 | 14,110 | 14,206 | 13,801 | 13,897 | 6,797 | **6,083** ✅ | ✅ 3% smaller |
-| Threads | 688 | 432 | 528† | 368 | 1,048 | 615 | 620 | 548 | 553 | 615 | 548 | ❌ 49% larger |
+| Words | 5,328† | 3,552 | 5,152 | 2,112† | 4,861 | 3,233 | 3,057 | 2,750 | 2,654 | 2,426 | **2,106** ✅ | ✅ 0% smaller |
+| Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,016 | 2,317 | 2,333 | 2,241 | 2,241 | **944** ✅ | **894** ✅ | ✅ 13% smaller |
+| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,383 | 6,766 | 6,734 | 7,580 | 7,532 | 2,943 | **2,604** ✅ | ✅ 9% smaller |
+| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,118 | 13,598 | 13,694 | 13,529 | 13,625 | 6,582 | **5,924** ✅ | ✅ 5% smaller |
+| Threads | 688 | 432 | 528† | 368 | 826 | 460 | 465 | 393 | 398 | 460 | 393 | ❌ 7% larger |
+| Bignum | 3,696 | 3,072 | 4,080 | 1,936 | 5,272 | 23,767 | 23,767 | 23,176 | 23,176 | 5,110 | 5,094 | ❌ 163% larger |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
@@ -3087,21 +3130,23 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Words | 12,800 | 14,336 | 11,264 | 11,776 | **9,728** ✅ | **9,728** ✅ | **6,144** ✅ | **6,656** ✅ | **8,704** ✅ | **5,120** ✅ | ✅ 55% smaller |
 | Crunch | 10,752 | 12,288 | 10,240 | **6,144** ✅ | **6,656** ✅ | **7,168** ✅ | **4,608** ✅ | **6,144** ✅ | **5,632** ✅ | **3,584** ✅ | ✅ 65% smaller |
 | Sorts | 13,824 | 43,520† | 12,288 | 13,824 | 13,312 | 13,312 | 12,288 | 12,800 | **8,704** ✅ | **7,680** ✅ | ✅ 38% smaller |
-| Matrix | 19,456 | 24,064 | 15,872 | 37,888 | 27,136 | 27,136 | 22,016 | 23,552 | 18,432 | **13,824** ✅ | ✅ 13% smaller |
+| Matrix | 19,456 | 24,064 | 15,872 | 37,888 | 27,136 | 27,648 | 22,016 | 23,552 | 17,920 | **13,824** ✅ | ✅ 13% smaller |
 | Threads | 9,728 | 9,728 | 9,728 | **7,168** ✅ | **7,168** ✅ | **7,168** ✅ | **5,632** ✅ | **6,656** ✅ | **6,144** ✅ | **5,120** ✅ | ✅ 47% smaller |
+| Bignum | 12,288 | 13,312 | 11,264 | 25,600 | 54,272 | 54,784 | 49,664 | 49,664 | 20,992 | 17,920 | ❌ 59% larger |
 
 Run time of each demo, many times over (millions of the processor's cycles a run takes, the least of 7, the
 builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,593† | 649† | 544† | 2,636 | 580 | 577 | **534** ✅ | **532** ✅ | 1,336 | 1,036 | ✅ 2% faster |
-| Mines | 1,797† | 687 | 410† | 1,177 | 415 | 414 | **397** ✅ | **400** ✅ | 661 | 606 | ✅ 3% faster |
-| Words | 1,572† | 540† | 526† | 1,273 | 588 | 633 | **504** ✅ | 530 | 919 | 718 | ✅ 4% faster |
-| Crunch | 1,102† | 425† | 384† | 1,211 | **259** ✅ | **269** ✅ | **260** ✅ | **259** ✅ | 485 | 564 | ✅ 33% faster |
-| Sorts | 1,352 | 552† | 331† | 1,032 | **318** ✅ | **312** ✅ | **298** ✅ | **321** ✅ | 650 | 594 | ✅ 10% faster |
-| Matrix | 555† | 130† | 112† | 724 | 113 | 112 | 113 | 112 | 144 | 142 | the same |
-| Threads | 1,871 | 1,736 | 1,709 | 2,041 | **1,647** ✅ | 1,843 | 1,778 | 1,735 | **1,537** ✅ | **1,610** ✅ | ✅ 10% faster |
+| Blocks | 3,436† | 616† | 521† | 2,531 | 565 | 556 | **515** ✅ | **509** ✅ | 1,275 | 988 | ✅ 2% faster |
+| Mines | 1,712† | 659 | 395† | 1,126 | 395 | 395 | **383** ✅ | **383** ✅ | 625 | 586 | ✅ 3% faster |
+| Words | 1,501† | 522† | 506† | 1,240 | 565 | 615 | **486** ✅ | 508 | 805 | 708 | ✅ 4% faster |
+| Crunch | 1,059† | 406† | 366† | 1,162 | **249** ✅ | **255** ✅ | **247** ✅ | **247** ✅ | 456 | 523 | ✅ 33% faster |
+| Sorts | 1,299 | 533† | 318† | 964 | **304** ✅ | **291** ✅ | **280** ✅ | **301** ✅ | 571 | 568 | ✅ 12% faster |
+| Matrix | 529† | 126† | 109† | 700 | 109 | 109 | **108** ✅ | 111 | 139 | 138 | ✅ 1% faster |
+| Threads | 1,315† | 1,234† | 1,235† | 1,277 | 1,243 | 1,241 | 1,237 | 1,238 | 1,247 | 1,262 | ❌ 0% slower |
+| Bignum | 3,349† | 634† | 631† | 802 | **620** ✅ | 673 | **620** ✅ | **620** ✅ | 742 | 686 | ✅ 2% faster |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3109,18 +3154,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 157† | 179† | 654 | 204 | 201 | **155** ✅ | 201 | 392 | 365 | ✅ 1% faster |
-| insertion | 986,430 | 60 | 83† | 68† | 523 | 108 | 72 | **64** ✅ | **67** ✅ | 373 | 286 | ✅ 6% faster |
-| selection | 1,994 | 60 | 630† | 212† | 310 | **147** ✅ | 214 | **149** ✅ | **211** ✅ | 219 | 217 | ✅ 31% faster |
-| quick | 11,559 | 1,500 | 159† | 156† | 342 | **147** ✅ | **146** ✅ | **149** ✅ | **146** ✅ | 329 | 217 | ✅ 6% faster |
-| merge | 21,952 | 1,500 | 199† | 208† | 720 | **187** ✅ | **185** ✅ | **186** ✅ | **177** ✅ | 707 | 459 | ✅ 11% faster |
-| heap | 20,167 | 1,500 | 392† | 328† | 843 | 329 | 331 | 329 | 331 | 525 | 501 | ❌ 0% slower |
-| counting | 2,000 | 6,000 | 182† | 187† | 354 | **163** ✅ | **161** ✅ | **166** ✅ | **169** ✅ | 262 | 253 | ✅ 12% faster |
-| radix | 6,000 | 4,000 | 333† | 332† | 643 | **323** ✅ | **317** ✅ | **323** ✅ | **318** ✅ | 499 | 451 | ✅ 5% faster |
-| bucket | 130,077 | 400 | 125† | 125† | 501 | **123** ✅ | **123** ✅ | **102** ✅ | **103** ✅ | 359 | 322 | ✅ 18% faster |
-| shell | 29,874 | 1,500 | 377† | 378† | 776 | 391 | 389 | **372** ✅ | **375** ✅ | 642 | 501 | ✅ 1% faster |
-| comb | 9,363 | 2,000 | 450† | 480† | 839 | **425** ✅ | **426** ✅ | **427** ✅ | **439** ✅ | 578 | 572 | ✅ 6% faster |
-| intro | 13,072 | 1,500 | 168† | 157† | 470 | **132** ✅ | **132** ✅ | **154** ✅ | **134** ✅ | 331 | 226 | ✅ 16% faster |
+| bubble | 984,437 | 40 | 151† | 173† | 596 | 195 | 194 | 152 | 194 | 347 | 375 | ❌ 1% slower |
+| insertion | 986,430 | 60 | 78† | 64† | 500 | 105 | **61** ✅ | **61** ✅ | 64 | 318 | 276 | ✅ 5% faster |
+| selection | 1,994 | 60 | 607† | 204† | 298 | **145** ✅ | **203** ✅ | **142** ✅ | **203** ✅ | 209 | 209 | ✅ 30% faster |
+| quick | 11,559 | 1,500 | 151† | 148† | 327 | **141** ✅ | **139** ✅ | **141** ✅ | **140** ✅ | 208 | 218 | ✅ 6% faster |
+| merge | 21,952 | 1,500 | 189† | 196† | 674 | **178** ✅ | **176** ✅ | 195 | **177** ✅ | 618 | 409 | ✅ 7% faster |
+| heap | 20,167 | 1,500 | 375† | 316† | 814 | 322 | 318 | 318 | 318 | 466 | 484 | ❌ 1% slower |
+| counting | 2,000 | 6,000 | 175† | 178† | 317 | **155** ✅ | **152** ✅ | **158** ✅ | **162** ✅ | 242 | 236 | ✅ 13% faster |
+| radix | 6,000 | 4,000 | 321† | 319† | 631 | **312** ✅ | **302** ✅ | **311** ✅ | **306** ✅ | 463 | 417 | ✅ 5% faster |
+| bucket | 130,077 | 400 | 121† | 121† | 475 | **120** ✅ | **117** ✅ | **99** ✅ | **100** ✅ | 306 | 268 | ✅ 18% faster |
+| shell | 29,874 | 1,500 | 361† | 365† | 718 | 378 | 382 | 364 | 369 | 515 | 454 | ❌ 1% slower |
+| comb | 9,363 | 2,000 | 436† | 461† | 803 | **407** ✅ | **404** ✅ | **411** ✅ | **426** ✅ | 570 | 565 | ✅ 7% faster |
+| intro | 13,072 | 1,500 | 161† | 151† | 453 | **128** ✅ | **127** ✅ | **150** ✅ | **131** ✅ | 218 | 229 | ✅ 16% faster |
 <!-- compare:end -->
 
 ## Optimizing

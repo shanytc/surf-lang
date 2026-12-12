@@ -439,9 +439,9 @@ impl CodeGen<'_> {
         let d = self.d;
         let symbol = d.function_symbol(name);
         self.out.push_str(&d.function_start(&symbol));
-        // (one of the runtime's atomic functions: written by hand, see `common::atomic_code`)
-        if common::is_atomic(name) {
-            for line in common::atomic_code(name, d) {
+        // (one of the runtime's functions written by hand, see `common::hand_written`)
+        if common::hand_written(name) {
+            for line in common::hand_code(name, d) {
                 self.emit(&line);
             }
             self.out.push_str(&d.function_end(&symbol));

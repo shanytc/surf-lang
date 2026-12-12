@@ -3725,8 +3725,10 @@ impl Parser {
             }
 
             // a constant initialiser is computed now; anything else at run time (a bool too: its
-            // constant would be an int)
-            match (is_const_expr(&expr) && !boolean(&expr)).then(|| const_eval(&expr)) {
+            // constant would be an int; and a number for a struct, which makes it its own: `let n:
+            // bigint = 5`, see `operators::coerce`)
+            let for_struct = matches!(&ty, Type::Struct(s) if !self.newtype_names.contains(s));
+            match (is_const_expr(&expr) && !boolean(&expr) && !for_struct).then(|| const_eval(&expr)) {
                 Some(Ok(literal)) => {
                     // a `float` set to an int constant gets the same number as a float
                     let literal = match literal {
@@ -6108,6 +6110,10 @@ impl Parser {
     /// A number literal. Ints are 32-bit (`2147483648` is allowed so `-2147483648` can be written).
     /// One in another base is the 32 bits it writes, as C takes `0xFFFFFFFF` for an `int`: -1.
     fn number(&mut self, text: &str, span: Span) -> PResult<Expr> {
+        // a big integer: `123n`, or a number too big for 128 bits (see `bignum.sf`)
+        if let Some(digits) = super::lexer::big_digits(text) {
+            return Ok(Expr::Call { name: "big_parse".to_string(), args: vec![Expr::Literal(Literal::String(digits.replace('_', "")))] });
+        }
         let other_base = super::lexer::other_base(text);
         if !other_base && text.contains(['.', 'e', 'E']) {
             return Ok(Expr::Literal(Literal::Float(text.parse().unwrap_or(0.0))));

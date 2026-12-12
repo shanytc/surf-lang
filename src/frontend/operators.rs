@@ -15,7 +15,8 @@ use crate::shared::VAR_NAME_EXTENSION;
 use std::collections::HashMap;
 
 /// Each operator: its token, Python's method, Rust's trait and method.
-const OPERATORS: [(Token, &str, &str, &str); 18] = [
+const OPERATORS: [(Token, &str, &str, &str); 19] = [
+    (Token::Power, "__pow__", "", ""),
     (Token::AtSign, "__matmul__", "", ""),
     (Token::Plus, "__add__", "Add", "add"),
     (Token::Minus, "__sub__", "Sub", "sub"),
@@ -309,6 +310,16 @@ impl Expand<'_> {
                     return Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] };
                 }
                 return value;
+            }
+            // `float(n)`, `n as i64`: a struct as a number, by its `__float__` or `__int__`
+            Expr::Cast { ty, expr } if Ty::from_declared(ty).is_number() && matches!(self.types.of(expr), Ty::Struct(_)) => {
+                let Ty::Struct(s) = self.types.of(expr) else { unreachable!("checked above") };
+                let to = Ty::from_declared(ty);
+                let name = if to.is_float() { "__float__" } else { "__int__" };
+                if self.defs.method(&s, name).is_some() {
+                    let value = self.expr(expr);
+                    return Expr::Cast { ty: ty.clone(), expr: Box::new(method(value, name.to_string(), Vec::new())) };
+                }
             }
             Expr::Call { name, args } if name == super::strings::FORMAT && args.len() > 1 => {
                 let mut out = vec![self.expr(&args[0])];

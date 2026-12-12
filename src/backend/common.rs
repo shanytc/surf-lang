@@ -527,6 +527,204 @@ pub fn main_calls_exit(target: Target) -> bool {
     target.os == Os::Windows
 }
 
+/// The runtime's functions written by hand: the atomic ones (`is_atomic`) and big numbers' digit
+/// runs (`is_limb`). Each code generator writes these itself (`hand_code`), and never puts one in
+/// place of a call.
+pub fn hand_written(name: &str) -> bool {
+    is_atomic(name) || is_limb(name)
+}
+
+/// The instructions of hand-written function `name` (see `hand_written`), after its label.
+pub fn hand_code(name: &str, d: Dialect) -> Vec<String> {
+    if is_limb(name) { limb_code(name, d) } else { atomic_code(name, d) }
+}
+
+/// The runtime's functions that big integers spend their time in (see `runtime.sf`): runs of
+/// 32-bit digits added, subtracted, multiplied by a digit and divided by one.
+pub fn is_limb(name: &str) -> bool {
+    matches!(name, "__sf_limb_add" | "__sf_limb_sub" | "__sf_limb_mul1" | "__sf_limb_addmul1" | "__sf_limb_submul1" | "__sf_limb_div1")
+}
+
+/// The instructions of digit-run function `name` (see `is_limb`), after its label: the four
+/// arguments are two addresses and then two more (a third address and a count for `add` and
+/// `sub`; a count and a digit for the others). On 64-bit targets they're put in r8, r9, r10 and
+/// r11 first, whatever the calling convention, and the products are 64-bit `imul`s; on 32-bit ones
+/// they're read from the stack, and the products are `mul`'s edx:eax.
+fn limb_code(name: &str, d: Dialect) -> Vec<String> {
+    let symbol = d.function_symbol(name);
+    let (top, end) = (format!("{symbol}_loop"), format!("{symbol}_done"));
+    let mut c: Vec<String> = Vec::new();
+    let mut emit = |line: &str| c.push(line.to_string());
+    let dw = |mem: &str| d.dword(mem);
+    if d.target.arch == Arch::X64 {
+        // (r8, r9: the addresses; r10: the third address or the count; r11: the count or the digit)
+        if d.target.os == Os::Windows {
+            for line in ["mov r10, r8", "mov r11, r9", "mov r8, rcx", "mov r9, rdx"] {
+                emit(line);
+            }
+        } else {
+            for line in ["mov r10, rdx", "mov r11, rcx", "mov r8, rdi", "mov r9, rsi"] {
+                emit(line);
+            }
+        }
+        match name {
+            "__sf_limb_add" | "__sf_limb_sub" => {
+                let op = if name == "__sf_limb_add" { "adc" } else { "sbb" };
+                // (`xor` and `test` leave no carry)
+                emit("xor ecx, ecx");
+                emit("test r11d, r11d");
+                emit(&format!("jz {end}"));
+                emit(&format!("{top}:"));
+                emit(&format!("mov eax, {}", dw("[r9+rcx*4]")));
+                emit(&format!("{op} eax, {}", dw("[r10+rcx*4]")));
+                emit(&format!("mov {}, eax", dw("[r8+rcx*4]")));
+                emit("inc rcx");
+                emit("dec r11d");
+                emit(&format!("jnz {top}"));
+                emit(&format!("{end}:"));
+                emit("setc al");
+                emit("movzx eax, al");
+            }
+            "__sf_limb_div1" => {
+                emit("mov r11d, r11d");
+                emit("xor edx, edx");
+                emit("mov ecx, r10d");
+                emit("test ecx, ecx");
+                emit(&format!("jz {end}"));
+                emit(&format!("{top}:"));
+                emit(&format!("mov eax, {}", dw("[r9+rcx*4-4]")));
+                emit("div r11d");
+                emit(&format!("mov {}, eax", dw("[r8+rcx*4-4]")));
+                emit("dec rcx");
+                emit(&format!("jnz {top}"));
+                emit(&format!("{end}:"));
+                emit("mov eax, edx");
+            }
+            _ => {
+                // `mul1`, `addmul1`, `submul1`: rdx is what's carried (or borrowed) to the next digit
+                emit("mov r11d, r11d");
+                emit("xor ecx, ecx");
+                emit("xor edx, edx");
+                emit("test r10d, r10d");
+                emit(&format!("jz {end}"));
+                emit(&format!("{top}:"));
+                emit(&format!("mov eax, {}", dw("[r9+rcx*4]")));
+                emit("imul rax, r11");
+                emit("add rax, rdx");
+                match name {
+                    "__sf_limb_mul1" => {
+                        emit(&format!("mov {}, eax", dw("[r8+rcx*4]")));
+                        emit("shr rax, 32");
+                        emit("mov rdx, rax");
+                    }
+                    "__sf_limb_addmul1" => {
+                        emit(&format!("mov edx, {}", dw("[r8+rcx*4]")));
+                        emit("add rax, rdx");
+                        emit(&format!("mov {}, eax", dw("[r8+rcx*4]")));
+                        emit("shr rax, 32");
+                        emit("mov rdx, rax");
+                    }
+                    _ => {
+                        emit("mov rdx, rax");
+                        emit("shr rdx, 32");
+                        emit(&format!("sub {}, eax", dw("[r8+rcx*4]")));
+                        emit("adc rdx, 0");
+                    }
+                }
+                emit("inc rcx");
+                emit("dec r10d");
+                emit(&format!("jnz {top}"));
+                emit(&format!("{end}:"));
+                emit("mov eax, edx");
+            }
+        }
+        emit("ret");
+        return c;
+    }
+    // 32-bit: the arguments on the stack, above the four registers kept for the caller
+    for line in ["push esi", "push edi", "push ebx", "push ebp"] {
+        emit(line);
+    }
+    let arg = |k: usize| dw(&format!("[esp+{}]", 20 + 4 * k));
+    match name {
+        "__sf_limb_add" | "__sf_limb_sub" => {
+            let op = if name == "__sf_limb_add" { "adc" } else { "sbb" };
+            emit(&format!("mov edi, {}", arg(0)));
+            emit(&format!("mov esi, {}", arg(1)));
+            emit(&format!("mov ebx, {}", arg(2)));
+            emit(&format!("mov ecx, {}", arg(3)));
+            emit("xor edx, edx");
+            emit("test ecx, ecx");
+            emit(&format!("jz {end}"));
+            emit(&format!("{top}:"));
+            emit(&format!("mov eax, {}", dw("[esi+edx*4]")));
+            emit(&format!("{op} eax, {}", dw("[ebx+edx*4]")));
+            emit(&format!("mov {}, eax", dw("[edi+edx*4]")));
+            emit("inc edx");
+            emit("dec ecx");
+            emit(&format!("jnz {top}"));
+            emit(&format!("{end}:"));
+            emit("setc al");
+            emit("movzx eax, al");
+        }
+        "__sf_limb_div1" => {
+            emit(&format!("mov edi, {}", arg(0)));
+            emit(&format!("mov esi, {}", arg(1)));
+            emit(&format!("mov ecx, {}", arg(2)));
+            emit(&format!("mov ebp, {}", arg(3)));
+            emit("xor edx, edx");
+            emit("test ecx, ecx");
+            emit(&format!("jz {end}"));
+            emit(&format!("{top}:"));
+            emit(&format!("mov eax, {}", dw("[esi+ecx*4-4]")));
+            emit("div ebp");
+            emit(&format!("mov {}, eax", dw("[edi+ecx*4-4]")));
+            emit("dec ecx");
+            emit(&format!("jnz {top}"));
+            emit(&format!("{end}:"));
+            emit("mov eax, edx");
+        }
+        _ => {
+            // ebx is what's carried (or borrowed) to the next digit
+            emit(&format!("mov edi, {}", arg(0)));
+            emit(&format!("mov esi, {}", arg(1)));
+            emit(&format!("mov ecx, {}", arg(2)));
+            emit(&format!("mov ebp, {}", arg(3)));
+            emit("xor ebx, ebx");
+            emit("test ecx, ecx");
+            emit(&format!("jz {end}"));
+            emit(&format!("{top}:"));
+            emit(&format!("mov eax, {}", dw("[esi]")));
+            emit("mul ebp");
+            emit("add eax, ebx");
+            emit("adc edx, 0");
+            match name {
+                "__sf_limb_mul1" => emit(&format!("mov {}, eax", dw("[edi]"))),
+                "__sf_limb_addmul1" => {
+                    emit(&format!("add eax, {}", dw("[edi]")));
+                    emit("adc edx, 0");
+                    emit(&format!("mov {}, eax", dw("[edi]")));
+                }
+                _ => {
+                    emit(&format!("sub {}, eax", dw("[edi]")));
+                    emit("adc edx, 0");
+                }
+            }
+            emit("mov ebx, edx");
+            emit("add esi, 4");
+            emit("add edi, 4");
+            emit("dec ecx");
+            emit(&format!("jnz {top}"));
+            emit(&format!("{end}:"));
+            emit("mov eax, ebx");
+        }
+    }
+    for line in ["pop ebp", "pop ebx", "pop edi", "pop esi", "ret"] {
+        emit(line);
+    }
+    c
+}
+
 /// The runtime's functions that change an int in memory as one step no other thread can come
 /// between (see `runtime.sf`): their Surf bodies say what they do, and each code generator
 /// writes them itself with x86's locked instructions instead (`atomic_code`).
