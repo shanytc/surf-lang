@@ -12,6 +12,7 @@ pub mod structs;
 pub mod cells;
 mod generics;
 pub mod lower;
+mod lending;
 pub mod preprocess;
 pub mod optimize;
 pub mod vectors;

@@ -146,11 +146,14 @@ impl BigInt {
         if e.digits.count > 1 {
             __sf_fail("a big integer to a power too big to work out");
         }
-        return self.pow(e.digits.count == 0 ? 0 : e.digits.items[0] as i64);
+        if e.digits.count > 0 && (e.digits.items[0] as int) < 0 {
+            __sf_fail("a big integer to a power too big to work out");
+        }
+        return self.pow(e.digits.count == 0 ? 0 : e.digits.items[0] as int);
     }
 
-    fn pow(self, e: i64) -> BigInt {
-        let result = big_from_i64(1);
+    fn pow(self, e: int) -> BigInt {
+        let result = big_of_int(1);
         let base = self;
         let left = e;
         while left > 0 {
@@ -833,178 +836,115 @@ fn bigint_mag_divmod(a: List<u32>, b: List<u32>, rest: *List<u32>) -> List<u32> 
     }
     let n = b.count;
     let m = a.count - n;
-    // both shifted left so the divisor's top digit has its top bit set
+    // both times 2^s, so the divisor's top digit has its top bit set
     let s = 0;
     let top = b.items[n - 1];
-    while (top & 2147483648) == 0 {
+    while (top as int) >= 0 {
         top = top << 1;
         s += 1;
     }
+    let scale = (1 << s) as u32;
     let v = bigint_room(n);
     let u = bigint_room(a.count + 1);
-    let bx = b.items;
-    let ax = a.items;
     let vx = v.items;
     let ux = u.items;
-    if s > 0 {
-        for i in 1..n {
-            let k = n - i;
-            vx[k] = (bx[k] << s) | (bx[k - 1] >> (32 - s));
-        }
-        vx[0] = bx[0] << s;
-        ux[a.count] = ax[a.count - 1] >> (32 - s);
-        for i in 1..a.count {
-            let k = a.count - i;
-            ux[k] = (ax[k] << s) | (ax[k - 1] >> (32 - s));
-        }
-        ux[0] = ax[0] << s;
-    } else {
-        memcpy(vx, bx, n * 4);
-        memcpy(ux, ax, a.count * 4);
-    }
+    __sf_limb_mul1(vx, b.items, n, scale);
+    ux[a.count] = __sf_limb_mul1(ux, a.items, a.count, scale);
     let q = bigint_raw(m + 1);
     let qx = q.items;
-    let pair: *u32 = malloc(8);
-    let qpair: *u32 = malloc(8);
-    let base: u64 = 4294967296;
-    let vtop = vx[n - 1] as u64;
-    let vnext = vx[n - 2] as u64;
+    let pair: [u32; 2];
+    let vtop = vx[n - 1];
     let j = m;
     while j >= 0 {
+        let w = ux + j;
         // (the top two digits of what's left divided by `v`'s top one: the processor's own divide,
         // unless the top digit is `v`'s, when the quotient is 2^32 - 1 or less)
-        let qhat: u64 = base - 1;
-        let rhat: u64 = 0;
-        if ux[j + n] < vx[n - 1] {
-            pair[0] = ux[j + n - 1];
-            pair[1] = ux[j + n];
-            rhat = __sf_limb_div1(qpair, pair, 2, vx[n - 1]) as u64;
-            qhat = qpair[0] as u64;
+        let qhat: u32 = 4294967295;
+        let rhat: u32 = 0;
+        let past = false;
+        if w[n] < vtop {
+            rhat = __sf_limb_div1(&pair[0], w + n - 1, 2, vtop);
+            qhat = pair[0];
         } else {
-            rhat = (ux[j + n - 1] as u64) + vtop;
+            rhat = w[n - 1] + vtop;
+            past = rhat < vtop;
         }
-        while rhat < base && qhat * vnext > ((rhat << 32) | (ux[j + n - 2] as u64)) {
-            qhat -= 1;
-            rhat += vtop;
-            if rhat >= base {
+        // (one or two too many, as the next digits show: Knuth's test, while the remainder
+        // `rhat` is a digit)
+        while !past {
+            let high = __sf_limb_mul1(&pair[0], vx + n - 2, 1, qhat);
+            if high < rhat || (high == rhat && pair[0] <= w[n - 2]) {
                 break;
             }
+            qhat -= 1;
+            rhat += vtop;
+            past = rhat < vtop;
         }
         // what's left: `u` less `qhat` times `v`, at `j`
-        let borrow: u32 = __sf_limb_submul1(ux + j, vx, n, qhat as u32);
-        let have = ux[j + n];
-        ux[j + n] = have - borrow;
+        let borrow = __sf_limb_submul1(w, vx, n, qhat);
+        let have = w[n];
+        w[n] = have - borrow;
         if have < borrow {
             // (one too many: `v` added back)
             qhat -= 1;
-            ux[j + n] = ux[j + n] + __sf_limb_add(ux + j, ux + j, vx, n);
+            w[n] = w[n] + __sf_limb_add(w, w, vx, n);
         }
-        qx[j] = qhat as u32;
+        qx[j] = qhat;
         j -= 1;
     }
-    free(pair);
-    free(qpair);
-    // the remainder: `u`'s low digits, shifted back
+    // the remainder: `u`'s low digits, divided back
     let left = bigint_room(n);
-    let lx = left.items;
-    if s > 0 {
-        for i in 0..n - 1 {
-            lx[i] = (ux[i] >> s) | (ux[i + 1] << (32 - s));
-        }
-        lx[n - 1] = ux[n - 1] >> s;
-    } else {
-        memcpy(lx, ux, n * 4);
-    }
+    __sf_limb_div1(left.items, ux, n, scale);
     bigint_trim(left);
     *rest = left;
     return q;
 }
 
-// The decimal digits of `n`. Its digits in base 10^9 (nine decimal digits each) are found first,
-// the lowest first: a small number's by dividing it by 10^9 again and again; a big one's by
-// dividing it by a power 10^(9 * 2^k) of about its square root, whose quotient and remainder are
-// each worked out the same way (long division by a big number does many digits a step, where
-// dividing by 10^9 does one).
+// The decimal digits of `n`: its digits in base 10^9 (nine decimal digits each) found first, the
+// lowest first, by dividing it by 10^9 again and again (as Python does).
 fn bigint_text(n: BigInt) -> string {
-    if n.digits.count == 0 {
+    let count = n.digits.count;
+    if count == 0 {
         return "0";
     }
-    // 10^9, 10^18, 10^36, ...: up to one at least as long as `n`
-    let powers: List<List<u32>> = List<List<u32>>::new();
-    let p = bigint_room(1);
-    p.items[0] = 1000000000;
-    powers.push(p);
-    while p.count * 2 - 1 <= n.digits.count {
-        p = bigint_mag_mul(p, p);
-        bigint_trim(p);
-        powers.push(p);
+    let work = bigint_raw(count);
+    memcpy(work.items, n.digits.items, count * 4);
+    let chunks = bigint_raw(count + count div 8 + 1);
+    let k = 0;
+    while work.count > 0 {
+        chunks.items[k] = __sf_limb_div1(work.items, work.items, work.count, 1000000000);
+        bigint_trim(work);
+        k += 1;
     }
-    let chunks = List<u32>::new();
-    bigint_chunks(n.digits, powers.count - 1, false, powers, chunks);
-    while chunks.count > 1 && chunks.items[chunks.count - 1] == 0 {
-        chunks.count -= 1;
-    }
-    let text: *u8 = malloc(chunks.count * 9 + 2);
+    let text: *u8 = malloc(k * 9 + 2);
     let at = 0;
     if n.negative {
         text[0] = 45;
         at = 1;
     }
-    let i = chunks.count - 1;
     // (the top chunk without 0s before it, the others with nine digits each)
-    let top = chunks.items[i];
-    let digits: *u8 = malloc(10);
-    let k = 0;
-    while top > 0 {
-        digits[k] = (48 + top % 10) as u8;
-        top = top div 10;
-        k += 1;
+    let i = k - 1;
+    let top = chunks.items[i] as int;
+    let width = 1;
+    let reach = 10;
+    while width < 9 && reach <= top {
+        reach = reach * 10;
+        width += 1;
     }
-    while k > 0 {
-        k -= 1;
-        text[at] = digits[k];
-        at += 1;
-    }
-    i -= 1;
     while i >= 0 {
-        let c = chunks.items[i];
-        let place = 8;
+        let c = chunks.items[i] as int;
+        let place = width - 1;
         while place >= 0 {
             text[at + place] = (48 + c % 10) as u8;
             c = c div 10;
             place -= 1;
         }
-        at += 9;
+        at += width;
+        width = 9;
         i -= 1;
     }
     text[at] = 0;
     let s = str(text);
     free(text);
-    free(digits);
     return s;
-}
-
-// `x`'s digits in base 10^9, the lowest first, added to `out`: `x` is below 10^(9 * 2^k)
-// (`powers[k]`), and with `exact` there are 2^k of them (0s at the top).
-fn bigint_chunks(x: List<u32>, k: int, exact: bool, powers: List<List<u32>>, out: List<u32>) {
-    if k <= 3 {
-        // (a small number: divided by 10^9 again and again, in place)
-        let work = bigint_raw(x.count);
-        memcpy(work.items, x.items, x.count * 4);
-        let wanted = exact ? 1 << k : 0;
-        let made = 0;
-        while work.count > 0 || made < wanted {
-            out.push(__sf_limb_div1(work.items, work.items, work.count, 1000000000));
-            bigint_trim(work);
-            made += 1;
-        }
-        return;
-    }
-    let rest = List<u32>::new();
-    let q = bigint_mag_divmod(x, powers.items[k - 1], &rest);
-    bigint_trim(q);
-    bigint_chunks(rest, k - 1, true, powers, out);
-    if exact || q.count > 0 {
-        bigint_chunks(q, k - 1, exact, powers, out);
-    }
 }

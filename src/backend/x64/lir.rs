@@ -2591,6 +2591,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
         }
     }
     let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
+    let program_callers = callers.clone();
     let inline: HashMap<String, (&'n IRNode, bool)> = nodes
         .iter()
         .filter_map(|node| {
@@ -2602,9 +2603,11 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             let size = size(body, &unused);
             // (a function of Surf's libraries called from the program's own code is called, as a
             // C program calls its library's, unless it's no bigger than a call; their methods,
-            // the operators' wrappers, are put in place of their calls as any function is)
+            // the operators' wrappers, are put in place of their calls as any function is, but
+            // for the shortest code)
             let program_calls = callers.iter().any(|c| !crate::frontend::preprocess::library_code(c));
-            if size > SMALL && program_calls && crate::frontend::preprocess::library_function(name) {
+            let library = crate::frontend::preprocess::library_function(name) || (cg.opt == Opt::Os && crate::frontend::preprocess::library_code(name));
+            if size > SMALL && program_calls && library {
                 return None;
             }
             // (at -O3, a big function called once stays a function: its caller's code would grow
@@ -2615,7 +2618,15 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // in another of their functions: not in a method, whose code is put in the program's in
             // place of its calls, as a C program calls its library's functions)
             let library = crate::frontend::preprocess::library_code(name) && size > HOT && !crate::frontend::preprocess::library_function(callers[0]);
-            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE) && !library;
+            // (nor, for the shortest code, in a method of theirs the program calls, which may be put
+            // in the program's code in place of its calls: `__coerce__`'s `big_from_i64`)
+            let wrapped = cg.opt == Opt::Os
+                && size > SMALL
+                && crate::frontend::preprocess::library_code(name)
+                && crate::frontend::preprocess::library_code(callers[0])
+                && !crate::frontend::preprocess::library_function(callers[0])
+                && program_callers.get(callers[0]).is_some_and(|c| c.iter().any(|c| !crate::frontend::preprocess::library_code(c)));
+            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE) && !library && !wrapped;
             // (for the shorter code, no bigger function in place of calls in loops)
             // (for the shorter code: where the function's code, once for each of its `k` calls,
             // takes no more than the function and its calls do)
