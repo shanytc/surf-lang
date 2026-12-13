@@ -11198,6 +11198,122 @@ fn divisions(f: &mut Func) {
     }
 }
 
+/// Divisions in loops of a number the loop doesn't change (`n % d` in
+/// a test of whether `n` is prime) made with the vector unit's division of doubles, whose rounds
+/// overlap more than `idiv`'s do (a fifth less time on a Ryzen 5950X): the quotient of two ints is
+/// that of their doubles without its fraction, exactly (the double's error is below 2^-22 of the
+/// divisor's 1/|b|, and a quotient that isn't whole is at least that far from one), the remainder
+/// the dividend less it times the divisor; the least int by -1 gives what `idiv` would wrap to.
+/// Not where one quotient goes on to the next division: a double's division takes longer.
+fn float_divisions(f: &mut Func) {
+    if f.small {
+        return;
+    }
+    // the loops: each one's first block (where a later one jumps back to) and its blocks
+    let at: HashMap<B, usize> = f.order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
+    let mut into: Vec<Vec<B>> = vec![Vec::new(); f.blocks.len()];
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            into[to].push(b);
+        }
+    }
+    // (a jump back: to a block on the way to it, as a depth-first walk from the start finds)
+    let mut back: Vec<(B, B)> = Vec::new();
+    let mut state = vec![0u8; f.blocks.len()];
+    let mut stack: Vec<(B, usize)> = vec![(f.order[0], 0)];
+    state[f.order[0]] = 1;
+    while let Some((x, k)) = stack.pop() {
+        let targets = f.blocks[x].term.targets();
+        if let Some(&to) = targets.get(k) {
+            stack.push((x, k + 1));
+            match state[to] {
+                0 => {
+                    state[to] = 1;
+                    stack.push((to, 0));
+                }
+                1 => back.push((x, to)),
+                _ => {}
+            }
+        } else {
+            state[x] = 2;
+        }
+    }
+    let _ = &at;
+    let mut loops: HashMap<B, HashSet<B>> = HashMap::new();
+    for (t, h) in back {
+        {
+            {
+                let body = loops.entry(h).or_insert_with(|| HashSet::from([h]));
+                let mut todo = vec![t];
+                while let Some(x) = todo.pop() {
+                    if body.insert(x) {
+                        todo.extend(into[x].iter().copied());
+                    }
+                }
+            }
+        }
+    }
+    // (each dividend's double for each loop, made before the loop)
+    let mut doubles: HashMap<(V, B), V> = HashMap::new();
+    for b in f.order.clone() {
+        let Some((head, body)) = loops.iter().filter(|(_, body)| body.contains(&b)).min_by_key(|(_, body)| body.len()).map(|(h, body)| (*h, body.clone())) else { continue };
+        let mut i = 0;
+        while i < f.blocks[b].ins.len() {
+            let (rem, dst, quot_dst, a, d) = match f.blocks[b].ins[i] {
+                Ins::Div { rem, dst, a, b: d } => (rem, dst, None, a, d),
+                Ins::DivRem { quot, rem, a, b: d } => (true, rem, Some(quot), a, d),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            let changes = body.iter().any(|x| f.blocks[*x].ins.iter().any(|ins| ins.defs().contains(&a)));
+            if changes || f.wide[a] || f.wide[d] || a == d {
+                i += 1;
+                continue;
+            }
+            let fa = match doubles.get(&(a, head)) {
+                Some(fa) => *fa,
+                None => {
+                    let fa = f.fresh_float(false);
+                    // (before the loop, where it's entered from one place only; else at its start)
+                    let outside: Vec<B> = into[head].iter().copied().filter(|p| !body.contains(p)).collect();
+                    match outside[..] {
+                        [p] if matches!(f.blocks[p].term, Term::Jmp(_)) => f.blocks[p].ins.push(Ins::FFromInt { dst: fa, src: a }),
+                        _ => {
+                            f.blocks[head].ins.insert(0, Ins::FFromInt { dst: fa, src: a });
+                            if head == b {
+                                i += 1;
+                            }
+                        }
+                    }
+                    doubles.insert((a, head), fa);
+                    fa
+                }
+            };
+            let (fd, fq, q) = (f.fresh_float(false), f.fresh_float(false), f.fresh(false, false));
+            let mut made = vec![
+                Ins::FFromInt { dst: fd, src: d },
+                Ins::FBin { op: FOp::Div, dst: fq, a: fa, b: fd, single: false },
+                Ins::FToInt { dst: q, src: fq },
+            ];
+            if rem {
+                let times = f.fresh(false, false);
+                made.push(Ins::Bin { op: BinOp::Mul, wide: false, dst: times, a: q, b: Op::R(d) });
+                made.push(Ins::Bin { op: BinOp::Sub, wide: false, dst, a, b: Op::R(times) });
+            } else {
+                made.push(Ins::Mov { dst, src: Op::R(q) });
+            }
+            if let Some(quot) = quot_dst {
+                made.push(Ins::Mov { dst: quot, src: Op::R(q) });
+            }
+            let n = made.len();
+            f.blocks[b].ins.splice(i..=i, made);
+            i += n;
+        }
+    }
+}
+
 /// The ints only ever read as their lowest byte: stored as a byte, extended from it, or copied to
 /// such an int (a character worked out in branches and stored in a string). A number given to one
 /// need only be given to that byte.
@@ -14338,6 +14454,20 @@ impl Emit<'_, '_, '_> {
             }
             todo.extend(f.blocks[b].term.targets());
         }
+        // (where each loop's blocks end, laid out from its first: the last that goes back to it)
+        let mut aligned_to: Option<usize> = None;
+        let mut loop_end: Vec<usize> = (0..f.order.len()).collect();
+        if !f.small {
+            for (k, &b) in f.order.iter().enumerate() {
+                for to in f.blocks[b].term.targets() {
+                    if let Some(&i) = at.get(&to)
+                        && i <= k
+                    {
+                        loop_end[i] = loop_end[i].max(k);
+                    }
+                }
+            }
+        }
         for (i, &b) in f.order.iter().enumerate() {
             if !reached[b] {
                 continue;
@@ -14346,7 +14476,29 @@ impl Emit<'_, '_, '_> {
             let block = &f.blocks[b];
             // (not one a loop's block before it goes on into: the `nop`s would be run each round)
             let into = i > 0 && heads[f.order[i - 1]] && f.blocks[f.order[i - 1]].term.targets().contains(&b);
-            if heads[b] && !into {
+            // (a loop that fits in 64 bytes, the line the processor caches instructions by, starts
+            // where all of it does: one that crosses into the next line runs slower, by a fifth
+            // in Sorts' bubble sort; so even one gone on into from a loop around it, whose rounds
+            // then run the `nop`s once each. NASM raises the section's alignment to match; the
+            // others' sections are aligned by 16)
+            // (nothing inside a loop made to start a line, whose blocks then follow without gaps)
+            let inside = aligned_to.is_some_and(|end| i <= end);
+            let whole = heads[b] && !inside && !into && self.cg.d.syntax == crate::backend::dialect::Syntax::Nasm && {
+                let mut end = loop_end[i];
+                let mut p = i;
+                while p <= end {
+                    end = end.max(loop_end[p]);
+                    p += 1;
+                }
+                // (about 4 bytes an instruction and 5 for a block's test and jump; none for a copy
+                // to the register it's in, nor an index's range known)
+                let made = |ins: &Ins| !matches!(ins, Ins::Mov { dst, src: Op::R(from) } if self.reg[*dst] == self.reg[*from]) && !matches!(ins, Ins::Range { checked: false, .. });
+                let bytes: usize = (i..=end.min(f.order.len() - 1)).map(|p| 4 * f.blocks[f.order[p]].ins.iter().filter(|ins| made(ins)).count() + 5).sum();
+                (bytes <= 64).then(|| aligned_to = Some(end)).is_some()
+            };
+            if whole {
+                self.emit("align 64");
+            } else if heads[b] && !into && !inside {
                 self.emit("align 16");
             }
             if let Some(label) = &labels[b] {
@@ -14470,6 +14622,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     sink_stores(&mut f);
     same_blocks(&mut f);
     divisions(&mut f);
+    float_divisions(&mut f);
     let reg = allocate(&mut f, os);
 
     // the frame, from rsp up: the room its calls need (the arguments they pass on the stack,
