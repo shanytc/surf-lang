@@ -343,19 +343,47 @@ impl Optimizer<'_> {
             variables_in(e, &mut names);
             names.contains(name)
         }
+        // the function's own result place (`__sf_ret`): where its caller wants the struct it returns
+        fn result_place(e: &Expr) -> Option<&str> {
+            match e {
+                Expr::Variable(name) if name.ends_with(&format!("___sf_ret{}", crate::shared::VAR_NAME_EXTENSION)) => Some(name.as_str()),
+                _ => None,
+            }
+        }
         for node in block.iter_mut() {
-            let Some((COPY, [to, from, Expr::Literal(Literal::Int(_))])) = call(node) else { continue };
-            let Some(x) = local(to) else { continue };
+            // (also `return copy(...)`, the function's result copied to its place as it returns)
+            let (copied, returned) = match &*node {
+                IRNode::Return(Some(Expr::Call { name, args })) if name == COPY => (Some(&args[..]), true),
+                _ => (call(node).filter(|(name, _)| *name == COPY).map(|(_, args)| args), false),
+            };
+            let Some([to, from, Expr::Literal(Literal::Int(_))]) = copied else { continue };
+            let Some(x) = local(to).or_else(|| result_place(to)) else { continue };
             let mut source = from;
             while let Expr::Cast { expr, .. } = source {
                 source = expr;
             }
             let Expr::Call { name, args } = source else { continue };
-            let Some((last, others)) = args.split_last() else { continue };
-            if self.results.contains(name) && local(last).is_some_and(|t| t.contains("_.t")) && !others.iter().any(|a| mentions(a, x)) {
-                let mut args = others.to_vec();
-                args.push(to.clone());
-                *node = IRNode::Eval(Expr::Call { name: name.clone(), args });
+            let temporary = |e: &Expr| local(e).is_some_and(|t| t.contains("_.t"));
+            // a function that writes its result where its last argument points; or the one that
+            // makes a struct from its fields where its first one does (see `Lowering::literal`)
+            let direct = match args.split_last() {
+                Some((last, others)) if self.results.contains(name) && temporary(last) && !others.iter().any(|a| mentions(a, x)) => {
+                    let mut args = others.to_vec();
+                    args.push(to.clone());
+                    Some(args)
+                }
+                _ => match args.split_first() {
+                    Some((first, others)) if name.strip_prefix("__sf_l").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) && temporary(first) && !others.iter().any(|a| mentions(a, x)) => {
+                        let mut args = vec![to.clone()];
+                        args.extend(others.iter().cloned());
+                        Some(args)
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(args) = direct {
+                let made = Expr::Call { name: name.clone(), args };
+                *node = if returned { IRNode::Return(Some(made)) } else { IRNode::Eval(made) };
                 self.changed = true;
             }
         }

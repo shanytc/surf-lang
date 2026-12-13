@@ -811,10 +811,10 @@ fn decimal_sqrt(d: Decimal) -> Decimal {
 // `sticky`) is rounded up (away from 0), the way `mode` says: 0 half to even (Python's and
 // C#'s), 1 half up (away from 0), 2 half down, 3 down (toward 0), 4 up, 5 ceiling, 6 floor,
 // 7 Python's ROUND_05UP; `odd` if the digit kept last is, `five` if it's 0 or 5.
-fn decimal_round_up(mode: int, last: int, sticky: bool, odd: bool, five: bool, negative: bool) -> bool {
+fn decimal_round_up(mode: int, last: int, sticky: bool, w: *u32, negative: bool) -> bool {
     let any = last != 0 || sticky;
     if mode == 0 {
-        return last > 5 || (last == 5 && (sticky || odd));
+        return last > 5 || (last == 5 && (sticky || (w[0] & 1) != 0));
     }
     if mode == 1 {
         return last >= 5;
@@ -832,7 +832,7 @@ fn decimal_round_up(mode: int, last: int, sticky: bool, odd: bool, five: bool, n
         return any && negative;
     }
     if mode == 7 {
-        return any && five;
+        return any && decimal_mod5(w, 3) == 0;
     }
     return false;
 }
@@ -906,7 +906,7 @@ fn decimal_finish(w: *u32, exponent: int, negative: bool, last: int, sticky: boo
         sticky = below != 0;
         exponent = -1000026;
     }
-    if decimal_round_up(0, last, sticky, (w[0] & 1) != 0, false, negative) {
+    if decimal_round_up(0, last, sticky, w, negative) {
         decimal_increment(w);
         // (999...9 rounded up: 10^28, which is 10^27 one place up)
         if w[0] == 268435456 && w[1] == 1042612833 && w[2] == 542101086 {
@@ -933,7 +933,7 @@ fn decimal_rescale(d: Decimal, exponent: int, mode: int) -> Decimal {
     let last = 0;
     let sticky = 0;
     decimal_drop(&w[0], 4, exponent - d.exponent, &last, &sticky);
-    if decimal_round_up(mode, last, sticky != 0, (w[0] & 1) != 0, decimal_mod5(&w[0], 3) == 0, d.negative) {
+    if decimal_round_up(mode, last, sticky != 0, &w[0], d.negative) {
         decimal_increment(&w[0]);
     }
     return Decimal { lo: w[0], mid: w[1], hi: w[2], exponent: exponent, negative: d.negative };
@@ -947,10 +947,11 @@ fn decimal_quantize(d: Decimal, exponent: int, mode: int) -> Decimal {
     if ((d.lo | d.mid | d.hi) == 0) {
         return decimal_zero_in_range(exponent, d.negative);
     }
-    if d.exponent + decimal_digits(d.lo, d.mid, d.hi) - exponent > 28 {
-        __sf_fail("a decimal quantized to more than 28 digits");
-    }
     if d.exponent >= exponent {
+        // (0s added: no more than 28 digits in all)
+        if d.exponent + decimal_digits(d.lo, d.mid, d.hi) - exponent > 28 {
+            __sf_fail("a decimal quantized to more than 28 digits");
+        }
         let w: [u32; 8];
         let n = decimal_limbs(d.lo, d.mid, d.hi, &w[0]);
         decimal_scale(&w[0], n, d.exponent - exponent);

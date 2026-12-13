@@ -5,8 +5,9 @@
 //! a field of, takes the address of, or hands to anything that might change it is given to the
 //! function as before: a copy of its own, which it cleans up.
 //!
-//! Only structs that hold strings (or lists) and have no destructor are lent: one with a
-//! destructor is moved where it goes, which a loan can't be. And only to functions called by
+//! Only structs without a destructor are lent (one with a destructor is moved where it goes,
+//! which a loan can't be), and not a class others are made from (a copy of one for a parameter
+//! of its base class is that class, which the value lent wouldn't be). And only to functions called by
 //! name: one also called through a function value, a trait's or a class's dispatch, or a
 //! constructor's maker is given its arguments by code that passes on what it got, as its own.
 
@@ -82,8 +83,8 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
                 let var = param_var(name, p);
                 let ty = types.var(&var);
                 p != "self"
-                    && matches!(ty, Ty::Struct(_))
-                    && types.needs_drop(&ty)
+                    && matches!(&ty, Ty::Struct(s) if !defs.is_polymorphic(s))
+                    && ty.in_memory()
                     && !types.has_destructor(&ty)
                     && !captured.contains(&var)
                     && check.stmts(body, &var)

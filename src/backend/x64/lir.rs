@@ -1704,6 +1704,18 @@ impl Check<'_, '_> {
 /// (`(a ^ MIN) < (b ^ MIN)`, a signed comparison that orders them as unsigned numbers): the
 /// processor's unsigned comparison instead, of `a` and `b` themselves (a number on one side turned
 /// back over).
+/// `(x, y)` if test `e` is `x >= y` of two variables (or `y <= x`, `x > y`, `y < x`): what holds
+/// where it does.
+fn at_least_fact(e: &Expr) -> Option<(String, String)> {
+    let Expr::Binary { left, op, right } = e else { return None };
+    let (Expr::Variable(a), Expr::Variable(b)) = (&**left, &**right) else { return None };
+    match op {
+        Token::GreaterEqual | Token::Greater => Some((a.clone(), b.clone())),
+        Token::LessEqual | Token::Less => Some((b.clone(), a.clone())),
+        _ => None,
+    }
+}
+
 fn unsigned_sides(op: &Token, left: &Expr, right: &Expr) -> Option<(Cc, Expr, Expr)> {
     const MIN: i64 = i32::MIN as i64;
     fn flipped(e: &Expr) -> Option<&Expr> {
@@ -2799,6 +2811,11 @@ struct Lower<'c, 'a> {
     /// move), which holds where the rest of the test is worked out (see `branch`); and `a` itself
     test_ranges: Vec<(String, (i64, i64))>,
     test_first: String,
+    /// int variables known to be at least others where the code being made runs, `(x, y)` for
+    /// `x >= y`: the later parts of a test `x >= y && ...` (see `branch`)
+    at_least: Vec<(String, String)>,
+    /// what the loop about to be made counts up from, if it's one (see `counted_from`)
+    counting: Option<(String, String)>,
     windows: bool,
     /// whether the function is Surf's libraries' own code (`bignum.sf`'s, `decimal.sf`'s, ...):
     /// all of it runs where the program's loops call it, so the functions it calls that are
@@ -2848,6 +2865,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             ranges: HashMap::new(),
             test_ranges: Vec::new(),
             test_first: String::new(),
+            at_least: Vec::new(),
+            counting: None,
             library: crate::frontend::preprocess::library_code(name),
             windows,
         };
@@ -3843,7 +3862,24 @@ impl<'c, 'a> Lower<'c, 'a> {
             return Some((c, c));
         }
         match e {
-            Expr::Variable(name) => self.fixed.get(name).map(|c| (*c, *c)).or_else(|| self.ranges.get(name).copied()),
+            Expr::Variable(name) => {
+                let known = self.fixed.get(name).map(|c| (*c, *c)).or_else(|| self.ranges.get(name).copied());
+                // (at least another that's known to be at least some number: at least that)
+                let floor = self.at_least.iter().filter(|(x, _)| x == name).filter_map(|(_, y)| self.fixed.get(y).copied().or_else(|| self.ranges.get(y).map(|r| r.0))).max();
+                match (known, floor) {
+                    (Some((least, most)), Some(f)) => Some((least.max(f), most)).filter(|(l, m)| l <= m),
+                    (None, Some(f)) => Some((f, i64::from(i32::MAX))),
+                    (known, None) => known,
+                }
+            }
+            // (`x - y` where `x >= y` is known and `y` isn't negative: from 0 up to what `x` can be)
+            Expr::Binary { left, op: Token::Minus, right }
+                if matches!((&**left, &**right), (Expr::Variable(x), Expr::Variable(y)) if self.at_least.iter().any(|(a, b)| a == x && b == y))
+                    && self.interval(right).is_some_and(|(least, _)| least >= 0) =>
+            {
+                let most = self.interval(left).map_or(i64::from(i32::MAX), |(_, most)| most);
+                Some((0, most.max(0)))
+            }
             Expr::Binary { left, op: op @ (Token::Plus | Token::Minus | Token::Star), right } if !self.is_ptr(left) && !self.is_ptr(right) => {
                 let (a, b) = (self.interval(left)?, self.interval(right)?);
                 let (least, most) = match op {
@@ -5597,9 +5633,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             Token::IntDiv | Token::Percent => {
                 let divisor = self.interval(right);
                 let positive = self.interval(left).is_some_and(|(least, _)| least >= 0);
+                // (`idiv` fails dividing the least int by -1 only: by -1 any other is divided right)
+                let not_least = self.interval(left).is_some_and(|(least, _)| least > i64::from(i32::MIN));
                 // (0 to 2^25 - 1: see `small_magic`)
                 let small = self.interval(left).is_some_and(|(least, most)| least >= 0 && most < 1 << SMALL_DIVIDEND);
-                self.division(l, r, *op == Token::Percent, at, divisor, positive, small)
+                self.division(l, r, *op == Token::Percent, at, divisor, positive, small, not_least)
             }
             op if is_comparison(op) => self.compare(Cc::of(op), lt.is_ptr() || rt.is_ptr(), l, r),
             _ => unreachable!("an operator that isn't made this way: {op:?}"),
@@ -5608,7 +5646,8 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// `left / right` (or the remainder). `divisor`: the least and the most `right` can be, if
     /// that's known.
-    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool, small: bool) -> Op {
+    #[allow(clippy::too_many_arguments)]
+    fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool, small: bool, not_least: bool) -> Op {
         // (dividing by a number other than 0 can't fail: see `worth_dividing_by`)
         if let Op::I(by) = right
             && worth_dividing_by(by, self.f.small, positive)
@@ -5623,7 +5662,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         let dst = self.v(false);
         // dividing by a number that can be neither 0 nor -1 needs neither check
         let never = |n: i64| divisor.is_some_and(|(least, most)| n < least || n > most);
-        if never(0) && never(-1) {
+        // (-1 needs no check where what's divided can't be the least int: `idiv` divides it right)
+        let harmless = |n: i64| never(n) || (n == -1 && not_least);
+        if never(0) && harmless(-1) {
             self.emit(Ins::Div { rem, dst, a, b });
             return Op::R(dst);
         }
@@ -5632,7 +5673,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             self.emit(Ins::Zero { src: b, at: at.clone() });
         }
-        if never(-1) {
+        if harmless(-1) {
             self.emit(Ins::Div { rem, dst, a, b });
             return Op::R(dst);
         }
@@ -6061,6 +6102,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.compare_branch(Cc::Ne, false, Op::R(dst), Op::I(0), yes, no);
                 }
             }
+            // (one known to hold, from what's known of one variable against another)
+            Expr::Binary { .. } if at_least_fact(cond).is_some_and(|fact| self.at_least.contains(&fact) && !matches!(cond, Expr::Binary { op: Token::Greater | Token::Less, .. })) => {
+                self.jump(yes);
+            }
             Expr::Binary { left, op, right } if is_comparison(op) && unsigned_sides(op, left, right).is_some() => {
                 let (cc, a, b) = unsigned_sides(op, left, right).expect("checked");
                 let (l, r) = (self.expr(&a), self.expr(&b));
@@ -6114,6 +6159,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let test = (std::mem::take(&mut self.test_ranges), std::mem::take(&mut self.test_first));
                 let test_ranges = if and && !test.0.is_empty() && parts.first().is_some_and(|p| without_places(&format!("{p:?}")) == test.1) { test.0 } else { Vec::new() };
                 let mut before: Vec<(String, Option<(i64, i64)>)> = Vec::new();
+                let mut pushed = 0;
                 let mut i = 0;
                 while i < parts.len() {
                     if i == 1 {
@@ -6180,7 +6226,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                     if let Some(on) = on {
                         self.start(on);
                     }
+                    // (after `x >= y` in `x >= y && ...`, the rest is worked out where it holds)
+                    if and && let Some(fact) = at_least_fact(parts[i - 1]).filter(|(x, y)| self.int_register(x) && self.int_register(y)) {
+                        self.at_least.push(fact);
+                        pushed += 1;
+                    }
                 }
+                self.at_least.truncate(self.at_least.len() - pushed);
                 for (name, range) in before.into_iter().rev() {
                     match range {
                         Some(range) => self.ranges.insert(name, range),
@@ -7227,6 +7279,13 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut after: Vec<(String, Option<(i64, i64)>)> = Vec::new();
         let mut skip_to = 0;
         for (i, node) in nodes.iter().enumerate() {
+            // (what's known of one variable against another lasts until either is given a value; a
+            // loop's first test comes before its body gives any, see `stmt`)
+            if !matches!(node, IRNode::Loop { .. }) {
+                self.at_least.retain(|(x, y)| !assigns(std::slice::from_ref(node), x) && !assigns(std::slice::from_ref(node), y));
+            }
+            // (`x = y; while ... { ...; x += 1 }`: x is y or more in the loop, and after it)
+            self.counting = self.counted_from(nodes, i);
             after.retain(|(name, before)| {
                 let kept = !assigns(std::slice::from_ref(node), name);
                 if !kept {
@@ -7302,7 +7361,21 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 _ => Vec::new(),
             };
-            let kept = self.stmt_in(nodes, i);
+            let mut kept = self.stmt_in(nodes, i);
+            if matches!(node, IRNode::Loop { .. }) {
+                self.at_least.retain(|(x, y)| !assigns(std::slice::from_ref(node), x) && !assigns(std::slice::from_ref(node), y));
+            }
+            // (`j = i`: what's known of `i` against others is known of `j`)
+            if let IRNode::Assign { name, value } = node
+                && let Expr::Variable(from) = bare(value)
+                && from != name
+                && self.int_register(name)
+            {
+                let copied: Vec<(String, String)> = self.at_least.iter().filter(|(x, y)| x == from && y != name).map(|(_, y)| (name.clone(), y.clone())).collect();
+                self.at_least.extend(copied);
+            }
+            // (`if n < 2 { return 0; }`: after it, n is 2 or more)
+            kept.extend(self.left_unless(node));
             // (both hold: where the two know of one variable, what's in both)
             let mut known: Vec<(String, (i64, i64))> = Vec::new();
             for (name, range) in left.into_iter().chain(kept) {
@@ -7621,6 +7694,87 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// Statement `i` of `nodes` (a loop is made knowing what the statements before it set). For a
     /// loop, what it keeps variables in (see `kept_in_range`): that holds after it too, until
     /// they're assigned again (`slot = hash % TABLE` after the loop that works out `hash`).
+    /// `(x, y)` if statement `i` of `nodes` is a loop that counts `x` up from `y` (`x = y` right
+    /// before it, `x` given a number more at the end of each round and nowhere else in it, `y`
+    /// given nothing in it): `x` is at least `y` in the loop and after it. (One at a time, and only
+    /// while it's less than something: it never goes past the greatest int.)
+    fn counted_from(&self, nodes: &[IRNode], i: usize) -> Option<(String, String)> {
+        let IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::Less, .. }), body, step } = &nodes[i] else { return None };
+        let IRNode::Assign { name: x, value } = nodes.get(i.checked_sub(1)?)? else { return None };
+        let Expr::Variable(y) = bare(value) else { return None };
+        if !matches!(&**left, Expr::Variable(v) if v == x) || !self.int_register(x) || !self.int_register(y) || x == y {
+            return None;
+        }
+        let (rest, last) = if step.is_empty() { (&body[..body.len().saturating_sub(1)], body.last()) } else { (&body[..], step.last()) };
+        let steps = step.is_empty() || step.len() == 1;
+        let Some(IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus, right } }) = last else { return None };
+        let up = name == x && matches!(&**left, Expr::Variable(v) if v == x) && CodeGen::constant(right) == Some(1);
+        (steps && up && !assigns(rest, x) && !assigns(body, y) && !assigns(step, y)).then(|| (x.clone(), y.clone()))
+    }
+
+    /// Test `cond` without its first parts (of `&&`) that are known to hold where the code being
+    /// made runs (see `at_least`); `None` if all of it is.
+    fn unknown_part(&self, cond: &Expr) -> Option<Expr> {
+        let known = |e: &Expr| at_least_fact(e).is_some_and(|fact| self.at_least.contains(&fact)) && !matches!(e, Expr::Binary { op: Token::Greater | Token::Less, .. });
+        match cond {
+            Expr::Binary { left, op: Token::AndAnd, right } if known(left) => self.unknown_part(right),
+            Expr::Binary { left, op: Token::AndAnd, right } => match self.unknown_part(left) {
+                None => self.unknown_part(right),
+                Some(rest) if known(&rest) => self.unknown_part(right),
+                Some(rest) => Some(Expr::Binary { left: Box::new(rest), op: Token::AndAnd, right: right.clone() }),
+            },
+            _ if known(cond) => None,
+            _ => Some(cond.clone()),
+        }
+    }
+
+    /// Whether `name` is an int variable in a register (only giving it a value changes it).
+    fn int_register(&self, name: &str) -> bool {
+        matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int)))
+    }
+
+    /// What statement `node` leaves known of an int variable, if it's an `if` with no `else` that
+    /// leaves (returns, breaks or goes on with the loop's next round) when the variable compares
+    /// so with a number: the opposite comparison holds after it (`if n < 2 { return 0; }`: n is
+    /// 2 or more), within what was known of it.
+    fn left_unless(&self, node: &IRNode) -> Option<(String, (i64, i64))> {
+        let IRNode::If { cond, then_branch, else_branch: None } = node else { return None };
+        if !matches!(then_branch.last(), Some(IRNode::Return(_) | IRNode::Break(_) | IRNode::Continue(_))) {
+            return None;
+        }
+        let Expr::Binary { left, op, right } = cond else { return None };
+        let (name, op, c) = match (&**left, CodeGen::constant(right), CodeGen::constant(left), &**right) {
+            (Expr::Variable(v), Some(c), _, _) => (v, op.clone(), c),
+            (_, _, Some(c), Expr::Variable(v)) => (
+                v,
+                match op {
+                    Token::Less => Token::Greater,
+                    Token::LessEqual => Token::GreaterEqual,
+                    Token::Greater => Token::Less,
+                    Token::GreaterEqual => Token::LessEqual,
+                    other => other.clone(),
+                },
+                c,
+            ),
+            _ => return None,
+        };
+        if !matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) || self.fixed.contains_key(name) {
+            return None;
+        }
+        let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
+        // (what holds when the test fails)
+        let (least, most) = match op {
+            Token::Less => (c, max),
+            Token::LessEqual => (c + 1, max),
+            Token::Greater => (min, c),
+            Token::GreaterEqual => (min, c - 1),
+            _ => return None,
+        };
+        let (known_least, known_most) = self.ranges.get(name).copied().unwrap_or((min, max));
+        let range = (least.max(known_least), most.min(known_most));
+        (range.0 <= range.1).then(|| (name.clone(), range))
+    }
+
     fn stmt_in(&mut self, nodes: &[IRNode], i: usize) -> Vec<(String, (i64, i64))> {
         let node = &nodes[i];
         let mut kept_after = Vec::new();
@@ -8317,12 +8471,16 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // takes one jump, and the loop entered runs at least once, so what it works out the
                 // same in every round can go before it, checks included; not for the shorter code,
                 // nor for a long test, written twice)
-                let rotated = match cond {
-                    Some(cond) if !once && !self.f.small => {
+                // (the test as made before the loop: without its first parts that are known to hold
+                // there, `j >= gap` in `while j >= gap && ...` after `j = i`, see `at_least`)
+                let entry = cond.as_ref().map(|c| self.unknown_part(c));
+                let rotated = match &entry {
+                    Some(Some(cond)) if !once && !self.f.small => {
                         let mut parts = 0;
                         top_exprs(&[IRNode::Eval(cond.clone())], &mut |e| parts += size(&[IRNode::Eval(e.clone())], &|_, _| false));
                         parts <= 12
                     }
+                    Some(None) => !once && !self.f.small,
                     _ => false,
                 };
                 let test_ranges = (std::mem::take(&mut self.test_ranges), std::mem::take(&mut self.test_first));
@@ -8330,7 +8488,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                     (self.test_ranges, self.test_first) = test_ranges.clone();
                     match wide_test {
                         Some((cc, wide, limit)) => self.compare_branch(cc, true, Op::R(wide), limit, top, exit),
-                        None => self.branch(cond.as_ref().unwrap(), top, exit),
+                        None => match entry.flatten() {
+                            Some(test) => self.branch(&test, top, exit),
+                            None => self.jump(top),
+                        },
                     }
                 } else {
                     self.jump(if cond.is_some() && !once { test } else { top });
@@ -8360,7 +8521,28 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.ranges.insert(name.clone(), *range);
                 }
                 let outer_counters = std::mem::replace(&mut self.innermost, counted.iter().map(|(name, _)| name.clone()).collect());
+                // (the body runs where the test held: `x >= y` in `while x >= y && ...` holds in it
+                // until one of them is given a value, see `stmts`; what holds before the loop holds
+                // in it of what it gives no value)
+                let counting = self.counting.take();
+                self.at_least.retain(|(x, y)| !assigns(body, x) && !assigns(body, y) && !assigns(step, x) && !assigns(step, y));
+                self.at_least.extend(counting);
+                let outer_facts = self.at_least.clone();
+                if let Some(cond) = cond {
+                    let mut parts = vec![cond];
+                    while let Some(Expr::Binary { left, op: Token::AndAnd, right }) = parts.last().copied() {
+                        parts.pop();
+                        parts.push(right);
+                        parts.push(left);
+                    }
+                    for part in parts {
+                        if let Some(fact) = at_least_fact(part).filter(|(x, y)| self.int_register(x) && self.int_register(y)) {
+                            self.at_least.push(fact);
+                        }
+                    }
+                }
                 self.stmts(body);
+                self.at_least = outer_facts;
                 self.innermost = outer_counters;
                 for (name, _) in &counted {
                     self.ranges.remove(name);
@@ -8728,8 +8910,21 @@ fn reverse_postorder(f: &Func) -> Vec<B> {
     order
 }
 
-fn constants(f: &mut Func) -> bool {
+fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
     let mut changed = false;
+    // (registers written once, with the address of a table no code changes: see `table_number`)
+    let (_, writes_once) = counts(f);
+    let mut symbols: HashMap<V, (String, i64)> = HashMap::new();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            if let Ins::Lea { dst, addr: Addr { base: Base::Symbol(s), index: None, disp } } = ins
+                && writes_once[*dst] == 1
+                && tables.contains_key(s)
+            {
+                symbols.insert(*dst, (s.clone(), *disp));
+            }
+        }
+    }
     let mut into = vec![Vec::new(); f.blocks.len()];
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
@@ -8806,6 +9001,17 @@ fn constants(f: &mut Func) -> bool {
                 }
                 _ => {}
             }
+            // (an index known to be a number is part of the address: `[a + 4*k]`)
+            for addr in ins.addrs_mut() {
+                if let Some((v, scale)) = addr.index
+                    && let Some(c) = known.get(&v)
+                    && let Some(disp) = c.checked_mul(scale).and_then(|b| b.checked_add(addr.disp)).filter(|d| fits(*d))
+                {
+                    addr.index = None;
+                    addr.disp = disp;
+                    changed = true;
+                }
+            }
             // (a shift takes the count's low bits; any other number must fit in 32)
             let shift = matches!(ins, Ins::Shift { .. });
             for op in ins.numbers_mut() {
@@ -8833,6 +9039,15 @@ fn constants(f: &mut Func) -> bool {
                 }),
                 Ins::Set { cc, dst, cmp: Cmp::Regs(a, Op::I(b)), .. } => known.get(a).map(|a| (*dst, i64::from(cc.holds(*a, *b)))),
                 Ins::Ext { dst, src } => known.get(src).map(|c| (*dst, *c)),
+                // (an address worked out of numbers: `lea ecx, [rdx + rdx + 1]` with rdx 0)
+                Ins::Lea { dst, addr: Addr { base: Base::Reg(b), index, disp } } if !wide[*dst] => known.get(b).and_then(|b| {
+                    let i = match index {
+                        None => 0,
+                        Some((v, scale)) => known.get(v)?.wrapping_mul(*scale),
+                    };
+                    Some((*dst, CodeGen::int(b.wrapping_add(i).wrapping_add(*disp))))
+                }),
+                Ins::Load { dst, addr, size, signed } => table_number(addr, *size, *signed, &known, &symbols, tables).map(|c| (*dst, c)),
                 Ins::Range { dst, src, len, .. } => known.get(src).filter(|c| (0..*len).contains(*c)).map(|c| (*dst, *c)),
                 Ins::DivBy { rem, dst, a, by, .. } => known.get(a).map(|a| {
                     let (a, by) = (*a as i32, *by as i32);
@@ -8871,6 +9086,122 @@ fn constants(f: &mut Func) -> bool {
             }
         }
         at_end[b] = Some(known);
+    }
+    changed
+}
+
+/// The number at `addr` (`size` bytes, sign-extended if `signed`), if it's in one of `tables`
+/// (whose symbols the registers in `symbols` hold) at a place known: what the table starts with
+/// there, since no code changes it (see `read_only_tables`).
+fn table_number(addr: &Addr, size: u8, signed: bool, known: &HashMap<V, i64>, symbols: &HashMap<V, (String, i64)>, tables: &HashMap<String, (Vec<u8>, i64)>) -> Option<i64> {
+    let (symbol, start) = match &addr.base {
+        Base::Symbol(s) => (s, 0),
+        Base::Reg(r) => {
+            let (s, disp) = symbols.get(r)?;
+            (s, *disp)
+        }
+        _ => return None,
+    };
+    let (bytes, total) = tables.get(symbol)?;
+    let index = match addr.index {
+        None => 0,
+        Some((v, scale)) => known.get(&v)?.checked_mul(scale)?,
+    };
+    let at = start.checked_add(addr.disp)?.checked_add(index)?;
+    let size = i64::from(size);
+    if at < 0 || at + size > *total || !matches!(size, 1 | 2 | 4 | 8) {
+        return None;
+    }
+    // (past the bytes it starts with, it's 0)
+    let mut value: u64 = 0;
+    for k in 0..size {
+        let byte = bytes.get((at + k) as usize).copied().unwrap_or(0);
+        value |= u64::from(byte) << (8 * k);
+    }
+    let bits = 8 * size;
+    Some(if signed && bits < 64 { ((value << (64 - bits)) as i64) >> (64 - bits) } else { value as i64 })
+}
+
+/// The program's tables no code changes: globals that start with numbers (see `Data::Bytes`)
+/// whose every mention in the code is a read through their address (`*(t + i)`, `t[i]`), never
+/// written, nor their address given anywhere. By symbol: the bytes each starts with, and its size.
+pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<String, (Vec<u8>, i64)> {
+    // whether `e` uses global `g` only to read it
+    fn reads(e: &Expr, g: &str) -> bool {
+        match e {
+            Expr::Unary { op: Token::Star, expr } => at(expr, g),
+            Expr::Variable(v) => v != g,
+            _ => children(e).into_iter().all(|c| reads(c, g)),
+        }
+    }
+    // whether address `e` is `g`'s (or moved from it) with nothing else of `g`'s in it
+    fn at(e: &Expr, g: &str) -> bool {
+        match e {
+            Expr::Variable(v) if v == g => true,
+            Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == g) => true,
+            Expr::Cast { expr, .. } => at(expr, g),
+            Expr::Binary { left, op: Token::Plus | Token::Minus, right } => at(left, g) && reads(right, g),
+            _ => reads(e, g),
+        }
+    }
+    fn mentions(e: &Expr, g: &str) -> bool {
+        matches!(e, Expr::Variable(v) if v == g) || children(e).into_iter().any(|c| mentions(c, g))
+    }
+    fn fine(nodes: &[IRNode], g: &str) -> bool {
+        nodes.iter().all(|n| match n {
+            IRNode::Function { body, .. } => fine(body, g),
+            IRNode::Assign { name, value } => name != g && reads(value, g),
+            IRNode::Store { dst, value } => !mentions(dst, g) && reads(value, g),
+            IRNode::Eval(e) | IRNode::Return(Some(e)) => reads(e, g),
+            IRNode::Call { args, .. } => args.iter().all(|a| reads(a, g)),
+            IRNode::Print { args, .. } => args.iter().all(|a| match a {
+                PrintArg::Expr(e) => reads(e, g),
+                PrintArg::Variable(v) => v != g,
+                PrintArg::Literal(_) => true,
+            }),
+            IRNode::If { cond, then_branch, else_branch } => reads(cond, g) && fine(then_branch, g) && else_branch.as_ref().is_none_or(|b| fine(b, g)),
+            IRNode::Loop { cond, body, step } => cond.as_ref().is_none_or(|c| reads(c, g)) && fine(body, g) && fine(step, g),
+            IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Break(_) | IRNode::Continue(_) => true,
+        })
+    }
+    cg.globals
+        .iter()
+        .filter_map(|g| match &g.data {
+            Some(crate::frontend::Data::Bytes(bytes)) if fine(nodes, &g.name) => Some((g.symbol.clone(), (bytes.clone(), g.bytes))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A block that ends by testing a bool a comparison just set (seen through copies of it, as a
+/// function put in place of its call gives one: `if is_zero(x)`) tests the comparison itself:
+/// `setb al` / `movzx eax, al` / `test eax, eax` / `jne` is `jb`. Returns whether anything changed.
+fn set_branches(f: &mut Func) -> bool {
+    let (reads, _) = counts(f);
+    let mut changed = false;
+    for &b in &f.order {
+        let block = &mut f.blocks[b];
+        let Term::Br { cc: tested @ (Cc::E | Cc::Ne), cmp: Cmp::Regs(mut t, Op::I(0)), .. } = block.term else { continue };
+        // (back from the end: copies of the bool, then the comparison that set it)
+        let mut i = block.ins.len();
+        let found = loop {
+            if i == 0 || reads[t] != 1 {
+                break None;
+            }
+            i -= 1;
+            match &block.ins[i] {
+                Ins::Mov { dst, src: Op::R(s) } | Ins::Narrow { signed: false, size: 1, dst, src: s } if *dst == t => t = *s,
+                Ins::Set { cc, wide, dst, cmp } if *dst == t && !matches!(cmp, Cmp::Float(..)) => break Some((*cc, *wide, cmp.clone())),
+                _ => break None,
+            }
+        };
+        let Some((cc, wide, cmp)) = found else { continue };
+        let Term::Br { cc: c, wide: w, cmp: tested_cmp, .. } = &mut block.term else { unreachable!() };
+        *c = if tested == Cc::Ne { cc } else { cc.negated() };
+        *w = wide;
+        *tested_cmp = cmp;
+        block.ins.truncate(i);
+        changed = true;
     }
     changed
 }
@@ -14075,7 +14406,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     let mut f = Lower::new(cg, name, params, return_type, body).finish(body);
     f.clean();
     for _ in 0..8 {
-        if !(constants(&mut f) | thread(&mut f) | known_tests(&mut f)) {
+        if !(constants(&mut f, &cg.tables) | thread(&mut f) | known_tests(&mut f) | set_branches(&mut f)) {
             break;
         }
         f.clean();

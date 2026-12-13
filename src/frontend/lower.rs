@@ -1334,7 +1334,12 @@ impl Lowering<'_> {
                 let (a, count) = (self.convert(left, &shifted), self.convert(right, &Ty::Int));
                 Some(match (&shifted, op) {
                     (Ty::U32, Token::Shl) => bin(a, Token::Shl, count),
-                    (Ty::U32, _) => call("__sf_u32_shr", vec![a, count]),
+                    // (by a number written: the int's shift, with the sign's copies taken off)
+                    (Ty::U32, _) => match int_constant(&count) {
+                        Some(0) => a,
+                        Some(k @ 1..=31) => bin(bin(a, Token::Shr, int(k)), Token::Ampersand, int((1i64 << (32 - k)) - 1)),
+                        _ => call("__sf_u32_shr", vec![a, count]),
+                    },
                     (_, Token::Shl) => {
                         let out = self.wide_temp();
                         self.wide("shl", &shifted, vec![a, count, out])
@@ -3991,6 +3996,9 @@ impl Lowering<'_> {
         let copy = self.temp_record(p);
         let size = self.size(p);
         let copied = self.stamped(call(COPY, vec![copy.clone(), value, int(size)]), p);
+        if !self.types.needs_drop(p) {
+            return copied;
+        }
         let function = self.drop_function(p);
         self.after.push(statement(call(&function, vec![cast(copy.clone(), bytes())])));
         let empty = statement(call(ZERO, vec![cast(copy, bytes()), int(size)]));

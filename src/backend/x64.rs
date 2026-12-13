@@ -336,6 +336,7 @@ pub fn generate<'a>(
         unused_params: HashMap::new(),
         unkept: HashMap::new(),
         private_globals: HashSet::new(),
+        tables: HashMap::new(),
         inline_call,
         once_limit,
         static_texts: Default::default(),
@@ -387,6 +388,7 @@ pub fn generate<'a>(
         cg.inline = inline;
         cg.leaf_inline = leaves;
         cg.private_globals = lir::private_globals(&cg, nodes);
+        cg.tables = lir::read_only_tables(&cg, nodes);
         // (traps where the system lets a program catch them: see `traps_table`)
         cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
         if cg.trapping {
@@ -593,6 +595,9 @@ struct CodeGen<'a> {
     /// the symbols of the program's int globals whose address is never taken (`-O3`, see
     /// `lir::private_globals`)
     private_globals: HashSet<String>,
+    /// the program's tables no code changes: each global's symbol, the bytes it starts with and
+    /// its size (`-O3`, see `lir::read_only_tables`)
+    tables: HashMap<String, (Vec<u8>, i64)>,
     /// what a call takes, in `lir::size`'s units, when `-Os` weighs putting a function in place of
     /// its calls (see `lir::CALLS`)
     inline_call: usize,
