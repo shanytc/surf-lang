@@ -519,6 +519,12 @@ impl Checker<'_> {
                     .note("a float's binary fraction mixed in would lose the decimal's exactness")
                     .help("say which you mean: `float(d)` for a float, or `Decimal(x)` for the decimal of the digits `x` prints")));
             }
+            if s == "Fraction" {
+                return Some(Err(Diagnostic::error("a float can't become a fraction by itself")
+                    .label(span, format!("this is `{}`", found.name()))
+                    .note("a float's binary fraction mixed in would lose the fraction's exactness")
+                    .help("say which you mean: `float(f)` for a float, or `Fraction(x)` for the fraction of the digits `x` prints")));
+            }
             let shown = if s == "BigInt" { "a big integer".to_string() } else { format!("a `{s}`") };
             return Some(Err(Diagnostic::error(format!("a float can't become {shown}"))
                 .label(span, format!("this is `{}`", found.name()))
@@ -745,6 +751,16 @@ impl Checker<'_> {
                     .note(format!("{} is never nothing", a(expected)))
                     .help(format!("for a value that may be nothing, make it an optional: `{0}?` (or `Option<{0}>`)", expected.name())),
             );
+        }
+        // a decimal and a fraction: neither is made the other by itself (as in Python)
+        if let (Ty::Struct(want), Ty::Struct(got)) = (expected, &found)
+            && matches!((want.as_str(), got.as_str()), ("Fraction", "Decimal") | ("Decimal", "Fraction"))
+        {
+            let made = if want == "Fraction" { "`Fraction(str(d))` for the decimal's fraction" } else { "`Decimal(str(f))` won't do: a fraction's text isn't a decimal's; work it out as a decimal, `Decimal(f.numerator) / Decimal(f.denominator)`" };
+            return Some(Diagnostic::error("a decimal and a fraction don't mix")
+                .label(span, format!("this is a `{got}`"))
+                .note("each keeps numbers exactly its own way, and neither is made the other by itself")
+                .help(format!("say which you mean: {made}")));
         }
         let error = Diagnostic::error("mismatched types").label(span, format!("expected `{}`, found `{}`", expected.name(), found.name()));
         // an optional where what it holds is needed: nothing has to be handled first
@@ -1703,6 +1719,13 @@ impl Checker<'_> {
             _ if super::runtime::rust_method(method).is_some() && !ty.is_number() && *ty != Ty::Unknown => {
                 return Diagnostic::error(format!("`.{method}()` works on numbers"))
                     .label(receiver_span, format!("this is `{}`", ty.name()));
+            }
+            // Python's `round(x, digits)` of a number (see `Parser::parse_call`)
+            _ if method == "__round_places__" && ty.is_number() => {
+                return Diagnostic::error("`round` takes 1 value but 2 were given")
+                    .label(receiver_span, format!("this is `{}`", ty.name()))
+                    .note("Python's round(x, digits) of a float isn't supported yet (a decimal's and a fraction's are)")
+                    .help("to show a number with 2 decimals, write `{:.2}` (or `%.2f`)");
             }
             // a number, a string, a pointer to one: no methods of its own, so a function was meant
             _ if *ty != Ty::Unknown && !matches!(ty, Ty::Ptr(inner) if inner.is_record() || matches!(**inner, Ty::Ptr(_))) => {

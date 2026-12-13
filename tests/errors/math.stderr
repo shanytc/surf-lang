@@ -39,12 +39,12 @@ error: `min` takes at least 2 values but 1 was given
    |             ^^^^^^ 1 given
 
 error: `round` takes 1 value but 2 were given
-  --> math.sf:11:13
+  --> math.sf:11:19
    |
 11 |     let f = round(2.5, 1);
-   |             ^^^^^^^^^^^^^ 2 given
+   |                   ^^^ this is `float`
    |
-   = note: Python's round(x, digits) isn't supported yet
+   = note: Python's round(x, digits) of a float isn't supported yet (a decimal's and a fraction's are)
    = help: to show a number with 2 decimals, write `{:.2}` (or `%.2f`)
 
 error: `abs` takes 1 value but 0 were given

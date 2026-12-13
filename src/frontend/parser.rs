@@ -5961,6 +5961,25 @@ impl Parser {
             self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len() });
             return Ok(self.partial(Expr::Call { name, args }, holes));
         }
+        // Python's `round(x, digits)`: the method of `x` for it, a decimal's or a fraction's
+        // (`__round_places__`; a float has none)
+        if name == "round" && args.len() == 2 && !self.functions.contains_key("round") {
+            let call = Span::new(name_span.start, self.prev_end);
+            // (where each argument is written: as the checks of `round`'s arguments have it)
+            let at = |k: usize| {
+                self.checks.iter().rev().find_map(|c| match c {
+                    Check::Arg { func, index, span, .. } if func == "round" && *index == k => Some(*span),
+                    _ => None,
+                })
+            };
+            let (receiver_span, places_span) = (at(0).unwrap_or(call), at(1).unwrap_or(call));
+            let mut args = args.into_iter();
+            let value = args.next().unwrap();
+            let places = args.next().unwrap();
+            let method = "__round_places__".to_string();
+            self.checks.push(Check::Method { receiver: value.clone(), method: method.clone(), args: vec![(places.clone(), places_span)], span: name_span, call, receiver_span });
+            return Ok(Expr::Method { receiver: Box::new(value), method, args: vec![places] });
+        }
         let from = self.current_func.clone().unwrap_or_default();
         self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len() });
         if (name == "min" || name == "max") && args.len() > 2 {

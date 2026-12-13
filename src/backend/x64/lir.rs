@@ -529,6 +529,9 @@ enum Ins {
     FRound { dst: V, src: V },
     /// `dst` (an int) = 1 if `a cc b` holds, else 0: false with a NaN, except `!=`
     FSet { cc: Cc, dst: V, a: V, b: V },
+    /// `dst` = `yes` if the floats `a cc b`, else `no`, with no jumps: a mask of the comparison
+    /// (`cmpsd`) picks the bits of one or the other
+    FSelect { cc: Cc, dst: V, a: V, b: V, yes: V, no: V },
     /// the program stops with an error that says where (`at`) if the float `src` is 0 (a divisor)
     FZero { src: V, at: String },
 }
@@ -597,7 +600,8 @@ impl Ins {
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
             | Ins::FRound { dst, .. }
-            | Ins::FSet { dst, .. } => vec![*dst],
+            | Ins::FSet { dst, .. }
+            | Ins::FSelect { dst, .. } => vec![*dst],
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
             Ins::Vector(k) => k.defs(),
@@ -635,7 +639,8 @@ impl Ins {
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
             | Ins::FRound { dst, .. }
-            | Ins::FSet { dst, .. } => vec![dst],
+            | Ins::FSet { dst, .. }
+            | Ins::FSelect { dst, .. } => vec![dst],
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
             Ins::Call { ret, .. } => ret.iter_mut().collect(),
             Ins::Vector(k) => k.defs_mut(),
@@ -713,6 +718,7 @@ impl Ins {
                 out.push(*a);
                 out.push(*b);
             }
+            Ins::FSelect { a, b, yes, no, .. } => out.extend([*a, *b, *yes, *no]),
         }
         out
     }
@@ -787,6 +793,12 @@ impl Ins {
                 out.push(a);
                 out.push(b);
             }
+            Ins::FSelect { a, b, yes, no, .. } => {
+                out.push(a);
+                out.push(b);
+                out.push(yes);
+                out.push(no);
+            }
         }
         out
     }
@@ -838,6 +850,7 @@ impl Ins {
                 | Ins::FToInt { .. }
                 | Ins::FRound { .. }
                 | Ins::FSet { .. }
+                | Ins::FSelect { .. }
         )
     }
 }
@@ -3512,6 +3525,17 @@ impl<'c, 'a> Lower<'c, 'a> {
                 other => self.fexpr(other),
             },
             Expr::Binary { left, op, right } => self.fbinary(e, left, op, right, None),
+            // (a choice between two values that cost nothing to have, by a comparison of floats
+            // (`x >= 0.0 ? 1.0 : -1.0`): both had, and a mask of the comparison picks one, with
+            // no jump to guess wrong)
+            Expr::Ternary { cond, then, otherwise } if self.float_choice(cond, then, otherwise).is_some() => {
+                let (left, op, right) = self.float_choice(cond, then, otherwise).unwrap();
+                let (a, b) = (self.fexpr(&left), self.fexpr(&right));
+                let (yes, no) = (self.fexpr(then), self.fexpr(otherwise));
+                let dst = self.fv();
+                self.emit(Ins::FSelect { cc: Cc::of(&op), dst, a, b, yes, no });
+                dst
+            }
             Expr::Ternary { cond, then, otherwise } => {
                 let dst = self.fv();
                 let (yes, no, end) = (self.block(), self.block(), self.block());
@@ -3546,6 +3570,28 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             _ => unreachable!("a float that isn't made this way: {e:?}"),
         }
+    }
+
+    /// The comparison of a float ternary that can pick its value with no jump (see `fexpr`): one
+    /// of `< <= > >= == !=` with a float side, and values that are numbers written in the code
+    /// or variables.
+    fn float_choice(&self, cond: &Expr, then: &Expr, otherwise: &Expr) -> Option<(Expr, Token, Expr)> {
+        fn plain(e: &Expr) -> bool {
+            match e {
+                Expr::Literal(Literal::Float(_) | Literal::Int(_)) | Expr::Variable(_) => true,
+                Expr::Unary { op: Token::Minus, expr } => matches!(&**expr, Expr::Literal(Literal::Float(_) | Literal::Int(_))),
+                Expr::At { expr, .. } => plain(expr),
+                _ => false,
+            }
+        }
+        let mut cond = cond;
+        while let Expr::At { expr, .. } = cond {
+            cond = expr;
+        }
+        let Expr::Binary { left, op, right } = cond else { return None };
+        let compared = matches!(op, Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual);
+        let floats = self.is_float(left) || self.is_float(right);
+        (compared && floats && plain(then) && plain(otherwise) && self.is_float(then) && self.is_float(otherwise)).then(|| ((**left).clone(), op.clone(), (**right).clone()))
     }
 
     /// `left op right` for `+ - * / %` with a float side (`e` is the whole of it). `at` is where a
@@ -10925,7 +10971,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FRound { .. } | Ins::FSet { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -14086,6 +14132,40 @@ impl Emit<'_, '_, '_> {
                     _ => {}
                 }
                 self.emit(&format!("movzx {}, {d8}", self.r(*dst, 4)));
+            }
+            Ins::FSelect { cc, dst, a, b, yes, no } => {
+                // the mask: all ones where the comparison holds (`cmpsd`'s are false for a NaN but
+                // for "not equal" and the "not less" ones, as C's comparisons are); where `dst`
+                // is `no`, the mask of the opposite comparison, and the two the other way around
+                let flip = self.reg[*dst] == self.reg[*no];
+                let (first, second, predicate) = match (cc, flip) {
+                    (Cc::L, false) => (a, b, 1),
+                    (Cc::L, true) => (a, b, 5),
+                    (Cc::Le, false) => (a, b, 2),
+                    (Cc::Le, true) => (a, b, 6),
+                    (Cc::G, false) => (b, a, 1),
+                    (Cc::G, true) => (b, a, 5),
+                    (Cc::Ge, false) => (b, a, 2),
+                    (Cc::Ge, true) => (b, a, 6),
+                    (Cc::E, false) | (Cc::Ne, true) => (a, b, 0),
+                    _ => (a, b, 4),
+                };
+                let (kept, other) = if flip { (no, yes) } else { (yes, no) };
+                let d = self.r(*dst, 8);
+                if self.reg[*yes] == self.reg[*no] {
+                    if self.reg[*dst] != self.reg[*yes] {
+                        self.emit(&format!("movapd {d}, {}", self.r(*yes, 8)));
+                    }
+                    return;
+                }
+                self.emit(&format!("movapd {XMM_SCRATCH}, {}", self.r(*first, 8)));
+                self.emit(&format!("cmpsd {XMM_SCRATCH}, {}, {predicate}", self.r(*second, 8)));
+                if self.reg[*dst] != self.reg[*kept] {
+                    self.emit(&format!("movapd {d}, {}", self.r(*kept, 8)));
+                }
+                self.emit(&format!("andpd {d}, {XMM_SCRATCH}"));
+                self.emit(&format!("andnpd {XMM_SCRATCH}, {}", self.r(*other, 8)));
+                self.emit(&format!("orpd {d}, {XMM_SCRATCH}"));
             }
             Ins::FZero { src, at } => {
                 // (a NaN isn't 0)

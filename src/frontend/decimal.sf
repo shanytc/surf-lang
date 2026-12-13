@@ -171,6 +171,11 @@ impl Decimal {
     }
 
     // `round(d)`: the nearest whole number (half to even)
+    // Python's `round(d, places)`: as `quantize` to that many places
+    fn __round_places__(self, places: int) -> Decimal {
+        return decimal_round_places(self, places);
+    }
+
     fn __round__(self) -> Decimal {
         return decimal_whole(self, 0);
     }

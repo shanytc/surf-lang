@@ -42,20 +42,22 @@ const BIGNUM: &str = include_str!("bignum.sf");
 
 /// Decimals, written in Surf (added to a program that uses them, with `bignum.sf`).
 const DECIMAL: &str = include_str!("decimal.sf");
+/// Fractions, written in Surf (added to a program that uses them, with `bignum.sf`).
+const FRACTION: &str = include_str!("fraction.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 7] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal"];
+const BUILT_IN_MODULES: [&str; 8] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions"];
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 6] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf"];
+pub const LIBRARIES: [&str; 7] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
 pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::new();
-        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL] {
+        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -79,7 +81,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::new();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL] {
+        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -267,12 +269,6 @@ fn spell_decimals(tokens: &[Tok], variable: bool) -> Vec<Tok> {
             out.extend(way);
             out.push(tokens[end].clone());
             i = end + 1;
-            continue;
-        }
-        // Python's `round(d, places)`: `decimal_round_places(d, places)` (Surf's `round` takes one)
-        if at(0, "round") && is(1, Token::LParen) && !matches!(out.last().map(|t| &t.0), Some(Token::Dot)) && close(i + 1).1.len() == 1 {
-            out.push(word("decimal_round_places", span));
-            i += 1;
             continue;
         }
         // C#'s `Math.Floor(d)`, `Math.Ceiling`, `Math.Truncate`, `Math.Abs`: Surf's own
@@ -1499,6 +1495,184 @@ fn token_text(t: &Token) -> String {
 /// (`big.NewInt(5)`, `new(big.Int)`, `*big.Int`, `z.Exp(x, y, nil)`; `go`: the program imports it);
 /// Rust's num-bigint (`BigInt::from(5)`, `"123".parse::<BigInt>()`, `n.to_bigint()`, `BigUint`).
 /// Whether the program uses big integers (and has none of its own).
+/// `tokens` with each language's way of writing fractions made Surf's (see `fraction.sf`):
+/// Python's `Fraction(a, b)` made `fraction_of(a, b)`, `Fraction(x)` made `(x as Fraction)` (and
+/// `Fraction()` 0), `fractions.Fraction` and `Fraction.from_float(x)` the same, and
+/// `f.limit_denominator()` given Python's million; Go's `big.NewRat(a, b)`, `new(big.Rat)` and
+/// the type `big.Rat` (`*big.Rat`); Rust's `Ratio::new(a, b)` (and `BigRational::`,
+/// `Rational64::`), `Ratio::from_integer(n)`, and the types `Ratio<T>`, `BigRational`,
+/// `Rational64`, `Rational32`. Whether the program uses fractions.
+fn fraction_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let declares = |k: &Token| matches!(k, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union"));
+    let rust_names = ["Ratio", "BigRational", "Rational64", "Rational32"];
+    if tokens.windows(2).any(|w| declares(&w[0].0) && (is_word(&w[1].0, "Fraction") || rust_names.iter().any(|n| is_word(&w[1].0, n)))) {
+        return false;
+    }
+    let go = tokens.windows(3).any(|w| is_word(&w[0].0, "big") && w[1].0 == Token::Dot && (is_word(&w[2].0, "Rat") || is_word(&w[2].0, "NewRat")));
+    let rust = tokens.windows(2).any(|w| rust_names.iter().any(|n| is_word(&w[0].0, n)) && matches!(w[1].0, Token::ColonColon | Token::Less | Token::Greater | Token::Comma | Token::RParen | Token::Assign | Token::SemiColon | Token::LBrace | Token::RBrace | Token::Identifier(_)));
+    if !go && !rust && !tokens.iter().any(|(t, _)| is_word(t, "Fraction")) {
+        return false;
+    }
+    // (again while it changes anything: a fraction made in another's arguments)
+    for _ in 0..8 {
+        let spelled = spell_fractions(tokens, go);
+        let same = spelled.len() == tokens.len() && spelled.iter().zip(tokens.iter()).all(|(a, b)| a.0 == b.0);
+        *tokens = spelled;
+        if same {
+            break;
+        }
+    }
+    true
+}
+
+/// One pass of `fraction_spellings` over `tokens` (`go`: the program uses Go's `big.Rat`).
+fn spell_fractions(tokens: &[Tok], go: bool) -> Vec<Tok> {
+    let rust_names = ["Ratio", "BigRational", "Rational64", "Rational32"];
+    let word = |w: &str, span: Span| (Token::Identifier(w.to_string()), span);
+    let number = |n: &str, span: Span| (Token::NumberLiteral(n.to_string()), span);
+    // (where the group opened at `tokens[k]` closes)
+    let close = |k: usize| -> usize {
+        let mut depth = 0;
+        let mut j = k;
+        while j < tokens.len() {
+            if opens(&tokens[j].0) {
+                depth += 1;
+            } else if closes(&tokens[j].0) {
+                depth -= 1;
+                if depth == 0 {
+                    return j;
+                }
+            }
+            j += 1;
+        }
+        tokens.len() - 1
+    };
+    // (the commas at the top level of the group opened at `tokens[k]`)
+    let commas = |k: usize, end: usize| -> Vec<usize> {
+        let mut depth = 0;
+        let mut found = Vec::new();
+        for j in k + 1..end {
+            if opens(&tokens[j].0) {
+                depth += 1;
+            } else if closes(&tokens[j].0) {
+                depth -= 1;
+            } else if depth == 0 && tokens[j].0 == Token::Comma {
+                found.push(j);
+            }
+        }
+        found
+    };
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
+        let is = |k: usize, t: Token| tokens.get(i + k).is_some_and(|(x, _)| *x == t);
+        let span = tokens[i].1;
+        let after_member = matches!(out.last().map(|t| &t.0), Some(Token::Dot | Token::ColonColon));
+        // Python's `fractions.Fraction`: `Fraction`
+        if at(0, "fractions") && is(1, Token::Dot) && at(2, "Fraction") {
+            i += 2;
+            continue;
+        }
+        // Go's `new(big.Rat)`: 0; `*big.Rat`, `big.Rat`: the type; `big.NewRat(a, b)`: `fraction_of(a, b)`
+        if go {
+            if at(0, "new") && is(1, Token::LParen) && at(2, "big") && is(3, Token::Dot) && at(4, "Rat") && is(5, Token::RParen) {
+                out.extend([word("fraction_of", span), (Token::LParen, span), number("0", span), (Token::Comma, span), number("1", span), (Token::RParen, span)]);
+                i += 6;
+                continue;
+            }
+            let star = usize::from(is(0, Token::Star));
+            if at(star, "big") && is(star + 1, Token::Dot) && at(star + 2, "Rat") && !is(star + 3, Token::LParen) {
+                out.push(word("Fraction", span));
+                i += star + 3;
+                continue;
+            }
+            if at(0, "big") && is(1, Token::Dot) && at(2, "NewRat") && is(3, Token::LParen) {
+                out.push(word("fraction_of", span));
+                i += 3;
+                continue;
+            }
+        }
+        let rust_name = rust_names.iter().any(|n| at(0, n)) && !after_member;
+        // Rust's `Ratio::new(a, b)`: `fraction_of(a, b)`; `Ratio::from_integer(n)`: `(n as Fraction)`
+        if rust_name && is(1, Token::ColonColon) && is(3, Token::LParen) {
+            if at(2, "new") {
+                out.push(word("fraction_of", span));
+                i += 3;
+                continue;
+            }
+            if at(2, "from_integer") || at(2, "from") {
+                let end = close(i + 3);
+                out.push((Token::LParen, span));
+                out.extend(tokens[i + 4..end].iter().cloned());
+                out.extend([word("as", span), word("Fraction", span), (Token::RParen, span)]);
+                i = end + 1;
+                continue;
+            }
+        }
+        // Rust's types: `Ratio<BigInt>` (its type's argument left out), `BigRational`, `Rational64`
+        if rust_name {
+            out.push(word("Fraction", span));
+            i += 1;
+            if tokens.get(i).is_some_and(|(t, _)| *t == Token::Less) && is_word(&tokens[i - 1].0, "Ratio") {
+                let mut depth = 0;
+                while i < tokens.len() {
+                    match tokens[i].0 {
+                        Token::Less => depth += 1,
+                        Token::Greater => depth -= 1,
+                        Token::Shr => depth -= 2,
+                        _ => {}
+                    }
+                    i += 1;
+                    if depth <= 0 {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        // Python's `Fraction.from_float(x)`: `(x as Fraction)`
+        if at(0, "Fraction") && is(1, Token::Dot) && at(2, "from_float") && is(3, Token::LParen) && !after_member {
+            let end = close(i + 3);
+            out.push((Token::LParen, span));
+            out.extend(tokens[i + 4..end].iter().cloned());
+            out.extend([word("as", span), word("Fraction", span), (Token::RParen, span)]);
+            i = end + 1;
+            continue;
+        }
+        // Python's `Fraction(a, b)`, `Fraction(x)`, `Fraction()`
+        if at(0, "Fraction") && is(1, Token::LParen) && !after_member && !matches!(out.last().map(|t| &t.0), Some(Token::Identifier(k)) if matches!(k.as_str(), "fn" | "def" | "func")) {
+            let end = close(i + 1);
+            let parts = commas(i + 1, end);
+            match parts.len() {
+                _ if end == i + 2 => {
+                    out.extend([word("fraction_of", span), (Token::LParen, span), number("0", span), (Token::Comma, span), number("1", span), (Token::RParen, span)]);
+                }
+                0 => {
+                    out.push((Token::LParen, span));
+                    out.extend(tokens[i + 2..end].iter().cloned());
+                    out.extend([word("as", span), word("Fraction", span), (Token::RParen, span)]);
+                }
+                _ => {
+                    out.push(word("fraction_of", span));
+                    out.extend(tokens[i + 1..=end].iter().cloned());
+                }
+            }
+            i = end + 1;
+            continue;
+        }
+        // Python's `f.limit_denominator()`: at most a million
+        if is(0, Token::Dot) && at(1, "limit_denominator") && is(2, Token::LParen) && is(3, Token::RParen) {
+            out.extend([(Token::Dot, span), tokens[i + 1].clone(), (Token::LParen, span), number("1000000", span), (Token::RParen, span)]);
+            i += 4;
+            continue;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    out
+}
+
 fn bignum_spellings(tokens: &mut Vec<Tok>, go: bool) -> bool {
     let declares = |k: &Token| matches!(k, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union"));
     let own = tokens.windows(2).any(|w| declares(&w[0].0) && ["BigInt", "bigint", "BigInteger", "BigUint"].iter().any(|n| is_word(&w[1].0, n)));
@@ -1965,11 +2139,15 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.file("complex.sf", COMPLEX, &dir, None);
     }
     let decimals = decimal_spellings(&mut p.out);
-    if bignum_spellings(&mut p.out, p.go_big) || decimals {
+    let fractions = fraction_spellings(&mut p.out);
+    if bignum_spellings(&mut p.out, p.go_big) || decimals || fractions {
         p.file("bignum.sf", BIGNUM, &dir, None);
     }
     if decimals {
         p.file("decimal.sf", DECIMAL, &dir, None);
+    }
+    if fractions {
+        p.file("fraction.sf", FRACTION, &dir, None);
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)
@@ -2618,7 +2796,7 @@ impl Pre {
                 let span = Span::new(at.start, tokens[end.min(tokens.len() - 1)].1.end);
                 // Rust's own library: nothing to read (nor rayon's, Surf's own: see `threads.sf`)
                 // (nor num-bigint's, Surf's own big integers: see `bignum.sf`)
-                if names.first().is_some_and(|n| matches!(n.as_str(), "std" | "core" | "alloc" | "rayon" | "num" | "num_bigint" | "num_traits" | "num_integer")) || names.is_empty() {
+                if names.first().is_some_and(|n| matches!(n.as_str(), "std" | "core" | "alloc" | "rayon" | "num" | "num_bigint" | "num_traits" | "num_integer" | "num_rational")) || names.is_empty() {
                     return end + 1;
                 }
                 let found = (1..=names.len()).rev().find(|&n| {

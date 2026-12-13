@@ -1,0 +1,65 @@
+error: a float can't become a fraction by itself
+  --> fractions.sf:13:19
+   |
+13 |     print(third * x);
+   |                   ^ this is `float`
+   |
+   = note: a float's binary fraction mixed in would lose the fraction's exactness
+   = help: say which you mean: `float(f)` for a float, or `Fraction(x)` for the fraction of the digits `x` prints
+
+error: a float can't become a fraction by itself
+  --> fractions.sf:14:23
+   |
+14 |     let y: Fraction = x;
+   |            --------   ^ this is `float`
+   |            |
+   |            `y` is declared as `Fraction` here
+   |
+   = note: a float's binary fraction mixed in would lose the fraction's exactness
+   = help: say which you mean: `float(f)` for a float, or `Fraction(x)` for the fraction of the digits `x` prints
+
+error: a float can't become a fraction by itself
+  --> fractions.sf:15:16
+   |
+ 6 | fn half(f: Fraction) -> Fraction {
+   |            -------- `f` is declared as `Fraction` here
+...
+15 |     print(half(x), " ", third + 0.5, " ", third < x);
+   |                ^ this is `float`
+   |
+   = note: a float's binary fraction mixed in would lose the fraction's exactness
+   = help: say which you mean: `float(f)` for a float, or `Fraction(x)` for the fraction of the digits `x` prints
+
+error: a float can't become a fraction by itself
+  --> fractions.sf:15:51
+   |
+15 |     print(half(x), " ", third + 0.5, " ", third < x);
+   |                                                   ^ this is `float`
+   |
+   = note: a float's binary fraction mixed in would lose the fraction's exactness
+   = help: say which you mean: `float(f)` for a float, or `Fraction(x)` for the fraction of the digits `x` prints
+
+error: a decimal and a fraction don't mix
+  --> fractions.sf:16:19
+   |
+16 |     print(third + 1.5m);
+   |                   ^^^^ this is a `Decimal`
+   |
+  ::: fraction.sf:44:25
+   |
+44 |     fn __add__(self, o: Fraction) -> Fraction {
+   |                         -------- `__add__` takes this
+   |
+   = note: each keeps numbers exactly its own way, and neither is made the other by itself
+   = help: say which you mean: `Fraction(str(d))` for the decimal's fraction
+
+error: `round` takes 1 value but 2 were given
+  --> fractions.sf:18:17
+   |
+18 |     print(round(x, 2));
+   |                 ^ this is `float`
+   |
+   = note: Python's round(x, digits) of a float isn't supported yet (a decimal's and a fraction's are)
+   = help: to show a number with 2 decimals, write `{:.2}` (or `%.2f`)
+
+error: could not compile `fractions.sf` due to 6 previous errors

@@ -1,0 +1,19 @@
+// fractions and floats don't mix: a float's binary fraction would lose the fraction's exactness
+// (a float written in the code is the fraction its digits write; a float's value is said which
+// way: `float(f)`, or `Fraction(x)` for the digits `x` prints); nor do fractions and decimals
+from fractions import Fraction
+
+fn half(f: Fraction) -> Fraction {
+    return f / 2;
+}
+
+fn main() {
+    let third = Fraction(1, 3);
+    let x = 0.25;
+    print(third * x);
+    let y: Fraction = x;
+    print(half(x), " ", third + 0.5, " ", third < x);
+    print(third + 1.5m);
+    // (Python's round(x, digits) is a fraction's and a decimal's, not a float's)
+    print(round(x, 2));
+}

@@ -1919,7 +1919,8 @@ impl Lowering<'_> {
                 self.filled.insert(name.clone());
             }
             // `let x = f(...)` for a struct that only holds strings: nothing to clean up first
-            if let (IRNode::VarDecl(locals), Some(IRNode::Assign { name, .. })) = (s, stmts.get(i + 1))
+            // (and `let x = t.field` copies a whole one into it: nothing to clear first either)
+            if let (IRNode::VarDecl(locals), Some(IRNode::Assign { name, value })) = (s, stmts.get(i + 1))
                 && locals.iter().any(|l| l.name == *name && l.init.is_none())
                 && let ty = self.types.var(name)
                 && ty.in_memory()
@@ -1927,6 +1928,9 @@ impl Lowering<'_> {
                 && !self.types.has_destructor(&ty)
             {
                 self.fresh.insert(name.clone());
+                if self.copied_and_kept(value, &ty) && !self.defs.borrowed.contains(name) {
+                    self.filled.insert(name.clone());
+                }
             }
             self.stmt(s, &mut out);
             if let IRNode::Assign { name, .. } = s {
@@ -2154,6 +2158,15 @@ impl Lowering<'_> {
                     }
                 } else if let Some(made) = self.array_in_place(name, value, &ty) {
                     out.push(statement(made));
+                } else if self.fresh.contains(name) && self.copied_and_kept(value, &ty) && !self.defs.borrowed.contains(name) {
+                    // `let s = t.field` for a struct that only holds strings: copied into the
+                    // variable's own place, and each string it holds held once more there
+                    self.fresh.remove(name);
+                    let from = self.value_into_place(value, &ty);
+                    let size = self.size(&ty);
+                    let keep = self.keep_function(&ty);
+                    let copied = call(COPY, vec![self.var_address(name), from, int(size)]);
+                    out.push(statement(call(&keep, vec![cast(self.stamped(copied, &ty), bytes())])));
                 } else if ty.in_memory() {
                     self.borrowing = self.defs.borrowed.contains(name);
                     let value = self.value_into(value, &ty);
@@ -2168,6 +2181,13 @@ impl Lowering<'_> {
                         let made = self.temp(bytes());
                         out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
                         out.extend(self.clean_up(&[(name.clone(), ty.clone())]));
+                        Expr::Variable(made)
+                    } else if *name == param_var(&self.func, "self") && self.pointer_params.contains(name) && self.types.needs_drop(&ty) {
+                        // `*self = ...`: what's in the caller's place is cleaned up, as a store's is
+                        let made = self.temp(bytes());
+                        out.push(IRNode::Assign { name: made.clone(), value: cast(value, bytes()) });
+                        let function = self.drop_function(&ty);
+                        out.push(statement(call(&function, vec![cast(self.var_address(name), bytes())])));
                         Expr::Variable(made)
                     } else if self.globals.contains(name) && self.types.needs_drop(&ty) && !self.types.has_destructor(&ty) {
                         // a global that holds strings lets go of them (it starts out empty)
@@ -2356,7 +2376,26 @@ impl Lowering<'_> {
                 }
             }
             IRNode::If { cond: written, then_branch: then_written, else_branch: else_written } => {
-                let cond = self.condition(written);
+                let made = self.after.len();
+                let mut cond = self.condition(written);
+                // (what working the condition out makes is cleaned up before either branch, which
+                // may leave the function or the loop before the statement's end: `if
+                // n.__mod__(p).is_zero() { return false; }`)
+                if self.after.len() > made {
+                    let holds = self.temp(Type::Int);
+                    let worked = vec![IRNode::Assign { name: holds.clone(), value: cond }];
+                    let mut cleanups: Vec<IRNode> = self.after.drain(made..).collect();
+                    // (one the condition surely makes holds its value: see `stmt`)
+                    let sure: HashSet<String> = cleanups.iter().filter_map(emptied).filter(|t| surely_reached(&worked, t)).map(str::to_string).collect();
+                    if !sure.is_empty() {
+                        cleanups.retain(|s| !emptied(s).is_some_and(|t| sure.contains(t)));
+                        self.empty_first.retain(|s| !emptied(s).is_some_and(|t| sure.contains(t)));
+                    }
+                    out.extend(self.before.drain(..));
+                    out.extend(worked);
+                    out.extend(cleanups);
+                    cond = Expr::Variable(holds);
+                }
                 // (what the condition surely checked is known from here on)
                 self.nonnull.extend(self.surely_checked(&cond));
                 // what's known in each branch: what was before, and what the condition says
@@ -3811,6 +3850,17 @@ impl Lowering<'_> {
         value
     }
 
+    /// Whether `e`, going into a place of type `t`, is a copy of a struct (or array) that only
+    /// holds strings, as `value_into` makes it: one of that type that isn't just made.
+    fn copied_and_kept(&self, e: &Expr, t: &Ty) -> bool {
+        matches!(t, Ty::Struct(_) | Ty::Array(..))
+            && self.types.of(e) == *t
+            && self.types.needs_drop(t)
+            && !self.types.has_destructor(t)
+            && !matches!(e, Expr::Unary { op: Token::Ampersand, .. })
+            && !matches!(unmarked(e), Expr::StructLit { .. } | Expr::Call { .. } | Expr::Method { .. } | Expr::ArrayLit { .. } | Expr::Variant { .. })
+    }
+
     fn value_into_place(&mut self, e: &Expr, expected: &Ty) -> Expr {
         if let (Expr::StructLit { name: None, fields, call, .. }, Ty::Struct(s)) = (e, expected) {
             return self.literal(s, fields, *call);
@@ -3971,9 +4021,10 @@ impl Lowering<'_> {
     }
 
     /// Argument `a` for a struct parameter of type `p` lent to the function (see `lending`): a
-    /// local variable's own place, if nothing else in the call (`others`) can change it; a struct
-    /// just made, cleaned up after the statement; anything else, a copy of its own cleaned up
-    /// after the statement.
+    /// local variable's own place, or its field's (or a field's of a struct lent to this
+    /// function), if nothing else in the call (`others`) can change it; a struct just made,
+    /// cleaned up after the statement; anything else, a copy of its own cleaned up after the
+    /// statement.
     fn lent_arg(&mut self, a: &Expr, p: &Ty, others: &[&Expr]) -> Expr {
         if self.types.of(a) == *p {
             let mut inner = a;
@@ -3985,6 +4036,20 @@ impl Lowering<'_> {
                 && !self.addressed.contains(v)
                 && !super::cells::is_cell(v)
                 && !others.iter().any(|o| super::lending::mentions(o, v))
+            {
+                return self.expr(a);
+            }
+            // (a field of a field ... of a variable, none of them reached through an address:
+            // what only that variable holds; not `self`'s, which may be anything's, nor a
+            // lambda's captured variable's, nor the struct being made in the caller's place)
+            if let Some(v) = self.field_root(inner)
+                && !self.globals.contains(&v)
+                && !self.addressed.contains(&v)
+                && !super::cells::is_cell(&v)
+                && v != param_var(&self.func, "self")
+                && self.in_place.as_ref() != Some(&v)
+                && !self.closures.get(&self.func).is_some_and(|c| c.contains(&v))
+                && !others.iter().any(|o| super::lending::mentions(o, &v))
             {
                 return self.expr(a);
             }
@@ -4005,6 +4070,24 @@ impl Lowering<'_> {
         self.after.push(empty.clone());
         self.empty_first.push(empty);
         copied
+    }
+
+    /// The variable whose struct field `e` is (`v.a`, `v.a.b`), if each struct it's a field of
+    /// is in that variable's own place, not reached through an address.
+    fn field_root(&self, e: &Expr) -> Option<String> {
+        let Expr::Field { base, .. } = e else { return None };
+        let mut base: &Expr = base;
+        while let Expr::At { expr, .. } = base {
+            base = expr;
+        }
+        if !matches!(self.types.of(base), Ty::Struct(_)) {
+            return None;
+        }
+        match base {
+            Expr::Variable(v) => Some(v.clone()),
+            Expr::Field { .. } => self.field_root(base),
+            _ => None,
+        }
     }
 
     /// A call of `name`; a Surf function returning a struct gets where to put it.

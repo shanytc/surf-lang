@@ -268,14 +268,7 @@ impl BigInt {
 
     // the greatest whole number dividing both (Euclid's algorithm), never below 0
     fn gcd(self, o: BigInt) -> BigInt {
-        let a = self.__abs__();
-        let b = o.__abs__();
-        while b.digits.count > 0 {
-            let r = a.__mod__(b);
-            a = b;
-            b = r;
-        }
-        return a;
+        return BigInt { negative: false, digits: bigint_gcd_digits(self.digits, o.digits) };
     }
 
     // `self ** e % m`, by squaring (Java's `modPow`, Rust's `modpow`, Go's `Exp(x, e, m)`)
@@ -836,14 +829,7 @@ fn bigint_mag_divmod(a: List<u32>, b: List<u32>, rest: *List<u32>) -> List<u32> 
     }
     let n = b.count;
     let m = a.count - n;
-    // both times 2^s, so the divisor's top digit has its top bit set
-    let s = 0;
-    let top = b.items[n - 1];
-    while (top as int) >= 0 {
-        top = top << 1;
-        s += 1;
-    }
-    let scale = (1 << s) as u32;
+    let scale = bigint_scale(b.items[n - 1]);
     let v = bigint_room(n);
     let u = bigint_room(a.count + 1);
     let vx = v.items;
@@ -851,7 +837,30 @@ fn bigint_mag_divmod(a: List<u32>, b: List<u32>, rest: *List<u32>) -> List<u32> 
     __sf_limb_mul1(vx, b.items, n, scale);
     ux[a.count] = __sf_limb_mul1(ux, a.items, a.count, scale);
     let q = bigint_raw(m + 1);
-    let qx = q.items;
+    bigint_knuth(ux, a.count, vx, n, q.items);
+    // the remainder: `u`'s low digits, divided back
+    let left = bigint_room(n);
+    __sf_limb_div1(left.items, ux, n, scale);
+    bigint_trim(left);
+    *rest = left;
+    return q;
+}
+
+// 2^s for the s that makes a divisor's top digit `top` have its top bit set (Knuth's normalization).
+fn bigint_scale(top: u32) -> u32 {
+    let s = 0;
+    while (top as int) >= 0 {
+        top = top << 1;
+        s += 1;
+    }
+    return (1 << s) as u32;
+}
+
+// The long division of `ux` (`an` digits and one more above them, normalized as `vx` is) by
+// `vx` (`n` digits, at least 2, its top digit's top bit set): the quotient's `an - n + 1` digits
+// into `qx`, the remainder left in `ux`'s lowest `n` (Knuth's algorithm D).
+fn bigint_knuth(ux: *u32, an: int, vx: *u32, n: int, qx: *u32) {
+    let m = an - n;
     let pair: [u32; 2];
     let vtop = vx[n - 1];
     let j = m;
@@ -892,13 +901,74 @@ fn bigint_mag_divmod(a: List<u32>, b: List<u32>, rest: *List<u32>) -> List<u32> 
         qx[j] = qhat;
         j -= 1;
     }
-    // the remainder: `u`'s low digits, divided back
-    let left = bigint_room(n);
-    __sf_limb_div1(left.items, ux, n, scale);
-    bigint_trim(left);
-    *rest = left;
-    return q;
 }
+
+// The greatest common divisor of two magnitudes, by Euclid's algorithm: while both have more than
+// one digit, each remainder made by `bigint_knuth` where the number divided was, in one buffer of
+// four parts (the two numbers, the divisor times 2^s, the quotient's digits, which aren't wanted);
+// once one is a single digit, by machine words.
+fn bigint_gcd_digits(a: List<u32>, b: List<u32>) -> List<u32> {
+    if bigint_mag_cmp(a, b) < 0 {
+        return bigint_gcd_digits(b, a);
+    }
+    if b.count == 0 {
+        let whole = bigint_raw(a.count);
+        memcpy(whole.items, a.items, a.count * 4);
+        return whole;
+    }
+    let small: u32 = 0;
+    let r: u32 = 0;
+    if b.count == 1 {
+        small = b.items[0];
+        let quotient = bigint_raw(a.count);
+        r = __sf_limb_div1(quotient.items, a.items, a.count, small);
+    } else {
+        let room = a.count + 1;
+        let work = bigint_raw(4 * room);
+        let x = work.items;
+        let y = x + room;
+        let v = y + room;
+        let q = v + room;
+        let xn = a.count;
+        let yn = b.count;
+        memcpy(x, a.items, xn * 4);
+        memcpy(y, b.items, yn * 4);
+        while yn > 1 {
+            // x % y, made where x was: then the two change places
+            let scale = bigint_scale(y[yn - 1]);
+            __sf_limb_mul1(v, y, yn, scale);
+            x[xn] = __sf_limb_mul1(x, x, xn, scale);
+            bigint_knuth(x, xn, v, yn, q);
+            __sf_limb_div1(x, x, yn, scale);
+            xn = yn;
+            while xn > 0 && x[xn - 1] == 0 {
+                xn -= 1;
+            }
+            let t = x;
+            x = y;
+            y = t;
+            let tn = xn;
+            xn = yn;
+            yn = tn;
+        }
+        if yn == 0 {
+            let whole = bigint_raw(xn);
+            memcpy(whole.items, x, xn * 4);
+            return whole;
+        }
+        small = y[0];
+        r = __sf_limb_div1(q, x, xn, small);
+    }
+    while r != 0 {
+        let t = small % r;
+        small = r;
+        r = t;
+    }
+    let g = bigint_raw(1);
+    g.items[0] = small;
+    return g;
+}
+
 
 // The decimal digits of `n`: its digits in base 10^9 (nine decimal digits each) found first, the
 // lowest first, by dividing it by 10^9 again and again (as Python does).

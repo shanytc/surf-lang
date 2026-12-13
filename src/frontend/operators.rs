@@ -95,7 +95,7 @@ pub fn reflected(defs: &Defs, strukt: &str, op: &Token) -> Option<String> {
 
 /// Surf's own numbers that are structs (see `bignum.sf`, `decimal.sf`): Rust's shared reference
 /// to one, `&BigInt`, is the number itself (it can't be changed through it, so it's passed as it is).
-pub const NUMBER_STRUCTS: [&str; 2] = ["BigInt", "Decimal"];
+pub const NUMBER_STRUCTS: [&str; 3] = ["BigInt", "Decimal", "Fraction"];
 
 /// The function that makes a value of struct `from` one of struct `to`, when `from` widens to
 /// it (a big integer to a decimal): `to`'s `__from_<from>__`. In an operator with one of each,
@@ -183,8 +183,11 @@ pub fn float_decimal(e: &Expr, wanted: &str) -> Option<Expr> {
         },
         _ => return None,
     };
-    if wanted != "Decimal" || !x.is_finite() {
+    if !matches!(wanted, "Decimal" | "Fraction") || !x.is_finite() {
         return None;
+    }
+    if wanted == "Fraction" {
+        return Some(fraction_written(&format!("{}", x.abs()), negative));
     }
     // (Rust's `{:e}`: the shortest digits, one before the point, and the exponent)
     let shown = format!("{:e}", x.abs());
@@ -203,7 +206,7 @@ pub fn float_decimal(e: &Expr, wanted: &str) -> Option<Expr> {
 /// digits write, exactly (`1.10` with its 0: see `Defs::float_texts`; else the shortest digits
 /// that give the float).
 pub fn float_as_decimal(defs: &Defs, e: &Expr, wanted: &str) -> Option<Expr> {
-    if wanted != "Decimal" {
+    if !matches!(wanted, "Decimal" | "Fraction") {
         return None;
     }
     let digits = |x: f64| -> String {
@@ -212,14 +215,23 @@ pub fn float_as_decimal(defs: &Defs, e: &Expr, wanted: &str) -> Option<Expr> {
             _ => format!("{}", x.abs()),
         }
     };
+    // (a fraction: the one its digits write, `0.25` 1/4)
+    let made = |text: &str, negative: bool| if wanted == "Fraction" { Some(fraction_written(text, negative)) } else { decimal_literal(text, negative) };
     match e {
-        Expr::Literal(super::Literal::Float(x)) if x.is_finite() => decimal_literal(&digits(*x), x.is_sign_negative()),
+        Expr::Literal(super::Literal::Float(x)) if x.is_finite() => made(&digits(*x), x.is_sign_negative()),
         Expr::Unary { op: Token::Minus, expr } => match &**expr {
-            Expr::Literal(super::Literal::Float(x)) if x.is_finite() => decimal_literal(&digits(*x), !x.is_sign_negative()),
+            Expr::Literal(super::Literal::Float(x)) if x.is_finite() => made(&digits(*x), !x.is_sign_negative()),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// The fraction the digits `text` write (`0.25`, `1e-3`), below 0 if `negative`: made by
+/// `fraction_parse` (see `fraction.sf`).
+fn fraction_written(text: &str, negative: bool) -> Expr {
+    let sign = if negative { "-" } else { "" };
+    Expr::Call { name: "fraction_parse".to_string(), args: vec![Expr::Literal(super::Literal::String(format!("{sign}{text}")))] }
 }
 
 /// The function of struct `strukt`'s `__coerce__`, if it has one: what makes a number one of it

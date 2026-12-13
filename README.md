@@ -1090,6 +1090,79 @@ fn main() {
 21.64 2 3 2.50
 ```
 
+### Fractions
+Exact rational numbers: Python's `Fraction` (and Go's `big.Rat`, Rust's `Ratio`), a numerator and
+a denominator of any size, kept with no common divisor but 1 and the sign on top (`Fraction(6,
+-4)` is -3/2). One is made of two whole numbers or big integers (`Fraction(1, 3)`), of its text
+(`Fraction("3/12")`, `Fraction("-1.5e-3")`), of a whole number, or of a float's shortest digits
+(`Fraction(0.1)` is 1/10: the digits `print(x)` shows, not the float's binary fraction); and a
+float written in the code where a fraction is wanted is the fraction its digits write (`f - 0.5`).
+
+- `+ - * / div % **` and comparisons work on them, as Python's: `div` and `%` round toward minus
+  infinity (Python's `//`), `**` takes a whole number (a negative one turns it over). A whole
+  number or a big integer next to one is made one first (`f * 3`); a float isn't, nor a decimal:
+  `f * x` is an error asking which is meant, `float(f)` or `Fraction(x)`.
+- `print` shows one as Python's `str` does: `1/3`, `-1/3`, and a whole one as `2`.
+- `f.numerator`, `f.denominator`, `is_integer()`; `float(f)` (correctly rounded) and `int(f)`;
+  `floor`, `ceil`, `trunc`, `round(f)` (half to even), `round(f, 2)` (a fraction again: 293/100),
+  `abs`; `limit_denominator(1000)`: the closest one with a denominator up to 1000.
+- The work is done with big integers, the common divisors taken out of what's combined before it's
+  multiplied, as Python's are: see [Fractions](examples/fractions) in the tables below.
+```c
+from fractions import Fraction
+
+fn main() {
+    let third = Fraction(1, 3);
+    print(third + Fraction(1, 6), " ", third * 3, " ", third - 0.5, " ", Fraction(0.1), " ", third ** -2);
+    let h = Fraction(0);
+    for k in 1..=10 {
+        h += Fraction(1, k);
+    }
+    print(h, " ", float(h), " ", floor(h), " ", round(h, 2), " ", h.numerator);
+    let pi = Fraction("3.14159265358979");
+    print(pi.limit_denominator(1000), " ", pi.limit_denominator(10), " ", Fraction(-7, 2) div 2, " ", Fraction(-7, 2) % 2, " ", Fraction(2, 3) < 0.67);
+}
+```
+
+```bash
+1/2 1 -1/6 1/10 9
+7381/2520 2.9289682539682538 2 293/100 7381
+355/113 22/7 -2 1/2 true
+```
+
+Go's and Rust's fractions are written as they write them, and are these:
+
+| Language | Made | Its own names |
+|---|---|---|
+| Python (`from fractions import Fraction`) | `Fraction(1, 3)`, `Fraction("1/3")`, `Fraction(5)`, `Fraction(x)`, `Fraction.from_float(x)`, `fractions.Fraction(...)` | `numerator`, `denominator`, `limit_denominator(n)` (1000000 if not given), `is_integer`, `round(f, n)` |
+| Go (`import "math/big"`) | `big.NewRat(1, 3)`, `new(big.Rat)`, `*big.Rat`, and `z.SetInt64(n)`, `SetInt`, `SetFrac`, `SetFrac64`, `SetString` | `z.Add(x, y)` (and `Sub`, `Mul`, `Quo`, `Neg`, `Abs`, `Inv`, `Set`: each gives `z` the result, and is `z`), `Num`, `Denom`, `Cmp`, `Sign`, `IsInt`, `String` (always with its denominator: `4/1`), `RatString` (`4`), `FloatString(n)` (`n` decimals, half away from zero), `Float64` |
+| Rust (`use num_rational::...`) | `Ratio::new(a, b)`, `BigRational::new(a, b)`, `Rational64::new(3, 9)`, `BigRational::from_integer(n)`, `Ratio<BigInt>` | `numer`, `denom`, `recip`, `to_integer`, `floor`, `ceil`, `trunc`, `round` (half away from zero), `fract`, `pow(n)`, `abs`, `signum`, `is_integer`, `is_zero`, `is_positive`, `is_negative`, `clone` |
+
+Each is the same fraction of any size: Rust's `Rational64` doesn't overflow at 64 bits here.
+```c
+from fractions import Fraction
+import "math/big"
+use num_rational::{BigRational, Rational64};
+
+fn main() {
+    // Python
+    print(Fraction("3/12") + Fraction(1, 8), " ", Fraction("-1.5e-3"), " ", round(Fraction(5, 2)), " ", round(Fraction(7, 2)));
+    // Go
+    x := big.NewRat(1, 3);
+    y := new(big.Rat).Add(x, big.NewRat(1, 2));
+    print(y, " ", y.FloatString(5), " ", new(big.Rat).SetInt64(4).String(), " ", new(big.Rat).SetInt64(4).RatString(), " ", x.Cmp(y));
+    // Rust
+    let r = Rational64::new(3, 9);
+    print(r.recip(), " ", (r * 7).round(), " ", (r * 7).fract(), " ", r.pow(3), " ", (r - 1).signum());
+}
+```
+
+```bash
+3/8 -3/2000 2 4
+5/6 0.83333 4/1 4 -1
+3 2 1/3 1/27 -1
+```
+
 ### Read-only variables, `mut` and `dim`
 Variables can change unless they're declared read-only, which every language's way does:
 
@@ -3188,6 +3261,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Threads](examples/threads) | the primes below two million counted by four threads at once: each takes the next block of numbers from a counter under a lock, and adds what it finds to atomic counts | `surf examples/threads/threads.sf -r` |
 | [Bignum](examples/bignum) | whole numbers too big for any machine word: 3000!, the 30000th Fibonacci number, 7 to the 20000th and pi to 3000 digits; C's written by hand (digits in base 10^9), Surf's its own big integers | `surf examples/bignum/bignum.sf -r` |
 | [Decimals](examples/decimals) | money and numbers kept in tens: the monthly payments of 1,500 loans and the interest each pays month by month to the cent, a harmonic sum of 150,000 terms, e and the square root of 2 to 28 digits; C's written by hand (32-bit digits, rounded half to even as Python's), Surf's its own decimals | `surf examples/decimals/decimals.sf -r` |
+| [Fractions](examples/fractions) | exact rational numbers: the Bernoulli numbers to B(90) (Akiyama–Tanigawa), the harmonic number H(1500) and the 400th convergent of e's continued fraction, each shown by its numerator's and denominator's digits; C's written by hand (base 10^9 digits, Knuth's long division, Euclid's algorithm, kept reduced as Python's), Surf's its own fractions | `surf examples/fractions/fractions.sf -r` |
 | [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |
 
 [Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's
@@ -3223,10 +3297,11 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Words | 5,328† | 3,552 | 5,152 | 2,112† | 6,306 | 4,017 | 3,761 | 3,518 | 3,390 | 2,426 | **2,106** ✅ | ✅ 0% smaller |
 | Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,203 | 2,619 | 2,619 | 2,555 | 2,555 | 1,057 | **1,007** ✅ | ✅ 2% smaller |
 | Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,626 | 7,346 | 7,282 | 8,304 | 8,240 | 3,067 | **2,714** ✅ | ✅ 5% smaller |
-| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,674 | 15,485 | 15,549 | 15,496 | 15,624 | 6,797 | **6,083** ✅ | ✅ 3% smaller |
+| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,674 | 15,549 | 15,613 | 15,560 | 15,688 | 6,831 | **6,110** ✅ | ✅ 2% smaller |
 | Threads | 688 | 432 | 528† | 368 | 826 | 600 | 600 | 600 | 600 | **299** ✅ | **294** ✅ | ✅ 20% smaller |
-| Bignum | 3,696 | 3,072 | 4,080 | 1,936 | 1,988 | 12,557 | 12,557 | 12,425 | 12,425 | **1,876** ✅ | **1,860** ✅ | ✅ 4% smaller |
-| Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **4,088** ✅ | 8,157 | 8,157 | 8,155 | 8,155 | **2,861** ✅ | **2,846** ✅ | ✅ 64% smaller |
+| Bignum | 3,696 | 3,072 | 4,080 | 1,936 | **1,932** ✅ | 12,493 | 12,493 | 12,361 | 12,361 | **1,836** ✅ | **1,820** ✅ | ✅ 6% smaller |
+| Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **4,067** ✅ | 8,029 | 8,029 | 8,027 | 8,027 | **2,832** ✅ | **2,817** ✅ | ✅ 65% smaller |
+| Fractions | 10,992† | 10,016 | 11,760 | 6,176 | **2,747** ✅ | 23,131 | 23,195 | 23,323 | 23,323 | **2,235** ✅ | **2,206** ✅ | ✅ 64% smaller |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
@@ -3240,23 +3315,25 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Sorts | 13,824 | 43,520† | 12,288 | 13,312 | 13,824 | 13,824 | 12,800 | 12,800 | **8,704** ✅ | **6,656** ✅ | ✅ 46% smaller |
 | Matrix | 19,456 | 24,064 | 15,872 | 36,864 | 28,672 | 29,184 | 24,064 | 25,088 | 17,920 | **13,312** ✅ | ✅ 16% smaller |
 | Threads | 9,728 | 9,728 | 9,728 | **6,656** ✅ | **6,656** ✅ | **6,656** ✅ | **5,120** ✅ | **6,144** ✅ | **5,632** ✅ | **4,608** ✅ | ✅ 53% smaller |
-| Bignum | 12,288 | 13,312 | 11,264 | 15,360 | 27,648 | 28,160 | 23,552 | 24,576 | 12,800 | **9,728** ✅ | ✅ 14% smaller |
+| Bignum | 12,288 | 13,312 | 11,264 | 15,360 | 27,136 | 27,648 | 23,552 | 24,064 | 12,800 | **9,728** ✅ | ✅ 14% smaller |
 | Decimals | 19,968 | 29,184 | 17,408 | 24,576 | 34,304 | 34,304 | 28,672 | 29,696 | 17,408 | **13,312** ✅ | ✅ 24% smaller |
+| Fractions | 19,456 | 20,992 | 15,360 | 20,992 | 49,152 | 49,664 | 45,056 | 45,056 | 17,920 | **14,848** ✅ | ✅ 3% smaller |
 
 Run time of each demo, many times over (millions of the processor's cycles a run takes, the least of 7, the
 builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,569† | 644† | 548† | 2,597 | 584 | 575 | **545** ✅ | **535** ✅ | 1,323 | 1,028 | ✅ 2% faster |
-| Mines | 1,781 | 689 | 407† | 1,159 | 408 | 414 | 408 | **398** ✅ | 654 | 600 | ✅ 2% faster |
-| Words | 1,562† | 535† | 524† | 1,267 | 586 | 600 | **512** ✅ | **520** ✅ | 914 | 709 | ✅ 2% faster |
-| Crunch | 1,089 | 432† | 379† | 1,180 | **252** ✅ | **258** ✅ | **248** ✅ | **246** ✅ | 472 | 544 | ✅ 35% faster |
-| Sorts | 1,330† | 541† | 325† | 1,047 | **282** ✅ | **278** ✅ | **280** ✅ | **279** ✅ | 668 | 563 | ✅ 14% faster |
-| Matrix | 577† | 130† | 114† | 735 | **113** ✅ | **112** ✅ | 115 | **113** ✅ | 149 | 142 | ✅ 2% faster |
-| Threads | 1,642 | 1,707 | 1,618† | 1,918 | **1,368** ✅ | **1,505** ✅ | **1,508** ✅ | **1,434** ✅ | 1,708 | 1,794 | ✅ 15% faster |
-| Bignum | 3,432† | 644† | 651† | 675 | **585** ✅ | **581** ✅ | **624** ✅ | **624** ✅ | **593** ✅ | **590** ✅ | ✅ 10% faster |
-| Decimals | 891 | 417† | 373† | 859 | **352** ✅ | **347** ✅ | **345** ✅ | **351** ✅ | 458 | 465 | ✅ 8% faster |
+| Blocks | 3,591 | 647† | 550† | 2,684 | 586 | 583 | **545** ✅ | **544** ✅ | 1,335 | 1,033 | ✅ 1% faster |
+| Mines | 1,798† | 691 | 414† | 1,178 | 416 | 416 | **404** ✅ | **403** ✅ | 656 | 612 | ✅ 3% faster |
+| Words | 1,602† | 543† | 538† | 1,268 | 596 | 606 | **516** ✅ | **529** ✅ | 928 | 720 | ✅ 4% faster |
+| Crunch | 1,115† | 425† | 384† | 1,215 | **260** ✅ | **265** ✅ | **254** ✅ | **254** ✅ | 479 | 550 | ✅ 34% faster |
+| Sorts | 1,347† | 552† | 331† | 1,031 | **276** ✅ | **276** ✅ | **276** ✅ | **278** ✅ | 679 | 572 | ✅ 17% faster |
+| Matrix | 560† | 131† | 113† | 726 | **111** ✅ | **109** ✅ | **110** ✅ | **111** ✅ | 142 | 142 | ✅ 4% faster |
+| Threads | 1,892† | 1,705 | 1,835 | 2,203 | **1,655** ✅ | **1,604** ✅ | **1,526** ✅ | **1,555** ✅ | 2,036 | 1,880 | ✅ 10% faster |
+| Bignum | 3,492† | 661† | 657† | **646** ✅ | **635** ✅ | **631** ✅ | **585** ✅ | **589** ✅ | **597** ✅ | 692 | ✅ 11% faster |
+| Decimals | 888† | 431† | 381† | 939 | **348** ✅ | **350** ✅ | **350** ✅ | **350** ✅ | 464 | 469 | ✅ 9% faster |
+| Fractions | 316† | 223† | 207† | **188** ✅ | **145** ✅ | **143** ✅ | **145** ✅ | **144** ✅ | **152** ✅ | **150** ✅ | ✅ 31% faster |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3264,18 +3341,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 157† | 177† | 647 | **156** ✅ | **154** ✅ | 158 | **155** ✅ | 392 | 359 | ✅ 2% faster |
-| insertion | 986,430 | 60 | 84† | 68† | 514 | **65** ✅ | 69 | **65** ✅ | **63** ✅ | 372 | 281 | ✅ 7% faster |
-| selection | 1,994 | 60 | 606† | 208† | 305 | **146** ✅ | **148** ✅ | **147** ✅ | **147** ✅ | 222 | 218 | ✅ 30% faster |
-| quick | 11,559 | 1,500 | 158† | 153† | 348 | 161 | **152** ✅ | **145** ✅ | **143** ✅ | 335 | 211 | ✅ 7% faster |
-| merge | 21,952 | 1,500 | 196† | 208† | 695 | **186** ✅ | **183** ✅ | **180** ✅ | 196 | 633 | 451 | ✅ 8% faster |
-| heap | 20,167 | 1,500 | 384† | 320† | 831 | 327 | 326 | **319** ✅ | 321 | 557 | 499 | ✅ 0% faster |
-| counting | 2,000 | 6,000 | 180† | 182† | 327 | **160** ✅ | **157** ✅ | **159** ✅ | **159** ✅ | 258 | 251 | ✅ 13% faster |
-| radix | 6,000 | 4,000 | 324† | 322† | 658 | 324 | **313** ✅ | **315** ✅ | **310** ✅ | 490 | 444 | ✅ 4% faster |
-| bucket | 130,077 | 400 | 126† | 125† | 493 | **116** ✅ | **108** ✅ | **100** ✅ | **102** ✅ | 360 | 279 | ✅ 20% faster |
-| shell | 29,874 | 1,500 | 368† | 365† | 747 | **293** ✅ | **292** ✅ | **284** ✅ | **284** ✅ | 629 | 500 | ✅ 22% faster |
-| comb | 9,363 | 2,000 | 444† | 476† | 846 | **417** ✅ | **415** ✅ | **413** ✅ | **409** ✅ | 565 | 557 | ✅ 8% faster |
-| intro | 13,072 | 1,500 | 164† | 154† | 366 | 154 | 156 | **135** ✅ | **132** ✅ | 335 | 222 | ✅ 14% faster |
+| bubble | 984,437 | 40 | 160† | 181† | 651 | **157** ✅ | **157** ✅ | **158** ✅ | **157** ✅ | 393 | 361 | ✅ 2% faster |
+| insertion | 986,430 | 60 | 82† | 70† | 524 | **66** ✅ | **65** ✅ | **67** ✅ | **65** ✅ | 377 | 287 | ✅ 7% faster |
+| selection | 1,994 | 60 | 633† | 213† | 307 | **149** ✅ | **148** ✅ | **148** ✅ | **148** ✅ | 219 | 220 | ✅ 31% faster |
+| quick | 11,559 | 1,500 | 159† | 157† | 348 | 160 | 160 | **146** ✅ | **147** ✅ | 336 | 217 | ✅ 7% faster |
+| merge | 21,952 | 1,500 | 201† | 210† | 718 | **189** ✅ | **185** ✅ | **191** ✅ | **183** ✅ | 646 | 499 | ✅ 9% faster |
+| heap | 20,167 | 1,500 | 392† | 329† | 847 | 335 | 334 | 329 | 330 | 560 | 499 | the same |
+| counting | 2,000 | 6,000 | 206† | 219† | 340 | **175** ✅ | **166** ✅ | **180** ✅ | **180** ✅ | 342 | 285 | ✅ 19% faster |
+| radix | 6,000 | 4,000 | 365† | 339† | 669 | 343 | **333** ✅ | 350 | 339 | 553 | 526 | ✅ 2% faster |
+| bucket | 130,077 | 400 | 133† | 159 | 706 | 145 | **117** ✅ | **122** ✅ | 135 | 566 | 398 | ✅ 12% faster |
+| shell | 29,874 | 1,500 | 377† | 378† | 762 | **306** ✅ | **304** ✅ | **294** ✅ | **296** ✅ | 642 | 513 | ✅ 22% faster |
+| comb | 9,363 | 2,000 | 454† | 482 | 857 | **428** ✅ | **423** ✅ | **427** ✅ | **425** ✅ | 578 | 572 | ✅ 7% faster |
+| intro | 13,072 | 1,500 | 169† | 158† | 376 | 158 | **156** ✅ | **135** ✅ | **135** ✅ | 341 | 226 | ✅ 15% faster |
 <!-- compare:end -->
 
 ## Optimizing

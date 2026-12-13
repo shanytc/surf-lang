@@ -1,0 +1,629 @@
+// Fractions: exact rational numbers, as Python's `fractions.Fraction`, Go's `big.Rat` and Rust's
+// `num_rational::BigRational` are: `Fraction(1, 3)`, `Fraction("1/3")`. Written in Surf; a program
+// that uses them has this file added to it (and `bignum.sf`). A whole number next to a fraction
+// in an operator is made one first (`__coerce__`), so `f * 2` and `1 + f` work, and so is a big
+// integer; a float isn't: it would bring its binary fraction in (`Fraction(x)` takes the digits
+// `print(x)` shows: `Fraction(0.1)` is 1/10).
+//
+// A fraction is a numerator and a denominator, big integers with no common divisor but 1, the
+// denominator above 0: 2/4 is kept as 1/2, -1/3 as -1 over 3. Results are exact (the operators
+// work as Python's do, reducing by common divisors as they go); a fraction prints as Python's
+// does: 1/3, -1/3, and a whole one as the whole number, 2.
+
+struct Fraction {
+    numerator: BigInt,
+    denominator: BigInt,
+}
+
+impl Fraction {
+    // a whole number as a fraction, in an operator with one (`f * 2`, `1 + f`)
+    fn __coerce__(x: i64) -> Fraction {
+        return fraction_whole(big_from_i64(x));
+    }
+
+    // (an int: with no 64-bit arithmetic)
+    fn __coerce_int__(x: int) -> Fraction {
+        return fraction_whole(big_of_int(x));
+    }
+
+    // `Fraction("1/3")`, `Fraction("0.25")` (see `fraction_parse`)
+    fn __from_str__(text: string) -> Fraction {
+        return fraction_parse(text);
+    }
+
+    // `Fraction(x)` of a float: the digits `print(x)` shows (`Fraction(0.1)` is 1/10)
+    fn __from_float__(x: float) -> Fraction {
+        return fraction_of_float(x);
+    }
+
+    // a big integer, in an operator with a fraction or made one
+    fn __from_BigInt__(b: BigInt) -> Fraction {
+        return fraction_whole(b);
+    }
+
+    fn __add__(self, o: Fraction) -> Fraction {
+        return fraction_add(self, o, false);
+    }
+
+    fn __sub__(self, o: Fraction) -> Fraction {
+        return fraction_add(self, o, true);
+    }
+
+    fn __mul__(self, o: Fraction) -> Fraction {
+        return fraction_mul(self, o);
+    }
+
+    fn __truediv__(self, o: Fraction) -> Fraction {
+        return fraction_div(self, o);
+    }
+
+    // `a // b`: the whole number of times, rounded down (Python's)
+    fn __floordiv__(self, o: Fraction) -> BigInt {
+        return self.numerator.__mul__(o.denominator).div_floor(self.denominator.__mul__(o.numerator));
+    }
+
+    // `a % b`: what's left, with `b`'s sign (Python's)
+    fn __mod__(self, o: Fraction) -> Fraction {
+        let top = self.numerator.__mul__(o.denominator);
+        let bottom = self.denominator.__mul__(o.numerator);
+        let q = top.div_floor(bottom);
+        return fraction_make(top.__sub__(q.__mul__(bottom)), self.denominator.__mul__(o.denominator));
+    }
+
+    // `f ** n`, for a whole number `n` (a fraction that's one, too)
+    fn __pow__(self, e: Fraction) -> Fraction {
+        if !e.is_integer() {
+            __sf_fail("a fraction to a power that isn't a whole number (its value isn't a fraction)");
+        }
+        if e.numerator.digits.count > 1 || (e.numerator.digits.count == 1 && (e.numerator.digits.items[0] as int) < 0) {
+            __sf_fail("a fraction to a power too big to work out");
+        }
+        let n = e.numerator.digits.count == 0 ? 0 : e.numerator.digits.items[0] as int;
+        return fraction_pow(self, e.numerator.negative ? 0 - n : n);
+    }
+
+    fn __neg__(self) -> Fraction {
+        return Fraction { numerator: self.numerator.__neg__(), denominator: self.denominator };
+    }
+
+    fn __abs__(self) -> Fraction {
+        return Fraction { numerator: self.numerator.__abs__(), denominator: self.denominator };
+    }
+
+    fn __eq__(self, o: Fraction) -> bool {
+        return self.numerator.__eq__(o.numerator) && self.denominator.__eq__(o.denominator);
+    }
+
+    fn __lt__(self, o: Fraction) -> bool {
+        return fraction_cmp(self, o) < 0;
+    }
+
+    fn __le__(self, o: Fraction) -> bool {
+        return fraction_cmp(self, o) <= 0;
+    }
+
+    fn __gt__(self, o: Fraction) -> bool {
+        return fraction_cmp(self, o) > 0;
+    }
+
+    fn __ge__(self, o: Fraction) -> bool {
+        return fraction_cmp(self, o) >= 0;
+    }
+
+    fn __str__(self) -> string {
+        return fraction_text(self, false);
+    }
+
+    fn to_string(self) -> string {
+        return fraction_text(self, false);
+    }
+
+    // `float(f)`: the float nearest it (as Python's, rounded once)
+    fn __float__(self) -> float {
+        return fraction_float(self);
+    }
+
+    // `int(f)`: toward 0
+    fn __int__(self) -> i64 {
+        return self.numerator.__truediv__(self.denominator).__int__();
+    }
+
+    // Python's `math.floor(f)`, `math.ceil(f)`, `math.trunc(f)` and `round(f)` (half to even): whole numbers
+    fn __floor__(self) -> BigInt {
+        return self.numerator.div_floor(self.denominator);
+    }
+
+    fn __ceil__(self) -> BigInt {
+        return self.numerator.__neg__().div_floor(self.denominator).__neg__();
+    }
+
+    fn __trunc__(self) -> BigInt {
+        return self.numerator.__truediv__(self.denominator);
+    }
+
+    fn __round__(self) -> BigInt {
+        return fraction_round(self, true);
+    }
+
+    // Python's `round(f, places)`: the nearest with that many decimal places (half to even), as a fraction
+    fn __round_places__(self, places: int) -> Fraction {
+        if places >= 0 {
+            let shift = big_of_int(10).pow(places);
+            return fraction_make(fraction_round(fraction_mul(self, fraction_whole(shift)), true), shift);
+        }
+        let shift = big_of_int(10).pow(0 - places);
+        return fraction_whole(fraction_round(fraction_div(self, fraction_whole(shift)), true).__mul__(shift));
+    }
+
+    // Python's `f.limit_denominator(max)`: the nearest fraction whose denominator is at most `max`
+    fn limit_denominator(self, most: BigInt) -> Fraction {
+        return fraction_limit(self, most);
+    }
+
+    fn is_integer(self) -> bool {
+        return self.denominator.digits.count == 1 && self.denominator.digits.items[0] == 1;
+    }
+
+    // ---- Go's `big.Rat`: `x.Num()`, `z.Add(x, y)` (setting `z` and giving it), ...
+
+    fn Num(self) -> BigInt { return self.numerator; }
+    fn Denom(self) -> BigInt { return self.denominator; }
+    fn Cmp(self, o: Fraction) -> int { return fraction_cmp(self, o); }
+    fn Sign(self) -> int { return self.numerator.signum(); }
+    fn IsInt(self) -> bool { return self.is_integer(); }
+    // (Go's `String()` writes the denominator even when it's 1; `RatString()` doesn't)
+    fn String(self) -> string { return fraction_text(self, true); }
+    fn RatString(self) -> string { return fraction_text(self, false); }
+    fn FloatString(self, places: int) -> string { return fraction_places_text(self, places); }
+    fn Float64(self) -> float { return fraction_float(self); }
+
+    fn Add(&mut self, x: Fraction, y: Fraction) -> Fraction {
+        *self = fraction_add(x, y, false);
+        return *self;
+    }
+
+    fn Sub(&mut self, x: Fraction, y: Fraction) -> Fraction {
+        *self = fraction_add(x, y, true);
+        return *self;
+    }
+
+    fn Mul(&mut self, x: Fraction, y: Fraction) -> Fraction {
+        *self = fraction_mul(x, y);
+        return *self;
+    }
+
+    fn Quo(&mut self, x: Fraction, y: Fraction) -> Fraction {
+        *self = fraction_div(x, y);
+        return *self;
+    }
+
+    fn Neg(&mut self, x: Fraction) -> Fraction {
+        *self = x.__neg__();
+        return *self;
+    }
+
+    fn Abs(&mut self, x: Fraction) -> Fraction {
+        *self = x.__abs__();
+        return *self;
+    }
+
+    fn Inv(&mut self, x: Fraction) -> Fraction {
+        *self = fraction_div(fraction_whole(big_of_int(1)), x);
+        return *self;
+    }
+
+    fn Set(&mut self, x: Fraction) -> Fraction {
+        *self = x;
+        return *self;
+    }
+
+    fn SetInt(&mut self, x: BigInt) -> Fraction {
+        *self = fraction_whole(x);
+        return *self;
+    }
+
+    fn SetInt64(&mut self, x: i64) -> Fraction {
+        *self = fraction_whole(big_from_i64(x));
+        return *self;
+    }
+
+    fn SetFrac(&mut self, a: BigInt, b: BigInt) -> Fraction {
+        *self = fraction_make(a, b);
+        return *self;
+    }
+
+    fn SetFrac64(&mut self, a: i64, b: i64) -> Fraction {
+        *self = fraction_make(big_from_i64(a), big_from_i64(b));
+        return *self;
+    }
+
+    fn SetString(&mut self, text: string) -> Fraction {
+        *self = fraction_parse(text);
+        return *self;
+    }
+
+    // ---- Rust's `num_rational::Ratio`: `r.numer()`, `r.recip()`, `r.floor()` (a fraction), ...
+
+    fn numer(self) -> BigInt { return self.numerator; }
+    fn denom(self) -> BigInt { return self.denominator; }
+    fn recip(self) -> Fraction { return fraction_div(fraction_whole(big_of_int(1)), self); }
+    fn to_integer(self) -> BigInt { return self.__trunc__(); }
+    fn floor(self) -> Fraction { return fraction_whole(self.__floor__()); }
+    fn ceil(self) -> Fraction { return fraction_whole(self.__ceil__()); }
+    fn trunc(self) -> Fraction { return fraction_whole(self.__trunc__()); }
+    // (Rust's rounds a half away from 0)
+    fn round(self) -> Fraction { return fraction_whole(fraction_round(self, false)); }
+    fn fract(self) -> Fraction { return fraction_add(self, fraction_whole(self.__trunc__()), true); }
+    fn pow(self, n: int) -> Fraction { return fraction_pow(self, n); }
+    fn abs(self) -> Fraction { return self.__abs__(); }
+    fn signum(self) -> Fraction { return fraction_whole(big_of_int(self.numerator.signum())); }
+    fn is_zero(self) -> bool { return self.numerator.digits.count == 0; }
+    fn is_positive(self) -> bool { return self.numerator.digits.count > 0 && !self.numerator.negative; }
+    fn is_negative(self) -> bool { return self.numerator.negative; }
+    fn clone(self) -> Fraction { return self; }
+}
+
+// ---------------------------------------------------------------------------------- made
+
+// `Fraction(a, b)`: `a / b`, reduced; `b` can't be 0.
+fn fraction_of(a: BigInt, b: BigInt) -> Fraction {
+    return fraction_make(a, b);
+}
+
+// `a / b` reduced: no common divisor but 1, the sign on top.
+fn fraction_make(a: BigInt, b: BigInt) -> Fraction {
+    if b.digits.count == 0 {
+        __sf_fail("a fraction with a denominator of 0");
+    }
+    let g = a.gcd(b);
+    if !(g.digits.count == 1 && g.digits.items[0] == 1) {
+        a = a.__truediv__(g);
+        b = b.__truediv__(g);
+    }
+    if b.negative {
+        a = a.__neg__();
+        b = b.__neg__();
+    }
+    return Fraction { numerator: a, denominator: b };
+}
+
+// A whole number `n` as a fraction.
+fn fraction_whole(n: BigInt) -> Fraction {
+    return Fraction { numerator: n, denominator: big_of_int(1) };
+}
+
+// The fraction `text` writes, as Python reads one: maybe a sign, then whole digits over whole
+// digits (`3/4`), or digits with maybe a point and an exponent (`0.25`, `-1.5e-3`, `7`), with
+// spaces around it and `_` between digits.
+fn fraction_parse(text: string) -> Fraction {
+    let p = text.as_ptr();
+    let n = text.byte_len();
+    let start = 0;
+    let end = n;
+    while start < end && (p[start] == 32 || p[start] == 9 || p[start] == 10 || p[start] == 13) {
+        start += 1;
+    }
+    while end > start && (p[end - 1] == 32 || p[end - 1] == 9 || p[end - 1] == 10 || p[end - 1] == 13) {
+        end -= 1;
+    }
+    let negative = false;
+    if start < end && (p[start] == 45 || p[start] == 43) {
+        negative = p[start] == 45;
+        start += 1;
+    }
+    // the digits of the numerator (all, the point left out), how many came after a point, and
+    // the denominator or the exponent
+    let top = big_of_int(0);
+    let seen = 0;
+    let after = 0;
+    let point = false;
+    let at = start;
+    while at < end && ((p[at] >= 48 && p[at] <= 57) || p[at] == 95 || (p[at] == 46 && !point)) {
+        if p[at] == 46 {
+            point = true;
+        } else if p[at] != 95 {
+            top = top.__mul_int__(10).__add_int__((p[at] - 48) as int);
+            seen += 1;
+            if point {
+                after += 1;
+            }
+        }
+        at += 1;
+    }
+    if seen == 0 {
+        fraction_bad(text);
+    }
+    let bottom = big_of_int(1);
+    if at < end && p[at] == 47 && !point {
+        // `n/d`
+        at += 1;
+        let d = big_of_int(0);
+        let digits = 0;
+        while at < end && ((p[at] >= 48 && p[at] <= 57) || p[at] == 95) {
+            if p[at] != 95 {
+                d = d.__mul_int__(10).__add_int__((p[at] - 48) as int);
+                digits += 1;
+            }
+            at += 1;
+        }
+        if digits == 0 || at != end {
+            fraction_bad(text);
+        }
+        bottom = d;
+    } else {
+        let exponent = 0 - after;
+        if at < end && (p[at] == 101 || p[at] == 69) {
+            at += 1;
+            let minus = false;
+            if at < end && (p[at] == 45 || p[at] == 43) {
+                minus = p[at] == 45;
+                at += 1;
+            }
+            let e = 0;
+            let digits = 0;
+            while at < end && p[at] >= 48 && p[at] <= 57 {
+                e = e * 10 + (p[at] - 48) as int;
+                digits += 1;
+                at += 1;
+            }
+            if digits == 0 {
+                fraction_bad(text);
+            }
+            exponent += minus ? 0 - e : e;
+        }
+        if at != end {
+            fraction_bad(text);
+        }
+        let ten = big_of_int(10);
+        if exponent >= 0 {
+            top = top.__mul__(ten.pow(exponent));
+        } else {
+            bottom = ten.pow(0 - exponent);
+        }
+    }
+    return fraction_make(negative ? top.__neg__() : top, bottom);
+}
+
+fn fraction_bad(text: string) {
+    __sf_fail(f"not a fraction: '{text}'");
+}
+
+// A float's fraction: the digits `print(x)` shows (`Fraction(0.1)` is 1/10).
+fn fraction_of_float(x: float) -> Fraction {
+    if x != x || x - x != 0.0 {
+        __sf_fail("a float that isn't a number (nan or inf) made a fraction");
+    }
+    return fraction_parse(str(x));
+}
+
+// ---------------------------------------------------------------------------------- worked out
+
+// `a + b`, or `a - b` if `minus`, as Python's: by the common divisor of the denominators first,
+// so the numbers stay as small as they can.
+fn fraction_add(a: Fraction, b: Fraction, minus: bool) -> Fraction {
+    let nb = minus ? b.numerator.__neg__() : b.numerator;
+    let g = a.denominator.gcd(b.denominator);
+    if g.digits.count == 1 && g.digits.items[0] == 1 {
+        let n = a.numerator.__mul__(b.denominator).__add__(nb.__mul__(a.denominator));
+        return Fraction { numerator: n, denominator: a.denominator.__mul__(b.denominator) };
+    }
+    let s = a.denominator.__truediv__(g);
+    let t = a.numerator.__mul__(b.denominator.__truediv__(g)).__add__(nb.__mul__(s));
+    let g2 = t.gcd(g);
+    if g2.digits.count == 1 && g2.digits.items[0] == 1 {
+        return Fraction { numerator: t, denominator: s.__mul__(b.denominator) };
+    }
+    return Fraction { numerator: t.__truediv__(g2), denominator: s.__mul__(b.denominator.__truediv__(g2)) };
+}
+
+// `a * b`, as Python's: each numerator and the other's denominator reduced first.
+fn fraction_mul(a: Fraction, b: Fraction) -> Fraction {
+    let na = a.numerator;
+    let da = a.denominator;
+    let nb = b.numerator;
+    let db = b.denominator;
+    let g1 = na.gcd(db);
+    if !(g1.digits.count == 1 && g1.digits.items[0] == 1) {
+        na = na.__truediv__(g1);
+        db = db.__truediv__(g1);
+    }
+    let g2 = nb.gcd(da);
+    if !(g2.digits.count == 1 && g2.digits.items[0] == 1) {
+        nb = nb.__truediv__(g2);
+        da = da.__truediv__(g2);
+    }
+    let n = na.__mul__(nb);
+    // (0 is 0/1)
+    if n.digits.count == 0 {
+        return fraction_whole(n);
+    }
+    return Fraction { numerator: n, denominator: da.__mul__(db) };
+}
+
+// `a / b`, as Python's; `b` can't be 0.
+fn fraction_div(a: Fraction, b: Fraction) -> Fraction {
+    if b.numerator.digits.count == 0 {
+        __sf_fail("division by zero");
+    }
+    let na = a.numerator;
+    let da = a.denominator;
+    let nb = b.numerator;
+    let db = b.denominator;
+    let g1 = na.gcd(nb);
+    if !(g1.digits.count == 1 && g1.digits.items[0] == 1) {
+        na = na.__truediv__(g1);
+        nb = nb.__truediv__(g1);
+    }
+    let g2 = db.gcd(da);
+    if !(g2.digits.count == 1 && g2.digits.items[0] == 1) {
+        da = da.__truediv__(g2);
+        db = db.__truediv__(g2);
+    }
+    let n = na.__mul__(db);
+    let d = nb.__mul__(da);
+    if n.digits.count == 0 {
+        return fraction_whole(n);
+    }
+    if d.negative {
+        n = n.__neg__();
+        d = d.__neg__();
+    }
+    return Fraction { numerator: n, denominator: d };
+}
+
+// `a ** n`: each part to the power (they share no divisor, nor do their powers); below 0, upside down.
+fn fraction_pow(a: Fraction, n: int) -> Fraction {
+    if n >= 0 {
+        return Fraction { numerator: a.numerator.pow(n), denominator: a.denominator.pow(n) };
+    }
+    if a.numerator.digits.count == 0 {
+        __sf_fail("division by zero");
+    }
+    let top = a.denominator.pow(0 - n);
+    let bottom = a.numerator.pow(0 - n);
+    if bottom.negative {
+        return Fraction { numerator: top.__neg__(), denominator: bottom.__neg__() };
+    }
+    return Fraction { numerator: top, denominator: bottom };
+}
+
+// -1, 0 or 1: `a` against `b`.
+fn fraction_cmp(a: Fraction, b: Fraction) -> int {
+    return bigint_cmp(a.numerator.__mul__(b.denominator), b.numerator.__mul__(a.denominator));
+}
+
+// The whole number nearest `a`: a half to the even one (`even`, Python's), or away from 0 (Rust's).
+fn fraction_round(a: Fraction, even: bool) -> BigInt {
+    let q = a.numerator.div_floor(a.denominator);
+    // (twice what's left over, against the denominator: below half, half, above)
+    let twice = a.numerator.__sub__(q.__mul__(a.denominator)).__mul_int__(2);
+    let c = bigint_cmp(twice, a.denominator);
+    if c > 0 {
+        return q.__add_int__(1);
+    }
+    if c < 0 {
+        return q;
+    }
+    if even {
+        return q.is_even() ? q : q.__add_int__(1);
+    }
+    // (a half away from 0: up above 0, down below it, `q` being the floor)
+    return a.numerator.negative ? q : q.__add_int__(1);
+}
+
+// The nearest fraction to `a` with a denominator of at most `most` (Python's `limit_denominator`,
+// by the continued fraction's convergents and the best of the last two candidates).
+fn fraction_limit(a: Fraction, most: BigInt) -> Fraction {
+    if bigint_cmp(most, big_of_int(1)) < 0 {
+        __sf_fail("a fraction's denominator limited to less than 1");
+    }
+    if bigint_cmp(a.denominator, most) <= 0 {
+        return a;
+    }
+    let p0 = big_of_int(0);
+    let q0 = big_of_int(1);
+    let p1 = big_of_int(1);
+    let q1 = big_of_int(0);
+    let n = a.numerator;
+    let d = a.denominator;
+    while true {
+        let k = n.div_floor(d);
+        let q2 = q0.__add__(k.__mul__(q1));
+        if bigint_cmp(q2, most) > 0 {
+            break;
+        }
+        let p2 = p0.__add__(k.__mul__(p1));
+        p0 = p1;
+        q0 = q1;
+        p1 = p2;
+        q1 = q2;
+        let r = n.__sub__(k.__mul__(d));
+        n = d;
+        d = r;
+    }
+    let k = most.__sub__(q0).div_floor(q1);
+    let bound1 = fraction_make(p0.__add__(k.__mul__(p1)), q0.__add__(k.__mul__(q1)));
+    let bound2 = fraction_make(p1, q1);
+    // (the nearer, the first if they're as near)
+    let off2 = fraction_add(bound2, a, true).__abs__();
+    let off1 = fraction_add(bound1, a, true).__abs__();
+    return fraction_cmp(off2, off1) <= 0 ? bound2 : bound1;
+}
+
+// ---------------------------------------------------------------------------------- as others are
+
+// As Python's `str` shows it (`1/3`, a whole one as `2`), or with the denominator always (Go's `String()`).
+fn fraction_text(a: Fraction, always: bool) -> string {
+    if !always && a.is_integer() {
+        return bigint_text(a.numerator);
+    }
+    return bigint_text(a.numerator) + "/" + bigint_text(a.denominator);
+}
+
+// Go's `x.FloatString(n)`: with `places` digits after the point, the last rounded (a half away from 0).
+fn fraction_places_text(a: Fraction, places: int) -> string {
+    let scale = big_of_int(10).pow(places);
+    let top = a.numerator.__abs__().__mul__(scale);
+    let q = top.__truediv__(a.denominator);
+    let r = top.__sub__(q.__mul__(a.denominator));
+    if bigint_cmp(r.__mul_int__(2), a.denominator) >= 0 {
+        q = q.__add_int__(1);
+    }
+    let digits = bigint_text(q);
+    let sign = a.numerator.negative ? "-" : "";
+    if places <= 0 {
+        return sign + digits;
+    }
+    while digits.byte_len() <= places {
+        digits = "0" + digits;
+    }
+    let cut = digits.byte_len() - places;
+    return sign + digits.substring(0, cut) + "." + digits.substring(cut, digits.byte_len());
+}
+
+// The float nearest `a`, rounded once: the quotient worked out to 55 bits or more, a bit set at
+// its end if anything's left over (so rounding it to 53 bits rounds as the whole would), then
+// moved to its place by powers of two (exactly, but at the ends of a float's range).
+fn fraction_float(a: Fraction) -> float {
+    let n = a.numerator.__abs__();
+    if n.digits.count == 0 {
+        return 0.0;
+    }
+    let shift = 55 - (n.bit_length() - a.denominator.bit_length());
+    let top = shift > 0 ? bigint_shift_left(n, shift) : n;
+    let bottom = shift < 0 ? bigint_shift_left(a.denominator, 0 - shift) : a.denominator;
+    let q = top.__truediv__(bottom);
+    let r = top.__sub__(q.__mul__(bottom));
+    if r.digits.count > 0 {
+        q = q.__add__(q.is_even() ? big_of_int(1) : big_of_int(0));
+    }
+    let x = q.__float__();
+    // (times 2^-shift, a step of at most 2^960 at a time, exact while the result is a float's)
+    let k = 0 - shift;
+    while k > 960 {
+        x = x * fraction_two_power(960);
+        k -= 960;
+    }
+    while k < -960 {
+        x = x * fraction_two_power(-960);
+        k += 960;
+    }
+    x = x * fraction_two_power(k);
+    return a.numerator.negative ? -x : x;
+}
+
+// 2^k for k from -960 to 960, exactly.
+fn fraction_two_power(k: int) -> float {
+    let x = 1.0;
+    let step = k > 0 ? 2.0 : 0.5;
+    let left = k > 0 ? k : 0 - k;
+    let p = step;
+    while left > 0 {
+        if (left & 1) != 0 {
+            x = x * p;
+        }
+        p = p * p;
+        left = left >> 1;
+    }
+    return x;
+}

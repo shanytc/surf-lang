@@ -1,0 +1,104 @@
+// Fractions: exact rational numbers, in Surf, whose fractions (Python's `Fraction`) are its own,
+// over its big integers. The same work as fractions.c, which writes them by hand in C (big
+// integers in base 10^9, long division for the greatest common divisor, each fraction kept
+// reduced as Python keeps them), to compare the two in size and speed: the Bernoulli numbers up
+// to B(90) by the Akiyama-Tanigawa algorithm, the harmonic number H(1500), and the 400th
+// convergent of e's continued fraction [2; 1, 2, 1, 1, 4, 1, 1, 6, ...], each shown by the
+// number of digits of its numerator and its denominator and their sums.
+//
+//   run it:            surf fractions.sf -r
+//   for timing:        surf -D ROUNDS=5 fractions.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what fractions.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller).
+from fractions import Fraction
+
+#ifdef DEMO
+#define BERNOULLI 30
+#define HARMONIC 200
+#define E_TERMS 60
+#else
+#define BERNOULLI 90
+#define HARMONIC 1500
+#define E_TERMS 400
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+// the number of decimal digits of `n` (its sign left out), and their sum
+fn digits(n: bigint) -> string {
+    let text = str(n);
+    let count = 0;
+    let sum = 0;
+    for c in text.bytes() {
+        if c != 45 {
+            count += 1;
+            sum += (c - 48) as int;
+        }
+    }
+    return f"{count} digits adding up to {sum}";
+}
+
+fn shown(what: string, f: Fraction) {
+    print(f"{what}: {digits(f.numerator)} over {digits(f.denominator)}");
+}
+
+// B(0) to B(n) (B(1) is +1/2 this way): for each m, a row of n + 1 values worked back to its first
+fn bernoulli(n: int) -> Fraction {
+    let row: [Fraction; BERNOULLI + 1];
+    let b = Fraction(1);
+    for m in 0..=n {
+        row[m] = Fraction(1, m + 1);
+        let j = m;
+        while j >= 1 {
+            row[j - 1] = (row[j - 1] - row[j]) * j;
+            j -= 1;
+        }
+        b = row[0];
+    }
+    return b;
+}
+
+// 1 + 1/2 + 1/3 + ... + 1/n
+fn harmonic(n: int) -> Fraction {
+    let h = Fraction(0);
+    for k in 1..=n {
+        h += Fraction(1, k);
+    }
+    return h;
+}
+
+// [2; 1, 2, 1, 1, 4, 1, 1, 6, ...] to `terms` terms, worked out from the last one back
+fn e_convergent(terms: int) -> Fraction {
+    let x = Fraction(e_term(terms - 1));
+    let k = terms - 2;
+    while k >= 0 {
+        x = e_term(k) + 1 / x;
+        k -= 1;
+    }
+    return x;
+}
+
+// e's continued fraction's term k: 2, then 1, 2k, 1 for each k
+fn e_term(k: int) -> int {
+    if k == 0 {
+        return 2;
+    }
+    return k % 3 == 2 ? 2 * (k + 1) div 3 : 1;
+}
+
+fn main() {
+    for round in 0..ROUNDS {
+        let show = round == ROUNDS - 1;
+        let b = bernoulli(BERNOULLI);
+        let h = harmonic(HARMONIC);
+        let e = e_convergent(E_TERMS);
+        if show {
+            shown(f"B({BERNOULLI})", b);
+            shown(f"H({HARMONIC})", h);
+            shown(f"e to {E_TERMS} terms", e);
+            print("Checksum: ", (b.numerator + h.numerator + e.numerator) % 1000000007);
+        }
+    }
+}
