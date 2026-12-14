@@ -5,23 +5,27 @@
 // same map, and it's freed, with its keys and values, when nothing holds it.
 //
 // The keys are kept in the order they were first added (Python's dictionaries keep that order,
-// and a `for` loop goes through them in it, on every target alike), each with its value and its
-// hash in an entry; an index of slots, twice as many or more, says where each key's entry is: a
-// key's hash picks a slot, and the slots after it are looked at until the key or an empty slot
-// is found (open addressing). The index is made again, twice as large, when two thirds full.
-// Taking a key out moves the entries after it down one place, so they stay in order with no gaps.
+// and a `for` loop goes through them in it, on every target alike), each with its value in an
+// entry; an index of slots, twice as many or more, says where each key's entry is: a key's hash
+// picks a slot, and the slots after it are looked at until one with the key or an empty one is
+// found (open addressing). A slot of a key that's a number (a character, a bool) is its entry's
+// place, an int; a slot of any other (a string, a struct) is two, its entry's place and the key's
+// hash, so that a key looked for is compared only with those of the same hash (and the entries
+// of others aren't read). The index is made again, twice as large, when two thirds full (each
+// key's hash worked out again). Taking a key out moves the entries after it down one place, so
+// they stay in order with no gaps.
 
 struct MapEntry<K, V> {
     key: K,
     value: V,
-    hash: u32,
 }
 
 struct Map<K, V> {
     entries: *MapEntry<K, V>,   // room for `room` entries, of which the first `count` are the map's
     count: int,
     room: int,
-    slots: *int,                // the index: `mask + 1` slots, each -1 or where a key's entry is
+    slots: *int,                // the index: `mask + 1` slots, each where a key's entry is, or -1
+                                // (and its hash, for a key that isn't a number: see the top)
     mask: int,
     last: int,                  // the entry found last (`k in m` then `m[k]` looks once)
 }
@@ -43,17 +47,33 @@ impl<K, V> Map<K, V> {
         }
         let at = (h as int) & self.mask;
         while true {
-            let e = self.slots[at];
-            if e < 0 {
-                return -1;
-            }
-            if self.entries[e].hash == h && __sf_same(&self.entries[e].key, &key) {
-                self.last = e;
-                return e;
+            if __sf_plain(&key) == 1 {
+                let e = self.slots[at];
+                if e < 0 {
+                    return -1;
+                }
+                if __sf_same(&self.entries[e].key, &key) {
+                    self.last = e;
+                    return e;
+                }
+            } else {
+                let e = self.slots[2 * at];
+                if e < 0 {
+                    return -1;
+                }
+                if self.slots[2 * at + 1] == h as int && __sf_same(&self.entries[e].key, &key) {
+                    self.last = e;
+                    return e;
+                }
             }
             at = (at + 1) & self.mask;
         }
         return -1;
+    }
+
+    // How many ints a slot of the index takes (see the top).
+    fn slot_ints(&self) -> int {
+        return __sf_plain(&self.entries[0].key) == 1 ? 1 : 2;
     }
 
     // Where `key` is, if it's the key found last (its entry is there, whatever changed since).
@@ -70,15 +90,25 @@ impl<K, V> Map<K, V> {
         if self.slots != null {
             free(self.slots);
         }
-        self.slots = malloc(size * sizeof(int));
-        memset(self.slots, 255, size * sizeof(int));
+        let ints = size * self.slot_ints();
+        self.slots = malloc(ints * sizeof(int));
+        memset(self.slots, 255, ints * sizeof(int));
         self.mask = size - 1;
         for e in 0..self.count {
-            let at = (self.entries[e].hash as int) & self.mask;
-            while self.slots[at] >= 0 {
-                at = (at + 1) & self.mask;
+            let h: u32 = __sf_hash(&self.entries[e].key);
+            let at = (h as int) & self.mask;
+            if __sf_plain(&self.entries[e].key) == 1 {
+                while self.slots[at] >= 0 {
+                    at = (at + 1) & self.mask;
+                }
+                self.slots[at] = e;
+            } else {
+                while self.slots[2 * at] >= 0 {
+                    at = (at + 1) & self.mask;
+                }
+                self.slots[2 * at] = e;
+                self.slots[2 * at + 1] = h as int;
             }
-            self.slots[at] = e;
         }
     }
 
@@ -100,12 +130,22 @@ impl<K, V> Map<K, V> {
         }
         let at = (h as int) & self.mask;
         while true {
-            let e = self.slots[at];
-            if e < 0 {
-                break;
-            }
-            if self.entries[e].hash == h && __sf_same(&self.entries[e].key, &key) {
-                return e;
+            if __sf_plain(&key) == 1 {
+                let e = self.slots[at];
+                if e < 0 {
+                    break;
+                }
+                if __sf_same(&self.entries[e].key, &key) {
+                    return e;
+                }
+            } else {
+                let e = self.slots[2 * at];
+                if e < 0 {
+                    break;
+                }
+                if self.slots[2 * at + 1] == h as int && __sf_same(&self.entries[e].key, &key) {
+                    return e;
+                }
             }
             at = (at + 1) & self.mask;
         }
@@ -114,8 +154,12 @@ impl<K, V> Map<K, V> {
         }
         let e = self.count;
         self.entries[e].key = key;
-        self.entries[e].hash = h;
-        self.slots[at] = e;
+        if __sf_plain(&key) == 1 {
+            self.slots[at] = e;
+        } else {
+            self.slots[2 * at] = e;
+            self.slots[2 * at + 1] = h as int;
+        }
         self.count += 1;
         if self.count * 3 >= (self.mask + 1) * 2 {
             self.index((self.mask + 1) * 2);
@@ -160,6 +204,14 @@ impl<K, V> Map<K, V> {
         if self.count > before {
             self.entries[e].value = other;
         }
+        return &self.entries[e].value;
+    }
+
+    // Where the value of `key` is, added with a value of zeros if it isn't there (`m[k] =
+    // m.get(k, 0) + 1`, see `maps::brackets`).
+    fn __added_at__(&mut self, key: K) -> *V {
+        // (the entries found once the key is placed: they may move then)
+        let e = self.place(key);
         return &self.entries[e].value;
     }
 
@@ -233,7 +285,7 @@ impl<K, V> Map<K, V> {
         memset(self.entries, 0, self.count * sizeof(MapEntry<K, V>));
         self.count = 0;
         if self.slots != null {
-            memset(self.slots, 255, (self.mask + 1) * sizeof(int));
+            memset(self.slots, 255, (self.mask + 1) * self.slot_ints() * sizeof(int));
         }
     }
 

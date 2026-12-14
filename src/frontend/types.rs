@@ -1047,7 +1047,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     pub fn returns(&self, func: &str) -> Ty {
         match self.returns.get(func) {
             Some(t) => t.clone(),
-            None if func == "malloc" || func == "realloc" => Ty::ptr_to(Ty::Unknown),
+            None if matches!(func, "malloc" | "calloc" | "realloc" | "__sf_block") => Ty::ptr_to(Ty::Unknown),
             // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
             None if matches!(func, "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
             // a string made of pieces (`f"..."`, `format!`), and a line the user types

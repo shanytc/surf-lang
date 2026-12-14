@@ -27,7 +27,7 @@
 
 let seed: u32 = 2024;
 
-let checksum: i64 = 0;
+let checksum = 0;
 
 fn next() -> u32 {
     seed = seed * 1664525 + 1013904223;
@@ -117,7 +117,7 @@ fn graph(show: bool) {
     let queue: List<int> = [0];
     let head = 0;
     let farthest = 0;
-    let total: i64 = 0;
+    let total = 0;
     while head < len(queue) {
         let a = queue[head];
         head += 1;

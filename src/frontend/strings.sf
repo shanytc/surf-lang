@@ -12,15 +12,73 @@
 // for one more place, `__sf_str_release` for one fewer, which frees it after the last.
 
 // A new string of `size` bytes, to be filled in (`__sf_str_done` then counts its characters).
+// Small blocks given back (strings, and the places of lambdas, lists and maps) are kept, by size
+// (16, 32, ... 128 bytes), for the next block of that size, while the program has one thread:
+// had again in a few steps, where the system's heap takes many. They're freed where the program
+// ends (`__sf_blocks_free`); once a thread starts, blocks come from the system's heap only.
+// (Both start as zeros: a value written with them would be set by a `__sf_globals` of the
+// runtime's, which the program has one of its own of.)
+let __sf_blocks: [*u8; 9];
+let __sf_blocks_off: int;
+
+// A block of at least `size` bytes; it holds `__sf_block_size(size)`.
+fn __sf_block(size: int) -> *u8 {
+    if size <= 128 && __sf_blocks_off == 0 {
+        let class = (size + 15) >> 4;
+        let block = __sf_blocks[class];
+        if block != 0 {
+            __sf_blocks[class] = *(block as **u8);
+            return block;
+        }
+        return malloc(class << 4);
+    }
+    return malloc(size);
+}
+
+// How many bytes a block made for `size` holds.
+fn __sf_block_size(size: int) -> int {
+    return size <= 128 ? (size + 15) & -16 : size;
+}
+
+// Block `block`, made for `size` bytes (or as many as it holds), given back.
+fn __sf_block_free(block: *u8, size: int) {
+    if size <= 128 && __sf_blocks_off == 0 {
+        let class = (size + 15) >> 4;
+        *(block as **u8) = __sf_blocks[class];
+        __sf_blocks[class] = block;
+        return;
+    }
+    free(block);
+}
+
+// A thread is starting: from now on, blocks come from the system's heap.
+fn __sf_blocks_shared() {
+    __sf_blocks_off = 1;
+}
+
+// The blocks kept, freed (where the program ends).
+fn __sf_blocks_free() {
+    for class in 1..9 {
+        let block = __sf_blocks[class];
+        while block != 0 {
+            let next = *(block as **u8);
+            free(block);
+            block = next;
+        }
+        __sf_blocks[class] = 0;
+    }
+}
+
 fn __sf_str_new(size: int) -> *u8 {
-    let block: *u8 = malloc(size + 25);
+    let held = __sf_block_size(size + 25);
+    let block: *u8 = __sf_block(size + 25);
     let head = block as *int;
     head[0] = 1;
     head[1] = size;
     head[2] = size;
     head[3] = 0;
     head[4] = 0;
-    head[5] = 0;
+    head[5] = held - 25;
     let s = block + 24;
     s[size] = 0;
     return s;
@@ -167,10 +225,11 @@ fn __sf_fn_static(f: *u8, code: *u8) -> *u8 {
 // lambda's code. Its header is a string's, but says -1 for its bytes, and has where `drop` is
 // (the function that lets go of what the object holds, or 0) 16 bytes before the object.
 fn __sf_fn_new(size: int, code: *u8, drop: *u8) -> *u8 {
-    let start: *u8 = malloc(24 + size);
+    let start: *u8 = __sf_block(24 + size);
     let head = start as *int;
     head[0] = 1;
     head[1] = -1;
+    head[4] = 24 + size;
     let slot = (start + 8) as **u8;
     *slot = drop;
     let f = start + 24;
@@ -191,7 +250,7 @@ fn __sf_list_at(list: *u8, i: int, size: int, at: *u8) -> *u8 {
         let text: *u8 = malloc(300);
         sprintf(text, "error: index %d is out of range for a list of length %d at %s
 ", i, count, at);
-        write(2, text, strlen(text));
+        __sf_say(text);
         exit(1);
     }
     return items + n * size;
@@ -199,11 +258,12 @@ fn __sf_list_at(list: *u8, i: int, size: int, at: *u8) -> *u8 {
 
 // A shared variable's place: `size` bytes, zeroed, held once, with a lambda's object's header.
 fn __sf_cell_new(size: int, drop: *u8) -> *u8 {
-    let start: *u8 = malloc(24 + size);
+    let start: *u8 = __sf_block(24 + size);
     memset(start, 0, 24 + size);
     let head = start as *int;
     head[0] = 1;
     head[1] = -1;
+    head[4] = 24 + size;
     let slot = (start + 8) as **u8;
     *slot = drop;
     return start + 24;
@@ -221,13 +281,17 @@ fn __sf_str_release(s: *u8) {
     }
     head[-6] = head[-6] - 1;
     if head[-6] == 0 {
+        // (a lambda's or a shared variable's place: the block's size kept 8 bytes before it; a
+        // string's: its bytes and their room)
         if head[-5] == -1 {
             let slot = (s - 16) as **u8;
             if *slot != 0 {
                 __sf_call(sizeof(int), s - 16);
             }
+            __sf_block_free(s - 24, head[-2]);
+            return;
         }
-        free(s - 24);
+        __sf_block_free(s - 24, head[-1] + 25);
     }
 }
 
@@ -274,7 +338,7 @@ fn __sf_str_out_of_range(i: int, n: int, at: *u8) {
     fflush(0);
     let text: *u8 = malloc(300);
     sprintf(text, "error: index %d is out of range for a string of length %d at %s\n", i, n, at);
-    write(2, text, strlen(text));
+    __sf_say(text);
     exit(1);
 }
 
@@ -530,7 +594,14 @@ fn __sf_str_appended(a: *u8, b: *u8) -> *u8 {
     let need = na + nb;
     let head = a as *int;
     if a != 0 && a != b && head[-6] == 1 && need <= head[-1] {
-        memcpy(a + na, b, nb);
+        // (a few bytes copied here: a call of `memcpy` takes longer)
+        if nb <= 16 {
+            for i in 0..nb {
+                a[na + i] = b[i];
+            }
+        } else {
+            memcpy(a + na, b, nb);
+        }
         a[need] = 0;
         head[-5] = need;
         head[-4] = head[-4] + __sf_str_len(b);
@@ -538,8 +609,8 @@ fn __sf_str_appended(a: *u8, b: *u8) -> *u8 {
         head[-2] = 0;
         return a;
     }
-    let room = need * 2 > 32 ? need * 2 : 32;
-    let block: *u8 = malloc(room + 25);
+    let room = __sf_block_size((need * 2 > 7 ? need * 2 : 7) + 25) - 25;
+    let block: *u8 = __sf_block(room + 25);
     let made = block as *int;
     made[0] = 1;
     made[1] = need;
@@ -612,7 +683,7 @@ fn __sf_str_repeat(a: *u8, n: int) -> *u8 {
 // the golden ratio, the high half folded into the low), a 64-bit number's two halves, and a
 // string's bytes (FNV-1a).
 fn __sf_hash_word(x: u32) -> u32 {
-    let h: u32 = x * 0x9E3779B1;
+    let h: u32 = x * 0x9E3779B9;
     return h ^ (h >> 16);
 }
 
@@ -638,6 +709,15 @@ fn __sf_str_eq(a: *u8, b: *u8) -> int {
         return 0;
     }
     if n == 0 {
+        return 1;
+    }
+    // (a few bytes compared here: a call of `memcmp` takes longer)
+    if n <= 16 {
+        for i in 0..n {
+            if a[i] != b[i] {
+                return 0;
+            }
+        }
         return 1;
     }
     return memcmp(a, b, n) == 0;
@@ -1064,7 +1144,7 @@ fn __sf_str_not_a_number(s: *u8, kind: *u8, at: *u8) {
     fflush(0);
     let text: *u8 = malloc(400 + __sf_str_size(s));
     sprintf(text, "error: can't turn \"%s\" into %s at %s\n", __sf_str_text(s), kind, at);
-    write(2, text, strlen(text));
+    __sf_say(text);
     exit(1);
 }
 
@@ -1155,7 +1235,7 @@ fn __sf_enum_no_value(n: int, name: *u8, at: *u8) {
     fflush(0);
     let text: *u8 = malloc(300 + strlen(name));
     sprintf(text, "error: %d isn't the number of any value of `%s` at %s\n", n, name, at);
-    write(2, text, strlen(text));
+    __sf_say(text);
     exit(1);
 }
 
@@ -1170,7 +1250,7 @@ fn __sf_null_used(at: *u8) -> *u8 {
     fflush(0);
     let text: *u8 = malloc(300);
     sprintf(text, "error: null pointer used at %s\n", at);
-    write(2, text, strlen(text));
+    __sf_say(text);
     exit(1);
     return at;
 }
@@ -1182,7 +1262,7 @@ fn __sf_none_used(why: *u8, at: *u8) -> *u8 {
     let said = why == 0 ? "nothing where a value is needed" : why;
     let text: *u8 = malloc(300 + strlen(said));
     sprintf(text, "error: %s at %s\n", said, at);
-    write(2, text, strlen(text));
+    __sf_say(text);
     exit(1);
     return at;
 }

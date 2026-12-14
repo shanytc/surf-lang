@@ -646,8 +646,15 @@ fn written_text(e: &Expr) -> Option<&String> {
 /// Whether `stmts` give variable `var` a new value, or take its address (through which it might be).
 fn assigns(stmts: &[IRNode], var: &str) -> bool {
     fn takes_address(e: &Expr, var: &str) -> bool {
-        matches!(e, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == var))
-            || super::optimize::children(e).into_iter().any(|c| takes_address(c, var))
+        let address = |e: &Expr| matches!(e, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == var));
+        // (`__sf_hash(&k)` and `__sf_same(&a, &b)` only read what's there, and `__sf_plain(&k)`
+        // not even that: see `maps.sf`)
+        if let Expr::Call { name, args } = e
+            && matches!(name.as_str(), "__sf_hash" | "__sf_same" | "__sf_plain")
+        {
+            return args.iter().any(|a| !address(a) && takes_address(a, var));
+        }
+        address(e) || super::optimize::children(e).into_iter().any(|c| takes_address(c, var))
     }
     stmts.iter().any(|s| match s {
         IRNode::Assign { name, value } => name == var || takes_address(value, var),
@@ -1629,6 +1636,8 @@ impl Lowering<'_> {
                 out.push(statement(call(&function, vec![cast(self.var_address(name), bytes())])));
             }
         }
+        // (and the small blocks kept for reuse are freed: see `__sf_block` in `strings.sf`)
+        out.push(statement(call("__sf_blocks_free", Vec::new())));
         out
     }
 
@@ -4124,6 +4133,15 @@ impl Lowering<'_> {
             let differ = self.differ(cast(a, bytes()), cast(b, bytes()), &held);
             return bin(differ, Token::EqualEqual, int(0));
         }
+        // `__sf_plain(&key)` (in `maps.sf`): 1 if a value of the type is a number (or a character,
+        // a bool, an enum's), compared as quickly as its hash is, else 0; where it is isn't read
+        if name == "__sf_plain"
+            && let [place] = args
+        {
+            let held = self.types.of(place).pointee();
+            let plain = held.is_number() || matches!(held, Ty::Char | Ty::Bool | Ty::Enum(_));
+            return int(i64::from(plain));
+        }
         // `__sf_hash(&key)` (in `maps.sf`): a hash of a value of any type, equal for equal values
         if name == "__sf_hash"
             && let [place] = args
@@ -5076,6 +5094,26 @@ impl Lowering<'_> {
     /// fields, as Rust's `{:?}` shows them (`Point { x: 1, y: 2 }`, strings in quotes). A view's
     /// struct is known only while running: the `print` is made for each struct it may be.
     fn print(&mut self, args: &[PrintArg], newline: bool, out: &mut Vec<IRNode>) {
+        // `print(f"{n} found")` is `print("{} found", n)`: the text shown as it goes, not put
+        // together first (for the values shown alike either way: whole numbers, strings, bools,
+        // each in a plain `{}`, with no `%` in the text, which `print` could take for C's)
+        if let [PrintArg::Expr(e)] = args
+            && let Expr::Call { name, args: pieces } = unmarked(e)
+            && name == strings::FORMAT
+            && let Some(Expr::Literal(Literal::String(template))) = pieces.first()
+            && format::parse_braces(template).iter().all(|p| match p {
+                Piece::Text(text) => !text.contains('%'),
+                Piece::Hole(h) => !h.percent && h.flags.is_empty() && h.width.is_none() && h.precision.is_none() && h.conversion.is_none(),
+            })
+            && pieces[1..].iter().all(|v| {
+                let ty = self.types.of(v);
+                (ty.is_integer() || matches!(ty, Ty::Str | Ty::Bool)) && self.newtype(&ty).is_none()
+            })
+        {
+            let mut direct = vec![PrintArg::Literal(Literal::String(template.clone()))];
+            direct.extend(pieces[1..].iter().map(|v| PrintArg::Expr(v.clone())));
+            return self.print(&direct, newline, out);
+        }
         let as_expr = |a: &PrintArg| match a {
             PrintArg::Literal(l) => Expr::Literal(l.clone()),
             PrintArg::Variable(v) => Expr::Variable(v.clone()),

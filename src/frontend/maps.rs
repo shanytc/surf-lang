@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use super::ast::{Expr, Type};
+use super::ast::{Expr, Literal, Type};
 use super::ir::IRNode;
 use super::optimize::children_mut;
 use super::structs::Defs;
@@ -63,7 +63,13 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             let slot = match unmarked(left) {
                 read if lookup(read, ctx.types).is_some_and(|(m, k)| same(m, map) && same(&k, &key)) => Some(method(map.clone(), "__at__", vec![key.clone()])),
                 Expr::Method { receiver, method: get, args } if get == "get" && args.len() == 2 && same(receiver, map) && same(&args[0], &key) && harmless(&args[1]) => {
-                    Some(method(map.clone(), "__slot__", vec![key.clone(), args[1].clone()]))
+                    // (a key added has a value of zeros: a number 0 needn't be given it)
+                    let zero = matches!(unmarked(&args[1]), Expr::Literal(Literal::Int(0))) || matches!(unmarked(&args[1]), Expr::Literal(Literal::Float(f)) if f.to_bits() == 0);
+                    Some(if zero && ctx.types.map_types(&ctx.types.of(map)).is_some_and(|(_, v)| v.is_number()) {
+                        method(map.clone(), "__added_at__", vec![key.clone()])
+                    } else {
+                        method(map.clone(), "__slot__", vec![key.clone(), args[1].clone()])
+                    })
                 }
                 _ => None,
             };
@@ -80,11 +86,45 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                 continue;
             }
         }
+        // `m = {k: v, ...}` (`let m: dict[K, V] = {}`): the map made in `m` itself, then given
+        // each key and value (none of which reads `m`)
+        if let IRNode::Assign { name, value } = &node
+            && (is_literal(value) || is_empty_braces(value))
+            && !format!("{value:?}").contains(&format!("Variable({name:?})"))
+            && let wanted = ctx.types.var(name)
+            && let Some(owner) = map_type(&wanted)
+        {
+            out.push(IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new"), args: Vec::new() } });
+            let (key_type, value_type) = ctx.types.map_types(&wanted).unwrap_or((Ty::Unknown, Ty::Unknown));
+            for pair in pairs(value).chunks(2) {
+                let (mut key, mut value) = (pair[0].clone(), pair[1].clone());
+                given(&mut key, &key_type, ctx);
+                given(&mut value, &value_type, ctx);
+                out.append(&mut ctx.before);
+                out.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__setitem__", vec![key, value])));
+            }
+            continue;
+        }
         let node = stmt(node, ctx);
         out.append(&mut ctx.before);
         out.push(node);
     }
     out
+}
+
+/// The struct of map type `ty` (`Map<str, int>`), if it's one.
+fn map_type(ty: &Ty) -> Option<&str> {
+    let Ty::Cell(inner) = ty else { return None };
+    let Ty::Struct(owner) = &**inner else { return None };
+    owner.starts_with("Map<").then_some(owner.as_str())
+}
+
+/// The keys and values of map `literal`, one after the other.
+fn pairs(literal: &Expr) -> Vec<Expr> {
+    match unmarked(literal) {
+        Expr::Call { args, .. } => args.clone(),
+        _ => Vec::new(),
+    }
 }
 
 fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
@@ -157,15 +197,8 @@ fn is_empty_braces(e: &Expr) -> bool {
 /// Map `literal` (`#map(...)` or `{}`) made, of type `wanted`, in a hidden variable before the
 /// statement: that variable. None if `wanted` isn't a map's type.
 fn made(literal: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
-    let Ty::Cell(inner) = wanted else { return None };
-    let Ty::Struct(owner) = &**inner else { return None };
-    if !owner.starts_with("Map<") {
-        return None;
-    }
-    let pairs = match unmarked(literal) {
-        Expr::Call { args, .. } => args.clone(),
-        _ => Vec::new(),
-    };
+    let owner = map_type(wanted)?;
+    let pairs = pairs(literal);
     let name = unique();
     ctx.types.made_var(&name, wanted.clone());
     let mut made = vec![

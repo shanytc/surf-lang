@@ -76,9 +76,13 @@ fn drop_empty_calls(program: &mut [IRNode]) {
             _ => None,
         })
         .collect();
-    if empty.is_empty() {
-        return;
+    if !empty.is_empty() {
+        drop_calls(program, &empty);
     }
+}
+
+/// Calls, as statements and without arguments, of the functions named `empty` left out.
+fn drop_calls(program: &mut [IRNode], empty: &HashSet<String>) {
     fn nodes(list: &mut Vec<IRNode>, empty: &HashSet<String>) {
         list.retain(|n| !matches!(n, IRNode::Call { name, args } if args.is_empty() && empty.contains(name)));
         for node in list {
@@ -100,7 +104,7 @@ fn drop_empty_calls(program: &mut [IRNode]) {
     }
     for node in program {
         if let IRNode::Function { body, .. } = node {
-            nodes(body, &empty);
+            nodes(body, empty);
         }
     }
 }
@@ -269,6 +273,11 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
         }
     }
     drop(bodies);
+    // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
+    // gets one, see `__sf_block`)
+    if !reached.contains("__sf_block") {
+        drop_calls(program, &HashSet::from(["__sf_blocks_free".to_string()]));
+    }
     program.retain(|n| match n {
         IRNode::Function { name, .. } => reached.contains(name) || (super::runtime::is_runtime(name) && !library_method(name)),
         _ => true,

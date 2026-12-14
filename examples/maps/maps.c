@@ -31,7 +31,7 @@
 #endif
 
 static uint32_t seed;
-static long long checksum;
+static int checksum;
 
 static uint32_t next(void) {
     seed = seed * 1664525u + 1013904223u;
@@ -344,7 +344,7 @@ static void graph(int show) {
     int_map_set(&distance, 0, 0);
     queue[tail++] = 0;
     int farthest = 0;
-    long long total = 0;
+    int total = 0;
     while (head < tail) {
         int a = queue[head++];
         int d = distance.entries[int_map_find(&distance, a)].value;
@@ -360,7 +360,7 @@ static void graph(int show) {
         }
     }
     checksum += total + distance.count;
-    if (show) printf("Graph: %d nodes, %d reached from 0, the farthest %d steps away, distances adding up to %lld\n", NODES, distance.count, farthest, total);
+    if (show) printf("Graph: %d nodes, %d reached from 0, the farthest %d steps away, distances adding up to %d\n", NODES, distance.count, farthest, total);
     free(queue);
     int_map_free(&distance);
     list_map_free(&edges);
@@ -374,7 +374,7 @@ int main(void) {
         words(show);
         collatz(show);
         graph(show);
-        if (show) printf("Checksum: %lld\n", checksum);
+        if (show) printf("Checksum: %d\n", checksum);
     }
     return 0;
 }

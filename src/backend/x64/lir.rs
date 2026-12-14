@@ -2635,6 +2635,12 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             if size > SMALL && program_calls && library {
                 return None;
             }
+            // (and for the shortest code, nor is the runtime's, as a C program's calls of its own
+            // library are calls: formatting a string, freeing what's kept for reuse)
+            let own_calls = callers.iter().any(|c| !crate::frontend::preprocess::library_code(c) && !crate::frontend::runtime::is_runtime(c));
+            if cg.opt == Opt::Os && size > SMALL && own_calls && crate::frontend::runtime::is_runtime(name) {
+                return None;
+            }
             // (at -O3, a big function called once stays a function: its caller's code would grow
             // past `BUDGET`, and what's in place of calls in it gets its own)
             // (at -Os, one bigger than `CodeGen::once_limit` stays a function too: in a function

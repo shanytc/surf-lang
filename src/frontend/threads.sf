@@ -1469,6 +1469,8 @@ fn __sf_thread_start(body: fn()) -> *u8 {
     if !__sf_threads_started {
         __sf_lock_init(&__sf_print_mutex as *u8);
         __sf_threads_started = true;
+        // (from now on blocks come from the system's heap, which threads may share)
+        __sf_blocks_shared();
     }
     let slot: *fn() = malloc(sizeof(fn()));
     memset(slot, 0, sizeof(fn()));
