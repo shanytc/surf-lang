@@ -91,6 +91,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
     let nodes = super::threads::channel_loops(nodes, defs);
+    // (a map's `m[k]` a call of its method, see `maps`)
+    let nodes = super::maps::brackets(nodes, defs);
+    // (a string variable a loop's rounds each start empty kept from round to round, see `strings`)
+    let nodes = super::strings::reused(nodes, defs);
     let nodes = super::operators::expand(nodes, defs);
     let (nodes, functions, defs) = super::vectors::expand(nodes, functions, defs);
     let (functions, defs) = (&functions, &defs);
@@ -300,6 +304,8 @@ enum Seg {
     Array { at: Expr, elem: Ty, len: usize, hole: Option<Hole> },
     /// the values of a list (its address), of type `elem`: how many is known only while running
     List { list: Expr, elem: Ty },
+    /// the keys and values of a map (its address, of struct `owner`), of types `key` and `value`
+    Map { map: Expr, owner: String, key: Ty, value: Ty },
 }
 
 struct Lowering<'a> {
@@ -2143,6 +2149,23 @@ impl Lowering<'_> {
                     let value = self.value_into(value, &ty);
                     self.nonnull.remove(name);
                     out.push(IRNode::Assign { name: name.clone(), value });
+                } else if ty == Ty::Str && matches!(unmarked(value), Expr::Call { name: f, args } if f == super::strings::RESET && matches!(args.as_slice(), [Expr::Variable(v)] if v == name)) {
+                    // (a string variable kept from round to round, made empty: see `strings::reused`)
+                    out.push(IRNode::Assign { name: name.clone(), value: call(super::strings::RESET, vec![Expr::Variable(name.clone())]) });
+                } else if ty == Ty::Str
+                    && let Expr::Binary { left, op: Token::Plus, right } = unmarked(value)
+                    && matches!(unmarked(left), Expr::Variable(v) if v == name)
+                    && self.types.of(right) == Ty::Str
+                    && !super::lending::mentions(right, name)
+                    && !self.unset.contains(name)
+                    && !self.globals.contains(name)
+                    && !self.addressed.contains(name)
+                    && !super::cells::is_cell(name)
+                {
+                    // `s += t`: `t` added to the string `s` holds, where it is if only `s` holds it
+                    // (see `__sf_str_append`), which `s` gives up for the new one
+                    let added = self.string(right);
+                    out.push(IRNode::Assign { name: name.clone(), value: call("__sf_str_append", vec![Expr::Variable(name.clone()), added]) });
                 } else if ty.counted() {
                     // the new string is made (held once for the variable), then the one it held is let go of
                     self.list_wanted = list_name(&ty);
@@ -2589,7 +2612,7 @@ impl Lowering<'_> {
                 cast(call("__sf_list_at", vec![list, index, int(size), Expr::Literal(Literal::String(at))]), pointer_to(lowered))
             }
             // `len(xs)` of a list: its method
-            Expr::Call { name, args } if name == "len" && !self.made_by_program("len") && args.len() == 1 && self.types.list_element(&self.types.of(&args[0])).is_some() => {
+            Expr::Call { name, args } if name == "len" && !self.made_by_program("len") && args.len() == 1 && (self.types.list_element(&self.types.of(&args[0])).is_some() || self.types.map_types(&self.types.of(&args[0])).is_some()) => {
                 self.method(&args[0], "len", &[])
             }
             // arrays: as a pointer to their first value (`a[i]`, its index checked; `a + 1`), and their length
@@ -4101,6 +4124,14 @@ impl Lowering<'_> {
             let differ = self.differ(cast(a, bytes()), cast(b, bytes()), &held);
             return bin(differ, Token::EqualEqual, int(0));
         }
+        // `__sf_hash(&key)` (in `maps.sf`): a hash of a value of any type, equal for equal values
+        if name == "__sf_hash"
+            && let [place] = args
+        {
+            let held = self.types.of(place).pointee();
+            let at = self.expr(place);
+            return self.hash_at(cast(at, bytes()), &held);
+        }
         // `__sf_forget(&place)` (in `lists.sf`): what's at a place of any type is let go of
         if name == "__sf_forget"
             && let [place] = args
@@ -4934,6 +4965,39 @@ impl Lowering<'_> {
         bin(equal, Token::EqualEqual, int(0))
     }
 
+    /// A hash of the value of type `t` at address `at` (a `u32`, see `__sf_hash_word` in
+    /// `strings.sf`): equal for values `differ` finds equal (0 and -0.0 too). Of a value whose
+    /// type has no hash yet, 0: a map of them still works, by comparing each key.
+    fn hash_at(&mut self, at: Expr, t: &Ty) -> Expr {
+        let words = cast(at.clone(), pointer_to(Type::U32));
+        let word = |k: i64| deref(bin(words.clone(), Token::Plus, int(k)));
+        match t {
+            Ty::Str => call("__sf_str_hash", vec![deref(cast(at, pointer_to(bytes())))]),
+            Ty::Float => {
+                let value = deref(cast(at, pointer_to(Type::Float)));
+                let bits = call("__sf_hash_pair", vec![word(0), word(1)]);
+                Expr::Ternary { cond: Box::new(bin(value, Token::EqualEqual, Expr::Literal(Literal::Float(0.0)))), then: Box::new(cast(int(0), Type::U32)), otherwise: Box::new(bits) }
+            }
+            Ty::F32 => {
+                let value = deref(cast(at, pointer_to(Type::F32)));
+                let bits = call("__sf_hash_word", vec![word(0)]);
+                Expr::Ternary { cond: Box::new(bin(value, Token::EqualEqual, Expr::Literal(Literal::Float(0.0)))), then: Box::new(cast(int(0), Type::U32)), otherwise: Box::new(bits) }
+            }
+            t if t.is_wide() => {
+                let mut hash = call("__sf_hash_pair", vec![word(0), word(1)]);
+                for k in (2..t.parts()).step_by(2) {
+                    hash = call("__sf_hash_pair", vec![bin(hash, Token::Caret, word(k)), word(k + 1)]);
+                }
+                hash
+            }
+            Ty::Int | Ty::Char | Ty::Bool | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::U32 | Ty::Enum(_) => {
+                let lowered = self.lower_type(&t.declared());
+                call("__sf_hash_word", vec![cast(deref(cast(at, pointer_to(lowered))), Type::U32)])
+            }
+            _ => cast(int(0), Type::U32),
+        }
+    }
+
     /// The function comparing two arrays of `len` values of type `elem` (at its arguments) value
     /// by value: 1 if all are equal.
     fn array_equal_function(&mut self, elem: &Ty, len: usize) -> String {
@@ -5024,8 +5088,8 @@ impl Lowering<'_> {
         let types: Vec<Ty> = values.iter().map(|v| self.types.of(v)).collect();
         let pieces = template.as_deref().map(format::parse).unwrap_or_default();
         let debug = pieces.iter().any(|p| matches!(p, Piece::Hole(h) if h.conversion == Some('?')));
-        // (a struct, an array or a list is shown piece by piece)
-        let whole = |ty: &Ty| ty.is_record() || self.types.list_element(ty).is_some();
+        // (a struct, an array, a list or a map is shown piece by piece)
+        let whole = |ty: &Ty| ty.is_record() || self.types.list_element(ty).is_some() || self.types.map_types(ty).is_some();
         if !types.iter().any(whole) && !debug {
             // (a bool is shown as `true` or `false`, but by C's `%d` as 1 or 0)
             let mut holes = pieces.iter().filter_map(|p| match p {
@@ -5125,6 +5189,12 @@ impl Lowering<'_> {
             segs.push(Seg::List { list: value, elem });
             return;
         }
+        if let (Some((key, of)), Ty::Cell(inner)) = (self.types.map_types(ty), ty)
+            && let Ty::Struct(owner) = &**inner
+        {
+            segs.push(Seg::Map { map: value, owner: owner.clone(), key, value: of });
+            return;
+        }
         match ty {
             Ty::Struct(s) => self.show_struct(s, value, segs),
             Ty::View(t) => segs.push(Seg::View(value, t.clone())),
@@ -5190,6 +5260,12 @@ impl Lowering<'_> {
             segs.push(Seg::List { list: deref(cast(at, pointer_to(bytes()))), elem });
             return;
         }
+        if let (Some((key, value)), Ty::Cell(inner)) = (self.types.map_types(ty), ty)
+            && let Ty::Struct(owner) = &**inner
+        {
+            segs.push(Seg::Map { map: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), key, value });
+            return;
+        }
         match ty {
             Ty::Struct(s) => self.show_struct(s, at, segs),
             Ty::View(t) => segs.push(Seg::View(at, t.clone())),
@@ -5229,7 +5305,37 @@ impl Lowering<'_> {
     /// The statements printing `segs` (ending the line if `newline`): for a view among them, a
     /// `print` for each struct it may see; for an array, its values printed in a loop.
     fn expand(&mut self, segs: Vec<Seg>, newline: bool) -> Vec<IRNode> {
-        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. })) {
+        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } | Seg::Map { .. })) {
+            // a map: `{`, each key and its value (`key: value`, `, ` between them), `}`
+            if let Seg::Map { map, owner, key, value } = segs[i].clone() {
+                let mut before = segs[..i].to_vec();
+                before.push(Seg::Text("{".to_string()));
+                let mut nodes = self.expand(before, false);
+                let kept = self.temp(bytes());
+                nodes.push(IRNode::Assign { name: kept.clone(), value: map });
+                // (its entries, each a key, its value and its hash: see `maps.sf`)
+                let layout = self.layout(&owner);
+                let entry = format!("MapEntry{}", &owner["Map".len()..]);
+                let entry_layout = self.layout(&entry);
+                let entries = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["entries"])), pointer_to(bytes())));
+                let count = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["count"])), pointer_to(Type::Int)));
+                let k = self.temp(Type::Int);
+                let at_k = Expr::Variable(k.clone());
+                nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
+                let place = |part: &str| bin(bin(entries.clone(), Token::Plus, bin(at_k.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
+                let mut shown = Vec::new();
+                self.show_at(place("key"), &key, None, &mut shown);
+                shown.push(Seg::Text(": ".to_string()));
+                self.show_at(place("value"), &value, None, &mut shown);
+                let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
+                let mut body = vec![IRNode::If { cond: bin(at_k.clone(), Token::Greater, int(0)), then_branch: separator, else_branch: None }];
+                body.extend(self.expand(shown, false));
+                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
+                let mut after = vec![Seg::Text("}".to_string())];
+                after.extend(segs[i + 1..].iter().cloned());
+                nodes.extend(self.expand(after, newline));
+                return nodes;
+            }
             // a list: `[`, each of its values (`, ` between them), `]`, as an array's are shown
             if let Seg::List { list, elem } = segs[i].clone() {
                 let mut before = segs[..i].to_vec();
@@ -5339,7 +5445,7 @@ impl Lowering<'_> {
                     template.push_str(&hole);
                     values.push(PrintArg::Expr(value));
                 }
-                Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } => unreachable!(),
+                Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } | Seg::Map { .. } => unreachable!(),
             }
         }
         if values.is_empty() {

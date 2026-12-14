@@ -846,6 +846,22 @@ impl Types {
     }
 
     /// The type of the values of a list of type `ty` (see `lists.sf`), if it's one.
+    /// The types of a map's keys and of its values (`Map<K, V>`, see `maps.sf`).
+    pub fn map_types(&self, ty: &Ty) -> Option<(Ty, Ty)> {
+        match ty {
+            Ty::Cell(inner) => match &**inner {
+                Ty::Struct(name) if name.starts_with("Map<") => {
+                    // (its entries' keys and values: see `maps.sf`)
+                    let Ty::Struct(entry) = Ty::from_declared(&self.defs.field_type(name, "entries")?).pointee() else { return None };
+                    let field = |f: &str| self.defs.field_type(&entry, f).map(|t| Ty::from_declared(&t));
+                    Some((field("key")?, field("value")?))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn list_element(&self, ty: &Ty) -> Option<Ty> {
         match ty {
             Ty::Cell(inner) => match &**inner {
@@ -1031,7 +1047,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     pub fn returns(&self, func: &str) -> Ty {
         match self.returns.get(func) {
             Some(t) => t.clone(),
-            None if func == "malloc" => Ty::ptr_to(Ty::Unknown),
+            None if func == "malloc" || func == "realloc" => Ty::ptr_to(Ty::Unknown),
             // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
             None if matches!(func, "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
             // a string made of pieces (`f"..."`, `format!`), and a line the user types
@@ -1324,6 +1340,12 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     return if matches!(s, Ty::Struct(n) if n.contains('<')) { Ty::Unknown } else { s.clone() };
                 }
                 match op {
+                    // a map's value of key `k` (`m[k]` is written `*(m + k)`, the key marked as an
+                    // index), or its key number `i` (in a loop through it: see `Parser::for_each`)
+                    Token::Plus if self.map_types(&l).is_some() => {
+                        let (key, value) = self.map_types(&l).unwrap_or((Ty::Unknown, Ty::Unknown));
+                        Ty::ptr_to(if matches!(**right, Expr::Bounds { .. }) { value } else { key })
+                    }
                     // strings joined (with each other, or a character), `s * 3`, and what `s[i]`
                     // is written as (`*(s + i)`)
                     Token::Plus if l == Ty::Str || r == Ty::Str => Ty::Str,
@@ -1394,6 +1416,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 (true, false) => self.maybe(&self.of(otherwise)),
                 _ => self.of(then).join(&self.of(otherwise)),
             },
+            // a map written out: of the type of the variable it's given to (see `maps`)
+            Expr::Call { name, .. } if name == super::maps::LITERAL => Ty::Unknown,
             // a new place for a shared variable (see `cells`)
             Expr::Call { name, args } if name == structs::CELL => match args.first() {
                 Some(Expr::Sizeof(held)) => Ty::Cell(Box::new(Ty::from_declared(held))),
@@ -1665,6 +1689,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.expr(&args[0]),
             Expr::Call { name, .. } if name == structs::FUNCTION || name == structs::CLOSURE || name == structs::CELL => {}
+            Expr::Call { name, args } if name == super::maps::LITERAL => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             Expr::Call { name, args } => self.call(name, args),
             Expr::Field { base, .. } => self.expr(base),
             Expr::Method { receiver, method, args } if method == structs::CALL_VALUE => {

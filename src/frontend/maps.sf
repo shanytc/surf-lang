@@ -1,0 +1,292 @@
+// Maps: keys, each with its value, found by the key. Written in Surf, for any types of keys and
+// values; a program that uses maps has this file added to it, and a copy of `Map` is made for
+// each pair of types it uses (see `generics`). As lists are, a map as a program holds it is the
+// address of a counted place (see `cells`): assigning a map or giving it to a function gives the
+// same map, and it's freed, with its keys and values, when nothing holds it.
+//
+// The keys are kept in the order they were first added (Python's dictionaries keep that order,
+// and a `for` loop goes through them in it, on every target alike), each with its value and its
+// hash in an entry; an index of slots, twice as many or more, says where each key's entry is: a
+// key's hash picks a slot, and the slots after it are looked at until the key or an empty slot
+// is found (open addressing). The index is made again, twice as large, when two thirds full.
+// Taking a key out moves the entries after it down one place, so they stay in order with no gaps.
+
+struct MapEntry<K, V> {
+    key: K,
+    value: V,
+    hash: u32,
+}
+
+struct Map<K, V> {
+    entries: *MapEntry<K, V>,   // room for `room` entries, of which the first `count` are the map's
+    count: int,
+    room: int,
+    slots: *int,                // the index: `mask + 1` slots, each -1 or where a key's entry is
+    mask: int,
+    last: int,                  // the entry found last (`k in m` then `m[k]` looks once)
+}
+
+impl<K, V> Map<K, V> {
+    // An empty map.
+    fn new() -> Map<K, V> {
+        return __sf_cell(sizeof(Map<K, V>));
+    }
+
+    fn len(&self) -> int {
+        return self.count;
+    }
+
+    // Where `key` (whose hash is `h`) is among the entries, or -1.
+    fn find(&self, key: K, h: u32) -> int {
+        if self.count == 0 {
+            return -1;
+        }
+        let at = (h as int) & self.mask;
+        while true {
+            let e = self.slots[at];
+            if e < 0 {
+                return -1;
+            }
+            if self.entries[e].hash == h && __sf_same(&self.entries[e].key, &key) {
+                self.last = e;
+                return e;
+            }
+            at = (at + 1) & self.mask;
+        }
+        return -1;
+    }
+
+    // Where `key` is, if it's the key found last (its entry is there, whatever changed since).
+    fn recent(&self, key: K) -> int {
+        let e = self.last;
+        if e < self.count && __sf_same(&self.entries[e].key, &key) {
+            return e;
+        }
+        return -1;
+    }
+
+    // The index made again with `size` slots (a power of two), each key put where its hash says.
+    fn index(&mut self, size: int) {
+        if self.slots != null {
+            free(self.slots);
+        }
+        self.slots = malloc(size * sizeof(int));
+        memset(self.slots, 255, size * sizeof(int));
+        self.mask = size - 1;
+        for e in 0..self.count {
+            let at = (self.entries[e].hash as int) & self.mask;
+            while self.slots[at] >= 0 {
+                at = (at + 1) & self.mask;
+            }
+            self.slots[at] = e;
+        }
+    }
+
+    // Room for twice as many entries, the new room cleared.
+    fn more_room(&mut self) {
+        let room = self.room * 2 > 8 ? self.room * 2 : 8;
+        let entries: *MapEntry<K, V> = realloc(self.entries, room * sizeof(MapEntry<K, V>));
+        memset(&entries[self.room], 0, (room - self.room) * sizeof(MapEntry<K, V>));
+        self.entries = entries;
+        self.room = room;
+    }
+
+    // Where `key`'s entry is, added (with a value of zeros: 0, an empty string or list) if it
+    // isn't there.
+    fn place(&mut self, key: K) -> int {
+        let h: u32 = __sf_hash(&key);
+        if self.slots == null {
+            self.index(8);
+        }
+        let at = (h as int) & self.mask;
+        while true {
+            let e = self.slots[at];
+            if e < 0 {
+                break;
+            }
+            if self.entries[e].hash == h && __sf_same(&self.entries[e].key, &key) {
+                return e;
+            }
+            at = (at + 1) & self.mask;
+        }
+        if self.count == self.room {
+            self.more_room();
+        }
+        let e = self.count;
+        self.entries[e].key = key;
+        self.entries[e].hash = h;
+        self.slots[at] = e;
+        self.count += 1;
+        if self.count * 3 >= (self.mask + 1) * 2 {
+            self.index((self.mask + 1) * 2);
+        }
+        return e;
+    }
+
+    // Where `key`'s entry is; the program stops if it isn't there (Python's KeyError).
+    fn place_of(&self, key: K) -> int {
+        let e = self.recent(key);
+        if e >= 0 {
+            return e;
+        }
+        e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            __sf_fail("a key that isn't in the map");
+        }
+        return e;
+    }
+
+    // `m[key]`: its value; the program stops if it isn't there.
+    fn __getitem__(&self, key: K) -> V {
+        return self.entries[self.place_of(key)].value;
+    }
+
+    // `m[key] = value`: the key given that value, added if it isn't there.
+    fn __setitem__(&mut self, key: K, value: V) {
+        let e = self.place(key);
+        self.entries[e].value = value;
+    }
+
+    // Where the value of `key` is, to change it in place (`m[key].x = 1`); it must be there.
+    fn __at__(&mut self, key: K) -> *V {
+        return &self.entries[self.place_of(key)].value;
+    }
+
+    // Where the value of `key` is, given `other` first if it isn't there (`m[k] = m.get(k, 0) + 1`
+    // done with one look for the key: see `maps::brackets`).
+    fn __slot__(&mut self, key: K, other: V) -> *V {
+        let before = self.count;
+        let e = self.place(key);
+        if self.count > before {
+            self.entries[e].value = other;
+        }
+        return &self.entries[e].value;
+    }
+
+    // `key in m`
+    fn contains(&self, key: K) -> bool {
+        return self.find(key, __sf_hash(&key)) >= 0;
+    }
+    fn __contains__(&self, key: K) -> bool { return self.contains(key); }
+
+    // The value of `key`, or `other` if it isn't there (Python's `get`).
+    fn get(&self, key: K, other: V) -> V {
+        let e = self.recent(key);
+        if e < 0 {
+            e = self.find(key, __sf_hash(&key));
+        }
+        if e < 0 {
+            return other;
+        }
+        return self.entries[e].value;
+    }
+
+    // The value of `key`, given `other` first if it isn't there (Python's `setdefault`).
+    fn setdefault(&mut self, key: K, other: V) -> V {
+        let before = self.count;
+        let e = self.place(key);
+        if self.count > before {
+            self.entries[e].value = other;
+        }
+        return self.entries[e].value;
+    }
+
+    // The entry at place `e` taken out, the entries after it moved down one place.
+    fn take_out(&mut self, e: int) {
+        __sf_forget(&self.entries[e].key);
+        __sf_forget(&self.entries[e].value);
+        memmove(&self.entries[e], &self.entries[e + 1], (self.count - e - 1) * sizeof(MapEntry<K, V>));
+        self.count -= 1;
+        memset(&self.entries[self.count], 0, sizeof(MapEntry<K, V>));
+        self.index(self.mask + 1);
+    }
+
+    // `del m[key]`: the key taken out; the program stops if it isn't there.
+    fn __delitem__(&mut self, key: K) {
+        self.take_out(self.place_of(key));
+    }
+
+    // The value of `key`, taken out with it; the program stops if it isn't there.
+    fn pop(&mut self, key: K) -> V {
+        let e = self.place_of(key);
+        let value = self.entries[e].value;
+        self.take_out(e);
+        return value;
+    }
+
+    // The value of `key`, taken out with it, or `other` if it isn't there.
+    fn pop_or(&mut self, key: K, other: V) -> V {
+        let e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            return other;
+        }
+        let value = self.entries[e].value;
+        self.take_out(e);
+        return value;
+    }
+
+    fn clear(&mut self) {
+        for e in 0..self.count {
+            __sf_forget(&self.entries[e].key);
+            __sf_forget(&self.entries[e].value);
+        }
+        memset(self.entries, 0, self.count * sizeof(MapEntry<K, V>));
+        self.count = 0;
+        if self.slots != null {
+            memset(self.slots, 255, (self.mask + 1) * sizeof(int));
+        }
+    }
+
+    // The keys, in order, as a new list (and the values, at the same places).
+    fn keys(&self) -> List<K> {
+        let list = List<K>::new();
+        list.reserve(self.count);
+        for e in 0..self.count {
+            list.push(self.entries[e].key);
+        }
+        return list;
+    }
+    fn values(&self) -> List<V> {
+        let list = List<V>::new();
+        list.reserve(self.count);
+        for e in 0..self.count {
+            list.push(self.entries[e].value);
+        }
+        return list;
+    }
+
+    // A map of its own with the same keys and values.
+    fn copy(&self) -> Map<K, V> {
+        let other = Map<K, V>::new();
+        for e in 0..self.count {
+            other.__setitem__(self.entries[e].key, self.entries[e].value);
+        }
+        return other;
+    }
+
+    // Every key of `other` given its value there.
+    fn update(&mut self, other: Map<K, V>) {
+        for e in 0..other.count {
+            self.__setitem__(other.entries[e].key, other.entries[e].value);
+        }
+    }
+
+    // The key and the value at place `e` (a `for` loop's).
+    fn key_at(&self, e: int) -> K {
+        return self.entries[e].key;
+    }
+    fn value_at(&self, e: int) -> V {
+        return self.entries[e].value;
+    }
+}
+
+impl<K, V> Drop for Map<K, V> {
+    fn drop(&mut self) {
+        for e in 0..self.count {
+            __sf_forget(&self.entries[e].key);
+            __sf_forget(&self.entries[e].value);
+        }
+        free(self.entries);
+        free(self.slots);
+    }
+}

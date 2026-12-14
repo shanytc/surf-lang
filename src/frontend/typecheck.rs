@@ -266,6 +266,18 @@ struct Expected {
 impl Checker<'_> {
     fn check(&self, check: &Check) -> Option<Diagnostic> {
         match check {
+            // a map written out (`{"a": 1}`): of the type of the variable it's given to
+            Check::IntoVar { var, value, span } if matches!(value, Expr::Call { name, .. } if name == super::maps::LITERAL) => {
+                let expected = self.var_type(var);
+                if expected.as_ref().is_some_and(|e| self.types.map_types(&e.ty).is_some()) {
+                    return None;
+                }
+                let error = Diagnostic::error("a map written out needs its type").label(*span, "a map of what?");
+                Some(match expected {
+                    Some(expected) => error.secondary(expected.span, expected.label),
+                    None => error.help("write the type of the variable it's given to: `let ages: dict[str, int] = {\"ann\": 31}`"),
+                })
+            }
             Check::IntoVar { var, value, span } => {
                 let expected = self.var_type(var)?;
                 self.mismatch(&expected.ty, value, *span).map(|e| e.secondary(expected.span, expected.label))
@@ -288,6 +300,14 @@ impl Checker<'_> {
                         .help("make a new string, such as `s[:i] + c + s[i + 1:]` or `s.replace(old, new)`; for bytes that change, use an array of `u8`"),
                 )
             }
+            // `m[k] = v`: a value of the map's values' type
+            Check::IntoPlace { place: Expr::Unary { op: Token::Star, expr }, value, span }
+                if matches!(&**expr, Expr::Binary { left, op: Token::Plus, right } if matches!(**right, Expr::Bounds { .. }) && self.types.map_types(&self.types.of(left)).is_some()) =>
+            {
+                let Expr::Binary { left, .. } = &**expr else { return None };
+                let (_, values) = self.types.map_types(&self.types.of(left))?;
+                self.mismatch(&values, value, *span)
+            }
             Check::IntoPlace { place, value, span } => {
                 let Expr::Unary { op: Token::Star, expr: pointer } = place else { return None };
                 let expected = self.written_pointer(pointer)?;
@@ -298,7 +318,7 @@ impl Checker<'_> {
             }
             Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
                 let ty = self.types.of(value);
-                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.channel_element(&ty).is_none()).then(|| {
+                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.channel_element(&ty).is_none()).then(|| {
                     let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
                     if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
@@ -387,7 +407,11 @@ impl Checker<'_> {
             Check::Operator { op, left, right } => self.operator(op, left, right),
             Check::Lanes { func, args } => super::vectors::check_lanes(func, args, &|e| self.types.of(e)),
             Check::Cast { value, ty, span } => self.cast(value, ty, *span),
-            Check::Index { index, span, base } => self.index(index, *span).or_else(|| self.bound(base, index, *span)),
+            // (a map's index is a key: of the type of its keys)
+            Check::Index { index, span, base } => match self.types.map_types(&self.types.of(base)) {
+                Some((key, _)) => self.mismatch(&key, index, *span),
+                None => self.index(index, *span).or_else(|| self.bound(base, index, *span)),
+            },
             Check::ArrayLit { elems, elem, span } => self.array_literal(elems, elem.as_ref(), *span),
             Check::Iterate { value, span } => self.iterate(value, *span),
             Check::Field { base, field, span, base_span } => self.field(base, field, *span, *base_span),
@@ -472,6 +496,11 @@ impl Checker<'_> {
                 Diagnostic::error("a list can't be shown in a string yet")
                     .label(*span, format!("this is `{}`", self.types.of(value).name()))
                     .help("`print` shows one whole; in a string, show its values one by one"),
+            ),
+            Check::InString { value, span } if self.types.map_types(&self.types.of(value)).is_some() => Some(
+                Diagnostic::error("a map can't be shown in a string yet")
+                    .label(*span, format!("this is `{}`", self.types.of(value).name()))
+                    .help("`print` shows one whole; in a string, show its keys and values one by one"),
             ),
             Check::InString { value, span } => {
                 let ty = self.types.of(value);
@@ -2538,10 +2567,11 @@ impl Checker<'_> {
         let ty = self.types.of(value);
         // (a string: each of its characters)
         // (a channel: each value received, until it's closed and empty)
-        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.channel_element(&ty).is_some() {
+        // (a map: each of its keys, in the order they were added)
+        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.channel_element(&ty).is_some() {
             return None;
         }
-        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a string, a channel or a range");
+        let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a map, a string, a channel or a range");
         Some(if ty.is_ptr() {
             error
                 .note("a pointer doesn't know how many values it points to")

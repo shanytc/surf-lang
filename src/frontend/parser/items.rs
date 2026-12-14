@@ -1630,6 +1630,21 @@ impl Parser {
     fn braces(&mut self, strukt: Option<String>, start: usize, shorthand: bool) -> PResult<Expr> {
         let open = self.cur_span;
         self.advance(); // `{`
+        // (a variable declared a map: `{k: v}`, `{}` are a map's, whatever the keys are)
+        if std::mem::take(&mut self.map_wanted) && strukt.is_none() {
+            if self.cur_token == Token::RBrace {
+                self.advance();
+                return Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args: Vec::new() });
+            }
+            let first = self.nested(Self::parse_logic);
+            return match first.and_then(|first| self.map_literal(first, open)) {
+                Ok(map) => Ok(map),
+                Err(error) => {
+                    self.skip_to_closing_brace();
+                    Err(error)
+                }
+            };
+        }
         let mut fields = Vec::new();
         while self.cur_token != Token::RBrace {
             match self.brace_field(shorthand) {
@@ -1638,6 +1653,18 @@ impl Parser {
                     self.skip_to_closing_brace();
                     return Err(error);
                 }
+            }
+            // `{"a": 1, "b": 2}` (Python): a map's keys and values, the first key not a bare
+            // name (`{x: 1}` is a struct's field)
+            if fields.len() == 1 && fields[0].name.is_none() && strukt.is_none() && self.cur_token == Token::Colon {
+                let first = fields.remove(0).value;
+                return match self.map_literal(first, open) {
+                    Ok(map) => Ok(map),
+                    Err(error) => {
+                        self.skip_to_closing_brace();
+                        Err(error)
+                    }
+                };
             }
             if self.cur_token != Token::Comma {
                 break;
@@ -1649,6 +1676,29 @@ impl Parser {
             return Err(error);
         }
         Ok(self.struct_literal(strukt, fields, false, Span::new(start, self.prev_end)))
+    }
+
+    /// The rest of a map's literal (see `braces`), after its first key: `: value`, and more keys
+    /// and values after commas. It's `#map(k1, v1, k2, v2, ...)` (see `maps::brackets`).
+    fn map_literal(&mut self, first: Expr, open: Span) -> PResult<Expr> {
+        let mut args = vec![first];
+        loop {
+            if self.cur_token != Token::Colon {
+                return Err(self.unexpected("`:` and the key's value"));
+            }
+            self.advance(); // `:`
+            args.push(self.nested(Self::parse_logic)?);
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+            if self.cur_token == Token::RBrace {
+                break;
+            }
+            args.push(self.nested(Self::parse_logic)?);
+        }
+        self.closing_brace(open)?;
+        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
     }
 
     /// One field of a struct literal's braces (see `braces`).

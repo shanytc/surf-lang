@@ -173,3 +173,89 @@ pub fn reads_a_line(name: &str) -> bool {
 /// `format!(...)`, `"...".format(...)` and JavaScript's backtick strings are all
 /// `__sf_format("template", values...)`.
 pub const FORMAT: &str = "__sf_format";
+
+/// `s = __sf_str_reset(s)`: string variable `s` made empty again, its bytes' place kept for what's
+/// added next if only it holds them (see `strings.sf`).
+pub const RESET: &str = "__sf_str_reset";
+
+/// Program `nodes` with each string variable declared in a loop's body as an empty string, to be
+/// added to (`let word = ""; ... word += part;`), kept from round to round: declared before the
+/// loop, and made empty where it was declared (`RESET`), so the place its bytes took is used
+/// again, not freed and made anew each round. Not in a function with lambdas (a lambda made in
+/// the loop may keep the round's variable), nor for a variable whose address is taken.
+pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec<super::ir::IRNode> {
+    use super::ast::{Expr, Literal};
+    use super::ir::IRNode;
+    let types = super::types::Types::infer_with(&nodes, std::collections::HashMap::new(), defs);
+    fn closures(body: &[IRNode]) -> bool {
+        let mut found = false;
+        super::optimize::visit(body, &mut |_| {}, &mut |e| found |= matches!(e, Expr::Call { name, .. } if name == super::structs::CLOSURE));
+        found
+    }
+    fn addressed(body: &[IRNode], var: &str) -> bool {
+        let mut found = false;
+        super::optimize::visit(body, &mut |_| {}, &mut |e| {
+            found |= matches!(e, Expr::Unary { op: super::token::Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == var));
+        });
+        found
+    }
+    fn through(stmts: Vec<IRNode>, types: &super::types::Types, whole: &[IRNode]) -> Vec<IRNode> {
+        let mut out = Vec::with_capacity(stmts.len());
+        for stmt in stmts {
+            match stmt {
+                IRNode::Loop { cond, body, step } => {
+                    let mut body = through(body, types, whole);
+                    let mut hoisted = Vec::new();
+                    let mut i = 0;
+                    while i < body.len() {
+                        // `let s = ""` (its value written with it, or given right after)
+                        let empty = |e: &Option<Literal>| matches!(e, Some(Literal::String(text)) if text.is_empty());
+                        let fits = match (&body[i], body.get(i + 1)) {
+                            (IRNode::VarDecl(locals), _) if locals.len() == 1 && empty(&locals[0].init) => Some(false),
+                            (IRNode::VarDecl(locals), Some(IRNode::Assign { name, value: Expr::Literal(Literal::String(text)) })) if locals.len() == 1 && locals[0].name == *name && locals[0].init.is_none() && text.is_empty() => Some(true),
+                            _ => None,
+                        };
+                        let name = match &body[i] {
+                            IRNode::VarDecl(locals) => locals[0].name.clone(),
+                            _ => String::new(),
+                        };
+                        if let Some(assigned) = fits
+                            && types.var(&name) == Ty::Str
+                            && !addressed(whole, &name)
+                        {
+                            let IRNode::VarDecl(mut locals) = body.remove(i) else { unreachable!() };
+                            // (a string, as its first value said, given it each round)
+                            locals[0].ty = super::ast::Type::String;
+                            locals[0].init = None;
+                            let reset = IRNode::Assign { name: name.clone(), value: Expr::Call { name: RESET.to_string(), args: vec![Expr::Variable(name)] } };
+                            if assigned {
+                                body[i] = reset;
+                            } else {
+                                body.insert(i, reset);
+                            }
+                            hoisted.push(IRNode::VarDecl(locals));
+                        }
+                        i += 1;
+                    }
+                    out.extend(hoisted);
+                    out.push(IRNode::Loop { cond, body, step: through(step, types, whole) });
+                }
+                IRNode::If { cond, then_branch, else_branch } => {
+                    out.push(IRNode::If { cond, then_branch: through(then_branch, types, whole), else_branch: else_branch.map(|b| through(b, types, whole)) });
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            IRNode::Function { name, params, return_type, body } if !closures(&body) && !super::runtime::is_runtime(&name) => {
+                let whole = body.clone();
+                IRNode::Function { name, params, return_type, body: through(body, &types, &whole) }
+            }
+            other => other,
+        })
+        .collect()
+}

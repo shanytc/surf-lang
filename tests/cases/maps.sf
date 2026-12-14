@@ -1,0 +1,92 @@
+// Maps (see `maps.sf`): Python's dictionaries, kept in the order their keys were first added.
+struct Point { x: int, y: int }
+
+fn count_words(words: List<string>) -> dict[str, int] {
+    let counts: dict[str, int] = {};
+    for w in words {
+        counts[w] = counts.get(w, 0) + 1;
+    }
+    return counts;
+}
+
+fn add_one(m: dict[int, int], k: int) {
+    m[k] = m.get(k, 0) + 1;
+}
+
+fn main() {
+    let ages: dict[str, int] = {"ann": 31, "bob": 27, "cy": 45};
+    ages["dee"] = 22;
+    ages["bob"] += 1;
+    print(ages, " ", len(ages), " ", ages["bob"]);
+    print("cy" in ages, " ", "zed" in ages, " ", "zed" not in ages, " ", ages.get("zed", -1), " ", ages.get("ann", -1));
+    del ages["ann"];
+    ages["ann"] = 32;
+    print(ages, " ", ages.keys(), " ", ages.values());
+    print(ages.pop("cy"), " ", ages, " ", ages.setdefault("eve", 50), " ", ages.setdefault("bob", 0), " ", ages);
+    for name, age in ages.items() {
+        print(name, "=", age);
+    }
+    let total = 0;
+    for name in ages {
+        total += ages[name];
+    }
+    print(total);
+    let words: List<string> = ["a", "rose", "is", "a", "rose", "is", "a", "rose"];
+    let counts = count_words(words);
+    print(counts);
+    let squares: dict[int, int] = {};
+    for i in -3..4 {
+        squares[i * i * i] = i * i;
+    }
+    print(squares, " ", squares[-27], " ", squares[0]);
+    add_one(squares, 8);
+    add_one(squares, 100);
+    print(squares[8], " ", squares[100], " ", len(squares));
+    let shared = squares;
+    shared[5] = 5;
+    let copied = squares.copy();
+    copied[6] = 6;
+    print(len(squares), " ", len(shared), " ", len(copied), " ", 6 in squares);
+    let floats: dict[float, string] = {0.0: "zero", 1.5: "one and a half"};
+    print(floats[-0.0], " ", floats[1.5], " ", 2.5 in floats);
+    let points: dict[string, Point] = {"o": Point { x: 0, y: 0 }};
+    points["p"] = Point { x: 3, y: 4 };
+    points["o"].x = 7;
+    print(points, " ", points["o"].x + points["p"].y);
+    let lists: dict[int, List<int>] = {};
+    for i in 0..10 {
+        let k = i % 3;
+        if k not in lists {
+            lists[k] = [];
+        }
+        lists[k].append(i);
+    }
+    print(lists);
+    let chars: dict[char, int] = {};
+    for c in "mississippi" {
+        chars[c] = chars.get(c, 0) + 1;
+    }
+    print(chars);
+    let big: dict[int, int] = {};
+    for i in 0..10000 {
+        big[i * 7919 % 10007] = i;
+    }
+    let sum = 0;
+    for k, v in big.items() {
+        sum += k - v;
+    }
+    let removed = 0;
+    for i in 0..5000 {
+        if i * 3 in big {
+            del big[i * 3];
+            removed += 1;
+        }
+    }
+    print(len(big), " ", sum, " ", removed, " ", big[1], " ", big.keys()[0], " ", big.keys()[len(big) - 1]);
+    let other: dict[str, int] = {"x": 1, "y": 2};
+    other.update({"y": 20, "z": 30});
+    print(other);
+    other.clear();
+    other["w"] = 9;
+    print(other, " ", len(other));
+}

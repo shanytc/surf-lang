@@ -518,6 +518,9 @@ pub struct Parser {
     after_as: bool,
     /// set while Go's `for v := range x` is read: `v` is what `channels::GO_RANGE` gives
     go_range_each: bool,
+    /// a variable declared a map is given the braces about to be read: `{k: v}` is a map's key
+    /// `k` (a variable), not a struct's field (see `braces`)
+    map_wanted: bool,
     /// each variable of a function around a lambda that the lambda gives a value (the lambda,
     /// the variable, where): checked for threads changing what others use (see `races`)
     lambda_writes: Vec<(String, String, Span)>,
@@ -658,6 +661,7 @@ impl Parser {
             deref_operand: None,
             after_as: false,
             go_range_each: false,
+            map_wanted: false,
             lambda_writes: Vec::new(),
         }
     }
@@ -2160,7 +2164,7 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        let shared = ["List<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
+        let shared = ["List<", "Map<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
         if self.struct_names.contains(name) && shared {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)
@@ -2910,6 +2914,27 @@ impl Parser {
                 self.advance();
                 self.optional_semicolon();
                 Ok(Vec::new())
+            }
+            // Python's `del m[k]` (and `del xs[i]`): the key taken out of the map, the value out of
+            // the list (`__delitem__`, see `maps.sf` and `lists.sf`)
+            "del" if self.lookup("del").is_none() && matches!(self.peek(), Token::Identifier(_) | Token::LParen) => {
+                let at = self.cur_span;
+                self.advance();
+                let target = self.parse_logic()?;
+                self.optional_semicolon();
+                let mut inner = &target;
+                while let Expr::At { expr, .. } = inner {
+                    inner = expr;
+                }
+                match inner {
+                    Expr::Unary { op: Token::Star, expr } if matches!(&**expr, Expr::Binary { op: Token::Plus, right, .. } if matches!(&**right, Expr::Bounds { .. })) => {
+                        let Expr::Binary { left, right, .. } = &**expr else { unreachable!() };
+                        let Expr::Bounds { index, .. } = &**right else { unreachable!() };
+                        let call = Expr::Method { receiver: left.clone(), method: "__delitem__".to_string(), args: vec![(**index).clone()] };
+                        Ok(vec![IRNode::Eval(call)])
+                    }
+                    _ => Err(Diagnostic::error("`del` takes out a map's key or a list's value").label(Span::new(at.start, self.prev_end), "not `m[key]` or `xs[i]`").help("write `del m[key]`")),
+                }
             }
             // C++'s `delete p;` (also `delete[] p;`)
             "delete" if self.lookup("delete").is_none() && matches!(self.peek(), Token::Identifier(_) | Token::LBracket | Token::Star | Token::LParen) => {
@@ -3740,7 +3765,12 @@ impl Parser {
                 (Some(s), _) if self.cur_token == Token::LParen => self.call_literal(s, start),
                 (Some(s), _) => self.brace_literal(Some(s), start),
                 (None, Some(s)) => Ok(self.made_by_default(s, span)),
-                (None, None) => self.parse_logic(),
+                (None, None) => {
+                    self.map_wanted = self.cur_token == Token::LBrace && matches!(&ty, Type::Cell(inner) if matches!(&**inner, Type::Struct(s) if s.starts_with("Map<")));
+                    let parsed = self.parse_logic();
+                    self.map_wanted = false;
+                    parsed
+                }
             };
             let mut expr = match parsed {
                 Ok(expr) => expr,
@@ -4407,6 +4437,17 @@ impl Parser {
     fn for_each(&mut self, label: Option<String>, first: (String, Span), second: Option<(String, Span)>, items: Expr, span: Span, enumerate: bool) -> PResult<Vec<IRNode>> {
         // (Go's `for v := range x`, not the loops inside it)
         let go_range = std::mem::take(&mut self.go_range_each);
+        // `for k, v in m.items()` (Python): each key of map `m` and its value
+        let (items, pairs) = match (items, &second) {
+            (Expr::Method { receiver, method, args }, Some(_)) if !enumerate && method == "items" && args.is_empty() => {
+                if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "items")) {
+                    self.checks.remove(at);
+                }
+                (*receiver, true)
+            }
+            (items, _) => (items, false),
+        };
+        let (enumerate, second) = if pairs { (true, second) } else { (enumerate, second) };
         let (index, value) = match (enumerate, second) {
             (true, Some(value)) => (Some(first), value),
             (true, None) => {
@@ -4453,7 +4494,15 @@ impl Parser {
             Expr::Unary { op: Token::Star, expr: Box::new(bin(from, Token::Plus, Expr::Variable(at.clone()))) }
         };
         let mut each = vec![assign(vars.last().unwrap(), element)];
-        if index.is_some() {
+        if pairs {
+            // (the key, and its value: see `maps.sf`)
+            let all = Expr::Variable(all.clone());
+            let at = Expr::Variable(at.clone());
+            each = vec![
+                assign(&vars[0], Expr::Method { receiver: Box::new(all.clone()), method: "key_at".to_string(), args: vec![at.clone()] }),
+                assign(&vars[1], Expr::Method { receiver: Box::new(all), method: "value_at".to_string(), args: vec![at] }),
+            ];
+        } else if index.is_some() {
             each.push(assign(&vars[0], Expr::Variable(at.clone())));
         }
         each.extend(body);

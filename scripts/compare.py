@@ -54,6 +54,7 @@ PROGRAMS = [
     ("Bignum", "examples/bignum/bignum.c", "examples/bignum/bignum.sf", 10, False),
     ("Decimals", "examples/decimals/decimals.c", "examples/decimals/decimals.sf", 2, False),
     ("Fractions", "examples/fractions/fractions.c", "examples/fractions/fractions.sf", 3, False),
+    ("Maps", "examples/maps/maps.c", "examples/maps/maps.sf", 3, False),
 ]
 # Sorts' twelve sorts, each timed by itself (-D ONLY=its number): how many times it sorts the
 # demo's 2,000 numbers, so that each takes long enough to measure

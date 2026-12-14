@@ -1,0 +1,334 @@
+//! Maps' brackets and literals (see `maps.sf`). `m[k]` is written `*(m + k)`, the key marked as
+//! an index (`Expr::Bounds`), as an array's value is, and a `for` loop through a map takes its key
+//! number `i` as `*(m + i)` (see `Parser::for_each`). Before lowering, each is made a call of the
+//! map's method: `m[k] = v` gives the key a value (`__setitem__`, adding it if it isn't there), a
+//! place in `m[k]` written to or a method's receiver is where the value is (`__at__`), `m[k]`
+//! read is its value (`__getitem__`), and the loop's is the key (`key_at`). The program stops
+//! where a key read isn't there (Python's `KeyError`), and `m[k] += 1` reads it first, so it
+//! must be there too. A map written out (`{k: v}`, see `LITERAL`) is a new map given each key
+//! and value, of the type where it goes.
+
+use std::collections::HashMap;
+
+use super::ast::{Expr, Type};
+use super::ir::IRNode;
+use super::optimize::children_mut;
+use super::structs::Defs;
+use super::token::Token;
+use super::types::{MethodTarget, Ty, Types};
+use super::Local;
+
+/// A map written out, `{k1: v1, k2: v2}`: `#map(k1, v1, k2, v2)` (see `Parser::map_literal`).
+pub const LITERAL: &str = "#map";
+
+/// What a function's statements are rewritten with: the program's types, what the function
+/// returns, and the statements to put before the one being rewritten (the maps written out in
+/// it, made).
+struct Ctx<'a> {
+    types: &'a Types,
+    returns: Ty,
+    before: Vec<IRNode>,
+}
+
+/// Program `nodes` with the brackets of its maps made calls of their methods.
+pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+    if !defs.structs.iter().any(|s| s.name.starts_with("Map<")) {
+        return nodes;
+    }
+    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            IRNode::Function { name, params, return_type, body } => {
+                let mut ctx = Ctx { types: &types, returns: Ty::from_declared(&return_type), before: Vec::new() };
+                IRNode::Function { name, params, return_type, body: stmts(body, &mut ctx) }
+            }
+            other => other,
+        })
+        .collect()
+}
+
+fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        // `m[k] += x` and `m[k] = m.get(k, d) + x`: the key looked for once, its value changed
+        // where it is (the rest of the value can't change the map: it calls nothing)
+        if let IRNode::Store { dst, value } = &node
+            && let Some((map, key)) = lookup(dst, ctx.types)
+            && let Expr::Binary { left, op, right } = unmarked(value)
+            && harmless(right)
+            && harmless(&key)
+            && harmless(map)
+        {
+            let slot = match unmarked(left) {
+                read if lookup(read, ctx.types).is_some_and(|(m, k)| same(m, map) && same(&k, &key)) => Some(method(map.clone(), "__at__", vec![key.clone()])),
+                Expr::Method { receiver, method: get, args } if get == "get" && args.len() == 2 && same(receiver, map) && same(&args[0], &key) && harmless(&args[1]) => {
+                    Some(method(map.clone(), "__slot__", vec![key.clone(), args[1].clone()]))
+                }
+                _ => None,
+            };
+            if let Some(mut slot) = slot {
+                expr(&mut slot, ctx);
+                let mut right = (**right).clone();
+                expr(&mut right, ctx);
+                let place = unique();
+                let at = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Variable(place.clone())) };
+                out.append(&mut ctx.before);
+                out.push(IRNode::VarDecl(vec![Local { name: place.clone(), ty: Type::Infer, init: None, data: None }]));
+                out.push(IRNode::Assign { name: place, value: slot });
+                out.push(IRNode::Store { dst: at.clone(), value: Expr::Binary { left: Box::new(at), op: op.clone(), right: Box::new(right) } });
+                continue;
+            }
+        }
+        let node = stmt(node, ctx);
+        out.append(&mut ctx.before);
+        out.push(node);
+    }
+    out
+}
+
+fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
+    match node {
+        IRNode::Store { dst, mut value } => {
+            let wanted = ctx.types.of(&dst);
+            given(&mut value, &wanted, ctx);
+            // `m[k] = v`
+            if let Some((map, mut key)) = lookup(&dst, ctx.types) {
+                let mut map = map.clone();
+                expr(&mut map, ctx);
+                expr(&mut key, ctx);
+                return IRNode::Eval(method(map, "__setitem__", vec![key, value]));
+            }
+            let mut dst = dst;
+            place(&mut dst, ctx);
+            IRNode::Store { dst, value }
+        }
+        IRNode::Assign { name, mut value } => {
+            let wanted = ctx.types.var(&name);
+            given(&mut value, &wanted, ctx);
+            IRNode::Assign { name, value }
+        }
+        IRNode::Return(Some(mut value)) => {
+            let wanted = ctx.returns.clone();
+            given(&mut value, &wanted, ctx);
+            IRNode::Return(Some(value))
+        }
+        IRNode::If { mut cond, then_branch, else_branch } => {
+            expr(&mut cond, ctx);
+            let then_branch = stmts(then_branch, ctx);
+            IRNode::If { cond, then_branch, else_branch: else_branch.map(|b| stmts(b, ctx)) }
+        }
+        IRNode::Loop { mut cond, body, step } => {
+            if let Some(cond) = &mut cond {
+                expr(cond, ctx);
+            }
+            let body = stmts(body, ctx);
+            IRNode::Loop { cond, body, step: stmts(step, ctx) }
+        }
+        other => {
+            let mut one = [other];
+            super::cells::exprs_mut(&mut one, &mut |e| expr(e, ctx));
+            let [other] = one;
+            other
+        }
+    }
+}
+
+/// `value`, going where a value of type `wanted` goes, rewritten: a map written out as it, a map
+/// of that type.
+fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
+    if (is_literal(value) || is_empty_braces(value))
+        && let Some(made) = made(value, wanted, ctx)
+    {
+        *value = made;
+        return;
+    }
+    expr(value, ctx);
+}
+
+fn is_literal(e: &Expr) -> bool {
+    matches!(unmarked(e), Expr::Call { name, .. } if name == LITERAL)
+}
+
+fn is_empty_braces(e: &Expr) -> bool {
+    matches!(unmarked(e), Expr::StructLit { name: None, fields, .. } if fields.is_empty())
+}
+
+/// Map `literal` (`#map(...)` or `{}`) made, of type `wanted`, in a hidden variable before the
+/// statement: that variable. None if `wanted` isn't a map's type.
+fn made(literal: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
+    let Ty::Cell(inner) = wanted else { return None };
+    let Ty::Struct(owner) = &**inner else { return None };
+    if !owner.starts_with("Map<") {
+        return None;
+    }
+    let pairs = match unmarked(literal) {
+        Expr::Call { args, .. } => args.clone(),
+        _ => Vec::new(),
+    };
+    let name = unique();
+    ctx.types.made_var(&name, wanted.clone());
+    let mut made = vec![
+        IRNode::VarDecl(vec![Local { name: name.clone(), ty: wanted.declared(), init: None, data: None }]),
+        IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new"), args: Vec::new() } },
+    ];
+    let (key_type, value_type) = ctx.types.map_types(wanted).unwrap_or((Ty::Unknown, Ty::Unknown));
+    for pair in pairs.chunks(2) {
+        let (mut key, mut value) = (pair[0].clone(), pair[1].clone());
+        given(&mut key, &key_type, ctx);
+        given(&mut value, &value_type, ctx);
+        made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__setitem__", vec![key, value])));
+    }
+    ctx.before.extend(made);
+    Some(Expr::Variable(name))
+}
+
+/// Whether working `e` out can't change anything: variables, numbers, strings, arithmetic.
+fn harmless(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(_) | Expr::Variable(_) => true,
+        Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Unary { op: Token::Minus | Token::Bang | Token::Tilde, expr } => harmless(expr),
+        Expr::Binary { left, right, .. } => harmless(left) && harmless(right),
+        _ => false,
+    }
+}
+
+/// Whether `a` and `b` are written alike (where each is written aside).
+fn same(a: &Expr, b: &Expr) -> bool {
+    fn written(e: &Expr) -> String {
+        let text = format!("{e:?}");
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("at: \"") {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + 5..];
+            rest = after.find('"').map_or("", |end| &after[end + 1..]);
+        }
+        out.push_str(rest);
+        out
+    }
+    written(a) == written(b)
+}
+
+/// A name for a hidden variable no other has (types are worked out by variables' names).
+fn unique() -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("map_.made{n}{}", crate::shared::VAR_NAME_EXTENSION)
+}
+
+/// The map and the key of `e`, if it's `m[k]` of a map `m`.
+fn lookup<'a>(e: &'a Expr, types: &Types) -> Option<(&'a Expr, Expr)> {
+    let e = unmarked(e);
+    let Expr::Unary { op: Token::Star, expr } = e else { return None };
+    let Expr::Binary { left, op: Token::Plus, right } = unmarked(expr) else { return None };
+    let Expr::Bounds { index, .. } = &**right else { return None };
+    types.map_types(&types.of(left)).is_some().then(|| (&**left, (**index).clone()))
+}
+
+/// The map and the number of `e`, if it's a loop's `*(m + i)` (key number `i`) of a map `m`.
+fn numbered<'a>(e: &'a Expr, types: &Types) -> Option<(&'a Expr, &'a Expr)> {
+    let Expr::Unary { op: Token::Star, expr } = unmarked(e) else { return None };
+    let Expr::Binary { left, op: Token::Plus, right } = unmarked(expr) else { return None };
+    (!matches!(**right, Expr::Bounds { .. }) && types.map_types(&types.of(left)).is_some()).then_some((&**left, &**right))
+}
+
+fn unmarked(e: &Expr) -> &Expr {
+    match e {
+        Expr::At { expr, .. } => unmarked(expr),
+        e => e,
+    }
+}
+
+fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
+    Expr::Method { receiver: Box::new(receiver), method: name.to_string(), args }
+}
+
+/// `*(m.__at__(k))`: where `m[k]`'s value is, to be changed there.
+fn at(map: &Expr, mut key: Expr, ctx: &mut Ctx) -> Expr {
+    let mut map = map.clone();
+    expr(&mut map, ctx);
+    expr(&mut key, ctx);
+    Expr::Unary { op: Token::Star, expr: Box::new(method(map, "__at__", vec![key])) }
+}
+
+/// Place `e` written to (a field of `m[k]`, say): a map's value in it is where the value is.
+fn place(e: &mut Expr, ctx: &mut Ctx) {
+    if let Some((map, key)) = lookup(e, ctx.types) {
+        *e = at(map, key, ctx);
+        return;
+    }
+    match e {
+        Expr::At { expr, .. } => place(expr, ctx),
+        Expr::Field { base, .. } => place(base, ctx),
+        other => expr(other, ctx),
+    }
+}
+
+/// The types of the parameters a call's arguments go to (`args` of method `method` of
+/// `receiver`'s type, or of function `name`).
+fn wanted_args(e: &Expr, types: &Types) -> Vec<Ty> {
+    match e {
+        Expr::Method { receiver, method, .. } => match types.method_target(&types.of(receiver), method) {
+            MethodTarget::Struct { method: m, .. } => types.param_types(&m.function).map(|p| p.into_iter().skip(1).collect()).unwrap_or_default(),
+            MethodTarget::Function(f) => types.param_types(&f).map(|p| p.into_iter().skip(1).collect()).unwrap_or_default(),
+            _ => Vec::new(),
+        },
+        Expr::Call { name, .. } => types.param_types(name).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
+fn expr(e: &mut Expr, ctx: &mut Ctx) {
+    if let Some((map, key)) = lookup(e, ctx.types) {
+        let mut map = map.clone();
+        let mut key = key;
+        expr(&mut map, ctx);
+        expr(&mut key, ctx);
+        *e = method(map, "__getitem__", vec![key]);
+        return;
+    }
+    if let Some((map, number)) = numbered(e, ctx.types) {
+        let (mut map, mut number) = (map.clone(), number.clone());
+        expr(&mut map, ctx);
+        expr(&mut number, ctx);
+        *e = method(map, "key_at", vec![number]);
+        return;
+    }
+    // (`&m[k]`, and a method's receiver: the value where it is, which the method may change)
+    if let Expr::Unary { op: Token::Ampersand, expr: inner } = e
+        && let Some((map, key)) = lookup(inner, ctx.types)
+    {
+        let mut map = map.clone();
+        let mut key = key;
+        expr(&mut map, ctx);
+        expr(&mut key, ctx);
+        *e = method(map, "__at__", vec![key]);
+        return;
+    }
+    // a call's arguments: a map written out as one is of the parameter's type
+    if matches!(e, Expr::Method { .. } | Expr::Call { .. }) && !is_literal(e) {
+        let wanted = wanted_args(e, ctx.types);
+        let args = match e {
+            Expr::Method { args, .. } | Expr::Call { args, .. } => args,
+            _ => unreachable!(),
+        };
+        for (i, arg) in args.iter_mut().enumerate() {
+            if (is_literal(arg) || is_empty_braces(arg))
+                && let Some(made) = wanted.get(i).and_then(|w| made(arg, w, ctx))
+            {
+                *arg = made;
+            }
+        }
+    }
+    if let Expr::Method { receiver, .. } = e
+        && let Some((map, key)) = lookup(receiver, ctx.types)
+    {
+        let place = at(map, key, ctx);
+        **receiver = place;
+    }
+    for child in children_mut(e) {
+        expr(child, ctx);
+    }
+}

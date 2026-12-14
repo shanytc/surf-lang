@@ -99,6 +99,11 @@ impl<T> List<T> {
         return self.pop_at(-1);
     }
 
+    // `del xs[i]` (Python): the value at `i` taken out.
+    fn __delitem__(&mut self, i: int) {
+        self.pop_at(i);
+    }
+
     fn pop_at(&mut self, i: int) -> T {
         let at = self.place(i, 0);
         let value = self.items[at];

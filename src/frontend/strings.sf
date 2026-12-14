@@ -463,6 +463,99 @@ fn __sf_str_add(a: *u8, b: *u8) -> *u8 {
     return s;
 }
 
+// `s += t` (or `s = s + t`) of a string variable `s`: `a`, which the variable gives up, with `b`
+// after it. A string only the variable holds is added to where it is, if there's room after its
+// bytes (`head[-1]`, room made twice as large as needed when there isn't); any other is copied,
+// with that room, and let go of (`_mt`: as a program with threads lets go of strings).
+// `s = ""` of a string variable kept from round to round of a loop (see `strings::reused`):
+// `s`'s string, which the variable gives up, made empty where it is if only the variable holds it
+// and it has room for more, so the next string added to it is written there; else let go of.
+fn __sf_str_reset(s: *u8) -> *u8 {
+    if s == 0 {
+        return s;
+    }
+    let head = s as *int;
+    if head[-6] == 1 && head[-1] > 0 {
+        head[-5] = 0;
+        head[-4] = 0;
+        head[-3] = 0;
+        head[-2] = 0;
+        s[0] = 0;
+        return s;
+    }
+    __sf_str_release(s);
+    return 0;
+}
+
+fn __sf_str_reset_mt(s: *u8) -> *u8 {
+    if s == 0 {
+        return s;
+    }
+    let head = s as *int;
+    if head[-6] == 1 && head[-1] > 0 {
+        head[-5] = 0;
+        head[-4] = 0;
+        head[-3] = 0;
+        head[-2] = 0;
+        s[0] = 0;
+        return s;
+    }
+    __sf_str_release_mt(s);
+    return 0;
+}
+
+fn __sf_str_append(a: *u8, b: *u8) -> *u8 {
+    let s = __sf_str_appended(a, b);
+    if s != a {
+        __sf_str_release(a);
+    }
+    return s;
+}
+
+fn __sf_str_append_mt(a: *u8, b: *u8) -> *u8 {
+    let s = __sf_str_appended(a, b);
+    if s != a {
+        __sf_str_release_mt(a);
+    }
+    return s;
+}
+
+// (`a` with `b` after it: `a` itself if there was room, else a new string, `a` still held)
+fn __sf_str_appended(a: *u8, b: *u8) -> *u8 {
+    let nb = __sf_str_size(b);
+    if nb == 0 {
+        return a;
+    }
+    let na = __sf_str_size(a);
+    let need = na + nb;
+    let head = a as *int;
+    if a != 0 && a != b && head[-6] == 1 && need <= head[-1] {
+        memcpy(a + na, b, nb);
+        a[need] = 0;
+        head[-5] = need;
+        head[-4] = head[-4] + __sf_str_len(b);
+        head[-3] = 0;
+        head[-2] = 0;
+        return a;
+    }
+    let room = need * 2 > 32 ? need * 2 : 32;
+    let block: *u8 = malloc(room + 25);
+    let made = block as *int;
+    made[0] = 1;
+    made[1] = need;
+    made[2] = __sf_str_len(a) + __sf_str_len(b);
+    made[3] = 0;
+    made[4] = 0;
+    made[5] = room;
+    let s = block + 24;
+    if na > 0 {
+        memcpy(s, a, na);
+    }
+    memcpy(s + na, b, nb);
+    s[need] = 0;
+    return s;
+}
+
 fn __sf_str_of_char(c: int) -> *u8 {
     let s = __sf_str_new(__sf_str_char_size(c));
     __sf_str_encode(c, s);
@@ -515,6 +608,27 @@ fn __sf_str_repeat(a: *u8, n: int) -> *u8 {
 
 // Whether `a` and `b` are the same text, and which comes first (-1, 0 or 1): by their
 // characters' numbers, as C's strcmp, Rust and Python order text.
+// A map's hashes (see `maps.sf`): a number's bits spread over all 32 (a multiply by 2^32 over
+// the golden ratio, the high half folded into the low), a 64-bit number's two halves, and a
+// string's bytes (FNV-1a).
+fn __sf_hash_word(x: u32) -> u32 {
+    let h: u32 = x * 0x9E3779B1;
+    return h ^ (h >> 16);
+}
+
+fn __sf_hash_pair(low: u32, high: u32) -> u32 {
+    return __sf_hash_word(low ^ __sf_hash_word(high));
+}
+
+fn __sf_str_hash(s: *u8) -> u32 {
+    let n = __sf_str_size(s);
+    let h: u32 = 0x811C9DC5;
+    for i in 0..n {
+        h = (h ^ (s[i] as u32)) * 0x01000193;
+    }
+    return h;
+}
+
 fn __sf_str_eq(a: *u8, b: *u8) -> int {
     if a == b {
         return 1;

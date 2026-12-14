@@ -1,0 +1,41 @@
+error: mismatched types
+ --> maps.sf:6:16
+  |
+6 |     print(ages[1]);
+  |                ^ expected `string`, found `int`
+  |
+  = help: to make a string of it, write `str(1)`
+
+error: mismatched types
+ --> maps.sf:7:19
+  |
+7 |     ages["bob"] = "old";
+  |                   ^^^^^ expected `int`, found `string`
+  |
+  = help: for the whole number it spells, write `int("old")`
+
+error: a map can't be shown in a string yet
+ --> maps.sf:8:14
+  |
+8 |     print(f"{ages}");
+  |              ^^^^ this is `Map<string,int>`
+  |
+  = help: `print` shows one whole; in a string, show its keys and values one by one
+
+error: `del` takes out a map's key or a list's value
+  --> maps.sf:10:5
+   |
+10 |     del n;
+   |     ^^^^^^ not `m[key]` or `xs[i]`
+   |
+   = help: write `del m[key]`
+
+error: a map written out needs its type
+  --> maps.sf:11:17
+   |
+11 |     let guess = {"a": 1};
+   |                 ^^^^^^^^ a map of what?
+   |
+   = help: write the type of the variable it's given to: `let ages: dict[str, int] = {"ann": 31}`
+
+error: could not compile `maps.sf` due to 5 previous errors

@@ -1,0 +1,154 @@
+// Maps: keys and their values, in Surf, whose maps are Python's dictionaries (`dict[str, int]`,
+// `{}`, `m[k]`, `k in m`, `for k, v in m.items()`), kept in the order their keys were added.
+// The same work as maps.c, which writes a hash table by hand in C, to compare the two in size
+// and speed: the frequencies of the words of a generated text (string keys) and the ten most
+// frequent, the lengths of the Collatz chains below 100,000 remembered in a map (int keys),
+// and the distances found by a breadth-first search of a graph kept as a map from each node to
+// the list of its neighbours.
+//
+//   run it:            surf maps.sf -r
+//   for timing:        surf -D ROUNDS=5 maps.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what maps.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller).
+
+#ifdef DEMO
+#define WORDS 30000
+#define COLLATZ 10000
+#define NODES 2000
+#else
+#define WORDS 300000
+#define COLLATZ 100000
+#define NODES 20000
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+let seed: u32 = 2024;
+
+let checksum: i64 = 0;
+
+fn next() -> u32 {
+    seed = seed * 1664525 + 1013904223;
+    return seed >> 8;
+}
+
+let SYLLABLES = ["ka", "lo", "mi", "ne", "ru", "to", "sa", "vi", "pe", "do", "ri", "na",
+                 "ze", "fu", "ga", "hi", "jo", "ku", "li", "mo", "no", "pi", "qu", "so"];
+
+// the words of a text made by chance (the first syllables likelier than the last), counted
+fn words(show: bool) {
+    let counts: dict[str, int] = {};
+    for i in 0..WORDS {
+        let syllables = 1 + (next() % 3) as int;
+        let word = "";
+        for s in 0..syllables {
+            let a = (next() % 24) as int;
+            let b = (next() % 24) as int;
+            word += SYLLABLES[a * b div 24];
+        }
+        counts[word] = counts.get(word, 0) + 1;
+    }
+    // the ten most frequent: of two as frequent, the one seen first
+    let top: List<string> = [];
+    for word, count in counts.items() {
+        let at = len(top);
+        while at > 0 && counts[top[at - 1]] < count {
+            at -= 1;
+        }
+        if at < 10 {
+            top.insert(at, word);
+            if len(top) > 10 {
+                top.pop();
+            }
+        }
+    }
+    checksum += len(counts) + counts[top[0]];
+    if show {
+        print(f"Words: {WORDS} read, {len(counts)} different");
+        for word in top {
+            print(f"  {word}: {counts[word]}");
+        }
+    }
+}
+
+// the number of steps from n to 1 (n / 2 if n is even, else 3n + 1), each remembered
+fn chain(known: dict[int, int], n: int) -> int {
+    if n == 1 {
+        return 0;
+    }
+    if n in known {
+        return known[n];
+    }
+    let steps = 1 + chain(known, n % 2 == 0 ? n div 2 : 3 * n + 1);
+    known[n] = steps;
+    return steps;
+}
+
+fn collatz(show: bool) {
+    let known: dict[int, int] = {};
+    let longest = 0;
+    let start = 1;
+    for n in 1..COLLATZ {
+        let steps = chain(known, n);
+        if steps > longest {
+            longest = steps;
+            start = n;
+        }
+    }
+    checksum += start + longest;
+    if show {
+        print(f"Collatz: below {COLLATZ} the longest chain starts at {start} ({longest} steps), {len(known)} numbers remembered");
+    }
+}
+
+// a graph of NODES nodes, each with three edges to nodes chosen by chance, searched from 0
+fn graph(show: bool) {
+    let edges: dict[int, List<int>] = {};
+    for a in 0..NODES {
+        let near: List<int> = [];
+        for k in 0..3 {
+            near.append((next() % NODES) as int);
+        }
+        edges[a] = near;
+    }
+    let distance: dict[int, int] = {0: 0};
+    let queue: List<int> = [0];
+    let head = 0;
+    let farthest = 0;
+    let total: i64 = 0;
+    while head < len(queue) {
+        let a = queue[head];
+        head += 1;
+        let d = distance[a];
+        total += d;
+        if d > farthest {
+            farthest = d;
+        }
+        for b in edges[a] {
+            if !(b in distance) {
+                distance[b] = d + 1;
+                queue.append(b);
+            }
+        }
+    }
+    checksum += total + len(distance);
+    if show {
+        print(f"Graph: {NODES} nodes, {len(distance)} reached from 0, the farthest {farthest} steps away, distances adding up to {total}");
+    }
+}
+
+fn main() {
+    for round in 0..ROUNDS {
+        let show = round == ROUNDS - 1;
+        seed = 2024;
+        checksum = 0;
+        words(show);
+        collatz(show);
+        graph(show);
+        if show {
+            print(f"Checksum: {checksum}");
+        }
+    }
+}

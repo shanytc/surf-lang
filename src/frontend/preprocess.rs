@@ -28,6 +28,9 @@ type Tok = (Token, Span);
 /// Lists, written in Surf (added to a program that uses them).
 const LISTS: &str = include_str!("lists.sf");
 
+/// Maps (dictionaries), written in Surf (added to a program that uses them).
+const MAPS: &str = include_str!("maps.sf");
+
 /// Complex numbers, written in Surf (added to a program that uses them).
 const COMPLEX: &str = include_str!("complex.sf");
 
@@ -50,14 +53,54 @@ const BUILT_IN_MODULES: [&str; 8] = ["threading", "queue", "concurrent.futures",
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 7] = ["lists.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 8] = ["lists.sf", "maps.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+
+/// Maps as other languages write them, made Surf's `Map<K, V>` (see `maps.sf`): Python's
+/// `dict[str, int]` and `Dict[str, int]`. Whether the program uses maps.
+fn map_spellings(tokens: &mut [Tok]) -> bool {
+    let mut any = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        let word = |k: usize, w: &str| tokens.get(k).is_some_and(|t| is_word(&t.0, w));
+        if word(i, "Map") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Less) {
+            any = true;
+        }
+        // `dict[K, V]`: its brackets made `<` and `>` (nested ones are a list's or another map's)
+        if (word(i, "dict") || word(i, "Dict")) && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LBracket) {
+            let mut depth = 0;
+            let mut close = None;
+            for (k, t) in tokens.iter().enumerate().skip(i + 1) {
+                match t.0 {
+                    Token::LBracket => depth += 1,
+                    Token::RBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(k);
+                            break;
+                        }
+                    }
+                    Token::SemiColon | Token::LBrace | Token::EOF => break,
+                    _ => {}
+                }
+            }
+            if let Some(close) = close {
+                tokens[i].0 = Token::Identifier("Map".to_string());
+                tokens[i + 1].0 = Token::Less;
+                tokens[close].0 = Token::Greater;
+                any = true;
+            }
+        }
+        i += 1;
+    }
+    any
+}
 
 /// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
 pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::new();
-        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, MAPS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -81,7 +124,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::new();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [LISTS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, MAPS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -2148,6 +2191,12 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     if fractions {
         p.file("fraction.sf", FRACTION, &dir, None);
+    }
+    // a program that uses maps gets the file they're written in (see `maps.sf`), before lists:
+    // a map's keys and values are given as lists (unless it has a `Map` of its own)
+    let own_map = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));
+    if !own_map && map_spellings(&mut p.out) {
+        p.file("maps.sf", MAPS, &dir, None);
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)

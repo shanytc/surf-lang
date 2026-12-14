@@ -22,8 +22,13 @@ const PRINT_LOCK: &str = "__sf_print_lock";
 const PRINT_UNLOCK: &str = "__sf_print_unlock";
 
 /// The runtime's functions that a program with threads calls in place of others.
-const THREADED: [(&str, &str); 3] =
-    [("__sf_str_retain", "__sf_str_retain_mt"), ("__sf_str_release", "__sf_str_release_mt"), ("__sf_str_offset", "__sf_str_offset_mt")];
+const THREADED: [(&str, &str); 5] = [
+    ("__sf_str_retain", "__sf_str_retain_mt"),
+    ("__sf_str_release", "__sf_str_release_mt"),
+    ("__sf_str_offset", "__sf_str_offset_mt"),
+    ("__sf_str_append", "__sf_str_append_mt"),
+    ("__sf_str_reset", "__sf_str_reset_mt"),
+];
 
 /// Whether lowered program `nodes` starts threads.
 pub fn starts_threads(nodes: &[IRNode]) -> bool {
