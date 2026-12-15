@@ -86,6 +86,37 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                 continue;
             }
         }
+        // `if k in m { return ...m[k]...; }`: the key looked for once, where its entry is kept,
+        // and the value read from there (nothing else in the value can change the map)
+        if let IRNode::If { cond, then_branch, else_branch } = &node
+            && let Expr::Method { receiver: map, method: test, args } = unmarked(cond)
+            && test == "contains"
+            && let [key] = &args[..]
+            && ctx.types.map_types(&ctx.types.of(map)).is_some()
+            && harmless(map)
+            && harmless(key)
+            && let [marks @ .., IRNode::Return(Some(value))] = &then_branch[..]
+            && marks.iter().all(|m| matches!(m, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_))))
+        {
+            let (entry, read) = (unique(), unique());
+            let mut value = value.clone();
+            let mut found = false;
+            replace_reads(&mut value, map, key, &read, &mut found, ctx.types);
+            if found && harmless(&value) {
+                out.push(IRNode::VarDecl(vec![Local { name: entry.clone(), ty: Type::Infer, init: None, data: None }]));
+                out.push(IRNode::Assign { name: entry.clone(), value: method((**map).clone(), "entry", vec![key.clone()]) });
+                let mut then_branch = marks.to_vec();
+                then_branch.extend([
+                    IRNode::VarDecl(vec![Local { name: read.clone(), ty: Type::Infer, init: None, data: None }]),
+                    IRNode::Assign { name: read, value: method((**map).clone(), "value_at", vec![Expr::Variable(entry.clone())]) },
+                    IRNode::Return(Some(value)),
+                ]);
+                let cond = Expr::Binary { left: Box::new(Expr::Variable(entry)), op: Token::GreaterEqual, right: Box::new(Expr::Literal(Literal::Int(0))) };
+                let else_branch = else_branch.clone().map(|b| stmts(b, ctx));
+                out.push(IRNode::If { cond, then_branch, else_branch });
+                continue;
+            }
+        }
         // `m = {k: v, ...}` (`let m: dict[K, V] = {}`): the map made in `m` itself, then given
         // each key and value (none of which reads `m`)
         if let IRNode::Assign { name, value } = &node
@@ -110,6 +141,18 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
         out.push(node);
     }
     out
+}
+
+/// `e` with each `map[key]` read in it made variable `read`, and `found` set if there's one.
+fn replace_reads(e: &mut Expr, map: &Expr, key: &Expr, read: &str, found: &mut bool, types: &Types) {
+    if lookup(e, types).is_some_and(|(m, k)| same(m, map) && same(&k, key)) {
+        *e = Expr::Variable(read.to_string());
+        *found = true;
+        return;
+    }
+    for child in children_mut(e) {
+        replace_reads(child, map, key, read, found, types);
+    }
 }
 
 /// The struct of map type `ty` (`Map<str, int>`), if it's one.

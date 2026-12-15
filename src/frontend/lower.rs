@@ -647,10 +647,9 @@ fn written_text(e: &Expr) -> Option<&String> {
 fn assigns(stmts: &[IRNode], var: &str) -> bool {
     fn takes_address(e: &Expr, var: &str) -> bool {
         let address = |e: &Expr| matches!(e, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == var));
-        // (`__sf_hash(&k)` and `__sf_same(&a, &b)` only read what's there, and `__sf_plain(&k)`
-        // not even that: see `maps.sf`)
+        // (`__sf_hash(&k)` and `__sf_same(&a, &b)` only read what's there: see `maps.sf`)
         if let Expr::Call { name, args } = e
-            && matches!(name.as_str(), "__sf_hash" | "__sf_same" | "__sf_plain")
+            && matches!(name.as_str(), "__sf_hash" | "__sf_same")
         {
             return args.iter().any(|a| !address(a) && takes_address(a, var));
         }
@@ -4132,15 +4131,6 @@ impl Lowering<'_> {
             let (a, b) = (self.expr(a), self.expr(b));
             let differ = self.differ(cast(a, bytes()), cast(b, bytes()), &held);
             return bin(differ, Token::EqualEqual, int(0));
-        }
-        // `__sf_plain(&key)` (in `maps.sf`): 1 if a value of the type is a number (or a character,
-        // a bool, an enum's), compared as quickly as its hash is, else 0; where it is isn't read
-        if name == "__sf_plain"
-            && let [place] = args
-        {
-            let held = self.types.of(place).pointee();
-            let plain = held.is_number() || matches!(held, Ty::Char | Ty::Bool | Ty::Enum(_));
-            return int(i64::from(plain));
         }
         // `__sf_hash(&key)` (in `maps.sf`): a hash of a value of any type, equal for equal values
         if name == "__sf_hash"

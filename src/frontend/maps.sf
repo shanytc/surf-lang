@@ -8,10 +8,10 @@
 // and a `for` loop goes through them in it, on every target alike), each with its value in an
 // entry; an index of slots, twice as many or more, says where each key's entry is: a key's hash
 // picks a slot, and the slots after it are looked at until one with the key or an empty one is
-// found (open addressing). A slot of a key that's a number (a character, a bool) is its entry's
-// place, an int; a slot of any other (a string, a struct) is two, its entry's place and the key's
-// hash, so that a key looked for is compared only with those of the same hash (and the entries
-// of others aren't read). The index is made again, twice as large, when two thirds full (each
+// found (open addressing). A slot is an int: the entry's place, below `mask + 1`, and above it
+// the bits of the key's hash there (but the sign bit, which is set only in an empty slot), so a
+// key looked for is compared only with the keys whose slots have its hash's bits: the entries of
+// the others aren't read. The index is made again, twice as large, when two thirds full (each
 // key's hash worked out again). Taking a key out moves the entries after it down one place, so
 // they stay in order with no gaps.
 
@@ -24,8 +24,8 @@ struct Map<K, V> {
     entries: *MapEntry<K, V>,   // room for `room` entries, of which the first `count` are the map's
     count: int,
     room: int,
-    slots: *int,                // the index: `mask + 1` slots, each where a key's entry is, or -1
-                                // (and its hash, for a key that isn't a number: see the top)
+    slots: *int,                // the index: `mask + 1` slots, each where a key's entry is (with
+                                // bits of its hash: see the top), or -1
     mask: int,
     last: int,                  // the entry found last (`k in m` then `m[k]` looks once)
 }
@@ -45,35 +45,28 @@ impl<K, V> Map<K, V> {
         if self.count == 0 {
             return -1;
         }
-        let at = (h as int) & self.mask;
+        let mask = self.mask;
+        let tag = self.tag(h);
+        let at = (h as int) & mask;
         while true {
-            if __sf_plain(&key) == 1 {
-                let e = self.slots[at];
-                if e < 0 {
-                    return -1;
-                }
-                if __sf_same(&self.entries[e].key, &key) {
-                    self.last = e;
-                    return e;
-                }
-            } else {
-                let e = self.slots[2 * at];
-                if e < 0 {
-                    return -1;
-                }
-                if self.slots[2 * at + 1] == h as int && __sf_same(&self.entries[e].key, &key) {
-                    self.last = e;
-                    return e;
-                }
+            let slot = self.slots[at];
+            if slot < 0 {
+                return -1;
             }
-            at = (at + 1) & self.mask;
+            // (the same bits of the hash: the slot without them is the entry's place)
+            let e = slot ^ tag;
+            if e <= mask && __sf_same(&self.entries[e].key, &key) {
+                self.last = e;
+                return e;
+            }
+            at = (at + 1) & mask;
         }
         return -1;
     }
 
-    // How many ints a slot of the index takes (see the top).
-    fn slot_ints(&self) -> int {
-        return __sf_plain(&self.entries[0].key) == 1 ? 1 : 2;
+    // The bits of hash `h` a slot keeps, above the entry's place (see the top).
+    fn tag(&self, h: u32) -> int {
+        return (h as int) & (0x7FFFFFFF ^ self.mask);
     }
 
     // Where `key` is, if it's the key found last (its entry is there, whatever changed since).
@@ -90,25 +83,16 @@ impl<K, V> Map<K, V> {
         if self.slots != null {
             free(self.slots);
         }
-        let ints = size * self.slot_ints();
-        self.slots = malloc(ints * sizeof(int));
-        memset(self.slots, 255, ints * sizeof(int));
+        self.slots = malloc(size * sizeof(int));
+        memset(self.slots, 255, size * sizeof(int));
         self.mask = size - 1;
         for e in 0..self.count {
             let h: u32 = __sf_hash(&self.entries[e].key);
             let at = (h as int) & self.mask;
-            if __sf_plain(&self.entries[e].key) == 1 {
-                while self.slots[at] >= 0 {
-                    at = (at + 1) & self.mask;
-                }
-                self.slots[at] = e;
-            } else {
-                while self.slots[2 * at] >= 0 {
-                    at = (at + 1) & self.mask;
-                }
-                self.slots[2 * at] = e;
-                self.slots[2 * at + 1] = h as int;
+            while self.slots[at] >= 0 {
+                at = (at + 1) & self.mask;
             }
+            self.slots[at] = e | self.tag(h);
         }
     }
 
@@ -128,38 +112,26 @@ impl<K, V> Map<K, V> {
         if self.slots == null {
             self.index(8);
         }
-        let at = (h as int) & self.mask;
+        let mask = self.mask;
+        let tag = self.tag(h);
+        let at = (h as int) & mask;
         while true {
-            if __sf_plain(&key) == 1 {
-                let e = self.slots[at];
-                if e < 0 {
-                    break;
-                }
-                if __sf_same(&self.entries[e].key, &key) {
-                    return e;
-                }
-            } else {
-                let e = self.slots[2 * at];
-                if e < 0 {
-                    break;
-                }
-                if self.slots[2 * at + 1] == h as int && __sf_same(&self.entries[e].key, &key) {
-                    return e;
-                }
+            let slot = self.slots[at];
+            if slot < 0 {
+                break;
             }
-            at = (at + 1) & self.mask;
+            let e = slot ^ tag;
+            if e <= mask && __sf_same(&self.entries[e].key, &key) {
+                return e;
+            }
+            at = (at + 1) & mask;
         }
         if self.count == self.room {
             self.more_room();
         }
         let e = self.count;
         self.entries[e].key = key;
-        if __sf_plain(&key) == 1 {
-            self.slots[at] = e;
-        } else {
-            self.slots[2 * at] = e;
-            self.slots[2 * at + 1] = h as int;
-        }
+        self.slots[at] = e | tag;
         self.count += 1;
         if self.count * 3 >= (self.mask + 1) * 2 {
             self.index((self.mask + 1) * 2);
@@ -213,6 +185,11 @@ impl<K, V> Map<K, V> {
         // (the entries found once the key is placed: they may move then)
         let e = self.place(key);
         return &self.entries[e].value;
+    }
+
+    // Where `key` is among the entries, or -1 (`if k in m { return m[k]; }`: see `maps::brackets`).
+    fn entry(&self, key: K) -> int {
+        return self.find(key, __sf_hash(&key));
     }
 
     // `key in m`
@@ -285,7 +262,7 @@ impl<K, V> Map<K, V> {
         memset(self.entries, 0, self.count * sizeof(MapEntry<K, V>));
         self.count = 0;
         if self.slots != null {
-            memset(self.slots, 255, (self.mask + 1) * self.slot_ints() * sizeof(int));
+            memset(self.slots, 255, (self.mask + 1) * sizeof(int));
         }
     }
 
@@ -323,7 +300,7 @@ impl<K, V> Map<K, V> {
         }
     }
 
-    // The key and the value at place `e` (a `for` loop's).
+    // The key and the value at place `e` (a `for` loop's, and `if k in m { return m[k]; }`'s).
     fn key_at(&self, e: int) -> K {
         return self.entries[e].key;
     }
