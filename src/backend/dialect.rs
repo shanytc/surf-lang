@@ -270,7 +270,12 @@ impl Dialect {
                 (0, _) => format!("{symbol} "),
                 _ => "    ".to_string(),
             };
-            text.push_str(&format!("{label}{word} {target}+{offset}\n"));
+            // (a number with no address: a short string's value)
+            if target.is_empty() {
+                text.push_str(&format!("{label}{word} {offset}\n"));
+            } else {
+                text.push_str(&format!("{label}{word} {target}+{offset}\n"));
+            }
         }
         let rest = (bytes - size * at.len() as i64).max(0) as usize;
         for line in vec![0u8; rest].chunks(16) {

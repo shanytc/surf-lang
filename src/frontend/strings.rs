@@ -112,7 +112,7 @@ pub fn string_method(name: &str) -> Option<TextMethod> {
         "to_string" | "toString" | "to_owned" | "clone" | "chars" => method(RETAIN, &[], &[], Str),
         "parse" | "parse_int" | "to_int" | "toInt" => TextMethod { at: true, ..method("__sf_str_to_int", &[], &[], Int) },
         "parse_float" | "to_float" | "toFloat" => TextMethod { at: true, ..method("__sf_str_to_float", &[], &[], Float) },
-        "bytes" | "as_bytes" | "as_ptr" | "c_str" => method("__sf_str_text", &[], &[], Bytes),
+        "bytes" | "as_bytes" | "as_ptr" | "c_str" => method("__sf_str_c", &[], &[], Bytes),
         _ => return None,
     })
 }

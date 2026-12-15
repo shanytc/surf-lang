@@ -18,7 +18,7 @@ pub enum Data {
     /// its first bytes (the rest are 0)
     Bytes(Vec<u8>),
     /// addresses, each as wide as a pointer: of a global (by its name) and a number of bytes past
-    /// its start (the rest are 0)
+    /// its start, or with no name, the number itself (a short string's value); the rest are 0
     Addresses(Vec<(String, i64)>),
 }
 #[derive(Debug, Clone)]

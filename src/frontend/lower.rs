@@ -80,7 +80,9 @@ const STR_SET: &str = "__sf_str_set";
 const STR_HOLD: &str = "__sf_str_hold";
 const STR_RELEASE_ALL: &str = "__sf_str_release_all";
 /// A string's bytes for C to read (the empty string's are a 0, though it may have no address)
-const STR_TEXT: &str = "__sf_str_text";
+const STR_TEXT: &str = "__sf_str_c";
+/// How many bytes a short string holds, on a 64-bit target (see `strings.sf`).
+const SHORT: usize = 6;
 /// The bytes before a string's own: who holds it, its sizes (see `strings.sf`)
 const STR_HEADER: usize = 24;
 
@@ -126,6 +128,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         holds: 0,
         hold_count: 0,
         texts: HashMap::new(),
+        shorts: HashMap::new(),
         text_data: Vec::new(),
         function_values: Vec::new(),
         c_lambdas: Vec::new(),
@@ -354,6 +357,8 @@ struct Lowering<'a> {
     hold_count: usize,
     /// text written in the code that's used as a string: the global holding each (see `string_literal`)
     texts: HashMap<String, String>,
+    /// text written in the code that's a short string: the data that holds its value
+    shorts: HashMap<String, String>,
     text_data: Vec<Local>,
     /// the program's functions used as values: each gets an object (data) and a function that
     /// takes the object first, as every function called through a value does
@@ -3154,14 +3159,41 @@ impl Lowering<'_> {
     fn c_text(&mut self, e: &Expr) -> Expr {
         match written_text(e) {
             Some(text) => Expr::Literal(Literal::String(text.clone())),
-            None => call(STR_TEXT, vec![self.string(e)]),
+            None => {
+                let s = self.string(e);
+                self.c_bytes(s)
+            }
         }
+    }
+
+    /// String `s` (lowered) for C to read: kept in a place of the function's own while C reads it
+    /// (a short string's bytes are in its value: see `strings.sf`), its bytes' address.
+    fn c_bytes(&mut self, s: Expr) -> Expr {
+        let place = self.temp(bytes());
+        call(STR_TEXT, vec![s, address_of(Expr::Variable(place))])
     }
 
     /// Text written in the code, as a string: data that starts with a string's header (held by
     /// no one, so it's never freed; then its bytes and characters), and the address of the text
     /// after it.
     fn string_literal(&mut self, text: &str) -> Expr {
+        // (text that fits in a short string: its value, read from 8 bytes of data; the empty
+        // text, 0)
+        if let Some(value) = self.short_value(text) {
+            if value == 0 {
+                return cast(int(0), bytes());
+            }
+            let name = match self.shorts.get(text) {
+                Some(name) => name.clone(),
+                None => {
+                    let name = format!("__sf_short{}", self.shorts.len());
+                    self.text_data.push(Local { name: name.clone(), ty: bytes(), init: None, data: Some(Data::Bytes(value.to_le_bytes().to_vec())) });
+                    self.shorts.insert(text.to_string(), name.clone());
+                    name
+                }
+            };
+            return Expr::Variable(name);
+        }
         let name = match self.texts.get(text) {
             Some(name) => name.clone(),
             None => {
@@ -3180,6 +3212,23 @@ impl Lowering<'_> {
             }
         };
         bin(cast(address_of(Expr::Variable(name)), bytes()), Token::Plus, int(STR_HEADER as i64))
+    }
+
+    /// The value of text written in the code as a short string, if it is one (see `strings.sf`):
+    /// on a 64-bit target, text of up to `SHORT` bytes is held in the string's value itself (its
+    /// size times 2 plus 1, then its bytes, then 0s), and the empty text is 0.
+    fn short_value(&self, text: &str) -> Option<i64> {
+        let bytes = crate::backend::common::string_bytes(text);
+        if self.pointer != 8 || bytes.len() > SHORT {
+            return None;
+        }
+        if bytes.is_empty() {
+            return Some(0);
+        }
+        let mut value = [0u8; 8];
+        value[0] = ((bytes.len() as u8) << 1) | 1;
+        value[1..=bytes.len()].copy_from_slice(&bytes);
+        Some(i64::from_le_bytes(value))
     }
 
     /// String `e`'s value: a new one's is held once (see `new_string`), any other is as its place holds it.
@@ -3568,6 +3617,11 @@ impl Lowering<'_> {
         if m.at {
             lowered.push(Expr::Literal(Literal::String(at.cloned().unwrap_or_default())));
         }
+        // (a string's bytes for C: see `c_bytes`)
+        if m.function == STR_TEXT {
+            let s = lowered.remove(0);
+            return self.c_bytes(s);
+        }
         let made = call(m.function, lowered);
         if m.gives == Gives::Char { cast(made, Type::Char) } else { made }
     }
@@ -3658,7 +3712,7 @@ impl Lowering<'_> {
             }
             Expr::Field { base, field } if is_string(self, base) => {
                 let text = self.string(base);
-                call(if field == "bytes" { STR_TEXT } else { "__sf_str_len" }, vec![text])
+                if field == "bytes" { self.c_bytes(text) } else { call("__sf_str_len", vec![text]) }
             }
             // a method that can fail says where it's written
             Expr::At { expr, at } if matches!(&**expr, Expr::Method { receiver, method, .. } if strings::text_method(&self.types.of(receiver), method).is_some()) => {
@@ -5204,7 +5258,7 @@ impl Lowering<'_> {
             return self.show(inner, &Ty::from_declared(&base), hole, segs);
         }
         let value = if *ty == Ty::Bool && !hole.is_some_and(|h| h.percent) { bool_text(value) } else { value };
-        let value = if *ty == Ty::Str { call(STR_TEXT, vec![value]) } else { value };
+        let value = if *ty == Ty::Str { self.c_bytes(value) } else { value };
         if let (Ty::Enum(name), false) = (ty, hole.is_some_and(|h| h.percent)) {
             let shown = self.enum_name(name, value);
             segs.push(Seg::Hole("{}".to_string(), shown));
@@ -5315,7 +5369,7 @@ impl Lowering<'_> {
     /// width, else as Rust's `{:?}` shows it.
     fn show_scalar(&mut self, value: Expr, ty: &Ty, hole: Option<&Hole>, segs: &mut Vec<Seg>) {
         let value = if *ty == Ty::Bool { bool_text(value) } else { value };
-        let value = if *ty == Ty::Str { call(STR_TEXT, vec![value]) } else { value };
+        let value = if *ty == Ty::Str { self.c_bytes(value) } else { value };
         // (an enum's value in a struct or an array: its name)
         if let Ty::Enum(name) = ty {
             let shown = self.enum_name(name, value);
@@ -5559,10 +5613,14 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
             && elems.len() == len
             && elems.iter().all(|e| matches!(e, Expr::Literal(Literal::String(_))))
         {
+            // (a short string's value as it is, with no address: see `Data::Addresses`)
             let at = elems
                 .iter()
                 .map(|e| {
                     let Expr::Literal(Literal::String(text)) = e else { unreachable!() };
+                    if let Some(value) = l.short_value(text) {
+                        return (String::new(), value);
+                    }
                     l.string_literal(text);
                     (l.texts[text.as_str()].clone(), STR_HEADER as i64)
                 })

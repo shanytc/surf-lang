@@ -2140,10 +2140,13 @@ fn static_text(e: &Expr, vars: &HashSet<String>, arrays: &HashSet<String>) -> bo
 }
 
 /// Whether `e` is a string written in the code: the address of its text after its header in the
-/// program's data, `(u8*)&__sf_textN + 24` (see `frontend::lower`'s `string_literal`).
+/// program's data, `(u8*)&__sf_textN + 24`, or a short string's value, read from `__sf_shortN`
+/// (see `frontend::lower`'s `string_literal`).
 fn text_literal(e: &Expr) -> bool {
     match e {
         Expr::At { expr, .. } => text_literal(expr),
+        // (a short string written in the code: held by no one either, and never 0)
+        Expr::Variable(v) => v.starts_with("__sf_short"),
         Expr::Binary { left, op: Token::Plus, right } => {
             let start = match &**left {
                 Expr::Cast { expr, .. } => &**expr,
@@ -2626,6 +2629,21 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 return None;
             }
             let size = size(body, &unused);
+            // (a function of the runtime named `..._slow` is the path another rarely takes: it
+            // stays a function, so the other, a quick test and a call, is small enough to be put in
+            // place of its calls, as `__sf_str_release`'s for a string in a block)
+            if crate::frontend::runtime::is_runtime(name) && name.ends_with("_slow") {
+                return None;
+            }
+            // (and for the shorter code, the other stays a function too: its test and call, in
+            // place of each call of it, take more than the call)
+            if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) {
+                let mut slow = false;
+                each_call(body, &mut |called| slow |= called.ends_with("_slow"));
+                if slow {
+                    return None;
+                }
+            }
             // (for the faster code, a function of Surf's runtime or libraries called only at the
             // end of another's path, `return f(...)`, stays a function, jumped to: the other's
             // quicker paths save no registers for it, as `__sf_str_appended`'s for its slow path)
@@ -6019,6 +6037,60 @@ impl<'c, 'a> Lower<'c, 'a> {
         let user = self.cg.functions.contains_key(name) && !runtime::is_runtime(name);
         let float_builtin = runtime::typed_builtin(name) && !user && self.cg.types.of(&Expr::Call { name: name.to_string(), args: args.to_vec() }).resolved().is_float();
         let name = if float_builtin { runtime::typed_builtin_for(name, true) } else { callee(self.cg, name) };
+        // (two short strings, neither empty, one after the other: `strings.sf`'s
+        // `__sf_short_pair`, with their values as 64-bit numbers. The second's bytes, its value
+        // shifted right by 8, go 8 bits past the first's size in bytes (its first byte is 2 *
+        // size + 1, so 4 * that + 4 bits up); its first byte, 2 * size + 1, added to the first's,
+        // less 1, makes the first byte 2 * (both sizes) + 1. The top byte of a short string's value
+        // is 0, so shifting it right keeps no sign.)
+        if name == "__sf_short_pair"
+            && let [x, y] = args
+        {
+            let a = self.expr(x);
+            let a = self.reg(a, true);
+            let b = self.expr(y);
+            let b = self.reg(b, true);
+            let (low_a, size_a, count) = (self.v(false), self.v(false), self.v(false));
+            self.emit(Ins::Mov { dst: low_a, src: Op::R(a) });
+            self.emit(Ins::Bin { op: BinOp::And, wide: false, dst: size_a, a: low_a, b: Op::I(255) });
+            let times = self.v(false);
+            self.emit(Ins::Shift { left: true, wide: false, dst: times, a: size_a, count: Op::I(2) });
+            self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: count, a: times, b: Op::I(4) });
+            let (bytes, moved) = (self.v(true), self.v(true));
+            self.emit(Ins::Shift { left: false, wide: true, dst: bytes, a: b, count: Op::I(8) });
+            self.emit(Ins::Shift { left: true, wide: true, dst: moved, a: bytes, count: Op::R(count) });
+            let (low_b, first_b, less) = (self.v(false), self.v(false), self.v(false));
+            self.emit(Ins::Mov { dst: low_b, src: Op::R(b) });
+            self.emit(Ins::Bin { op: BinOp::And, wide: false, dst: first_b, a: low_b, b: Op::I(255) });
+            self.emit(Ins::Bin { op: BinOp::Sub, wide: false, dst: less, a: first_b, b: Op::I(1) });
+            let Op::R(added) = self.wide(Op::R(less)) else { unreachable!() };
+            let (with_bytes, joined) = (self.v(true), self.v(true));
+            self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: with_bytes, a, b: Op::R(moved) });
+            self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: joined, a: with_bytes, b: Op::R(added) });
+            return Op::R(joined);
+        }
+        // (a short string's hash, `strings.sf`'s `__sf_short_hash`, with its value as a 64-bit
+        // number: its halves, the high one the value shifted right by 32 (its top byte is 0: no
+        // sign), each multiplied, added, and the high half of that folded into the low)
+        if name == "__sf_short_hash"
+            && let [x] = args
+        {
+            let v = self.expr(x);
+            let v = self.reg(v, true);
+            let (low, high_wide, high) = (self.v(false), self.v(true), self.v(false));
+            self.emit(Ins::Mov { dst: low, src: Op::R(v) });
+            self.emit(Ins::Shift { left: false, wide: true, dst: high_wide, a: v, count: Op::I(32) });
+            self.emit(Ins::Mov { dst: high, src: Op::R(high_wide) });
+            let (a, b, sum) = (self.v(false), self.v(false), self.v(false));
+            self.emit(Ins::Bin { op: BinOp::Mul, wide: false, dst: a, a: low, b: Op::I(i64::from(0x9E37_79B9_u32 as i32)) });
+            self.emit(Ins::Bin { op: BinOp::Mul, wide: false, dst: b, a: high, b: Op::I(i64::from(0x85EB_CA6B_u32 as i32)) });
+            self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: sum, a, b: Op::R(b) });
+            let (shifted, top, hash) = (self.v(false), self.v(false), self.v(false));
+            self.emit(Ins::Shift { left: false, wide: false, dst: shifted, a: sum, count: Op::I(16) });
+            self.emit(Ins::Bin { op: BinOp::And, wide: false, dst: top, a: shifted, b: Op::I(0xFFFF) });
+            self.emit(Ins::Bin { op: BinOp::Xor, wide: false, dst: hash, a: sum, b: Op::R(top) });
+            return Op::R(hash);
+        }
         // (a float without its sign: one instruction, no call; a NaN's sign, which nothing
         // prints, is cleared as C's `fabs` does)
         if matches!(name, "__sf_fabs" | "fabs")

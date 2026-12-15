@@ -1,0 +1,60 @@
+// Strings of up to 6 bytes, which a 64-bit target holds in the string's value itself (see
+// `strings.sf`): made every way a string is made, growing past 6 bytes and shrinking back, used
+// every way a string is used, and handed to C. Each must behave as any string does.
+
+struct Named { name: string, n: int }
+
+fn grow(start: string, piece: string, times: int) -> string {
+    let s = start;
+    for i in 0..times {
+        s += piece;
+    }
+    return s;
+}
+
+fn main() {
+    // made by appending: short, then past 6 bytes, from empty and from short
+    let w = "";
+    w += "ab";
+    w += "cd";
+    print(w, " ", len(w), " ", w == "abcd");
+    w += "efg";
+    print(w, " ", len(w), " ", w == "abcdefg");
+    let e = "";
+    e += "a longer piece of text";
+    print(e, " ", len(e));
+    print(grow("", "xy", 2), " ", grow("", "xy", 5), " ", grow("q", "", 3), " ", grow("", "", 2) == "");
+    // made by adding, repeating, slicing, changing case, numbers
+    let a = "ka" + "lo";
+    let b = "kalo";
+    print(a == b, " ", a + a, " ", "ab" * 3, " ", "ab" * 4, " ", "abcdefgh"[2:5], " ", "abc"[1:], " ", "abc"[5:9] == "");
+    print("hey".upper(), " ", "WORLD!".lower(), " ", str(123456), " ", str(-12345), " ", str(1234567), " ", "  x ".strip());
+    // characters of more than one byte
+    let u = "é";
+    u += "ü";
+    print(u, " ", len(u), " ", u[1], " ", u == "éü", " ", "ñaña"[1:3]);
+    // as keys, built and written alike
+    let m: dict[str, int] = {};
+    m["ab"] = 1;
+    let k = "a";
+    k += "b";
+    m[k] += 10;
+    m["abcdefgh"] = 2;
+    let long = "abcdefg";
+    long += "h";
+    m[long] += 20;
+    print(m["ab"], " ", m["abcdefgh"], " ", len(m), " ", "ab" in m, " ", "zz" in m);
+    // compared and sorted
+    let names = ["pear", "fig", "apple", "kiwi", "banana", "fig"];
+    names.sort();
+    print(names, " ", "abc" < "abd", " ", "ab" < "abc", " ", "b" > "abcdefgh");
+    // found, counted, replaced, split
+    print("banana".find("na"), " ", "banana".count("a"), " ", "aaa".replace("a", "bb"), " ", "a,b,c".split(","));
+    // inside a struct, a list, an f-string
+    let n = Named { name: "short", n: 1 };
+    let pieces: List<string> = ["x", "yz", "longer one"];
+    print(f"[{n.name}] {n.name.upper()}!", " ", pieces);
+    print(n.name, " ", len(n.name));
+    // turned into numbers, and handed to C
+    print(int("42") + 1, " ", float("2.5") * 2.0, " ", "hi".as_ptr() != 0 as *u8);
+}

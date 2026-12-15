@@ -1800,7 +1800,7 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
         match v.data.as_ref().unwrap() {
             Data::Bytes(data) => s.push_str(&dialect.bytes(&v.symbol, data, v.bytes)),
             Data::Addresses(at) => {
-                let at: Vec<(String, i64)> = at.iter().map(|(name, offset)| (dialect.function_symbol(name), *offset)).collect();
+                let at: Vec<(String, i64)> = at.iter().map(|(name, offset)| (if name.is_empty() { String::new() } else { dialect.function_symbol(name) }, *offset)).collect();
                 s.push_str(&dialect.addresses(&v.symbol, &at, v.bytes));
             }
         }

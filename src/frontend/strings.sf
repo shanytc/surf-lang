@@ -129,6 +129,119 @@ fn __sf_str_new(size: int) -> *u8 {
     return s;
 }
 
+// A short string: one of up to 6 bytes, held in the 8 bytes of its value, not at an address: the
+// first byte is its size times 2, plus 1 (odd, where an address is even), then its bytes, then
+// 0s. Kept in memory, it's C's text one byte after where it is. Every string that fits is made
+// short (the empty one is 0), so two equal strings look the same. Only a 64-bit target's: a
+// 32-bit one's 4 bytes hold none (the runtime isn't preprocessed: a pointer's size says which).
+fn __sf_short(s: *u8) -> bool {
+    return sizeof(*u8) == 8 and ((s as int) & 1) != 0;
+}
+
+// The most bytes a short string holds.
+fn __sf_short_most() -> int {
+    return sizeof(*u8) == 8 ? 6 : 0;
+}
+
+// The bytes of the string at `at` (C's text, for as long as it stays there).
+fn __sf_str_bytes(at: **u8) -> *u8 {
+    let s = *at;
+    if __sf_short(s) {
+        return (at as *u8) + 1;
+    }
+    if s == 0 {
+        return "";
+    }
+    return s;
+}
+
+// The short string of the `n` bytes at `text` (no more than a short string holds).
+fn __sf_short_of(text: *u8, n: int) -> *u8 {
+    if n == 0 {
+        return 0 as *u8;
+    }
+    let v = 0 as *u8;
+    let p = &v as *u8;
+    p[0] = ((n << 1) | 1) as u8;
+    for i in 0..n {
+        p[1 + i] = text[i];
+    }
+    return v;
+}
+
+// Short strings `a` and `b` (or empty) one after the other, no more than a short string holds.
+fn __sf_short_join(a: *u8, b: *u8) -> *u8 {
+    if a == 0 {
+        return b;
+    }
+    if b == 0 {
+        return a;
+    }
+    return __sf_short_pair(a, b);
+}
+
+// The same for two that aren't empty: `b`'s bytes after `a`'s, the first byte the two sizes'.
+// (So it's written for `-O0` to `-O2`; at `-O3` and `-Os` it's a few instructions on the two
+// values as 64-bit numbers: see `backend::x64::lir`.)
+fn __sf_short_pair(a: *u8, b: *u8) -> *u8 {
+    let v = a;
+    let w = b;
+    let p = &v as *u8;
+    let q = &w as *u8;
+    let na = (p[0] as int) >> 1;
+    let nb = (q[0] as int) >> 1;
+    for i in 0..nb {
+        p[1 + na + i] = q[1 + i];
+    }
+    p[0] = (((na + nb) << 1) | 1) as u8;
+    return v;
+}
+
+// The short string with the bytes of `s`, which fits (`s` itself if it's short or empty).
+fn __sf_short_copy(s: *u8) -> *u8 {
+    if __sf_short_or_empty(s) {
+        return s;
+    }
+    return __sf_short_of(s, __sf_str_size(s));
+}
+
+// Whether `s` is a short string or the empty one: no block holds it.
+fn __sf_short_or_empty(s: *u8) -> bool {
+    return s == 0 or __sf_short(s);
+}
+
+// Whether `a` and `b`, each short or empty, fit in one short string: their first bytes, each 2 *
+// its size + 1 (or 0), add up to no more than 2 * (the most a short string holds) + 2.
+fn __sf_short_fit(a: *u8, b: *u8) -> bool {
+    return __sf_short_or_empty(a) and __sf_short_or_empty(b) and ((a as int) & 255) + ((b as int) & 255) <= 2 * __sf_short_most() + 2;
+}
+
+// The hash of short string `v` (see `__sf_str_hash`): its value's two halves, each multiplied by
+// a number of the golden ratio's, the high half of their sum folded into the low. (So it's written
+// for `-O0` to `-O2`; at `-O3` and `-Os` it's the same on the value as a 64-bit number: see
+// `backend::x64::lir`.)
+fn __sf_short_hash(v: *u8) -> u32 {
+    let w = v;
+    let halves = &w as *u32;
+    let h: u32 = halves[0] * 0x9E3779B9 + halves[1] * 0x85EBCA6B;
+    return h ^ (h >> 16);
+}
+
+// String `s`, made short if it fits (its block given back): what every string made is.
+fn __sf_str_fit(s: *u8) -> *u8 {
+    if s == 0 or __sf_short(s) {
+        return s;
+    }
+    let head = s as *int;
+    let size = head[-5];
+    if size > __sf_short_most() or head[-6] != 1 {
+        return s;
+    }
+    let short = __sf_short_of(s, size);
+    __sf_block_free(s - 24, head[-1] + 25);
+    return short;
+}
+
 // The string `s` just filled in, with its characters counted (and as many bytes as were filled
 // in, `used`, if that's fewer than it was made for).
 fn __sf_str_done(s: *u8, used: int) -> *u8 {
@@ -144,11 +257,18 @@ fn __sf_str_done(s: *u8, used: int) -> *u8 {
     head[-5] = used;
     head[-4] = chars;
     s[used] = 0;
-    return s;
+    return __sf_str_fit(s);
 }
 
 // How many bytes, and how many characters.
 fn __sf_str_size(s: *u8) -> int {
+    if __sf_short(s) {
+        return ((s as int) & 255) >> 1;
+    }
+    return __sf_str_block_size(s);
+}
+
+fn __sf_str_block_size(s: *u8) -> int {
     if s == 0 {
         return 0;
     }
@@ -159,6 +279,19 @@ fn __sf_str_size(s: *u8) -> int {
 fn __sf_str_len(s: *u8) -> int {
     if s == 0 {
         return 0;
+    }
+    if __sf_short(s) {
+        // (each byte that doesn't go on a character)
+        let v = s;
+        let p = &v as *u8;
+        let n = (p[0] as int) >> 1;
+        let chars = 0;
+        for i in 1..n + 1 {
+            if (p[i] & 0xC0) != 0x80 {
+                chars += 1;
+            }
+        }
+        return chars;
     }
     let head = s as *int;
     return head[-4];
@@ -180,12 +313,13 @@ fn __sf_str_from(text: *u8, size: int) -> *u8 {
 // A string of C's text at `text` (`str(p)`).
 fn __sf_str_of_c(text: *u8) -> *u8 {
     if text == 0 {
-        return __sf_str_new(0);
+        return 0 as *u8;
     }
     return __sf_str_from(text, strlen(text));
 }
 
-// String `s` for C to read: its bytes (the empty string's are a 0).
+// String `s` for C to read: its bytes (the empty string's are a 0). Not a short string: its
+// bytes are where it's kept (`__sf_str_bytes`).
 fn __sf_str_text(s: *u8) -> *u8 {
     if s == 0 {
         return "";
@@ -193,15 +327,27 @@ fn __sf_str_text(s: *u8) -> *u8 {
     return s;
 }
 
+// String `s` for C to read, kept at `at` (a place of the caller's own) while C reads it: its
+// bytes' address (a short string's are at `at` itself).
+fn __sf_str_c(s: *u8, at: **u8) -> *u8 {
+    *at = s;
+    return __sf_str_bytes(at);
+}
+
 // One more place holds `s`; returns it.
+// (a short string, the empty one: held by no one; a block's count, in a function of its own)
 fn __sf_str_retain(s: *u8) -> *u8 {
-    if s != 0 {
-        let head = s as *int;
-        if head[-6] >= 0 {
-            head[-6] = head[-6] + 1;
-        }
+    if not __sf_short_or_empty(s) {
+        __sf_str_retain_slow(s);
     }
     return s;
+}
+
+fn __sf_str_retain_slow(s: *u8) {
+    let head = s as *int;
+    if head[-6] >= 0 {
+        head[-6] = head[-6] + 1;
+    }
 }
 
 // `__sf_str_retain`, `__sf_str_release` and `__sf_str_offset` in a program that starts threads
@@ -210,19 +356,26 @@ fn __sf_str_retain(s: *u8) -> *u8 {
 // lambda count it right; and no thread writes where a string's last character looked up was,
 // which another may be reading at the same time.
 fn __sf_str_retain_mt(s: *u8) -> *u8 {
-    if s != 0 {
-        let head = s as *int;
-        if head[-6] >= 0 {
-            __sf_atomic_add(&head[-6], 1);
-        }
+    if not __sf_short_or_empty(s) {
+        __sf_str_retain_mt_slow(s);
     }
     return s;
 }
 
-fn __sf_str_release_mt(s: *u8) {
-    if s == 0 {
-        return;
+fn __sf_str_retain_mt_slow(s: *u8) {
+    let head = s as *int;
+    if head[-6] >= 0 {
+        __sf_atomic_add(&head[-6], 1);
     }
+}
+
+fn __sf_str_release_mt(s: *u8) {
+    if not __sf_short_or_empty(s) {
+        __sf_str_release_mt_slow(s);
+    }
+}
+
+fn __sf_str_release_mt_slow(s: *u8) {
     let head = s as *int;
     if head[-6] < 0 {
         return;
@@ -244,15 +397,15 @@ fn __sf_str_offset_mt(s: *u8, i: int) -> int {
     if s == 0 {
         return 0;
     }
-    let head = s as *int;
-    if head[-4] == head[-5] {
+    if __sf_str_len(s) == __sf_str_size(s) {
         return i;
     }
+    let b = __sf_str_bytes(&s);
     let k = 0;
     let at = 0;
     while k < i {
         at += 1;
-        while (s[at] & 0xC0) == 0x80 {
+        while (b[at] & 0xC0) == 0x80 {
             at += 1;
         }
         k += 1;
@@ -319,9 +472,12 @@ fn __sf_cell_new(size: int, drop: *u8) -> *u8 {
 // One place fewer holds `s`: it's freed when none does. (A lambda's object lets go of what it
 // holds first: its function for that is called with where its address is kept.)
 fn __sf_str_release(s: *u8) {
-    if s == 0 {
-        return;
+    if not __sf_short_or_empty(s) {
+        __sf_str_release_slow(s);
     }
+}
+
+fn __sf_str_release_slow(s: *u8) {
     let head = s as *int;
     if head[-6] < 0 {
         return;
@@ -462,6 +618,10 @@ fn __sf_str_offset(s: *u8, i: int) -> int {
     if s == 0 {
         return 0;
     }
+    // (a short string's characters counted from its start: a few bytes)
+    if __sf_short(s) {
+        return __sf_str_offset_mt(s, i);
+    }
     let head = s as *int;
     if head[-4] == head[-5] {
         return i;
@@ -489,14 +649,14 @@ fn __sf_str_index_of(s: *u8, bytes: int) -> int {
     if bytes <= 0 {
         return bytes;
     }
-    let head = s as *int;
-    if head[-4] == head[-5] {
+    if __sf_str_len(s) == __sf_str_size(s) {
         return bytes;
     }
+    let b = __sf_str_bytes(&s);
     let k = 0;
     let i = 0;
     while i < bytes {
-        if (s[i] & 0xC0) != 0x80 {
+        if (b[i] & 0xC0) != 0x80 {
             k += 1;
         }
         i += 1;
@@ -515,11 +675,11 @@ fn __sf_str_at(s: *u8, i: int, at: *u8) -> int {
     if k < 0 or k >= chars {
         __sf_str_out_of_range(i, chars, at);
     }
-    let head = s as *int;
-    if chars == head[-5] {
-        return s[k];
+    let b = __sf_str_bytes(&s);
+    if chars == __sf_str_size(s) {
+        return b[k];
     }
-    return __sf_str_decode(s + __sf_str_offset(s, k));
+    return __sf_str_decode(b + __sf_str_offset(s, k));
 }
 
 // `s[from:to]`: the characters from `from` up to `to` (each from the end if negative), cut to
@@ -541,11 +701,11 @@ fn __sf_str_slice(s: *u8, from_char: int, to_char: int) -> *u8 {
         last = chars;
     }
     if first >= last {
-        return __sf_str_new(0);
+        return 0 as *u8;
     }
     let a = __sf_str_offset(s, first);
     let b = __sf_str_offset(s, last);
-    return __sf_str_from(s + a, b - a);
+    return __sf_str_from(__sf_str_bytes(&s) + a, b - a);
 }
 
 // JavaScript's `substring(a, b)`: a negative position is 0, and the two may be either way round.
@@ -562,12 +722,15 @@ fn __sf_str_substring(s: *u8, a: int, b: int) -> *u8 {
 fn __sf_str_add(a: *u8, b: *u8) -> *u8 {
     let na = __sf_str_size(a);
     let nb = __sf_str_size(b);
+    if na + nb <= __sf_short_most() {
+        return __sf_short_join(__sf_short_copy(a), __sf_short_copy(b));
+    }
     let s = __sf_str_new(na + nb);
     if na > 0 {
-        memcpy(s, a, na);
+        memcpy(s, __sf_str_bytes(&a), na);
     }
     if nb > 0 {
-        memcpy(s + na, b, nb);
+        memcpy(s + na, __sf_str_bytes(&b), nb);
     }
     let head = s as *int;
     head[-4] = __sf_str_len(a) + __sf_str_len(b);
@@ -582,9 +745,13 @@ fn __sf_str_add(a: *u8, b: *u8) -> *u8 {
 // `s`'s string, which the variable gives up, made empty where it is if only the variable holds it
 // and it has room for more, so the next string added to it is written there; else let go of.
 fn __sf_str_reset(s: *u8) -> *u8 {
-    if s == 0 {
-        return s;
+    if __sf_short_or_empty(s) {
+        return 0 as *u8;
     }
+    return __sf_str_reset_slow(s);
+}
+
+fn __sf_str_reset_slow(s: *u8) -> *u8 {
     let head = s as *int;
     if head[-6] == 1 && head[-1] > 0 {
         head[-5] = 0;
@@ -599,8 +766,8 @@ fn __sf_str_reset(s: *u8) -> *u8 {
 }
 
 fn __sf_str_reset_mt(s: *u8) -> *u8 {
-    if s == 0 {
-        return s;
+    if s == 0 or __sf_short(s) {
+        return 0 as *u8;
     }
     let head = s as *int;
     if head[-6] == 1 && head[-1] > 0 {
@@ -633,21 +800,34 @@ fn __sf_str_append_mt(a: *u8, b: *u8) -> *u8 {
 
 // (`a` with `b` after it: `a` itself if there was room, else a new string, `a` still held)
 fn __sf_str_appended(a: *u8, b: *u8) -> *u8 {
-    // (the quick way: `a` held only here, with room for `b`'s few bytes, copied here: a call of
-    // `memcpy` takes longer)
-    if a != 0 && b != 0 && a != b {
+    // (two short strings that fit in one: put together here)
+    if __sf_short_fit(a, b) {
+        return __sf_short_join(a, b);
+    }
+    return __sf_str_appended_block(a, b);
+}
+
+// The rest of `__sf_str_appended`: a block to append to.
+fn __sf_str_appended_block(a: *u8, b: *u8) -> *u8 {
+    let na = __sf_str_size(a);
+    let nb = __sf_str_size(b);
+    // (a short string, if the two fit in one: their bytes side by side)
+    if na + nb <= __sf_short_most() {
+        return __sf_short_join(__sf_short_copy(a), __sf_short_copy(b));
+    }
+    // (the quick way: `a` a block held only here, with room for `b`'s few bytes, copied here: a
+    // call of `memcpy` takes longer)
+    if a != 0 and a != b and not __sf_short(a) and nb <= 16 {
         let head = a as *int;
-        let tail = b as *int;
-        let na = head[-5];
-        let nb = tail[-5];
-        if nb <= 16 && head[-6] == 1 && na + nb <= head[-1] {
+        if head[-6] == 1 and na + nb <= head[-1] {
+            let from = __sf_str_bytes(&b);
             let to = a + na;
             for i in 0..nb {
-                to[i] = b[i];
+                to[i] = from[i];
             }
             to[nb] = 0;
             head[-5] = na + nb;
-            head[-4] = head[-4] + tail[-4];
+            head[-4] = head[-4] + __sf_str_len(b);
             head[-3] = 0;
             head[-2] = 0;
             return a;
@@ -665,9 +845,12 @@ fn __sf_str_appended_slow(a: *u8, b: *u8) -> *u8 {
     }
     let na = __sf_str_size(a);
     let need = na + nb;
+    if need <= __sf_short_most() {
+        return __sf_short_join(__sf_short_copy(a), __sf_short_copy(b));
+    }
     let head = a as *int;
-    if a != 0 && a != b && head[-6] == 1 && need <= head[-1] {
-        memcpy(a + na, b, nb);
+    if a != 0 && a != b && not __sf_short(a) && head[-6] == 1 && need <= head[-1] {
+        memcpy(a + na, __sf_str_bytes(&b), nb);
         a[need] = 0;
         head[-5] = need;
         head[-4] = head[-4] + __sf_str_len(b);
@@ -686,9 +869,9 @@ fn __sf_str_appended_slow(a: *u8, b: *u8) -> *u8 {
     made[5] = room;
     let s = block + 24;
     if na > 0 {
-        memcpy(s, a, na);
+        memcpy(s, __sf_str_bytes(&a), na);
     }
-    memcpy(s + na, b, nb);
+    memcpy(s + na, __sf_str_bytes(&b), nb);
     s[need] = 0;
     return s;
 }
@@ -698,19 +881,19 @@ fn __sf_str_of_char(c: int) -> *u8 {
     __sf_str_encode(c, s);
     let head = s as *int;
     head[-4] = 1;
-    return s;
+    return __sf_str_fit(s);
 }
 
 fn __sf_str_add_char(a: *u8, c: int) -> *u8 {
     let na = __sf_str_size(a);
     let s = __sf_str_new(na + __sf_str_char_size(c));
     if na > 0 {
-        memcpy(s, a, na);
+        memcpy(s, __sf_str_bytes(&a), na);
     }
     __sf_str_encode(c, s + na);
     let head = s as *int;
     head[-4] = __sf_str_len(a) + 1;
-    return s;
+    return __sf_str_fit(s);
 }
 
 fn __sf_str_char_add(c: int, b: *u8) -> *u8 {
@@ -719,28 +902,29 @@ fn __sf_str_char_add(c: int, b: *u8) -> *u8 {
     let s = __sf_str_new(nc + nb);
     __sf_str_encode(c, s);
     if nb > 0 {
-        memcpy(s + nc, b, nb);
+        memcpy(s + nc, __sf_str_bytes(&b), nb);
     }
     let head = s as *int;
     head[-4] = __sf_str_len(b) + 1;
-    return s;
+    return __sf_str_fit(s);
 }
 
 // `a * n`: `a`, `n` times over.
 fn __sf_str_repeat(a: *u8, n: int) -> *u8 {
     let size = __sf_str_size(a);
     if n <= 0 or size == 0 {
-        return __sf_str_new(0);
+        return 0 as *u8;
     }
     let s = __sf_str_new(size * n);
+    let from = __sf_str_bytes(&a);
     let i = 0;
     while i < n {
-        memcpy(s + i * size, a, size);
+        memcpy(s + i * size, from, size);
         i += 1;
     }
     let head = s as *int;
     head[-4] = __sf_str_len(a) * n;
-    return s;
+    return __sf_str_fit(s);
 }
 
 // Whether `a` and `b` are the same text, and which comes first (-1, 0 or 1): by their
@@ -757,8 +941,19 @@ fn __sf_hash_pair(low: u32, high: u32) -> u32 {
     return __sf_hash_word(low ^ __sf_hash_word(high));
 }
 
+// (a string that fits in a short one: the two halves of that one's value, whatever it's held as)
 fn __sf_str_hash(s: *u8) -> u32 {
+    if __sf_short(s) {
+        return __sf_short_hash(s);
+    }
+    return __sf_str_hash_slow(s);
+}
+
+fn __sf_str_hash_slow(s: *u8) -> u32 {
     let n = __sf_str_size(s);
+    if n <= __sf_short_most() {
+        return __sf_short_hash(__sf_short_copy(s));
+    }
     let h: u32 = 0x811C9DC5;
     for i in 0..n {
         h = (h ^ (s[i] as u32)) * 0x01000193;
@@ -766,10 +961,19 @@ fn __sf_str_hash(s: *u8) -> u32 {
     return h;
 }
 
+// (two short strings are the same only if their values are; one held otherwise, by its bytes)
 fn __sf_str_eq(a: *u8, b: *u8) -> int {
     if a == b {
         return 1;
     }
+    // (two short ones: different; an address is even)
+    if (((a as int) & (b as int)) & 1) != 0 {
+        return 0;
+    }
+    return __sf_str_eq_slow(a, b);
+}
+
+fn __sf_str_eq_slow(a: *u8, b: *u8) -> int {
     let n = __sf_str_size(a);
     if n != __sf_str_size(b) {
         return 0;
@@ -777,16 +981,18 @@ fn __sf_str_eq(a: *u8, b: *u8) -> int {
     if n == 0 {
         return 1;
     }
+    let x = __sf_str_bytes(&a);
+    let y = __sf_str_bytes(&b);
     // (a few bytes compared here: a call of `memcmp` takes longer)
     if n <= 16 {
         for i in 0..n {
-            if a[i] != b[i] {
+            if x[i] != y[i] {
                 return 0;
             }
         }
         return 1;
     }
-    return memcmp(a, b, n) == 0;
+    return memcmp(x, y, n) == 0;
 }
 
 fn __sf_str_cmp(a: *u8, b: *u8) -> int {
@@ -795,7 +1001,7 @@ fn __sf_str_cmp(a: *u8, b: *u8) -> int {
     let n = na < nb ? na : nb;
     let c = 0;
     if n > 0 {
-        c = memcmp(a, b, n);
+        c = memcmp(__sf_str_bytes(&a), __sf_str_bytes(&b), n);
     }
     if c != 0 {
         return c < 0 ? -1 : 1;
@@ -810,9 +1016,11 @@ fn __sf_str_cmp(a: *u8, b: *u8) -> int {
 fn __sf_str_search(s: *u8, sub: *u8, start: int) -> int {
     let n = __sf_str_size(s);
     let m = __sf_str_size(sub);
+    let x = __sf_str_bytes(&s);
+    let y = __sf_str_bytes(&sub);
     let i = start;
     while i + m <= n {
-        if m == 0 or (s[i] == sub[0] and memcmp(s + i, sub, m) == 0) {
+        if m == 0 or (x[i] == y[0] and memcmp(x + i, y, m) == 0) {
             return i;
         }
         i += 1;
@@ -828,8 +1036,10 @@ fn __sf_str_find(s: *u8, sub: *u8) -> int {
 fn __sf_str_rfind(s: *u8, sub: *u8) -> int {
     let m = __sf_str_size(sub);
     let i = __sf_str_size(s) - m;
+    let x = __sf_str_bytes(&s);
+    let y = __sf_str_bytes(&sub);
     while i >= 0 {
-        if m == 0 or memcmp(s + i, sub, m) == 0 {
+        if m == 0 or memcmp(x + i, y, m) == 0 {
             return __sf_str_index_of(s, i);
         }
         i -= 1;
@@ -849,7 +1059,7 @@ fn __sf_str_starts(s: *u8, sub: *u8) -> int {
     if m == 0 {
         return 1;
     }
-    return memcmp(s, sub, m) == 0;
+    return memcmp(__sf_str_bytes(&s), __sf_str_bytes(&sub), m) == 0;
 }
 
 fn __sf_str_ends(s: *u8, sub: *u8) -> int {
@@ -861,7 +1071,7 @@ fn __sf_str_ends(s: *u8, sub: *u8) -> int {
     if m == 0 {
         return 1;
     }
-    return memcmp(s + n - m, sub, m) == 0;
+    return memcmp(__sf_str_bytes(&s) + n - m, __sf_str_bytes(&sub), m) == 0;
 }
 
 // How many times `sub` is in `s` (one after another, not overlapping).
@@ -1013,10 +1223,11 @@ fn __sf_char_is(c: int, what: int) -> int {
 // has a letter of that case and none of the other.
 fn __sf_str_is(s: *u8, what: int) -> int {
     let size = __sf_str_size(s);
+    let t = __sf_str_bytes(&s);
     let i = 0;
     let found = 0;
     while i < size {
-        let c = __sf_str_decode(s + i);
+        let c = __sf_str_decode(t + i);
         if what >= 5 {
             if __sf_char_is(c, 11 - what) != 0 {
                 return 0;
@@ -1030,7 +1241,7 @@ fn __sf_str_is(s: *u8, what: int) -> int {
             }
             found = 1;
         }
-        i += __sf_str_step(s[i]);
+        i += __sf_str_step(t[i]);
     }
     return found;
 }
@@ -1040,12 +1251,13 @@ fn __sf_str_is(s: *u8, what: int) -> int {
 // Python's `title`), or each the other way round (5, `swapcase`).
 fn __sf_str_case(s: *u8, how: int) -> *u8 {
     let size = __sf_str_size(s);
+    let t = __sf_str_bytes(&s);
     let out = __sf_str_new(size);
     let i = 0;
     let o = 0;
     let inside = 0;
     while i < size {
-        let c = __sf_str_decode(s + i);
+        let c = __sf_str_decode(t + i);
         let d = c;
         if how == 1 {
             d = __sf_char_upper(c);
@@ -1058,11 +1270,11 @@ fn __sf_str_case(s: *u8, how: int) -> *u8 {
             inside = how == 3 or __sf_char_alpha(c) != 0;
         }
         // (a letter's other form takes as many bytes as it does)
-        if __sf_str_char_size(d) != __sf_str_step(s[i]) {
+        if __sf_str_char_size(d) != __sf_str_step(t[i]) {
             d = c;
         }
         o += __sf_str_encode(d, out + o);
-        i += __sf_str_step(s[i]);
+        i += __sf_str_step(t[i]);
     }
     return __sf_str_done(out, o < size ? o : size);
 }
@@ -1070,47 +1282,50 @@ fn __sf_str_case(s: *u8, how: int) -> *u8 {
 // `s` without the blank space at its start (`sides` 1), its end (2) or both (3).
 fn __sf_str_trim(s: *u8, sides: int) -> *u8 {
     let a = 0;
+    let t = __sf_str_bytes(&s);
     let b = __sf_str_size(s);
     if (sides & 1) != 0 {
-        while a < b and __sf_char_space(__sf_str_decode(s + a)) != 0 {
-            a += __sf_str_step(s[a]);
+        while a < b and __sf_char_space(__sf_str_decode(t + a)) != 0 {
+            a += __sf_str_step(t[a]);
         }
     }
     if (sides & 2) != 0 {
         while b > a {
             let k = b - 1;
-            while k > a and (s[k] & 0xC0) == 0x80 {
+            while k > a and (t[k] & 0xC0) == 0x80 {
                 k -= 1;
             }
-            if __sf_char_space(__sf_str_decode(s + k)) == 0 {
+            if __sf_char_space(__sf_str_decode(t + k)) == 0 {
                 break;
             }
             b = k;
         }
     }
-    return __sf_str_from(s + a, b - a);
+    return __sf_str_from(t + a, b - a);
 }
 
 // `s` with `by` wherever `old` was.
 fn __sf_str_replace(s: *u8, old: *u8, by: *u8) -> *u8 {
     let n = __sf_str_size(s);
+    let t = __sf_str_bytes(&s);
     let m = __sf_str_size(old);
     if m == 0 {
-        return __sf_str_from(s, n);
+        return __sf_str_from(t, n);
     }
     let w = __sf_str_size(by);
+    let gone = __sf_str_bytes(&old);
     let out = __sf_str_new(n + __sf_str_count(s, old) * (w > m ? w - m : 0));
     let i = 0;
     let o = 0;
     while i < n {
-        if i + m <= n and s[i] == old[0] and memcmp(s + i, old, m) == 0 {
+        if i + m <= n and t[i] == gone[0] and memcmp(t + i, gone, m) == 0 {
             if w > 0 {
-                memcpy(out + o, by, w);
+                memcpy(out + o, __sf_str_bytes(&by), w);
             }
             o += w;
             i += m;
         } else {
-            out[o] = s[i];
+            out[o] = t[i];
             o += 1;
             i += 1;
         }
@@ -1121,28 +1336,30 @@ fn __sf_str_replace(s: *u8, old: *u8, by: *u8) -> *u8 {
 // `s` with its characters in the other order.
 fn __sf_str_reverse(s: *u8) -> *u8 {
     let size = __sf_str_size(s);
+    let t = __sf_str_bytes(&s);
     let out = __sf_str_new(size);
     let i = 0;
     while i < size {
-        let n = __sf_str_step(s[i]);
+        let n = __sf_str_step(t[i]);
         if i + n > size {
             n = size - i;
         }
-        memcpy(out + size - i - n, s + i, n);
+        memcpy(out + size - i - n, t + i, n);
         i += n;
     }
     let head = out as *int;
     head[-4] = __sf_str_len(s);
-    return out;
+    return __sf_str_fit(out);
 }
 
 // `s` made `width` characters wide with character `fill`: before it (`side` 1), after it (2) or
 // both (3, as Python's `center` shares them).
 fn __sf_str_pad(s: *u8, width: int, fill: int, side: int) -> *u8 {
     let size = __sf_str_size(s);
+    let t = __sf_str_bytes(&s);
     let extra = width - __sf_str_len(s);
     if extra <= 0 {
-        return __sf_str_from(s, size);
+        return __sf_str_from(t, size);
     }
     let before = 0;
     if side == 1 {
@@ -1159,7 +1376,7 @@ fn __sf_str_pad(s: *u8, width: int, fill: int, side: int) -> *u8 {
         i += 1;
     }
     if size > 0 {
-        memcpy(out + o, s, size);
+        memcpy(out + o, t, size);
     }
     o += size;
     while i < extra {
@@ -1168,16 +1385,17 @@ fn __sf_str_pad(s: *u8, width: int, fill: int, side: int) -> *u8 {
     }
     let head = out as *int;
     head[-4] = width;
-    return out;
+    return __sf_str_fit(out);
 }
 
 // Python's `s.zfill(width)`: zeros before a number's digits, after its sign.
 fn __sf_str_zfill(s: *u8, width: int) -> *u8 {
     let size = __sf_str_size(s);
-    if size > 0 and (s[0] == 43 or s[0] == 45) {
-        let digits = __sf_str_from(s + 1, size - 1);
+    let t = __sf_str_bytes(&s);
+    if size > 0 and (t[0] == 43 or t[0] == 45) {
+        let digits = __sf_str_from(t + 1, size - 1);
         let padded = __sf_str_pad(digits, width - 1, 48, 1);
-        let out = __sf_str_char_add(s[0], padded);
+        let out = __sf_str_char_add(t[0], padded);
         __sf_str_release(digits);
         __sf_str_release(padded);
         return out;
@@ -1187,10 +1405,11 @@ fn __sf_str_zfill(s: *u8, width: int) -> *u8 {
 
 // The first character of `s` (a blank if it has none): the one to fill with, given as a string.
 fn __sf_str_first(s: *u8) -> int {
+    let t = __sf_str_bytes(&s);
     if __sf_str_size(s) == 0 {
         return 32;
     }
-    return __sf_str_decode(s);
+    return __sf_str_decode(t);
 }
 
 // `str(n)`, `str(x)`: a number's text.
@@ -1209,7 +1428,7 @@ fn __sf_str_of_float(x: float) -> *u8 {
 fn __sf_str_not_a_number(s: *u8, kind: *u8, at: *u8) {
     fflush(0);
     let text: *u8 = malloc(400 + __sf_str_size(s));
-    sprintf(text, "error: can't turn \"%s\" into %s at %s\n", __sf_str_text(s), kind, at);
+    sprintf(text, "error: can't turn \"%s\" into %s at %s\n", __sf_str_bytes(&s), kind, at);
     __sf_say(text);
     exit(1);
 }
@@ -1219,23 +1438,24 @@ fn __sf_str_not_a_number(s: *u8, kind: *u8, at: *u8) {
 // digits `s` starts with are the number (0 if there are none).
 fn __sf_str_to_int(s: *u8, at: *u8) -> int {
     let size = __sf_str_size(s);
+    let t = __sf_str_bytes(&s);
     let i = 0;
-    while i < size and (s[i] == 32 or (s[i] >= 9 and s[i] <= 13)) {
+    while i < size and (t[i] == 32 or (t[i] >= 9 and t[i] <= 13)) {
         i += 1;
     }
     let negative = 0;
-    if i < size and (s[i] == 43 or s[i] == 45) {
-        negative = s[i] == 45;
+    if i < size and (t[i] == 43 or t[i] == 45) {
+        negative = t[i] == 45;
         i += 1;
     }
     let digits = 0;
     let value = 0;
-    while i < size and s[i] >= 48 and s[i] <= 57 {
-        value = value * 10 + (s[i] - 48);
+    while i < size and t[i] >= 48 and t[i] <= 57 {
+        value = value * 10 + (t[i] - 48);
         digits += 1;
         i += 1;
     }
-    while i < size and (s[i] == 32 or (s[i] >= 9 and s[i] <= 13)) {
+    while i < size and (t[i] == 32 or (t[i] >= 9 and t[i] <= 13)) {
         i += 1;
     }
     if at != 0 and (digits == 0 or i < size) {
@@ -1246,13 +1466,13 @@ fn __sf_str_to_int(s: *u8, at: *u8) -> int {
 
 // `float(s)`: the same for a number with a point or an exponent.
 fn __sf_str_to_float(s: *u8, at: *u8) -> float {
-    let text = __sf_str_text(s);
+    let text = __sf_str_bytes(&s);
     let end: *u8 = text;
     let x = strtod(text, &end);
     let size = __sf_str_size(s);
     let i: int = end - text;
     let read = i;
-    while i < size and (s[i] == 32 or (s[i] >= 9 and s[i] <= 13)) {
+    while i < size and (text[i] == 32 or (text[i] >= 9 and text[i] <= 13)) {
         i += 1;
     }
     if at != 0 and (read == 0 or i < size) {
@@ -1264,7 +1484,7 @@ fn __sf_str_to_float(s: *u8, at: *u8) -> float {
 // `input("name? ")`: shows `prompt`, and gives the line typed (without the Enter).
 fn __sf_input(prompt: *u8) -> *u8 {
     if __sf_str_size(prompt) > 0 {
-        printf("%s", prompt);
+        printf("%s", __sf_str_bytes(&prompt));
     }
     fflush(0);
     let room = 64;
@@ -1403,7 +1623,7 @@ fn __sf_fmt_str(b: *u8, s: *u8, width: int, right: int) -> *u8 {
     if right != 0 {
         to = __sf_fmt_blanks(to, blanks);
     }
-    to = __sf_fmt_bytes(to, s, __sf_str_size(s));
+    to = __sf_fmt_bytes(to, __sf_str_bytes(&s), __sf_str_size(s));
     if right == 0 {
         to = __sf_fmt_blanks(to, blanks);
     }
