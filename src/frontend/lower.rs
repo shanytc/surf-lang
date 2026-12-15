@@ -1369,6 +1369,8 @@ impl Lowering<'_> {
                 }
                 let (a, b) = (self.convert(left, &common), self.convert(right, &common));
                 if common == Ty::U32 {
+                    // (no error to give where `b` is a number other than 0)
+                    let message = if matches!(int_constant(&b), Some(k) if k != 0) { cast(int(0), bytes()) } else { message };
                     return Some(match op {
                         Token::IntDiv => call("__sf_u32_div", vec![a, b, message]),
                         Token::Percent => call("__sf_u32_rem", vec![a, b, message]),
@@ -2741,9 +2743,11 @@ impl Lowering<'_> {
                 let ty = self.lower_type(ty);
                 cast(self.expr(expr), ty)
             }
-            // (where something's written matters to what can fail there: a division, a power)
+            // (where something's written matters to what can fail there: a division, a power;
+            // not in the functions written in the runtime's source, which divide by nothing that
+            // can be 0)
             Expr::At { expr, at } => match self.expr(expr) {
-                lowered @ Expr::Binary { .. } => Expr::At { expr: Box::new(lowered), at: at.clone() },
+                lowered @ Expr::Binary { .. } if !super::runtime::written(&self.func) => Expr::At { expr: Box::new(lowered), at: at.clone() },
                 lowered => lowered,
             },
             // (one of two values that's an optional: each side as one)

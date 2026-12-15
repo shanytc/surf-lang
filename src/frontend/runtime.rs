@@ -144,6 +144,20 @@ pub fn is_runtime(name: &str) -> bool {
     name.starts_with(PREFIX)
 }
 
+/// Whether `name` is one of the functions written in the runtime's source (not one made for the
+/// program, as a vector's lanes divided: see `vectors`).
+pub fn written(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        SOURCE
+            .lines()
+            .filter_map(|line| line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")))
+            .map(|rest| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
+            .collect()
+    });
+    names.contains(name)
+}
+
 /// The runtime's source.
 /// The runtime's source: numbers, structs and arrays (`runtime.sf`), then strings (`strings.sf`),
 /// then big numbers' digit runs (`limbs.sf`).
