@@ -333,9 +333,11 @@ pub fn generate<'a>(
         results_read: HashSet::new(),
         inline: HashMap::new(),
         leaf_inline: HashMap::new(),
+        recursive: HashSet::new(),
         unused_params: HashMap::new(),
         unkept: HashMap::new(),
         private_globals: HashSet::new(),
+        touched_globals: (HashMap::new(), HashSet::new()),
         tables: HashMap::new(),
         inline_call,
         once_limit,
@@ -387,7 +389,9 @@ pub fn generate<'a>(
         let (inline, leaves) = lir::inlined(&cg, nodes);
         cg.inline = inline;
         cg.leaf_inline = leaves;
+        cg.recursive = lir::recursive(nodes);
         cg.private_globals = lir::private_globals(&cg, nodes);
+        cg.touched_globals = lir::touched_globals(&cg, nodes);
         cg.tables = lir::read_only_tables(&cg, nodes);
         // (traps where the system lets a program catch them: see `traps_table`)
         cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
@@ -586,6 +590,8 @@ struct CodeGen<'a> {
     /// at `-Os`, small functions put in place of their calls in a function that calls nothing else
     /// (by that function and the function), see `lir::inlined`
     leaf_inline: HashMap<(String, String), &'a IRNode>,
+    /// The functions that call themselves (see `lir::recursive`).
+    recursive: HashSet<String>,
     /// the parameters of each of the program's functions that its code never uses (`-O3`): a
     /// harmless argument for one isn't worked out (see `lir::harmless`)
     unused_params: HashMap<String, Vec<bool>>,
@@ -595,6 +601,9 @@ struct CodeGen<'a> {
     /// the symbols of the program's int globals whose address is never taken (`-O3`, see
     /// `lir::private_globals`)
     private_globals: HashSet<String>,
+    /// The private globals each function may read or change, and anything else called (see
+    /// `lir::touched_globals`)
+    touched_globals: (HashMap<String, HashSet<String>>, HashSet<String>),
     /// the program's tables no code changes: each global's symbol, the bytes it starts with and
     /// its size (`-O3`, see `lir::read_only_tables`)
     tables: HashMap<String, (Vec<u8>, i64)>,

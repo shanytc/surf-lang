@@ -2626,6 +2626,16 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 return None;
             }
             let size = size(body, &unused);
+            // (for the faster code, a function of Surf's runtime or libraries called only at the
+            // end of another's path, `return f(...)`, stays a function, jumped to: the other's
+            // quicker paths save no registers for it, as `__sf_str_appended`'s for its slow path)
+            if cg.opt != Opt::Os
+                && let [caller] = &callers[..]
+                && (crate::frontend::runtime::is_runtime(name) || crate::frontend::preprocess::library_code(name))
+                && nodes.iter().any(|n| matches!(n, IRNode::Function { name: c, body, .. } if c == caller && returns_call(cg, body, name)))
+            {
+                return None;
+            }
             // (a function of Surf's libraries called from the program's own code is called, as a
             // C program calls its library's, unless it's no bigger than a call; their methods,
             // the operators' wrappers, are put in place of their calls as any function is, but
@@ -2697,6 +2707,31 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
         }
     }
     (inline, leaves)
+}
+
+/// The functions that call themselves: a call in one is made again and again, as in a loop.
+pub(super) fn recursive(nodes: &[IRNode]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for node in nodes {
+        if let IRNode::Function { name, body, .. } = node {
+            let mut itself = false;
+            each_call(body, &mut |called| itself |= called == name);
+            if itself {
+                found.insert(name.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Whether `nodes` return what a call of `name` gives: `return name(...)`.
+fn returns_call(cg: &CodeGen, nodes: &[IRNode], name: &str) -> bool {
+    nodes.iter().any(|node| match node {
+        IRNode::Return(Some(Expr::Call { name: called, .. })) => callee(cg, called) == name,
+        IRNode::If { then_branch, else_branch, .. } => returns_call(cg, then_branch, name) || returns_call(cg, else_branch.as_deref().unwrap_or_default(), name),
+        IRNode::Loop { body, .. } => returns_call(cg, body, name),
+        _ => false,
+    })
 }
 
 /// For each of the program's functions, which of its parameters its code never uses.
@@ -3943,6 +3978,33 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                 };
                 (least >= i64::from(i32::MIN) && most <= i64::from(i32::MAX)).then_some((least, most))
+            }
+            // (a call of a function put in place of its calls, each of whose `return`s gives a value
+            // in a range known of itself: `next()`, whose is `(seed >> 8) & 0xFFFFFF`)
+            Expr::Call { name, .. } if !matches!(callee(self.cg, name), "max" | "min" | "__sf_max_int" | "__sf_min_int") => {
+                let Some(IRNode::Function { body, .. }) = self.cg.inline.get(name.as_str()).map(|(node, _)| *node) else { return None };
+                fn returned<'b>(nodes: &'b [IRNode], out: &mut Vec<Option<&'b Expr>>) {
+                    for node in nodes {
+                        match node {
+                            IRNode::Return(e) => out.push(e.as_ref()),
+                            IRNode::If { then_branch, else_branch, .. } => {
+                                returned(then_branch, out);
+                                returned(else_branch.as_deref().unwrap_or_default(), out);
+                            }
+                            IRNode::Loop { body, .. } => returned(body, out),
+                            _ => {}
+                        }
+                    }
+                }
+                let mut values = Vec::new();
+                returned(body, &mut values);
+                let mut range: Option<(i64, i64)> = None;
+                for value in values {
+                    let value = value.filter(|e| !calls_anything(e))?;
+                    let (least, most) = self.interval(value)?;
+                    range = Some(range.map_or((least, most), |(l, m)| (l.min(least), m.max(most))));
+                }
+                range
             }
             // (what a byte or a 16-bit int read from memory can be)
             Expr::Unary { op: Token::Star, expr } => match stored(self.cg.types, expr).resolved() {
@@ -5700,6 +5762,11 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// that's known.
     #[allow(clippy::too_many_arguments)]
     fn division(&mut self, left: Op, right: Op, rem: bool, at: Option<&String>, divisor: Option<(i64, i64)>, positive: bool, small: bool, not_least: bool) -> Op {
+        // (a divisor known to be one number is that number: a parameter given it)
+        let right = match (right, divisor) {
+            (Op::R(_), Some((least, most))) if least == most => Op::I(least),
+            (right, _) => right,
+        };
         // (dividing by a number other than 0 can't fail: see `worth_dividing_by`)
         if let Op::I(by) = right
             && worth_dividing_by(by, self.f.small, positive)
@@ -5976,7 +6043,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).map(|node| (*node, true));
         if let Some((node, always)) = self.cg.inline.get(name).copied().or(leaf)
-            && (always || self.depth > 0 || self.written_out > 0 || self.library)
+            && (always || self.depth > 0 || self.written_out > 0 || self.library || self.cg.recursive.contains(&self.function))
             && self.f.wide.len() < BUDGET
             && self.inlining.len() < 12
             && !self.inlining.iter().any(|f| f == name)
@@ -6153,6 +6220,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.emit(Ins::FSet { cc: Cc::of(op), dst, a, b });
                     self.compare_branch(Cc::Ne, false, Op::R(dst), Op::I(0), yes, no);
                 }
+            }
+            // (one the ranges of what it compares decide: `a >= 0` where `a = x & 0xFFFFFF`)
+            Expr::Binary { left, op, right } if self.decided(left, op, right).is_some() => {
+                let holds = self.decided(left, op, right).expect("checked");
+                self.jump(if holds { yes } else { no });
             }
             // (one known to hold, from what's known of one variable against another)
             Expr::Binary { .. } if at_least_fact(cond).is_some_and(|fact| self.at_least.contains(&fact) && !matches!(cond, Expr::Binary { op: Token::Greater | Token::Less, .. })) => {
@@ -7426,6 +7498,17 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let copied: Vec<(String, String)> = self.at_least.iter().filter(|(x, y)| x == from && y != name).map(|(_, y)| (name.clone(), y.clone())).collect();
                 self.at_least.extend(copied);
             }
+            // (`x = e`: until it's given another value, x is what e can be: `j = i`, a loop's limit
+            // copied, `a = x & 0xFFFF`)
+            if let IRNode::Assign { name, value } = node
+                && !matches!(bare(value), Expr::Variable(from) if from == name)
+                && !reads_var(value, name)
+                && self.int_register(name)
+                && !self.fixed.contains_key(name)
+                && let Some(range) = self.interval(value)
+            {
+                kept.push((name.clone(), range));
+            }
             // (`if n < 2 { return 0; }`: after it, n is 2 or more)
             kept.extend(self.left_unless(node));
             // (both hold: where the two know of one variable, what's in both)
@@ -7785,6 +7868,82 @@ impl<'c, 'a> Lower<'c, 'a> {
         matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int)))
     }
 
+    /// Whether `left op right` holds, if what's known of the two, each an int variable or a
+    /// number, says so either way.
+    fn decided(&self, left: &Expr, op: &Token, right: &Expr) -> Option<bool> {
+        let plain = |e: &Expr| CodeGen::constant(e).is_some() || matches!(e, Expr::Variable(v) if self.int_register(v));
+        if !is_comparison(op) || !plain(left) || !plain(right) || (CodeGen::constant(left).is_some() && CodeGen::constant(right).is_some()) {
+            return None;
+        }
+        let ((a, b), (c, d)) = (self.interval(left)?, self.interval(right)?);
+        match op {
+            Token::Less if b < c => Some(true),
+            Token::Less if a >= d => Some(false),
+            Token::LessEqual if b <= c => Some(true),
+            Token::LessEqual if a > d => Some(false),
+            Token::Greater if a > d => Some(true),
+            Token::Greater if b <= c => Some(false),
+            Token::GreaterEqual if a >= d => Some(true),
+            Token::GreaterEqual if b < c => Some(false),
+            Token::EqualEqual if a == b && c == d && a == c => Some(true),
+            Token::EqualEqual | Token::BangEqual if b < c || d < a => Some(*op == Token::BangEqual),
+            Token::BangEqual if a == b && c == d && a == c => Some(false),
+            _ => None,
+        }
+    }
+
+    /// What condition `cond` says of int variables where it holds, each within what was known of
+    /// it (`n <= 16 && ...`: n is 16 or less), for those `branch` doesn't assign.
+    fn held(&self, cond: &Expr, branch: &[IRNode]) -> Vec<(String, (i64, i64))> {
+        let mut parts = vec![cond];
+        let mut found: Vec<(String, (i64, i64))> = Vec::new();
+        while let Some(part) = parts.pop() {
+            let Expr::Binary { left, op, right } = part else { continue };
+            if *op == Token::AndAnd {
+                parts.push(left);
+                parts.push(right);
+                continue;
+            }
+            let (name, op, c) = match (&**left, CodeGen::constant(right), CodeGen::constant(left), &**right) {
+                (Expr::Variable(v), Some(c), _, _) => (v, op.clone(), c),
+                (_, _, Some(c), Expr::Variable(v)) => (
+                    v,
+                    match op {
+                        Token::Less => Token::Greater,
+                        Token::LessEqual => Token::GreaterEqual,
+                        Token::Greater => Token::Less,
+                        Token::GreaterEqual => Token::LessEqual,
+                        other => other.clone(),
+                    },
+                    c,
+                ),
+                _ => continue,
+            };
+            if !matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int))) || self.fixed.contains_key(name) || assigns(branch, name) {
+                continue;
+            }
+            let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
+            let (least, most) = match op {
+                Token::Less => (min, c - 1),
+                Token::LessEqual => (min, c),
+                Token::Greater => (c + 1, max),
+                Token::GreaterEqual => (c, max),
+                Token::EqualEqual => (c, c),
+                _ => continue,
+            };
+            let (known_least, known_most) = found.iter().find(|(n, _)| n == name).map(|(_, r)| *r).or_else(|| self.ranges.get(name).copied()).unwrap_or((min, max));
+            let range = (least.max(known_least), most.min(known_most));
+            if range.0 > range.1 {
+                continue;
+            }
+            match found.iter_mut().find(|(n, _)| n == name) {
+                Some((_, r)) => *r = range,
+                None => found.push((name.clone(), range)),
+            }
+        }
+        found
+    }
+
     /// What statement `node` leaves known of an int variable, if it's an `if` with no `else` that
     /// leaves (returns, breaks or goes on with the loop's next round) when the variable compares
     /// so with a number: the opposite comparison holds after it (`if n < 2 { return 0; }`: n is
@@ -7878,7 +8037,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let planned: &[IRNode] = written.as_deref().unwrap_or(body);
                 if let Some(plan) = self.vector_plan(cond, planned, step).filter(|_| !self.f.small) {
                     let lanes = if plan.float { 2 } else { vector_bytes(self.cg.cpu) / i64::from(plan.size) };
-                    let few = self.counted.iter().any(|(name, (least, most))| name == plan.counter && most - least + 1 < 2 * lanes);
+                    // (or, from where it starts, to a limit known to be that near: `if n <= 16 {
+                    // for i in 0..n ... }`)
+                    let near = starts.get(plan.counter).zip(self.interval(plan.limit)).is_some_and(|(first, (_, most))| most + i64::from(plan.inclusive) - first < 2 * lanes);
+                    let few = near || self.counted.iter().any(|(name, (least, most))| name == plan.counter && most - least + 1 < 2 * lanes);
                     if !few {
                         self.unroll = None;
                         self.once = false;
@@ -8417,7 +8579,17 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let otherwise = if else_branch.is_some() { self.block() } else { end };
                 self.branch(cond, then, otherwise);
                 self.start(then);
+                // (in the branch, what the condition says of an int variable the branch leaves as
+                // it is: `if n <= 16 && ... { for i in 0..n ... }`)
+                let held = self.held(cond, then_branch);
+                let before: Vec<(String, Option<(i64, i64)>)> = held.into_iter().map(|(name, range)| (name.clone(), self.ranges.insert(name, range))).collect();
                 self.stmts(then_branch);
+                for (name, range) in before.into_iter().rev() {
+                    match range {
+                        Some(range) => self.ranges.insert(name, range),
+                        None => self.ranges.remove(&name),
+                    };
+                }
                 if let Some(else_branch) = else_branch {
                     self.jump(end);
                     self.start(otherwise);
@@ -9091,6 +9263,12 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 }),
                 Ins::Set { cc, dst, cmp: Cmp::Regs(a, Op::I(b)), .. } => known.get(a).map(|a| (*dst, i64::from(cc.holds(*a, *b)))),
                 Ins::Ext { dst, src } => known.get(src).map(|c| (*dst, *c)),
+                // (`0x80000000 >> 0`, `~c`: a function's code put in place of a call with numbers)
+                Ins::Shift { left, wide: false, dst, a, count: Op::I(k) } => known.get(a).map(|a| {
+                    let (a, k) = (*a as i32, (*k & 31) as u32);
+                    (*dst, i64::from(if *left { a.wrapping_shl(k) } else { a >> k }))
+                }),
+                Ins::Un { neg, dst, a } => known.get(a).map(|a| (*dst, i64::from(if *neg { (*a as i32).wrapping_neg() } else { !(*a as i32) }))),
                 // (an address worked out of numbers: `lea ecx, [rdx + rdx + 1]` with rdx 0)
                 Ins::Lea { dst, addr: Addr { base: Base::Reg(b), index, disp } } if !wide[*dst] => known.get(b).and_then(|b| {
                     let i = match index {
@@ -9880,6 +10058,99 @@ pub(super) fn private_globals(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<String>
         .collect()
 }
 
+/// The private globals (see `private_globals`, by symbol) a call of each of the program's
+/// functions (by symbol) may read or change: those its code names, and those of what it calls;
+/// and those a call of anything else may (a C function's, a lambda's, a function called where its
+/// address is kept): those of every function whose address is taken, as a lambda's, a cell's
+/// drop. In a program that starts threads, every call may: another thread may change a global
+/// while this one waits for a lock, or once it has taken it.
+pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String, HashSet<String>>, HashSet<String>) {
+    let symbols: HashMap<&str, &str> = cg.globals.iter().filter(|g| cg.private_globals.contains(&g.symbol)).map(|g| (g.name.as_str(), g.symbol.as_str())).collect();
+    let functions: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).collect();
+    fn assigned(nodes: &[IRNode], out: &mut HashSet<String>) {
+        for node in nodes {
+            match node {
+                IRNode::Assign { name, .. } => {
+                    out.insert(name.clone());
+                }
+                IRNode::Loop { body, step, .. } => {
+                    assigned(body, out);
+                    assigned(step, out);
+                }
+                IRNode::If { then_branch, else_branch, .. } => {
+                    assigned(then_branch, out);
+                    assigned(else_branch.as_deref().unwrap_or_default(), out);
+                }
+                _ => {}
+            }
+        }
+    }
+    // (and the functions whose addresses it takes: `__sf_fn_address("f")`, a function value)
+    fn names(e: &Expr, out: &mut HashSet<String>) {
+        match e {
+            Expr::Variable(v) => {
+                out.insert(v.clone());
+            }
+            Expr::Call { name, args } if name == crate::frontend::lower::FN_ADDRESS => {
+                if let [Expr::Literal(Literal::String(function))] = &args[..] {
+                    out.insert(function.clone());
+                }
+            }
+            _ => {}
+        }
+        for c in children(e) {
+            names(c, out);
+        }
+    }
+    // each function's own: the globals it names, what it calls, whether it calls anything else
+    let mut own: Vec<(&str, HashSet<String>, HashSet<String>, bool)> = Vec::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    for node in nodes {
+        let IRNode::Function { name, body, .. } = node else { continue };
+        let mut named = HashSet::new();
+        assigned(body, &mut named);
+        top_exprs(body, &mut |e| names(e, &mut named));
+        let mut calls = HashSet::new();
+        each_call(body, &mut |called| {
+            calls.insert(callee(cg, called).to_string());
+        });
+        // (a function named but not called: its address is kept)
+        taken.extend(named.iter().filter(|n| functions.contains(n.as_str())).cloned());
+        let other = calls.iter().any(|c| !functions.contains(c.as_str()));
+        let globals: HashSet<String> = named.iter().filter_map(|n| symbols.get(n.as_str()).map(|s| s.to_string())).collect();
+        own.push((name.as_str(), globals, calls, other));
+    }
+    if own.iter().any(|(_, _, calls, _)| calls.contains("__sf_blocks_shared")) {
+        let all: HashSet<String> = symbols.values().map(|s| s.to_string()).collect();
+        return (own.iter().map(|(name, ..)| (cg.d.function_symbol(name), all.clone())).collect(), all);
+    }
+    let mut touched: HashMap<&str, HashSet<String>> = own.iter().map(|(name, globals, ..)| (*name, globals.clone())).collect();
+    let mut elsewhere: HashSet<String> = HashSet::new();
+    loop {
+        let mut changed = false;
+        for (name, _, calls, other) in &own {
+            let mut more: HashSet<String> = calls.iter().filter_map(|c| touched.get(c.as_str())).flatten().cloned().collect();
+            if *other {
+                more.extend(elsewhere.iter().cloned());
+            }
+            let mine = touched.get_mut(name).expect("each function's");
+            for g in more {
+                changed |= mine.insert(g);
+            }
+        }
+        for t in &taken {
+            for g in touched.get(t.as_str()).into_iter().flatten() {
+                changed |= elsewhere.insert(g.clone());
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let by_symbol = touched.into_iter().map(|(name, globals)| (cg.d.function_symbol(name), globals)).collect();
+    (by_symbol, elsewhere)
+}
+
 /// What `promote` keeps in a register: a global int (by its symbol), or a place in the frame
 /// whose address no pointer holds (its slot, and the bytes from the slot's start).
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -9895,7 +10166,7 @@ enum Kept {
 /// `escaping_places`: nothing the loop calls can either), each read and written whole, by name, in
 /// the loop. Loops inside others first, so the reads and writes before and after them can go on
 /// out. With `only`, only those places in the frame (and no global). The registers it makes.
-fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>>) -> Vec<V> {
+fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, HashSet<String>>, HashSet<String>), only: Option<&HashSet<usize>>) -> Vec<V> {
     let escaping = escaping_places(f);
     let mut made = Vec::new();
     for head in f.heads.clone().into_iter().rev() {
@@ -9946,6 +10217,8 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
             }
         };
         let (mut calls, mut vector) = (false, false);
+        // (the globals the loop's calls may read or change)
+        let mut reached: HashSet<&String> = HashSet::new();
         // (how often each is read or written in the loop, and those written)
         let mut accesses: HashMap<Kept, usize> = HashMap::new();
         let mut stored: HashSet<Kept> = HashSet::new();
@@ -9964,6 +10237,9 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
                 // (a call may pass an argument from where it's kept in the frame: see `spill`)
                 if let Ins::Call { kept: from_frame, .. } = ins {
                     passed.extend(from_frame.iter().flatten().map(|(slot, ..)| *slot));
+                }
+                if let Ins::Call { symbol, .. } = ins {
+                    reached.extend(touched.0.get(symbol).unwrap_or(&touched.1));
                 }
                 match ins {
                     Ins::Call { .. } | Ins::Params(_) => calls = true,
@@ -10005,7 +10281,8 @@ fn promote(f: &mut Func, private: &HashSet<String>, only: Option<&HashSet<usize>
         }
         let mut kept: Vec<(Kept, u8, bool)> = kept.into_iter().filter_map(|(k, how)| how.map(|(size, float)| (k, size, float))).collect();
         kept.retain(|(k, ..)| match k {
-            Kept::Global(_) => !calls,
+            // (one no call in the loop can read or change)
+            Kept::Global(symbol) => !calls || !reached.contains(symbol),
             Kept::Frame(slot, _) => !other_ways.contains(slot) && !passed.contains(slot),
         });
         // (a place in the frame whose bytes another read or write in the loop covers some of: no)
@@ -12637,8 +12914,10 @@ impl Graph {
                     bytes += if f.wide[v] { self.count[v] / 2 } else { self.count[v] };
                 }
                 let given = fills & bit(r) != 0 && self.hints[v].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r));
+                // (and for the faster code, more than its bytes: the push and the pop are made at
+                // each call, a register's longer name costs nothing)
                 if callee_saved(os) & bit(r) != 0 && saved & bit(r) == 0 && !given {
-                    bytes += if r >= 8 { 4 } else { 2 };
+                    bytes += if f.small { if r >= 8 { 4 } else { 2 } } else { 16 };
                 }
                 for hint in &self.hints[v] {
                     match hint {
@@ -12833,7 +13112,7 @@ fn allocate(f: &mut Func, os: Os) -> Vec<u8> {
                 // written back after: it's in the frame only where registers run short)
                 let fresh: HashSet<usize> = kept_at.into_iter().filter(|(_, v)| !made.contains(v)).map(|(slot, _)| slot).collect();
                 if !fresh.is_empty() {
-                    made.extend(promote(f, &HashSet::new(), Some(&fresh)));
+                    made.extend(promote(f, &HashSet::new(), &(HashMap::new(), HashSet::new()), Some(&fresh)));
                     merge_copies(f);
                 }
                 // (what's read from the frame for one instruction is read by that instruction)
@@ -14656,7 +14935,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // for the shorter code)
     if !f.small {
         direct_places(&mut f);
-        promote(&mut f, &cg.private_globals, None);
+        promote(&mut f, &cg.private_globals, &cg.touched_globals, None);
     }
     // (values never read go first: a register cleared and then given a value is written once,
     // and copies of it are seen through)

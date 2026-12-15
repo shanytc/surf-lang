@@ -12,14 +12,19 @@
 // for one more place, `__sf_str_release` for one fewer, which frees it after the last.
 
 // A new string of `size` bytes, to be filled in (`__sf_str_done` then counts its characters).
-// Small blocks given back (strings, and the places of lambdas, lists and maps) are kept, by size
-// (16, 32, ... 128 bytes), for the next block of that size, while the program has one thread:
-// had again in a few steps, where the system's heap takes many. They're freed where the program
-// ends (`__sf_blocks_free`); once a thread starts, blocks come from the system's heap only.
-// (Both start as zeros: a value written with them would be set by a `__sf_globals` of the
-// runtime's, which the program has one of its own of.)
+// Small blocks (strings, and the places of lambdas, lists and maps: 16, 32, ... 128 bytes) are
+// cut one after another from runs of the system's heap, each twice as big as the one before, and
+// those given back are kept, by size, for the next block of that size, while the program has one
+// thread: had again in a few steps, where the system's heap takes many, and side by side, with
+// none of the heap's own bytes between them. The runs are freed where the program ends
+// (`__sf_blocks_free`); once a thread starts, blocks come from the system's heap only, and one
+// from a run given back is left in it. (All start as zeros: a value written with them would be
+// set by a `__sf_globals` of the runtime's, which the program has one of its own of.)
 let __sf_blocks: [*u8; 9];
 let __sf_blocks_off: int;
+let __sf_run: *u8;          // where the next block is cut from, up to `__sf_run_end`
+let __sf_run_end: *u8;
+let __sf_runs: *u8;         // the last run made: each starts with the one before it and its size
 
 // A block of at least `size` bytes; it holds `__sf_block_size(size)`.
 fn __sf_block(size: int) -> *u8 {
@@ -30,9 +35,44 @@ fn __sf_block(size: int) -> *u8 {
             __sf_blocks[class] = *(block as **u8);
             return block;
         }
-        return malloc(class << 4);
+        let held = class << 4;
+        if __sf_run + held > __sf_run_end {
+            __sf_run_more();
+        }
+        let made = __sf_run;
+        __sf_run = made + held;
+        return made;
     }
     return malloc(size);
+}
+
+// A new run to cut blocks from, twice as big as the last (64 KB first, 16 MB at most).
+fn __sf_run_more() {
+    let size = 65536;
+    if __sf_runs != 0 {
+        size = *((__sf_runs + 8) as *int) * 2;
+        if size > 16777216 {
+            size = 16777216;
+        }
+    }
+    let run: *u8 = malloc(size);
+    *(run as **u8) = __sf_runs;
+    *((run + 8) as *int) = size;
+    __sf_runs = run;
+    __sf_run = run + 16;
+    __sf_run_end = run + size;
+}
+
+// Whether `block` was cut from a run.
+fn __sf_in_run(block: *u8) -> bool {
+    let run = __sf_runs;
+    while run != 0 {
+        if block >= run && block < run + *((run + 8) as *int) {
+            return true;
+        }
+        run = *(run as **u8);
+    }
+    return false;
 }
 
 // How many bytes a block made for `size` holds.
@@ -48,6 +88,10 @@ fn __sf_block_free(block: *u8, size: int) {
         __sf_blocks[class] = block;
         return;
     }
+    // (once threads start: one cut from a run stays in it, freed with it)
+    if size <= 128 && __sf_in_run(block) {
+        return;
+    }
     free(block);
 }
 
@@ -59,14 +103,15 @@ fn __sf_blocks_shared() {
 // The blocks kept, freed (where the program ends).
 fn __sf_blocks_free() {
     for class in 1..9 {
-        let block = __sf_blocks[class];
-        while block != 0 {
-            let next = *(block as **u8);
-            free(block);
-            block = next;
-        }
         __sf_blocks[class] = 0;
     }
+    let run = __sf_runs;
+    while run != 0 {
+        let next = *(run as **u8);
+        free(run);
+        run = next;
+    }
+    __sf_runs = 0;
 }
 
 fn __sf_str_new(size: int) -> *u8 {
@@ -188,8 +233,10 @@ fn __sf_str_release_mt(s: *u8) {
             if *slot != 0 {
                 __sf_call(sizeof(int), s - 16);
             }
+            __sf_block_free(s - 24, head[-2]);
+            return;
         }
-        free(s - 24);
+        __sf_block_free(s - 24, head[-1] + 25);
     }
 }
 
@@ -586,6 +633,32 @@ fn __sf_str_append_mt(a: *u8, b: *u8) -> *u8 {
 
 // (`a` with `b` after it: `a` itself if there was room, else a new string, `a` still held)
 fn __sf_str_appended(a: *u8, b: *u8) -> *u8 {
+    // (the quick way: `a` held only here, with room for `b`'s few bytes, copied here: a call of
+    // `memcpy` takes longer)
+    if a != 0 && b != 0 && a != b {
+        let head = a as *int;
+        let tail = b as *int;
+        let na = head[-5];
+        let nb = tail[-5];
+        if nb <= 16 && head[-6] == 1 && na + nb <= head[-1] {
+            let to = a + na;
+            for i in 0..nb {
+                to[i] = b[i];
+            }
+            to[nb] = 0;
+            head[-5] = na + nb;
+            head[-4] = head[-4] + tail[-4];
+            head[-3] = 0;
+            head[-2] = 0;
+            return a;
+        }
+    }
+    return __sf_str_appended_slow(a, b);
+}
+
+// The rest of `__sf_str_appended`: nothing to add, more bytes than a few, no room, `a` held
+// elsewhere too (a new string then). It stays a function: the quick way saves no registers for it.
+fn __sf_str_appended_slow(a: *u8, b: *u8) -> *u8 {
     let nb = __sf_str_size(b);
     if nb == 0 {
         return a;
@@ -594,14 +667,7 @@ fn __sf_str_appended(a: *u8, b: *u8) -> *u8 {
     let need = na + nb;
     let head = a as *int;
     if a != 0 && a != b && head[-6] == 1 && need <= head[-1] {
-        // (a few bytes copied here: a call of `memcpy` takes longer)
-        if nb <= 16 {
-            for i in 0..nb {
-                a[na + i] = b[i];
-            }
-        } else {
-            memcpy(a + na, b, nb);
-        }
+        memcpy(a + na, b, nb);
         a[need] = 0;
         head[-5] = need;
         head[-4] = head[-4] + __sf_str_len(b);

@@ -1,0 +1,131 @@
+// Values kept in registers through loops, and what's known of them: a global changed in a loop
+// that also calls what may change it (a function, one given to another, one that calls itself, a
+// C function), or only what can't (the runtime's string appends); and the ranges a condition, a
+// mask, a function's result or a parameter's number give a variable. (Each loop in a function of
+// its own, which calls nothing through a function value itself.)
+
+let counter = 0;
+let seed: u32 = 7;
+
+fn bump() {
+    counter += 10;
+}
+
+// (calling itself, it stays a function)
+fn deep(n: int) -> int {
+    if n <= 0 {
+        counter += 100;
+        return 0;
+    }
+    return 1 + deep(n - 1);
+}
+
+// (calling itself, it stays a function: what calls it calls nothing through a function value)
+fn apply(f: fn(), times: int) {
+    if times > 0 {
+        f();
+        apply(f, times - 1);
+    }
+}
+
+fn next() -> u32 {
+    seed = seed * 1664525 + 1013904223;
+    return seed >> 8;
+}
+
+fn part(a: int, by: int) -> int {
+    return a div by + a % by;
+}
+
+// a function called in the loop changes the global too
+fn direct() -> int {
+    counter = 0;
+    for i in 0..60 {
+        counter += 1;
+        bump();
+    }
+    return counter;
+}
+
+// one given to another function, which calls it
+fn given() -> int {
+    counter = 0;
+    for i in 0..60 {
+        counter += 1;
+        apply(bump, i % 4);
+    }
+    return counter;
+}
+
+// one that calls itself
+fn recursive() -> int {
+    counter = 0;
+    for i in 0..60 {
+        counter += 1;
+        deep(i % 4);
+    }
+    return counter;
+}
+
+// a C function (printing)
+fn printing() {
+    counter = 0;
+    for i in 0..30 {
+        counter += 7;
+        if i % 10 == 0 {
+            print("at ", counter);
+        }
+    }
+}
+
+// only the runtime's string appends
+fn appending() -> string {
+    counter = 0;
+    let text = "";
+    for i in 0..50 {
+        counter += 2;
+        text += "ab";
+    }
+    return str(counter) + " " + str(len(text));
+}
+
+// a condition's range, a loop to it (no vector loop for so few)
+fn conditions() -> int {
+    let total = 0;
+    for n in -3..40 {
+        if n <= 16 && n % 3 != 1 {
+            for i in 0..n {
+                total += i;
+            }
+        }
+    }
+    return total;
+}
+
+// a mask's range, a function's result's, a divisor a parameter is given
+fn ranges() -> int {
+    let sum = 0;
+    for i in 0..1000 {
+        let a = (next() % 24) as int;
+        let b = (next() % 7) as int;
+        let x = (i * 37) & 255;
+        if x >= 0 {
+            sum += x;
+        }
+        if x > 255 {
+            sum -= 1000000;
+        }
+        sum += part(a * b, 24) + part(i - 500, 5) + part(a - b, 3);
+    }
+    return sum;
+}
+
+fn main() {
+    print(direct());
+    print(given());
+    print(recursive());
+    printing();
+    print(appending());
+    print(conditions());
+    print(ranges());
+}
