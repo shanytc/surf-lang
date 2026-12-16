@@ -16,6 +16,10 @@ use super::*;
 /// of an array, list or string, whichever `x` turns out to be (see `threads::channel_loops`).
 pub const GO_RANGE: &str = "#go_range";
 
+/// The name of the marker `for k, v := range x` gives `v` (`k` is `GO_RANGE`'s): each value of
+/// a map `x` (and `k` its key), or of an array, list or string (and `k` the index).
+pub const GO_VALUE: &str = "#go_value";
+
 /// A case of a `select`, as read.
 enum Case {
     /// `case v := <-ch:`, `case v, ok := <-ch:`, `case <-ch:`: the channel, and the names given
@@ -50,9 +54,39 @@ impl Parser {
             let (ok, ok_span) = self.identifier("a variable name")?;
             self.advance(); // `:=`
             if self.cur_token != Token::ChanArrow {
-                return Err(Diagnostic::error("two names are given values only by a receive")
-                    .label(Span::new(span.start, self.prev_end), "two names")
-                    .help("`v, ok := <-ch` receives from channel `ch`; give each other variable its own `:=`"));
+                // `v, ok := m[k]`: the key's value (a value of zeros if it isn't there) and
+                // whether it's there (see `maps.sf`)
+                let names = Span::new(span.start, self.prev_end);
+                let start = self.cur_span.start;
+                let value = self.parse_logic()?;
+                let value_span = Span::new(start, self.prev_end);
+                let looked_up = match super::super::maps::unmarked(&value) {
+                    Expr::Unary { op: Token::Star, expr } => match super::super::maps::unmarked(expr) {
+                        Expr::Binary { left, op: Token::Plus, right } => match &**right {
+                            Expr::Bounds { index, .. } => Some(((**left).clone(), (**index).clone())),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some((map, key)) = looked_up else {
+                    return Err(Diagnostic::error("two names are given values only by a receive or a map's key")
+                        .label(names, "two names")
+                        .help("`v, ok := <-ch` receives from channel `ch`, `v, ok := m[k]` looks for key `k` in map `m`; give each other variable its own `:=`"));
+                };
+                let ok_var = self.declare(&ok, ok_span);
+                self.vars.insert(ok_var.clone(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });
+                let address = Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(ok_var.clone())) };
+                let got = self.channel_call(map, value_span, "get_ok", vec![(key, value_span), (address, value_span)], Span::new(span.start, self.prev_end));
+                let var = self.declare(&name, span);
+                self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+                return Ok(vec![
+                    IRNode::VarDecl(vec![local(&ok_var, None)]),
+                    assign(&ok_var, Expr::Cast { expr: Box::new(int(0)), ty: Type::Bool }),
+                    IRNode::VarDecl(vec![local(&var, None)]),
+                    assign(&var, got),
+                ]);
             }
             self.advance(); // `<-`
             let start = self.cur_span.start;
@@ -107,16 +141,17 @@ impl Parser {
         let items = self.nested(Self::parse_logic)?;
         let span = Span::new(start, self.prev_end);
         let mut names = names.into_iter();
-        match (names.next(), names.next()) {
+        // (each index or key, and value: `GO_RANGE` and `GO_VALUE`)
+        self.go_range_each = true;
+        let made = match (names.next(), names.next()) {
             (Some(index), Some(value)) => self.for_each(label, index, Some(value), items, span, true),
             (one, _) => {
                 let first = one.unwrap_or_else(|| ("_".to_string(), span));
-                self.go_range_each = true;
-                let made = self.for_each(label, first, None, items, span, false);
-                self.go_range_each = false;
-                made
+                self.for_each(label, first, None, items, span, false)
             }
-        }
+        };
+        self.go_range_each = false;
+        made
     }
 
     /// Go's `select { case ...: ... }` (the current token is `select`).

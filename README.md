@@ -2584,6 +2584,11 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
   give optionals (`Some(v)` or `None`), `m.get_mut(&k)` where the value is, `m[&k]`,
   `m.contains_key(&k)`, `m.len()`, `m.is_empty()`, `*m.entry(k).or_insert(0) += 1` (and
   `.or_default()`), and `for (k, v) in &m` (or `m.iter()`).
+- Go's way too: `map[K]V` (`map[string]int`), made with `make(map[string]int)` or written out,
+  `map[string]int{"a": 1}`; such a map reads a key that isn't there as a value of zeros, as
+  Go's do (`m[k]++` adds it first). `v, ok := m[k]` (and `if v, ok := m[k]; ok { ... }`),
+  `delete(m, k)`, `len(m)`, `for k, v := range m`. `var m map[K]V` is Go's nil map: it reads
+  as an empty one, and putting a key in it stops the program, as Go's does.
 ```c
 fn main() {
     let ages: dict[str, int] = {"ann": 31, "bob": 27};
@@ -2644,6 +2649,32 @@ apple: 5
 pear: 1
 fig: 7
 Some(5) false 2
+```
+
+```c
+fn main() {
+    stock := map[string]int{"apple": 3, "pear": 2};
+    stock["fig"] += 7;
+    n, ok := stock["kiwi"];
+    print(stock["apple"], " ", stock["plum"], " ", n, " ", ok, " ", len(stock));
+    if n, ok := stock["fig"]; ok {
+        print("fig: ", n);
+    }
+    delete(stock, "pear");
+    for fruit, n := range stock {
+        print(fruit, " ", n);
+    }
+    var none map[string]int;
+    print(len(none), " ", none["x"]);
+}
+```
+
+```bash
+3 0 0 false 3
+fig: 7
+apple 3
+fig 7
+0 0
 ```
 
 ### Threads

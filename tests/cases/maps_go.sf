@@ -1,0 +1,88 @@
+// Maps written Go's way (see `maps.sf`): `map[K]V`, `make(map[K]V)`, a map written out
+// (`map[K]V{k: v}`), `v, ok := m[k]`, `if v, ok := m[k]; ok`, `delete(m, k)`, `len(m)` and
+// `for k, v := range m`. A key read that isn't there is a value of zeros (and `m[k]++` adds it),
+// and `var m map[K]V` is Go's nil map, read as an empty one. The keys stay in the order they were
+// first added, as every map keeps them (Go's own order changes from run to run).
+
+fn count(words: []string) -> map[string]int {
+    counts := make(map[string]int);
+    for _, w := range words {
+        counts[w]++;
+    }
+    return counts;
+}
+
+fn total(m: map[string]int) -> int {
+    sum := 0;
+    for _, v := range m {
+        sum += v;
+    }
+    return sum;
+}
+
+fn main() {
+    ages := make(map[string]int);
+    ages["ann"] = 31;
+    ages["bob"] = 27;
+    print(len(ages), " ", ages["ann"], " ", ages["zed"], " ", len(ages));
+    v, ok := ages["bob"];
+    w, found := ages["zed"];
+    print(v, " ", ok, " ", w, " ", found, " ", len(ages));
+    if a, ok := ages["ann"]; ok {
+        print("ann is ", a);
+    }
+    if _, ok := ages["cy"]; !ok {
+        print("no cy");
+    } else {
+        print("cy?");
+    }
+    ages["ann"] += 1;
+    ages["dan"] += 5;
+    delete(ages, "bob");
+    delete(ages, "nobody");
+    for k, v := range ages {
+        print(k, " -> ", v);
+    }
+    print(len(ages), " ", total(ages));
+
+    // written out, and gone through for the keys and then the values
+    squares := map[int]int{1: 1, 2: 4, 3: 9};
+    sum := 0;
+    for k := range squares {
+        sum += k;
+    }
+    for _, sq := range squares {
+        sum += sq;
+    }
+    print(len(squares), " ", sum, " ", squares[2], " ", squares[7]);
+
+    // counted (`counts[w]++` adds each word first seen with 0)
+    counts := count([]string{"to", "be", "or", "not", "to", "be"});
+    for word, n := range counts {
+        print(word, " ", n);
+    }
+
+    // over more than one line, with strings: a key that isn't there is ""
+    names := map[string]string{
+        "a": "ant",
+        "b": "bee",
+    };
+    print(names["a"], " ", names["c"] == "", " ", len(names["c"]), " ", len(names));
+
+    // a nil map: empty when read; given a made map, it can be written
+    var none map[string]int;
+    x, there := none["a"];
+    print(len(none), " ", none["a"], " ", x, " ", there);
+    delete(none, "a");
+    for k := range none {
+        print("never ", k);
+    }
+    none = make(map[string]int, 10);
+    none["a"] = 1;
+    print(len(none), " ", none["a"]);
+
+    // shared: a change through one name shows through the other
+    other := ages;
+    other["eve"] = 9;
+    print(len(ages), " ", ages["eve"]);
+}

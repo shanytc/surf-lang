@@ -163,7 +163,7 @@ impl Parser {
             if self.at_keyword("if") && self.let_follows() {
                 self.parse_if_let().map(Some)
             } else if self.at_keyword("if") || self.at_keyword("elif") {
-                self.parse_if().map(|f| Some(vec![f]))
+                self.parse_if().map(Some)
             } else {
                 self.block_start("`else`").and_then(|open| self.parse_block(open)).map(Some)
             }

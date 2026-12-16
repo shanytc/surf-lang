@@ -1496,12 +1496,24 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 Some(Expr::Sizeof(held)) => Ty::Cell(Box::new(Ty::from_declared(held))),
                 _ => Ty::Unknown,
             },
+            // Go's `for v := range x`: a channel's value, a map's key, or an index
+            Expr::Call { name, args } if name == super::parser::GO_RANGE => {
+                let all = args.first().map(|a| self.of(a)).unwrap_or(Ty::Unknown);
+                match (self.channel_element(&all), self.map_types(&all)) {
+                    (Some(element), _) => element,
+                    (_, Some((key, _))) => key,
+                    _ => Ty::Int,
+                }
+            }
+            // Go's `for k, v := range x`: a map's value, or an array's
+            Expr::Call { name, args } if name == super::parser::GO_VALUE && args.len() == 2 => {
+                let all = self.of(&args[0]);
+                match self.map_types(&all) {
+                    Some((_, value)) => value,
+                    None => self.of(&Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(args[0].clone()), op: Token::Plus, right: Box::new(args[1].clone()) }) }),
+                }
+            }
             // a lambda: what the function made of it takes (after the lambda's own value) and gives
-            // Go's `for v := range x`: a channel's value, or an index
-            Expr::Call { name, args } if name == super::parser::GO_RANGE => match args.first().map(|a| self.channel_element(&self.of(a))) {
-                Some(Some(element)) => element,
-                _ => Ty::Int,
-            },
             Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {
                 Some(Expr::Literal(Literal::String(function))) => {
                     let params = self.param_types(function).unwrap_or_default();

@@ -273,6 +273,27 @@ fn matrix_errors_stop_the_program() {
     }
 }
 
+/// A key read that isn't in a map stops the program (Python's `KeyError`), and so does a key put
+/// in Go's nil map (`var m map[K]V`), with Go's message, after what was printed before, on every
+/// target and level; a map made Go's way reads a value of zeros instead.
+#[test]
+fn map_errors_stop_the_program() {
+    let cases = [
+        ("missing", "fn main() {\n    let m: dict[str, int] = {\"a\": 1};\n    print(\"before\");\n    print(m[\"b\"]);\n}\n", "error: a key that isn't in the map\n"),
+        ("added", "fn main() {\n    let m: dict[str, int] = {\"a\": 1};\n    print(\"before\");\n    m[\"b\"] += 1;\n    print(m);\n}\n", "error: a key that isn't in the map\n"),
+        ("nil", "fn main() {\n    var m map[string]int;\n    print(\"before\");\n    if m[\"a\"] == 0 {\n        m[\"a\"] = 1;\n    }\n    print(m);\n}\n", "error: assignment to entry in nil map\n"),
+    ];
+    for (name, source, message) in cases {
+        let dir = workspace(&format!("map-{name}"), source);
+        for config in common::every_level() {
+            let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "--run"], &dir);
+            let label = format!("{name} on {}", config.label());
+            assert_eq!((r.code, r.stdout.as_str()), (1, "before\n"), "{label}: {}", r.stderr);
+            assert!(r.stderr.ends_with(message), "{label}: {}", r.stderr);
+        }
+    }
+}
+
 #[test]
 fn nothing_used_stops_the_program_with_its_location() {
     // (what stops it, and where the message says it is)

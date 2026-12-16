@@ -28,7 +28,7 @@ use super::{
 };
 
 mod channels;
-pub use channels::GO_RANGE;
+pub use channels::{GO_RANGE, GO_VALUE};
 mod races;
 mod enums;
 mod items;
@@ -2942,7 +2942,7 @@ impl Parser {
             "delete" if self.lookup("delete").is_none() && matches!(self.peek(), Token::Identifier(_) | Token::LBracket | Token::Star | Token::LParen) => {
                 Ok(vec![self.parse_delete()?])
             }
-            "if" => Ok(vec![self.parse_if()?]),
+            "if" => self.parse_if(),
             // Go's `go f(x)`: the call on a new thread (see `threads.sf`)
             "go" if self.lookup("go").is_none() && self.current_func.is_some() && matches!(self.peek(), Token::Identifier(_)) => self.parse_go(),
             // Python's `with lock:`
@@ -3947,8 +3947,16 @@ impl Parser {
         Ok(IRNode::Return(value))
     }
 
-    fn parse_if(&mut self) -> PResult<IRNode> {
+    fn parse_if(&mut self) -> PResult<Vec<IRNode>> {
         self.advance(); // `if`
+        // Go's `if v, ok := m[k]; ok { ... }`: the names belong to the `if` (and its `else`)
+        let mut nodes = Vec::new();
+        let go_names = self.current_func.is_some() && self.at_short_declaration();
+        if go_names {
+            self.push_scope();
+            nodes = self.parse_short_declaration()?;
+            self.expect(Token::SemiColon, "`;` and the condition after the names")?;
+        }
         let cond = self.condition_before_body()?;
         let open = if std::mem::take(&mut self.single_body) { None } else { Some(self.block_start("the `if` condition")?) };
         self.flows.push(Flow::If);
@@ -3970,7 +3978,7 @@ impl Parser {
             }
             self.flows.push(Flow::Else);
             if self.at_keyword("if") || self.at_keyword("elif") {
-                self.parse_if().map(|f| Some(vec![f]))
+                self.parse_if().map(Some)
             } else if matches!(self.cur_token, Token::LBrace | Token::Colon) {
                 self.block_start("`else`").and_then(|open| self.parse_block(open)).map(Some)
             } else {
@@ -3986,7 +3994,11 @@ impl Parser {
         if else_branch.as_ref().is_ok_and(|e| e.is_none()) && then_branch.as_ref().is_ok_and(|b| matches!(b.last(), Some(IRNode::Return(_) | IRNode::Break(_) | IRNode::Continue(_)))) {
             self.narrowed.extend(after);
         }
-        Ok(IRNode::If { cond, then_branch: then_branch?, else_branch: else_branch? })
+        nodes.push(IRNode::If { cond, then_branch: then_branch?, else_branch: else_branch? });
+        if go_names {
+            self.pop_scope(self.prev_end);
+        }
+        Ok(nodes)
     }
 
     /// The variables declared as optionals (`x: int?`) that condition `cond` says hold something
@@ -4530,11 +4542,16 @@ impl Parser {
         let body = self.loop_body("the `for` header", label)?;
         let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
         let from = if bytes { method("bytes") } else { Expr::Variable(all.clone()) };
-        let element = if go_range {
-            // (Go's `for v := range x`: a channel's value, or the index, see `channels::GO_RANGE`)
-            Expr::Call { name: channels::GO_RANGE.to_string(), args: vec![from, Expr::Variable(at.clone())] }
+        let go_marker = |name: &str| Expr::Call { name: name.to_string(), args: vec![from.clone(), Expr::Variable(at.clone())] };
+        let element = if go_range && index.is_some() {
+            // (Go's `for k, v := range x`: a map's value, or an array's, see `channels::GO_VALUE`)
+            go_marker(channels::GO_VALUE)
+        } else if go_range {
+            // (Go's `for v := range x`: a channel's value, a map's key or the index, see
+            // `channels::GO_RANGE`)
+            go_marker(channels::GO_RANGE)
         } else {
-            Expr::Unary { op: Token::Star, expr: Box::new(bin(from, Token::Plus, Expr::Variable(at.clone()))) }
+            Expr::Unary { op: Token::Star, expr: Box::new(bin(from.clone(), Token::Plus, Expr::Variable(at.clone()))) }
         };
         let mut each = vec![assign(vars.last().unwrap(), element)];
         if pairs {
@@ -4545,6 +4562,9 @@ impl Parser {
                 assign(&vars[0], Expr::Method { receiver: Box::new(all.clone()), method: "key_at".to_string(), args: vec![at.clone()] }),
                 assign(&vars[1], Expr::Method { receiver: Box::new(all), method: "value_at".to_string(), args: vec![at] }),
             ];
+        } else if index.is_some() && go_range {
+            // (a map's key, or the index)
+            each.push(assign(&vars[0], go_marker(channels::GO_RANGE)));
         } else if index.is_some() {
             each.push(assign(&vars[0], Expr::Variable(at.clone())));
         }

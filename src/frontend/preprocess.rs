@@ -57,9 +57,10 @@ pub const LIBRARIES: [&str; 8] = ["lists.sf", "maps.sf", "complex.sf", "matrix.s
 
 /// Maps as other languages write them, made Surf's `Map<K, V>` (see `maps.sf`): Python's
 /// `dict[str, int]` and `Dict[str, int]`, Rust's `HashMap<K, V>` and `BTreeMap<K, V>` (whose
-/// `HashMap::new()` the parser reads: see `Parser::rust_map`). Whether the program uses maps.
-fn map_spellings(tokens: &mut [Tok]) -> bool {
-    let mut any = false;
+/// `HashMap::new()` the parser reads: see `Parser::rust_map`), Go's `map[K]V` (see `go_maps`).
+/// Whether the program uses maps.
+fn map_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let mut any = go_maps(tokens);
     let mut i = 0;
     while i < tokens.len() {
         let word = |k: usize, w: &str| tokens.get(k).is_some_and(|t| is_word(&t.0, w));
@@ -103,6 +104,116 @@ fn map_spellings(tokens: &mut [Tok]) -> bool {
         i += 1;
     }
     any
+}
+
+/// Go's maps made Surf's (see `maps.sf`): `map[K]V` as a type is `Map<K, V>`; `make(map[K]V)`
+/// (and `make(map[K]V, n)`) is `Map<K, V>::go_new()` and `map[K]V{k: v, ...}` is
+/// `Map<K, V>::go_from({k: v, ...})`, maps whose keys read that aren't there are values of zeros;
+/// `var m map[K]V` with no value is `var m Map<K, V> = Map<K, V>::go_nil()`, Go's nil map;
+/// `delete(m, k)` is `(m).discard(k)`, and `struct{}{}` (a set's value) is `true`. Whether
+/// there's one of Go's maps.
+fn go_maps(tokens: &mut Vec<Tok>) -> bool {
+    let after_dot = |out: &[Tok]| matches!(out.last(), Some((Token::Dot | Token::Arrow | Token::ColonColon, _)));
+    let map_type = |tokens: &[Tok], k: usize| is_word(&tokens[k].0, "map") && tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LBracket) && go_type(tokens, k).is_some();
+    // (not `x.map[...]`; `-> map[K]V` is the type a function gives)
+    let member = |out: &[Tok]| matches!(out.last(), Some((Token::Dot | Token::ColonColon, _)));
+    let go = (0..tokens.len()).any(|k| map_type(tokens, k) && !member(&tokens[..k]));
+    if !go {
+        return false;
+    }
+    let word = |t: &str, span: Span| (Token::Identifier(t.to_string()), span);
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len() + 16);
+    // (where a `)` goes after: the `}` of a map written out)
+    let mut closes: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let span = tokens[i].1;
+        let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
+        let is = |k: usize, t: Token| tokens.get(i + k).is_some_and(|(found, _)| *found == t);
+        // `delete(m, k)`: `(m).discard(k)`
+        if at(0, "delete") && is(1, Token::LParen) && !after_dot(&out) {
+            let close = closing(tokens, i + 1);
+            let mut depth = 0i32;
+            let comma = (i + 2..close.min(tokens.len())).find(|&k| {
+                match tokens[k].0 {
+                    Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                    Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                    Token::Comma if depth == 0 => return true,
+                    _ => {}
+                }
+                false
+            });
+            if let Some(comma) = comma
+                && close < tokens.len()
+            {
+                out.push((Token::LParen, span));
+                out.extend(tokens[i + 2..comma].iter().cloned());
+                out.extend([(Token::RParen, span), (Token::Dot, span), word("discard", span), (Token::LParen, span)]);
+                out.extend(tokens[comma + 1..=close].iter().cloned());
+                i = close + 1;
+                continue;
+            }
+        }
+        // `struct{}{}`: a value that says nothing, `true`
+        if at(0, "struct") && is(1, Token::LBrace) && is(2, Token::RBrace) && is(3, Token::LBrace) && is(4, Token::RBrace) {
+            out.push(word("true", span));
+            i += 5;
+            continue;
+        }
+        if map_type(tokens, i)
+            && !member(&out)
+            && let Some((ty, end)) = go_type(tokens, i)
+        {
+            let new = |how: &str| [(Token::ColonColon, span), word(how, span), (Token::LParen, span)];
+            // `make(map[K]V)`, `make(map[K]V, n)`
+            if out.len() >= 2 && matches!(out.last(), Some((Token::LParen, _))) && is_word(&out[out.len() - 2].0, "make") && i > 0 {
+                let close = closing(tokens, i - 1);
+                if close < tokens.len() {
+                    out.truncate(out.len() - 2);
+                    out.extend(ty);
+                    out.extend(new("go_new"));
+                    out.push((Token::RParen, tokens[close].1));
+                    i = close + 1;
+                    continue;
+                }
+            }
+            // `map[K]V{...}` where a value goes (not a function's body after the type it returns)
+            let value_goes = match out.last().map(|(t, _)| t) {
+                Some(Token::Assign | Token::ColonAssign | Token::LParen | Token::Comma | Token::Colon | Token::LBrace | Token::LBracket | Token::ChanArrow) => true,
+                Some(Token::Identifier(w)) => w == "return",
+                _ => false,
+            };
+            if value_goes && tokens.get(end).is_some_and(|(t, _)| *t == Token::LBrace) {
+                let close = closing(tokens, end);
+                if close < tokens.len() {
+                    out.extend(ty);
+                    out.extend(new("go_from"));
+                    closes.push(close);
+                    i = end;
+                    continue;
+                }
+            }
+            // `var m map[K]V` with no value: Go's nil map
+            let declared = out.len() >= 2 && is_word(&out[out.len() - 2].0, "var") && matches!(out.last(), Some((Token::Identifier(_), _)));
+            out.extend(ty.iter().cloned());
+            if declared && !tokens.get(end).is_some_and(|(t, _)| *t == Token::Assign) {
+                out.push((Token::Assign, span));
+                out.extend(ty);
+                out.extend(new("go_nil"));
+                out.push((Token::RParen, span));
+            }
+            i = end;
+            continue;
+        }
+        out.push(tokens[i].clone());
+        while closes.last() == Some(&i) {
+            closes.pop();
+            out.push((Token::RParen, span));
+        }
+        i += 1;
+    }
+    *tokens = out;
+    true
 }
 
 /// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
@@ -812,6 +923,28 @@ fn go_type(tokens: &[Tok], k: usize) -> Option<(Vec<Tok>, usize)> {
             Some((out, end))
         }
         Token::Less if arrow(k) && word(k + 2, "chan") => go_type(tokens, k + 2),
+        // `map[K]V`: `Map<K, V>` (each a type: not C's `map[i]` of an array named `map`)
+        Token::Identifier(w) if w == "map" && tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LBracket) => {
+            let typelike = |ty: &[Tok]| match ty.first().map(|(t, _)| t) {
+                Some(Token::Identifier(w)) => super::parser::type_named(w).is_some() || w.chars().next().is_some_and(char::is_uppercase),
+                Some(Token::Star | Token::LBracket) => true,
+                _ => false,
+            };
+            let (key, after) = go_type(tokens, k + 2)?;
+            if !tokens.get(after).is_some_and(|(t, _)| *t == Token::RBracket) || !typelike(&key) {
+                return None;
+            }
+            let (value, end) = go_type(tokens, after + 1)?;
+            if !typelike(&value) {
+                return None;
+            }
+            let mut out = vec![(Token::Identifier("Map".to_string()), span), (Token::Less, span)];
+            out.extend(key);
+            out.push((Token::Comma, span));
+            out.extend(value);
+            out.push((Token::Greater, span));
+            Some((out, end))
+        }
         Token::Identifier(_) => Some((vec![(token, span)], k + 1)),
         Token::Star => {
             let (inner, end) = go_type(tokens, k + 1)?;

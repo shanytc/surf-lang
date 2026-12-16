@@ -175,12 +175,22 @@ fn through(stmts: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
                         out.push(IRNode::Loop { cond: None, body: each, step });
                     }
                     _ => {
-                        // Go's `for i := range xs`: the index
+                        // Go's `for i := range xs`: the index; `for i, x := range xs`, the index
+                        // and the value; `for k, v := range m`, a map's key and its value
+                        let marked = |marker: &str| marker == super::parser::GO_RANGE || marker == super::parser::GO_VALUE;
                         let body = body
                             .into_iter()
                             .map(|n| match n {
-                                IRNode::Assign { name, value: Expr::Call { name: marker, mut args } } if marker == super::parser::GO_RANGE && args.len() == 2 => {
-                                    IRNode::Assign { name, value: args.remove(1) }
+                                IRNode::Assign { name, value: Expr::Call { name: marker, mut args } } if marked(&marker) && args.len() == 2 => {
+                                    let (at, all) = (args.remove(1), args.remove(0));
+                                    let map = types.map_types(&types.of(&all)).is_some();
+                                    let value = match (marker == super::parser::GO_RANGE, map) {
+                                        (true, false) => at,
+                                        (true, true) => Expr::Method { receiver: Box::new(all), method: "key_at".to_string(), args: vec![at] },
+                                        (false, true) => Expr::Method { receiver: Box::new(all), method: "value_at".to_string(), args: vec![at] },
+                                        (false, false) => Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all), op: Token::Plus, right: Box::new(at) }) },
+                                    };
+                                    IRNode::Assign { name, value }
                                 }
                                 other => other,
                             })

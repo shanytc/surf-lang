@@ -14,6 +14,11 @@
 // the others aren't read. The index is made again, twice as large, when two thirds full (each
 // key's hash worked out again). Taking a key out moves the entries after it down one place, so
 // they stay in order with no gaps.
+//
+// A key read that isn't there stops the program (Python's KeyError), but a map made Go's way
+// (`make(map[K]V)`, `map[K]V{...}`: see `made`) reads it as a value of zeros, as Go does, and
+// `m[k] += 1` adds it; Go's nil map (`var m map[K]V`) reads as an empty one, and putting a key in
+// it stops the program. Each is decided where a key isn't found: finding one costs nothing more.
 
 struct MapEntry<K, V> {
     key: K,
@@ -28,12 +33,35 @@ struct Map<K, V> {
                                 // bits of its hash: see the top), or -1
     mask: int,
     last: int,                  // the entry found last (`k in m` then `m[k]` looks once)
+    made: int,                  // how it was made: 0 Surf's way (a key read that isn't there
+                                // stops the program), 1 Go's (it's a value of zeros), 2 Go's nil
+                                // map (`var m map[K]V`: read as Go's, nothing can be put in it)
 }
 
 impl<K, V> Map<K, V> {
     // An empty map.
     fn new() -> Map<K, V> {
         return __sf_cell(sizeof(Map<K, V>));
+    }
+
+    // Go's `make(map[K]V)`: an empty map whose keys read that aren't there are values of zeros.
+    fn go_new() -> Map<K, V> {
+        let m = Map<K, V>::new();
+        m.made = 1;
+        return m;
+    }
+
+    // Go's `map[K]V{k: v, ...}`: map `m` (written out) read as Go's.
+    fn go_from(m: Map<K, V>) -> Map<K, V> {
+        m.made = 1;
+        return m;
+    }
+
+    // Go's `var m map[K]V`: a nil map, read as an empty one; putting a key in stops the program.
+    fn go_nil() -> Map<K, V> {
+        let m = Map<K, V>::new();
+        m.made = 2;
+        return m;
     }
 
     fn len(&self) -> int {
@@ -81,6 +109,10 @@ impl<K, V> Map<K, V> {
     // The index made again with `size` slots (a power of two), each key put where its hash says
     // (seldom: `_slow`, see `place`).
     fn index_slow(&mut self, size: int) {
+        // (a nil map's first key: Go's panic)
+        if self.made == 2 {
+            __sf_fail("assignment to entry in nil map");
+        }
         if self.slots != null {
             free(self.slots);
         }
@@ -158,9 +190,54 @@ impl<K, V> Map<K, V> {
         return e;
     }
 
-    // `m[key]`: its value; the program stops if it isn't there.
+    // A key read that isn't there: the program stops (Python's KeyError), but in a map made Go's
+    // way it's a value of zeros, the one past the last entry (seldom: `_slow`, see `place`).
+    fn missing_slow(&mut self) -> int {
+        if self.made == 0 {
+            __sf_fail("a key that isn't in the map");
+        }
+        return self.zeros_slow();
+    }
+
+    // A key written to that isn't there (`m[k] += 1`): the program stops, but in a map made Go's
+    // way it's added, with a value of zeros (seldom).
+    fn added_slow(&mut self, key: K) -> int {
+        if self.made == 0 {
+            __sf_fail("a key that isn't in the map");
+        }
+        return self.place(key);
+    }
+
+    // The place past the last entry, which holds a value of zeros (room made for it if there's
+    // none; seldom).
+    fn zeros_slow(&mut self) -> int {
+        if self.count == self.room {
+            self.more_room_slow();
+        }
+        return self.count;
+    }
+
+    // `m[key]`: its value; the program stops if it isn't there (a map made Go's way gives a value
+    // of zeros).
     fn __getitem__(&self, key: K) -> V {
-        return self.entries[self.place_of(key)].value;
+        let e = self.recent(key);
+        if e < 0 {
+            e = self.find(key, __sf_hash(&key));
+            if e < 0 {
+                e = self.missing_slow();
+            }
+        }
+        return self.entries[e].value;
+    }
+
+    // Go's `v, ok := m[key]`: its value, or a value of zeros if it isn't there; `*ok` says which.
+    fn get_ok(&self, key: K, ok: *bool) -> V {
+        let e = self.find(key, __sf_hash(&key));
+        *ok = e >= 0;
+        if e < 0 {
+            e = self.zeros_slow();
+        }
+        return self.entries[e].value;
     }
 
     // `m[key] = value`: the key given that value, added if it isn't there.
@@ -169,9 +246,17 @@ impl<K, V> Map<K, V> {
         self.entries[e].value = value;
     }
 
-    // Where the value of `key` is, to change it in place (`m[key].x = 1`); it must be there.
+    // Where the value of `key` is, to change it in place (`m[key].x = 1`); it must be there (in a
+    // map made Go's way, it's added with a value of zeros if it isn't).
     fn __at__(&mut self, key: K) -> *V {
-        return &self.entries[self.place_of(key)].value;
+        let e = self.recent(key);
+        if e < 0 {
+            e = self.find(key, __sf_hash(&key));
+            if e < 0 {
+                e = self.added_slow(key);
+            }
+        }
+        return &self.entries[e].value;
     }
 
     // Where the value of `key` is, given `other` first if it isn't there (`m[k] = m.get(k, 0) + 1`
@@ -288,6 +373,14 @@ impl<K, V> Map<K, V> {
         self.count -= 1;
         memset(&self.entries[self.count], 0, sizeof(MapEntry<K, V>));
         self.index_slow(self.mask + 1);
+    }
+
+    // Go's `delete(m, key)`: the key taken out, if it's there.
+    fn discard(&mut self, key: K) {
+        let e = self.find(key, __sf_hash(&key));
+        if e >= 0 {
+            self.take_out(e);
+        }
     }
 
     // `del m[key]`: the key taken out; the program stops if it isn't there.
