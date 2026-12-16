@@ -12,6 +12,7 @@
 //! - `or eax, esi` then `test eax, eax`: just the `or` (and `and`, `xor`), which sets the flags as
 //!   the `test` does
 //! - `imul eax, eax, 8`: `shl eax, 3`; `imul eax, eax, 5`: `lea eax, [rax+rax*4]`
+//! - `sar eax, 16` then `and eax, 65535` (an unsigned 32-bit number shifted): `shr eax, 16`
 //! - `mov rcx, 300`: `mov ecx, 300` (shorter, the same for a number from 0 up); `mov rcx, 0`:
 //!   `xor ecx, ecx` when the flags aren't read
 //! - `lea rax, [rbp-64]` then `add rax, 28`: `lea rax, [rbp-36]` (unless the flags are read next)
@@ -69,6 +70,12 @@ fn register(operand: &str) -> bool {
     NAMES.contains(&operand)
 }
 
+/// Whether `operand` is a general-purpose register's 32 bits (`eax`, `r8d`).
+fn register32(operand: &str) -> bool {
+    matches!(operand, "eax" | "ebx" | "ecx" | "edx" | "esi" | "edi" | "ebp")
+        || operand.strip_prefix('r').and_then(|r| r.strip_suffix('d')).and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (8..=15).contains(&n))
+}
+
 /// `mnemonic` and its operands (`mov`, [`rax`, `qword [rbp-8]`]).
 fn parts(instruction: &str) -> (&str, Vec<&str>) {
     match instruction.split_once(' ') {
@@ -123,6 +130,19 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                 && flags_dead(&lines, i + 2)
             {
                 out.push(format!("    lea {}, {moved}", oa[0]));
+                i += 2;
+                continue;
+            }
+            // sar R, k / and R, 2^(32 - k) - 1 (32 bits): shr R, k (an unsigned number shifted:
+            // the sign's copies cleared; the flags they leave differ, so only where those aren't
+            // read)
+            if ma == "sar" && mb == "and" && oa.len() == 2 && ob.len() == 2 && oa[0] == ob[0] && register32(oa[0])
+                && let Ok(k) = oa[1].parse::<u32>()
+                && (1..32).contains(&k)
+                && ob[1].parse::<i64>() == Ok((1i64 << (32 - k)) - 1)
+                && flags_dead(&lines, i + 2)
+            {
+                out.push(format!("    shr {}, {k}", oa[0]));
                 i += 2;
                 continue;
             }
@@ -679,6 +699,22 @@ mod tests {
         assert_eq!(clean(&["    sub esp, 8", "    imul eax, eax, 3", "    ret"]), vec!["    sub esp, 8", "    lea eax, [eax+eax*2]", "    ret"]);
         // another factor, another register, the flags read: kept
         for kept in [vec!["    imul eax, eax, 24", "    ret"], vec!["    imul eax, ebx, 8", "    ret"], vec!["    imul eax, eax, 8", "    jo a"]] {
+            assert_eq!(clean(&kept), kept);
+        }
+    }
+
+    #[test]
+    fn unsigned_shifts() {
+        assert_eq!(clean(&["    sar eax, 16", "    and eax, 65535", "    xor ecx, eax"]), vec!["    shr eax, 16", "    xor ecx, eax"]);
+        assert_eq!(clean(&["    sar r9d, 1", "    and r9d, 2147483647", "    ret"]), vec!["    shr r9d, 1", "    ret"]);
+        assert_eq!(clean(&["    sar edx, 31", "    and edx, 1", "    test edx, edx", "    je a"]), vec!["    shr edx, 31", "    test edx, edx", "    je a"]);
+        // another mask, another register, 64 bits, the flags read: kept
+        for kept in [
+            vec!["    sar eax, 16", "    and eax, 255", "    ret"],
+            vec!["    sar eax, 16", "    and ecx, 65535", "    ret"],
+            vec!["    sar rax, 48", "    and rax, 65535", "    ret"],
+            vec!["    sar eax, 16", "    and eax, 65535", "    je a"],
+        ] {
             assert_eq!(clean(&kept), kept);
         }
     }

@@ -4542,6 +4542,28 @@ impl<'c, 'a> Lower<'c, 'a> {
         Some((guard, starts, fast, known))
     }
 
+    /// Whether a loop only counts: `while i < n {} i += 1` (`for i in 0..n` with nothing left in
+    /// it, a drop's of values that have nothing to let go of: see `__sf_forget`), `i` an int
+    /// and `n` an int variable the loop leaves as it is or a number. It ends, with `i` at `n` if
+    /// it was below: see `stmt`.
+    fn idle(&self, cond: &Expr, body: &[IRNode], step: &[IRNode]) -> bool {
+        let Expr::Binary { left, op: Token::Less, right } = cond else { return false };
+        let Expr::Variable(counter) = &**left else { return false };
+        let int = |name: &str| matches!(self.vars.get(name), Some((_, Ty::Int)));
+        let limit = match &**right {
+            Expr::Literal(Literal::Int(n)) => i32::try_from(*n).is_ok(),
+            Expr::Variable(n) => n != counter && int(n),
+            _ => false,
+        };
+        let [IRNode::Assign { name, value: Expr::Binary { left: stepped, op: Token::Plus, right: by } }] = step else { return false };
+        limit
+            && int(counter)
+            && name == counter
+            && matches!(&**stepped, Expr::Variable(v) if v == counter)
+            && CodeGen::constant(by) == Some(1)
+            && body.iter().all(|node| matches!(node, IRNode::Eval(e) if matches!(bare(e), Expr::Literal(_))))
+    }
+
     /// A loop that halves an even number and does something that leaves it even to an odd one,
     /// counting the rounds, until it's an odd number (Collatz's `while (n != 1) { if (n % 2 == 0)
     /// n = n div 2; else n = 3 * n + 1; steps++; }`): see `halving_loop`. The number and the
@@ -5904,6 +5926,16 @@ impl<'c, 'a> Lower<'c, 'a> {
             let symbol = self.cg.d.function_symbol(function);
             self.emit(Ins::Lea { dst, addr: Addr::at(Base::Symbol(symbol), 0) });
             return Op::R(dst);
+        }
+        // `memset(at, 0, n)` of a few bytes (`sizeof` a value): cleared here as `ZERO` clears
+        // them, where that's done with no call (see below)
+        if name == "memset"
+            && !self.cg.functions.contains_key(name)
+            && let [at, Expr::Literal(Literal::Int(0)), Expr::Literal(Literal::Int(n))] = args
+            && (1..=32).contains(n)
+            && (*n >= 16 || n / 8 + n % 8 / 4 + n % 4 / 2 + n % 2 <= 2)
+        {
+            return self.call(ZERO, &[at.clone(), Expr::Literal(Literal::Int(*n))], used);
         }
         // (a `printf` of text alone: `putchar` or `puts`, see `common::plain_print`)
         if !used && !self.cg.functions.contains_key(name) {
@@ -8694,6 +8726,17 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.written_out -= 1;
                 self.assign(&counter, Op::I(first + by * rounds));
                 self.start(exit);
+            }
+            // (a loop that only counts: none, the counter given the limit if it's below; see `idle`)
+            IRNode::Loop { cond: Some(cond), body, step } if self.idle(cond, body, step) => {
+                let Expr::Binary { left, right, .. } = cond else { unreachable!() };
+                let Expr::Variable(counter) = &**left else { unreachable!() };
+                self.test_ranges.clear();
+                self.test_first.clear();
+                self.counted.clear();
+                self.once = false;
+                let past = IRNode::Assign { name: counter.clone(), value: (**right).clone() };
+                self.stmt(&IRNode::If { cond: cond.clone(), then_branch: vec![past], else_branch: None });
             }
             IRNode::Loop { cond: Some(cond), body, step } if step.is_empty() && !self.f.small && self.halving(cond, body).is_some() => {
                 let Some(halving) = self.halving(cond, body) else { unreachable!() };
@@ -13164,9 +13207,80 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
     kept_at
 }
 
+/// The ints live across calls of functions seldom called (`*_slow`, see `inlined`) and no other
+/// calls, those calls outside loops: each written to the frame before such a call and read back
+/// after it, rather than kept in a register calls keep, which the function would save on entry
+/// and give back on return however seldom it made those calls (the map's `place`: its index
+/// made again now and then, the rest of it without a register saved).
+fn around_slow_calls(f: &mut Func) {
+    let live_out = liveness(f);
+    let n = f.wide.len();
+    let seldom = |ins: &Ins, weight: u64| matches!(ins, Ins::Call { symbol, .. } if symbol.ends_with("_slow")) && weight <= 1;
+    // (the values live across each call, after it: the call's result isn't)
+    let across = |f: &Func, b: B, visit: &mut dyn FnMut(usize, &Ins, &Bits)| {
+        let block = &f.blocks[b];
+        let mut live = live_out[b].clone();
+        for v in block.term.uses() {
+            put(&mut live, v);
+        }
+        for (k, ins) in block.ins.iter().enumerate().rev() {
+            for d in ins.defs() {
+                take(&mut live, d);
+            }
+            if matches!(ins, Ins::Call { .. }) {
+                visit(k, ins, &live);
+            }
+            for u in ins.uses() {
+                put(&mut live, u);
+            }
+        }
+    };
+    let (mut rare, mut other) = (vec![false; n], vec![false; n]);
+    for &b in &f.order {
+        let weight = f.blocks[b].weight;
+        across(f, b, &mut |_, ins, live| {
+            let to = if seldom(ins, weight) { &mut rare } else { &mut other };
+            for v in ones(live) {
+                to[v] = true;
+            }
+        });
+    }
+    let chosen: HashMap<V, usize> = (0..n)
+        .filter(|v| rare[*v] && !other[*v] && !f.float[*v])
+        .map(|v| {
+            f.slots.push(8);
+            (v, f.slots.len() - 1)
+        })
+        .collect();
+    if chosen.is_empty() {
+        return;
+    }
+    for b in f.order.clone() {
+        let weight = f.blocks[b].weight;
+        let mut around: Vec<(usize, Vec<V>)> = Vec::new();
+        across(f, b, &mut |k, ins, live| {
+            if seldom(ins, weight) {
+                around.push((k, ones(live).filter(|v| chosen.contains_key(v)).collect()));
+            }
+        });
+        // (from the last call back, so the places of those before stay where they were)
+        for (k, saved) in around {
+            let size = |v: V| if f.wide[v] { 8 } else { 4 };
+            let after: Vec<Ins> = saved.iter().map(|&v| Ins::Load { dst: v, addr: Addr::slot(chosen[&v]), size: size(v), signed: true }).collect();
+            let before: Vec<Ins> = saved.iter().map(|&v| Ins::Store { addr: Addr::slot(chosen[&v]), src: Op::R(v), size: size(v) }).collect();
+            let ins = &mut f.blocks[b].ins;
+            ins.splice(k + 1..k + 1, after);
+            ins.splice(k..k, before);
+        }
+    }
+}
+
 /// A machine register for each virtual register of `f` (which changes: what's never read goes,
 /// and what gets no register is kept in the frame).
 fn allocate(f: &mut Func, os: Os) -> Vec<u8> {
+    if !f.small {
+        around_slow_calls(f);
+    }
     // (the registers `promote` made: one kept in the frame after all stays there)
     let mut made: HashSet<V> = HashSet::new();
     while remove_dead(f, &faint(f)) {}
@@ -15015,6 +15129,18 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         let live = faint(&f);
         if !remove_dead(&mut f, &live) {
             break;
+        }
+    }
+    // (a branch whose two ways now meet with nothing done on either is gone, and what it
+    // compared with it: `if i < n { i = n; }` of a loop that only counted, `i` never read)
+    let branches = f.order.iter().filter(|b| matches!(f.blocks[**b].term, Term::Br { .. })).count();
+    f.clean();
+    if f.order.iter().filter(|b| matches!(f.blocks[**b].term, Term::Br { .. })).count() < branches {
+        loop {
+            let live = faint(&f);
+            if !remove_dead(&mut f, &live) {
+                break;
+            }
         }
     }
     merge_copies(&mut f);

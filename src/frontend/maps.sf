@@ -78,26 +78,32 @@ impl<K, V> Map<K, V> {
         return -1;
     }
 
-    // The index made again with `size` slots (a power of two), each key put where its hash says.
-    fn index(&mut self, size: int) {
+    // The index made again with `size` slots (a power of two), each key put where its hash says
+    // (seldom: `_slow`, see `place`).
+    fn index_slow(&mut self, size: int) {
         if self.slots != null {
             free(self.slots);
         }
-        self.slots = malloc(size * sizeof(int));
-        memset(self.slots, 255, size * sizeof(int));
-        self.mask = size - 1;
+        // (what the loop reads, in its own names: its writes to the slots then can't change them)
+        let slots: *int = malloc(size * sizeof(int));
+        memset(slots, 255, size * sizeof(int));
+        let mask = size - 1;
+        let entries = self.entries;
+        self.slots = slots;
+        self.mask = mask;
+        let tags = 0x7FFFFFFF ^ mask;
         for e in 0..self.count {
-            let h: u32 = __sf_hash(&self.entries[e].key);
-            let at = (h as int) & self.mask;
-            while self.slots[at] >= 0 {
-                at = (at + 1) & self.mask;
+            let h: u32 = __sf_hash(&entries[e].key);
+            let at = (h as int) & mask;
+            while slots[at] >= 0 {
+                at = (at + 1) & mask;
             }
-            self.slots[at] = e | self.tag(h);
+            slots[at] = e | ((h as int) & tags);
         }
     }
 
-    // Room for twice as many entries, the new room cleared.
-    fn more_room(&mut self) {
+    // Room for twice as many entries, the new room cleared (seldom: `_slow`, see `place`).
+    fn more_room_slow(&mut self) {
         let room = self.room * 2 > 8 ? self.room * 2 : 8;
         let entries: *MapEntry<K, V> = realloc(self.entries, room * sizeof(MapEntry<K, V>));
         memset(&entries[self.room], 0, (room - self.room) * sizeof(MapEntry<K, V>));
@@ -110,7 +116,7 @@ impl<K, V> Map<K, V> {
     fn place(&mut self, key: K) -> int {
         let h: u32 = __sf_hash(&key);
         if self.slots == null {
-            self.index(8);
+            self.index_slow(8);
         }
         let mask = self.mask;
         let tag = self.tag(h);
@@ -127,14 +133,14 @@ impl<K, V> Map<K, V> {
             at = (at + 1) & mask;
         }
         if self.count == self.room {
-            self.more_room();
+            self.more_room_slow();
         }
         let e = self.count;
         self.entries[e].key = key;
         self.slots[at] = e | tag;
         self.count += 1;
         if self.count * 3 >= (self.mask + 1) * 2 {
-            self.index((self.mask + 1) * 2);
+            self.index_slow((self.mask + 1) * 2);
         }
         return e;
     }
@@ -227,7 +233,7 @@ impl<K, V> Map<K, V> {
         memmove(&self.entries[e], &self.entries[e + 1], (self.count - e - 1) * sizeof(MapEntry<K, V>));
         self.count -= 1;
         memset(&self.entries[self.count], 0, sizeof(MapEntry<K, V>));
-        self.index(self.mask + 1);
+        self.index_slow(self.mask + 1);
     }
 
     // `del m[key]`: the key taken out; the program stops if it isn't there.
