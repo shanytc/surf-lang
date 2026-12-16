@@ -9915,6 +9915,164 @@ fn addresses_not_null(f: &mut Func) {
 /// only before anything that stays and could be seen or fail: what fails before the loop failed
 /// in its first round, with nothing done before it). Those go to a new block the loop is
 /// entered through. Loops inside others first, so what they give up can go on out.
+/// A value read in each round of a loop from the place the round before wrote it to: read once,
+/// before the loop. Heap sort's `a[root]`: each round compares it with the larger child, swaps
+/// the two (`a[root] = a[child]; a[child] = <what a[root] held>`) and goes on with `root =
+/// child`, so the value read at `a[root]` is the same in every round, and a read just after the
+/// write of the same place would wait for it. It holds where
+/// - the read is `v = [base + i * scale + disp]`, `i` made from `x` (`Ext`, or a `Range` that
+///   checks nothing), `base` the same in every round, `v` set nowhere else, and nothing writes
+///   memory in a round before the read, which every round that goes on to the next makes
+/// - the block that goes back to the loop's start (its only one) stores `v` itself to `[base +
+///   j * scale + disp]`, `j` made the same way from `y` (or from a copy of `y`: an inlined
+///   `swap(a, root, child)`'s `j = child`), then sets `x = y`, `y` unchanged from where `j` was
+///   made, and writes no memory after the store; `x` is set nowhere else in the loop.
+fn carried_loads(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let reads_only = |ins: &Ins| ins.pure() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::BinMem { .. } | Ins::Set { .. } | Ins::Cmov { .. });
+    for head in f.heads.clone() {
+        if !f.order.contains(&head) {
+            continue;
+        }
+        let mut preds: HashMap<B, Vec<B>> = HashMap::new();
+        for &b in &f.order {
+            for to in f.blocks[b].term.targets() {
+                preds.entry(to).or_default().push(b);
+            }
+        }
+        // the loop's blocks (see `hoist`)
+        let mut around = HashSet::from([head]);
+        let mut todo = vec![f.order[0]];
+        while let Some(b) = todo.pop() {
+            if around.insert(b) {
+                todo.extend(f.blocks[b].term.targets());
+            }
+        }
+        let mut body = HashSet::from([head]);
+        let mut todo: Vec<B> = preds[&head].iter().copied().filter(|p| !around.contains(p)).collect();
+        while let Some(b) = todo.pop() {
+            if body.insert(b) {
+                todo.extend(preds.get(&b).into_iter().flatten().copied());
+            }
+        }
+        let outside: Vec<B> = preds[&head].iter().copied().filter(|p| around.contains(p) && *p != head).collect();
+        let latches: Vec<B> = preds[&head].iter().copied().filter(|p| body.contains(p)).collect();
+        let (&[latch], false) = (&latches[..], outside.is_empty()) else { continue };
+        // (where each register is set in the loop)
+        let mut set_in: HashMap<V, Vec<(B, usize)>> = HashMap::new();
+        for &b in &body {
+            for (k, ins) in f.blocks[b].ins.iter().enumerate() {
+                for d in ins.defs() {
+                    set_in.entry(d).or_default().push((b, k));
+                }
+            }
+        }
+        let latch_ins = &f.blocks[latch].ins;
+        // the latch's last write of memory: a store of `v`
+        let Some(s) = latch_ins.iter().rposition(|ins| !reads_only(ins)) else { continue };
+        let Ins::Store { addr: stored, src: Op::R(v), size } = &latch_ins[s] else { continue };
+        let (stored, v, size) = (stored.clone(), *v, *size);
+        let (Base::Reg(base), Some((at_y, scale))) = (&stored.base, stored.index) else { continue };
+        let base = *base;
+        if set_in.contains_key(&base) || writes[v] != 1 {
+            continue;
+        }
+        // (an index made once in the loop from one register: where, and from what)
+        let made_from = |at: V| match set_in.get(&at).map(|s| &s[..]) {
+            Some([(b, k)]) => match &f.blocks[*b].ins[*k] {
+                Ins::Ext { src, .. } | Ins::Range { src, checked: false, .. } => Some((*b, *k, *src)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((y_block, y_at, y)) = made_from(at_y) else { continue };
+        // (`y`, or what it's a copy of, made once in the loop)
+        let copied = match set_in.get(&y).map(|s| &s[..]) {
+            Some([(b, k)]) => match &f.blocks[*b].ins[*k] {
+                Ins::Mov { src: Op::R(w), .. } => Some((*b, *k, *w)),
+                _ => None,
+            },
+            _ => None,
+        };
+        // the copy `x = y` (or `x = w`) after the store
+        let Some(copy) = latch_ins[s..].iter().position(|ins| matches!(ins, Ins::Mov { src: Op::R(z), .. } if *z == y || copied.is_some_and(|(_, _, w)| w == *z))).map(|k| k + s) else { continue };
+        let Ins::Mov { dst: x, src: Op::R(z) } = latch_ins[copy] else { continue };
+        if set_in.get(&x).map(Vec::len) != Some(1) {
+            continue;
+        }
+        // (what the copy reads unchanged from where the address was made from it, or where `y`
+        // was copied from it, to the copy: in the latch, or in a block whose only way on is to
+        // the latch, which only it comes into)
+        let (from_block, from_at) = match copied {
+            Some((b, k, w)) if w == z => (b, k),
+            _ => (y_block, y_at),
+        };
+        let unchanged = |r: V, (b, k): (B, usize), to: usize| {
+            let kept = |from: &[Ins]| !from.iter().any(|ins| ins.defs().contains(&r));
+            if b == latch {
+                k < to && kept(&latch_ins[k + 1..to])
+            } else {
+                preds.get(&latch).is_some_and(|p| p == &vec![b]) && kept(&f.blocks[b].ins[k + 1..]) && kept(&latch_ins[..to])
+            }
+        };
+        if !unchanged(z, (from_block, from_at), copy) || (z != y && !unchanged(y, (y_block, y_at), s)) {
+            continue;
+        }
+        // the read of `v`: every block before it in a round writing no memory, and the latch
+        // reached only through its block
+        let Some(&(read_block, read_at)) = set_in.get(&v).and_then(|s| s.first()) else { continue };
+        let Ins::Load { addr: read, size: read_size, signed, .. } = &f.blocks[read_block].ins[read_at] else { continue };
+        let (read, read_size, signed) = (read.clone(), *read_size, *signed);
+        let Some((at_x, read_scale)) = read.index else { continue };
+        if read.base != Base::Reg(base) || read_scale != scale || read.disp != stored.disp || read_size != size || size < 4 {
+            continue;
+        }
+        let Some((x_block, x_at, from_x)) = made_from(at_x) else { continue };
+        if from_x != x || x_block != read_block || x_at > read_at || (read_block == latch && read_at > s) {
+            continue;
+        }
+        let mut reach = HashSet::new();
+        let mut todo = vec![head];
+        while let Some(b) = todo.pop() {
+            if b != read_block && body.contains(&b) && reach.insert(b) {
+                todo.extend(f.blocks[b].term.targets());
+            }
+        }
+        if reach.contains(&latch) || (read_block != latch && !preds.get(&latch).is_some_and(|p| p == &vec![read_block])) {
+            continue;
+        }
+        if reach.iter().any(|b| !f.blocks[*b].ins.iter().all(reads_only)) || !f.blocks[read_block].ins[..read_at].iter().all(reads_only) {
+            continue;
+        }
+        // read before the loop, from where `x` says then
+        let (first_at, held) = (f.fresh(true, false), f.fresh(f.wide[v], false));
+        let mut made = f.blocks[x_block].ins[x_at].clone();
+        if let Ins::Ext { dst, src } | Ins::Range { dst, src, .. } = &mut made {
+            (*dst, *src) = (first_at, x);
+        }
+        let before = vec![made, Ins::Load { dst: held, addr: Addr { base: Base::Reg(base), index: Some((first_at, scale)), disp: read.disp }, size, signed }];
+        f.blocks[read_block].ins[read_at] = Ins::Mov { dst: v, src: Op::R(held) };
+        let weight = (f.blocks[head].weight / 8).max(1);
+        f.blocks.push(Block { ins: before, term: Term::Jmp(head), weight });
+        let pre = f.blocks.len() - 1;
+        for p in &outside {
+            match &mut f.blocks[*p].term {
+                Term::Jmp(to) if *to == head => *to = pre,
+                Term::Br { yes, no, .. } => {
+                    for to in [yes, no] {
+                        if *to == head {
+                            *to = pre;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let at = f.order.iter().position(|b| *b == head).unwrap();
+        f.order.insert(at, pre);
+    }
+}
+
 fn hoist(f: &mut Func) {
     let (_, writes) = counts(f);
     // (frame places whose address is taken: a store through a pointer may be to them; and the
@@ -15164,6 +15322,10 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         if !remove_dead(&mut f, &live) {
             break;
         }
+    }
+    // (a value read back where the round before wrote it: read once, see `carried_loads`)
+    if !f.small {
+        carried_loads(&mut f);
     }
     write_only(&mut f);
     dead_stores(&mut f);
