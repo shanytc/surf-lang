@@ -554,6 +554,11 @@ pub struct Types {
     /// the types of the parts of the expression being worked out, known already from looking at
     /// it as a vector (by where each part is: it's there for as long as they're kept)
     known: std::cell::RefCell<HashMap<usize, Ty>>,
+    /// variables given a map written out (`HashMap::new()`, see `maps::LITERAL`) of no type
+    /// written: of the type of what's put in them first (see `new_map`)
+    new_maps: HashSet<String>,
+    /// the maps' structs (`Map<string,int>`) such variables turn out to be, made or not yet
+    wanted_maps: std::cell::RefCell<Vec<String>>,
 }
 
 /// An operator that calls a free function (see `Types::free_operator`): the function, the types
@@ -773,6 +778,30 @@ impl Types {
     }
 
     /// What `x.method(...)` calls when `x` has type `receiver`.
+    /// The method `x.method(...)` with `args` arguments calls, by its name among `receiver`'s
+    /// methods: a map's `get` with one argument (Rust's `m.get(&k)`, Java's and JavaScript's
+    /// `m.get(k)`: an optional; Python's `m.get(k, d)` has two) is `get_some` (see `maps.sf`).
+    /// The type of the values of map `m` where `receiver.method(...)` is Rust's
+    /// `m.entry(k).or_insert(v)` (or `.or_default()`, `.or_insert_with(f)`), which is where
+    /// `k`'s value is (see `maps::rust_ways`).
+    pub fn entry_value(&self, receiver: &Expr, method: &str) -> Option<Ty> {
+        if !matches!(method, "or_insert" | "or_default" | "or_insert_with") {
+            return None;
+        }
+        let Expr::Method { receiver: map, method: entry, args } = super::maps::unmarked(receiver) else { return None };
+        if entry != "entry" || args.len() != 1 {
+            return None;
+        }
+        self.map_types(&self.of(map)).map(|(_, value)| value)
+    }
+
+    pub fn method_named(&self, receiver: &Ty, method: &str, args: usize) -> String {
+        if method == "get" && args == 1 && self.map_types(receiver).is_some() {
+            return "get_some".to_string();
+        }
+        method.to_string()
+    }
+
     pub fn method_target(&self, receiver: &Ty, method: &str) -> MethodTarget<'_> {
         // (a struct with a `deref` method and none of this name: the method of what it gives,
         // as Rust's `Deref` does, `guard.push(x)`; see `operators`)
@@ -823,6 +852,50 @@ impl Types {
     }
 
     /// The type of field `field` of what `base` is (or points to), if it has one.
+    /// The variable and map struct (`Map<string,int>`) a map written out without a type
+    /// (`let mut m = HashMap::new();`, see `new_maps`) turns out to be when method `method` is
+    /// called on it with `args`: Rust's `m.insert(k, v)` and `m.entry(k).or_insert(v)` say the
+    /// types of its keys and values.
+    pub fn new_map(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, String)> {
+        let (v, key, value) = match (super::maps::unmarked(receiver), method, args) {
+            (Expr::Variable(v), "insert", [key, value]) => (v, self.of(key), self.of(value)),
+            (Expr::Method { receiver: map, method: entry, args: key }, "or_insert" | "or_insert_with", [value]) if entry == "entry" && key.len() == 1 => {
+                let Expr::Variable(v) = super::maps::unmarked(map) else { return None };
+                let value = match self.of(value) {
+                    // (`or_insert_with(Vec::new)`: what the function gives)
+                    Ty::Fn(_, gives) if method == "or_insert_with" => *gives,
+                    other => other,
+                };
+                (v, self.of(&key[0]), value)
+            }
+            _ => return None,
+        };
+        // (types not known yet are, the next time round)
+        (self.new_maps.contains(v) && self.var(v) == Ty::Unknown && key != Ty::Unknown && value != Ty::Unknown).then(|| (v.clone(), self.map_named(&key, &value)))
+    }
+
+    /// The struct of a map with keys of type `key` and values of type `value`.
+    fn map_named(&self, key: &Ty, value: &Ty) -> String {
+        format!("Map<{},{}>", key.name(), value.name())
+    }
+
+    /// Variable `v` made a map of struct `map`, if the program has that struct (the parser's
+    /// first reading finds which it needs: see `wanted_maps`).
+    fn become_map(&mut self, v: &str, map: String) {
+        if self.defs.strukt(&map).is_some() {
+            self.set(v, Ty::Cell(Box::new(Ty::Struct(map.clone()))));
+        }
+        let mut wanted = self.wanted_maps.borrow_mut();
+        if !wanted.contains(&map) {
+            wanted.push(map);
+        }
+    }
+
+    /// The maps' structs variables given a map written out without a type turned out to be.
+    pub fn wanted_maps(&self) -> Vec<String> {
+        self.wanted_maps.borrow().clone()
+    }
+
     /// The list a value of type `receiver` becomes when method `method` is called on it with
     /// `args`: an array (`let xs = [1, 2, 3];`) that something is added to or taken from is a
     /// list of its values' type, as in Python and JavaScript (see `lists.sf`). The name of the
@@ -1461,7 +1534,12 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 _ => Ty::Unknown,
             },
             Expr::Method { receiver, method, args } => {
+                // (Rust's `m.entry(k).or_insert(v)`: where `k`'s value is)
+                if let Some(value) = self.entry_value(receiver, method) {
+                    return Ty::ptr_to(value);
+                }
                 let receiver_ty = self.of(receiver);
+                let method = &self.method_named(&receiver_ty, method, args.len());
                 match self.method_target(&receiver_ty, method) {
                     MethodTarget::Struct { method, .. } => self.returns(&method.function),
                     MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => Ty::from_declared(&sig.returns),
@@ -1736,8 +1814,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 {
                     self.set(v, Ty::Cell(Box::new(Ty::Struct(list))));
                 }
+                // and a map written out without a type is of what's put in it first
+                if let Some((v, map)) = self.new_map(receiver, method, args) {
+                    self.become_map(&v, map);
+                }
                 // the method's parameters after `self` get the arguments' types
                 let receiver_ty = self.of(receiver);
+                let method = &self.method_named(&receiver_ty, method, args.len());
                 let function = match self.method_target(&receiver_ty, method) {
                     MethodTarget::Struct { method, .. } => Some(method.function.clone()),
                     // a function called as a method: its first parameter gets the value's type
@@ -1825,6 +1908,23 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             IRNode::Assign { name, value } => {
                 self.expr(value);
+                // a map written out, its type not written: of its first key's and value's types,
+                // or of what's put in it first (see `new_map`)
+                if let Expr::Call { name: literal, args } = super::maps::unmarked(value)
+                    && literal == super::maps::LITERAL
+                    && !self.fixed.contains(name)
+                    && self.var(name) == Ty::Unknown
+                {
+                    self.new_maps.insert(name.clone());
+                    if let [key, value, ..] = &args[..]
+                        && let (key, value) = (self.of(key), self.of(value))
+                        && key != Ty::Unknown
+                        && value != Ty::Unknown
+                    {
+                        let map = self.map_named(&key, &value);
+                        self.become_map(name, map);
+                    }
+                }
                 let held = self.var(name);
                 self.expect(value, &held);
                 if !self.autos.contains_key(name)

@@ -757,6 +757,8 @@ impl Parser {
                     }
                 }
             }
+            // and a map written out without a type is of what's put in it first
+            self.probed_copies.extend(types.wanted_maps());
             return Err(Vec::new());
         }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
@@ -4257,7 +4259,18 @@ impl Parser {
         let two_names = name(&self.cur_token) && *self.peek() == Token::Comma && name(&self.peek_nth(1).clone()) && in_or_of(&self.peek_nth(2).clone());
         let in_loop = (name(&self.cur_token) && in_or_of(&self.peek().clone())) || js_declared || two_names;
         if in_loop {
-            return self.parse_for_in(label, paren);
+            return self.parse_for_in(label, paren, false);
+        }
+        // Rust's `for (k, v) in &m`, `for (i, x) in xs.iter().enumerate()`: the names in the
+        // parentheses, the rest after them
+        let pattern = paren.is_some()
+            && name(&self.cur_token)
+            && *self.peek() == Token::Comma
+            && name(&self.peek_nth(1).clone())
+            && *self.peek_nth(2) == Token::RParen
+            && in_or_of(&self.peek_nth(3).clone());
+        if pattern {
+            return self.parse_for_in(label, paren, true);
         }
         if paren.is_none() && self.at_go_range() {
             return self.parse_go_range(label);
@@ -4332,7 +4345,7 @@ impl Parser {
     ///
     /// It becomes a counted loop: the start, step and number of rounds are worked out once, before
     /// the loop, and `x` is set from them each round, so `x` can't be assigned in the body.
-    fn parse_for_in(&mut self, label: Option<String>, paren: Option<Span>) -> PResult<Vec<IRNode>> {
+    fn parse_for_in(&mut self, label: Option<String>, paren: Option<Span>, pattern: bool) -> PResult<Vec<IRNode>> {
         if self.at_keyword("let") || self.at_keyword("const") || self.at_keyword("var") {
             self.advance(); // JavaScript's `for (const x of a)`
         }
@@ -4342,6 +4355,14 @@ impl Parser {
             Some(self.identifier("a loop variable")?)
         } else {
             None
+        };
+        // (Rust's `(k, v)`: its parentheses close here)
+        let paren = match (pattern, paren) {
+            (true, Some(open)) => {
+                self.expect_closing(Token::RParen, open, "`)` after the loop variables")?;
+                None
+            }
+            (_, paren) => paren,
         };
         let of = self.at_keyword("of");
         let word_span = self.cur_span;
@@ -4437,13 +4458,35 @@ impl Parser {
     fn for_each(&mut self, label: Option<String>, first: (String, Span), second: Option<(String, Span)>, items: Expr, span: Span, enumerate: bool) -> PResult<Vec<IRNode>> {
         // (Go's `for v := range x`, not the loops inside it)
         let go_range = std::mem::take(&mut self.go_range_each);
-        // `for k, v in m.items()` (Python): each key of map `m` and its value
+        // `for k, v in m.items()` (Python), `for (k, v) in &m` and `in m.iter()` (Rust): each key
+        // of map `m` and its value; `for (i, x) in xs.iter().enumerate()` (Rust): each index and
+        // value
+        let mut enumerate = enumerate;
+        let forget = |parser: &mut Self, name: &str| {
+            if let Some(at) = parser.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == name)) {
+                parser.checks.remove(at);
+            }
+        };
+        let iterated = |parser: &mut Self, e: Expr| match e {
+            Expr::Method { receiver, method, args } if matches!(method.as_str(), "iter" | "iter_mut" | "into_iter") && args.is_empty() => {
+                forget(parser, &method);
+                *receiver
+            }
+            Expr::Unary { op: Token::Ampersand, expr } => *expr,
+            other => other,
+        };
         let (items, pairs) = match (items, &second) {
             (Expr::Method { receiver, method, args }, Some(_)) if !enumerate && method == "items" && args.is_empty() => {
-                if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "items")) {
-                    self.checks.remove(at);
-                }
+                forget(self, "items");
                 (*receiver, true)
+            }
+            (Expr::Method { receiver, method, args }, Some(_)) if !enumerate && method == "enumerate" && args.is_empty() => {
+                forget(self, "enumerate");
+                enumerate = true;
+                (iterated(self, *receiver), false)
+            }
+            (items, Some(_)) if !enumerate && rust_pairs(&items) => {
+                (iterated(self, items), true)
             }
             (items, _) => (items, false),
         };
@@ -5507,6 +5550,9 @@ impl Parser {
         let factor_start = self.cur_span.start;
         let expr = match self.cur_token.clone() {
             Token::Ampersand => {
+                // (what's written before the `&`: an argument's or an index's start, see below)
+                let before = &self.lexer.input[..self.cur_span.start.min(self.lexer.input.len())];
+                let lent = before.iter().rev().find(|c| !c.is_whitespace()).is_some_and(|c| matches!(c, '(' | ',' | '['));
                 self.advance(); // `&`
                 if self.at_keyword("mut") {
                     self.advance(); // Rust's `&mut x` is `&x`
@@ -5520,6 +5566,11 @@ impl Parser {
                         .label(Span::new(start, self.prev_end), "a pointer to it could be used to change it")
                         .secondary(*at, format!("read-only because of this `{word}`"))
                         .help(format!("copy it into a variable, and point to that: `let copy = {source};`")));
+                }
+                // (Rust's `&5`, `&"ann"` given to a function or as an index: a value written in the
+                // code, lent, is the value: `m.get(&"ann")`, `m[&"bob"]`)
+                if lent && matches!(inner, Expr::Literal(_)) {
+                    return Ok(inner);
                 }
                 if !matches!(inner, Expr::Variable(_) | Expr::Unary { op: Token::Star, .. } | Expr::Field { .. }) {
                     return Err(Diagnostic::error("can't take the address of this expression")
@@ -5588,6 +5639,15 @@ impl Parser {
             Token::ByteLiteral(b) => {
                 self.advance();
                 Expr::Cast { expr: Box::new(int(i64::from(b))), ty: Type::U8 }
+            }
+            // a map Rust's way: `HashMap::new()` (see `rust_map`)
+            Token::Identifier(id)
+                if matches!(id.as_str(), "HashMap" | "BTreeMap")
+                    && *self.peek() == Token::ColonColon
+                    && matches!(self.peek_nth(1), Token::Identifier(w) if matches!(w.as_str(), "new" | "with_capacity" | "default" | "from"))
+                    && self.lookup(&id).is_none() =>
+            {
+                self.rust_map()?
             }
             // a vector made: `i32x4(1, 2, 3, 4)`, `i32x4(7)`, `i32x4::splat(7)`, `i32x8::load(a, i)`
             Token::Identifier(id)
@@ -6749,4 +6809,14 @@ fn float_op(a: f64, op: &Token, b: f64) -> Result<Literal, ConstError> {
         Token::BangEqual => Literal::Int((a != b) as i64),
         _ => return Err(ConstError::NotConstant),
     })
+}
+
+/// Whether two loop variables go through `items` as Rust writes a map's: `&m`, `&mut m`,
+/// `m.iter()`, `m.iter_mut()`, `m.into_iter()` (each key and its value).
+fn rust_pairs(items: &Expr) -> bool {
+    match items {
+        Expr::Unary { op: Token::Ampersand, expr } => matches!(**expr, Expr::Variable(_) | Expr::Field { .. }),
+        Expr::Method { receiver, method, args } => matches!(method.as_str(), "iter" | "iter_mut" | "into_iter") && args.is_empty() && matches!(**receiver, Expr::Variable(_) | Expr::Field { .. }),
+        _ => false,
+    }
 }

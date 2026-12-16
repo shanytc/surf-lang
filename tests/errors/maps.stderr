@@ -33,8 +33,8 @@ error: `del` takes out a map's key or a list's value
 error: a map written out needs its type
   --> maps.sf:11:17
    |
-11 |     let guess = {"a": 1};
-   |                 ^^^^^^^^ a map of what?
+11 |     let guess = HashMap::new();
+   |                 ^^^^^^^^^^^^^^ a map of what?
    |
    = help: write the type of the variable it's given to: `let ages: dict[str, int] = {"ann": 31}`
 

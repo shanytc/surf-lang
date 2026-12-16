@@ -1,6 +1,6 @@
 // maps' keys and values have their types: a key of another type, a value of another type; a map
-// isn't shown in a string yet; `del` takes out a map's key or a list's value; a map written out
-// needs the type of where it goes
+// isn't shown in a string yet; `del` takes out a map's key or a list's value; a map made with
+// nothing put in it needs the type of where it goes
 fn main() {
     let ages: dict[str, int] = {"ann": 31};
     print(ages[1]);
@@ -8,6 +8,6 @@ fn main() {
     print(f"{ages}");
     let n = 3;
     del n;
-    let guess = {"a": 1};
+    let guess = HashMap::new();
     print(guess);
 }

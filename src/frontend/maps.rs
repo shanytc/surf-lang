@@ -104,7 +104,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             replace_reads(&mut value, map, key, &read, &mut found, ctx.types);
             if found && harmless(&value) {
                 out.push(IRNode::VarDecl(vec![Local { name: entry.clone(), ty: Type::Infer, init: None, data: None }]));
-                out.push(IRNode::Assign { name: entry.clone(), value: method((**map).clone(), "entry", vec![key.clone()]) });
+                out.push(IRNode::Assign { name: entry.clone(), value: method((**map).clone(), "__entry__", vec![key.clone()]) });
                 let mut then_branch = marks.to_vec();
                 then_branch.extend([
                     IRNode::VarDecl(vec![Local { name: read.clone(), ty: Type::Infer, init: None, data: None }]),
@@ -309,7 +309,7 @@ fn numbered<'a>(e: &'a Expr, types: &Types) -> Option<(&'a Expr, &'a Expr)> {
     (!matches!(**right, Expr::Bounds { .. }) && types.map_types(&types.of(left)).is_some()).then_some((&**left, &**right))
 }
 
-fn unmarked(e: &Expr) -> &Expr {
+pub(crate) fn unmarked(e: &Expr) -> &Expr {
     match e {
         Expr::At { expr, .. } => unmarked(expr),
         e => e,
@@ -355,11 +355,63 @@ fn wanted_args(e: &Expr, types: &Types) -> Vec<Ty> {
     }
 }
 
+/// Whether `e` is a map.
+fn is_map(e: &Expr, types: &Types) -> bool {
+    types.map_types(&types.of(e)).is_some()
+}
+
+/// `key` without the `&` Rust writes before a key it lends (`m.get(&k)`, `m[&k]`), where the map's
+/// keys aren't pointers.
+fn lent_key(key: &mut Expr, map: &Expr, types: &Types) {
+    let keys_are_pointers = types.map_types(&types.of(map)).is_some_and(|(k, _)| matches!(k, Ty::Ptr(_)));
+    if !keys_are_pointers
+        && let Expr::Unary { op: Token::Ampersand, expr: lent } = unmarked(key)
+    {
+        *key = (**lent).clone();
+    }
+}
+
+/// Rust's ways with a map, made Surf's (see `maps.sf`): `m.get(&k)` (one argument: Python's
+/// `m.get(k, d)` has two) is `get_some`, which gives an optional; `m.entry(k).or_insert(v)` is
+/// where `k`'s value is, given `v` first if it isn't there (`__slot__`), and `.or_default()` the
+/// same with a value of zeros (`__added_at__`); the `&` before a key goes.
+fn rust_ways(e: &mut Expr, types: &Types) {
+    let Expr::Method { receiver, method, args } = e else { return };
+    // `m.entry(k).or_insert(v)`
+    if let Expr::Method { receiver: map, method: entry, args: key } = unmarked(receiver)
+        && entry == "entry"
+        && key.len() == 1
+        && is_map(map, types)
+    {
+        let (map, mut key) = ((**map).clone(), key[0].clone());
+        lent_key(&mut key, &map, types);
+        match (method.as_str(), &args[..]) {
+            ("or_insert", [value]) => *e = self::method(map, "__slot__", vec![key, value.clone()]),
+            ("or_default", []) => *e = self::method(map, "__added_at__", vec![key]),
+            _ => {}
+        }
+        return;
+    }
+    if !is_map(receiver, types) {
+        return;
+    }
+    if matches!(method.as_str(), "get" | "get_mut" | "contains_key" | "remove" | "entry")
+        && let Some(key) = args.first_mut()
+    {
+        lent_key(key, receiver, types);
+    }
+    let named = types.method_named(&types.of(receiver), method, args.len());
+    *method = named;
+}
+
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
 fn expr(e: &mut Expr, ctx: &mut Ctx) {
+    rust_ways(e, ctx.types);
     if let Some((map, key)) = lookup(e, ctx.types) {
         let mut map = map.clone();
         let mut key = key;
+        // (Rust's `m[&k]`)
+        lent_key(&mut key, &map, ctx.types);
         expr(&mut map, ctx);
         expr(&mut key, ctx);
         *e = method(map, "__getitem__", vec![key]);

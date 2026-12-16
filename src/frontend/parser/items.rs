@@ -1701,6 +1701,39 @@ impl Parser {
         Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
     }
 
+    /// A map made Rust's way (`HashMap` or `BTreeMap`, which keep their keys in the order they
+    /// were first added, as every map does: see `maps.sf`): `HashMap::new()`, `::default()` and
+    /// `::with_capacity(n)` an empty one, `HashMap::from([(k1, v1), (k2, v2)])` one with those
+    /// keys and values; a map written out (see `map_literal`), of the type of where it goes or
+    /// of what's put in it first (see `Types::new_map`).
+    pub(crate) fn rust_map(&mut self) -> PResult<Expr> {
+        self.advance(); // `HashMap`
+        self.advance(); // `::`
+        let (how, _) = self.identifier("`new` or `from`")?;
+        let open = self.expect(Token::LParen, "`(`")?;
+        let mut args = Vec::new();
+        if how == "from" {
+            let list = self.expect(Token::LBracket, "`[` and the keys and values, `[(k, v), ...]`")?;
+            while self.cur_token != Token::RBracket {
+                let pair = self.expect(Token::LParen, "`(k, v)`: a key and its value")?;
+                args.push(self.nested(Self::parse_logic)?);
+                self.expect(Token::Comma, "`,` and the key's value")?;
+                args.push(self.nested(Self::parse_logic)?);
+                self.expect_closing(Token::RParen, pair, "`)` after the key's value")?;
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+            self.expect_closing(Token::RBracket, list, "`]` after the keys and values")?;
+        } else if self.cur_token != Token::RParen {
+            // (`with_capacity(n)`: room is made as it's needed)
+            self.nested(Self::parse_logic)?;
+        }
+        self.expect_closing(Token::RParen, open, "`)`")?;
+        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+    }
+
     /// One field of a struct literal's braces (see `braces`).
     fn brace_field(&mut self, shorthand: bool) -> PResult<LitField> {
         if self.cur_token == Token::DotDot {

@@ -56,7 +56,8 @@ const BUILT_IN_MODULES: [&str; 8] = ["threading", "queue", "concurrent.futures",
 pub const LIBRARIES: [&str; 8] = ["lists.sf", "maps.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Maps as other languages write them, made Surf's `Map<K, V>` (see `maps.sf`): Python's
-/// `dict[str, int]` and `Dict[str, int]`. Whether the program uses maps.
+/// `dict[str, int]` and `Dict[str, int]`, Rust's `HashMap<K, V>` and `BTreeMap<K, V>` (whose
+/// `HashMap::new()` the parser reads: see `Parser::rust_map`). Whether the program uses maps.
 fn map_spellings(tokens: &mut [Tok]) -> bool {
     let mut any = false;
     let mut i = 0;
@@ -65,6 +66,7 @@ fn map_spellings(tokens: &mut [Tok]) -> bool {
         if word(i, "Map") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Less) {
             any = true;
         }
+        let rust = word(i, "HashMap") || word(i, "BTreeMap");
         // `dict[K, V]`: its brackets made `<` and `>` (nested ones are a list's or another map's)
         if (word(i, "dict") || word(i, "Dict")) && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LBracket) {
             let mut depth = 0;
@@ -88,6 +90,14 @@ fn map_spellings(tokens: &mut [Tok]) -> bool {
                 tokens[i + 1].0 = Token::Less;
                 tokens[close].0 = Token::Greater;
                 any = true;
+            }
+        }
+        // `HashMap<K, V>`, `BTreeMap<K, V>`: Surf's `Map<K, V>` (Rust's `HashMap::new()` too says
+        // the program uses maps)
+        if rust {
+            any = true;
+            if tokens.get(i + 1).is_some_and(|t| t.0 == Token::Less) {
+                tokens[i].0 = Token::Identifier("Map".to_string());
             }
         }
         i += 1;

@@ -1,0 +1,82 @@
+// Maps written Rust's way (see `maps.sf`): `HashMap` and `BTreeMap`, which keep their keys in the
+// order they were first added, as every map does; `insert`, `get` and `remove` give optionals,
+// `entry(k).or_insert(v)` is where a key's value is, and the `&` before a key goes.
+use std::collections::HashMap;
+use std::collections::BTreeMap;
+
+fn count(words: Vec<string>) -> HashMap<string, int> {
+    let mut counts = HashMap::new();
+    for w in words {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+    return counts;
+}
+
+fn total(m: HashMap<string, int>) -> int {
+    let mut sum = 0;
+    for (_, v) in &m {
+        sum += v;
+    }
+    return sum;
+}
+
+fn main() {
+    let mut ages: HashMap<string, int> = HashMap::new();
+    print(ages.insert("ann", 31), " ", ages.insert("bob", 27), " ", ages.insert("ann", 32), " ", ages.is_empty());
+    print(ages.len(), " ", ages.contains_key(&"ann"), " ", ages.contains_key("zed"), " ", ages["ann"], " ", ages[&"bob"]);
+    print(ages.get("ann"), " ", ages.get(&"zed"), " ", ages.get("zed").unwrap_or(-1), " ", ages.get("bob").unwrap() + 1);
+    if let Some(a) = ages.get("bob") {
+        print("bob is ", a);
+    }
+    match ages.get("cy") {
+        Some(a) => print("cy is ", a),
+        None => print("no cy"),
+    }
+    *ages.get_mut("bob").unwrap() += 1;
+    if let Some(b) = ages.get_mut(&"ann") {
+        *b += 10;
+    }
+    print(ages);
+    print(ages.remove("bob"), " ", ages.remove(&"bob"), " ", ages, " ", ages.len());
+
+    // types from what's put in first
+    let mut squares = HashMap::new();
+    for i in 1..5 {
+        squares.insert(i, i * i);
+    }
+    for (k, v) in &squares {
+        print(k, " squared is ", v);
+    }
+    for (k, v) in squares.iter() {
+        print(k, "->", v);
+    }
+    let names = HashMap::from([("x", 1), ("y", 2), ("z", 3)]);
+    print(names, " ", names["y"], " ", total(names));
+
+    // counted, and the counts' keys and values in order
+    let counts = count(vec!["to", "be", "or", "not", "to", "be"]);
+    print(counts);
+    for k in counts.keys() {
+        print("key ", k);
+    }
+    let mut sum = 0;
+    for v in counts.values() {
+        sum += v;
+    }
+    print("sum ", sum);
+
+    // a BTreeMap, `or_default`
+    let mut tally: BTreeMap<int, int> = BTreeMap::new();
+    for n in [3, 1, 3, 2, 3] {
+        *tally.entry(n).or_default() += 1;
+    }
+    print(tally, " ", tally.contains_key(&3), " ", tally.get(&9));
+    tally.clear();
+    print(tally, " ", tally.is_empty());
+
+    // a map shared: given to a function, changed there
+    let mut shared: HashMap<string, int> = HashMap::default();
+    let other = shared;
+    other.insert("seen", 1);
+    print(shared, " ", shared.len());
+}

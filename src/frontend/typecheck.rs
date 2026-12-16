@@ -269,7 +269,8 @@ impl Checker<'_> {
             // a map written out (`{"a": 1}`): of the type of the variable it's given to
             Check::IntoVar { var, value, span } if matches!(value, Expr::Call { name, .. } if name == super::maps::LITERAL) => {
                 let expected = self.var_type(var);
-                if expected.as_ref().is_some_and(|e| self.types.map_types(&e.ty).is_some()) {
+                // (or of what's put in it first: see `Types::new_map`)
+                if expected.as_ref().is_some_and(|e| self.types.map_types(&e.ty).is_some()) || self.types.map_types(&self.types.var(var)).is_some() {
                     return None;
                 }
                 let error = Diagnostic::error("a map written out needs its type").label(*span, "a map of what?");
@@ -1617,6 +1618,11 @@ impl Checker<'_> {
     /// `receiver.method(args)`.
     fn method(&self, receiver: &Expr, method: &str, args: &[(Expr, Span)], span: Span, call: Span, receiver_span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(receiver);
+        // (Rust's `m.entry(k).or_insert(v)`, made one call: see `maps::rust_ways`)
+        if (method == "entry" && args.len() == 1 && self.types.map_types(&ty).is_some()) || self.types.entry_value(receiver, method).is_some() {
+            return None;
+        }
+        let method = &self.types.method_named(&ty, method, args.len());
         if let Some(found) = super::vectors::check_method(&ty, method, args, span, call, &|e| self.types.of(e)) {
             return found.err();
         }

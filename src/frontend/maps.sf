@@ -194,7 +194,7 @@ impl<K, V> Map<K, V> {
     }
 
     // Where `key` is among the entries, or -1 (`if k in m { return m[k]; }`: see `maps::brackets`).
-    fn entry(&self, key: K) -> int {
+    fn __entry__(&self, key: K) -> int {
         return self.find(key, __sf_hash(&key));
     }
 
@@ -224,6 +224,60 @@ impl<K, V> Map<K, V> {
             self.entries[e].value = other;
         }
         return self.entries[e].value;
+    }
+
+    // Rust's ways (see `maps::brackets` for `m.get(&k)`, `m.entry(k).or_insert(v)` and the `&`
+    // before a key, which go): `m.insert(k, v)` gives the value `k` had, if it was there.
+    fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let before = self.count;
+        let e = self.place(key);
+        if self.count > before {
+            self.entries[e].value = value;
+            return None;
+        }
+        let old = self.entries[e].value;
+        self.entries[e].value = value;
+        return Some(old);
+    }
+
+    // `m.get(&k)` (Rust), `m.get(k)` (Java, JavaScript): the value of `key`, if it's there.
+    fn get_some(&self, key: K) -> Option<V> {
+        let e = self.recent(key);
+        if e < 0 {
+            e = self.find(key, __sf_hash(&key));
+        }
+        if e < 0 {
+            return None;
+        }
+        return Some(self.entries[e].value);
+    }
+
+    // `m.get_mut(&k)`: where the value of `key` is, to change it, if it's there.
+    fn get_mut(&mut self, key: K) -> Option<*V> {
+        let e = self.__entry__(key);
+        if e < 0 {
+            return None;
+        }
+        return Some(&self.entries[e].value);
+    }
+
+    fn contains_key(&self, key: K) -> bool {
+        return self.contains(key);
+    }
+
+    fn is_empty(&self) -> bool {
+        return self.count == 0;
+    }
+
+    // `m.remove(&k)`: the value of `key`, taken out with it, if it was there.
+    fn remove(&mut self, key: K) -> Option<V> {
+        let e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            return None;
+        }
+        let value = self.entries[e].value;
+        self.take_out(e);
+        return Some(value);
     }
 
     // The entry at place `e` taken out, the entries after it moved down one place.

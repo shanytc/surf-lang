@@ -2578,6 +2578,12 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
 - Keys may be whole numbers, characters, bools, floats (`0.0` and `-0.0` are one key) or
   strings, values anything. The work is a hash table (each key's hash picks where to look
   first): see [Maps](examples/maps) in the tables below.
+- Rust's way too: `HashMap<K, V>` and `BTreeMap<K, V>` (whose keys also stay in the order they
+  were first added), `HashMap::new()` (of the types of what's inserted first, when none are
+  written) and `HashMap::from([(k, v), ...])`; `m.insert(k, v)`, `m.get(&k)` and `m.remove(&k)`
+  give optionals (`Some(v)` or `None`), `m.get_mut(&k)` where the value is, `m[&k]`,
+  `m.contains_key(&k)`, `m.len()`, `m.is_empty()`, `*m.entry(k).or_insert(0) += 1` (and
+  `.or_default()`), and `for (k, v) in &m` (or `m.iter()`).
 ```c
 fn main() {
     let ages: dict[str, int] = {"ann": 31, "bob": 27};
@@ -2612,6 +2618,32 @@ bob is 28
 cy is 45
 {"a": 3, "rose": 3} ["a", "rose"] 3
 {0: [0, 4, 16], 1: [1, 9, 25]}
+```
+
+```c
+use std::collections::HashMap;
+
+fn main() {
+    let mut stock = HashMap::new();
+    stock.insert("apple", 3);
+    print(stock.insert("apple", 5), " ", stock.insert("pear", 2), " ", stock.get(&"apple"), " ", stock.get("fig"));
+    *stock.entry("fig").or_insert(0) += 7;
+    if let Some(n) = stock.get_mut("pear") {
+        *n -= 1;
+    }
+    for (fruit, n) in &stock {
+        print(fruit, ": ", n);
+    }
+    print(stock.remove("apple"), " ", stock.contains_key("apple"), " ", stock.len());
+}
+```
+
+```bash
+Some(3) None Some(5) None
+apple: 5
+pear: 1
+fig: 7
+Some(5) false 2
 ```
 
 ### Threads
