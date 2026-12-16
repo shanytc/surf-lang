@@ -1,0 +1,86 @@
+// Maps written C++'s way (see `maps.sf`): `std::map<K, V>` and `std::unordered_map<K, V>`, `m[k]`
+// (a key read that isn't there is added, with a value of zeros), `at`, `count`, `contains`,
+// `insert`, `emplace`, `erase`, `size`, `empty`, iterators (`find`, `begin`, `end`, `it->second`),
+// and C++'s `for (auto& [k, v] : m)`, whose `auto&` changes the map (and a vector's, an array's
+// values). The keys stay in the order they were first added, as every map keeps them (a
+// std::map would go through them sorted).
+
+fn total(m: std::map<std::string, int>) -> int {
+    int sum = 0;
+    for (const auto& [name, n] : m) {
+        sum += n;
+    }
+    return sum;
+}
+
+fn main() {
+    std::map<std::string, int> ages;
+    ages["ann"] = 31;
+    ages["bob"] = 27;
+    print(ages.size(), " ", ages["ann"], " ", ages["zed"], " ", ages.size());
+    print(ages.count("bob"), " ", ages.count("cy"), " ", ages.contains("zed"), " ", ages.at("bob"), " ", ages.empty());
+    ages["ann"]++;
+    ages["dan"] += 5;
+    print(ages.erase("zed"), " ", ages.erase("nobody"), " ", ages.size());
+    ages.insert({"eve", 40});
+    ages.insert({"ann", 1});
+    ages.insert(std::make_pair("gus", 50));
+    ages.emplace("fay", 22);
+    ages.try_emplace("fay", 99);
+    ages.insert_or_assign("bob", 28);
+    for (auto& [name, age] : ages) {
+        print(name, " ", age);
+    }
+
+    // `auto&` changes the map; `auto` and `const auto&` read it
+    for (auto& [name, age] : ages) {
+        age += 1;
+    }
+    for (auto& p : ages) {
+        p.second *= 2;
+    }
+    for (auto p : ages) {
+        p.second = 0;
+    }
+    int sum = 0;
+    for (const auto& p : ages) {
+        sum += p.second;
+    }
+    print(sum, " ", total(ages), " ", ages["ann"]);
+
+    // iterators: where an entry is
+    auto it = ages.find("dan");
+    if (it != ages.end()) {
+        print(it->first, " is ", it->second);
+    }
+    if (ages.find("zz") == ages.end()) {
+        print("no zz");
+    }
+    int n = 0;
+    for (auto i = ages.begin(); i != ages.end(); ++i) {
+        n += i->second;
+    }
+    print(n);
+    auto at = ages.find("bob");
+    at = ages.erase(at);
+    print(at->first, " ", ages.size());
+
+    // written out, and an unordered_map
+    std::unordered_map<int, std::string> names = {{1, "one"}, {2, "two"}};
+    names[3] = "three";
+    print(names.size(), " ", names[2], " ", names[4] == "", " ", names.size());
+
+    // a vector's and an array's values changed through `auto&`
+    std::vector<int> xs = {1, 2, 3};
+    for (auto& x : xs) {
+        x *= 10;
+    }
+    for (int x : xs) {
+        print("x ", x);
+    }
+    int arr[3] = {4, 5, 6};
+    for (auto& a : arr) {
+        a += 1;
+    }
+    print(arr[0] + arr[1] + arr[2]);
+}

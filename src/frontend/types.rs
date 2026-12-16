@@ -795,9 +795,16 @@ impl Types {
         self.map_types(&self.of(map)).map(|(_, value)| value)
     }
 
-    pub fn method_named(&self, receiver: &Ty, method: &str, args: usize) -> String {
-        if method == "get" && args == 1 && self.map_types(receiver).is_some() {
-            return "get_some".to_string();
+    pub fn method_named(&self, receiver: &Ty, method: &str, args: usize, first: Option<&Expr>) -> String {
+        if self.map_types(receiver).is_some() {
+            // (Python's `m.get(k, d)` and C++'s `m.erase(k)` keep their names)
+            let entry = |e: &Expr| matches!(self.of(e), Ty::Ptr(inner) if matches!(&*inner, Ty::Struct(s) if s.starts_with("MapEntry<")));
+            match (method, args) {
+                ("get", 1) => return "get_some".to_string(),
+                ("find", 1) => return "find_entry".to_string(),
+                ("erase", 1) if first.is_some_and(entry) => return "erase_at".to_string(),
+                _ => {}
+            }
         }
         method.to_string()
     }
@@ -920,6 +927,16 @@ impl Types {
 
     /// The type of the values of a list of type `ty` (see `lists.sf`), if it's one.
     /// The types of a map's keys and of its values (`Map<K, V>`, see `maps.sf`).
+    /// The type of map type `ty`'s entries (`MapEntry<str, int>`: its pairs), if it's a map's.
+    pub fn map_entry(&self, ty: &Ty) -> Option<Ty> {
+        let Ty::Cell(inner) = ty else { return None };
+        let Ty::Struct(name) = &**inner else { return None };
+        if !name.starts_with("Map<") {
+            return None;
+        }
+        Some(Ty::from_declared(&self.defs.field_type(name, "entries")?).pointee())
+    }
+
     pub fn map_types(&self, ty: &Ty) -> Option<(Ty, Ty)> {
         match ty {
             Ty::Cell(inner) => match &**inner {
@@ -927,7 +944,7 @@ impl Types {
                     // (its entries' keys and values: see `maps.sf`)
                     let Ty::Struct(entry) = Ty::from_declared(&self.defs.field_type(name, "entries")?).pointee() else { return None };
                     let field = |f: &str| self.defs.field_type(&entry, f).map(|t| Ty::from_declared(&t));
-                    Some((field("key")?, field("value")?))
+                    Some((field("first")?, field("second")?))
                 }
                 _ => None,
             },
@@ -1513,6 +1530,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     None => self.of(&Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(args[0].clone()), op: Token::Plus, right: Box::new(args[1].clone()) }) }),
                 }
             }
+            // C++'s `for (auto x : xs)`: a map's pair (`x.first`, `x.second`), or an array's value
+            Expr::Call { name, args } if name == super::parser::CPP_EACH && args.len() == 2 => match self.map_entry(&self.of(&args[0])) {
+                Some(entry) => entry,
+                None => self.of(&Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(args[0].clone()), op: Token::Plus, right: Box::new(args[1].clone()) }) }),
+            },
             // a lambda: what the function made of it takes (after the lambda's own value) and gives
             Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {
                 Some(Expr::Literal(Literal::String(function))) => {
@@ -1551,7 +1573,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     return Ty::ptr_to(value);
                 }
                 let receiver_ty = self.of(receiver);
-                let method = &self.method_named(&receiver_ty, method, args.len());
+                let method = &self.method_named(&receiver_ty, method, args.len(), args.first());
                 match self.method_target(&receiver_ty, method) {
                     MethodTarget::Struct { method, .. } => self.returns(&method.function),
                     MethodTarget::Inherited { sig, .. } | MethodTarget::Dynamic { sig, .. } => Ty::from_declared(&sig.returns),
@@ -1832,7 +1854,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 }
                 // the method's parameters after `self` get the arguments' types
                 let receiver_ty = self.of(receiver);
-                let method = &self.method_named(&receiver_ty, method, args.len());
+                let method = &self.method_named(&receiver_ty, method, args.len(), args.first());
                 let function = match self.method_target(&receiver_ty, method) {
                     MethodTarget::Struct { method, .. } => Some(method.function.clone()),
                     // a function called as a method: its first parameter gets the value's type

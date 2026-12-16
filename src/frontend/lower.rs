@@ -4198,6 +4198,26 @@ impl Lowering<'_> {
             let at = self.expr(place);
             return self.hash_at(cast(at, bytes()), &held);
         }
+        // `__sf_fresh(&place)` (in `maps.sf`): a place just given zeros given a new value of its
+        // type instead, where one is made new (an empty list or map: C++'s `m[k].push_back(x)`)
+        if name == "__sf_fresh"
+            && let [place] = args
+        {
+            let held = self.types.of(place).pointee();
+            let new = shared_name(&held)
+                .and_then(|shared| self.defs.method(&shared, "new"))
+                .filter(|m| self.types.param_types(&m.function).is_some_and(|p| p.is_empty()))
+                .map(|m| m.function.clone());
+            let Some(new) = new else { return int(0) };
+            let at = self.expr(place);
+            let helper = format!("__sf_fresh{new}");
+            let made = helper.clone();
+            self.generate(&helper, vec![("slot".to_string(), bytes())], Type::Void, move |_| {
+                let slot = Expr::Variable(param_var(&made, "slot"));
+                vec![IRNode::Store { dst: deref(cast(slot, pointer_to(bytes()))), value: call(&new, Vec::new()) }]
+            });
+            return call(&helper, vec![cast(at, bytes())]);
+        }
         // `__sf_forget(&place)` (in `lists.sf`): what's at a place of any type is let go of
         if name == "__sf_forget"
             && let [place] = args
@@ -5404,15 +5424,15 @@ impl Lowering<'_> {
                 let entry = format!("MapEntry{}", &owner["Map".len()..]);
                 let entry_layout = self.layout(&entry);
                 let entries = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["entries"])), pointer_to(bytes())));
-                let count = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["count"])), pointer_to(Type::Int)));
+                let count = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["used"])), pointer_to(Type::Int)));
                 let k = self.temp(Type::Int);
                 let at_k = Expr::Variable(k.clone());
                 nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
                 let place = |part: &str| bin(bin(entries.clone(), Token::Plus, bin(at_k.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
                 let mut shown = Vec::new();
-                self.show_at(place("key"), &key, None, &mut shown);
+                self.show_at(place("first"), &key, None, &mut shown);
                 shown.push(Seg::Text(": ".to_string()));
-                self.show_at(place("value"), &value, None, &mut shown);
+                self.show_at(place("second"), &value, None, &mut shown);
                 let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
                 let mut body = vec![IRNode::If { cond: bin(at_k.clone(), Token::Greater, int(0)), then_branch: separator, else_branch: None }];
                 body.extend(self.expand(shown, false));

@@ -97,7 +97,9 @@ fn in_expr(e: &mut Expr) {
 /// index (see `parser::GO_RANGE`).
 pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     let mut marked = false;
-    super::optimize::visit(&nodes, &mut |_| {}, &mut |e| marked |= matches!(e, Expr::Call { name, .. } if name == super::parser::GO_RANGE));
+    super::optimize::visit(&nodes, &mut |_| {}, &mut |e| {
+        marked |= matches!(e, Expr::Call { name, .. } if name == super::parser::GO_RANGE || name == super::parser::CPP_EACH || name == super::parser::CPP_PLACE)
+    });
     if !marked && !defs.structs.iter().any(|s| s.name.starts_with("Channel<")) {
         return nodes;
     }
@@ -106,11 +108,51 @@ pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
         .into_iter()
         .map(|node| match node {
             IRNode::Function { name, params, return_type, body } => {
-                let mut body = through(body, &types);
+                let mut body = cpp_loops(through(body, &types), &types);
                 // Go's `len(ch)`: how many values it holds
                 super::cells::exprs_mut(&mut body, &mut |e| channel_len(e, &types));
                 IRNode::Function { name, params, return_type, body }
             }
+            other => other,
+        })
+        .collect()
+}
+
+/// `nodes` with C++'s loops' markers made what they are, now that what each loop goes through is
+/// known (see `Parser::cpp_range`): `CPP_EACH` a map's pair at the place (its entry) or an array's
+/// value, and `CPP_PLACE` (where `auto&` puts back what's in its variable) the map's value there,
+/// given the pair's second part, or the array's value.
+fn cpp_loops(nodes: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
+    let marker = |e: &Expr, name: &str| match e {
+        Expr::Call { name: marker, args } if marker == name && args.len() >= 2 => Some((args[0].clone(), args[1].clone(), types.map_types(&types.of(&args[0])).is_some(), args.get(2).cloned())),
+        _ => None,
+    };
+    let element = |all: Expr, at: Expr| Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all), op: Token::Plus, right: Box::new(at) }) };
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            IRNode::Assign { name, value } => match marker(&value, super::parser::CPP_EACH) {
+                Some((all, at, true, _)) => IRNode::Assign { name, value: Expr::Method { receiver: Box::new(all), method: "entry_at".to_string(), args: vec![at] } },
+                Some((all, at, false, _)) => IRNode::Assign { name, value: element(all, at) },
+                None => IRNode::Assign { name, value },
+            },
+            IRNode::Store { dst, value } => match marker(&dst, super::parser::CPP_PLACE) {
+                Some((all, at, true, _)) => IRNode::Store {
+                    dst: Expr::Unary { op: Token::Star, expr: Box::new(Expr::Method { receiver: Box::new(all), method: "__value_at__".to_string(), args: vec![at] }) },
+                    value: Expr::Field { base: Box::new(value), field: "second".to_string() },
+                },
+                Some((all, at, false, location)) => {
+                    let location = match location {
+                        Some(Expr::Literal(super::Literal::String(text))) => text,
+                        _ => String::new(),
+                    };
+                    let index = Expr::Bounds { index: Box::new(at), at: location };
+                    IRNode::Store { dst: element(all, index), value }
+                }
+                None => IRNode::Store { dst, value },
+            },
+            IRNode::If { cond, then_branch, else_branch } => IRNode::If { cond, then_branch: cpp_loops(then_branch, types), else_branch: else_branch.map(|b| cpp_loops(b, types)) },
+            IRNode::Loop { cond, body, step } => IRNode::Loop { cond, body: cpp_loops(body, types), step: cpp_loops(step, types) },
             other => other,
         })
         .collect()

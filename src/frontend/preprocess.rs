@@ -61,6 +61,7 @@ pub const LIBRARIES: [&str; 8] = ["lists.sf", "maps.sf", "complex.sf", "matrix.s
 /// Whether the program uses maps.
 fn map_spellings(tokens: &mut Vec<Tok>) -> bool {
     let mut any = go_maps(tokens);
+    any |= cpp_maps(tokens);
     let mut i = 0;
     while i < tokens.len() {
         let word = |k: usize, w: &str| tokens.get(k).is_some_and(|t| is_word(&t.0, w));
@@ -214,6 +215,215 @@ fn go_maps(tokens: &mut Vec<Tok>) -> bool {
     }
     *tokens = out;
     true
+}
+
+/// C++'s `std::string` is Surf's `string`.
+fn cpp_strings(tokens: &mut Vec<Tok>) {
+    let named = |tokens: &[Tok], k: usize| {
+        is_word(&tokens[k].0, "std")
+            && tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::ColonColon)
+            && tokens.get(k + 2).is_some_and(|(t, _)| is_word(t, "string"))
+            && !(k > 0 && matches!(tokens[k - 1].0, Token::Dot | Token::Arrow | Token::ColonColon))
+    };
+    if !(0..tokens.len()).any(|k| named(tokens, k)) {
+        return;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut k = 0;
+    while k < tokens.len() {
+        if named(tokens, k) {
+            k += 2;
+            continue;
+        }
+        out.push(tokens[k].clone());
+        k += 1;
+    }
+    *tokens = out;
+}
+
+/// C++'s maps made Surf's (see `maps.sf`): `std::map<K, V>` and `std::unordered_map<K, V>`
+/// (and, after `using namespace std;`, `map<K, V>`) are `Map<K, V>`; one declared with no value
+/// (`std::map<K, V> m;`) is `Map<K, V>::cpp_new()`, and one given `{{k, v}, ...}` (with `=` or
+/// not) `Map<K, V>::cpp_from({k: v, ...})`: maps whose keys read that aren't there are added, as
+/// C++'s are. `m.insert({k, v})`, `m.insert(std::make_pair(k, v))` and `m.insert(std::pair<K,
+/// V>(k, v))` are `m.cpp_insert(k, v)`. Whether there's one of C++'s maps.
+fn cpp_maps(tokens: &mut Vec<Tok>) -> bool {
+    let std_names = tokens.windows(3).any(|w| is_word(&w[0].0, "using") && is_word(&w[1].0, "namespace") && is_word(&w[2].0, "std"));
+    let named = |t: Option<&Tok>| matches!(t, Some((Token::Identifier(w), _)) if w == "map" || w == "unordered_map");
+    let is = |tokens: &[Tok], k: usize, t: Token| tokens.get(k).is_some_and(|(found, _)| *found == t);
+    let member = |tokens: &[Tok], k: usize| k > 0 && matches!(tokens[k - 1].0, Token::Dot | Token::Arrow | Token::ColonColon);
+    // (how many tokens the spelling takes before its `<`)
+    let head = |tokens: &[Tok], k: usize| -> Option<usize> {
+        if is_word(&tokens[k].0, "std") && is(tokens, k + 1, Token::ColonColon) && named(tokens.get(k + 2)) && is(tokens, k + 3, Token::Less) && !member(tokens, k) {
+            Some(3)
+        } else if std_names && named(tokens.get(k)) && is(tokens, k + 1, Token::Less) && !member(tokens, k) {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    if !(0..tokens.len()).any(|k| head(tokens, k).is_some()) {
+        return false;
+    }
+    // where the `<` at `less` closes; a `>>` closing it and what's around it is two `>`s
+    let close_of = |tokens: &mut Vec<Tok>, less: usize| -> Option<usize> {
+        let mut depth = 0;
+        for k in less..tokens.len() {
+            match tokens[k].0 {
+                Token::Less => depth += 1,
+                Token::Greater => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(k);
+                    }
+                }
+                Token::Shr if depth == 1 => {
+                    let span = tokens[k].1;
+                    tokens[k].0 = Token::Greater;
+                    tokens.insert(k + 1, (Token::Greater, span));
+                    return Some(k);
+                }
+                Token::Shr => {
+                    depth -= 2;
+                    if depth == 0 {
+                        return Some(k);
+                    }
+                }
+                Token::SemiColon | Token::LBrace | Token::RBrace | Token::EOF => return None,
+                _ => {}
+            }
+        }
+        None
+    };
+    let word = |t: &str, span: Span| (Token::Identifier(t.to_string()), span);
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len() + 16);
+    // (whether each `{` open is a struct's or a class's, whose fields aren't given values here)
+    let mut braces: Vec<bool> = Vec::new();
+    let mut declares = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        let span = tokens[i].1;
+        match &tokens[i].0 {
+            Token::Identifier(w) if matches!(w.as_str(), "struct" | "class" | "union") => declares = true,
+            Token::LBrace => braces.push(std::mem::take(&mut declares)),
+            Token::RBrace => {
+                braces.pop();
+            }
+            Token::SemiColon => declares = false,
+            _ => {}
+        }
+        if let Some(skip) = head(tokens, i)
+            && let Some(close) = close_of(tokens, i + skip)
+        {
+            let mut ty = vec![word("Map", span)];
+            ty.extend(tokens[i + skip..=close].iter().cloned());
+            out.extend(ty.iter().cloned());
+            i = close + 1;
+            // `std::map<K, V> m;`, `= {{k, v}, ...}`, `{{k, v}, ...}`: made C++'s way
+            let in_struct = braces.last().copied().unwrap_or(false);
+            if !in_struct && matches!(tokens.get(i), Some((Token::Identifier(_), _))) {
+                let made = |out: &mut Vec<Tok>, how: &str| {
+                    out.extend(ty.iter().cloned());
+                    out.extend([(Token::ColonColon, span), word(how, span), (Token::LParen, span)]);
+                };
+                match tokens.get(i + 1).map(|(t, _)| t) {
+                    Some(Token::SemiColon) => {
+                        out.extend([tokens[i].clone(), (Token::Assign, span)]);
+                        made(&mut out, "cpp_new");
+                        out.push((Token::RParen, span));
+                        i += 1;
+                    }
+                    Some(Token::Assign | Token::LBrace) => {
+                        let open = if is(tokens, i + 1, Token::Assign) { i + 2 } else { i + 1 };
+                        if is(tokens, open, Token::LBrace) {
+                            let end = closing(tokens, open);
+                            if let Some(pairs) = cpp_pairs(tokens, open, end) {
+                                out.extend([tokens[i].clone(), (Token::Assign, span)]);
+                                made(&mut out, "cpp_from");
+                                out.extend(pairs);
+                                out.push((Token::RParen, span));
+                                i = end + 1;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        // `m.insert({k, v})`, `m.insert(std::make_pair(k, v))`, `m.insert(std::pair<K, V>(k, v))`
+        if matches!(out.last(), Some((Token::Dot | Token::Arrow, _))) && is_word(&tokens[i].0, "insert") && is(tokens, i + 1, Token::LParen) {
+            let call_end = closing(tokens, i + 1);
+            let mut k = i + 2;
+            if is_word(&tokens.get(k).map_or(Token::EOF, |t| t.0.clone()), "std") && is(tokens, k + 1, Token::ColonColon) {
+                k += 2;
+            }
+            let inner = if is(tokens, k, Token::LBrace) {
+                Some((k, closing(tokens, k)))
+            } else if tokens.get(k).is_some_and(|(t, _)| is_word(t, "make_pair") || is_word(t, "pair")) {
+                let mut open = k + 1;
+                if is(tokens, open, Token::Less) {
+                    open = close_of(tokens, open).map_or(tokens.len(), |c| c + 1);
+                }
+                is(tokens, open, Token::LParen).then(|| (open, closing(tokens, open)))
+            } else {
+                None
+            };
+            if let Some((open, end)) = inner
+                && end + 1 == call_end
+                && call_end < tokens.len()
+            {
+                out.extend([word("cpp_insert", span), (Token::LParen, span)]);
+                out.extend(tokens[open + 1..end].iter().cloned());
+                out.push((Token::RParen, tokens[call_end].1));
+                i = call_end + 1;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    *tokens = out;
+    true
+}
+
+/// `{{k1, v1}, {k2, v2}}` (from `tokens[open]` to its `}` at `close`) written as a map is,
+/// `{k1: v1, k2: v2}`; None if it isn't pairs.
+fn cpp_pairs(tokens: &[Tok], open: usize, close: usize) -> Option<Vec<Tok>> {
+    if close >= tokens.len() {
+        return None;
+    }
+    let mut out = vec![tokens[open].clone()];
+    let mut k = open + 1;
+    while k < close {
+        if tokens[k].0 != Token::LBrace {
+            return None;
+        }
+        let end = closing(tokens, k);
+        let mut depth = 0i32;
+        let comma = (k + 1..end).find(|&m| {
+            match tokens[m].0 {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                Token::Comma if depth == 0 => return true,
+                _ => {}
+            }
+            false
+        })?;
+        out.extend(tokens[k + 1..comma].iter().cloned());
+        out.push((Token::Colon, tokens[comma].1));
+        out.extend(tokens[comma + 1..end].iter().cloned());
+        k = end + 1;
+        if k < close {
+            if tokens[k].0 != Token::Comma {
+                return None;
+            }
+            out.push(tokens[k].clone());
+            k += 1;
+        }
+    }
+    out.push(tokens[close].clone());
+    Some(out)
 }
 
 /// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
@@ -2335,6 +2545,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if fractions {
         p.file("fraction.sf", FRACTION, &dir, None);
     }
+    cpp_strings(&mut p.out);
     // a program that uses maps gets the file they're written in (see `maps.sf`), before lists:
     // a map's keys and values are given as lists (unless it has a `Map` of its own)
     let own_map = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));

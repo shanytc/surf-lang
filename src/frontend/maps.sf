@@ -18,16 +18,17 @@
 // A key read that isn't there stops the program (Python's KeyError), but a map made Go's way
 // (`make(map[K]V)`, `map[K]V{...}`: see `made`) reads it as a value of zeros, as Go does, and
 // `m[k] += 1` adds it; Go's nil map (`var m map[K]V`) reads as an empty one, and putting a key in
-// it stops the program. Each is decided where a key isn't found: finding one costs nothing more.
+// it stops the program; a map made C++'s way (`std::map<K, V> m;`) adds a key read that isn't
+// there, as C++ does. Each is decided where a key isn't found: finding one costs nothing more.
 
 struct MapEntry<K, V> {
-    key: K,
-    value: V,
+    first: K,           // the key (C++'s `p.first`, `it->first`)
+    second: V,          // its value
 }
 
 struct Map<K, V> {
-    entries: *MapEntry<K, V>,   // room for `room` entries, of which the first `count` are the map's
-    count: int,
+    entries: *MapEntry<K, V>,   // room for `room` entries, of which the first `used` are the map's
+    used: int,
     room: int,
     slots: *int,                // the index: `mask + 1` slots, each where a key's entry is (with
                                 // bits of its hash: see the top), or -1
@@ -35,7 +36,8 @@ struct Map<K, V> {
     last: int,                  // the entry found last (`k in m` then `m[k]` looks once)
     made: int,                  // how it was made: 0 Surf's way (a key read that isn't there
                                 // stops the program), 1 Go's (it's a value of zeros), 2 Go's nil
-                                // map (`var m map[K]V`: read as Go's, nothing can be put in it)
+                                // map (`var m map[K]V`: read as Go's, nothing can be put in it),
+                                // 3 C++'s (it's added, with a value of zeros)
 }
 
 impl<K, V> Map<K, V> {
@@ -57,6 +59,18 @@ impl<K, V> Map<K, V> {
         return m;
     }
 
+    // C++'s `std::map<K, V> m;`: an empty map whose keys read that aren't there are added, with
+    // values of zeros; and `std::map<K, V> m = {{k, v}, ...}`, map `m` (written out) read so.
+    fn cpp_new() -> Map<K, V> {
+        let m = Map<K, V>::new();
+        m.made = 3;
+        return m;
+    }
+    fn cpp_from(m: Map<K, V>) -> Map<K, V> {
+        m.made = 3;
+        return m;
+    }
+
     // Go's `var m map[K]V`: a nil map, read as an empty one; putting a key in stops the program.
     fn go_nil() -> Map<K, V> {
         let m = Map<K, V>::new();
@@ -65,12 +79,12 @@ impl<K, V> Map<K, V> {
     }
 
     fn len(&self) -> int {
-        return self.count;
+        return self.used;
     }
 
     // Where `key` (whose hash is `h`) is among the entries, or -1.
     fn find(&self, key: K, h: u32) -> int {
-        if self.count == 0 {
+        if self.used == 0 {
             return -1;
         }
         let mask = self.mask;
@@ -83,7 +97,7 @@ impl<K, V> Map<K, V> {
             }
             // (the same bits of the hash: the slot without them is the entry's place)
             let e = slot ^ tag;
-            if e <= mask && __sf_same(&self.entries[e].key, &key) {
+            if e <= mask && __sf_same(&self.entries[e].first, &key) {
                 self.last = e;
                 return e;
             }
@@ -100,7 +114,7 @@ impl<K, V> Map<K, V> {
     // Where `key` is, if it's the key found last (its entry is there, whatever changed since).
     fn recent(&self, key: K) -> int {
         let e = self.last;
-        if e < self.count && __sf_same(&self.entries[e].key, &key) {
+        if e < self.used && __sf_same(&self.entries[e].first, &key) {
             return e;
         }
         return -1;
@@ -124,8 +138,8 @@ impl<K, V> Map<K, V> {
         self.slots = slots;
         self.mask = mask;
         let tags = 0x7FFFFFFF ^ mask;
-        for e in 0..self.count {
-            let h: u32 = __sf_hash(&entries[e].key);
+        for e in 0..self.used {
+            let h: u32 = __sf_hash(&entries[e].first);
             let at = (h as int) & mask;
             while slots[at] >= 0 {
                 at = (at + 1) & mask;
@@ -159,19 +173,19 @@ impl<K, V> Map<K, V> {
                 break;
             }
             let e = slot ^ tag;
-            if e <= mask && __sf_same(&self.entries[e].key, &key) {
+            if e <= mask && __sf_same(&self.entries[e].first, &key) {
                 return e;
             }
             at = (at + 1) & mask;
         }
-        if self.count == self.room {
+        if self.used == self.room {
             self.more_room_slow();
         }
-        let e = self.count;
-        self.entries[e].key = key;
+        let e = self.used;
+        self.entries[e].first = key;
         self.slots[at] = e | tag;
-        self.count += 1;
-        if self.count * 3 >= (self.mask + 1) * 2 {
+        self.used += 1;
+        if self.used * 3 >= (self.mask + 1) * 2 {
             self.index_slow((self.mask + 1) * 2);
         }
         return e;
@@ -191,30 +205,45 @@ impl<K, V> Map<K, V> {
     }
 
     // A key read that isn't there: the program stops (Python's KeyError), but in a map made Go's
-    // way it's a value of zeros, the one past the last entry (seldom: `_slow`, see `place`).
-    fn missing_slow(&mut self) -> int {
+    // way it's a value of zeros, the one past the last entry, and in one made C++'s way it's
+    // added with that value (seldom: `_slow`, see `place`).
+    fn missing_slow(&mut self, key: K) -> int {
         if self.made == 0 {
             __sf_fail("a key that isn't in the map");
+        }
+        if self.made == 3 {
+            return self.added(key);
         }
         return self.zeros_slow();
     }
 
     // A key written to that isn't there (`m[k] += 1`): the program stops, but in a map made Go's
-    // way it's added, with a value of zeros (seldom).
+    // or C++'s way it's added, with a value of zeros (seldom).
     fn added_slow(&mut self, key: K) -> int {
         if self.made == 0 {
             __sf_fail("a key that isn't in the map");
         }
-        return self.place(key);
+        return self.added(key);
+    }
+
+    // Where `key`'s entry is, added if it isn't there with a value of zeros or, where its type
+    // has one, a new value (an empty list or map: C++'s `m[k].push_back(x)`).
+    fn added(&mut self, key: K) -> int {
+        let before = self.used;
+        let e = self.place(key);
+        if self.used > before {
+            __sf_fresh(&self.entries[e].second);
+        }
+        return e;
     }
 
     // The place past the last entry, which holds a value of zeros (room made for it if there's
     // none; seldom).
     fn zeros_slow(&mut self) -> int {
-        if self.count == self.room {
+        if self.used == self.room {
             self.more_room_slow();
         }
-        return self.count;
+        return self.used;
     }
 
     // `m[key]`: its value; the program stops if it isn't there (a map made Go's way gives a value
@@ -224,10 +253,10 @@ impl<K, V> Map<K, V> {
         if e < 0 {
             e = self.find(key, __sf_hash(&key));
             if e < 0 {
-                e = self.missing_slow();
+                e = self.missing_slow(key);
             }
         }
-        return self.entries[e].value;
+        return self.entries[e].second;
     }
 
     // Go's `v, ok := m[key]`: its value, or a value of zeros if it isn't there; `*ok` says which.
@@ -237,13 +266,13 @@ impl<K, V> Map<K, V> {
         if e < 0 {
             e = self.zeros_slow();
         }
-        return self.entries[e].value;
+        return self.entries[e].second;
     }
 
     // `m[key] = value`: the key given that value, added if it isn't there.
     fn __setitem__(&mut self, key: K, value: V) {
         let e = self.place(key);
-        self.entries[e].value = value;
+        self.entries[e].second = value;
     }
 
     // Where the value of `key` is, to change it in place (`m[key].x = 1`); it must be there (in a
@@ -256,26 +285,26 @@ impl<K, V> Map<K, V> {
                 e = self.added_slow(key);
             }
         }
-        return &self.entries[e].value;
+        return &self.entries[e].second;
     }
 
     // Where the value of `key` is, given `other` first if it isn't there (`m[k] = m.get(k, 0) + 1`
     // done with one look for the key: see `maps::brackets`).
     fn __slot__(&mut self, key: K, other: V) -> *V {
-        let before = self.count;
+        let before = self.used;
         let e = self.place(key);
-        if self.count > before {
-            self.entries[e].value = other;
+        if self.used > before {
+            self.entries[e].second = other;
         }
-        return &self.entries[e].value;
+        return &self.entries[e].second;
     }
 
     // Where the value of `key` is, added with a value of zeros if it isn't there (`m[k] =
     // m.get(k, 0) + 1`, see `maps::brackets`).
     fn __added_at__(&mut self, key: K) -> *V {
         // (the entries found once the key is placed: they may move then)
-        let e = self.place(key);
-        return &self.entries[e].value;
+        let e = self.added(key);
+        return &self.entries[e].second;
     }
 
     // Where `key` is among the entries, or -1 (`if k in m { return m[k]; }`: see `maps::brackets`).
@@ -298,30 +327,30 @@ impl<K, V> Map<K, V> {
         if e < 0 {
             return other;
         }
-        return self.entries[e].value;
+        return self.entries[e].second;
     }
 
     // The value of `key`, given `other` first if it isn't there (Python's `setdefault`).
     fn setdefault(&mut self, key: K, other: V) -> V {
-        let before = self.count;
+        let before = self.used;
         let e = self.place(key);
-        if self.count > before {
-            self.entries[e].value = other;
+        if self.used > before {
+            self.entries[e].second = other;
         }
-        return self.entries[e].value;
+        return self.entries[e].second;
     }
 
     // Rust's ways (see `maps::brackets` for `m.get(&k)`, `m.entry(k).or_insert(v)` and the `&`
     // before a key, which go): `m.insert(k, v)` gives the value `k` had, if it was there.
     fn insert(&mut self, key: K, value: V) -> Option<V> {
-        let before = self.count;
+        let before = self.used;
         let e = self.place(key);
-        if self.count > before {
-            self.entries[e].value = value;
+        if self.used > before {
+            self.entries[e].second = value;
             return None;
         }
-        let old = self.entries[e].value;
-        self.entries[e].value = value;
+        let old = self.entries[e].second;
+        self.entries[e].second = value;
         return Some(old);
     }
 
@@ -334,7 +363,7 @@ impl<K, V> Map<K, V> {
         if e < 0 {
             return None;
         }
-        return Some(self.entries[e].value);
+        return Some(self.entries[e].second);
     }
 
     // `m.get_mut(&k)`: where the value of `key` is, to change it, if it's there.
@@ -343,7 +372,7 @@ impl<K, V> Map<K, V> {
         if e < 0 {
             return None;
         }
-        return Some(&self.entries[e].value);
+        return Some(&self.entries[e].second);
     }
 
     fn contains_key(&self, key: K) -> bool {
@@ -351,7 +380,7 @@ impl<K, V> Map<K, V> {
     }
 
     fn is_empty(&self) -> bool {
-        return self.count == 0;
+        return self.used == 0;
     }
 
     // `m.remove(&k)`: the value of `key`, taken out with it, if it was there.
@@ -360,18 +389,18 @@ impl<K, V> Map<K, V> {
         if e < 0 {
             return None;
         }
-        let value = self.entries[e].value;
+        let value = self.entries[e].second;
         self.take_out(e);
         return Some(value);
     }
 
     // The entry at place `e` taken out, the entries after it moved down one place.
     fn take_out(&mut self, e: int) {
-        __sf_forget(&self.entries[e].key);
-        __sf_forget(&self.entries[e].value);
-        memmove(&self.entries[e], &self.entries[e + 1], (self.count - e - 1) * sizeof(MapEntry<K, V>));
-        self.count -= 1;
-        memset(&self.entries[self.count], 0, sizeof(MapEntry<K, V>));
+        __sf_forget(&self.entries[e].first);
+        __sf_forget(&self.entries[e].second);
+        memmove(&self.entries[e], &self.entries[e + 1], (self.used - e - 1) * sizeof(MapEntry<K, V>));
+        self.used -= 1;
+        memset(&self.entries[self.used], 0, sizeof(MapEntry<K, V>));
         self.index_slow(self.mask + 1);
     }
 
@@ -391,7 +420,7 @@ impl<K, V> Map<K, V> {
     // The value of `key`, taken out with it; the program stops if it isn't there.
     fn pop(&mut self, key: K) -> V {
         let e = self.place_of(key);
-        let value = self.entries[e].value;
+        let value = self.entries[e].second;
         self.take_out(e);
         return value;
     }
@@ -402,18 +431,18 @@ impl<K, V> Map<K, V> {
         if e < 0 {
             return other;
         }
-        let value = self.entries[e].value;
+        let value = self.entries[e].second;
         self.take_out(e);
         return value;
     }
 
     fn clear(&mut self) {
-        for e in 0..self.count {
-            __sf_forget(&self.entries[e].key);
-            __sf_forget(&self.entries[e].value);
+        for e in 0..self.used {
+            __sf_forget(&self.entries[e].first);
+            __sf_forget(&self.entries[e].second);
         }
-        memset(self.entries, 0, self.count * sizeof(MapEntry<K, V>));
-        self.count = 0;
+        memset(self.entries, 0, self.used * sizeof(MapEntry<K, V>));
+        self.used = 0;
         if self.slots != null {
             memset(self.slots, 255, (self.mask + 1) * sizeof(int));
         }
@@ -422,17 +451,17 @@ impl<K, V> Map<K, V> {
     // The keys, in order, as a new list (and the values, at the same places).
     fn keys(&self) -> List<K> {
         let list = List<K>::new();
-        list.reserve(self.count);
-        for e in 0..self.count {
-            list.push(self.entries[e].key);
+        list.reserve(self.used);
+        for e in 0..self.used {
+            list.push(self.entries[e].first);
         }
         return list;
     }
     fn values(&self) -> List<V> {
         let list = List<V>::new();
-        list.reserve(self.count);
-        for e in 0..self.count {
-            list.push(self.entries[e].value);
+        list.reserve(self.used);
+        for e in 0..self.used {
+            list.push(self.entries[e].second);
         }
         return list;
     }
@@ -440,33 +469,104 @@ impl<K, V> Map<K, V> {
     // A map of its own with the same keys and values.
     fn copy(&self) -> Map<K, V> {
         let other = Map<K, V>::new();
-        for e in 0..self.count {
-            other.__setitem__(self.entries[e].key, self.entries[e].value);
+        for e in 0..self.used {
+            other.__setitem__(self.entries[e].first, self.entries[e].second);
         }
         return other;
     }
 
     // Every key of `other` given its value there.
     fn update(&mut self, other: Map<K, V>) {
-        for e in 0..other.count {
-            self.__setitem__(other.entries[e].key, other.entries[e].value);
+        for e in 0..other.used {
+            self.__setitem__(other.entries[e].first, other.entries[e].second);
         }
     }
 
     // The key and the value at place `e` (a `for` loop's, and `if k in m { return m[k]; }`'s).
     fn key_at(&self, e: int) -> K {
-        return self.entries[e].key;
+        return self.entries[e].first;
     }
     fn value_at(&self, e: int) -> V {
-        return self.entries[e].value;
+        return self.entries[e].second;
+    }
+
+    // C++'s `for (auto& p : m)`: the key and value at place `e`, as a pair (`p.first`,
+    // `p.second`); and where the value is, which `auto&` changes (see `Parser::cpp_range`).
+    fn entry_at(&self, e: int) -> MapEntry<K, V> {
+        return self.entries[e];
+    }
+    fn __value_at__(&mut self, e: int) -> *V {
+        return &self.entries[e].second;
+    }
+
+    // C++'s ways: `m.at(k)` (the program stops if `k` isn't there), `m.count(k)` (1 or 0),
+    // `m.size()`, `m.empty()`, `m.erase(k)` (how many it took out), `m.insert({k, v})` (see
+    // `preprocess::cpp_maps`), `m.emplace(k, v)` and `m.try_emplace(k, v)` (whether `k` was
+    // added: a key already there keeps its value), `m.insert_or_assign(k, v)`.
+    fn at(&self, key: K) -> V {
+        return self.entries[self.place_of(key)].second;
+    }
+    fn count(&self, key: K) -> int {
+        return self.find(key, __sf_hash(&key)) >= 0 ? 1 : 0;
+    }
+    fn size(&self) -> int {
+        return self.used;
+    }
+    fn empty(&self) -> bool {
+        return self.used == 0;
+    }
+    fn erase(&mut self, key: K) -> int {
+        let e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            return 0;
+        }
+        self.take_out(e);
+        return 1;
+    }
+    fn cpp_insert(&mut self, key: K, value: V) -> bool {
+        let before = self.used;
+        let e = self.place(key);
+        if self.used == before {
+            return false;
+        }
+        self.entries[e].second = value;
+        return true;
+    }
+    fn emplace(&mut self, key: K, value: V) -> bool { return self.cpp_insert(key, value); }
+    fn try_emplace(&mut self, key: K, value: V) -> bool { return self.cpp_insert(key, value); }
+    fn insert_or_assign(&mut self, key: K, value: V) -> bool {
+        let before = self.used;
+        let e = self.place(key);
+        self.entries[e].second = value;
+        return self.used > before;
+    }
+
+    // C++'s iterators: where an entry is (`it->first`, `it->second`, `++it` the next one), the
+    // first one's place (`m.begin()`), or just past the last (`m.end()`), which `m.find(k)` gives
+    // if `k` isn't there. Like an `unordered_map`'s, they go stale when the map grows.
+    fn find_entry(&self, key: K) -> *MapEntry<K, V> {
+        let e = self.find(key, __sf_hash(&key));
+        return e < 0 ? self.end() : self.entries + e;
+    }
+    fn begin(&self) -> *MapEntry<K, V> {
+        return self.entries;
+    }
+    fn end(&self) -> *MapEntry<K, V> {
+        return self.entries + self.used;
+    }
+    // `m.erase(it)`: the entry at `it` taken out; where the one after it is now (the same place).
+    fn erase_at(&mut self, it: *MapEntry<K, V>) -> *MapEntry<K, V> {
+        let e = (it - self.entries) as int;
+        self.take_out(e);
+        return self.entries + e;
     }
 }
 
 impl<K, V> Drop for Map<K, V> {
     fn drop(&mut self) {
-        for e in 0..self.count {
-            __sf_forget(&self.entries[e].key);
-            __sf_forget(&self.entries[e].value);
+        for e in 0..self.used {
+            __sf_forget(&self.entries[e].first);
+            __sf_forget(&self.entries[e].second);
         }
         free(self.entries);
         free(self.slots);

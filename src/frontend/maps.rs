@@ -400,7 +400,7 @@ fn rust_ways(e: &mut Expr, types: &Types) {
     {
         lent_key(key, receiver, types);
     }
-    let named = types.method_named(&types.of(receiver), method, args.len());
+    let named = types.method_named(&types.of(receiver), method, args.len(), args.first());
     *method = named;
 }
 

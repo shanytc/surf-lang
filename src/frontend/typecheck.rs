@@ -1622,7 +1622,7 @@ impl Checker<'_> {
         if (method == "entry" && args.len() == 1 && self.types.map_types(&ty).is_some()) || self.types.entry_value(receiver, method).is_some() {
             return None;
         }
-        let method = &self.types.method_named(&ty, method, args.len());
+        let method = &self.types.method_named(&ty, method, args.len(), args.first().map(|(e, _)| e));
         if let Some(found) = super::vectors::check_method(&ty, method, args, span, call, &|e| self.types.of(e)) {
             return found.err();
         }

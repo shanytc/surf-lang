@@ -29,6 +29,14 @@ use super::{
 
 mod channels;
 pub use channels::{GO_RANGE, GO_VALUE};
+
+/// The name of the marker C++'s `for (auto& x : xs)` gives `x` (see `Parser::cpp_range`): each
+/// value of a list, array or string `xs`, or each key and value of a map (a pair: `x.first`,
+/// `x.second`), whichever `xs` turns out to be (see `threads::channel_loops`).
+pub const CPP_EACH: &str = "#cpp_each";
+/// Where C++'s `auto&` loop variable is (`CPP_EACH`'s place, a map's value), as the place a
+/// `Store` puts it back after it changes.
+pub const CPP_PLACE: &str = "#cpp_place";
 mod races;
 mod enums;
 mod items;
@@ -263,6 +271,17 @@ enum Iterable {
     StepBy(Box<Iterable>, Expr, Span),
     /// an array's values (`for x in a`), with their indexes for Python's `enumerate(a)`
     Each { items: Expr, span: Span, enumerate: bool },
+}
+
+/// How C++'s `for (T x : xs)` gives its variables (see `Parser::cpp_range`).
+#[derive(Debug, Clone, Copy)]
+struct CppEach {
+    /// `[k, v]`: each key and value of a map
+    pairs: bool,
+    /// `auto&` (not `const`): what's put in the variable is put where the value is too
+    write_through: bool,
+    /// `const`: the variable can't be given another value
+    read_only: bool,
 }
 
 /// Where a range counting by one stops (see `by_one`).
@@ -518,6 +537,8 @@ pub struct Parser {
     after_as: bool,
     /// set while Go's `for v := range x` is read: `v` is what `channels::GO_RANGE` gives
     go_range_each: bool,
+    /// set while C++'s `for (auto& x : xs)` is read (see `cpp_range`)
+    cpp_each: Option<CppEach>,
     /// a variable declared a map is given the braces about to be read: `{k: v}` is a map's key
     /// `k` (a variable), not a struct's field (see `braces`)
     map_wanted: bool,
@@ -661,6 +682,7 @@ impl Parser {
             deref_operand: None,
             after_as: false,
             go_range_each: false,
+            cpp_each: None,
             map_wanted: false,
             lambda_writes: Vec::new(),
         }
@@ -4284,6 +4306,12 @@ impl Parser {
         if pattern {
             return self.parse_for_in(label, paren, true);
         }
+        // C++'s `for (auto& x : xs)`, `for (const auto& [k, v] : m)`, `for (int x : xs)`
+        if let Some(open) = paren
+            && self.at_cpp_range()
+        {
+            return self.cpp_range(label, open);
+        }
         if paren.is_none() && self.at_go_range() {
             return self.parse_go_range(label);
         }
@@ -4465,11 +4493,81 @@ impl Parser {
         Ok(nodes)
     }
 
+    /// Whether C++'s `for (T x : xs)` follows the `(` of a `for`: a `:` before its `)`, and no `;`.
+    fn at_cpp_range(&mut self) -> bool {
+        // (not `for (let i: int = 0; ...)`, whose `:` is a type's)
+        let (mut depth, mut colon) = (0i32, false);
+        for k in 0..64 {
+            let token = if k == 0 { self.cur_token.clone() } else { self.peek_nth(k - 1).clone() };
+            match token {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen if depth == 0 => return colon,
+                Token::RParen | Token::RBracket | Token::RBrace if depth == 0 => return false,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                Token::Colon if depth == 0 => colon |= k > 0,
+                Token::SemiColon | Token::EOF => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// C++'s `for (T x : xs) { ... }` (after its `(`, at `open`): each value of `xs`, a list, an
+    /// array, a string or a map (whose values are pairs, `x.first` and `x.second`); with
+    /// `[k, v]`, each key and value of map `xs`. Whatever type is written, the values are what
+    /// they are. A variable declared `&` (and not `const`) is where the value is: what's put in
+    /// it is put there too, after each statement that changes it (see `cpp_write_back`).
+    fn cpp_range(&mut self, label: Option<String>, open: Span) -> PResult<Vec<IRNode>> {
+        let read_only = self.at_keyword("const") || self.at_keyword("constexpr");
+        let mut by_reference = false;
+        let mut names: Vec<(String, Span)> = Vec::new();
+        // (the type, `&` or `&&`, then the name, the last word before the `:`, or `[names]`)
+        while self.cur_token != Token::Colon {
+            match self.cur_token.clone() {
+                Token::Ampersand | Token::AndAnd => by_reference = true,
+                Token::LBracket => {
+                    self.advance();
+                    names.clear();
+                    loop {
+                        names.push(self.identifier("a name for each part")?);
+                        if self.cur_token != Token::Comma {
+                            break;
+                        }
+                        self.advance();
+                    }
+                    self.expect(Token::RBracket, "`]` after the names")?;
+                    continue;
+                }
+                Token::Identifier(word) => names = vec![(word, self.cur_span)],
+                Token::EOF => return Err(self.unexpected("`:` and what the loop goes through")),
+                _ => {}
+            }
+            self.advance();
+        }
+        self.advance(); // `:`
+        let start = self.cur_span.start;
+        let items = self.nested(Self::parse_logic)?;
+        let span = Span::new(start, self.prev_end);
+        self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
+        let mut names = names.into_iter();
+        let (first, second) = match (names.next(), names.next(), names.next()) {
+            (Some(first), second, None) => (first, second),
+            (_, _, Some((_, at))) => {
+                return Err(Diagnostic::error("a map's pairs have two parts").label(at, "a third name").help("name the key and the value: `for (auto& [k, v] : m)`"));
+            }
+            (None, ..) => return Err(self.unexpected("a loop variable before the `:`")),
+        };
+        self.cpp_each = Some(CppEach { pairs: second.is_some(), write_through: by_reference && !read_only, read_only });
+        self.for_each(label, first, second, items, span, false)
+    }
+
     /// A loop through each value of an array (`items`, written at `span`): `value` is each one,
     /// and with `enumerate` (Python), the first name is its index.
     fn for_each(&mut self, label: Option<String>, first: (String, Span), second: Option<(String, Span)>, items: Expr, span: Span, enumerate: bool) -> PResult<Vec<IRNode>> {
         // (Go's `for v := range x`, not the loops inside it)
         let go_range = std::mem::take(&mut self.go_range_each);
+        // (C++'s `for (auto& x : xs)`, see `cpp_range`)
+        let cpp = self.cpp_each.take();
         // `for k, v in m.items()` (Python), `for (k, v) in &m` and `in m.iter()` (Rust): each key
         // of map `m` and its value; `for (i, x) in xs.iter().enumerate()` (Rust): each index and
         // value
@@ -4488,6 +4586,7 @@ impl Parser {
             other => other,
         };
         let (items, pairs) = match (items, &second) {
+            (items, Some(_)) if cpp.is_some_and(|c| c.pairs) => (items, true),
             (Expr::Method { receiver, method, args }, Some(_)) if !enumerate && method == "items" && args.is_empty() => {
                 forget(self, "items");
                 (*receiver, true)
@@ -4525,23 +4624,29 @@ impl Parser {
         if !bytes {
             self.checks.push(Check::Iterate { value: items.clone(), span });
         }
-        // a copy of the array, gone through with a hidden index
+        // a copy of the array, gone through with a hidden index (C++'s `auto&` changes the array
+        // itself, where it's a variable)
+        let write_through = cpp.is_some_and(|c| c.write_through);
+        let itself = (write_through && matches!(items, Expr::Variable(_))).then(|| items.clone());
         let (all, at) = (self.hidden("items"), self.hidden("at"));
         let mut nodes = vec![IRNode::VarDecl(vec![local(&all, None), local(&at, Some(0))]), assign(&all, items)];
-        // the loop's variables belong to it, and are set by it
+        // the loop's variables belong to it, and are set by it (C++'s, unless `const`, can be
+        // given other values as other variables can)
         let mut vars = Vec::new();
         for (name, name_span) in index.iter().chain(std::iter::once(&value)) {
             self.in_for_header = true;
             let var = self.declare(name, *name_span);
             self.in_for_header = false;
-            self.loop_vars.insert(var.clone(), (name.clone(), *name_span));
+            if !cpp.is_some_and(|c| !c.read_only) {
+                self.loop_vars.insert(var.clone(), (name.clone(), *name_span));
+            }
             self.vars.insert(var.clone(), VarInfo { source: name.clone(), declared: Declared::No, readonly: None, span: *name_span });
             vars.push(var);
         }
         nodes.push(IRNode::VarDecl(vars.iter().map(|v| local(v, None)).collect()));
         let body = self.loop_body("the `for` header", label)?;
         let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
-        let from = if bytes { method("bytes") } else { Expr::Variable(all.clone()) };
+        let from = if bytes { method("bytes") } else { itself.unwrap_or_else(|| Expr::Variable(all.clone())) };
         let go_marker = |name: &str| Expr::Call { name: name.to_string(), args: vec![from.clone(), Expr::Variable(at.clone())] };
         let element = if go_range && index.is_some() {
             // (Go's `for k, v := range x`: a map's value, or an array's, see `channels::GO_VALUE`)
@@ -4550,6 +4655,9 @@ impl Parser {
             // (Go's `for v := range x`: a channel's value, a map's key or the index, see
             // `channels::GO_RANGE`)
             go_marker(channels::GO_RANGE)
+        } else if cpp.is_some() {
+            // (C++'s `for (auto x : xs)`: an array's value, or a map's key and value, see `CPP_EACH`)
+            go_marker(CPP_EACH)
         } else {
             Expr::Unary { op: Token::Star, expr: Box::new(bin(from.clone(), Token::Plus, Expr::Variable(at.clone()))) }
         };
@@ -4568,6 +4676,25 @@ impl Parser {
         } else if index.is_some() {
             each.push(assign(&vars[0], Expr::Variable(at.clone())));
         }
+        // (C++'s `auto&`: what's put in the variable put back where it came from)
+        let body = match (write_through, pairs) {
+            (true, false) => {
+                // (with where the loop goes through them, for the index's check)
+                let mut place = go_marker(CPP_PLACE);
+                if let Expr::Call { args, .. } = &mut place {
+                    args.push(Expr::Literal(Literal::String(self.location(span.start))));
+                }
+                cpp_write_back(body, vars.last().unwrap(), &|value| IRNode::Store { dst: place.clone(), value })
+            }
+            (true, true) => {
+                let place = Expr::Unary {
+                    op: Token::Star,
+                    expr: Box::new(Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: "__value_at__".to_string(), args: vec![Expr::Variable(at.clone())] }),
+                };
+                cpp_write_back(body, &vars[1], &|value| IRNode::Store { dst: place.clone(), value })
+            }
+            _ => body,
+        };
         each.extend(body);
         let count = if bytes { method("byte_len") } else { Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all)] } };
         nodes.push(IRNode::Loop {
@@ -6838,5 +6965,55 @@ fn rust_pairs(items: &Expr) -> bool {
         Expr::Unary { op: Token::Ampersand, expr } => matches!(**expr, Expr::Variable(_) | Expr::Field { .. }),
         Expr::Method { receiver, method, args } => matches!(method.as_str(), "iter" | "iter_mut" | "into_iter") && args.is_empty() && matches!(**receiver, Expr::Variable(_) | Expr::Field { .. }),
         _ => false,
+    }
+}
+
+/// `body` (a C++ loop's, see `Parser::cpp_range`) with what's in `auto&` variable `var` put back
+/// where it came from (`put(var)`) after each statement that changes it: one giving it a value,
+/// putting something in a part of it, calling a method of it or taking its address (in its
+/// blocks too).
+fn cpp_write_back(body: Vec<IRNode>, var: &str, put: &dyn Fn(Expr) -> IRNode) -> Vec<IRNode> {
+    let mut out = Vec::with_capacity(body.len());
+    for node in body {
+        let changes = match &node {
+            IRNode::Assign { name, value } => name == var || changes_in(value, var),
+            IRNode::Store { dst, value } => part_of(dst, var) || changes_in(dst, var) || changes_in(value, var),
+            IRNode::Eval(e) => changes_in(e, var),
+            _ => false,
+        };
+        let node = match node {
+            IRNode::If { cond, then_branch, else_branch } => {
+                IRNode::If { cond, then_branch: cpp_write_back(then_branch, var, put), else_branch: else_branch.map(|b| cpp_write_back(b, var, put)) }
+            }
+            IRNode::Loop { cond, body, step } => IRNode::Loop { cond, body: cpp_write_back(body, var, put), step: cpp_write_back(step, var, put) },
+            other => other,
+        };
+        out.push(node);
+        if changes {
+            out.push(put(Expr::Variable(var.to_string())));
+        }
+    }
+    out
+}
+
+/// Whether place `e` is variable `var` or a part of it (`var.x`, `var[i]`).
+fn part_of(e: &Expr, var: &str) -> bool {
+    match e {
+        Expr::Variable(v) => v == var,
+        Expr::At { expr, .. } | Expr::Field { base: expr, .. } => part_of(expr, var),
+        Expr::Unary { op: Token::Star, expr } => match &**expr {
+            Expr::Binary { left, op: Token::Plus, .. } => part_of(left, var),
+            other => part_of(other, var),
+        },
+        _ => false,
+    }
+}
+
+/// Whether working `e` out may change variable `var`: a method of it called, its address taken.
+fn changes_in(e: &Expr, var: &str) -> bool {
+    match e {
+        Expr::Method { receiver, .. } if part_of(receiver, var) => true,
+        Expr::Unary { op: Token::Ampersand, expr } if part_of(expr, var) => true,
+        _ => crate::frontend::optimize::children(e).into_iter().any(|child| changes_in(child, var)),
     }
 }
