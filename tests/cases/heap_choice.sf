@@ -1,0 +1,107 @@
+// Heap sort's child choice, `if child + 1 < end && a[child] < a[child + 1] { child += 1 }`: at -O3,
+// where `end` is above 256 the loop's version that makes the choice without a jump runs, and
+// where it's not the loop as written (see `Lower::coin_flips`); here are heaps of each size, and
+// one on the line.
+int moves = 0;
+int numbers[600];
+int seed = 11;
+
+fn next() -> int {
+    seed = (seed * 75 + 74) % 65537;
+    return seed % 1000 - 500;
+}
+
+fn sift_down(a: *int, start: int, end: int) {
+    let root = start;
+    while true {
+        let child = 2 * root + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && a[child] < a[child + 1] {
+            child += 1;
+        }
+        if a[root] >= a[child] {
+            break;
+        }
+        let t = a[root];
+        a[root] = a[child];
+        a[child] = t;
+        moves += 1;
+        root = child;
+    }
+}
+
+fn heap_sort(a: *int, n: int) {
+    for (int start = n div 2 - 1; start >= 0; start--) {
+        sift_down(a, start, n);
+    }
+    for (int end = n - 1; end > 0; end--) {
+        let t = a[0];
+        a[0] = a[end];
+        a[end] = t;
+        sift_down(a, 0, end);
+    }
+}
+
+// the choice made the other way: the lesser child, `<=` (a heap with the least first)
+fn sift_up_down(a: *int, root: int, end: int) -> int {
+    let steps = 0;
+    while true {
+        let child = 2 * root + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 <= end - 1 && a[child + 1] < a[child] {
+            child += 1;
+        }
+        if a[root] <= a[child] {
+            break;
+        }
+        let t = a[root];
+        a[root] = a[child];
+        a[child] = t;
+        steps += 1;
+        root = child;
+    }
+    return steps;
+}
+
+fn sorted(a: *int, n: int) -> bool {
+    for (int i = 1; i < n; i++) {
+        if a[i - 1] > a[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn weighed(a: *int, n: int) -> int {
+    let sum = 0;
+    for (int i = 0; i < n; i++) {
+        sum += (i % 7 + 1) * a[i];
+    }
+    return sum;
+}
+
+fn main() {
+    let sizes = [600, 300, 257, 256, 50, 2, 1, 0];
+    for (int k = 0; k < 8; k++) {
+        let n = sizes[k];
+        for (int i = 0; i < n; i++) {
+            numbers[i] = next();
+        }
+        moves = 0;
+        heap_sort(&numbers[0], n);
+        print(n, " ", moves, " ", sorted(&numbers[0], n), " ", weighed(&numbers[0], n));
+    }
+    // a heap with the least first, built from the bottom
+    for (int i = 0; i < 400; i++) {
+        numbers[i] = next();
+    }
+    let steps = 0;
+    for (int start = 199; start >= 0; start--) {
+        steps += sift_up_down(&numbers[0], start, 400);
+    }
+    print("least ", steps, " ", numbers[0], " ", weighed(&numbers[0], 400));
+}

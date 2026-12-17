@@ -2649,6 +2649,12 @@ const ONCE: usize = 200;
 /// room that grows with the square of their number.
 const BUDGET: usize = 6000;
 
+/// The bound above which a loop's choice between elements (`a[j] < a[k]`, see `coin_flips`) is
+/// taken to go either way as by chance: where there are fewer, the same data sorted over and
+/// over has choices the processor learns, which a jump it guesses right makes faster than no
+/// jump.
+const UNFORESEEN: i64 = 256;
+
 /// The size (see `size`) above which a function is made the first way.
 const LARGE: usize = 20000;
 
@@ -2891,6 +2897,10 @@ struct Lower<'c, 'a> {
     unversioned: u32,
     /// above 0 while a loop is made as written after the version of it `jammed` makes
     unjammed: u32,
+    /// above 0 while the versions of a loop `coin_flips` finds are made; and whether the one
+    /// being made is that whose choices go without jumps
+    unchosen: u32,
+    free_choices: bool,
     /// the number the counter of the loop about to be done several elements at a time starts
     /// from, if it's one (see `vectorized`)
     vector_start: Option<i64>,
@@ -2969,6 +2979,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             param_texts: HashMap::new(),
             unversioned: 0,
             unjammed: 0,
+            unchosen: 0,
+            free_choices: false,
             innermost: Vec::new(),
             vector_start: None,
             exit: 0,
@@ -7883,6 +7895,32 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.start(end);
                 continue;
             }
+            // (a loop whose choice `if x < bound && a[j] < a[k] { v += 1 }` goes either way as by
+            // chance where `bound` is large, and may go a way the processor learns where it's
+            // small: a version where `a[j] < a[k]` goes without a jump, for a bound above
+            // `UNFORESEEN`, and the loop as written for the rest; heap sort's child choice, on a
+            // heap of thousands, and on intro sort's small heaps)
+            if self.unchosen == 0
+                && !self.f.small
+                && let Some(bound) = self.coin_flips(node)
+            {
+                let (free, written, end) = (self.block(), self.block(), self.block());
+                let at = self.expr(&bound);
+                let at = Op::R(self.reg(at, false));
+                self.compare_branch(Cc::G, false, at, Op::I(UNFORESEEN), free, written);
+                self.unchosen += 1;
+                self.start(free);
+                self.free_choices = true;
+                self.stmts(std::slice::from_ref(node));
+                self.free_choices = false;
+                self.jump(end);
+                self.start(written);
+                self.stmts(std::slice::from_ref(node));
+                self.unchosen -= 1;
+                self.jump(end);
+                self.start(end);
+                continue;
+            }
             let left = match node {
                 IRNode::Loop { cond, body, step } => {
                     let starts = self.starts(nodes, i);
@@ -8761,6 +8799,44 @@ impl<'c, 'a> Lower<'c, 'a> {
         Some((before, IRNode::Loop { cond: new_cond, body: new_body, step: new_step }))
     }
 
+    /// The bound of a loop whose round makes a choice `if x < bound && a[j] < a[k] { v += k }`
+    /// (a statement of the loop's own, `a[j] < a[k]` reading memory and done without a jump if
+    /// it's let, see `jump_free`), if `bound` is a variable in a register the loop leaves alone:
+    /// heap sort's `if child + 1 < end && a[child] < a[child + 1] { child += 1 }`.
+    fn coin_flips(&self, node: &IRNode) -> Option<Expr> {
+        let IRNode::Loop { body, step, .. } = node else { return None };
+        body.iter().find_map(|n| {
+            let IRNode::If { cond: Expr::Binary { left, op: Token::AndAnd, right }, then_branch, else_branch: None } = n else { return None };
+            let Expr::Binary { op: Token::Less | Token::LessEqual, right: bound, .. } = bare(left) else { return None };
+            let Expr::Variable(b) = bare(bound) else { return None };
+            let Expr::Binary { left: x, right: y, .. } = bare(right) else { return None };
+            let read = |e: &Expr| matches!(bare(e), Expr::Unary { op: Token::Star, .. });
+            (self.jump_free(right, then_branch)
+                && (read(x) || read(y))
+                && matches!(self.vars.get(b), Some((Place::Reg(_), Ty::Int)))
+                && !self.fixed.contains_key(b)
+                && !assigns(body, b)
+                && !assigns(step, b))
+            .then(|| (**bound).clone())
+        })
+    }
+
+    /// Whether `without_jump` makes `if cond { then_branch }` (it does without looking at the
+    /// variables' flags: an int variable in a register set to 0 or moved by a number, `cond` a
+    /// comparison).
+    fn jump_free(&self, cond: &Expr, then_branch: &[IRNode]) -> bool {
+        let Expr::Binary { op, .. } = cond else { return false };
+        let mut then = then_branch.iter().filter(|n| !marker(n));
+        let (Some(IRNode::Assign { name, value }), None) = (then.next(), then.next()) else { return false };
+        is_comparison(op)
+            && matches!(self.vars.get(name), Some((Place::Reg(_), Ty::Int)))
+            && match value {
+                Expr::Literal(Literal::Int(0)) => true,
+                Expr::Binary { left, op: Token::Plus | Token::Minus, right } => matches!(&**left, Expr::Variable(v) if v == name) && CodeGen::constant(right).is_some_and(fits),
+                _ => false,
+            }
+    }
+
     /// `if (a < b) x = 0` and `if (a < b) x += k` (or `x -= k`), for an int variable `x` in a
     /// register: done without a jump, the comparison's 0 or 1 used as a number, which is faster
     /// where the processor can't tell which way the jump would go (a test of what's in an
@@ -8987,6 +9063,13 @@ impl<'c, 'a> Lower<'c, 'a> {
             IRNode::Function { .. } => {}
             IRNode::If { cond, then_branch, else_branch: Some(else_branch) } if self.select(cond, then_branch, else_branch) => {}
             IRNode::If { cond, then_branch, else_branch: None } if self.without_jump(cond, then_branch) => {}
+            // (`if a && b < c { x += 1 }` in the version of a loop whose choices go either way as
+            // by chance, see `coin_flips`: `a` tested with a jump, `b < c` without one, see
+            // `without_jump`)
+            IRNode::If { cond: Expr::Binary { left, op: Token::AndAnd, right }, then_branch, else_branch: None } if self.free_choices && self.jump_free(right, then_branch) => {
+                let inner = IRNode::If { cond: (**right).clone(), then_branch: then_branch.clone(), else_branch: None };
+                self.stmt(&IRNode::If { cond: (**left).clone(), then_branch: vec![inner], else_branch: None });
+            }
             IRNode::If { cond, then_branch, else_branch } => {
                 let (then, end) = (self.block(), self.block());
                 let otherwise = if else_branch.is_some() { self.block() } else { end };
@@ -15555,10 +15638,20 @@ impl Emit<'_, '_, '_> {
                     end = end.max(loop_end[p]);
                     p += 1;
                 }
-                // (about 4 bytes an instruction and 5 for a block's test and jump; none for a copy
-                // to the register it's in, nor an index's range known)
+                // (about 4 bytes an instruction, none for a copy to the register it's in, nor an
+                // index's range known; and 5 for a block's test and jump, 7 where it then jumps
+                // again, 2 for a jump, none for a block that goes on into the next)
                 let made = |ins: &Ins| !matches!(ins, Ins::Mov { dst, src: Op::R(from) } if self.reg[*dst] == self.reg[*from]) && !matches!(ins, Ins::Range { checked: false, .. });
-                let bytes: usize = (i..=end.min(f.order.len() - 1)).map(|p| 4 * f.blocks[f.order[p]].ins.iter().filter(|ins| made(ins)).count() + 5).sum();
+                let jumps = |p: usize| {
+                    let next = f.order[p + 1..].iter().copied().find(|n| reached[*n]);
+                    match &f.blocks[f.order[p]].term {
+                        Term::Jmp(to) if Some(*to) == next => 0,
+                        Term::Jmp(_) => 2,
+                        Term::Br { yes, no, .. } if next.is_some_and(|n| n == *yes || n == *no) => 5,
+                        _ => 7,
+                    }
+                };
+                let bytes: usize = (i..=end.min(f.order.len() - 1)).map(|p| 4 * f.blocks[f.order[p]].ins.iter().filter(|ins| made(ins)).count() + jumps(p)).sum();
                 (bytes <= 64).then(|| aligned_to = Some(end)).is_some()
             };
             if whole {
