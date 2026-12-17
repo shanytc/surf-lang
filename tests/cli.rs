@@ -274,11 +274,13 @@ fn matrix_errors_stop_the_program() {
 }
 
 /// A key read that isn't in a map stops the program (Python's `KeyError`), and so does a key put
-/// in Go's nil map (`var m map[K]V`), with Go's message, after what was printed before, on every
-/// target and level; a map made Go's way reads a value of zeros instead.
+/// in Go's nil map (`var m map[K]V`), with Go's message, and one added twice with C#'s `d.Add`,
+/// with C#'s, after what was printed before, on every target and level; a map made Go's way reads
+/// a value of zeros instead.
 #[test]
 fn map_errors_stop_the_program() {
     let cases = [
+        ("added twice", "fn main() {\n    Dictionary<string, int> d = new Dictionary<string, int>();\n    d.Add(\"ann\", 1);\n    print(\"before\");\n    d.Add(\"ann\", 2);\n    print(d);\n}\n", "error: An item with the same key has already been added. Key: ann\n"),
         ("missing", "fn main() {\n    let m: dict[str, int] = {\"a\": 1};\n    print(\"before\");\n    print(m[\"b\"]);\n}\n", "error: a key that isn't in the map\n"),
         ("added", "fn main() {\n    let m: dict[str, int] = {\"a\": 1};\n    print(\"before\");\n    m[\"b\"] += 1;\n    print(m);\n}\n", "error: a key that isn't in the map\n"),
         ("nil", "fn main() {\n    var m map[string]int;\n    print(\"before\");\n    if m[\"a\"] == 0 {\n        m[\"a\"] = 1;\n    }\n    print(m);\n}\n", "error: assignment to entry in nil map\n"),

@@ -1734,6 +1734,52 @@ impl Parser {
         Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
     }
 
+    /// A map made JavaScript's way: `new Map()` an empty one, `new Map([[k1, v1], [k2, v2]])` one
+    /// with those keys and values; of the type of where it goes, or of what's put in it first
+    /// (`m.set(k, v)`: see `Types::new_map`), as Rust's `HashMap::new()` is (see `rust_map`).
+    pub(crate) fn js_map(&mut self) -> PResult<Expr> {
+        self.advance(); // `new`
+        self.advance(); // `Map`
+        let open = self.expect(Token::LParen, "`(`")?;
+        let mut args = Vec::new();
+        if self.cur_token == Token::LBracket {
+            let list = self.cur_span;
+            self.advance();
+            while self.cur_token != Token::RBracket {
+                let pair = self.expect(Token::LBracket, "`[k, v]`: a key and its value")?;
+                args.push(self.nested(Self::parse_logic)?);
+                self.expect(Token::Comma, "`,` and the key's value")?;
+                args.push(self.nested(Self::parse_logic)?);
+                self.expect_closing(Token::RBracket, pair, "`]` after the key's value")?;
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+            self.expect_closing(Token::RBracket, list, "`]` after the keys and values")?;
+        }
+        self.expect_closing(Token::RParen, open, "`)`")?;
+        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+    }
+
+    /// C#'s `out var v` and `out int v` given to a call: where a new variable `v` is (declared
+    /// before the statement, as C# scopes it), for the call to put a value there; `out v`, where
+    /// `v` (already declared) is.
+    pub(crate) fn csharp_out(&mut self) -> PResult<Expr> {
+        self.advance(); // `out`
+        if matches!(self.peek(), Token::Comma | Token::RParen) {
+            let value = self.parse_factor()?;
+            return Ok(Expr::Unary { op: Token::Ampersand, expr: Box::new(value) });
+        }
+        let (written, _) = self.identifier("a type, or `var`")?;
+        let ty = if written == "var" { Type::Infer } else { self.type_named(&written).unwrap_or(Type::Infer) };
+        let (name, span) = self.identifier("a variable name")?;
+        let var = self.declare(&name, span);
+        self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
+        self.hoisted.push(IRNode::VarDecl(vec![Local { name: var.clone(), ty, init: None, data: None }]));
+        Ok(Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(var)) })
+    }
+
     /// One field of a struct literal's braces (see `braces`).
     fn brace_field(&mut self, shorthand: bool) -> PResult<LitField> {
         if self.cur_token == Token::DotDot {

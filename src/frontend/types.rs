@@ -802,6 +802,7 @@ impl Types {
             match (method, args) {
                 ("get", 1) => return "get_some".to_string(),
                 ("find", 1) => return "find_entry".to_string(),
+                ("GetValueOrDefault", 1) => return "get_or_zeros".to_string(),
                 ("erase", 1) if first.is_some_and(entry) => return "erase_at".to_string(),
                 _ => {}
             }
@@ -865,7 +866,8 @@ impl Types {
     /// types of its keys and values.
     pub fn new_map(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, String)> {
         let (v, key, value) = match (super::maps::unmarked(receiver), method, args) {
-            (Expr::Variable(v), "insert", [key, value]) => (v, self.of(key), self.of(value)),
+            // (Rust's `m.insert(k, v)`, Java's `m.put(k, v)`, JavaScript's `m.set(k, v)`)
+            (Expr::Variable(v), "insert" | "put" | "set", [key, value]) => (v, self.of(key), self.of(value)),
             (Expr::Method { receiver: map, method: entry, args: key }, "or_insert" | "or_insert_with", [value]) if entry == "entry" && key.len() == 1 => {
                 let Expr::Variable(v) = super::maps::unmarked(map) else { return None };
                 let value = match self.of(value) {
@@ -996,9 +998,38 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         Some(Ty::Fn(params.get(1..).unwrap_or_default().to_vec(), Box::new(self.returns(&m.function))))
     }
 
+    /// What a map's or its entry's `field` is, where it's a property: a map's `m.size`
+    /// (JavaScript), `d.Count`, `d.Keys` and `d.Values` (C#), its method's (true) of that name; an
+    /// entry's `kv.Key` and `kv.Value` (C#), its field's (see `maps.sf`).
+    pub fn map_property(&self, ty: &Ty, field: &str) -> Option<(&'static str, bool)> {
+        if self.map_types(ty).is_some() {
+            return match field {
+                "size" | "Count" => Some(("size", true)),
+                "Keys" => Some(("keys", true)),
+                "Values" => Some(("values", true)),
+                _ => None,
+            };
+        }
+        if matches!(ty.record(), Some(Ty::Struct(s)) if s.starts_with("MapEntry<")) {
+            return match field {
+                "Key" => Some(("first", false)),
+                "Value" => Some(("second", false)),
+                _ => None,
+            };
+        }
+        None
+    }
+
     pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
         if let Some(ty) = self.enum_field(&self.of(base), field) {
             return Some(ty);
+        }
+        if let Some((name, call)) = self.map_property(&self.of(base), field) {
+            return Some(if call {
+                self.of(&Expr::Method { receiver: Box::new(base.clone()), method: name.to_string(), args: Vec::new() })
+            } else {
+                self.of(&Expr::Field { base: Box::new(base.clone()), field: name.to_string() })
+            });
         }
         // what an optional holds, and whether it holds something: of any value (one that isn't
         // an optional, or is a pointer, holds itself)

@@ -1,0 +1,33 @@
+// Maps written JavaScript's way (see `maps.sf`): `new Map()` (of the types of what's put in it
+// first), `new Map([[k, v], ...])`, `set` (and `m.set(a, 1).set(b, 2)`), `get` (an optional:
+// `None` where JavaScript gives `undefined`), `has`, `delete`, `size`, `keys()`, `values()`,
+// `clear()`, `for (const [k, v] of m)` and `m.forEach((v, k) => ...)`. The keys stay in the order
+// they were first added, as JavaScript's do.
+
+fn main() {
+    const ages = new Map();
+    ages.set("ann", 31).set("bob", 27);
+    ages.set("cy", 45);
+    print(ages.get("ann"), " ", ages.get("zed"), " ", ages.has("bob"), " ", ages.has("zed"), " ", ages.size);
+    print(ages.delete("cy"), " ", ages.delete("cy"), " ", ages.size);
+    ages.set("ann", 32);
+    for (const [name, age] of ages) {
+        print(name, " is ", age);
+    }
+    for (const [name, age] of ages.entries()) {
+        print(name, "=", age);
+    }
+    let total = 0;
+    ages.forEach((age, name) => {
+        total += age;
+    });
+    print(total, " ", ages.keys(), " ", ages.values());
+    const pairs = new Map([["x", 1], ["y", 2]]);
+    print(pairs, " ", pairs.size);
+    const xs = [5, 6];
+    for (const [i, x] of xs.entries()) {
+        print(i, ":", x);
+    }
+    ages.clear();
+    print(ages.size);
+}

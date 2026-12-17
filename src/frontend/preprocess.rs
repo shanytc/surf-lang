@@ -51,6 +51,12 @@ const FRACTION: &str = include_str!("fraction.sf");
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
 const BUILT_IN_MODULES: [&str; 8] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions"];
 
+/// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
+/// lists and maps: `java.util.HashMap`, `java.util.*`).
+fn built_in_module(name: &str) -> bool {
+    BUILT_IN_MODULES.contains(&name) || name == "java.util" || name.starts_with("java.util.")
+}
+
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
 pub const LIBRARIES: [&str; 8] = ["lists.sf", "maps.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
@@ -68,7 +74,25 @@ fn map_spellings(tokens: &mut Vec<Tok>) -> bool {
         if word(i, "Map") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Less) {
             any = true;
         }
-        let rust = word(i, "HashMap") || word(i, "BTreeMap");
+        // JavaScript's `new Map()` (see `Parser::js_map`), and its `m.forEach((v, k) => ...)`, which
+        // gives each value first: `forEach_js` (Java's `m.forEach((k, v) -> ...)` gives the key)
+        if word(i, "new") && word(i + 1, "Map") && tokens.get(i + 2).is_some_and(|t| t.0 == Token::LParen) {
+            any = true;
+        }
+        // (Rust's, Java's: `TreeMap<K, V>`, `LinkedHashMap<K, V>` (Java's `Map<K, V>` is Surf's), and
+        // C#'s `Dictionary<K, V>`, `SortedDictionary<K, V>`)
+        let rust = word(i, "HashMap") || word(i, "BTreeMap") || word(i, "TreeMap") || word(i, "LinkedHashMap") || word(i, "Dictionary") || word(i, "SortedDictionary");
+        let arrow = |k: usize| matches!((tokens.get(k), tokens.get(k + 1)), (Some((Token::Assign, a)), Some((Token::Greater, b))) if a.end == b.start);
+        let js_each = word(i, "forEach")
+            && i > 0
+            && tokens[i - 1].0 == Token::Dot
+            && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen)
+            && tokens.get(i + 2).is_some_and(|t| t.0 == Token::LParen)
+            && matches!(tokens.get(i + 3), Some((Token::Identifier(_), _)))
+            && tokens.get(i + 4).is_some_and(|t| t.0 == Token::Comma)
+            && matches!(tokens.get(i + 5), Some((Token::Identifier(_), _)))
+            && tokens.get(i + 6).is_some_and(|t| t.0 == Token::RParen)
+            && arrow(i + 7);
         // `dict[K, V]`: its brackets made `<` and `>` (nested ones are a list's or another map's)
         if (word(i, "dict") || word(i, "Dict")) && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LBracket) {
             let mut depth = 0;
@@ -102,9 +126,96 @@ fn map_spellings(tokens: &mut Vec<Tok>) -> bool {
                 tokens[i].0 = Token::Identifier("Map".to_string());
             }
         }
+        if js_each {
+            tokens[i].0 = Token::Identifier("forEach_js".to_string());
+        }
         i += 1;
     }
+    if any {
+        java_new_maps(tokens);
+        js_set_chains(tokens);
+    }
     any
+}
+
+/// JavaScript's `m.set(a, 1).set(b, 2);` (each `set` giving the map): a `set` after another,
+/// `m.set(a, 1); m.set(b, 2);`, where `m` (a name, or names with `.` between) starts a statement.
+fn js_set_chains(tokens: &mut Vec<Tok>) {
+    let starts = |tokens: &[Tok], k: usize| k == 0 || matches!(tokens[k - 1].0, Token::SemiColon | Token::LBrace | Token::RBrace);
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        if starts(tokens, i) && matches!(tokens[i].0, Token::Identifier(_)) {
+            // the receiver: `m`, `this.m`, ...
+            let mut k = i + 1;
+            while tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) && matches!(tokens.get(k + 1), Some((Token::Identifier(_), _))) && !is_word(&tokens[k + 1].0, "set") {
+                k += 2;
+            }
+            let set_at = |k: usize| tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) && tokens.get(k + 1).is_some_and(|(t, _)| is_word(t, "set")) && tokens.get(k + 2).is_some_and(|(t, _)| *t == Token::LParen);
+            if set_at(k) && set_at(closing(tokens, k + 2) + 1) {
+                let receiver: Vec<Tok> = tokens[i..k].to_vec();
+                out.extend(receiver.iter().cloned());
+                while set_at(k) {
+                    let close = closing(tokens, k + 2);
+                    if close >= tokens.len() {
+                        break;
+                    }
+                    out.extend(tokens[k..=close].iter().cloned());
+                    k = close + 1;
+                    if set_at(k) {
+                        out.push((Token::SemiColon, tokens[close].1));
+                        out.extend(receiver.iter().cloned());
+                    }
+                }
+                i = k;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    *tokens = out;
+}
+
+/// Java's `new HashMap<>()` (its name `Map` now): `{}`, a map of the type where it goes; and
+/// `new HashMap<K, V>()`, `Map<K, V>::new()`.
+fn java_new_maps(tokens: &mut Vec<Tok>) {
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = |k: usize| tokens.get(i + k).map(|(t, _)| t);
+        if is_word(&tokens[i].0, "new") && at(1).is_some_and(|t| is_word(t, "Map")) && at(2) == Some(&Token::Less) {
+            let span = tokens[i].1;
+            // (the `>` closing the `<`)
+            let mut depth = 0i32;
+            let close = (i + 2..tokens.len()).find(|&k| {
+                match tokens[k].0 {
+                    Token::Less => depth += 1,
+                    Token::Greater => depth -= 1,
+                    Token::Shr => depth -= 2,
+                    _ => {}
+                }
+                depth <= 0
+            });
+            if let Some(close) = close
+                && depth == 0
+                && tokens.get(close + 1).is_some_and(|(t, _)| *t == Token::LParen)
+                && tokens.get(close + 2).is_some_and(|(t, _)| *t == Token::RParen)
+            {
+                if close == i + 3 {
+                    out.extend([(Token::LBrace, span), (Token::RBrace, span)]);
+                } else {
+                    out.extend(tokens[i + 1..=close].iter().cloned());
+                    out.extend([(Token::ColonColon, span), (Token::Identifier("new".to_string()), span), (Token::LParen, span), (Token::RParen, span)]);
+                }
+                i = close + 3;
+                continue;
+            }
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    *tokens = out;
 }
 
 /// Go's maps made Surf's (see `maps.sf`): `map[K]V` as a type is `Map<K, V>`; `make(map[K]V)`
@@ -215,6 +326,49 @@ fn go_maps(tokens: &mut Vec<Tok>) -> bool {
     }
     *tokens = out;
     true
+}
+
+/// Java's method references to numbers' functions as lambdas: `Integer::sum` (and `Long::`,
+/// `Double::`) is `(a, b) -> a + b`; `Integer::max`, `Math::max`, `::min` the larger, the smaller.
+fn java_method_references(tokens: &mut Vec<Tok>) {
+    let named = |tokens: &[Tok], k: usize| -> Option<&'static str> {
+        let owner = matches!(&tokens[k].0, Token::Identifier(w) if matches!(w.as_str(), "Integer" | "Long" | "Double" | "Math"));
+        if !owner || !tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::ColonColon) {
+            return None;
+        }
+        match tokens.get(k + 2).map(|(t, _)| t) {
+            Some(Token::Identifier(w)) if w == "sum" && !is_word(&tokens[k].0, "Math") => Some("sum"),
+            Some(Token::Identifier(w)) if w == "max" => Some("max"),
+            Some(Token::Identifier(w)) if w == "min" => Some("min"),
+            _ => None,
+        }
+    };
+    if !(0..tokens.len()).any(|k| named(tokens, k).is_some()) {
+        return;
+    }
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut k = 0;
+    while k < tokens.len() {
+        // (not a call: `Math::max(a, b)` stays)
+        if let Some(what) = named(tokens, k)
+            && !tokens.get(k + 3).is_some_and(|(t, _)| *t == Token::LParen)
+        {
+            let span = tokens[k].1;
+            let word = |w: &str| (Token::Identifier(w.to_string()), span);
+            let (a, b) = (word("a_"), word("b_"));
+            out.extend([(Token::LParen, span), a.clone(), (Token::Comma, span), b.clone(), (Token::RParen, span), (Token::Arrow, span)]);
+            match what {
+                "sum" => out.extend([a, (Token::Plus, span), b]),
+                "max" => out.extend([a.clone(), (Token::Greater, span), b.clone(), (Token::Question, span), a, (Token::Colon, span), b]),
+                _ => out.extend([a.clone(), (Token::Less, span), b.clone(), (Token::Question, span), a, (Token::Colon, span), b]),
+            }
+            k += 3;
+            continue;
+        }
+        out.push(tokens[k].clone());
+        k += 1;
+    }
+    *tokens = out;
 }
 
 /// C++'s `std::string` is Surf's `string`.
@@ -2546,6 +2700,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.file("fraction.sf", FRACTION, &dir, None);
     }
     cpp_strings(&mut p.out);
+    java_method_references(&mut p.out);
     // a program that uses maps gets the file they're written in (see `maps.sf`), before lists:
     // a map's keys and values are given as lists (unless it has a `Map` of its own)
     let own_map = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));
@@ -3240,7 +3395,7 @@ impl Pre {
                     }
                     let span = Span::new(start, tokens[k - 1].1.end);
                     // (Python's `threading`: Surf's own, see `threads.sf`)
-                    let built_in = BUILT_IN_MODULES.contains(&names.join(".").as_str());
+                    let built_in = built_in_module(&names.join("."));
                     if !built_in {
                         self.modules.extend(names.iter().cloned());
                     }
@@ -3282,7 +3437,7 @@ impl Pre {
                     }
                 }
                 let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
-                if BUILT_IN_MODULES.contains(&names.join(".").as_str()) {
+                if built_in_module(&names.join(".")) {
                     return end;
                 }
                 self.modules.extend(names.iter().cloned());

@@ -407,6 +407,13 @@ fn rust_ways(e: &mut Expr, types: &Types) {
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
 fn expr(e: &mut Expr, ctx: &mut Ctx) {
     rust_ways(e, ctx.types);
+    // a map's `m.size`, `d.Count` (a call of its method), an entry's `kv.Key` (its field)
+    if let Expr::Field { base, field } = e
+        && let Some((name, call)) = ctx.types.map_property(&ctx.types.of(base), field)
+    {
+        let base = std::mem::replace(&mut **base, Expr::Variable(String::new()));
+        *e = if call { method(base, name, Vec::new()) } else { Expr::Field { base: Box::new(base), field: name.to_string() } };
+    }
     if let Some((map, key)) = lookup(e, ctx.types) {
         let mut map = map.clone();
         let mut key = key;

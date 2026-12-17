@@ -539,6 +539,8 @@ pub struct Parser {
     go_range_each: bool,
     /// set while C++'s `for (auto& x : xs)` is read (see `cpp_range`)
     cpp_each: Option<CppEach>,
+    /// set when a loop is C#'s `foreach`
+    csharp_each: bool,
     /// a variable declared a map is given the braces about to be read: `{k: v}` is a map's key
     /// `k` (a variable), not a struct's field (see `braces`)
     map_wanted: bool,
@@ -683,6 +685,7 @@ impl Parser {
             after_as: false,
             go_range_each: false,
             cpp_each: None,
+            csharp_each: false,
             map_wanted: false,
             lambda_writes: Vec::new(),
         }
@@ -2973,6 +2976,8 @@ impl Parser {
             "defer" if self.lookup("defer").is_none() && self.current_func.is_some() && !matches!(self.peek(), Token::Assign | Token::Dot | Token::LParen) => self.parse_defer(),
             "return" => Ok(vec![self.parse_return()?]),
             "while" | "for" | "loop" | "do" => self.parse_loop(None),
+            // C#'s `foreach (var x in xs)`
+            "foreach" if self.lookup("foreach").is_none() && *self.peek() == Token::LParen => self.parse_loop(None),
             "break" | "continue" => Ok(vec![self.parse_break()?]),
             "else" => Err(Diagnostic::error("`else` without an `if`").label(self.cur_span, "this `else` doesn't follow an `if` block")),
             _ => {
@@ -4220,6 +4225,8 @@ impl Parser {
         } else if self.at_keyword("do") {
             self.parse_do_while(label)
         } else {
+            // (C#'s `foreach (T x in xs)`, read as C++'s `for (T x : xs)`: see `cpp_range`)
+            self.csharp_each = self.at_keyword("foreach");
             self.advance(); // `for`
             self.push_scope(); // for the variables the header declares
             let first_decl = self.decls.len();
@@ -4284,6 +4291,12 @@ impl Parser {
         } else {
             None
         };
+        // C#'s `foreach (var x in xs)`, `foreach (var (k, v) in d)` (see `cpp_range`)
+        if std::mem::take(&mut self.csharp_each)
+            && let Some(open) = paren
+        {
+            return self.cpp_range(label, open, true);
+        }
         // `for x in`, `for i, x in` (Python), `for (x of a)` and `for (const x of a)` (JavaScript)
         let name = |t: &Token| matches!(t, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()));
         let in_or_of = |t: &Token| matches!(t, Token::Identifier(word) if word == "in" || word == "of");
@@ -4306,11 +4319,50 @@ impl Parser {
         if pattern {
             return self.parse_for_in(label, paren, true);
         }
-        // C++'s `for (auto& x : xs)`, `for (const auto& [k, v] : m)`, `for (int x : xs)`
+        // JavaScript's `for (const [k, v] of m)`: each key and value of a map (each index and value
+        // of an array, after `.entries()`), as Go's `for k, v := range m` gives them
+        let js_pairs = paren.is_some()
+            && matches!(&self.cur_token, Token::Identifier(w) if w == "let" || w == "const" || w == "var")
+            && *self.peek() == Token::LBracket
+            && name(&self.peek_nth(1).clone())
+            && *self.peek_nth(2) == Token::Comma
+            && name(&self.peek_nth(3).clone())
+            && *self.peek_nth(4) == Token::RBracket
+            && in_or_of(&self.peek_nth(5).clone());
+        if let Some(open) = paren
+            && js_pairs
+        {
+            self.advance(); // `const`
+            self.advance(); // `[`
+            let first = self.identifier("a loop variable")?;
+            self.advance(); // `,`
+            let second = self.identifier("a loop variable")?;
+            self.advance(); // `]`
+            self.advance(); // `of`
+            let start = self.cur_span.start;
+            let items = self.nested(Self::parse_logic)?;
+            let span = Span::new(start, self.prev_end);
+            self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
+            let items = match items {
+                Expr::Method { receiver, method, args } if method == "entries" && args.is_empty() => {
+                    if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entries")) {
+                        self.checks.remove(at);
+                    }
+                    *receiver
+                }
+                items => items,
+            };
+            self.go_range_each = true;
+            let made = self.for_each(label, first, Some(second), items, span, true);
+            self.go_range_each = false;
+            return made;
+        }
+        // C++'s `for (auto& x : xs)`, `for (const auto& [k, v] : m)`, `for (int x : xs)`, and C#'s
+        // `foreach (var x in xs)`, `foreach (var (k, v) in d)`
         if let Some(open) = paren
             && self.at_cpp_range()
         {
-            return self.cpp_range(label, open);
+            return self.cpp_range(label, open, false);
         }
         if paren.is_none() && self.at_go_range() {
             return self.parse_go_range(label);
@@ -4517,15 +4569,18 @@ impl Parser {
     /// `[k, v]`, each key and value of map `xs`. Whatever type is written, the values are what
     /// they are. A variable declared `&` (and not `const`) is where the value is: what's put in
     /// it is put there too, after each statement that changes it (see `cpp_write_back`).
-    fn cpp_range(&mut self, label: Option<String>, open: Span) -> PResult<Vec<IRNode>> {
-        let read_only = self.at_keyword("const") || self.at_keyword("constexpr");
+    fn cpp_range(&mut self, label: Option<String>, open: Span, csharp: bool) -> PResult<Vec<IRNode>> {
+        // (C#'s `foreach` variables are read-only)
+        let read_only = csharp || self.at_keyword("const") || self.at_keyword("constexpr");
         let mut by_reference = false;
         let mut names: Vec<(String, Span)> = Vec::new();
-        // (the type, `&` or `&&`, then the name, the last word before the `:`, or `[names]`)
-        while self.cur_token != Token::Colon {
+        // (the type, `&` or `&&`, then the name, the last word before the `:` (C#'s `in`), or
+        // `[names]` (C#'s `(names)`))
+        while !(if csharp { self.at_keyword("in") } else { self.cur_token == Token::Colon }) {
             match self.cur_token.clone() {
                 Token::Ampersand | Token::AndAnd => by_reference = true,
-                Token::LBracket => {
+                Token::LBracket | Token::LParen => {
+                    let close = if self.cur_token == Token::LBracket { Token::RBracket } else { Token::RParen };
                     self.advance();
                     names.clear();
                     loop {
@@ -4535,7 +4590,7 @@ impl Parser {
                         }
                         self.advance();
                     }
-                    self.expect(Token::RBracket, "`]` after the names")?;
+                    self.expect(close, "the end of the names")?;
                     continue;
                 }
                 Token::Identifier(word) => names = vec![(word, self.cur_span)],
@@ -4544,11 +4599,21 @@ impl Parser {
             }
             self.advance();
         }
-        self.advance(); // `:`
+        self.advance(); // `:` or `in`
         let start = self.cur_span.start;
         let items = self.nested(Self::parse_logic)?;
         let span = Span::new(start, self.prev_end);
         self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
+        // (Java's `m.entrySet()`: the map's pairs, as the map itself gives them)
+        let items = match items {
+            Expr::Method { receiver, method, args } if method == "entrySet" && args.is_empty() => {
+                if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entrySet")) {
+                    self.checks.remove(at);
+                }
+                *receiver
+            }
+            items => items,
+        };
         let mut names = names.into_iter();
         let (first, second) = match (names.next(), names.next(), names.next()) {
             (Some(first), second, None) => (first, second),
@@ -5795,6 +5860,24 @@ impl Parser {
                     && self.lookup(&id).is_none() =>
             {
                 self.rust_map()?
+            }
+            // C#'s `out var v`, `out int v`, `out v` given to a call (see `csharp_out`)
+            Token::Identifier(id)
+                if id == "out"
+                    && self.lookup("out").is_none()
+                    && matches!(self.peek(), Token::Identifier(_))
+                    && matches!(self.peek_nth(1), Token::Identifier(_) | Token::Comma | Token::RParen) =>
+            {
+                self.csharp_out()?
+            }
+            // a map JavaScript's way: `new Map()` (see `js_map`)
+            Token::Identifier(id)
+                if id == "new"
+                    && matches!(self.peek(), Token::Identifier(w) if w == "Map")
+                    && *self.peek_nth(1) == Token::LParen
+                    && self.lookup("Map").is_none() =>
+            {
+                self.js_map()?
             }
             // a vector made: `i32x4(1, 2, 3, 4)`, `i32x4(7)`, `i32x4::splat(7)`, `i32x8::load(a, i)`
             Token::Identifier(id)

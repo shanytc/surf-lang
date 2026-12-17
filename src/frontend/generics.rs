@@ -316,6 +316,21 @@ pub fn list_spellings(tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             i += if name == Some("Vec") { 5 } else { 3 };
             continue;
         }
+        // Java's `new ArrayList<>()`: an empty list (`[]`), of the type where it goes
+        if matches!(name, Some("ArrayList" | "LinkedList"))
+            && next(1) == Some(&Token::Less)
+            && next(2) == Some(&Token::Greater)
+            && next(3) == Some(&Token::LParen)
+            && next(4) == Some(&Token::RParen)
+        {
+            any = true;
+            if matches!(out.last().map(|(t, _)| t), Some(Token::Identifier(w)) if w == "new") {
+                out.pop();
+            }
+            out.extend([(Token::LBracket, span), (Token::RBracket, span)]);
+            i += 5;
+            continue;
+        }
         // `Vec<`, `vector<`, `ArrayList<`, `list[int]`
         if matches!(name, Some("Vec" | "vector" | "ArrayList")) && next(1) == Some(&Token::Less) {
             any = true;

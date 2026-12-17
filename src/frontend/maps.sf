@@ -560,6 +560,140 @@ impl<K, V> Map<K, V> {
         self.take_out(e);
         return self.entries + e;
     }
+
+    // Java's ways: `m.put(k, v)` (the value `k` had, if it was there: an optional, as `m.get(k)`
+    // is), `m.getOrDefault(k, d)`, `m.containsKey(k)`, `m.containsValue(v)`, `m.isEmpty()`,
+    // `m.putIfAbsent(k, v)`, `m.keySet()` (a list of the keys), `m.merge(k, v, f)` (`v`, or what
+    // `f` makes of the value there and `v`), `m.computeIfAbsent(k, f)` (the value there, or
+    // `f(k)` put there first), `m.forEach((k, v) -> ...)`.
+    fn put(&mut self, key: K, value: V) -> Option<V> {
+        return self.insert(key, value);
+    }
+    fn getOrDefault(&self, key: K, other: V) -> V {
+        return self.get(key, other);
+    }
+    fn containsKey(&self, key: K) -> bool {
+        return self.contains(key);
+    }
+    fn containsValue(&self, value: V) -> bool {
+        for e in 0..self.used {
+            if __sf_same(&self.entries[e].second, &value) {
+                return true;
+            }
+        }
+        return false;
+    }
+    fn isEmpty(&self) -> bool {
+        return self.used == 0;
+    }
+    fn putIfAbsent(&mut self, key: K, value: V) -> Option<V> {
+        let before = self.used;
+        let e = self.place(key);
+        if self.used > before {
+            self.entries[e].second = value;
+            return None;
+        }
+        return Some(self.entries[e].second);
+    }
+    fn keySet(&self) -> List<K> {
+        return self.keys();
+    }
+    fn merge(&mut self, key: K, value: V, f: fn(V, V) -> V) -> V {
+        let e = self.find(key, __sf_hash(&key));
+        let merged = e < 0 ? value : f(self.entries[e].second, value);
+        // (the key placed after `f`, which may change the map)
+        e = self.place(key);
+        self.entries[e].second = merged;
+        return merged;
+    }
+    fn computeIfAbsent(&mut self, key: K, f: fn(K) -> V) -> V {
+        let e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            let made = f(key);
+            e = self.place(key);
+            self.entries[e].second = made;
+        }
+        return self.entries[e].second;
+    }
+    fn forEach(&self, f: fn(K, V)) {
+        for e in 0..self.used {
+            f(self.entries[e].first, self.entries[e].second);
+        }
+    }
+
+    // JavaScript's ways (`new Map()`: see `Parser::js_map`): `m.set(k, v)` (`m.set(a, 1).set(b,
+    // 2);` is a `set` after another: see `preprocess::js_set_chains`), `m.get(k)` (an optional),
+    // `m.has(k)`, `m.delete(k)` (whether `k` was there), `m.size`, `m.keys()` and `m.values()`
+    // (as lists), `m.forEach((v, k) => ...)` (each value first).
+    fn set(&mut self, key: K, value: V) {
+        self.__setitem__(key, value);
+    }
+    fn has(&self, key: K) -> bool {
+        return self.contains(key);
+    }
+    fn delete(&mut self, key: K) -> bool {
+        return self.erase(key) == 1;
+    }
+    fn forEach_js(&self, f: fn(V, K)) {
+        for e in 0..self.used {
+            f(self.entries[e].second, self.entries[e].first);
+        }
+    }
+
+    // C#'s ways (`Dictionary<K, V>`): `d[k]` (which stops the program if `k` isn't there),
+    // `d.Add(k, v)` (which stops it if `k` is), `d.TryAdd(k, v)`, `d.TryGetValue(k, out var v)`
+    // (whether `k` is there; `v` its value, or a value of zeros), `d.GetValueOrDefault(k)` (and
+    // `(k, d)`), `d.ContainsKey(k)`, `d.ContainsValue(v)`, `d.Remove(k)` (whether it was there),
+    // `d.Clear()`, `d.Count`, `d.Keys`, `d.Values` (see `Types::map_property`).
+    fn Add(&mut self, key: K, value: V) {
+        if !self.cpp_insert(key, value) {
+            __sf_fail(f"An item with the same key has already been added. Key: {key}");
+        }
+    }
+    fn TryAdd(&mut self, key: K, value: V) -> bool {
+        return self.cpp_insert(key, value);
+    }
+    fn TryGetValue(&self, key: K, value: *V) -> bool {
+        let e = self.find(key, __sf_hash(&key));
+        let found = e >= 0;
+        if e < 0 {
+            e = self.zeros_slow();
+        }
+        *value = self.entries[e].second;
+        return found;
+    }
+    fn GetValueOrDefault(&self, key: K, other: V) -> V {
+        return self.get(key, other);
+    }
+    fn get_or_zeros(&self, key: K) -> V {
+        let e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            e = self.zeros_slow();
+        }
+        return self.entries[e].second;
+    }
+    fn ContainsKey(&self, key: K) -> bool {
+        return self.contains(key);
+    }
+    fn ContainsValue(&self, value: V) -> bool {
+        return self.containsValue(value);
+    }
+    fn Remove(&mut self, key: K) -> bool {
+        return self.erase(key) == 1;
+    }
+    fn Clear(&mut self) {
+        self.clear();
+    }
+}
+
+impl<K, V> MapEntry<K, V> {
+    // Java's `e.getKey()` and `e.getValue()` (`for (Map.Entry<K, V> e : m.entrySet())`).
+    fn getKey(&self) -> K {
+        return self.first;
+    }
+    fn getValue(&self) -> V {
+        return self.second;
+    }
 }
 
 impl<K, V> Drop for Map<K, V> {

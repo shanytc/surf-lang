@@ -1,0 +1,40 @@
+// Maps written Java's way (see `maps.sf`): `Map<K, V>` (and `HashMap`, `TreeMap`,
+// `LinkedHashMap`), `new HashMap<>()`, `put` (the value the key had: an optional, as `get` gives),
+// `getOrDefault`, `containsKey`, `containsValue`, `putIfAbsent`, `remove`, `merge`,
+// `computeIfAbsent`, `forEach`, and `for (Map.Entry<K, V> e : m.entrySet())`. The keys stay in the
+// order they were first added, as every map keeps them (a HashMap's or TreeMap's order differs).
+import java.util.*;
+
+fn main() {
+    Map<String, Integer> ages = new HashMap<>();
+    print(ages.put("ann", 31), " ", ages.put("bob", 27), " ", ages.put("ann", 32), " ", ages.isEmpty());
+    print(ages.get("ann"), " ", ages.get("zed"), " ", ages.getOrDefault("zed", -1), " ", ages.size());
+    print(ages.containsKey("bob"), " ", ages.containsKey("cy"), " ", ages.containsValue(27), " ", ages.containsValue(5));
+    print(ages.putIfAbsent("bob", 1), " ", ages.putIfAbsent("cy", 45), " ", ages.get("cy"));
+    print(ages.remove("cy"), " ", ages.remove("cy"), " ", ages.size());
+    for (Map.Entry<String, Integer> e : ages.entrySet()) {
+        print(e.getKey(), " is ", e.getValue());
+    }
+    for (String name : ages.keySet()) {
+        print("name ", name);
+    }
+    int total = 0;
+    for (int a : ages.values()) {
+        total += a;
+    }
+    print(total);
+
+    // counted with `merge`, grouped with `computeIfAbsent`
+    String[] words = {"to", "be", "or", "not", "to", "be"};
+    Map<String, Integer> counts = new TreeMap<>();
+    for (String w : words) {
+        counts.merge(w, 1, Integer::sum);
+    }
+    print(counts);
+    Map<Integer, List<String>> byLength = new LinkedHashMap<>();
+    for (String w : words) {
+        byLength.computeIfAbsent(w.length(), k -> new ArrayList<>()).add(w);
+    }
+    print(byLength);
+    counts.forEach((k, v) -> { print(k, " ", v); });
+}

@@ -353,7 +353,8 @@ Go 1
 
 Going through the values of an array, a list, a string or a map is written as each language
 writes it too: `for x in xs` (Rust, Python), `for (const x of xs)` (JavaScript),
-`for i, x := range xs` (Go) and `for (auto x : xs)` (C++, with any type written). C++'s `auto&`
+`for i, x := range xs` (Go), `for (auto x : xs)` (C++ and Java, with any type written) and
+`foreach (var x in xs)` (C#). C++'s `auto&`
 variable is where the value is: `for (auto& x : xs) { x *= 2; }` changes `xs`, and
 `for (auto& [k, v] : m)` a map's values (`const auto&` and `auto` only read).
 
@@ -2603,6 +2604,19 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
   `m.emplace(k, v)`, `m.erase(k)`, `for (auto& [k, v] : m)` (whose `auto&` changes the
   values), and iterators: `m.find(k) != m.end()`, `it->first`, `it->second`, `++it`,
   `m.erase(it)` (they go stale when the map grows, as an `unordered_map`'s do).
+- Java's way: `Map<K, V>` (and `HashMap`, `TreeMap`, `LinkedHashMap`), `new HashMap<>()`;
+  `m.put(k, v)` and `m.get(k)` give optionals (`None` where Java gives `null`), `getOrDefault`,
+  `containsKey`, `containsValue`, `putIfAbsent`, `remove`, `merge(k, 1, Integer::sum)`,
+  `computeIfAbsent(k, x -> new ArrayList<>()).add(v)`, `forEach((k, v) -> ...)`, and
+  `for (Map.Entry<K, V> e : m.entrySet())` with `e.getKey()`, `e.getValue()`.
+- C#'s way: `Dictionary<K, V>`; `d[k]` (which stops the program if `k` isn't there), `d.Add(k, v)`
+  (which stops it if `k` is, with C#'s message), `TryAdd`, `TryGetValue(k, out var v)`,
+  `GetValueOrDefault`, `ContainsKey`, `Remove`, `Count`, `Keys`, `Values`, and
+  `foreach (var kv in d)` (`kv.Key`, `kv.Value`) or `foreach (var (k, v) in d)`.
+- JavaScript's way: `new Map()` (of the types of what's set first) and
+  `new Map([[k, v], ...])`; `m.set(k, v)` (and `.set(a, 1).set(b, 2)`), `m.get(k)` (an optional,
+  `None` where JavaScript gives `undefined`), `has`, `delete`, `size`, `clear`, `keys()`,
+  `values()`, `for (const [k, v] of m)` and `m.forEach((v, k) => ...)`.
 ```c
 fn main() {
     let ages: dict[str, int] = {"ann": 31, "bob": 27};
@@ -2719,6 +2733,38 @@ be [1, 5] 20
 or [2] 10
 not [3] 10
 or 10 0 4
+```
+
+```c
+import java.util.*;
+
+fn main() {
+    // Java
+    Map<String, Integer> counts = new TreeMap<>();
+    for (String w : "to be or not to be".split(" ")) {
+        counts.merge(w, 1, Integer::sum);
+    }
+    print(counts.get("be"), " ", counts.get("xyz"), " ", counts.getOrDefault("xyz", 0));
+    // C#
+    Dictionary<string, int> stock = new Dictionary<string, int>();
+    stock.Add("apple", 3);
+    if (stock.TryGetValue("apple", out var n)) {
+        print("apple: ", n, " of ", stock.Count);
+    }
+    // JavaScript
+    const seen = new Map();
+    seen.set("x", 1).set("y", 2);
+    for (const [k, v] of seen) {
+        print(k, " ", v, " ", seen.has(k));
+    }
+}
+```
+
+```bash
+Some(2) None 0
+apple: 3 of 1
+x 1 true
+y 2 true
 ```
 
 ### Threads
@@ -3486,17 +3532,17 @@ builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,547 | 647† | 546† | 2,720 | 574 | 568 | **538** ✅ | **532** ✅ | 1,127 | 1,016 | ✅ 3% faster |
-| Mines | 1,786† | 684 | 407† | 1,160 | **398** ✅ | **401** ✅ | **385** ✅ | **379** ✅ | 622 | 595 | ✅ 7% faster |
-| Words | 1,558† | 541† | 522† | 1,261 | 584 | 593 | **521** ✅ | **520** ✅ | 920 | 740 | ✅ 0% faster |
-| Crunch | 1,087† | 425† | 381† | 1,194 | **254** ✅ | **256** ✅ | **252** ✅ | **251** ✅ | 481 | 553 | ✅ 34% faster |
-| Sorts | 1,320† | 551† | 332† | 1,012 | **281** ✅ | **278** ✅ | **276** ✅ | **272** ✅ | 472 | 455 | ✅ 18% faster |
-| Matrix | 546† | 130† | 114† | 711 | **110** ✅ | **108** ✅ | **108** ✅ | **110** ✅ | 141 | 138 | ✅ 5% faster |
-| Threads | 1,812† | 1,709 | 1,644 | 2,021 | **1,341** ✅ | **1,448** ✅ | **1,335** ✅ | **1,512** ✅ | 1,887 | 1,725 | ✅ 19% faster |
-| Bignum | 3,471† | 659† | 654† | 723 | **500** ✅ | **503** ✅ | **450** ✅ | **448** ✅ | **494** ✅ | **496** ✅ | ✅ 31% faster |
-| Decimals | 882 | 429† | 369† | 871 | **359** ✅ | **352** ✅ | **353** ✅ | **362** ✅ | 456 | 466 | ✅ 5% faster |
-| Fractions | 319† | 224† | 207† | **164** ✅ | **83** ✅ | **83** ✅ | **84** ✅ | **83** ✅ | **107** ✅ | **114** ✅ | ✅ 60% faster |
-| Maps | 366† | 196† | 191† | 471 | **189** ✅ | 191 | 196 | **188** ✅ | 318 | 327 | ✅ 2% faster |
+| Blocks | 3,520† | 635† | 538† | 2,579 | 567 | 561 | **524** ✅ | **521** ✅ | 1,115 | 1,004 | ✅ 3% faster |
+| Mines | 1,746† | 685 | 397† | 1,159 | 400 | **395** ✅ | **378** ✅ | **380** ✅ | 620 | 590 | ✅ 5% faster |
+| Words | 1,550† | 533† | 511† | 1,223 | 572 | 586 | 513 | **506** ✅ | 895 | 698 | ✅ 1% faster |
+| Crunch | 1,075† | 426† | 384† | 1,184 | **254** ✅ | **257** ✅ | **250** ✅ | **249** ✅ | 464 | 536 | ✅ 35% faster |
+| Sorts | 1,335† | 542† | 323† | 1,011 | **277** ✅ | **274** ✅ | **273** ✅ | **269** ✅ | 459 | 457 | ✅ 17% faster |
+| Matrix | 543† | 130† | 112† | 704 | **108** ✅ | **106** ✅ | **108** ✅ | **107** ✅ | 137 | 135 | ✅ 5% faster |
+| Threads | 1,611 | 1,662 | 1,601 | 1,924 | **1,474** ✅ | **1,536** ✅ | **1,267** ✅ | **1,330** ✅ | 1,687 | 1,857 | ✅ 21% faster |
+| Bignum | 3,400† | 644† | 643† | 706 | **496** ✅ | **490** ✅ | **448** ✅ | **449** ✅ | **489** ✅ | **488** ✅ | ✅ 30% faster |
+| Decimals | 864† | 417† | 371† | 874 | **357** ✅ | **356** ✅ | **350** ✅ | **351** ✅ | 451 | 456 | ✅ 6% faster |
+| Fractions | 311† | 220† | 206† | **163** ✅ | **83** ✅ | **81** ✅ | **82** ✅ | **80** ✅ | **105** ✅ | **108** ✅ | ✅ 61% faster |
+| Maps | 357† | 187† | 186† | 467 | **181** ✅ | **182** ✅ | **182** ✅ | **182** ✅ | 303 | 304 | ✅ 3% faster |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3504,18 +3550,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 159† | 183† | 689 | **156** ✅ | **155** ✅ | **153** ✅ | 162 | 357 | 328 | ✅ 4% faster |
-| insertion | 986,430 | 60 | 86† | 69† | 523 | **67** ✅ | **64** ✅ | **66** ✅ | **65** ✅ | 109 | 110 | ✅ 7% faster |
-| selection | 1,994 | 60 | 613† | 214† | 303 | **127** ✅ | **126** ✅ | **123** ✅ | **124** ✅ | **210** ✅ | 301 | ✅ 43% faster |
-| quick | 11,559 | 1,500 | 184 | 194 | 404 | 190 | **171** ✅ | **143** ✅ | **153** ✅ | 418 | 224 | ✅ 22% faster |
-| merge | 21,952 | 1,500 | 203† | 217† | 748 | **187** ✅ | **181** ✅ | 214 | 217 | 573 | 399 | ✅ 11% faster |
-| heap | 20,167 | 1,500 | 438† | 368† | 1,029 | 392 | **358** ✅ | 388 | 377 | 540 | 551 | ✅ 3% faster |
-| counting | 2,000 | 6,000 | 193† | 196† | 419 | 194 | **175** ✅ | **183** ✅ | **173** ✅ | 238 | 234 | ✅ 10% faster |
-| radix | 6,000 | 4,000 | 347† | 347† | 751 | **346** ✅ | **332** ✅ | **334** ✅ | **334** ✅ | 394 | 386 | ✅ 4% faster |
-| bucket | 130,077 | 400 | 127† | 128† | 503 | **105** ✅ | **111** ✅ | **103** ✅ | **99** ✅ | **118** ✅ | 139 | ✅ 22% faster |
-| shell | 29,874 | 1,500 | 374† | 373† | 769 | **303** ✅ | **302** ✅ | **285** ✅ | **288** ✅ | 506 | **369** ✅ | ✅ 24% faster |
-| comb | 9,363 | 2,000 | 443† | 479† | 856 | **417** ✅ | **417** ✅ | **423** ✅ | **422** ✅ | 570 | 566 | ✅ 6% faster |
-| intro | 13,072 | 1,500 | 166† | 157† | 366 | **133** ✅ | **133** ✅ | **135** ✅ | **133** ✅ | 325 | 220 | ✅ 15% faster |
+| bubble | 984,437 | 40 | 153† | 175† | 641 | 157 | 153 | 155 | 154 | 351 | 324 | the same |
+| insertion | 986,430 | 60 | 80† | 65† | 511 | **64** ✅ | **63** ✅ | **63** ✅ | **63** ✅ | 107 | 107 | ✅ 3% faster |
+| selection | 1,994 | 60 | 622† | 207† | 304 | **122** ✅ | **120** ✅ | **125** ✅ | **122** ✅ | **206** ✅ | 307 | ✅ 42% faster |
+| quick | 11,559 | 1,500 | 157† | 152† | 342 | **134** ✅ | **134** ✅ | **132** ✅ | **131** ✅ | 328 | 212 | ✅ 14% faster |
+| merge | 21,952 | 1,500 | 200† | 201† | 699 | **177** ✅ | **173** ✅ | **175** ✅ | 210 | 550 | 371 | ✅ 14% faster |
+| heap | 20,167 | 1,500 | 383† | 323† | 816 | **321** ✅ | **320** ✅ | 333 | 331 | 531 | 502 | ✅ 1% faster |
+| counting | 2,000 | 6,000 | 178† | 182† | 343 | **159** ✅ | **158** ✅ | **161** ✅ | **159** ✅ | 209 | 201 | ✅ 11% faster |
+| radix | 6,000 | 4,000 | 319† | 321† | 641 | 321 | **315** ✅ | 323 | **315** ✅ | 369 | 373 | ✅ 1% faster |
+| bucket | 130,077 | 400 | 121† | 121† | 484 | **94** ✅ | **97** ✅ | **95** ✅ | **93** ✅ | **116** ✅ | 136 | ✅ 23% faster |
+| shell | 29,874 | 1,500 | 367† | 368† | 760 | **300** ✅ | **295** ✅ | **285** ✅ | **280** ✅ | 494 | **366** ✅ | ✅ 24% faster |
+| comb | 9,363 | 2,000 | 438† | 471† | 828 | **411** ✅ | **420** ✅ | **415** ✅ | **421** ✅ | 573 | 560 | ✅ 6% faster |
+| intro | 13,072 | 1,500 | 163† | 150† | 364 | **132** ✅ | **132** ✅ | **134** ✅ | **133** ✅ | 320 | 216 | ✅ 12% faster |
 <!-- compare:end -->
 
 ## Optimizing

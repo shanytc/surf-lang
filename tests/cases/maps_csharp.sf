@@ -1,0 +1,31 @@
+// Maps written C#'s way (see `maps.sf`): `Dictionary<K, V>`, `d[k]` (which stops the program if
+// `k` isn't there), `Add` (which stops it if `k` is: see tests/cli), `TryAdd`,
+// `TryGetValue(k, out var v)`, `GetValueOrDefault`, `ContainsKey`, `Remove`, `Count`, `Keys`,
+// `Values`, and `foreach (var kv in d)` (`kv.Key`, `kv.Value`), `foreach (var (k, v) in d)`. The
+// keys stay in the order they were first added, as every map keeps them.
+
+fn main() {
+    Dictionary<string, int> ages = new Dictionary<string, int>();
+    ages["ann"] = 31;
+    ages.Add("bob", 27);
+    ages["bob"] += 1;
+    print(ages.Count, " ", ages["ann"], " ", ages.ContainsKey("bob"), " ", ages.TryAdd("bob", 1), " ", ages.GetValueOrDefault("zed"), " ", ages.GetValueOrDefault("zed", -1));
+    if (ages.TryGetValue("bob", out var age)) {
+        print("bob is ", age);
+    }
+    if (!ages.TryGetValue("zed", out int z)) {
+        print("no zed ", z);
+    }
+    int found;
+    print(ages.TryGetValue("ann", out found), " ", found);
+    foreach (var kv in ages) {
+        print(kv.Key, " ", kv.Value);
+    }
+    foreach (var (name, n) in ages) {
+        print(name, "=", n);
+    }
+    foreach (KeyValuePair<string, int> p in ages) {
+        print(p.Key);
+    }
+    print(ages.Remove("ann"), " ", ages.Remove("ann"), " ", ages.Keys, " ", ages.Values, " ", ages.Count);
+}

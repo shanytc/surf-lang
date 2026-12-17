@@ -1536,6 +1536,10 @@ impl Checker<'_> {
     fn field(&self, base: &Expr, field: &str, span: Span, base_span: Span) -> Option<Diagnostic> {
         let ty = self.types.of(base);
         let text = self.text(base_span);
+        // (a map's `m.size`, `d.Count`, an entry's `kv.Key`: see `Types::map_property`)
+        if self.types.map_property(&ty, field).is_some() {
+            return None;
+        }
         // what an enum's value knows of itself
         if let Ty::Enum(name) = &ty {
             return self.types.enum_field(&ty, field).is_none().then(|| {
