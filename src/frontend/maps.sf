@@ -9,11 +9,17 @@
 // entry; an index of slots, twice as many or more, says where each key's entry is: a key's hash
 // picks a slot, and the slots after it are looked at until one with the key or an empty one is
 // found (open addressing). A slot is an int: the entry's place, below `mask + 1`, and above it
-// the bits of the key's hash there (but the sign bit, which is set only in an empty slot), so a
-// key looked for is compared only with the keys whose slots have its hash's bits: the entries of
-// the others aren't read. The index is made again, twice as large, when two thirds full (each
-// key's hash worked out again). Taking a key out moves the entries after it down one place, so
-// they stay in order with no gaps.
+// the bits of the key's hash there, up to the 30th (the sign bit is set only in an empty slot,
+// the 31st only in a slot whose key was taken out), so a key looked for is compared only with
+// the keys whose slots have its hash's bits: the entries of the others aren't read. The index is
+// made again, twice as large, when two thirds full (each key's hash worked out again).
+//
+// A key taken out leaves a hole where its entry was (marked in `hole`), which loops pass over,
+// and its slot is 0x40000000: not empty, so a key looked for goes on past it, as past another
+// key's, and with no entry's place in it. So taking a key out costs the same however many there
+// are. The holes are squeezed out, the entries after each moved down, in order, when the index
+// is next made again (Python's dictionaries' way). A loop can take keys out as it goes, keys it
+// hasn't reached yet too (which it then doesn't reach), as Go's and JavaScript's can.
 //
 // A key read that isn't there stops the program (Python's KeyError), but a map made Go's way
 // (`make(map[K]V)`, `map[K]V{...}`: see `made`) reads it as a value of zeros, as Go does, and
@@ -27,7 +33,8 @@ struct MapEntry<K, V> {
 }
 
 struct Map<K, V> {
-    entries: *MapEntry<K, V>,   // room for `room` entries, of which the first `used` are the map's
+    entries: *MapEntry<K, V>,   // room for `room` entries, of which the first `used` are the
+                                // map's, holes among them (see `hole`)
     used: int,
     room: int,
     slots: *int,                // the index: `mask + 1` slots, each where a key's entry is (with
@@ -38,6 +45,47 @@ struct Map<K, V> {
                                 // stops the program), 1 Go's (it's a value of zeros), 2 Go's nil
                                 // map (`var m map[K]V`: read as Go's, nothing can be put in it),
                                 // 3 C++'s (it's added, with a value of zeros)
+    holes: int,                 // how many of the `used` entries are holes (keys taken out)
+    hole: *u8,                  // 1 for each entry that's a hole, 0 for the others; null where
+                                // there are none
+}
+
+// What every type of map's do with their holes (one function for them all, not one for each).
+// The holes among the `*used` entries of `size` bytes each at `entries` squeezed out: the
+// entries left moved down, in order, the places after them cleared, and `*used` made how many
+// are left; `hole` freed. How many slots an index for them takes (a third full or less).
+fn __sf_squeeze_slow(entries: *u8, size: int, hole: *u8, used: *int) -> int {
+    let kept = 0;
+    for e in 0..*used {
+        if hole[e] == 0 {
+            if kept < e {
+                memmove(&entries[kept * size], &entries[e * size], size);
+            }
+            kept += 1;
+        }
+    }
+    memset(&entries[kept * size], 0, (*used - kept) * size);
+    free(hole);
+    *used = kept;
+    let slots = 8;
+    while kept * 3 > slots {
+        slots *= 2;
+    }
+    return slots;
+}
+
+// `hole` (a map's: see `Map`), as its entries are given room for `room` from `before`.
+fn __sf_more_holes(hole: *u8, before: int, room: int) -> *u8 {
+    if hole != null {
+        hole = realloc(hole, room);
+        memset(&hole[before], 0, room - before);
+    }
+    return hole;
+}
+
+// Whether place `e` of a map whose holes are `hole` (see `Map`) is a hole.
+fn __sf_gone(hole: *u8, e: int) -> bool {
+    return hole != null && hole[e] != 0;
 }
 
 impl<K, V> Map<K, V> {
@@ -79,7 +127,7 @@ impl<K, V> Map<K, V> {
     }
 
     fn len(&self) -> int {
-        return self.used;
+        return self.used - self.holes;
     }
 
     // Where `key` (whose hash is `h`) is among the entries, or -1.
@@ -108,7 +156,7 @@ impl<K, V> Map<K, V> {
 
     // The bits of hash `h` a slot keeps, above the entry's place (see the top).
     fn tag(&self, h: u32) -> int {
-        return (h as int) & (0x7FFFFFFF ^ self.mask);
+        return (h as int) & (0x3FFFFFFF ^ self.mask);
     }
 
     // Where `key` is, if it's the key found last (its entry is there, whatever changed since).
@@ -121,11 +169,18 @@ impl<K, V> Map<K, V> {
     }
 
     // The index made again with `size` slots (a power of two), each key put where its hash says
-    // (seldom: `_slow`, see `place`).
+    // (seldom: `_slow`, see `place`); if there are holes, they're squeezed out first, and the
+    // index made as large as the keys left need.
     fn index_slow(&mut self, size: int) {
         // (a nil map's first key: Go's panic)
         if self.made == 2 {
             __sf_fail("assignment to entry in nil map");
+        }
+        if self.hole != null {
+            size = __sf_squeeze_slow(self.entries as *u8, sizeof(MapEntry<K, V>), self.hole, &self.used);
+            self.hole = null;
+            self.holes = 0;
+            self.last = 0;
         }
         if self.slots != null {
             free(self.slots);
@@ -137,7 +192,7 @@ impl<K, V> Map<K, V> {
         let entries = self.entries;
         self.slots = slots;
         self.mask = mask;
-        let tags = 0x7FFFFFFF ^ mask;
+        let tags = 0x3FFFFFFF ^ mask;
         for e in 0..self.used {
             let h: u32 = __sf_hash(&entries[e].first);
             let at = (h as int) & mask;
@@ -154,7 +209,17 @@ impl<K, V> Map<K, V> {
         let entries: *MapEntry<K, V> = realloc(self.entries, room * sizeof(MapEntry<K, V>));
         memset(&entries[self.room], 0, (room - self.room) * sizeof(MapEntry<K, V>));
         self.entries = entries;
+        self.hole = __sf_more_holes(self.hole, self.room, room);
         self.room = room;
+    }
+
+    // A loop's (see `maps::brackets`): its holes, which it goes on past, and how many places it
+    // goes through, holes included.
+    fn __hole__(&self) -> *u8 {
+        return self.hole;
+    }
+    fn __ends__(&self) -> int {
+        return self.used;
     }
 
     // Where `key`'s entry is, added (with a value of zeros: 0, an empty string or list) if it
@@ -186,7 +251,9 @@ impl<K, V> Map<K, V> {
         self.slots[at] = e | tag;
         self.used += 1;
         if self.used * 3 >= (self.mask + 1) * 2 {
+            // (holes squeezed out then move this entry down, but it's still the last)
             self.index_slow((self.mask + 1) * 2);
+            return self.used - 1;
         }
         return e;
     }
@@ -229,9 +296,9 @@ impl<K, V> Map<K, V> {
     // Where `key`'s entry is, added if it isn't there with a value of zeros or, where its type
     // has one, a new value (an empty list or map: C++'s `m[k].push_back(x)`).
     fn added(&mut self, key: K) -> int {
-        let before = self.used;
+        let before = self.used - self.holes;
         let e = self.place(key);
-        if self.used > before {
+        if self.used - self.holes > before {
             __sf_fresh(&self.entries[e].second);
         }
         return e;
@@ -291,9 +358,9 @@ impl<K, V> Map<K, V> {
     // Where the value of `key` is, given `other` first if it isn't there (`m[k] = m.get(k, 0) + 1`
     // done with one look for the key: see `maps::brackets`).
     fn __slot__(&mut self, key: K, other: V) -> *V {
-        let before = self.used;
+        let before = self.used - self.holes;
         let e = self.place(key);
-        if self.used > before {
+        if self.used - self.holes > before {
             self.entries[e].second = other;
         }
         return &self.entries[e].second;
@@ -332,9 +399,9 @@ impl<K, V> Map<K, V> {
 
     // The value of `key`, given `other` first if it isn't there (Python's `setdefault`).
     fn setdefault(&mut self, key: K, other: V) -> V {
-        let before = self.used;
+        let before = self.used - self.holes;
         let e = self.place(key);
-        if self.used > before {
+        if self.used - self.holes > before {
             self.entries[e].second = other;
         }
         return self.entries[e].second;
@@ -343,9 +410,9 @@ impl<K, V> Map<K, V> {
     // Rust's ways (see `maps::brackets` for `m.get(&k)`, `m.entry(k).or_insert(v)` and the `&`
     // before a key, which go): `m.insert(k, v)` gives the value `k` had, if it was there.
     fn insert(&mut self, key: K, value: V) -> Option<V> {
-        let before = self.used;
+        let before = self.used - self.holes;
         let e = self.place(key);
-        if self.used > before {
+        if self.used - self.holes > before {
             self.entries[e].second = value;
             return None;
         }
@@ -380,69 +447,122 @@ impl<K, V> Map<K, V> {
     }
 
     fn is_empty(&self) -> bool {
-        return self.used == 0;
+        return self.len() == 0;
+    }
+
+    // Where the slot of `key` (whose hash is `h`) is, or -1: a key to take out.
+    fn slot_of(&self, key: K, h: u32) -> int {
+        if self.used == 0 {
+            return -1;
+        }
+        let mask = self.mask;
+        let tag = (h as int) & (0x3FFFFFFF ^ mask);
+        let at = (h as int) & mask;
+        while true {
+            let slot = self.slots[at];
+            if slot < 0 {
+                return -1;
+            }
+            let e = slot ^ tag;
+            if e <= mask && __sf_same(&self.entries[e].first, &key) {
+                return at;
+            }
+            at = (at + 1) & mask;
+        }
+        return -1;
+    }
+
+    // The entry of the key in slot `at` (whose hash is `h`).
+    fn entry_in(&self, at: int, h: u32) -> int {
+        return self.slots[at] ^ ((h as int) & (0x3FFFFFFF ^ self.mask));
+    }
+
+    // The key in slot `at`, whose entry is at place `e`, taken out: its key and value let go of,
+    // the entry left a hole and the slot marked (see the top).
+    fn take_out(&mut self, at: int, e: int) {
+        self.slots[at] = 0x40000000;
+        __sf_forget(&self.entries[e].first);
+        __sf_forget(&self.entries[e].second);
+        memset(&self.entries[e], 0, sizeof(MapEntry<K, V>));
+        if self.hole == null {
+            self.hole = malloc(self.room);
+            memset(self.hole, 0, self.room);
+        }
+        self.hole[e] = 1;
+        self.holes += 1;
+        // (the entry found last isn't this one now)
+        self.last = 0x3FFFFFFF;
     }
 
     // `m.remove(&k)`: the value of `key`, taken out with it, if it was there.
     fn remove(&mut self, key: K) -> Option<V> {
-        let e = self.find(key, __sf_hash(&key));
-        if e < 0 {
+        let h: u32 = __sf_hash(&key);
+        let at = self.slot_of(key, h);
+        if at < 0 {
             return None;
         }
+        let e = self.entry_in(at, h);
         let value = self.entries[e].second;
-        self.take_out(e);
+        self.take_out(at, e);
         return Some(value);
     }
 
-    // The entry at place `e` taken out, the entries after it moved down one place.
-    fn take_out(&mut self, e: int) {
-        __sf_forget(&self.entries[e].first);
-        __sf_forget(&self.entries[e].second);
-        memmove(&self.entries[e], &self.entries[e + 1], (self.used - e - 1) * sizeof(MapEntry<K, V>));
-        self.used -= 1;
-        memset(&self.entries[self.used], 0, sizeof(MapEntry<K, V>));
-        self.index_slow(self.mask + 1);
-    }
-
-    // Go's `delete(m, key)`: the key taken out, if it's there.
-    fn discard(&mut self, key: K) {
-        let e = self.find(key, __sf_hash(&key));
-        if e >= 0 {
-            self.take_out(e);
+    // Go's `delete(m, key)`: the key taken out, if it's there; whether it was.
+    fn discard(&mut self, key: K) -> bool {
+        let h: u32 = __sf_hash(&key);
+        let at = self.slot_of(key, h);
+        if at < 0 {
+            return false;
         }
+        self.take_out(at, self.entry_in(at, h));
+        return true;
     }
 
     // `del m[key]`: the key taken out; the program stops if it isn't there.
     fn __delitem__(&mut self, key: K) {
-        self.take_out(self.place_of(key));
+        if !self.discard(key) {
+            __sf_fail("a key that isn't in the map");
+        }
     }
 
     // The value of `key`, taken out with it; the program stops if it isn't there.
     fn pop(&mut self, key: K) -> V {
-        let e = self.place_of(key);
+        let h: u32 = __sf_hash(&key);
+        let at = self.slot_of(key, h);
+        if at < 0 {
+            __sf_fail("a key that isn't in the map");
+        }
+        let e = self.entry_in(at, h);
         let value = self.entries[e].second;
-        self.take_out(e);
+        self.take_out(at, e);
         return value;
     }
 
     // The value of `key`, taken out with it, or `other` if it isn't there.
     fn pop_or(&mut self, key: K, other: V) -> V {
-        let e = self.find(key, __sf_hash(&key));
-        if e < 0 {
+        let h: u32 = __sf_hash(&key);
+        let at = self.slot_of(key, h);
+        if at < 0 {
             return other;
         }
+        let e = self.entry_in(at, h);
         let value = self.entries[e].second;
-        self.take_out(e);
+        self.take_out(at, e);
         return value;
     }
 
     fn clear(&mut self) {
         for e in 0..self.used {
-            __sf_forget(&self.entries[e].first);
-            __sf_forget(&self.entries[e].second);
+            if self.hole == null || self.hole[e] == 0 {
+                __sf_forget(&self.entries[e].first);
+                __sf_forget(&self.entries[e].second);
+            }
         }
         memset(self.entries, 0, self.used * sizeof(MapEntry<K, V>));
+        free(self.hole);
+        self.hole = null;
         self.used = 0;
+        self.holes = 0;
         if self.slots != null {
             memset(self.slots, 255, (self.mask + 1) * sizeof(int));
         }
@@ -451,17 +571,21 @@ impl<K, V> Map<K, V> {
     // The keys, in order, as a new list (and the values, at the same places).
     fn keys(&self) -> List<K> {
         let list = List<K>::new();
-        list.reserve(self.used);
+        list.reserve(self.len());
         for e in 0..self.used {
-            list.push(self.entries[e].first);
+            if !__sf_gone(self.hole, e) {
+                list.push(self.entries[e].first);
+            }
         }
         return list;
     }
     fn values(&self) -> List<V> {
         let list = List<V>::new();
-        list.reserve(self.used);
+        list.reserve(self.len());
         for e in 0..self.used {
-            list.push(self.entries[e].second);
+            if !__sf_gone(self.hole, e) {
+                list.push(self.entries[e].second);
+            }
         }
         return list;
     }
@@ -470,7 +594,9 @@ impl<K, V> Map<K, V> {
     fn copy(&self) -> Map<K, V> {
         let other = Map<K, V>::new();
         for e in 0..self.used {
-            other.__setitem__(self.entries[e].first, self.entries[e].second);
+            if !__sf_gone(self.hole, e) {
+                other.__setitem__(self.entries[e].first, self.entries[e].second);
+            }
         }
         return other;
     }
@@ -478,7 +604,9 @@ impl<K, V> Map<K, V> {
     // Every key of `other` given its value there.
     fn update(&mut self, other: Map<K, V>) {
         for e in 0..other.used {
-            self.__setitem__(other.entries[e].first, other.entries[e].second);
+            if !__sf_gone(other.hole, e) {
+                self.__setitem__(other.entries[e].first, other.entries[e].second);
+            }
         }
     }
 
@@ -510,23 +638,18 @@ impl<K, V> Map<K, V> {
         return self.find(key, __sf_hash(&key)) >= 0 ? 1 : 0;
     }
     fn size(&self) -> int {
-        return self.used;
+        return self.len();
     }
     fn empty(&self) -> bool {
-        return self.used == 0;
+        return self.len() == 0;
     }
     fn erase(&mut self, key: K) -> int {
-        let e = self.find(key, __sf_hash(&key));
-        if e < 0 {
-            return 0;
-        }
-        self.take_out(e);
-        return 1;
+        return self.discard(key) ? 1 : 0;
     }
     fn cpp_insert(&mut self, key: K, value: V) -> bool {
-        let before = self.used;
+        let before = self.used - self.holes;
         let e = self.place(key);
-        if self.used == before {
+        if self.used - self.holes == before {
             return false;
         }
         self.entries[e].second = value;
@@ -535,29 +658,38 @@ impl<K, V> Map<K, V> {
     fn emplace(&mut self, key: K, value: V) -> bool { return self.cpp_insert(key, value); }
     fn try_emplace(&mut self, key: K, value: V) -> bool { return self.cpp_insert(key, value); }
     fn insert_or_assign(&mut self, key: K, value: V) -> bool {
-        let before = self.used;
+        let before = self.used - self.holes;
         let e = self.place(key);
         self.entries[e].second = value;
-        return self.used > before;
+        return self.used - self.holes > before;
     }
 
     // C++'s iterators: where an entry is (`it->first`, `it->second`, `++it` the next one), the
-    // first one's place (`m.begin()`), or just past the last (`m.end()`), which `m.find(k)` gives
-    // if `k` isn't there. Like an `unordered_map`'s, they go stale when the map grows.
+    // first one's place (`m.begin()`, which squeezes out the holes first), or just past the last
+    // (`m.end()`), which `m.find(k)` gives if `k` isn't there. Like an `unordered_map`'s, they go
+    // stale when the map grows.
     fn find_entry(&self, key: K) -> *MapEntry<K, V> {
         let e = self.find(key, __sf_hash(&key));
         return e < 0 ? self.end() : self.entries + e;
     }
-    fn begin(&self) -> *MapEntry<K, V> {
+    fn begin(&mut self) -> *MapEntry<K, V> {
+        if self.hole != null {
+            self.index_slow(self.mask + 1);
+        }
         return self.entries;
     }
     fn end(&self) -> *MapEntry<K, V> {
         return self.entries + self.used;
     }
-    // `m.erase(it)`: the entry at `it` taken out; where the one after it is now (the same place).
+    // `m.erase(it)`: the entry at `it` taken out; where the next one is.
     fn erase_at(&mut self, it: *MapEntry<K, V>) -> *MapEntry<K, V> {
         let e = (it - self.entries) as int;
-        self.take_out(e);
+        let h: u32 = __sf_hash(&self.entries[e].first);
+        self.take_out(self.slot_of(self.entries[e].first, h), e);
+        e += 1;
+        while e < self.used && self.hole[e] != 0 {
+            e += 1;
+        }
         return self.entries + e;
     }
 
@@ -577,19 +709,19 @@ impl<K, V> Map<K, V> {
     }
     fn containsValue(&self, value: V) -> bool {
         for e in 0..self.used {
-            if __sf_same(&self.entries[e].second, &value) {
+            if !__sf_gone(self.hole, e) && __sf_same(&self.entries[e].second, &value) {
                 return true;
             }
         }
         return false;
     }
     fn isEmpty(&self) -> bool {
-        return self.used == 0;
+        return self.len() == 0;
     }
     fn putIfAbsent(&mut self, key: K, value: V) -> Option<V> {
-        let before = self.used;
+        let before = self.used - self.holes;
         let e = self.place(key);
-        if self.used > before {
+        if self.used - self.holes > before {
             self.entries[e].second = value;
             return None;
         }
@@ -617,7 +749,9 @@ impl<K, V> Map<K, V> {
     }
     fn forEach(&self, f: fn(K, V)) {
         for e in 0..self.used {
-            f(self.entries[e].first, self.entries[e].second);
+            if !__sf_gone(self.hole, e) {
+                f(self.entries[e].first, self.entries[e].second);
+            }
         }
     }
 
@@ -632,11 +766,13 @@ impl<K, V> Map<K, V> {
         return self.contains(key);
     }
     fn delete(&mut self, key: K) -> bool {
-        return self.erase(key) == 1;
+        return self.discard(key);
     }
     fn forEach_js(&self, f: fn(V, K)) {
         for e in 0..self.used {
-            f(self.entries[e].second, self.entries[e].first);
+            if !__sf_gone(self.hole, e) {
+                f(self.entries[e].second, self.entries[e].first);
+            }
         }
     }
 
@@ -679,7 +815,7 @@ impl<K, V> Map<K, V> {
         return self.containsValue(value);
     }
     fn Remove(&mut self, key: K) -> bool {
-        return self.erase(key) == 1;
+        return self.discard(key);
     }
     fn Clear(&mut self) {
         self.clear();
@@ -699,10 +835,13 @@ impl<K, V> MapEntry<K, V> {
 impl<K, V> Drop for Map<K, V> {
     fn drop(&mut self) {
         for e in 0..self.used {
-            __sf_forget(&self.entries[e].first);
-            __sf_forget(&self.entries[e].second);
+            if self.hole == null || self.hole[e] == 0 {
+                __sf_forget(&self.entries[e].first);
+                __sf_forget(&self.entries[e].second);
+            }
         }
         free(self.entries);
         free(self.slots);
+        free(self.hole);
     }
 }

@@ -3,7 +3,8 @@
 //! number `i` as `*(m + i)` (see `Parser::for_each`). Before lowering, each is made a call of the
 //! map's method: `m[k] = v` gives the key a value (`__setitem__`, adding it if it isn't there), a
 //! place in `m[k]` written to or a method's receiver is where the value is (`__at__`), `m[k]`
-//! read is its value (`__getitem__`), and the loop's is the key (`key_at`). The program stops
+//! read is its value (`__getitem__`), and the loop's is the key (`key_at`; the loop passes over
+//! the holes keys taken out leave, see `maps.sf`). The program stops
 //! where a key read isn't there (Python's `KeyError`), and `m[k] += 1` reads it first, so it
 //! must be there too. A map written out (`{k: v}`, see `LITERAL`) is a new map given each key
 //! and value, of the type where it goes.
@@ -201,7 +202,22 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
             let then_branch = stmts(then_branch, ctx);
             IRNode::If { cond, then_branch, else_branch: else_branch.map(|b| stmts(b, ctx)) }
         }
-        IRNode::Loop { mut cond, body, step } => {
+        IRNode::Loop { mut cond, mut body, step } => {
+            // a `for` loop through a map's keys (see `Parser::for_each`): through each place, the
+            // holes passed over (see `maps.sf`)
+            if let Some(Expr::Binary { left, op: Token::Less, right }) = &mut cond
+                && let Expr::Variable(at) = &**left
+                && at.contains("_.at")
+                && let Expr::Call { name, args } = &**right
+                && name == "len"
+                && let [all @ Expr::Variable(_)] = &args[..]
+                && is_map(all, ctx.types)
+            {
+                let all = all.clone();
+                let gone = Expr::Call { name: "__sf_gone".to_string(), args: vec![method(all.clone(), "__hole__", Vec::new()), Expr::Variable(at.clone())] };
+                body.insert(0, IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None });
+                **right = method(all, "__ends__", Vec::new());
+            }
             if let Some(cond) = &mut cond {
                 expr(cond, ctx);
             }

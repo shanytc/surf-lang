@@ -435,6 +435,11 @@ impl Optimizer<'_> {
                     None => {
                         let then_branch = self.block(then_branch);
                         let else_branch = else_branch.map(|b| self.block(b));
+                        // (an `if` that does nothing either way, whose condition only reads: none)
+                        if then_branch.is_empty() && else_branch.as_ref().is_none_or(|b| b.is_empty()) && only_reads(&cond) {
+                            self.changed = true;
+                            return;
+                        }
                         out.push(IRNode::If { cond, then_branch, else_branch });
                     }
                 }
@@ -713,6 +718,18 @@ fn number(e: &Expr) -> Option<i32> {
 }
 
 /// Whether condition `cond` holds, if it's a number.
+/// Whether working `e` out only reads (variables, memory) and works out numbers: no call, and no
+/// division (which may stop the program).
+fn only_reads(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+        Expr::Binary { op: Token::Slash | Token::IntDiv | Token::Percent, .. } => false,
+        Expr::Binary { left, right, .. } => only_reads(left) && only_reads(right),
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => only_reads(expr),
+        _ => false,
+    }
+}
+
 fn truth(cond: &Expr) -> Option<bool> {
     number(cond).map(|n| n != 0)
 }

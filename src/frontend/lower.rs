@@ -5424,17 +5424,31 @@ impl Lowering<'_> {
                 let entry = format!("MapEntry{}", &owner["Map".len()..]);
                 let entry_layout = self.layout(&entry);
                 let entries = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["entries"])), pointer_to(bytes())));
-                let count = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["used"])), pointer_to(Type::Int)));
+                let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
+                let count = field("used", Type::Int);
                 let k = self.temp(Type::Int);
                 let at_k = Expr::Variable(k.clone());
                 nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
+                // (how many it's shown, for the `, ` before the others)
+                let shown_count = self.temp(Type::Int);
+                nodes.push(IRNode::Assign { name: shown_count.clone(), value: int(0) });
                 let place = |part: &str| bin(bin(entries.clone(), Token::Plus, bin(at_k.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
                 let mut shown = Vec::new();
                 self.show_at(place("first"), &key, None, &mut shown);
                 shown.push(Seg::Text(": ".to_string()));
                 self.show_at(place("second"), &value, None, &mut shown);
                 let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
-                let mut body = vec![IRNode::If { cond: bin(at_k.clone(), Token::Greater, int(0)), then_branch: separator, else_branch: None }];
+                // (the holes passed over: keys taken out, see `maps.sf`)
+                let gone = Expr::Binary {
+                    left: Box::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
+                    op: Token::AndAnd,
+                    right: Box::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at_k.clone())), Token::BangEqual, int(0))),
+                };
+                let mut body = vec![
+                    IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None },
+                    IRNode::If { cond: bin(Expr::Variable(shown_count.clone()), Token::Greater, int(0)), then_branch: separator, else_branch: None },
+                    IRNode::Assign { name: shown_count.clone(), value: bin(Expr::Variable(shown_count), Token::Plus, int(1)) },
+                ];
                 body.extend(self.expand(shown, false));
                 nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
                 let mut after = vec![Seg::Text("}".to_string())];

@@ -1,0 +1,111 @@
+// Keys taken out of a map leave holes that loops pass over (see `maps.sf`): keys taken out and
+// put back (at the end), many taken out and then more added (the holes squeezed out), keys taken
+// out by a loop as it goes (Go's `delete` in a `range`, C++'s `it = m.erase(it)`), and printing,
+// `keys()`, `values()`, `copy()` and `update()` of a map with holes.
+fn show_sum(m: dict[int, int]) -> int {
+    let sum = 0;
+    for k, v in m.items() {
+        sum += k * 3 + v;
+    }
+    return sum;
+}
+
+fn main() {
+    // taken out, and put back at the end
+    let ages: dict[str, int] = {"ann": 31, "bob": 27, "cy": 45, "dee": 22};
+    del ages["ann"];
+    print(ages, " ", len(ages), " ", "ann" in ages, " ", ages.get("ann", -1));
+    ages["ann"] = 32;
+    print(ages, " ", ages.keys(), " ", ages.values());
+    print(ages.pop("cy"), " ", ages.pop_or("cy", 0), " ", ages, " ", len(ages));
+    del ages["bob"];
+    del ages["dee"];
+    del ages["ann"];
+    print(ages, " ", len(ages), " ", ages.keys());
+    ages["eve"] = 50;
+    print(ages, " ", len(ages));
+
+    // a key that was read, taken out: it's gone, though its entry's key is a zero now
+    let zero: dict[int, int] = {0: 5, 1: 6};
+    let five = zero[0];
+    del zero[0];
+    print(five, " ", 0 in zero, " ", zero.get(0, -1), " ", zero, " ", zero.copy());
+
+    // most keys taken out, then more added: the holes squeezed out
+    let big: dict[int, int] = {};
+    for i in 0..3000 {
+        big[i * 7] = i;
+    }
+    for i in 0..3000 {
+        if i % 3 != 1 {
+            del big[i * 7];
+        }
+    }
+    print(len(big), " ", show_sum(big), " ", big.keys()[0], " ", big.keys()[len(big) - 1]);
+    for i in 0..2000 {
+        big[i * 5 + 1] = i;
+    }
+    let seven = 0;
+    for k in big {
+        if k % 7 == 0 {
+            seven += 1;
+        }
+    }
+    print(len(big), " ", show_sum(big), " ", seven, " ", big[7], " ", big[1], " ", big.keys()[len(big) - 1]);
+
+    // taken out and put in, over and over: each time the same key at the end
+    let churn: dict[int, int] = {};
+    for i in 0..100 {
+        churn[i] = i;
+    }
+    for round in 0..20000 {
+        let k = round % 100;
+        del churn[k];
+        churn[k] = round;
+    }
+    print(len(churn), " ", show_sum(churn), " ", churn.keys()[0], " ", churn.keys()[99]);
+
+    // a copy and an update of a map with holes
+    let a: dict[str, int] = {"p": 1, "q": 2, "r": 3, "s": 4};
+    del a["p"];
+    del a["r"];
+    let b = a.copy();
+    b["t"] = 5;
+    let c: dict[str, int] = {"z": 0};
+    c.update(b);
+    print(a, " ", b, " ", c, " ", len(c));
+
+    // Go's `delete` in a `range`: keys not reached yet taken out too, and not reached
+    counts := make(map[int]int);
+    for i := 0; i < 20; i++ {
+        counts[i] = i * i;
+    }
+    seen := 0;
+    for k, v := range counts {
+        seen += 1;
+        if v % 2 == 0 {
+            delete(counts, k);
+        }
+        if k == 3 {
+            delete(counts, 5);
+            delete(counts, 7);
+        }
+    }
+    print(seen, " ", len(counts), " ", counts);
+
+    // C++'s `it = m.erase(it)`
+    std::map<std::string, int> stock = {{"apple", 3}, {"fig", 0}, {"kiwi", 0}, {"pear", 2}, {"plum", 0}};
+    for (auto it = stock.begin(); it != stock.end(); ) {
+        if (it->second == 0) {
+            it = stock.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    print(stock.size(), " ", stock);
+    stock.erase("apple");
+    stock["lime"] = 7;
+    for (auto it = stock.begin(); it != stock.end(); ++it) {
+        print(it->first, " ", it->second);
+    }
+}

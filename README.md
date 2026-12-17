@@ -2581,7 +2581,10 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
   `m.setdefault(k, v)`, `m.pop(k)`, `del m[k]`, `m.keys()` and `m.values()` (as lists),
   `m.update(other)`, `m.clear()`.
 - The keys stay in the order they were first added, as Python's do: `for k in m` and
-  `for k, v in m.items()` go through them in it, and `print` shows them so (`{"a": 1}`).
+  `for k, v in m.items()` go through them in it, and `print` shows them so (`{"a": 1}`). A key
+  taken out leaves a hole the loops pass over (squeezed out when the map next grows), so taking
+  one out takes as long however many there are, and a loop can take keys out as it goes, as
+  Go's and JavaScript's can: one it hasn't reached yet, it then doesn't reach.
 - Keys may be whole numbers, characters, bools, floats (`0.0` and `-0.0` are one key) or
   strings, values anything. The work is a hash table (each key's hash picks where to look
   first): see [Maps](examples/maps) in the tables below.
