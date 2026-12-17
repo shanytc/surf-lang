@@ -19,8 +19,8 @@ use surf_lang::backend::{Backend, Format, Target};
 use surf_lang::toolchain;
 
 /// The programs: falling blocks, mines, text tools, number work, twelve ways to sort, matrices,
-/// work shared by threads, big integers, decimals, fractions, and maps.
-const DEMOS: [&str; 11] = ["blocks", "mines", "words", "crunch", "sorts", "matrix", "threads", "bignum", "decimals", "fractions", "maps"];
+/// work shared by threads, big integers, decimals, fractions, maps, and sets.
+const DEMOS: [&str; 12] = ["blocks", "mines", "words", "crunch", "sorts", "matrix", "threads", "bignum", "decimals", "fractions", "maps", "sets"];
 
 fn source(name: &str, extension: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join(name).join(format!("{name}.{extension}"))

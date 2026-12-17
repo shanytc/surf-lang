@@ -1,0 +1,145 @@
+// Sets written Python's way (see `sets.sf`): `set[int]`, `{1, 2}`, `set()`, `set(xs)`, `x in s`,
+// `len`, `for x in s`, `add`, `remove`, `discard`, `pop` (the first value there is), `clear`,
+// `copy`, `update`, `|`, `&`, `-`, `^` and the same with `=` (which change the set itself), `<=`,
+// `<`, `>=`, `>`, `==`, `!=`, `union`, `intersection`, `difference`, `symmetric_difference`,
+// `issubset`, `issuperset`, `isdisjoint`, `power_set`, `product` (and `itertools.product`),
+// comprehensions, `sorted`, `min`, `max`, `sum`, `list`, printing, and sets given to functions and
+// kept in structs.
+struct Team {
+    name: str,
+    members: set[str],
+}
+
+fn evens(s: set[int]) -> set[int] {
+    return {x for x in s if x % 2 == 0};
+}
+
+fn grow(s: set[int], n: int) {
+    for i in 0..n {
+        s.add(i * 10);
+    }
+}
+
+fn main() {
+    let a = {3, 1, 4, 1, 5, 9, 2, 6};
+    let b: set[int] = {5, 3, 5, 8, 9, 7};
+    print(a, " ", len(a), " ", 4 in a, " ", 7 in a, " ", 7 not in a);
+    print(a | b, " ", a & b, " ", a - b, " ", b - a, " ", a ^ b);
+    print(a.union(b) == (a | b), " ", a.intersection(b), " ", a.difference(b), " ", a.symmetric_difference(b));
+    print({1, 3} <= a, " ", {1, 3} < a, " ", a <= a, " ", a < a, " ", a >= {9, 2}, " ", a > a, " ", a == {1, 2, 3, 4, 5, 6, 9}, " ", a != b);
+    print(a.issubset(a | b), " ", a.issuperset({1, 2}), " ", a.isdisjoint({10, 11}), " ", a.isdisjoint(b));
+
+    // changing a set
+    let s: set[int] = set();
+    print(s, " ", len(s));
+    s.add(10);
+    s.add(20);
+    s.add(10);
+    s.add(30);
+    s.discard(20);
+    s.discard(99);
+    s.remove(10);
+    print(s, " ", len(s), " ", 10 in s);
+    s.update({1, 2, 3});
+    let first = s.pop();
+    print(first, " ", s);
+    let second = s.pop();
+    print(second, " ", s);
+    s.clear();
+    print(s, " ", len(s));
+
+    // `|=`, `&=`, `-=`, `^=`: the set itself changed (another name for it sees it)
+    let c = {1, 2, 3, 4};
+    let same = c;
+    c |= {5, 6};
+    print(same, " ", c);
+    c &= {2, 4, 6, 8};
+    print(same);
+    c -= {4};
+    print(same);
+    c ^= {6, 7};
+    print(same, " ", c == same);
+
+    // from lists and other sets, and comprehensions
+    let xs = [5, 3, 5, 1, 3];
+    let fromlist = set(xs);
+    let copied = fromlist.copy();
+    copied.add(100);
+    print(fromlist, " ", copied, " ", set(fromlist) == fromlist);
+    let squares = {(x - 3) * (x - 3) for x in range(7)};
+    print(squares, " ", evens({1, 2, 3, 4, 5, 6}), " ", sorted(squares), " ", min(squares), " ", max(squares), " ", sum(squares));
+    print(list(squares), " ", sorted({"pear", "fig", "apple"}));
+
+    // looping, and taking values out as the loop goes
+    let total = 0;
+    for x in a {
+        total += x;
+    }
+    let odd = set(range(10));
+    for x in odd {
+        if x % 2 == 0 {
+            odd.discard(x);
+        }
+        if x == 3 {
+            odd.discard(5);
+        }
+    }
+    print(total, " ", odd, " ", len(odd));
+
+    // strings, characters, and sets given to functions or kept in structs
+    let words = {"to", "be", "or", "not", "to", "be"};
+    print(words, " ", "be" in words, " ", len(words));
+    let letters: set[char] = set();
+    for ch in "mississippi" {
+        letters.add(ch);
+    }
+    print(letters);
+    let g: set[int] = set();
+    grow(g, 4);
+    grow(g, 6);
+    print(g, " ", len(g));
+    let team = Team { name: "red", members: {"ann"} };
+    team.members.add("bob");
+    team.members.add("ann");
+    print(team.name, " ", team.members, " ", len(team.members));
+
+    // many values, most taken out, then more: the holes squeezed out
+    let big: set[int] = set();
+    for i in 0..5000 {
+        big.add(i * 3);
+    }
+    for i in 0..5000 {
+        if i % 4 != 0 {
+            big.remove(i * 3);
+        }
+    }
+    let sum_big = 0;
+    for x in big {
+        sum_big += x;
+    }
+    for i in 0..3000 {
+        big.add(i * 7);
+    }
+    let popped = 0;
+    while len(big) > 2000 {
+        popped += big.pop();
+    }
+    print(len(big), " ", sum_big, " ", popped, " ", 21 in big, " ", 0 in big);
+
+    // the power set and the Cartesian product (lists, for now)
+    let small = {1, 2, 3};
+    let subsets = small.power_set();
+    print(subsets, " ", len(subsets));
+    let pairs = small.product({7, 8});
+    print(pairs, " ", pairs[0].first, " ", pairs[5].second, " ", len(pairs));
+    print(itertools.product({1, 2}, {3}), " ", {"a"}.product({"b", "c"}));
+
+    // `x in {...}` written out
+    let vowels = 0;
+    for ch in "a quiet evening" {
+        if ch in {'a', 'e', 'i', 'o', 'u'} {
+            vowels += 1;
+        }
+    }
+    print(vowels);
+}

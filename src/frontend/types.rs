@@ -557,6 +557,9 @@ pub struct Types {
     /// variables given a map written out (`HashMap::new()`, see `maps::LITERAL`) of no type
     /// written: of the type of what's put in them first (see `new_map`)
     new_maps: HashSet<String>,
+    /// variables given an empty set (`set()`, see `maps::SET_LITERAL`) of no type written: of
+    /// the type of what's added to them first (see `new_set`)
+    new_sets: HashSet<String>,
     /// the maps' structs (`Map<string,int>`) such variables turn out to be, made or not yet
     wanted_maps: std::cell::RefCell<Vec<String>>,
 }
@@ -952,6 +955,60 @@ impl Types {
             },
             _ => None,
         }
+    }
+
+    /// The type of the values of a set of type `ty` (`Set<T>`, see `sets.sf`), if it's one.
+    pub fn set_element(&self, ty: &Ty) -> Option<Ty> {
+        match ty {
+            Ty::Cell(inner) => match &**inner {
+                Ty::Struct(name) if name.starts_with("Set<") => Some(Ty::from_declared(&self.defs.field_type(name, "items")?).pointee()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The type of a set of values of type `element`, if the program has a copy of `Set` for
+    /// them (the parser's first reading finds which it needs: see `wanted_maps`).
+    pub fn set_of(&self, element: &Ty) -> Option<Ty> {
+        if *element == Ty::Unknown {
+            return None;
+        }
+        let name = format!("Set<{}>", element.name());
+        if self.defs.strukt(&name).is_some() {
+            return Some(Ty::Cell(Box::new(Ty::Struct(name))));
+        }
+        let mut wanted = self.wanted_maps.borrow_mut();
+        if !wanted.contains(&name) {
+            wanted.push(name);
+        }
+        None
+    }
+
+    /// The type of the values `set(xs)` takes from `xs`: a list's, an array's, a set's, a map's
+    /// keys.
+    pub fn values_of(&self, xs: &Ty) -> Option<Ty> {
+        if let Some(e) = self.list_element(xs).or_else(|| self.set_element(xs)) {
+            return Some(e);
+        }
+        if let Some((key, _)) = self.map_types(xs) {
+            return Some(key);
+        }
+        match xs {
+            Ty::Array(element, _) => Some((**element).clone()),
+            _ => None,
+        }
+    }
+
+    /// The variable and set struct (`Set<int>`) an empty set without a type (`s = set()`, see
+    /// `new_sets`) turns out to be when method `method` is called on it with `args`: `s.add(x)`
+    /// says the type of its values.
+    pub fn new_set(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, Ty)> {
+        let Expr::Variable(v) = super::maps::unmarked(receiver) else { return None };
+        if method != "add" || args.len() != 1 || !self.new_sets.contains(v) || self.var(v) != Ty::Unknown {
+            return None;
+        }
+        Some((v.clone(), self.set_of(&self.of(&args[0]))?))
     }
 
     pub fn list_element(&self, ty: &Ty) -> Option<Ty> {
@@ -1475,6 +1532,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
                     // a list's value number `i` (`xs[i]` is written `*(xs + i)`)
                     Token::Plus if self.list_element(&l).is_some() => Ty::ptr_to(self.list_element(&l).unwrap_or(Ty::Unknown)),
+                    // a set's value at place `i`, in a loop through it (see `Parser::for_each`), and
+                    // what's left of a set after another's values are taken out (`a - b`)
+                    Token::Plus if self.set_element(&l).is_some() => Ty::ptr_to(self.set_element(&l).unwrap_or(Ty::Unknown)),
+                    Token::Minus if self.set_element(&l).is_some() => l,
                     // (and a channel's next value, in a loop through it: see `threads::channel_loops`)
                     Token::Plus if self.channel_element(&l).is_some() => Ty::ptr_to(self.channel_element(&l).unwrap_or(Ty::Unknown)),
                     // the distance between two pointers, in elements
@@ -1517,6 +1578,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 Ty::Bool
             }
             Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, right } if self.of(left) == Ty::Bool && self.of(right) == Ty::Bool => Ty::Bool,
+            // sets' union, intersection and symmetric difference: sets (see `sets.sf`)
+            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, .. } if self.set_element(&self.of(left)).is_some() => self.of(left),
             Expr::Chain { .. } if self.written => Ty::Bool,
             // a shift's type is that of what's shifted; `&`, `|` and `^` are as arithmetic
             Expr::Binary { left, op: Token::Shl | Token::Shr, .. } => match self.of(left).promoted() {
@@ -1539,6 +1602,16 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             },
             // a map written out: of the type of the variable it's given to (see `maps`)
             Expr::Call { name, .. } if name == super::maps::LITERAL => Ty::Unknown,
+            // a set written out: of its first value's type (or that of where it goes, see `maps`)
+            Expr::Call { name, args } if name == super::maps::SET_LITERAL => match args.first() {
+                Some(first) => self.set_of(&self.of(first)).unwrap_or(Ty::Unknown),
+                None => Ty::Unknown,
+            },
+            // `set(xs)`: a set of the values of `xs`
+            Expr::Call { name, args } if name == super::maps::SET_FROM => match args.first().and_then(|xs| self.values_of(&self.of(xs))) {
+                Some(element) => self.set_of(&element).unwrap_or(Ty::Unknown),
+                None => Ty::Unknown,
+            },
             // a new place for a shared variable (see `cells`)
             Expr::Call { name, args } if name == structs::CELL => match args.first() {
                 Some(Expr::Sizeof(held)) => Ty::Cell(Box::new(Ty::from_declared(held))),
@@ -1832,7 +1905,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.expr(&args[0]),
             Expr::Call { name, .. } if name == structs::FUNCTION || name == structs::CLOSURE || name == structs::CELL => {}
-            Expr::Call { name, args } if name == super::maps::LITERAL => {
+            Expr::Call { name, args } if name == super::maps::LITERAL || name == super::maps::SET_LITERAL || name == super::maps::SET_FROM => {
                 for a in args {
                     self.expr(a);
                 }
@@ -1882,6 +1955,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 // and a map written out without a type is of what's put in it first
                 if let Some((v, map)) = self.new_map(receiver, method, args) {
                     self.become_map(&v, map);
+                }
+                // and an empty set without one of what's added to it first
+                if let Some((v, set)) = self.new_set(receiver, method, args) {
+                    self.set(&v, set);
                 }
                 // the method's parameters after `self` get the arguments' types
                 let receiver_ty = self.of(receiver);
@@ -1989,6 +2066,15 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                         let map = self.map_named(&key, &value);
                         self.become_map(name, map);
                     }
+                }
+                // an empty set, its type not written: of what's added to it first (see `new_set`)
+                if let Expr::Call { name: literal, args } = super::maps::unmarked(value)
+                    && literal == super::maps::SET_LITERAL
+                    && args.is_empty()
+                    && !self.fixed.contains(name)
+                    && self.var(name) == Ty::Unknown
+                {
+                    self.new_sets.insert(name.clone());
                 }
                 let held = self.var(name);
                 self.expect(value, &held);

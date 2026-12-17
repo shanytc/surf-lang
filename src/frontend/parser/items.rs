@@ -1645,6 +1645,43 @@ impl Parser {
                 }
             };
         }
+        // (values in braces where a set may be wanted: a set's, `{1, 2}` (`#set(1, 2)`, see
+        // `maps::SET_LITERAL`), and `{}` where the type says it's a set; a map's keys and values,
+        // `{"a": 1}`, are a map's, and a struct's fields, `{x: 1}`, `{.x = 1}`, a struct's)
+        if let Some(declared) = self.set_wanted.take()
+            && strukt.is_none()
+            && (if self.cur_token == Token::RBrace { declared } else { self.cur_token != Token::Dot && !(matches!(self.cur_token, Token::Identifier(_)) && *self.peek() == Token::Colon) })
+        {
+            let mut values = Vec::new();
+            while self.cur_token != Token::RBrace {
+                let value = match self.nested(Self::parse_logic) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.skip_to_closing_brace();
+                        return Err(error);
+                    }
+                };
+                if values.is_empty() && self.cur_token == Token::Colon {
+                    return match self.map_literal(value, open) {
+                        Ok(map) => Ok(map),
+                        Err(error) => {
+                            self.skip_to_closing_brace();
+                            Err(error)
+                        }
+                    };
+                }
+                values.push(value);
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+            if let Err(error) = self.closing_brace(open) {
+                self.skip_to_closing_brace();
+                return Err(error);
+            }
+            return Ok(Expr::Call { name: super::super::maps::SET_LITERAL.to_string(), args: values });
+        }
         let mut fields = Vec::new();
         while self.cur_token != Token::RBrace {
             match self.brace_field(shorthand) {
@@ -1699,6 +1736,21 @@ impl Parser {
         }
         self.closing_brace(open)?;
         Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+    }
+
+    /// Python's `set()`, an empty set (of the type where it goes, or of what's added to it first:
+    /// see `Types::new_set`), and `set(xs)`, one of the values of list, array, set or map (its
+    /// keys) `xs`, each once: `#set()` and `#set_from(xs)` (see `maps::SET_LITERAL`).
+    pub(crate) fn python_set(&mut self) -> PResult<Expr> {
+        self.advance(); // `set`
+        let open = self.expect(Token::LParen, "`(`")?;
+        if self.cur_token == Token::RParen {
+            self.advance();
+            return Ok(Expr::Call { name: super::super::maps::SET_LITERAL.to_string(), args: Vec::new() });
+        }
+        let values = self.nested(Self::parse_logic)?;
+        self.expect_closing(Token::RParen, open, "`)`")?;
+        Ok(Expr::Call { name: super::super::maps::SET_FROM.to_string(), args: vec![values] })
     }
 
     /// A map made Rust's way (`HashMap` or `BTreeMap`, which keep their keys in the order they

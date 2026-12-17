@@ -1,0 +1,554 @@
+// Sets: values, each held once, found by the value. Written in Surf, for any type of value; a
+// program that uses sets has this file added to it, and a copy of `Set` is made for each type of
+// value it keeps in one (see `generics`). As lists and maps are, a set as a program holds it is
+// the address of a counted place (see `cells`): assigning a set or giving it to a function gives
+// the same set, and it's freed, with its values, when nothing holds it.
+//
+// It's a map's table without the values (see `maps.sf`): the values in the order they were first
+// added (a `for` loop goes through them in it, on every target alike, and `print` shows them so),
+// and an index of slots, a third full or less, each the place of a value with bits of its hash
+// above it, or -1 where it's empty. A value taken out leaves a hole that loops pass over, and its
+// slot is 0x40000000 (looked past, as another value's is, with no place in it); the holes are
+// squeezed out when the index is next made again. `pop()` takes the first value there is (one a
+// loop would reach first), which leaves a hole at the front: `first` says where the values start.
+
+struct Set<T> {
+    items: *T,                  // room for `room` values, of which the first `used` are the
+                                // set's, holes among them (see `hole`)
+    used: int,
+    room: int,
+    slots: *int,                // the index: `mask + 1` slots (see the top)
+    mask: int,
+    holes: int,                 // how many of the `used` places are holes (values taken out)
+    hole: *u8,                  // 1 for each place that's a hole, 0 for the others; null until
+                                // a value is taken out
+    first: int,                 // the places before this one are holes (see `pop`)
+}
+
+// Two values (a Cartesian product's: see `Set::product`), shown as Python shows a pair, `(1, 2)`.
+struct SetPair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<T> Set<T> {
+    // An empty set.
+    fn new() -> Set<T> {
+        return __sf_cell(sizeof(Set<T>));
+    }
+
+    // A set of the values `values` points to, `n` of them (`{1, 2, 3}`, `set(xs)`), each once.
+    fn from(values: *T, n: int) -> Set<T> {
+        let s = Set<T>::new();
+        for i in 0..n {
+            s.add(values[i]);
+        }
+        return s;
+    }
+
+    // `set(xs)` of list `xs`.
+    fn from_list(xs: List<T>) -> Set<T> {
+        return Set<T>::from(xs.items, xs.count);
+    }
+
+    fn len(&self) -> int {
+        return self.used - self.holes;
+    }
+
+    // Where `value` (whose hash is `h`) is among the places, or -1.
+    fn find(&self, value: T, h: u32) -> int {
+        if self.used == 0 {
+            return -1;
+        }
+        let mask = self.mask;
+        let tag = (h as int) & (0x3FFFFFFF ^ mask);
+        let at = (h as int) & mask;
+        while true {
+            let slot = self.slots[at];
+            if slot < 0 {
+                return -1;
+            }
+            let e = slot ^ tag;
+            if e <= mask && __sf_same(&self.items[e], &value) {
+                return e;
+            }
+            at = (at + 1) & mask;
+        }
+        return -1;
+    }
+
+    // Where the slot of `value` (whose hash is `h`) is, or -1: a value to take out.
+    fn slot_of(&self, value: T, h: u32) -> int {
+        if self.used == 0 {
+            return -1;
+        }
+        let mask = self.mask;
+        let tag = (h as int) & (0x3FFFFFFF ^ mask);
+        let at = (h as int) & mask;
+        while true {
+            let slot = self.slots[at];
+            if slot < 0 {
+                return -1;
+            }
+            let e = slot ^ tag;
+            if e <= mask && __sf_same(&self.items[e], &value) {
+                return at;
+            }
+            at = (at + 1) & mask;
+        }
+        return -1;
+    }
+
+    // The index made again with `size` slots (a power of two), each value put where its hash
+    // says (seldom: `_slow`); if there are holes, they're squeezed out first, and the index made
+    // as large as the values left need.
+    fn index_slow(&mut self, size: int) {
+        if self.holes > 0 {
+            size = __sf_squeeze_slow(self.items as *u8, sizeof(T), self.hole, &self.used);
+            self.holes = 0;
+            self.first = 0;
+        }
+        // (the slots there kept where they're enough: after holes are squeezed out)
+        let slots = self.slots;
+        if slots == null || size > self.mask + 1 {
+            free(slots);
+            slots = malloc(size * sizeof(int));
+        }
+        memset(slots, 255, size * sizeof(int));
+        let mask = size - 1;
+        let items = self.items;
+        self.slots = slots;
+        self.mask = mask;
+        let tags = 0x3FFFFFFF ^ mask;
+        for e in 0..self.used {
+            let h: u32 = __sf_hash(&items[e]);
+            let at = (h as int) & mask;
+            while slots[at] >= 0 {
+                at = (at + 1) & mask;
+            }
+            slots[at] = e | ((h as int) & tags);
+        }
+    }
+
+    // Room for twice as many values, the new room cleared (seldom).
+    fn more_room_slow(&mut self) {
+        let room = self.room * 2 > 8 ? self.room * 2 : 8;
+        let items: *T = realloc(self.items, room * sizeof(T));
+        memset(&items[self.room], 0, (room - self.room) * sizeof(T));
+        self.items = items;
+        self.hole = __sf_more_holes(self.hole, self.room, room);
+        self.room = room;
+    }
+
+    // `s.add(value)`: the value put in, if it isn't there; whether it wasn't.
+    fn add(&mut self, value: T) -> bool {
+        let h: u32 = __sf_hash(&value);
+        if self.slots == null {
+            self.index_slow(8);
+        }
+        let mask = self.mask;
+        let tag = (h as int) & (0x3FFFFFFF ^ mask);
+        let at = (h as int) & mask;
+        while true {
+            let slot = self.slots[at];
+            if slot < 0 {
+                break;
+            }
+            let e = slot ^ tag;
+            if e <= mask && __sf_same(&self.items[e], &value) {
+                return false;
+            }
+            at = (at + 1) & mask;
+        }
+        if self.used == self.room {
+            self.more_room_slow();
+        }
+        let e = self.used;
+        self.items[e] = value;
+        self.slots[at] = e | tag;
+        self.used += 1;
+        if self.used * 3 >= (self.mask + 1) * 2 {
+            self.index_slow((self.mask + 1) * 2);
+        }
+        return true;
+    }
+
+    // `value in s`
+    fn contains(&self, value: T) -> bool {
+        return self.find(value, __sf_hash(&value)) >= 0;
+    }
+    fn __contains__(&self, value: T) -> bool { return self.contains(value); }
+
+    // The value in slot `at`, at place `e`, taken out: let go of, its place left a hole and its
+    // slot marked (see the top).
+    fn take_out(&mut self, at: int, e: int) {
+        self.slots[at] = 0x40000000;
+        __sf_forget(&self.items[e]);
+        memset(&self.items[e], 0, sizeof(T));
+        if self.hole == null {
+            self.hole = malloc(self.room);
+            memset(self.hole, 0, self.room);
+        }
+        self.hole[e] = 1;
+        self.holes += 1;
+    }
+
+    // `s.discard(value)`: the value taken out, if it's there; whether it was.
+    fn discard(&mut self, value: T) -> bool {
+        let h: u32 = __sf_hash(&value);
+        let at = self.slot_of(value, h);
+        if at < 0 {
+            return false;
+        }
+        self.take_out(at, self.slots[at] ^ ((h as int) & (0x3FFFFFFF ^ self.mask)));
+        return true;
+    }
+
+    // `s.remove(value)`: the value taken out; the program stops if it isn't there (Python's
+    // KeyError).
+    fn remove(&mut self, value: T) {
+        if !self.discard(value) {
+            __sf_fail("a value that isn't in the set");
+        }
+    }
+
+    // `s.pop()`: the first value there is, taken out; the program stops if there's none.
+    fn pop(&mut self) -> T {
+        let e = self.first;
+        while e < self.used && (self.hole != null && self.hole[e] != 0) {
+            e += 1;
+        }
+        if e >= self.used {
+            __sf_fail("pop from an empty set");
+        }
+        let value = self.items[e];
+        let h: u32 = __sf_hash(&value);
+        self.take_out(self.slot_of(value, h), e);
+        self.first = e + 1;
+        return value;
+    }
+
+    fn clear(&mut self) {
+        for e in 0..self.used {
+            if self.hole == null || self.hole[e] == 0 {
+                __sf_forget(&self.items[e]);
+            }
+        }
+        memset(self.items, 0, self.used * sizeof(T));
+        free(self.hole);
+        self.hole = null;
+        self.used = 0;
+        self.holes = 0;
+        self.first = 0;
+        if self.slots != null {
+            memset(self.slots, 255, (self.mask + 1) * sizeof(int));
+        }
+    }
+
+    // A loop's (see `maps::brackets`): the value at place `e`, the holes, which it goes on past,
+    // and how many places it goes through, holes included.
+    fn value_at(&self, e: int) -> T {
+        return self.items[e];
+    }
+    fn __hole__(&self) -> *u8 {
+        return self.hole;
+    }
+    fn __ends__(&self) -> int {
+        return self.used;
+    }
+
+    // The values, in order, as a new list.
+    fn to_list(&self) -> List<T> {
+        let list = List<T>::new();
+        list.reserve(self.len());
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                list.push(self.items[e]);
+            }
+        }
+        return list;
+    }
+
+    // A set of its own with the same values.
+    fn copy(&self) -> Set<T> {
+        let other = Set<T>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                other.add(self.items[e]);
+            }
+        }
+        return other;
+    }
+
+    // `s.update(other)`, `s |= other`: each value of `other` put in.
+    fn update(&mut self, other: Set<T>) {
+        for e in 0..other.used {
+            if (other.hole == null || other.hole[e] == 0) {
+                self.add(other.items[e]);
+            }
+        }
+    }
+
+    // `s.intersection_update(other)`, `s &= other`: the values `other` hasn't taken out.
+    fn intersection_update(&mut self, other: Set<T>) {
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && !other.contains(self.items[e]) {
+                self.discard(self.items[e]);
+            }
+        }
+    }
+
+    // `s.difference_update(other)`, `s -= other`: the values `other` has taken out.
+    fn difference_update(&mut self, other: Set<T>) {
+        if other.len() < self.len() {
+            for e in 0..other.used {
+                if (other.hole == null || other.hole[e] == 0) {
+                    self.discard(other.items[e]);
+                }
+            }
+            return;
+        }
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && other.contains(self.items[e]) {
+                self.discard(self.items[e]);
+            }
+        }
+    }
+
+    // `s.symmetric_difference_update(other)`, `s ^= other`: the values of `other` it has taken
+    // out, and those it hasn't put in.
+    fn symmetric_difference_update(&mut self, other: Set<T>) {
+        for e in 0..other.used {
+            if (other.hole == null || other.hole[e] == 0) && !self.discard(other.items[e]) {
+                self.add(other.items[e]);
+            }
+        }
+    }
+
+    // `a | b`, `a.union(b)`: a new set of the values of either (`a`'s first, in order).
+    fn union(&self, other: Set<T>) -> Set<T> {
+        let out = self.copy();
+        out.update(other);
+        return out;
+    }
+
+    // `a & b`, `a.intersection(b)`: a new set of the values of both (in `a`'s order).
+    fn intersection(&self, other: Set<T>) -> Set<T> {
+        let out = Set<T>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && other.contains(self.items[e]) {
+                out.add(self.items[e]);
+            }
+        }
+        return out;
+    }
+
+    // `a - b`, `a.difference(b)`: a new set of the values of `a` that `b` hasn't.
+    fn difference(&self, other: Set<T>) -> Set<T> {
+        let out = Set<T>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && !other.contains(self.items[e]) {
+                out.add(self.items[e]);
+            }
+        }
+        return out;
+    }
+
+    // `a ^ b`, `a.symmetric_difference(b)`: a new set of the values of one but not the other
+    // (`a`'s, then `b`'s).
+    fn symmetric_difference(&self, other: Set<T>) -> Set<T> {
+        let out = self.difference(other);
+        for e in 0..other.used {
+            if (other.hole == null || other.hole[e] == 0) && !self.contains(other.items[e]) {
+                out.add(other.items[e]);
+            }
+        }
+        return out;
+    }
+
+    // `a <= b`, `a.issubset(b)`: whether every value of `a` is in `b`.
+    fn issubset(&self, other: Set<T>) -> bool {
+        if self.len() > other.len() {
+            return false;
+        }
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && !other.contains(self.items[e]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // `a >= b`, `a.issuperset(b)`: whether every value of `b` is in `a`.
+    fn issuperset(&self, other: Set<T>) -> bool {
+        if other.len() > self.len() {
+            return false;
+        }
+        for e in 0..other.used {
+            if (other.hole == null || other.hole[e] == 0) && !self.contains(other.items[e]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // `a.isdisjoint(b)`: whether no value is in both.
+    fn isdisjoint(&self, other: Set<T>) -> bool {
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && other.contains(self.items[e]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The power set: every set of its values, as a list (a set of sets is for later), by size
+    // and then in order, as Python's `itertools` recipe gives them: `set()`, `{1}`, `{2}`,
+    // `{1, 2}` for `{1, 2}`.
+    fn power_set(&self) -> List<Set<T>> {
+        let values = self.to_list();
+        let n = values.len();
+        let out = List<Set<T>>::new();
+        let picked: *int = malloc((n + 1) * sizeof(int));
+        for r in 0..n + 1 {
+            // (the first `r` values, then each next choice of `r` of them, in order)
+            for k in 0..r {
+                picked[k] = k;
+            }
+            while true {
+                let one = Set<T>::new();
+                for k in 0..r {
+                    one.add(values[picked[k]]);
+                }
+                out.push(one);
+                let k = r - 1;
+                while k >= 0 && picked[k] == n - r + k {
+                    k -= 1;
+                }
+                if k < 0 {
+                    break;
+                }
+                picked[k] += 1;
+                for j in k + 1..r {
+                    picked[j] = picked[j - 1] + 1;
+                }
+            }
+        }
+        free(picked);
+        return out;
+    }
+
+    // The Cartesian product: each value of this set with each of `other`'s, as a list of pairs
+    // (a set of pairs is for later), in order (Python's `itertools.product(a, b)`).
+    fn product(&self, other: Set<T>) -> List<SetPair<T, T>> {
+        let out = List<SetPair<T, T>>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                for f in 0..other.used {
+                    if (other.hole == null || other.hole[f] == 0) {
+                        out.push(SetPair<T, T> { first: self.items[e], second: other.items[f] });
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    // `a == b`: whether they hold the same values (in any order); `a < b`, `a` a subset of `b`
+    // that isn't all of it; `a > b`, the other way round.
+    fn __eq__(&self, other: Set<T>) -> bool {
+        return self.len() == other.len() && self.issubset(other);
+    }
+    fn __lt__(&self, other: Set<T>) -> bool {
+        return self.len() < other.len() && self.issubset(other);
+    }
+    fn __gt__(&self, other: Set<T>) -> bool {
+        return self.len() > other.len() && self.issuperset(other);
+    }
+}
+
+// What needs more of the values than a set does (`<`, `+`) is a function of its own, made only
+// for the sets it's used on, named `set_...`: Python's `sorted(s)` is `set_sorted(s)`, and so
+// are `min(s)`, `max(s)`, `sum(s)` and `list(s)`.
+fn set_sorted<T>(s: Set<T>) -> List<T> {
+    let out = s.to_list();
+    list_sort<T>(out);
+    return out;
+}
+
+// (and a comprehension's: `{x * 2 for x in s if x > 0}` is `set(s.filter(...).map(...))`)
+fn set_filter<T>(s: Set<T>, keep: fn(T) -> bool) -> List<T> {
+    let out = List<T>::new();
+    for e in 0..s.used {
+        if (s.hole == null || s.hole[e] == 0) && keep(s.items[e]) {
+            out.push(s.items[e]);
+        }
+    }
+    return out;
+}
+
+fn set_map<T, U>(s: Set<T>, f: fn(T) -> U) -> List<U> {
+    let out = List<U>::new();
+    out.reserve(s.len());
+    for e in 0..s.used {
+        if (s.hole == null || s.hole[e] == 0) {
+            out.push(f(s.items[e]));
+        }
+    }
+    return out;
+}
+
+fn set_list<T>(s: Set<T>) -> List<T> {
+    return s.to_list();
+}
+
+fn set_min<T>(s: Set<T>) -> T {
+    let e = 0;
+    while (s.hole != null && s.hole[e] != 0) {
+        e += 1;
+    }
+    let best = s.items[e];
+    for k in e + 1..s.used {
+        if (s.hole == null || s.hole[k] == 0) && s.items[k] < best {
+            best = s.items[k];
+        }
+    }
+    return best;
+}
+
+fn set_max<T>(s: Set<T>) -> T {
+    let e = 0;
+    while (s.hole != null && s.hole[e] != 0) {
+        e += 1;
+    }
+    let best = s.items[e];
+    for k in e + 1..s.used {
+        if (s.hole == null || s.hole[k] == 0) && best < s.items[k] {
+            best = s.items[k];
+        }
+    }
+    return best;
+}
+
+fn set_sum<T>(s: Set<T>) -> T {
+    let total: T = 0 as T;
+    for e in 0..s.used {
+        if (s.hole == null || s.hole[e] == 0) {
+            total += s.items[e];
+        }
+    }
+    return total;
+}
+
+impl<T> Drop for Set<T> {
+    fn drop(&mut self) {
+        for e in 0..self.used {
+            if self.hole == null || self.hole[e] == 0 {
+                __sf_forget(&self.items[e]);
+            }
+        }
+        free(self.items);
+        free(self.slots);
+        free(self.hole);
+    }
+}

@@ -1,0 +1,182 @@
+// Sets: values each held once, in Surf, whose sets are Python's (`set[int]`, `{1, 2}`, `set()`,
+// `x in s`, `s.add(x)`, `|`, `&`, `-`, `^`, `<=`, `s.pop()`), kept in the order their values were
+// added. The same work as sets.c, which writes a hash set by hand in C, to compare the two in
+// size and speed: the primes below 200,000 kept in a set (twin primes, and Goldbach's sums of
+// two primes), the words of two generated texts (string sets: what they share, what only one
+// has), a breadth-first search of a graph a level at a time (the nodes seen, and the next
+// level, as sets), and the numbers reached from 1 by doubling, tripling and adding 7, a set of
+// those still to do taken from one at a time.
+//
+//   run it:            surf sets.sf -r
+//   for timing:        surf -D ROUNDS=5 sets.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what sets.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller).
+
+#ifdef DEMO
+#define LIMIT 20000
+#define WORDS 20000
+#define NODES 3000
+#define REACH 30000
+#else
+#define LIMIT 200000
+#define WORDS 200000
+#define NODES 30000
+#define REACH 300000
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+let seed: u32 = 2024;
+
+let checksum = 0;
+
+fn next() -> u32 {
+    seed = seed * 1664525 + 1013904223;
+    return seed >> 8;
+}
+
+// the primes below LIMIT (found by a sieve) in a set: the twin primes (p and p + 2), and for
+// each even number up to LIMIT / 10, the least prime p with n - p a prime too (Goldbach)
+fn primes(show: bool) {
+    let composite = [false; LIMIT];
+    let primes: set[int] = set();
+    let ordered: List<int> = [];
+    for n in 2..LIMIT {
+        if !composite[n] {
+            primes.add(n);
+            ordered.append(n);
+            for m in n..LIMIT div n + 1 {
+                if n * m < LIMIT {
+                    composite[n * m] = true;
+                }
+            }
+        }
+    }
+    let twins = 0;
+    for p in primes {
+        if p + 2 in primes {
+            twins += 1;
+        }
+    }
+    let sum = 0;
+    for n in 2..LIMIT div 20 + 1 {
+        let even = 2 * n;
+        for p in ordered {
+            if even - p in primes {
+                sum += p;
+                break;
+            }
+        }
+    }
+    checksum += len(primes) + twins + sum;
+    if show {
+        print(f"Primes: {len(primes)} below {LIMIT}, {twins} twin pairs, Goldbach's least primes up to {LIMIT div 10} adding up to {sum}");
+    }
+}
+
+let SYLLABLES = ["ka", "lo", "mi", "ne", "ru", "to", "sa", "vi", "pe", "do", "ri", "na",
+                 "ze", "fu", "ga", "hi", "jo", "ku", "li", "mo", "no", "pi", "qu", "so"];
+
+// the different words of a text made by chance (the first syllables likelier than the last),
+// from `first` syllables on
+fn text(first: int) -> set[str] {
+    let words: set[str] = set();
+    for i in 0..WORDS {
+        let syllables = 1 + (next() % 3) as int;
+        let word = "";
+        for s in 0..syllables {
+            let a = (next() % 24) as int;
+            let b = (next() % 24) as int;
+            word += SYLLABLES[(first + a * b div 24) % 24];
+        }
+        words.add(word);
+    }
+    return words;
+}
+
+// two texts' words: those of both, of either, of one only, of the first only
+fn words(show: bool) {
+    let a = text(0);
+    let b = text(3);
+    let both = a & b;
+    let either = a | b;
+    let one = a ^ b;
+    let only = a - b;
+    let fits = both <= a && both <= b && a <= either && !(either <= a);
+    checksum += len(a) + len(b) + len(both) + len(either) + len(one) + len(only);
+    if show {
+        print(f"Words: {len(a)} and {len(b)} different, {len(both)} in both, {len(either)} in either, {len(one)} in one only, {len(only)} in the first only ({fits})");
+    }
+}
+
+// a graph of NODES nodes, each with two edges to nodes chosen by chance (node a's are at 2a and
+// 2a + 1), searched from 0 a level at a time: the nodes seen so far, and the level after, as sets
+fn graph(show: bool) {
+    let edges: List<int> = [];
+    for a in 0..NODES {
+        edges.append((next() % NODES) as int);
+        edges.append((next() % NODES) as int);
+    }
+    let seen: set[int] = {0};
+    let level: set[int] = {0};
+    let levels = 0;
+    let far = 0;
+    while len(level) > 0 {
+        let after: set[int] = set();
+        for a in level {
+            for k in 0..2 {
+                let b = edges[2 * a + k];
+                if b not in seen {
+                    after.add(b);
+                }
+            }
+        }
+        seen |= after;
+        level = after;
+        levels += 1;
+        far += len(after) * levels;
+    }
+    checksum += len(seen) + levels + far;
+    if show {
+        print(f"Graph: {NODES} nodes, {len(seen)} reached from 0 in {levels - 1} levels, their distances adding up to {far}");
+    }
+}
+
+// the numbers below REACH reached from 1 by doubling, tripling and adding 7: a set of those to
+// do, taken from one at a time (the first first), and a set of those done
+fn reach(show: bool) {
+    let todo: set[int] = {1};
+    let done: set[int] = set();
+    let sum = 0;
+    while len(todo) > 0 {
+        let x = todo.pop();
+        done.add(x);
+        sum += x % 1000;
+        for y in [x * 2, x * 3, x + 7] {
+            if y < REACH && y not in done {
+                todo.add(y);
+            }
+        }
+    }
+    checksum += len(done) + sum;
+    if show {
+        print(f"Reach: {len(done)} numbers below {REACH} reached from 1, their last three digits adding up to {sum}");
+    }
+}
+
+fn main() {
+    for round in 0..ROUNDS {
+        let show = round == ROUNDS - 1;
+        seed = 2024;
+        checksum = 0;
+        primes(show);
+        words(show);
+        graph(show);
+        reach(show);
+        if show {
+            print(f"Checksum: {checksum}");
+        }
+    }
+}

@@ -279,6 +279,20 @@ impl Checker<'_> {
                     None => error.help("write the type of the variable it's given to: `let ages: dict[str, int] = {\"ann\": 31}`"),
                 })
             }
+            // a set written out (`{1, 2}`, `set()`, `set(xs)`): given to a set of the type of its
+            // values (the type the variable is given, or what's added to it first)
+            Check::IntoVar { var, value, span } if matches!(value, Expr::Call { name, .. } if name == super::maps::SET_LITERAL || name == super::maps::SET_FROM) => {
+                let expected = self.var_type(var);
+                let wanted = expected.as_ref().map(|e| e.ty.clone()).unwrap_or_else(|| self.types.var(var));
+                if wanted == Ty::Unknown || self.types.set_element(&wanted).is_some() {
+                    return None;
+                }
+                let error = Diagnostic::error("mismatched types").label(*span, format!("expected `{}`, found a set", wanted.name()));
+                Some(match expected {
+                    Some(expected) => error.secondary(expected.span, expected.label),
+                    None => error,
+                })
+            }
             Check::IntoVar { var, value, span } => {
                 let expected = self.var_type(var)?;
                 self.mismatch(&expected.ty, value, *span).map(|e| e.secondary(expected.span, expected.label))
@@ -319,7 +333,7 @@ impl Checker<'_> {
             }
             Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
                 let ty = self.types.of(value);
-                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.channel_element(&ty).is_none()).then(|| {
+                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.set_element(&ty).is_none() && self.types.channel_element(&ty).is_none()).then(|| {
                     let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
                     if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
@@ -941,6 +955,25 @@ impl Checker<'_> {
                         .help(format!("say what to do then: `{0} ?? default`, `if let Some(x) = {0} {{ ... }}`, or `{0}!` to stop the program if it is", parenthesized(&text))),
                 );
             }
+        }
+        // sets' operators (see `sets.sf`): `|`, `&`, `-`, `^` and comparisons, with a set of the
+        // same values
+        if self.types.set_element(&lt).is_some() || self.types.set_element(&rt).is_some() {
+            if lt == Ty::Unknown || rt == Ty::Unknown {
+                return None;
+            }
+            let span = Span::new(left_span.start.min(right_span.start), left_span.end.max(right_span.end));
+            if !matches!(op, Token::Pipe | Token::Ampersand | Token::Minus | Token::Caret | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual) {
+                return Some(
+                    Diagnostic::error(format!("`{}` doesn't work on sets", op.symbol()))
+                        .label(span, "sets have `|`, `&`, `-`, `^` and comparisons")
+                        .help("for their sizes, write `len(s)`"),
+                );
+            }
+            if lt != rt {
+                return Some(Diagnostic::error("mismatched types").label(span, format!("`{}` and `{}`: sets of different values", lt.name(), rt.name())));
+            }
+            return None;
         }
         if matches!(lt, Ty::Vector(..)) || matches!(rt, Ty::Vector(..)) {
             return super::vectors::check_operator(op, (&lt, *left_span), (&rt, *right_span));
@@ -2175,6 +2208,19 @@ impl Checker<'_> {
                 self.resolved.borrow_mut().remove(&at);
                 None
             }
+            // a set's values (`s.update({1, 2})`, see `maps`)
+            ty if self.types.set_element(ty).is_some() => {
+                let element = self.types.set_element(ty).unwrap_or(Ty::Unknown);
+                for (name, value, at) in fields {
+                    if let Some((_, named)) = name {
+                        return Some(Diagnostic::error("a set's values have no names").label(*named, "a name").help("write the values: `{1, 2, 3}`"));
+                    }
+                    if let Some(error) = self.mismatch(&element, value, *at) {
+                        self.more.borrow_mut().push(error);
+                    }
+                }
+                None
+            }
             Ty::View(name) => Some(
                 Diagnostic::error(format!("can't tell which struct this `{name}` is"))
                     .label(span, format!("`{name}` is a trait: any struct that fits it"))
@@ -2578,7 +2624,7 @@ impl Checker<'_> {
         // (a string: each of its characters)
         // (a channel: each value received, until it's closed and empty)
         // (a map: each of its keys, in the order they were added)
-        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.channel_element(&ty).is_some() {
+        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.set_element(&ty).is_some() || self.types.channel_element(&ty).is_some() {
             return None;
         }
         let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a map, a string, a channel or a range");

@@ -5994,13 +5994,27 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         // `memset(at, 0, n)` of a few bytes (`sizeof` a value): cleared here as `ZERO` clears
         // them, where that's done with no call (see below)
+        // (the numbers maybe made the width C takes them at: `(u64)4`)
+        let number = |e: &Expr| {
+            let mut e = e;
+            while let Expr::Cast { expr, .. } = e {
+                e = expr;
+            }
+            match e {
+                Expr::Literal(Literal::Int(n)) => Some(*n),
+                Expr::Sizeof(t) => Some(common::type_size(t, 8)),
+                _ => None,
+            }
+        };
         if name == "memset"
             && !self.cg.functions.contains_key(name)
-            && let [at, Expr::Literal(Literal::Int(0)), Expr::Literal(Literal::Int(n))] = args
-            && (1..=32).contains(n)
-            && (*n >= 16 || n / 8 + n % 8 / 4 + n % 4 / 2 + n % 2 <= 2)
+            && let [at, zero, size] = args
+            && number(zero) == Some(0)
+            && let Some(n) = number(size)
+            && (1..=32).contains(&n)
+            && (n >= 16 || n / 8 + n % 8 / 4 + n % 4 / 2 + n % 2 <= 2)
         {
-            return self.call(ZERO, &[at.clone(), Expr::Literal(Literal::Int(*n))], used);
+            return self.call(ZERO, &[at.clone(), Expr::Literal(Literal::Int(n))], used);
         }
         // (a `printf` of text alone: `putchar` or `puts`, see `common::plain_print`)
         if !used && !self.cg.functions.contains_key(name) {

@@ -46,46 +46,8 @@ struct Map<K, V> {
                                 // map (`var m map[K]V`: read as Go's, nothing can be put in it),
                                 // 3 C++'s (it's added, with a value of zeros)
     holes: int,                 // how many of the `used` entries are holes (keys taken out)
-    hole: *u8,                  // 1 for each entry that's a hole, 0 for the others; null where
-                                // there are none
-}
-
-// What every type of map's do with their holes (one function for them all, not one for each).
-// The holes among the `*used` entries of `size` bytes each at `entries` squeezed out: the
-// entries left moved down, in order, the places after them cleared, and `*used` made how many
-// are left; `hole` freed. How many slots an index for them takes (a third full or less).
-fn __sf_squeeze_slow(entries: *u8, size: int, hole: *u8, used: *int) -> int {
-    let kept = 0;
-    for e in 0..*used {
-        if hole[e] == 0 {
-            if kept < e {
-                memmove(&entries[kept * size], &entries[e * size], size);
-            }
-            kept += 1;
-        }
-    }
-    memset(&entries[kept * size], 0, (*used - kept) * size);
-    free(hole);
-    *used = kept;
-    let slots = 8;
-    while kept * 3 > slots {
-        slots *= 2;
-    }
-    return slots;
-}
-
-// `hole` (a map's: see `Map`), as its entries are given room for `room` from `before`.
-fn __sf_more_holes(hole: *u8, before: int, room: int) -> *u8 {
-    if hole != null {
-        hole = realloc(hole, room);
-        memset(&hole[before], 0, room - before);
-    }
-    return hole;
-}
-
-// Whether place `e` of a map whose holes are `hole` (see `Map`) is a hole.
-fn __sf_gone(hole: *u8, e: int) -> bool {
-    return hole != null && hole[e] != 0;
+    hole: *u8,                  // 1 for each entry that's a hole, 0 for the others; null until
+                                // a key is taken out
 }
 
 impl<K, V> Map<K, V> {
@@ -176,17 +138,18 @@ impl<K, V> Map<K, V> {
         if self.made == 2 {
             __sf_fail("assignment to entry in nil map");
         }
-        if self.hole != null {
+        if self.holes > 0 {
             size = __sf_squeeze_slow(self.entries as *u8, sizeof(MapEntry<K, V>), self.hole, &self.used);
-            self.hole = null;
             self.holes = 0;
             self.last = 0;
         }
-        if self.slots != null {
-            free(self.slots);
+        // (what the loop reads, in its own names: its writes to the slots then can't change them;
+        // the slots there kept where they're enough, after holes are squeezed out)
+        let slots = self.slots;
+        if slots == null || size > self.mask + 1 {
+            free(slots);
+            slots = malloc(size * sizeof(int));
         }
-        // (what the loop reads, in its own names: its writes to the slots then can't change them)
-        let slots: *int = malloc(size * sizeof(int));
         memset(slots, 255, size * sizeof(int));
         let mask = size - 1;
         let entries = self.entries;
@@ -573,7 +536,7 @@ impl<K, V> Map<K, V> {
         let list = List<K>::new();
         list.reserve(self.len());
         for e in 0..self.used {
-            if !__sf_gone(self.hole, e) {
+            if (self.hole == null || self.hole[e] == 0) {
                 list.push(self.entries[e].first);
             }
         }
@@ -583,7 +546,7 @@ impl<K, V> Map<K, V> {
         let list = List<V>::new();
         list.reserve(self.len());
         for e in 0..self.used {
-            if !__sf_gone(self.hole, e) {
+            if (self.hole == null || self.hole[e] == 0) {
                 list.push(self.entries[e].second);
             }
         }
@@ -594,7 +557,7 @@ impl<K, V> Map<K, V> {
     fn copy(&self) -> Map<K, V> {
         let other = Map<K, V>::new();
         for e in 0..self.used {
-            if !__sf_gone(self.hole, e) {
+            if (self.hole == null || self.hole[e] == 0) {
                 other.__setitem__(self.entries[e].first, self.entries[e].second);
             }
         }
@@ -604,7 +567,7 @@ impl<K, V> Map<K, V> {
     // Every key of `other` given its value there.
     fn update(&mut self, other: Map<K, V>) {
         for e in 0..other.used {
-            if !__sf_gone(other.hole, e) {
+            if (other.hole == null || other.hole[e] == 0) {
                 self.__setitem__(other.entries[e].first, other.entries[e].second);
             }
         }
@@ -673,7 +636,7 @@ impl<K, V> Map<K, V> {
         return e < 0 ? self.end() : self.entries + e;
     }
     fn begin(&mut self) -> *MapEntry<K, V> {
-        if self.hole != null {
+        if self.holes > 0 {
             self.index_slow(self.mask + 1);
         }
         return self.entries;
@@ -709,7 +672,7 @@ impl<K, V> Map<K, V> {
     }
     fn containsValue(&self, value: V) -> bool {
         for e in 0..self.used {
-            if !__sf_gone(self.hole, e) && __sf_same(&self.entries[e].second, &value) {
+            if (self.hole == null || self.hole[e] == 0) && __sf_same(&self.entries[e].second, &value) {
                 return true;
             }
         }
@@ -749,7 +712,7 @@ impl<K, V> Map<K, V> {
     }
     fn forEach(&self, f: fn(K, V)) {
         for e in 0..self.used {
-            if !__sf_gone(self.hole, e) {
+            if (self.hole == null || self.hole[e] == 0) {
                 f(self.entries[e].first, self.entries[e].second);
             }
         }
@@ -770,7 +733,7 @@ impl<K, V> Map<K, V> {
     }
     fn forEach_js(&self, f: fn(V, K)) {
         for e in 0..self.used {
-            if !__sf_gone(self.hole, e) {
+            if (self.hole == null || self.hole[e] == 0) {
                 f(self.entries[e].second, self.entries[e].first);
             }
         }

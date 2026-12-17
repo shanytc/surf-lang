@@ -544,6 +544,10 @@ pub struct Parser {
     /// a variable declared a map is given the braces about to be read: `{k: v}` is a map's key
     /// `k` (a variable), not a struct's field (see `braces`)
     map_wanted: bool,
+    /// braces about to be read where a set may be wanted (see `braces`): `Some(true)` where the
+    /// type says it's a set (`{}` is an empty one), `Some(false)` where values in braces would
+    /// be one (`s = {1, 2}`, `x in {1, 2}`, `a | {1, 2}`), not a struct
+    set_wanted: Option<bool>,
     /// each variable of a function around a lambda that the lambda gives a value (the lambda,
     /// the variable, where): checked for threads changing what others use (see `races`)
     lambda_writes: Vec<(String, String, Span)>,
@@ -687,6 +691,7 @@ impl Parser {
             cpp_each: None,
             csharp_each: false,
             map_wanted: false,
+            set_wanted: None,
             lambda_writes: Vec::new(),
         }
     }
@@ -1402,7 +1407,9 @@ impl Parser {
             let listed = format!("list_{}", call.name);
             let of_lists = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && (generics.is_function(&listed) || self.functions.contains_key(&listed));
             let of_matrices = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&format!("matrix_{}", call.name));
-            if !generics.is_function(&call.name) && !of_lists && !of_matrices {
+            let of_set_name = format!("set_{}", call.name);
+            let of_sets = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&of_set_name);
+            if !generics.is_function(&call.name) && !of_lists && !of_matrices && !of_sets {
                 continue;
             }
             // (a value that's a call of the same function has its own values checked first:
@@ -1434,6 +1441,13 @@ impl Parser {
             {
                 if let Some(types) = generics.types_for(&of_matrix_name, &args) {
                     found.push((call.from.clone(), call.span.start, of_matrix_name, types));
+                }
+                continue;
+            }
+            // (`sorted(s)`, `min(s)`, `list(s)`: a set's function, called Python's way: see `sets.sf`)
+            if of_sets && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Set<"))) {
+                if let Some(types) = generics.types_for(&of_set_name, &args) {
+                    found.push((call.from.clone(), call.span.start, of_set_name, types));
                 }
                 continue;
             }
@@ -1477,6 +1491,8 @@ impl Parser {
             // (and a channel's: `rx.iter()` is `channel_iter(rx)`; a parallel iterator's,
             // `it.map(f)` is `par_map(it, f)`; a pool's: see `threads.sf`)
             let of_channel = types.channel_element(&ty).is_some();
+            // (and a set's: `s.filter(f)` is `set_filter(s, f)`, see `sets.sf`)
+            let of_set = types.set_element(&ty).is_some();
             let library = super::types::Types::library_prefix(&ty);
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
@@ -1485,6 +1501,7 @@ impl Parser {
                 _ if of_matrix => format!("matrix_{method}"),
                 _ if of_list => format!("list_{method}"),
                 _ if of_channel => format!("channel_{method}"),
+                _ if of_set => format!("set_{method}"),
                 _ if library.is_some() => format!("{}{method}", library.unwrap_or_default()),
                 _ => String::new(),
             };
@@ -1493,7 +1510,7 @@ impl Parser {
                 if !generics.is_function(method) || !matches!(types.method_target(&ty, method), super::types::MethodTarget::Function(_) | super::types::MethodTarget::Missing) {
                     continue;
                 }
-            } else if (of_list || of_channel || library.is_some()) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
+            } else if (of_list || of_channel || of_set || library.is_some()) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
                 continue;
             }
             let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| ty.name());
@@ -2191,7 +2208,7 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        let shared = ["List<", "Map<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
+        let shared = ["List<", "Map<", "Set<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
         if self.struct_names.contains(name) && shared {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)
@@ -3382,7 +3399,19 @@ impl Parser {
         self.check_assignable(&target, target_span, op_span)?;
         self.advance(); // the `=` or `+=`, ...
         let start = self.cur_span.start;
-        let value = self.parse_logic()?;
+        // (values in braces given to a variable that isn't a struct's: a set's)
+        if self.cur_token == Token::LBrace
+            && let Expr::Variable(var) = &target
+        {
+            self.set_wanted = match self.vars.get(var).map(|info| &info.declared) {
+                Some(Declared::Type(Type::Cell(inner), _)) if matches!(&**inner, Type::Struct(s) if s.starts_with("Set<")) => Some(true),
+                Some(Declared::Type(..)) => None,
+                _ => Some(false),
+            };
+        }
+        let value = self.parse_logic();
+        self.set_wanted = None;
+        let value = value?;
         let value_span = Span::new(start, self.prev_end);
         Ok(self.assignment(target, target_span, operator.map(|op| (op, op_span)), value, value_span))
     }
@@ -3796,8 +3825,15 @@ impl Parser {
                 (None, Some(s)) => Ok(self.made_by_default(s, span)),
                 (None, None) => {
                     self.map_wanted = self.cur_token == Token::LBrace && matches!(&ty, Type::Cell(inner) if matches!(&**inner, Type::Struct(s) if s.starts_with("Map<")));
+                    self.set_wanted = match &ty {
+                        _ if self.cur_token != Token::LBrace => None,
+                        Type::Cell(inner) if matches!(&**inner, Type::Struct(s) if s.starts_with("Set<")) => Some(true),
+                        Type::Infer => Some(false),
+                        _ => None,
+                    };
                     let parsed = self.parse_logic();
                     self.map_wanted = false;
+                    self.set_wanted = None;
                     parsed
                 }
             };
@@ -5312,9 +5348,34 @@ impl Parser {
             }
             self.advance(); // `in`
             let at = self.cur_span.start;
-            let whole = self.parse_pipe()?;
+            if self.cur_token == Token::LBrace {
+                self.set_wanted = Some(false);
+            }
+            let whole = self.parse_pipe();
+            self.set_wanted = None;
+            let whole = whole?;
             let whole_span = Span::new(at, self.prev_end);
             let span = Span::new(start, self.prev_end);
+            // `x in {a, b, c}`, values written out: `x == a || x == b || x == c` (`x` a name or
+            // a value written out, worked out once)
+            if let Expr::Call { name, args } = &whole
+                && name == super::maps::SET_LITERAL
+                && !args.is_empty()
+                && matches!(first, Expr::Variable(_) | Expr::Literal(_))
+            {
+                let mut any: Option<Expr> = None;
+                for value in args {
+                    self.checks.push(Check::Operator { op: Token::EqualEqual, left: (first.clone(), first_span), right: (value.clone(), whole_span) });
+                    let one = bin(first.clone(), Token::EqualEqual, value.clone());
+                    any = Some(match any {
+                        Some(before) => bin(before, Token::OrOr, one),
+                        None => one,
+                    });
+                }
+                let any = any.unwrap_or_else(|| int(0));
+                let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Box::new(any) } } else { any };
+                return Ok(Operand { expr, span, comparison: None });
+            }
             self.checks.push(Check::Method { receiver: whole.clone(), method: "contains".to_string(), args: vec![(first.clone(), first_span)], span, call: span, receiver_span: whole_span });
             let found = Expr::Method { receiver: Box::new(whole), method: "contains".to_string(), args: vec![first] };
             let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Box::new(found) } } else { found };
@@ -5332,7 +5393,13 @@ impl Parser {
             ops.push(self.cur_token.clone());
             self.advance();
             let operand_start = self.cur_span.start;
-            operands.push(self.parse_pipe()?);
+            // (values in braces compared with something: a set's, `a <= {1, 2}`)
+            if self.cur_token == Token::LBrace {
+                self.set_wanted = Some(false);
+            }
+            let operand = self.parse_pipe();
+            self.set_wanted = None;
+            operands.push(operand?);
             last = Span::new(operand_start, self.prev_end);
             spans.push(last);
         }
@@ -5748,12 +5815,46 @@ impl Parser {
             let op_span = self.cur_span;
             self.advance();
             let right_start = self.cur_span.start;
-            let rhs = operand(self)?;
+            // (values in braces after a set's operator: a set's)
+            if self.cur_token == Token::LBrace && matches!(op, Token::Pipe | Token::Ampersand | Token::Minus | Token::Caret) {
+                self.set_wanted = Some(false);
+            }
+            let rhs = operand(self);
+            self.set_wanted = None;
+            let rhs = rhs?;
             let right_span = Span::new(right_start, self.prev_end);
             self.checks.push(Check::Operator { op: op.clone(), left: (expr.clone(), left_span), right: (rhs.clone(), right_span) });
             expr = self.binary(expr, op, rhs, op_span);
         }
         Ok(expr)
+    }
+
+    /// Whether the braces at the current token (`{`) are followed by an operator of sets (`|`,
+    /// `&`, `-`, `^`, a comparison) or a method: `{1, 3} <= a`, `{1, 2}.product(b)`.
+    fn braces_then_set_operator(&mut self) -> bool {
+        let mut depth = 0usize;
+        let mut k = 0;
+        loop {
+            let token = if k == 0 { self.cur_token.clone() } else { self.peek_nth(k - 1).clone() };
+            match token {
+                Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+                Token::RBrace | Token::RParen | Token::RBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(
+                            self.peek_nth(k),
+                            Token::Pipe | Token::Ampersand | Token::Minus | Token::Caret | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual | Token::Dot
+                        );
+                    }
+                }
+                Token::SemiColon | Token::Colon | Token::EOF => return false,
+                _ => {}
+            }
+            k += 1;
+            if k > 256 {
+                return false;
+            }
+        }
     }
 
     /// One operand: a literal, variable, call, `(...)`, `sizeof(...)`, or `&`/`*`/`-` applied to
@@ -5860,6 +5961,16 @@ impl Parser {
                     && self.lookup(&id).is_none() =>
             {
                 self.rust_map()?
+            }
+            // Python's `set()` and `set(xs)` (see `python_set`)
+            Token::Identifier(id)
+                if id == "set"
+                    && *self.peek() == Token::LParen
+                    && self.lookup("set").is_none()
+                    && !self.functions.contains_key("set")
+                    && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Set")) =>
+            {
+                self.python_set()?
             }
             // C#'s `out var v`, `out int v`, `out v` given to a call (see `csharp_out`)
             Token::Identifier(id)
@@ -6017,7 +6128,13 @@ impl Parser {
             Token::LParen if self.at_arrow_lambda() => self.arrow_lambda(factor_start)?,
             Token::Identifier(id) if self.at_name_lambda(&id) => self.name_lambda(factor_start)?,
             // `{1, 2}`, `{ .x = 1 }` (C), `{ x: 1 }` (TypeScript): a struct of the type expected here
-            Token::LBrace => self.brace_literal(None, factor_start)?,
+            Token::LBrace => {
+                // (values in braces before a set's operator: a set's)
+                if self.set_wanted.is_none() && self.braces_then_set_operator() {
+                    self.set_wanted = Some(false);
+                }
+                self.brace_literal(None, factor_start)?
+            }
             // `[1, 2, 3]` (Python, Rust, JS), `[0; 10]` (Rust), `[3]int{1, 2, 3}` (Go)
             Token::LBracket => self.array_literal()?,
             // `(Point){1, 2}` (C)
@@ -6343,7 +6460,14 @@ impl Parser {
         if self.cur_token != Token::RParen {
             loop {
                 let start = self.cur_span.start;
-                let arg = self.nested(Self::parse_logic)?;
+                // (values in braces given to a function that isn't the program's, `sorted({3, 1})`:
+                // a set's; the program's own take what their parameters say)
+                if self.cur_token == Token::LBrace && !self.functions.contains_key(func) {
+                    self.set_wanted = Some(false);
+                }
+                let arg = self.nested(Self::parse_logic);
+                self.set_wanted = None;
+                let arg = arg?;
                 let span = Span::new(start, self.prev_end);
                 self.checks.push(Check::Arg { func: func.to_string(), index: args.len(), value: arg.clone(), span });
                 self.moving(&arg, span, Into::Arg(func.to_string(), args.len()));

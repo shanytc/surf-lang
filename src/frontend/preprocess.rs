@@ -31,6 +31,9 @@ const LISTS: &str = include_str!("lists.sf");
 /// Maps (dictionaries), written in Surf (added to a program that uses them).
 const MAPS: &str = include_str!("maps.sf");
 
+/// Sets, written in Surf (added to a program that uses them).
+const SETS: &str = include_str!("sets.sf");
+
 /// Complex numbers, written in Surf (added to a program that uses them).
 const COMPLEX: &str = include_str!("complex.sf");
 
@@ -49,7 +52,7 @@ const DECIMAL: &str = include_str!("decimal.sf");
 const FRACTION: &str = include_str!("fraction.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 8] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions"];
+const BUILT_IN_MODULES: [&str; 9] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools"];
 
 /// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
 /// lists and maps: `java.util.HashMap`, `java.util.*`).
@@ -59,7 +62,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 8] = ["lists.sf", "maps.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 9] = ["lists.sf", "maps.sf", "sets.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Maps as other languages write them, made Surf's `Map<K, V>` (see `maps.sf`): Python's
 /// `dict[str, int]` and `Dict[str, int]`, Rust's `HashMap<K, V>` and `BTreeMap<K, V>` (whose
@@ -216,6 +219,165 @@ fn java_new_maps(tokens: &mut Vec<Tok>) {
         i += 1;
     }
     *tokens = out;
+}
+
+/// Sets as Python writes them, made Surf's `Set<T>` (see `sets.sf`): `set[T]` and typing's
+/// `Set[T]` as types are `Set<T>`, and a comprehension in braces, `{x * 2 for x in xs if x > 0}`,
+/// is `set([x * 2 for x in xs if x > 0])` (a list's, made a set). Whether the program uses sets:
+/// those, `Set<T>`, a call of `set(...)`, or values in braces where a value goes (`s = {1, 2}`,
+/// `x in {1, 2}`: the parser says which braces are a set's, see `Parser::set_wanted`). A program
+/// with its own `set` or `Set` has no Python's sets.
+fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let own = tokens.windows(2).any(|w| {
+        matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "struct" | "class" | "enum" | "type" | "union")) && (is_word(&w[1].0, "set") || is_word(&w[1].0, "Set"))
+    });
+    if own {
+        return false;
+    }
+    // (where a value goes: after these)
+    let value_goes = |t: &Token| {
+        matches!(
+            t,
+            Token::Assign | Token::LParen | Token::Comma | Token::LBracket | Token::Pipe | Token::Ampersand | Token::Minus | Token::Caret
+                | Token::PipeAssign | Token::AmpersandAssign | Token::MinusAssign | Token::CaretAssign
+                | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual
+        ) || is_word(t, "in")
+            || is_word(t, "return")
+    };
+    fn at(tokens: &[Tok], k: usize) -> Option<&Token> {
+        tokens.get(k).map(|t| &t.0)
+    }
+    fn named(tokens: &[Tok], k: usize, w: &str) -> bool {
+        tokens.get(k).is_some_and(|t| is_word(&t.0, w))
+    }
+    let mut any = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
+        // `set[T]`, `Set[T]`: `Set<T>` (nested brackets are another type's: a list's)
+        if (named(tokens, i, "set") || named(tokens, i, "Set")) && !after_dot && at(tokens, i + 1) == Some(&Token::LBracket) {
+            let mut depth = 0;
+            let mut close = None;
+            for (k, t) in tokens.iter().enumerate().skip(i + 1) {
+                match t.0 {
+                    Token::LBracket => depth += 1,
+                    Token::RBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(k);
+                            break;
+                        }
+                    }
+                    Token::SemiColon | Token::LBrace | Token::EOF => break,
+                    _ => {}
+                }
+            }
+            if let Some(close) = close {
+                tokens[i].0 = Token::Identifier("Set".to_string());
+                tokens[i + 1].0 = Token::Less;
+                tokens[close].0 = Token::Greater;
+                any = true;
+            }
+        }
+        if named(tokens, i, "Set") && at(tokens, i + 1) == Some(&Token::Less) {
+            any = true;
+        }
+        if named(tokens, i, "set") && !after_dot && at(tokens, i + 1) == Some(&Token::LParen) {
+            any = true;
+            // (`set(range(n))`: of a list of 0 to n - 1)
+            if named(tokens, i + 2, "range") && at(tokens, i + 3) == Some(&Token::LParen) {
+                tokens[i + 2].0 = Token::Identifier("list_range".to_string());
+            }
+        }
+        // `itertools.product(a, b)`: `(a).product(b)` (see `Set::product`)
+        if named(tokens, i, "itertools") && at(tokens, i + 1) == Some(&Token::Dot) && named(tokens, i + 2, "product") && at(tokens, i + 3) == Some(&Token::LParen) {
+            let mut depth = 0;
+            let mut comma = None;
+            let mut close = None;
+            for (k, t) in tokens.iter().enumerate().skip(i + 3) {
+                match t.0 {
+                    Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                    Token::RParen | Token::RBracket | Token::RBrace => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(k);
+                            break;
+                        }
+                    }
+                    Token::Comma if depth == 1 && comma.is_none() => comma = Some(k),
+                    Token::SemiColon | Token::EOF => break,
+                    _ => {}
+                }
+            }
+            if let (Some(comma), Some(close)) = (comma, close) {
+                let span = tokens[i].1;
+                let first: Vec<Tok> = tokens[i + 4..comma].to_vec();
+                // (values in braces as they are: `{1, 2}.product(b)` is a set's, see `Parser::braces_then_set_operator`)
+                let braces = first.first().is_some_and(|t| t.0 == Token::LBrace) && super::generics::comprehension(&first, 0).is_none() && {
+                    let mut depth = 0;
+                    first.iter().position(|t| {
+                        match t.0 {
+                            Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+                            Token::RBrace | Token::RParen | Token::RBracket => depth -= 1,
+                            _ => {}
+                        }
+                        depth == 0
+                    }) == Some(first.len() - 1)
+                };
+                let mut made = Vec::new();
+                if braces {
+                    made.extend(first);
+                } else {
+                    made.push((Token::LParen, span));
+                    made.extend(first);
+                    made.push((Token::RParen, span));
+                }
+                made.extend([(Token::Dot, span), (Token::Identifier("product".to_string()), span), (Token::LParen, span)]);
+                made.extend(tokens[comma + 1..close].iter().cloned());
+                made.push((Token::RParen, span));
+                tokens.splice(i..close + 1, made);
+                any = true;
+            }
+        }
+        if tokens[i].0 == Token::LBrace && i > 0 && value_goes(&tokens[i - 1].0) {
+            // `{v for x in xs if c}`: `set([v for x in xs if c])`
+            if let Some(close) = super::generics::comprehension(tokens, i).map(|parts| parts.0)
+                && tokens[i + 1..close].iter().all(|t| t.0 != Token::Colon)
+            {
+                let (open, end) = (tokens[i].1, tokens[close].1);
+                tokens[i].0 = Token::LBracket;
+                tokens[close].0 = Token::RBracket;
+                tokens.insert(close + 1, (Token::RParen, end));
+                tokens.splice(i..i, [(Token::Identifier("set".to_string()), open), (Token::LParen, open)]);
+                any = true;
+                i += 3;
+                continue;
+            }
+            // values, not a map's (`k: v`) nor a struct's fields (`x: 1`, `.x = 1`), nor a block's
+            let mut depth = 0;
+            let mut set_like = false;
+            for t in &tokens[i..] {
+                match t.0 {
+                    Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+                    Token::RBrace | Token::RParen | Token::RBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Token::Colon | Token::SemiColon | Token::Assign | Token::EOF if depth == 1 => {
+                        set_like = false;
+                        break;
+                    }
+                    _ if depth == 1 => set_like = true,
+                    _ => {}
+                }
+            }
+            any |= set_like;
+        }
+        i += 1;
+    }
+    any
 }
 
 /// Go's maps made Surf's (see `maps.sf`): `map[K]V` as a type is `Map<K, V>`; `make(map[K]V)`
@@ -585,7 +747,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::new();
-        for text in [LISTS, MAPS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, MAPS, SETS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -609,7 +771,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::new();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [LISTS, MAPS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, MAPS, SETS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -2706,6 +2868,10 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     let own_map = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));
     if !own_map && map_spellings(&mut p.out) {
         p.file("maps.sf", MAPS, &dir, None);
+    }
+    // and one that uses sets the file they're written in (see `sets.sf`), before lists too
+    if set_spellings(&mut p.out) {
+        p.file("sets.sf", SETS, &dir, None);
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)

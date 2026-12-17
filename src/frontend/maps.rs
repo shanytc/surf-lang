@@ -8,6 +8,12 @@
 //! where a key read isn't there (Python's `KeyError`), and `m[k] += 1` reads it first, so it
 //! must be there too. A map written out (`{k: v}`, see `LITERAL`) is a new map given each key
 //! and value, of the type where it goes.
+//!
+//! Sets (see `sets.sf`) the same way: a set written out (`{1, 2}`, `set()`, see `SET_LITERAL`;
+//! `set(xs)`, see `SET_FROM`) is a new set given each value, of the type where it goes; a loop
+//! through a set takes its value number `i` (`value_at`); `a | b`, `a & b`, `a - b` and `a ^ b`
+//! are its methods, and so are the comparisons (`a <= b` is `a.issubset(b)`); `a |= b` (written
+//! `a = a | b`) changes `a` itself, as Python's does (`a.update(b)`).
 
 use std::collections::HashMap;
 
@@ -22,6 +28,12 @@ use super::Local;
 /// A map written out, `{k1: v1, k2: v2}`: `#map(k1, v1, k2, v2)` (see `Parser::map_literal`).
 pub const LITERAL: &str = "#map";
 
+/// A set written out, `{1, 2}` (and Python's `set()`): `#set(1, 2)` (see `Parser::braces`).
+pub const SET_LITERAL: &str = "#set";
+
+/// Python's `set(xs)`, a set of the values of `xs`: `#set_from(xs)` (see `Parser::python_set`).
+pub const SET_FROM: &str = "#set_from";
+
 /// What a function's statements are rewritten with: the program's types, what the function
 /// returns, and the statements to put before the one being rewritten (the maps written out in
 /// it, made).
@@ -33,7 +45,7 @@ struct Ctx<'a> {
 
 /// Program `nodes` with the brackets of its maps made calls of their methods.
 pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
-    if !defs.structs.iter().any(|s| s.name.starts_with("Map<")) {
+    if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<")) {
         return nodes;
     }
     let types = Types::infer_with(&nodes, HashMap::new(), defs);
@@ -117,6 +129,26 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                 out.push(IRNode::If { cond, then_branch, else_branch });
                 continue;
             }
+        }
+        // `a |= b`, `a &= b`, `a -= b`, `a ^= b` of sets (written `a = a | b`): `a` itself changed
+        if let IRNode::Assign { name, value } = &node
+            && let Expr::Binary { left, op, right } = unmarked(value)
+            && matches!(unmarked(left), Expr::Variable(v) if v == name)
+            && let Some(changing) = match op {
+                Token::Pipe => Some("update"),
+                Token::Ampersand => Some("intersection_update"),
+                Token::Minus => Some("difference_update"),
+                Token::Caret => Some("symmetric_difference_update"),
+                _ => None,
+            }
+            && is_set(&Expr::Variable(name.clone()), ctx.types)
+        {
+            let wanted = ctx.types.var(name);
+            let mut right = (**right).clone();
+            given(&mut right, &wanted, ctx);
+            out.append(&mut ctx.before);
+            out.push(IRNode::Eval(method(Expr::Variable(name.clone()), changing, vec![right])));
+            continue;
         }
         // `m = {k: v, ...}` (`let m: dict[K, V] = {}`): the map made in `m` itself, then given
         // each key and value (none of which reads `m`)
@@ -203,18 +235,26 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
             IRNode::If { cond, then_branch, else_branch: else_branch.map(|b| stmts(b, ctx)) }
         }
         IRNode::Loop { mut cond, mut body, step } => {
-            // a `for` loop through a map's keys (see `Parser::for_each`): through each place, the
-            // holes passed over (see `maps.sf`)
+            // a `for` loop through a map's keys or a set's values (see `Parser::for_each`): through
+            // each place, the holes passed over (see `maps.sf`)
             if let Some(Expr::Binary { left, op: Token::Less, right }) = &mut cond
                 && let Expr::Variable(at) = &**left
                 && at.contains("_.at")
                 && let Expr::Call { name, args } = &**right
                 && name == "len"
                 && let [all @ Expr::Variable(_)] = &args[..]
-                && is_map(all, ctx.types)
+                && (is_map(all, ctx.types) || is_set(all, ctx.types))
             {
                 let all = all.clone();
-                let gone = Expr::Call { name: "__sf_gone".to_string(), args: vec![method(all.clone(), "__hole__", Vec::new()), Expr::Variable(at.clone())] };
+                // (`hole != null && hole[at] != 0`, see `__sf_gone`)
+                let hole = method(all.clone(), "__hole__", Vec::new());
+                let zero = || Box::new(Expr::Literal(Literal::Int(0)));
+                let at_hole = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(hole.clone()), op: Token::Plus, right: Box::new(Expr::Variable(at.clone())) }) };
+                let gone = Expr::Binary {
+                    left: Box::new(Expr::Binary { left: Box::new(hole), op: Token::BangEqual, right: zero() }),
+                    op: Token::AndAnd,
+                    right: Box::new(Expr::Binary { left: Box::new(at_hole), op: Token::BangEqual, right: zero() }),
+                };
                 body.insert(0, IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None });
                 **right = method(all, "__ends__", Vec::new());
             }
@@ -242,7 +282,98 @@ fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
         *value = made;
         return;
     }
+    if set_written(value)
+        && let Some(made) = made_set(value, wanted, ctx)
+    {
+        *value = made;
+        return;
+    }
     expr(value, ctx);
+}
+
+/// Whether `e` is a set written out (`#set(...)`, `#set_from(xs)`, or values in braces that
+/// aren't a struct's: `{1, 2}` where a set is wanted).
+fn set_written(e: &Expr) -> bool {
+    match unmarked(e) {
+        Expr::Call { name, .. } => name == SET_LITERAL || name == SET_FROM,
+        Expr::StructLit { name: None, fields, .. } => fields.iter().all(|(name, _)| name.is_none()),
+        _ => false,
+    }
+}
+
+/// The struct of set type `ty` (`Set<int>`), if it's one.
+fn set_type(ty: &Ty) -> Option<&str> {
+    let Ty::Cell(inner) = ty else { return None };
+    let Ty::Struct(owner) = &**inner else { return None };
+    owner.starts_with("Set<").then_some(owner.as_str())
+}
+
+/// Whether `e` is a set.
+fn is_set(e: &Expr, types: &Types) -> bool {
+    types.set_element(&types.of(e)).is_some()
+}
+
+/// Set `written` (see `set_written`) made, of type `wanted` (or, where that isn't a set's,
+/// of its own type), in a hidden variable before the statement: that variable.
+fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
+    let ty = if set_type(wanted).is_some() { wanted.clone() } else { ctx.types.of(written) };
+    let owner = set_type(&ty)?.to_string();
+    let element = ctx.types.set_element(&ty).unwrap_or(Ty::Unknown);
+    let name = unique();
+    ctx.types.made_var(&name, ty.clone());
+    let new = |function: &str, args: Vec<Expr>| Expr::Call { name: super::structs::method_function(&owner, function), args };
+    let mut made = vec![IRNode::VarDecl(vec![Local { name: name.clone(), ty: ty.declared(), init: None, data: None }])];
+    match unmarked(written) {
+        // `set(xs)`: of a list's or an array's values, a set's, a map's keys
+        Expr::Call { name: from, args } if from == SET_FROM => {
+            let mut xs = args.first()?.clone();
+            expr(&mut xs, ctx);
+            let of = ctx.types.of(&xs);
+            let value = if ctx.types.set_element(&of).is_some() {
+                method(xs, "copy", Vec::new())
+            } else if ctx.types.map_types(&of).is_some() {
+                new("from_list", vec![method(xs, "keys", Vec::new())])
+            } else if let Ty::Array(_, n) = of {
+                new("from", vec![xs, Expr::Literal(Literal::Int(n as i64))])
+            } else {
+                new("from_list", vec![xs])
+            };
+            made.push(IRNode::Assign { name: name.clone(), value });
+        }
+        other => {
+            let values: Vec<Expr> = match other {
+                Expr::Call { args, .. } => args.clone(),
+                Expr::StructLit { fields, .. } => fields.iter().map(|(_, value)| value.clone()).collect(),
+                _ => Vec::new(),
+            };
+            made.push(IRNode::Assign { name: name.clone(), value: new("new", Vec::new()) });
+            for mut value in values {
+                given(&mut value, &element, ctx);
+                made.extend(std::mem::take(&mut ctx.before));
+                made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "add", vec![value])));
+            }
+        }
+    }
+    ctx.before.extend(made);
+    Some(Expr::Variable(name))
+}
+
+/// The method of a set that operator `op` is (`a | b` is `a.union(b)`), and whether what it
+/// gives is the opposite (`!=`).
+fn set_method(op: &Token) -> Option<(&'static str, bool)> {
+    Some(match op {
+        Token::Pipe => ("union", false),
+        Token::Ampersand => ("intersection", false),
+        Token::Minus => ("difference", false),
+        Token::Caret => ("symmetric_difference", false),
+        Token::LessEqual => ("issubset", false),
+        Token::GreaterEqual => ("issuperset", false),
+        Token::Less => ("__lt__", false),
+        Token::Greater => ("__gt__", false),
+        Token::EqualEqual => ("__eq__", false),
+        Token::BangEqual => ("__eq__", true),
+        _ => return None,
+    })
 }
 
 fn is_literal(e: &Expr) -> bool {
@@ -422,6 +553,51 @@ fn rust_ways(e: &mut Expr, types: &Types) {
 
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
 fn expr(e: &mut Expr, ctx: &mut Ctx) {
+    // a set written out where no type says what it is: of its own
+    if matches!(unmarked(e), Expr::Call { name, .. } if name == SET_LITERAL || name == SET_FROM)
+        && let Some(made) = made_set(e, &Ty::Unknown, ctx)
+    {
+        *e = made;
+        return;
+    }
+    // sets' operators: their methods
+    if let Expr::Binary { left, op, right } = e
+        && let Some((name, opposite)) = set_method(op)
+        && is_set(left, ctx.types)
+    {
+        let wanted = ctx.types.of(left);
+        let (mut left, mut right) = ((**left).clone(), (**right).clone());
+        expr(&mut left, ctx);
+        given(&mut right, &wanted, ctx);
+        let call = method(left, name, vec![right]);
+        *e = if opposite { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+        return;
+    }
+    // a loop's value of a set (its value at place `i`, see `Parser::for_each`)
+    if let Expr::Unary { op: Token::Star, expr: inner } = unmarked(e)
+        && let Expr::Binary { left, op: Token::Plus, right } = unmarked(inner)
+        && !matches!(**right, Expr::Bounds { .. })
+        && is_set(left, ctx.types)
+    {
+        let (mut set, mut number) = ((**left).clone(), (**right).clone());
+        expr(&mut set, ctx);
+        expr(&mut number, ctx);
+        *e = method(set, "value_at", vec![number]);
+        return;
+    }
+    // a struct written out: a field that's a set given values in braces
+    if let Expr::StructLit { name: Some(strukt), fields, .. } = e {
+        for (field_name, value) in fields.iter_mut() {
+            if let Some(field_name) = field_name
+                && set_written(value)
+                && let Some(ty) = ctx.types.defs().field_type(strukt, field_name).map(|t| Ty::from_declared(&t))
+                && set_type(&ty).is_some()
+                && let Some(made) = made_set(value, &ty, ctx)
+            {
+                *value = made;
+            }
+        }
+    }
     rust_ways(e, ctx.types);
     // a map's `m.size`, `d.Count` (a call of its method), an entry's `kv.Key` (its field)
     if let Expr::Field { base, field } = e
@@ -468,6 +644,10 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         for (i, arg) in args.iter_mut().enumerate() {
             if (is_literal(arg) || is_empty_braces(arg))
                 && let Some(made) = wanted.get(i).and_then(|w| made(arg, w, ctx))
+            {
+                *arg = made;
+            } else if set_written(arg)
+                && let Some(made) = wanted.get(i).filter(|w| set_type(w).is_some()).and_then(|w| made_set(arg, w, ctx))
             {
                 *arg = made;
             }

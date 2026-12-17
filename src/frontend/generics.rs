@@ -476,7 +476,7 @@ pub fn list_spellings(tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
 /// `]` is, the value's tokens, the variable, what's gone through, the condition if it has one,
 /// and where its `for` and `if` are written.
 #[allow(clippy::type_complexity)]
-fn comprehension(tokens: &[Tok], open: usize) -> Option<(usize, Vec<Tok>, Tok, Vec<Tok>, Option<Vec<Tok>>, Span, Option<Span>)> {
+pub(super) fn comprehension(tokens: &[Tok], open: usize) -> Option<(usize, Vec<Tok>, Tok, Vec<Tok>, Option<Vec<Tok>>, Span, Option<Span>)> {
     let mut depth = 0i32;
     let (mut at_for, mut at_in, mut at_if, mut close) = (None, None, None, None);
     for k in open..tokens.len() {
@@ -545,6 +545,11 @@ impl Generics {
             [one] => Some(format!("this is in `{one}`: `{name}` written out for the types it's used with")),
             many => Some(format!("`{name}` is written out for each use; this is in one of {}", many.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "))),
         }
+    }
+
+    /// Whether `name` is a generic struct or function (`Set`).
+    pub fn is_template(&self, name: &str) -> bool {
+        self.templates.contains_key(name)
     }
 
     /// Whether `name` is a generic function.
@@ -722,6 +727,7 @@ impl Generics {
             let written = |w: &str| {
                 w == target
                     || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
+                    || target.strip_prefix("set_").is_some_and(|rest| rest == w)
                     || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
                     || LIBRARY_PREFIXES.iter().any(|p| target.strip_prefix(p).is_some_and(|rest| rest == w))
                     || target.strip_suffix("_void") == Some(w)

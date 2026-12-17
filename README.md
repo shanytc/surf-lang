@@ -52,6 +52,7 @@ What works today:
 - [Functions as values, and lambdas](#functions-as-values-and-lambdas) in Rust's, JavaScript's, Java's, Python's, C++'s and Go's styles: closures that share the variables they use, methods taken as values, calls with `_` left out, and functions given to C
 - [Generics](#generics) in Rust's, C++'s, Java's, Go's and Python's styles: a copy per type, the types written or worked out from a call's values, with defaults, numbers as parameters and generic enums
 - [Lists](#lists) that grow, in Python's, Rust's, C++'s, Java's and Go's styles: shared and freed automatically, with `map`/`filter`/`reduce`, comprehensions, slices, `split` and `join`
+- [Maps](#maps) in Python's, Rust's, Go's, C++'s, Java's, C#'s and JavaScript's styles, and [sets](#sets) in Python's: their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -2770,6 +2771,68 @@ x 1 true
 y 2 true
 ```
 
+### Sets
+Values, each held once: Python's sets (`set[int]`, or Surf's `Set<int>`), written `{1, 2, 3}`
+(`set()` for none: `{}` is an empty map, as in Python), `set(xs)` of a list's values (or an
+array's, another set's, a map's keys), or `{x * x for x in xs if x > 0}`. As lists and maps are,
+a set is shared: giving it to a function or another variable gives the same set (`s.copy()`
+makes another), and it's freed when nothing holds it.
+
+- `x in s`, `x not in s`, `len(s)` (how many: its cardinality), `s.add(x)`, `s.remove(x)` (the
+  program stops if `x` isn't there), `s.discard(x)`, `s.pop()` (the first value there is),
+  `s.clear()`, `s.copy()`, `sorted(s)`, `min(s)`, `max(s)`, `sum(s)`, `list(s)`.
+- The values stay in the order they were first added: `for x in s` goes through them in it, and
+  `print` shows them so (`{1, 2}`, and `set()` where there are none). A loop can take values out
+  as it goes. Taking one out leaves a hole the loops pass over, as a map's keys do (see
+  [Maps](#maps)).
+- Set theory: `a | b` (the union), `a & b` (the intersection), `a - b` (the difference) and
+  `a ^ b` (the symmetric difference), also as methods (`a.union(b)`, ...), and `|=`, `&=`, `-=`,
+  `^=` (and `update`, `intersection_update`, ...), which change the set itself; `a <= b`
+  (`a.issubset(b)`), `a < b` (a subset that isn't all of `b`), `a >= b`, `a > b`, `a == b`,
+  `a.isdisjoint(b)`; `s.power_set()`, every set of its values, and `a.product(b)` (and
+  `itertools.product(a, b)`), each value of `a` with each of `b`'s, as pairs (`p.first`,
+  `p.second`, shown `(1, 2)`): lists, for now.
+- `x in {'a', 'e', 'i'}`, values written out, is `x == 'a' || x == 'e' || x == 'i'`: no set is
+  made.
+- Values may be whole numbers, characters, bools, floats or strings. The work is a hash table,
+  as a map's: see [Sets](examples/sets) in the tables below.
+```c
+fn main() {
+    let primes = {2, 3, 5, 7, 11, 13};
+    let odd = {x for x in range(14) if x % 2 == 1};
+    print(primes & odd, " ", primes - odd, " ", odd - primes, " ", len(primes | odd));
+    print(9 in odd, " ", {3, 5} <= primes, " ", primes.isdisjoint({4, 6}));
+    let seen: set[str] = set();
+    for word in "the cat saw the dog and the cat".split(" ") {
+        seen.add(word);
+    }
+    seen.discard("and");
+    print(seen, " ", len(seen), " ", sorted(seen));
+    // the numbers below 12 reached from 1 by doubling or adding 3
+    let todo = {1};
+    let done: set[int] = set();
+    while len(todo) > 0 {
+        let x = todo.pop();
+        done.add(x);
+        for y in [x * 2, x + 3] {
+            if y < 12 && y not in done {
+                todo.add(y);
+            }
+        }
+    }
+    print(done);
+    print({1, 2}.power_set(), " ", {"x", "y"}.product({"a"}));
+}
+```
+
+```bash
+{3, 5, 7, 11, 13} {2} {1, 9} 8
+true true true
+{"the", "cat", "saw", "dog"} 4 ["cat", "dog", "saw", "the"]
+{1, 2, 4, 5, 8, 7, 10, 11}
+[set(), {1}, {2}, {1, 2}] [("x", "a"), ("y", "a")]
+```
+
 ### Threads
 A thread runs a function (a lambda, usually) at the same time as the rest of the program:
 Rust's `thread::spawn(f)` (or `std::thread::spawn(f)`) starts one, and `t.join()` waits for it
@@ -3471,6 +3534,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Decimals](examples/decimals) | money and numbers kept in tens: the monthly payments of 1,500 loans and the interest each pays month by month to the cent, a harmonic sum of 150,000 terms, e and the square root of 2 to 28 digits; C's written by hand (32-bit digits, rounded half to even as Python's), Surf's its own decimals | `surf examples/decimals/decimals.sf -r` |
 | [Fractions](examples/fractions) | exact rational numbers: the Bernoulli numbers to B(90) (Akiyama–Tanigawa), the harmonic number H(1500) and the 400th convergent of e's continued fraction, each shown by its numerator's and denominator's digits; C's written by hand (base 10^9 digits, Knuth's long division, Euclid's algorithm, kept reduced as Python's), Surf's its own fractions | `surf examples/fractions/fractions.sf -r` |
 | [Maps](examples/maps) | keys and their values: the frequencies of a generated text's 300,000 words and the ten most frequent, the Collatz chains below 100,000 remembered in a map, and a breadth-first search of a 20,000-node graph kept as a map of lists; C's written by hand (an insertion-ordered open-addressing table), Surf's its own dictionaries | `surf examples/maps/maps.sf -r` |
+| [Sets](examples/sets) | values each held once: the primes below 200,000 in a set (twin primes, Goldbach's sums), two generated texts' words (what both have, either has, only one has), a breadth-first search of a 30,000-node graph a level at a time, and the numbers below 300,000 reached from 1, taken from a set of those to do one at a time; C's written by hand (an insertion-ordered open-addressing table), Surf's its own (Python's) sets | `surf examples/sets/sets.sf -r` |
 | [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |
 
 [Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's

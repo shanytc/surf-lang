@@ -423,3 +423,51 @@ fn list_join(words: List<string>, separator: string) -> string {
 fn list_join_py(separator: string, words: List<string>) -> string {
     return list_join(words, separator);
 }
+
+// What maps and sets do with their holes (see `maps.sf`): one function for every type of them,
+// not one for each.
+// The holes among the `*used` entries of `size` bytes each at `entries` squeezed out: the
+// entries left moved down, in order, the places after them cleared, and `*used` made how many
+// are left; `hole` cleared (kept for the next holes). How many slots an index for them takes (a
+// third full or less).
+fn __sf_squeeze_slow(entries: *u8, size: int, hole: *u8, used: *int) -> int {
+    // (each run of entries between holes moved at once)
+    let kept = 0;
+    let e = 0;
+    while e < *used {
+        if hole[e] != 0 {
+            e += 1;
+            continue;
+        }
+        let start = e;
+        while e < *used && hole[e] == 0 {
+            e += 1;
+        }
+        if kept < start {
+            memmove(&entries[kept * size], &entries[start * size], (e - start) * size);
+        }
+        kept += e - start;
+    }
+    memset(&entries[kept * size], 0, (*used - kept) * size);
+    memset(hole, 0, *used);
+    *used = kept;
+    let slots = 8;
+    while kept * 3 > slots {
+        slots *= 2;
+    }
+    return slots;
+}
+
+// `hole` (a map's: see `Map`), as its entries are given room for `room` from `before`.
+fn __sf_more_holes(hole: *u8, before: int, room: int) -> *u8 {
+    if hole != null {
+        hole = realloc(hole, room);
+        memset(&hole[before], 0, room - before);
+    }
+    return hole;
+}
+
+// Whether place `e` of a map whose holes are `hole` (see `Map`) is a hole.
+fn __sf_gone(hole: *u8, e: int) -> bool {
+    return hole != null && hole[e] != 0;
+}
