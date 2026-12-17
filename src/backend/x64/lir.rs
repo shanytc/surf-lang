@@ -1047,6 +1047,11 @@ struct Kernel {
     values: Vec<Lanes>,
     stores: Vec<(usize, usize)>,
     folds: Vec<Folded>,
+    /// a pass of bubble sort's instead (see `Lower::neighbour_pass`): ints of 32 bits, one
+    /// element a round while the counter is below `lasts[0]` (32 bits), array 0 the pointer's
+    /// element 0, the number of swaps added to fold 0; `Cc::G` puts the greater of two neighbours
+    /// last, `Cc::L` the lesser
+    pass: Option<Cc>,
 }
 
 impl Kernel {
@@ -1093,6 +1098,43 @@ impl Kernel {
     fn defs_mut(&mut self) -> Vec<&mut V> {
         std::iter::once(&mut self.counter_out).chain(self.folds.iter_mut().map(|f| &mut f.to)).collect()
     }
+}
+
+/// A pass of bubble sort's, as `Lower::neighbour_pass` finds it: `counter` from where it is to
+/// below `limit`, the elements `pointer` points to put in order two by two (`cc` as in
+/// `Kernel::pass`); each swap adds numbers to some variables (`adds`) and sets others to numbers
+/// (`sets`).
+struct Pass<'e> {
+    counter: &'e str,
+    limit: &'e Expr,
+    pointer: &'e Expr,
+    cc: Cc,
+    adds: Vec<(String, i64)>,
+    sets: Vec<(String, i64)>,
+    /// where the pointer is checked not to be null, if it is (each round, before the comparison)
+    null: Option<&'e str>,
+}
+
+/// What a value is in `Lower::swapped`: the element at the counter as it was before (`First`), the
+/// one after it (`Second`), or a number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    First,
+    Second,
+    Number(i64),
+}
+
+/// What the statements of a swap do, so far (`Lower::swapped`): the variables of their own (each
+/// with what it holds once it's given something), the two elements, and the variables changed.
+struct Swap<'a> {
+    counter: &'a str,
+    pointer: &'a str,
+    /// (the pointer checked not to be null before the comparison: its checks after are no more)
+    checked: bool,
+    locals: HashMap<String, Option<Held>>,
+    cells: [Held; 2],
+    adds: Vec<(String, i64)>,
+    sets: Vec<(String, i64)>,
 }
 
 /// An array a loop reads or writes, as `vector_plan` finds it: `pointer[counter + by + plus]`
@@ -1481,6 +1523,17 @@ impl Affine {
                 None => by,
             }
         }).reduce(|a, b| Expr::Binary { left: Box::new(a), op: Token::Plus, right: Box::new(b) })
+    }
+}
+
+/// `e` with `value` wherever it reads variable `name`.
+fn put_in(e: &mut Expr, name: &str, value: &Expr) {
+    if matches!(e, Expr::Variable(v) if v == name) {
+        *e = value.clone();
+        return;
+    }
+    for c in crate::frontend::optimize::children_mut(e) {
+        put_in(c, name, value);
     }
 }
 
@@ -7148,6 +7201,254 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
     }
 
+    /// `for i in start..n { if a[i] > a[i + 1] { swap(a, i, i + 1); moves += 1; swapped = true } }`,
+    /// a pass of bubble sort's, as a kernel can do it (`Kernel::pass`): with vector registers'
+    /// maxima and minima, and no jumps the processor would guess wrong. The greater of the two
+    /// compared goes on to the next round in a register, the lesser is written where the first
+    /// was (the one already there, where they weren't swapped), and the swaps are counted; after,
+    /// each variable a swap adds a number to has that number times the swaps added, and each it
+    /// sets to a number is set if there were any. For ints of 32 bits a pointer points to (whose
+    /// indexes aren't checked); the comparison may be either way round (`<` sorts the other way),
+    /// and the swap the statements of calls whose code can go in their place, as long as all it
+    /// does is swap the two (through variables of its own), add numbers to variables and set
+    /// variables to numbers. With AVX only: SSE2 hasn't the maxima and minima of signed ints.
+    fn neighbour_pass<'e>(&self, cond: &'e Option<Expr>, body: &'e [IRNode], step: &'e [IRNode]) -> Option<Pass<'e>> {
+        if self.cg.cpu == Cpu::Sse2 || self.f.small {
+            return None;
+        }
+        let Some(Expr::Binary { left, op: Token::Less, right: limit }) = cond else { return None };
+        let Expr::Variable(counter) = &**left else { return None };
+        if !matches!(self.vars.get(counter), Some((Place::Reg(_), Ty::Int))) || self.fixed.contains_key(counter) {
+            return None;
+        }
+        let [IRNode::Assign { name, value: Expr::Binary { left: from, op: Token::Plus, right: by } }] = step else { return None };
+        if name != counter || !matches!(&**from, Expr::Variable(v) if v == counter) || CodeGen::constant(by) != Some(1) {
+            return None;
+        }
+        // (beside the checks that the pointer isn't null, made once before the rounds)
+        fn check(n: &IRNode) -> Option<(&str, &str)> {
+            match n {
+                IRNode::Eval(Expr::Call { name, args }) if name == NONNULL => match &args[..] {
+                    [Expr::Variable(p), Expr::Literal(Literal::String(at))] => Some((p.as_str(), at.as_str())),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        let nulls: Vec<(&str, &str)> = body.iter().filter_map(check).collect();
+        let tested = body.iter().position(|n| matches!(n, IRNode::If { .. }))?;
+        if body[tested..].iter().any(|n| check(n).is_some()) {
+            return None;
+        }
+        let nodes: Vec<&IRNode> = body.iter().filter(|n| !marker(n) && check(n).is_none()).collect();
+        let [IRNode::If { cond: test, then_branch, else_branch }] = nodes[..] else { return None };
+        if else_branch.as_ref().is_some_and(|nodes| nodes.iter().any(|n| !marker(n))) {
+            return None;
+        }
+        let Expr::Binary { left: first, op, right: second } = bare(test) else { return None };
+        let (pointer, k1) = self.neighbour(first, counter)?;
+        let (other, k2) = self.neighbour(second, counter)?;
+        let Expr::Variable(name) = pointer else { return None };
+        if !matches!(other, Expr::Variable(v) if v == name) || !matches!(self.vars.get(name), Some((Place::Reg(_), _))) || self.fixed.contains_key(name) {
+            return None;
+        }
+        let cc = match (k1, k2, op) {
+            (0, 1, Token::Greater) | (1, 0, Token::Less) => Cc::G,
+            (0, 1, Token::Less) | (1, 0, Token::Greater) => Cc::L,
+            _ => return None,
+        };
+        let mut swap = Swap { counter, pointer: name, checked: !nulls.is_empty(), locals: HashMap::new(), cells: [Held::First, Held::Second], adds: Vec::new(), sets: Vec::new() };
+        self.swapped(then_branch, &mut swap, 0)?;
+        if swap.cells != [Held::Second, Held::First] {
+            return None;
+        }
+        let mut changed: HashSet<String> = swap.adds.iter().chain(&swap.sets).map(|(v, _)| v.clone()).collect();
+        changed.insert(counter.clone());
+        if changed.contains(name) || !self.invariant(limit, &changed) || nulls.iter().any(|(p, _)| p != name) {
+            return None;
+        }
+        let null = nulls.first().map(|(_, at)| *at);
+        Some(Pass { counter, limit, pointer, cc, adds: swap.adds, sets: swap.sets, null })
+    }
+
+    /// `*(pointer + counter)` (0) or `*(pointer + counter + 1)` (1), of 32-bit ints, the index
+    /// unchecked: the pointer and which.
+    fn neighbour<'e>(&self, e: &'e Expr, counter: &str) -> Option<(&'e Expr, i64)> {
+        let Expr::Unary { op: Token::Star, expr: address } = bare(e) else { return None };
+        let Expr::Binary { left: pointer, op: Token::Plus, right: index } = &**address else { return None };
+        if !self.cg.types.of(pointer).is_ptr() || stored(&self.cg.types, address) != Ty::Int {
+            return None;
+        }
+        let index = match bare(index) {
+            Expr::Bounds { index, .. } => bare(index),
+            other => other,
+        };
+        match index {
+            Expr::Variable(v) if v == counter => Some((bare(pointer), 0)),
+            Expr::Binary { left, op: Token::Plus, right } if matches!(bare(left), Expr::Variable(v) if v == counter) && CodeGen::constant(bare(right)) == Some(1) => Some((bare(pointer), 1)),
+            _ => None,
+        }
+    }
+
+    /// What value `e` is, in a swap (see `Swap`), if it's one of those it knows.
+    fn swap_value(&self, e: &Expr, swap: &Swap) -> Option<Held> {
+        match bare(e) {
+            Expr::Variable(v) => swap.locals.get(v).copied().flatten(),
+            Expr::Unary { op: Token::Star, .. } => {
+                let (pointer, k) = self.neighbour(e, swap.counter)?;
+                matches!(pointer, Expr::Variable(p) if p == swap.pointer).then(|| swap.cells[k as usize])
+            }
+            Expr::Cast { expr, ty: Type::Bool } => CodeGen::constant(bare(expr)).map(Held::Number),
+            other => CodeGen::constant(other).map(Held::Number),
+        }
+    }
+
+    /// Follows what `nodes` do to the two elements and to variables (see `neighbour_pass`), the
+    /// calls among them as their code (to 4 deep); `None` if they do anything else.
+    fn swapped(&self, nodes: &[IRNode], swap: &mut Swap, depth: usize) -> Option<()> {
+        for node in nodes {
+            match node {
+                n if marker(n) => {}
+                IRNode::Eval(Expr::Call { name, args }) if name == NONNULL && swap.checked && matches!(&args[..], [Expr::Variable(p), _] if p == swap.pointer) => {}
+                IRNode::VarDecl(locals) => {
+                    for local in locals {
+                        let held = match &local.init {
+                            None => None,
+                            Some(Literal::Int(i)) => Some(Held::Number(CodeGen::int(*i))),
+                            Some(_) => return None,
+                        };
+                        swap.locals.insert(local.name.clone(), held);
+                    }
+                }
+                IRNode::Assign { name, value } if swap.locals.contains_key(name) => {
+                    let held = self.swap_value(value, swap)?;
+                    swap.locals.insert(name.clone(), Some(held));
+                }
+                IRNode::Assign { name, value } => {
+                    if name == swap.counter || name == swap.pointer || self.fixed.contains_key(name) {
+                        return None;
+                    }
+                    let ty = self.vars.get(name)?.1.clone();
+                    let added = match bare(value) {
+                        Expr::Binary { left, op: Token::Plus, right } if matches!(bare(left), Expr::Variable(v) if v == name) => CodeGen::constant(bare(right)),
+                        _ => None,
+                    };
+                    if let Some(k) = added {
+                        if ty != Ty::Int || swap.sets.iter().any(|(v, _)| v == name) {
+                            return None;
+                        }
+                        match swap.adds.iter_mut().find(|(v, _)| v == name) {
+                            Some((_, sum)) => *sum = sum.wrapping_add(k),
+                            None => swap.adds.push((name.clone(), k)),
+                        }
+                        continue;
+                    }
+                    let Some(Held::Number(c)) = self.swap_value(value, swap) else { return None };
+                    if !matches!(ty, Ty::Int | Ty::Bool) || swap.adds.iter().any(|(v, _)| v == name) {
+                        return None;
+                    }
+                    swap.sets.retain(|(v, _)| v != name);
+                    swap.sets.push((name.clone(), c));
+                }
+                IRNode::Store { dst, value } => {
+                    let (pointer, k) = self.neighbour(dst, swap.counter)?;
+                    if !matches!(pointer, Expr::Variable(p) if p == swap.pointer) {
+                        return None;
+                    }
+                    swap.cells[k as usize] = self.swap_value(value, swap)?;
+                }
+                IRNode::Call { name, args } if depth < 4 => {
+                    let name = callee(self.cg, name);
+                    let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).copied();
+                    let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.inline.get(name).map(|(node, _)| *node).or(leaf) else {
+                        return None;
+                    };
+                    // (arguments that can't be seen worked out: `harmless` ones, and addresses
+                    // with indexes that aren't checked, `&bars[0]`)
+                    fn unseen(e: &Expr) -> bool {
+                        match e {
+                            Expr::Bounds { index, .. } => unseen(index),
+                            Expr::Binary { left, op, right } if !matches!(op, Token::IntDiv | Token::Slash | Token::Percent) => unseen(left) && unseen(right),
+                            Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+                                Expr::Unary { op: Token::Star, expr } => unseen(expr),
+                                _ => harmless(e),
+                            },
+                            Expr::At { expr, .. } => unseen(expr),
+                            _ => harmless(e),
+                        }
+                    }
+                    if args.len() != params.len() || !args.iter().all(unseen) {
+                        return None;
+                    }
+                    let vars: Vec<String> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).collect();
+                    if vars.iter().any(|v| assigns(body, v)) {
+                        return None;
+                    }
+                    let mut code = body.clone();
+                    crate::frontend::cells::exprs_mut(&mut code, &mut |e| {
+                        for (var, arg) in vars.iter().zip(args) {
+                            put_in(e, var, arg);
+                        }
+                    });
+                    self.swapped(&code, swap, depth + 1)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    /// The pass `pass` describes (see `neighbour_pass`), in place of its loop.
+    fn passed(&mut self, pass: Pass) {
+        let Op::R(counter) = self.read(pass.counter) else { unreachable!("a counter is in a register") };
+        let limit = self.expr(pass.limit);
+        let limit = self.operand_of(limit);
+        // (nothing at all if there are no rounds: not even the pointer's check)
+        let (rounds, skip) = (self.block(), self.block());
+        self.compare_branch(Cc::L, false, Op::R(counter), limit, rounds, skip);
+        self.start(rounds);
+        if let Some(at) = pass.null {
+            let p = self.expr(pass.pointer);
+            let src = self.reg(p, true);
+            self.emit(Ins::Null { src, at: at.to_string() });
+        }
+        let (base, disp) = self.base(pass.pointer);
+        let (base, disp) = match base {
+            Base::Symbol(_) | Base::Incoming(_) => (Base::Reg(self.address(base, disp)), 0),
+            base if !fits(disp + 4) => (Base::Reg(self.address(base, disp)), 0),
+            base => (base, disp),
+        };
+        let swaps = self.v(false);
+        self.emit(Ins::Mov { dst: swaps, src: Op::I(0) });
+        let folds = vec![Folded { how: Fold::Sum, value: 0, from: swaps, to: swaps }];
+        self.emit(Ins::Vector(Box::new(Kernel { size: 4, lanes: 1, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![limit], arrays: vec![Addr::at(base, disp)], values: vec![Lanes::Load(0)], stores: vec![(0, 0)], folds, pass: Some(pass.cc) })));
+        for (name, k) in &pass.adds {
+            let old = self.read(name);
+            let old = self.reg(old, false);
+            let by = if *k == 1 {
+                swaps
+            } else {
+                let by = self.v(false);
+                self.emit(Ins::Bin { op: BinOp::Mul, wide: false, dst: by, a: swaps, b: Op::I(*k) });
+                by
+            };
+            let new = self.v(false);
+            self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: new, a: old, b: Op::R(by) });
+            self.assign(name, Op::R(new));
+        }
+        for (name, c) in &pass.sets {
+            let old = self.read(name);
+            let old = self.reg(old, false);
+            let given = self.v(false);
+            self.emit(Ins::Mov { dst: given, src: Op::I(*c) });
+            let new = self.v(false);
+            self.emit(Ins::Cmov { cc: Cc::Ne, wide: false, cmp: Cmp::Regs(swaps, Op::I(0)), dst: new, yes: given, no: old, long: false });
+            self.assign(name, Op::R(new));
+        }
+        self.jump(skip);
+        self.start(skip);
+    }
+
     /// The loop `plan` describes, done `lanes` elements at a time for as long as that can be
     /// (`Ins::Vector`); the loop itself does what's left, from where the rounds got to. The rounds
     /// start only if one can: the loop gets that far, every index checked is in range all through
@@ -7318,7 +7619,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             ([Op::I(last)], Some(start)) if start <= *last && (last + lanes - start) % lanes == 0 => Some(last + lanes),
             _ => None,
         };
-        self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds })));
+        self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts, arrays, values, stores: plan.stores.clone(), folds, pass: None })));
         for (v, set, number) in any {
             let given = self.v(false);
             self.emit(Ins::Mov { dst: given, src: Op::I(number) });
@@ -7335,7 +7636,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.compare_branch(Cc::Ge, false, Op::R(counter), Op::I(last + lanes), done, tail);
             self.start(tail);
             self.emit(Ins::Mov { dst: counter, src: Op::I(last) });
-            self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new() })));
+            self.emit(Ins::Vector(Box::new(Kernel { size: plan.size, lanes, float: false, stride: 0, store_at: Vec::new(), counter, counter_out: counter, lasts: vec![Op::I(last)], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None })));
             self.jump(done);
             self.start(done);
         }
@@ -7493,7 +7794,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let rounds = self.block();
         self.jump(rounds);
         self.start(rounds);
-        self.emit(Ins::Vector(Box::new(Kernel { size: 8, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new() })));
+        self.emit(Ins::Vector(Box::new(Kernel { size: 8, lanes, float: true, stride: step, store_at: plan.store_at.clone(), counter, counter_out: counter, lasts: vec![last], arrays, values, stores: plan.stores.clone(), folds: Vec::new(), pass: None })));
         self.depth -= 1;
         self.jump(skip);
         self.start(skip);
@@ -8137,6 +8438,14 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // least two rounds' worth)
                 // (with the calls whose code goes in their place written out: `put(a, k, v)` is
                 // `a[k] = v; moves += 1`)
+                // (a pass of bubble sort's: see `neighbour_pass`)
+                if self.unroll.is_none()
+                    && let Some(pass) = self.neighbour_pass(cond, body, step)
+                {
+                    self.once = false;
+                    self.passed(pass);
+                    return kept_after;
+                }
                 let written = if self.f.small { None } else { self.written_out(body, 0) };
                 let planned: &[IRNode] = written.as_deref().unwrap_or(body);
                 if let Some(plan) = self.vector_plan(cond, planned, step).filter(|_| !self.f.small) {
@@ -13911,7 +14220,54 @@ impl Emit<'_, '_, '_> {
         self.cg.place_label(&done);
     }
 
+    /// A pass of bubble sort's (`Kernel::pass`), counted in r11: the one of each two neighbours
+    /// that goes on is carried in xmm0 from round to round (the greater for `Cc::G`), the other
+    /// written where the first was; xmm2 adds up the swaps (each round's comparison, -1 where
+    /// they're swapped, taken from it), from the fold's value. After the last round the carried
+    /// one is written where the counter stops.
+    fn pass_kernel(&mut self, k: &Kernel, cc: Cc) {
+        let addr = &k.arrays[0];
+        let (base, disp) = match &addr.base {
+            Base::Reg(v) => (self.r(*v, 8).to_string(), addr.disp),
+            Base::Slot(slot) => ("rsp".to_string(), addr.disp + self.slot_at[*slot]),
+            Base::Incoming(_) | Base::Symbol(_) => unreachable!("a pass's array starts from a register or the frame"),
+        };
+        let element = |emit: &Self, plus: i64| emit.cg.d.dword(&CodeGen::memory(&base, Some(("r11", 4)), disp + plus));
+        let last = match k.lasts[0] {
+            Op::R(v) => self.r(v, 4).to_string(),
+            Op::I(c) => c.to_string(),
+        };
+        let fold = &k.folds[0];
+        let (stays, goes) = if cc == Cc::G { ("vpminsd", "vpmaxsd") } else { ("vpmaxsd", "vpminsd") };
+        let swapped = if cc == Cc::G { "vpcmpgtd xmm4, xmm0, xmm1" } else { "vpcmpgtd xmm4, xmm1, xmm0" };
+        let (top, done) = (self.cg.new_label(), self.cg.new_label());
+        self.emit(&format!("vmovd xmm2, {}", self.r(fold.from, 4)));
+        self.emit(&format!("movsxd r11, {}", self.r(k.counter, 4)));
+        self.emit(&format!("cmp r11d, {last}"));
+        self.emit(&format!("jge {done}"));
+        self.emit(&format!("vmovd xmm0, {}", element(self, 0)));
+        self.emit("align 16");
+        self.cg.place_label(&top);
+        self.emit(&format!("vmovd xmm1, {}", element(self, 4)));
+        self.emit(&format!("{stays} xmm3, xmm0, xmm1"));
+        self.emit(swapped);
+        self.emit(&format!("{goes} xmm0, xmm0, xmm1"));
+        self.emit(&format!("vmovd {}, xmm3", element(self, 0)));
+        self.emit("vpsubd xmm2, xmm2, xmm4");
+        self.emit("inc r11");
+        self.emit(&format!("cmp r11d, {last}"));
+        self.emit(&format!("jl {top}"));
+        self.emit(&format!("vmovd {}, xmm0", element(self, 0)));
+        self.cg.place_label(&done);
+        self.emit(&format!("mov {}, r11d", self.r(k.counter_out, 4)));
+        self.emit(&format!("vmovd {}, xmm2", self.r(fold.to, 4)));
+    }
+
     fn kernel(&mut self, k: &Kernel) {
+        if let Some(cc) = k.pass {
+            self.pass_kernel(k, cc);
+            return;
+        }
         if k.float {
             self.float_kernel(k);
             return;

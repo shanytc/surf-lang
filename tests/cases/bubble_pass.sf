@@ -1,0 +1,132 @@
+// Passes of bubble sort's: neighbours the wrong way round change places. At -O3 with AVX such a
+// pass is made with the vector registers' maxima and minima, the swaps counted (see
+// `Lower::neighbour_pass`); here is each way it may be written, and some it must leave alone.
+int moves = 0;
+int numbers[40];
+int seed = 7;
+
+fn next() -> int {
+    seed = (seed * 75 + 74) % 65537;
+    return seed % 1000 - 500;
+}
+
+fn fill(a: *int, n: int) {
+    for (int i = 0; i < n; i++) {
+        a[i] = next();
+    }
+}
+
+// (what's in the array, as one number: each element times its place)
+fn weighed(a: *int, n: int) -> int {
+    let sum = 0;
+    for (int i = 0; i < n; i++) {
+        sum += (i + 1) * a[i];
+    }
+    return sum;
+}
+
+// a swap that counts, as the sorts demo's does: its code goes where it's called
+fn swap(a: *int, i: int, j: int) {
+    let t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+    moves += 1;
+}
+
+// Python's way, the greater last, through `swap`
+def bubble(a: *int, n: int):
+    for end in range(n - 1, 0, -1):
+        let swapped = False
+        for i in range(end):
+            if a[i] > a[i + 1]:
+                swap(a, i, i + 1)
+                swapped = True
+        if not swapped:
+            break
+
+// C's way, the lesser last, the swap written out; a count by 2 and a flag of 5
+fn down(a: *int, n: int) -> int {
+    let count = 0;
+    let rounds = 0;
+    for (int end = n - 1; end > 0; end--) {
+        let last = 0;
+        for (int i = 0; i < end; i++) {
+            if (a[i] < a[i + 1]) {
+                let t = a[i + 1];
+                a[i + 1] = a[i];
+                a[i] = t;
+                count += 2;
+                last = 5;
+            }
+        }
+        rounds += 1;
+        if (last == 0) {
+            break;
+        }
+    }
+    return count * 1000 + rounds;
+}
+
+// one pass, the comparison the other way round, from anywhere: where the counter ends
+fn pass_from(a: *int, start: int, stop: int) -> int {
+    let i = start;
+    let swaps = 0;
+    while i < stop {
+        if a[i + 1] < a[i] {
+            let t = a[i];
+            a[i] = a[i + 1];
+            a[i + 1] = t;
+            swaps += 1;
+        }
+        i += 1;
+    }
+    return i * 100 + swaps;
+}
+
+// not a swap: the second copied over the first (left to the loop)
+fn spread(a: *int, n: int) -> int {
+    let copies = 0;
+    for (int i = 0; i < n - 1; i++) {
+        if (a[i] > a[i + 1]) {
+            a[i] = a[i + 1];
+            copies += 1;
+        }
+    }
+    return copies;
+}
+
+fn main() {
+    fill(&numbers[0], 40);
+    bubble(&numbers[0], 40);
+    print("bubble ", weighed(&numbers[0], 40), " ", moves, " ", numbers[0], " ", numbers[39]);
+
+    fill(&numbers[0], 40);
+    print("down ", down(&numbers[0], 40), " ", weighed(&numbers[0], 40), " ", numbers[0], " ", numbers[39]);
+
+    // the middle of the array only, already sorted, then sorted again
+    fill(&numbers[0], 40);
+    moves = 0;
+    bubble(&numbers[10], 20);
+    print("middle ", weighed(&numbers[0], 40), " ", moves);
+    bubble(&numbers[10], 20);
+    print("again ", moves);
+
+    // the same numbers many times over, and the greatest and least there are
+    int odd[9] = {5, 0, 5, -1, 2147483647, 0, -2147483647 - 1, 5, -1};
+    moves = 0;
+    bubble(&odd[0], 9);
+    print("odd ", moves);
+    for (int k = 0; k < 9; k++) {
+        print(odd[k]);
+    }
+
+    // passes of one element (none), from the middle, and from past where they'd stop
+    fill(&numbers[0], 40);
+    print("pass ", pass_from(&numbers[0], 0, 39), " ", weighed(&numbers[0], 40));
+    print("pass ", pass_from(&numbers[0], 12, 20), " ", weighed(&numbers[0], 40));
+    print("pass ", pass_from(&numbers[0], 5, 5), " ", pass_from(&numbers[0], 9, 3));
+    print("one ", pass_from(&numbers[0], 38, 39), " ", numbers[38], " ", numbers[39]);
+
+    fill(&numbers[0], 40);
+    print("spread ", spread(&numbers[0], 40), " ", weighed(&numbers[0], 40));
+}
