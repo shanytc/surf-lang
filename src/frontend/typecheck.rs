@@ -437,6 +437,12 @@ impl Checker<'_> {
                         .help("each value may be of its own type, so which one must be known: `t[0]`, `t[1]`, `t[-1]`")
                 })
             }
+            // (a set's values have no numbers)
+            Check::Index { span, base, .. } if self.types.set_element(&self.types.of(base)).is_some() => Some(
+                Diagnostic::error("a set's values aren't numbered")
+                    .label(*span, "an index")
+                    .help("go through them (`for x in s`), or number them in order: `sorted(s)[i]`"),
+            ),
             // (a map's index is a key: of the type of its keys)
             Check::Index { index, span, base } => match self.types.map_types(&self.types.of(base)) {
                 Some((key, _)) => self.mismatch(&key, index, *span),

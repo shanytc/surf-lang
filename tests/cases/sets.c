@@ -27,9 +27,9 @@ int main(void) {
     puts("{0, 10, 20, 30, 40, 50} 6");
     puts("red {\"ann\", \"bob\"} 2");
     puts("2000 9367500 11941120 false false");
-    puts("[set(), {1}, {2}, {3}, {1, 2}, {1, 3}, {2, 3}, {1, 2, 3}] 8");
-    puts("[(1, 7), (1, 8), (2, 7), (2, 8), (3, 7), (3, 8)] 1 8 6");
-    puts("[(1, 3), (2, 3)] [(\"a\", \"b\"), (\"a\", \"c\")]");
+    puts("{frozenset(), frozenset({1}), frozenset({2}), frozenset({3}), frozenset({1, 2}), frozenset({1, 3}), frozenset({2, 3}), frozenset({1, 2, 3})} 8 true true false");
+    puts("{(1, 7), (1, 8), (2, 7), (2, 8), (3, 7), (3, 8)} 1 8 6 true");
+    puts("{(1, 3), (2, 3)} {(\"a\", \"b\"), (\"a\", \"c\")}");
     puts("7");
     return 0;
 }

@@ -325,8 +325,9 @@ enum Seg {
     List { list: Expr, elem: Ty },
     /// the keys and values of a map (its address, of struct `owner`), of types `key` and `value`
     Map { map: Expr, owner: String, key: Ty, value: Ty },
-    /// the values of a set (its address, of struct `owner`), of type `elem`
-    Set { set: Expr, owner: String, elem: Ty },
+    /// the values of a set (its address, of struct `owner`), of type `elem`; `frozen` if it's
+    /// another set's value or a map's key (Python shows such a set as a `frozenset`)
+    Set { set: Expr, owner: String, elem: Ty, frozen: bool },
 }
 
 struct Lowering<'a> {
@@ -609,6 +610,16 @@ fn list_name(ty: &Ty) -> Option<String> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Segments `segs` of a set's value or a map's key: a set among them is shown as it is there
+/// (Python's as a `frozenset`, see `Seg::Set`).
+fn frozen(segs: &mut [Seg]) {
+    for seg in segs {
+        if let Seg::Set { frozen, .. } = seg {
+            *frozen = true;
+        }
     }
 }
 
@@ -5590,7 +5601,7 @@ impl Lowering<'_> {
         if let (Some(elem), Ty::Cell(inner)) = (self.types.set_element(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Set { set: value, owner: owner.clone(), elem });
+            segs.push(Seg::Set { set: value, owner: owner.clone(), elem, frozen: false });
             return;
         }
         match ty {
@@ -5637,10 +5648,8 @@ impl Lowering<'_> {
             segs.push(Seg::Text(strukt.to_string()));
             return;
         }
-        // a tuple (and a pair, a Cartesian product's, see `sets.sf`): as Python shows one,
-        // `(1, "a")`, and `(1,)` of one value
-        let pair = strukt.starts_with("SetPair<") && crate::frontend::preprocess::library_struct("SetPair") && def.fields.len() == 2;
-        if pair || super::tuples::size(strukt).is_some() {
+        // a tuple: as Python shows one, `(1, "a")`, and `(1,)` of one value
+        if super::tuples::size(strukt).is_some() {
             segs.push(Seg::Text("(".to_string()));
             for (i, f) in def.fields.iter().enumerate() {
                 if i > 0 {
@@ -5683,7 +5692,7 @@ impl Lowering<'_> {
         if let (Some(elem), Ty::Cell(inner)) = (self.types.set_element(ty), ty)
             && let Ty::Struct(owner) = &**inner
         {
-            segs.push(Seg::Set { set: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), elem });
+            segs.push(Seg::Set { set: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), elem, frozen: false });
             return;
         }
         match ty {
@@ -5764,9 +5773,12 @@ impl Lowering<'_> {
             }
         } else {
             self.show_at(place, elem, None, &mut shown);
+            frozen(&mut shown);
         }
         let (open, between, close, empty): (Vec<Seg>, &str, &str, &str) = match way {
             2 => (vec![Seg::Text("[".to_string())], ", ", "]", "[]"),
+            // (Python's set as another's value or a map's key: a `frozenset`)
+            4 => (vec![Seg::Text("frozenset({".to_string())], ", ", "})", "frozenset()"),
             3 => (vec![Seg::Text("Set(".to_string()), Seg::Hole("{}".to_string(), bin(count.clone(), Token::Minus, holes.clone())), Seg::Text(") { ".to_string())], ", ", " }", "Set(0) {}"),
             _ => (vec![Seg::Text("{".to_string())], ", ", "}", "set()"),
         };
@@ -5802,13 +5814,17 @@ impl Lowering<'_> {
             // a set: `{`, each value (`, ` between them), `}`, and `set()` if it has none, as
             // Python shows one (`{}` if it was made Rust's way); `[a, b]` if made Java's way, and
             // `Set(2) { 'a', 'b' }` JavaScript's (see `made` in `sets.sf`)
-            if let Seg::Set { set, owner, elem } = segs[i].clone() {
+            if let Seg::Set { set, owner, elem, frozen } = segs[i].clone() {
                 let mut nodes = self.expand(segs[..i].to_vec(), false);
                 let kept = self.temp(bytes());
                 nodes.push(IRNode::Assign { name: kept.clone(), value: set });
                 let made = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(self.layout(&owner).offsets["made"])), pointer_to(Type::Int)));
                 let [_, rust, java, js] = self.set_ways;
                 let mut shown = self.set_shown(&kept, &owner, &elem, if rust { 1 } else { 0 });
+                if frozen {
+                    let python = self.set_shown(&kept, &owner, &elem, 4);
+                    shown = vec![IRNode::If { cond: bin(made.clone(), Token::EqualEqual, int(0)), then_branch: python, else_branch: Some(shown) }];
+                }
                 for (way, used) in [(3, js), (2, java)] {
                     if used {
                         let other = self.set_shown(&kept, &owner, &elem, way);
@@ -5842,6 +5858,7 @@ impl Lowering<'_> {
                 let place = |part: &str| bin(bin(entries.clone(), Token::Plus, bin(at_k.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
                 let mut shown = Vec::new();
                 self.show_at(place("first"), &key, None, &mut shown);
+                frozen(&mut shown);
                 shown.push(Seg::Text(": ".to_string()));
                 self.show_at(place("second"), &value, None, &mut shown);
                 let separator = self.expand(vec![Seg::Text(", ".to_string())], false);

@@ -238,4 +238,27 @@ fn main() {
     print(len(zeros), " ", -0.0 in zeros);
 
     spellings();
+
+    // one look to add: `if x not in s { s.add(x); ... }` (an `else` too), `if c && k not in m
+    // { m[k] = v; ... }`
+    let firsts: Set<int> = set();
+    let order: List<int> = [];
+    let again = 0;
+    for v in [5, 3, 5, 8, 3, 1] {
+        if v not in firsts {
+            firsts.add(v);
+            order.append(v);
+        } else {
+            again += 1;
+        }
+    }
+    let place: Map<str, int> = {};
+    let letters = ["b", "a", "b", "c", "a"];
+    for i in 0..5 {
+        let w = letters[i];
+        if i >= 0 && w not in place {
+            place[w] = i;
+        }
+    }
+    print(order, " ", again, " ", len(firsts), " ", place);
 }

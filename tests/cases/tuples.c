@@ -19,6 +19,10 @@ int main(void) {
     puts("{(0, 0): \"origin!\", (1, 0): \"east\"} origin! false");
     puts("0->1 5");
     puts("1->0 7");
+    puts("[(\"ann\", 31), (\"bob\", 27)] (2, \"cy\") 15 [1, 2, 3]");
+    puts("ann is 31");
+    puts("bob is 27");
+    puts("[(\"pear\", 4), (\"apple\", 9)] [(\"apple\", 9), (\"pear\", 4)] false");
     puts("(1, 2) 3 0.5 2");
     return 0;
 }

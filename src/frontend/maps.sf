@@ -371,6 +371,18 @@ impl<K, V> Map<K, V> {
         return self.entries[e].second;
     }
 
+    // `if k not in m { m[k] = v; ... }`: `k` given value `v` if it isn't there; whether it wasn't
+    // (one look for the key, see `maps::brackets`).
+    fn __add_new__(&mut self, key: K, value: V) -> bool {
+        let before = self.used - self.holes;
+        let e = self.place(key);
+        if self.used - self.holes == before {
+            return false;
+        }
+        self.entries[e].second = value;
+        return true;
+    }
+
     // Rust's ways (see `maps::brackets` for `m.get(&k)`, `m.entry(k).or_insert(v)` and the `&`
     // before a key, which go): `m.insert(k, v)` gives the value `k` had, if it was there.
     fn insert(&mut self, key: K, value: V) -> Option<V> {
@@ -823,6 +835,20 @@ impl<K, V> Map<K, V> {
     fn Clear(&mut self) {
         self.clear();
     }
+}
+
+// Python's `m.items()`: its keys, each with its value, as a list of pairs (`(k, v)`, see
+// `tuples.sf`), in order: made only for the maps it's used on, as it needs pairs of their types.
+// (`for k, v in m.items()` goes through the map itself, see `Parser::for_each`.)
+fn map_items<K, V>(m: Map<K, V>) -> List<Tuple2<K, V>> {
+    let out = List<Tuple2<K, V>>::new();
+    out.reserve(m.len());
+    for e in 0..m.used {
+        if (m.hole == null || m.hole[e] == 0) {
+            out.push((m.entries[e].first, m.entries[e].second));
+        }
+    }
+    return out;
 }
 
 impl<K, V> MapEntry<K, V> {

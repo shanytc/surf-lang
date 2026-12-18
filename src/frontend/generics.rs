@@ -367,7 +367,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             i += 1;
             continue;
         }
-        if name == Some("list") && next(1) == Some(&Token::LBracket) && builtin(tokens.get(i + 2)) && matches!(next(3), Some(Token::RBracket | Token::LBracket)) {
+        if name == Some("list") && next(1) == Some(&Token::LBracket) && builtin(tokens.get(i + 2)) && matches!(next(3), Some(Token::RBracket | Token::LBracket | Token::Less)) {
             any = true;
             out.push(list(span));
             i += 1;
@@ -411,6 +411,11 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             i += 3;
             continue;
         }
+        // (and Python's functions of lists, which take an array's values as a list too:
+        // `sum([1, 2])`, `sorted(xs)`, `zip(a, b)`, `enumerate(xs)` but a loop's)
+        let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
+        let after_in = i > 0 && word(tokens.get(i - 1)) == Some("in");
+        any |= !after_dot && next(1) == Some(&Token::LParen) && (matches!(name, Some("sum" | "sorted" | "zip")) || (name == Some("enumerate") && !after_in));
         any |= name == Some("List")
             || (*token == Token::Dot
                 && matches!(
@@ -756,6 +761,7 @@ impl Generics {
                 w == target
                     || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
                     || target.strip_prefix("set_").is_some_and(|rest| rest == w)
+                    || target.strip_prefix("map_").is_some_and(|rest| rest == w)
                     || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
                     || LIBRARY_PREFIXES.iter().any(|p| target.strip_prefix(p).is_some_and(|rest| rest == w))
                     || target.strip_suffix("_void") == Some(w)

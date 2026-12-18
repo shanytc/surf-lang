@@ -27,12 +27,6 @@ struct Set<T> {
                                 // C++'s, C#'s), 1 Rust's, 2 Java's, 3 JavaScript's
 }
 
-// Two values (a Cartesian product's: see `Set::product`), shown as Python shows a pair, `(1, 2)`.
-struct SetPair<A, B> {
-    first: A,
-    second: B,
-}
-
 impl<T> Set<T> {
     // An empty set.
     fn new() -> Set<T> {
@@ -424,58 +418,6 @@ impl<T> Set<T> {
         return true;
     }
 
-    // The power set: every set of its values, as a list (a set of sets is for later), by size
-    // and then in order, as Python's `itertools` recipe gives them: `set()`, `{1}`, `{2}`,
-    // `{1, 2}` for `{1, 2}`.
-    fn power_set(&self) -> List<Set<T>> {
-        let values = self.to_list();
-        let n = values.len();
-        let out = List<Set<T>>::new();
-        let picked: *int = malloc((n + 1) * sizeof(int));
-        for r in 0..n + 1 {
-            // (the first `r` values, then each next choice of `r` of them, in order)
-            for k in 0..r {
-                picked[k] = k;
-            }
-            while true {
-                let one = Set<T>::new();
-                for k in 0..r {
-                    one.add(values[picked[k]]);
-                }
-                out.push(one);
-                let k = r - 1;
-                while k >= 0 && picked[k] == n - r + k {
-                    k -= 1;
-                }
-                if k < 0 {
-                    break;
-                }
-                picked[k] += 1;
-                for j in k + 1..r {
-                    picked[j] = picked[j - 1] + 1;
-                }
-            }
-        }
-        free(picked);
-        return out;
-    }
-
-    // The Cartesian product: each value of this set with each of `other`'s, as a list of pairs
-    // (a set of pairs is for later), in order (Python's `itertools.product(a, b)`).
-    fn product(&self, other: Set<T>) -> List<SetPair<T, T>> {
-        let out = List<SetPair<T, T>>::new();
-        for e in 0..self.used {
-            if (self.hole == null || self.hole[e] == 0) {
-                for f in 0..other.used {
-                    if (other.hole == null || other.hole[f] == 0) {
-                        out.push(SetPair<T, T> { first: self.items[e], second: other.items[f] });
-                    }
-                }
-            }
-        }
-        return out;
-    }
-
     // Rust's ways (`HashSet<T>`, `BTreeSet<T>`): `s.insert(x)` (whether it was new), `s.remove(&x)`
     // and `s.contains(&x)` (the `&` goes: see `maps::brackets`), `s.len()`, `s.is_empty()`,
     // `a.is_subset(&b)`, `a.is_superset(&b)`, `a.is_disjoint(&b)`, `s.extend(xs)`; `a.union(&b)`,
@@ -590,9 +532,66 @@ impl<T> Set<T> {
     }
 }
 
-// What needs more of the values than a set does (`<`, `+`) is a function of its own, made only
-// for the sets it's used on, named `set_...`: Python's `sorted(s)` is `set_sorted(s)`, and so
-// are `min(s)`, `max(s)`, `sum(s)` and `list(s)`.
+// What needs more of the values than a set does (`<`, `+`), or sets of other types, is a function
+// of its own, made only for the sets it's used on, named `set_...`: Python's `sorted(s)` is
+// `set_sorted(s)`, and so are `min(s)`, `max(s)`, `sum(s)` and `list(s)`; `s.power_set()` is
+// `set_power_set(s)` and `a.product(b)` is `set_product(a, b)`.
+
+// The power set: every set of its values (a set of sets: see `__key_eq__`), by size and then in
+// order, as Python's `itertools` recipe gives them: `set()`, `{1}`, `{2}`, `{1, 2}` for `{1, 2}`
+// (shown as Python shows a set of sets, `{frozenset(), frozenset({1}), ...}`), each made as `s`
+// was.
+fn set_power_set<T>(s: Set<T>) -> Set<Set<T>> {
+    let values = s.to_list();
+    let n = values.len();
+    let out = Set<Set<T>>::new();
+    out.made = s.made;
+    let picked: *int = malloc((n + 1) * sizeof(int));
+    for r in 0..n + 1 {
+        // (the first `r` values, then each next choice of `r` of them, in order)
+        for k in 0..r {
+            picked[k] = k;
+        }
+        while true {
+            let one = Set<T>::new();
+            one.made = s.made;
+            for k in 0..r {
+                one.add(values[picked[k]]);
+            }
+            out.add(one);
+            let k = r - 1;
+            while k >= 0 && picked[k] == n - r + k {
+                k -= 1;
+            }
+            if k < 0 {
+                break;
+            }
+            picked[k] += 1;
+            for j in k + 1..r {
+                picked[j] = picked[j - 1] + 1;
+            }
+        }
+    }
+    free(picked);
+    return out;
+}
+
+// The Cartesian product: each value of `a` with each of `b`'s, as a set of pairs (tuples, see
+// `tuples.sf`), in order (Python's `itertools.product(a, b)`), made as `a` was.
+fn set_product<T, U>(a: Set<T>, b: Set<U>) -> Set<Tuple2<T, U>> {
+    let out = Set<Tuple2<T, U>>::new();
+    out.made = a.made;
+    for e in 0..a.used {
+        if (a.hole == null || a.hole[e] == 0) {
+            for f in 0..b.used {
+                if (b.hole == null || b.hole[f] == 0) {
+                    out.add((a.items[e], b.items[f]));
+                }
+            }
+        }
+    }
+    return out;
+}
 fn set_sorted<T>(s: Set<T>) -> List<T> {
     let out = s.to_list();
     list_sort<T>(out);

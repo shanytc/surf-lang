@@ -28,5 +28,6 @@ int main(void) {
     puts("2 2 0");
     puts("1 false Some(\"four\") true");
     puts("1 Some(\"b\") false");
+    puts("[5, 3, 8, 1] 2 4 {\"b\": 0, \"a\": 1, \"c\": 3}");
     return 0;
 }

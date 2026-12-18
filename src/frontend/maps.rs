@@ -257,7 +257,18 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
             given(&mut value, &wanted, ctx);
             IRNode::Return(Some(value))
         }
-        IRNode::If { mut cond, then_branch, else_branch } => {
+        IRNode::If { mut cond, mut then_branch, else_branch } => {
+            // `if x not in s { s.add(x); ... }` and `if k not in m { m[k] = v; ... }`: the adding
+            // is the test, one look for it (`s.add(x)` says whether `x` was new, see `sets.sf`,
+            // and so does `m.__add_new__(k, v)`, see `maps.sf`)
+            // (past the markers of where each statement is written)
+            let marker = |n: &IRNode| matches!(n, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_)));
+            if let Some(at) = then_branch.iter().position(|n| !marker(n))
+                && let Some(folded) = added_test(&cond, &then_branch[at], ctx.types)
+            {
+                cond = folded;
+                then_branch.remove(at);
+            }
             expr(&mut cond, ctx);
             let then_branch = stmts(then_branch, ctx);
             IRNode::If { cond, then_branch, else_branch: else_branch.map(|b| stmts(b, ctx)) }
@@ -513,6 +524,37 @@ pub(crate) fn unmarked(e: &Expr) -> &Expr {
     match e {
         Expr::At { expr, .. } => unmarked(expr),
         e => e,
+    }
+}
+
+/// Condition `cond` (an `if`'s) with its last part, `x not in s` (or `k not in m`), the adding
+/// itself, if the `if`'s first statement `first` adds `x` to set `s` (`s.add(x)`) or gives `k` a
+/// value in map `m` that calls nothing (`m[k] = v`): `s.add(x)`, `m.__add_new__(k, v)`, true if
+/// `x` (`k`) wasn't there. The parts before it are worked out first as they were.
+fn added_test(cond: &Expr, first: &IRNode, types: &Types) -> Option<Expr> {
+    match unmarked(cond) {
+        Expr::Binary { left, op: Token::AndAnd, right } => {
+            let right = added_test(right, first, types)?;
+            Some(Expr::Binary { left: left.clone(), op: Token::AndAnd, right: Box::new(right) })
+        }
+        Expr::Unary { op: Token::Bang, expr } => {
+            let Expr::Method { receiver, method: tested, args } = unmarked(expr) else { return None };
+            let [x] = &args[..] else { return None };
+            let all = &**receiver;
+            if !matches!(tested.as_str(), "contains" | "__contains__") || !harmless(all) || !harmless(x) {
+                return None;
+            }
+            match first {
+                IRNode::Eval(Expr::Method { receiver, method: added, args }) if is_set(all, types) && matches!(added.as_str(), "add" | "insert") && args.len() == 1 && same(receiver, all) && same(&args[0], x) => {
+                    Some(method(all.clone(), "add", vec![x.clone()]))
+                }
+                IRNode::Store { dst, value } if is_map(all, types) && harmless(value) && lookup(dst, types).is_some_and(|(m, k)| same(m, all) && same(&k, x)) => {
+                    Some(method(all.clone(), "__add_new__", vec![x.clone(), value.clone()]))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

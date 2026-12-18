@@ -2036,7 +2036,14 @@ impl Parser {
         if self.cur_token != Token::RParen {
             loop {
                 let at = self.cur_span.start;
-                let arg = self.nested(Self::parse_logic)?;
+                // (values in braces given to a method that isn't the program's: a set's, as a
+                // function's are, `a.product({1, 2})`)
+                if self.cur_token == Token::LBrace && !self.method_names.contains(&name) {
+                    self.set_wanted = Some(false);
+                }
+                let arg = self.nested(Self::parse_logic);
+                self.set_wanted = None;
+                let arg = arg?;
                 let span = Span::new(at, self.prev_end);
                 self.moving(&arg, span, Into::MethodArg { receiver: base.clone(), method: name.clone(), index: args.len() });
                 args.push((arg, span));

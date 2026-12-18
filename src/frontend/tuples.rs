@@ -170,6 +170,8 @@ pub fn may_tuple(tokens: &[Tok]) -> bool {
             Token::Identifier(w) if w.starts_with("Item") && matches!(before, Some(Token::Dot)) => return true,
             Token::Identifier(w) if matches!(w.as_str(), "tuple" | "Tuple") && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LBracket) => return true,
             Token::Identifier(w) if matches!(w.as_str(), "pair" | "tuple" | "make_pair" | "make_tuple" | "tie") && matches!(before, Some(Token::ColonColon)) => return true,
+            // `zip(a, b)`, `enumerate(xs)` and `m.items()` as values: lists of pairs
+            Token::Identifier(w) if matches!(w.as_str(), "zip" | "enumerate" | "items" | "product") && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LParen) => return true,
             _ => {}
         }
     }

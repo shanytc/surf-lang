@@ -6,7 +6,9 @@
 // `a, b := f()`, `std::tie(a, b) = t`), gone through (`for a, b in pairs`, `for (a, b) in
 // pairs.iter()`, `for i, (a, b) in enumerate(pairs)`, `for a, b, c in triples`), compared (`==`)
 // and ordered (`<`, by their first values, then the second ones, ...: `sort` too), found in
-// (`c in ("a", "e")`), and kept in lists, sets and maps (as their keys).
+// (`c in ("a", "e")`), and kept in lists, sets and maps (as their keys); Python's `zip(a, b)`,
+// `enumerate(xs)` and `m.items()` as lists of them (of arrays' values too, as `sum([1, 2])` and
+// `sorted(xs)` are).
 fn divmod(a: int, b: int) -> (int, int) {
     return a div b, a % b;
 }
@@ -112,6 +114,16 @@ fn main() {
     for ((from, to), d) in &dist {
         print(from, "->", to, " ", d);
     }
+
+    // Python's lists of pairs: `zip`, `enumerate`, `items()` (of arrays too)
+    let names = ["ann", "bob", "cy"];
+    let ages = [31, 27];
+    print(zip(names, ages), " ", enumerate(names)[2], " ", sum([4, 5, 6]), " ", sorted([3, 1, 2]));
+    for name, age in zip(names, ages) {
+        print(name, " is ", age);
+    }
+    let stock: Map<str, int> = {"pear": 4, "apple": 9};
+    print(stock.items(), " ", sorted(stock.items()), " ", stock.items()[0] < stock.items()[1]);
 
     // in a struct
     let e = Edge { ends: (1, 2), weight: 0.5 };

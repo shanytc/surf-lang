@@ -322,6 +322,27 @@ fn list_sum<T>(xs: List<T>) -> T {
     return total;
 }
 
+// Python's `zip(a, b)`: each value of `a` with `b`'s at the same place, as pairs (`(x, y)`, see
+// `tuples.sf`), as many as the shorter has; and `enumerate(xs)`, each value with its place.
+fn list_zip<A, B>(a: List<A>, b: List<B>) -> List<Tuple2<A, B>> {
+    let n = a.count < b.count ? a.count : b.count;
+    let out = List<Tuple2<A, B>>::new();
+    out.reserve(n);
+    for i in 0..n {
+        out.push((a.items[i], b.items[i]));
+    }
+    return out;
+}
+
+fn list_enumerate<T>(xs: List<T>) -> List<Tuple2<int, T>> {
+    let out = List<Tuple2<int, T>>::new();
+    out.reserve(xs.count);
+    for i in 0..xs.count {
+        out.push((i, xs.items[i]));
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------------- with functions
 
 // A list of what `f` gives for each value.

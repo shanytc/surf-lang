@@ -379,6 +379,11 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
     let mut i = 0;
     while i < tokens.len() {
         let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
+        // Python's `frozenset(xs)` and `frozenset[T]`: a set's (one that's another set's value is
+        // shown as a `frozenset`, see `Seg::Set`)
+        if named(tokens, i, "frozenset") && !after_dot && matches!(at(tokens, i + 1), Some(Token::LParen | Token::LBracket)) {
+            tokens[i].0 = Token::Identifier("set".to_string());
+        }
         // `set[T]`, `Set[T]`: `Set<T>` (nested brackets are another type's: a list's)
         if (named(tokens, i, "set") || named(tokens, i, "Set")) && !after_dot && at(tokens, i + 1) == Some(&Token::LBracket) {
             let mut depth = 0;

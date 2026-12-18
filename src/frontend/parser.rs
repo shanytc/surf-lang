@@ -1436,7 +1436,12 @@ impl Parser {
                 {
                     seen[*index] = true;
                     let ty = types.of(value);
-                    args[*index] = (ty != super::types::Ty::Unknown).then(|| ty.name());
+                    // (an array given to a list's function: a list of its values, which it's
+                    // made into where it's given, see `Lowering::args`: `sum([1, 2])`, `zip(a, b)`)
+                    args[*index] = match ty.array() {
+                        Some((element, _)) if of_lists && element != super::types::Ty::Unknown => Some(format!("List<{}>", super::types::generic_arg(&element))),
+                        _ => (ty != super::types::Ty::Unknown).then(|| ty.name()),
+                    };
                 }
             }
             // (`det(m)`: a matrix's function, called numpy's way: see `matrix.sf`)
@@ -1498,8 +1503,10 @@ impl Parser {
             // (and a channel's: `rx.iter()` is `channel_iter(rx)`; a parallel iterator's,
             // `it.map(f)` is `par_map(it, f)`; a pool's: see `threads.sf`)
             let of_channel = types.channel_element(&ty).is_some();
-            // (and a set's: `s.filter(f)` is `set_filter(s, f)`, see `sets.sf`)
+            // (and a set's: `s.filter(f)` is `set_filter(s, f)`, see `sets.sf`; and a map's,
+            // `m.items()` is `map_items(m)`, see `maps.sf`)
             let of_set = types.set_element(&ty).is_some();
+            let of_map = types.map_types(&ty).is_some();
             let library = super::types::Types::library_prefix(&ty);
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
@@ -1509,6 +1516,7 @@ impl Parser {
                 _ if of_list => format!("list_{method}"),
                 _ if of_channel => format!("channel_{method}"),
                 _ if of_set => format!("set_{method}"),
+                _ if of_map => format!("map_{method}"),
                 _ if library.is_some() => format!("{}{method}", library.unwrap_or_default()),
                 _ => String::new(),
             };
@@ -1517,7 +1525,7 @@ impl Parser {
                 if !generics.is_function(method) || !matches!(types.method_target(&ty, method), super::types::MethodTarget::Function(_) | super::types::MethodTarget::Missing) {
                     continue;
                 }
-            } else if (of_list || of_channel || of_set || library.is_some()) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
+            } else if (of_list || of_channel || of_set || of_map || library.is_some()) && matches!(types.method_target(&ty, method), super::types::MethodTarget::Struct { .. }) {
                 continue;
             }
             let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| ty.name());
