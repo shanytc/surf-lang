@@ -103,8 +103,24 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (a variable shared by a function and its lambdas lives in a cell from here on)
     let nodes = super::cells::share(nodes, defs);
     let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    // (how the program's sets are made, see `sets.sf`'s `made`)
+    let mut set_ways = [true, false, false, false];
+    super::operators::each_expr(&nodes, &mut |e| {
+        let how = match e {
+            Expr::Method { method, args, .. } if method == "__made__" => args.first(),
+            // (Java's `new HashSet<Integer>()`: `Set<int>::made_new(2)`)
+            Expr::Call { name, args } if name.ends_with("made_new") || name.ends_with("made_from") => args.first(),
+            _ => None,
+        };
+        if let Some(Expr::Literal(Literal::Int(how))) = how
+            && (1..4).contains(how)
+        {
+            set_ways[*how as usize] = true;
+        }
+    });
     let mut l = Lowering {
         defs,
+        set_ways,
         types: &types,
         pointer,
         layouts: HashMap::new(),
@@ -315,6 +331,9 @@ enum Seg {
 
 struct Lowering<'a> {
     defs: &'a Defs,
+    /// which ways of making sets the program has, for `print` (see `set_shown`): Python's, Rust's,
+    /// Java's, JavaScript's
+    set_ways: [bool; 4],
     types: &'a Types,
     pointer: i64,
     layouts: HashMap<String, Layout>,
@@ -5441,46 +5460,100 @@ impl Lowering<'_> {
         }
     }
 
+    /// The statements showing the set at variable `kept` (of struct `owner`, values of type
+    /// `elem`) the way `way` says: 0 Python's (`{1, 2}`, `set()`), 1 Python's, or Rust's `{}` where
+    /// it's empty and was made Rust's way, 2 Java's (`[a, 2]`), 3 JavaScript's
+    /// (`Set(2) { 'a', 2 }`). The holes are passed over (values taken out, see `sets.sf`).
+    fn set_shown(&mut self, kept: &str, owner: &str, elem: &Ty, way: i64) -> Vec<IRNode> {
+        let layout = self.layout(owner);
+        let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.to_string()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
+        let count = field("used", Type::Int);
+        let holes = field("holes", Type::Int);
+        let made = field("made", Type::Int);
+        let size = if elem.in_memory() { self.size(elem) } else { self.size_align(&elem.declared()).0 };
+        let k = self.temp(Type::Int);
+        let at_k = Expr::Variable(k.clone());
+        let shown_count = self.temp(Type::Int);
+        let mut nodes = vec![IRNode::Assign { name: k.clone(), value: int(0) }, IRNode::Assign { name: shown_count.clone(), value: int(0) }];
+        let place = bin(field("items", bytes()), Token::Plus, bin(at_k.clone(), Token::Star, int(size)));
+        let mut shown = Vec::new();
+        let plain = matches!(way, 2 | 3) && !elem.in_memory();
+        if plain {
+            // (Java's and JavaScript's: strings as they are, or in single quotes)
+            let lowered = self.lower_type(&elem.declared());
+            let value = if elem.is_wide() { place } else { deref(cast(place, pointer_to(lowered))) };
+            let quote = way == 3 && *elem == Ty::Str;
+            if quote {
+                shown.push(Seg::Text("'".to_string()));
+            }
+            let value = match elem {
+                Ty::Bool => bool_text(value),
+                Ty::Str => self.c_bytes(value),
+                _ => value,
+            };
+            if elem.beyond_int() {
+                let text = self.number_text(value, elem, None);
+                shown.push(Seg::Hole("{}".to_string(), text));
+            } else {
+                shown.push(Seg::Hole("{}".to_string(), value));
+            }
+            if quote {
+                shown.push(Seg::Text("'".to_string()));
+            }
+        } else {
+            self.show_at(place, elem, None, &mut shown);
+        }
+        let (open, between, close, empty): (Vec<Seg>, &str, &str, &str) = match way {
+            2 => (vec![Seg::Text("[".to_string())], ", ", "]", "[]"),
+            3 => (vec![Seg::Text("Set(".to_string()), Seg::Hole("{}".to_string(), bin(count.clone(), Token::Minus, holes.clone())), Seg::Text(") { ".to_string())], ", ", " }", "Set(0) {}"),
+            _ => (vec![Seg::Text("{".to_string())], ", ", "}", "set()"),
+        };
+        let open = self.expand(open, false);
+        let separator = self.expand(vec![Seg::Text(between.to_string())], false);
+        let gone = Expr::Binary {
+            left: Box::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
+            op: Token::AndAnd,
+            right: Box::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at_k.clone())), Token::BangEqual, int(0))),
+        };
+        let mut body = vec![
+            IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None },
+            IRNode::If { cond: bin(Expr::Variable(shown_count.clone()), Token::Greater, int(0)), then_branch: separator, else_branch: Some(open) },
+            IRNode::Assign { name: shown_count.clone(), value: bin(Expr::Variable(shown_count), Token::Plus, int(1)) },
+        ];
+        body.extend(self.expand(shown, false));
+        nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count.clone())), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
+        let mut empty_text = self.expand(vec![Seg::Text(empty.to_string())], false);
+        if way == 1 {
+            // (Rust's empty set: `{}`)
+            let rust_empty = self.expand(vec![Seg::Text("{}".to_string())], false);
+            empty_text = vec![IRNode::If { cond: bin(made, Token::EqualEqual, int(1)), then_branch: rust_empty, else_branch: Some(empty_text) }];
+        }
+        let close = self.expand(vec![Seg::Text(close.to_string())], false);
+        nodes.push(IRNode::If { cond: bin(bin(count, Token::Minus, holes), Token::EqualEqual, int(0)), then_branch: empty_text, else_branch: Some(close) });
+        nodes
+    }
+
     /// The statements printing `segs` (ending the line if `newline`): for a view among them, a
     /// `print` for each struct it may see; for an array, its values printed in a loop.
     fn expand(&mut self, segs: Vec<Seg>, newline: bool) -> Vec<IRNode> {
         if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } | Seg::Map { .. } | Seg::Set { .. })) {
-            // a set: `{`, each value (`, ` between them), `}`; `set()` if it has none (Python's)
+            // a set: `{`, each value (`, ` between them), `}`, and `set()` if it has none, as
+            // Python shows one (`{}` if it was made Rust's way); `[a, b]` if made Java's way, and
+            // `Set(2) { 'a', 'b' }` JavaScript's (see `made` in `sets.sf`)
             if let Seg::Set { set, owner, elem } = segs[i].clone() {
                 let mut nodes = self.expand(segs[..i].to_vec(), false);
                 let kept = self.temp(bytes());
                 nodes.push(IRNode::Assign { name: kept.clone(), value: set });
-                let layout = self.layout(&owner);
-                let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
-                let count = field("used", Type::Int);
-                let holes = field("holes", Type::Int);
-                let size = if elem.in_memory() { self.size(&elem) } else { self.size_align(&elem.declared()).0 };
-                let k = self.temp(Type::Int);
-                let at_k = Expr::Variable(k.clone());
-                let shown_count = self.temp(Type::Int);
-                nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
-                nodes.push(IRNode::Assign { name: shown_count.clone(), value: int(0) });
-                let place = bin(field("items", bytes()), Token::Plus, bin(at_k.clone(), Token::Star, int(size)));
-                let mut shown = Vec::new();
-                self.show_at(place, &elem, None, &mut shown);
-                let open = self.expand(vec![Seg::Text("{".to_string())], false);
-                let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
-                // (the holes passed over: values taken out, see `sets.sf`)
-                let gone = Expr::Binary {
-                    left: Box::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
-                    op: Token::AndAnd,
-                    right: Box::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at_k.clone())), Token::BangEqual, int(0))),
-                };
-                let mut body = vec![
-                    IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None },
-                    IRNode::If { cond: bin(Expr::Variable(shown_count.clone()), Token::Greater, int(0)), then_branch: separator, else_branch: Some(open) },
-                    IRNode::Assign { name: shown_count.clone(), value: bin(Expr::Variable(shown_count.clone()), Token::Plus, int(1)) },
-                ];
-                body.extend(self.expand(shown, false));
-                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count.clone())), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
-                let empty = self.expand(vec![Seg::Text("set()".to_string())], false);
-                let close = self.expand(vec![Seg::Text("}".to_string())], false);
-                nodes.push(IRNode::If { cond: bin(bin(count, Token::Minus, holes), Token::EqualEqual, int(0)), then_branch: empty, else_branch: Some(close) });
+                let made = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(self.layout(&owner).offsets["made"])), pointer_to(Type::Int)));
+                let [_, rust, java, js] = self.set_ways;
+                let mut shown = self.set_shown(&kept, &owner, &elem, if rust { 1 } else { 0 });
+                for (way, used) in [(3, js), (2, java)] {
+                    if used {
+                        let other = self.set_shown(&kept, &owner, &elem, way);
+                        shown = vec![IRNode::If { cond: bin(made.clone(), Token::EqualEqual, int(way)), then_branch: other, else_branch: Some(shown) }];
+                    }
+                }
+                nodes.extend(shown);
                 nodes.extend(self.expand(segs[i + 1..].to_vec(), newline));
                 return nodes;
             }

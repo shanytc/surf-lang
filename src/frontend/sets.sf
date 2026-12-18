@@ -23,6 +23,8 @@ struct Set<T> {
     hole: *u8,                  // 1 for each place that's a hole, 0 for the others; null until
                                 // a value is taken out
     first: int,                 // the places before this one are holes (see `pop`)
+    made: int,                  // how it was made, for `print` (see `lower`): 0 Python's (and
+                                // C++'s, C#'s), 1 Rust's, 2 Java's, 3 JavaScript's
 }
 
 // Two values (a Cartesian product's: see `Set::product`), shown as Python shows a pair, `(1, 2)`.
@@ -204,12 +206,14 @@ impl<T> Set<T> {
         return true;
     }
 
-    // `s.remove(value)`: the value taken out; the program stops if it isn't there (Python's
-    // KeyError).
-    fn remove(&mut self, value: T) {
-        if !self.discard(value) {
+    // `s.remove(value)`: the value taken out; in a set made Python's way the program stops if it
+    // isn't there (KeyError), in the others' (Rust's, Java's, C#'s `Remove`) whether it was.
+    fn remove(&mut self, value: T) -> bool {
+        let found = self.discard(value);
+        if !found && self.made == 0 {
             __sf_fail("a value that isn't in the set");
         }
+        return found;
     }
 
     // `s.pop()`: the first value there is, taken out; the program stops if there's none.
@@ -269,9 +273,26 @@ impl<T> Set<T> {
         return list;
     }
 
-    // A set of its own with the same values.
+    // A set made the way `how` says (see `made`): Rust's `HashSet::new()` is `made_new(1)`.
+    fn made_new(how: int) -> Set<T> {
+        let s = Set<T>::new();
+        s.made = how;
+        return s;
+    }
+    // Java's and C#'s `new HashSet<T>(xs)`, of list `xs`'s values (see `preprocess::other_sets`).
+    fn made_from(how: int, xs: List<T>) -> Set<T> {
+        let s = Set<T>::from_list(xs);
+        s.made = how;
+        return s;
+    }
+    fn __made__(&mut self, how: int) {
+        self.made = how;
+    }
+
+    // A set of its own with the same values (made the same way).
     fn copy(&self) -> Set<T> {
         let other = Set<T>::new();
+        other.made = self.made;
         for e in 0..self.used {
             if (self.hole == null || self.hole[e] == 0) {
                 other.add(self.items[e]);
@@ -334,7 +355,7 @@ impl<T> Set<T> {
 
     // `a & b`, `a.intersection(b)`: a new set of the values of both (in `a`'s order).
     fn intersection(&self, other: Set<T>) -> Set<T> {
-        let out = Set<T>::new();
+        let out = Set<T>::made_new(self.made);
         for e in 0..self.used {
             if (self.hole == null || self.hole[e] == 0) && other.contains(self.items[e]) {
                 out.add(self.items[e]);
@@ -345,7 +366,7 @@ impl<T> Set<T> {
 
     // `a - b`, `a.difference(b)`: a new set of the values of `a` that `b` hasn't.
     fn difference(&self, other: Set<T>) -> Set<T> {
-        let out = Set<T>::new();
+        let out = Set<T>::made_new(self.made);
         for e in 0..self.used {
             if (self.hole == null || self.hole[e] == 0) && !other.contains(self.items[e]) {
                 out.add(self.items[e]);
@@ -454,6 +475,87 @@ impl<T> Set<T> {
         return out;
     }
 
+    // Rust's ways (`HashSet<T>`, `BTreeSet<T>`): `s.insert(x)` (whether it was new), `s.remove(&x)`
+    // and `s.contains(&x)` (the `&` goes: see `maps::brackets`), `s.len()`, `s.is_empty()`,
+    // `a.is_subset(&b)`, `a.is_superset(&b)`, `a.is_disjoint(&b)`, `s.extend(xs)`; `a.union(&b)`,
+    // `a.intersection(&b)`, `a.difference(&b)`, `a.symmetric_difference(&b)` are sets (where Rust's
+    // are iterators: `.cloned()`, `.copied()`, `.iter()` and `.collect()` leave them sets, see
+    // `set_collect`, and `.count()` is `len`).
+    fn insert(&mut self, value: T) -> bool { return self.add(value); }
+    fn clone(&self) -> Set<T> { return self.copy(); }
+    fn is_empty(&self) -> bool { return self.len() == 0; }
+    fn is_subset(&self, other: Set<T>) -> bool { return self.issubset(other); }
+    fn is_superset(&self, other: Set<T>) -> bool { return self.issuperset(other); }
+    fn is_disjoint(&self, other: Set<T>) -> bool { return self.isdisjoint(other); }
+    fn extend(&mut self, other: Set<T>) { self.update(other); }
+
+    // Java's (`Set<T>`, `HashSet<T>`, `TreeSet<T>`, `LinkedHashSet<T>`): `s.add(x)`, `s.contains(x)`,
+    // `s.remove(x)` (whether each changed the set), `s.size()`, `s.isEmpty()`, `a.addAll(b)`,
+    // `a.retainAll(b)`, `a.removeAll(b)` (whether `a` changed), `a.containsAll(b)`; a list given
+    // where a set goes is one (see `maps::brackets`).
+    fn size(&self) -> int { return self.len(); }
+    fn isEmpty(&self) -> bool { return self.len() == 0; }
+    fn addAll(&mut self, other: Set<T>) -> bool {
+        let before = self.len();
+        self.update(other);
+        return self.len() != before;
+    }
+    fn retainAll(&mut self, other: Set<T>) -> bool {
+        let before = self.len();
+        self.intersection_update(other);
+        return self.len() != before;
+    }
+    fn removeAll(&mut self, other: Set<T>) -> bool {
+        let before = self.len();
+        self.difference_update(other);
+        return self.len() != before;
+    }
+    fn containsAll(&self, other: Set<T>) -> bool { return self.issuperset(other); }
+
+    // C#'s (`HashSet<T>`, `SortedSet<T>`): `Add`, `Contains`, `Remove`, `Clear`, `s.Count` (see
+    // `Types::map_property`), `UnionWith`, `IntersectWith`, `ExceptWith`, `SymmetricExceptWith`,
+    // `IsSubsetOf`, `IsSupersetOf`, `IsProperSubsetOf`, `IsProperSupersetOf`, `Overlaps`,
+    // `SetEquals`.
+    fn Add(&mut self, value: T) -> bool { return self.add(value); }
+    fn Contains(&self, value: T) -> bool { return self.contains(value); }
+    fn Remove(&mut self, value: T) -> bool { return self.discard(value); }
+    fn Clear(&mut self) { self.clear(); }
+    fn UnionWith(&mut self, other: Set<T>) { self.update(other); }
+    fn IntersectWith(&mut self, other: Set<T>) { self.intersection_update(other); }
+    fn ExceptWith(&mut self, other: Set<T>) { self.difference_update(other); }
+    fn SymmetricExceptWith(&mut self, other: Set<T>) { self.symmetric_difference_update(other); }
+    fn IsSubsetOf(&self, other: Set<T>) -> bool { return self.issubset(other); }
+    fn IsSupersetOf(&self, other: Set<T>) -> bool { return self.issuperset(other); }
+    fn IsProperSubsetOf(&self, other: Set<T>) -> bool { return self.__lt__(other); }
+    fn IsProperSupersetOf(&self, other: Set<T>) -> bool { return self.__gt__(other); }
+    fn Overlaps(&self, other: Set<T>) -> bool { return !self.isdisjoint(other); }
+    fn SetEquals(&self, other: Set<T>) -> bool { return self.__eq__(other); }
+
+    // JavaScript's (`new Set()`, `new Set([1, 2])`: see `Parser::js_set`): `s.add(x)` (`s.add(a).add(b);`
+    // is an `add` after another: see `preprocess::js_set_chains`), `s.has(x)`, `s.delete(x)`
+    // (whether it was there), `s.size` (see `Types::map_property`), `s.clear()`,
+    // `s.forEach(x => ...)`, and ES2025's `union`, `intersection`, `difference`,
+    // `symmetricDifference`, `isSubsetOf`, `isSupersetOf`, `isDisjointFrom`.
+    fn has(&self, value: T) -> bool { return self.contains(value); }
+    fn delete(&mut self, value: T) -> bool { return self.discard(value); }
+    fn forEach(&self, f: fn(T)) {
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                f(self.items[e]);
+            }
+        }
+    }
+    fn symmetricDifference(&self, other: Set<T>) -> Set<T> { return self.symmetric_difference(other); }
+    fn isSubsetOf(&self, other: Set<T>) -> bool { return self.issubset(other); }
+    fn isSupersetOf(&self, other: Set<T>) -> bool { return self.issuperset(other); }
+    fn isDisjointFrom(&self, other: Set<T>) -> bool { return self.isdisjoint(other); }
+
+    // C++'s (`std::set<T>`, `std::unordered_set<T>`): `s.insert(x)`, `s.count(x)` (1 or 0),
+    // `s.erase(x)` (how many it took out), `s.size()`, `s.empty()`, `s.contains(x)`, `s.clear()`.
+    fn count(&self, value: T) -> int { return self.contains(value) ? 1 : 0; }
+    fn erase(&mut self, value: T) -> int { return self.discard(value) ? 1 : 0; }
+    fn empty(&self) -> bool { return self.len() == 0; }
+
     // `a == b`: whether they hold the same values (in any order); `a < b`, `a` a subset of `b`
     // that isn't all of it; `a > b`, the other way round.
     fn __eq__(&self, other: Set<T>) -> bool {
@@ -497,6 +599,13 @@ fn set_map<T, U>(s: Set<T>, f: fn(T) -> U) -> List<U> {
     }
     return out;
 }
+
+// Rust's iterators of a set, which are the set: `s.iter()`, `.cloned()`, `.copied()`, and
+// `.collect()` a set of its own (`a.union(&b).cloned().collect()`: see `Set::union`).
+fn set_iter<T>(s: Set<T>) -> Set<T> { return s; }
+fn set_cloned<T>(s: Set<T>) -> Set<T> { return s; }
+fn set_copied<T>(s: Set<T>) -> Set<T> { return s; }
+fn set_collect<T>(s: Set<T>) -> Set<T> { return s.copy(); }
 
 fn set_list<T>(s: Set<T>) -> List<T> {
     return s.to_list();

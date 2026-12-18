@@ -1,0 +1,43 @@
+// Sets written Java's way: `Set<Integer>`, `HashSet`, `TreeSet` and `LinkedHashSet` (whose values
+// stay in the order they were first added, as every set's do), `new HashSet<>()`,
+// `new HashSet<>(list)`, `Set.of(...)`, `add`, `contains`, `remove` (whether each changed it),
+// `size`, `isEmpty`, `addAll`, `retainAll`, `removeAll`, `containsAll`, `clear`, `for (int x : s)`,
+// and `print` as Java's `toString` shows a set.
+import java.util.*;
+
+fn main() {
+    Set<Integer> seen = new HashSet<>();
+    boolean a = seen.add(4);
+    boolean b = seen.add(2);
+    boolean c = seen.add(4);
+    print(a, " ", b, " ", c, " ", seen.size(), " ", seen.isEmpty(), " ", seen);
+    print(seen.contains(2), " ", seen.remove(2), " ", seen.remove(2), " ", seen.contains(2));
+    List<Integer> list = new ArrayList<>();
+    list.add(5);
+    list.add(1);
+    list.add(5);
+    Set<Integer> fromList = new HashSet<>(list);
+    Set<Integer> other = new TreeSet<Integer>();
+    other.add(1);
+    other.add(9);
+    print(fromList, " ", other);
+    boolean grew = fromList.addAll(other);
+    boolean again = fromList.addAll(other);
+    print(grew, " ", again, " ", fromList);
+    Set<Integer> keep = Set.of(1, 9, 7);
+    boolean kept = fromList.retainAll(keep);
+    print(kept, " ", fromList, " ", fromList.containsAll(Set.of(1, 9)));
+    boolean removed = fromList.removeAll(Set.of(9));
+    print(removed, " ", fromList);
+    int total = 0;
+    for (int x : other) {
+        total += x;
+    }
+    Set<String> names = new LinkedHashSet<>();
+    names.add("ann");
+    names.add("bob");
+    names.add("ann");
+    print(total, " ", names, " ", names.size());
+    names.clear();
+    print(names, " ", names.isEmpty());
+}

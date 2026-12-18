@@ -1,0 +1,44 @@
+// Sets written Rust's way: `HashSet<T>` and `BTreeSet<T>` (whose values stay in the order they
+// were first added, as every set's do), `HashSet::new()`, `HashSet::from([...])`, `insert` (whether
+// it was new), `contains(&x)`, `remove(&x)`, `len`, `is_empty`, `for x in &s`, `iter()`, `union`,
+// `intersection`, `difference`, `symmetric_difference` (sets here, where Rust's are iterators:
+// `.cloned().collect()`, `.count()`), `&a | &b`, `&a & &b`, `&a - &b`, `&a ^ &b`, `is_subset`,
+// `is_superset`, `is_disjoint`, `extend`, `==`, and `print` as Rust's `{:?}` shows a set.
+use std::collections::HashSet;
+use std::collections::BTreeSet;
+
+fn main() {
+    let mut seen = HashSet::new();
+    print(seen.insert(3), " ", seen.insert(1), " ", seen.insert(3), " ", seen.len(), " ", seen.is_empty());
+    seen.insert(7);
+    print(seen, " ", seen.contains(&7), " ", seen.contains(&9));
+    let first = seen.remove(&1);
+    let again = seen.remove(&1);
+    print(first, " ", again, " ", seen);
+    let a: HashSet<i32> = HashSet::from([1, 2, 3, 4]);
+    let b: HashSet<i32> = HashSet::from([3, 4, 5]);
+    let u: HashSet<i32> = a.union(&b).cloned().collect();
+    let i: HashSet<i32> = a.intersection(&b).copied().collect();
+    print(u, " ", i, " ", a.difference(&b).count(), " ", a.symmetric_difference(&b).count());
+    print(&a | &b, " ", &a & &b, " ", &a - &b, " ", &a ^ &b);
+    print(i.is_subset(&a), " ", a.is_superset(&i), " ", a.is_disjoint(&b), " ", i == HashSet::from([3, 4]));
+    let mut total = 0;
+    for x in &a {
+        total += x;
+    }
+    for x in a.iter() {
+        total += x * 10;
+    }
+    print(total);
+    let mut c = a.clone();
+    c.extend(b.clone());
+    c.extend(vec![9, 1]);
+    print(c, " ", c.len());
+    let empty: HashSet<i32> = HashSet::new();
+    print(empty, " ", empty.len());
+    let mut words: BTreeSet<String> = BTreeSet::new();
+    words.insert("pear".to_string());
+    words.insert("fig".to_string());
+    words.insert("pear".to_string());
+    print(words, " ", words.contains("fig"));
+}

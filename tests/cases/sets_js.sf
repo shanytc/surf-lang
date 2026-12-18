@@ -1,0 +1,29 @@
+// Sets written JavaScript's way: `new Set()`, `new Set([1, 2])`, `new Set(list)`, `add` (and
+// `s.add(a).add(b);`), `has`, `delete` (whether it was there), `size`, `clear`, `for (const x of s)`,
+// `forEach`, ES2025's `union`, `intersection`, `difference`, `symmetricDifference`, `isSubsetOf`,
+// `isSupersetOf`, `isDisjointFrom`, and `print` as JavaScript's `console.log` shows a set.
+fn main() {
+    const seen = new Set();
+    seen.add(3);
+    seen.add(1).add(3).add(8);
+    print(seen, " ", seen.size, " ", seen.has(8), " ", seen.has(5));
+    const gone = seen.delete(1);
+    const again = seen.delete(1);
+    print(gone, " ", again, " ", seen, " ", seen.size);
+    const a = new Set([1, 2, 3, 4]);
+    const b = new Set([3, 4, 5]);
+    print(a.union(b), " ", a.intersection(b), " ", a.difference(b), " ", a.symmetricDifference(b));
+    print(a.intersection(b).isSubsetOf(a), " ", a.isSupersetOf(b), " ", a.isDisjointFrom(new Set([9])));
+    let total = 0;
+    for (const x of a) {
+        total += x;
+    }
+    a.forEach((x) => {
+        total += x * 100;
+    });
+    print(total);
+    const words = new Set(["to", "be", "or", "to"]);
+    print(words, " ", words.size, " ", words.has("be"));
+    words.clear();
+    print(words, " ", words.size);
+}

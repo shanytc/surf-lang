@@ -4686,6 +4686,11 @@ impl Parser {
             Expr::Unary { op: Token::Ampersand, expr } => *expr,
             other => other,
         };
+        // (Rust's `for x in &xs` and `&mut xs`: through `xs` itself)
+        let items = match items {
+            Expr::Unary { op: Token::Ampersand, expr } if second.is_none() && !enumerate => *expr,
+            items => items,
+        };
         let (items, pairs) = match (items, &second) {
             (items, Some(_)) if cpp.is_some_and(|c| c.pairs) => (items, true),
             (Expr::Method { receiver, method, args }, Some(_)) if !enumerate && method == "items" && args.is_empty() => {
@@ -5980,6 +5985,36 @@ impl Parser {
                     && matches!(self.peek_nth(1), Token::Identifier(_) | Token::Comma | Token::RParen) =>
             {
                 self.csharp_out()?
+            }
+            // a set Rust's way: `HashSet::new()` (see `rust_set`)
+            Token::Identifier(id)
+                if matches!(id.as_str(), "HashSet" | "BTreeSet")
+                    && *self.peek() == Token::ColonColon
+                    && matches!(self.peek_nth(1), Token::Identifier(w) if matches!(w.as_str(), "new" | "with_capacity" | "default" | "from"))
+                    && self.lookup(&id).is_none() =>
+            {
+                self.rust_set()?
+            }
+            // a set JavaScript's way, `new Set(...)`, and Java's, `new HashSet<>(...)` (see `new_set`)
+            Token::Identifier(id)
+                if id == "new"
+                    && matches!(self.peek(), Token::Identifier(w) if w == "Set")
+                    && matches!(self.peek_nth(1), Token::LParen | Token::Less)
+                    && self.lookup("Set").is_none()
+                    && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Set")) =>
+            {
+                self.new_set()?
+            }
+            // Java's `Set.of(a, b)` (see `java_set_of`)
+            Token::Identifier(id)
+                if id == "Set"
+                    && *self.peek() == Token::Dot
+                    && matches!(self.peek_nth(1), Token::Identifier(w) if w == "of")
+                    && *self.peek_nth(2) == Token::LParen
+                    && self.lookup("Set").is_none()
+                    && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Set")) =>
+            {
+                self.java_set_of()?
             }
             // a map JavaScript's way: `new Map()` (see `js_map`)
             Token::Identifier(id)

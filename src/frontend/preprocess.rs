@@ -136,14 +136,15 @@ fn map_spellings(tokens: &mut Vec<Tok>) -> bool {
     }
     if any {
         java_new_maps(tokens);
-        js_set_chains(tokens);
+        js_set_chains(tokens, "set");
     }
     any
 }
 
-/// JavaScript's `m.set(a, 1).set(b, 2);` (each `set` giving the map): a `set` after another,
-/// `m.set(a, 1); m.set(b, 2);`, where `m` (a name, or names with `.` between) starts a statement.
-fn js_set_chains(tokens: &mut Vec<Tok>) {
+/// JavaScript's `m.set(a, 1).set(b, 2);` (each `set` giving the map, and each `add` the set, with
+/// `method` `add`): a `set` after another, `m.set(a, 1); m.set(b, 2);`, where `m` (a name, or
+/// names with `.` between) starts a statement.
+fn js_set_chains(tokens: &mut Vec<Tok>, method: &str) {
     let starts = |tokens: &[Tok], k: usize| k == 0 || matches!(tokens[k - 1].0, Token::SemiColon | Token::LBrace | Token::RBrace);
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -151,10 +152,10 @@ fn js_set_chains(tokens: &mut Vec<Tok>) {
         if starts(tokens, i) && matches!(tokens[i].0, Token::Identifier(_)) {
             // the receiver: `m`, `this.m`, ...
             let mut k = i + 1;
-            while tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) && matches!(tokens.get(k + 1), Some((Token::Identifier(_), _))) && !is_word(&tokens[k + 1].0, "set") {
+            while tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) && matches!(tokens.get(k + 1), Some((Token::Identifier(_), _))) && !is_word(&tokens[k + 1].0, method) {
                 k += 2;
             }
-            let set_at = |k: usize| tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) && tokens.get(k + 1).is_some_and(|(t, _)| is_word(t, "set")) && tokens.get(k + 2).is_some_and(|(t, _)| *t == Token::LParen);
+            let set_at = |k: usize| tokens.get(k).is_some_and(|(t, _)| *t == Token::Dot) && tokens.get(k + 1).is_some_and(|(t, _)| is_word(t, method)) && tokens.get(k + 2).is_some_and(|(t, _)| *t == Token::LParen);
             if set_at(k) && set_at(closing(tokens, k + 2) + 1) {
                 let receiver: Vec<Tok> = tokens[i..k].to_vec();
                 out.extend(receiver.iter().cloned());
@@ -250,7 +251,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
     fn named(tokens: &[Tok], k: usize, w: &str) -> bool {
         tokens.get(k).is_some_and(|t| is_word(&t.0, w))
     }
-    let mut any = false;
+    let mut any = other_sets(tokens);
     let mut i = 0;
     while i < tokens.len() {
         let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
@@ -376,6 +377,120 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
             any |= set_like;
         }
         i += 1;
+    }
+    any
+}
+
+/// The other languages' sets made Surf's `Set<T>` (see `sets.sf`): Rust's `HashSet<T>` and
+/// `BTreeSet<T>`, Java's `HashSet<T>`, `TreeSet<T>` and `LinkedHashSet<T>` (Java's `Set<T>` is
+/// Surf's), C#'s `HashSet<T>` and `SortedSet<T>`, C++'s `std::set<T>` and `std::unordered_set<T>`
+/// as types are `Set<T>` (whose values stay in the order they were first added, as every set's
+/// do). Made: Rust's `HashSet::new()` and Java's `new HashSet<>()` (see `Parser::new_set`), and
+/// JavaScript's `new Set(...)` the parser reads; Java's and C#'s `new HashSet<T>()` is
+/// `Set<T>::made_new(how)`, `new HashSet<T>(xs)` `Set<T>::made_from(how, xs)` and C#'s
+/// `new HashSet<T> { a, b }` `Set<T>::made_from(0, [a, b])`, `how` saying it's Java's (2: a type of
+/// Java's, `Integer`, `String`, ...) or C#'s (0), for `print`. JavaScript's `s.add(a).add(b);`
+/// is an `add` after another. Whether the program uses sets so.
+fn other_sets(tokens: &mut Vec<Tok>) -> bool {
+    const NAMES: [&str; 6] = ["HashSet", "BTreeSet", "TreeSet", "LinkedHashSet", "SortedSet", "HashBag"];
+    const JAVA_TYPES: [&str; 9] = ["Integer", "String", "Long", "Character", "Boolean", "Double", "Float", "Short", "Byte"];
+    let mut any = false;
+    // (C++'s `std::set<T>`: `Set<T>`, the `std::` gone)
+    let mut i = 0;
+    while i + 3 < tokens.len() {
+        if is_word(&tokens[i].0, "std") && tokens[i + 1].0 == Token::ColonColon && (is_word(&tokens[i + 2].0, "set") || is_word(&tokens[i + 2].0, "unordered_set")) && tokens[i + 3].0 == Token::Less {
+            tokens[i + 2].0 = Token::Identifier("Set".to_string());
+            tokens.drain(i..i + 2);
+            any = true;
+        }
+        i += 1;
+    }
+    for t in tokens.iter_mut() {
+        if let Token::Identifier(w) = &t.0
+            && NAMES[..5].contains(&w.as_str())
+        {
+            any = true;
+        }
+    }
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let named = |k: usize| match tokens.get(k) {
+            Some((Token::Identifier(w), _)) => Some(w.as_str()),
+            _ => None,
+        };
+        let token = |k: usize| tokens.get(k).map(|(t, _)| t);
+        // `HashSet<T>`: `Set<T>`
+        if named(i).is_some_and(|w| NAMES[..5].contains(&w)) && token(i + 1) == Some(&Token::Less) {
+            let span = tokens[i].1;
+            // `new HashSet<T>(...)` (Java's, C#'s): made here (`new HashSet<>()` by the parser)
+            let close = (i + 2..tokens.len()).scan(0i32, |depth, k| {
+                match tokens[k].0 {
+                    Token::Less => *depth += 1,
+                    Token::Greater => *depth -= 1,
+                    Token::Shr => *depth -= 2,
+                    _ => {}
+                }
+                Some((k, *depth))
+            });
+            let mut close_at = None;
+            let mut depth_now = 1;
+            for (k, depth) in close {
+                depth_now = 1 + depth;
+                if depth_now <= 0 {
+                    close_at = Some(k);
+                    break;
+                }
+                if matches!(tokens[k].0, Token::SemiColon | Token::LBrace | Token::LParen) {
+                    break;
+                }
+            }
+            let made_new = out.last().is_some_and(|t| is_word(&t.0, "new"));
+            if made_new
+                && let Some(close) = close_at
+                && depth_now == 0
+                && close > i + 2
+                && matches!(token(close + 1), Some(Token::LParen | Token::LBrace))
+            {
+                out.pop(); // `new`
+                let how = if named(i + 2).is_some_and(|w| JAVA_TYPES.contains(&w)) { "2" } else { "0" };
+                let mut ty: Vec<Tok> = vec![(Token::Identifier("Set".to_string()), span)];
+                ty.extend(tokens[i + 1..=close].iter().cloned());
+                out.extend(ty);
+                out.push((Token::ColonColon, span));
+                let number = |n: &str| (Token::NumberLiteral(n.to_string()), span);
+                if token(close + 1) == Some(&Token::LParen) && token(close + 2) == Some(&Token::RParen) {
+                    out.extend([(Token::Identifier("made_new".to_string()), span), (Token::LParen, span), number(how), (Token::RParen, span)]);
+                    i = close + 3;
+                    continue;
+                }
+                // (`(xs)`, `{ a, b }`: the values, a list's)
+                let last = closing(tokens, close + 1);
+                out.extend([(Token::Identifier("made_from".to_string()), span), (Token::LParen, span), number(how), (Token::Comma, span)]);
+                let braces = token(close + 1) == Some(&Token::LBrace);
+                if braces {
+                    out.push((Token::LBracket, span));
+                }
+                out.extend(tokens[close + 2..last].iter().cloned());
+                if braces {
+                    out.push((Token::RBracket, span));
+                }
+                out.push((Token::RParen, span));
+                i = last + 1;
+                continue;
+            }
+            out.push((Token::Identifier("Set".to_string()), span));
+            i += 1;
+            continue;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    *tokens = out;
+    // JavaScript's `new Set(...)`, Java's `Set.of(...)`
+    any |= tokens.windows(3).any(|w| (is_word(&w[0].0, "new") && is_word(&w[1].0, "Set") && w[2].0 == Token::LParen) || (is_word(&w[0].0, "Set") && w[1].0 == Token::Dot && is_word(&w[2].0, "of")));
+    if any {
+        js_set_chains(tokens, "add");
     }
     any
 }

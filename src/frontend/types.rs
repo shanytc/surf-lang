@@ -799,6 +799,10 @@ impl Types {
     }
 
     pub fn method_named(&self, receiver: &Ty, method: &str, args: usize, first: Option<&Expr>) -> String {
+        // (a set's: Rust's `.count()` is how many values it has, C++'s `s.count(x)` whether `x` is one)
+        if self.set_element(receiver).is_some() && method == "count" && args == 0 {
+            return "len".to_string();
+        }
         if self.map_types(receiver).is_some() {
             // (Python's `m.get(k, d)` and C++'s `m.erase(k)` keep their names)
             let entry = |e: &Expr| matches!(self.of(e), Ty::Ptr(inner) if matches!(&*inner, Ty::Struct(s) if s.starts_with("MapEntry<")));
@@ -1005,7 +1009,7 @@ impl Types {
     /// says the type of its values.
     pub fn new_set(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, Ty)> {
         let Expr::Variable(v) = super::maps::unmarked(receiver) else { return None };
-        if method != "add" || args.len() != 1 || !self.new_sets.contains(v) || self.var(v) != Ty::Unknown {
+        if !matches!(method, "add" | "insert" | "Add") || args.len() != 1 || !self.new_sets.contains(v) || self.var(v) != Ty::Unknown {
             return None;
         }
         Some((v.clone(), self.set_of(&self.of(&args[0]))?))
@@ -1066,6 +1070,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 "Values" => Some(("values", true)),
                 _ => None,
             };
+        }
+        // a set's (JavaScript's `s.size`, C#'s `s.Count`: see `sets.sf`)
+        if self.set_element(ty).is_some() {
+            return matches!(field, "size" | "Count").then_some(("len", true));
         }
         if matches!(ty.record(), Some(Ty::Struct(s)) if s.starts_with("MapEntry<")) {
             return match field {
@@ -1355,6 +1363,12 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// `&x` (Rust's `&a + &b`, `a.modpow(&e, &m)`) is the number itself (see `operators::coerce`).
     pub fn by_value(&self, e: &Expr) -> Ty {
         let t = self.of(e);
+        // (and a set's: Rust's `&a | &b` is of the sets, see `maps`)
+        if let (Expr::Unary { op: Token::Ampersand, .. }, Ty::Ptr(inner)) = (e, &t)
+            && self.set_element(inner).is_some()
+        {
+            return (**inner).clone();
+        }
         if let (Expr::Unary { op: Token::Ampersand, .. }, Ty::Ptr(inner)) = (e, &t)
             && let Ty::Struct(s) = &**inner
             && super::operators::coerce(&self.defs, s).is_some()
@@ -1579,7 +1593,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, right } if self.of(left) == Ty::Bool && self.of(right) == Ty::Bool => Ty::Bool,
             // sets' union, intersection and symmetric difference: sets (see `sets.sf`)
-            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, .. } if self.set_element(&self.of(left)).is_some() => self.of(left),
+            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
+            Expr::Binary { left, op: Token::Minus, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
             Expr::Chain { .. } if self.written => Ty::Bool,
             // a shift's type is that of what's shifted; `&`, `|` and `^` are as arithmetic
             Expr::Binary { left, op: Token::Shl | Token::Shr, .. } => match self.of(left).promoted() {
@@ -1603,12 +1618,12 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // a map written out: of the type of the variable it's given to (see `maps`)
             Expr::Call { name, .. } if name == super::maps::LITERAL => Ty::Unknown,
             // a set written out: of its first value's type (or that of where it goes, see `maps`)
-            Expr::Call { name, args } if name == super::maps::SET_LITERAL => match args.first() {
+            Expr::Call { name, args } if super::maps::set_literal(name).is_some() => match args.first() {
                 Some(first) => self.set_of(&self.of(first)).unwrap_or(Ty::Unknown),
                 None => Ty::Unknown,
             },
             // `set(xs)`: a set of the values of `xs`
-            Expr::Call { name, args } if name == super::maps::SET_FROM => match args.first().and_then(|xs| self.values_of(&self.of(xs))) {
+            Expr::Call { name, args } if super::maps::set_from(name).is_some() => match args.first().and_then(|xs| self.values_of(&self.of(xs))) {
                 Some(element) => self.set_of(&element).unwrap_or(Ty::Unknown),
                 None => Ty::Unknown,
             },
@@ -1905,7 +1920,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.expr(&args[0]),
             Expr::Call { name, .. } if name == structs::FUNCTION || name == structs::CLOSURE || name == structs::CELL => {}
-            Expr::Call { name, args } if name == super::maps::LITERAL || name == super::maps::SET_LITERAL || name == super::maps::SET_FROM => {
+            Expr::Call { name, args } if name == super::maps::LITERAL || super::maps::set_literal(name).is_some() || super::maps::set_from(name).is_some() => {
                 for a in args {
                     self.expr(a);
                 }
@@ -2069,7 +2084,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 }
                 // an empty set, its type not written: of what's added to it first (see `new_set`)
                 if let Expr::Call { name: literal, args } = super::maps::unmarked(value)
-                    && literal == super::maps::SET_LITERAL
+                    && super::maps::set_literal(literal).is_some()
                     && args.is_empty()
                     && !self.fixed.contains(name)
                     && self.var(name) == Ty::Unknown

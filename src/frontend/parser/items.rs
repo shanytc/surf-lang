@@ -1753,6 +1753,91 @@ impl Parser {
         Ok(Expr::Call { name: super::super::maps::SET_FROM.to_string(), args: vec![values] })
     }
 
+    /// A set made Rust's way (`HashSet` or `BTreeSet`, whose values stay in the order they were
+    /// first added, as every set's do): `HashSet::new()`, `::default()`, `::with_capacity(n)` an
+    /// empty one, `HashSet::from([a, b])` one of those values: `#set1(...)` (see
+    /// `maps::set_literal`), of the type where it goes or of what's put in it first.
+    pub(crate) fn rust_set(&mut self) -> PResult<Expr> {
+        self.advance(); // `HashSet`
+        self.advance(); // `::`
+        let (how, _) = self.identifier("`new` or `from`")?;
+        let open = self.expect(Token::LParen, "`(`")?;
+        let mut args = Vec::new();
+        if how == "from" {
+            let list = self.expect(Token::LBracket, "`[` and the values, `[a, b, ...]`")?;
+            while self.cur_token != Token::RBracket {
+                args.push(self.nested(Self::parse_logic)?);
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+            self.expect_closing(Token::RBracket, list, "`]` after the values")?;
+        } else if self.cur_token != Token::RParen {
+            // (`with_capacity(n)`: room is made as it's needed)
+            self.nested(Self::parse_logic)?;
+        }
+        self.expect_closing(Token::RParen, open, "`)`")?;
+        Ok(Expr::Call { name: super::super::maps::set_name(false, 1), args })
+    }
+
+    /// A set made JavaScript's way, `new Set()` (an empty one) and `new Set([a, b])` (one of those
+    /// values) or `new Set(xs)` (of list `xs`'s), and Java's, `new HashSet<>()` (`Set<>` by now,
+    /// see `preprocess::other_sets`) and `new HashSet<>(xs)`: of the type where it goes, or of
+    /// what's put in it first (see `maps::set_literal`).
+    pub(crate) fn new_set(&mut self) -> PResult<Expr> {
+        self.advance(); // `new`
+        self.advance(); // `Set`
+        let java = self.cur_token == Token::Less;
+        if java {
+            self.advance(); // `<`
+            self.expect(Token::Greater, "`>`: `new HashSet<>()`")?;
+        }
+        let how = if java { 2 } else { 3 };
+        let open = self.expect(Token::LParen, "`(`")?;
+        if self.cur_token == Token::RParen {
+            self.advance();
+            return Ok(Expr::Call { name: super::super::maps::set_name(false, how), args: Vec::new() });
+        }
+        // (JavaScript's values written out: `new Set([1, 2])`)
+        if !java && self.cur_token == Token::LBracket {
+            let list = self.cur_span;
+            self.advance();
+            let mut args = Vec::new();
+            while self.cur_token != Token::RBracket {
+                args.push(self.nested(Self::parse_logic)?);
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+            self.expect_closing(Token::RBracket, list, "`]` after the values")?;
+            self.expect_closing(Token::RParen, open, "`)`")?;
+            return Ok(Expr::Call { name: super::super::maps::set_name(false, how), args });
+        }
+        let values = self.nested(Self::parse_logic)?;
+        self.expect_closing(Token::RParen, open, "`)`")?;
+        Ok(Expr::Call { name: super::super::maps::set_name(true, how), args: vec![values] })
+    }
+
+    /// Java's `Set.of(a, b)`: a set of those values (see `maps::set_literal`).
+    pub(crate) fn java_set_of(&mut self) -> PResult<Expr> {
+        self.advance(); // `Set`
+        self.advance(); // `.`
+        self.advance(); // `of`
+        let open = self.expect(Token::LParen, "`(`")?;
+        let mut args = Vec::new();
+        while self.cur_token != Token::RParen {
+            args.push(self.nested(Self::parse_logic)?);
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect_closing(Token::RParen, open, "`)`")?;
+        Ok(Expr::Call { name: super::super::maps::set_name(false, 2), args })
+    }
+
     /// A map made Rust's way (`HashMap` or `BTreeMap`, which keep their keys in the order they
     /// were first added, as every map does: see `maps.sf`): `HashMap::new()`, `::default()` and
     /// `::with_capacity(n)` an empty one, `HashMap::from([(k1, v1), (k2, v2)])` one with those

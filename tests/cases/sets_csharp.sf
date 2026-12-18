@@ -1,0 +1,38 @@
+// Sets written C#'s way: `HashSet<int>` and `SortedSet<int>` (whose values stay in the order they
+// were first added, as every set's do), `new HashSet<int>()`, `new HashSet<int> { 1, 2 }`,
+// `new HashSet<int>(list)`, `Add`, `Contains`, `Remove` (whether each changed it), `Count`,
+// `Clear`, `UnionWith`, `IntersectWith`, `ExceptWith`, `SymmetricExceptWith`, `IsSubsetOf`,
+// `IsSupersetOf`, `IsProperSubsetOf`, `IsProperSupersetOf`, `Overlaps`, `SetEquals`, and
+// `foreach`.
+fn main() {
+    var seen = new HashSet<int>();
+    bool a = seen.Add(4);
+    bool b = seen.Add(2);
+    bool c = seen.Add(4);
+    print(a, " ", b, " ", c, " ", seen.Count, " ", seen.Contains(2), " ", seen.Contains(7));
+    bool gone = seen.Remove(2);
+    bool again = seen.Remove(2);
+    print(gone, " ", again, " ", seen.Count);
+    var x = new HashSet<int> { 1, 2, 3, 4 };
+    var y = new HashSet<int> { 3, 4, 5 };
+    print(x.IsSupersetOf(y), " ", x.Overlaps(y), " ", x.SetEquals(new HashSet<int> { 4, 3, 2, 1 }));
+    var u = new HashSet<int>(x);
+    u.UnionWith(y);
+    var i = new HashSet<int>(x);
+    i.IntersectWith(y);
+    var d = new HashSet<int>(x);
+    d.ExceptWith(y);
+    var s = new HashSet<int>(x);
+    s.SymmetricExceptWith(y);
+    print(u.Count, " ", i.Count, " ", d.Count, " ", s.Count, " ", i.IsSubsetOf(x), " ", i.IsProperSubsetOf(i), " ", x.IsProperSupersetOf(i));
+    int total = 0;
+    foreach (var v in s) {
+        total = total * 10 + v;
+    }
+    var sorted = new SortedSet<string>();
+    sorted.Add("pear");
+    sorted.Add("fig");
+    print(total, " ", sorted.Count, " ", sorted.Contains("fig"));
+    sorted.Clear();
+    print(sorted.Count);
+}

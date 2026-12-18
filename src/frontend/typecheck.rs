@@ -281,7 +281,7 @@ impl Checker<'_> {
             }
             // a set written out (`{1, 2}`, `set()`, `set(xs)`): given to a set of the type of its
             // values (the type the variable is given, or what's added to it first)
-            Check::IntoVar { var, value, span } if matches!(value, Expr::Call { name, .. } if name == super::maps::SET_LITERAL || name == super::maps::SET_FROM) => {
+            Check::IntoVar { var, value, span } if matches!(value, Expr::Call { name, .. } if super::maps::set_literal(name).is_some() || super::maps::set_from(name).is_some()) => {
                 let expected = self.var_type(var);
                 let wanted = expected.as_ref().map(|e| e.ty.clone()).unwrap_or_else(|| self.types.var(var));
                 if wanted == Ty::Unknown || self.types.set_element(&wanted).is_some() {
@@ -619,6 +619,19 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // a set's values where a list of them goes (C#'s `new HashSet<int>(other)`: a list of them, see `maps`)
+        if let Some(element) = self.types.list_element(expected)
+            && self.types.set_element(&self.types.of(value)).is_some_and(|e| e == element)
+        {
+            return None;
+        }
+        // a list's or an array's values where a set of them goes (Java's `s.addAll(xs)`,
+        // Python's `s.update([1, 2])`: made a set, see `maps`)
+        if let Some(element) = self.types.set_element(expected)
+            && self.types.list_element(&self.types.of(value)).or_else(|| self.types.of(value).array().map(|(e, _)| e)).is_some_and(|e| e == element || e == Ty::Unknown)
+        {
+            return None;
         }
         // Rust's `a.modpow(&e, &m)`: a number passed by its reference is the number itself
         if matches!(expected, Ty::Struct(_)) && self.types.by_value(value) == *expected {
@@ -1738,7 +1751,14 @@ impl Checker<'_> {
                     .label(call, format!("{} given", args.len())),
             );
         }
-        for ((value, at), (expected, declared)) in args.iter().zip(&params) {
+        // (Rust's `s.contains(&x)`, `a.union(&b)`: the `&` before a set's value goes, see `maps::rust_ways`)
+        let lent = |i: usize, value: &Expr, expected: &Ty| {
+            i == 0 && self.types.set_element(&ty).is_some() && matches!(value, Expr::Unary { op: Token::Ampersand, expr } if self.types.of(expr) == *expected)
+        };
+        for (i, ((value, at), (expected, declared))) in args.iter().zip(&params).enumerate() {
+            if lent(i, value, expected) {
+                continue;
+            }
             if let Some(error) = self.mismatch(expected, value, *at) {
                 let error = match declared {
                     Some(d) => error.secondary(*d, format!("the method's parameter is `{}`", expected.name())),

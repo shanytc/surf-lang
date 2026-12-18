@@ -1,0 +1,33 @@
+// Sets written C++'s way: `std::set<int>` and `std::unordered_set<int>` (whose values stay in the
+// order they were first added, as every set's do), declared empty or given `{...}`, `insert`,
+// `count` (1 or 0), `contains`, `erase` (how many it took out), `size`, `empty`, `clear`, and
+// `for (int x : s)`.
+#include <set>
+#include <unordered_set>
+#include <string>
+
+int main() {
+    std::set<int> s;
+    s.insert(5);
+    s.insert(2);
+    s.insert(5);
+    print(s.size(), " ", s.count(5), " ", s.count(9), " ", s.contains(2), " ", s.empty());
+    int took = s.erase(5);
+    int none = s.erase(5);
+    print(took, " ", none, " ", s.size());
+    std::unordered_set<std::string> names = {"ann", "bob", "ann"};
+    names.insert("cy");
+    int letters = 0;
+    for (const auto& name : names) {
+        letters += name.size();
+    }
+    print(names.size(), " ", letters, " ", names.count("bob"));
+    std::set<int> t = {4, 1, 3};
+    int sum = 0;
+    for (int x : t) {
+        sum = sum * 10 + x;
+    }
+    t.clear();
+    print(sum, " ", t.size(), " ", t.empty());
+    return 0;
+}

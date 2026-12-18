@@ -34,6 +34,31 @@ pub const SET_LITERAL: &str = "#set";
 /// Python's `set(xs)`, a set of the values of `xs`: `#set_from(xs)` (see `Parser::python_set`).
 pub const SET_FROM: &str = "#set_from";
 
+/// Whether `name` is a set written out (see `SET_LITERAL`), and how it was made (see `made` in
+/// `sets.sf`: Rust's `#set1(...)`, Java's `#set2(...)`, JavaScript's `#set3(...)`).
+pub fn set_literal(name: &str) -> Option<i64> {
+    let how = name.strip_prefix(SET_LITERAL)?;
+    if how.is_empty() {
+        return Some(0);
+    }
+    how.parse().ok()
+}
+
+/// Whether `name` is `set(xs)` (see `SET_FROM`), and how it was made (as `set_literal`).
+pub fn set_from(name: &str) -> Option<i64> {
+    let how = name.strip_prefix(SET_FROM)?;
+    if how.is_empty() {
+        return Some(0);
+    }
+    how.parse().ok()
+}
+
+/// The name of a set written out made the way `how` says (see `set_literal`), or of `set(xs)`.
+pub fn set_name(from: bool, how: i64) -> String {
+    let base = if from { SET_FROM } else { SET_LITERAL };
+    if how == 0 { base.to_string() } else { format!("{base}{how}") }
+}
+
 /// What a function's statements are rewritten with: the program's types, what the function
 /// returns, and the statements to put before the one being rewritten (the maps written out in
 /// it, made).
@@ -295,7 +320,7 @@ fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
 /// aren't a struct's: `{1, 2}` where a set is wanted).
 fn set_written(e: &Expr) -> bool {
     match unmarked(e) {
-        Expr::Call { name, .. } => name == SET_LITERAL || name == SET_FROM,
+        Expr::Call { name, .. } => set_literal(name).is_some() || set_from(name).is_some(),
         Expr::StructLit { name: None, fields, .. } => fields.iter().all(|(name, _)| name.is_none()),
         _ => false,
     }
@@ -325,7 +350,7 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
     let mut made = vec![IRNode::VarDecl(vec![Local { name: name.clone(), ty: ty.declared(), init: None, data: None }])];
     match unmarked(written) {
         // `set(xs)`: of a list's or an array's values, a set's, a map's keys
-        Expr::Call { name: from, args } if from == SET_FROM => {
+        Expr::Call { name: from, args } if set_from(from).is_some() => {
             let mut xs = args.first()?.clone();
             expr(&mut xs, ctx);
             let of = ctx.types.of(&xs);
@@ -353,6 +378,14 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
                 made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "add", vec![value])));
             }
         }
+    }
+    // (how it was made, for `print`: Rust's, Java's, JavaScript's)
+    let how = match unmarked(written) {
+        Expr::Call { name, .. } => set_literal(name).or_else(|| set_from(name)).unwrap_or(0),
+        _ => 0,
+    };
+    if how != 0 {
+        made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__made__", vec![Expr::Literal(Literal::Int(how))])));
     }
     ctx.before.extend(made);
     Some(Expr::Variable(name))
@@ -539,6 +572,16 @@ fn rust_ways(e: &mut Expr, types: &Types) {
         }
         return;
     }
+    // (a set's: Rust's `s.contains(&x)`, `a.union(&b)`: the `&` goes, where its values aren't pointers)
+    if let Some(element) = types.set_element(&types.of(receiver)) {
+        if !matches!(element, Ty::Ptr(_))
+            && let Some(Expr::Unary { op: Token::Ampersand, expr: lent }) = args.first().map(unmarked)
+        {
+            args[0] = (**lent).clone();
+        }
+        *method = types.method_named(&types.of(receiver), method, args.len(), args.first());
+        return;
+    }
     if !is_map(receiver, types) {
         return;
     }
@@ -554,19 +597,25 @@ fn rust_ways(e: &mut Expr, types: &Types) {
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
 fn expr(e: &mut Expr, ctx: &mut Ctx) {
     // a set written out where no type says what it is: of its own
-    if matches!(unmarked(e), Expr::Call { name, .. } if name == SET_LITERAL || name == SET_FROM)
+    if matches!(unmarked(e), Expr::Call { name, .. } if set_literal(name).is_some() || set_from(name).is_some())
         && let Some(made) = made_set(e, &Ty::Unknown, ctx)
     {
         *e = made;
         return;
     }
-    // sets' operators: their methods
+    // sets' operators: their methods (Rust's `&a | &b`: the sets)
+    let lent_set = |e: &Expr, types: &Types| match unmarked(e) {
+        Expr::Unary { op: Token::Ampersand, expr } if is_set(expr, types) => Some((**expr).clone()),
+        _ => None,
+    };
     if let Expr::Binary { left, op, right } = e
         && let Some((name, opposite)) = set_method(op)
-        && is_set(left, ctx.types)
+        && (is_set(left, ctx.types) || lent_set(left, ctx.types).is_some())
     {
-        let wanted = ctx.types.of(left);
-        let (mut left, mut right) = ((**left).clone(), (**right).clone());
+        let left = lent_set(left, ctx.types).unwrap_or_else(|| (**left).clone());
+        let right = lent_set(right, ctx.types).unwrap_or_else(|| (**right).clone());
+        let wanted = ctx.types.of(&left);
+        let (mut left, mut right) = (left, right);
         expr(&mut left, ctx);
         given(&mut right, &wanted, ctx);
         let call = method(left, name, vec![right]);
@@ -650,6 +699,20 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
                 && let Some(made) = wanted.get(i).filter(|w| set_type(w).is_some()).and_then(|w| made_set(arg, w, ctx))
             {
                 *arg = made;
+            } else if wanted.get(i).is_some_and(|w| ctx.types.list_element(w).is_some()) && is_set(arg, ctx.types) {
+                // a set's values where a list goes (C#'s `new HashSet<int>(other)`): a list of them
+                *arg = method(arg.clone(), "to_list", Vec::new());
+            } else if let Some(owner) = wanted.get(i).and_then(|w| set_type(w))
+                && !is_set(arg, ctx.types)
+            {
+                // a list's or an array's values where a set goes (Java's `s.addAll(xs)`): a set of them
+                let of = ctx.types.of(arg);
+                let function = |name: &str| super::structs::method_function(owner, name);
+                if ctx.types.list_element(&of).is_some() {
+                    *arg = Expr::Call { name: function("from_list"), args: vec![arg.clone()] };
+                } else if let Ty::Array(_, n) = of {
+                    *arg = Expr::Call { name: function("from"), args: vec![arg.clone(), Expr::Literal(Literal::Int(n as i64))] };
+                }
             }
         }
     }
