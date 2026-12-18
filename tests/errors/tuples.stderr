@@ -1,0 +1,49 @@
+error: a tuple of 2 values is indexed by a number from 0 to 1, written in the code
+ --> tuples.sf:7:13
+  |
+7 |     print(t[i], " ", t[2]);
+  |             ^ not one
+  |
+  = help: each value may be of its own type, so which one must be known: `t[0]`, `t[1]`, `t[-1]`
+
+error: a tuple of 2 values is indexed by a number from 0 to 1, written in the code
+ --> tuples.sf:7:24
+  |
+7 |     print(t[i], " ", t[2]);
+  |                        ^ not one
+  |
+  = help: each value may be of its own type, so which one must be known: `t[0]`, `t[1]`, `t[-1]`
+
+error: 3 names for a tuple of 2 values
+ --> tuples.sf:8:21
+  |
+8 |     let (a, b, c) = t;
+  |                     ^ this is `(int, string)`
+  |
+  = help: give each value a name (`_` for one that isn't kept)
+
+error: only a tuple's values are given out to names
+ --> tuples.sf:9:18
+  |
+9 |     let (x, y) = 5;
+  |                  ^ this is `int`
+  |
+  = help: for a tuple, write its values in parentheses: `(a, b)`
+
+error: a tuple holds at most 8 values
+  --> tuples.sf:10:15
+   |
+10 |     let big = (1, 2, 3, 4, 5, 6, 7, 8, 9);
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^ 9 values
+   |
+   = help: put them in a struct, or a list
+
+error: `<` doesn't order `([int; 1], int)`
+  --> tuples.sf:12:11
+   |
+12 |     print(lists < lists);
+   |           ^^^^^^^^^^^^^ a tuple with a value that has no order
+   |
+   = note: tuples are ordered by their first values, then their second, ...: of numbers, characters, bools, strings and tuples of those
+
+error: could not compile `tuples.sf` due to 6 previous errors

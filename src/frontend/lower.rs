@@ -2759,6 +2759,13 @@ impl Lowering<'_> {
                 };
                 if *op == Token::EqualEqual { equal } else { bin(equal, Token::EqualEqual, int(0)) }
             }
+            // two tuples in order: value by value (see `tuple_order`)
+            Expr::Binary { left, op: op @ (Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual), right } if super::tuples::size_of(&self.types.of(left)).is_some() => {
+                let Ty::Struct(tuple) = self.types.of(left) else { unreachable!("a tuple's type is a struct") };
+                let (a, b) = (self.expr(left), self.expr(right));
+                let f = self.tuple_order(&tuple);
+                bin(call(&f, vec![a, b]), op.clone(), int(0))
+            }
             Expr::Binary { left, op, right } => bin(self.expr(left), op.clone(), self.expr(right)),
             // `*p`: a null `p` stops the program, saying where
             Expr::Unary { op: Token::Star, expr } if self.types.of(expr).is_ptr() => {
@@ -5241,6 +5248,57 @@ impl Lowering<'_> {
         made
     }
 
+    /// The function ordering two tuples of struct `tuple` (at its arguments, addresses), as
+    /// Python orders them: by their first values, then (where those are equal) their second, ...:
+    /// -1 if the first tuple comes first, 1 if the second does, 0 if they're equal. Numbers,
+    /// characters and bools by their values, strings by their characters (`__sf_str_cmp`),
+    /// tuples in turn by theirs (see `typecheck`'s `orderable`).
+    fn tuple_order(&mut self, tuple: &str) -> String {
+        let key = format!("order {tuple}");
+        if let Some(name) = self.array_functions.get(&key) {
+            return name.clone();
+        }
+        let name = format!("__sf_a{}", self.array_functions.len());
+        self.array_functions.insert(key, name.clone());
+        let def = self.defs.strukt(tuple).expect("a tuple's struct").clone();
+        let (made, tuple) = (name.clone(), tuple.to_string());
+        self.generate(&made, vec![("a".to_string(), bytes()), ("b".to_string(), bytes())], Type::Int, move |l| {
+            let (a, b) = (Expr::Variable(param_var(&name, "a")), Expr::Variable(param_var(&name, "b")));
+            let mut body = Vec::new();
+            let ret = |n: i64| vec![IRNode::Return(Some(int(n)))];
+            for f in &def.fields {
+                let offset = l.offset(&tuple, &f.name);
+                let ty = Ty::from_declared(&f.ty);
+                let (fa, fb) = (l.at_offset(a.clone(), offset, &f.ty), l.at_offset(b.clone(), offset, &f.ty));
+                let order = match &ty {
+                    Ty::Str => Some(call("__sf_str_cmp", vec![deref(cast(fa.clone(), pointer_to(bytes()))), deref(cast(fb.clone(), pointer_to(bytes())))])),
+                    Ty::Struct(inner) if super::tuples::size(inner).is_some() => {
+                        let f = l.tuple_order(inner);
+                        Some(call(&f, vec![fa.clone(), fb.clone()]))
+                    }
+                    _ => None,
+                };
+                match order {
+                    Some(order) => {
+                        let c = param_var(&name, &format!("c{offset}"));
+                        body.push(IRNode::VarDecl(vec![Local { name: c.clone(), ty: Type::Int, init: None, data: None }]));
+                        body.push(IRNode::Assign { name: c.clone(), value: order });
+                        body.push(IRNode::If { cond: bin(Expr::Variable(c.clone()), Token::BangEqual, int(0)), then_branch: vec![IRNode::Return(Some(Expr::Variable(c)))], else_branch: None });
+                    }
+                    None => {
+                        let lowered = l.lower_type(&ty.declared());
+                        let (x, y) = (deref(cast(fa, pointer_to(lowered.clone()))), deref(cast(fb, pointer_to(lowered))));
+                        body.push(IRNode::If { cond: bin(x.clone(), Token::Less, y.clone()), then_branch: ret(-1), else_branch: None });
+                        body.push(IRNode::If { cond: bin(y, Token::Less, x), then_branch: ret(1), else_branch: None });
+                    }
+                }
+            }
+            body.push(IRNode::Return(Some(int(0))));
+            body
+        });
+        made
+    }
+
     /// The function hashing a struct's or an array's value (of type `t`) at its argument (an
     /// address): each field's or value's hash (a number's, its value) folded into what's hashed
     /// so far, as `__sf_hash_word(h ^ value)`; an enum's, its variant's number first, then its
@@ -5579,8 +5637,10 @@ impl Lowering<'_> {
             segs.push(Seg::Text(strukt.to_string()));
             return;
         }
-        // a pair (a Cartesian product's, see `sets.sf`): as Python shows one, `(1, "a")`
-        if strukt.starts_with("SetPair<") && crate::frontend::preprocess::library_struct("SetPair") && def.fields.len() == 2 {
+        // a tuple (and a pair, a Cartesian product's, see `sets.sf`): as Python shows one,
+        // `(1, "a")`, and `(1,)` of one value
+        let pair = strukt.starts_with("SetPair<") && crate::frontend::preprocess::library_struct("SetPair") && def.fields.len() == 2;
+        if pair || super::tuples::size(strukt).is_some() {
             segs.push(Seg::Text("(".to_string()));
             for (i, f) in def.fields.iter().enumerate() {
                 if i > 0 {
@@ -5590,7 +5650,7 @@ impl Lowering<'_> {
                 let field = self.at_offset(at.clone(), offset, &f.ty);
                 self.show_at(field, &Ty::from_declared(&f.ty), None, segs);
             }
-            segs.push(Seg::Text(")".to_string()));
+            segs.push(Seg::Text(if def.fields.len() == 1 { ",)" } else { ")" }.to_string()));
             return;
         }
         segs.push(Seg::Text(format!("{strukt} {{ ")));

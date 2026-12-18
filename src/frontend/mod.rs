@@ -13,6 +13,7 @@ pub mod cells;
 mod generics;
 pub mod lower;
 pub mod maps;
+pub mod tuples;
 mod lending;
 pub mod preprocess;
 pub mod optimize;

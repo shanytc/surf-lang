@@ -41,13 +41,28 @@ impl Parser {
     /// Whether Go's `x := value` (or `v, ok := <-ch`) starts here.
     pub(super) fn at_short_declaration(&mut self) -> bool {
         let name = |t: &Token| matches!(t, Token::Identifier(w) if !KEYWORDS.contains(&w.as_str()));
-        name(&self.cur_token.clone())
-            && (*self.peek() == Token::ColonAssign || (*self.peek() == Token::Comma && name(&self.peek_nth(1).clone()) && *self.peek_nth(2) == Token::ColonAssign))
+        if !name(&self.cur_token.clone()) {
+            return false;
+        }
+        let mut k = 0;
+        while *self.peek_nth(k) == Token::Comma && name(&self.peek_nth(k + 1).clone()) {
+            k += 2;
+        }
+        *self.peek_nth(k) == Token::ColonAssign
     }
 
     /// Go's `x := value`: a new variable `x`, as `let x = value`; and `v, ok := <-ch`. The `;`
     /// after it is left to whoever reads on.
     pub(super) fn parse_short_declaration(&mut self) -> PResult<Vec<IRNode>> {
+        // `a, b, c := f()`: a tuple's values given out (see `parser::tuples`)
+        if *self.peek() == Token::Comma && *self.peek_nth(2) == Token::Comma {
+            let mut names = vec![self.identifier("a variable name")?];
+            while self.cur_token == Token::Comma {
+                self.advance();
+                names.push(self.identifier("a variable name")?);
+            }
+            return self.unpacked(names, true, None);
+        }
         let (name, span) = self.identifier("a variable name")?;
         if self.cur_token == Token::Comma {
             self.advance();
@@ -70,10 +85,20 @@ impl Parser {
                     },
                     _ => None,
                 };
+                // (anything else: a tuple's values, `a, b := f()`, see `parser::tuples`)
                 let Some((map, key)) = looked_up else {
-                    return Err(Diagnostic::error("two names are given values only by a receive or a map's key")
-                        .label(names, "two names")
-                        .help("`v, ok := <-ch` receives from channel `ch`, `v, ok := m[k]` looks for key `k` in map `m`; give each other variable its own `:=`"));
+                    let _ = names;
+                    let value = if self.cur_token == Token::Comma {
+                        let mut values = vec![value];
+                        while self.cur_token == Token::Comma {
+                            self.advance();
+                            values.push(self.parse_logic()?);
+                        }
+                        self.tuple_of(values, Span::new(start, self.prev_end))?
+                    } else {
+                        value
+                    };
+                    return Ok(self.give_out(vec![(name, span), (ok, ok_span)], value, Span::new(start, self.prev_end), true, None));
                 };
                 let ok_var = self.declare(&ok, ok_span);
                 self.vars.insert(ok_var.clone(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });

@@ -1,0 +1,13 @@
+// Tuples used wrongly: too many values, an index that isn't a number written in the code (or is
+// past the end), names for the wrong number of values or for what isn't a tuple, and `<` between
+// tuples of what has no order.
+fn main() {
+    let t = (1, "a");
+    let i = 1;
+    print(t[i], " ", t[2]);
+    let (a, b, c) = t;
+    let (x, y) = 5;
+    let big = (1, 2, 3, 4, 5, 6, 7, 8, 9);
+    let lists = ([1], 2);
+    print(lists < lists);
+}

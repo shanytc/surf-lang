@@ -73,7 +73,7 @@ struct Ctx<'a> {
 
 /// Program `nodes` with the brackets of its maps made calls of their methods.
 pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
-    if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<")) {
+    if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || super::tuples::size(&s.name).is_some()) {
         return nodes;
     }
     let types = Types::infer_with(&nodes, HashMap::new(), defs);
@@ -304,6 +304,23 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
 /// `value`, going where a value of type `wanted` goes, rewritten: a map written out as it, a map
 /// of that type.
 fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
+    // a tuple written out where one of as many values is wanted: of that type (`(1, 2)` where a
+    // `(float, int)` goes), each value given its own
+    if let Expr::Call { name, args } = unmarked(value)
+        && name == super::tuples::LITERAL
+        && let Ty::Struct(tuple) = wanted
+        && super::tuples::size(tuple) == Some(args.len())
+        && let Some(def) = ctx.types.defs().strukt(tuple)
+    {
+        let field_types: Vec<Ty> = def.fields.iter().map(|f| Ty::from_declared(&f.ty)).collect();
+        let mut fields = Vec::new();
+        for (i, (mut value, ty)) in args.clone().into_iter().zip(field_types).enumerate() {
+            given(&mut value, &ty, ctx);
+            fields.push((Some(format!("_{i}")), value));
+        }
+        *value = Expr::StructLit { name: Some(tuple.clone()), fields, call: false, at: 0, heap: super::ast::Heap::No };
+        return;
+    }
     if (is_literal(value) || is_empty_braces(value))
         && let Some(made) = made(value, wanted, ctx)
     {
@@ -499,6 +516,21 @@ pub(crate) fn unmarked(e: &Expr) -> &Expr {
     }
 }
 
+/// Which of a tuple's `n` values index `e` is, if it's a number written in the code (`t[1]`,
+/// `t[-1]`, as Python's).
+pub fn tuple_index(e: &Expr, n: usize) -> Option<usize> {
+    let k = match unmarked(e) {
+        Expr::Literal(Literal::Int(k)) => *k,
+        Expr::Unary { op: Token::Minus, expr } => match unmarked(expr) {
+            Expr::Literal(Literal::Int(k)) => -*k,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let k = if k < 0 { k + n as i64 } else { k };
+    (0..n as i64).contains(&k).then_some(k as usize)
+}
+
 fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
     Expr::Method { receiver: Box::new(receiver), method: name.to_string(), args }
 }
@@ -599,6 +631,58 @@ fn rust_ways(e: &mut Expr, types: &Types) {
 
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
 fn expr(e: &mut Expr, ctx: &mut Ctx) {
+    // a tuple written out: its struct, of its values' types (see `tuples`)
+    if let Expr::Call { name, args } = unmarked(e)
+        && name == super::tuples::LITERAL
+        && let Ty::Struct(tuple) = ctx.types.tuple_of(args)
+    {
+        let mut fields = Vec::new();
+        for (i, mut value) in args.clone().into_iter().enumerate() {
+            expr(&mut value, ctx);
+            fields.push((Some(format!("_{i}")), value));
+        }
+        *e = Expr::StructLit { name: Some(tuple), fields, call: false, at: 0, heap: super::ast::Heap::No };
+        return;
+    }
+    // a loop's pair of values (see `tuples::EACH_PART`): a map's key or value, or a tuple's
+    if let Expr::Call { name, args } = unmarked(e)
+        && name == super::tuples::EACH_PART
+        && let [all, at, Expr::Literal(Literal::Int(k))] = &args[..]
+    {
+        let (mut all, mut at, k) = (all.clone(), at.clone(), *k);
+        let is_map = ctx.types.map_types(&ctx.types.of(&all)).is_some();
+        expr(&mut all, ctx);
+        expr(&mut at, ctx);
+        *e = if is_map {
+            method(all, if k == 0 { "key_at" } else { "value_at" }, vec![at])
+        } else {
+            let mut value = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all), op: Token::Plus, right: Box::new(at) }) };
+            expr(&mut value, ctx);
+            Expr::Field { base: Box::new(value), field: format!("_{k}") }
+        };
+        return;
+    }
+    // a tuple's value, by any language's name for it (`t.0`, `t.Item1`, `p.first`): its field
+    // (see `tuples::field`); and Python's `t[0]`, a number written in the code
+    if let Expr::Field { base, field } = e
+        && let Some(n) = super::tuples::size_of(&ctx.types.of(base))
+        && let Some(canonical) = super::tuples::field(field, n)
+    {
+        *field = canonical;
+        expr(base, ctx);
+        return;
+    }
+    if let Expr::Unary { op: Token::Star, expr: inner } = unmarked(e)
+        && let Expr::Binary { left, op: Token::Plus, right } = unmarked(inner)
+        && let Some(n) = super::tuples::size_of(&ctx.types.of(left))
+        && let Expr::Bounds { index, .. } = &**right
+        && let Some(k) = tuple_index(index, n)
+    {
+        let mut base = (**left).clone();
+        expr(&mut base, ctx);
+        *e = Expr::Field { base: Box::new(base), field: format!("_{k}") };
+        return;
+    }
     // `__sf_kept(x)` (a map's key, a set's value, as it's put in): a list, set or map as a copy
     // of its own (its `__kept__`), anything else as it is
     if let Expr::Call { name, args } = unmarked(e)

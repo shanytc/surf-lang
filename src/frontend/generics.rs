@@ -597,15 +597,18 @@ impl Generics {
     /// Whether something in `tokens` may make an array a list (`xs.push(4)`), if the program has
     /// lists: which arrays, if any, only a reading of the program says.
     pub fn may_grow(&self, tokens: &[Tok]) -> bool {
+        if self.done != self.made.len() || self.grown {
+            return false;
+        }
         // (and what's a function of `lists.sf` under a method's name, or Python's own: `xs.map(f)`, `sum(xs)`)
         let named = |w: &str| self.templates.contains_key(&format!("list_{w}")) || matches!(w, "split" | "lines" | "join" | "chars" | "range");
-        self.templates.contains_key("List")
-            && self.done == self.made.len()
-            && !self.grown
+        let lists = self.templates.contains_key("List")
             && tokens.windows(2).any(|w| {
                 (w[0].0 == Token::Dot && matches!(word(Some(&w[1])), Some("push" | "append" | "add" | "push_back" | "insert" | "pop" | "remove" | "clear" | "extend" | "sort" | "par_iter" | "par_iter_mut" | "into_par_iter")))
                     || (word(Some(&w[0])).is_some_and(named) && w[1].0 == Token::LParen)
-            })
+            });
+        // (and tuples written out, whose copies their values' types say: see `tuples`)
+        lists || (self.templates.contains_key("Tuple2") && super::tuples::may_tuple(tokens))
     }
 
     /// `tokens` with each generic function declared once under its own name, taking as many

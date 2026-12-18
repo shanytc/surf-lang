@@ -1,0 +1,150 @@
+//! A tuple's values given out to names (see `tuples`): `let (a, b) = t;` (Rust), `var (a, b) =
+//! t;` (C#), `auto [a, b] = t;` (C++), `a, b = t` (Python, Go), `(a, b) = (b, a);` (C#), and
+//! Go's `a, b := f()`. A tuple written out is given out value by value, each worked out first
+//! (so `a, b = b, a` swaps them); any other is kept, and each name given its value of it.
+
+use super::*;
+
+impl Parser {
+    /// The names in brackets after a declaration's word (`let (a, b)`, `auto [a, b]`), the
+    /// current token being the bracket: each name and where it's written (`_`: a value not kept).
+    pub(super) fn unpack_names(&mut self) -> PResult<Vec<(String, Span)>> {
+        let open = self.cur_span;
+        let close = if self.cur_token == Token::LBracket { Token::RBracket } else { Token::RParen };
+        self.advance();
+        let mut names = Vec::new();
+        loop {
+            // (Rust's `let (mut a, b)`)
+            if self.at_keyword("mut") {
+                self.advance();
+            }
+            names.push(self.identifier("a variable name")?);
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect_closing(close, open, "`,` or the closing bracket")?;
+        Ok(names)
+    }
+
+    /// `= value` after `names` (see the module's description): new variables if `declare`
+    /// (read-only as `readonly` says), else the variables already there. Python's and Go's
+    /// `a, b = b, a`: the values after the `=` are a tuple's.
+    pub(super) fn unpacked(&mut self, names: Vec<(String, Span)>, declare: bool, readonly: Option<(Span, String)>) -> PResult<Vec<IRNode>> {
+        if !matches!(self.cur_token, Token::Assign | Token::ColonAssign) {
+            return Err(self.unexpected("`=` and the tuple whose values they're given"));
+        }
+        self.advance();
+        let start = self.cur_span.start;
+        let value = self.parse_logic()?;
+        let value = if self.cur_token == Token::Comma {
+            let mut values = vec![value];
+            while self.cur_token == Token::Comma {
+                self.advance();
+                values.push(self.parse_logic()?);
+            }
+            self.tuple_of(values, Span::new(start, self.prev_end))?
+        } else {
+            value
+        };
+        let value_span = Span::new(start, self.prev_end);
+        Ok(self.give_out(names, value, value_span, declare, readonly))
+    }
+
+    /// Tuple `value` (written at `value_span`) given out to `names`.
+    pub(super) fn give_out(&mut self, names: Vec<(String, Span)>, value: Expr, value_span: Span, declare: bool, readonly: Option<(Span, String)>) -> Vec<IRNode> {
+        let mut nodes = Vec::new();
+        let parts: Vec<Expr> = match value {
+            Expr::Call { name, args } if name == super::super::tuples::LITERAL && args.len() == names.len() => args
+                .into_iter()
+                .map(|part| {
+                    let kept = self.hidden("part");
+                    nodes.push(IRNode::VarDecl(vec![local(&kept, None)]));
+                    nodes.push(assign(&kept, part));
+                    Expr::Variable(kept)
+                })
+                .collect(),
+            value => {
+                let kept = self.hidden("tuple");
+                nodes.push(IRNode::VarDecl(vec![local(&kept, None)]));
+                nodes.push(assign(&kept, value));
+                self.checks.push(Check::Unpacked { value: Expr::Variable(kept.clone()), names: names.len(), span: value_span });
+                (0..names.len()).map(|i| Expr::Field { base: Box::new(Expr::Variable(kept.clone())), field: format!("_{i}") }).collect()
+            }
+        };
+        for ((name, span), part) in names.into_iter().zip(parts) {
+            if name == "_" {
+                continue;
+            }
+            if declare {
+                let var = self.declare(&name, span);
+                self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: readonly.clone(), span });
+                nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
+                nodes.push(assign(&var, part));
+            } else {
+                let var = self.variable(&name, span);
+                nodes.push(self.assignment(Expr::Variable(var), span, None, part, value_span));
+            }
+        }
+        nodes
+    }
+
+    /// A tuple's values given out where a statement starts, if one is: C++'s `auto [a, b] = t;`
+    /// (new names), Python's and Go's `a, b = t` and C#'s `(a, b) = t;` (names already there).
+    pub(super) fn unpacking(&mut self) -> PResult<Option<Vec<IRNode>>> {
+        let name = |t: &Token| matches!(t, Token::Identifier(w) if !KEYWORDS.contains(&w.as_str()));
+        // `auto [a, b]`, `auto& [a, b]`, `const auto& [a, b]`
+        if self.at_keyword("const") && matches!(self.peek(), Token::Identifier(w) if w == "auto") {
+            let mut k = 1;
+            while matches!(self.peek_nth(k), Token::Ampersand | Token::AndAnd) {
+                k += 1;
+            }
+            if *self.peek_nth(k) == Token::LBracket {
+                self.advance();
+            }
+        }
+        if self.at_keyword("auto") && self.lookup("auto").is_none() {
+            let mut k = 0;
+            while matches!(self.peek_nth(k), Token::Ampersand | Token::AndAnd) {
+                k += 1;
+            }
+            if *self.peek_nth(k) == Token::LBracket {
+                for _ in 0..=k {
+                    self.advance();
+                }
+                let names = self.unpack_names()?;
+                return self.unpacked(names, true, None).map(Some);
+            }
+            return Ok(None);
+        }
+        // `a, b = ...`
+        if name(&self.cur_token.clone()) && *self.peek() == Token::Comma {
+            let mut k = 0;
+            while name(&self.peek_nth(k + 1).clone()) && *self.peek_nth(k) == Token::Comma {
+                k += 2;
+            }
+            if *self.peek_nth(k) == Token::Assign && k >= 2 {
+                let mut names = vec![self.identifier("a variable name")?];
+                while self.cur_token == Token::Comma {
+                    self.advance();
+                    names.push(self.identifier("a variable name")?);
+                }
+                return self.unpacked(names, false, None).map(Some);
+            }
+            return Ok(None);
+        }
+        // `(a, b) = ...`
+        if self.cur_token == Token::LParen && name(&self.peek().clone()) && *self.peek_nth(1) == Token::Comma {
+            let mut k = 1;
+            while *self.peek_nth(k) == Token::Comma && name(&self.peek_nth(k + 1).clone()) {
+                k += 2;
+            }
+            if *self.peek_nth(k) == Token::RParen && *self.peek_nth(k + 1) == Token::Assign {
+                let names = self.unpack_names()?;
+                return self.unpacked(names, false, None).map(Some);
+            }
+        }
+        Ok(None)
+    }
+}

@@ -79,6 +79,8 @@ pub(crate) enum Check {
     ArrayLit { elems: Vec<(Expr, Span)>, elem: Option<Type>, span: Span },
     /// what `for x in ...` goes through: an array
     Iterate { value: Expr, span: Span },
+    /// a loop's two names, each value of `items` given out to them (see `tuples::EACH_PART`)
+    EachUnpacked { items: Expr, span: Span },
     /// `base.field` (or `base->field`): `span` is the field's name, `base_span` the base's
     Field { base: Expr, field: String, span: Span, base_span: Span },
     /// `receiver.method(args)`: `span` is the method's name, `call` the name and arguments
@@ -103,6 +105,8 @@ pub(crate) enum Check {
     Chained { operands: Vec<(Expr, Span)> },
     /// a value in a string put together from pieces (`f"{value}"`, `format!("{}", value)`)
     InString { value: Expr, span: Span },
+    /// a tuple's values given out to `names` names (`a, b = t`, see `parser::tuples`)
+    Unpacked { value: Expr, names: usize, span: Span },
     /// Rust's `value?` (the `?` at `span`) in function `func`, which gives nothing back if
     /// `value` is nothing: so it must be a function that can
     Tried { func: String, span: Span },
@@ -424,6 +428,15 @@ impl Checker<'_> {
             Check::Operator { op, left, right } => self.operator(op, left, right),
             Check::Lanes { func, args } => super::vectors::check_lanes(func, args, &|e| self.types.of(e)),
             Check::Cast { value, ty, span } => self.cast(value, ty, *span),
+            // (a tuple's index is a number written in the code, one of its values: `t[0]`, `t[-1]`)
+            Check::Index { index, span, base } if super::tuples::size_of(&self.types.of(base)).is_some() => {
+                let n = super::tuples::size_of(&self.types.of(base)).unwrap_or(0);
+                super::maps::tuple_index(index, n).is_none().then(|| {
+                    Diagnostic::error(format!("a tuple of {n} values is indexed by a number from 0 to {}, written in the code", n - 1))
+                        .label(*span, "not one")
+                        .help("each value may be of its own type, so which one must be known: `t[0]`, `t[1]`, `t[-1]`")
+                })
+            }
             // (a map's index is a key: of the type of its keys)
             Check::Index { index, span, base } => match self.types.map_types(&self.types.of(base)) {
                 Some((key, _)) => self.mismatch(&key, index, *span),
@@ -507,6 +520,41 @@ impl Checker<'_> {
                         error.help(format!("declare that it may give nothing (`-> {0}?`, or `-> Option<{0}>`), or say what to do here: `?? default`", returns.name()))
                     }
                 })
+            }
+            // a loop's two names: a map's keys and values, or the two values of each tuple
+            Check::EachUnpacked { items, span } => {
+                let ty = self.types.of(items);
+                if ty == Ty::Unknown || self.types.map_types(&ty).is_some() {
+                    return None;
+                }
+                let element = self.types.list_element(&ty).or_else(|| self.types.set_element(&ty)).or_else(|| ty.array().map(|(e, _)| e));
+                match element.as_ref().and_then(super::tuples::size_of) {
+                    Some(2) => None,
+                    _ if element == Some(Ty::Unknown) => None,
+                    _ => Some(
+                        Diagnostic::error("two loop variables need `enumerate(...)`, a map, or pairs")
+                            .label(*span, format!("this is `{}`", ty.name()))
+                            .help("`for i, x in enumerate(xs)` goes through each index and value; `for a, b in pairs`, each pair's two values"),
+                    ),
+                }
+            }
+            // a tuple's values given out to as many names (`a, b = t`)
+            Check::Unpacked { value, names, span } => {
+                let ty = self.types.of(value);
+                match super::tuples::size_of(&ty) {
+                    Some(n) if n == *names => None,
+                    Some(n) => Some(
+                        Diagnostic::error(format!("{names} names for a tuple of {n} values"))
+                            .label(*span, format!("this is `{}`", super::tuples::shown(&ty.name())))
+                            .help("give each value a name (`_` for one that isn't kept)"),
+                    ),
+                    None if ty == Ty::Unknown => None,
+                    None => Some(
+                        Diagnostic::error("only a tuple's values are given out to names")
+                            .label(*span, format!("this is `{}`", ty.name()))
+                            .help("for a tuple, write its values in parentheses: `(a, b)`"),
+                    ),
+                }
             }
             Check::InString { value, span } if matches!(self.types.of(value), Ty::Fn(..)) => Some(self.function_shown(&self.types.of(value), *span)),
             Check::InString { value, span } if self.types.list_element(&self.types.of(value)).is_some() => Some(
@@ -621,6 +669,16 @@ impl Checker<'_> {
     fn mismatch(&self, expected: &Ty, value: &Expr, span: Span) -> Option<Diagnostic> {
         if let Expr::StructLit { name: None, at, .. } = value {
             return self.anonymous(expected, *at, span);
+        }
+        // a tuple written out where one of as many values goes: each value where its own goes
+        // (`(1, 2)` where a `(float, int)` does: see `maps::given`)
+        if let Expr::Call { name, args } = value
+            && name == super::tuples::LITERAL
+            && let Ty::Struct(tuple) = expected
+            && super::tuples::size(tuple) == Some(args.len())
+            && let Some(def) = self.defs.strukt(tuple)
+        {
+            return def.fields.iter().zip(args).find_map(|(f, value)| self.mismatch(&Ty::from_declared(&f.ty), value, span));
         }
         // a set's values where a list of them goes (C#'s `new HashSet<int>(other)`: a list of them, see `maps`)
         if let Some(element) = self.types.list_element(expected)
@@ -905,6 +963,8 @@ impl Checker<'_> {
             Ty::Str if index => return None,
             // (a struct with a `deref` method: what it gives the address of)
             Ty::Struct(s) if !index && self.defs.method(s, "deref").is_some() => return None,
+            // (a tuple's value `t[k]`: see `maps::tuple_index`, whose `k` the types check)
+            Ty::Struct(s) if index && super::tuples::size(s).is_some() => return None,
             Ty::Str => Diagnostic::error("can't dereference a string")
                 .label(span, "a string, not a pointer")
                 .help(format!("`{0}[0]` is its first character, and `{0}.bytes` its bytes as C reads them", self.text(span))),
@@ -1563,6 +1623,19 @@ impl Checker<'_> {
         })
     }
 
+    /// Whether values of type `ty` are in an order `<` tells: numbers, characters, bools,
+    /// strings, enums, and tuples of those (by their first values, then their second, ...: see
+    /// `Lowering::tuple_order`).
+    fn orderable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Struct(tuple) if super::tuples::size(tuple).is_some() => {
+                self.defs.strukt(tuple).is_some_and(|d| d.fields.iter().all(|f| self.orderable(&Ty::from_declared(&f.ty))))
+            }
+            Ty::Str | Ty::Char | Ty::Bool | Ty::Enum(_) => true,
+            t => t.is_number() && !t.is_wide(),
+        }
+    }
+
     /// The read-only variable whose struct `base` is part of (not through a pointer): its name,
     /// and where and how it's made read-only.
     fn readonly_root(&self, base: &Expr) -> Option<(String, Span, String)> {
@@ -1631,6 +1704,10 @@ impl Checker<'_> {
             );
         }
         if fields.iter().any(|f| f.name == field) {
+            return None;
+        }
+        // (a tuple's value, by any language's name for it: `t.0`, `t.Item1`, `p.first`)
+        if super::tuples::size(&owner).is_some_and(|n| super::tuples::field(field, n).is_some()) {
             return None;
         }
         // (a method's name alone: the method, as a value that keeps the struct)
@@ -2507,6 +2584,13 @@ impl Checker<'_> {
         }
         match op {
             Token::EqualEqual | Token::BangEqual if lt == rt || *lt == Ty::Unknown || *rt == Ty::Unknown => None,
+            // two tuples of the same types: in order, value by value (see `Lowering::tuple_order`)
+            Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual if lt == rt && self.orderable(lt) => None,
+            Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual if lt == rt && super::tuples::size_of(lt).is_some() => Some(
+                Diagnostic::error(format!("`{}` doesn't order `{}`", op.symbol(), super::tuples::shown(&lt.name())))
+                    .label(span, "a tuple with a value that has no order")
+                    .note("tuples are ordered by their first values, then their second, ...: of numbers, characters, bools, strings and tuples of those"),
+            ),
             Token::EqualEqual | Token::BangEqual => Some(
                 Diagnostic::error(format!("can't compare `{}` with `{}`", lt.name(), rt.name()))
                     .label(left_span, format!("`{}`", lt.name()))

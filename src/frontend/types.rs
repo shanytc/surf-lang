@@ -907,6 +907,36 @@ impl Types {
         }
     }
 
+    /// What value `k` (0 or 1) of a loop's pair of values is, going through a value of type
+    /// `ty`: a map's key or value, or a tuple's (see `tuples::EACH_PART`).
+    pub fn each_part(&self, ty: &Ty, k: usize) -> Option<Ty> {
+        if let Some((key, value)) = self.map_types(ty) {
+            return Some(if k == 0 { key } else { value });
+        }
+        let element = self.list_element(ty).or_else(|| self.set_element(ty)).or_else(|| ty.array().map(|(e, _)| e))?;
+        let Ty::Struct(tuple) = &element else { return None };
+        super::tuples::size(tuple)?;
+        self.defs.field_type(tuple, &format!("_{k}")).map(|t| Ty::from_declared(&t))
+    }
+
+    /// The type of a tuple written out of `values` (see `tuples`): its copy of `TupleN`, if the
+    /// program has it (else it's asked for, as a map's copy is: see `wanted_maps`).
+    pub fn tuple_of(&self, values: &[Expr]) -> Ty {
+        let types: Vec<Ty> = values.iter().map(|v| self.by_value(v)).collect();
+        if types.iter().any(|t| matches!(t, Ty::Unknown | Ty::Void)) {
+            return Ty::Unknown;
+        }
+        let name = super::tuples::of(&types);
+        if self.defs.strukt(&name).is_some() {
+            return Ty::Struct(name);
+        }
+        let mut wanted = self.wanted_maps.borrow_mut();
+        if !wanted.contains(&name) {
+            wanted.push(name);
+        }
+        Ty::Unknown
+    }
+
     /// The maps' structs variables given a map written out without a type turned out to be.
     pub fn wanted_maps(&self) -> Vec<String> {
         self.wanted_maps.borrow().clone()
@@ -1088,6 +1118,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     pub fn field_type(&self, base: &Expr, field: &str) -> Option<Ty> {
         if let Some(ty) = self.enum_field(&self.of(base), field) {
             return Some(ty);
+        }
+        // a tuple's value, by any language's name for it (`t.0`, `t.Item1`, `p.first`)
+        if let Some(Ty::Struct(tuple)) = self.of(base).record()
+            && let Some(n) = super::tuples::size(&tuple)
+            && let Some(canonical) = super::tuples::field(field, n)
+        {
+            return self.defs.field_type(&tuple, &canonical).map(|t| Ty::from_declared(&t));
         }
         if let Some((name, call)) = self.map_property(&self.of(base), field) {
             return Some(if call {
@@ -1282,6 +1319,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     // a map's value, `m[k]`, written `*(m + k)` (or its key number `i`), whatever
                     // its keys are: a struct key's operators have nothing to do with it
                     _ if *op == Token::Plus && self.map_types(&l).is_some() => with(&[(&**left, l.clone()), (&**right, r.clone())]),
+                    // (and a tuple's value, `t[k]`)
+                    (_, Expr::Bounds { .. }) if *op == Token::Plus && super::tuples::size_of(&l).is_some() => with(&[(&**left, l.clone()), (&**right, r.clone())]),
                     _ if vector(&l) || vector(&r) => {
                         let v = if vector(&l) { l } else { r };
                         if super::vectors::comparison(op) { super::vectors::mask_of(&v) } else { v }
@@ -1531,6 +1570,15 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 if let Some(newtype) = self.newtype_side(&l, &r) {
                     return newtype; // `m * 2` is still `Meters`
                 }
+                // a tuple's value `t[k]` (`*(t + k)`), `k` a number written in the code
+                if *op == Token::Plus
+                    && let Some(n) = super::tuples::size_of(&l)
+                    && let Expr::Bounds { index, .. } = &**right
+                    && let Some(k) = super::maps::tuple_index(index, n)
+                    && let Ty::Struct(tuple) = &l
+                {
+                    return Ty::ptr_to(self.defs.field_type(tuple, &format!("_{k}")).map_or(Ty::Unknown, |t| Ty::from_declared(&t)));
+                }
                 // a map's value of key `k` (`m[k]` is written `*(m + k)`, the key marked as an
                 // index), or its key number `i` (in a loop through it: see `Parser::for_each`),
                 // whatever its keys are (a struct's operators have nothing to do with it)
@@ -1623,6 +1671,14 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             },
             // a map written out: of the type of the variable it's given to (see `maps`)
             Expr::Call { name, .. } if name == super::maps::LITERAL => Ty::Unknown,
+            // a tuple written out: its copy of `TupleN` for its values' types (asked for, if the
+            // program has none yet: see `wanted_maps`)
+            Expr::Call { name, args } if name == super::tuples::LITERAL => self.tuple_of(args),
+            // a loop's pair of values: a map's key or value, or a tuple's (see `tuples::EACH_PART`)
+            Expr::Call { name, args } if name == super::tuples::EACH_PART => match &args[..] {
+                [all, _, Expr::Literal(Literal::Int(k))] => self.each_part(&self.of(all), *k as usize).unwrap_or(Ty::Unknown),
+                _ => Ty::Unknown,
+            },
             // a set written out: of its first value's type (or that of where it goes, see `maps`)
             Expr::Call { name, args } if super::maps::set_literal(name).is_some() => match args.first() {
                 Some(first) => self.set_of(&self.of(first)).unwrap_or(Ty::Unknown),
@@ -1928,6 +1984,18 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.expr(&args[0]),
             Expr::Call { name, .. } if name == structs::FUNCTION || name == structs::CLOSURE || name == structs::CELL => {}
+            Expr::Call { name, args } if name == super::tuples::EACH_PART => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
+            // (a tuple written out: its copy asked for, see `tuple_of`)
+            Expr::Call { name, args } if name == super::tuples::LITERAL => {
+                for a in args {
+                    self.expr(a);
+                }
+                let _ = self.tuple_of(args);
+            }
             Expr::Call { name, args } if name == super::maps::LITERAL || super::maps::set_literal(name).is_some() || super::maps::set_from(name).is_some() => {
                 for a in args {
                     self.expr(a);

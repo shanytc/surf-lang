@@ -151,13 +151,13 @@ error: can't loop through a `*_`
    = note: a pointer doesn't know how many values it points to
    = help: go through the indexes: `for i in 0..n { ... p[i] ... }`
 
-error: two loop variables need `enumerate(...)`
-  --> globals_arrays.sf:30:12
+error: two loop variables need `enumerate(...)`, a map, or pairs
+  --> globals_arrays.sf:30:17
    |
 30 |     for i, x in a {
-   |            ^ a second variable
+   |                 ^ this is `[int; 3]`
    |
-   = help: `for i, x in enumerate(a)` goes through each index and value of array `a`
+   = help: `for i, x in enumerate(xs)` goes through each index and value; `for a, b in pairs`, each pair's two values
 
 error: `enumerate` gives each index and value
   --> globals_arrays.sf:33:9

@@ -42,6 +42,7 @@ mod enums;
 mod items;
 mod lambdas;
 mod matching;
+mod tuples;
 
 type PResult<T> = Result<T, Diagnostic>;
 
@@ -376,6 +377,10 @@ pub struct Parser {
     name_counts: HashMap<String, usize>,
     /// hidden variables made for `for ... in` loops in the current function
     hidden_count: usize,
+    /// the loop's names given a tuple's values (`for i, (a, b) in ...`: see `parser::tuples`),
+    /// and how many such loops there have been (each one's value has a name of its own)
+    loop_pattern: Vec<(usize, Vec<(String, Span)>)>,
+    part_count: usize,
     /// `for ... in` loop variables (by IR name): their name as written and where; they can't be assigned
     loop_vars: HashMap<String, (String, Span)>,
     /// the loops around the current statement, innermost last, with their labels
@@ -616,6 +621,8 @@ impl Parser {
             func_decls: HashMap::new(),
             name_counts: HashMap::new(),
             hidden_count: 0,
+            loop_pattern: Vec::new(),
+            part_count: 0,
             loop_vars: HashMap::new(),
             loops: Vec::new(),
             const_pointees: HashMap::new(),
@@ -2343,6 +2350,31 @@ impl Parser {
     /// `Option<int>`, `Optional[int]`, `int?`, `int | null`.
     fn long_type_ahead(&mut self) -> Option<usize> {
         let at = |p: &mut Self, n: usize| if n == 0 { p.cur_token.clone() } else { p.peek_nth(n - 1).clone() };
+        // C#'s `(int, string) t`: a tuple's type, types in parentheses with a comma between them
+        if self.cur_token == Token::LParen {
+            let (mut depth, mut n, mut comma) = (0, 0, false);
+            loop {
+                match at(self, n) {
+                    Token::LParen => depth += 1,
+                    Token::RParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Token::Comma if depth == 1 => comma = true,
+                    Token::EOF | Token::SemiColon | Token::LBrace | Token::Assign => return None,
+                    _ => {}
+                }
+                n += 1;
+            }
+            let typed = match at(self, 1) {
+                Token::Identifier(w) => self.lookup(&w).is_none() && (self.type_named(&w).is_some() || missing_type(&w).is_some()),
+                Token::LParen => true,
+                _ => false,
+            };
+            return (comma && typed).then_some(n + 1);
+        }
         let mut n = 0;
         if matches!(at(self, 0), Token::Identifier(w) if w == "std") && at(self, 1) == Token::ColonColon {
             n = 2;
@@ -2395,6 +2427,10 @@ impl Parser {
         }
         if let Some(ty) = self.function_type()? {
             return Ok((ty, Span::new(start, self.prev_end)));
+        }
+        // `(int, str)`: a tuple's type (Rust's, C#'s, whose values may be named: `(int x, int y)`)
+        if self.cur_token == Token::LParen {
+            return self.tuple_type();
         }
         // Rust's references: `&Point` and `&mut Point` are pointers, `&dyn Shape` a trait view
         if self.cur_token == Token::Ampersand || self.cur_token == Token::AndAnd {
@@ -2461,8 +2497,8 @@ impl Parser {
             };
             return Ok(function(params, result));
         }
-        // `(...) -> T`, `(...) => T`
-        if self.cur_token == Token::LParen {
+        // `(...) -> T`, `(...) => T` (without the arrow, `(int, str)`, a tuple's type)
+        if self.cur_token == Token::LParen && self.arrow_after_parens() {
             let params = self.type_list(Token::RParen)?;
             if self.cur_token == Token::Arrow {
                 self.advance();
@@ -2559,6 +2595,80 @@ impl Parser {
     }
 
     /// An array type: `[int; 3]` (Rust) or `[3]int` (Go); the current token is `[`.
+    /// Whether the parentheses opened here are followed by an arrow, `->` or `=>` (a function's
+    /// type: `(int, int) -> int`).
+    fn arrow_after_parens(&mut self) -> bool {
+        let mut depth = 1;
+        let mut k = 0;
+        while depth > 0 {
+            match self.peek_nth(k) {
+                Token::LParen => depth += 1,
+                Token::RParen => depth -= 1,
+                Token::EOF | Token::SemiColon | Token::LBrace => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+        *self.peek_nth(k) == Token::Arrow || (*self.peek_nth(k) == Token::Assign && *self.peek_nth(k + 1) == Token::Greater)
+    }
+
+    /// A tuple's type, `(int, str)` (see `tuples`): its copy of `TupleN` for those types, which
+    /// the program's first reading asks for. One type in parentheses is that type.
+    fn tuple_type(&mut self) -> PResult<(Type, Span)> {
+        let start = self.cur_span.start;
+        let open = self.cur_span;
+        self.advance(); // `(`
+        let mut types = Vec::new();
+        loop {
+            let (ty, _) = self.parse_type()?;
+            types.push(ty);
+            // (C#'s name for the value, `(int x, int y)`: the value is still `Item1` and `.0`)
+            if matches!(self.cur_token, Token::Identifier(_)) && matches!(self.peek(), Token::Comma | Token::RParen) {
+                self.advance();
+            }
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+            if self.cur_token == Token::RParen {
+                break;
+            }
+        }
+        self.expect_closing(Token::RParen, open, "`,` or `)`")?;
+        let span = Span::new(start, self.prev_end);
+        if types.len() == 1 && self.lexer.input.get(self.prev_end.saturating_sub(2)) != Some(&',') {
+            return Ok((types.remove(0), span));
+        }
+        Ok((self.tuple_named(&types, span)?, span))
+    }
+
+    /// The type of a tuple of values of types `types` (written at `span`): its copy of `TupleN`,
+    /// asked for in the program's first reading (see `Parser::parse_program`).
+    fn tuple_named(&mut self, types: &[Type], span: Span) -> PResult<Type> {
+        if types.len() > super::tuples::MOST {
+            return Err(Diagnostic::error(format!("a tuple holds at most {} values", super::tuples::MOST))
+                .label(span, format!("{} values", types.len()))
+                .help("put them in a struct, or a list"));
+        }
+        let names: Vec<String> = types.iter().map(|t| super::types::generic_arg(&super::types::Ty::from_declared(t))).collect();
+        let name = super::tuples::struct_name(&names);
+        if !self.probed_copies.contains(&name) {
+            self.probed_copies.push(name.clone());
+        }
+        Ok(Type::Struct(name))
+    }
+
+    /// A tuple written out, of `values` (at `span`): `#tuple(a, b)`, its struct written out when
+    /// its values' types are known (see `tuples`).
+    fn tuple_of(&mut self, values: Vec<Expr>, span: Span) -> PResult<Expr> {
+        if values.len() > super::tuples::MOST {
+            return Err(Diagnostic::error(format!("a tuple holds at most {} values", super::tuples::MOST))
+                .label(span, format!("{} values", values.len()))
+                .help("put them in a struct, or a list"));
+        }
+        Ok(Expr::Call { name: super::tuples::LITERAL.to_string(), args: values })
+    }
+
     fn array_type(&mut self) -> PResult<(Type, Span)> {
         let start = self.cur_span.start;
         let open = self.cur_span;
@@ -2925,6 +3035,13 @@ impl Parser {
             self.advance();
             let nodes = self.parse_declaration()?;
             self.mark_atomic(&nodes, start)?;
+            return Ok(nodes);
+        }
+        // `a, b = t`, `(a, b) = t`, `auto [a, b] = t`: a tuple's values given out
+        if self.current_func.is_some()
+            && let Some(nodes) = self.unpacking()?
+        {
+            self.optional_semicolon();
             return Ok(nodes);
         }
         if self.at_declaration_start() {
@@ -3608,6 +3725,13 @@ impl Parser {
         if let Some(error) = how.conflict() {
             return Err(error);
         }
+        // Rust's `let (a, b) = t;`, C#'s `var (a, b) = t;`: a tuple's values given out
+        if !seen.is_empty() && self.cur_token == Token::LParen && self.current_func.is_some() {
+            let names = self.unpack_names()?;
+            let nodes = self.unpacked(names, true, how.readonly.clone())?;
+            self.optional_semicolon();
+            return Ok(nodes);
+        }
         let enum_type = matches!(&how.readonly, Some((_, word)) if word == "enum")
             && matches!(self.cur_token, Token::Identifier(_))
             && *self.peek() == Token::LBrace;
@@ -3631,6 +3755,10 @@ impl Parser {
     /// Whether a C-style declaration starts here: a type name and then a name or `*` (`int x`,
     /// `int *p`, `auto x`), unless the type name is a variable here.
     fn at_c_declaration(&mut self) -> bool {
+        // (C#'s `(int, string) t`)
+        if self.cur_token == Token::LParen {
+            return self.long_type_ahead().is_some_and(|n| matches!(self.peek_nth(n - 1), Token::Identifier(name) if !KEYWORDS.contains(&name.as_str())));
+        }
         let Token::Identifier(word) = self.cur_token.clone() else { return false };
         if self.lookup(&word).is_some() {
             return false;
@@ -3983,6 +4111,18 @@ impl Parser {
         let value_start = self.cur_span.start;
         let ended = matches!(self.cur_token, Token::SemiColon | Token::RBrace) || (self.in_arm && self.cur_token == Token::Comma);
         let value = if ended || self.line_ends_statement() { None } else { Some(self.parse_logic()?) };
+        // Python's and Go's `return a, b`: a tuple
+        let value = match value {
+            Some(first) if self.cur_token == Token::Comma && !self.in_arm => {
+                let mut values = vec![first];
+                while self.cur_token == Token::Comma {
+                    self.advance();
+                    values.push(self.parse_logic()?);
+                }
+                Some(self.tuple_of(values, Span::new(value_start, self.prev_end))?)
+            }
+            other => other,
+        };
         let span = Span::new(start, self.prev_end);
         let func = self.current_func.clone().unwrap_or_default();
         let shown = structs::display_name(&func);
@@ -4355,19 +4495,16 @@ impl Parser {
         let js_declared = matches!(&self.cur_token, Token::Identifier(w) if w == "let" || w == "const" || w == "var")
             && name(&self.peek().clone())
             && in_or_of(&self.peek_nth(1).clone());
-        let two_names = name(&self.cur_token) && *self.peek() == Token::Comma && name(&self.peek_nth(1).clone()) && in_or_of(&self.peek_nth(2).clone());
-        let in_loop = (name(&self.cur_token) && in_or_of(&self.peek().clone())) || js_declared || two_names;
+        // (and a tuple's values, `for a, b, c in xs`, `for i, (a, b) in enumerate(xs)`)
+        let at = |p: &mut Self, n: usize| if n == 0 { p.cur_token.clone() } else { p.peek_nth(n - 1).clone() };
+        let names = self.loop_names_ahead();
+        let in_loop = names.is_some_and(|n| in_or_of(&at(self, n))) || js_declared;
         if in_loop {
             return self.parse_for_in(label, paren, false);
         }
-        // Rust's `for (k, v) in &m`, `for (i, x) in xs.iter().enumerate()`: the names in the
-        // parentheses, the rest after them
-        let pattern = paren.is_some()
-            && name(&self.cur_token)
-            && *self.peek() == Token::Comma
-            && name(&self.peek_nth(1).clone())
-            && *self.peek_nth(2) == Token::RParen
-            && in_or_of(&self.peek_nth(3).clone());
+        // Rust's `for (k, v) in &m`, `for (i, x) in xs.iter().enumerate()`, `for (i, (a, b)) in
+        // ...`: the names in the parentheses, the rest after them
+        let pattern = paren.is_some() && names.is_some_and(|n| n > 1 && at(self, n) == Token::RParen && in_or_of(&at(self, n + 1)));
         if pattern {
             return self.parse_for_in(label, paren, true);
         }
@@ -4484,6 +4621,41 @@ impl Parser {
         Ok(init)
     }
 
+    /// How many tokens a loop's names take from here, if they're its names: `x`, `i, x`, `a, b, c`,
+    /// `i, (a, b)` (a tuple's values given out: see `parse_for_in`).
+    fn loop_names_ahead(&mut self) -> Option<usize> {
+        let name = |t: &Token| matches!(t, Token::Identifier(id) if !KEYWORDS.contains(&id.as_str()));
+        let at = |p: &mut Self, n: usize| if n == 0 { p.cur_token.clone() } else { p.peek_nth(n - 1).clone() };
+        let mut n = 0;
+        loop {
+            match at(self, n) {
+                t if name(&t) => n += 1,
+                Token::LParen => {
+                    n += 1;
+                    loop {
+                        if !name(&at(self, n)) {
+                            return None;
+                        }
+                        n += 1;
+                        match at(self, n) {
+                            Token::Comma => n += 1,
+                            Token::RParen => {
+                                n += 1;
+                                break;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            }
+            if at(self, n) != Token::Comma {
+                return Some(n);
+            }
+            n += 1;
+        }
+    }
+
     /// `for x in <iterable> { ... }` (Rust, Python), `for (x in <iterable>) { ... }`. The iterable is
     /// a range (`a..b`, `a..=b`, `range(...)`) with any `.rev()`/`.step_by(n)`, or `reversed(...)`.
     ///
@@ -4493,13 +4665,39 @@ impl Parser {
         if self.at_keyword("let") || self.at_keyword("const") || self.at_keyword("var") {
             self.advance(); // JavaScript's `for (const x of a)`
         }
-        let (name, name_span) = self.identifier("a loop variable")?;
-        let second = if self.cur_token == Token::Comma {
+        // the loop's names: one, two (an index and a value, a key and its value, a pair's two
+        // values) or more (a tuple's values); either of two may be a tuple's in parentheses, given
+        // out (`for i, (a, b) in enumerate(pairs)`, `for ((a, b), v) in &m`: see `parser::tuples`)
+        let mut names = Vec::new();
+        let mut given = Vec::new();
+        loop {
+            if self.cur_token == Token::LParen {
+                let at = self.cur_span;
+                given.push((names.len(), self.unpack_names()?));
+                self.part_count += 1;
+                names.push((format!("#part{}", self.part_count), at));
+            } else {
+                names.push(self.identifier("a loop variable")?);
+            }
+            if self.cur_token != Token::Comma {
+                break;
+            }
             self.advance();
-            Some(self.identifier("a loop variable")?)
-        } else {
-            None
-        };
+        }
+        // (three or more: each value of a tuple)
+        if names.len() > 2 {
+            if let Some((_, (_, at))) = given.first().map(|(i, _)| (i, names[*i].clone())) {
+                return Err(Diagnostic::error("a loop's three or more names are a tuple's values, each a name").label(at, "a tuple's in parentheses"));
+            }
+            let at = names[0].1;
+            given = vec![(0, names)];
+            self.part_count += 1;
+            names = vec![(format!("#part{}", self.part_count), at)];
+        }
+        self.loop_pattern = given;
+        let mut names = names.into_iter();
+        let (name, name_span) = names.next().expect("a loop has a name");
+        let second = names.next();
         // (Rust's `(k, v)`: its parentheses close here)
         let paren = match (pattern, paren) {
             (true, Some(open)) => {
@@ -4718,11 +4916,20 @@ impl Parser {
                 enumerate = true;
                 (iterated(self, *receiver), false)
             }
-            (items, Some(_)) if !enumerate && rust_pairs(&items) => {
-                (iterated(self, items), true)
+            (items, _) => (items, false),
+        };
+        // two names (not an index and a value): a map's key and value, or a tuple's two values,
+        // as the type of what's gone through says (Python's `for a, b in pairs`, Rust's `for (k,
+        // v) in &m`, `in pairs.iter()`): see `tuples::EACH_PART`
+        let (items, by_type) = match (items, &second) {
+            (items, Some(_)) if !enumerate && !pairs => {
+                let items = if rust_pairs(&items) { iterated(self, items) } else { items };
+                self.checks.push(Check::EachUnpacked { items: items.clone(), span });
+                (items, true)
             }
             (items, _) => (items, false),
         };
+        let pairs = pairs || by_type;
         let (enumerate, second) = if pairs { (true, second) } else { (enumerate, second) };
         let (index, value) = match (enumerate, second) {
             (true, Some(value)) => (Some(first), value),
@@ -4766,6 +4973,14 @@ impl Parser {
             vars.push(var);
         }
         nodes.push(IRNode::VarDecl(vars.iter().map(|v| local(v, None)).collect()));
+        // (a tuple's values given out of a loop variable: `for i, (a, b) in ...`)
+        let mut given_out = Vec::new();
+        for (i, names) in std::mem::take(&mut self.loop_pattern) {
+            if let Some(var) = vars.get(i) {
+                let var = var.clone();
+                given_out.extend(self.give_out(names, Expr::Variable(var), span, true, None));
+            }
+        }
         let body = self.loop_body("the `for` header", label)?;
         let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
         let from = if bytes { method("bytes") } else { itself.unwrap_or_else(|| Expr::Variable(all.clone())) };
@@ -4784,7 +4999,11 @@ impl Parser {
             Expr::Unary { op: Token::Star, expr: Box::new(bin(from.clone(), Token::Plus, Expr::Variable(at.clone()))) }
         };
         let mut each = vec![assign(vars.last().unwrap(), element)];
-        if pairs {
+        if by_type {
+            // (a map's key and value, or a tuple's two values: see `tuples::EACH_PART`)
+            let part = |k: i64| Expr::Call { name: super::tuples::EACH_PART.to_string(), args: vec![Expr::Variable(all.clone()), Expr::Variable(at.clone()), int(k)] };
+            each = vec![assign(&vars[0], part(0)), assign(&vars[1], part(1))];
+        } else if pairs {
             // (the key, and its value: see `maps.sf`)
             let all = Expr::Variable(all.clone());
             let at = Expr::Variable(at.clone());
@@ -4798,6 +5017,7 @@ impl Parser {
         } else if index.is_some() {
             each.push(assign(&vars[0], Expr::Variable(at.clone())));
         }
+        each.extend(given_out);
         // (C++'s `auto&`: what's put in the variable put back where it came from)
         let body = match (write_through, pairs) {
             (true, false) => {
@@ -5377,10 +5597,10 @@ impl Parser {
             let whole = whole?;
             let whole_span = Span::new(at, self.prev_end);
             let span = Span::new(start, self.prev_end);
-            // `x in {a, b, c}`, values written out: `x == a || x == b || x == c` (`x` a name or
-            // a value written out, worked out once)
+            // `x in {a, b, c}` and `x in (a, b, c)`, values written out: `x == a || x == b || x ==
+            // c` (`x` a name or a value written out, worked out once)
             if let Expr::Call { name, args } = &whole
-                && name == super::maps::SET_LITERAL
+                && (name == super::maps::SET_LITERAL || name == super::tuples::LITERAL)
                 && !args.is_empty()
                 && matches!(first, Expr::Variable(_) | Expr::Literal(_))
             {
@@ -6281,6 +6501,20 @@ impl Parser {
                 let open = self.cur_span;
                 self.advance(); // `(`
                 let inner = self.nested(Self::parse_logic)?;
+                // `(a, b)`: a tuple (and Python's `(a,)`, of one value): see `tuples`
+                if self.cur_token == Token::Comma {
+                    let mut values = vec![inner];
+                    while self.cur_token == Token::Comma {
+                        self.advance();
+                        if self.cur_token == Token::RParen {
+                            break;
+                        }
+                        values.push(self.nested(Self::parse_logic)?);
+                    }
+                    self.expect_closing(Token::RParen, open, "`,` or `)`")?;
+                    let tuple = self.tuple_of(values, Span::new(factor_start, self.prev_end))?;
+                    return self.postfix(tuple, factor_start);
+                }
                 self.expect_closing(Token::RParen, open, "`)`")?;
                 inner
             }
@@ -6355,6 +6589,22 @@ impl Parser {
             }
             if matches!(self.cur_token, Token::Dot | Token::Arrow) && matches!(self.peek(), Token::Identifier(_)) && !(self.case_value && self.cur_token == Token::Arrow) {
                 expr = self.member_access(expr, Span::new(factor_start, self.prev_end))?;
+                continue;
+            }
+            // Rust's `t.0`, a tuple's value (see `tuples::field`; `t.0.1`, read as a float, is two)
+            if self.cur_token == Token::Dot
+                && let Token::NumberLiteral(n) = self.peek().clone()
+                && !n.is_empty()
+                && n.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            {
+                self.advance(); // `.`
+                let span = self.cur_span;
+                self.advance(); // the number
+                let base_span = Span::new(factor_start, span.start.saturating_sub(1));
+                for part in n.split('.') {
+                    self.checks.push(Check::Field { base: expr.clone(), field: part.to_string(), span, base_span });
+                    expr = Expr::Field { base: Box::new(expr), field: part.to_string() };
+                }
                 continue;
             }
             if self.cur_token != Token::LBracket {

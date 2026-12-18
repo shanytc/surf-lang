@@ -34,6 +34,9 @@ const MAPS: &str = include_str!("maps.sf");
 /// Sets, written in Surf (added to a program that uses them).
 const SETS: &str = include_str!("sets.sf");
 
+/// Tuples, written in Surf (added to a program that may write them: see `tuples::may_tuple`).
+const TUPLES: &str = include_str!("tuples.sf");
+
 /// Complex numbers, written in Surf (added to a program that uses them).
 const COMPLEX: &str = include_str!("complex.sf");
 
@@ -62,7 +65,134 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 9] = ["lists.sf", "maps.sf", "sets.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 10] = ["lists.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+
+/// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
+/// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
+/// `std::make_pair(a, b)` and `std::make_tuple(...)` are the tuple `(a, b)`, `std::get<1>(t)` is
+/// its field, `(t)._1`, and `std::tie(a, b) = t;` is `a, b = t;` (see `Parser::unpacking`).
+fn tuple_spellings(tokens: &mut Vec<Tok>) {
+    // (where the brackets opened at `open` close, and how many values they hold, if they do)
+    fn closing(tokens: &[Tok], open: usize) -> Option<(usize, usize)> {
+        let (mut depth, mut values) = (0i32, 1);
+        for (k, (t, _)) in tokens.iter().enumerate().skip(open) {
+            match t {
+                Token::LParen | Token::LBracket | Token::LBrace | Token::Less => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace | Token::Greater => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((k, values));
+                    }
+                }
+                // (`>>` closing two)
+                Token::Shr => {
+                    depth -= 2;
+                    if depth <= 0 {
+                        return None;
+                    }
+                }
+                Token::Comma if depth == 1 => values += 1,
+                Token::SemiColon | Token::EOF => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+    // a tuple's type among a generic's types, `Set<(int, int)>`, `HashMap<(i32, i32), i32>`:
+    // `Tuple2<int, int>`, so that the copies made of it are named as its type names them
+    let mut open: Vec<bool> = Vec::new(); // (each bracket open: whether it's a generic's `<`)
+    let mut i = 0;
+    while i < tokens.len() {
+        let generic_open = |k: usize| matches!(&tokens[k].0, Token::Identifier(w) if w.chars().next().is_some_and(char::is_uppercase) || matches!(w.as_str(), "vector" | "list" | "set" | "map" | "unordered_map" | "unordered_set" | "deque" | "optional"));
+        match tokens[i].0 {
+            Token::Less if i > 0 && generic_open(i - 1) => open.push(true),
+            Token::Greater if open.last() == Some(&true) => {
+                open.pop();
+            }
+            Token::Shr if open.len() >= 2 && open[open.len() - 2..] == [true, true] => {
+                open.truncate(open.len() - 2);
+            }
+            Token::LParen if open.last() == Some(&true) && i > 0 && matches!(tokens[i - 1].0, Token::Less | Token::Comma) => {
+                if let Some((close, n)) = closing(tokens, i).filter(|(_, n)| (2..=super::tuples::MOST).contains(n)) {
+                    tokens[close].0 = Token::Greater;
+                    tokens[i].0 = Token::Less;
+                    let span = tokens[i].1;
+                    tokens.insert(i, (Token::Identifier(format!("Tuple{n}")), span));
+                    open.push(true);
+                    i += 2;
+                    continue;
+                }
+                open.push(false);
+            }
+            Token::LParen | Token::LBracket | Token::LBrace => open.push(false),
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                while open.last() == Some(&true) {
+                    open.pop();
+                }
+                open.pop();
+            }
+            Token::SemiColon => open.clear(),
+            _ => {}
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < tokens.len() {
+        let named = |k: usize, w: &str| tokens.get(k).is_some_and(|t| is_word(&t.0, w));
+        let at = |k: usize| tokens.get(k).map(|t| &t.0);
+        let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
+        let std = named(i, "std") && at(i + 1) == Some(&Token::ColonColon);
+        // `tuple[int, str]`: `Tuple2<int, str>`
+        if (named(i, "tuple") || named(i, "Tuple")) && !after_dot && at(i + 1) == Some(&Token::LBracket)
+            && let Some((close, n)) = closing(tokens, i + 1)
+            && (1..=super::tuples::MOST).contains(&n)
+            && !tokens[i + 2..close].iter().any(|t| t.0 == Token::DotDot)
+        {
+            tokens[i].0 = Token::Identifier(format!("Tuple{n}"));
+            tokens[i + 1].0 = Token::Less;
+            tokens[close].0 = Token::Greater;
+            i += 2;
+            continue;
+        }
+        if std && (named(i + 2, "pair") || named(i + 2, "tuple")) && at(i + 3) == Some(&Token::Less)
+            && let Some((_, n)) = closing(tokens, i + 3)
+            && (1..=super::tuples::MOST).contains(&n)
+        {
+            // `std::pair<A, B>`, `std::tuple<A, B, C>`: `Tuple2<A, B>`, `Tuple3<A, B, C>`
+            tokens[i + 2].0 = Token::Identifier(format!("Tuple{n}"));
+            tokens.drain(i..i + 2);
+            i += 2;
+            continue;
+        }
+        if std && (named(i + 2, "make_pair") || named(i + 2, "make_tuple")) && at(i + 3) == Some(&Token::LParen) {
+            // `std::make_pair(a, b)`: `(a, b)`
+            tokens.drain(i..i + 3);
+            i += 1;
+            continue;
+        }
+        if std && named(i + 2, "get") && at(i + 3) == Some(&Token::Less) && matches!(at(i + 4), Some(Token::NumberLiteral(_))) && at(i + 5) == Some(&Token::Greater) && at(i + 6) == Some(&Token::LParen)
+            && let Some((close, 1)) = closing(tokens, i + 6)
+        {
+            // `std::get<1>(t)`: `(t)._1`
+            let Some(Token::NumberLiteral(n)) = at(i + 4).cloned() else { unreachable!("matched above") };
+            let span = tokens[i].1;
+            tokens.splice(close + 1..close + 1, [(Token::Dot, span), (Token::Identifier(format!("_{n}")), span)]);
+            tokens.drain(i..i + 6);
+            i += 1;
+            continue;
+        }
+        if std && named(i + 2, "tie") && at(i + 3) == Some(&Token::LParen)
+            && let Some((close, _)) = closing(tokens, i + 3)
+            && at(close + 1) == Some(&Token::Assign)
+        {
+            // `std::tie(a, b) = t;`: `a, b = t;`
+            tokens.remove(close);
+            tokens.drain(i..i + 4);
+            continue;
+        }
+        i += 1;
+    }
+}
 
 /// Maps as other languages write them, made Surf's `Map<K, V>` (see `maps.sf`): Python's
 /// `dict[str, int]` and `Dict[str, int]`, Rust's `HashMap<K, V>` and `BTreeMap<K, V>` (whose
@@ -856,7 +986,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::new();
-        for text in [LISTS, MAPS, SETS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -880,7 +1010,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::new();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [LISTS, MAPS, SETS, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -2996,6 +3126,16 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // and one that uses sets the file they're written in (see `sets.sf`), before lists too
     if !own_set && set_spellings(&mut p.out) {
         p.file("sets.sf", SETS, &dir, None);
+    }
+    // a program that may write tuples gets the file they're written in (see `tuples.sf`), unless
+    // it has a `TupleN` of its own
+    let tuple_named = |t: &Token| matches!(t, Token::Identifier(t) if t.starts_with("Tuple") && t[5..].parse::<u8>().is_ok());
+    let own_tuple = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && tuple_named(&w[1].0));
+    if !own_tuple {
+        tuple_spellings(&mut p.out);
+        if super::tuples::may_tuple(&p.out) || p.out.iter().any(|(t, _)| tuple_named(t)) {
+            p.file("tuples.sf", TUPLES, &dir, None);
+        }
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)

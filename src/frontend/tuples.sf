@@ -1,0 +1,69 @@
+// Tuples: a few values of any types together, `(1, "a")`: Python's and Rust's and C#'s tuples,
+// C++'s `std::pair` and `std::tuple`. Written in Surf, for any types: a copy of `TupleN` is made
+// for each list of types a program puts together (see `generics`); a program that may write a
+// tuple has this file (see `tuples::may_tuple`), and only the copies it uses are made. A tuple
+// is a value, as a struct is: assigning one or giving it to a function copies it, `==` compares
+// it value by value, `<` in order (the first values, then the second ones, ...: see
+// `Lowering::tuple_order`), and it can be a map's key or a set's value. Its values are its
+// fields, `_0`, `_1`, ...: `t.0` (Rust), `t[0]` (Python), `t.Item1` (C#), `p.first` and
+// `p.second` (C++), `std::get<0>(t)` (see `tuples::field`).
+
+struct Tuple1<A> {
+    _0: A,
+}
+
+struct Tuple2<A, B> {
+    _0: A,
+    _1: B,
+}
+
+struct Tuple3<A, B, C> {
+    _0: A,
+    _1: B,
+    _2: C,
+}
+
+struct Tuple4<A, B, C, D> {
+    _0: A,
+    _1: B,
+    _2: C,
+    _3: D,
+}
+
+struct Tuple5<A, B, C, D, E> {
+    _0: A,
+    _1: B,
+    _2: C,
+    _3: D,
+    _4: E,
+}
+
+struct Tuple6<A, B, C, D, E, F> {
+    _0: A,
+    _1: B,
+    _2: C,
+    _3: D,
+    _4: E,
+    _5: F,
+}
+
+struct Tuple7<A, B, C, D, E, F, G> {
+    _0: A,
+    _1: B,
+    _2: C,
+    _3: D,
+    _4: E,
+    _5: F,
+    _6: G,
+}
+
+struct Tuple8<A, B, C, D, E, F, G, H> {
+    _0: A,
+    _1: B,
+    _2: C,
+    _3: D,
+    _4: E,
+    _5: F,
+    _6: G,
+    _7: H,
+}

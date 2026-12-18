@@ -52,7 +52,8 @@ What works today:
 - [Functions as values, and lambdas](#functions-as-values-and-lambdas) in Rust's, JavaScript's, Java's, Python's, C++'s and Go's styles: closures that share the variables they use, methods taken as values, calls with `_` left out, and functions given to C
 - [Generics](#generics) in Rust's, C++'s, Java's, Go's and Python's styles: a copy per type, the types written or worked out from a call's values, with defaults, numbers as parameters and generic enums
 - [Lists](#lists) that grow, in Python's, Rust's, C++'s, Java's and Go's styles: shared and freed automatically, with `map`/`filter`/`reduce`, comprehensions, slices, `split` and `join`
-- [Maps](#maps) and [sets](#sets) in Python's, Rust's, C++'s, Java's, C#'s and JavaScript's styles (maps in Go's too): their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products; keys and values of any type (structs, lists, sets, big numbers)
+- [Maps](#maps) and [sets](#sets) in Python's, Rust's, C++'s, Java's, C#'s and JavaScript's styles (maps in Go's too): their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products; keys and values of any type (structs, lists, sets, big numbers, tuples)
+- [Tuples](#tuples) in Python's, Rust's, C#'s, C++'s and Go's styles: `(1, "a")`, `return a, b`, `a, b = b, a`, `let (q, r) = divmod(17, 5)`, `for i, (a, b) in enumerate(pairs)`, ordered as Python orders them
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -2882,6 +2883,55 @@ fn main() {
 true false 1
 {2, 3} {1, 2, 3, 4} 1 {}
 Set(3) { 'new', 'sale', 'hot' } 3 true true
+```
+
+### Tuples
+A few values of any types together, `(1, "a")`: Python's, Rust's and C#'s tuples, C++'s
+`std::pair` and `std::tuple`. A tuple is a value, as a struct is: assigning one or giving it to a
+function copies it.
+
+- Written `(a, b)` (and `(a,)`, of one value); typed `(int, str)` (Rust, C#, whose names for the
+  values may be written too: `(int x, int y)`), `tuple[int, str]` (Python),
+  `std::pair<int, std::string>` and `std::tuple<...>` (C++, made by `std::make_pair(a, b)` and
+  `std::make_tuple(...)`).
+- Its values: `t.0` (Rust), `t[0]` and `t[-1]` (Python: a number written in the code), `t.Item1`
+  (C#), `p.first`, `p.second` and `std::get<0>(t)` (C++).
+- Returned, `return a, b` (Python, Go) or `return (a, b)`, and given out to names: `let (a, b) = t`
+  (Rust), `a, b = t` and `a, b = b, a` (Python, Go: the values worked out first, so that swaps
+  them), `var (a, b) = t` and `(a, b) = t` (C#), `auto [a, b] = t` and `std::tie(a, b) = t` (C++),
+  `a, b := f()` (Go); `_` for a value that isn't kept.
+- Gone through: `for a, b in pairs`, `for (a, b) in pairs.iter()`, `for i, (a, b) in
+  enumerate(pairs)`, `for ((x, y), v) in &m` (a map's tuple keys), `for a, b, c in triples`.
+- Compared with `==` and `!=`, value by value, and ordered with `<`, `<=`, `>` and `>=` as Python
+  orders them (by their first values, then their second ones, ...), so `xs.sort()` sorts a list
+  of them; `x in ("a", "e", "i")`; printed as Python prints them, `(1, "a")` and `(7,)`.
+- A map's key or a set's value, by their values: `Map<(int, int), str>`, `HashMap<(i32, i32),
+  i32>`, `Set<(int, int)>`.
+
+```c
+fn divmod(a: int, b: int) -> (int, int) {
+    return a div b, a % b;
+}
+
+fn main() {
+    let (q, r) = divmod(17, 5);
+    let pairs = [(2, "b"), (1, "z")];
+    pairs.append((2, "a"));
+    pairs.sort();
+    for i, (n, word) in enumerate(pairs) {
+        print(i, " ", n, " ", word);
+    }
+    let seen: Set<(int, int)> = set();
+    seen.add((q, r));
+    print(q, " ", r, " ", (3, 2) in seen, " ", pairs[0], " ", (q, r) < (3, 5));
+}
+```
+
+```bash
+0 1 z
+1 2 a
+2 2 b
+3 2 true (1, "z") true
 ```
 
 ### Threads
