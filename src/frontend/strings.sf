@@ -25,6 +25,14 @@ let __sf_blocks_off: int;
 let __sf_run: *u8;          // where the next block is cut from, up to `__sf_run_end`
 let __sf_run_end: *u8;
 let __sf_runs: *u8;         // the last run made: each starts with the one before it and its size
+// A set's or map's big blocks (4 KB and more) given back are kept too, a few, while the program
+// has one thread and is made for speed (see `__sf_big`): a set or map made again and again (in a
+// loop, or each time a function runs) grows through the same sizes each time, and the system's
+// heap would give the pages of one freed back to the system, to be had again (zeroed) for the
+// next. Each size has its place, its KBs modulo 17 (a set's or map's sizes up to a megabyte have
+// places of their own), the first one given back kept until it's had again.
+let __sf_bigs: [*u8; 17];
+let __sf_big_sizes: [int; 17];
 
 // A block of at least `size` bytes; it holds `__sf_block_size(size)`.
 fn __sf_block(size: int) -> *u8 {
@@ -44,6 +52,44 @@ fn __sf_block(size: int) -> *u8 {
         return made;
     }
     return malloc(size);
+}
+
+// 1 where the program is made for speed, 0 where it's made for size (`-Os`): code generation puts
+// the number in place of each call (see `optimize::speed`), and the code a choice leaves out isn't
+// made; this is for a backend that doesn't (it's the fast way).
+fn __sf_speed() -> int {
+    return 1;
+}
+
+// A set's or map's values or slots made room for (see `__sf_bigs`), where the program is made for
+// speed (see `__sf_speed`): block `old` of `size` bytes (none if it's null) given back, and one of
+// `room` bytes (none if it's 0) had, from those kept or the system's heap, with the first `size`
+// bytes of `old` copied to it if `copy`.
+fn __sf_big(old: *u8, size: int, room: int, copy: bool) -> *u8 {
+    let made: *u8 = null;
+    if room > 0 {
+        let at = (room >> 10) % 17;
+        if __sf_big_sizes[at] == room && __sf_blocks_off == 0 {
+            made = __sf_bigs[at];
+            __sf_bigs[at] = null;
+            __sf_big_sizes[at] = 0;
+        } else {
+            made = malloc(room);
+        }
+        if copy && old != null {
+            memcpy(made, old, size);
+        }
+    }
+    if old != null {
+        let at = (size >> 10) % 17;
+        if size >= 4096 && __sf_blocks_off == 0 && __sf_bigs[at] == null {
+            __sf_bigs[at] = old;
+            __sf_big_sizes[at] = size;
+        } else {
+            free(old);
+        }
+    }
+    return made;
 }
 
 // A new run to cut blocks from, twice as big as the last (64 KB first, 16 MB at most).
@@ -104,6 +150,10 @@ fn __sf_blocks_shared() {
 fn __sf_blocks_free() {
     for class in 1..9 {
         __sf_blocks[class] = 0;
+    }
+    for i in 0..17 {
+        free(__sf_bigs[i]);
+        __sf_bigs[i] = 0;
     }
     let run = __sf_runs;
     while run != 0 {

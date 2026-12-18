@@ -243,6 +243,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                         // (a constant's type is written out: nothing in the code says it any more)
                         let data = constants.get(&local.name).cloned();
                         let ty = if data.is_some() && ty == Type::Infer { types.var(&local.name).declared() } else { ty };
+                        // (one of zeros is where those that start with nothing are, which start as
+                        // zeros, and take no room in the program's file: `let checksum = 0;`,
+                        // `let counts = [0; 400];`)
+                        let data = data.filter(|d| !matches!(d, Data::Bytes(bytes) if bytes.iter().all(|b| *b == 0)));
                         Local { name: local.name.clone(), ty, init: None, data }
                     })
                     .collect();
@@ -6422,14 +6426,16 @@ fn rename_var(stmts: &mut [IRNode], from: &str, to: &str) {
     super::cells::exprs_mut(stmts, &mut |e| expr(e, from, to));
 }
 
-/// Whether `e` is a value of zeros written in the code: `0`, `0.0`, `false`, or a struct of them
-/// (`(0, 0)`, `Point { x: 0, y: 0 }`, with no fields left out).
+/// Whether `e` is a value of zeros written in the code: `0`, `0.0`, `false`, or a struct or array
+/// of them (`(0, 0)`, `Point { x: 0, y: 0 }`, with no fields left out; `[0; 3]`).
 fn zeros(e: &Expr) -> bool {
     match e {
         Expr::Literal(Literal::Int(0)) => true,
         Expr::Literal(Literal::Float(f)) => f.to_bits() == 0,
         Expr::Cast { expr, .. } | Expr::At { expr, .. } => zeros(expr),
         Expr::StructLit { name: Some(_), fields, heap: Heap::No, call: false, .. } => !fields.is_empty() && fields.iter().all(|(_, v)| zeros(v)),
+        // (an array of them, `[0; 3]`, `[0, 0]`)
+        Expr::ArrayLit { elems, .. } => !elems.is_empty() && elems.iter().all(zeros),
         _ => false,
     }
 }

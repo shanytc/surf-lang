@@ -2907,7 +2907,8 @@ function copies it.
   orders them (by their first values, then their second ones, ...), so `xs.sort()` sorts a list
   of them; `x in ("a", "e", "i")`; printed as Python prints them, `(1, "a")` and `(7,)`.
 - A map's key or a set's value, by their values: `Map<(int, int), str>`, `HashMap<(i32, i32),
-  i32>`, `Set<(int, int)>`.
+  i32>`, `Set<(int, int)>` (a tuple of numbers is hashed and compared where it is, without a
+  call): see [Keys](examples/keys) in the tables below.
 - Python's lists of them: `zip(a, b)`, `enumerate(xs)` and `m.items()` (of lists, or of arrays'
   values, as `sum([1, 2])` and `sorted(xs)` take them too).
 
@@ -3639,6 +3640,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Fractions](examples/fractions) | exact rational numbers: the Bernoulli numbers to B(90) (Akiyama–Tanigawa), the harmonic number H(1500) and the 400th convergent of e's continued fraction, each shown by its numerator's and denominator's digits; C's written by hand (base 10^9 digits, Knuth's long division, Euclid's algorithm, kept reduced as Python's), Surf's its own fractions | `surf examples/fractions/fractions.sf -r` |
 | [Maps](examples/maps) | keys and their values: the frequencies of a generated text's 300,000 words and the ten most frequent, the Collatz chains below 100,000 remembered in a map, and a breadth-first search of a 20,000-node graph kept as a map of lists; C's written by hand (an insertion-ordered open-addressing table), Surf's its own dictionaries | `surf examples/maps/maps.sf -r` |
 | [Sets](examples/sets) | values each held once: the primes below 200,000 in a set (twin primes, Goldbach's sums), two generated texts' words (what both have, either has, only one has), a breadth-first search of a 30,000-node graph a level at a time, and the numbers below 300,000 reached from 1, taken from a set of those to do one at a time; C's written by hand (an insertion-ordered open-addressing table), Surf's its own (Python's) sets | `surf examples/sets/sets.sf -r` |
+| [Keys](examples/keys) | maps and sets whose keys are tuples: Conway's game of life on a board without edges for 150 generations (the live cells a set of points, their neighbours counted in a map), a 320 x 320 maze searched breadth first (each open cell's distance in a map), the edit distance of two made-up sequences of 420 worked out by a function that remembers what it has worked out (in a map keyed by the two places), and every state three jugs of water can be brought to, for four sets of jugs (a set of triples); C's written by hand (each tuple packed into one 64-bit number, insertion-ordered open-addressing tables), Surf's its own (Python's) tuples, dictionaries and sets | `surf examples/keys/keys.sf -r` |
 | [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |
 
 [Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's
@@ -3671,16 +3673,17 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Snake | 4,160† | 2,208† | 2,400 | 1,648† | 3,808 | 3,028 | 3,092 | 2,706 | 2,706 | **1,624** ✅ | **1,425** ✅ | ✅ 14% smaller |
 | Blocks | 3,984† | 1,952 | 5,264 | 1,472† | 3,062 | 9,774 | 9,774 | 8,901 | 8,901 | 1,476 | **1,386** ✅ | ✅ 6% smaller |
 | Mines | 3,344 | 1,584 | 2,032 | 1,296 | 2,862 | 2,396 | 2,396 | 2,317 | 2,381 | **1,274** ✅ | **1,216** ✅ | ✅ 6% smaller |
-| Words | 5,328† | 3,552 | 5,152 | 2,112† | 6,321 | 4,017 | 3,825 | 3,585 | 3,393 | 2,426 | **2,106** ✅ | ✅ 0% smaller |
+| Words | 5,328† | 3,552 | 5,152 | 2,112† | 6,321 | 4,466 | 4,274 | 3,951 | 3,759 | 2,426 | **2,106** ✅ | ✅ 0% smaller |
 | Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,218 | 2,619 | 2,619 | 2,555 | 2,555 | 1,057 | **1,007** ✅ | ✅ 2% smaller |
-| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,639 | 9,339 | 9,275 | 10,539 | 10,475 | **2,537** ✅ | **2,413** ✅ | ✅ 15% smaller |
+| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,639 | 19,194 | 19,194 | 24,718 | 24,718 | **2,537** ✅ | **2,413** ✅ | ✅ 15% smaller |
 | Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,678 | 15,805 | 15,869 | 15,752 | 15,816 | 6,876 | **6,144** ✅ | ✅ 2% smaller |
-| Threads | 688 | 432 | 528† | 368 | 831 | 1,186 | 1,186 | 1,186 | 1,186 | **300** ✅ | **295** ✅ | ✅ 20% smaller |
-| Bignum | 3,696 | 3,072 | 4,080 | 1,936 | **1,832** ✅ | 18,930 | 18,930 | 18,666 | 18,730 | **1,428** ✅ | **1,413** ✅ | ✅ 27% smaller |
-| Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **4,032** ✅ | 8,356 | 8,356 | 8,354 | 8,354 | **2,700** ✅ | **2,685** ✅ | ✅ 66% smaller |
-| Fractions | 10,992† | 10,016 | 11,760 | 6,176 | **2,726** ✅ | 38,271 | 38,271 | 34,699 | 34,699 | **2,140** ✅ | **2,102** ✅ | ✅ 66% smaller |
-| Maps | 4,992 | 4,048 | 4,448 | 2,448† | **2,443** ✅ | 10,285 | 10,285 | 9,453 | 9,453 | **1,593** ✅ | **1,556** ✅ | ✅ 36% smaller |
-| Sets | 6,352 | 5,616 | 7,200† | 3,472 | **3,420** ✅ | 23,596 | 23,596 | 22,754 | 22,754 | **1,973** ✅ | **1,932** ✅ | ✅ 44% smaller |
+| Threads | 688 | 432 | 528† | 368 | 831 | 1,250 | 1,250 | 1,250 | 1,250 | **300** ✅ | **295** ✅ | ✅ 20% smaller |
+| Bignum | 3,696 | 3,072 | 4,080 | 1,936 | **1,832** ✅ | 48,038 | 48,038 | 47,090 | 47,090 | **1,428** ✅ | **1,413** ✅ | ✅ 27% smaller |
+| Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **4,032** ✅ | 8,420 | 8,420 | 8,418 | 8,418 | **2,700** ✅ | **2,685** ✅ | ✅ 66% smaller |
+| Fractions | 10,992† | 10,016 | 11,760 | 6,176 | **2,726** ✅ | 45,135 | 45,135 | 36,642 | 36,642 | **2,140** ✅ | **2,102** ✅ | ✅ 66% smaller |
+| Maps | 4,992 | 4,048 | 4,448 | 2,448† | **2,443** ✅ | 15,436 | 15,436 | 14,540 | 14,540 | **1,593** ✅ | **1,556** ✅ | ✅ 36% smaller |
+| Sets | 6,352 | 5,616 | 7,200† | 3,472 | **3,420** ✅ | 31,232 | 31,232 | 30,242 | 30,242 | **1,973** ✅ | **1,932** ✅ | ✅ 44% smaller |
+| Keys | 5,520 | 4,416† | 5,696 | 2,656 | 4,555 | 19,829 | 19,829 | 21,875 | 21,939 | **2,553** ✅ | **2,469** ✅ | ✅ 7% smaller |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
@@ -3689,34 +3692,36 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Snake | 11,776 | 11,776 | 11,264 | **6,656** ✅ | **8,192** ✅ | **9,216** ✅ | **4,608** ✅ | **5,120** ✅ | **6,656** ✅ | **3,072** ✅ | ✅ 73% smaller |
 | Blocks | 11,264 | 14,336 | 10,752 | **6,144** ✅ | 18,432 | 18,944 | 10,752 | 11,776 | **6,144** ✅ | **3,072** ✅ | ✅ 71% smaller |
 | Mines | 10,752 | 11,264 | 10,752 | **5,632** ✅ | **7,168** ✅ | **7,680** ✅ | **4,096** ✅ | **4,608** ✅ | **5,632** ✅ | **3,072** ✅ | ✅ 71% smaller |
-| Words | 12,800 | 14,336 | 11,264 | **10,240** ✅ | **10,240** ✅ | **10,240** ✅ | **5,632** ✅ | **5,632** ✅ | **8,192** ✅ | **4,096** ✅ | ✅ 64% smaller |
+| Words | 12,800 | 14,336 | 11,264 | **10,240** ✅ | **10,752** ✅ | 11,264 | **5,632** ✅ | **6,144** ✅ | **8,192** ✅ | **4,096** ✅ | ✅ 64% smaller |
 | Crunch | 10,752 | 12,288 | 10,240 | **5,120** ✅ | **6,656** ✅ | **7,168** ✅ | **4,608** ✅ | **4,608** ✅ | **5,120** ✅ | **3,072** ✅ | ✅ 70% smaller |
-| Sorts | 13,824 | 43,520† | 12,288 | 13,312 | 15,360 | 15,360 | 14,336 | 14,848 | **8,192** ✅ | **7,168** ✅ | ✅ 42% smaller |
-| Matrix | 19,456 | 24,064 | 15,872 | 36,864 | 29,696 | 29,696 | 24,576 | 25,088 | 17,920 | **13,312** ✅ | ✅ 16% smaller |
-| Threads | 9,728 | 9,728 | 9,728 | **7,680** ✅ | **8,704** ✅ | **9,216** ✅ | **7,680** ✅ | **8,192** ✅ | **6,144** ✅ | **5,120** ✅ | ✅ 47% smaller |
-| Bignum | 12,288 | 13,312 | 11,264 | 16,384 | 48,128 | 48,128 | 44,032 | 44,544 | 13,312 | **10,240** ✅ | ✅ 9% smaller |
-| Decimals | 19,968 | 29,184 | 17,408 | 26,112 | 35,328 | 35,840 | 29,696 | 30,208 | 18,432 | **13,824** ✅ | ✅ 21% smaller |
-| Fractions | 19,456 | 20,992 | 15,360 | 22,016 | 89,088 | 89,600 | 83,456 | 84,480 | 17,920 | **14,336** ✅ | ✅ 7% smaller |
-| Maps | 13,312 | 13,824 | 11,776 | 18,432 | 24,576 | 25,088 | 21,504 | 22,016 | 13,312 | **11,264** ✅ | ✅ 4% smaller |
-| Sets | 15,360 | 17,408 | 13,312 | 16,896 | 33,792 | 34,304 | 30,720 | 31,232 | **12,800** ✅ | **10,752** ✅ | ✅ 19% smaller |
+| Sorts | 13,824 | 43,520† | 12,288 | 13,312 | 25,088 | 25,600 | 28,672 | 29,184 | **8,192** ✅ | **6,656** ✅ | ✅ 46% smaller |
+| Matrix | 19,456 | 24,064 | 15,872 | 36,864 | 29,696 | 30,208 | 25,088 | 25,600 | 17,920 | **13,312** ✅ | ✅ 16% smaller |
+| Threads | 9,728 | 9,728 | 9,728 | **7,680** ✅ | **8,704** ✅ | **9,216** ✅ | **7,680** ✅ | **8,192** ✅ | **5,632** ✅ | **5,120** ✅ | ✅ 47% smaller |
+| Bignum | 12,288 | 13,312 | 11,264 | 16,384 | 86,016 | 86,528 | 77,824 | 78,336 | 13,312 | **10,240** ✅ | ✅ 9% smaller |
+| Decimals | 19,968 | 29,184 | 17,408 | 26,112 | 38,912 | 39,424 | 33,280 | 33,792 | 18,432 | **13,824** ✅ | ✅ 21% smaller |
+| Fractions | 19,456 | 20,992 | 15,360 | 22,016 | 174,080 | 175,104 | 158,208 | 158,720 | 17,920 | **14,336** ✅ | ✅ 7% smaller |
+| Maps | 13,312 | 13,824 | 11,776 | 19,456 | 31,232 | 31,744 | 27,648 | 27,648 | 13,312 | **11,264** ✅ | ✅ 4% smaller |
+| Sets | 15,360 | 17,408 | 13,312 | 17,920 | 41,472 | 42,496 | 38,400 | 38,400 | **12,800** ✅ | **10,752** ✅ | ✅ 19% smaller |
+| Keys | 13,824 | 14,848 | 11,776 | 18,432 | 29,696 | 30,208 | 28,672 | 29,184 | 11,776 | **9,728** ✅ | ✅ 17% smaller |
 
 Run time of each demo, many times over (millions of the processor's cycles a run takes, the least of 7, the
 builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,415 | 609† | 517† | 2,488 | 544 | 543 | **508** ✅ | **505** ✅ | 1,042 | 975 | ✅ 2% faster |
-| Mines | 2,235 | 950 | 503† | 1,322 | **457** ✅ | 527 | **486** ✅ | **465** ✅ | 768 | 683 | ✅ 9% faster |
-| Words | 1,608 | 526† | 519† | 1,288 | 567 | 579 | **491** ✅ | 520 | 1,026 | 857 | ✅ 5% faster |
-| Crunch | 1,140 | 472 | 453† | 1,302 | **292** ✅ | **280** ✅ | **269** ✅ | **268** ✅ | 577 | 697 | ✅ 41% faster |
-| Sorts | 1,316† | 530† | 314† | 989 | **267** ✅ | **247** ✅ | **269** ✅ | **245** ✅ | 624 | 468 | ✅ 22% faster |
-| Matrix | 541† | 127† | 119† | 757 | **109** ✅ | **106** ✅ | **107** ✅ | **115** ✅ | 140 | 143 | ✅ 11% faster |
-| Threads | 1,706 | 1,581 | 1,506† | 1,810 | **1,453** ✅ | **1,373** ✅ | **1,319** ✅ | **1,355** ✅ | 1,645 | 1,724 | ✅ 12% faster |
-| Bignum | 3,487† | 638† | 647† | 678 | **499** ✅ | **491** ✅ | **449** ✅ | **448** ✅ | **503** ✅ | **584** ✅ | ✅ 30% faster |
-| Decimals | 863† | 434† | 372† | 919 | **354** ✅ | **353** ✅ | **368** ✅ | **349** ✅ | 459 | 444 | ✅ 6% faster |
-| Fractions | 311† | 218† | 203† | **161** ✅ | **81** ✅ | **80** ✅ | **81** ✅ | **80** ✅ | **110** ✅ | **108** ✅ | ✅ 61% faster |
-| Maps | 358† | 190† | 195† | 465 | **181** ✅ | **183** ✅ | **179** ✅ | **181** ✅ | 295 | 299 | ✅ 6% faster |
-| Sets | 687† | 358† | 360† | 745 | **324** ✅ | **327** ✅ | **322** ✅ | **335** ✅ | 478 | 497 | ✅ 10% faster |
+| Blocks | 3,564† | 628† | 520† | 2,520 | 548 | 545 | **517** ✅ | **505** ✅ | 1,061 | 985 | ✅ 3% faster |
+| Mines | 1,742† | 657 | 392† | 1,114 | 395 | 393 | **372** ✅ | **371** ✅ | 595 | 569 | ✅ 5% faster |
+| Words | 1,549 | 518† | 502† | 1,214 | 538 | 553 | **496** ✅ | **498** ✅ | 875 | 685 | ✅ 1% faster |
+| Crunch | 1,047† | 408† | 365† | 1,151 | **244** ✅ | **244** ✅ | **244** ✅ | **240** ✅ | 465 | 531 | ✅ 34% faster |
+| Sorts | 1,304 | 521† | 314† | 983 | **268** ✅ | **243** ✅ | **258** ✅ | **242** ✅ | 617 | 467 | ✅ 23% faster |
+| Matrix | 535† | 125† | 109† | 698 | **106** ✅ | **105** ✅ | **106** ✅ | **106** ✅ | 136 | 131 | ✅ 4% faster |
+| Threads | 1,676 | 1,614 | 1,606 | 1,896 | **1,443** ✅ | **1,396** ✅ | **1,335** ✅ | **1,309** ✅ | 1,664 | 1,673 | ✅ 18% faster |
+| Bignum | 3,406† | 628† | 626† | 644 | **481** ✅ | **475** ✅ | **432** ✅ | **478** ✅ | **483** ✅ | **531** ✅ | ✅ 31% faster |
+| Decimals | 861† | 407† | 355† | 849 | **337** ✅ | **334** ✅ | **338** ✅ | **339** ✅ | 439 | 435 | ✅ 6% faster |
+| Fractions | 306† | 215† | 200† | **161** ✅ | **83** ✅ | **83** ✅ | **82** ✅ | **82** ✅ | **106** ✅ | **104** ✅ | ✅ 59% faster |
+| Maps | 352† | 185† | 184† | 437 | **154** ✅ | **151** ✅ | **158** ✅ | **155** ✅ | 266 | 276 | ✅ 18% faster |
+| Sets | 675† | 356† | 355† | 678 | **286** ✅ | **282** ✅ | **305** ✅ | **292** ✅ | 453 | 447 | ✅ 21% faster |
+| Keys | 616† | 274† | 270† | 884 | **236** ✅ | **237** ✅ | **236** ✅ | **241** ✅ | 352 | 357 | ✅ 13% faster |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3724,18 +3729,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 154† | 173† | 621 | **153** ✅ | **134** ✅ | **153** ✅ | **134** ✅ | 345 | 315 | ✅ 13% faster |
-| insertion | 986,430 | 60 | 82† | 66† | 507 | 66 | 68 | **64** ✅ | **65** ✅ | 279 | 108 | ✅ 3% faster |
-| selection | 1,994 | 60 | 609† | 205† | 299 | **124** ✅ | **124** ✅ | **124** ✅ | **126** ✅ | 206 | 207 | ✅ 40% faster |
-| quick | 11,559 | 1,500 | 153† | 151† | 339 | **133** ✅ | **133** ✅ | **133** ✅ | **130** ✅ | 330 | 208 | ✅ 14% faster |
-| merge | 21,952 | 1,500 | 199† | 195† | 697 | **185** ✅ | **185** ✅ | 196 | 211 | 636 | 345 | ✅ 5% faster |
-| heap | 20,167 | 1,500 | 382† | 323† | 823 | **288** ✅ | **283** ✅ | **281** ✅ | **282** ✅ | 530 | 504 | ✅ 13% faster |
-| counting | 2,000 | 6,000 | 171† | 178† | 313 | **157** ✅ | **153** ✅ | **155** ✅ | **152** ✅ | 240 | 179 | ✅ 11% faster |
-| radix | 6,000 | 4,000 | 318† | 313† | 617 | **312** ✅ | **305** ✅ | **312** ✅ | **301** ✅ | 442 | 353 | ✅ 4% faster |
-| bucket | 130,077 | 400 | 123† | 123† | 485 | **97** ✅ | **101** ✅ | **98** ✅ | **100** ✅ | 281 | 128 | ✅ 21% faster |
-| shell | 29,874 | 1,500 | 367† | 361† | 749 | **287** ✅ | **286** ✅ | **284** ✅ | **286** ✅ | 601 | 418 | ✅ 21% faster |
-| comb | 9,363 | 2,000 | 507† | 591 | 1,066 | **475** ✅ | **482** ✅ | **489** ✅ | **497** ✅ | 837 | 673 | ✅ 6% faster |
-| intro | 13,072 | 1,500 | 163† | 155† | 367 | **135** ✅ | **135** ✅ | **136** ✅ | **134** ✅ | 333 | 219 | ✅ 14% faster |
+| bubble | 984,437 | 40 | 150† | 172† | 625 | 152 | **133** ✅ | 152 | **135** ✅ | 346 | 316 | ✅ 11% faster |
+| insertion | 986,430 | 60 | 78† | 66† | 500 | **64** ✅ | **63** ✅ | **61** ✅ | **62** ✅ | 272 | 105 | ✅ 8% faster |
+| selection | 1,994 | 60 | 599† | 204† | 294 | **118** ✅ | **119** ✅ | **119** ✅ | **119** ✅ | 205 | **202** ✅ | ✅ 42% faster |
+| quick | 11,559 | 1,500 | 150† | 149† | 329 | **129** ✅ | **131** ✅ | **130** ✅ | **129** ✅ | 323 | 204 | ✅ 13% faster |
+| merge | 21,952 | 1,500 | 187† | 197† | 679 | **181** ✅ | **175** ✅ | 219 | 224 | 622 | 348 | ✅ 6% faster |
+| heap | 20,167 | 1,500 | 372† | 312† | 806 | **278** ✅ | **275** ✅ | **273** ✅ | **272** ✅ | 514 | 488 | ✅ 13% faster |
+| counting | 2,000 | 6,000 | 173† | 178† | 318 | **157** ✅ | **161** ✅ | **159** ✅ | **155** ✅ | 241 | 177 | ✅ 10% faster |
+| radix | 6,000 | 4,000 | 316† | 313† | 623 | 316 | **304** ✅ | 315 | **302** ✅ | 447 | 354 | ✅ 4% faster |
+| bucket | 130,077 | 400 | 121† | 119† | 482 | **95** ✅ | **94** ✅ | **94** ✅ | **95** ✅ | 274 | 125 | ✅ 21% faster |
+| shell | 29,874 | 1,500 | 362† | 358† | 744 | **281** ✅ | **283** ✅ | **274** ✅ | **276** ✅ | 582 | 403 | ✅ 23% faster |
+| comb | 9,363 | 2,000 | 428† | 464† | 845 | **404** ✅ | **404** ✅ | **405** ✅ | **408** ✅ | 613 | 556 | ✅ 6% faster |
+| intro | 13,072 | 1,500 | 159† | 151† | 348 | **132** ✅ | **131** ✅ | **132** ✅ | **131** ✅ | 323 | 211 | ✅ 13% faster |
 <!-- compare:end -->
 
 ## Optimizing

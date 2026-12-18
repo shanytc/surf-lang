@@ -27,6 +27,31 @@ use super::lower::{COPY, INDEX, NONNULL, ZERO};
 use super::types::{Ty, Types};
 use super::{Expr, IRNode, Literal, PrintArg, Token};
 
+/// Program `nodes` with each call of `__sf_speed()` (see `strings.sf`) the number it is: 1 where the
+/// code is made for speed, else 0 (for size, `-Os`), so the code the libraries choose for the
+/// other is left out (with the functions only it calls).
+pub fn speed(nodes: &[IRNode], fast: bool) -> Vec<IRNode> {
+    fn expr(e: &mut Expr, fast: bool) {
+        if let Expr::Call { name, args } = e
+            && name == "__sf_speed"
+            && args.is_empty()
+        {
+            *e = Expr::Literal(Literal::Int(i64::from(fast)));
+            return;
+        }
+        for c in children_mut(e) {
+            expr(c, fast);
+        }
+    }
+    let mut out = nodes.to_vec();
+    for node in &mut out {
+        if let IRNode::Function { body, .. } = node {
+            super::cells::exprs_mut(body, &mut |e| expr(e, fast));
+        }
+    }
+    out
+}
+
 /// `nodes` (a lowered program) optimized; `types` are its types, which code generation goes on
 /// using.
 pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {

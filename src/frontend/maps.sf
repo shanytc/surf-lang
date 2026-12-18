@@ -12,7 +12,7 @@
 // the bits of the key's hash there, up to the 30th (the sign bit is set only in an empty slot,
 // the 31st only in a slot whose key was taken out), so a key looked for is compared only with
 // the keys whose slots have its hash's bits: the entries of the others aren't read. The index is
-// made again, twice as large, when two thirds full (each key's hash worked out again).
+// made again, four times as large, when two thirds full (each key's hash worked out again).
 //
 // A key taken out leaves a hole where its entry was (marked in `hole`), which loops pass over,
 // and its slot is 0x40000000: not empty, so a key looked for goes on past it, as past another
@@ -144,9 +144,14 @@ impl<K, V> Map<K, V> {
             self.last = 0;
         }
         // (what the loop reads, in its own names: its writes to the slots then can't change them;
-        // the slots there kept where they're enough, after holes are squeezed out)
+        // the slots there kept where they're enough, after holes are squeezed out; for speed, only
+        // where they're as many, others had as `__sf_big` has them)
         let slots = self.slots;
-        if slots == null || size > self.mask + 1 {
+        if __sf_speed() != 0 {
+            if slots == null || size != self.mask + 1 {
+                slots = __sf_big(slots as *u8, (self.mask + 1) * sizeof(int), size * sizeof(int), false) as *int;
+            }
+        } else if slots == null || size > self.mask + 1 {
             free(slots);
             slots = malloc(size * sizeof(int));
         }
@@ -169,7 +174,13 @@ impl<K, V> Map<K, V> {
     // Room for twice as many entries, the new room cleared (seldom: `_slow`, see `place`).
     fn more_room_slow(&mut self) {
         let room = self.room * 2 > 8 ? self.room * 2 : 8;
-        let entries: *MapEntry<K, V> = realloc(self.entries, room * sizeof(MapEntry<K, V>));
+        // (for speed, one given back may be had again: see `__sf_big`)
+        let entries: *MapEntry<K, V> = null;
+        if __sf_speed() != 0 {
+            entries = __sf_big(self.entries as *u8, self.room * sizeof(MapEntry<K, V>), room * sizeof(MapEntry<K, V>), true) as *MapEntry<K, V>;
+        } else {
+            entries = realloc(self.entries, room * sizeof(MapEntry<K, V>));
+        }
         // (cleared if a key or a value put there lets go of what was there: see `__sf_held`;
         // a value of zeros is given each key as it's added, see `place`)
         if __sf_held(&entries[0]) != 0 {
@@ -210,6 +221,14 @@ impl<K, V> Map<K, V> {
             }
             at = (at + 1) & mask;
         }
+        return self.put_slow(key, at, tag);
+    }
+
+    // `key`, which isn't in the map, added with a value of zeros: in slot `at`, with tag `tag`
+    // (see `place`, whose look for it is then small enough to be put in place of its calls, as
+    // C's look in a table is: `_slow`, as each key is added once, and looked for many times).
+    // Where its entry is.
+    fn put_slow(&mut self, key: K, at: int, tag: int) -> int {
         if self.used == self.room {
             self.more_room_slow();
         }
@@ -221,7 +240,9 @@ impl<K, V> Map<K, V> {
         self.used += 1;
         if self.used * 3 >= (self.mask + 1) * 2 {
             // (holes squeezed out then move this entry down, but it's still the last)
-            self.index_slow((self.mask + 1) * 2);
+            // (four times as many slots, as Python's small dicts grow:
+            // made again half as often, and a key looked for found in fewer steps)
+            self.index_slow((self.mask + 1) * 4);
             return self.used - 1;
         }
         return e;
@@ -265,6 +286,10 @@ impl<K, V> Map<K, V> {
     // Where `key`'s entry is, added if it isn't there with a value of zeros or, where its type
     // has one, a new value (an empty list or map: C++'s `m[k].push_back(x)`).
     fn added(&mut self, key: K) -> int {
+        // (a value that holds nothing is new as zeros: nothing more to do, see `__sf_fresh`)
+        if __sf_held(&self.entries[0].second) == 0 {
+            return self.place(key);
+        }
         let before = self.used - self.holes;
         let e = self.place(key);
         if self.used - self.holes > before {
@@ -876,8 +901,13 @@ impl<K, V> Drop for Map<K, V> {
                 __sf_forget(&self.entries[e].second);
             }
         }
-        free(self.entries);
-        free(self.slots);
+        if __sf_speed() != 0 {
+            __sf_big(self.entries as *u8, self.room * sizeof(MapEntry<K, V>), 0, false);
+            __sf_big(self.slots as *u8, (self.mask + 1) * sizeof(int), 0, false);
+        } else {
+            free(self.entries);
+            free(self.slots);
+        }
         free(self.hole);
     }
 }

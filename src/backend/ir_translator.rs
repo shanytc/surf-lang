@@ -239,6 +239,9 @@ impl IRTranslator {
         format: Format,
         opt: Opt,
         cpu: Cpu) -> (String, Vec<String>) {
+        // (the libraries' choices between speed and size made: see `optimize::speed`)
+        let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os);
+        let nodes = &chosen[..];
         // the types of the program as written: the optimizer and the code generators use the same
         let types = Types::infer(nodes);
         let optimized;

@@ -104,9 +104,14 @@ impl<T> Set<T> {
             self.holes = 0;
             self.first = 0;
         }
-        // (the slots there kept where they're enough: after holes are squeezed out)
+        // (the slots there kept where they're enough, after holes are squeezed out; for speed,
+        // only where they're as many, others had as `__sf_big` has them)
         let slots = self.slots;
-        if slots == null || size > self.mask + 1 {
+        if __sf_speed() != 0 {
+            if slots == null || size != self.mask + 1 {
+                slots = __sf_big(slots as *u8, (self.mask + 1) * sizeof(int), size * sizeof(int), false) as *int;
+            }
+        } else if slots == null || size > self.mask + 1 {
             free(slots);
             slots = malloc(size * sizeof(int));
         }
@@ -129,7 +134,13 @@ impl<T> Set<T> {
     // Room for twice as many values, the new room cleared (seldom).
     fn more_room_slow(&mut self) {
         let room = self.room * 2 > 8 ? self.room * 2 : 8;
-        let items: *T = realloc(self.items, room * sizeof(T));
+        // (for speed, one given back may be had again: see `__sf_big`)
+        let items: *T = null;
+        if __sf_speed() != 0 {
+            items = __sf_big(self.items as *u8, self.room * sizeof(T), room * sizeof(T), true) as *T;
+        } else {
+            items = realloc(self.items, room * sizeof(T));
+        }
         // (cleared if a value put there lets go of what was there: see `__sf_held`)
         if __sf_held(&items[0]) != 0 {
             memset(&items[self.room], 0, (room - self.room) * sizeof(T));
@@ -159,6 +170,14 @@ impl<T> Set<T> {
             }
             at = (at + 1) & mask;
         }
+        self.put_slow(value, at, tag);
+        return true;
+    }
+
+    // `value`, which isn't in the set, put in: in slot `at`, with tag `tag` (see `add`, whose
+    // look for it is then small enough to be put in place of its calls, as C's look in a table
+    // is: `_slow`, as each value is put in once, and looked for many times).
+    fn put_slow(&mut self, value: T, at: int, tag: int) {
         if self.used == self.room {
             self.more_room_slow();
         }
@@ -168,9 +187,10 @@ impl<T> Set<T> {
         self.slots[at] = e | tag;
         self.used += 1;
         if self.used * 3 >= (self.mask + 1) * 2 {
-            self.index_slow((self.mask + 1) * 2);
+            // (four times as many slots, as Python's small dicts grow:
+            // made again half as often, and a value looked for found in fewer steps)
+            self.index_slow((self.mask + 1) * 4);
         }
-        return true;
     }
 
     // `value in s`
@@ -679,8 +699,13 @@ impl<T> Drop for Set<T> {
                 __sf_forget(&self.items[e]);
             }
         }
-        free(self.items);
-        free(self.slots);
+        if __sf_speed() != 0 {
+            __sf_big(self.items as *u8, self.room * sizeof(T), 0, false);
+            __sf_big(self.slots as *u8, (self.mask + 1) * sizeof(int), 0, false);
+        } else {
+            free(self.items);
+            free(self.slots);
+        }
         free(self.hole);
     }
 }

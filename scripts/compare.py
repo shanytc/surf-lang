@@ -56,6 +56,7 @@ PROGRAMS = [
     ("Fractions", "examples/fractions/fractions.c", "examples/fractions/fractions.sf", 3, False),
     ("Maps", "examples/maps/maps.c", "examples/maps/maps.sf", 3, False),
     ("Sets", "examples/sets/sets.c", "examples/sets/sets.sf", 3, False),
+    ("Keys", "examples/keys/keys.c", "examples/keys/keys.sf", 3, False),
 ]
 # Sorts' twelve sorts, each timed by itself (-D ONLY=its number): how many times it sorts the
 # demo's 2,000 numbers, so that each takes long enough to measure

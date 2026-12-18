@@ -2632,8 +2632,10 @@ pub const CALLS: [usize; 4] = [6, 12, 24, 48];
 /// A call in a loop, where the time goes, is replaced by a function up to this size: the call
 /// itself, and saving registers for it, would take longer than the code, and the function's
 /// code where it's called is made for the values it's given there (measured: Blocks' `fits`, 82,
-/// in its loops, as C compilers do at `-O3`).
-const HOT: usize = 100;
+/// in its loops, as C compilers do at `-O3`; and a set's or map's look for a key, `add` and
+/// `place` with their keys' hash and comparison, up to 169 for a triple's, as C's look in a
+/// table is put where it's used: Keys 13% faster than with 100).
+const HOT: usize = 180;
 
 /// At `-Os`, the biggest function called from one place put in place of its call: the program is
 /// made with each (and each of `CALLS`) and the shortest kept (measured: Matrix is shortest with
@@ -2691,14 +2693,19 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // (a function of the runtime named `..._slow` is the path another rarely takes: it
             // stays a function, so the other, a quick test and a call, is small enough to be put in
             // place of its calls, as `__sf_str_release`'s for a string in a block)
-            if crate::frontend::runtime::is_runtime(name) && name.ends_with("_slow") {
+            // (but for the shortest code, a method of the libraries' called from one place in them
+            // is put there: a set's or map's `put_slow`, in its `add` or `place`, is apart only for
+            // the faster code, see `HOT`)
+            let method = |f: &str| crate::frontend::structs::method_parts(f).is_some_and(|(owner, _)| crate::frontend::preprocess::library_struct(owner.split('<').next().unwrap_or(&owner)));
+            let lone = cg.opt == Opt::Os && callers.len() == 1 && method(name) && method(callers[0]);
+            if crate::frontend::runtime::is_runtime(name) && name.ends_with("_slow") && !lone {
                 return None;
             }
             // (and for the shorter code, the other stays a function too: its test and call, in
             // place of each call of it, take more than the call; and so does any of the
             // runtime's that calls another, `__sf_u32_rem`'s `__sf_u32_div`: the call is made
-            // where it's put, with more around it)
-            if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) {
+            // where it's put, with more around it; but see `lone`)
+            if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone {
                 let mut calls = false;
                 each_call(body, &mut |called| calls |= !matches!(called, INDEX | NONNULL | ZERO | COPY));
                 if calls {

@@ -1,0 +1,240 @@
+// Keys: maps and sets whose keys are tuples, in Surf, whose tuples are Python's (`(x, y)`,
+// `tuple[int, int]`, `t[0]`, `x, y = t`, `for (x, y) in cells`), as its dicts' keys and its sets'
+// values. The same work as keys.c, which packs each tuple into one 64-bit number for hash tables
+// written by hand in C, to compare the two in size and speed: Conway's game of life on a board
+// without edges (the live cells a set of points, their neighbours counted in a map), a maze
+// searched breadth first (each open cell's distance in a map), the edit distance of two made-up
+// sequences worked out by a function that remembers what it has worked out (in a map keyed by
+// the two places), and the states three jugs of water can be brought to (a set of triples).
+//
+//   run it:            surf keys.sf -r
+//   for timing:        surf -D ROUNDS=5 keys.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what keys.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller).
+
+#ifdef DEMO
+#define BOX 20
+#define GENERATIONS 30
+#define SIDE 60
+#define LETTERS 60
+#define JUGS 1
+#else
+#define BOX 64
+#define GENERATIONS 150
+#define SIDE 320
+#define LETTERS 420
+#define JUGS 4
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+let seed: u32 = 2024;
+
+let checksum = 0;
+
+fn next() -> u32 {
+    seed = seed * 1664525 + 1013904223;
+    return seed >> 8;
+}
+
+// the game of life: cells alive by chance in a BOX by BOX square, then GENERATIONS steps, each
+// cell's live neighbours counted in a map, a cell alive after with 3 of them (or 2, if it was)
+fn life(show: bool) {
+    let live: set[tuple[int, int]] = set();
+    for x in 0..BOX {
+        for y in 0..BOX {
+            if next() % 3 == 0 {
+                live.add((x, y));
+            }
+        }
+    }
+    for g in 0..GENERATIONS {
+        let counts: dict[tuple[int, int], int] = {};
+        for (x, y) in live {
+            for dx in -1..2 {
+                for dy in -1..2 {
+                    if dx != 0 || dy != 0 {
+                        let cell = (x + dx, y + dy);
+                        counts[cell] = counts.get(cell, 0) + 1;
+                    }
+                }
+            }
+        }
+        let after: set[tuple[int, int]] = set();
+        for cell, n in counts.items() {
+            if n == 3 || (n == 2 && cell in live) {
+                after.add(cell);
+            }
+        }
+        live = after;
+    }
+    let sum = 0;
+    for (x, y) in live {
+        sum += x * 7 + y * 13;
+    }
+    checksum += len(live) + sum;
+    if show {
+        print(f"Life: {len(live)} cells alive after {GENERATIONS} generations, their places adding up to {sum}");
+    }
+}
+
+// a SIDE by SIDE maze, a cell a wall by chance (three in ten, none by the corner), searched
+// breadth first from the corner: each open cell reached a distance in a map, the cells to go on
+// from in a list
+fn maze(show: bool) {
+    let walls: set[tuple[int, int]] = set();
+    for x in 0..SIDE {
+        for y in 0..SIDE {
+            if next() % 10 < 3 && x + y > 2 {
+                walls.add((x, y));
+            }
+        }
+    }
+    let dist: dict[tuple[int, int], int] = {};
+    dist[(0, 0)] = 0;
+    let todo: list[tuple[int, int]] = [(0, 0)];
+    let at = 0;
+    let far = 0;
+    let total = 0;
+    let moves = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    while at < len(todo) {
+        let (x, y) = todo[at];
+        at += 1;
+        let d = dist[(x, y)];
+        total += d;
+        if d > far {
+            far = d;
+        }
+        for (dx, dy) in moves {
+            let step = (x + dx, y + dy);
+            if 0 <= step[0] < SIDE && 0 <= step[1] < SIDE && step not in walls && step not in dist {
+                dist[step] = d + 1;
+                todo.append(step);
+            }
+        }
+    }
+    checksum += len(dist) + total + far;
+    if show {
+        print(f"Maze: {len(dist)} of {SIDE * SIDE} cells reached from the corner, the farthest {far} steps away, the distances adding up to {total}");
+    }
+}
+
+// the two sequences of letters whose edit distance is worked out
+let la = [0; LETTERS];
+let lb = [0; LETTERS];
+
+// the fewest changes (a letter put in, taken out or replaced) that make `la` from place `i` on
+// into `lb` from place `j` on, each pair of places worked out once (kept in `known`)
+fn edits(i: int, j: int, known: dict[tuple[int, int], int]) -> int {
+    if i == LETTERS {
+        return LETTERS - j;
+    }
+    if j == LETTERS {
+        return LETTERS - i;
+    }
+    let key = (i, j);
+    if key in known {
+        return known[key];
+    }
+    let fewest = 0;
+    if la[i] == lb[j] {
+        fewest = edits(i + 1, j + 1, known);
+    } else {
+        fewest = 1 + min(edits(i + 1, j, known), edits(i, j + 1, known), edits(i + 1, j + 1, known));
+    }
+    known[key] = fewest;
+    return fewest;
+}
+
+// the edit distance of two sequences of LETTERS letters (of 4) made by chance, the second a copy
+// of the first with some changed
+fn distance(show: bool) {
+    for i in 0..LETTERS {
+        let letter = (next() % 4) as int;
+        la[i] = letter;
+        lb[i] = next() % 5 == 0 ? (next() % 4) as int : letter;
+    }
+    let known: dict[tuple[int, int], int] = {};
+    let d = edits(0, 0, known);
+    checksum += d + len(known);
+    if show {
+        print(f"Edits: {LETTERS} letters made into another {LETTERS} in {d} changes, {len(known)} pairs of places worked out");
+    }
+}
+
+// the states three jugs of these sizes can be brought to from empty (filling one, emptying one,
+// pouring one into another until it's empty or the other's full): a set of triples, searched
+// breadth first
+fn jugs(show: bool) {
+    let sizes = [(41, 37, 29), (43, 31, 23), (47, 29, 19), (53, 23, 17)];
+    let states = 0;
+    let sum = 0;
+    for k in 0..JUGS {
+        let (a, b, c) = sizes[k];
+        let caps = [a, b, c];
+        let seen: set[tuple[int, int, int]] = {(0, 0, 0)};
+        let todo: list[tuple[int, int, int]] = [(0, 0, 0)];
+        let at = 0;
+        while at < len(todo) {
+            let (x, y, z) = todo[at];
+            at += 1;
+            let w = [x, y, z];
+            let after = [[0; 3]; 12];
+            let n = 0;
+            for i in 0..3 {
+                // (fill jug i)
+                after[n] = w;
+                after[n][i] = caps[i];
+                n += 1;
+            }
+            for i in 0..3 {
+                // (empty it)
+                after[n] = w;
+                after[n][i] = 0;
+                n += 1;
+            }
+            for i in 0..3 {
+                for j in 0..3 {
+                    if i != j {
+                        // (pour jug i into jug j)
+                        let amount = min(w[i], caps[j] - w[j]);
+                        after[n] = w;
+                        after[n][i] -= amount;
+                        after[n][j] += amount;
+                        n += 1;
+                    }
+                }
+            }
+            for water in after {
+                let state = (water[0], water[1], water[2]);
+                if state not in seen {
+                    seen.add(state);
+                    todo.append(state);
+                    sum += state[0] * 3 + state[1] * 5 + state[2] * 7;
+                }
+            }
+        }
+        states += len(seen);
+    }
+    checksum += states + sum;
+    if show {
+        print(f"Jugs: {states} states reached by {JUGS} sets of three jugs, adding up to {sum}");
+    }
+}
+
+fn main() {
+    for round in 0..ROUNDS {
+        let show = round == ROUNDS - 1;
+        seed = 2024;
+        checksum = 0;
+        life(show);
+        maze(show);
+        distance(show);
+        jugs(show);
+        if show {
+            print(f"Checksum: {checksum}");
+        }
+    }
+}
