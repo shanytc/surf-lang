@@ -95,6 +95,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     let nodes = super::threads::channel_loops(nodes, defs);
     // (a map's `m[k]` a call of its method, see `maps`)
     let nodes = super::maps::brackets(nodes, defs);
+    // (a loop through a variable nothing changes goes through it, not a copy)
+    let nodes = loop_views(nodes);
+    // (an array of numbers or tuples written in the code that's only read: the program's data)
+    let nodes = constant_arrays(nodes, defs);
     // (a string variable a loop's rounds each start empty kept from round to round, see `strings`)
     let nodes = super::strings::reused(nodes, defs);
     let nodes = super::operators::expand(nodes, defs);
@@ -129,6 +133,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         literals: HashMap::new(),
         fitting: HashMap::new(),
         array_functions: HashMap::new(),
+        by_value: HashSet::new(),
         func: String::new(),
         temps: Vec::new(),
         pointer_params: HashSet::new(),
@@ -346,6 +351,9 @@ struct Lowering<'a> {
     fitting: HashMap<String, Vec<String>>,
     /// generated functions for arrays, by what they're for
     array_functions: HashMap<String, String>,
+    /// The functions making a struct or an array from values that are all numbers (see
+    /// `copy_into`)
+    by_value: HashSet<String>,
     // the function being lowered:
     func: String,
     /// hidden variables: areas for temporary structs, and values `print` keeps
@@ -1406,6 +1414,20 @@ impl Lowering<'_> {
                 }
                 let (a, b) = (self.convert(left, &common), self.convert(right, &common));
                 if common == Ty::U32 {
+                    // (by a power of 2 written in the code: its bits, `x % 4` is `x & 3`, and
+                    // `x / 4` the bits from the third up)
+                    if matches!(op, Token::IntDiv | Token::Percent)
+                        && let Some(k) = int_constant(&b)
+                        && k > 0
+                        && k & (k - 1) == 0
+                    {
+                        let n = i64::from(k.trailing_zeros());
+                        return Some(match op {
+                            Token::Percent => bin(a, Token::Ampersand, int(k - 1)),
+                            _ if n == 0 => a,
+                            _ => bin(bin(a, Token::Shr, int(n)), Token::Ampersand, int((1i64 << (32 - n)) - 1)),
+                        });
+                    }
                     // (no error to give where `b` is a number other than 0)
                     let message = if matches!(int_constant(&b), Some(k) if k != 0) { cast(int(0), bytes()) } else { message };
                     return Some(match op {
@@ -1929,6 +1951,27 @@ impl Lowering<'_> {
     /// `copy` (the address of a value of type `t`, just copied) with the number of its class
     /// written, if `t` is a class others are made from or made from another: a copy into a place
     /// for a `Base` is a `Base`, whatever it was copied from.
+    /// `value` (of type `t`, `size` bytes) copied to `place`; or, made by a function from values
+    /// that are all numbers (`(x, y)`, `[a, b, c]`: see `by_value`), made there instead of in a
+    /// temporary that's then copied, as what makes it reads only its arguments, which are worked
+    /// out before it writes anything (`p = (p.1, p.0)` too).
+    fn copy_into(&self, place: Expr, value: Expr, size: i64, t: &Ty) -> Expr {
+        let mut made = &value;
+        while let Expr::Cast { expr, .. } | Expr::At { expr, .. } = made {
+            made = expr;
+        }
+        if let Expr::Call { name, args } = made
+            && !args.is_empty()
+            && self.by_value.contains(name)
+            && !self.types.needs_drop(t)
+        {
+            let mut args = args.clone();
+            args[0] = cast(place, bytes());
+            return call(name, args);
+        }
+        call(COPY, vec![place, value, int(size)])
+    }
+
     fn stamped(&self, copy: Expr, t: &Ty) -> Expr {
         match t {
             Ty::Struct(s) if self.defs.is_polymorphic(s) => call(STAMP, vec![copy, int(self.defs.struct_id(s))]),
@@ -2269,7 +2312,7 @@ impl Lowering<'_> {
                     } else {
                         value
                     };
-                    let copied = call(COPY, vec![self.var_address(name), value, int(size)]);
+                    let copied = self.copy_into(self.var_address(name), value, size, &ty);
                     out.push(statement(self.stamped(copied, &ty)));
                     if let Some(flag) = flag {
                         out.push(IRNode::Assign { name: flag, value: int(1) });
@@ -2304,7 +2347,7 @@ impl Lowering<'_> {
                     } else {
                         (place, value)
                     };
-                    let copied = call(COPY, vec![place, value, int(size)]);
+                    let copied = self.copy_into(place, value, size, &ty);
                     out.push(statement(self.stamped(copied, &ty)));
                 } else {
                     let value = self.value_into(value, &ty);
@@ -2389,7 +2432,7 @@ impl Lowering<'_> {
                     let returns = self.returns.clone();
                     let value = self.value_into(e, &returns);
                     let size = self.size(&returns);
-                    let copied = call(COPY, vec![Expr::Variable(ret.clone()), value, int(size)]);
+                    let copied = self.copy_into(Expr::Variable(ret.clone()), value, size, &returns);
                     let copied = self.stamped(copied, &returns);
                     let cleanup = self.clean_up_leaving(None);
                     if cleanup.is_empty() && self.after.is_empty() {
@@ -4189,6 +4232,10 @@ impl Lowering<'_> {
             if matches!(inner, Expr::Call { .. } | Expr::Method { .. }) {
                 return self.expr(a);
             }
+            // (a struct just made, `(x, y)`, holding nothing to let go of: lent where it's made)
+            if matches!(inner, Expr::StructLit { heap: Heap::No, .. }) && !self.types.needs_drop(p) {
+                return self.value_into(a, p);
+            }
         }
         let value = self.value_into(a, p);
         let copy = self.temp_record(p);
@@ -4288,6 +4335,15 @@ impl Lowering<'_> {
                 vec![IRNode::Store { dst: deref(cast(slot, pointer_to(bytes()))), value: call(&new, Vec::new()) }]
             });
             return call(&helper, vec![cast(at, bytes())]);
+        }
+        // `__sf_held(&place)` (in `maps.sf`, `sets.sf`): 1 if a value of the place's type holds
+        // others it lets go of (strings, lists, ...), else 0, as the program is made: a place it's
+        // put in must hold zeros first (what's there is let go of), others needn't be cleared
+        if name == "__sf_held"
+            && let [place] = args
+        {
+            let held = self.types.of(place).pointee();
+            return int(i64::from(self.types.needs_drop(&held)));
         }
         // `__sf_forget(&place)` (in `lists.sf`): what's at a place of any type is let go of
         if name == "__sf_forget"
@@ -4530,6 +4586,12 @@ impl Lowering<'_> {
         let t = Ty::Struct(strukt.to_string());
         let area = pointer_to(self.area(&t));
         let size = self.size(&t);
+        if indices.iter().all(|&i| {
+            let ty = Ty::from_declared(&def.fields[i].ty);
+            !ty.in_memory() && !ty.counted()
+        }) {
+            self.by_value.insert(name.clone());
+        }
         let mut params = vec![("dst".to_string(), area.clone())];
         for &i in indices {
             let ty = Ty::from_declared(&def.fields[i].ty);
@@ -4958,6 +5020,12 @@ impl Lowering<'_> {
     /// (the rest 0), or with `repeat`, the one value in each place.
     fn array_value(&mut self, values: &[Expr], len: usize, repeat: bool, elem: &Ty) -> Expr {
         let target = self.temp_record(&Ty::Array(Box::new(elem.clone()), len));
+        // (one value of zeros in each place, `[(0, 0); 12]`: the array cleared)
+        if repeat && let [value] = values && zeros(value) && !self.types.needs_drop(elem) {
+            let size = self.size(&Ty::Array(Box::new(elem.clone()), len));
+            self.last_temp = Some(target.clone());
+            return call(ZERO, vec![target, int(size)]);
+        }
         let lowered: Vec<Expr> = values.iter().map(|v| self.value_into(v, elem)).collect();
         let function = if repeat { self.fill_function(elem, len) } else { self.array_function(elem, len, values.len()) };
         let mut args = vec![target.clone()];
@@ -4971,6 +5039,17 @@ impl Lowering<'_> {
     /// any is put there, so one that reads the array reads what it held); an array of zeroes is
     /// cleared.
     fn array_in_place(&mut self, name: &str, value: &Expr, ty: &Ty) -> Option<Expr> {
+        // (one value of zeros in each place, a struct's too, `[(0, 0); 12]`: the array cleared)
+        if let Expr::ArrayLit { elems, repeat: true, .. } = value
+            && let [one] = &elems[..]
+            && zeros(one)
+            && ty.array().is_some_and(|(elem, _)| !self.types.needs_drop(&elem))
+            && !self.flags.contains_key(name)
+        {
+            let at = self.var_address(name);
+            let size = self.size(ty);
+            return Some(call(ZERO, vec![at, int(size)]));
+        }
         let (elem, len, elems, repeat) = number_array(ty, value)?;
         if self.flags.contains_key(name) {
             return None;
@@ -4993,10 +5072,27 @@ impl Lowering<'_> {
     /// with nothing between them, or zeroes.
     fn fills_whole(&mut self, name: &str, value: &Expr) -> bool {
         let ty = self.types.var(name);
-        let Some((elem, len, elems, repeat)) = number_array(&ty, value) else { return false };
         if self.in_place.as_deref() == Some(name) || self.flags.contains_key(name) {
             return false;
         }
+        // (a struct written out, `(i, j)`: made there whole, each field or zeros, see
+        // `literal_function`)
+        if let Expr::StructLit { name: Some(strukt), heap: Heap::No, call: false, .. } = unmarked(value)
+            && ty == Ty::Struct(strukt.clone())
+            && !self.types.needs_drop(&ty)
+            && !self.defs.is_polymorphic(strukt)
+        {
+            return true;
+        }
+        // (one value of zeros in each place: the array cleared, see `array_in_place`)
+        if let Expr::ArrayLit { elems, repeat: true, .. } = value
+            && let [one] = &elems[..]
+            && zeros(one)
+            && ty.array().is_some_and(|(elem, _)| !self.types.needs_drop(&elem))
+        {
+            return true;
+        }
+        let Some((elem, len, elems, repeat)) = number_array(&ty, value) else { return false };
         !repeat || matches!(int_constant(&elems[0]), Some(0)) || self.size(&ty) == len as i64 * self.size(elem)
     }
 
@@ -5011,7 +5107,7 @@ impl Lowering<'_> {
     fn put(&mut self, at: Expr, value: Expr, t: &Ty, copies: bool) -> IRNode {
         if t.in_memory() {
             let size = self.size(t);
-            let copied = call(COPY, vec![cast(at, bytes()), value, int(size)]);
+            let copied = self.copy_into(cast(at, bytes()), value, size, t);
             if copies && self.types.needs_drop(t) {
                 let keep = self.keep_function(t);
                 return statement(call(&keep, vec![copied]));
@@ -5034,6 +5130,9 @@ impl Lowering<'_> {
         }
         let name = format!("__sf_a{}", self.array_functions.len());
         self.array_functions.insert(key, name.clone());
+        if !elem.in_memory() && !elem.counted() {
+            self.by_value.insert(name.clone());
+        }
         let array = Ty::Array(Box::new(elem.clone()), len);
         let area = pointer_to(self.area(&array));
         let size = self.size(&array);
@@ -5068,6 +5167,9 @@ impl Lowering<'_> {
         }
         let name = format!("__sf_a{}", self.array_functions.len());
         self.array_functions.insert(key, name.clone());
+        if !elem.in_memory() && !elem.counted() {
+            self.by_value.insert(name.clone());
+        }
         let array = Ty::Array(Box::new(elem.clone()), len);
         let area = pointer_to(self.area(&array));
         let params = vec![("dst".to_string(), area.clone()), ("v".to_string(), self.param_type(elem))];
@@ -5101,6 +5203,30 @@ impl Lowering<'_> {
     /// struct's by its own equality if it has one (see `own_equal`), else field by field; a
     /// list's, a set's and a map's by their values (see `__key_eq__` in `lists.sf`).
     fn differ(&mut self, a: Expr, b: Expr, t: &Ty) -> Expr {
+        // (a struct of whole numbers, with no room between them: its bytes, a word at a time,
+        // `(x, y)`'s as one 64-bit number)
+        if let Some(fields) = self.plain_fields(t) {
+            let size: i64 = fields.iter().map(|(_, _, n)| *n).sum();
+            let mut differ: Option<Expr> = None;
+            let mut offset = 0;
+            while offset < size {
+                let chunk = if size - offset >= 4 { Type::Int } else if size - offset >= 2 { Type::I16 } else { Type::U8 };
+                let width = match chunk {
+                    Type::I64 => 8,
+                    Type::Int => 4,
+                    Type::I16 => 2,
+                    _ => 1,
+                };
+                let word = |at: &Expr| deref(cast(bin(cast(at.clone(), bytes()), Token::Plus, int(offset)), pointer_to(chunk.clone())));
+                let one = bin(word(&a), Token::BangEqual, word(&b));
+                differ = Some(match differ {
+                    Some(before) => bin(before, Token::OrOr, one),
+                    None => one,
+                });
+                offset += width;
+            }
+            return differ.unwrap_or_else(|| int(0));
+        }
         let equal = match t {
             Ty::Struct(s) if self.own_equal(s).is_some() => {
                 let f = self.own_function(s, true);
@@ -5170,6 +5296,26 @@ impl Lowering<'_> {
                 call("__sf_hash_word", vec![cast(call(&f, vec![at]), Type::U32)])
             }
             Ty::Struct(s) if self.own_equal(s).is_some() => cast(int(0), Type::U32),
+            // (a struct of whole numbers, with no room between them: two at a time as one 64-bit
+            // number, `__sf_hash_fib(x, y)` for `(x, y)` (see `strings.sf`), each one after folded
+            // in with what's hashed so far; a number alone, as a number is)
+            Ty::Struct(_) if self.plain_fields(t).is_some() => {
+                let fields = self.plain_fields(t).expect("checked");
+                let one = fields.len() == 1;
+                let mut hash: Option<Expr> = None;
+                for (offset, ty, _) in fields {
+                    let value = cast(deref(cast(bin(cast(at.clone(), bytes()), Token::Plus, int(offset)), pointer_to(ty))), Type::Int);
+                    hash = Some(match hash {
+                        Some(h) => cast(call("__sf_hash_fib", vec![h, value]), Type::Int),
+                        None => value,
+                    });
+                }
+                match hash {
+                    Some(h) if one => call("__sf_hash_word", vec![cast(h, Type::U32)]),
+                    Some(h) => cast(h, Type::U32),
+                    None => cast(int(0), Type::U32),
+                }
+            }
             Ty::Struct(_) | Ty::Array(..) => {
                 let f = self.hash_function(t);
                 call(&f, vec![cast(at, bytes())])
@@ -5182,6 +5328,31 @@ impl Lowering<'_> {
             }
             _ => cast(int(0), Type::U32),
         }
+    }
+
+    /// The fields of struct type `t`, if it holds whole numbers only (of 32 bits or fewer: ints,
+    /// characters, bools, enums' numbers), with no room between them or after them (whose bytes
+    /// are what equal values have alike): each one's place, its lowered type and its size. A
+    /// tuple of ints is one, `(int, int)`.
+    fn plain_fields(&mut self, t: &Ty) -> Option<Vec<(i64, Type, i64)>> {
+        let Ty::Struct(s) = t else { return None };
+        if self.defs.enum_def(s).is_some() || self.own_equal(s).is_some() || self.own_hash(s).is_some() || self.newtype(t).is_some() {
+            return None;
+        }
+        let def = self.defs.strukt(s)?.clone();
+        let mut fields = Vec::new();
+        let mut total = 0;
+        for f in &def.fields {
+            let ty = Ty::from_declared(&f.ty);
+            if !matches!(ty, Ty::Int | Ty::Char | Ty::Bool | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::U32 | Ty::Enum(_)) {
+                return None;
+            }
+            let lowered = self.lower_type(&ty.declared());
+            let (size, _) = self.size_align(&ty.declared());
+            fields.push((self.offset(s, &f.name), lowered, size));
+            total += size;
+        }
+        (!fields.is_empty() && total == self.size(t)).then_some(fields)
     }
 
     /// The function of a list's, a set's or a map's (type `t`) named `method`, which compares or
@@ -6013,6 +6184,256 @@ fn number_array<'a>(ty: &'a Ty, value: &'a Expr) -> Option<(&'a Ty, usize, &'a [
     (numbers && count == len && !elems.is_empty()).then_some((&**elem, *len, &elems[..], *repeat))
 }
 
+/// Whether statements `stmts` may change variable `var`, or what it holds: give it a value, write
+/// in it (`var[i] = x`, `var.x = 1`), take its address, call a method of it or give it to a
+/// function (which may change an array given it). As much as can be said: what a pointer copied
+/// from it points to isn't followed.
+fn writes(stmts: &[IRNode], var: &str) -> bool {
+    fn names(e: &Expr, var: &str) -> bool {
+        matches!(e, Expr::Variable(v) if v == var) || crate::frontend::optimize::children(e).into_iter().any(|c| names(c, var))
+    }
+    fn changes(e: &Expr, var: &str) -> bool {
+        match e {
+            Expr::Unary { op: Token::Ampersand, expr } if names(expr, var) => true,
+            Expr::Method { receiver, .. } if names(receiver, var) => true,
+            // (`len(xs)` only reads it)
+            Expr::Call { name, args } if name != "len" && args.iter().any(|a| matches!(a, Expr::Variable(v) if v == var)) => true,
+            _ => crate::frontend::optimize::children(e).into_iter().any(|c| changes(c, var)),
+        }
+    }
+    stmts.iter().any(|s| match s {
+        IRNode::Assign { name, value } => name == var || changes(value, var),
+        IRNode::Store { dst, value } => names(dst, var) || changes(value, var),
+        IRNode::Eval(e) | IRNode::Return(Some(e)) => changes(e, var),
+        IRNode::Call { args, .. } => args.iter().any(|a| matches!(a, Expr::Variable(v) if v == var) || changes(a, var)),
+        IRNode::Print { args, .. } => args.iter().any(|a| matches!(a, PrintArg::Expr(e) if changes(e, var))),
+        IRNode::If { cond, then_branch, else_branch } => changes(cond, var) || writes(then_branch, var) || else_branch.as_ref().is_some_and(|b| writes(b, var)),
+        IRNode::Loop { cond, body, step } => cond.as_ref().is_some_and(|c| changes(c, var)) || writes(body, var) || writes(step, var),
+        IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) | IRNode::Return(None) => false,
+        _ => true,
+    })
+}
+
+/// Program `nodes` with each `for` loop through a variable of its function going through that
+/// variable itself, not a copy of it made first (see `Parser::for_each`), where nothing can change
+/// the variable while the loop runs: the loop doesn't, and no other name can reach what it holds
+/// (its address is never taken, it's never given another variable but a loop's copy, kept
+/// anywhere, returned or given a function, `len` aside).
+fn loop_views(nodes: Vec<IRNode>) -> Vec<IRNode> {
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            IRNode::Function { name, params, return_type, mut body } if name != GLOBALS_FUNCTION => {
+                let whole = body.clone();
+                let mut renames = Vec::new();
+                views_in(&mut body, &whole, &mut renames);
+                for (from, to) in &renames {
+                    rename_var(&mut body, from, to);
+                }
+                IRNode::Function { name, params, return_type, body }
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// `loop_views` in statements `stmts` (and those in them), of a function whose statements are
+/// `whole`: each loop's copy that's left out, and the variable it was a copy of, added to
+/// `renames`.
+fn views_in(stmts: &mut [IRNode], whole: &[IRNode], renames: &mut Vec<(String, String)>) {
+    for s in stmts.iter_mut() {
+        match s {
+            IRNode::If { then_branch, else_branch, .. } => {
+                views_in(then_branch, whole, renames);
+                if let Some(b) = else_branch {
+                    views_in(b, whole, renames);
+                }
+            }
+            IRNode::Loop { body, step, .. } => {
+                views_in(body, whole, renames);
+                views_in(step, whole, renames);
+            }
+            _ => {}
+        }
+    }
+    for i in 0..stmts.len().saturating_sub(1) {
+        let found = match (&stmts[i], &stmts[i + 1]) {
+            (IRNode::VarDecl(locals), IRNode::Assign { name: all, value }) if all.contains("_.items") && locals.iter().any(|l| l.name == *all) => match unmarked(value) {
+                Expr::Variable(v) if !v.starts_with(super::parser::GLOBAL_PREFIX) && declares(whole, v) && !escapes(whole, v) => {
+                    let after = stmts[i + 2..].iter().find(|s| matches!(s, IRNode::Loop { .. }));
+                    after.filter(|l| !writes(std::slice::from_ref(*l), v) && !put_in(std::slice::from_ref(*l), all)).map(|_| (all.clone(), v.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((all, v)) = found {
+            if let IRNode::VarDecl(locals) = &mut stmts[i] {
+                locals.retain(|l| l.name != all);
+            }
+            stmts[i + 1] = IRNode::Eval(Expr::Literal(Literal::Int(0)));
+            renames.push((all, v));
+        }
+    }
+}
+
+/// Whether statements `stmts` give variable `var` a value, write in it (C++'s `for (auto& x : xs)`
+/// puts `x` back in its loop's copy) or take its address.
+fn put_in(stmts: &[IRNode], var: &str) -> bool {
+    let mut found = false;
+    super::operators::each_expr(stmts, &mut |e| {
+        if let Expr::Unary { op: Token::Ampersand, expr } = e
+            && super::lending::mentions(expr, var)
+        {
+            found = true;
+        }
+    });
+    fn changed(stmts: &[IRNode], var: &str) -> bool {
+        stmts.iter().any(|s| match s {
+            IRNode::Assign { name, .. } => name == var,
+            IRNode::Store { dst, .. } => super::lending::mentions(dst, var),
+            IRNode::If { then_branch, else_branch, .. } => changed(then_branch, var) || else_branch.as_ref().is_some_and(|b| changed(b, var)),
+            IRNode::Loop { body, step, .. } => changed(body, var) || changed(step, var),
+            _ => false,
+        })
+    }
+    found || changed(stmts, var)
+}
+
+/// Whether statements `stmts` (or those in them) declare variable `var`.
+fn declares(stmts: &[IRNode], var: &str) -> bool {
+    stmts.iter().any(|s| match s {
+        IRNode::VarDecl(locals) => locals.iter().any(|l| l.name == var),
+        IRNode::If { then_branch, else_branch, .. } => declares(then_branch, var) || else_branch.as_ref().is_some_and(|b| declares(b, var)),
+        IRNode::Loop { body, step, .. } => declares(body, var) || declares(step, var),
+        _ => false,
+    })
+}
+
+/// Whether another name can reach what variable `var` holds after statements `stmts` (see
+/// `loop_views`): its address taken, it given another variable (a loop's copy, see
+/// `Parser::for_each`, aside), kept, returned or given a function (`len` aside), or a method of a
+/// part of it called (a method of the variable itself keeps nothing of it: a list's, a set's).
+fn escapes(stmts: &[IRNode], var: &str) -> bool {
+    fn bare(e: &Expr, var: &str) -> bool {
+        matches!(unmarked(e), Expr::Variable(v) if v == var)
+    }
+    fn expr(e: &Expr, var: &str) -> bool {
+        match e {
+            Expr::Unary { op: Token::Ampersand, expr: inner } if super::lending::mentions(inner, var) => true,
+            Expr::Method { receiver, .. } if !bare(receiver, var) && super::lending::mentions(receiver, var) => true,
+            Expr::Call { name, args } if name != "len" && args.iter().any(|a| bare(a, var)) => true,
+            Expr::Method { args, .. } if args.iter().any(|a| bare(a, var)) => true,
+            Expr::StructLit { fields, .. } if fields.iter().any(|(_, v)| bare(v, var)) => true,
+            Expr::ArrayLit { elems, .. } if elems.iter().any(|v| bare(v, var)) => true,
+            _ => super::optimize::children(e).into_iter().any(|c| expr(c, var)),
+        }
+    }
+    stmts.iter().any(|s| match s {
+        IRNode::Assign { name, value } => (bare(value, var) && !name.contains("_.items")) || expr(value, var),
+        IRNode::Store { dst, value } => bare(value, var) || expr(dst, var) || expr(value, var),
+        IRNode::Eval(e) => expr(e, var),
+        IRNode::Return(Some(e)) => bare(e, var) || expr(e, var),
+        IRNode::Call { args, .. } => args.iter().any(|a| bare(a, var) || expr(a, var)),
+        IRNode::Print { args, .. } => args.iter().any(|a| matches!(a, PrintArg::Expr(e) if expr(e, var))),
+        IRNode::If { cond, then_branch, else_branch } => expr(cond, var) || escapes(then_branch, var) || else_branch.as_ref().is_some_and(|b| escapes(b, var)),
+        IRNode::Loop { cond, body, step } => cond.as_ref().is_some_and(|c| expr(c, var)) || escapes(body, var) || escapes(step, var),
+        IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) | IRNode::Return(None) => false,
+        IRNode::Function { .. } => true,
+    })
+}
+
+/// Program `nodes` with each array of numbers or tuples of numbers written in the code that a
+/// function only reads (`let moves = [(1, 0), (0, 1)];`) a global of its own instead, which
+/// `constant_globals` makes the program's data: nothing to make it each time the function runs.
+fn constant_arrays(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+    let _ = defs;
+    // (a number that fits an int, or a struct written out of them, its fields named or not)
+    fn number(e: &Expr) -> bool {
+        matches!(int_constant(e), Some(n) if Ty::Int.holds(n)) || matches!(e, Expr::Literal(Literal::Char(_)))
+    }
+    fn constant(e: &Expr) -> bool {
+        match e {
+            Expr::StructLit { name: Some(_), fields, call: false, heap: Heap::No, .. } => !fields.is_empty() && fields.iter().all(|(_, v)| number(v)),
+            e => number(e),
+        }
+    }
+    let mut hoisted: Vec<(String, Expr)> = Vec::new();
+    let mut out: Vec<IRNode> = nodes
+        .into_iter()
+        .map(|node| match node {
+            IRNode::Function { name, params, return_type, mut body } if name != GLOBALS_FUNCTION => {
+                let mut renames: Vec<(String, String)> = Vec::new();
+                let mut i = 0;
+                while i + 1 < body.len() {
+                    let found = match (&body[i], &body[i + 1]) {
+                        (IRNode::VarDecl(locals), IRNode::Assign { name: var, value: Expr::ArrayLit { elems, repeat: false, .. } })
+                            if locals.len() == 1 && locals[0].name == *var && locals[0].init.is_none() && locals[0].ty == Type::Infer && !elems.is_empty() && elems.iter().all(constant) =>
+                        {
+                            let rest: Vec<IRNode> = body.iter().enumerate().filter(|(k, _)| *k != i + 1).map(|(_, n)| n.clone()).collect();
+                            (!writes(&rest, var)).then(|| var.clone())
+                        }
+                        _ => None,
+                    };
+                    if let Some(var) = found {
+                        let IRNode::Assign { value, .. } = body.remove(i + 1) else { unreachable!("matched above") };
+                        body.remove(i);
+                        let global = format!("{}{name}__{var}", super::parser::GLOBAL_PREFIX);
+                        hoisted.push((global.clone(), value));
+                        renames.push((var, global));
+                        continue;
+                    }
+                    i += 1;
+                }
+                for (from, to) in &renames {
+                    rename_var(&mut body, from, to);
+                }
+                IRNode::Function { name, params, return_type, body }
+            }
+            other => other,
+        })
+        .collect();
+    if hoisted.is_empty() {
+        return out;
+    }
+    // (each a global, set where the globals are: with data, nothing sets it)
+    let at = out.iter().position(|n| matches!(n, IRNode::Function { .. })).unwrap_or(0);
+    out.insert(at, IRNode::VarDecl(hoisted.iter().map(|(g, _)| Local { name: g.clone(), ty: Type::Infer, init: None, data: None }).collect()));
+    let sets: Vec<IRNode> = hoisted.into_iter().map(|(g, value)| IRNode::Assign { name: g, value }).collect();
+    match out.iter_mut().find(|n| matches!(n, IRNode::Function { name, .. } if name == GLOBALS_FUNCTION)) {
+        Some(IRNode::Function { body, .. }) => body.extend(sets),
+        _ => out.push(IRNode::Function { name: GLOBALS_FUNCTION.to_string(), params: Vec::new(), return_type: Type::Void, body: sets }),
+    }
+    out
+}
+
+/// Statements `stmts` with variable `from` named `to` wherever it's used.
+fn rename_var(stmts: &mut [IRNode], from: &str, to: &str) {
+    fn expr(e: &mut Expr, from: &str, to: &str) {
+        if let Expr::Variable(v) = e
+            && v == from
+        {
+            *v = to.to_string();
+        }
+        for c in super::optimize::children_mut(e) {
+            expr(c, from, to);
+        }
+    }
+    super::cells::exprs_mut(stmts, &mut |e| expr(e, from, to));
+}
+
+/// Whether `e` is a value of zeros written in the code: `0`, `0.0`, `false`, or a struct of them
+/// (`(0, 0)`, `Point { x: 0, y: 0 }`, with no fields left out).
+fn zeros(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(Literal::Int(0)) => true,
+        Expr::Literal(Literal::Float(f)) => f.to_bits() == 0,
+        Expr::Cast { expr, .. } | Expr::At { expr, .. } => zeros(expr),
+        Expr::StructLit { name: Some(_), fields, heap: Heap::No, call: false, .. } => !fields.is_empty() && fields.iter().all(|(_, v)| zeros(v)),
+        _ => false,
+    }
+}
+
 /// The value of an int written in the code (`5`, `-5`).
 fn int_constant(e: &Expr) -> Option<i64> {
     match e {
@@ -6050,6 +6471,33 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
                 let values: Option<Vec<i64>> = fields.iter().map(|(field, value)| field.is_none().then(|| number(value)).flatten()).collect();
                 values.filter(|v| v.len() <= len).map(|v| v.iter().flat_map(|n| n.to_le_bytes()[..size].to_vec()).collect())
             }),
+            // (an array of structs of whole numbers written in the code, tuples too: each struct's
+            // bytes, see `plain_fields`)
+            (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: false, .. }) if elems.len() == len && l.plain_fields(&element).is_some() => {
+                let fields = l.plain_fields(&element).expect("checked");
+                let Ty::Struct(strukt) = &*element else { unreachable!("a struct's fields") };
+                let names: Vec<String> = l.defs.strukt(strukt).map(|d| d.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+                let size = l.size(&element) as usize;
+                let mut bytes = Vec::with_capacity(size * len);
+                let mut ok = true;
+                for e in elems {
+                    let mut one = vec![0u8; size];
+                    match e {
+                        Expr::StructLit { fields: given, call: false, .. } if given.len() == fields.len() => {
+                            for (k, (field, value)) in given.iter().enumerate() {
+                                let i = field.as_ref().and_then(|f| names.iter().position(|n| n == f)).unwrap_or(k);
+                                match (fields.get(i), number(value)) {
+                                    (Some((offset, _, width)), Some(n)) => one[*offset as usize..(*offset + *width) as usize].copy_from_slice(&n.to_le_bytes()[..*width as usize]),
+                                    _ => ok = false,
+                                }
+                            }
+                        }
+                        _ => ok = false,
+                    }
+                    bytes.extend(one);
+                }
+                ok.then_some(bytes)
+            }
             (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: false, .. }) => width(&element).and_then(|size| {
                 let values: Option<Vec<i64>> = elems.iter().map(number).collect();
                 values.filter(|v| v.len() <= len).map(|v| v.iter().flat_map(|n| n.to_le_bytes()[..size].to_vec()).collect())

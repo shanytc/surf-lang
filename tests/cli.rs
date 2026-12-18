@@ -542,8 +542,9 @@ fn programs_check_the_cpu_they_were_built_for() {
 /// and the code that checks them, with its messages, is gone from the assembly.
 #[test]
 fn no_checks_leaves_out_the_run_time_checks() {
-    // (indexes and divisors read from memory: nothing shows they're fine before the program runs)
-    let source = "fn main() {\n    let a = [3, 1, 4, 1, 5];\n    let order = [4, 3, 2, 1, 0];\n    let total = 0;\n    for i in 0..5 {\n        total += a[order[i]] div (order[i] + 1);\n    }\n    print(total);\n}\n";
+    // (indexes and divisors read from memory: nothing shows they're fine before the program runs;
+    // `order` written to, it isn't data the program starts with, whose numbers are known)
+    let source = "fn main() {\n    let a = [3, 1, 4, 1, 5];\n    let order = [4, 3, 2, 1, 0];\n    order[0] = 4;\n    let total = 0;\n    for i in 0..5 {\n        total += a[order[i]] div (order[i] + 1);\n    }\n    print(total);\n}\n";
     let dir = workspace("no-checks", source);
     for config in common::configs() {
         let label = config.label();

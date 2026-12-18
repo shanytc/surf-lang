@@ -130,7 +130,10 @@ impl<T> Set<T> {
     fn more_room_slow(&mut self) {
         let room = self.room * 2 > 8 ? self.room * 2 : 8;
         let items: *T = realloc(self.items, room * sizeof(T));
-        memset(&items[self.room], 0, (room - self.room) * sizeof(T));
+        // (cleared if a value put there lets go of what was there: see `__sf_held`)
+        if __sf_held(&items[0]) != 0 {
+            memset(&items[self.room], 0, (room - self.room) * sizeof(T));
+        }
         self.items = items;
         self.hole = __sf_more_holes(self.hole, self.room, room);
         self.room = room;

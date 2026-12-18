@@ -435,6 +435,9 @@ impl Ty {
             (v @ Ty::Vector(..), _) | (_, v @ Ty::Vector(..)) => v.clone(),
             // (an array that grows is a list: see `grows`)
             (c @ Ty::Cell(_), Ty::Array(..)) | (Ty::Array(..), c @ Ty::Cell(_)) => c.clone(),
+            // (an array whose values' type wasn't known yet, `[a, b]` worked out before `a` and
+            // `b` were: of the type they turn out to have)
+            (Ty::Array(a, n), Ty::Array(b, m)) if n == m && (**a == Ty::Unknown || **b == Ty::Unknown) => Ty::Array(Box::new(a.join(b)), *n),
             // a struct (or view) stays one: anything else assigned with it is reported (typecheck)
             (a, _) if a.is_record() => a.clone(),
             (_, b) if b.is_record() => b.clone(),

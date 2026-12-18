@@ -224,6 +224,16 @@ pub fn remove_checks(program: &mut [IRNode]) {
         }
     }
     nodes(program);
+    // (a list's value at an index (see `__sf_list_at` in `strings.sf`) isn't looked for in the
+    // list's length either: the program doesn't stop there, and what's left is small enough to
+    // be put where it's used)
+    for node in program.iter_mut() {
+        if let IRNode::Function { name, body, .. } = node
+            && name == "__sf_list_at"
+        {
+            body.retain(|s| !matches!(s, IRNode::If { then_branch, else_branch: None, .. } if then_branch.iter().any(|t| matches!(t, IRNode::Call { name, .. } if name == "exit"))));
+        }
+    }
 }
 
 /// The functions of `program` that `main` can't reach (through calls, or their names used as

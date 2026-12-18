@@ -170,7 +170,11 @@ impl<K, V> Map<K, V> {
     fn more_room_slow(&mut self) {
         let room = self.room * 2 > 8 ? self.room * 2 : 8;
         let entries: *MapEntry<K, V> = realloc(self.entries, room * sizeof(MapEntry<K, V>));
-        memset(&entries[self.room], 0, (room - self.room) * sizeof(MapEntry<K, V>));
+        // (cleared if a key or a value put there lets go of what was there: see `__sf_held`;
+        // a value of zeros is given each key as it's added, see `place`)
+        if __sf_held(&entries[0]) != 0 {
+            memset(&entries[self.room], 0, (room - self.room) * sizeof(MapEntry<K, V>));
+        }
         self.entries = entries;
         self.hole = __sf_more_holes(self.hole, self.room, room);
         self.room = room;
@@ -212,6 +216,7 @@ impl<K, V> Map<K, V> {
         let e = self.used;
         // (a list, set or map as a key is a copy of its own: see `__key_eq__`)
         self.entries[e].first = __sf_kept(key);
+        memset(&self.entries[e].second, 0, sizeof(V));
         self.slots[at] = e | tag;
         self.used += 1;
         if self.used * 3 >= (self.mask + 1) * 2 {
@@ -274,6 +279,8 @@ impl<K, V> Map<K, V> {
         if self.used == self.room {
             self.more_room_slow();
         }
+        // (cleared here: the room isn't, where nothing in it is let go of, see `more_room_slow`)
+        memset(&self.entries[self.used], 0, sizeof(MapEntry<K, V>));
         return self.used;
     }
 

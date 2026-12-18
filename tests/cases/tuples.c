@@ -16,6 +16,7 @@ int main(void) {
     puts("2 2 b");
     puts("136");
     puts("12 true false");
+    puts("2 1 2 0");
     puts("{(0, 0): \"origin!\", (1, 0): \"east\"} origin! false");
     puts("0->1 5");
     puts("1->0 7");

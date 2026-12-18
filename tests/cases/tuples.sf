@@ -103,6 +103,17 @@ fn main() {
         seen.add((step % 4, step % 6));
     }
     print(len(seen), " ", (3, 5) in seen, " ", (3, 4) in seen);
+    // (keys alike in their first values: read through the map's last one found, `(0, 2)` isn't
+    // `(0, 0)`)
+    let steps: Map<(int, int), int> = {};
+    steps[(0, 0)] = 0;
+    steps[(1, 0)] = 1;
+    steps[(0, 1)] = 1;
+    let corner = (0, 2);
+    if corner not in steps {
+        steps[corner] = 2;
+    }
+    print(steps[(0, 2)], " ", steps[(0, 1)], " ", steps[corner], " ", steps[(0, 0)]);
     let grid: Map<(int, int), str> = {};
     grid[(0, 0)] = "origin";
     grid[(1, 0)] = "east";

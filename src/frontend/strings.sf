@@ -941,6 +941,18 @@ fn __sf_hash_pair(low: u32, high: u32) -> u32 {
     return __sf_hash_word(low ^ __sf_hash_word(high));
 }
 
+// Two ints' hash (a struct of them, `(x, y)`: see `lower`'s `hash_at`): the 64-bit number
+// `hi * 2^32 + lo` times 2^64 over the golden ratio (0x9E3779B97F4A7C15), the high half of that,
+// as C's hash tables take one of a pair packed in 64 bits: points of a grid, alike but for a
+// little, land more evenly apart than chance would put them. Worked out here 32 bits at a time;
+// `lir` makes it one 64-bit multiply.
+fn __sf_hash_fib(hi: int, lo: int) -> u32 {
+    let k_hi = lo < 0 ? hi - 1 : hi;
+    let high = 0;
+    __sf_u32_mul(lo, 0x7F4A7C15, &high);
+    return (high + lo * -1640531527 + k_hi * 0x7F4A7C15) as u32;
+}
+
 // (a string that fits in a short one: the two halves of that one's value, whatever it's held as)
 fn __sf_str_hash(s: *u8) -> u32 {
     if __sf_short(s) {

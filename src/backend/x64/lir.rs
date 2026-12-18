@@ -2695,11 +2695,13 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 return None;
             }
             // (and for the shorter code, the other stays a function too: its test and call, in
-            // place of each call of it, take more than the call)
+            // place of each call of it, take more than the call; and so does any of the
+            // runtime's that calls another, `__sf_u32_rem`'s `__sf_u32_div`: the call is made
+            // where it's put, with more around it)
             if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) {
-                let mut slow = false;
-                each_call(body, &mut |called| slow |= called.ends_with("_slow"));
-                if slow {
+                let mut calls = false;
+                each_call(body, &mut |called| calls |= !matches!(called, INDEX | NONNULL | ZERO | COPY));
+                if calls {
                     return None;
                 }
             }
@@ -6200,6 +6202,22 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Shift { left: false, wide: false, dst: shifted, a: sum, count: Op::I(16) });
             self.emit(Ins::Bin { op: BinOp::And, wide: false, dst: top, a: shifted, b: Op::I(0xFFFF) });
             self.emit(Ins::Bin { op: BinOp::Xor, wide: false, dst: hash, a: sum, b: Op::R(top) });
+            return Op::R(hash);
+        }
+        // (two ints' hash, `strings.sf`'s `__sf_hash_fib`: the 64-bit number `hi * 2^32 + lo`
+        // (each sign-extended) times 2^64 over the golden ratio, the high half of that)
+        if name == "__sf_hash_fib"
+            && let [hi, lo] = args
+        {
+            let (a, b) = (self.expr(hi), self.expr(lo));
+            let (high, low) = (self.wide_reg(a), self.wide_reg(b));
+            let (shifted, k, golden, product, top, hash) = (self.v(true), self.v(true), self.v(true), self.v(true), self.v(true), self.v(false));
+            self.emit(Ins::Shift { left: true, wide: true, dst: shifted, a: high, count: Op::I(32) });
+            self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: k, a: shifted, b: Op::R(low) });
+            self.emit(Ins::Mov { dst: golden, src: Op::I(0x9E37_79B9_7F4A_7C15_u64 as i64) });
+            self.emit(Ins::Bin { op: BinOp::Mul, wide: true, dst: product, a: k, b: Op::R(golden) });
+            self.emit(Ins::Shift { left: false, wide: true, dst: top, a: product, count: Op::I(32) });
+            self.emit(Ins::Mov { dst: hash, src: Op::R(top) });
             return Op::R(hash);
         }
         // (a float without its sign: one instruction, no call; a NaN's sign, which nothing

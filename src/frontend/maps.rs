@@ -91,7 +91,35 @@ pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
 
 fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
     let mut out = Vec::with_capacity(nodes.len());
-    for node in nodes {
+    let mut nodes = nodes.into_iter().peekable();
+    while let Some(node) = nodes.next() {
+        // `for (x, y) in xs` of a set's or a list's tuples (see `tuples::EACH_PART`): the tuple
+        // read once, then each of its values, not the tuple read for each
+        if let IRNode::Assign { name: first, value: Expr::Call { name: part, args } } = &node
+            && part == super::tuples::EACH_PART
+            && let [all, at, Expr::Literal(Literal::Int(0))] = &args[..]
+            && let Some(element) = ctx.types.set_element(&ctx.types.of(all)).or_else(|| ctx.types.list_element(&ctx.types.of(all)))
+            && let Some(IRNode::Assign { name: second, value: Expr::Call { name: part, args: next } }) = nodes.peek()
+            && part == super::tuples::EACH_PART
+            && let [other, also, Expr::Literal(Literal::Int(1))] = &next[..]
+            && same(other, all)
+            && same(also, at)
+        {
+            let (first, second) = (first.clone(), second.clone());
+            let tuple = unique();
+            ctx.types.made_var(&tuple, element);
+            let mut value = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all.clone()), op: Token::Plus, right: Box::new(at.clone()) }) };
+            expr(&mut value, ctx);
+            out.append(&mut ctx.before);
+            out.push(IRNode::VarDecl(vec![Local { name: tuple.clone(), ty: Type::Infer, init: None, data: None }]));
+            out.push(IRNode::Assign { name: tuple.clone(), value });
+            for (k, name) in [first, second].into_iter().enumerate() {
+                let field = Expr::Field { base: Box::new(Expr::Variable(tuple.clone())), field: format!("_{k}") };
+                out.push(IRNode::Assign { name, value: field });
+            }
+            nodes.next();
+            continue;
+        }
         // `m[k] += x` and `m[k] = m.get(k, d) + x`: the key looked for once, its value changed
         // where it is (the rest of the value can't change the map: it calls nothing)
         if let IRNode::Store { dst, value } = &node
@@ -194,6 +222,28 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                 given(&mut value, &value_type, ctx);
                 out.append(&mut ctx.before);
                 out.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__setitem__", vec![key, value])));
+            }
+            continue;
+        }
+        // `s = {a, b}` (`let s: set[T] = {(0, 0)}`): the set made in `s` itself, then given each
+        // value (none of which reads `s`), as a map is above
+        if let IRNode::Assign { name, value } = &node
+            && let Expr::Call { name: literal, args } = unmarked(value)
+            && let Some(how) = set_literal(literal)
+            && !format!("{value:?}").contains(&format!("Variable({name:?})"))
+            && let wanted = ctx.types.var(name)
+            && let Some(owner) = set_type(&wanted)
+        {
+            let element = ctx.types.set_element(&wanted).unwrap_or(Ty::Unknown);
+            out.push(IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new"), args: Vec::new() } });
+            for value in args {
+                let mut value = value.clone();
+                given(&mut value, &element, ctx);
+                out.append(&mut ctx.before);
+                out.push(IRNode::Eval(method(Expr::Variable(name.clone()), "add", vec![value])));
+            }
+            if how != 0 {
+                out.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__made__", vec![Expr::Literal(Literal::Int(how))])));
             }
             continue;
         }

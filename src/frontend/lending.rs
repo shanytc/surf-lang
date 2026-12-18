@@ -195,6 +195,14 @@ impl Check<'_> {
         if name == "__sf_format" {
             return args.iter().all(|a| if is(a, var) { self.shown(var) } else { self.expr(a, var) });
         }
+        // (a key's hash and two keys compared, `__sf_hash(&k)` and `__sf_same(&a, &b)`, only read
+        // what's there: see `maps.sf`)
+        if matches!(name, "__sf_hash" | "__sf_same") {
+            return args.iter().all(|a| match a {
+                Expr::Unary { op: Token::Ampersand, expr } if is(expr, var) => true,
+                a => self.expr(a, var),
+            });
+        }
         let params = self.types.param_types(name);
         args.iter().enumerate().all(|(i, a)| self.arg(a, var, params.as_ref().and_then(|p| p.get(i))))
     }
