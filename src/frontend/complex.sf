@@ -54,6 +54,11 @@ impl complex {
         return self.real == o.real && self.imag == o.imag;
     }
 
+    // A hash of its value (a map's key's, a set's value's): of its parts (0 and -0.0 alike)
+    fn __hash__(self) -> int {
+        return __sf_hash_pair(__sf_hash(&self.real), __sf_hash(&self.imag)) as int;
+    }
+
     // `abs(z)`: its distance from 0
     fn __abs__(self) -> float {
         return hypot(self.real, self.imag);

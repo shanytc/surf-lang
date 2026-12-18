@@ -210,7 +210,8 @@ impl<K, V> Map<K, V> {
             self.more_room_slow();
         }
         let e = self.used;
-        self.entries[e].first = key;
+        // (a list, set or map as a key is a copy of its own: see `__key_eq__`)
+        self.entries[e].first = __sf_kept(key);
         self.slots[at] = e | tag;
         self.used += 1;
         if self.used * 3 >= (self.mask + 1) * 2 {
@@ -564,6 +565,45 @@ impl<K, V> Map<K, V> {
         return other;
     }
 
+    // A map as another map's key or a set's value (see `__sf_same`, `__sf_hash` and
+    // `__sf_kept`): equal to one with the same keys, each with an equal value; a hash of its keys
+    // and values in any order (each pair's hash added up); and kept there as a copy of its own,
+    // so that what's done to the map given doesn't change the key.
+    fn __key_eq__(&self, other: Map<K, V>) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                let key = self.entries[e].first;
+                let o = other.find(key, __sf_hash(&key));
+                if o < 0 || !__sf_same(&self.entries[e].second, &other.entries[o].second) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    fn __key_hash__(&self) -> u32 {
+        let h: u32 = 0;
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                h += __sf_hash_pair(__sf_hash(&self.entries[e].first), __sf_hash(&self.entries[e].second));
+            }
+        }
+        return __sf_hash_pair(h, self.len() as u32);
+    }
+    fn __kept__(&self) -> Map<K, V> {
+        let other = Map<K, V>::new();
+        other.made = self.made;
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                other.__setitem__(self.entries[e].first, __sf_kept(self.entries[e].second));
+            }
+        }
+        return other;
+    }
+
     // Every key of `other` given its value there.
     fn update(&mut self, other: Map<K, V>) {
         for e in 0..other.used {
@@ -746,7 +786,7 @@ impl<K, V> Map<K, V> {
     // `d.Clear()`, `d.Count`, `d.Keys`, `d.Values` (see `Types::map_property`).
     fn Add(&mut self, key: K, value: V) {
         if !self.cpp_insert(key, value) {
-            __sf_fail(f"An item with the same key has already been added. Key: {key}");
+            __sf_fail(f"An item with the same key has already been added. Key: {__sf_shown(&key)}");
         }
     }
     fn TryAdd(&mut self, key: K, value: V) -> bool {

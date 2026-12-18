@@ -34,6 +34,9 @@ pub const SET_LITERAL: &str = "#set";
 /// Python's `set(xs)`, a set of the values of `xs`: `#set_from(xs)` (see `Parser::python_set`).
 pub const SET_FROM: &str = "#set_from";
 
+/// `__sf_kept(x)`: what a map keeps of key `x`, and a set of value `x` (see `expr`).
+pub const KEPT: &str = "__sf_kept";
+
 /// Whether `name` is a set written out (see `SET_LITERAL`), and how it was made (see `made` in
 /// `sets.sf`: Rust's `#set1(...)`, Java's `#set2(...)`, JavaScript's `#set3(...)`).
 pub fn set_literal(name: &str) -> Option<i64> {
@@ -596,6 +599,21 @@ fn rust_ways(e: &mut Expr, types: &Types) {
 
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
 fn expr(e: &mut Expr, ctx: &mut Ctx) {
+    // `__sf_kept(x)` (a map's key, a set's value, as it's put in): a list, set or map as a copy
+    // of its own (its `__kept__`), anything else as it is
+    if let Expr::Call { name, args } = unmarked(e)
+        && name == KEPT
+        && let [value] = &args[..]
+    {
+        let mut value = value.clone();
+        expr(&mut value, ctx);
+        let shared = super::lower::shared_name(&ctx.types.of(&value)).filter(|s| s.starts_with("List<") || s.starts_with("Set<") || s.starts_with("Map<"));
+        *e = match shared {
+            Some(_) => method(value, "__kept__", Vec::new()),
+            None => value,
+        };
+        return;
+    }
     // a set written out where no type says what it is: of its own
     if matches!(unmarked(e), Expr::Call { name, .. } if set_literal(name).is_some() || set_from(name).is_some())
         && let Some(made) = made_set(e, &Ty::Unknown, ctx)

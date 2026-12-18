@@ -495,6 +495,11 @@ impl Expand<'_> {
                     return Expr::Cast { ty: ty.clone(), expr: Box::new(method(value, name.to_string(), Vec::new())) };
                 }
             }
+            // `__sf_shown(x)` (see `Lowering::call`): by the struct's `__str__`
+            Expr::Call { name, args } if name == "__sf_shown" && matches!(&args[..], [Expr::Unary { op: Token::Ampersand, expr }] if self.display_of(expr).is_some()) => {
+                let [Expr::Unary { expr, .. }] = &args[..] else { unreachable!("matched above") };
+                return self.shown(expr);
+            }
             Expr::Call { name, args } if name == super::strings::FORMAT && args.len() > 1 => {
                 let mut out = vec![self.expr(&args[0])];
                 out.extend(args[1..].iter().map(|a| self.shown(a)));

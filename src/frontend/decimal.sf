@@ -100,6 +100,18 @@ impl Decimal {
         return decimal_cmp(self, o) == 0;
     }
 
+    // A hash of its value (a map's key's, a set's value's): of its digits without the 0s at
+    // their end (1.50 is 1.5, as `__eq__` finds it), 0 for zero (-0 too)
+    fn __hash__(self) -> int {
+        if ((self.lo | self.mid | self.hi) == 0) {
+            return 0;
+        }
+        let d = self.normalize();
+        let h: u32 = __sf_hash_pair(d.lo, d.mid);
+        h = __sf_hash_pair(h ^ d.hi, d.exponent as u32);
+        return (d.negative ? h ^ 1 : h) as int;
+    }
+
     fn __lt__(self, o: Decimal) -> bool {
         return decimal_cmp(self, o) < 0;
     }

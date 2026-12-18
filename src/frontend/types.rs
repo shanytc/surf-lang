@@ -892,7 +892,7 @@ impl Types {
 
     /// The struct of a map with keys of type `key` and values of type `value`.
     fn map_named(&self, key: &Ty, value: &Ty) -> String {
-        format!("Map<{},{}>", key.name(), value.name())
+        format!("Map<{},{}>", generic_arg(key), generic_arg(value))
     }
 
     /// Variable `v` made a map of struct `map`, if the program has that struct (the parser's
@@ -931,7 +931,7 @@ impl Types {
             (Ty::Unknown, 0, Some(value)) => self.of(value),
             (element, _, _) => element.clone(),
         };
-        (element != Ty::Unknown).then(|| format!("List<{}>", element.name()))
+        (element != Ty::Unknown).then(|| format!("List<{}>", generic_arg(&element)))
     }
 
     /// The type of the values of a list of type `ty` (see `lists.sf`), if it's one.
@@ -978,7 +978,7 @@ impl Types {
         if *element == Ty::Unknown {
             return None;
         }
-        let name = format!("Set<{}>", element.name());
+        let name = format!("Set<{}>", generic_arg(&element));
         if self.defs.strukt(&name).is_some() {
             return Some(Ty::Cell(Box::new(Ty::Struct(name))));
         }
@@ -1237,7 +1237,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
             None if matches!(func, "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
             // a string made of pieces (`f"..."`, `format!`), and a line the user types
-            None if func == super::strings::FORMAT || super::strings::reads_a_line(func) => Ty::Str,
+            // (and a value of any type shown, in the library's messages: see `Lowering::call`)
+            None if func == super::strings::FORMAT || func == "__sf_shown" || super::strings::reads_a_line(func) => Ty::Str,
             None if func == "parseFloat" => Ty::Float,
             // Python's round() gives an int
             None if func == "round" => Ty::Int,
@@ -1278,6 +1279,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 match (&l, &**right) {
                     // a lane: `v[i]` is written `*(v + i)`
                     (Ty::Vector(lane, _), Expr::Bounds { .. }) if *op == Token::Plus => Ty::ptr_to((**lane).clone()),
+                    // a map's value, `m[k]`, written `*(m + k)` (or its key number `i`), whatever
+                    // its keys are: a struct key's operators have nothing to do with it
+                    _ if *op == Token::Plus && self.map_types(&l).is_some() => with(&[(&**left, l.clone()), (&**right, r.clone())]),
                     _ if vector(&l) || vector(&r) => {
                         let v = if vector(&l) { l } else { r };
                         if super::vectors::comparison(op) { super::vectors::mask_of(&v) } else { v }
@@ -1527,17 +1531,19 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 if let Some(newtype) = self.newtype_side(&l, &r) {
                     return newtype; // `m * 2` is still `Meters`
                 }
+                // a map's value of key `k` (`m[k]` is written `*(m + k)`, the key marked as an
+                // index), or its key number `i` (in a loop through it: see `Parser::for_each`),
+                // whatever its keys are (a struct's operators have nothing to do with it)
+                if *op == Token::Plus
+                    && let Some((key, value)) = self.map_types(&l)
+                {
+                    return Ty::ptr_to(if matches!(**right, Expr::Bounds { .. }) { value } else { key });
+                }
                 // a struct's operator without a method (an error): taken as giving the struct
                 if let Some(s) = [&l, &r].into_iter().find(|t| matches!(t, Ty::Struct(_))) {
                     return if matches!(s, Ty::Struct(n) if n.contains('<')) { Ty::Unknown } else { s.clone() };
                 }
                 match op {
-                    // a map's value of key `k` (`m[k]` is written `*(m + k)`, the key marked as an
-                    // index), or its key number `i` (in a loop through it: see `Parser::for_each`)
-                    Token::Plus if self.map_types(&l).is_some() => {
-                        let (key, value) = self.map_types(&l).unwrap_or((Ty::Unknown, Ty::Unknown));
-                        Ty::ptr_to(if matches!(**right, Expr::Bounds { .. }) { value } else { key })
-                    }
                     // strings joined (with each other, or a character), `s * 3`, and what `s[i]`
                     // is written as (`*(s + i)`)
                     Token::Plus if l == Ty::Str || r == Ty::Str => Ty::Str,
@@ -1669,6 +1675,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             },
             // a pointer checked not to be null (see `lower`): the pointer
             Expr::Call { name, args } if name == super::lower::NONNULL && args.len() == 2 => self.of(&args[0]),
+            // (what a map keeps of a key: the key's type, see `maps::KEPT`)
+            Expr::Call { name, args } if name == super::maps::KEPT && args.len() == 1 => self.of(&args[0]),
             // a call through a function value (see `lower`): what its first argument says it gives
             Expr::Call { name, args } if name == super::lower::CALL => match args.first() {
                 Some(Expr::Sizeof(result)) => Ty::from_declared(result),
@@ -2246,4 +2254,10 @@ mod tests {
         assert_eq!(t.resolved_var("main_b_var"), ptr(Ty::Int));
         assert_eq!(t.resolved_var("main_d_var"), Ty::Int);
     }
+}
+
+/// Type `t` as a generic's copy is named with it (`Map<[int;2],string>`: written out of its
+/// tokens, see `generics::written`, so with no space in an array's type).
+pub fn generic_arg(t: &Ty) -> String {
+    t.name().replace("; ", ";")
 }

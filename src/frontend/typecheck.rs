@@ -340,7 +340,7 @@ impl Checker<'_> {
             }
             // a function given to a C function: one C can call as it is
             // (Rust's `drop(f)` lets go of it: see `lower`)
-            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && func != "drop" && matches!(self.types.of(value), Ty::Fn(..)) => {
+            Check::Arg { value, span, func, .. } if !self.functions.contains_key(func) && func != "drop" && func != super::maps::KEPT && matches!(self.types.of(value), Ty::Fn(..)) => {
                 let mut written = value;
                 while let Expr::At { expr, .. } = written {
                     written = expr;
@@ -359,6 +359,8 @@ impl Checker<'_> {
             }
             // `abs(z)`: the struct's own method for it (see `operators::function_method`)
             Check::Arg { value, func, .. } if matches!(self.types.of(value), Ty::Struct(s) if super::operators::function_method(self.defs, &s, func).is_some()) => None,
+            // (what a map keeps of a key, of any type: see `maps::KEPT`)
+            Check::Arg { func, .. } if func == super::maps::KEPT => None,
             Check::Arg { value, span, func, .. }
                 if !self.functions.contains_key(func) && self.types.of(value).is_record() && self.types.of(value).array().is_none() =>
             {

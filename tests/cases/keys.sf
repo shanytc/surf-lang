@@ -1,0 +1,241 @@
+// Keys of any type (maps' keys and sets' values): structs by their fields, or by their own
+// equality and hash (Python's `__eq__` and `__hash__`, Java's `equals` and `hashCode`, C#'s
+// `Equals` and `GetHashCode`, Rust's `eq` in an `impl PartialEq`); lists, sets and maps by their
+// values, each kept as a copy of its own (what's done to the one given afterwards doesn't change
+// the key); big integers, decimals, fractions and complex numbers by their values; enums with
+// data, arrays, and keys holding keys (a struct with a list, a list of structs); and lists and
+// arrays as keys in Rust's, Go's, Java's and JavaScript's spellings (by their values in each:
+// JavaScript's and Java's own would compare which list it is, or find it no more once changed).
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Named {
+    name: str,
+    tags: List<int>,
+}
+
+// Python: equal when the names are equal whatever their case (and a hash to match)
+class Word {
+    def __init__(self, text: str) {
+        self.text = text;
+    }
+    def __eq__(self, o: Word) -> bool {
+        return self.text.lower() == o.text.lower();
+    }
+    def __hash__(self) -> int {
+        return len(self.text);
+    }
+}
+
+// Java: equal by the whole number of cents
+class Money {
+    private int cents;
+    public Money(int cents) { this.cents = cents; }
+    public boolean equals(Money o) { return this.cents div 100 == o.cents div 100; }
+    public int hashCode() { return this.cents div 100; }
+}
+
+// C#: equal by the remainder after 7
+class Mod7 {
+    public int n;
+    public Mod7(int n) { this.n = n; }
+    public bool Equals(Mod7 o) { return this.n % 7 == o.n % 7; }
+    public int GetHashCode() { return this.n % 7; }
+}
+
+// Rust: equal by the first field only, with no hash of its own (found by comparing)
+struct Tagged {
+    id: int,
+    note: str,
+}
+
+impl PartialEq for Tagged {
+    fn eq(&self, other: &Tagged) -> bool {
+        return self.id == other.id;
+    }
+}
+
+// Rust's `Vec` (`&vec![...]` given), Go's array, Java's `List` (`List.of`), JavaScript's array
+fn spellings() {
+    let mut seen: HashMap<Vec<i32>, i32> = HashMap::new();
+    let mut v = vec![1, 2];
+    seen.insert(v.clone(), 1);
+    v.push(3);
+    seen.insert(v.clone(), 2);
+    *seen.entry(vec![1, 2]).or_insert(0) += 10;
+    let k = vec![1, 2];
+    print(seen.len(), " ", seen[&k], " ", seen.contains_key(&vec![1, 2, 3]), " ", seen.get(&k));
+
+    visits := make(map[[2]int]int)
+    visits[[2]int{1, 2}]++
+    visits[[2]int{1, 2}]++
+    visits[[2]int{2, 1}]++
+    print(len(visits), " ", visits[[2]int{1, 2}], " ", visits[[2]int{3, 3}])
+
+    Map<List<Integer>, String> names = new HashMap<>();
+    List<Integer> key = new ArrayList<>();
+    key.add(4);
+    names.put(key, "four");
+    key.add(5);
+    print(names.size(), " ", names.containsKey(key), " ", names.get(List.of(4)), " ", names.containsKey(Arrays.asList(4)));
+
+    const m = new Map();
+    m.set([1, 2], "a");
+    m.set([1, 2], "b");
+    print(m.size, " ", m.get([1, 2]), " ", m.has([2, 1]));
+}
+
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Empty,
+}
+
+fn main() {
+    // structs by their fields
+    let at: Map<Point, str> = {};
+    at[Point { x: 1, y: 2 }] = "a";
+    at[Point { x: 2, y: 1 }] = "b";
+    at[Point { x: 1, y: 2 }] = "c";
+    print(len(at), " ", at[Point { x: 1, y: 2 }], " ", at[Point { x: 2, y: 1 }], " ", Point { x: 3, y: 3 } in at);
+    let grid: Set<Point> = set();
+    for i in 0..300 {
+        grid.add(Point { x: i % 17, y: i % 13 });
+    }
+    let found = 0;
+    for x in 0..17 {
+        for y in 0..13 {
+            if Point { x: x, y: y } in grid {
+                found += 1;
+            }
+        }
+    }
+    print(len(grid), " ", found);
+    for i in 0..100 {
+        grid.discard(Point { x: i % 17, y: i % 13 });
+    }
+    print(len(grid), " ", Point { x: 0, y: 0 } in grid, " ", Point { x: 16, y: 12 } in grid);
+
+    // a struct with a string and a list in it
+    let seen: Map<Named, int> = {};
+    seen[Named { name: "ab", tags: [1, 2] }] = 1;
+    seen[Named { name: "ab", tags: [1, 2] }] += 10;
+    seen[Named { name: "ab", tags: [2, 1] }] = 5;
+    print(len(seen), " ", seen[Named { name: "ab", tags: [1, 2] }], " ", seen[Named { name: "ab", tags: [2, 1] }]);
+
+    // the types' own equality and hash
+    let words: Set<Word> = set();
+    words.add(Word("Hello"));
+    words.add(Word("HELLO"));
+    words.add(Word("world"));
+    print(len(words), " ", Word("hello") in words, " ", Word("help") in words);
+    let wallet: Map<Money, int> = {};
+    wallet[Money(150)] = 1;
+    wallet[Money(199)] += 1;
+    wallet[Money(250)] = 7;
+    print(len(wallet), " ", wallet[Money(100)], " ", wallet[Money(299)]);
+    let mods: Set<Mod7> = set();
+    for i in 0..50 {
+        mods.add(Mod7(i * 3));
+    }
+    print(len(mods), " ", Mod7(700) in mods);
+    let notes: Map<Tagged, str> = {};
+    notes[Tagged { id: 1, note: "x" }] = "one";
+    notes[Tagged { id: 2, note: "y" }] = "two";
+    notes[Tagged { id: 1, note: "z" }] = "uno";
+    print(len(notes), " ", notes[Tagged { id: 1, note: "" }], " ", notes[Tagged { id: 2, note: "" }]);
+
+    // lists, sets and maps by their values, each kept as a copy of its own
+    let paths: Map<List<int>, int> = {};
+    let route = [1, 2, 3];
+    paths[route] = 6;
+    route.append(4);
+    paths[route] = 10;
+    paths[[1, 2, 3]] += 100;
+    print(len(paths), " ", paths[[1, 2, 3]], " ", paths[[1, 2, 3, 4]], " ", [1, 2] in paths);
+    route.clear();
+    print(paths[[1, 2, 3, 4]], " ", len(route));
+    let groups: Set<Set<int>> = set();
+    let g = {1, 2, 3};
+    groups.add(g);
+    groups.add({3, 2, 1});
+    groups.add({4});
+    g.add(9);
+    print(len(groups), " ", {2, 1, 3} in groups, " ", {1, 2, 3, 9} in groups, " ", len(g));
+    let tables: Set<Map<str, int>> = set();
+    let t1: Map<str, int> = {"a": 1, "b": 2};
+    let t2: Map<str, int> = {"b": 2, "a": 1};
+    tables.add(t1);
+    tables.add(t2);
+    t1["c"] = 3;
+    print(len(tables), " ", t2 in tables, " ", t1 in tables);
+    let nested: Set<List<List<int>>> = set();
+    let inner = [5];
+    let outer: List<List<int>> = [];
+    outer.append(inner);
+    outer.append([6, 7]);
+    nested.add(outer);
+    inner.append(8);
+    let before: List<List<int>> = [];
+    before.append([5]);
+    before.append([6, 7]);
+    print(len(nested), " ", before in nested, " ", outer in nested, " ", len(outer[0]));
+    let lines: Set<List<str>> = set();
+    for i in 0..40 {
+        lines.add([str(i % 8), "x"]);
+    }
+    print(len(lines), " ", ["3", "x"] in lines, " ", ["8", "x"] in lines);
+
+    // big integers, decimals, fractions and complex numbers by their values
+    let big: Map<bigint, int> = {};
+    let b: bigint = 10n;
+    for i in 0..30 {
+        big[b] = i;
+        b = b * 10n;
+    }
+    big[1000n] += 100;
+    print(len(big), " ", big[1000n], " ", big[10n ** 25], " ", -1000n in big);
+    let prices: Set<Decimal> = set();
+    prices.add(Decimal("1.50"));
+    prices.add(Decimal("1.5"));
+    prices.add(Decimal("1.500"));
+    prices.add(Decimal("0.0"));
+    prices.add(Decimal("-0"));
+    print(len(prices), " ", Decimal("1.5000") in prices, " ", Decimal("0") in prices);
+    let parts: Map<Fraction, str> = {};
+    parts[Fraction(1, 2)] = "half";
+    parts[Fraction(2, 4)] += "!";
+    parts[Fraction(3, 4)] = "most";
+    print(len(parts), " ", parts[Fraction(4, 8)], " ", Fraction(6, 8) in parts);
+    let roots: Set<complex> = set();
+    roots.add(complex(1.0, 2.0));
+    roots.add(complex(1.0, 2.0));
+    roots.add(complex(0.0, -0.0));
+    roots.add(complex(-0.0, 0.0));
+    print(len(roots), " ", complex(1.0, 2.0) in roots);
+
+    // enums with data, arrays
+    let shapes: Map<Shape, int> = {};
+    shapes[Shape::Circle(2)] = 1;
+    shapes[Shape::Rect(2, 3)] = 2;
+    shapes[Shape::Rect(3, 2)] = 3;
+    shapes[Shape::Empty] = 4;
+    shapes[Shape::Circle(2)] += 10;
+    print(len(shapes), " ", shapes[Shape::Circle(2)], " ", shapes[Shape::Rect(3, 2)], " ", shapes[Shape::Empty]);
+    let boards: Set<[int; 3]> = set();
+    for i in 0..20 {
+        boards.add([i % 3, i % 4, 0]);
+    }
+    print(len(boards), " ", [2, 3, 0] in boards, " ", [3, 3, 0] in boards);
+
+    // floats: 0.0 and -0.0 are one key
+    let zeros: Set<float> = set();
+    zeros.add(0.0);
+    zeros.add(-0.0);
+    zeros.add(2.5);
+    print(len(zeros), " ", -0.0 in zeros);
+
+    spellings();
+}

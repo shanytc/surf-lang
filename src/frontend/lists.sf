@@ -180,6 +180,37 @@ impl<T> List<T> {
         }
     }
 
+    // A list as a map's key or a set's value (see `__sf_same`, `__sf_hash` and `__sf_kept`):
+    // equal to another with equal values in the same order; a hash of its values in order; and
+    // kept there as a copy of its own (of copies of its values), so that what's done to the list
+    // given doesn't change the key.
+    fn __key_eq__(&self, other: List<T>) -> bool {
+        if self.count != other.count {
+            return false;
+        }
+        for i in 0..self.count {
+            if !__sf_same(&self.items[i], &other.items[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+    fn __key_hash__(&self) -> u32 {
+        let h: u32 = self.count as u32;
+        for i in 0..self.count {
+            h = __sf_hash_pair(h, __sf_hash(&self.items[i]));
+        }
+        return h;
+    }
+    fn __kept__(&self) -> List<T> {
+        let copy = List<T>::new();
+        copy.reserve(self.count);
+        for i in 0..self.count {
+            copy.push(__sf_kept(self.items[i]));
+        }
+        return copy;
+    }
+
     // A list of its own with the same values.
     fn copy(&self) -> List<T> {
         return List<T>::from(self.items, self.count);

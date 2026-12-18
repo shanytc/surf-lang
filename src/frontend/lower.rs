@@ -613,7 +613,7 @@ fn list_name(ty: &Ty) -> Option<String> {
 }
 
 /// The struct a counted place of type `ty` holds (a list's, a `WaitGroup`'s), if it's one.
-fn shared_name(ty: &Ty) -> Option<String> {
+pub(super) fn shared_name(ty: &Ty) -> Option<String> {
     match ty {
         Ty::Cell(inner) => match &**inner {
             Ty::Struct(name) => Some(name.clone()),
@@ -3262,7 +3262,7 @@ impl Lowering<'_> {
         // an array where a list is wanted (`let xs: List<int> = [1, 2, 3];`): a new list of its
         // values (see `lists.sf`)
         if let Some((element, n)) = self.list_of_array(e) {
-            let list = self.list_wanted.take().unwrap_or_else(|| format!("List<{}>", element.name()));
+            let list = self.list_wanted.take().unwrap_or_else(|| format!("List<{}>", super::types::generic_arg(&element)));
             let from = self.defs.method(&list, "from").map(|m| m.function.clone()).unwrap_or_else(|| panic!("no `{list}` for a list of an array's values"));
             let values = self.expr(e);
             return call(&from, vec![cast(values, bytes()), int(n as i64)]);
@@ -4216,6 +4216,33 @@ impl Lowering<'_> {
             let differ = self.differ(cast(a, bytes()), cast(b, bytes()), &held);
             return bin(differ, Token::EqualEqual, int(0));
         }
+        // `__sf_shown(&x)` (in `maps.sf`'s messages): a value of any type as a string, if it can be
+        // shown in one (a struct with a `__str__` is its call by now: see `operators`); the name of
+        // its type if not (as C#'s `ToString` of a class without its own shows it)
+        if name == "__sf_shown"
+            && let [place] = args
+        {
+            let value = match place {
+                Expr::Unary { op: Token::Ampersand, expr } => &**expr,
+                other => other,
+            };
+            let ty = self.types.of(value);
+            let whole = self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.set_element(&ty).is_some();
+            if whole || matches!(ty, Ty::Fn(..)) || (ty.is_record() && self.newtype(&ty).is_none()) {
+                return self.string(&Expr::Literal(Literal::String(ty.name())));
+            }
+            if ty == Ty::Str {
+                return self.string(value);
+            }
+            return self.as_string(value, &ty);
+        }
+        // `__sf_kept(x)`: a list's copy is made by `maps::brackets`, in a program with maps or
+        // sets; one without has no use for it (a list's `__kept__`, unused): the value as it is
+        if name == super::maps::KEPT
+            && let [value] = args
+        {
+            return self.expr(value);
+        }
         // `__sf_hash(&key)` (in `maps.sf`): a hash of a value of any type, equal for equal values
         if name == "__sf_hash"
             && let [place] = args
@@ -5052,9 +5079,15 @@ impl Lowering<'_> {
         made
     }
 
-    /// Whether the values of type `t` at addresses `a` and `b` differ (an expression).
+    /// Whether the values of type `t` at addresses `a` and `b` differ (an expression): a
+    /// struct's by its own equality if it has one (see `own_equal`), else field by field; a
+    /// list's, a set's and a map's by their values (see `__key_eq__` in `lists.sf`).
     fn differ(&mut self, a: Expr, b: Expr, t: &Ty) -> Expr {
         let equal = match t {
+            Ty::Struct(s) if self.own_equal(s).is_some() => {
+                let f = self.own_function(s, true);
+                call(&f, vec![a, b])
+            }
             Ty::Struct(s) => {
                 let f = self.equal_function(s);
                 call(&f, vec![a, b])
@@ -5068,6 +5101,11 @@ impl Lowering<'_> {
                 let text = |at: Expr| deref(cast(at, pointer_to(bytes())));
                 call("__sf_str_eq", vec![text(a), text(b)])
             }
+            t if self.key_method(t, "__key_eq__").is_some() => {
+                let f = self.key_method(t, "__key_eq__").expect("matched above");
+                let held = |at: Expr| deref(cast(at, pointer_to(bytes())));
+                call(&f, vec![held(a), held(b)])
+            }
             _ => {
                 let lowered = self.lower_type(&t.declared());
                 let (a, b) = (deref(cast(a, pointer_to(lowered.clone()))), deref(cast(b, pointer_to(lowered))));
@@ -5078,8 +5116,11 @@ impl Lowering<'_> {
     }
 
     /// A hash of the value of type `t` at address `at` (a `u32`, see `__sf_hash_word` in
-    /// `strings.sf`): equal for values `differ` finds equal (0 and -0.0 too). Of a value whose
-    /// type has no hash yet, 0: a map of them still works, by comparing each key.
+    /// `strings.sf`): equal for values `differ` finds equal (0 and -0.0 too). A struct's by its
+    /// own hash if it has one (see `own_hash`), else of its fields (0 if it has an equality of
+    /// its own but no hash: a map of them still works, by comparing each key); an array's of its
+    /// values; a list's, a set's and a map's of theirs (see `__key_hash__` in `lists.sf`); an
+    /// address's (a pointer's, a function's) of its bits.
     fn hash_at(&mut self, at: Expr, t: &Ty) -> Expr {
         let words = cast(at.clone(), pointer_to(Type::U32));
         let word = |k: i64| deref(bin(words.clone(), Token::Plus, int(k)));
@@ -5106,8 +5147,169 @@ impl Lowering<'_> {
                 let lowered = self.lower_type(&t.declared());
                 call("__sf_hash_word", vec![cast(deref(cast(at, pointer_to(lowered))), Type::U32)])
             }
+            Ty::Struct(s) if self.own_hash(s).is_some() => {
+                let f = self.own_function(s, false);
+                call("__sf_hash_word", vec![cast(call(&f, vec![at]), Type::U32)])
+            }
+            Ty::Struct(s) if self.own_equal(s).is_some() => cast(int(0), Type::U32),
+            Ty::Struct(_) | Ty::Array(..) => {
+                let f = self.hash_function(t);
+                call(&f, vec![cast(at, bytes())])
+            }
+            Ty::Ptr(_) | Ty::Fn(..) if self.pointer == 8 => call("__sf_hash_pair", vec![word(0), word(1)]),
+            Ty::Ptr(_) | Ty::Fn(..) => call("__sf_hash_word", vec![word(0)]),
+            t if self.key_method(t, "__key_hash__").is_some() => {
+                let f = self.key_method(t, "__key_hash__").expect("matched above");
+                call(&f, vec![deref(cast(at, pointer_to(bytes())))])
+            }
             _ => cast(int(0), Type::U32),
         }
+    }
+
+    /// The function of a list's, a set's or a map's (type `t`) named `method`, which compares or
+    /// hashes it as a key (see `__key_eq__` in `lists.sf`), if it's one of those.
+    fn key_method(&self, t: &Ty, method: &str) -> Option<String> {
+        let shared = shared_name(t).filter(|s| s.starts_with("List<") || s.starts_with("Set<") || s.starts_with("Map<"))?;
+        self.defs.method(&shared, method).map(|m| m.function.clone())
+    }
+
+    /// Struct `s`'s own equality, which a map's keys of it are compared by: Python's `__eq__`,
+    /// Java's `equals`, C#'s `Equals`, or Rust's `eq` in an `impl PartialEq`.
+    fn own_equal(&self, s: &str) -> Option<String> {
+        let has = |m: &str| self.defs.method(s, m).is_some_and(|m| m.receiver);
+        if let Some(m) = ["__eq__", "equals", "Equals"].into_iter().find(|m| has(m)) {
+            return Some(m.to_string());
+        }
+        let implements = self.defs.lineage(s).into_iter().any(|class| self.defs.impls.iter().any(|(c, t, _)| c == class && t == "PartialEq"));
+        (has("eq") && implements).then(|| "eq".to_string())
+    }
+
+    /// Struct `s`'s own hash, which a map's keys of it are hashed by: Python's `__hash__`,
+    /// Java's `hashCode`, C#'s `GetHashCode`.
+    fn own_hash(&self, s: &str) -> Option<String> {
+        ["__hash__", "hashCode", "GetHashCode"].into_iter().find(|m| self.defs.method(s, m).is_some_and(|m| m.receiver)).map(str::to_string)
+    }
+
+    /// The function calling struct `s`'s own equality (`equal`: 1 if the values at its two
+    /// arguments, addresses, are equal) or its own hash (of the value at its argument), see
+    /// `own_equal` and `own_hash`. The value it's called on is lent to the method, as `self`
+    /// always is; the other, if the method keeps or changes it, is a copy that holds its parts
+    /// once more (see `keep_function`), which the method cleans up.
+    fn own_function(&mut self, s: &str, equal: bool) -> String {
+        let method = if equal { self.own_equal(s) } else { self.own_hash(s) }.expect("a struct with its own equality or hash");
+        let key = format!("own {s} {method}");
+        if let Some(name) = self.array_functions.get(&key) {
+            return name.clone();
+        }
+        let name = format!("__sf_a{}", self.array_functions.len());
+        self.array_functions.insert(key, name.clone());
+        let function = self.defs.method(s, &method).expect("found above").function.clone();
+        let params: Vec<(String, Type)> = if equal { vec![("a".to_string(), bytes()), ("b".to_string(), bytes())] } else { vec![("a".to_string(), bytes())] };
+        let t = Ty::Struct(s.to_string());
+        let made = name.clone();
+        self.generate(&made, params, Type::Int, move |l| {
+            let area = pointer_to(l.area(&t));
+            let mut body = Vec::new();
+            let mut args = vec![cast(Expr::Variable(param_var(&name, "a")), area.clone())];
+            if equal {
+                let b = Expr::Variable(param_var(&name, "b"));
+                let other = l.types.param_types(&function).and_then(|p| p.get(1).cloned()).unwrap_or_else(|| t.clone());
+                let lent = l.lends.get(&function).and_then(|lent| lent.get(1).copied()).unwrap_or(false);
+                args.push(if other.in_memory() && !lent {
+                    // (a copy of its own, its parts held once more)
+                    let copy = param_var(&name, "copy");
+                    let size = l.size(&other);
+                    let keep = l.keep_function(&other);
+                    body.push(IRNode::VarDecl(vec![Local { name: copy.clone(), ty: l.area(&other), init: None, data: None }]));
+                    let at = address_of(Expr::Variable(copy));
+                    body.push(statement(call(COPY, vec![at.clone(), b, int(size)])));
+                    body.push(statement(call(&keep, vec![at.clone()])));
+                    cast(at, area)
+                } else if other.in_memory() || other.is_ptr() {
+                    cast(b, area)
+                } else {
+                    let lowered = l.lower_type(&other.declared());
+                    deref(cast(b, pointer_to(lowered)))
+                });
+            }
+            let result = call(&function, args);
+            let returns = l.types.returns(&function);
+            let result = if equal || matches!(returns, Ty::Bool | Ty::U8 | Ty::I8) { bin(result, Token::BangEqual, int(0)) } else { result };
+            body.push(IRNode::Return(Some(result)));
+            body
+        });
+        made
+    }
+
+    /// The function hashing a struct's or an array's value (of type `t`) at its argument (an
+    /// address): each field's or value's hash (a number's, its value) folded into what's hashed
+    /// so far, as `__sf_hash_word(h ^ value)`; an enum's, its variant's number first, then its
+    /// fields'.
+    fn hash_function(&mut self, t: &Ty) -> String {
+        let key = format!("hash {t:?}");
+        if let Some(name) = self.array_functions.get(&key) {
+            return name.clone();
+        }
+        let name = format!("__sf_a{}", self.array_functions.len());
+        self.array_functions.insert(key, name.clone());
+        let (made, t) = (name.clone(), t.clone());
+        self.generate(&made, vec![("at".to_string(), bytes())], Type::U32, move |l| {
+            let at = Expr::Variable(param_var(&name, "at"));
+            let h = param_var(&name, "h");
+            let fold = |l: &mut Self, place: Expr, ty: &Ty| -> IRNode {
+                // (a number of 32 bits or fewer: its value, which equal ones have alike)
+                let value = match ty {
+                    Ty::Int | Ty::Char | Ty::Bool | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::U32 | Ty::Enum(_) => {
+                        let lowered = l.lower_type(&ty.declared());
+                        cast(deref(cast(place, pointer_to(lowered))), Type::U32)
+                    }
+                    _ => l.hash_at(place, ty),
+                };
+                IRNode::Assign { name: h.clone(), value: call("__sf_hash_word", vec![bin(Expr::Variable(h.clone()), Token::Caret, value)]) }
+            };
+            let mut body = vec![IRNode::VarDecl(vec![Local { name: h.clone(), ty: Type::U32, init: Some(Literal::Int(0)), data: None }])];
+            match &t {
+                Ty::Struct(s) if l.defs.enum_def(s).is_some() => {
+                    let def = l.defs.enum_def(s).expect("checked").clone();
+                    let tag = l.enum_tag(at.clone());
+                    body.push(IRNode::Assign { name: h.clone(), value: call("__sf_hash_word", vec![cast(tag, Type::U32)]) });
+                    let each = l.by_variant(&def, &at, |l, v| {
+                        let mut each = Vec::new();
+                        for f in &v.fields {
+                            let offset = l.offset(&def.name, &structs::variant_field(&v.name, &f.name));
+                            let place = bin(cast(at.clone(), bytes()), Token::Plus, int(offset));
+                            each.push(fold(l, place, &Ty::from_declared(&f.ty)));
+                        }
+                        each
+                    });
+                    body.extend(each);
+                }
+                Ty::Struct(s) => {
+                    let fields = l.defs.strukt(s).map(|d| d.fields.clone()).unwrap_or_default();
+                    for f in fields {
+                        let offset = l.offset(s, &f.name);
+                        let place = bin(cast(at.clone(), bytes()), Token::Plus, int(offset));
+                        body.push(fold(l, place, &Ty::from_declared(&f.ty)));
+                    }
+                }
+                Ty::Array(elem, len) => {
+                    let k = param_var(&name, "k");
+                    let lowered = l.lower_type(&elem.declared());
+                    let value = cast(bin(cast(at.clone(), pointer_to(lowered)), Token::Plus, Expr::Variable(k.clone())), bytes());
+                    let step = fold(l, value, elem);
+                    body.push(IRNode::VarDecl(vec![Local { name: k.clone(), ty: Type::Int, init: Some(Literal::Int(0)), data: None }]));
+                    body.push(IRNode::Loop {
+                        cond: Some(bin(Expr::Variable(k.clone()), Token::Less, int(*len as i64))),
+                        body: vec![step],
+                        step: vec![IRNode::Assign { name: k.clone(), value: bin(Expr::Variable(k), Token::Plus, int(1)) }],
+                    });
+                }
+                _ => {}
+            }
+            body.push(IRNode::Return(Some(Expr::Variable(h))));
+            body
+        });
+        made
     }
 
     /// The function comparing two arrays of `len` values of type `elem` (at its arguments) value

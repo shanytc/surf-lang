@@ -52,7 +52,7 @@ What works today:
 - [Functions as values, and lambdas](#functions-as-values-and-lambdas) in Rust's, JavaScript's, Java's, Python's, C++'s and Go's styles: closures that share the variables they use, methods taken as values, calls with `_` left out, and functions given to C
 - [Generics](#generics) in Rust's, C++'s, Java's, Go's and Python's styles: a copy per type, the types written or worked out from a call's values, with defaults, numbers as parameters and generic enums
 - [Lists](#lists) that grow, in Python's, Rust's, C++'s, Java's and Go's styles: shared and freed automatically, with `map`/`filter`/`reduce`, comprehensions, slices, `split` and `join`
-- [Maps](#maps) and [sets](#sets) in Python's, Rust's, C++'s, Java's, C#'s and JavaScript's styles (maps in Go's too): their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products
+- [Maps](#maps) and [sets](#sets) in Python's, Rust's, C++'s, Java's, C#'s and JavaScript's styles (maps in Go's too): their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products; keys and values of any type (structs, lists, sets, big numbers)
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
 - [Programs of several files](#programs-of-several-files), used C's way (`#include`), Python's (`import`), Rust's (`mod`, `use`) or JavaScript's (`import ... from`), and [C's preprocessor and Rust's `macro_rules!`](#the-preprocessor-and-macros)
@@ -2586,9 +2586,15 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
   taken out leaves a hole the loops pass over (squeezed out when the map next grows), so taking
   one out takes as long however many there are, and a loop can take keys out as it goes, as
   Go's and JavaScript's can: one it hasn't reached yet, it then doesn't reach.
-- Keys may be whole numbers, characters, bools, floats (`0.0` and `-0.0` are one key) or
-  strings, values anything. The work is a hash table (each key's hash picks where to look
-  first): see [Maps](examples/maps) in the tables below.
+- Keys may be of any type, values too: whole numbers, characters, bools, floats (`0.0` and
+  `-0.0` are one key), strings, big integers, decimals (`1.5` and `1.50` are one key), fractions,
+  enums, arrays, structs (by their fields, or by their own equality and hash: Python's `__eq__`
+  and `__hash__`, Java's `equals` and `hashCode`, C#'s `Equals` and `GetHashCode`, Rust's `eq` in
+  an `impl PartialEq`), and lists, sets and maps, by their values: a key that's a list is a copy
+  of its own, so what's done to the list afterwards doesn't change it (in every language's way of
+  writing a map: `HashMap<Vec<i32>, i32>`, `map[[2]int]int`, `Map<List<Integer>, String>`, and
+  JavaScript's `m.set([1, 2], v)` too). The work is a hash table (each key's hash picks where to
+  look first): see [Maps](examples/maps) in the tables below.
 - Rust's way too: `HashMap<K, V>` and `BTreeMap<K, V>` (whose keys also stay in the order they
   were first added), `HashMap::new()` (of the types of what's inserted first, when none are
   written) and `HashMap::from([(k, v), ...])`; `m.insert(k, v)`, `m.get(&k)` and `m.remove(&k)`
@@ -2816,8 +2822,8 @@ makes another), and it's freed when nothing holds it.
 - C++'s way: `std::set<T>` and `std::unordered_set<T>` (also in the order their values were first
   added), declared empty or given `{1, 2}`; `insert`, `count`, `contains`, `erase`, `size`,
   `empty`, `clear`, and `for (int x : s)`.
-- Values may be whole numbers, characters, bools, floats or strings. The work is a hash table,
-  as a map's: see [Sets](examples/sets) in the tables below.
+- Values may be of any type, as a map's keys may (a set of lists, of sets, of structs, ...).
+  The work is a hash table, as a map's: see [Sets](examples/sets) in the tables below.
 ```c
 fn main() {
     let primes = {2, 3, 5, 7, 11, 13};

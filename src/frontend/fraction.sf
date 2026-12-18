@@ -94,6 +94,12 @@ impl Fraction {
         return self.numerator.__eq__(o.numerator) && self.denominator.__eq__(o.denominator);
     }
 
+    // A hash of its value (a map's key's, a set's value's): of its numerator and denominator,
+    // which are in lowest terms (as `__eq__` compares them)
+    fn __hash__(self) -> int {
+        return __sf_hash_pair(self.numerator.__hash__() as u32, self.denominator.__hash__() as u32) as int;
+    }
+
     fn __lt__(self, o: Fraction) -> bool {
         return fraction_cmp(self, o) < 0;
     }

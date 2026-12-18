@@ -260,11 +260,36 @@ fn go_fields(item: &mut Vec<Tok>, input: &[char]) {
 /// - Go's `xs = append(xs, 4)`: `xs.push(4)`
 ///
 /// Whether there's any sign of a list in them (the file lists are written in is added if so).
-pub fn list_spellings(tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
+pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
     let builtin = |t: Option<&Tok>| word(t).is_some_and(|w| super::parser::type_named(w).is_some() || w.chars().next().is_some_and(char::is_uppercase));
     let list = |span: Span| (Token::Identifier("List".to_string()), span);
-    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut any = false;
+    // Java's `List.of(a, b)` and `Arrays.asList(a, b)`: the values in brackets, `[a, b]`
+    let mut i = 0;
+    while i + 3 < tokens.len() {
+        let named = |k: usize, w: &str| word(tokens.get(i + k)) == Some(w);
+        let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
+        if !after_dot && ((named(0, "List") && named(2, "of")) || (named(0, "Arrays") && named(2, "asList"))) && tokens[i + 1].0 == Token::Dot && tokens[i + 3].0 == Token::LParen {
+            let mut depth = 0;
+            let close = (i + 3..tokens.len()).find(|&k| {
+                match tokens[k].0 {
+                    Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                    Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            });
+            if let Some(close) = close {
+                tokens[close].0 = Token::RBracket;
+                tokens[i + 3].0 = Token::LBracket;
+                tokens.drain(i..i + 3);
+                any = true;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
         let (token, span) = (&tokens[i].0, tokens[i].1);

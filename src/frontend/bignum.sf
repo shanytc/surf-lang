@@ -172,6 +172,20 @@ impl BigInt {
         return self.negative == o.negative && bigint_mag_cmp(self.digits, o.digits) == 0;
     }
 
+    // A hash of its value (a map's key's, a set's value's): its sign and its digits, the 0s
+    // above the highest that isn't 0 left out (as `__eq__` compares it)
+    fn __hash__(self) -> int {
+        let top = self.digits.count;
+        while top > 0 && self.digits.items[top - 1] == 0 {
+            top -= 1;
+        }
+        let h: u32 = self.negative && top > 0 ? 1 : 0;
+        for i in 0..top {
+            h = __sf_hash_pair(h, self.digits.items[i]);
+        }
+        return h as int;
+    }
+
     fn __lt__(self, o: BigInt) -> bool {
         return bigint_cmp(self, o) < 0;
     }

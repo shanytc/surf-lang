@@ -227,14 +227,8 @@ fn java_new_maps(tokens: &mut Vec<Tok>) {
 /// is `set([x * 2 for x in xs if x > 0])` (a list's, made a set). Whether the program uses sets:
 /// those, `Set<T>`, a call of `set(...)`, or values in braces where a value goes (`s = {1, 2}`,
 /// `x in {1, 2}`: the parser says which braces are a set's, see `Parser::set_wanted`). A program
-/// with its own `set` or `Set` has no Python's sets.
+/// with its own `set` or `Set` has no Python's sets (see `own_set`).
 fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
-    let own = tokens.windows(2).any(|w| {
-        matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "struct" | "class" | "enum" | "type" | "union")) && (is_word(&w[1].0, "set") || is_word(&w[1].0, "Set"))
-    });
-    if own {
-        return false;
-    }
     // (where a value goes: after these)
     let value_goes = |t: &Token| {
         matches!(
@@ -1599,6 +1593,16 @@ fn go_type(tokens: &[Tok], k: usize) -> Option<(Vec<Tok>, usize)> {
             out.extend(inner);
             Some((out, end))
         }
+        // `[N]T`, an array: `[T; N]` (a map's key: `map[[2]int]bool`)
+        Token::LBracket if matches!(tokens.get(k + 1), Some((Token::NumberLiteral(_), _))) && tokens.get(k + 2).is_some_and(|(t, _)| *t == Token::RBracket) => {
+            let (inner, end) = go_type(tokens, k + 3)?;
+            let mut out = vec![(token, span)];
+            out.extend(inner);
+            out.push((Token::SemiColon, span));
+            out.push(tokens[k + 1].clone());
+            out.push(tokens[k + 2].clone());
+            Some((out, end))
+        }
         _ => None,
     }
 }
@@ -2947,6 +2951,11 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     let main = p.file(name, text, &dir, canonical);
     p.sources.main = main;
     drop_c_static(&mut p.out);
+    // (a program with its own `set` or `Set` has no Python's sets: asked before the library's
+    // files are added, some of which have a `set` or `Set` method: maps', JavaScript's `m.set`)
+    let own_set = p.out.windows(2).any(|w| {
+        matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "struct" | "class" | "enum" | "type" | "union")) && (is_word(&w[1].0, "set") || is_word(&w[1].0, "Set"))
+    });
     // the end of the file is after its last token (or at its start)
     let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
     // a program that uses matrices gets the file they're written in (see `matrix.sf`), unless it
@@ -2985,7 +2994,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.file("maps.sf", MAPS, &dir, None);
     }
     // and one that uses sets the file they're written in (see `sets.sf`), before lists too
-    if set_spellings(&mut p.out) {
+    if !own_set && set_spellings(&mut p.out) {
         p.file("sets.sf", SETS, &dir, None);
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)

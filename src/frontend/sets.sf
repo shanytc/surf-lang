@@ -166,7 +166,8 @@ impl<T> Set<T> {
             self.more_room_slow();
         }
         let e = self.used;
-        self.items[e] = value;
+        // (a list, set or map put in is a copy of its own: see `__key_eq__`)
+        self.items[e] = __sf_kept(value);
         self.slots[at] = e | tag;
         self.used += 1;
         if self.used * 3 >= (self.mask + 1) * 2 {
@@ -566,6 +567,26 @@ impl<T> Set<T> {
     }
     fn __gt__(&self, other: Set<T>) -> bool {
         return self.len() > other.len() && self.issuperset(other);
+    }
+
+    // A set as a map's key or another set's value (see `__sf_same`, `__sf_hash` and `__sf_kept`):
+    // equal to one with the same values; a hash of its values in any order (their hashes added
+    // up); and kept there as a copy of its own, so that what's done to the set given doesn't
+    // change the key.
+    fn __key_eq__(&self, other: Set<T>) -> bool {
+        return self.__eq__(other);
+    }
+    fn __key_hash__(&self) -> u32 {
+        let h: u32 = 0;
+        for e in self.first..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                h += __sf_hash(&self.items[e]);
+            }
+        }
+        return __sf_hash_pair(h, self.len() as u32);
+    }
+    fn __kept__(&self) -> Set<T> {
+        return self.copy();
     }
 }
 

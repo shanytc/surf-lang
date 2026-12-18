@@ -2422,6 +2422,8 @@ impl Parser {
         // (a pointer to a function's type: `*fn(int) -> int`)
         let base = match self.function_type()? {
             Some(function) if stars > 0 => function,
+            // (a pointer to arrays: `*[int; 3]`, where a list's or a set's of them are)
+            _ if stars > 0 && self.cur_token == Token::LBracket => self.array_type()?.0,
             _ => self.base_type()?.0,
         };
         // C's `int*`; but after `as`, a `*` multiplies (`n as i64 * 2`, as in Rust)
@@ -3472,6 +3474,20 @@ impl Parser {
         // `*f() += 1`: the place worked out once, before the statement (Rust's `*m.lock().unwrap() += 1`
         // takes the lock once)
         let target = match (&operator, target) {
+            // `m[f()] += 1`, `xs[f()] += 1`: the key (or index) worked out once, before the
+            // statement, and the place written as it is (a map's value is found by its key, see
+            // `maps::brackets`: its place is no address to keep)
+            (Some(_), Expr::Unary { op: Token::Star, expr })
+                if matches!(&*expr, Expr::Binary { left, op: Token::Plus, right } if !makes_calls(left) && matches!(&**right, Expr::Bounds { index, .. } if makes_calls(index))) =>
+            {
+                let Expr::Binary { left, right, .. } = *expr else { unreachable!("matched above") };
+                let Expr::Bounds { index, at } = *right else { unreachable!("matched above") };
+                let kept = self.hidden("key");
+                self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
+                self.hoisted.push(assign(&kept, *index));
+                let right = Box::new(Expr::Bounds { index: Box::new(Expr::Variable(kept)), at });
+                Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left, op: Token::Plus, right }) }
+            }
             (Some(_), Expr::Unary { op: Token::Star, expr }) if makes_calls(&expr) => {
                 let kept = self.hidden("place");
                 self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
@@ -5886,8 +5902,9 @@ impl Parser {
                         .help(format!("copy it into a variable, and point to that: `let copy = {source};`")));
                 }
                 // (Rust's `&5`, `&"ann"` given to a function or as an index: a value written in the
-                // code, lent, is the value: `m.get(&"ann")`, `m[&"bob"]`)
-                if lent && matches!(inner, Expr::Literal(_)) {
+                // code, lent, is the value: `m.get(&"ann")`, `m[&"bob"]`; and so are values
+                // written in brackets, `m[&vec![1, 2]]`, a list's, shared as it is)
+                if lent && matches!(inner, Expr::Literal(_) | Expr::ArrayLit { .. }) {
                     return Ok(inner);
                 }
                 if !matches!(inner, Expr::Variable(_) | Expr::Unary { op: Token::Star, .. } | Expr::Field { .. }) {
