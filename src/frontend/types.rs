@@ -121,6 +121,9 @@ pub enum MethodTarget<'a> {
     /// a function of the program by that name, called as a method of its first argument:
     /// `x.double()` is `double(x)` (as in D and Nim)
     Function(String),
+    /// an array's function, the copy of `arrays.sf`'s for the array's values, called with the
+    /// array and how many values it has: `a.reverse()` is `array_reverse<int>(a, 5)`
+    Array(String),
     /// a field by that name that holds a function, called: `op.run(1, 2)`. What the function
     /// takes, and what it gives.
     Field(Vec<Ty>, Ty),
@@ -806,6 +809,11 @@ impl Types {
         if self.set_element(receiver).is_some() && method == "count" && args == 0 {
             return "len".to_string();
         }
+        // (and a list's: Rust's `.count()` is how many values it has, Python's `xs.count(x)` how
+        // many equal `x`)
+        if self.list_element(receiver).is_some() && method == "count" {
+            return if args == 0 { "len" } else { "count_of" }.to_string();
+        }
         if self.map_types(receiver).is_some() {
             // (Python's `m.get(k, d)` and C++'s `m.erase(k)` keep their names)
             let entry = |e: &Expr| matches!(self.of(e), Ty::Ptr(inner) if matches!(&*inner, Ty::Struct(s) if s.starts_with("MapEntry<")));
@@ -862,6 +870,12 @@ impl Types {
                 None => MethodTarget::Missing,
             },
             Some(Ty::Array(..)) if method == "len" => MethodTarget::Len,
+            // (an array's function: the copy for its values, named where it's called or not)
+            Some(Ty::Array(..)) if method.starts_with("array_") && self.params.contains_key(method) => MethodTarget::Array(method.to_string()),
+            // (unless the program has a function by that name, which `a.first()` calls then)
+            Some(Ty::Array(element, _)) if self.params.contains_key(&array_function(&element, method)) && !self.params.contains_key(method) => {
+                MethodTarget::Array(array_function(&element, method))
+            }
             _ if super::strings::text_method(receiver, method).is_some() => MethodTarget::Text(super::strings::text_method(receiver, method).unwrap()),
             _ if self.enum_field(receiver, method).is_some() => MethodTarget::Enum(method.to_string()),
             _ if receiver.is_number() && super::runtime::rust_method(method).is_some() => MethodTarget::Float,
@@ -1599,8 +1613,12 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     // is written as (`*(s + i)`)
                     Token::Plus if l == Ty::Str || r == Ty::Str => Ty::Str,
                     Token::Star if (l == Ty::Str && r.is_integer()) || (r == Ty::Str && l.is_integer()) => Ty::Str,
+                    // two arrays of one type of value put together (Python's `a + b`): a list
+                    Token::Plus if matches!((&l, &r), (Ty::Array(a, _), Ty::Array(b, _)) if a == b) => Ty::Cell(Box::new(Ty::Struct(format!("List<{}>", generic_arg(&l.pointee()))))),
                     // an array is a pointer to its first element here (C): `a + 1`, `a[i]`
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
+                    // two lists put together, Python's `a + b`: a list (see `lists.sf`)
+                    Token::Plus if self.list_element(&l).is_some() && l == r => l,
                     // a list's value number `i` (`xs[i]` is written `*(xs + i)`)
                     Token::Plus if self.list_element(&l).is_some() => Ty::ptr_to(self.list_element(&l).unwrap_or(Ty::Unknown)),
                     // a set's value at place `i`, in a loop through it (see `Parser::for_each`), and
@@ -1769,7 +1787,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     MethodTarget::Len => Ty::Int,
                     MethodTarget::Text(m) => m.gives.ty(),
                     MethodTarget::Enum(field) => self.enum_field(&receiver_ty, &field).unwrap_or(Ty::Unknown),
-                    MethodTarget::Function(function) => self.returns(&function),
+                    MethodTarget::Function(function) | MethodTarget::Array(function) => self.returns(&function),
                     MethodTarget::Field(_, result) => result,
                     MethodTarget::Missing => Ty::Unknown,
                 }
@@ -2059,19 +2077,21 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 // the method's parameters after `self` get the arguments' types
                 let receiver_ty = self.of(receiver);
                 let method = &self.method_named(&receiver_ty, method, args.len(), args.first());
-                let function = match self.method_target(&receiver_ty, method) {
-                    MethodTarget::Struct { method, .. } => Some(method.function.clone()),
+                let (function, before) = match self.method_target(&receiver_ty, method) {
+                    MethodTarget::Struct { method, .. } => (Some(method.function.clone()), 1),
                     // a function called as a method: its first parameter gets the value's type
                     MethodTarget::Function(function) => {
                         if let Some(first) = self.params.get(&function).and_then(|params| params.first().cloned()) {
                             self.set(&first, receiver_ty.clone());
                         }
-                        Some(function)
+                        (Some(function), 1)
                     }
-                    _ => None,
+                    // (an array's: the array and its length first)
+                    MethodTarget::Array(function) => (Some(function), 2),
+                    _ => (None, 1),
                 };
                 if let Some(params) = function.and_then(|f| self.params.get(&f).cloned()) {
-                    for (p, a) in params.iter().skip(1).zip(args) {
+                    for (p, a) in params.iter().skip(before).zip(args) {
                         // (a lambda given to a method takes its parameters' types from it)
                         let wanted = self.var(p);
                         self.expect(a, &wanted);
@@ -2333,4 +2353,10 @@ mod tests {
 /// tokens, see `generics::written`, so with no space in an array's type).
 pub fn generic_arg(t: &Ty) -> String {
     t.name().replace("; ", ";")
+}
+
+/// The copy of `arrays.sf`'s function for method `method` of an array of `element`s
+/// (`array_reverse<int>`).
+pub fn array_function(element: &Ty, method: &str) -> String {
+    format!("array_{method}<{}>", generic_arg(element))
 }

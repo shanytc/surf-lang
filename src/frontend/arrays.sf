@@ -1,0 +1,383 @@
+// Arrays' functions, written in Surf: what `a.reverse()`, `x in a`, `a.index(x)`, `a.fill(0)`,
+// ... do to an array (`[int; 5]`, C's `int a[5]`), which holds its values itself and doesn't
+// grow (a list does: see `lists.sf`). Each takes the address of the array's first value and how
+// many values it has, which the compiler adds where the method is called (`a.reverse()` is
+// `array_reverse(a, 5)`), and works on the array itself: nothing is made or copied. What makes a
+// list of an array's values (`a[1:3]`, `a.to_vec()`, `a.iter().map(f)`) is a list's function,
+// given a list of them. Added to a program that may call one.
+
+// (Values are moved by copying their bytes where they may hold strings, lists or the like, so
+// that what's held is neither let go of nor counted again; plain values, whole numbers and
+// structs of them, by assignment: `__sf_held`, worked out when the program is made, says which.)
+
+// `x in a`, `a.contains(&x)` (Rust), `a.includes(x)` (JavaScript): whether a value equals `x`
+// (`__sf_same` compares two values of any type, as `==` does where it works).
+fn array_contains<T>(a: *T, n: int, x: T) -> bool {
+    for i in 0..n {
+        if __sf_same(&a[i], &x) {
+            return true;
+        }
+    }
+    return false;
+}
+fn array_includes<T>(a: *T, n: int, x: T) -> bool {
+    return array_contains<T>(a, n, x);
+}
+
+// `a.index(x)` (Python), `a.indexOf(x)` (Java, JavaScript): where the first value equal to `x`
+// is, or -1, as a list's.
+fn array_index<T>(a: *T, n: int, x: T) -> int {
+    for i in 0..n {
+        if __sf_same(&a[i], &x) {
+            return i;
+        }
+    }
+    return -1;
+}
+fn array_indexOf<T>(a: *T, n: int, x: T) -> int {
+    return array_index<T>(a, n, x);
+}
+
+// `a.count(x)` (Python): how many values equal `x`.
+fn array_count<T>(a: *T, n: int, x: T) -> int {
+    let found = 0;
+    for i in 0..n {
+        if __sf_same(&a[i], &x) {
+            found += 1;
+        }
+    }
+    return found;
+}
+
+// `a.first()` and `a.last()` (Rust): the first value and the last, or nothing for an array of
+// none.
+fn array_first<T>(a: *T, n: int) -> Option<T> {
+    if n == 0 {
+        return None;
+    }
+    return Some(a[0]);
+}
+fn array_last<T>(a: *T, n: int) -> Option<T> {
+    if n == 0 {
+        return None;
+    }
+    return Some(a[n - 1]);
+}
+
+// The values the other way round.
+fn array_reverse<T>(a: *T, n: int) {
+    let i = 0;
+    let j = n - 1;
+    if __sf_held(&a[0]) == 0 {
+        while i < j {
+            let t = a[i];
+            a[i] = a[j];
+            a[j] = t;
+            i += 1;
+            j -= 1;
+        }
+        return;
+    }
+    let spare: T;
+    while i < j {
+        memcpy(&spare, &a[i], sizeof(T));
+        memcpy(&a[i], &a[j], sizeof(T));
+        memcpy(&a[j], &spare, sizeof(T));
+        i += 1;
+        j -= 1;
+    }
+    memset(&spare, 0, sizeof(T));
+}
+
+// `a.fill(x)` (Rust, JavaScript): each value `x`.
+fn array_fill<T>(a: *T, n: int, x: T) {
+    for i in 0..n {
+        a[i] = x;
+    }
+}
+
+// `a.swap(i, j)` (Rust): the values at `i` and `j` change places.
+fn array_swap<T>(a: *T, n: int, i: int, j: int) {
+    if i < 0 or i >= n or j < 0 or j >= n {
+        fflush(0);
+        let text: *u8 = malloc(300);
+        sprintf(text, "error: index %d is out of range for an array of %d\n", i < 0 or i >= n ? i : j, n);
+        __sf_say(text);
+        exit(1);
+    }
+    if __sf_held(&a[0]) == 0 {
+        let t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+        return;
+    }
+    let spare: T;
+    memcpy(&spare, &a[i], sizeof(T));
+    memcpy(&a[i], &a[j], sizeof(T));
+    memcpy(&a[j], &spare, sizeof(T));
+    memset(&spare, 0, sizeof(T));
+}
+
+// `a.rotate_left(k)` (Rust): each value `k` places nearer the front, those in front going to
+// the end; `a.rotate_right(k)` the other way. (Rust's stop the program if `k` is more than
+// `n`, as these do.)
+fn array_rotate_left<T>(a: *T, n: int, k: int) {
+    if k < 0 or k > n {
+        fflush(0);
+        let text: *u8 = malloc(300);
+        sprintf(text, "error: can't rotate an array of %d by %d\n", n, k);
+        __sf_say(text);
+        exit(1);
+    }
+    if k == 0 or k == n {
+        return;
+    }
+    // (each part turned round, then the whole: in place)
+    array_reverse<T>(a, k);
+    array_reverse<T>(&a[k], n - k);
+    array_reverse<T>(a, n);
+}
+fn array_rotate_right<T>(a: *T, n: int, k: int) {
+    if k < 0 or k > n {
+        fflush(0);
+        let text: *u8 = malloc(300);
+        sprintf(text, "error: can't rotate an array of %d by %d\n", n, k);
+        __sf_say(text);
+        exit(1);
+    }
+    array_rotate_left<T>(a, n, n - k);
+}
+
+// Smallest first, as a list's `sort` (an insertion sort for a few values, a merge of two sorted
+// halves for more: values that are equal keep their order).
+fn array_sort<T>(a: *T, n: int) {
+    // (a few values are sorted where they are, with one value's room on the stack)
+    if n <= 12 {
+        let one: T;
+        array_sort_part<T>(a, 0, n, &one);
+        memset(&one, 0, sizeof(T));
+        return;
+    }
+    let spare: *T = malloc((n + 1) * sizeof(T));
+    array_sort_part<T>(a, 0, n, spare);
+    free(spare);
+}
+
+fn array_sort_part<T>(a: *T, from: int, to: int, spare: *T) {
+    if to - from <= 12 {
+        if __sf_held(&a[0]) == 0 {
+            for i in from + 1..to {
+                let v = a[i];
+                let j = i;
+                while j > from && v < a[j - 1] {
+                    a[j] = a[j - 1];
+                    j -= 1;
+                }
+                a[j] = v;
+            }
+            return;
+        }
+        for i in from + 1..to {
+            let j = i;
+            while j > from && a[j] < a[j - 1] {
+                memcpy(spare, &a[j], sizeof(T));
+                memcpy(&a[j], &a[j - 1], sizeof(T));
+                memcpy(&a[j - 1], spare, sizeof(T));
+                j -= 1;
+            }
+        }
+        return;
+    }
+    let middle = from + (to - from) div 2;
+    array_sort_part<T>(a, from, middle, spare);
+    array_sort_part<T>(a, middle, to, spare);
+    let l = from;
+    let r = middle;
+    let out = from;
+    while l < middle || r < to {
+        let left = r >= to || (l < middle && !(a[r] < a[l]));
+        let at = left ? l : r;
+        if __sf_held(&a[0]) == 0 {
+            spare[out] = a[at];
+        } else {
+            memcpy(&spare[out], &a[at], sizeof(T));
+        }
+        if left {
+            l += 1;
+        } else {
+            r += 1;
+        }
+        out += 1;
+    }
+    memcpy(&a[from], &spare[from], (to - from) * sizeof(T));
+}
+
+// What makes a list of an array's values: a new list (see `lists.sf`), the array as it was.
+
+// `a[1:3]` (Python, Go), `a[1..3]` (Rust), `a.slice(1, 3)` (JavaScript): a list of the values
+// from the first place up to the second, as Python's (either may count from the end, `a[-2:]`;
+// a place past an end is that end).
+fn array_slice<T>(a: *T, n: int, from: int, to: int) -> List<T> {
+    let first = from < 0 ? from + n : from;
+    first = first < 0 ? 0 : first > n ? n : first;
+    let last = to < 0 ? to + n : to;
+    last = last < first ? first : last > n ? n : last;
+    return List<T>::from(&a[first], last - first);
+}
+
+// `a.to_vec()` (Rust): a list of the values; and `a.iter()`, `a.into_iter()`, whose list's
+// functions go on from there (`a.iter().map(f).sum()`, see `lists.sf`).
+fn array_to_vec<T>(a: *T, n: int) -> List<T> {
+    return List<T>::from(a, n);
+}
+fn array_iter<T>(a: *T, n: int) -> List<T> {
+    return List<T>::from(a, n);
+}
+fn array_into_iter<T>(a: *T, n: int) -> List<T> {
+    return List<T>::from(a, n);
+}
+
+// `a.map(f)` (Rust, JavaScript): a list of what `f` gives for each value.
+fn array_map<T, U>(a: *T, n: int, f: fn(T) -> U) -> List<U> {
+    let out = List<U>::new();
+    out.reserve(n);
+    for i in 0..n {
+        out.push(f(a[i]));
+    }
+    return out;
+}
+
+// `a.filter(f)` (JavaScript): a list of the values `keep` holds for.
+fn array_filter<T>(a: *T, n: int, keep: fn(T) -> bool) -> List<T> {
+    let out = List<T>::new();
+    for i in 0..n {
+        if keep(a[i]) {
+            out.push(a[i]);
+        }
+    }
+    return out;
+}
+
+// `a.any(f)` and `a.all(f)` (`a.some(f)` and `a.every(f)` in JavaScript): whether `test` holds
+// for a value, and for every value.
+fn array_any<T>(a: *T, n: int, test: fn(T) -> bool) -> bool {
+    for i in 0..n {
+        if test(a[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+fn array_all<T>(a: *T, n: int, test: fn(T) -> bool) -> bool {
+    for i in 0..n {
+        if !test(a[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+fn array_some<T>(a: *T, n: int, test: fn(T) -> bool) -> bool {
+    return array_any<T>(a, n, test);
+}
+fn array_every<T>(a: *T, n: int, test: fn(T) -> bool) -> bool {
+    return array_all<T>(a, n, test);
+}
+
+// `a.forEach(f)` (JavaScript): each value given to `f`.
+fn array_forEach<T>(a: *T, n: int, f: fn(T)) {
+    for i in 0..n {
+        f(a[i]);
+    }
+}
+
+// `a.windows(k)` and `a.chunks(k)` (Rust): as a list's (see `lists.sf`).
+fn array_windows<T>(a: *T, n: int, k: int) -> List<List<T>> {
+    return list_windows<T>(List<T>::from(a, n), k);
+}
+fn array_chunks<T>(a: *T, n: int, k: int) -> List<List<T>> {
+    return list_chunks<T>(List<T>::from(a, n), k);
+}
+
+// `a.join(", ")` (JavaScript, of strings): the strings with `separator` between each two.
+fn array_join<T>(a: *T, n: int, separator: string) -> string {
+    return list_join(List<T>::from(a, n), separator);
+}
+
+// `a.sort_by_key(|x| ...)` (Rust): smallest key first, the key of each value worked out once
+// (values with equal keys keep their order).
+fn array_sort_by_key<T, K>(a: *T, n: int, key: fn(T) -> K) {
+    let keys: *K = malloc((n + 1) * sizeof(K));
+    for i in 0..n {
+        if __sf_held(&keys[0]) != 0 {
+            memset(&keys[i], 0, sizeof(K));
+        }
+        keys[i] = key(a[i]);
+    }
+    let spare: *T = malloc((n + 1) * sizeof(T));
+    let spare_keys: *K = malloc((n + 1) * sizeof(K));
+    array_sort_by_key_part<T, K>(a, keys, 0, n, spare, spare_keys);
+    for i in 0..n {
+        __sf_forget(&keys[i]);
+    }
+    free(keys);
+    free(spare);
+    free(spare_keys);
+}
+
+fn array_sort_by_key_part<T, K>(a: *T, keys: *K, from: int, to: int, spare: *T, spare_keys: *K) {
+    if to - from <= 12 {
+        if __sf_held(&a[0]) == 0 && __sf_held(&keys[0]) == 0 {
+            for i in from + 1..to {
+                let v = a[i];
+                let k = keys[i];
+                let j = i;
+                while j > from && k < keys[j - 1] {
+                    a[j] = a[j - 1];
+                    keys[j] = keys[j - 1];
+                    j -= 1;
+                }
+                a[j] = v;
+                keys[j] = k;
+            }
+            return;
+        }
+        for i in from + 1..to {
+            let j = i;
+            while j > from && keys[j] < keys[j - 1] {
+                memcpy(spare, &a[j], sizeof(T));
+                memcpy(&a[j], &a[j - 1], sizeof(T));
+                memcpy(&a[j - 1], spare, sizeof(T));
+                memcpy(spare_keys, &keys[j], sizeof(K));
+                memcpy(&keys[j], &keys[j - 1], sizeof(K));
+                memcpy(&keys[j - 1], spare_keys, sizeof(K));
+                j -= 1;
+            }
+        }
+        return;
+    }
+    let middle = from + (to - from) div 2;
+    array_sort_by_key_part<T, K>(a, keys, from, middle, spare, spare_keys);
+    array_sort_by_key_part<T, K>(a, keys, middle, to, spare, spare_keys);
+    let l = from;
+    let r = middle;
+    let out = from;
+    while l < middle || r < to {
+        let left = r >= to || (l < middle && !(keys[r] < keys[l]));
+        let at = left ? l : r;
+        if __sf_held(&a[0]) == 0 && __sf_held(&keys[0]) == 0 {
+            spare[out] = a[at];
+            spare_keys[out] = keys[at];
+        } else {
+            memcpy(&spare[out], &a[at], sizeof(T));
+            memcpy(&spare_keys[out], &keys[at], sizeof(K));
+        }
+        if left {
+            l += 1;
+        } else {
+            r += 1;
+        }
+        out += 1;
+    }
+    memcpy(&a[from], &spare[from], (to - from) * sizeof(T));
+    memcpy(&keys[from], &spare_keys[from], (to - from) * sizeof(K));
+}

@@ -800,6 +800,33 @@ impl Parser {
             }
             // and a map written out without a type is of what's put in it first
             self.probed_copies.extend(types.wanted_maps());
+            // an array's method (`a.reverse()`, `x in a`): its copy of `arrays.sf`'s function
+            if let Some(generics) = self.lexer.generics.as_ref() {
+                for check in &self.checks {
+                    if let Check::Method { receiver, method, .. } = check
+                        && let Some((element, _)) = types.of(receiver).array()
+                        && element != super::types::Ty::Unknown
+                        && generics.is_function(&format!("array_{method}"))
+                    {
+                        let copy = super::types::array_function(&element, method);
+                        if !self.probed_copies.contains(&copy) {
+                            self.probed_copies.push(copy);
+                        }
+                    }
+                    // (two arrays put together, `a + b`: the list of each's values, see `maps::brackets`)
+                    if let Check::Operator { op: Token::Plus, left, right } = check
+                        && let (Some((a, _)), Some((b, _))) = (types.of(&left.0).array(), types.of(&right.0).array())
+                        && a == b
+                        && a != super::types::Ty::Unknown
+                    {
+                        for copy in [super::types::array_function(&a, "to_vec"), format!("List<{}>", super::types::generic_arg(&a))] {
+                            if !self.probed_copies.contains(&copy) {
+                                self.probed_copies.push(copy);
+                            }
+                        }
+                    }
+                }
+            }
             return Err(Vec::new());
         }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
@@ -831,7 +858,7 @@ impl Parser {
         }
         if !self.is_runtime {
             // the runtime's functions, which the code generators emit only if they're used
-            let mut runtime = Parser::new(Lexer::new(runtime::SOURCE)).named("runtime.sf");
+            let mut runtime = Parser::from_source(runtime::FILE, runtime::SOURCE, None, &preprocess::Options::default()).named(runtime::FILE);
             runtime.is_runtime = true;
             let functions = runtime.parse_program().unwrap_or_else(|errors| {
                 panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(runtime::SOURCE, errors).render("runtime.sf"))
@@ -1409,6 +1436,35 @@ impl Parser {
         copies
     }
 
+    /// What lambda `value`, which takes one value of a type not written (`|p| p.age`), gives when
+    /// it's given an `element` (`int`, for a struct `P` with an int `age`): worked out from the
+    /// program with that written. None if it isn't such a lambda, or that says nothing either.
+    fn lambda_gives(&self, nodes: &[IRNode], types: &super::types::Types, value: &Expr, element: &super::types::Ty) -> Option<super::types::Ty> {
+        use super::types::Ty;
+        let Expr::Call { name, args } = value else { return None };
+        if name != structs::CLOSURE {
+            return None;
+        }
+        let Some(Expr::Literal(Literal::String(function))) = args.first() else { return None };
+        let Ty::Fn(params, result) = types.of(value) else { return None };
+        if params.len() != 1 || (params[0] != Ty::Unknown && *result != Ty::Unknown) || *element == Ty::Unknown {
+            return None;
+        }
+        let typed: Vec<IRNode> = nodes
+            .iter()
+            .map(|n| match n {
+                IRNode::Function { name, params, return_type, body } if name == function && params.len() == 2 => {
+                    let mut params = params.clone();
+                    params[1].1 = element.declared();
+                    IRNode::Function { name: name.clone(), params, return_type: return_type.clone(), body: body.clone() }
+                }
+                other => other.clone(),
+            })
+            .collect();
+        let gives = super::types::Types::infer_with(&typed, HashMap::new(), &self.defs).returns(function);
+        (gives != Ty::Unknown).then_some(gives)
+    }
+
     fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, String, Vec<String>)> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
         let types = super::types::Types::infer_with(nodes, HashMap::new(), &self.defs);
@@ -1511,6 +1567,15 @@ impl Parser {
             // `m.items()` is `map_items(m)`, see `maps.sf`)
             let of_set = types.set_element(&ty).is_some();
             let of_map = types.map_types(&ty).is_some();
+            // (and an array's: `a.map(f)` is `array_map(a, n, f)`, see `arrays.sf`)
+            let array_element = ty.array().map(|(element, _)| element).filter(|e| *e != super::types::Ty::Unknown);
+            // (not where the program has a function by that name, `fn first(a: *int)`, which
+            // `a.first()` calls; nor of an array that the call makes a list, `xs.sort()` of
+            // `let xs = [3, 1]`)
+            let of_array = array_element.is_some()
+                && generics.is_function(&format!("array_{method}"))
+                && !self.functions.contains_key(method)
+                && types.grows(&ty, method, &args.iter().map(|(value, _)| value.clone()).collect::<Vec<_>>()).is_none();
             let library = super::types::Types::library_prefix(&ty);
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
@@ -1521,6 +1586,7 @@ impl Parser {
                 _ if of_channel => format!("channel_{method}"),
                 _ if of_set => format!("set_{method}"),
                 _ if of_map => format!("map_{method}"),
+                _ if of_array => format!("array_{method}"),
                 _ if library.is_some() => format!("{}{method}", library.unwrap_or_default()),
                 _ => String::new(),
             };
@@ -1533,8 +1599,23 @@ impl Parser {
                 continue;
             }
             let known = |ty: super::types::Ty| (ty != super::types::Ty::Unknown).then(|| ty.name());
-            let mut given = vec![known(ty)];
+            // (an array's function takes the address of its first value, and how many it has)
+            let mut given = match &array_element {
+                Some(element) if of_array => vec![Some(format!("*{}", super::types::generic_arg(element))), Some("int".to_string())],
+                _ => vec![known(ty.clone())],
+            };
             given.extend(args.iter().map(|(value, _)| known(types.of(value))));
+            // (a lambda whose parameter's type isn't written, `|p| p.age`: what it gives when it's
+            // given one of the values, a `P`, worked out from that)
+            let element = array_element.clone().or_else(|| types.list_element(&ty)).or_else(|| types.set_element(&ty));
+            if let Some(element) = element {
+                let first = given.len() - args.len();
+                for (k, (value, _)) in args.iter().enumerate() {
+                    if let Some(gives) = self.lambda_gives(nodes, &types, value, &element) {
+                        given[first + k] = Some(super::types::Ty::Fn(vec![element.clone()], Box::new(gives)).name());
+                    }
+                }
+            }
             if !generics.is_function(&target) {
                 found.push((from.clone(), span.start, target, Vec::new()));
             } else if let Some(types) = generics.types_for(&target, &given) {
@@ -5076,12 +5157,13 @@ impl Parser {
             }
             Token::Identifier(id) if id == "range" && peek_is_paren => self.parse_py_range()?,
             Token::Identifier(id) if id == "reversed" && peek_is_paren => {
+                let name = self.cur_span;
                 self.advance(); // `reversed`
                 let open = self.cur_span;
                 self.advance(); // `(`
                 let inner = self.parse_iterable()?;
                 self.expect_closing(Token::RParen, open, "`)`")?;
-                Iterable::Rev(Box::new(inner))
+                self.reversed_values(inner, "reversed", Span::new(name.start, self.prev_end))
             }
             Token::LParen if self.parenthesized_range() => {
                 let open = self.cur_span;
@@ -5118,7 +5200,7 @@ impl Parser {
             iterable = match method.as_str() {
                 "rev" => {
                     self.expect_closing(Token::RParen, open, "`)`")?;
-                    Iterable::Rev(Box::new(iterable))
+                    self.reversed_values(iterable, "rev", span)
                 }
                 "step_by" => {
                     let start = self.cur_span.start;
@@ -5202,6 +5284,20 @@ impl Parser {
             i += 1;
         }
         false
+    }
+
+    /// What `reversed(...)` or `.rev()` of `inner` goes through: a range the other way, or a list of
+    /// a list's or an array's values the other way round (Python's `reversed(xs)`, see
+    /// `list_reversed`).
+    /// (`name` is how it's written, `reversed` or `rev`; `name_span` is where the call is, from the name.)
+    fn reversed_values(&mut self, inner: Iterable, name: &str, name_span: Span) -> Iterable {
+        match inner {
+            Iterable::Each { items, span, enumerate: false } => {
+                let call = self.call_with(name.to_string(), name_span, vec![(items, span)]);
+                Iterable::Each { items: call, span, enumerate: false }
+            }
+            other => Iterable::Rev(Box::new(other)),
+        }
     }
 
     /// Statements (appended to `out`) that work out where a `for ... in` loop starts, its step and

@@ -168,9 +168,11 @@ impl Check<'_> {
                 let target = self.types.method_target(&ty, method);
                 let params = match &target {
                     MethodTarget::Struct { method: m, .. } => self.types.param_types(&m.function),
-                    MethodTarget::Function(f) => self.types.param_types(f),
+                    MethodTarget::Function(f) | MethodTarget::Array(f) => self.types.param_types(f),
                     _ => None,
                 };
+                // (an array's function takes the array and its length first, and may change it)
+                let before = if matches!(target, MethodTarget::Array(_)) { 2 } else { 1 };
                 let receiver_reads = if is(receiver, var) {
                     match &target {
                         MethodTarget::Struct { method: m, .. } => m.receiver && self.readers.contains(&m.function),
@@ -181,7 +183,7 @@ impl Check<'_> {
                     // (a method of one of its fields may change that field)
                     !mentions(receiver, var)
                 };
-                let wanted = |i: usize| params.as_ref().and_then(|p| p.get(i + 1));
+                let wanted = |i: usize| params.as_ref().and_then(|p| p.get(i + before));
                 receiver_reads && args.iter().enumerate().all(|(i, a)| self.arg(a, var, wanted(i)))
             }
             Expr::Call { name, args } => self.call(name, args, var),

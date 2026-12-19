@@ -212,6 +212,13 @@ impl<T> List<T> {
     }
 
     // A list of its own with the same values.
+    // `xs + ys` (Python): a new list of `xs`'s values, then `ys`'s; `xs += ys` is `xs.extend(ys)`.
+    fn __add__(&self, other: List<T>) -> List<T> {
+        let out = self.copy();
+        out.extend(other);
+        return out;
+    }
+
     fn copy(&self) -> List<T> {
         return List<T>::from(self.items, self.count);
     }
@@ -285,6 +292,11 @@ fn list_sort_part<T>(xs: List<T>, from: int, to: int, spare: *T) {
         out += 1;
     }
     memcpy(&xs.items[from], &spare[from], (to - from) * sizeof(T));
+}
+
+// `xs.sort_by_key(|x| ...)` (Rust): smallest key first (see `arrays.sf`, added with it).
+fn list_sort_by_key<T, K>(xs: List<T>, key: fn(T) -> K) {
+    array_sort_by_key<T, K>(xs.items, xs.count, key);
 }
 
 // A sorted list of the same values.
@@ -413,6 +425,73 @@ fn list_forEach<T>(xs: List<T>, f: fn(T)) {
 fn list_iter<T>(xs: List<T>) -> List<T> { return xs; }
 fn list_into_iter<T>(xs: List<T>) -> List<T> { return xs; }
 fn list_collect<T>(xs: List<T>) -> List<T> { return xs; }
+
+// Python's `list(xs)`: a new list of the same values (an array's too: see `arrays.sf`).
+fn list_list<T>(xs: List<T>) -> List<T> {
+    return xs.copy();
+}
+
+// Python's `reversed(xs)`: a new list of the values the other way round.
+fn list_reversed<T>(xs: List<T>) -> List<T> {
+    let out = xs.copy();
+    out.reverse();
+    return out;
+}
+
+// Rust's `xs.iter().rev()`: the same.
+fn list_rev<T>(xs: List<T>) -> List<T> {
+    return list_reversed<T>(xs);
+}
+
+// Rust's `xs.iter().position(|x| ...)`: where the first value `test` holds for is, or nothing.
+fn list_position<T>(xs: List<T>, test: fn(T) -> bool) -> Option<int> {
+    for i in 0..xs.count {
+        if test(xs.items[i]) {
+            return Some(i);
+        }
+    }
+    return None;
+}
+
+// JavaScript's `xs.some(f)` and `xs.every(f)`: `any` and `all`.
+fn list_some<T>(xs: List<T>, test: fn(T) -> bool) -> bool {
+    return list_any<T>(xs, test);
+}
+fn list_every<T>(xs: List<T>, test: fn(T) -> bool) -> bool {
+    return list_all<T>(xs, test);
+}
+
+// Rust's `xs.windows(k)`: each run of `k` values side by side, as a list of its own; and
+// `xs.chunks(k)`: the values `k` at a time, the last with what's left. (Rust's stop the program
+// if `k` is 0, as these do.)
+fn list_windows<T>(xs: List<T>, k: int) -> List<List<T>> {
+    list_size_check<T>(k);
+    let out = List<List<T>>::new();
+    for i in 0..xs.count - k + 1 {
+        out.push(List<T>::from(&xs.items[i], k));
+    }
+    return out;
+}
+fn list_chunks<T>(xs: List<T>, k: int) -> List<List<T>> {
+    list_size_check<T>(k);
+    let out = List<List<T>>::new();
+    let i = 0;
+    while i < xs.count {
+        let n = xs.count - i < k ? xs.count - i : k;
+        out.push(List<T>::from(&xs.items[i], n));
+        i += k;
+    }
+    return out;
+}
+
+// The program stopped if `k`, the size of a window or a chunk, is 0 or less.
+fn list_size_check<T>(k: int) {
+    if k <= 0 {
+        fflush(0);
+        __sf_say("error: a window or a chunk must hold at least one value\n");
+        exit(1);
+    }
+}
 
 // 0, 1, ... up to (not with) `n` (Python's `range(n)` where a list is wanted).
 fn list_range(n: int) -> List<int> {

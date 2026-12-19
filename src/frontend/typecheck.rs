@@ -1824,6 +1824,18 @@ impl Checker<'_> {
                 }
                 params.collect()
             }
+            // an array's function: the array and its length come first (see `arrays.sf`)
+            MethodTarget::Array(function) => {
+                let info = self.function_info.get(&function)?;
+                info.params
+                    .iter()
+                    .skip(2)
+                    .map(|p| match self.var_type(p) {
+                        Some(e) => (e.ty, Some(e.span)),
+                        None => (Ty::Unknown, None),
+                    })
+                    .collect()
+            }
             // a field that holds a function, called: what the function takes
             MethodTarget::Field(params, _) => params.into_iter().map(|p| (p, None)).collect(),
             // `super()` in a class made from one without a constructor: nothing to run
@@ -2192,6 +2204,7 @@ impl Checker<'_> {
             Into::MethodArg { receiver, method, index } => match self.types.method_target(&self.types.of(receiver), method) {
                 MethodTarget::Struct { method: m, .. } => self.function_info.get(&m.function).and_then(|f| f.params.get(index + 1).cloned()),
                 MethodTarget::Function(function) => self.function_info.get(&function).and_then(|f| f.params.get(index + 1).cloned()),
+                MethodTarget::Array(function) => self.function_info.get(&function).and_then(|f| f.params.get(index + 2).cloned()),
                 _ => None,
             },
             Into::Receiver { receiver, method } => match self.types.method_target(&self.types.of(receiver), method) {
@@ -2602,6 +2615,9 @@ impl Checker<'_> {
                     .label(left_span, format!("`{}`", lt.name()))
                     .label(right_span, format!("`{}`", rt.name())),
             ),
+            // two arrays of one type of value put together (Python's `a + b`): a list of both's
+            // values (see `arrays.sf`)
+            Token::Plus if lt.array().zip(rt.array()).is_some_and(|((a, _), (b, _))| a == b && a != Ty::Unknown) => None,
             _ if lt.array().is_some() || rt.array().is_some() => Some(
                 Diagnostic::error(format!("`{}` doesn't work on arrays", op.symbol()))
                     .label(span, "on an array")

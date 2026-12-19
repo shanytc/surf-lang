@@ -112,10 +112,10 @@ error: index -1 is out of range for an array of 3
    |
    = note: its indexes are 0 to 2
 
-error: `+` doesn't work on arrays
+error: `-` doesn't work on arrays
   --> globals_arrays.sf:24:11
    |
-24 |     print(a + a, a < a);
+24 |     print(a - a, a < a);
    |           ^^^^^ on an array
    |
    = note: arrays can be compared with `==` and `!=`, which compare each value
@@ -123,7 +123,7 @@ error: `+` doesn't work on arrays
 error: `<` doesn't work on arrays
   --> globals_arrays.sf:24:18
    |
-24 |     print(a + a, a < a);
+24 |     print(a - a, a < a);
    |                  ^^^^^ on an array
    |
    = note: arrays can be compared with `==` and `!=`, which compare each value

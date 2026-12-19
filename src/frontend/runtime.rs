@@ -158,6 +158,9 @@ pub fn written(name: &str) -> bool {
     names.contains(name)
 }
 
+/// The name the runtime's text is read under (its errors' file).
+pub const FILE: &str = "runtime.sf";
+
 /// The runtime's source.
 /// The runtime's source: numbers, structs and arrays (`runtime.sf`), then strings (`strings.sf`),
 /// then big numbers' digit runs (`limbs.sf`).

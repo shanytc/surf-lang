@@ -4440,6 +4440,13 @@ impl Lowering<'_> {
                 all.extend(args.iter().cloned());
                 return self.call(&function, &all);
             }
+            // an array's function (see `arrays.sf`): the array, how many values it has, then the rest
+            MethodTarget::Array(function) => {
+                let n = ty.array().map_or(0, |(_, n)| n as i64);
+                let mut all = vec![receiver.clone(), int(n)];
+                all.extend(args.iter().cloned());
+                return self.call(&function, &all);
+            }
             // a field that holds a function, called
             MethodTarget::Field(..) => {
                 let field = Expr::Field { base: Box::new(receiver.clone()), field: method.to_string() };

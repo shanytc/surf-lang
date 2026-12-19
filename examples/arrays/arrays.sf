@@ -1,0 +1,156 @@
+// Arrays: what Surf's arrays do with their own functions (see `arrays.sf`), in place: shuffling
+// machines that cut a deck, swap cards a gap apart and turn it over until it's back in order;
+// numbers sorted and searched; and players' records sorted by a key. The same work as arrays.c,
+// whose functions are written by hand in C (and sorts its numbers with the C library's `qsort`),
+// to compare the two in size and speed.
+//
+//   run it:            surf arrays.sf -r
+//   for timing:        surf -D ROUNDS=5 arrays.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what arrays.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller).
+
+#ifdef DEMO
+#define DECK 20
+#define MACHINES 6
+#define N 60
+#define TIMES 30
+#define PLAYERS 40
+#define SEASONS 10
+#else
+#define DECK 52
+#define MACHINES 40
+#define N 500
+#define TIMES 600
+#define PLAYERS 400
+#define SEASONS 120
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+#define LIMIT 3000
+
+struct Player {
+    id: int,
+    score: int,
+    age: int,
+}
+
+let seed: u32 = 2024;
+
+let checksum = 0;
+
+fn next() -> u32 {
+    seed = seed * 1664525 + 1013904223;
+    return seed >> 8;
+}
+
+// shuffling machines: machine m cuts the deck, swaps each card with the one a gap after it, and
+// turns the deck over every other round, until it's back in order (or LIMIT rounds); where card 0
+// is after each round is added up
+fn shuffles(show: bool) {
+    let start = [0; DECK];
+    for i in 0..DECK {
+        start[i] = i;
+    }
+    let total = 0;
+    for m in 1..MACHINES + 1 {
+        let deck = start;
+        let cut = m % (DECK - 1) + 1;
+        let gap = m % 3 + 1;
+        let rounds = 0;
+        let tracked = 0;
+        while rounds < LIMIT {
+            deck.rotate_left(cut);
+            let i = 0;
+            while i + gap < DECK {
+                deck.swap(i, i + gap);
+                i += 2 * gap;
+            }
+            if rounds % 2 == 1 {
+                deck.reverse();
+            }
+            rounds += 1;
+            tracked += deck.index(0);
+            if deck == start {
+                break;
+            }
+        }
+        total += rounds;
+        checksum += rounds * m + tracked;
+        if show && m <= 3 {
+            print(f"Machine {m}: back in order after {rounds} rounds, card 0's places adding up to {tracked}");
+        }
+    }
+    if show {
+        print(f"Shuffles: {MACHINES} machines, {total} rounds in all");
+    }
+}
+
+// numbers: N made-up numbers sorted, TIMES times, then looked for
+fn sorting(show: bool) {
+    let a: [int; N] = [0; N];
+    let found = 0;
+    let places = 0;
+    let middles = 0;
+    for t in 0..TIMES {
+        for i in 0..N {
+            a[i] = (next() % 100000) as int;
+        }
+        a.sort();
+        for q in 0..20 {
+            if (next() % 100000) as int in a {
+                found += 1;
+            }
+        }
+        places += a.index(a[t % N]);
+        middles += a[N div 2] % 1000 + a.count(a[0]);
+    }
+    checksum += found + places + middles;
+    if show {
+        print(f"Numbers: {TIMES} times {N} sorted; {found} of {TIMES * 20} looked for were there, first places adding up to {places}, middles {middles}");
+    }
+}
+
+// players: their records sorted by score, then by age, season after season (each season's
+// scores worked out from the last's)
+fn records(show: bool) {
+    let players = [Player { id: 0, score: 0, age: 0 }; PLAYERS];
+    for i in 0..PLAYERS {
+        players[i] = Player { id: i, score: (next() % 1000) as int, age: (next() % 50) as int + 18 };
+    }
+    let best = 0;
+    let oldest = 0;
+    let stars = 0;
+    for season in 0..SEASONS {
+        players.sort_by_key(|p| p.score);
+        best += players[PLAYERS - 1].id;
+        players.sort_by_key(|p| p.age);
+        oldest += players[PLAYERS - 1].id + players[0].id;
+        if players.any(|p| p.score > 990) {
+            stars += 1;
+        }
+        players.reverse();
+        for i in 0..PLAYERS {
+            players[i].score = (players[i].score * 7 + i + season) % 1000;
+        }
+    }
+    checksum += best + oldest + stars;
+    if show {
+        print(f"Players: {PLAYERS} over {SEASONS} seasons; the best's ids add up to {best}, the oldest's and youngest's to {oldest}; {stars} seasons with a star");
+    }
+}
+
+fn main() {
+    for round in 0..ROUNDS {
+        let show = round == ROUNDS - 1;
+        seed = 2024;
+        checksum = 0;
+        shuffles(show);
+        sorting(show);
+        records(show);
+        if show {
+            print(f"Checksum: {checksum}");
+        }
+    }
+}

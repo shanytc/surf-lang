@@ -28,6 +28,9 @@ type Tok = (Token, Span);
 /// Lists, written in Surf (added to a program that uses them).
 const LISTS: &str = include_str!("lists.sf");
 
+/// Arrays' functions, written in Surf (added to a program that may call one: see `may_use_arrays`).
+const ARRAYS: &str = include_str!("arrays.sf");
+
 /// Maps (dictionaries), written in Surf (added to a program that uses them).
 const MAPS: &str = include_str!("maps.sf");
 
@@ -65,7 +68,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 10] = ["lists.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 11] = ["lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -991,7 +994,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::new();
-        for text in [LISTS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -1015,7 +1018,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::new();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [LISTS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -3148,8 +3151,15 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if !own {
         let (tokens, any) = super::generics::list_spellings(std::mem::take(&mut p.out));
         p.out = tokens;
-        if any {
+        // a program that may call an array's function gets the file they're written in (see
+        // `arrays.sf`), and lists if one may make a list (not the runtime: it has none of a
+        // program's arrays, nor its lists)
+        let (arrays, listing) = if name == super::runtime::FILE { (false, false) } else { may_use_arrays(&p.out) };
+        if any || listing {
             p.file("lists.sf", LISTS, &dir, None);
+        }
+        if arrays {
+            p.file("arrays.sf", ARRAYS, &dir, None);
         }
     }
     p.out.push((Token::EOF, Span::at(eof)));
@@ -3168,6 +3178,73 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         sources: p.sources,
         modules: p.modules,
     }
+}
+
+/// Whether a program may call one of an array's functions (see `arrays.sf`): a method by one of
+/// their names (`a.reverse()`), or `x in a` (not a `for` loop's `in`); and whether one that makes
+/// a list of an array's values (`a[1:3]`, `a.map(f)`), which needs lists.
+fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
+    const METHODS: [&str; 16] = ["contains", "includes", "index", "indexOf", "count", "first", "last", "reverse", "fill", "swap", "rotate_left", "rotate_right", "sort", "sort_by_key", "any", "all"];
+    const LISTING: [&str; 12] = ["slice", "to_vec", "iter", "into_iter", "map", "filter", "some", "every", "forEach", "windows", "chunks", "join"];
+    let named = |names: &[&str]| tokens.windows(3).any(|w| w[0].0 == Token::Dot && matches!(&w[1].0, Token::Identifier(m) if names.contains(&m.as_str())) && w[2].0 == Token::LParen);
+    let (method, listing) = (named(&METHODS), named(&LISTING));
+    // (a part of one: `a[1:3]`, `a[1..3]`, an index followed by `:` or `..` in its brackets)
+    let part = tokens.windows(2).enumerate().any(|(i, w)| {
+        matches!(w[0].0, Token::Identifier(_) | Token::RBracket | Token::RParen) && w[1].0 == Token::LBracket && {
+            let mut depth = 0i32;
+            let mut found = false;
+            // (`a[c ? 1 : 2]`: a choice's `:`)
+            let mut chosen = false;
+            for (t, _) in &tokens[i + 1..] {
+                match t {
+                    Token::LBracket | Token::LParen | Token::LBrace => depth += 1,
+                    Token::RBracket | Token::RParen | Token::RBrace => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Token::Question if depth == 1 => chosen = true,
+                    Token::Colon if depth == 1 && !chosen => found = true,
+                    Token::DotDot | Token::DotDotEq if depth == 1 => found = true,
+                    _ => {}
+                }
+            }
+            found
+        }
+    });
+    // (and Python's functions of one: `reversed(a)`, `list(a)`)
+    let function = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(f) if f == "reversed" || f == "list") && w[1].0 == Token::LParen);
+    // (a `for` loop's `in` comes after `for` and the names it gives: `for (x, y) in`, `for i, x in`)
+    let looping = |at: usize| {
+        let mut k = at;
+        while k > 0 {
+            k -= 1;
+            match &tokens[k].0 {
+                Token::Identifier(w) if w == "for" || w == "foreach" => return true,
+                Token::Identifier(_) | Token::Comma | Token::LParen | Token::RParen | Token::Ampersand | Token::Star => {}
+                _ => return false,
+            }
+        }
+        false
+    };
+    // (and two arrays put together, `a + b`: names declared as arrays, `a: [int; 3]`, `a = [1, 2]`,
+    // C's `int a[3]`, on both sides of a `+`)
+    const C_TYPES: [&str; 20] = ["int", "char", "float", "double", "long", "short", "unsigned", "bool", "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "size_t", "string", "String"];
+    let mut arrays: HashSet<&str> = HashSet::new();
+    for (k, w) in tokens.windows(3).enumerate() {
+        if let Token::Identifier(name) = &w[0].0 {
+            let declared = matches!((&w[1].0, &w[2].0), (Token::Colon | Token::Assign, Token::LBracket))
+                || (w[1].0 == Token::LBracket && k > 0 && matches!(&tokens[k - 1].0, Token::Identifier(t) if C_TYPES.contains(&t.as_str())));
+            if declared {
+                arrays.insert(name.as_str());
+            }
+        }
+    }
+    let joined = !arrays.is_empty()
+        && tokens.windows(3).any(|w| w[1].0 == Token::Plus && matches!((&w[0].0, &w[2].0), (Token::Identifier(a), Token::Identifier(b)) if arrays.contains(a.as_str()) && arrays.contains(b.as_str())));
+    let lists = listing || part || function || joined;
+    (lists || method || tokens.iter().enumerate().any(|(i, (t, _))| is_word(t, "in") && !looping(i)), lists)
 }
 
 /// The names the target defines, as C compilers do.

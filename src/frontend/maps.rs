@@ -207,17 +207,19 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             out.push(IRNode::Eval(method(Expr::Variable(name.clone()), changing, vec![right])));
             continue;
         }
-        // `a |= b` of maps (Python's): `a.update(b)`
+        // `a |= b` of maps (Python's): `a.update(b)`; and `xs += ys` of lists, `xs.extend(ys)`
         if let IRNode::Assign { name, value } = &node
-            && let Expr::Binary { left, op: Token::Pipe, right } = unmarked(value)
+            && let Expr::Binary { left, op: op @ (Token::Pipe | Token::Plus), right } = unmarked(value)
             && matches!(unmarked(left), Expr::Variable(v) if v == name)
-            && is_map(&Expr::Variable(name.clone()), ctx.types)
+            && let shared = super::lower::shared_name(&ctx.types.var(name)).unwrap_or_default()
+            && (*op == Token::Pipe && shared.starts_with("Map<") || *op == Token::Plus && shared.starts_with("List<") && super::lower::shared_name(&ctx.types.of(right)).as_deref() == Some(shared.as_str()))
         {
             let wanted = ctx.types.var(name);
             let mut right = (**right).clone();
             given(&mut right, &wanted, ctx);
             out.append(&mut ctx.before);
-            out.push(IRNode::Eval(method(Expr::Variable(name.clone()), "update", vec![right])));
+            let changing = if *op == Token::Pipe { "update" } else { "extend" };
+            out.push(IRNode::Eval(method(Expr::Variable(name.clone()), changing, vec![right])));
             continue;
         }
         // `m = {k: v, ...}` (`let m: dict[K, V] = {}`): the map made in `m` itself, then given
@@ -669,6 +671,7 @@ fn wanted_args(e: &Expr, types: &Types) -> Vec<Ty> {
         Expr::Method { receiver, method, .. } => match types.method_target(&types.of(receiver), method) {
             MethodTarget::Struct { method: m, .. } => types.param_types(&m.function).map(|p| p.into_iter().skip(1).collect()).unwrap_or_default(),
             MethodTarget::Function(f) => types.param_types(&f).map(|p| p.into_iter().skip(1).collect()).unwrap_or_default(),
+            MethodTarget::Array(f) => types.param_types(&f).map(|p| p.into_iter().skip(2).collect()).unwrap_or_default(),
             _ => Vec::new(),
         },
         Expr::Call { name, .. } => types.param_types(name).unwrap_or_default(),
@@ -720,6 +723,11 @@ fn rust_ways(e: &mut Expr, types: &Types) {
         {
             args[0] = (**lent).clone();
         }
+        *method = types.method_named(&types.of(receiver), method, args.len(), args.first());
+        return;
+    }
+    // (a list's: Rust's `.count()`, Python's `xs.count(x)`)
+    if types.list_element(&types.of(receiver)).is_some() {
         *method = types.method_named(&types.of(receiver), method, args.len(), args.first());
         return;
     }
@@ -834,20 +842,37 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
     // list's or a map's are as a key (Python's, Rust's), and `a | b` of maps a new one with
     // both's keys (Python's; `b`'s value where both have a key); a list or a map and `null` are
     // compared as they are
-    if let Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual | Token::Pipe), right } = e
+    if let Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual | Token::Pipe | Token::Plus), right } = e
         && let left_type = ctx.types.of(left)
         && let Some(shared) = super::lower::shared_name(&left_type)
-        && (shared.starts_with("List<") && *op != Token::Pipe || shared.starts_with("Map<"))
+        && (shared.starts_with("List<") && *op != Token::Pipe || shared.starts_with("Map<") && *op != Token::Plus)
         && (super::lower::shared_name(&ctx.types.of(right)).as_deref() == Some(shared.as_str())
             || shared.starts_with("Map<") && (is_literal(right) || is_empty_braces(right)))
     {
-        let name = if *op == Token::Pipe { "__or__" } else { "__key_eq__" };
+        // (and `a + b` of lists, Python's: a new list of `a`'s values, then `b`'s)
+        let name = match op {
+            Token::Pipe => "__or__",
+            Token::Plus => "__add__",
+            _ => "__key_eq__",
+        };
         let opposite = *op == Token::BangEqual;
         let (mut left, mut right) = ((**left).clone(), (**right).clone());
         expr(&mut left, ctx);
         given(&mut right, &left_type, ctx);
         let call = method(left, name, vec![right]);
         *e = if opposite { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+        return;
+    }
+    // two arrays of one type of value put together (Python's `a + b`): the list of `a`'s values,
+    // then `b`'s (see `arrays.sf`)
+    if let Expr::Binary { left, op: Token::Plus, right } = e
+        && let (Ty::Array(a, _), Ty::Array(b, _)) = (ctx.types.of(left), ctx.types.of(right))
+        && a == b
+    {
+        let (mut left, mut right) = ((**left).clone(), (**right).clone());
+        expr(&mut left, ctx);
+        expr(&mut right, ctx);
+        *e = method(method(left, "to_vec", Vec::new()), "__add__", vec![method(right, "to_vec", Vec::new())]);
         return;
     }
     // a loop's value of a set (its value at place `i`, see `Parser::for_each`)

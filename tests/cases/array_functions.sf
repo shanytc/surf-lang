@@ -1,0 +1,86 @@
+// Arrays' functions (see `arrays.sf`): searching, changing in place, parts and lists of their
+// values, in each language's way of writing them, on arrays of ints, strings, floats and
+// structs, an array in a struct and one given to a function.
+struct Point {
+    x: int,
+    y: int,
+}
+
+struct Bag {
+    values: [int; 5],
+}
+
+fn has(values: [int; 4], wanted: int) -> bool {
+    return wanted in values;
+}
+
+fn doubled(x: int) -> int {
+    return x * 2;
+}
+
+fn main() {
+    let a: [int; 6] = [4, 8, 15, 16, 23, 42];
+    print(15 in a, " ", 7 in a, " ", 7 not in a, " ", a.contains(&16), " ", a.includes(99));
+    print(a.index(23), " ", a.indexOf(4), " ", a.index(5), " ", a.first(), " ", a.last());
+
+    let b: [int; 7] = [3, 1, 4, 1, 5, 9, 2];
+    print(b.count(1), " ", b.count(7));
+    b.reverse();
+    print(b);
+    b.sort();
+    print(b);
+    b.swap(0, 6);
+    print(b);
+    b.rotate_left(2);
+    print(b);
+    b.rotate_right(3);
+    print(b);
+    b.fill(0);
+    print(b);
+
+    // parts and lists of the values: new lists, the array as it was
+    let c: [int; 5] = [10, 20, 30, 40, 50];
+    print(c[1:3], " ", c[1..4], " ", c[-2:], " ", c[:2], " ", c[2..=3], " ", c.slice(3, 5));
+    let v = c.to_vec();
+    v.push(60);
+    let l = list(c);
+    l.append(70);
+    print(v, " ", l, " ", c, " ", c + [1, 2]);
+    let total: int = c.iter().map(|x| x div 10).sum();
+    print(total, " ", c.iter().filter(|x| x > 25).count(), " ", c.map(doubled), " ", c.any(|x| x > 45), " ", c.all(|x| x > 5));
+    print(c.iter().position(|x| x == 40), " ", c.windows(4), " ", c.chunks(2));
+    let backwards = 0;
+    for x in reversed(c) {
+        backwards = backwards * 10 + x div 10;
+    }
+    let again = 0;
+    for x in c.iter().rev() {
+        again = again * 10 + x div 10;
+    }
+    print(backwards, " ", again);
+
+    // strings, floats, structs
+    let names: [string; 4] = ["cy", "al", "bo", "di"];
+    print("bo" in names, " ", names.index("di"), " ", names.join("-"));
+    names.sort();
+    print(names);
+    names.sort_by_key(|s| s == "bo" ? 0 : 1);
+    print(names);
+    let xs: [float; 4] = [2.5, -1.0, 0.0, 7.25];
+    xs.sort();
+    print(xs, " ", -0.0 in xs, " ", xs.index(7.25));
+    let points: [Point; 3] = [Point { x: 3, y: 1 }, Point { x: 1, y: 2 }, Point { x: 2, y: 0 }];
+    print(Point { x: 1, y: 2 } in points, " ", points.count(Point { x: 2, y: 0 }));
+    points.sort_by_key(|p| p.x);
+    print(points[0].x, points[1].x, points[2].x, " ", points.map(|p| p.y));
+
+    // in a struct, and given to a function
+    let bag = Bag { values: [5, 3, 9, 1, 7] };
+    bag.values.sort();
+    print(bag.values, " ", 9 in bag.values, " ", has([1, 2, 3, 4], 3), " ", has([1, 2, 3, 4], 8));
+
+    // C's arrays
+    int d[4] = {7, 3, 5, 1};
+    d.sort();
+    printf("%d %d %d\n", d[0], d.index(5), d.count(7));
+}

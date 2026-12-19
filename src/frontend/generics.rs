@@ -49,7 +49,7 @@ struct Template {
 /// What the functions of `threads.sf` that stand for some types' methods start with: a
 /// channel's (`rx.iter()` is `channel_iter(rx)`), a parallel iterator's (`it.map(f)` is
 /// `par_map(it, f)`), a pool's.
-const LIBRARY_PREFIXES: [&str; 5] = ["channel_", "par_", "par_mut_", "par_range_", "pool_"];
+const LIBRARY_PREFIXES: [&str; 6] = ["channel_", "par_", "par_mut_", "par_range_", "pool_", "array_"];
 
 fn word(tok: Option<&Tok>) -> Option<&str> {
     match tok {
@@ -592,6 +592,11 @@ impl Generics {
         // (a generic function of an operator, `fn __add__<A, B>(...)`: which copies the program's
         // operators need only a reading says)
         if self.templates.iter().any(|(name, t)| t.function && name.starts_with("__") && name.ends_with("__")) {
+            return true;
+        }
+        // (an array's function, `arrays.sf`'s: which arrays a method or `x in a` is of, and what
+        // their values are, only a reading says)
+        if self.templates.contains_key("array_contains") && self.done == self.made.len() && !self.grown {
             return true;
         }
         // (after a `.` too: `xs.sort()` is `sort(xs)`; and a channel's, `rx.iter()` is `channel_iter(rx)`)

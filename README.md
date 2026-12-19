@@ -1262,6 +1262,22 @@ written in the code). `len(a)`, `a.len()` and `a.length` give its size, `for x i
 values, `==` compares them all, and `print` shows them as `[1, 2, 3]`. An array given values
 written out (`let d = [0; 3]`, `b = [5, 6, 7, 8]`) is made where its variable is, not in a
 temporary that's then copied there, and an array of zeroes is cleared.
+
+An array's functions work on the array itself, in each language's way of writing them
+([`arrays.sf`](src/frontend/arrays.sf)), and those that make a list of its values give a new
+list, the array staying as it was:
+
+- Searching: `x in a` (and `x not in a`), `a.contains(&x)` (Rust), `a.includes(x)`
+  (JavaScript), `a.index(x)` and `a.indexOf(x)` (where the first value equal to `x` is, or -1,
+  as a list's), `a.count(x)`, and Rust's `a.first()` and `a.last()` (optionals).
+- Changing it: `a.sort()`, `a.sort_by_key(|x| ...)`, `a.reverse()`, `a.fill(x)`,
+  `a.swap(i, j)`, `a.rotate_left(k)` and `a.rotate_right(k)`.
+- Lists of its values: a part, `a[1:3]`, `a[1..3]`, `a[-2:]`, `a.slice(1, 3)` (a copy, as
+  Python's); `a.to_vec()`, `list(a)`, `a + b`, `reversed(a)`; `a.iter()`, and a list's functions
+  after it (`a.iter().map(f).filter(g).sum()`); `a.map(f)`, `a.filter(f)`, `a.windows(2)`,
+  `a.chunks(2)`, and `a.join(", ")` of strings.
+- With functions: `a.any(f)` and `a.all(f)` (JavaScript's `some` and `every`), `a.forEach(f)`,
+  and Rust's `a.iter().position(|x| ...)`.
 ```c
 fn total(values: [int; 4]) -> int {
     let sum = 0;
@@ -1299,6 +1315,27 @@ fn main() {
 4 4 2
 0 [1, 2, 3] 3
 1 [4, 5, 6] 6
+```
+
+```c
+struct Score { name: string, points: int }
+
+fn main() {
+    let a: [int; 6] = [5, 3, 9, 1, 7, 3];
+    print(9 in a, " ", a.index(7), " ", a.count(3), " ", a.first());
+    a.sort();
+    a.swap(0, 5);
+    print(a, " ", a[1:4], " ", a + [0], " ", a.iter().map(|x| x * 2).sum());
+    let scores = [Score { name: "ann", points: 7 }, Score { name: "bob", points: 4 }];
+    scores.sort_by_key(|s| s.points);
+    print(scores[0].name, " ", scores.map(|s| s.points), " ", scores.any(|s| s.points > 5));
+}
+```
+
+```bash
+true 4 2 Some(5)
+[9, 3, 3, 5, 7, 1] [3, 3, 5] [9, 3, 3, 5, 7, 1, 0] 56
+bob [4, 7] true
 ```
 
 ## Vectors
@@ -2508,12 +2545,17 @@ its values, when nothing holds it. `xs.copy()` (or `.clone()`) makes a separate 
 - `for x in xs`, `for i, x in enumerate(xs)`, `x in xs`, `print(xs)` (`[1, 2, 3]`); `xs == ys`
   and `xs != ys` compare their values, in order (Python's, Rust's).
 - Changing: `push`/`append`/`add`/`push_back`, `insert(i, x)`, `pop()`, `pop_at(i)`,
-  `remove(x)`, `clear()`, `extend(other)`, `reverse()`, `sort()`.
-- Asking: `len`, `is_empty`, `contains`/`includes`, `index`/`indexOf`, `count_of`, `min()`,
-  `max()`, `sum()`, Python's `sum(xs)`, `sorted(xs)`.
-- With functions: `map`, `filter`, `reduce(f, start)`, `fold(start, f)`, `any`, `all`,
-  `forEach`, Rust's `xs.iter().filter(...).map(...).collect()`, and Python's comprehensions:
-  `[x * 2 for x in xs if x > 0]`.
+  `remove(x)`, `clear()`, `extend(other)` (and `xs += ys`), `reverse()`, `sort()`,
+  `sort_by_key(|x| ...)` (Rust's: smallest key first, each key worked out once).
+- Asking: `len`, `is_empty`, `contains`/`includes`, `index`/`indexOf`, `count_of` (and Python's
+  `xs.count(x)`; Rust's `.count()` is how many there are), `min()`, `max()`, `sum()`, Python's
+  `sum(xs)`, `sorted(xs)`.
+- New lists: `xs + ys`, `list(xs)` (a copy), `reversed(xs)` (and `for x in xs.iter().rev()`),
+  Rust's `xs.windows(2)` (each two side by side) and `xs.chunks(2)` (two at a time).
+- With functions: `map`, `filter`, `reduce(f, start)`, `fold(start, f)`, `any`, `all` (and
+  JavaScript's `some`, `every`), `forEach`, Rust's `xs.iter().filter(...).map(...).collect()` and
+  `xs.iter().position(|x| ...)`, and Python's comprehensions: `[x * 2 for x in xs if x > 0]`. A
+  lambda's value may have any type its own value's type says (`people.map(|p| p.age)`).
 - Strings: `s.split(",")`, `s.lines()`, `s.chars()`, `words.join(", ")`, `", ".join(words)`.
 - Of anything: strings, structs, functions, other lists; and a struct can hold lists.
 
@@ -3644,6 +3686,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Maps](examples/maps) | keys and their values: the frequencies of a generated text's 300,000 words and the ten most frequent, the Collatz chains below 100,000 remembered in a map, and a breadth-first search of a 20,000-node graph kept as a map of lists; C's written by hand (an insertion-ordered open-addressing table), Surf's its own dictionaries | `surf examples/maps/maps.sf -r` |
 | [Sets](examples/sets) | values each held once: the primes below 200,000 in a set (twin primes, Goldbach's sums), two generated texts' words (what both have, either has, only one has), a breadth-first search of a 30,000-node graph a level at a time, and the numbers below 300,000 reached from 1, taken from a set of those to do one at a time; C's written by hand (an insertion-ordered open-addressing table), Surf's its own (Python's) sets | `surf examples/sets/sets.sf -r` |
 | [Keys](examples/keys) | maps and sets whose keys are tuples: Conway's game of life on a board without edges for 150 generations (the live cells a set of points, their neighbours counted in a map), a 320 x 320 maze searched breadth first (each open cell's distance in a map), the edit distance of two made-up sequences of 420 worked out by a function that remembers what it has worked out (in a map keyed by the two places), and every state three jugs of water can be brought to, for four sets of jugs (a set of triples); C's written by hand (each tuple packed into one 64-bit number, insertion-ordered open-addressing tables), Surf's its own (Python's) tuples, dictionaries and sets | `surf examples/keys/keys.sf -r` |
+| [Arrays](examples/arrays) | arrays' own functions, on the arrays themselves: 40 shuffling machines that cut a deck of 52 cards (`rotate_left`), swap cards a gap apart (`swap`) and turn it over (`reverse`), until it's back in order (`==`), card 0 found each round (`index`); 500 made-up numbers sorted 600 times (`sort`) and looked for (`in`, `index`, `count`); and 400 players' records sorted by score and by age (`sort_by_key`) over 120 seasons; C's written by hand (its numbers sorted by the C library's `qsort`, its records by a merge sort that keeps equal keys in order), Surf's its own arrays' functions | `surf examples/arrays/arrays.sf -r` |
 | [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |
 
 [Sorts](#sorts-twelve-ways-to-sort) is compared with them. Its Surf version isn't C's text (it's
@@ -3687,6 +3730,7 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Maps | 4,992 | 4,048 | 4,448 | 2,448† | **2,443** ✅ | 15,436 | 15,436 | 14,540 | 14,540 | **1,593** ✅ | **1,556** ✅ | ✅ 36% smaller |
 | Sets | 6,352 | 5,616 | 7,200† | 3,472 | **3,420** ✅ | 31,232 | 31,232 | 30,242 | 30,242 | **1,973** ✅ | **1,932** ✅ | ✅ 44% smaller |
 | Keys | 5,520 | 4,416† | 5,696 | 2,656 | 4,555 | 19,829 | 19,829 | 21,875 | 21,939 | **2,553** ✅ | **2,469** ✅ | ✅ 7% smaller |
+| Arrays | 3,968† | 2,592 | 7,040† | 1,680 | 1,899 | 2,850 | 3,042 | 2,850 | 3,042 | **1,199** ✅ | **1,194** ✅ | ✅ 29% smaller |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
@@ -3706,25 +3750,27 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Maps | 13,312 | 13,824 | 11,776 | 19,456 | 31,232 | 31,744 | 27,648 | 27,648 | 13,312 | **11,264** ✅ | ✅ 4% smaller |
 | Sets | 15,360 | 17,408 | 13,312 | 17,920 | 41,472 | 42,496 | 38,400 | 38,400 | **12,800** ✅ | **10,752** ✅ | ✅ 19% smaller |
 | Keys | 13,824 | 14,848 | 11,776 | 18,432 | 29,696 | 30,208 | 28,672 | 29,184 | 11,776 | **9,728** ✅ | ✅ 17% smaller |
+| Arrays | 11,776 | 25,088† | 10,752 | 10,752 | **9,728** ✅ | **10,240** ✅ | **7,680** ✅ | **8,192** ✅ | **8,192** ✅ | **6,656** ✅ | ✅ 38% smaller |
 
 Run time of each demo, many times over (millions of the processor's cycles a run takes, the least of 7, the
 builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,564† | 628† | 520† | 2,520 | 548 | 545 | **517** ✅ | **505** ✅ | 1,061 | 985 | ✅ 3% faster |
-| Mines | 1,742† | 657 | 392† | 1,114 | 395 | 393 | **372** ✅ | **371** ✅ | 595 | 569 | ✅ 5% faster |
-| Words | 1,549 | 518† | 502† | 1,214 | 538 | 553 | **496** ✅ | **498** ✅ | 875 | 685 | ✅ 1% faster |
-| Crunch | 1,047† | 408† | 365† | 1,151 | **244** ✅ | **244** ✅ | **244** ✅ | **240** ✅ | 465 | 531 | ✅ 34% faster |
-| Sorts | 1,304 | 521† | 314† | 983 | **268** ✅ | **243** ✅ | **258** ✅ | **242** ✅ | 617 | 467 | ✅ 23% faster |
-| Matrix | 535† | 125† | 109† | 698 | **106** ✅ | **105** ✅ | **106** ✅ | **106** ✅ | 136 | 131 | ✅ 4% faster |
-| Threads | 1,676 | 1,614 | 1,606 | 1,896 | **1,443** ✅ | **1,396** ✅ | **1,335** ✅ | **1,309** ✅ | 1,664 | 1,673 | ✅ 18% faster |
-| Bignum | 3,406† | 628† | 626† | 644 | **481** ✅ | **475** ✅ | **432** ✅ | **478** ✅ | **483** ✅ | **531** ✅ | ✅ 31% faster |
-| Decimals | 861† | 407† | 355† | 849 | **337** ✅ | **334** ✅ | **338** ✅ | **339** ✅ | 439 | 435 | ✅ 6% faster |
-| Fractions | 306† | 215† | 200† | **161** ✅ | **83** ✅ | **83** ✅ | **82** ✅ | **82** ✅ | **106** ✅ | **104** ✅ | ✅ 59% faster |
-| Maps | 352† | 185† | 184† | 437 | **154** ✅ | **151** ✅ | **158** ✅ | **155** ✅ | 266 | 276 | ✅ 18% faster |
-| Sets | 675† | 356† | 355† | 678 | **286** ✅ | **282** ✅ | **305** ✅ | **292** ✅ | 453 | 447 | ✅ 21% faster |
-| Keys | 616† | 274† | 270† | 884 | **236** ✅ | **237** ✅ | **236** ✅ | **241** ✅ | 352 | 357 | ✅ 13% faster |
+| Blocks | 3,392 | 614† | 521† | 2,483 | 544 | 540 | **508** ✅ | **513** ✅ | 1,040 | 972 | ✅ 2% faster |
+| Mines | 1,692† | 654 | 391† | 1,097 | **389** ✅ | **385** ✅ | **369** ✅ | **375** ✅ | 587 | 562 | ✅ 6% faster |
+| Words | 1,492† | 512† | 517† | 1,186 | 536 | 549 | **487** ✅ | **496** ✅ | 866 | 694 | ✅ 5% faster |
+| Crunch | 1,029† | 404† | 377† | 1,137 | **239** ✅ | **244** ✅ | **240** ✅ | **235** ✅ | 454 | 518 | ✅ 38% faster |
+| Sorts | 1,278† | 521† | 310† | 983 | **259** ✅ | **241** ✅ | **267** ✅ | **246** ✅ | 620 | 460 | ✅ 22% faster |
+| Matrix | 525† | 125† | 108† | 677 | **104** ✅ | **104** ✅ | **106** ✅ | **105** ✅ | 133 | 131 | ✅ 4% faster |
+| Threads | 1,811† | 1,677 | 1,604 | 1,791 | **1,458** ✅ | **1,290** ✅ | **1,458** ✅ | **1,453** ✅ | 1,823 | 1,816 | ✅ 20% faster |
+| Bignum | 3,297† | 621† | 619† | 649 | **469** ✅ | **475** ✅ | **428** ✅ | **473** ✅ | **481** ✅ | **520** ✅ | ✅ 31% faster |
+| Decimals | 849† | 403† | 354† | 846 | **335** ✅ | **335** ✅ | **332** ✅ | **332** ✅ | 439 | 436 | ✅ 6% faster |
+| Fractions | 300† | 212† | 198† | **155** ✅ | **83** ✅ | **81** ✅ | **81** ✅ | **82** ✅ | **104** ✅ | **105** ✅ | ✅ 59% faster |
+| Maps | 360† | 190† | 200† | 455 | **168** ✅ | **153** ✅ | **159** ✅ | **158** ✅ | 270 | 292 | ✅ 19% faster |
+| Sets | 692† | 374† | 370† | 718 | **286** ✅ | **291** ✅ | **300** ✅ | **303** ✅ | 463 | 514 | ✅ 23% faster |
+| Keys | 619† | 279† | 278† | 922 | **237** ✅ | **239** ✅ | **239** ✅ | **236** ✅ | 354 | 351 | ✅ 15% faster |
+| Arrays | 324† | 220† | 205† | 307 | **159** ✅ | **157** ✅ | **151** ✅ | **155** ✅ | **179** ✅ | **175** ✅ | ✅ 26% faster |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3732,18 +3778,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 150† | 172† | 625 | 152 | **133** ✅ | 152 | **135** ✅ | 346 | 316 | ✅ 11% faster |
-| insertion | 986,430 | 60 | 78† | 66† | 500 | **64** ✅ | **63** ✅ | **61** ✅ | **62** ✅ | 272 | 105 | ✅ 8% faster |
-| selection | 1,994 | 60 | 599† | 204† | 294 | **118** ✅ | **119** ✅ | **119** ✅ | **119** ✅ | 205 | **202** ✅ | ✅ 42% faster |
-| quick | 11,559 | 1,500 | 150† | 149† | 329 | **129** ✅ | **131** ✅ | **130** ✅ | **129** ✅ | 323 | 204 | ✅ 13% faster |
-| merge | 21,952 | 1,500 | 187† | 197† | 679 | **181** ✅ | **175** ✅ | 219 | 224 | 622 | 348 | ✅ 6% faster |
-| heap | 20,167 | 1,500 | 372† | 312† | 806 | **278** ✅ | **275** ✅ | **273** ✅ | **272** ✅ | 514 | 488 | ✅ 13% faster |
-| counting | 2,000 | 6,000 | 173† | 178† | 318 | **157** ✅ | **161** ✅ | **159** ✅ | **155** ✅ | 241 | 177 | ✅ 10% faster |
-| radix | 6,000 | 4,000 | 316† | 313† | 623 | 316 | **304** ✅ | 315 | **302** ✅ | 447 | 354 | ✅ 4% faster |
-| bucket | 130,077 | 400 | 121† | 119† | 482 | **95** ✅ | **94** ✅ | **94** ✅ | **95** ✅ | 274 | 125 | ✅ 21% faster |
-| shell | 29,874 | 1,500 | 362† | 358† | 744 | **281** ✅ | **283** ✅ | **274** ✅ | **276** ✅ | 582 | 403 | ✅ 23% faster |
-| comb | 9,363 | 2,000 | 428† | 464† | 845 | **404** ✅ | **404** ✅ | **405** ✅ | **408** ✅ | 613 | 556 | ✅ 6% faster |
-| intro | 13,072 | 1,500 | 159† | 151† | 348 | **132** ✅ | **131** ✅ | **132** ✅ | **131** ✅ | 323 | 211 | ✅ 13% faster |
+| bubble | 984,437 | 40 | 150† | 171† | 612 | **149** ✅ | **131** ✅ | **148** ✅ | **132** ✅ | 340 | 315 | ✅ 13% faster |
+| insertion | 986,430 | 60 | 78† | 64† | 496 | **63** ✅ | **62** ✅ | 64 | **62** ✅ | 273 | 104 | ✅ 3% faster |
+| selection | 1,994 | 60 | 592† | 199† | 290 | **119** ✅ | **117** ✅ | **118** ✅ | **120** ✅ | 200 | 201 | ✅ 41% faster |
+| quick | 11,559 | 1,500 | 150† | 147† | 331 | **129** ✅ | **130** ✅ | **130** ✅ | **128** ✅ | 319 | 202 | ✅ 13% faster |
+| merge | 21,952 | 1,500 | 215† | 194† | 678 | **179** ✅ | **176** ✅ | **186** ✅ | 221 | 625 | 340 | ✅ 9% faster |
+| heap | 20,167 | 1,500 | 369† | 313† | 802 | **275** ✅ | **275** ✅ | **272** ✅ | **271** ✅ | 520 | 490 | ✅ 13% faster |
+| counting | 2,000 | 6,000 | 175† | 179† | 312 | **155** ✅ | **153** ✅ | **158** ✅ | **153** ✅ | 255 | 178 | ✅ 13% faster |
+| radix | 6,000 | 4,000 | 314† | 313† | 615 | 313 | **304** ✅ | **309** ✅ | **309** ✅ | 439 | 355 | ✅ 3% faster |
+| bucket | 130,077 | 400 | 119† | 118† | 471 | **99** ✅ | **93** ✅ | **94** ✅ | **95** ✅ | 269 | 123 | ✅ 21% faster |
+| shell | 29,874 | 1,500 | 353† | 353† | 728 | **280** ✅ | **281** ✅ | **277** ✅ | **272** ✅ | 578 | 400 | ✅ 23% faster |
+| comb | 9,363 | 2,000 | 427† | 455† | 842 | **404** ✅ | **400** ✅ | **404** ✅ | **401** ✅ | 610 | 546 | ✅ 6% faster |
+| intro | 13,072 | 1,500 | 158† | 147† | 343 | **130** ✅ | **128** ✅ | **128** ✅ | **129** ✅ | 320 | 211 | ✅ 13% faster |
 <!-- compare:end -->
 
 ## Optimizing
