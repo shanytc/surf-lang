@@ -1,0 +1,15 @@
+// A function that's neither the program's, Surf's, nor the C library's: an error where it's
+// called (not a program the linker, or the system loading it, finds broken); and one of Surf's
+// built-ins given values it doesn't take. C's functions need no declaring.
+fn total(xs: List<int>) -> int {
+    return sum(xs);
+}
+
+fn main() {
+    let xs: List<int> = [1, 2];
+    print(totl(xs));
+    print(frobnicate(1, 2));
+    print(sorted(5));
+    printf("%d %d
+", abs(-1), atoi("12"));
+}

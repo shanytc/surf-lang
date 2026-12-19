@@ -35,5 +35,12 @@ int main(void) {
         if (length > longest) longest = length;
     }
     printf("%d %d\n", count, longest);
+    int xs[] = {1, 2, 3}, ys[] = {1, 2, 3, 4};
+    int n = 3, m = 3;
+    int same = n == m && memcmp(xs, ys, n * sizeof(int)) == 0;
+    printf("%s %s %s\n", same ? "true" : "false", same ? "false" : "true", same ? "true" : "false");
+    m = 4;
+    same = n == m && memcmp(xs, ys, n * sizeof(int)) == 0;
+    printf("%s %s %s\n", same ? "true" : "false", same ? "false" : "true", same ? "true" : "false");
     return 0;
 }

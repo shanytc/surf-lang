@@ -1,0 +1,23 @@
+error: cannot find function `totl` in this scope
+  --> unknown_function.sf:10:11
+   |
+10 |     print(totl(xs));
+   |           ^^^^^^^^ not found in this scope
+   |
+   = help: a function with a similar name exists: `total`
+
+error: cannot find function `frobnicate` in this scope
+  --> unknown_function.sf:11:11
+   |
+11 |     print(frobnicate(1, 2));
+   |           ^^^^^^^^^^^^^^^^ not found in this scope
+   |
+   = note: a program can call its own functions, Surf's, and those of C's standard library
+
+error: `sorted` can't be called with these values
+  --> unknown_function.sf:12:11
+   |
+12 |     print(sorted(5));
+   |           ^^^^^^^^^ Surf's `sorted` doesn't take them
+
+error: could not compile `unknown_function.sf` due to 3 previous errors

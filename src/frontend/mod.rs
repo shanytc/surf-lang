@@ -20,6 +20,7 @@ pub mod optimize;
 pub mod vectors;
 pub mod operators;
 pub mod threads;
+pub mod clib;
 
 pub use lexer::Lexer;
 pub use parser::{Parser, GLOBALS_FUNCTION};

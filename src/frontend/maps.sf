@@ -649,6 +649,14 @@ impl<K, V> Map<K, V> {
     }
 
     // Every key of `other` given its value there.
+    // `a | b` (Python's): a new map of `a`'s keys and values, then `b`'s (`b`'s value where both
+    // have a key).
+    fn __or__(&self, other: Map<K, V>) -> Map<K, V> {
+        let out = self.copy();
+        out.update(other);
+        return out;
+    }
+
     fn update(&mut self, other: Map<K, V>) {
         for e in 0..other.used {
             if (other.hole == null || other.hole[e] == 0) {

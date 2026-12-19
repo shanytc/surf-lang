@@ -89,4 +89,11 @@ fn main() {
     other.clear();
     other["w"] = 9;
     print(other, " ", len(other));
+    // `==`, `!=`, `|` and `|=` (Python's): by keys and values, in any order
+    let p: dict[str, int] = {"a": 1, "b": 2};
+    let q: dict[str, int] = {"b": 2, "a": 1};
+    print(p == q, " ", p != q, " ", p == p.copy(), " ", p == {"a": 1, "b": 3}, " ", p != {"a": 1});
+    let merged = p | {"b": 20, "c": 3};
+    p |= {"d": 4};
+    print(merged, " ", p, " ", merged == p);
 }

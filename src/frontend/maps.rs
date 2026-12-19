@@ -73,7 +73,8 @@ struct Ctx<'a> {
 
 /// Program `nodes` with the brackets of its maps made calls of their methods.
 pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
-    if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || super::tuples::size(&s.name).is_some()) {
+    // (lists too, for their `==`)
+    if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || s.name.starts_with("List<") || super::tuples::size(&s.name).is_some()) {
         return nodes;
     }
     let types = Types::infer_with(&nodes, HashMap::new(), defs);
@@ -204,6 +205,19 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             given(&mut right, &wanted, ctx);
             out.append(&mut ctx.before);
             out.push(IRNode::Eval(method(Expr::Variable(name.clone()), changing, vec![right])));
+            continue;
+        }
+        // `a |= b` of maps (Python's): `a.update(b)`
+        if let IRNode::Assign { name, value } = &node
+            && let Expr::Binary { left, op: Token::Pipe, right } = unmarked(value)
+            && matches!(unmarked(left), Expr::Variable(v) if v == name)
+            && is_map(&Expr::Variable(name.clone()), ctx.types)
+        {
+            let wanted = ctx.types.var(name);
+            let mut right = (**right).clone();
+            given(&mut right, &wanted, ctx);
+            out.append(&mut ctx.before);
+            out.push(IRNode::Eval(method(Expr::Variable(name.clone()), "update", vec![right])));
             continue;
         }
         // `m = {k: v, ...}` (`let m: dict[K, V] = {}`): the map made in `m` itself, then given
@@ -812,6 +826,26 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         let (mut left, mut right) = (left, right);
         expr(&mut left, ctx);
         given(&mut right, &wanted, ctx);
+        let call = method(left, name, vec![right]);
+        *e = if opposite { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+        return;
+    }
+    // two lists or two maps of one type compared (`a == b`, `a != b`): by their values, as a
+    // list's or a map's are as a key (Python's, Rust's), and `a | b` of maps a new one with
+    // both's keys (Python's; `b`'s value where both have a key); a list or a map and `null` are
+    // compared as they are
+    if let Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual | Token::Pipe), right } = e
+        && let left_type = ctx.types.of(left)
+        && let Some(shared) = super::lower::shared_name(&left_type)
+        && (shared.starts_with("List<") && *op != Token::Pipe || shared.starts_with("Map<"))
+        && (super::lower::shared_name(&ctx.types.of(right)).as_deref() == Some(shared.as_str())
+            || shared.starts_with("Map<") && (is_literal(right) || is_empty_braces(right)))
+    {
+        let name = if *op == Token::Pipe { "__or__" } else { "__key_eq__" };
+        let opposite = *op == Token::BangEqual;
+        let (mut left, mut right) = ((**left).clone(), (**right).clone());
+        expr(&mut left, ctx);
+        given(&mut right, &left_type, ctx);
         let call = method(left, name, vec![right]);
         *e = if opposite { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
         return;

@@ -2505,7 +2505,8 @@ its values, when nothing holds it. `xs.copy()` (or `.clone()`) makes a separate 
 
 - By index, from the end too: `xs[0]`, `xs[-1]`, `xs[i] = 5`; a part: `xs[1:3]`, `xs[1..3]`,
   `xs[-2:]`. An index out of range stops the program, saying where.
-- `for x in xs`, `for i, x in enumerate(xs)`, `x in xs`, `print(xs)` (`[1, 2, 3]`).
+- `for x in xs`, `for i, x in enumerate(xs)`, `x in xs`, `print(xs)` (`[1, 2, 3]`); `xs == ys`
+  and `xs != ys` compare their values, in order (Python's, Rust's).
 - Changing: `push`/`append`/`add`/`push_back`, `insert(i, x)`, `pop()`, `pop_at(i)`,
   `remove(x)`, `clear()`, `extend(other)`, `reverse()`, `sort()`.
 - Asking: `len`, `is_empty`, `contains`/`includes`, `index`/`indexOf`, `count_of`, `min()`,
@@ -2517,8 +2518,8 @@ its values, when nothing holds it. `xs.copy()` (or `.clone()`) makes a separate 
 - Of anything: strings, structs, functions, other lists; and a struct can hold lists.
 
 Lists are written in Surf itself ([`lists.sf`](src/frontend/lists.sf), a generic struct), and a
-program gets a copy for each type of value it keeps in one. Not yet: `==` on two lists, and a
-list shown inside a string (`f"{xs}"`).
+program gets a copy for each type of value it keeps in one. Not yet: a list shown inside a
+string (`f"{xs}"`).
 ```c
 struct Team { name: string, scores: List<int> }
 
@@ -2581,7 +2582,9 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
   `KeyError`); `m[k] = v` gives it one, adding the key if it isn't there; `m[k] += 1` changes it
   where it is. `k in m`, `k not in m`, `len(m)`, `m.get(k, other)` (`other` if `k` isn't there),
   `m.setdefault(k, v)`, `m.pop(k)`, `del m[k]`, `m.keys()` and `m.values()` (as lists),
-  `m.update(other)`, `m.clear()`.
+  `m.update(other)`, `m.clear()`; `a == b` and `a != b` (the same keys, each with an equal
+  value, in any order), `a | b` (a new map of both's keys, `b`'s value where both have one) and
+  `a |= b`.
 - The keys stay in the order they were first added, as Python's do: `for k in m` and
   `for k, v in m.items()` go through them in it, and `print` shows them so (`{"a": 1}`). A key
   taken out leaves a hole the loops pass over (squeezed out when the map next grows), so taking

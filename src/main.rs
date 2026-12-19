@@ -425,12 +425,22 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (mut ir, functions) = surf_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size());
+        // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
+        let unknown = surf_lang::frontend::clib::unknown(&ir, &functions);
+        if !unknown.is_empty() {
+            return Err(parser.unknown_calls(&unknown));
+        }
         if !checks {
             surf_lang::frontend::optimize::remove_checks(&mut ir);
         }
-        IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu)
+        Ok(IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu))
     }));
     std::panic::set_hook(previous_hook);
+    let result = match result {
+        Ok(Err(errors)) => return Err(BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file))),
+        Ok(Ok(built)) => Ok(built),
+        Err(payload) => Err(payload),
+    };
     let (asm, libs) = result.map_err(|payload| {
         let message = payload
             .downcast_ref::<&str>()

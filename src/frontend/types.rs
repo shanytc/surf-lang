@@ -1652,6 +1652,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // sets' union, intersection and symmetric difference: sets (see `sets.sf`)
             Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
             Expr::Binary { left, op: Token::Minus, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
+            // maps' merge (Python's `a | b`): a map (see `maps.sf`)
+            Expr::Binary { left, op: Token::Pipe, .. } if self.map_types(&self.by_value(left)).is_some() => self.by_value(left),
             Expr::Chain { .. } if self.written => Ty::Bool,
             // a shift's type is that of what's shifted; `&`, `|` and `^` are as arithmetic
             Expr::Binary { left, op: Token::Shl | Token::Shr, .. } => match self.of(left).promoted() {

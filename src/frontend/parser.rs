@@ -399,6 +399,9 @@ pub struct Parser {
     /// uses of names that weren't declared (yet): (function, name, where), checked at the end
     undeclared: Vec<(String, String, Span)>,
     calls: Vec<CallSite>,
+    /// where each function the program calls that isn't its own is first called (`sorted`,
+    /// `printf`): one that's neither Surf's nor the C library's is an error, see `unknown_calls`
+    foreign_calls: HashMap<String, Span>,
     /// the source file's name, for the locations of run-time errors (`prog.sf:12:9`)
     file: String,
     /// this is the runtime itself (see `runtime`), whose names start with `__sf_`
@@ -632,6 +635,7 @@ impl Parser {
             nesting: 0,
             undeclared: Vec::new(),
             calls: Vec::new(),
+            foreign_calls: HashMap::new(),
             file: "input.sf".to_string(),
             is_runtime: false,
             errors: Vec::new(),
@@ -1732,6 +1736,7 @@ impl Parser {
                 }
             }
             let Some((params, returns)) = self.functions.get(&call.name) else {
+                self.foreign_calls.entry(call.name.clone()).or_insert(call.span);
                 // Python's built-ins and C's math functions take so many values
                 if let Some((least, most)) = runtime::builtin_arity(&call.name)
                     && (call.args < least || call.args > most)
@@ -7266,6 +7271,37 @@ fn count(n: usize, what: &str) -> String {
 }
 
 /// The candidate closest to `name` (a likely typo), if any is close enough.
+impl Parser {
+    /// The errors for the functions `names` the lowered program calls that are neither its own,
+    /// Surf's, nor the C library's (see `clib::unknown`), each where it's first called.
+    pub fn unknown_calls(&self, names: &[String]) -> Vec<Diagnostic> {
+        let mut candidates: Vec<String> = self.functions.keys().filter(|f| !f.starts_with("__") && !f.contains("::") && !f.contains('<')).cloned().collect();
+        candidates.sort();
+        names
+            .iter()
+            .map(|name| {
+                // (one of Surf's built-ins, given values it doesn't take: `sorted(5)`)
+                if super::clib::BUILT_INS.contains(&name.as_str()) || runtime::builtin_arity(name).is_some() {
+                    let error = Diagnostic::error(format!("`{name}` can't be called with these values"));
+                    return match self.foreign_calls.get(name) {
+                        Some(span) => error.label(*span, format!("Surf's `{name}` doesn't take them")),
+                        None => error,
+                    };
+                }
+                let error = Diagnostic::error(format!("cannot find function `{name}` in this scope"));
+                let error = match self.foreign_calls.get(name) {
+                    Some(span) => error.label(*span, "not found in this scope"),
+                    None => error,
+                };
+                match closest(name, &candidates) {
+                    Some(similar) => error.help(format!("a function with a similar name exists: `{similar}`")),
+                    None => error.note("a program can call its own functions, Surf's, and those of C's standard library"),
+                }
+            })
+            .collect()
+    }
+}
+
 pub(crate) fn closest<'a>(name: &str, candidates: &'a [String]) -> Option<&'a str> {
     let limit = (name.chars().count() / 3).max(1);
     candidates

@@ -23,5 +23,7 @@ int main(void) {
     puts("6668 41578 3332 8967 7919 6697");
     puts("{\"x\": 1, \"y\": 20, \"z\": 30}");
     puts("{\"w\": 9} 1");
+    puts("true false true false true");
+    puts("{\"a\": 1, \"b\": 20, \"c\": 3} {\"a\": 1, \"b\": 2, \"d\": 4} false");
     return 0;
 }

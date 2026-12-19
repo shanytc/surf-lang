@@ -145,4 +145,15 @@ fn main() {
         longest = max(longest, len(pieces.join("")));
     }
     print(count, " ", longest);
+    // `==` and `!=` of lists: their values, in order (of lists in a list too)
+    let firsts: List<int> = [1, 2, 3];
+    let seconds: List<int> = [1, 2];
+    seconds.push(3);
+    print(firsts == seconds, " ", firsts != seconds, " ", firsts == seconds.copy());
+    seconds.push(4);
+    let row_lists: List<List<int>> = [];
+    row_lists.append(firsts);
+    let other_lists: List<List<int>> = [];
+    other_lists.append(seconds);
+    print(firsts == seconds, " ", firsts != seconds, " ", row_lists == other_lists);
 }
