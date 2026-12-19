@@ -1461,7 +1461,20 @@ impl Parser {
                 other => other.clone(),
             })
             .collect();
-        let gives = super::types::Types::infer_with(&typed, HashMap::new(), &self.defs).returns(function);
+        let again = super::types::Types::infer_with(&typed, HashMap::new(), &self.defs);
+        let mut gives = again.returns(function);
+        // (a tuple written out, whose struct isn't made yet: its values' types say which it is,
+        // `|x| (x, x * x)` a `Tuple2<int,int>`)
+        if gives == Ty::Unknown
+            && let Some(IRNode::Function { body, .. }) = typed.iter().find(|n| matches!(n, IRNode::Function { name, .. } if name == function))
+            && let Some(IRNode::Return(Some(Expr::Call { name, args }))) = body.last()
+            && name == super::tuples::LITERAL
+        {
+            let types: Vec<Ty> = args.iter().map(|a| again.by_value(a)).collect();
+            if types.iter().all(|t| !matches!(t, Ty::Unknown | Ty::Void)) {
+                gives = Ty::Struct(super::tuples::of(&types));
+            }
+        }
         (gives != Ty::Unknown).then_some(gives)
     }
 
@@ -1476,7 +1489,9 @@ impl Parser {
             let of_matrices = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&format!("matrix_{}", call.name));
             let of_set_name = format!("set_{}", call.name);
             let of_sets = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&of_set_name);
-            if !generics.is_function(&call.name) && !of_lists && !of_matrices && !of_sets {
+            let of_map_name = format!("map_{}", call.name);
+            let of_maps = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&of_map_name);
+            if !generics.is_function(&call.name) && !of_lists && !of_matrices && !of_sets && !of_maps {
                 continue;
             }
             // (a value that's a call of the same function has its own values checked first:
@@ -1520,6 +1535,13 @@ impl Parser {
             if of_sets && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Set<"))) {
                 if let Some(types) = generics.types_for(&of_set_name, &args) {
                     found.push((call.from.clone(), call.span.start, of_set_name, types));
+                }
+                continue;
+            }
+            // (`sorted(m)`, `list(m)`, `reversed(m)`: a map's function, of its keys, see `maps.sf`)
+            if of_maps && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Map<"))) {
+                if let Some(types) = generics.types_for(&of_map_name, &args) {
+                    found.push((call.from.clone(), call.span.start, of_map_name, types));
                 }
                 continue;
             }
@@ -4986,8 +5008,9 @@ impl Parser {
                 parser.checks.remove(at);
             }
         };
+        // (not `m.iter_mut()`, which gives where each value is: see `maps.sf`)
         let iterated = |parser: &mut Self, e: Expr| match e {
-            Expr::Method { receiver, method, args } if matches!(method.as_str(), "iter" | "iter_mut" | "into_iter") && args.is_empty() => {
+            Expr::Method { receiver, method, args } if matches!(method.as_str(), "iter" | "into_iter") && args.is_empty() => {
                 forget(parser, &method);
                 *receiver
             }

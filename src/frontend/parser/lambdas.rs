@@ -21,6 +21,8 @@ pub(super) struct LambdaParam {
     name: String,
     span: Span,
     ty: Option<(Type, Span)>,
+    /// the names a tuple given is unpacked to, `|(k, v)|` (the parameter's name is then hidden)
+    parts: Vec<(String, Span)>,
 }
 
 impl Parser {
@@ -147,7 +149,7 @@ impl Parser {
     pub(super) fn name_lambda(&mut self, start: usize) -> PResult<Expr> {
         let (name, span) = self.identifier("a parameter name")?;
         self.lambda_arrow();
-        self.lambda(start, vec![LambdaParam { name, span, ty: None }], None)
+        self.lambda(start, vec![LambdaParam { name, span, ty: None, parts: Vec::new() }], None)
     }
 
     /// The `=>` or `->` of an arrow lambda, read.
@@ -165,7 +167,7 @@ impl Parser {
         // (a `:` ends the parameters: none has a type)
         while self.cur_token != Token::Colon {
             let (name, span) = self.identifier("a parameter name")?;
-            params.push(LambdaParam { name, span, ty: None });
+            params.push(LambdaParam { name, span, ty: None, parts: Vec::new() });
             if self.cur_token != Token::Comma {
                 break;
             }
@@ -212,7 +214,7 @@ impl Parser {
                     earlier.ty = Some(ty.clone());
                 }
             }
-            params.push(LambdaParam { name, span, ty });
+            params.push(LambdaParam { name, span, ty, parts: Vec::new() });
             if self.cur_token != Token::Comma {
                 break;
             }
@@ -223,12 +225,38 @@ impl Parser {
         self.lambda(start, params, result)
     }
 
-    /// One parameter of a lambda: `x`, `x: int`, and (`c_style`) `int x`.
+    /// One parameter of a lambda: `x`, `x: int`, (`c_style`) `int x`, and a tuple unpacked,
+    /// `(k, v)` (Rust's, for each of a map's pairs: `m.iter().filter(|(k, v)| ...)`).
     fn lambda_param(&mut self, c_style: bool) -> PResult<LambdaParam> {
+        if self.cur_token == Token::LParen {
+            let open = self.cur_span;
+            self.advance();
+            let mut parts = Vec::new();
+            while self.cur_token != Token::RParen {
+                // (Rust's `|(&k, v)|`: the key itself)
+                if self.cur_token == Token::Ampersand {
+                    self.advance();
+                }
+                parts.push(self.identifier("a name for one of the tuple's values")?);
+                if self.cur_token != Token::Comma {
+                    break;
+                }
+                self.advance();
+            }
+            self.expect_closing(Token::RParen, open, "`)` after the tuple's names")?;
+            let ty = if self.cur_token == Token::Colon {
+                self.advance();
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
+            let span = Span::new(open.start, self.prev_end);
+            return Ok(LambdaParam { name: format!("tuple_{}_", open.start), span, ty, parts });
+        }
         if c_style && self.at_type_name() && matches!(self.peek(), Token::Identifier(_) | Token::Star) {
             let (ty, at) = self.parse_type()?;
             let (name, span) = self.identifier("a parameter name")?;
-            return Ok(LambdaParam { name, span, ty: Some((ty, at)) });
+            return Ok(LambdaParam { name, span, ty: Some((ty, at)), parts: Vec::new() });
         }
         let (name, span) = self.identifier("a parameter name")?;
         let ty = if self.cur_token == Token::Colon {
@@ -237,7 +265,7 @@ impl Parser {
         } else {
             None
         };
-        Ok(LambdaParam { name, span, ty })
+        Ok(LambdaParam { name, span, ty, parts: Vec::new() })
     }
 
     /// `-> int` after a lambda's parameters, if it's written.
@@ -474,6 +502,8 @@ impl Parser {
         // (it takes the lambda's own value first, as every function called through a value does)
         let mut all = vec![(structs::ENV.to_string(), Type::Pointer(Box::new(Type::U8)))];
         let mut vars = vec![format!("{name}_{}{VAR_NAME_EXTENSION}", structs::ENV)];
+        // (a tuple's values given names: each a variable, the value at its place)
+        let mut unpacked = Vec::new();
         for p in params {
             if all.iter().any(|(known, _)| *known == p.name) {
                 return Err(Diagnostic::error(format!("this lambda has two parameters named `{}`", p.name)).label(p.span, "used again here"));
@@ -484,6 +514,15 @@ impl Parser {
                 None => Declared::No,
             };
             self.vars.insert(var.clone(), VarInfo { source: p.name.clone(), declared, readonly: None, span: p.span });
+            for (k, (part, span)) in p.parts.iter().enumerate() {
+                if part == "_" {
+                    continue;
+                }
+                let named = self.declare(part, *span);
+                self.vars.insert(named.clone(), VarInfo { source: part.clone(), declared: Declared::No, readonly: None, span: *span });
+                unpacked.push(IRNode::VarDecl(vec![super::local(&named, None)]));
+                unpacked.push(super::assign(&named, Expr::Field { base: Box::new(Expr::Variable(var.clone())), field: format!("_{k}") }));
+            }
             vars.push(var);
             all.push((p.name, p.ty.map_or(Type::Infer, |(ty, _)| ty)));
         }
@@ -514,7 +553,8 @@ impl Parser {
             }
         };
         let return_type = self.return_type.clone();
-        Ok(IRNode::Function { name: name.to_string(), params: all, return_type, body })
+        unpacked.extend(body);
+        Ok(IRNode::Function { name: name.to_string(), params: all, return_type, body: unpacked })
     }
 
     /// `return value`, for a lambda's value: what the lambda gives is what its value is, unless

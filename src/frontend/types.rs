@@ -794,9 +794,14 @@ impl Types {
     /// `m.entry(k).or_insert(v)` (or `.or_default()`, `.or_insert_with(f)`), which is where
     /// `k`'s value is (see `maps::rust_ways`).
     pub fn entry_value(&self, receiver: &Expr, method: &str) -> Option<Ty> {
-        if !matches!(method, "or_insert" | "or_default" | "or_insert_with") {
+        if !matches!(method, "or_insert" | "or_default" | "or_insert_with" | "and_modify") {
             return None;
         }
+        // (`m.entry(k).and_modify(f).or_insert(v)`: the entry's)
+        let receiver = match super::maps::unmarked(receiver) {
+            Expr::Method { receiver: entry, method: modify, args } if modify == "and_modify" && args.len() == 1 => entry,
+            _ => receiver,
+        };
         let Expr::Method { receiver: map, method: entry, args } = super::maps::unmarked(receiver) else { return None };
         if entry != "entry" || args.len() != 1 {
             return None;
@@ -821,6 +826,8 @@ impl Types {
                 ("get", 1) => return "get_some".to_string(),
                 ("find", 1) => return "find_entry".to_string(),
                 ("GetValueOrDefault", 1) => return "get_or_zeros".to_string(),
+                // (C#'s `d.Remove(k, out var v)`)
+                ("Remove", 2) => return "remove_out".to_string(),
                 ("erase", 1) if first.is_some_and(entry) => return "erase_at".to_string(),
                 _ => {}
             }
@@ -1273,6 +1280,21 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// What `*x` is for an `x` of type `ty`: what a pointer points to, or what a struct's
     /// `deref` method gives the address of (Rust's `Deref`: a `MutexGuard`).
+    /// Whether `e`, which a `*` is put before, is a lambda's own value that isn't a pointer:
+    /// Rust's closures are lent each value (`|x| *x > 1`, `|(k, v)| **v > 1`), which here is the
+    /// value itself.
+    pub fn lent_value(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Variable(v) => {
+                // (not a struct whose `deref` gives what it holds: a lock's guard, `*num += 1`)
+                let ty = self.var(v);
+                v.starts_with("__sf_lambda") && !matches!(ty, Ty::Ptr(_) | Ty::Unknown) && !matches!(&ty, Ty::Struct(s) if self.defs.method(s, "deref").is_some())
+            }
+            Expr::Unary { op: Token::Star, expr } => self.lent_value(expr),
+            _ => false,
+        }
+    }
+
     pub fn deref_of(&self, ty: &Ty) -> Ty {
         if let Ty::Struct(s) = ty
             && let Some(m) = self.defs.method(s, "deref")
@@ -1551,6 +1573,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 Expr::Unary { op: Token::Star, expr: inner } => self.of(inner),
                 _ => Ty::ptr_to(Ty::Unknown),
             },
+            // (Rust's `|x| *x > 1`: a lambda's value that isn't a pointer, the value itself)
+            Expr::Unary { op: Token::Star, expr } if self.lent_value(expr) => self.of(expr),
             Expr::Unary { op: Token::Star, expr } => self.deref_of(&self.of(expr)),
             Expr::Unary { op: Token::Minus | Token::Tilde, expr } if self.newtype_base(&self.of(expr)).is_some() => self.of(expr),
             Expr::Unary { op: Token::Minus, expr } if self.of(expr).is_float() => self.of(expr),
@@ -1987,7 +2011,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     fn expr(&mut self, e: &Expr) {
         match e {
             Expr::Unary { op: Token::Star, expr } => {
-                self.points_to(expr, Ty::Unknown);
+                // (not a lambda's own variable: its type is what the function it's given to says,
+                // and Rust's `|x| *x > 1` puts `*` before a value, see `lent_value`)
+                if !lambda_own(expr) {
+                    self.points_to(expr, Ty::Unknown);
+                }
                 self.expr(expr);
             }
             Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::At { expr, .. } => self.expr(expr),
@@ -2353,6 +2381,15 @@ mod tests {
 /// tokens, see `generics::written`, so with no space in an array's type).
 pub fn generic_arg(t: &Ty) -> String {
     t.name().replace("; ", ";")
+}
+
+/// Whether `e` is a lambda's own variable, or `*` before one (see `Types::lent_value`).
+fn lambda_own(e: &Expr) -> bool {
+    match e {
+        Expr::Variable(v) => v.starts_with("__sf_lambda"),
+        Expr::Unary { op: Token::Star, expr } => lambda_own(expr),
+        _ => false,
+    }
 }
 
 /// The copy of `arrays.sf`'s function for method `method` of an array of `element`s

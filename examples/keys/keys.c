@@ -8,8 +8,8 @@
  * life on a board without edges (the live cells a set of points, their neighbours counted in a
  * map), a maze searched breadth first (each open cell's distance in a map), the edit distance of
  * two made-up sequences worked out by a function that remembers what it has worked out (in a map
- * keyed by the two places), and the states three jugs of water can be brought to (a set of
- * triples).
+ * keyed by the two places), the states three jugs of water can be brought to (a set of
+ * triples), and right triangles with whole sides (a map of squares).
  *
  *   run it:            gcc -o keys keys.c && ./keys
  *   for timing:        gcc -DROUNDS=5 ...   (all of it 5 times, printed once)
@@ -27,12 +27,14 @@
 #define SIDE 60
 #define LETTERS 60
 #define JUGS 1
+#define ROOTS 60
 #else
 #define BOX 64
 #define GENERATIONS 150
 #define SIDE 320
 #define LETTERS 420
 #define JUGS 4
+#define ROOTS 1500
 #endif
 #ifndef ROUNDS
 #define ROUNDS 1
@@ -315,6 +317,42 @@ static void jugs(int show) {
     if (show) printf("Jugs: %lld states reached by %d sets of three jugs, adding up to %lld\n", states, JUGS, sum);
 }
 
+static int compare_keys(const void *x, const void *y) {
+    uint64_t a = *(const uint64_t *)x, b = *(const uint64_t *)y;
+    return (a > b) - (a < b);
+}
+
+/* right triangles: the squares below ROOTS * ROOTS in a map (each square with its root), and each
+ * two sides whose squares add up to one of them; then the largest square taken out (the last key
+ * added, the index made again without it), and the others gone through in order */
+static void triangles(int show) {
+    table roots;
+    table_make(&roots);
+    for (int n = 1; n < ROOTS; n++) *table_at(&roots, (uint64_t)n * n, n) = n;
+    long long found = 0, hypotenuses = 0;
+    for (int a = 1; a < ROOTS; a++)
+        for (int b = a; b < ROOTS; b++) {
+            int e = table_find(&roots, (uint64_t)(a * a + b * b));
+            if (e >= 0) {
+                found++;
+                hypotenuses += roots.values[e];
+            }
+        }
+    roots.count--;
+    uint64_t largest = roots.keys[roots.count];
+    int largest_root = roots.values[roots.count];
+    table_index(&roots, roots.mask + 1);
+    uint64_t *sorted = malloc(roots.count * sizeof(uint64_t));
+    memcpy(sorted, roots.keys, roots.count * sizeof(uint64_t));
+    qsort(sorted, roots.count, sizeof(uint64_t), compare_keys);
+    long long order = 0;
+    for (int i = 0; i < roots.count; i++) order = (order * 31 + (long long)sorted[i]) % 1000003;
+    free(sorted);
+    table_free(&roots);
+    checksum += found + hypotenuses + largest_root + order;
+    if (show) printf("Triangles: %lld with sides below %d, their longest sides adding up to %lld; the largest square %llu, the rest in order %lld\n", found, ROOTS, hypotenuses, (unsigned long long)largest, order);
+}
+
 int main(void) {
     for (int round = 0; round < ROUNDS; round++) {
         int show = round == ROUNDS - 1;
@@ -324,6 +362,7 @@ int main(void) {
         maze(show);
         distance(show);
         jugs(show);
+        triangles(show);
         if (show) printf("Checksum: %lld\n", checksum);
     }
     return 0;

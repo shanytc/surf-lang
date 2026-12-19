@@ -1,0 +1,69 @@
+// Maps' functions in each language's way (see `maps.sf`): Python's `popitem`, `dict.fromkeys`,
+// comprehensions in braces, `dict(pairs)`, and `sorted`, `list`, `reversed`, `min`, `max` and
+// `sum` of a map (of its keys); Rust's `retain`, `values_mut`, `iter_mut`, `entry().and_modify()`,
+// `extend`, `drain` and `iter()` as a list of pairs; Java's `computeIfPresent`, `replace` and
+// `replaceAll`; C#'s `Remove(k, out var v)`; and Go's `clear(m)`.
+use std::collections::HashMap;
+
+fn main() {
+    // Python's
+    let ages: dict[str, int] = {"ann": 31, "bob": 27, "cy": 45};
+    print(ages.popitem(), " ", ages);
+    let zeros = dict.fromkeys(["x", "y", "z"], 0);
+    let squares = {n: n * n for n in range(5) if n % 2 == 0};
+    let words = ["pear", "fig", "banana"];
+    let lengths = {w: len(w) for w in words};
+    print(zeros, " ", squares, " ", lengths);
+    let paired = dict(zip(["a", "b", "c"], [1, 2, 3]));
+    print(paired, " ", dict(list(paired.items())) == paired);
+    let scores: dict[str, int] = {"mo": 3, "al": 9, "zed": 5};
+    print(sorted(scores), " ", list(scores), " ", min(scores), " ", max(scores), " ", sorted(scores.values()));
+    let order = "";
+    for name in reversed(scores) {
+        order = order + name + " ";
+    }
+    print(order);
+    let numbers: dict[int, str] = {3: "c", 1: "a", 2: "b"};
+    print(sum(numbers), " ", sorted(numbers.items()));
+
+    // Rust's
+    let mut stock: HashMap<i32, i32> = HashMap::new();
+    for i in 0..8 {
+        stock.insert(i, i * 10);
+    }
+    stock.retain(|k, v| *k % 2 == 0 && *v > 0);
+    print(stock.len(), " ", stock);
+    for v in stock.values_mut() {
+        *v += 1;
+    }
+    for (k, v) in stock.iter_mut() {
+        *v *= k;
+    }
+    print(stock);
+    for key in [2, 3, 2] {
+        stock.entry(key).and_modify(|v| *v += 100).or_insert(7);
+    }
+    print(stock);
+    stock.extend([(10, 1), (2, 0)]);
+    let big = stock.iter().filter(|(k, v)| **v > 50).count();
+    let keys: Vec<i32> = stock.keys().cloned().collect();
+    let total: i32 = stock.values().sum();
+    print(big, " ", keys, " ", total);
+    let drained = stock.drain();
+    print(len(drained), " ", stock.len(), " ", drained[0]);
+
+    // Java's, C#'s, Go's
+    Map<String, Integer> counts = new HashMap<>();
+    counts.put("a", 1);
+    counts.put("b", 2);
+    print(counts.computeIfPresent("a", (k, v) -> v * 10), " ", counts.computeIfPresent("q", (k, v) -> v), " ", counts.replace("b", 7), " ", counts.replace("q", 1));
+    counts.replaceAll((k, v) -> v + 1);
+    print(counts);
+    var d = new Dictionary<string, int>();
+    d["one"] = 1;
+    print(d.Remove("one", out var gone), " ", gone, " ", d.Remove("two", out var none), " ", none, " ", d.Count);
+    m := map[string]int{"a": 1, "b": 2};
+    clear(m);
+    m["c"] = 3;
+    print(len(m), " ", m);
+}

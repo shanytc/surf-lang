@@ -962,6 +962,10 @@ impl Checker<'_> {
 
     /// `*pointer` / `pointer[i]`: the pointer must be one.
     fn deref(&self, pointer: &Expr, span: Span, index: bool) -> Option<Diagnostic> {
+        // (Rust's `|x| *x > 1`: a lambda's value, the value itself, see `Types::lent_value`)
+        if !index && self.types.lent_value(pointer) {
+            return None;
+        }
         let ty = self.types.of(pointer);
         let what = if index { "index" } else { "dereference" };
         let error = match &ty {

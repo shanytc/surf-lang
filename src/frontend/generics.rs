@@ -303,7 +303,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             let (close, value, variable, mut source, condition, at_for, at_if) = parts;
             // (`range(n)` where a list is wanted)
             if word(source.first()) == Some("range") && source.get(1).is_some_and(|(t, _)| *t == Token::LParen) {
-                source[0].0 = Token::Identifier("list_range".to_string());
+                source[0].0 = Token::Identifier(range_list(&source, 1).to_string());
             }
             let lambda = |out: &mut Vec<Tok>, method: &str, at: Span, body: &[Tok]| {
                 out.extend([(Token::Dot, at), (Token::Identifier(method.to_string()), at), (Token::LParen, at), (Token::Pipe, at), variable.clone(), (Token::Pipe, at)]);
@@ -500,6 +500,32 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
         i += 1;
     }
     (out, true)
+}
+
+/// The function of `lists.sf` that makes Python's `range(...)` a list, by how many values the
+/// call whose `(` is at `tokens[open]` is given: `list_range(n)`, `list_range_from(a, b)` or
+/// `list_range_step(a, b, step)`.
+pub(super) fn range_list(tokens: &[Tok], open: usize) -> &'static str {
+    let mut depth = 0i32;
+    let mut commas = 0;
+    for (t, _) in &tokens[open..] {
+        match t {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Token::Comma if depth == 1 => commas += 1,
+            _ => {}
+        }
+    }
+    match commas {
+        0 => "list_range",
+        1 => "list_range_from",
+        _ => "list_range_step",
+    }
 }
 
 /// The parts of a comprehension that starts at the `[` at `tokens[open]`, if it's one: where its
@@ -706,6 +732,11 @@ impl Generics {
                     let generic = word(written.get(less.checked_sub(1)?))?;
                     let (base, types) = types_of(given);
                     (base == generic).then(|| types.get(place).cloned()).flatten()
+                });
+                // (or deeper in: `pairs: List<Tuple2<K, V>>` given a `List<Tuple2<string,int>>`)
+                let inside = inside.or_else(|| {
+                    let colon = written.iter().position(|(t, _)| *t == Token::Colon)?;
+                    bound(&written[colon + 1..], given, &param.name)
                 });
                 found[n] = match inside {
                     Some(ty) => Some(ty),
@@ -1062,6 +1093,23 @@ fn uses(tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Vec<
 }
 
 /// The types in a copy's name: `Pair<int,Pair<float>>` gives `int` and `Pair<float>`.
+/// The type that type parameter `name` stands for where a parameter of type `written`
+/// (`List<Tuple2<K, V>>`, as written) is given a value of type `given` (`List<Tuple2<string,int>>`),
+/// if `written` says.
+fn bound(written: &[Tok], given: &str, name: &str) -> Option<String> {
+    if written.len() == 1 && word(written.first()) == Some(name) {
+        return (given != "_").then(|| given.to_string());
+    }
+    let less = written.iter().position(|(t, _)| *t == Token::Less)?;
+    let close = close_of(written, less)?;
+    let generic = word(written.get(less.checked_sub(1)?))?;
+    let (base, types) = types_of(given);
+    if base != generic {
+        return None;
+    }
+    parts(written, less, close).iter().zip(types.iter()).find_map(|(part, ty)| bound(part, ty, name))
+}
+
 fn types_of(name: &str) -> (&str, Vec<String>) {
     let Some(open) = name.find('<') else { return (name, Vec::new()) };
     let inside = &name[open + 1..name.len() - 1];

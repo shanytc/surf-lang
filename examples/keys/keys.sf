@@ -5,7 +5,8 @@
 // without edges (the live cells a set of points, their neighbours counted in a map), a maze
 // searched breadth first (each open cell's distance in a map), the edit distance of two made-up
 // sequences worked out by a function that remembers what it has worked out (in a map keyed by
-// the two places), and the states three jugs of water can be brought to (a set of triples).
+// the two places), the states three jugs of water can be brought to (a set of triples), and
+// right triangles with whole sides (a map of squares, made by a comprehension).
 //
 //   run it:            surf keys.sf -r
 //   for timing:        surf -D ROUNDS=5 keys.sf   (all of it 5 times, printed once)
@@ -19,12 +20,14 @@
 #define SIDE 60
 #define LETTERS 60
 #define JUGS 1
+#define ROOTS 60
 #else
 #define BOX 64
 #define GENERATIONS 150
 #define SIDE 320
 #define LETTERS 420
 #define JUGS 4
+#define ROOTS 1500
 #endif
 #ifndef ROUNDS
 #define ROUNDS 1
@@ -224,6 +227,33 @@ fn jugs(show: bool) {
     }
 }
 
+// right triangles: the squares below ROOTS * ROOTS in a map (a comprehension's: each square with
+// its root), and each two sides whose squares add up to one of them; then the largest square
+// taken out (`popitem`), and the others gone through in order (`sorted`)
+fn triangles(show: bool) {
+    let roots = {n * n: n for n in range(1, ROOTS)};
+    let found = 0;
+    let hypotenuses = 0;
+    for a in 1..ROOTS {
+        for b in a..ROOTS {
+            let square = a * a + b * b;
+            if square in roots {
+                found += 1;
+                hypotenuses += roots[square];
+            }
+        }
+    }
+    let largest = roots.popitem();
+    let order = 0;
+    for square in sorted(roots) {
+        order = (order * 31 + square) % 1000003;
+    }
+    checksum += found + hypotenuses + largest[1] + order;
+    if show {
+        print(f"Triangles: {found} with sides below {ROOTS}, their longest sides adding up to {hypotenuses}; the largest square {largest[0]}, the rest in order {order}");
+    }
+}
+
 fn main() {
     for round in 0..ROUNDS {
         let show = round == ROUNDS - 1;
@@ -233,6 +263,7 @@ fn main() {
         maze(show);
         distance(show);
         jugs(show);
+        triangles(show);
         if show {
             print(f"Checksum: {checksum}");
         }

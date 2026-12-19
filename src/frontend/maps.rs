@@ -207,6 +207,18 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             out.push(IRNode::Eval(method(Expr::Variable(name.clone()), changing, vec![right])));
             continue;
         }
+        // Go's `clear(m);`: `m.clear()`
+        if let IRNode::Call { name, args } = &node
+            && name == "clear"
+            && let [map] = &args[..]
+            && is_map(map, ctx.types)
+        {
+            let mut map = map.clone();
+            expr(&mut map, ctx);
+            out.append(&mut ctx.before);
+            out.push(IRNode::Eval(method(map, "clear", Vec::new())));
+            continue;
+        }
         // `a |= b` of maps (Python's): `a.update(b)`; and `xs += ys` of lists, `xs.extend(ys)`
         if let IRNode::Assign { name, value } = &node
             && let Expr::Binary { left, op: op @ (Token::Pipe | Token::Plus), right } = unmarked(value)
@@ -716,6 +728,22 @@ fn rust_ways(e: &mut Expr, types: &Types) {
         }
         return;
     }
+    // `m.entry(k).and_modify(f).or_insert(v)`: `f` given where `k`'s value is, or `k` given `v`
+    if let Expr::Method { receiver: modified, method: modify, args: change } = unmarked(receiver)
+        && modify == "and_modify"
+        && change.len() == 1
+        && let Expr::Method { receiver: map, method: entry, args: key } = unmarked(modified)
+        && entry == "entry"
+        && key.len() == 1
+        && is_map(map, types)
+        && method == "or_insert"
+        && args.len() == 1
+    {
+        let (map, mut key) = ((**map).clone(), key[0].clone());
+        lent_key(&mut key, &map, types);
+        *e = self::method(map, "__modify_or_insert__", vec![key, change[0].clone(), args[0].clone()]);
+        return;
+    }
     // (a set's: Rust's `s.contains(&x)`, `a.union(&b)`: the `&` goes, where its values aren't pointers)
     if let Some(element) = types.set_element(&types.of(receiver)) {
         if !matches!(element, Ty::Ptr(_))
@@ -899,6 +927,17 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
                 *value = made;
             }
         }
+    }
+    // Go's `clear(m)`: `m.clear()`
+    if let Expr::Call { name, args } = e
+        && name == "clear"
+        && let [map] = &args[..]
+        && is_map(map, ctx.types)
+    {
+        let mut map = map.clone();
+        expr(&mut map, ctx);
+        *e = method(map, "clear", Vec::new());
+        return;
     }
     rust_ways(e, ctx.types);
     // a map's `m.size`, `d.Count` (a call of its method), an entry's `kv.Key` (its field)

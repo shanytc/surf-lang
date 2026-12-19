@@ -2786,6 +2786,8 @@ impl Lowering<'_> {
             Expr::StructLit { name: Some(name), fields, call, .. } => self.literal(name, fields, *call),
             Expr::StructLit { name: None, .. } => panic!("a struct literal without a type reached `lower`"),
             Expr::Call { name, args } => self.call(name, args),
+            // (Rust's `|x| *x > 1`: a lambda's value, the value itself, see `Types::lent_value`)
+            Expr::Unary { op: Token::Star, expr } if self.types.lent_value(expr) => self.expr(expr),
             Expr::Unary { op: Token::Star, expr } if ty.in_memory() => {
                 let at = self.expr(expr);
                 self.used_pointer(expr, at, None)

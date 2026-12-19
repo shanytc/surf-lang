@@ -207,6 +207,45 @@ fn map_spellings(tokens: &mut Vec<Tok>) -> bool {
     let mut i = 0;
     while i < tokens.len() {
         let word = |k: usize, w: &str| tokens.get(k).is_some_and(|t| is_word(&t.0, w));
+        // Python's `dict.fromkeys(keys, value)`: `fromkeys(keys, value)` (see `maps.sf`)
+        if word(i, "dict") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Dot) && word(i + 2, "fromkeys") && tokens.get(i + 3).is_some_and(|t| t.0 == Token::LParen) {
+            tokens.drain(i..i + 2);
+            any = true;
+            continue;
+        }
+        // Python's `dict(pairs)` (`dict(zip(keys, values))`), and a comprehension in braces of a
+        // key and a value, `{k: v for x in xs if c}`, which is `dict([(k, v) for x in xs if c])`
+        let value_here = i > 0 && (matches!(tokens[i - 1].0, Token::Assign | Token::ColonAssign | Token::LParen | Token::Comma | Token::LBracket) || is_word(&tokens[i - 1].0, "return") || is_word(&tokens[i - 1].0, "in"));
+        if word(i, "dict") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen) && !(i > 0 && (tokens[i - 1].0 == Token::Dot || is_word(&tokens[i - 1].0, "fn") || is_word(&tokens[i - 1].0, "def"))) {
+            any = true;
+        }
+        if tokens[i].0 == Token::LBrace
+            && value_here
+            && let Some((close, value, ..)) = super::generics::comprehension(tokens, i)
+        {
+            // (the `:` between the key and the value, outside any brackets in them)
+            let at_for = i + 1 + value.len();
+            let mut depth = 0i32;
+            let mut colon = None;
+            for k in i + 1..at_for {
+                match tokens[k].0 {
+                    Token::LBracket | Token::LParen | Token::LBrace => depth += 1,
+                    Token::RBracket | Token::RParen | Token::RBrace => depth -= 1,
+                    Token::Colon if depth == 0 && colon.is_none() => colon = Some(k),
+                    _ => {}
+                }
+            }
+            if let Some(colon) = colon {
+                let (open, end, before) = (tokens[i].1, tokens[close].1, tokens[at_for].1);
+                tokens[close].0 = Token::RBracket;
+                tokens.insert(close + 1, (Token::RParen, end));
+                tokens.insert(at_for, (Token::RParen, before));
+                tokens[colon].0 = Token::Comma;
+                tokens.splice(i..i + 1, [(Token::Identifier("dict".to_string()), open), (Token::LParen, open), (Token::LBracket, open), (Token::LParen, open)]);
+                any = true;
+                continue;
+            }
+        }
         if word(i, "Map") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Less) {
             any = true;
         }
@@ -419,7 +458,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
             any = true;
             // (`set(range(n))`: of a list of 0 to n - 1)
             if named(tokens, i + 2, "range") && at(tokens, i + 3) == Some(&Token::LParen) {
-                tokens[i + 2].0 = Token::Identifier("list_range".to_string());
+                tokens[i + 2].0 = Token::Identifier(super::generics::range_list(tokens, i + 3).to_string());
             }
         }
         // `itertools.product(a, b)`: `(a).product(b)` (see `Set::product`)

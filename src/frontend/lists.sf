@@ -425,6 +425,9 @@ fn list_forEach<T>(xs: List<T>, f: fn(T)) {
 fn list_iter<T>(xs: List<T>) -> List<T> { return xs; }
 fn list_into_iter<T>(xs: List<T>) -> List<T> { return xs; }
 fn list_collect<T>(xs: List<T>) -> List<T> { return xs; }
+// Rust's `.cloned()` and `.copied()` (`m.keys().cloned().collect()`): the values themselves.
+fn list_cloned<T>(xs: List<T>) -> List<T> { return xs; }
+fn list_copied<T>(xs: List<T>) -> List<T> { return xs; }
 
 // Python's `list(xs)`: a new list of the same values (an array's too: see `arrays.sf`).
 fn list_list<T>(xs: List<T>) -> List<T> {
@@ -498,6 +501,30 @@ fn list_range(n: int) -> List<int> {
     let out = List<int>::new();
     for i in 0..n {
         out.push(i);
+    }
+    return out;
+}
+
+// Python's `range(start, stop)` and `range(start, stop, step)` where a list is wanted
+// (`{n: n * n for n in range(1, 10)}`; the program stops for a step of 0, as Python raises).
+fn list_range_from<T>(start: T, stop: T) -> List<T> {
+    let out = List<T>::new();
+    for i in start..stop {
+        out.push(i);
+    }
+    return out;
+}
+fn list_range_step<T>(start: T, stop: T, step: T) -> List<T> {
+    if step == 0 {
+        fflush(0);
+        __sf_say("error: range() arg 3 must not be zero\n");
+        exit(1);
+    }
+    let out = List<T>::new();
+    let i = start;
+    while (step > 0 && i < stop) || (step < 0 && i > stop) {
+        out.push(i);
+        i += step;
     }
     return out;
 }

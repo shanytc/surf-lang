@@ -649,6 +649,122 @@ impl<K, V> Map<K, V> {
     }
 
     // Every key of `other` given its value there.
+    // Python's `m.popitem()`: the key added last and its value, taken out (the program stops if
+    // there's none, as Python raises `KeyError`).
+    fn popitem(&mut self) -> Tuple2<K, V> {
+        let e = self.used - 1;
+        while e >= 0 && self.hole != null && self.hole[e] != 0 {
+            e -= 1;
+        }
+        if e < 0 {
+            fflush(0);
+            __sf_say("error: popitem(): the dictionary is empty\n");
+            exit(1);
+        }
+        let key = self.entries[e].first;
+        return (key, self.pop(key));
+    }
+
+    // Rust's `m.retain(|k, v| ...)`: only the keys `keep` holds for kept, with their values.
+    fn retain(&mut self, keep: fn(K, V) -> bool) {
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && !keep(self.entries[e].first, self.entries[e].second) {
+                let key = self.entries[e].first;
+                self.discard(key);
+            }
+        }
+    }
+
+    // Rust's `m.values_mut()` and `m.iter_mut()`: where each value is, to change it
+    // (`for v in m.values_mut() { *v += 1; }`), alone or with its key.
+    fn values_mut(&mut self) -> List<*V> {
+        let out = List<*V>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                out.push(&self.entries[e].second);
+            }
+        }
+        return out;
+    }
+    fn iter_mut(&mut self) -> List<Tuple2<K, *V>> {
+        let out = List<Tuple2<K, *V>>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                out.push((self.entries[e].first, &self.entries[e].second));
+            }
+        }
+        return out;
+    }
+
+    // Rust's `m.extend(pairs)`: each pair's key given its value.
+    fn extend(&mut self, pairs: List<Tuple2<K, V>>) {
+        for i in 0..pairs.count {
+            self.__setitem__(pairs.items[i]._0, pairs.items[i]._1);
+        }
+    }
+
+    // Rust's `m.drain()`: its keys and values, as pairs, taken out of it.
+    fn drain(&mut self) -> List<Tuple2<K, V>> {
+        let out = List<Tuple2<K, V>>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                out.push((self.entries[e].first, self.entries[e].second));
+            }
+        }
+        self.clear();
+        return out;
+    }
+
+    // Rust's `m.entry(k).and_modify(|v| ...).or_insert(other)`: `change` given where `k`'s value
+    // is, if `k` is there; else `k` added with `other`.
+    fn __modify_or_insert__(&mut self, key: K, change: fn(*V), other: V) {
+        let e = self.find(key, __sf_hash(&key));
+        if e >= 0 {
+            change(&self.entries[e].second);
+        } else {
+            self.__setitem__(key, other);
+        }
+    }
+
+    // Java's `m.compute(k, (k, v) -> ...)`: `k` given what `f` gives for it and its value (none,
+    // if it isn't there; and taken out if `f` gives none); `m.computeIfPresent(k, (k, v) -> ...)`
+    // only if `k` is there; `m.replace(k, v)` its value if it's there (the old one given back,
+    // or none); `m.replaceAll((k, v) -> ...)` each value what `f` gives for it.
+    fn compute(&mut self, key: K, f: fn(K, Option<V>) -> Option<V>) -> Option<V> {
+        let got = f(key, self.get_some(key));
+        if got == None {
+            self.discard(key);
+            return None;
+        }
+        self.__setitem__(key, got!);
+        return got;
+    }
+    fn computeIfPresent(&mut self, key: K, f: fn(K, V) -> V) -> Option<V> {
+        let e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            return None;
+        }
+        let got = f(key, self.entries[e].second);
+        self.entries[e].second = got;
+        return Some(got);
+    }
+    fn replace(&mut self, key: K, value: V) -> Option<V> {
+        let e = self.find(key, __sf_hash(&key));
+        if e < 0 {
+            return None;
+        }
+        let old = self.entries[e].second;
+        self.entries[e].second = value;
+        return Some(old);
+    }
+    fn replaceAll(&mut self, f: fn(K, V) -> V) {
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                self.entries[e].second = f(self.entries[e].first, self.entries[e].second);
+            }
+        }
+    }
+
     // `a | b` (Python's): a new map of `a`'s keys and values, then `b`'s (`b`'s value where both
     // have a key).
     fn __or__(&self, other: Map<K, V>) -> Map<K, V> {
@@ -872,6 +988,13 @@ impl<K, V> Map<K, V> {
     fn Remove(&mut self, key: K) -> bool {
         return self.discard(key);
     }
+    // `d.Remove(k, out var v)`: whether `k` was there, its value given to `v` (or a value of
+    // zeros), and the key taken out.
+    fn remove_out(&mut self, key: K, value: *V) -> bool {
+        let found = self.TryGetValue(key, value);
+        self.discard(key);
+        return found;
+    }
     fn Clear(&mut self) {
         self.clear();
     }
@@ -880,6 +1003,57 @@ impl<K, V> Map<K, V> {
 // Python's `m.items()`: its keys, each with its value, as a list of pairs (`(k, v)`, see
 // `tuples.sf`), in order: made only for the maps it's used on, as it needs pairs of their types.
 // (`for k, v in m.items()` goes through the map itself, see `Parser::for_each`.)
+// Python's `dict.fromkeys(keys, value)`: a map of `keys` (a list's or an array's), each with
+// `value`.
+fn list_fromkeys<K, V>(keys: List<K>, value: V) -> Map<K, V> {
+    let out = Map<K, V>::new();
+    for i in 0..keys.count {
+        out.__setitem__(keys.items[i], value);
+    }
+    return out;
+}
+
+// Python's `dict(pairs)` (`dict(zip(keys, values))`, and what `{k: v for x in xs}` is made of):
+// a map of each pair's key and value, a key's last value kept.
+fn list_dict<K, V>(pairs: List<Tuple2<K, V>>) -> Map<K, V> {
+    let out = Map<K, V>::new();
+    for i in 0..pairs.count {
+        out.__setitem__(pairs.items[i]._0, pairs.items[i]._1);
+    }
+    return out;
+}
+
+// Python's `sorted(m)`, `list(m)`, `reversed(m)`, `min(m)`, `max(m)` and `sum(m)`: of its keys,
+// as of a list of them.
+fn map_sorted<K, V>(m: Map<K, V>) -> List<K> {
+    let out = m.keys();
+    list_sort<K>(out);
+    return out;
+}
+fn map_list<K, V>(m: Map<K, V>) -> List<K> {
+    return m.keys();
+}
+fn map_reversed<K, V>(m: Map<K, V>) -> List<K> {
+    let out = m.keys();
+    out.reverse();
+    return out;
+}
+fn map_min<K, V>(m: Map<K, V>) -> K {
+    return list_min<K>(m.keys());
+}
+fn map_max<K, V>(m: Map<K, V>) -> K {
+    return list_max<K>(m.keys());
+}
+fn map_sum<K, V>(m: Map<K, V>) -> K {
+    return list_sum<K>(m.keys());
+}
+
+// Rust's `m.iter()` as a value (`m.iter().filter(|(k, v)| ...).count()`): its keys and values,
+// as pairs, as `m.items()`.
+fn map_iter<K, V>(m: Map<K, V>) -> List<Tuple2<K, V>> {
+    return map_items<K, V>(m);
+}
+
 fn map_items<K, V>(m: Map<K, V>) -> List<Tuple2<K, V>> {
     let out = List<Tuple2<K, V>>::new();
     out.reserve(m.len());
