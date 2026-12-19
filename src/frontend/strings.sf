@@ -61,6 +61,13 @@ fn __sf_speed() -> int {
     return 1;
 }
 
+// 1 where the program makes Python's `Counter`, `defaultdict` or `OrderedDict` (see `maps.sf`),
+// else 0: put in place of each call as `__sf_speed` is, so a program without them has none of
+// their code; this is for a backend that doesn't.
+fn __sf_collections() -> int {
+    return 1;
+}
+
 // A set's or map's values or slots made room for (see `__sf_bigs`), where the program is made for
 // speed (see `__sf_speed`): block `old` of `size` bytes (none if it's null) given back, and one of
 // `room` bytes (none if it's 0) had, from those kept or the system's heap, with the first `size`

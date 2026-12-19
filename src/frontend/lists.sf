@@ -299,6 +299,79 @@ fn list_sort_by_key<T, K>(xs: List<T>, key: fn(T) -> K) {
     array_sort_by_key<T, K>(xs.items, xs.count, key);
 }
 
+// Python's keyword arguments (see `preprocess::python_keywords`): `xs.sort(reverse=True)`,
+// largest first, values that are equal kept in their order; `xs.sort(key=f, reverse=True)`,
+// largest key first.
+// (turned round, sorted smallest first, keeping the order of equal ones, and turned round
+// again: the largest first, equal ones in the order they were)
+fn list_sort_desc<T>(xs: List<T>) {
+    xs.reverse();
+    list_sort<T>(xs);
+    xs.reverse();
+}
+fn list_sort_by_key_desc<T, K>(xs: List<T>, key: fn(T) -> K) {
+    xs.reverse();
+    list_sort_by_key<T, K>(xs, key);
+    xs.reverse();
+}
+
+// `sorted(xs, key=f)`, `sorted(xs, reverse=True)` and `sorted(xs, key=f, reverse=True)`: new
+// lists, sorted so.
+fn list_sorted_by<T, K>(xs: List<T>, key: fn(T) -> K) -> List<T> {
+    let out = xs.copy();
+    list_sort_by_key<T, K>(out, key);
+    return out;
+}
+fn list_sorted_desc<T>(xs: List<T>) -> List<T> {
+    let out = xs.copy();
+    list_sort_desc<T>(out);
+    return out;
+}
+fn list_sorted_by_desc<T, K>(xs: List<T>, key: fn(T) -> K) -> List<T> {
+    let out = xs.copy();
+    list_sort_by_key_desc<T, K>(out, key);
+    return out;
+}
+
+// `min(xs, key=f)`, `max(xs, key=f)`: the first value with the least or the greatest key;
+// `min(xs, default=d)`, `max(xs, default=d)`: `d` for a list of none.
+fn list_min_by<T, K>(xs: List<T>, key: fn(T) -> K) -> T {
+    let best = xs.items[0];
+    let best_key = key(best);
+    for i in 1..xs.count {
+        let k = key(xs.items[i]);
+        if k < best_key {
+            best = xs.items[i];
+            best_key = k;
+        }
+    }
+    return best;
+}
+fn list_max_by<T, K>(xs: List<T>, key: fn(T) -> K) -> T {
+    let best = xs.items[0];
+    let best_key = key(best);
+    for i in 1..xs.count {
+        let k = key(xs.items[i]);
+        if best_key < k {
+            best = xs.items[i];
+            best_key = k;
+        }
+    }
+    return best;
+}
+fn list_min_or<T>(xs: List<T>, other: T) -> T {
+    return xs.count == 0 ? other : list_min<T>(xs);
+}
+fn list_max_or<T>(xs: List<T>, other: T) -> T {
+    return xs.count == 0 ? other : list_max<T>(xs);
+}
+fn list_min_by_or<T, K>(xs: List<T>, key: fn(T) -> K, other: T) -> T {
+    return xs.count == 0 ? other : list_min_by<T, K>(xs, key);
+}
+fn list_max_by_or<T, K>(xs: List<T>, key: fn(T) -> K, other: T) -> T {
+    return xs.count == 0 ? other : list_max_by<T, K>(xs, key);
+}
+
 // A sorted list of the same values.
 fn list_sorted<T>(xs: List<T>) -> List<T> {
     let out = xs.copy();

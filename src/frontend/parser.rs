@@ -813,6 +813,17 @@ impl Parser {
                             self.probed_copies.push(copy);
                         }
                     }
+                    // (two `Counter`s added or taken from each other, `a + b`: see `maps::brackets`)
+                    if let Check::Operator { op: op @ (Token::Plus | Token::Minus), left, right } = check
+                        && let Some((key, _)) = types.map_types(&types.of(&left.0))
+                        && types.map_types(&types.of(&right.0)).is_some()
+                        && key != super::types::Ty::Unknown
+                    {
+                        let copy = format!("{}<{}>", if *op == Token::Plus { "map_counter_add" } else { "map_counter_sub" }, super::types::generic_arg(&key));
+                        if !self.probed_copies.contains(&copy) {
+                            self.probed_copies.push(copy);
+                        }
+                    }
                     // (two arrays put together, `a + b`: the list of each's values, see `maps::brackets`)
                     if let Check::Operator { op: Token::Plus, left, right } = check
                         && let (Some((a, _)), Some((b, _))) = (types.of(&left.0).array(), types.of(&right.0).array())
@@ -1497,6 +1508,7 @@ impl Parser {
             // (a value that's a call of the same function has its own values checked first:
             // the last check at a place among the values is this call's)
             let mut args: Vec<Option<String>> = vec![None; call.args];
+            let mut values: Vec<Option<Expr>> = vec![None; call.args];
             let mut seen = vec![false; call.args];
             for check in self.checks[..call.checks.min(self.checks.len())].iter().rev() {
                 if seen.iter().all(|s| *s) {
@@ -1510,6 +1522,7 @@ impl Parser {
                     && !seen[*index]
                 {
                     seen[*index] = true;
+                    values[*index] = Some(value.clone());
                     let ty = types.of(value);
                     // (an array given to a list's function: a list of its values, which it's
                     // made into where it's given, see `Lowering::args`: `sum([1, 2])`, `zip(a, b)`)
@@ -1518,6 +1531,31 @@ impl Parser {
                         _ => (ty != super::types::Ty::Unknown).then(|| ty.name()),
                     };
                 }
+            }
+            // (a lambda after the first value whose parameter's type isn't written, `key=lambda p:
+            // p[0]`: what it gives for one of the first value's values, or keys)
+            if let Some(Some(first)) = values.first() {
+                let ty = types.of(first);
+                let element = ty
+                    .array()
+                    .map(|(element, _)| element)
+                    .or_else(|| types.list_element(&ty))
+                    .or_else(|| types.set_element(&ty))
+                    .or_else(|| types.map_types(&ty).map(|(key, _)| key));
+                if let Some(element) = element {
+                    for k in 1..values.len() {
+                        if let Some(value) = &values[k]
+                            && let Some(gives) = self.lambda_gives(nodes, &types, value, &element)
+                        {
+                            args[k] = Some(super::types::Ty::Fn(vec![element.clone()], Box::new(gives)).name());
+                        }
+                    }
+                }
+            }
+            // (Python's `Counter("text")`, of a string's characters: see `maps.sf`)
+            if call.name == "counter" && values.first().cloned().flatten().is_some_and(|v| types.of(&v) == super::types::Ty::Str) && generics.is_function("text_counter") {
+                found.push((call.from.clone(), call.span.start, "text_counter".to_string(), vec!["string".to_string()]));
+                continue;
             }
             // (`det(m)`: a matrix's function, called numpy's way: see `matrix.sf`)
             let of_matrix_name = format!("matrix_{}", call.name);

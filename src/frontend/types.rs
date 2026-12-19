@@ -1643,6 +1643,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     Token::Plus | Token::Minus if matches!(l, Ty::Array(..)) => Ty::ptr_to(l.pointee()),
                     // two lists put together, Python's `a + b`: a list (see `lists.sf`)
                     Token::Plus if self.list_element(&l).is_some() && l == r => l,
+                    // (`Counter`s added and taken from each other, Python's `a + b`, `a - b`: see `maps.sf`)
+                    Token::Plus | Token::Minus if self.map_types(&l).is_some() && l == r => l,
                     // a list's value number `i` (`xs[i]` is written `*(xs + i)`)
                     Token::Plus if self.list_element(&l).is_some() => Ty::ptr_to(self.list_element(&l).unwrap_or(Ty::Unknown)),
                     // a set's value at place `i`, in a loop through it (see `Parser::for_each`), and
@@ -1694,6 +1696,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // sets' union, intersection and symmetric difference: sets (see `sets.sf`)
             Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
             Expr::Binary { left, op: Token::Minus, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
+            // `Counter`s added and taken from each other (Python's `a + b`, `a - b`): a map
+            Expr::Binary { left, op: Token::Plus | Token::Minus, right } if self.map_types(&self.by_value(left)).is_some() && self.by_value(left) == self.by_value(right) => self.by_value(left),
             // maps' merge (Python's `a | b`): a map (see `maps.sf`)
             Expr::Binary { left, op: Token::Pipe, .. } if self.map_types(&self.by_value(left)).is_some() => self.by_value(left),
             Expr::Chain { .. } if self.written => Ty::Bool,

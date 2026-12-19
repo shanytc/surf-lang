@@ -903,6 +903,19 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         *e = method(method(left, "to_vec", Vec::new()), "__add__", vec![method(right, "to_vec", Vec::new())]);
         return;
     }
+    // two `Counter`s added or taken from each other (Python's `a + b`, `a - b`): a new one, of the
+    // keys left above 0 (see `maps.sf`)
+    if let Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } = e
+        && let Some((key, _)) = ctx.types.map_types(&ctx.types.of(left))
+        && ctx.types.of(left) == ctx.types.of(right)
+    {
+        let function = format!("{}<{}>", if *op == Token::Plus { "map_counter_add" } else { "map_counter_sub" }, super::types::generic_arg(&key));
+        let (mut left, mut right) = ((**left).clone(), (**right).clone());
+        expr(&mut left, ctx);
+        expr(&mut right, ctx);
+        *e = Expr::Call { name: function, args: vec![left, right] };
+        return;
+    }
     // a loop's value of a set (its value at place `i`, see `Parser::for_each`)
     if let Expr::Unary { op: Token::Star, expr: inner } = unmarked(e)
         && let Expr::Binary { left, op: Token::Plus, right } = unmarked(inner)

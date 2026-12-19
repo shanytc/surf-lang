@@ -615,6 +615,30 @@ fn set_product<T, U>(a: Set<T>, b: Set<U>) -> Set<Tuple2<T, U>> {
     }
     return out;
 }
+// (and with Python's keyword arguments: `sorted(s, key=f)`, `max(s, key=f)`, `min(s, default=d)`,
+// see `preprocess::python_keywords`)
+fn set_sorted_by<T, K>(s: Set<T>, key: fn(T) -> K) -> List<T> {
+    return list_sorted_by<T, K>(set_list<T>(s), key);
+}
+fn set_sorted_desc<T>(s: Set<T>) -> List<T> {
+    return list_sorted_desc<T>(set_list<T>(s));
+}
+fn set_sorted_by_desc<T, K>(s: Set<T>, key: fn(T) -> K) -> List<T> {
+    return list_sorted_by_desc<T, K>(set_list<T>(s), key);
+}
+fn set_min_by<T, K>(s: Set<T>, key: fn(T) -> K) -> T {
+    return list_min_by<T, K>(set_list<T>(s), key);
+}
+fn set_max_by<T, K>(s: Set<T>, key: fn(T) -> K) -> T {
+    return list_max_by<T, K>(set_list<T>(s), key);
+}
+fn set_min_or<T>(s: Set<T>, other: T) -> T {
+    return list_min_or<T>(set_list<T>(s), other);
+}
+fn set_max_or<T>(s: Set<T>, other: T) -> T {
+    return list_max_or<T>(set_list<T>(s), other);
+}
+
 fn set_sorted<T>(s: Set<T>) -> List<T> {
     let out = s.to_list();
     list_sort<T>(out);

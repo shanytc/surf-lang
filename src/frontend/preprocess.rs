@@ -58,7 +58,7 @@ const DECIMAL: &str = include_str!("decimal.sf");
 const FRACTION: &str = include_str!("fraction.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 9] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools"];
+const BUILT_IN_MODULES: [&str; 10] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections"];
 
 /// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
 /// lists and maps: `java.util.HashMap`, `java.util.*`).
@@ -201,12 +201,32 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
 /// `dict[str, int]` and `Dict[str, int]`, Rust's `HashMap<K, V>` and `BTreeMap<K, V>` (whose
 /// `HashMap::new()` the parser reads: see `Parser::rust_map`), Go's `map[K]V` (see `go_maps`).
 /// Whether the program uses maps.
-fn map_spellings(tokens: &mut Vec<Tok>) -> bool {
+fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
+    // (Python's `Counter` where the program has it from `collections`, not one of its own)
+    let declares = |t: &Token| matches!(t, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union" | "def" | "fn"));
+    let python_counter = (collections || tokens.iter().any(|t| is_word(&t.0, "collections"))) && !tokens.windows(2).any(|w| declares(&w[0].0) && is_word(&w[1].0, "Counter"));
     let mut any = go_maps(tokens);
     any |= cpp_maps(tokens);
     let mut i = 0;
     while i < tokens.len() {
         let word = |k: usize, w: &str| tokens.get(k).is_some_and(|t| is_word(&t.0, w));
+        // Python's `Counter(xs)` (and `collections.Counter(xs)`): `counter(xs)`, how many times
+        // each value is there (see `maps.sf`); `c.most_common()`, all of them: `most_common(-1)`
+        if word(i, "collections") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Dot) && word(i + 2, "Counter") {
+            tokens.drain(i..i + 2);
+            continue;
+        }
+        if python_counter && word(i, "Counter") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen) && !(i > 0 && (tokens[i - 1].0 == Token::Dot || is_word(&tokens[i - 1].0, "fn") || is_word(&tokens[i - 1].0, "import") || is_word(&tokens[i - 1].0, "new"))) {
+            tokens[i].0 = Token::Identifier("counter".to_string());
+            any = true;
+            continue;
+        }
+        if python_counter && word(i, "most_common") && i > 0 && tokens[i - 1].0 == Token::Dot && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen) && tokens.get(i + 2).is_some_and(|t| t.0 == Token::RParen) {
+            let at = tokens[i + 2].1;
+            tokens.insert(i + 2, (Token::Minus, at));
+            tokens.insert(i + 3, (Token::NumberLiteral("1".to_string()), at));
+            continue;
+        }
         // Python's `dict.fromkeys(keys, value)`: `fromkeys(keys, value)` (see `maps.sf`)
         if word(i, "dict") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Dot) && word(i + 2, "fromkeys") && tokens.get(i + 3).is_some_and(|t| t.0 == Token::LParen) {
             tokens.drain(i..i + 2);
@@ -3164,10 +3184,12 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     cpp_strings(&mut p.out);
     java_method_references(&mut p.out);
+    let mut keyword_errors = python_keywords(&mut p.out);
+    p.errors.append(&mut keyword_errors);
     // a program that uses maps gets the file they're written in (see `maps.sf`), before lists:
     // a map's keys and values are given as lists (unless it has a `Map` of its own)
     let own_map = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));
-    if !own_map && map_spellings(&mut p.out) {
+    if !own_map && map_spellings(&mut p.out, p.collections) {
         p.file("maps.sf", MAPS, &dir, None);
     }
     // and one that uses sets the file they're written in (see `sets.sf`), before lists too
@@ -3252,8 +3274,11 @@ fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
             found
         }
     });
-    // (and Python's functions of one: `reversed(a)`, `list(a)`)
-    let function = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(f) if f == "reversed" || f == "list") && w[1].0 == Token::LParen);
+    // (and Python's functions of one: `reversed(a)`, `list(a)`; and those sorting by a key,
+    // which sort as an array's `sort_by_key` does, see `python_keywords`)
+    let function = tokens.windows(2).any(|w| {
+        matches!(&w[0].0, Token::Identifier(f) if matches!(f.as_str(), "reversed" | "list" | "sorted_by" | "sorted_by_desc" | "sort_by_key_desc")) && w[1].0 == Token::LParen
+    });
     // (a `for` loop's `in` comes after `for` and the names it gives: `for (x, y) in`, `for i, x in`)
     let looping = |at: usize| {
         let mut k = at;
@@ -3284,6 +3309,146 @@ fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
         && tokens.windows(3).any(|w| w[1].0 == Token::Plus && matches!((&w[0].0, &w[2].0), (Token::Identifier(a), Token::Identifier(b)) if arrays.contains(a.as_str()) && arrays.contains(b.as_str())));
     let lists = listing || part || function || joined;
     (lists || method || tokens.iter().enumerate().any(|(i, (t, _))| is_word(t, "in") && !looping(i)), lists)
+}
+
+/// Python's keyword arguments to its built-ins, made calls of the functions they stand for (see
+/// `lists.sf`): `sorted(xs, key=f, reverse=True)` is `sorted_by_desc(xs, f)`, `max(xs, key=f)`
+/// `max_by(xs, f)`, `min(xs, default=d)` `min_or(xs, d)`, `xs.sort(key=f, reverse=True)`
+/// `xs.sort_by_key_desc(f)`. A key that isn't a lambda is called by one (`key=len` is
+/// `|k| len(k)`, `key=d.get` `|k| d.get(k)`). `reverse=` is `True` or `False` written out. The
+/// errors: a keyword a built-in doesn't take.
+fn python_keywords(tokens: &mut Vec<Tok>) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        let method = i > 0 && tokens[i - 1].0 == Token::Dot;
+        let Token::Identifier(name) = &tokens[i].0 else {
+            i += 1;
+            continue;
+        };
+        let name = name.clone();
+        let known = if method { matches!(name.as_str(), "sort") } else { matches!(name.as_str(), "sorted" | "min" | "max") };
+        let declared = i > 0 && matches!(&tokens[i - 1].0, Token::Identifier(w) if w == "fn" || w == "def");
+        if !known || declared || tokens[i + 1].0 != Token::LParen {
+            i += 1;
+            continue;
+        }
+        // (the call's values, each a run of tokens, at the depth of its parentheses)
+        let mut depth = 0i32;
+        let mut close = None;
+        let mut parts: Vec<Vec<Tok>> = vec![Vec::new()];
+        for k in i + 1..tokens.len() {
+            match tokens[k].0 {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(k);
+                        break;
+                    }
+                }
+                Token::Comma if depth == 1 => {
+                    parts.push(Vec::new());
+                    continue;
+                }
+                _ => {}
+            }
+            if k > i + 1 {
+                parts.last_mut().unwrap().push(tokens[k].clone());
+            }
+        }
+        let Some(close) = close else { break };
+        let keyword = |part: &[Tok]| match (part.first(), part.get(1)) {
+            (Some((Token::Identifier(w), at)), Some((Token::Assign, _))) => Some((w.clone(), *at)),
+            _ => None,
+        };
+        if !parts.iter().any(|p| keyword(p).is_some()) {
+            i += 1;
+            continue;
+        }
+        let mut positional = Vec::new();
+        let (mut key, mut default, mut reverse) = (None, None, false);
+        let mut bad = None;
+        for part in &parts {
+            match keyword(part) {
+                None => positional.push(part.clone()),
+                Some((w, at)) => {
+                    let value = part[2..].to_vec();
+                    let truth = |v: &[Tok]| match v {
+                        [(Token::Identifier(t), _)] if t == "True" || t == "true" => Some(true),
+                        [(Token::Identifier(f), _)] if f == "False" || f == "false" => Some(false),
+                        _ => None,
+                    };
+                    match w.as_str() {
+                        "key" => key = Some(value),
+                        "default" if !method => default = Some(value),
+                        "reverse" if name != "min" && name != "max" => match truth(&value) {
+                            Some(r) => reverse = r,
+                            None => bad = Some((at, format!("`reverse=` of `{name}` is `True` or `False`, written out"))),
+                        },
+                        other => bad = Some((at, format!("`{name}` takes no `{other}=`"))),
+                    }
+                }
+            }
+        }
+        if let Some((at, message)) = bad {
+            errors.push(Diagnostic::error(message).label(at, "here").note("Python's built-ins take `key=`, `reverse=` (sorting) and `default=` (`min`, `max`)"));
+            i = close + 1;
+            continue;
+        }
+        let at = tokens[i].1;
+        // (a key that isn't a lambda, called by one; `key=d.get` of a map's keys reads `d[k]`, as
+        // each key is there)
+        let key = key.map(|k| {
+            if let [(Token::Identifier(map), map_at), (Token::Dot, _), (Token::Identifier(get), _)] = &k[..]
+                && get == "get"
+            {
+                let x = (Token::Identifier("key_value_".to_string()), at);
+                return vec![(Token::Pipe, at), x.clone(), (Token::Pipe, at), (Token::Identifier(map.clone()), *map_at), (Token::LBracket, at), x, (Token::RBracket, at)];
+            }
+            let lambda = matches!(k.first(), Some((Token::Pipe, _))) || matches!(k.first(), Some((Token::Identifier(w), _)) if w == "lambda");
+            if lambda {
+                return k;
+            }
+            let x = (Token::Identifier("key_value_".to_string()), at);
+            let mut wrapped = vec![(Token::Pipe, at), x.clone(), (Token::Pipe, at)];
+            wrapped.extend(k);
+            wrapped.extend([(Token::LParen, at), x, (Token::RParen, at)]);
+            wrapped
+        });
+        let target = match (name.as_str(), key.is_some(), reverse, default.is_some()) {
+            ("sorted", true, true, _) => "sorted_by_desc",
+            ("sorted", true, false, _) => "sorted_by",
+            ("sorted", false, true, _) => "sorted_desc",
+            ("sorted", false, false, _) => "sorted",
+            ("sort", true, true, _) => "sort_by_key_desc",
+            ("sort", true, false, _) => "sort_by_key",
+            ("sort", false, true, _) => "sort_desc",
+            ("sort", false, false, _) => "sort",
+            ("min", true, _, true) => "min_by_or",
+            ("min", true, _, false) => "min_by",
+            ("min", false, _, true) => "min_or",
+            ("max", true, _, true) => "max_by_or",
+            ("max", true, _, false) => "max_by",
+            ("max", false, _, true) => "max_or",
+            (other, ..) => other,
+        };
+        let mut call = vec![(Token::Identifier(target.to_string()), at), (Token::LParen, tokens[i + 1].1)];
+        let mut values: Vec<Vec<Tok>> = positional;
+        values.extend(key);
+        values.extend(default);
+        for (n, v) in values.into_iter().enumerate() {
+            if n > 0 {
+                call.push((Token::Comma, at));
+            }
+            call.extend(v);
+        }
+        call.push((Token::RParen, tokens[close].1));
+        let added = call.len();
+        tokens.splice(i..close + 1, call);
+        i += added;
+    }
+    errors
 }
 
 /// The names the target defines, as C compilers do.
@@ -3373,6 +3538,8 @@ struct Pre {
     root: PathBuf,
     /// Go's `import "math/big"` was read (see `bignum_spellings`)
     go_big: bool,
+    /// whether the program imports Python's `collections` (its `Counter`, see `map_spellings`)
+    collections: bool,
 }
 
 /// Whether `token` opens a group: `(`, `[` or `{`.
@@ -3947,6 +4114,7 @@ impl Pre {
                     let span = Span::new(start, tokens[k - 1].1.end);
                     // (Python's `threading`: Surf's own, see `threads.sf`)
                     let built_in = built_in_module(&names.join("."));
+                    self.collections |= names.join(".") == "collections";
                     if !built_in {
                         self.modules.extend(names.iter().cloned());
                     }
@@ -3989,6 +4157,7 @@ impl Pre {
                 }
                 let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
                 if built_in_module(&names.join(".")) {
+                    self.collections |= names.join(".") == "collections";
                     return end;
                 }
                 self.modules.extend(names.iter().cloned());

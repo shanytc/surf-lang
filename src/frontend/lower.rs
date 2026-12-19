@@ -122,9 +122,12 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             set_ways[*how as usize] = true;
         }
     });
+    // (whether the program makes Python's `collections`, which print as Python's: see `maps.sf`)
+    let collections = makes_collections(&nodes);
     let mut l = Lowering {
         defs,
         set_ways,
+        collections,
         types: &types,
         pointer,
         layouts: HashMap::new(),
@@ -344,6 +347,8 @@ struct Lowering<'a> {
     /// which ways of making sets the program has, for `print` (see `set_shown`): Python's, Rust's,
     /// Java's, JavaScript's
     set_ways: [bool; 4],
+    /// whether the program makes Python's `Counter`, `defaultdict` or `OrderedDict` (see `maps.sf`)
+    collections: bool,
     types: &'a Types,
     pointer: i64,
     layouts: HashMap<String, Layout>,
@@ -6021,8 +6026,12 @@ impl Lowering<'_> {
             }
             // a map: `{`, each key and its value (`key: value`, `, ` between them), `}`
             if let Seg::Map { map, owner, key, value } = segs[i].clone() {
+                // (in a program with Python's `collections`, the `{` comes after what they print first)
+                let collecting = self.collections;
                 let mut before = segs[..i].to_vec();
-                before.push(Seg::Text("{".to_string()));
+                if !collecting {
+                    before.push(Seg::Text("{".to_string()));
+                }
                 let mut nodes = self.expand(before, false);
                 let kept = self.temp(bytes());
                 nodes.push(IRNode::Assign { name: kept.clone(), value: map });
@@ -6033,35 +6042,136 @@ impl Lowering<'_> {
                 let entries = deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets["entries"])), pointer_to(bytes())));
                 let field = |name: &str, ty: Type| deref(cast(bin(Expr::Variable(kept.clone()), Token::Plus, int(layout.offsets[name])), pointer_to(ty)));
                 let count = field("used", Type::Int);
-                let k = self.temp(Type::Int);
-                let at_k = Expr::Variable(k.clone());
-                nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
-                // (how many it's shown, for the `, ` before the others)
-                let shown_count = self.temp(Type::Int);
-                nodes.push(IRNode::Assign { name: shown_count.clone(), value: int(0) });
-                let place = |part: &str| bin(bin(entries.clone(), Token::Plus, bin(at_k.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
-                let mut shown = Vec::new();
-                self.show_at(place("first"), &key, None, &mut shown);
-                frozen(&mut shown);
-                shown.push(Seg::Text(": ".to_string()));
-                self.show_at(place("second"), &value, None, &mut shown);
-                let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
+                let live = bin(count.clone(), Token::Minus, field("holes", Type::Int));
+                let place = |at: &Expr, part: &str| bin(bin(entries.clone(), Token::Plus, bin(at.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
                 // (the holes passed over: keys taken out, see `maps.sf`)
-                let gone = Expr::Binary {
+                let gone = |at: &Expr| Expr::Binary {
                     left: Box::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
                     op: Token::AndAnd,
-                    right: Box::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at_k.clone())), Token::BangEqual, int(0))),
+                    right: Box::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at.clone())), Token::BangEqual, int(0))),
                 };
-                let mut body = vec![
-                    IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None },
-                    IRNode::If { cond: bin(Expr::Variable(shown_count.clone()), Token::Greater, int(0)), then_branch: separator, else_branch: None },
-                    IRNode::Assign { name: shown_count.clone(), value: bin(Expr::Variable(shown_count), Token::Plus, int(1)) },
-                ];
-                body.extend(self.expand(shown, false));
-                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
-                let mut after = vec![Seg::Text("}".to_string())];
-                after.extend(segs[i + 1..].iter().cloned());
-                nodes.extend(self.expand(after, newline));
+                let k = self.temp(Type::Int);
+                let at_k = Expr::Variable(k.clone());
+                // (how many it's shown, for the `, ` before the others)
+                let shown_count = self.temp(Type::Int);
+                // the entry at `at`, shown (`key: value`, after `, ` if it isn't the first)
+                let entry_shown = |l: &mut Self, at: &Expr| {
+                    let mut shown = Vec::new();
+                    l.show_at(place(at, "first"), &key, None, &mut shown);
+                    frozen(&mut shown);
+                    shown.push(Seg::Text(": ".to_string()));
+                    l.show_at(place(at, "second"), &value, None, &mut shown);
+                    let separator = l.expand(vec![Seg::Text(", ".to_string())], false);
+                    let mut body = vec![
+                        IRNode::If { cond: bin(Expr::Variable(shown_count.clone()), Token::Greater, int(0)), then_branch: separator, else_branch: None },
+                        IRNode::Assign { name: shown_count.clone(), value: bin(Expr::Variable(shown_count.clone()), Token::Plus, int(1)) },
+                    ];
+                    body.extend(l.expand(shown, false));
+                    body
+                };
+                // each entry in order
+                let mut body = vec![IRNode::If { cond: gone(&at_k), then_branch: vec![IRNode::Continue(0)], else_branch: None }];
+                body.extend(entry_shown(self, &at_k));
+                let in_order_loop = IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count.clone())), body, step: vec![IRNode::Assign { name: k.clone(), value: bin(at_k.clone(), Token::Plus, int(1)) }] };
+                if !collecting {
+                    nodes.push(IRNode::Assign { name: k, value: int(0) });
+                    nodes.push(IRNode::Assign { name: shown_count, value: int(0) });
+                    nodes.push(in_order_loop);
+                    let mut after = vec![Seg::Text("}".to_string())];
+                    after.extend(segs[i + 1..].iter().cloned());
+                    nodes.extend(self.expand(after, newline));
+                    return nodes;
+                }
+                let in_order = vec![IRNode::Assign { name: k.clone(), value: int(0) }, in_order_loop];
+                // (Python's `collections`, by `made`: `Counter({...})`, most common first, and
+                // `Counter()`; `defaultdict(<class 'int'>, {...})`; `OrderedDict({...})`, and
+                // `OrderedDict()`; see `maps.sf`)
+                let collection = Some({
+                    let made = field("made", Type::Int);
+                    let class = match &value {
+                        Ty::Int | Ty::I64 => "int",
+                        Ty::Float | Ty::F32 => "float",
+                        Ty::Str => "str",
+                        Ty::Bool => "bool",
+                        t if self.types.list_element(t).is_some() => "list",
+                        t if self.types.set_element(t).is_some() => "set",
+                        t if self.types.map_types(t).is_some() => "dict",
+                        _ => "object",
+                    };
+                    (made, class)
+                });
+                let shown = match &collection {
+                    None => unreachable!("only in a program with `collections`"),
+                    Some((made, class)) => {
+                        let is = |n: i64| bin(made.clone(), Token::EqualEqual, int(n));
+                        // (a `Counter`'s greatest count first, equal ones in the order they were
+                        // counted: the greatest not yet shown, again and again, marked once shown)
+                        let ordered = if matches!(value, Ty::Int) {
+                            let (marks, r, e, best) = (self.temp(bytes()), self.temp(Type::Int), self.temp(Type::Int), self.temp(Type::Int));
+                            let (at_e, at_best) = (Expr::Variable(e.clone()), Expr::Variable(best.clone()));
+                            let mark = |at: &Expr| deref(bin(Expr::Variable(marks.clone()), Token::Plus, at.clone()));
+                            let count_at = |at: &Expr| deref(cast(place(at, "second"), pointer_to(Type::Int)));
+                            let better = Expr::Binary {
+                                left: Box::new(Expr::Binary { left: Box::new(Expr::Unary { op: Token::Bang, expr: Box::new(gone(&at_e)) }), op: Token::AndAnd, right: Box::new(bin(mark(&at_e), Token::EqualEqual, int(0))) }),
+                                op: Token::AndAnd,
+                                right: Box::new(Expr::Binary { left: Box::new(bin(at_best.clone(), Token::Less, int(0))), op: Token::OrOr, right: Box::new(bin(count_at(&at_e), Token::Greater, count_at(&at_best))) }),
+                            };
+                            let mut round = vec![
+                                IRNode::Assign { name: best.clone(), value: int(-1) },
+                                IRNode::Assign { name: e.clone(), value: int(0) },
+                                IRNode::Loop {
+                                    cond: Some(bin(at_e.clone(), Token::Less, count.clone())),
+                                    body: vec![IRNode::If { cond: better, then_branch: vec![IRNode::Assign { name: best.clone(), value: at_e.clone() }], else_branch: None }],
+                                    step: vec![IRNode::Assign { name: e.clone(), value: bin(at_e.clone(), Token::Plus, int(1)) }],
+                                },
+                                IRNode::Store { dst: mark(&at_best), value: int(1) },
+                            ];
+                            round.extend(entry_shown(self, &at_best));
+                            Some(vec![
+                                IRNode::Assign { name: marks.clone(), value: call("malloc", vec![bin(count.clone(), Token::Plus, int(1))]) },
+                                statement(call("memset", vec![Expr::Variable(marks.clone()), int(0), bin(count.clone(), Token::Plus, int(1))])),
+                                IRNode::Assign { name: r.clone(), value: int(0) },
+                                IRNode::Loop {
+                                    cond: Some(bin(Expr::Variable(r.clone()), Token::Less, live.clone())),
+                                    body: round,
+                                    step: vec![IRNode::Assign { name: r.clone(), value: bin(Expr::Variable(r.clone()), Token::Plus, int(1)) }],
+                                },
+                                statement(call("free", vec![Expr::Variable(marks)])),
+                            ])
+                        } else {
+                            None
+                        };
+                        let body = match ordered {
+                            Some(ordered) => vec![IRNode::If { cond: is(4), then_branch: ordered, else_branch: Some(in_order) }],
+                            None => in_order,
+                        };
+                        let open = |l: &mut Self, text: String| l.expand(vec![Seg::Text(text)], false);
+                        let (counter, default, odict) = (open(self, "Counter({".to_string()), open(self, format!("defaultdict(<class '{class}'>, {{")), open(self, "OrderedDict({".to_string()));
+                        let plain = open(self, "{".to_string());
+                        let close = open(self, "})".to_string());
+                        let close_plain = open(self, "}".to_string());
+                        let python = Expr::Binary { left: Box::new(bin(made.clone(), Token::GreaterEqual, int(4))), op: Token::AndAnd, right: Box::new(bin(made.clone(), Token::LessEqual, int(6))) };
+                        let mut whole = vec![IRNode::If {
+                            cond: is(4),
+                            then_branch: counter,
+                            else_branch: Some(vec![IRNode::If { cond: is(5), then_branch: default, else_branch: Some(vec![IRNode::If { cond: is(6), then_branch: odict, else_branch: Some(plain) }]) }]),
+                        }];
+                        whole.extend(body);
+                        whole.push(IRNode::If { cond: python, then_branch: close, else_branch: Some(close_plain) });
+                        // (an empty `Counter` or `OrderedDict`: `Counter()`, `OrderedDict()`)
+                        let empty_counter = open(self, "Counter()".to_string());
+                        let empty_odict = open(self, "OrderedDict()".to_string());
+                        let empty = Expr::Binary { left: Box::new(bin(live.clone(), Token::EqualEqual, int(0))), op: Token::AndAnd, right: Box::new(Expr::Binary { left: Box::new(is(4)), op: Token::OrOr, right: Box::new(is(6)) }) };
+                        vec![IRNode::If {
+                            cond: empty,
+                            then_branch: vec![IRNode::If { cond: is(4), then_branch: empty_counter, else_branch: Some(empty_odict) }],
+                            else_branch: Some(whole),
+                        }]
+                    }
+                };
+                nodes.push(IRNode::Assign { name: shown_count, value: int(0) });
+                nodes.extend(shown);
+                nodes.extend(self.expand(segs[i + 1..].to_vec(), newline));
                 return nodes;
             }
             // a list: `[`, each of its values (`, ` between them), `]`, as an array's are shown
@@ -6433,6 +6543,14 @@ fn rename_var(stmts: &mut [IRNode], from: &str, to: &str) {
         }
     }
     super::cells::exprs_mut(stmts, &mut |e| expr(e, from, to));
+}
+
+/// The functions of `maps.sf` that make Python's `Counter`, `defaultdict` and `OrderedDict`.
+pub const COLLECTION_MAKERS: [&str; 6] = ["list_counter<", "text_counter<", "map_counter_add<", "map_counter_sub<", "defaultdict_of<", "ordered_dict<"];
+
+/// Whether program `nodes` makes Python's `collections` (see `COLLECTION_MAKERS`).
+pub fn makes_collections(nodes: &[IRNode]) -> bool {
+    nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if COLLECTION_MAKERS.iter().any(|p| name.starts_with(p))))
 }
 
 /// Whether `e` is a value of zeros written in the code: `0`, `0.0`, `false`, or a struct or array

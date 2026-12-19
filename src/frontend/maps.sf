@@ -44,7 +44,10 @@ struct Map<K, V> {
     made: int,                  // how it was made: 0 Surf's way (a key read that isn't there
                                 // stops the program), 1 Go's (it's a value of zeros), 2 Go's nil
                                 // map (`var m map[K]V`: read as Go's, nothing can be put in it),
-                                // 3 C++'s (it's added, with a value of zeros)
+                                // 3 C++'s (it's added, with a value of zeros); and Python's
+                                // `collections`, which print as Python's: 4 a `Counter` (read as
+                                // Go's), 5 a `defaultdict` (added as C++'s), 6 an `OrderedDict`
+                                // (Surf's)
     holes: int,                 // how many of the `used` entries are holes (keys taken out)
     hole: *u8,                  // 1 for each entry that's a hole, 0 for the others; null until
                                 // a key is taken out
@@ -265,11 +268,21 @@ impl<K, V> Map<K, V> {
     // way it's a value of zeros, the one past the last entry, and in one made C++'s way it's
     // added with that value (seldom: `_slow`, see `place`).
     fn missing_slow(&mut self, key: K) -> int {
-        if self.made == 0 {
-            __sf_fail("a key that isn't in the map");
-        }
-        if self.made == 3 {
-            return self.added(key);
+        // (Python's `collections` too, in a program that makes them: see `__sf_collections`)
+        if __sf_collections() != 0 {
+            if self.made == 0 || self.made == 6 {
+                __sf_fail("a key that isn't in the map");
+            }
+            if self.made == 3 || self.made == 5 {
+                return self.added(key);
+            }
+        } else {
+            if self.made == 0 {
+                __sf_fail("a key that isn't in the map");
+            }
+            if self.made == 3 {
+                return self.added(key);
+            }
         }
         return self.zeros_slow();
     }
@@ -277,7 +290,11 @@ impl<K, V> Map<K, V> {
     // A key written to that isn't there (`m[k] += 1`): the program stops, but in a map made Go's
     // or C++'s way it's added, with a value of zeros (seldom).
     fn added_slow(&mut self, key: K) -> int {
-        if self.made == 0 {
+        if __sf_collections() != 0 {
+            if self.made == 0 || self.made == 6 {
+                __sf_fail("a key that isn't in the map");
+            }
+        } else if self.made == 0 {
             __sf_fail("a key that isn't in the map");
         }
         return self.added(key);
@@ -1003,6 +1020,94 @@ impl<K, V> Map<K, V> {
 // Python's `m.items()`: its keys, each with its value, as a list of pairs (`(k, v)`, see
 // `tuples.sf`), in order: made only for the maps it's used on, as it needs pairs of their types.
 // (`for k, v in m.items()` goes through the map itself, see `Parser::for_each`.)
+// Python's `Counter(xs)` (`from collections import Counter`): how many times each value is in
+// `xs`, a list's, an array's or a string's characters, in a map whose keys that aren't there
+// read as 0 (as Go's) and that prints as Python's, most common first (`made` 4).
+fn list_counter<T>(xs: List<T>) -> Map<T, int> {
+    let out = Map<T, int>::new();
+    out.made = 4;
+    for i in 0..xs.count {
+        out.__setitem__(xs.items[i], out.get(xs.items[i], 0) + 1);
+    }
+    return out;
+}
+fn text_counter<T>(s: T) -> Map<string, int> {
+    return list_counter<string>(list_chars(s));
+}
+
+// A `Counter`'s `most_common(n)`: its keys and their counts, as pairs, the greatest count first
+// (equal counts in the order their keys were first counted), `n` of them (all for -1);
+// `total()`, its counts added up; `elements()`, each key as many times as its count.
+fn map_most_common<K>(m: Map<K, int>, n: int) -> List<Tuple2<K, int>> {
+    let out = map_items<K, int>(m);
+    // (a merge sort's insertion sort, the greater count first: equal ones keep their order)
+    for i in 1..out.count {
+        let pair = out.items[i];
+        let j = i;
+        while j > 0 && out.items[j - 1]._1 < pair._1 {
+            out.items[j] = out.items[j - 1];
+            j -= 1;
+        }
+        out.items[j] = pair;
+    }
+    if n >= 0 && n < out.count {
+        return out.slice(0, n);
+    }
+    return out;
+}
+fn map_total<K>(m: Map<K, int>) -> int {
+    let sum = 0;
+    for e in 0..m.used {
+        if (m.hole == null || m.hole[e] == 0) {
+            sum += m.entries[e].second;
+        }
+    }
+    return sum;
+}
+fn map_elements<K>(m: Map<K, int>) -> List<K> {
+    let out = List<K>::new();
+    for e in 0..m.used {
+        if (m.hole == null || m.hole[e] == 0) {
+            for k in 0..m.entries[e].second {
+                out.push(m.entries[e].first);
+            }
+        }
+    }
+    return out;
+}
+
+// Two `Counter`s added (`a + b`: each key's counts added) and taken from each other (`a - b`),
+// in a new `Counter` of the keys whose counts are above 0, as Python's.
+fn map_counter_add<K>(a: Map<K, int>, b: Map<K, int>) -> Map<K, int> {
+    let out = Map<K, int>::new();
+    out.made = 4;
+    for e in 0..a.used {
+        if (a.hole == null || a.hole[e] == 0) {
+            out.__setitem__(a.entries[e].first, a.entries[e].second + b.get(a.entries[e].first, 0));
+        }
+    }
+    for e in 0..b.used {
+        if (b.hole == null || b.hole[e] == 0) && !out.contains(b.entries[e].first) {
+            out.__setitem__(b.entries[e].first, b.entries[e].second);
+        }
+    }
+    out.retain(|k, v| v > 0);
+    return out;
+}
+fn map_counter_sub<K>(a: Map<K, int>, b: Map<K, int>) -> Map<K, int> {
+    let out = Map<K, int>::new();
+    out.made = 4;
+    for e in 0..a.used {
+        if (a.hole == null || a.hole[e] == 0) {
+            let left = a.entries[e].second - b.get(a.entries[e].first, 0);
+            if left > 0 {
+                out.__setitem__(a.entries[e].first, left);
+            }
+        }
+    }
+    return out;
+}
+
 // Python's `dict.fromkeys(keys, value)`: a map of `keys` (a list's or an array's), each with
 // `value`.
 fn list_fromkeys<K, V>(keys: List<K>, value: V) -> Map<K, V> {
@@ -1037,6 +1142,28 @@ fn map_reversed<K, V>(m: Map<K, V>) -> List<K> {
     let out = m.keys();
     out.reverse();
     return out;
+}
+// (and with Python's keyword arguments: `max(m, key=m.get)`, `sorted(m, key=f, reverse=True)`)
+fn map_sorted_by<K, V, S>(m: Map<K, V>, key: fn(K) -> S) -> List<K> {
+    return list_sorted_by<K, S>(m.keys(), key);
+}
+fn map_sorted_desc<K, V>(m: Map<K, V>) -> List<K> {
+    return list_sorted_desc<K>(m.keys());
+}
+fn map_sorted_by_desc<K, V, S>(m: Map<K, V>, key: fn(K) -> S) -> List<K> {
+    return list_sorted_by_desc<K, S>(m.keys(), key);
+}
+fn map_min_by<K, V, S>(m: Map<K, V>, key: fn(K) -> S) -> K {
+    return list_min_by<K, S>(m.keys(), key);
+}
+fn map_max_by<K, V, S>(m: Map<K, V>, key: fn(K) -> S) -> K {
+    return list_max_by<K, S>(m.keys(), key);
+}
+fn map_min_or<K, V>(m: Map<K, V>, other: K) -> K {
+    return list_min_or<K>(m.keys(), other);
+}
+fn map_max_or<K, V>(m: Map<K, V>, other: K) -> K {
+    return list_max_or<K>(m.keys(), other);
 }
 fn map_min<K, V>(m: Map<K, V>) -> K {
     return list_min<K>(m.keys());
