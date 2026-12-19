@@ -1,0 +1,43 @@
+// Maps made without their types written (`let d = {}`, `dict()`, Rust's `HashMap::new()`), of
+// what's put in them first (`d[k] = v`, `d[k] += 1`, `d[k].append(x)`), and Python's
+// `defaultdict` (a key read that isn't there is added, with a value of zeros or an empty list)
+// and `OrderedDict` (`move_to_end`, `popitem(last=False)`), printed as Python prints them.
+from collections import defaultdict, OrderedDict
+use std::collections::HashMap;
+
+fn main() {
+    let ages = {};
+    ages["ann"] = 31;
+    ages["bob"] = 27;
+    let totals = dict();
+    for word in ["to", "be", "or", "not", "to", "be"] {
+        totals[word] = totals.get(word, 0) + 1;
+    }
+    totals["to"] += 10;
+    let mut stock = HashMap::new();
+    stock["apple"] = 3;
+    print(ages, " ", totals, " ", stock);
+
+    let counts = defaultdict(int);
+    for letter in ["b", "a", "b", "c", "b"] {
+        counts[letter] += 1;
+    }
+    print(counts, " ", counts["z"], " ", len(counts));
+    let groups = defaultdict(list);
+    for n in range(10) {
+        groups[n % 3].append(n);
+    }
+    print(groups, " ", groups[1], " ", len(groups[2]));
+
+    let recent = OrderedDict();
+    recent["a"] = 1;
+    recent["b"] = 2;
+    recent["c"] = 3;
+    recent.move_to_end("a");
+    recent.move_to_end("c", last=False);
+    print(recent, " ", recent.popitem(), " ", recent.popitem(last=False), " ", recent);
+    let gone = OrderedDict();
+    gone[1] = "x";
+    gone.clear();
+    print(gone, " ", len(gone));
+}

@@ -269,6 +269,20 @@ fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
         if word(i, "Map") && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Less) {
             any = true;
         }
+        // Python's `defaultdict(int)` and `OrderedDict()` (from `collections`), and `{}` given to a
+        // variable of no type written (`let d = {}`): maps (see `Parser::python_dict`)
+        if python_counter && (word(i, "defaultdict") || word(i, "OrderedDict")) && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen) {
+            any = true;
+        }
+        if i >= 2
+            && matches!(&tokens[i - 2].0, Token::Identifier(w) if matches!(w.as_str(), "let" | "var" | "auto"))
+            && matches!(tokens[i - 1].0, Token::Identifier(_))
+            && tokens[i].0 == Token::Assign
+            && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LBrace)
+            && tokens.get(i + 2).is_some_and(|t| t.0 == Token::RBrace)
+        {
+            any = true;
+        }
         // JavaScript's `new Map()` (see `Parser::js_map`), and its `m.forEach((v, k) => ...)`, which
         // gives each value first: `forEach_js` (Java's `m.forEach((k, v) -> ...)` gives the key)
         if word(i, "new") && word(i + 1, "Map") && tokens.get(i + 2).is_some_and(|t| t.0 == Token::LParen) {
@@ -3327,7 +3341,7 @@ fn python_keywords(tokens: &mut Vec<Tok>) -> Vec<Diagnostic> {
             continue;
         };
         let name = name.clone();
-        let known = if method { matches!(name.as_str(), "sort") } else { matches!(name.as_str(), "sorted" | "min" | "max") };
+        let known = if method { matches!(name.as_str(), "sort" | "move_to_end" | "popitem") } else { matches!(name.as_str(), "sorted" | "min" | "max") };
         let declared = i > 0 && matches!(&tokens[i - 1].0, Token::Identifier(w) if w == "fn" || w == "def");
         if !known || declared || tokens[i + 1].0 != Token::LParen {
             i += 1;
@@ -3367,7 +3381,7 @@ fn python_keywords(tokens: &mut Vec<Tok>) -> Vec<Diagnostic> {
             continue;
         }
         let mut positional = Vec::new();
-        let (mut key, mut default, mut reverse) = (None, None, false);
+        let (mut key, mut default, mut reverse, mut last) = (None, None, false, true);
         let mut bad = None;
         for part in &parts {
             match keyword(part) {
@@ -3382,9 +3396,14 @@ fn python_keywords(tokens: &mut Vec<Tok>) -> Vec<Diagnostic> {
                     match w.as_str() {
                         "key" => key = Some(value),
                         "default" if !method => default = Some(value),
-                        "reverse" if name != "min" && name != "max" => match truth(&value) {
+                        "reverse" if matches!(name.as_str(), "sort" | "sorted") => match truth(&value) {
                             Some(r) => reverse = r,
                             None => bad = Some((at, format!("`reverse=` of `{name}` is `True` or `False`, written out"))),
+                        },
+                        // (an `OrderedDict`'s: `od.move_to_end(k, last=False)`, `od.popitem(last=False)`)
+                        "last" if matches!(name.as_str(), "move_to_end" | "popitem") => match truth(&value) {
+                            Some(l) => last = l,
+                            None => bad = Some((at, format!("`last=` of `{name}` is `True` or `False`, written out"))),
                         },
                         other => bad = Some((at, format!("`{name}` takes no `{other}=`"))),
                     }
@@ -3431,6 +3450,8 @@ fn python_keywords(tokens: &mut Vec<Tok>) -> Vec<Diagnostic> {
             ("max", true, _, true) => "max_by_or",
             ("max", true, _, false) => "max_by",
             ("max", false, _, true) => "max_or",
+            ("move_to_end", ..) if !last => "move_to_front",
+            ("popitem", ..) if !last => "popitem_first",
             (other, ..) => other,
         };
         let mut call = vec![(Token::Identifier(target.to_string()), at), (Token::LParen, tokens[i + 1].1)];

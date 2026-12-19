@@ -1738,6 +1738,35 @@ impl Parser {
         Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
     }
 
+    /// Python's `dict()`, an empty map (of the type where it goes, or of what's put in it first:
+    /// see `Types::new_map`), and its `collections`' `defaultdict(int)` (`list`, `str`, ...: a key
+    /// read that isn't there is added, with a value of zeros or an empty list) and `OrderedDict()`,
+    /// which print as Python's: `#map()`, the last two with `maps::MADE` and their `made` (see
+    /// `maps.sf`) as their first key and value.
+    pub(crate) fn python_dict(&mut self) -> PResult<Expr> {
+        let Token::Identifier(id) = self.cur_token.clone() else { unreachable!("checked by the caller") };
+        self.advance(); // the name
+        let open = self.expect(Token::LParen, "`(`")?;
+        // (what makes a value, `int`, `list`, `lambda: 0`: the value's type says it, and it's
+        // passed over)
+        let mut depth = 0;
+        while !(depth == 0 && self.cur_token == Token::RParen) && self.cur_token != Token::EOF {
+            match self.cur_token {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                _ => {}
+            }
+            self.advance();
+        }
+        self.expect_closing(Token::RParen, open, "`)`")?;
+        let args = match id.as_str() {
+            "defaultdict" => vec![Expr::Variable(super::super::maps::MADE.to_string()), Expr::Literal(Literal::Int(5))],
+            "OrderedDict" => vec![Expr::Variable(super::super::maps::MADE.to_string()), Expr::Literal(Literal::Int(6))],
+            _ => Vec::new(),
+        };
+        Ok(Expr::Call { name: super::super::maps::LITERAL.to_string(), args })
+    }
+
     /// Python's `set()`, an empty set (of the type where it goes, or of what's added to it first:
     /// see `Types::new_set`), and `set(xs)`, one of the values of list, array, set or map (its
     /// keys) `xs`, each once: `#set()` and `#set_from(xs)` (see `maps::SET_LITERAL`).

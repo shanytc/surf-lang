@@ -123,7 +123,17 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         }
     });
     // (whether the program makes Python's `collections`, which print as Python's: see `maps.sf`)
-    let collections = makes_collections(&nodes);
+    // (or a `defaultdict` or an `OrderedDict`, made by `#map(#made, n)`: see `maps::MADE`)
+    let mut made_collection = false;
+    super::operators::each_expr(&nodes, &mut |e| {
+        if let Expr::Method { method, args, .. } = e
+            && method == "__made__"
+            && matches!(args.first(), Some(Expr::Literal(Literal::Int(5 | 6))))
+        {
+            made_collection = true;
+        }
+    });
+    let collections = makes_collections(&nodes) || made_collection;
     let mut l = Lowering {
         defs,
         set_ways,
@@ -292,6 +302,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         let called = call(&function, args);
         let body = if return_type == Type::Void { vec![statement(called)] } else { vec![IRNode::Return(Some(called))] };
         l.generated.push(IRNode::Function { name, params: own, return_type, body });
+    }
+    // (a `defaultdict` or `OrderedDict` made: said for what's done after lowering, see `makes_collections`)
+    if made_collection {
+        l.generated.push(IRNode::Function { name: COLLECTIONS_MADE.to_string(), params: Vec::new(), return_type: Type::Void, body: Vec::new() });
     }
     out.append(&mut l.generated);
     // text written in the code that's used as a string: data, with a string's header before it
@@ -6548,9 +6562,13 @@ fn rename_var(stmts: &mut [IRNode], from: &str, to: &str) {
 /// The functions of `maps.sf` that make Python's `Counter`, `defaultdict` and `OrderedDict`.
 pub const COLLECTION_MAKERS: [&str; 6] = ["list_counter<", "text_counter<", "map_counter_add<", "map_counter_sub<", "defaultdict_of<", "ordered_dict<"];
 
+/// The function (empty) a program that makes a `defaultdict` or an `OrderedDict` is given, so
+/// that what's done after lowering knows (see `makes_collections`).
+pub const COLLECTIONS_MADE: &str = "__sf_collections_made";
+
 /// Whether program `nodes` makes Python's `collections` (see `COLLECTION_MAKERS`).
 pub fn makes_collections(nodes: &[IRNode]) -> bool {
-    nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if COLLECTION_MAKERS.iter().any(|p| name.starts_with(p))))
+    nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name == COLLECTIONS_MADE || COLLECTION_MAKERS.iter().any(|p| name.starts_with(p))))
 }
 
 /// Whether `e` is a value of zeros written in the code: `0`, `0.0`, `false`, or a struct or array

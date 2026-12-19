@@ -899,6 +899,18 @@ impl Types {
         let (v, key, value) = match (super::maps::unmarked(receiver), method, args) {
             // (Rust's `m.insert(k, v)`, Java's `m.put(k, v)`, JavaScript's `m.set(k, v)`)
             (Expr::Variable(v), "insert" | "put" | "set", [key, value]) => (v, self.of(key), self.of(value)),
+            // (Python's `d[k].append(x)` of a `defaultdict(list)`, `d[k].add(x)` of one of sets: a
+            // list's or a set's values of `x`'s type)
+            (Expr::Unary { op: Token::Star, expr: place }, "append" | "push" | "push_back" | "add", [value])
+                if matches!(&**place, Expr::Binary { left, op: Token::Plus, right } if matches!(&**left, Expr::Variable(_)) && matches!(&**right, Expr::Bounds { .. })) =>
+            {
+                let Expr::Binary { left, right, .. } = &**place else { unreachable!() };
+                let (Expr::Variable(v), Expr::Bounds { index, .. }) = (&**left, &**right) else { unreachable!() };
+                let element = self.of(value);
+                let holder = if method == "add" { "Set" } else { "List" };
+                let named = format!("{holder}<{}>", generic_arg(&element));
+                (v, self.of(index), if element == Ty::Unknown { Ty::Unknown } else { Ty::Cell(Box::new(Ty::Struct(named))) })
+            }
             (Expr::Method { receiver: map, method: entry, args: key }, "or_insert" | "or_insert_with", [value]) if entry == "entry" && key.len() == 1 => {
                 let Expr::Variable(v) = super::maps::unmarked(map) else { return None };
                 let value = match self.of(value) {
@@ -2017,7 +2029,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             Expr::Unary { op: Token::Star, expr } => {
                 // (not a lambda's own variable: its type is what the function it's given to says,
                 // and Rust's `|x| *x > 1` puts `*` before a value, see `lent_value`)
-                if !lambda_own(expr) {
+                // (nor a map written out without a type, `d[k]`: see `new_map`)
+                let map_place = matches!(&**expr, Expr::Binary { left, op: Token::Plus, right } if matches!((&**left, &**right), (Expr::Variable(v), Expr::Bounds { .. }) if self.new_maps.contains(v)));
+                if !lambda_own(expr) && !map_place {
                     self.points_to(expr, Ty::Unknown);
                 }
                 self.expr(expr);
@@ -2236,6 +2250,27 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 self.expr(value);
                 self.expr(dst);
                 let t = self.of(value);
+                // a map written out without a type (`d = {}`, `defaultdict(int)`, see `new_map`):
+                // of the key and the value put in it first (`d[k] = v`, and `d[k] += 1`, what's added)
+                if let Expr::Unary { op: Token::Star, expr: place } = dst
+                    && let Expr::Binary { left, op: Token::Plus, right } = &**place
+                    && let Expr::Variable(v) = &**left
+                    && self.new_maps.contains(v)
+                    && let Expr::Bounds { index, .. } = &**right
+                {
+                    if self.var(v) == Ty::Unknown {
+                        let added = match value {
+                            Expr::Binary { left: read, right: added, .. } if format!("{read:?}") == format!("{dst:?}") => self.of(added),
+                            _ => t.clone(),
+                        };
+                        let key = self.of(index);
+                        if key != Ty::Unknown && added != Ty::Unknown {
+                            let map = self.map_named(&key, &added);
+                            self.become_map(v, map);
+                        }
+                    }
+                    return;
+                }
                 if let Expr::Field { base, field } = dst
                     && let Some(Ty::Struct(strukt)) = self.of(base).record()
                 {

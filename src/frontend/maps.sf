@@ -682,6 +682,48 @@ impl<K, V> Map<K, V> {
         return (key, self.pop(key));
     }
 
+    // An `OrderedDict`'s `move_to_end(k)` (and `move_to_end(k, last=False)`): `key` moved to the
+    // end of the order, or to its start (the program stops if it isn't there, as Python's raises
+    // `KeyError`); and `popitem(last=False)`, the first key and its value taken out.
+    fn move_to_end(&mut self, key: K) {
+        let value = self.pop(key);
+        self.__setitem__(key, value);
+    }
+    fn move_to_front(&mut self, key: K) {
+        let value = self.pop(key);
+        let rest = List<Tuple2<K, V>>::new();
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) {
+                rest.push((self.entries[e].first, self.entries[e].second));
+            }
+        }
+        let made = self.made;
+        self.clear();
+        self.made = made;
+        self.__setitem__(key, value);
+        for i in 0..rest.count {
+            self.__setitem__(rest.items[i]._0, rest.items[i]._1);
+        }
+    }
+    fn popitem_first(&mut self) -> Tuple2<K, V> {
+        let e = 0;
+        while e < self.used && self.hole != null && self.hole[e] != 0 {
+            e += 1;
+        }
+        if e >= self.used {
+            fflush(0);
+            __sf_say("error: popitem(): the dictionary is empty\n");
+            exit(1);
+        }
+        let key = self.entries[e].first;
+        return (key, self.pop(key));
+    }
+
+    // How it was made (Python's `defaultdict`, 5, and `OrderedDict`, 6: see `made`).
+    fn __made__(&mut self, how: int) {
+        self.made = how;
+    }
+
     // Rust's `m.retain(|k, v| ...)`: only the keys `keep` holds for kept, with their values.
     fn retain(&mut self, keep: fn(K, V) -> bool) {
         for e in 0..self.used {

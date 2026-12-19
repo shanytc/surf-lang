@@ -28,6 +28,10 @@ use super::Local;
 /// A map written out, `{k1: v1, k2: v2}`: `#map(k1, v1, k2, v2)` (see `Parser::map_literal`).
 pub const LITERAL: &str = "#map";
 
+/// The first "key" of a map written out whose `made` its "value" says (Python's `defaultdict`
+/// and `OrderedDict`, see `Parser::python_dict`).
+pub const MADE: &str = "#made";
+
 /// A set written out, `{1, 2}` (and Python's `set()`): `#set(1, 2)` (see `Parser::braces`).
 pub const SET_LITERAL: &str = "#set";
 
@@ -245,6 +249,11 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             out.push(IRNode::Assign { name: name.clone(), value: Expr::Call { name: super::structs::method_function(owner, "new"), args: Vec::new() } });
             let (key_type, value_type) = ctx.types.map_types(&wanted).unwrap_or((Ty::Unknown, Ty::Unknown));
             for pair in pairs(value).chunks(2) {
+                // (how it was made: Python's `defaultdict`, `OrderedDict`)
+                if matches!(&pair[0], Expr::Variable(v) if v == MADE) {
+                    out.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__made__", vec![pair[1].clone()])));
+                    continue;
+                }
                 let (mut key, mut value) = (pair[0].clone(), pair[1].clone());
                 given(&mut key, &key_type, ctx);
                 given(&mut value, &value_type, ctx);
@@ -539,6 +548,10 @@ fn made(literal: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
     ];
     let (key_type, value_type) = ctx.types.map_types(wanted).unwrap_or((Ty::Unknown, Ty::Unknown));
     for pair in pairs.chunks(2) {
+        if matches!(&pair[0], Expr::Variable(v) if v == MADE) {
+            made.push(IRNode::Eval(method(Expr::Variable(name.clone()), "__made__", vec![pair[1].clone()])));
+            continue;
+        }
         let (mut key, mut value) = (pair[0].clone(), pair[1].clone());
         given(&mut key, &key_type, ctx);
         given(&mut value, &value_type, ctx);

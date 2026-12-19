@@ -4122,7 +4122,11 @@ impl Parser {
                 (Some(s), _) => self.brace_literal(Some(s), start),
                 (None, Some(s)) => Ok(self.made_by_default(s, span)),
                 (None, None) => {
-                    self.map_wanted = self.cur_token == Token::LBrace && matches!(&ty, Type::Cell(inner) if matches!(&**inner, Type::Struct(s) if s.starts_with("Map<")));
+                    // (and `{}` given to a variable of no type written: a map, of what's put in it
+                    // first, `d[k] = v`, see `Types::new_map`)
+                    self.map_wanted = self.cur_token == Token::LBrace
+                        && (matches!(&ty, Type::Cell(inner) if matches!(&**inner, Type::Struct(s) if s.starts_with("Map<")))
+                            || (ty == Type::Infer && *self.peek() == Token::RBrace && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Map"))));
                     self.set_wanted = match &ty {
                         _ if self.cur_token != Token::LBrace => None,
                         Type::Cell(inner) if matches!(&**inner, Type::Struct(s) if s.starts_with("Set<")) => Some(true),
@@ -6383,6 +6387,17 @@ impl Parser {
                     && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Set")) =>
             {
                 self.python_set()?
+            }
+            // Python's `dict()`, `defaultdict(int)` and `OrderedDict()` (see `python_dict`)
+            Token::Identifier(id)
+                if matches!(id.as_str(), "dict" | "defaultdict" | "OrderedDict")
+                    && *self.peek() == Token::LParen
+                    && (id != "dict" || *self.peek_nth(1) == Token::RParen)
+                    && self.lookup(id.as_str()).is_none()
+                    && !self.functions.contains_key(id.as_str())
+                    && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Map")) =>
+            {
+                self.python_dict()?
             }
             // C#'s `out var v`, `out int v`, `out v` given to a call (see `csharp_out`)
             Token::Identifier(id)
