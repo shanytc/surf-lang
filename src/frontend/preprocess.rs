@@ -3198,6 +3198,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     cpp_strings(&mut p.out);
     java_method_references(&mut p.out);
+    go_packages(&mut p.out);
     let mut keyword_errors = python_keywords(&mut p.out);
     p.errors.append(&mut keyword_errors);
     // a program that uses maps gets the file they're written in (see `maps.sf`), before lists:
@@ -3323,6 +3324,125 @@ fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
         && tokens.windows(3).any(|w| w[1].0 == Token::Plus && matches!((&w[0].0, &w[2].0), (Token::Identifier(a), Token::Identifier(b)) if arrays.contains(a.as_str()) && arrays.contains(b.as_str())));
     let lists = listing || part || function || joined;
     (lists || method || tokens.iter().enumerate().any(|(i, (t, _))| is_word(t, "in") && !looping(i)), lists)
+}
+
+/// Go's `maps` and `slices` packages, made what Surf's maps and lists do (unless the program names
+/// something `maps` or `slices` itself): `maps.Keys(m)` is `(m).keys()`, `maps.Values(m)`
+/// `(m).values()`, `maps.Clone(m)` `(m).copy()`, `maps.Copy(dst, src)` `(dst).update(src)`,
+/// `maps.DeleteFunc(m, f)` `(m).delete_func(f)`, `maps.Equal(a, b)` `(a) == (b)`; `slices.Sorted(xs)`
+/// `sorted(xs)`, `slices.Sort(s)` `(s).sort()`, `slices.Reverse(s)` `(s).reverse()`,
+/// `slices.Contains(s, x)` `(x) in (s)`, `slices.Index(s, x)` `(s).index(x)`, `slices.Max(s)`
+/// `max(s)`, `slices.Min(s)` `min(s)`, `slices.Equal(a, b)` `(a) == (b)`.
+fn go_packages(tokens: &mut Vec<Tok>) {
+    let named = |tokens: &[Tok], package: &str| {
+        tokens.windows(2).any(|w| (is_word(&w[0].0, package) && matches!(w[1].0, Token::ColonAssign | Token::Assign | Token::Colon)) || (matches!(&w[0].0, Token::Identifier(k) if k == "let" || k == "var") && is_word(&w[1].0, package)))
+    };
+    let (maps, slices) = (!named(tokens, "maps"), !named(tokens, "slices"));
+    let mut i = 0;
+    while i + 3 < tokens.len() {
+        let package = match &tokens[i].0 {
+            Token::Identifier(p) if (p == "maps" && maps) || (p == "slices" && slices) => p.clone(),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let Token::Identifier(function) = tokens[i + 2].0.clone() else {
+            i += 1;
+            continue;
+        };
+        if tokens[i + 1].0 != Token::Dot || tokens[i + 3].0 != Token::LParen || (i > 0 && tokens[i - 1].0 == Token::Dot) {
+            i += 1;
+            continue;
+        }
+        // (the call's values, each a run of tokens)
+        let mut depth = 0i32;
+        let mut close = None;
+        let mut args: Vec<Vec<Tok>> = vec![Vec::new()];
+        for k in i + 3..tokens.len() {
+            match tokens[k].0 {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(k);
+                        break;
+                    }
+                }
+                Token::Comma if depth == 1 => {
+                    args.push(Vec::new());
+                    continue;
+                }
+                _ => {}
+            }
+            if k > i + 3 {
+                args.last_mut().unwrap().push(tokens[k].clone());
+            }
+        }
+        let Some(close) = close else { break };
+        // (from where the call starts to where it ends: the spans its values' are among)
+        let (at, end) = (tokens[i].1, tokens[close].1);
+        let group = |part: &[Tok]| {
+            let mut out = vec![(Token::LParen, at)];
+            out.extend(part.iter().cloned());
+            out.push((Token::RParen, end));
+            out
+        };
+        let method = |receiver: &[Tok], name: &str, rest: &[Vec<Tok>]| {
+            let mut out = group(receiver);
+            out.extend([(Token::Dot, at), (Token::Identifier(name.to_string()), at), (Token::LParen, at)]);
+            for (n, part) in rest.iter().enumerate() {
+                if n > 0 {
+                    out.push((Token::Comma, at));
+                }
+                out.extend(part.iter().cloned());
+            }
+            out.push((Token::RParen, end));
+            out
+        };
+        let call = |name: &str, part: &[Tok]| {
+            let mut out = vec![(Token::Identifier(name.to_string()), at), (Token::LParen, at)];
+            out.extend(part.iter().cloned());
+            out.push((Token::RParen, end));
+            out
+        };
+        let between = |a: &[Tok], op: Token, b: &[Tok]| {
+            let mut out = vec![(Token::LParen, at)];
+            out.extend(group(a));
+            out.push((op, at));
+            out.extend(group(b));
+            out.push((Token::RParen, end));
+            out
+        };
+        let made = match (package.as_str(), function.as_str(), &args[..]) {
+            ("maps", "Keys", [m]) => method(m, "keys", &[]),
+            ("maps", "Values", [m]) => method(m, "values", &[]),
+            ("maps", "Clone", [m]) => method(m, "copy", &[]),
+            ("maps", "Copy", [dst, src]) => method(dst, "update", &[src.clone()]),
+            ("maps", "DeleteFunc", [m, f]) => method(m, "delete_func", &[f.clone()]),
+            ("maps" | "slices", "Equal", [a, b]) => between(a, Token::EqualEqual, b),
+            ("slices", "Sorted", [xs]) => call("sorted", xs),
+            ("slices", "Max", [xs]) => call("max", xs),
+            ("slices", "Min", [xs]) => call("min", xs),
+            ("slices", "Sort", [s]) => method(s, "sort", &[]),
+            ("slices", "Reverse", [s]) => method(s, "reverse", &[]),
+            ("slices", "Index", [s, x]) => method(s, "index", &[x.clone()]),
+            ("slices", "Contains", [s, x]) => {
+                let mut out = vec![(Token::LParen, at)];
+                out.extend(group(x));
+                out.push((Token::Identifier("in".to_string()), at));
+                out.extend(group(s));
+                out.push((Token::RParen, end));
+                out
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        tokens.splice(i..close + 1, made);
+        i += 1;
+    }
 }
 
 /// Python's keyword arguments to its built-ins, made calls of the functions they stand for (see

@@ -4391,7 +4391,10 @@ impl Parser {
                 _ => return None,
             };
             let declared = matches!(self.vars.get(v).map(|info| &info.declared), Some(Declared::Type(Type::Struct(name), _)) if name.starts_with("Option<"));
-            declared.then(|| v.clone())
+            // (and a lambda's parameter of no type written, which may be one: Java's `(k, v) -> v
+            // == null ? 1 : v + 1`; what one that isn't holds is itself, see `structs::VALUE`)
+            let lambda = v.starts_with("__sf_lambda") && matches!(self.vars.get(v).map(|info| &info.declared), Some(Declared::No));
+            (declared || lambda).then(|| v.clone())
         };
         let nothing = |e: &Expr| matches!(e, Expr::Variant { enum_name, variant, .. } if enum_name == structs::OPTION && variant == structs::NONE);
         let test = |left: &Expr, right: &Expr| match (optional(left), optional(right)) {

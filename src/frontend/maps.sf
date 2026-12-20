@@ -719,6 +719,16 @@ impl<K, V> Map<K, V> {
         return (key, self.pop(key));
     }
 
+    // Go's `maps.DeleteFunc(m, f)`: the keys `f` holds for taken out, with their values.
+    fn delete_func(&mut self, f: fn(K, V) -> bool) {
+        for e in 0..self.used {
+            if (self.hole == null || self.hole[e] == 0) && f(self.entries[e].first, self.entries[e].second) {
+                let key = self.entries[e].first;
+                self.discard(key);
+            }
+        }
+    }
+
     // How it was made (Python's `defaultdict`, 5, and `OrderedDict`, 6: see `made`).
     fn __made__(&mut self, how: int) {
         self.made = how;

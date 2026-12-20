@@ -2543,7 +2543,8 @@ its values, when nothing holds it. `xs.copy()` (or `.clone()`) makes a separate 
 - By index, from the end too: `xs[0]`, `xs[-1]`, `xs[i] = 5`; a part: `xs[1:3]`, `xs[1..3]`,
   `xs[-2:]`. An index out of range stops the program, saying where.
 - `for x in xs`, `for i, x in enumerate(xs)`, `x in xs`, `print(xs)` (`[1, 2, 3]`); `xs == ys`
-  and `xs != ys` compare their values, in order (Python's, Rust's).
+  and `xs != ys` compare their values, in order (Python's, Rust's), as do `xs == [1, 2, 3]` and
+  `[1, 2, 3] == xs` (a list and an array of its values' type).
 - Changing: `push`/`append`/`add`/`push_back`, `insert(i, x)`, `pop()`, `pop_at(i)`,
   `remove(x)`, `clear()`, `extend(other)` (and `xs += ys`), `reverse()`, `sort()`,
   `sort_by_key(|x| ...)` (Rust's: smallest key first, each key worked out once).
@@ -2675,7 +2676,12 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
   `map[string]int{"a": 1}`; such a map reads a key that isn't there as a value of zeros, as
   Go's do (`m[k]++` adds it first). `v, ok := m[k]` (and `if v, ok := m[k]; ok { ... }`),
   `delete(m, k)`, `clear(m)`, `len(m)`, `for k, v := range m`. `var m map[K]V` is Go's nil map: it reads
-  as an empty one, and putting a key in it stops the program, as Go's does.
+  as an empty one, and putting a key in it stops the program, as Go's does. Go's `maps` and
+  `slices` packages: `maps.Keys(m)`, `maps.Values(m)`, `maps.Clone(m)`, `maps.Copy(dst, src)`,
+  `maps.DeleteFunc(m, func(k K, v V) bool { ... })`, `maps.Equal(a, b)`, and
+  `slices.Sorted(maps.Keys(m))`, `slices.Sort(s)`, `slices.Reverse(s)`, `slices.Contains(s, x)`,
+  `slices.Index(s, x)` (`-1` when `x` isn't there), `slices.Max(s)`, `slices.Min(s)`,
+  `slices.Equal(a, b)` (unless the program names something `maps` or `slices` itself).
 - C++'s way too: `std::map<K, V>` and `std::unordered_map<K, V>` (whose keys also stay in the
   order they were first added), declared empty (`std::map<std::string, int> m;`) or given
   `{{"a", 1}, {"b", 2}}`; `m[k]` adds a key that isn't there, with a value of zeros (an empty
@@ -2687,7 +2693,9 @@ the same map (`m.copy()` makes another), and it's freed when nothing holds it.
 - Java's way: `Map<K, V>` (and `HashMap`, `TreeMap`, `LinkedHashMap`), `new HashMap<>()`;
   `m.put(k, v)` and `m.get(k)` give optionals (`None` where Java gives `null`), `getOrDefault`,
   `containsKey`, `containsValue`, `putIfAbsent`, `remove`, `merge(k, 1, Integer::sum)`,
-  `computeIfAbsent(k, x -> new ArrayList<>()).add(v)`, `computeIfPresent`, `replace`,
+  `computeIfAbsent(k, x -> new ArrayList<>()).add(v)`, `computeIfPresent`,
+  `compute(k, (k, v) -> v == null ? 1 : v + 1)` (its lambda is given `null` for a key that isn't
+  there, and a `null` it gives takes the key out), `replace`,
   `replaceAll((k, v) -> ...)`, `forEach((k, v) -> ...)`, and
   `for (Map.Entry<K, V> e : m.entrySet())` with `e.getKey()`, `e.getValue()`.
 - C#'s way: `Dictionary<K, V>`; `d[k]` (which stops the program if `k` isn't there), `d.Add(k, v)`

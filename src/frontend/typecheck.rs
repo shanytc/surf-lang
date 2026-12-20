@@ -2614,6 +2614,12 @@ impl Checker<'_> {
                     .label(span, "a tuple with a value that has no order")
                     .note("tuples are ordered by their first values, then their second, ...: of numbers, characters, bools, strings and tuples of those"),
             ),
+            // (a list and an array of the same values, compared value by value: see `maps::brackets`)
+            Token::EqualEqual | Token::BangEqual
+                if [(&lt, &rt), (&rt, &lt)].iter().any(|(l, a)| self.types.list_element(l).is_some_and(|e| a.array().is_some_and(|(element, _)| element == e))) =>
+            {
+                None
+            }
             Token::EqualEqual | Token::BangEqual => Some(
                 Diagnostic::error(format!("can't compare `{}` with `{}`", lt.name(), rt.name()))
                     .label(left_span, format!("`{}`", lt.name()))

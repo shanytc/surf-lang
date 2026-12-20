@@ -879,6 +879,13 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         *e = if opposite { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
         return;
     }
+    // (an array compared with a list: the list first, `xs == [1, 2]`'s way round)
+    if let Expr::Binary { left, op: Token::EqualEqual | Token::BangEqual, right } = e
+        && ctx.types.of(left).array().is_some()
+        && super::lower::shared_name(&ctx.types.of(right)).is_some_and(|s| s.starts_with("List<"))
+    {
+        std::mem::swap(left, right);
+    }
     // two lists or two maps of one type compared (`a == b`, `a != b`): by their values, as a
     // list's or a map's are as a key (Python's, Rust's), and `a | b` of maps a new one with
     // both's keys (Python's; `b`'s value where both have a key); a list or a map and `null` are
@@ -888,7 +895,9 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         && let Some(shared) = super::lower::shared_name(&left_type)
         && (shared.starts_with("List<") && *op != Token::Pipe || shared.starts_with("Map<") && *op != Token::Plus)
         && (super::lower::shared_name(&ctx.types.of(right)).as_deref() == Some(shared.as_str())
-            || shared.starts_with("Map<") && (is_literal(right) || is_empty_braces(right)))
+            || shared.starts_with("Map<") && (is_literal(right) || is_empty_braces(right))
+            // (a list and an array of its values' type: the array's values as a list)
+            || shared.starts_with("List<") && *op != Token::Plus && ctx.types.of(right).array().is_some_and(|(element, _)| ctx.types.list_element(&left_type) == Some(element)))
     {
         // (and `a + b` of lists, Python's: a new list of `a`'s values, then `b`'s)
         let name = match op {

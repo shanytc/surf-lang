@@ -1,0 +1,30 @@
+// Go's `maps` and `slices` packages (`maps.Keys(m)`, `slices.Sorted(...)`, `slices.Contains`,
+// ...), made what Surf's maps and lists do; Java's `m.compute(k, (k, v) -> ...)`, whose lambda is
+// given nothing for a key that isn't there; and a list compared with an array of its values.
+fn main() {
+    m := map[string]int{"pear": 3, "fig": 1, "kiwi": 2};
+    keys := slices.Sorted(maps.Keys(m));
+    values := maps.Values(m);
+    copied := maps.Clone(m);
+    print(keys, " ", values, " ", maps.Equal(m, copied));
+    maps.Copy(copied, map[string]int{"plum": 4});
+    maps.DeleteFunc(copied, func(k string, v int) bool { return v < 3 });
+    print(copied, " ", m);
+    s := []int{5, 2, 8, 1};
+    print(slices.Contains(s, 8), " ", slices.Contains(s, 7), " ", slices.Index(s, 2), " ", slices.Index(s, 9), " ", slices.Max(s), " ", slices.Min(s));
+    slices.Sort(s);
+    print(s, " ", slices.Equal(s, []int{1, 2, 5, 8}));
+    slices.Reverse(s);
+    print(s);
+
+    Map<String, Integer> counts = new HashMap<>();
+    String[] words = {"to", "be", "or", "not", "to", "be", "to"};
+    for (String word : words) {
+        counts.compute(word, (k, v) -> v == null ? 1 : v + 1);
+    }
+    counts.compute("or", (k, v) -> null);
+    print(counts);
+
+    let xs: List<int> = [1, 2, 3];
+    print(xs == [1, 2, 3], " ", [1, 2, 3] == xs, " ", xs != [3, 2, 1]);
+}
