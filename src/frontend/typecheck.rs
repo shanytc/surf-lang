@@ -302,6 +302,23 @@ impl Checker<'_> {
                 self.mismatch(&expected.ty, value, *span).map(|e| e.secondary(expected.span, expected.label))
             }
             Check::IntoPlace { place: Expr::Field { base, field }, value, span } => self.into_field(base, field, value, *span),
+            // (a matrix's or a vector's values, written through numpy's brackets: a number, or as
+            // many values as it takes, see `matrices`)
+            Check::IntoPlace { place: Expr::Method { receiver, method, .. }, .. }
+                if (method == super::matrices::INDEX || method == "slice") && super::matrices::kind(&self.types.of(receiver)).is_some() =>
+            {
+                None
+            }
+            Check::IntoPlace { place: Expr::Unary { op: Token::Star, expr }, .. }
+                if matches!(&**expr, Expr::Binary { left, op: Token::Plus, .. } if super::matrices::kind(&self.types.of(left)).is_some()) =>
+            {
+                None
+            }
+            Check::IntoPlace { place: Expr::Method { method, .. }, span, .. } if method == super::matrices::INDEX || method == "slice" => Some(
+                Diagnostic::error("can't assign to a part of this")
+                    .label(*span, "assigned here")
+                    .help("only a matrix's or a vector's part can be assigned (`v[1:3] = 0`); change a list's values one by one"),
+            ),
             // `*pp = { ... }` through a pointer without a written type: what it's known to point to
             Check::IntoPlace { place, value: Expr::StructLit { name: None, at, .. }, span }
                 if !matches!(place, Expr::Unary { op: Token::Star, expr } if self.written_pointer(expr).is_some()) =>
@@ -337,7 +354,7 @@ impl Checker<'_> {
             }
             Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
                 let ty = self.types.of(value);
-                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.set_element(&ty).is_none() && self.types.channel_element(&ty).is_none()).then(|| {
+                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.set_element(&ty).is_none() && self.types.channel_element(&ty).is_none() && super::matrices::kind(&ty).is_none()).then(|| {
                     let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
                     if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
@@ -975,6 +992,8 @@ impl Checker<'_> {
             Ty::Struct(s) if !index && self.defs.method(s, "deref").is_some() => return None,
             // (a tuple's value `t[k]`: see `maps::tuple_index`, whose `k` the types check)
             Ty::Struct(s) if index && super::tuples::size(s).is_some() => return None,
+            // (a matrix's row, a vector's value: see `matrices`)
+            Ty::Struct(_) if index && super::matrices::kind(&ty).is_some() => return None,
             Ty::Str => Diagnostic::error("can't dereference a string")
                 .label(span, "a string, not a pointer")
                 .help(format!("`{0}[0]` is its first character, and `{0}.bytes` its bytes as C reads them", self.text(span))),
@@ -2762,7 +2781,8 @@ impl Checker<'_> {
         // (a string: each of its characters)
         // (a channel: each value received, until it's closed and empty)
         // (a map: each of its keys, in the order they were added)
-        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.set_element(&ty).is_some() || self.types.channel_element(&ty).is_some() {
+        // (a matrix: each of its rows; a vector: each of its values)
+        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.set_element(&ty).is_some() || self.types.channel_element(&ty).is_some() || super::matrices::kind(&ty).is_some() {
             return None;
         }
         let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a map, a string, a channel or a range");

@@ -241,9 +241,11 @@ impl IRTranslator {
         cpu: Cpu) -> (String, Vec<String>) {
         // (the libraries' choices between speed and size made: see `optimize::speed`)
         let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os);
-        let nodes = &chosen[..];
         // the types of the program as written: the optimizer and the code generators use the same
-        let types = Types::infer(nodes);
+        let types = Types::infer(&chosen);
+        // (and the texts of floats it makes: the runtime's code for others left out)
+        let chosen = crate::frontend::optimize::floats(&chosen, crate::backend::common::float_kinds(&chosen, &types));
+        let nodes = &chosen[..];
         let optimized;
         let nodes = if opt >= Opt::O2 {
             optimized = crate::frontend::optimize::optimize(nodes, &types);

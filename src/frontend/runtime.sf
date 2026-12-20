@@ -187,13 +187,9 @@ fn __sf_printf(format: *u8, values: *i64) {
                     piece[j] = format[start + j];
                 }
                 piece[n] = 0;
-                if stars == 0 {
-                    printf(piece, values[k]);
-                } else if stars == 1 {
-                    printf(piece, values[k], values[k + 1]);
-                } else {
-                    printf(piece, values[k], values[k + 1], values[k + 2]);
-                }
+                // (a `*` takes a value before the conversion's: printf reads as many as it takes,
+                // the others passed are left alone)
+                printf(piece, values[k], values[k + 1], values[k + 2]);
                 k += stars + 1;
             }
         }
@@ -213,6 +209,11 @@ fn __sf_float_spec(x: float, spec: int, out: *u8) -> *u8 {
 }
 
 fn __sf_float_text(x: float, single: int, conversion: int, precision: int, flags: int, width: int, out: *u8) -> *u8 {
+    // (no text padded to a width in the program: see `__sf_floats`)
+    if (__sf_floats() & 16) == 0 {
+        out[__sf_float_body(x, single, conversion, precision, flags, out)] = 0;
+        return out;
+    }
     let text: *u8 = malloc(1400);
     let size = __sf_float_body(x, single, conversion, precision, flags, text);
     // the sign (or `+`) comes before zeros used as padding, and after spaces
@@ -264,10 +265,12 @@ fn __sf_float_body(x: float, single: int, conversion: int, precision: int, flags
     }
     let exponent = (high >> 20) & 2047;
     if exponent == 2047 {
-        let name: *u8 = __sf_is_nan(high, low) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
-        for i in 0..3 {
-            out[o + i] = name[i];
-        }
+        // (`nan` or `inf`, `NAN` or `INF`: each letter written, a small one 32 past its capital)
+        let nan = __sf_is_nan(high, low);
+        let small = upper ? 0 : 32;
+        out[o] = ((nan ? b'N' : b'I') + small) as u8;
+        out[o + 1] = ((nan ? b'A' : b'N') + small) as u8;
+        out[o + 2] = ((nan ? b'N' : b'F') + small) as u8;
         return o + 3;
     }
 
@@ -278,8 +281,11 @@ fn __sf_float_body(x: float, single: int, conversion: int, precision: int, flags
         mantissa = mantissa | 1048576;
         e = exponent - 1075;
     }
-    if conversion == 0 {
-        return o + __sf_shortest(x, mantissa, low, e, exponent, single, out + o);
+    // (the kinds of text the program makes alone: see `__sf_floats`)
+    if (__sf_floats() & 1) != 0 {
+        if conversion == 0 {
+            return o + __sf_shortest(x, mantissa, low, e, exponent, single, out + o);
+        }
     }
 
     // the exact digits: the last `fraction` of them are after the point, with at least one before
@@ -291,11 +297,14 @@ fn __sf_float_body(x: float, single: int, conversion: int, precision: int, flags
         n++;
     }
     let p = precision < 0 ? 6 : precision;
-    let kind = conversion | 32; // lower case
+    // (lower case, 102 `f` or 101 `e`: as numbers, so where the program makes only `f`s or only
+    // `e`s, see `__sf_floats`, the choice is made while compiling and the others' code left out)
+    let kinds = __sf_floats();
+    let kind = (kinds & 12) == 0 ? 102 : ((kinds & 10) == 0 ? 101 : conversion | 32);
     let size = 0;
-    if kind == b'f' {
+    if kind == 102 {
         size = __sf_fixed(digits, n, fraction, p, flags, out + o);
-    } else if kind == b'e' {
+    } else if kind == 101 {
         size = __sf_scientific(digits, n, fraction, p, flags, upper, out + o);
     } else {
         // %g: scientific when the exponent (after rounding to p digits) is below -4 or p or more

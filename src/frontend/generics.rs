@@ -49,7 +49,7 @@ struct Template {
 /// What the functions of `threads.sf` that stand for some types' methods start with: a
 /// channel's (`rx.iter()` is `channel_iter(rx)`), a parallel iterator's (`it.map(f)` is
 /// `par_map(it, f)`), a pool's.
-const LIBRARY_PREFIXES: [&str; 6] = ["channel_", "par_", "par_mut_", "par_range_", "pool_", "array_"];
+const LIBRARY_PREFIXES: [&str; 7] = ["channel_", "par_", "par_mut_", "par_range_", "pool_", "array_", "vector_"];
 
 fn word(tok: Option<&Tok>) -> Option<&str> {
     match tok {
@@ -616,6 +616,16 @@ impl Generics {
         self.templates.get(name).is_some_and(|t| t.function)
     }
 
+    /// The generic functions an operator's free function `python` may also be written as, for
+    /// other types (`__add___vector` for two vectors, beside `__add__` for two matrices: see
+    /// `matrix.sf`), in order.
+    pub fn alternates(&self, python: &str) -> Vec<String> {
+        let prefix = format!("{python}_");
+        let mut names: Vec<String> = self.templates.iter().filter(|(name, t)| t.function && name.starts_with(&prefix)).map(|(name, _)| name.clone()).collect();
+        names.sort();
+        names
+    }
+
     /// Whether a generic function is called somewhere in `tokens` without its types.
     pub fn open_calls(&self, tokens: &[Tok]) -> bool {
         // (a generic function of an operator, `fn __add__<A, B>(...)`: which copies the program's
@@ -736,6 +746,14 @@ impl Generics {
                     let (base, types) = types_of(given);
                     (base == generic).then(|| types.get(place).cloned()).flatten()
                 });
+                // (an array written out, given for a list: `[1.5, 2]` for a `List<T>`, of its
+                // values' type)
+                let inside = inside.or_else(|| {
+                    let less = written.iter().position(|(t, _)| *t == Token::Less)?;
+                    let list = word(written.get(less.checked_sub(1)?)) == Some("List") && word(written.get(less + 1)) == Some(&param.name) && written.get(less + 2).is_some_and(|(t, _)| *t == Token::Greater);
+                    let (element, _) = given.strip_prefix('[')?.rsplit_once(';')?;
+                    (list && !element.starts_with('[')).then(|| element.to_string())
+                });
                 // (or deeper in: `pairs: List<Tuple2<K, V>>` given a `List<Tuple2<string,int>>`)
                 let inside = inside.or_else(|| {
                     let colon = written.iter().position(|(t, _)| *t == Token::Colon)?;
@@ -806,6 +824,8 @@ impl Generics {
 
                     || LIBRARY_PREFIXES.iter().any(|p| target.strip_prefix(p).is_some_and(|rest| rest == w))
                     || target.strip_suffix("_void") == Some(w)
+                    // (numpy's `np.array(x)`, by what `x` is: see `Parser::generic_calls`)
+                    || (w == "numpy_array" && matches!(target.as_str(), "vector_list" | "matrix_rows" | "matrix_numpy_copy" | "vector_numpy_copy"))
             };
             let Some(at) = (first..last.min(tokens.len())).find(|&k| tokens[k].1.start == *start && word(tokens.get(k)).is_some_and(written)) else { continue };
             // (a function that isn't generic: the name alone)

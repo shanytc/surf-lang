@@ -58,7 +58,7 @@ const DECIMAL: &str = include_str!("decimal.sf");
 const FRACTION: &str = include_str!("fraction.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 10] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections"];
+const BUILT_IN_MODULES: [&str; 11] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
 
 /// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
 /// lists and maps: `java.util.HashMap`, `java.util.*`).
@@ -3172,9 +3172,17 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // a program that uses matrices gets the file they're written in (see `matrix.sf`), unless it
     // has a `Matrix` of its own; then one that uses complex numbers (as matrices do), theirs
     let declares = |k: &str| matches!(k, "struct" | "class" | "enum" | "type" | "union");
+    // (numpy's functions, made Surf's matrices' and vectors', see `numpy_spellings`)
+    let (numpy, numpy_names) = (p.numpy.clone(), p.numpy_names.clone());
+    numpy_spellings(&mut p.out, &numpy, &numpy_names, &mut p.errors);
     let own_matrix = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Matrix"));
-    if !own_matrix && p.out.iter().any(|(t, _)| is_word(t, "Matrix")) {
-        p.file("matrix.sf", MATRIX, &dir, None);
+    // (and vectors, numpy's 1-D arrays: a program's own `Vector` stays its own, matrices' named
+    // apart from it)
+    let own_vector = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Vector"));
+    let uses = |p: &Pre, name: &str| p.out.iter().any(|(t, _)| is_word(t, name));
+    if !own_matrix && (uses(&p, "Matrix") || (!own_vector && uses(&p, "Vector")) || !numpy.is_empty() || !numpy_names.is_empty()) {
+        let text = if own_vector { MATRIX.replace("Vector<", "MatrixVector<") } else { MATRIX.to_string() };
+        p.file("matrix.sf", &text, &dir, None);
     }
     // a program that starts threads (or uses channels) gets the file they're started and waited for in
     let channels = channel_spellings(&mut p.out);
@@ -3445,6 +3453,315 @@ fn go_packages(tokens: &mut Vec<Tok>) {
     }
 }
 
+/// numpy's functions, where the program imports numpy (`import numpy as np`: `aliases` are the
+/// names it's imported as; `names` those imported alone, `from numpy import zeros`), made Surf's
+/// matrices and vectors (see `matrix.sf`):
+/// - `np.array([[1, 2], [3, 4]])` a matrix and `np.array([1, 2])` a vector, of the type of the
+///   values (or `dtype=`); `np.array(xs)` of a list (or a list of lists) the same;
+/// - `np.zeros(n)`, `np.zeros((r, c))` (floats, unless `dtype=`), `ones`, `empty`, `full`, `eye`,
+///   `identity`, `arange`, `linspace`;
+/// - `np.dot(a, b)` and `np.matmul(a, b)` are `a @ b`; `np.sum(x)`, `mean`, `min`, ... and
+///   `np.linalg.det(m)`, `inv`, `solve`, ... Surf's functions of matrices; `np.pi`, `np.e`;
+/// - and a matrix's or a vector's `x.reshape((r, c))` is `x.reshape(r, c)`, `x.reshape(n)` (or
+///   `-1`) a vector, `x.reshape1(n)`.
+///
+/// Arrays of more than two dimensions are an error: Surf's have one or two.
+fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], errors: &mut Vec<Diagnostic>) {
+    if aliases.is_empty() && names.is_empty() {
+        return;
+    }
+    // (the parts of the brackets opened at `open`, split at their commas, and where they close)
+    fn parts(tokens: &[Tok], open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
+        let mut depth = 0i32;
+        let mut out: Vec<Vec<Tok>> = vec![Vec::new()];
+        for k in open..tokens.len() {
+            match tokens[k].0 {
+                Token::LParen | Token::LBracket | Token::LBrace => {
+                    depth += 1;
+                    if depth == 1 {
+                        continue;
+                    }
+                }
+                Token::RParen | Token::RBracket | Token::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if out.last().is_some_and(|p| p.is_empty()) {
+                            out.pop();
+                        }
+                        return Some((out, k));
+                    }
+                }
+                Token::Comma if depth == 1 => {
+                    out.push(Vec::new());
+                    continue;
+                }
+                _ => {}
+            }
+            out.last_mut()?.push(tokens[k].clone());
+        }
+        None
+    }
+    // (a part that's brackets alone, `(a, b)` or `[a, b]`: its parts)
+    fn bracketed(part: &[Tok]) -> Option<Vec<Vec<Tok>>> {
+        if !matches!(part.first().map(|t| &t.0), Some(Token::LParen | Token::LBracket)) {
+            return None;
+        }
+        let (inner, close) = parts(part, 0)?;
+        (close == part.len() - 1).then_some(inner)
+    }
+    // (Surf's type for numpy's `dtype=`)
+    fn dtype(value: &[Tok]) -> Option<&'static str> {
+        let name = match value.last().map(|t| &t.0) {
+            Some(Token::Identifier(n)) | Some(Token::StringLiteral(n)) => n.as_str(),
+            _ => return None,
+        };
+        match name {
+            "float" | "float64" | "float32" | "double" | "float_" => Some("float"),
+            "int" | "int64" | "int32" | "int_" | "intp" | "long" => Some("int"),
+            "bool" | "bool_" => Some("bool"),
+            "complex" | "complex128" | "complex64" | "complex_" => Some("complex"),
+            _ => None,
+        }
+    }
+    let mut i = 0;
+    while i < tokens.len() {
+        let at = tokens[i].1;
+        let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
+        // `np.name`, `np.linalg.name`, or a name imported alone
+        let head = match &tokens[i].0 {
+            Token::Identifier(a) if aliases.contains(a) && !after_dot && tokens.get(i + 1).is_some_and(|t| t.0 == Token::Dot) => {
+                match (tokens.get(i + 2).map(|t| &t.0), tokens.get(i + 3).map(|t| &t.0), tokens.get(i + 4).map(|t| &t.0)) {
+                    (Some(Token::Identifier(l)), Some(Token::Dot), Some(Token::Identifier(f))) if l == "linalg" => Some((format!("linalg.{f}"), i + 5)),
+                    (Some(Token::Identifier(f)), ..) => Some((f.clone(), i + 3)),
+                    _ => None,
+                }
+            }
+            // (not a method's name, `Vector<float>::zeros(3)`, which a name imported alone is made)
+            Token::Identifier(f)
+                if names.contains(f)
+                    && !after_dot
+                    && !(i > 0 && tokens[i - 1].0 == Token::ColonColon)
+                    && tokens.get(i + 1).is_some_and(|t| t.0 == Token::LParen)
+                    && !(i > 0 && matches!(&tokens[i - 1].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def"))) =>
+            {
+                Some((f.clone(), i + 1))
+            }
+            _ => None,
+        };
+        let id = |s: &str| (Token::Identifier(s.to_string()), at);
+        let number = |n: &str| (Token::NumberLiteral(n.to_string()), at);
+        // `x.reshape((r, c))` and `x.reshape(n)`
+        if head.is_none() && tokens[i].0 == Token::Dot && is_word(&tokens.get(i + 1).map_or(Token::EOF, |t| t.0.clone()), "reshape") && tokens.get(i + 2).is_some_and(|t| t.0 == Token::LParen) {
+            if let Some((args, close)) = parts(tokens, i + 2) {
+                // (a closing bracket where the call's closes: the call's values are within it)
+                let end = tokens[close].1;
+                let t = |token: Token| {
+                    let span = if matches!(token, Token::RParen | Token::RBracket) { end } else { at };
+                    (token, span)
+                };
+                if let [only] = &args[..] {
+                    let made: Vec<Tok> = match bracketed(only) {
+                        Some(sides) if sides.len() == 2 => {
+                            let mut out = vec![t(Token::Dot), id("reshape"), t(Token::LParen)];
+                            out.extend(sides[0].iter().cloned());
+                            out.push(t(Token::Comma));
+                            out.extend(sides[1].iter().cloned());
+                            out.push(t(Token::RParen));
+                            out
+                        }
+                        Some(sides) if sides.len() == 1 => [t(Token::Dot), id("reshape1"), t(Token::LParen)].into_iter().chain(sides[0].iter().cloned()).chain([t(Token::RParen)]).collect(),
+                        Some(_) => Vec::new(),
+                        None => [t(Token::Dot), id("reshape1"), t(Token::LParen)].into_iter().chain(only.iter().cloned()).chain([t(Token::RParen)]).collect(),
+                    };
+                    if !made.is_empty() {
+                        tokens.splice(i..close + 1, made);
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+        let Some((function, next)) = head else {
+            i += 1;
+            continue;
+        };
+        // (numbers: `np.pi`, `np.e`)
+        if tokens.get(next).is_none_or(|t| t.0 != Token::LParen) {
+            let value = match function.as_str() {
+                "pi" => Some("3.141592653589793"),
+                "e" => Some("2.718281828459045"),
+                _ => None,
+            };
+            if let Some(value) = value {
+                tokens.splice(i..next, [number(value)]);
+            }
+            i += 1;
+            continue;
+        }
+        let Some((all, close)) = parts(tokens, next) else { break };
+        // (a closing bracket where the call's closes: the call's values are within it)
+        let end = tokens[close].1;
+        let t = |token: Token| {
+            let span = if matches!(token, Token::RParen | Token::RBracket) { end } else { at };
+            (token, span)
+        };
+        // (the values given, and those given by name: `dtype=float`)
+        let mut args: Vec<Vec<Tok>> = Vec::new();
+        let mut named: Vec<(String, Vec<Tok>)> = Vec::new();
+        for part in all {
+            match (part.first().map(|t| &t.0), part.get(1).map(|t| &t.0)) {
+                (Some(Token::Identifier(k)), Some(Token::Assign)) => named.push((k.clone(), part[2..].to_vec())),
+                _ => args.push(part),
+            }
+        }
+        let keyword = |name: &str| named.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        let kind = keyword("dtype").map(|v| dtype(&v).ok_or(v));
+        let kind = match kind {
+            Some(Err(v)) => {
+                let text: Vec<String> = v.iter().map(|t| match &t.0 { Token::Identifier(n) | Token::NumberLiteral(n) | Token::StringLiteral(n) => n.clone(), other => other.symbol().to_string() }).collect();
+                errors.push(Diagnostic::error(format!("numpy's dtype `{}` isn't one Surf has", text.join(""))).label(at, "here").help("a matrix or a vector holds bools, ints, floats or complex numbers: `dtype=bool`, `int`, `float` or `complex`"));
+                i += 1;
+                continue;
+            }
+            Some(Ok(k)) => Some(k),
+            None => None,
+        };
+        let joined = |list: &[Vec<Tok>]| -> Vec<Tok> {
+            let mut out = Vec::new();
+            for (n, part) in list.iter().enumerate() {
+                if n > 0 {
+                    out.push(t(Token::Comma));
+                }
+                out.extend(part.iter().cloned());
+            }
+            out
+        };
+        let call = |name: &str, list: &[Vec<Tok>]| -> Vec<Tok> { [id(name), t(Token::LParen)].into_iter().chain(joined(list)).chain([t(Token::RParen)]).collect() };
+        // (`Matrix<float>::zeros(...)`)
+        let made_by = |strukt: &str, ty: &str, method: &str, list: &[Vec<Tok>]| -> Vec<Tok> {
+            [id(strukt), t(Token::Less), id(ty), t(Token::Greater), t(Token::ColonColon), id(method), t(Token::LParen)].into_iter().chain(joined(list)).chain([t(Token::RParen)]).collect()
+        };
+        // (`np.sum(x)` is `(x).sum()`: the matrix's, not a function of the program's named so)
+        let method_of = |name: &str, list: &[Vec<Tok>]| -> Option<Vec<Tok>> {
+            let (first, rest) = list.split_first()?;
+            let mut out: Vec<Tok> = [t(Token::LParen)].into_iter().chain(first.iter().cloned()).chain([t(Token::RParen), t(Token::Dot), id(name), t(Token::LParen)]).collect();
+            out.extend(joined(rest));
+            out.push(t(Token::RParen));
+            Some(out)
+        };
+        let cast = |part: &[Tok], ty: &str| -> Vec<Tok> { [t(Token::LParen)].into_iter().chain(part.iter().cloned()).chain([t(Token::RParen), id("as"), id(ty)]).collect() };
+        let grouped = |part: &[Tok]| -> Vec<Tok> { [t(Token::LParen)].into_iter().chain(part.iter().cloned()).chain([t(Token::RParen)]).collect() };
+        let too_many = |n: usize, errors: &mut Vec<Diagnostic>| {
+            errors.push(Diagnostic::error(format!("an array of {n} dimensions")).label(at, "made here").help("Surf's arrays have one dimension (a vector) or two (a matrix)"));
+        };
+        // (a shape: `(r, c)` two sides, `n` or `(n,)` one)
+        let shape = |part: &[Tok]| -> Vec<Vec<Tok>> { bracketed(part).unwrap_or_else(|| vec![part.to_vec()]) };
+        let made: Option<Vec<Tok>> = match (function.as_str(), &args[..]) {
+            ("array" | "asarray", [values]) => match bracketed(values) {
+                Some(items) if matches!(values[0].0, Token::LBracket) => {
+                    let rows: Vec<Option<Vec<Vec<Tok>>>> = items.iter().map(|item| bracketed(item).filter(|_| matches!(item[0].0, Token::LBracket))).collect();
+                    if rows.iter().all(|r| r.is_some()) && !rows.is_empty() {
+                        let rows: Vec<Vec<Vec<Tok>>> = rows.into_iter().flatten().collect();
+                        let cols = rows[0].len();
+                        if rows.iter().flatten().any(|item| matches!(item.first().map(|t| &t.0), Some(Token::LBracket))) {
+                            too_many(3, errors);
+                            None
+                        } else if rows.iter().any(|r| r.len() != cols) {
+                            errors.push(Diagnostic::error(format!("setting an array element with a sequence. The requested array has an inhomogeneous shape after 1 dimensions. The detected shape was ({},) + inhomogeneous part.", rows.len())).label(at, "rows of different lengths"));
+                            None
+                        } else {
+                            let values: Vec<Vec<Tok>> = rows.iter().flatten().map(|v| match kind { Some(k) => cast(v, k), None => v.clone() }).collect();
+                            let list: Vec<Tok> = [t(Token::LBracket)].into_iter().chain(joined(&values)).chain([t(Token::RBracket)]).collect();
+                            let sides = vec![vec![number(&rows.len().to_string())], vec![number(&cols.to_string())], list];
+                            Some(match kind {
+                                Some(k) => made_by("Matrix", k, "of", &sides),
+                                None => call("matrix_array", &sides),
+                            })
+                        }
+                    } else if rows.iter().any(|r| r.is_some()) {
+                        errors.push(Diagnostic::error(format!("setting an array element with a sequence. The requested array has an inhomogeneous shape after 1 dimensions. The detected shape was ({},) + inhomogeneous part.", items.len())).label(at, "values and lists together"));
+                        None
+                    } else {
+                        let values: Vec<Vec<Tok>> = items.iter().map(|v| match kind { Some(k) => cast(v, k), None => v.clone() }).collect();
+                        let list: Vec<Tok> = [t(Token::LBracket)].into_iter().chain(joined(&values)).chain([t(Token::RBracket)]).collect();
+                        Some(match kind {
+                            Some(k) => made_by("Vector", k, "of", &[list]),
+                            None => call("vector_array", &[list]),
+                        })
+                    }
+                }
+                _ => Some(call("numpy_array", &[values.clone()])),
+            },
+            ("zeros" | "ones" | "empty", [size]) => {
+                let sides = shape(size);
+                let method = if function == "ones" { "ones" } else { "zeros" };
+                let ty = kind.unwrap_or("float");
+                match sides.len() {
+                    1 => Some(made_by("Vector", ty, method, &sides)),
+                    2 => Some(made_by("Matrix", ty, method, &sides)),
+                    n => {
+                        too_many(n, errors);
+                        None
+                    }
+                }
+            }
+            ("full", [size, value]) => {
+                let sides = shape(size);
+                let value = match kind {
+                    Some(k) => cast(value, k),
+                    None => value.clone(),
+                };
+                let mut list = sides.clone();
+                list.push(value);
+                match (sides.len(), kind) {
+                    (1, Some(k)) => Some(made_by("Vector", k, "full", &list)),
+                    (2, Some(k)) => Some(made_by("Matrix", k, "full", &list)),
+                    (1, None) => Some(call("vector_full", &list)),
+                    (2, None) => Some(call("matrix_full", &list)),
+                    (n, _) => {
+                        too_many(n, errors);
+                        None
+                    }
+                }
+            }
+            ("eye" | "identity", [n]) => Some(made_by("Matrix", kind.unwrap_or("float"), "eye", &[n.clone()])),
+            ("arange", list) if (1..=3).contains(&list.len()) => {
+                let list: Vec<Vec<Tok>> = list.iter().map(|v| match kind { Some(k) => cast(v, k), None => v.clone() }).collect();
+                Some(call(&format!("vector_arange{}", list.len()), &list))
+            }
+            ("linspace", [start, stop, rest @ ..]) if rest.len() <= 1 => {
+                let num = rest.first().cloned().or_else(|| keyword("num")).unwrap_or_else(|| vec![number("50")]);
+                let endpoint = keyword("endpoint").unwrap_or_else(|| vec![id("true")]);
+                Some(call("vector_linspace", &[start.clone(), stop.clone(), num, endpoint]))
+            }
+            ("dot" | "matmul", [a, b]) => Some([t(Token::LParen)].into_iter().chain(grouped(a)).chain([t(Token::AtSign)]).chain(grouped(b)).chain([t(Token::RParen)]).collect()),
+            ("transpose", [x]) => Some(grouped(x).into_iter().chain([t(Token::Dot), id("T")]).collect()),
+            ("copy" | "shape" | "ndim" | "size", [x]) => Some(grouped(x).into_iter().chain([t(Token::Dot), id(&function), t(Token::LParen), t(Token::RParen)]).collect()),
+            ("reshape", [x, rest @ ..]) if !rest.is_empty() => {
+                let mut out = grouped(x);
+                out.extend([t(Token::Dot), id("reshape"), t(Token::LParen)]);
+                out.extend(joined(rest));
+                out.push(t(Token::RParen));
+                Some(out)
+            }
+            ("sum" | "prod" | "mean" | "min" | "max" | "any" | "all" | "trace" | "allclose", list) if named.is_empty() => method_of(&function, list),
+            ("amin", list) if named.is_empty() => method_of("min", list),
+            ("amax", list) if named.is_empty() => method_of("max", list),
+            ("linalg.det" | "linalg.inv" | "linalg.solve" | "linalg.norm" | "linalg.cholesky", list) if named.is_empty() => method_of(&function["linalg.".len()..], list),
+            ("linalg.matrix_rank", list) => method_of("rank", list),
+            ("linalg.matrix_power", list) => method_of("power", list),
+            _ => {
+                errors.push(Diagnostic::error(format!("numpy's `{function}` isn't one Surf has, as it's written here")).label(at, "called here").help("see the README's matrices: numpy's functions Surf has, and how they're written"));
+                None
+            }
+        };
+        if let Some(made) = made {
+            tokens.splice(i..close + 1, made);
+        }
+        i += 1;
+    }
+}
+
 /// Python's keyword arguments to its built-ins, made calls of the functions they stand for (see
 /// `lists.sf`): `sorted(xs, key=f, reverse=True)` is `sorted_by_desc(xs, f)`, `max(xs, key=f)`
 /// `max_by(xs, f)`, `min(xs, default=d)` `min_or(xs, d)`, `xs.sort(key=f, reverse=True)`
@@ -3681,6 +3998,10 @@ struct Pre {
     go_big: bool,
     /// whether the program imports Python's `collections` (its `Counter`, see `map_spellings`)
     collections: bool,
+    /// the names the program imports numpy as (`import numpy as np`), and the names it imports
+    /// from it alone (`from numpy import zeros`): see `numpy_spellings`
+    numpy: Vec<String>,
+    numpy_names: Vec<String>,
 }
 
 /// Whether `token` opens a group: `(`, `[` or `{`.
@@ -4256,14 +4577,21 @@ impl Pre {
                     // (Python's `threading`: Surf's own, see `threads.sf`)
                     let built_in = built_in_module(&names.join("."));
                     self.collections |= names.join(".") == "collections";
+                    let numpy = names.join(".") == "numpy";
                     if !built_in {
                         self.modules.extend(names.iter().cloned());
                     }
                     if k < end && is_word(&tokens[k].0, "as") {
                         if let Some(alias) = ident(k + 1) {
-                            self.modules.insert(alias);
+                            if numpy {
+                                self.numpy.push(alias);
+                            } else {
+                                self.modules.insert(alias);
+                            }
                         }
                         k += 2;
+                    } else if numpy {
+                        self.numpy.push("numpy".to_string());
                     }
                     let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
                     if !built_in {
@@ -4299,6 +4627,14 @@ impl Pre {
                 let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
                 if built_in_module(&names.join(".")) {
                     self.collections |= names.join(".") == "collections";
+                    // (`from numpy import zeros, ones`: those names, numpy's)
+                    if names.join(".") == "numpy" {
+                        for n in k + 1..end {
+                            if let Token::Identifier(name) = &tokens[n].0 {
+                                self.numpy_names.push(name.clone());
+                            }
+                        }
+                    }
                     return end;
                 }
                 self.modules.extend(names.iter().cloned());

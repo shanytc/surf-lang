@@ -1558,6 +1558,134 @@ pub fn encode_string(src: &str) -> String {
     parts.join(",")
 }
 
+/// The texts of floats program `nodes` makes, as `__sf_floats()` gives them (see `strings.sf`): 1
+/// Python's shortest (`2.5`), 2 C's `f`, 4 `e`, 8 `g` (or another letter), 16 any padded to a
+/// width. From the prints and the calls of the runtime's float functions in the functions `main`
+/// reaches (`types` the program's types); all of them where that can't be told: a conversion
+/// worked out while the program runs, a float function's address taken, or no `main`. (The code
+/// generators call runtime functions of their own too, but none of those makes a float's text
+/// but by a print's, which is counted here.)
+pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i64 {
+    const ALL: i64 = 31;
+    // the runtime's functions that make a float's text: what each is told (the conversion's
+    // letter, 0 for the shortest; the width), from its arguments
+    fn told(name: &str, args: &[Expr]) -> Option<i64> {
+        let int = |at: usize| match args.get(at) {
+            Some(Expr::Literal(Literal::Int(n))) => Some(*n),
+            _ => None,
+        };
+        let kinds = |conversion: Option<i64>, width: Option<i64>| match (conversion, width) {
+            (Some(c), Some(w)) => kind(c) | if w > 0 { 16 } else { 0 },
+            _ => ALL,
+        };
+        Some(match name {
+            "__sf_fmt_float" => kinds(int(3), int(6)),
+            "__sf_float_text" => kinds(int(2), int(5)),
+            "__sf_float_body" => kinds(int(2), Some(0)),
+            "__sf_float_spec" => kinds(int(1).map(|s| s & 255), int(1).map(|s| s >> 24)),
+            "__sf_str_of_float" => 1,
+            runtime::PRINTF => match args.first() {
+                // (`%<spec>r` for each float: see `runtime_print_format`)
+                Some(Expr::Literal(Literal::String(format))) => format
+                    .split('%')
+                    .skip(1)
+                    .filter_map(|piece| {
+                        let digits = piece.len() - piece.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                        (digits > 0 && piece[digits..].starts_with('r')).then(|| piece[..digits].parse::<i64>().map_or(ALL, |s| kinds(Some(s & 255), Some(s >> 24))))
+                    })
+                    .fold(0, |all, k| all | k),
+                _ => ALL,
+            },
+            _ => return None,
+        })
+    }
+    fn kind(conversion: i64) -> i64 {
+        match conversion {
+            0 => 1,
+            0x66 | 0x46 => 2,
+            0x65 | 0x45 => 4,
+            _ => 8,
+        }
+    }
+    let bodies: HashMap<&str, &[IRNode]> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, body, .. } => Some((name.as_str(), &body[..])),
+            _ => None,
+        })
+        .collect();
+    if !bodies.contains_key("main") {
+        return ALL;
+    }
+    let mut kinds = 0;
+    let mut reached: HashSet<String> = HashSet::from(["main".to_string()]);
+    let mut todo = vec!["main".to_string()];
+    while let Some(name) = todo.pop() {
+        let Some(body) = bodies.get(name.as_str()) else { continue };
+        let (mut printed_kinds, mut called_kinds) = (0, 0);
+        let (mut called, mut mentioned): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        crate::frontend::optimize::visit(
+            body,
+            &mut |node| match node {
+                IRNode::Print { args, newline } => {
+                    let template = match args.first() {
+                        Some(PrintArg::Literal(Literal::String(t))) => Some(t.as_str()),
+                        _ => None,
+                    };
+                    let tys: Vec<Ty> = args[usize::from(template.is_some())..]
+                        .iter()
+                        .map(|a| match a {
+                            PrintArg::Literal(l) => types.of(&Expr::Literal(l.clone())).resolved(),
+                            PrintArg::Variable(v) => types.of(&Expr::Variable(v.clone())).resolved(),
+                            PrintArg::Expr(e) => types.of(e).resolved(),
+                        })
+                        .collect();
+                    match plan(template, &tys, *newline, false) {
+                        Some((shown, _)) => {
+                            for how in shown {
+                                if let Shown::FloatText { conversion, width, .. } = how {
+                                    printed_kinds |= kind(i64::from(conversion)) | if width > 0 { 16 } else { 0 };
+                                }
+                            }
+                        }
+                        None => printed_kinds = ALL,
+                    }
+                }
+                IRNode::Call { name, args } => match told(name, args) {
+                    Some(k) => printed_kinds |= k,
+                    None => called.push(name.clone()),
+                },
+                _ => {}
+            },
+            &mut |e| match e {
+                // (a function whose address is taken)
+                Expr::Call { name, args } if name == crate::frontend::lower::FN_ADDRESS => {
+                    if let Some(Expr::Literal(Literal::String(function))) = args.first() {
+                        mentioned.push(function.clone());
+                    }
+                }
+                Expr::Call { name, args } => match told(name, args) {
+                    Some(k) => called_kinds |= k,
+                    None => mentioned.push(name.clone()),
+                },
+                Expr::Variable(name) => mentioned.push(name.clone()),
+                _ => {}
+            },
+        );
+        kinds |= printed_kinds | called_kinds;
+        for name in mentioned.into_iter().chain(called) {
+            // (a float function's address: its calls can't be seen)
+            if told(&name, &[]).is_some() {
+                return ALL;
+            }
+            if bodies.contains_key(name.as_str()) && reached.insert(name.clone()) {
+                todo.push(name);
+            }
+        }
+    }
+    kinds
+}
+
 /// How `print` shows one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {

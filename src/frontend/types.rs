@@ -1099,6 +1099,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         Ty::Struct(name) if name.starts_with("ParIterMut<") => Some("par_mut_"),
         Ty::Struct(name) if name == "ParRange" => Some("par_range_"),
         Ty::Struct(name) if name == "Pool" => Some("pool_"),
+        // (a vector's functions: `v.sum()` is `vector_sum(v)`, see `matrix.sf`)
+        Ty::Struct(name) if name.starts_with("Vector<") || name.starts_with("MatrixVector<") => Some("vector_"),
         _ => None,
     }
 }
@@ -1129,6 +1131,17 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// (JavaScript), `d.Count`, `d.Keys` and `d.Values` (C#), its method's (true) of that name; an
     /// entry's `kv.Key` and `kv.Value` (C#), its field's (see `maps.sf`).
     pub fn map_property(&self, ty: &Ty, field: &str) -> Option<(&'static str, bool)> {
+        // (and a matrix's and a vector's: numpy's `m.shape`, `m.ndim`, `m.size`, `m.dtype`, see
+        // `matrices`)
+        if super::matrices::kind(ty).is_some() {
+            return match field {
+                "shape" => Some(("shape", true)),
+                "ndim" => Some(("ndim", true)),
+                "size" => Some(("size", true)),
+                "dtype" => Some(("dtype", true)),
+                _ => None,
+            };
+        }
         if self.map_types(ty).is_some() {
             return match field {
                 "size" | "Count" => Some(("size", true)),
@@ -1304,6 +1317,22 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             }
             Expr::Unary { op: Token::Star, expr } => self.lent_value(expr),
             _ => false,
+        }
+    }
+
+    /// The type of a matrix's or a vector's values.
+    pub fn matrix_element(&self, ty: &Ty) -> Ty {
+        let Ty::Struct(name) = ty else { return Ty::Unknown };
+        self.defs.field_type(name, "data").and_then(|data| self.list_element(&Ty::from_declared(&data))).unwrap_or(Ty::Unknown)
+    }
+
+    /// What `*(x + i)` is, `x` a matrix (its row `i`, a vector) or a vector (its value `i`).
+    fn matrix_subscript(&self, e: &Expr) -> Option<Ty> {
+        let Expr::Binary { left, op: Token::Plus, .. } = e else { return None };
+        let ty = self.of(left);
+        match super::matrices::kind(&ty)? {
+            (super::matrices::Kind::Matrix, element) => Some(Ty::Struct(format!("Vector<{element}>"))),
+            (super::matrices::Kind::Vector, _) => Some(self.matrix_element(&ty)),
         }
     }
 
@@ -1521,7 +1550,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// that struct is its type here, and the function that makes it is given.
     pub fn free_operator(&self, l: &Ty, r: &Ty, op: &Token) -> Option<FreeOperator> {
         let python = super::operators::python_name(op)?;
-        let named = |f: &str| f == python || f.strip_prefix(python).is_some_and(|rest| rest.starts_with('<'));
+        // (or one of its alternates' copies, `__add___vector<int,int>`: see `Generics::alternates`)
+        let named = |f: &str| f == python || f.strip_prefix(python).is_some_and(|rest| rest.starts_with('<') || (rest.starts_with('_') && rest.contains('<')));
         // a number, made the struct made like `other` for its type (`Matrix<int>` -> `Matrix<float>`)
         let coerced = |number: &Ty, other: &Ty| -> Option<(Ty, String)> {
             let Ty::Struct(s) = other else { return None };
@@ -1537,6 +1567,16 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         };
         let scalar = |t: &Ty| t.is_number() || *t == Ty::Bool || matches!(t, Ty::Struct(n) if n == "complex");
         let generic = |t: &Ty| matches!(t, Ty::Struct(s) if s.contains('<'));
+        // a number on one side, with an alternate for it (`__mul___matrix_scalar`): that, the number
+        // as it is, not made a struct
+        let for_numbers = |f: &str| f.contains("_scalar");
+        if scalar(l) != scalar(r) && (generic(l) || generic(r)) {
+            let mut names: Vec<&String> = self.params.keys().filter(|f| named(f) && for_numbers(f)).collect();
+            names.sort();
+            if let Some(function) = names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 2 && p[0] == *l && p[1] == *r)) {
+                return Some(FreeOperator { function: function.clone(), left: l.clone(), right: r.clone(), coerce_left: None, coerce_right: None });
+            }
+        }
         let (mut l2, mut r2, mut coerce_left, mut coerce_right) = (l.clone(), r.clone(), None, None);
         if scalar(l) && generic(r) {
             let (t, f) = coerced(l, r)?;
@@ -1548,7 +1588,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if !matches!(l2, Ty::Struct(_)) && !matches!(r2, Ty::Struct(_)) {
             return None;
         }
-        let mut names: Vec<&String> = self.params.keys().filter(|f| named(f)).collect();
+        let mut names: Vec<&String> = self.params.keys().filter(|f| named(f) && !for_numbers(f)).collect();
         names.sort();
         let function = names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 2 && p[0] == l2 && p[1] == r2))?.clone();
         Some(FreeOperator { function, left: l2, right: r2, coerce_left, coerce_right })
@@ -1560,7 +1600,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if !matches!(t, Ty::Struct(_)) {
             return None;
         }
-        let mut names: Vec<&String> = self.params.keys().filter(|f| *f == "__neg__" || f.starts_with("__neg__<")).collect();
+        let mut names: Vec<&String> = self.params.keys().filter(|f| *f == "__neg__" || f.starts_with("__neg__<") || (f.starts_with("__neg___") && f.contains('<'))).collect();
         names.sort();
         names.into_iter().find(|f| self.param_types(f).is_some_and(|p| p.len() == 1 && p[0] == *t)).cloned()
     }
@@ -1587,6 +1627,8 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             },
             // (Rust's `|x| *x > 1`: a lambda's value that isn't a pointer, the value itself)
             Expr::Unary { op: Token::Star, expr } if self.lent_value(expr) => self.of(expr),
+            // (a matrix's row `m[i]`, a vector's value `v[i]`, and a loop's: see `matrices`)
+            Expr::Unary { op: Token::Star, expr } if self.matrix_subscript(expr).is_some() => self.matrix_subscript(expr).unwrap_or(Ty::Unknown),
             Expr::Unary { op: Token::Star, expr } => self.deref_of(&self.of(expr)),
             Expr::Unary { op: Token::Minus | Token::Tilde, expr } if self.newtype_base(&self.of(expr)).is_some() => self.of(expr),
             Expr::Unary { op: Token::Minus, expr } if self.of(expr).is_float() => self.of(expr),
@@ -1813,6 +1855,16 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 Ty::Fn(_, result) => *result,
                 _ => Ty::Unknown,
             },
+            // numpy's brackets, `m[i, j]`, `m[:, 1]`, `v[::2]` (see `matrices`)
+            Expr::Method { receiver, method, args } if method == super::matrices::INDEX => {
+                let ty = self.of(receiver);
+                let Some((kind, element)) = super::matrices::kind(&ty) else { return Ty::Unknown };
+                let parts: Vec<bool> = args.iter().map(super::matrices::is_slice).collect();
+                match super::matrices::indexed(kind, element, &parts) {
+                    Some(name) => Ty::Struct(name),
+                    None => self.matrix_element(&ty),
+                }
+            }
             Expr::Method { receiver, method, args } => {
                 // (Rust's `m.entry(k).or_insert(v)`: where `k`'s value is)
                 if let Some(value) = self.entry_value(receiver, method) {

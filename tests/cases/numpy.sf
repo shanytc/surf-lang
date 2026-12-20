@@ -1,0 +1,48 @@
+// numpy's way (`import numpy as np`): matrices and vectors made, read, written, looped through
+// and returned; everything they get is given back (tests/memory.rs runs this under valgrind)
+import numpy as np
+
+fn made(n: int) -> Matrix<float> {
+    let out = np.zeros((n, 3));
+    for i in 0..n {
+        out[i] = np.array([i * 1.0, i + 0.5, 2.0]);
+    }
+    return out;
+}
+
+fn total(m: Matrix<float>) -> float {
+    let t = 0.0;
+    for row in m {
+        t += row.sum();
+    }
+    return t;
+}
+
+fn main() {
+    let m = made(4);
+    printf("%.3f %.3f\n", total(m), m.sum());
+    let c = m[:, 1];
+    printf("%.3f %d\n", c.sum(), len(c));
+    let s = (m - 1.0) * 2.0 + m / 4.0;
+    printf("%.4f\n", s.sum());
+    let r = 10.0 - m[2];
+    printf("%.3f %.3f\n", r[0], r.sum());
+    let w = m + np.array([1.0, 2.0, 3.0]);
+    printf("%.3f %.3f\n", w.sum(), (np.array([1.0, 2.0, 3.0]) - m).sum());
+    m[:, 0] = 7.0;
+    m[1:3] = 0.5;
+    m[0, 1:] = np.array([3.0, 4.0]);
+    printf("%.3f\n", m.sum());
+    let v = np.arange(10);
+    v[::3] = 0;
+    v[1:3] = np.array([5, 6]);
+    printf("%d %d\n", v.sum(), v[-1]);
+    let g = m.T @ m;
+    printf("%.3f %.3f\n", g.trace(), g[0, 1]);
+    let k = 0.0;
+    for t in 0..50 {
+        let tmp = made(3) * 2.0;
+        k += tmp[1].sum();
+    }
+    printf("%.3f\n", k);
+}

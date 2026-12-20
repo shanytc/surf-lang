@@ -25,14 +25,14 @@ let __sf_blocks_off: int;
 let __sf_run: *u8;          // where the next block is cut from, up to `__sf_run_end`
 let __sf_run_end: *u8;
 let __sf_runs: *u8;         // the last run made: each starts with the one before it and its size
-// A set's or map's big blocks (4 KB and more) given back are kept too, a few, while the program
-// has one thread and is made for speed (see `__sf_big`): a set or map made again and again (in a
-// loop, or each time a function runs) grows through the same sizes each time, and the system's
-// heap would give the pages of one freed back to the system, to be had again (zeroed) for the
-// next. Each size has its place, its KBs modulo 17 (a set's or map's sizes up to a megabyte have
-// places of their own), the first one given back kept until it's had again.
-let __sf_bigs: [*u8; 17];
-let __sf_big_sizes: [int; 17];
+// A list's, set's or map's big blocks (4 KB and more) given back are kept too, up to 32 of them,
+// while the program has one thread and is made for speed (see `__sf_big`): a set or map made
+// again and again (in a loop, or each time a function runs) grows through the same sizes each
+// time, a matrix made by each step of a loop is of the same size each time, and the system's heap
+// would give the pages of one freed back to the system, to be had again (zeroed) for the next.
+// A block is had again by one of the same size; kept while there's room.
+let __sf_bigs: [*u8; 32];
+let __sf_big_sizes: [int; 32];
 
 // A block of at least `size` bytes; it holds `__sf_block_size(size)`.
 fn __sf_block(size: int) -> *u8 {
@@ -61,11 +61,26 @@ fn __sf_speed() -> int {
     return 1;
 }
 
+// 1 where the program checks what it does as it runs (indexes, and matrices' shapes: see
+// `matrix.sf`), 0 where it's made with `--no-checks`: put in place of each call as `__sf_speed`
+// is (see `optimize::remove_checks`), so the checks a program is made without leave no code.
+fn __sf_checks() -> int {
+    return 1;
+}
+
 // 1 where the program makes Python's `Counter`, `defaultdict` or `OrderedDict` (see `maps.sf`),
 // else 0: put in place of each call as `__sf_speed` is, so a program without them has none of
 // their code; this is for a backend that doesn't.
 fn __sf_collections() -> int {
     return 1;
+}
+
+// The texts of floats the program makes, as bits: 1 Python's shortest (`2.5`), 2 C's `f`, 4 `e`,
+// 8 `g` (or another letter), 16 any padded to a width: put in place of each call as `__sf_speed`
+// is (see `common::float_kinds`), so a program that prints `%.6f` alone has only that code (see
+// `__sf_float_body` in `runtime.sf`); this is for a backend that doesn't (all of them).
+fn __sf_floats() -> int {
+    return 31;
 }
 
 // A set's or map's values or slots made room for (see `__sf_bigs`), where the program is made for
@@ -75,12 +90,17 @@ fn __sf_collections() -> int {
 fn __sf_big(old: *u8, size: int, room: int, copy: bool) -> *u8 {
     let made: *u8 = null;
     if room > 0 {
-        let at = (room >> 10) % 17;
-        if __sf_big_sizes[at] == room && __sf_blocks_off == 0 {
-            made = __sf_bigs[at];
-            __sf_bigs[at] = null;
-            __sf_big_sizes[at] = 0;
-        } else {
+        if __sf_blocks_off == 0 {
+            for at in 0..32 {
+                if __sf_big_sizes[at] == room {
+                    made = __sf_bigs[at];
+                    __sf_bigs[at] = null;
+                    __sf_big_sizes[at] = 0;
+                    break;
+                }
+            }
+        }
+        if made == null {
             made = malloc(room);
         }
         if copy && old != null {
@@ -88,15 +108,42 @@ fn __sf_big(old: *u8, size: int, room: int, copy: bool) -> *u8 {
         }
     }
     if old != null {
-        let at = (size >> 10) % 17;
-        if size >= 4096 && __sf_blocks_off == 0 && __sf_bigs[at] == null {
-            __sf_bigs[at] = old;
-            __sf_big_sizes[at] = size;
-        } else {
+        let kept = false;
+        if size >= 4096 && __sf_blocks_off == 0 {
+            for at in 0..32 {
+                if __sf_bigs[at] == null {
+                    __sf_bigs[at] = old;
+                    __sf_big_sizes[at] = size;
+                    kept = true;
+                    break;
+                }
+            }
+        }
+        if !kept {
             free(old);
         }
     }
     return made;
+}
+
+// A list's values made room for (see `List::reserve`), where the program is made for speed: a
+// big block (4 KB and more) from those kept (see `__sf_big`), as a set's or map's are, so a list
+// made again and again (a matrix made by each step of a loop) has its block back, not new pages
+// from the system; a small one from `__sf_block`.
+fn __sf_list_block(size: int) -> *u8 {
+    if size >= 4096 {
+        return __sf_big(null, 0, size, false);
+    }
+    return __sf_block(size);
+}
+
+// A list's block of `size` bytes given back (see `__sf_list_block`).
+fn __sf_list_block_free(block: *u8, size: int) {
+    if size >= 4096 {
+        __sf_big(block, size, 0, false);
+        return;
+    }
+    __sf_block_free(block, size);
 }
 
 // A new run to cut blocks from, twice as big as the last (64 KB first, 16 MB at most).
@@ -158,9 +205,10 @@ fn __sf_blocks_free() {
     for class in 1..9 {
         __sf_blocks[class] = 0;
     }
-    for i in 0..17 {
+    for i in 0..32 {
         free(__sf_bigs[i]);
         __sf_bigs[i] = 0;
+        __sf_big_sizes[i] = 0;
     }
     let run = __sf_runs;
     while run != 0 {

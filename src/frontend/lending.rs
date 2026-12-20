@@ -25,8 +25,9 @@ fn param_var(func: &str, param: &str) -> String {
 }
 
 /// For each function lent some of its parameters: which ones (by position, `self` first if it
-/// has one). `captured` is what each lambda captures (a parameter a lambda captures isn't lent).
-pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<String, Vec<String>>) -> HashMap<String, Vec<bool>> {
+/// has one); and the methods that only read `self`. `captured` is what each lambda captures (a
+/// parameter a lambda captures isn't lent).
+pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<String, Vec<String>>) -> (HashMap<String, Vec<bool>>, HashSet<String>) {
     let functions: HashMap<&str, (&[(String, Type)], &[IRNode])> = nodes
         .iter()
         .filter_map(|n| match n {
@@ -94,7 +95,7 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
             lends.insert(name.to_string(), flags);
         }
     }
-    lends
+    (lends, readers)
 }
 
 /// The functions `nodes` use as values (`#function`, `#closure`), added to `found`.
@@ -136,7 +137,12 @@ impl Check<'_> {
     fn stmts(&self, body: &[IRNode], var: &str) -> bool {
         body.iter().all(|s| match s {
             IRNode::Assign { name, value } => name != var && (is(value, var) || self.expr(value, var)),
-            IRNode::Store { dst, value } => !mentions(dst, var) && (is(value, var) || self.expr(value, var)),
+            // (a write through an address worked out from `var`, `self.data.items[i] = x` or
+            // `o[j * self.rows + i] = x`, writes where a field points, not in `var`)
+            IRNode::Store { dst, value } => {
+                let through = matches!(dst, Expr::Unary { op: Token::Star, expr } if self.expr(expr, var));
+                (!mentions(dst, var) || through) && (is(value, var) || self.expr(value, var))
+            }
             IRNode::Eval(e) => self.expr(e, var),
             IRNode::Return(Some(e)) => is(e, var) || self.expr(e, var),
             IRNode::Call { name, args } => self.call(name, args, var),

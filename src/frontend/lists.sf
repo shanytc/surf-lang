@@ -28,12 +28,22 @@ impl<T> List<T> {
         if room < self.count + more {
             room = self.count + more;
         }
-        // (a small block may be one given back before: see `__sf_block` in `strings.sf`)
-        let bigger: *T = __sf_block(room * sizeof(T));
+        // (a small block may be one given back before: see `__sf_block` in `strings.sf`; and a
+        // big one, where the program is made for speed, see `__sf_list_block`)
+        let bigger: *T = null;
+        if __sf_speed() != 0 {
+            bigger = __sf_list_block(room * sizeof(T)) as *T;
+        } else {
+            bigger = __sf_block(room * sizeof(T));
+        }
         memset(bigger, 0, room * sizeof(T));
         if self.items != null {
             memcpy(bigger, self.items, self.count * sizeof(T));
-            __sf_block_free(self.items, self.room * sizeof(T));
+            if __sf_speed() != 0 {
+                __sf_list_block_free(self.items, self.room * sizeof(T));
+            } else {
+                __sf_block_free(self.items, self.room * sizeof(T));
+            }
         }
         self.items = bigger;
         self.room = room;
@@ -56,7 +66,11 @@ impl<T> Drop for List<T> {
             __sf_forget(&self.items[i]);
         }
         if self.items != null {
-            __sf_block_free(self.items, self.room * sizeof(T));
+            if __sf_speed() != 0 {
+                __sf_list_block_free(self.items, self.room * sizeof(T));
+            } else {
+                __sf_block_free(self.items, self.room * sizeof(T));
+            }
         }
     }
 }

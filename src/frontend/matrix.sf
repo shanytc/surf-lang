@@ -23,17 +23,18 @@ impl<T> Matrix<T> {
     // `rows` x `cols` of `value`
     fn full(rows: int, cols: int, value: T) -> Matrix<T> {
         if rows < 0 || cols < 0 {
-            __sf_fail(f"a matrix can't have {rows} rows and {cols} columns");
+            matrix_size_error();
         }
-        let data: List<T> = [];
-        for k in 0..rows * cols {
-            data.push(value);
-        }
-        return Matrix<T> { rows: rows, cols: cols, data: data };
+        return Matrix<T> { rows: rows, cols: cols, data: matrix_list<T>(rows * cols, value) };
     }
 
     fn zeros(rows: int, cols: int) -> Matrix<T> {
         return Matrix<T>::full(rows, cols, 0 as T);
+    }
+
+    // `rows` x `cols` values not yet written, for what writes each of them (see `matrix_raw`)
+    fn __raw__(rows: int, cols: int) -> Matrix<T> {
+        return Matrix<T> { rows: rows, cols: cols, data: matrix_raw<T>(rows * cols) };
     }
 
     fn ones(rows: int, cols: int) -> Matrix<T> {
@@ -56,7 +57,7 @@ impl<T> Matrix<T> {
     // `rows` x `cols` of `values`, row after row
     fn of(rows: int, cols: int, values: List<T>) -> Matrix<T> {
         if len(values) != rows * cols {
-            __sf_fail(f"{len(values)} values don't make a matrix of {rows} rows and {cols} columns");
+            matrix_fail("%d values don't make a matrix of %d rows and %d columns", len(values), rows, cols, 0, 0, 0);
         }
         return Matrix<T> { rows: rows, cols: cols, data: values.copy() };
     }
@@ -67,12 +68,21 @@ impl<T> Matrix<T> {
     }
 
     // the value in row `i`, column `j` (from the end if negative, as in numpy)
+    // (where the program checks, `matrix_place` checks the index too)
     fn get(&self, i: int, j: int) -> T {
-        return self.data[matrix_place(i, j, self.rows, self.cols)];
+        let at = (i < 0 ? i + self.rows : i) * self.cols + (j < 0 ? j + self.cols : j);
+        if __sf_checks() != 0 {
+            at = matrix_place(i, j, self.rows, self.cols);
+        }
+        return self.data.items[at];
     }
 
     fn set(&mut self, i: int, j: int, value: T) {
-        self.data[matrix_place(i, j, self.rows, self.cols)] = value;
+        let at = (i < 0 ? i + self.rows : i) * self.cols + (j < 0 ? j + self.cols : j);
+        if __sf_checks() != 0 {
+            at = matrix_place(i, j, self.rows, self.cols);
+        }
+        self.data.items[at] = value;
     }
 
     fn size(&self) -> int {
@@ -85,10 +95,12 @@ impl<T> Matrix<T> {
 
     // rows made columns
     fn transpose(&self) -> Matrix<T> {
-        let t = Matrix<T>::full(self.cols, self.rows, self.data[0]);
+        let t = Matrix<T>::__raw__(self.cols, self.rows);
+        let x = self.data.items;
+        let o = t.data.items;
         for i in 0..self.rows {
             for j in 0..self.cols {
-                t.data[j * self.rows + i] = self.data[i * self.cols + j];
+                o[j * self.rows + i] = x[i * self.cols + j];
             }
         }
         return t;
@@ -114,38 +126,355 @@ impl<T> Matrix<T> {
         return c;
     }
 
-    // the same values in `rows` x `cols`
+    // the same values in `rows` x `cols` (one of them -1: as many as the values make)
     fn reshape(&self, rows: int, cols: int) -> Matrix<T> {
-        if rows * cols != self.rows * self.cols {
-            __sf_fail(f"cannot reshape a matrix of size {self.rows * self.cols} into shape ({rows},{cols})");
+        let n = self.rows * self.cols;
+        let r = rows;
+        let c = cols;
+        if r == -1 && c > 0 && n % c == 0 {
+            r = n div c;
+        } else if c == -1 && r > 0 && n % r == 0 {
+            c = n div r;
         }
-        return Matrix<T> { rows: rows, cols: cols, data: self.data.copy() };
+        if r < 0 || c < 0 || r * c != n {
+            matrix_fail("cannot reshape array of size %d into shape (%d,%d)", n, rows, cols, 0, 0, 0);
+        }
+        return Matrix<T> { rows: r, cols: c, data: self.data.copy() };
+    }
+
+    // the values in a vector of `n` (numpy's `m.reshape(n)`, `m.reshape(-1)`)
+    fn reshape1(&self, n: int) -> Vector<T> {
+        if n != -1 && n != self.rows * self.cols {
+            matrix_fail("cannot reshape array of size %d into shape (%d,)", self.rows * self.cols, n, 0, 0, 0, 0);
+        }
+        return Vector<T> { data: self.data.copy() };
     }
 
     // as numpy shows it: `[[1 2]` and ` [3 4]]` on two lines; floats with up to 8 decimals, their
-    // points one above the other (see `matrix_texts`)
+    // points one above the other (see `matrix_texts`); a long row on lines of up to 75
+    // characters
     fn __str__(&self) -> string {
         let texts: List<string> = [];
         for k in 0..self.rows * self.cols {
             texts.push(str(self.data[k]));
         }
         texts = matrix_texts(texts);
-        let width = 0;
-        for k in 0..len(texts) {
-            if len(texts[k]) > width {
-                width = len(texts[k]);
-            }
-        }
+        let width = matrix_width(texts);
         let out = "[";
         for i in 0..self.rows {
-            out = out + (i > 0 ? "\n [" : "[");
-            for j in 0..self.cols {
-                let t = texts[i * self.cols + j];
-                out = out + (j > 0 ? " " : "") + " " * (width - len(t)) + t;
-            }
-            out = out + "]";
+            out = out + (i > 0 ? "\n [" : "[") + matrix_line(texts, i * self.cols, self.cols, width, 74, "  ") + "]";
         }
         return out + "]";
+    }
+
+    // ---- numpy's brackets (see `matrices`): `m[i]`, `m[i, j]`, `m[a:b, c:d]`, and writes to them
+
+    // how many rows: `len(m)`, as numpy's
+    fn __len__(&self) -> int {
+        return self.rows;
+    }
+
+    // numpy's `m.shape`, `m.ndim` and `m.dtype`
+    fn shape(&self) -> (int, int) {
+        return (self.rows, self.cols);
+    }
+
+    fn ndim(&self) -> int {
+        return 2;
+    }
+
+    fn dtype(&self) -> string {
+        return matrix_dtype(str(0 as T));
+    }
+
+    // `m[a:b]`: those rows
+    fn slice(&self, start: int, stop: int) -> Matrix<T> {
+        return self.__block__(start, stop, 1, MATRIX_MISSING, MATRIX_MISSING, 1);
+    }
+
+    // row `i` as a vector: `m[i]`, and each value of `for row in m`
+    fn __row__(&self, i: int) -> Vector<T> {
+        let at = matrix_index(i, self.rows, 0) * self.cols;
+        let out = Vector<T>::__raw__(self.cols);
+        let x = self.data.items;
+        let o = out.data.items;
+        for j in 0..self.cols {
+            o[j] = x[at + j];
+        }
+        return out;
+    }
+
+    // column `j` as a vector: `m[:, j]`
+    fn __column__(&self, j: int) -> Vector<T> {
+        let at = matrix_index(j, self.cols, 1);
+        let out = Vector<T>::__raw__(self.rows);
+        let x = self.data.items;
+        let o = out.data.items;
+        for i in 0..self.rows {
+            o[i] = x[i * self.cols + at];
+        }
+        return out;
+    }
+
+    // `m[a:b:c]` (and `m[a:b:c, :]`): those rows, a new matrix of them
+    fn __rows__(&self, start: int, stop: int, step: int) -> Matrix<T> {
+        return self.__block__(start, stop, step, MATRIX_MISSING, MATRIX_MISSING, 1);
+    }
+
+    // `m[i] = value` (and `m[i, :]`): as many values as a row has, or one stretched to fit
+    fn __set_row__(&mut self, i: int, value: Vector<T>) {
+        matrix_put<T>(self.data.items, matrix_index(i, self.rows, 0) * self.cols, 1, self.cols, value);
+    }
+
+    // `m[:, j] = value`: as many values as a column has, or one stretched to fit
+    fn __set_column__(&mut self, j: int, value: Vector<T>) {
+        matrix_put<T>(self.data.items, matrix_index(j, self.cols, 1), self.cols, self.rows, value);
+    }
+
+    // `m[i] = x`: number `x` in each place of row `i`
+    fn __fill_row__(&mut self, i: int, value: T) {
+        matrix_fill<T>(self.data.items, matrix_index(i, self.rows, 0) * self.cols, 1, self.cols, value);
+    }
+
+    // `m[:, j] = x`: number `x` in each place of column `j`
+    fn __fill_column__(&mut self, j: int, value: T) {
+        matrix_fill<T>(self.data.items, matrix_index(j, self.cols, 1), self.cols, self.rows, value);
+    }
+
+    // `m[r0:r1:rs, c0:c1:cs] = x`: number `x` in each place those take (see `__block__`)
+    fn __fill_block__(&mut self, r0: int, r1: int, rs: int, c0: int, c1: int, cs: int, value: T) {
+        let fr = matrix_axis_first(r0, r1, rs, self.rows, 0);
+        let nr = matrix_axis_count(r0, r1, rs, self.rows);
+        let fc = matrix_axis_first(c0, c1, cs, self.cols, 1);
+        let nc = matrix_axis_count(c0, c1, cs, self.cols);
+        for i in 0..nr {
+            matrix_fill<T>(self.data.items, (fr + i * rs) * self.cols + fc, cs, nc, value);
+        }
+    }
+
+    // the values as a vector, row after row (the same values: see `__matrix__`)
+    fn __vector__(&self) -> Vector<T> {
+        return Vector<T> { data: self.data };
+    }
+
+    // `m[r0:r1:rs, c0:c1:cs]`: the rows and columns those take (a bound left out is
+    // `MATRIX_MISSING`; an index is `i, MATRIX_INDEX, 1`), a new matrix of them
+    fn __block__(&self, r0: int, r1: int, rs: int, c0: int, c1: int, cs: int) -> Matrix<T> {
+        let fr = matrix_axis_first(r0, r1, rs, self.rows, 0);
+        let nr = matrix_axis_count(r0, r1, rs, self.rows);
+        let fc = matrix_axis_first(c0, c1, cs, self.cols, 1);
+        let nc = matrix_axis_count(c0, c1, cs, self.cols);
+        let out = Matrix<T>::__raw__(nr, nc);
+        let x = self.data.items;
+        let o = out.data.items;
+        for i in 0..nr {
+            for j in 0..nc {
+                o[i * nc + j] = x[(fr + i * rs) * self.cols + fc + j * cs];
+            }
+        }
+        return out;
+    }
+
+    // `m[r0:r1:rs, c0:c1:cs] = value`: `value` a matrix of as many rows and columns, or one row or
+    // column of it (or one value) stretched to fit, as numpy's
+    fn __set_block__(&mut self, r0: int, r1: int, rs: int, c0: int, c1: int, cs: int, value: Matrix<T>) {
+        let fr = matrix_axis_first(r0, r1, rs, self.rows, 0);
+        let nr = matrix_axis_count(r0, r1, rs, self.rows);
+        let fc = matrix_axis_first(c0, c1, cs, self.cols, 1);
+        let nc = matrix_axis_count(c0, c1, cs, self.cols);
+        if __sf_checks() != 0 {
+            if (value.rows != 1 && value.rows != nr) || (value.cols != 1 && value.cols != nc) {
+                matrix_into_error(value.rows, value.cols, nr, nc);
+            }
+        }
+        let x = self.data.items;
+        let y = value.data.items;
+        let yr = value.rows == 1 ? 0 : value.cols;
+        let yc = value.cols == 1 ? 0 : 1;
+        for i in 0..nr {
+            for j in 0..nc {
+                x[(fr + i * rs) * self.cols + fc + j * cs] = y[i * yr + j * yc];
+            }
+        }
+    }
+
+    // the rows as lists (numpy's `tolist`)
+    fn tolist(&self) -> List<List<T>> {
+        let out: List<List<T>> = [];
+        for i in 0..self.rows {
+            let row: List<T> = [];
+            for j in 0..self.cols {
+                row.push(self.data[i * self.cols + j]);
+            }
+            out.push(row);
+        }
+        return out;
+    }
+
+    // the values in a row (numpy's `flatten` and `ravel`: a new vector)
+    fn flatten(&self) -> Vector<T> {
+        return Vector<T> { data: self.data.copy() };
+    }
+
+    fn ravel(&self) -> Vector<T> {
+        return Vector<T> { data: self.data.copy() };
+    }
+}
+
+// A vector: numbers in a row, numpy's 1-D array (`np.array([1, 2, 3])`), with a matrix's
+// operators, broadcasting (against a matrix, a vector is a row) and types. A vector assigned to
+// another variable is the same vector, as in numpy; `v.copy()` makes another.
+struct Vector<T> {
+    data: List<T>,
+}
+
+impl<T> Vector<T> {
+    // `n` of `value`
+    fn full(n: int, value: T) -> Vector<T> {
+        if n < 0 {
+            matrix_size_error();
+        }
+        return Vector<T> { data: matrix_list<T>(n, value) };
+    }
+
+    fn zeros(n: int) -> Vector<T> {
+        return Vector<T>::full(n, 0 as T);
+    }
+
+    // `n` values not yet written, for what writes each of them (see `matrix_raw`)
+    fn __raw__(n: int) -> Vector<T> {
+        return Vector<T> { data: matrix_raw<T>(n) };
+    }
+
+    fn ones(n: int) -> Vector<T> {
+        return Vector<T>::full(n, 1 as T);
+    }
+
+    // a vector of `values`
+    fn of(values: List<T>) -> Vector<T> {
+        return Vector<T> { data: values.copy() };
+    }
+
+    // a number as a vector of one value, which goes with any other (`v * 2`)
+    fn __coerce__(x: T) -> Vector<T> {
+        return Vector<T>::full(1, x);
+    }
+
+    // value `i` (from the end if negative, as in numpy)
+    // (where the program checks, `matrix_index` checks the index too)
+    fn get(&self, i: int) -> T {
+        let at = i < 0 ? i + self.data.count : i;
+        if __sf_checks() != 0 {
+            at = matrix_index(i, self.data.count, 0);
+        }
+        return self.data.items[at];
+    }
+
+    fn set(&mut self, i: int, value: T) {
+        let at = i < 0 ? i + self.data.count : i;
+        if __sf_checks() != 0 {
+            at = matrix_index(i, self.data.count, 0);
+        }
+        self.data.items[at] = value;
+    }
+
+    fn size(&self) -> int {
+        return len(self.data);
+    }
+
+    fn __len__(&self) -> int {
+        return len(self.data);
+    }
+
+    // numpy's `v.shape`, `v.ndim` and `v.dtype`
+    fn shape(&self) -> (int,) {
+        return (len(self.data),);
+    }
+
+    fn ndim(&self) -> int {
+        return 1;
+    }
+
+    fn dtype(&self) -> string {
+        return matrix_dtype(str(0 as T));
+    }
+
+    fn copy(&self) -> Vector<T> {
+        return Vector<T> { data: self.data.copy() };
+    }
+
+    // (a vector is its own transpose, as in numpy)
+    fn transpose(&self) -> Vector<T> {
+        return Vector<T> { data: self.data };
+    }
+
+    // the vector as a 1 x n matrix of the same values: what its operators work on
+    fn __matrix__(&self) -> Matrix<T> {
+        return Matrix<T> { rows: 1, cols: len(self.data), data: self.data };
+    }
+
+    // the same values in `rows` x `cols`
+    fn reshape(&self, rows: int, cols: int) -> Matrix<T> {
+        return self.__matrix__().reshape(rows, cols);
+    }
+
+    fn reshape1(&self, n: int) -> Vector<T> {
+        return self.__matrix__().reshape1(n);
+    }
+
+    fn tolist(&self) -> List<T> {
+        return self.data.copy();
+    }
+
+    fn flatten(&self) -> Vector<T> {
+        return Vector<T> { data: self.data.copy() };
+    }
+
+    fn ravel(&self) -> Vector<T> {
+        return Vector<T> { data: self.data.copy() };
+    }
+
+    // `v[start:stop:step]`: the values those take (a bound left out is `MATRIX_MISSING`), a new
+    // vector of them
+    fn __part__(&self, start: int, stop: int, step: int) -> Vector<T> {
+        let n = len(self.data);
+        let first = matrix_slice_first(start, stop, step, n);
+        let count = matrix_slice_count(start, stop, step, n);
+        let out = Vector<T>::__raw__(count);
+        let x = self.data.items;
+        let o = out.data.items;
+        for k in 0..count {
+            o[k] = x[first + k * step];
+        }
+        return out;
+    }
+
+    // `v[a:b]`
+    fn slice(&self, start: int, stop: int) -> Vector<T> {
+        return self.__part__(start, stop, 1);
+    }
+
+    // `v[start:stop:step] = value`: `value` as many values, or one stretched to fit
+    fn __set_part__(&mut self, start: int, stop: int, step: int, value: Vector<T>) {
+        let n = len(self.data);
+        matrix_put<T>(self.data.items, matrix_slice_first(start, stop, step, n), step, matrix_slice_count(start, stop, step, n), value);
+    }
+
+    // `v[start:stop:step] = x`: number `x` in each place those take
+    fn __fill_part__(&mut self, start: int, stop: int, step: int, value: T) {
+        let n = len(self.data);
+        matrix_fill<T>(self.data.items, matrix_slice_first(start, stop, step, n), step, matrix_slice_count(start, stop, step, n), value);
+    }
+
+    // as numpy shows it: `[1 2 3]`, the values as wide as the widest (see `matrix_texts`), on
+    // lines of up to 75 characters
+    fn __str__(&self) -> string {
+        let texts: List<string> = [];
+        for k in 0..len(self.data) {
+            texts.push(str(self.data[k]));
+        }
+        texts = matrix_texts(texts);
+        return "[" + matrix_line(texts, 0, len(texts), matrix_width(texts), 75, " ") + "]";
     }
 }
 // Where the value in row `i`, column `j` of a `rows` x `cols` matrix is (a negative one counting
@@ -153,10 +482,222 @@ impl<T> Matrix<T> {
 fn matrix_place(i: int, j: int, rows: int, cols: int) -> int {
     let r = i < 0 ? i + rows : i;
     let c = j < 0 ? j + cols : j;
-    if r < 0 || r >= rows || c < 0 || c >= cols {
-        __sf_fail(f"index ({i}, {j}) is out of bounds for a matrix of shape ({rows},{cols})");
+    if __sf_checks() != 0 {
+        if r < 0 || r >= rows || c < 0 || c >= cols {
+            matrix_fail("index (%d, %d) is out of bounds for a matrix of shape (%d,%d)", i, j, rows, cols, 0, 0);
+        }
     }
     return r * cols + c;
+}
+
+// numpy's name for the type of values whose 0 `str` gives as `zero`.
+fn matrix_dtype(zero: string) -> string {
+    if zero == "0" {
+        return "int64";
+    }
+    if zero == "false" {
+        return "bool";
+    }
+    if zero.contains("j") {
+        return "complex128";
+    }
+    return "float64";
+}
+
+// A list of `n` values, each `value`: one block (of zeros, unless `value` isn't one).
+fn matrix_list<T>(n: int, value: T) -> List<T> {
+    let list = List<T>::new();
+    list.reserve(n);
+    list.count = n;
+    if value != (0 as T) {
+        let x = list.items;
+        for k in 0..n {
+            x[k] = value;
+        }
+    }
+    return list;
+}
+
+// A list of `n` values not yet written, for what writes each of them (an operator's result): no
+// zeros written first; a big block from those kept, where the program is made for speed (see
+// `__sf_list_block`).
+fn matrix_raw<T>(n: int) -> List<T> {
+    let list = List<T>::new();
+    if n > 0 {
+        if __sf_speed() != 0 {
+            list.items = __sf_list_block(n * sizeof(T)) as *T;
+        } else {
+            list.items = __sf_block(n * sizeof(T)) as *T;
+        }
+        list.room = n;
+        list.count = n;
+    }
+    return list;
+}
+
+// (numpy's error for a size below 0)
+fn matrix_size_error() {
+    __sf_fail("negative dimensions are not allowed");
+}
+
+// numpy's error `format` says, with up to six numbers, on stderr, then exit code 1 (as
+// `__sf_fail`): one place that writes each of them, the C library's `sprintf` doing the writing
+fn matrix_fail(format: *u8, a: int, b: int, c: int, d: int, e: int, f: int) {
+    let text: *u8 = malloc(400);
+    sprintf(text, format, a, b, c, d, e, f);
+    __sf_fail(text);
+}
+
+// A bound of a slice left out (`v[:3]`), and the stop that makes a bound an index instead
+// (`m[1, :]`: see `matrix_axis_first`).
+const MATRIX_MISSING: int = -2147483648;
+const MATRIX_INDEX: int = -2147483647;
+
+// Index `i` of `n` along `axis` (from the end if negative), or numpy's error.
+fn matrix_index(i: int, n: int, axis: int) -> int {
+    let k = i < 0 ? i + n : i;
+    if __sf_checks() != 0 {
+        if k < 0 || k >= n {
+            matrix_fail("index %d is out of bounds for axis %d with size %d", i, axis, n, 0, 0, 0);
+        }
+    }
+    return k;
+}
+
+// The first place a slice `start:stop:step` takes of `n` values, as Python's slices do (a bound
+// left out is `MATRIX_MISSING`; a bound past an end is that end).
+fn matrix_slice_first(start: int, stop: int, step: int, n: int) -> int {
+    if __sf_checks() != 0 {
+        if step == 0 {
+            __sf_fail("slice step cannot be zero");
+        }
+    }
+    if start == MATRIX_MISSING {
+        return step > 0 ? 0 : n - 1;
+    }
+    let first = start < 0 ? start + n : start;
+    if first < 0 {
+        return step > 0 ? 0 : -1;
+    }
+    if first >= n {
+        return step > 0 ? n : n - 1;
+    }
+    return first;
+}
+
+// How many values the slice takes.
+fn matrix_slice_count(start: int, stop: int, step: int, n: int) -> int {
+    let first = matrix_slice_first(start, stop, step, n);
+    let last = stop;
+    if stop == MATRIX_MISSING {
+        last = step > 0 ? n : -1;
+    } else {
+        last = stop < 0 ? stop + n : stop;
+        if last < 0 {
+            last = step > 0 ? 0 : -1;
+        } else if last >= n {
+            last = step > 0 ? n : n - 1;
+        }
+    }
+    if step > 0 {
+        return last > first ? (last - first + step - 1) div step : 0;
+    }
+    return first > last ? (first - last - step - 1) div (0 - step) : 0;
+}
+
+// Along one side of a matrix: an index (`start`, with `MATRIX_INDEX` for `stop`), or a slice.
+fn matrix_axis_first(start: int, stop: int, step: int, n: int, axis: int) -> int {
+    if stop == MATRIX_INDEX {
+        return matrix_index(start, n, axis);
+    }
+    return matrix_slice_first(start, stop, step, n);
+}
+
+fn matrix_axis_count(start: int, stop: int, step: int, n: int) -> int {
+    if stop == MATRIX_INDEX {
+        return 1;
+    }
+    return matrix_slice_count(start, stop, step, n);
+}
+
+// `count` places of `x`, `step` apart from `first`, given `value`'s values: as many, or one
+// stretched to fit (a vector put in a row, a column or a vector's slice, as numpy puts it)
+fn matrix_put<T>(x: *T, first: int, step: int, count: int, value: Vector<T>) {
+    let m = value.data.count;
+    if __sf_checks() != 0 {
+        if m != 1 && m != count {
+            vector_into_error(m, count);
+        }
+    }
+    let y = value.data.items;
+    let ys = m == 1 ? 0 : 1;
+    for k in 0..count {
+        x[first + k * step] = y[k * ys];
+    }
+}
+
+// `count` places of `x`, `step` apart from `first`, each given number `value`
+fn matrix_fill<T>(x: *T, first: int, step: int, count: int, value: T) {
+    for k in 0..count {
+        x[first + k * step] = value;
+    }
+}
+
+// The columns of a matrix of `rows` x `cols` and a vector of `m` values (a row stretched down
+// it), broadcast together, or numpy's error (`first`: the vector written first)
+fn matrix_vector_fit(rows: int, cols: int, m: int, first: bool) -> int {
+    if cols == m || m == 1 {
+        return cols;
+    }
+    if cols == 1 {
+        return m;
+    }
+    if first {
+        matrix_fail("operands could not be broadcast together with shapes (%d,) (%d,%d)", m, rows, cols, 0, 0, 0);
+    }
+    matrix_fail("operands could not be broadcast together with shapes (%d,%d) (%d,)", rows, cols, m, 0, 0, 0);
+    return cols;
+}
+
+// (numpy's error for values that don't fit where they're put)
+fn matrix_into_error(vr: int, vc: int, nr: int, nc: int) {
+    matrix_fail("could not broadcast input array from shape (%d,%d) into shape (%d,%d)", vr, vc, nr, nc, 0, 0);
+}
+
+// (numpy's error for values that don't fit where they're put, in a vector)
+fn vector_into_error(m: int, count: int) {
+    matrix_fail("could not broadcast input array from shape (%d,) into shape (%d,)", m, count, 0, 0, 0, 0);
+}
+
+// The widest of `texts`.
+fn matrix_width(texts: List<string>) -> int {
+    let width = 0;
+    for k in 0..len(texts) {
+        if len(texts[k]) > width {
+            width = len(texts[k]);
+        }
+    }
+    return width;
+}
+
+// Values `from` to `from + count` of `texts`, each made `width` wide, with a space between each,
+// on lines of at most `limit` characters, each line after the first starting with `indent`, as
+// numpy wraps an array's row.
+fn matrix_line(texts: List<string>, from: int, count: int, width: int, limit: int, indent: string) -> string {
+    let out = "";
+    let line = indent;
+    for k in from..from + count {
+        let word = " " * (width - len(texts[k])) + texts[k];
+        if len(line) + len(word) > limit - 1 && len(line) > len(indent) {
+            out = out + line.rstrip() + "\n";
+            line = indent;
+        }
+        line = line + word;
+        if k < from + count - 1 {
+            line = line + " ";
+        }
+    }
+    return (out + line)[len(indent):];
 }
 
 // The texts of a matrix's values (as `str` makes them) as numpy shows an array's: bools as `True`
@@ -276,7 +817,7 @@ fn matrix_fit(a: int, b: int, ar: int, ac: int, br: int, bc: int) -> int {
     if a == 1 {
         return b;
     }
-    __sf_fail(f"operands could not be broadcast together with shapes ({ar},{ac}) ({br},{bc})");
+    matrix_fail("operands could not be broadcast together with shapes (%d,%d) (%d,%d)", ar, ac, br, bc, 0, 0);
     return a;
 }
 
@@ -288,37 +829,72 @@ fn matrix_from(i: int, j: int, rows: int, cols: int) -> int {
 
 // ---------------------------------------------------------------------------------- operators
 
+// (each value by value, a row or a column of one side stretched to fit the other: the
+// step from row to row, and from column to column, of each side is 0 where it's stretched)
 fn __add__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<promote<A, B>>::zeros(rows, cols);
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
     for i in 0..rows {
         for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) + (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) + (y[i * yr + j * yc] as promote<A, B>);
         }
     }
     return out;
 }
 
 fn __sub__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<promote<A, B>>::zeros(rows, cols);
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
     for i in 0..rows {
         for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) - (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) - (y[i * yr + j * yc] as promote<A, B>);
         }
     }
     return out;
 }
 
 fn __mul__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<promote<A, B>>::zeros(rows, cols);
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
     for i in 0..rows {
         for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) * (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) * (y[i * yr + j * yc] as promote<A, B>);
         }
     }
     return out;
@@ -326,12 +902,161 @@ fn __mul__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
 
 // `/` divides exactly: whole numbers give floats
 fn __truediv__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<inexact<promote<A, B> > > {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<inexact<promote<A, B> > >::zeros(rows, cols);
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<inexact<promote<A, B> > >::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
     for i in 0..rows {
         for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as inexact<promote<A, B>>) / (b.data[matrix_from(i, j, b.rows, b.cols)] as inexact<promote<A, B>>);
+            o[i * cols + j] = (x[i * xr + j * xc] as inexact<promote<A, B>>) / (y[i * yr + j * yc] as inexact<promote<A, B>>);
+        }
+    }
+    return out;
+}
+
+fn __eq__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<bool>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) == (y[i * yr + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __ne__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<bool>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) != (y[i * yr + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __lt__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<bool>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) < (y[i * yr + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __le__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<bool>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) <= (y[i * yr + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __gt__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<bool>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) > (y[i * yr + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __ge__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
+    let rows = a.rows == 1 ? b.rows : a.rows;
+    let cols = a.cols == 1 ? b.cols : a.cols;
+    if __sf_checks() != 0 {
+        rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
+        cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
+    }
+    let out = Matrix<bool>::__raw__(rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xr = a.rows == 1 ? 0 : a.cols;
+    let xc = a.cols == 1 ? 0 : 1;
+    let yr = b.rows == 1 ? 0 : b.cols;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * xr + j * xc] as promote<A, B>) >= (y[i * yr + j * yc] as promote<A, B>);
         }
     }
     return out;
@@ -339,98 +1064,66 @@ fn __truediv__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<inexact<promote<A, B>
 
 // the matrix product: row by column
 fn __matmul__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
-    if a.cols != b.rows {
-        __sf_fail(f"matmul: the shapes ({a.rows},{a.cols}) and ({b.rows},{b.cols}) don't fit ({a.cols} is not {b.rows})");
+    if __sf_checks() != 0 {
+        if a.cols != b.rows {
+            matrix_matmul_error(a.rows, a.cols, b.rows, b.cols);
+        }
     }
-    let out = Matrix<promote<A, B>>::zeros(a.rows, b.cols);
+    let out = Matrix<promote<A, B>>::__raw__(a.rows, b.cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let n = a.cols;
+    let m = b.cols;
     for i in 0..a.rows {
-        for j in 0..b.cols {
-            let sum = 0 as promote<A, B>;
-            for k in 0..a.cols {
-                sum = sum + (a.data[i * a.cols + k] as promote<A, B>) * (b.data[k * b.cols + j] as promote<A, B>);
+        let j = 0;
+        // (made for speed: four columns at a time, four sums apart, each in the order it has
+        // alone, so the same numbers)
+        if __sf_speed() != 0 {
+            while j + 4 <= m {
+                let s0 = 0 as promote<A, B>;
+                let s1 = 0 as promote<A, B>;
+                let s2 = 0 as promote<A, B>;
+                let s3 = 0 as promote<A, B>;
+                for k in 0..n {
+                    let v = x[i * n + k] as promote<A, B>;
+                    let r = k * m + j;
+                    s0 = s0 + v * (y[r] as promote<A, B>);
+                    s1 = s1 + v * (y[r + 1] as promote<A, B>);
+                    s2 = s2 + v * (y[r + 2] as promote<A, B>);
+                    s3 = s3 + v * (y[r + 3] as promote<A, B>);
+                }
+                let at = i * m + j;
+                o[at] = s0;
+                o[at + 1] = s1;
+                o[at + 2] = s2;
+                o[at + 3] = s3;
+                j += 4;
             }
-            out.data[i * b.cols + j] = sum;
+        }
+        while j < m {
+            let sum = 0 as promote<A, B>;
+            for k in 0..n {
+                sum = sum + (x[i * n + k] as promote<A, B>) * (y[k * m + j] as promote<A, B>);
+            }
+            o[i * m + j] = sum;
+            j += 1;
         }
     }
     return out;
 }
 
-fn __eq__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<bool>::zeros(rows, cols);
-    for i in 0..rows {
-        for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) == (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
-        }
-    }
-    return out;
-}
-
-fn __ne__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<bool>::zeros(rows, cols);
-    for i in 0..rows {
-        for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) != (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
-        }
-    }
-    return out;
-}
-
-fn __lt__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<bool>::zeros(rows, cols);
-    for i in 0..rows {
-        for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) < (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
-        }
-    }
-    return out;
-}
-
-fn __le__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<bool>::zeros(rows, cols);
-    for i in 0..rows {
-        for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) <= (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
-        }
-    }
-    return out;
-}
-
-fn __gt__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<bool>::zeros(rows, cols);
-    for i in 0..rows {
-        for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) > (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
-        }
-    }
-    return out;
-}
-
-fn __ge__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<bool> {
-    let rows = matrix_fit(a.rows, b.rows, a.rows, a.cols, b.rows, b.cols);
-    let cols = matrix_fit(a.cols, b.cols, a.rows, a.cols, b.rows, b.cols);
-    let out = Matrix<bool>::zeros(rows, cols);
-    for i in 0..rows {
-        for j in 0..cols {
-            out.data[i * cols + j] = (a.data[matrix_from(i, j, a.rows, a.cols)] as promote<A, B>) >= (b.data[matrix_from(i, j, b.rows, b.cols)] as promote<A, B>);
-        }
-    }
-    return out;
+// (numpy's error for a product of shapes that don't fit)
+fn matrix_matmul_error(ar: int, ac: int, br: int, bc: int) {
+    matrix_fail("matmul: the shapes (%d,%d) and (%d,%d) don't fit (%d is not %d)", ar, ac, br, bc, ac, br);
 }
 
 fn __neg__<T>(m: Matrix<T>) -> Matrix<T> {
-    let out = m.copy();
+    let out = Matrix<T>::__raw__(m.rows, m.cols);
+    let x = m.data.items;
+    let o = out.data.items;
     for k in 0..m.rows * m.cols {
-        out.data[k] = -m.data[k];
+        o[k] = -x[k];
     }
     return out;
 }
@@ -438,16 +1131,19 @@ fn __neg__<T>(m: Matrix<T>) -> Matrix<T> {
 
 // The values as numbers that hold fractions (numpy's `inexact`): ints and bools as floats.
 fn matrix_inexact<T>(m: Matrix<T>) -> Matrix<inexact<T>> {
-    let out = Matrix<inexact<T>>::zeros(m.rows, m.cols);
+    let out = Matrix<inexact<T>>::__raw__(m.rows, m.cols);
+    let x = m.data.items;
+    let o = out.data.items;
     for k in 0..m.rows * m.cols {
-        out.data[k] = m.data[k] as inexact<T>;
+        o[k] = x[k] as inexact<T>;
     }
     return out;
 }
 
+
 // The values as complex numbers.
 fn matrix_complex<T>(m: Matrix<T>) -> Matrix<complex> {
-    let out = Matrix<complex>::zeros(m.rows, m.cols);
+    let out = Matrix<complex>::__raw__(m.rows, m.cols);
     for k in 0..m.rows * m.cols {
         out.data[k] = m.data[k] as complex;
     }
@@ -455,31 +1151,38 @@ fn matrix_complex<T>(m: Matrix<T>) -> Matrix<complex> {
 }
 
 fn matrix_sum<T>(m: Matrix<T>) -> T {
+    let x = m.data.items;
     let total = 0 as T;
     for k in 0..m.rows * m.cols {
-        total = total + m.data[k];
+        total = total + x[k];
     }
     return total;
 }
+
 
 fn matrix_prod<T>(m: Matrix<T>) -> T {
+    let x = m.data.items;
     let total = 1 as T;
     for k in 0..m.rows * m.cols {
-        total = total * m.data[k];
+        total = total * x[k];
     }
     return total;
 }
 
+
 fn matrix_mean<T>(m: Matrix<T>) -> inexact<T> {
-    if m.rows * m.cols == 0 {
+    let n = m.rows * m.cols;
+    if n == 0 {
         __sf_fail("the mean of an empty matrix");
     }
+    let x = m.data.items;
     let total = 0 as inexact<T>;
-    for k in 0..m.rows * m.cols {
-        total = total + (m.data[k] as inexact<T>);
+    for k in 0..n {
+        total = total + (x[k] as inexact<T>);
     }
-    return total / ((m.rows * m.cols) as inexact<T>);
+    return total / (n as inexact<T>);
 }
+
 
 fn matrix_min<T>(m: Matrix<T>) -> T {
     if m.rows * m.cols == 0 {
@@ -529,13 +1232,15 @@ fn matrix_all<T>(m: Matrix<T>) -> bool {
 
 // the sum down the diagonal
 fn matrix_trace<T>(m: Matrix<T>) -> T {
+    let x = m.data.items;
     let total = 0 as T;
     let n = m.rows < m.cols ? m.rows : m.cols;
     for i in 0..n {
-        total = total + m.data[i * m.cols + i];
+        total = total + x[i * m.cols + i];
     }
     return total;
 }
+
 
 // the matrix product (numpy's `dot` and `matmul` of two matrices)
 fn matrix_dot<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
@@ -548,13 +1253,15 @@ fn matrix_matmul<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
 
 // The square root of the sum of the squares of the values' sizes (Frobenius', numpy's `norm`).
 fn matrix_norm<T>(m: Matrix<T>) -> float {
+    let x = m.data.items;
     let total = 0.0;
     for k in 0..m.rows * m.cols {
-        let x = abs(m.data[k]) as float;
-        total = total + x * x;
+        let a = abs(x[k]) as float;
+        total = total + a * a;
     }
     return sqrt(total);
 }
+
 
 // Every value of `m` close to `other`'s: within `1e-8 + 1e-5 * |other|` (numpy's `allclose`).
 fn matrix_allclose<A, B>(a: Matrix<A>, b: Matrix<B>) -> bool {
@@ -581,13 +1288,16 @@ fn matrix_square(rows: int, cols: int, what: string) {
     }
 }
 
-// The determinant, by elimination with the largest value of each column as its pivot (as LAPACK
-// does it, so whole numbers give a float, as in numpy).
+// The determinant, as numpy works it out: elimination with the largest value of each column as
+// its pivot, each row below taking the pivot's reciprocal times its value (LAPACK's `getrf`, so
+// whole numbers give a float), then the sign of the pivots' product times `exp` of the sum of
+// their logarithms (numpy's `slogdet`).
 fn matrix_det<T>(m: Matrix<T>) -> inexact<T> {
     matrix_square(m.rows, m.cols, "det");
     let n = m.rows;
     let a = matrix_inexact(m);
-    let det = 1 as inexact<T>;
+    let sign = 1 as inexact<T>;
+    let logdet = 0.0;
     for c in 0..n {
         let p = c;
         for r in c + 1..n {
@@ -604,24 +1314,28 @@ fn matrix_det<T>(m: Matrix<T>) -> inexact<T> {
                 a.data[c * n + j] = a.data[p * n + j];
                 a.data[p * n + j] = t;
             }
-            det = -det;
+            sign = -sign;
         }
-        det = det * a.data[c * n + c];
+        let pivot = a.data[c * n + c];
+        let size = abs(pivot) as float;
+        sign = sign * (pivot / (size as inexact<T>));
+        logdet = logdet + log(size);
+        let reciprocal = (1 as inexact<T>) / pivot;
         for r in c + 1..n {
-            let f = a.data[r * n + c] / a.data[c * n + c];
-            for j in c..n {
+            let f = a.data[r * n + c] * reciprocal;
+            for j in c + 1..n {
                 a.data[r * n + j] = a.data[r * n + j] - f * a.data[c * n + j];
             }
         }
     }
-    return det;
+    return sign * (exp(logdet) as inexact<T>);
 }
 
 // `x` with `a @ x == b`, `b` a matrix of as many rows (numpy's `solve`); an error if `a` is singular.
 fn matrix_solve<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<inexact<promote<A, B> > > {
     matrix_square(a.rows, a.cols, "solve");
     if b.rows != a.rows {
-        __sf_fail(f"solve: ({a.rows},{a.cols}) and ({b.rows},{b.cols}) don't fit");
+        matrix_fail("solve: (%d,%d) and (%d,%d) don't fit", a.rows, a.cols, b.rows, b.cols, 0, 0);
     }
     let n = a.rows;
     let k = b.cols;
@@ -1216,4 +1930,899 @@ fn matrix_eig<T>(m: Matrix<T>) -> Eig {
 fn matrix_eigvals<T>(m: Matrix<T>) -> Matrix<complex> {
     matrix_square(m.rows, m.cols, "eigvals");
     return matrix_eigenvalues(matrix_complex(m));
+}
+
+// ---------------------------------------------------------------------------------- vectors' operators
+
+// The length of a result from two vectors' lengths: the same, or 1 against anything; else
+// numpy's error.
+fn vector_fit(a: int, b: int) -> int {
+    if a == b || b == 1 {
+        return a;
+    }
+    if a == 1 {
+        return b;
+    }
+    matrix_fail("operands could not be broadcast together with shapes (%d,) (%d,)", a, b, 0, 0, 0, 0);
+    return a;
+}
+
+// (numpy's error for a product of vectors and matrices whose lengths don't fit)
+fn vector_matmul_error(size: int, wanted: int) {
+    matrix_fail("matmul: Input operand 1 has a mismatch in its core dimension 0, with gufunc signature (n?,k),(k,m?)->(n?,m?) (size %d is different from %d)", size, wanted, 0, 0, 0, 0);
+}
+
+// (each operator of a vector and a vector, value by value, one of a single value stretched to
+// fit; of a vector and a matrix, the vector as a row of it: see `__matrix__`)
+fn __add___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<promote<A, B>> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<promote<A, B>>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) + (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+// (a vector, a row, with each row of a matrix: see `matrix_vector_fit`)
+fn __add___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
+    let m = a.data.count;
+    let cols = b.cols == 1 ? m : b.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(b.rows, b.cols, m, true);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(b.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = m == 1 ? 0 : 1;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..b.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[j * xs] as promote<A, B>) + (y[i * b.cols + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __add___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<promote<A, B>> {
+    let m = b.data.count;
+    let cols = a.cols == 1 ? m : a.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(a.rows, a.cols, m, false);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(a.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xc = a.cols == 1 ? 0 : 1;
+    let ys = m == 1 ? 0 : 1;
+    for i in 0..a.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * a.cols + j * xc] as promote<A, B>) + (y[j * ys] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __sub___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<promote<A, B>> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<promote<A, B>>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) - (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+// (a vector, a row, with each row of a matrix: see `matrix_vector_fit`)
+fn __sub___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
+    let m = a.data.count;
+    let cols = b.cols == 1 ? m : b.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(b.rows, b.cols, m, true);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(b.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = m == 1 ? 0 : 1;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..b.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[j * xs] as promote<A, B>) - (y[i * b.cols + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __sub___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<promote<A, B>> {
+    let m = b.data.count;
+    let cols = a.cols == 1 ? m : a.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(a.rows, a.cols, m, false);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(a.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xc = a.cols == 1 ? 0 : 1;
+    let ys = m == 1 ? 0 : 1;
+    for i in 0..a.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * a.cols + j * xc] as promote<A, B>) - (y[j * ys] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __mul___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<promote<A, B>> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<promote<A, B>>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) * (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+// (a vector, a row, with each row of a matrix: see `matrix_vector_fit`)
+fn __mul___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
+    let m = a.data.count;
+    let cols = b.cols == 1 ? m : b.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(b.rows, b.cols, m, true);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(b.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = m == 1 ? 0 : 1;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..b.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[j * xs] as promote<A, B>) * (y[i * b.cols + j * yc] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __mul___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<promote<A, B>> {
+    let m = b.data.count;
+    let cols = a.cols == 1 ? m : a.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(a.rows, a.cols, m, false);
+    }
+    let out = Matrix<promote<A, B>>::__raw__(a.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xc = a.cols == 1 ? 0 : 1;
+    let ys = m == 1 ? 0 : 1;
+    for i in 0..a.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * a.cols + j * xc] as promote<A, B>) * (y[j * ys] as promote<A, B>);
+        }
+    }
+    return out;
+}
+
+fn __truediv___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<inexact<promote<A, B> > > {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<inexact<promote<A, B> > >::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as inexact<promote<A, B>>) / (y[k * ys] as inexact<promote<A, B>>);
+    }
+    return out;
+}
+
+// (a vector, a row, with each row of a matrix: see `matrix_vector_fit`)
+fn __truediv___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<inexact<promote<A, B> > > {
+    let m = a.data.count;
+    let cols = b.cols == 1 ? m : b.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(b.rows, b.cols, m, true);
+    }
+    let out = Matrix<inexact<promote<A, B> > >::__raw__(b.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = m == 1 ? 0 : 1;
+    let yc = b.cols == 1 ? 0 : 1;
+    for i in 0..b.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[j * xs] as inexact<promote<A, B> >) / (y[i * b.cols + j * yc] as inexact<promote<A, B> >);
+        }
+    }
+    return out;
+}
+
+fn __truediv___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<inexact<promote<A, B> > > {
+    let m = b.data.count;
+    let cols = a.cols == 1 ? m : a.cols;
+    if __sf_checks() != 0 {
+        cols = matrix_vector_fit(a.rows, a.cols, m, false);
+    }
+    let out = Matrix<inexact<promote<A, B> > >::__raw__(a.rows, cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xc = a.cols == 1 ? 0 : 1;
+    let ys = m == 1 ? 0 : 1;
+    for i in 0..a.rows {
+        for j in 0..cols {
+            o[i * cols + j] = (x[i * a.cols + j * xc] as inexact<promote<A, B> >) / (y[j * ys] as inexact<promote<A, B> >);
+        }
+    }
+    return out;
+}
+
+fn __eq___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<bool> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<bool>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) == (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __eq___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<bool> {
+    return a.__matrix__() == b;
+}
+
+fn __eq___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<bool> {
+    return a == b.__matrix__();
+}
+
+fn __ne___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<bool> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<bool>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) != (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __ne___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<bool> {
+    return a.__matrix__() != b;
+}
+
+fn __ne___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<bool> {
+    return a != b.__matrix__();
+}
+
+fn __lt___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<bool> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<bool>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) < (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __lt___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<bool> {
+    return a.__matrix__() < b;
+}
+
+fn __lt___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<bool> {
+    return a < b.__matrix__();
+}
+
+fn __le___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<bool> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<bool>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) <= (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __le___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<bool> {
+    return a.__matrix__() <= b;
+}
+
+fn __le___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<bool> {
+    return a <= b.__matrix__();
+}
+
+fn __gt___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<bool> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<bool>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) > (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __gt___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<bool> {
+    return a.__matrix__() > b;
+}
+
+fn __gt___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<bool> {
+    return a > b.__matrix__();
+}
+
+fn __ge___vector<A, B>(a: Vector<A>, b: Vector<B>) -> Vector<bool> {
+    let n = a.data.count == 1 ? b.data.count : a.data.count;
+    if __sf_checks() != 0 {
+        n = vector_fit(a.data.count, b.data.count);
+    }
+    let out = Vector<bool>::__raw__(n);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let xs = a.data.count == 1 ? 0 : 1;
+    let ys = b.data.count == 1 ? 0 : 1;
+    for k in 0..n {
+        o[k] = (x[k * xs] as promote<A, B>) >= (y[k * ys] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __ge___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Matrix<bool> {
+    return a.__matrix__() >= b;
+}
+
+fn __ge___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Matrix<bool> {
+    return a >= b.__matrix__();
+}
+
+// `v @ w`: the sum of the products of their values (the dot product)
+// ---------------------------------------------------------------- operators with a number
+
+// (a matrix or a vector and a number on either side: each value with the number, which isn't
+// made a matrix first: see `Types::free_operator`)
+
+fn __add___matrix_scalar<A, B>(a: Matrix<A>, b: B) -> Matrix<promote<A, B>> {
+    let out = Matrix<promote<A, B>>::__raw__(a.rows, a.cols);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as promote<A, B>;
+    for k in 0..a.rows * a.cols {
+        o[k] = (x[k] as promote<A, B>) + y;
+    }
+    return out;
+}
+
+fn __add___scalar_matrix<A, B>(a: A, b: Matrix<B>) -> Matrix<promote<A, B>> {
+    let out = Matrix<promote<A, B>>::__raw__(b.rows, b.cols);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as promote<A, B>;
+    for k in 0..b.rows * b.cols {
+        o[k] = y + (x[k] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __add___vector_scalar<A, B>(a: Vector<A>, b: B) -> Vector<promote<A, B>> {
+    let out = Vector<promote<A, B>>::__raw__(a.data.count);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as promote<A, B>;
+    for k in 0..a.data.count {
+        o[k] = (x[k] as promote<A, B>) + y;
+    }
+    return out;
+}
+
+fn __add___scalar_vector<A, B>(a: A, b: Vector<B>) -> Vector<promote<A, B>> {
+    let out = Vector<promote<A, B>>::__raw__(b.data.count);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as promote<A, B>;
+    for k in 0..b.data.count {
+        o[k] = y + (x[k] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __sub___matrix_scalar<A, B>(a: Matrix<A>, b: B) -> Matrix<promote<A, B>> {
+    let out = Matrix<promote<A, B>>::__raw__(a.rows, a.cols);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as promote<A, B>;
+    for k in 0..a.rows * a.cols {
+        o[k] = (x[k] as promote<A, B>) - y;
+    }
+    return out;
+}
+
+fn __sub___scalar_matrix<A, B>(a: A, b: Matrix<B>) -> Matrix<promote<A, B>> {
+    let out = Matrix<promote<A, B>>::__raw__(b.rows, b.cols);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as promote<A, B>;
+    for k in 0..b.rows * b.cols {
+        o[k] = y - (x[k] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __sub___vector_scalar<A, B>(a: Vector<A>, b: B) -> Vector<promote<A, B>> {
+    let out = Vector<promote<A, B>>::__raw__(a.data.count);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as promote<A, B>;
+    for k in 0..a.data.count {
+        o[k] = (x[k] as promote<A, B>) - y;
+    }
+    return out;
+}
+
+fn __sub___scalar_vector<A, B>(a: A, b: Vector<B>) -> Vector<promote<A, B>> {
+    let out = Vector<promote<A, B>>::__raw__(b.data.count);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as promote<A, B>;
+    for k in 0..b.data.count {
+        o[k] = y - (x[k] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __mul___matrix_scalar<A, B>(a: Matrix<A>, b: B) -> Matrix<promote<A, B>> {
+    let out = Matrix<promote<A, B>>::__raw__(a.rows, a.cols);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as promote<A, B>;
+    for k in 0..a.rows * a.cols {
+        o[k] = (x[k] as promote<A, B>) * y;
+    }
+    return out;
+}
+
+fn __mul___scalar_matrix<A, B>(a: A, b: Matrix<B>) -> Matrix<promote<A, B>> {
+    let out = Matrix<promote<A, B>>::__raw__(b.rows, b.cols);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as promote<A, B>;
+    for k in 0..b.rows * b.cols {
+        o[k] = y * (x[k] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __mul___vector_scalar<A, B>(a: Vector<A>, b: B) -> Vector<promote<A, B>> {
+    let out = Vector<promote<A, B>>::__raw__(a.data.count);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as promote<A, B>;
+    for k in 0..a.data.count {
+        o[k] = (x[k] as promote<A, B>) * y;
+    }
+    return out;
+}
+
+fn __mul___scalar_vector<A, B>(a: A, b: Vector<B>) -> Vector<promote<A, B>> {
+    let out = Vector<promote<A, B>>::__raw__(b.data.count);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as promote<A, B>;
+    for k in 0..b.data.count {
+        o[k] = y * (x[k] as promote<A, B>);
+    }
+    return out;
+}
+
+fn __truediv___matrix_scalar<A, B>(a: Matrix<A>, b: B) -> Matrix<inexact<promote<A, B> >> {
+    let out = Matrix<inexact<promote<A, B> >>::__raw__(a.rows, a.cols);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as inexact<promote<A, B> >;
+    for k in 0..a.rows * a.cols {
+        o[k] = (x[k] as inexact<promote<A, B> >) / y;
+    }
+    return out;
+}
+
+fn __truediv___scalar_matrix<A, B>(a: A, b: Matrix<B>) -> Matrix<inexact<promote<A, B> >> {
+    let out = Matrix<inexact<promote<A, B> >>::__raw__(b.rows, b.cols);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as inexact<promote<A, B> >;
+    for k in 0..b.rows * b.cols {
+        o[k] = y / (x[k] as inexact<promote<A, B> >);
+    }
+    return out;
+}
+
+fn __truediv___vector_scalar<A, B>(a: Vector<A>, b: B) -> Vector<inexact<promote<A, B> >> {
+    let out = Vector<inexact<promote<A, B> >>::__raw__(a.data.count);
+    let x = a.data.items;
+    let o = out.data.items;
+    let y = b as inexact<promote<A, B> >;
+    for k in 0..a.data.count {
+        o[k] = (x[k] as inexact<promote<A, B> >) / y;
+    }
+    return out;
+}
+
+fn __truediv___scalar_vector<A, B>(a: A, b: Vector<B>) -> Vector<inexact<promote<A, B> >> {
+    let out = Vector<inexact<promote<A, B> >>::__raw__(b.data.count);
+    let x = b.data.items;
+    let o = out.data.items;
+    let y = a as inexact<promote<A, B> >;
+    for k in 0..b.data.count {
+        o[k] = y / (x[k] as inexact<promote<A, B> >);
+    }
+    return out;
+}
+
+fn __matmul___vector<A, B>(a: Vector<A>, b: Vector<B>) -> promote<A, B> {
+    let n = a.data.count;
+    if __sf_checks() != 0 {
+        if b.data.count != n {
+            vector_matmul_error(b.data.count, n);
+        }
+    }
+    let x = a.data.items;
+    let y = b.data.items;
+    let sum = 0 as promote<A, B>;
+    for k in 0..n {
+        sum = sum + (x[k] as promote<A, B>) * (y[k] as promote<A, B>);
+    }
+    return sum;
+}
+
+// `m @ v`: each row's dot product with `v`
+fn __matmul___matrix_vector<A, B>(a: Matrix<A>, b: Vector<B>) -> Vector<promote<A, B>> {
+    let n = a.cols;
+    if __sf_checks() != 0 {
+        if b.data.count != n {
+            vector_matmul_error(b.data.count, n);
+        }
+    }
+    let out = Vector<promote<A, B>>::__raw__(a.rows);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let i = 0;
+    // (made for speed: four rows at a time, four sums apart, each in the order it has alone)
+    if __sf_speed() != 0 {
+        while i + 4 <= a.rows {
+            let s0 = 0 as promote<A, B>;
+            let s1 = 0 as promote<A, B>;
+            let s2 = 0 as promote<A, B>;
+            let s3 = 0 as promote<A, B>;
+            let r = i * n;
+            for k in 0..n {
+                let w = y[k] as promote<A, B>;
+                s0 = s0 + (x[r + k] as promote<A, B>) * w;
+                s1 = s1 + (x[r + n + k] as promote<A, B>) * w;
+                s2 = s2 + (x[r + 2 * n + k] as promote<A, B>) * w;
+                s3 = s3 + (x[r + 3 * n + k] as promote<A, B>) * w;
+            }
+            o[i] = s0;
+            o[i + 1] = s1;
+            o[i + 2] = s2;
+            o[i + 3] = s3;
+            i += 4;
+        }
+    }
+    while i < a.rows {
+        let sum = 0 as promote<A, B>;
+        for k in 0..n {
+            sum = sum + (x[i * n + k] as promote<A, B>) * (y[k] as promote<A, B>);
+        }
+        o[i] = sum;
+        i += 1;
+    }
+    return out;
+}
+
+// `v @ m`: `v`'s dot product with each column
+fn __matmul___vector_matrix<A, B>(a: Vector<A>, b: Matrix<B>) -> Vector<promote<A, B>> {
+    let n = b.rows;
+    if __sf_checks() != 0 {
+        if a.data.count != n {
+            vector_matmul_error(b.rows, a.data.count);
+        }
+    }
+    let out = Vector<promote<A, B>>::__raw__(b.cols);
+    let x = a.data.items;
+    let y = b.data.items;
+    let o = out.data.items;
+    let m = b.cols;
+    let j = 0;
+    // (made for speed: four columns at a time, four sums apart, each in the order it has alone)
+    if __sf_speed() != 0 {
+        while j + 4 <= m {
+            let s0 = 0 as promote<A, B>;
+            let s1 = 0 as promote<A, B>;
+            let s2 = 0 as promote<A, B>;
+            let s3 = 0 as promote<A, B>;
+            for k in 0..n {
+                let v = x[k] as promote<A, B>;
+                let r = k * m + j;
+                s0 = s0 + v * (y[r] as promote<A, B>);
+                s1 = s1 + v * (y[r + 1] as promote<A, B>);
+                s2 = s2 + v * (y[r + 2] as promote<A, B>);
+                s3 = s3 + v * (y[r + 3] as promote<A, B>);
+            }
+            o[j] = s0;
+            o[j + 1] = s1;
+            o[j + 2] = s2;
+            o[j + 3] = s3;
+            j += 4;
+        }
+    }
+    while j < m {
+        let sum = 0 as promote<A, B>;
+        for k in 0..n {
+            sum = sum + (x[k] as promote<A, B>) * (y[k * m + j] as promote<A, B>);
+        }
+        o[j] = sum;
+        j += 1;
+    }
+    return out;
+}
+
+fn __neg___vector<T>(v: Vector<T>) -> Vector<T> {
+    let out = Vector<T>::__raw__(v.data.count);
+    let x = v.data.items;
+    let o = out.data.items;
+    for k in 0..v.data.count {
+        o[k] = -x[k];
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------------- vectors' values
+
+// (a vector's functions, as methods or numpy's: `v.sum()`, `sum(v)`; see `Types::library_prefix`)
+fn vector_sum<T>(v: Vector<T>) -> T {
+    let x = v.data.items;
+    let total = 0 as T;
+    for k in 0..v.data.count {
+        total = total + x[k];
+    }
+    return total;
+}
+
+
+fn vector_prod<T>(v: Vector<T>) -> T {
+    return matrix_prod(v.__matrix__());
+}
+
+fn vector_mean<T>(v: Vector<T>) -> inexact<T> {
+    return matrix_mean(v.__matrix__());
+}
+
+fn vector_min<T>(v: Vector<T>) -> T {
+    return matrix_min(v.__matrix__());
+}
+
+fn vector_max<T>(v: Vector<T>) -> T {
+    return matrix_max(v.__matrix__());
+}
+
+fn vector_any<T>(v: Vector<T>) -> bool {
+    return matrix_any(v.__matrix__());
+}
+
+fn vector_all<T>(v: Vector<T>) -> bool {
+    return matrix_all(v.__matrix__());
+}
+
+fn vector_norm<T>(v: Vector<T>) -> float {
+    let x = v.data.items;
+    let total = 0.0;
+    for k in 0..v.data.count {
+        let a = abs(x[k]) as float;
+        total = total + a * a;
+    }
+    return sqrt(total);
+}
+
+
+fn vector_allclose<A, B>(a: Vector<A>, b: Vector<B>) -> bool {
+    return matrix_allclose(a.__matrix__(), b.__matrix__());
+}
+
+fn vector_dot<A, B>(a: Vector<A>, b: Vector<B>) -> promote<A, B> {
+    return a @ b;
+}
+
+// ---------------------------------------------------------------------------------- numpy's making
+
+// (what numpy's functions are made, see `preprocess::numpy_spellings`: of the type of the values
+// given, as numpy's)
+
+// `np.array([[1, 2], [3, 4]])`: `rows` x `cols` of `values`, row after row
+fn matrix_array<T>(rows: int, cols: int, values: List<T>) -> Matrix<T> {
+    return Matrix<T> { rows: rows, cols: cols, data: values.copy() };
+}
+
+// `np.array([1, 2, 3])`
+fn vector_array<T>(values: List<T>) -> Vector<T> {
+    return Vector<T> { data: values.copy() };
+}
+
+// `np.array(xs)`, `xs` a list: a vector of its values
+fn vector_list<T>(values: List<T>) -> Vector<T> {
+    return Vector<T> { data: values.copy() };
+}
+
+// `np.array(rows)`, `rows` a list of lists: a matrix of them, each as long as the first
+fn matrix_rows<T>(rows: List<List<T>>) -> Matrix<T> {
+    let data: List<T> = [];
+    let cols = len(rows) > 0 ? len(rows[0]) : 0;
+    for i in 0..len(rows) {
+        if len(rows[i]) != cols {
+            matrix_fail("setting an array element with a sequence. The requested array has an inhomogeneous shape after 1 dimensions. The detected shape was (%d,) + inhomogeneous part.", len(rows), 0, 0, 0, 0, 0);
+        }
+        for j in 0..cols {
+            data.push(rows[i][j]);
+        }
+    }
+    return Matrix<T> { rows: len(rows), cols: cols, data: data };
+}
+
+// `np.array(m)` of a matrix or a vector: a copy
+fn matrix_numpy_copy<T>(m: Matrix<T>) -> Matrix<T> {
+    return m.copy();
+}
+
+fn vector_numpy_copy<T>(v: Vector<T>) -> Vector<T> {
+    return v.copy();
+}
+
+// `np.full((r, c), x)` and `np.full(n, x)`: of `x`'s type
+fn matrix_full<T>(rows: int, cols: int, value: T) -> Matrix<T> {
+    return Matrix<T>::full(rows, cols, value);
+}
+
+fn vector_full<T>(n: int, value: T) -> Vector<T> {
+    return Vector<T>::full(n, value);
+}
+
+// `np.arange(start, stop, step)`: from `start` while below `stop` (above, for a negative step),
+// `step` apart, as numpy fills one: the first two values, then each `start + k * (second - start)`
+fn vector_arange3<A, B, C>(start: A, stop: B, step: C) -> Vector<promote<promote<A, B>, C> > {
+    let first = start as promote<promote<A, B>, C>;
+    let delta = step as promote<promote<A, B>, C>;
+    if delta == (0 as promote<promote<A, B>, C>) {
+        __sf_fail("Maximum allowed size exceeded");
+    }
+    let span = (stop as float) - (start as float);
+    let count = ceil(span / (step as float)) as int;
+    if count < 0 {
+        count = 0;
+    }
+    let out = Vector<promote<promote<A, B>, C> >::__raw__(count);
+    let o = out.data.items;
+    if count > 0 {
+        o[0] = first;
+    }
+    if count > 1 {
+        let second = first + delta;
+        o[1] = second;
+        let apart = second - first;
+        for k in 2..count {
+            o[k] = first + (k as promote<promote<A, B>, C>) * apart;
+        }
+    }
+    return out;
+}
+
+fn vector_arange2<A, B>(start: A, stop: B) -> Vector<promote<A, B> > {
+    return vector_arange3(start, stop, 1);
+}
+
+fn vector_arange1<T>(stop: T) -> Vector<T> {
+    // (as many as numpy's, `ceil(stop)`: worked out without floats for whole numbers; each value
+    // its index, as numpy's `0 + k * 1`)
+    let count = stop as int;
+    if (count as T) < stop {
+        count += 1;
+    }
+    if count < 0 {
+        count = 0;
+    }
+    let out = Vector<T>::__raw__(count);
+    let o = out.data.items;
+    for k in 0..count {
+        o[k] = k as T;
+    }
+    return out;
+}
+
+// `np.linspace(start, stop, num)`: `num` floats from `start` to `stop` (or short of it, if not
+// `endpoint`), evenly apart, as numpy works them out: each `k * step + start`, the last `stop`
+fn vector_linspace<A, B>(start: A, stop: B, num: int, endpoint: bool) -> Vector<float> {
+    if num < 0 {
+        vector_samples_error(num);
+    }
+    let out = Vector<float>::__raw__(num);
+    let o = out.data.items;
+    let first = start as float;
+    let delta = (stop as float) - first;
+    let parts = endpoint ? num - 1 : num;
+    if parts > 0 {
+        let step = delta / (parts as float);
+        for k in 0..num {
+            o[k] = (k as float) * step + first;
+        }
+    } else if num > 0 {
+        o[0] = first;
+    }
+    if endpoint && num > 1 {
+        o[num - 1] = stop as float;
+    }
+    return out;
+}
+
+// (numpy's error for a count of numbers below 0)
+fn vector_samples_error(num: int) {
+    matrix_fail("Number of samples, %d, must be non-negative.", num, 0, 0, 0, 0, 0);
 }

@@ -36,9 +36,14 @@ pub fn speed(nodes: &[IRNode], fast: bool) -> Vec<IRNode> {
     fn expr(e: &mut Expr, fast: bool, collections: bool) {
         if let Expr::Call { name, args } = e
             && args.is_empty()
-            && (name == "__sf_speed" || name == "__sf_collections")
+            && (name == "__sf_speed" || name == "__sf_collections" || name == "__sf_checks")
         {
-            let on = if name == "__sf_speed" { fast } else { collections };
+            // (`__sf_checks()` is 0 already where the program has no checks: see `remove_checks`)
+            let on = match name.as_str() {
+                "__sf_speed" => fast,
+                "__sf_collections" => collections,
+                _ => true,
+            };
             *e = Expr::Literal(Literal::Int(i64::from(on)));
             return;
         }
@@ -51,6 +56,31 @@ pub fn speed(nodes: &[IRNode], fast: bool) -> Vec<IRNode> {
     for node in &mut out {
         if let IRNode::Function { body, .. } = node {
             super::cells::exprs_mut(body, &mut |e| expr(e, fast, collections));
+        }
+    }
+    out
+}
+
+/// Program `nodes` with each call of `__sf_floats()` (see `runtime.sf`) the number `kinds`: the
+/// texts of floats the program makes (see `common::float_kinds`), so the runtime's code for the
+/// others is left out (with the functions only it calls).
+pub fn floats(nodes: &[IRNode], kinds: i64) -> Vec<IRNode> {
+    fn expr(e: &mut Expr, kinds: i64) {
+        if let Expr::Call { name, args } = e
+            && args.is_empty()
+            && name == "__sf_floats"
+        {
+            *e = Expr::Literal(Literal::Int(kinds));
+            return;
+        }
+        for c in children_mut(e) {
+            expr(c, kinds);
+        }
+    }
+    let mut out = nodes.to_vec();
+    for node in &mut out {
+        if let IRNode::Function { body, .. } = node {
+            super::cells::exprs_mut(body, &mut |e| expr(e, kinds));
         }
     }
     out
@@ -190,6 +220,11 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
 /// not, a division isn't tested for a zero divisor, and a pointer is used null or not, as in C.
 pub fn remove_checks(program: &mut [IRNode]) {
     fn unchecked(e: &mut Expr) {
+        // (the libraries' own checks, `if __sf_checks() != 0 { ... }`, left out: see `strings.sf`)
+        if matches!(e, Expr::Call { name, args } if name == "__sf_checks" && args.is_empty()) {
+            *e = Expr::Literal(Literal::Int(0));
+            return;
+        }
         for inner in children_mut(e) {
             unchecked(inner);
         }

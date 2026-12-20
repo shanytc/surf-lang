@@ -1401,8 +1401,10 @@ impl Parser {
             if let Expr::Unary { op: Token::Minus, expr } = e {
                 let t = types.of(expr);
                 if matches!(&t, super::types::Ty::Struct(s) if s.contains('<') && !s.contains('_')) && generics.is_function("__neg__") {
-                    if let Some(found) = generics.types_for("__neg__", &[Some(t.name())]) {
-                        copies.push(format!("__neg__<{}>", found.join(",")));
+                    // (or one of its alternates for other types: see `Generics::alternates`)
+                    let names = std::iter::once("__neg__".to_string()).chain(generics.alternates("__neg__"));
+                    if let Some((name, found)) = names.into_iter().find_map(|name| generics.types_for(&name, &[Some(t.name())]).map(|found| (name, found))) {
+                        copies.push(format!("{name}<{}>", found.join(",")));
                     }
                 }
                 return;
@@ -1439,9 +1441,19 @@ impl Parser {
             if unknown(&l) || unknown(&r) {
                 return;
             }
+            // (a number on one side, with an alternate for it, `__mul___matrix_scalar`: the number
+            // as it is, see `Types::free_operator`)
+            if super::operators::scalar(&l) != super::operators::scalar(&r)
+                && let Some((name, found)) = generics.alternates(python).into_iter().filter(|n| n.contains("_scalar")).find_map(|name| generics.types_for(&name, &[Some(l.name()), Some(r.name())]).map(|found| (name, found)))
+            {
+                copies.push(format!("{name}<{}>", found.join(",")));
+                return;
+            }
             let (ln, rn) = (side(&l, &r, &mut copies), side(&r, &l, &mut copies));
-            if let Some(found) = generics.types_for(python, &[ln, rn]) {
-                copies.push(format!("{python}<{}>", found.join(",")));
+            // (or one of its alternates for other types: see `Generics::alternates`)
+            let names = std::iter::once(python.to_string()).chain(generics.alternates(python).into_iter().filter(|n| !n.contains("_scalar")));
+            if let Some((name, found)) = names.into_iter().find_map(|name| generics.types_for(&name, &[ln.clone(), rn.clone()]).map(|found| (name, found))) {
+                copies.push(format!("{name}<{}>", found.join(",")));
             }
         });
         copies
@@ -1502,7 +1514,9 @@ impl Parser {
             let of_sets = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&of_set_name);
             let of_map_name = format!("map_{}", call.name);
             let of_maps = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && generics.is_function(&of_map_name);
-            if !generics.is_function(&call.name) && !of_lists && !of_matrices && !of_sets && !of_maps {
+            // (and a vector's, `dot(v, w)`; and numpy's `np.array(x)`, see `numpy_spellings`)
+            let of_vectors = !generics.is_function(&call.name) && !self.functions.contains_key(&call.name) && (generics.is_function(&format!("vector_{}", call.name)) || call.name == "numpy_array");
+            if !generics.is_function(&call.name) && !of_lists && !of_matrices && !of_sets && !of_maps && !of_vectors {
                 continue;
             }
             // (a value that's a call of the same function has its own values checked first:
@@ -1557,6 +1571,21 @@ impl Parser {
                 found.push((call.from.clone(), call.span.start, "text_counter".to_string(), vec!["string".to_string()]));
                 continue;
             }
+            // (numpy's `np.array(x)` of a list, a list of lists, a matrix or a vector: see
+            // `preprocess::numpy_spellings`)
+            if call.name == "numpy_array" {
+                let target = match args.first().cloned().flatten() {
+                    Some(ty) if ty.starts_with("List<List<") => "matrix_rows",
+                    Some(ty) if ty.starts_with("List<") => "vector_list",
+                    Some(ty) if ty.starts_with("Matrix<") => "matrix_numpy_copy",
+                    Some(ty) if ty.starts_with("Vector<") => "vector_numpy_copy",
+                    _ => "",
+                };
+                if let Some(types) = (!target.is_empty()).then(|| generics.types_for(target, &args)).flatten() {
+                    found.push((call.from.clone(), call.span.start, target.to_string(), types));
+                }
+                continue;
+            }
             // (`det(m)`: a matrix's function, called numpy's way: see `matrix.sf`)
             let of_matrix_name = format!("matrix_{}", call.name);
             if !generics.is_function(&call.name)
@@ -1566,6 +1595,18 @@ impl Parser {
             {
                 if let Some(types) = generics.types_for(&of_matrix_name, &args) {
                     found.push((call.from.clone(), call.span.start, of_matrix_name, types));
+                }
+                continue;
+            }
+            // (and a vector's: `sum(v)` is `vector_sum(v)`)
+            let of_vector_name = format!("vector_{}", call.name);
+            if !generics.is_function(&call.name)
+                && !self.functions.contains_key(&call.name)
+                && generics.is_function(&of_vector_name)
+                && args.first().is_some_and(|a| a.as_ref().is_some_and(|ty| ty.starts_with("Vector<") || ty.starts_with("MatrixVector<")))
+            {
+                if let Some(types) = generics.types_for(&of_vector_name, &args) {
+                    found.push((call.from.clone(), call.span.start, of_vector_name, types));
                 }
                 continue;
             }
@@ -3827,6 +3868,8 @@ impl Parser {
                     _ => Ok(()),
                 }
             }
+            // (numpy's `m[i, j] = x`, `m[:, 1] = x`, and a part `v[1:3] = x`: see `matrices`)
+            Expr::Method { method, .. } if method == super::matrices::INDEX || method == "slice" => Ok(()),
             _ => Err(Diagnostic::error("can't assign to this expression")
                 .label(span, "not a variable or a place in memory")
                 .help("assign to a variable (`x = ...`), through a pointer (`*p = ...`), to an element (`a[i] = ...`) or to a field (`p.x = ...`)")),
@@ -6800,6 +6843,11 @@ impl Parser {
             }
             let base_span = Span::new(factor_start, self.prev_end);
             let open = self.cur_span;
+            // numpy's `m[i, j]`, `m[:, 1]`, `v[::2]`: see `matrices::INDEX`
+            if self.numpy_brackets() {
+                expr = self.numpy_index(expr, open)?;
+                continue;
+            }
             self.advance(); // `[`
             let index_start = self.cur_span.start;
             let range = |t: &Token| matches!(t, Token::Colon | Token::DotDot | Token::DotDotEq);
@@ -6854,6 +6902,87 @@ impl Parser {
             expr = Expr::At { expr: Box::new(bin(expr, Token::Power, power)), at: self.location(at) };
         }
         Ok(expr)
+    }
+
+    /// Whether the brackets that start at the current `[` are numpy's: a comma between their
+    /// parts (`m[i, j]`), or a slice with a step (`v[::2]`, `v[1:5:2]`).
+    fn numpy_brackets(&mut self) -> bool {
+        let mut depth = 0usize;
+        let mut colons = 0;
+        for n in 0.. {
+            match self.peek_nth(n).clone() {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBrace if depth > 0 => depth -= 1,
+                Token::RBracket if depth == 0 => return false,
+                Token::RBracket => depth -= 1,
+                Token::Comma if depth == 0 => return true,
+                // (a step, `v[::2]`, `v[1::2]`; not a path, `a[Color::Red as usize]`)
+                Token::ColonColon if depth == 0 => {
+                    let before = if n == 0 { Token::LBracket } else { self.peek_nth(n - 1).clone() };
+                    let after = self.peek_nth(n + 1).clone();
+                    if matches!(before, Token::LBracket | Token::NumberLiteral(_) | Token::RParen | Token::RBracket) || matches!(after, Token::NumberLiteral(_) | Token::Minus | Token::RBracket | Token::Comma) {
+                        return true;
+                    }
+                }
+                Token::Colon if depth == 0 => {
+                    colons += 1;
+                    if colons == 2 {
+                        return true;
+                    }
+                }
+                Token::SemiColon | Token::EOF | Token::RParen | Token::RBrace => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// numpy's brackets after `base` (see `numpy_brackets`; the current token is the `[` at
+    /// `open`): `base.#index(part, ...)`, each part an index or `#slice(start, stop, step)` (see
+    /// `matrices::INDEX`).
+    fn numpy_index(&mut self, base: Expr, open: Span) -> PResult<Expr> {
+        self.advance(); // `[`
+        let missing = || int(super::matrices::MISSING);
+        let ends = |t: &Token| matches!(t, Token::Comma | Token::RBracket);
+        let mut parts = Vec::new();
+        loop {
+            let (start, mut stop, mut step) = (None, None, None);
+            let start = if matches!(self.cur_token, Token::Colon | Token::ColonColon) { start } else { Some(self.nested(Self::parse_logic)?) };
+            let mut slice = false;
+            if self.cur_token == Token::ColonColon {
+                // (`a::s`: no stop)
+                self.advance();
+                slice = true;
+                if !ends(&self.cur_token) {
+                    step = Some(self.nested(Self::parse_logic)?);
+                }
+            } else if self.cur_token == Token::Colon {
+                self.advance();
+                slice = true;
+                if !ends(&self.cur_token) && self.cur_token != Token::Colon {
+                    stop = Some(self.nested(Self::parse_logic)?);
+                }
+                if self.cur_token == Token::Colon {
+                    self.advance();
+                    if !ends(&self.cur_token) {
+                        step = Some(self.nested(Self::parse_logic)?);
+                    }
+                }
+            }
+            parts.push(match (slice, start) {
+                (false, Some(index)) => index,
+                (_, start) => Expr::Call {
+                    name: super::matrices::SLICE.to_string(),
+                    args: vec![start.unwrap_or_else(missing), stop.take().unwrap_or_else(missing), step.take().unwrap_or_else(|| int(1))],
+                },
+            });
+            if self.cur_token != Token::Comma {
+                break;
+            }
+            self.advance();
+        }
+        self.expect_closing(Token::RBracket, open, "`]`")?;
+        Ok(Expr::Method { receiver: Box::new(base), method: super::matrices::INDEX.to_string(), args: parts })
     }
 
     /// The operand of a `*` or `&` written before it: a `**` after it isn't part of it.

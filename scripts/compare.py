@@ -58,6 +58,7 @@ PROGRAMS = [
     ("Sets", "examples/sets/sets.c", "examples/sets/sets.sf", 3, False),
     ("Keys", "examples/keys/keys.c", "examples/keys/keys.sf", 3, False),
     ("Arrays", "examples/arrays/arrays.c", "examples/arrays/arrays.sf", 3, False),
+    ("Numpy", "examples/numpy/numpy.c", "examples/numpy/numpy.sf", 10, False),
 ]
 # Sorts' twelve sorts, each timed by itself (-D ONLY=its number): how many times it sorts the
 # demo's 2,000 numbers, so that each takes long enough to measure

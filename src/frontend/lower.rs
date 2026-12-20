@@ -93,16 +93,20 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
     let nodes = super::threads::channel_loops(nodes, defs);
+    // (a matrix's `m[i, j]` and a vector's `v[i]` calls of their methods, see `matrices`)
+    let (nodes, matrices) = super::matrices::brackets(nodes, defs);
     // (a map's `m[k]` a call of its method, see `maps`)
     let nodes = super::maps::brackets(nodes, defs);
     // (a loop through a variable nothing changes goes through it, not a copy)
-    let nodes = loop_views(nodes);
+    let nodes = loop_views(nodes, &matrices.shared);
     // (an array of numbers or tuples written in the code that's only read: the program's data)
     let nodes = constant_arrays(nodes, defs);
     // (a string variable a loop's rounds each start empty kept from round to round, see `strings`)
     let nodes = super::strings::reused(nodes, defs);
     let nodes = super::operators::expand(nodes, defs);
-    let (nodes, functions, defs) = super::vectors::expand(nodes, functions, defs);
+    let (nodes, functions, mut defs) = super::vectors::expand(nodes, functions, defs);
+    // (a loop's rows of a matrix are new vectors, its own: see `matrices::Brackets::rows`)
+    defs.borrowed.retain(|v| !matrices.rows.contains(v));
     let (functions, defs) = (&functions, &defs);
     // (a variable shared by a function and its lambdas lives in a cell from here on)
     let nodes = super::cells::share(nodes, defs);
@@ -180,9 +184,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         addressed: HashSet::new(),
         lone_return: false,
         lends: HashMap::new(),
+        self_readers: HashSet::new(),
         fresh: HashSet::new(),
     };
-    l.lends = super::lending::lent(&nodes, &types, defs, &l.closures);
+    (l.lends, l.self_readers) = super::lending::lent(&nodes, &types, defs, &l.closures);
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
     let constants = constant_globals(&mut l, &nodes, &types);
@@ -332,7 +337,7 @@ struct Layout {
 }
 
 /// What a struct literal's function is made from: the struct, and the field set by each argument.
-type LiteralKey = (String, Vec<usize>);
+type LiteralKey = (String, Vec<usize>, Vec<usize>);
 
 /// A piece of a `print` being put together (see `Lowering::print`).
 #[derive(Debug, Clone)]
@@ -456,6 +461,8 @@ struct Lowering<'a> {
     lone_return: bool,
     /// the functions lent some of their struct parameters, and which (see `lending`)
     lends: HashMap<String, Vec<bool>>,
+    /// the methods that only read `self` (see `lending`)
+    self_readers: HashSet<String>,
     /// struct variables that only hold strings, declared just before the statement that gives
     /// them their first value: there's nothing in them to clean up first
     fresh: HashSet<String>,
@@ -1166,6 +1173,9 @@ impl Lowering<'_> {
         if to.is_float() {
             let float = if from.is_wide() {
                 self.wide("float", from, vec![value, int(i64::from(!from.is_unsigned()))])
+            } else if *from == Ty::U32 && never_negative(&value) {
+                // (one whose top bit is clear: the int it is)
+                return cast(value, Type::Int);
             } else if *from == Ty::U32 {
                 call("__sf_u32_float", vec![value])
             } else {
@@ -1451,6 +1461,11 @@ impl Lowering<'_> {
                             _ => bin(bin(a, Token::Shr, int(n)), Token::Ampersand, int((1i64 << (32 - n)) - 1)),
                         });
                     }
+                    // (one whose top bit is clear by a number written above 0, `(x >> 8) % 2001`:
+                    // an int's division, the same)
+                    if matches!(op, Token::IntDiv | Token::Percent) && never_negative(&a) && matches!(int_constant(&b), Some(k) if k > 0 && k <= i64::from(i32::MAX)) {
+                        return Some(bin(a, op.clone(), b));
+                    }
                     // (no error to give where `b` is a number other than 0)
                     let message = if matches!(int_constant(&b), Some(k) if k != 0) { cast(int(0), bytes()) } else { message };
                     return Some(match op {
@@ -1646,7 +1661,7 @@ impl Lowering<'_> {
     /// A new `newtype` holding `value` (lowered).
     fn wrap(&mut self, newtype: &str, value: Expr) -> Expr {
         let target = self.temp_record(&Ty::Struct(newtype.to_string()));
-        let function = self.literal_function(newtype, &[0]);
+        let function = self.literal_function(newtype, &[0], &[]);
         call(&function, vec![target, value])
     }
 
@@ -1947,6 +1962,42 @@ impl Lowering<'_> {
 
     /// Clean up the variables of every scope up to and including that of the loop `loops`
     /// loops out (`break` and `continue`), or of every scope (`return`, with `None`).
+    /// The variable `e` is, if a function's `return e` can move it out: one of the function's own
+    /// that's cleaned up as it returns (not one it's lent, nor a loop's view), of the type it
+    /// returns, that holds strings or lists but has no destructor (whose moves `value_into`
+    /// makes). Its value becomes the caller's as it is: not held once more for the caller, then
+    /// let go of here.
+    fn moved_out(&self, e: &Expr, returns: &Ty) -> Option<String> {
+        let Expr::Variable(v) = unmarked(e) else { return None };
+        let ty = self.types.of(e);
+        let movable = ty == *returns
+            && (self.types.needs_drop(&ty) || ty.counted())
+            && !self.types.has_destructor(&ty)
+            && !self.flags.contains_key(v)
+            && !self.defs.borrowed.contains(v)
+            && !self.globals.contains(v)
+            && self.drop_scopes.iter().any(|s| s.owned.iter().any(|(n, _)| n == v));
+        movable.then(|| v.clone())
+    }
+
+    /// What's cleaned up as the function returns (see `clean_up_leaving`), but variable `moved`,
+    /// whose value the function returns (see `moved_out`).
+    fn clean_up_returning(&mut self, moved: Option<&str>) -> Vec<IRNode> {
+        let mut taken = Vec::new();
+        if let Some(v) = moved {
+            for (i, scope) in self.drop_scopes.iter_mut().enumerate() {
+                if let Some(at) = scope.owned.iter().position(|(n, _)| n == v) {
+                    taken.push((i, at, scope.owned.remove(at)));
+                }
+            }
+        }
+        let cleanup = self.clean_up_leaving(None);
+        for (i, at, owned) in taken.into_iter().rev() {
+            self.drop_scopes[i].owned.insert(at, owned);
+        }
+        cleanup
+    }
+
     fn clean_up_leaving(&mut self, loops: Option<usize>) -> Vec<IRNode> {
         // the outermost scope left
         let mut first = 0;
@@ -2453,11 +2504,13 @@ impl Lowering<'_> {
                 }
                 Some(ret) => {
                     let returns = self.returns.clone();
-                    let value = self.value_into(e, &returns);
+                    // (a variable the function cleans up as it returns: moved out as it is)
+                    let moved = self.moved_out(e, &returns);
+                    let value = if moved.is_some() { self.value_into_place(e, &returns) } else { self.value_into(e, &returns) };
                     let size = self.size(&returns);
                     let copied = self.copy_into(Expr::Variable(ret.clone()), value, size, &returns);
                     let copied = self.stamped(copied, &returns);
-                    let cleanup = self.clean_up_leaving(None);
+                    let cleanup = self.clean_up_returning(moved.as_deref());
                     if cleanup.is_empty() && self.after.is_empty() {
                         out.push(IRNode::Return(Some(copied)));
                     } else {
@@ -2471,9 +2524,19 @@ impl Lowering<'_> {
                     let returns = self.returns.clone();
                     // (a string is the caller's from here: held once for it)
                     self.list_wanted = list_name(&returns);
-                    let value = if returns.counted() { self.string_owned(e) } else { self.value_into(e, &returns) };
+                    // (or a variable it cleans up as it returns, moved out as it is)
+                    let moved = self.moved_out(e, &returns);
+                    let value = if moved.is_some() && returns.counted() {
+                        self.string_value(e)
+                    } else if moved.is_some() {
+                        self.value_into_place(e, &returns)
+                    } else if returns.counted() {
+                        self.string_owned(e)
+                    } else {
+                        self.value_into(e, &returns)
+                    };
                     self.list_wanted = None;
-                    let cleanup = self.clean_up_leaving(None);
+                    let cleanup = self.clean_up_returning(moved.as_deref());
                     if cleanup.is_empty() && self.after.is_empty() {
                         out.push(IRNode::Return(Some(value)));
                     } else {
@@ -4236,7 +4299,7 @@ impl Lowering<'_> {
                 && !self.globals.contains(v)
                 && !self.addressed.contains(v)
                 && !super::cells::is_cell(v)
-                && !others.iter().any(|o| super::lending::mentions(o, v))
+                && !others.iter().any(|o| self.may_change(o, v))
             {
                 return self.expr(a);
             }
@@ -4250,7 +4313,7 @@ impl Lowering<'_> {
                 && v != param_var(&self.func, "self")
                 && self.in_place.as_ref() != Some(&v)
                 && !self.closures.get(&self.func).is_some_and(|c| c.contains(&v))
-                && !others.iter().any(|o| super::lending::mentions(o, &v))
+                && !others.iter().any(|o| self.may_change(o, &v))
             {
                 return self.expr(a);
             }
@@ -4275,6 +4338,35 @@ impl Lowering<'_> {
         self.after.push(empty.clone());
         self.empty_first.push(empty);
         copied
+    }
+
+    /// Whether working out `e` (another value of a call that's lent variable `v`) might change
+    /// `v`: not where `v` is only read in it, as itself or a field of it, as a value given to a
+    /// function (which gets a copy of its own, or `v` itself lent, to read), or as the receiver
+    /// of a method that only reads `self` (`a.T @ a`, `v / norm(v)`).
+    fn may_change(&self, e: &Expr, v: &str) -> bool {
+        if !super::lending::mentions(e, v) {
+            return false;
+        }
+        let read = |x: &Expr| matches!(unmarked(x), Expr::Variable(w) if w == v);
+        match e {
+            Expr::Variable(_) => false,
+            Expr::At { expr, .. } | Expr::Cast { expr, .. } => self.may_change(expr, v),
+            Expr::Field { base, .. } => !read(base) && self.may_change(base, v),
+            Expr::Binary { left, op, right } if !matches!(op, Token::Assign) => self.may_change(left, v) || self.may_change(right, v),
+            Expr::Call { name, args } if self.types.param_types(name).is_some() => args.iter().any(|a| !read(a) && self.may_change(a, v)),
+            Expr::Method { receiver, method, args } => {
+                let ty = self.types.of(receiver);
+                let reads_self = match self.types.method_target(&ty, method) {
+                    MethodTarget::Struct { method: m, .. } => !m.receiver || self.self_readers.contains(&m.function),
+                    MethodTarget::Function(_) | MethodTarget::Len => true,
+                    _ => false,
+                };
+                let receiver_ok = if read(receiver) { reads_self } else { !self.may_change(receiver, v) };
+                !receiver_ok || args.iter().any(|a| !read(a) && self.may_change(a, v))
+            }
+            _ => true,
+        }
     }
 
     /// The variable whose struct field `e` is (`v.a`, `v.a.b`), if each struct it's a field of
@@ -4563,7 +4655,7 @@ impl Lowering<'_> {
         {
             // `Meters(x)`: the value (of another new type's, too)
             let value = self.unwrap(value);
-            let function = self.literal_function(strukt, &[0]);
+            let function = self.literal_function(strukt, &[0], &[]);
             return call(&function, vec![target, value]);
         }
         let mut order: Vec<(usize, &Expr)> = Vec::new();
@@ -4584,11 +4676,22 @@ impl Lowering<'_> {
             }
         }
         let indices: Vec<usize> = order.iter().map(|(i, _)| *i).collect();
-        let function = self.literal_function(strukt, &indices);
+        // (a string or a list just made by a call, `data: matrix_raw(n)`: the struct's from here,
+        // as it is, not held by the function and then once more by the struct)
+        let taken: Vec<usize> = order
+            .iter()
+            .filter(|(i, value)| {
+                let ty = Ty::from_declared(&def.fields[*i].ty);
+                let made = matches!(unmarked(value), Expr::Call { name, .. } if name != structs::FUNCTION && name != structs::CLOSURE) || matches!(unmarked(value), Expr::Method { .. });
+                ty.counted() && made && self.types.of(value) == ty
+            })
+            .map(|(i, _)| *i)
+            .collect();
+        let function = self.literal_function(strukt, &indices, &taken);
         let mut args = vec![target];
         for (i, value) in order {
             let ty = Ty::from_declared(&def.fields[i].ty);
-            let lowered = self.value_into(value, &ty);
+            let lowered = if taken.contains(&i) { self.string_value(value) } else { self.value_into(value, &ty) };
             args.push(lowered);
         }
         call(&function, args)
@@ -4606,13 +4709,15 @@ impl Lowering<'_> {
     }
 
     /// The function making struct `strukt` from the fields at `indices` (in that order): it zeroes
-    /// the struct at its first argument, sets those fields from the others, and returns it.
-    fn literal_function(&mut self, strukt: &str, indices: &[usize]) -> String {
-        let key = (strukt.to_string(), indices.to_vec());
+    /// the struct at its first argument, sets those fields from the others, and returns it. A
+    /// string or a list is held once more by the struct, but those at `taken`, which are given to
+    /// it (just made: see `literal_in`).
+    fn literal_function(&mut self, strukt: &str, indices: &[usize], taken: &[usize]) -> String {
+        let key = (strukt.to_string(), indices.to_vec(), taken.to_vec());
         if let Some(name) = self.literals.get(&key) {
             return name.clone();
         }
-        let name = format!("__sf_l{}{strukt}_{}", strukt.len(), self.literals.iter().filter(|((s, _), _)| s == strukt).count());
+        let name = format!("__sf_l{}{strukt}_{}", strukt.len(), self.literals.iter().filter(|((s, _, _), _)| s == strukt).count());
         self.literals.insert(key, name.clone());
         let def = self.defs.strukt(strukt).unwrap().clone();
         let t = Ty::Struct(strukt.to_string());
@@ -4630,7 +4735,7 @@ impl Lowering<'_> {
             let lowered = if ty.in_memory() { pointer_to(self.area(&ty)) } else { self.lower_type(&def.fields[i].ty) };
             params.push((format!("f{i}"), lowered));
         }
-        let indices = indices.to_vec();
+        let (indices, taken) = (indices.to_vec(), taken.to_vec());
         let made = name.clone();
         self.generate(&made, params, area, move |l| {
             let dst = Expr::Variable(param_var(&name, "dst"));
@@ -4677,6 +4782,8 @@ impl Lowering<'_> {
                 if ty.in_memory() {
                     let size = l.size(&ty);
                     body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, value, int(size)] });
+                } else if ty.counted() && taken.contains(&i) {
+                    body.push(IRNode::Store { dst: deref(at), value });
                 } else if ty.counted() {
                     // (the field holds the string from now on)
                     body.push(IRNode::Store { dst: deref(at), value: call(STR_RETAIN, vec![value]) });
@@ -6356,14 +6463,18 @@ fn writes(stmts: &[IRNode], var: &str) -> bool {
 /// the variable while the loop runs: the loop doesn't, and no other name can reach what it holds
 /// (its address is never taken, it's never given another variable but a loop's copy, kept
 /// anywhere, returned or given a function, `len` aside).
-fn loop_views(nodes: Vec<IRNode>) -> Vec<IRNode> {
+///
+/// A matrix or a vector (a variable in `shared`, see `matrices::Brackets::shared`) given another
+/// variable or a function is that same matrix: what can change it while the loop runs is only a
+/// write to the variable itself, so only its address taken, or a lambda's use of it, stops that.
+fn loop_views(nodes: Vec<IRNode>, shared: &HashSet<String>) -> Vec<IRNode> {
     nodes
         .into_iter()
         .map(|node| match node {
             IRNode::Function { name, params, return_type, mut body } if name != GLOBALS_FUNCTION => {
                 let whole = body.clone();
                 let mut renames = Vec::new();
-                views_in(&mut body, &whole, &mut renames);
+                views_in(&mut body, &whole, &mut renames, shared);
                 for (from, to) in &renames {
                     rename_var(&mut body, from, to);
                 }
@@ -6377,26 +6488,28 @@ fn loop_views(nodes: Vec<IRNode>) -> Vec<IRNode> {
 /// `loop_views` in statements `stmts` (and those in them), of a function whose statements are
 /// `whole`: each loop's copy that's left out, and the variable it was a copy of, added to
 /// `renames`.
-fn views_in(stmts: &mut [IRNode], whole: &[IRNode], renames: &mut Vec<(String, String)>) {
+fn views_in(stmts: &mut [IRNode], whole: &[IRNode], renames: &mut Vec<(String, String)>, shared: &HashSet<String>) {
     for s in stmts.iter_mut() {
         match s {
             IRNode::If { then_branch, else_branch, .. } => {
-                views_in(then_branch, whole, renames);
+                views_in(then_branch, whole, renames, shared);
                 if let Some(b) = else_branch {
-                    views_in(b, whole, renames);
+                    views_in(b, whole, renames, shared);
                 }
             }
             IRNode::Loop { body, step, .. } => {
-                views_in(body, whole, renames);
-                views_in(step, whole, renames);
+                views_in(body, whole, renames, shared);
+                views_in(step, whole, renames, shared);
             }
             _ => {}
         }
     }
+    // (a matrix or a vector: see `loop_views`)
+    let reached = |v: &str| if shared.contains(v) { taken(whole, v) } else { escapes(whole, v) };
     for i in 0..stmts.len().saturating_sub(1) {
         let found = match (&stmts[i], &stmts[i + 1]) {
             (IRNode::VarDecl(locals), IRNode::Assign { name: all, value }) if all.contains("_.items") && locals.iter().any(|l| l.name == *all) => match unmarked(value) {
-                Expr::Variable(v) if !v.starts_with(super::parser::GLOBAL_PREFIX) && declares(whole, v) && !escapes(whole, v) => {
+                Expr::Variable(v) if !v.starts_with(super::parser::GLOBAL_PREFIX) && declares(whole, v) && !reached(v) => {
                     let after = stmts[i + 2..].iter().find(|s| matches!(s, IRNode::Loop { .. }));
                     after.filter(|l| !writes(std::slice::from_ref(*l), v) && !put_in(std::slice::from_ref(*l), all)).map(|_| (all.clone(), v.clone()))
                 }
@@ -6445,6 +6558,18 @@ fn declares(stmts: &[IRNode], var: &str) -> bool {
         IRNode::Loop { body, step, .. } => declares(body, var) || declares(step, var),
         _ => false,
     })
+}
+
+/// Whether statements `stmts` take variable `var`'s address, or give it a lambda (see
+/// `loop_views`), or have a function inside.
+fn taken(stmts: &[IRNode], var: &str) -> bool {
+    let mut found = false;
+    super::operators::each_expr(stmts, &mut |e| match e {
+        Expr::Unary { op: Token::Ampersand, expr } if super::lending::mentions(expr, var) => found = true,
+        Expr::Call { name, args } if name == structs::CLOSURE && args.iter().any(|a| super::lending::mentions(a, var)) => found = true,
+        _ => {}
+    });
+    found || stmts.iter().any(|s| matches!(s, IRNode::Function { .. }))
 }
 
 /// Whether another name can reach what variable `var` holds after statements `stmts` (see
@@ -6586,6 +6711,23 @@ fn zeros(e: &Expr) -> bool {
 }
 
 /// The value of an int written in the code (`5`, `-5`).
+/// Whether lowered 32-bit value `e` (a `u32`'s bits) is never below 0 as an int, its top bit
+/// clear, from how it's made: bits taken with a mask written in the code (`(x >> 8) & 0xFFFFFF`,
+/// as a `u32`'s shift is made), or a remainder or quotient of such a value by a number written
+/// above 0 (a `u32`'s by any number but 1).
+fn never_negative(e: &Expr) -> bool {
+    let at_least = |e: &Expr, low: i64| matches!(int_constant(e), Some(k) if k >= low && k <= i64::from(i32::MAX));
+    match e {
+        Expr::At { expr, .. } => never_negative(expr),
+        Expr::Literal(Literal::Int(_)) => at_least(e, 0),
+        Expr::Binary { left, op: Token::Ampersand, right } => at_least(left, 0) || at_least(right, 0),
+        Expr::Binary { left, op: Token::Percent | Token::IntDiv, right } => never_negative(left) && at_least(right, 1),
+        Expr::Call { name, args } if name == "__sf_u32_rem" => args.get(1).is_some_and(|b| at_least(b, 1)),
+        Expr::Call { name, args } if name == "__sf_u32_div" => args.get(1).is_some_and(|b| at_least(b, 2)),
+        _ => false,
+    }
+}
+
 fn int_constant(e: &Expr) -> Option<i64> {
     match e {
         Expr::Literal(Literal::Int(n)) => Some(*n),
