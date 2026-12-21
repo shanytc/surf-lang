@@ -1,4 +1,5 @@
 /* numpy.sf's twin: the same numbers, worked out with arrays */
+#include <math.h>
 #include <stdio.h>
 
 static void made(double *out, int n) {
@@ -58,5 +59,37 @@ int main(void) {
         k += sum(&tmp[3], 3);
     }
     printf("%.3f\n", k);
+
+    /* reductions, of all the values and along an axis */
+    double rr[12], cc[12];
+    for (int q = 0; q < 12; q++) rr[q] = q * 0.5;
+    double s0[3] = {0, 0, 0}, s1[4];
+    for (int i = 0; i < 4; i++) {
+        double t = 0.0;
+        for (int j = 0; j < 3; j++) {
+            s0[j] += rr[i * 3 + j];
+            t += rr[i * 3 + j];
+        }
+        s1[i] = t / 3;
+    }
+    printf("%.3f %.3f %.3f %.3f\n", s0[0], s0[2], s1[0], s1[3]);
+    double mean1 = s0[1] / 4, d = 0.0;
+    for (int i = 0; i < 4; i++) d += (rr[i * 3 + 1] - mean1) * (rr[i * 3 + 1] - mean1);
+    double all = sum(rr, 12) / 12, spread = 0.0;
+    for (int q = 0; q < 12; q++) spread += (rr[q] - all) * (rr[q] - all);
+    printf("%.4f %.4f %d %d\n", sqrt(d / 4), spread / 11, 2, 0);
+    double cum = 0.0;
+    for (int q = 0; q < 12; q++) cum += rr[q];
+    printf("%.3f %.3f %.3f %d\n", rr[11], rr[9], cum, 1);
+    for (int j = 0; j < 3; j++) {
+        double t = 0.0;
+        for (int i = 0; i < 4; i++) {
+            t += rr[i * 3 + j];
+            cc[i * 3 + j] = t;
+        }
+    }
+    printf("%.3f %.3f\n", cc[9], cc[8]);
+
+    printf("%f %f %f\n", NAN, -INFINITY, INFINITY);
     return 0;
 }

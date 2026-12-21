@@ -1686,6 +1686,44 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
     kinds
 }
 
+/// About how many bytes the runtime's printf (`runtime::PRINTF`) takes, made for size.
+const RUNTIME_PRINTF_BYTES: usize = 265;
+
+/// Whether the runtime's printf pays for itself in program `nodes` (`types` its types), made for
+/// size: `lir` prints floats through it where that looks shorter (see its prints), and each such
+/// print is then about 17 bytes shorter for each float (8 longer for the call, 3 for each other
+/// value: measured on the Matrix and Numpy demos); it's used where those prints save more than it
+/// takes.
+pub fn runtime_printf_pays(nodes: &[IRNode], types: &crate::frontend::types::Types) -> bool {
+    let mut saved = 0usize;
+    crate::frontend::optimize::visit(
+        nodes,
+        &mut |node| {
+            let IRNode::Print { args, newline } = node else { return };
+            let template = match args.first() {
+                Some(PrintArg::Literal(Literal::String(t))) => Some(t.as_str()),
+                _ => None,
+            };
+            let tys: Vec<Ty> = args[usize::from(template.is_some())..]
+                .iter()
+                .map(|a| match a {
+                    PrintArg::Literal(l) => types.of(&Expr::Literal(l.clone())).resolved(),
+                    PrintArg::Variable(v) => types.of(&Expr::Variable(v.clone())).resolved(),
+                    PrintArg::Expr(e) => types.of(e).resolved(),
+                })
+                .collect();
+            let Some((shown, _)) = plan(template, &tys, *newline, false) else { return };
+            let floats = shown.iter().filter(|how| matches!(how, Shown::FloatText { .. })).count();
+            let others = shown.len() - floats;
+            if floats > 0 && 13 * floats > 8 + 3 * others && plan(template, &tys, *newline, true).is_some() {
+                saved += 17 * floats - 8 - 3 * others;
+            }
+        },
+        &mut |_| {},
+    );
+    saved > RUNTIME_PRINTF_BYTES
+}
+
 /// How `print` shows one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {

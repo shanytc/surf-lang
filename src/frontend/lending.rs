@@ -222,7 +222,9 @@ impl Check<'_> {
             return wanted.is_some_and(|w| *w == self.types.var(var));
         }
         if wanted.is_some_and(Ty::is_ptr) && mentions(a, var) {
-            return false;
+            // (a pointer read from a field, `m.data.items`: where it points isn't `var` itself,
+            // as an array field's or `&var`'s would be)
+            return matches!(self.types.of(a), Ty::Ptr(_)) && self.expr(a, var);
         }
         self.expr(a, var)
     }

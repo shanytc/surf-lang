@@ -1584,6 +1584,12 @@ fn __sf_str_to_int(s: *u8, at: *u8) -> int {
 // `float(s)`: the same for a number with a point or an exponent.
 fn __sf_str_to_float(s: *u8, at: *u8) -> float {
     let text = __sf_str_bytes(&s);
+    // (Python's words for floats, read here: not every C library's `strtod` reads them)
+    let found = 0;
+    let word = __sf_float_word(text, __sf_str_size(s), &found);
+    if found != 0 {
+        return word;
+    }
     let end: *u8 = text;
     let x = strtod(text, &end);
     let size = __sf_str_size(s);
@@ -1596,6 +1602,50 @@ fn __sf_str_to_float(s: *u8, at: *u8) -> float {
         __sf_str_not_a_number(s, "a float", at);
     }
     return x;
+}
+
+// The float `text` (`size` bytes) is if it's one of Python's words for floats, with blanks
+// around it and a sign before it: `nan`, `inf` or `infinity`, in any case (`*found` then 1).
+fn __sf_float_word(text: *u8, size: int, found: *int) -> float {
+    *found = 0;
+    let i = 0;
+    while i < size and (text[i] == 32 or (text[i] >= 9 and text[i] <= 13)) {
+        i += 1;
+    }
+    let negative = false;
+    if i < size and (text[i] == b'+' or text[i] == b'-') {
+        negative = text[i] == b'-';
+        i += 1;
+    }
+    let start = i;
+    while i < size and ((text[i] | 32) >= b'a' and (text[i] | 32) <= b'z') {
+        i += 1;
+    }
+    let n = i - start;
+    while i < size and (text[i] == 32 or (text[i] >= 9 and text[i] <= 13)) {
+        i += 1;
+    }
+    if i < size or (n != 3 and n != 8) {
+        return 0.0;
+    }
+    // (each letter made small: a capital is 32 before it)
+    let c0 = text[start] | 32;
+    let c1 = text[start + 1] | 32;
+    let c2 = text[start + 2] | 32;
+    let big = 1e308;
+    let infinity = big * 10.0;
+    if n == 3 and c0 == b'n' and c1 == b'a' and c2 == b'n' {
+        *found = 1;
+        return infinity - infinity;
+    }
+    if c0 != b'i' or c1 != b'n' or c2 != b'f' {
+        return 0.0;
+    }
+    if n == 8 and ((text[start + 3] | 32) != b'i' or (text[start + 4] | 32) != b'n' or (text[start + 5] | 32) != b'i' or (text[start + 6] | 32) != b't' or (text[start + 7] | 32) != b'y') {
+        return 0.0;
+    }
+    *found = 1;
+    return negative ? -infinity : infinity;
 }
 
 // `input("name? ")`: shows `prompt`, and gives the line typed (without the Enter).

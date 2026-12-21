@@ -680,6 +680,19 @@ fn function_wrapper(name: &str) -> String {
 /// The start of the names of the functions that let an array's values go (see `drop_function`).
 pub const DROP_PREFIX: &str = "__sf_drop_";
 
+/// How many times statements `nodes` (and those in them) give variable `var` a value.
+fn assigned_times(nodes: &[IRNode], var: &str) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            IRNode::Assign { name, .. } => usize::from(name == var),
+            IRNode::Loop { body, step, .. } => 2 * (assigned_times(body, var) + assigned_times(step, var)),
+            IRNode::If { then_branch, else_branch, .. } => assigned_times(then_branch, var) + else_branch.as_deref().map_or(0, |b| assigned_times(b, var)),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// Stand-ins for `Lowerer::returned_in_place`: a `return` with no value, and a call.
 static ZERO_LITERAL: Expr = Expr::Literal(Literal::Int(0));
 static CALL_MARK: Expr = Expr::Literal(Literal::Int(1));
@@ -1917,7 +1930,15 @@ impl Lowering<'_> {
         let plain = |t: &Ty| !t.in_memory() && !t.is_ptr() && !t.counted() && !mentions_record(t);
         let numbers = params.iter().all(|(p, _)| plain(&self.types.var(&param_var(name, p))));
         let quiet = !exprs.iter().any(|e| std::ptr::eq(*e, &CALL_MARK) || calls_or_globals(e));
-        (declared && numbers && quiet && ty == self.returns && !self.types.needs_drop(&ty) && !self.defs.borrowed.contains(&first)).then_some(first)
+        // (one of Surf's libraries' functions, which names none of the program's globals: what it
+        // calls, and what its parameters point to, can't be the caller's place, which a caller
+        // gives only where its other values don't name it (see `optimize::direct_results`); a
+        // struct holding a list too, given its value once, so that nothing it held is let go of)
+        let library = super::preprocess::library_function(name)
+            || super::structs::method_parts(name).is_some_and(|(owner, _)| super::preprocess::library_struct(owner.split("_of_").next().unwrap_or(owner)));
+        let once = assigned_times(body, &first) <= 1;
+        let plain = numbers && quiet && !self.types.needs_drop(&ty);
+        (declared && (plain || (library && once)) && ty == self.returns && !self.defs.borrowed.contains(&first)).then_some(first)
     }
 
     /// The statements of a block that's a scope of its own (a branch, or a loop's body if

@@ -2,8 +2,10 @@
 // table of measurements made up by a random-number generator; its Gram matrix and that one's
 // largest eigenvalue, by power iteration on vectors; each row's projection on the direction
 // found; the table centered and scaled, and a row of numbers added to every row
-// (broadcasting); slices with steps; writes to a row, a column, a part of a row and every third
-// value; and loops through a vector's values and a matrix's rows. The same work as numpy.c,
+// (broadcasting); each column's mean and spread, each row's largest value and where it is, and
+// the running sums of the rows' sums (reductions along an axis); slices with steps; writes to a
+// row, a column, a part of a row and every third value; and loops through a vector's values and
+// a matrix's rows. The same work as numpy.c,
 // whose numpy functions are written by hand in C, to compare the two in size and speed.
 //
 //   run it:            surf numpy.sf -r
@@ -74,6 +76,16 @@ fn table(show: bool) -> int {
         printf("mean %.6f, centered %.6f, shifted %.6f\n", mean, centered.sum(), shifted.sum());
     }
 
+    // each column's mean and spread, each row's largest value and where it is, running sums
+    let means = x.mean(axis=0);
+    let spread = x.std(axis=0);
+    let best = x.max(axis=1);
+    let at = x.argmax(axis=1);
+    let running = x.sum(axis=1).cumsum();
+    if show {
+        printf("columns %.6f (spread up to %.6f), row maxima %.6f at %d, running %.6f\n", means.sum(), spread.max(), best.mean(), at.sum(), running[-1]);
+    }
+
     // slices with steps
     let corners = x[::2, 1::2].sum();
     let band = x[1:4, :].sum() + x[:, -1].sum();
@@ -98,7 +110,7 @@ fn table(show: bool) -> int {
     if show {
         printf("after the writes %.6f (projections %.6f), %d of %d rows above 0\n", total, p.sum(), above, len(x));
     }
-    return millionths(largest) + millionths(total) + positive + above;
+    return millionths(largest) + millionths(total) + millionths(spread.max()) + positive + above + at.sum();
 }
 
 fn main() {

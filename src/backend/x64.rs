@@ -342,6 +342,7 @@ pub fn generate<'a>(
         inline_call,
         once_limit,
         static_texts: Default::default(),
+        runtime_printf: false,
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         shadow: false,
@@ -386,6 +387,7 @@ pub fn generate<'a>(
         cg.unused_params = lir::unused_params(nodes);
         cg.unkept = lir::unkept_params(nodes);
         cg.static_texts = lir::static_texts(nodes);
+        cg.runtime_printf = common::runtime_printf_pays(nodes, types);
         let (inline, leaves) = lir::inlined(&cg, nodes);
         cg.inline = inline;
         cg.leaf_inline = leaves;
@@ -630,6 +632,9 @@ struct CodeGen<'a> {
     /// the variables and the global arrays that only ever hold strings written in the code (see
     /// `lir::static_texts`)
     static_texts: (HashSet<String>, HashSet<String>, HashSet<String>),
+    /// whether prints of floats may use the runtime's printf, made for size: where the program's
+    /// prints save more bytes by it than it takes (see `common::runtime_printf_pays`)
+    runtime_printf: bool,
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

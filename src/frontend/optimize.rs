@@ -102,7 +102,7 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
             })
             .collect();
         let inline = inlinable(&program, types);
-        let mut o = Optimizer { types, constants: HashMap::new(), results, inline, changed: false };
+        let mut o = Optimizer { types, constants: HashMap::new(), results, inline, changed: false, places: HashSet::new() };
         for node in &mut program {
             if let IRNode::Function { body, .. } = node {
                 o.merge_inits(body);
@@ -111,6 +111,7 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
         o.constants = constants(&program, types);
         for node in &mut program {
             if let IRNode::Function { body, .. } = node {
+                o.places = result_places(body);
                 *body = o.block(std::mem::take(body));
                 let used = used_names(body);
                 o.drop_unused(body, &used);
@@ -123,6 +124,23 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
     drop_empty_calls(&mut program);
     drop_unused_functions(&mut program);
     program
+}
+
+/// The variables of function body `body` given its own result place (`__sf_ret`) and nothing
+/// else: the struct it returns, made in the caller's place (see `Lowering::returned_in_place`).
+fn result_places(body: &[IRNode]) -> HashSet<String> {
+    let ret = format!("___sf_ret{}", crate::shared::VAR_NAME_EXTENSION);
+    let mut given: HashMap<String, usize> = HashMap::new();
+    let mut from_ret: HashSet<String> = HashSet::new();
+    visit(body, &mut |n| {
+        if let IRNode::Assign { name, value } = n {
+            *given.entry(name.clone()).or_default() += 1;
+            if matches!(value, Expr::Variable(v) if v.ends_with(&ret)) {
+                from_ret.insert(name.clone());
+            }
+        }
+    }, &mut |_| {});
+    from_ret.into_iter().filter(|v| given.get(v) == Some(&1)).collect()
 }
 
 /// Calls, as statements and without arguments, of functions that do nothing (their body is
@@ -375,6 +393,9 @@ struct Optimizer<'a> {
     inline: HashMap<String, (Vec<String>, Expr)>,
     /// whether this round changed anything
     changed: bool,
+    /// the variables of the function being optimized that hold where its caller wants the struct
+    /// it returns (see `result_places`)
+    places: HashSet<String>,
 }
 
 impl Optimizer<'_> {
@@ -426,13 +447,15 @@ impl Optimizer<'_> {
             variables_in(e, &mut names);
             names.contains(name)
         }
-        // the function's own result place (`__sf_ret`): where its caller wants the struct it returns
-        fn result_place(e: &Expr) -> Option<&str> {
+        // the function's own result place (`__sf_ret`, or a variable holding it): where its
+        // caller wants the struct it returns
+        let places = self.places.clone();
+        let result_place = |e: &Expr| -> Option<String> {
             match e {
-                Expr::Variable(name) if name.ends_with(&format!("___sf_ret{}", crate::shared::VAR_NAME_EXTENSION)) => Some(name.as_str()),
+                Expr::Variable(name) if name.ends_with(&format!("___sf_ret{}", crate::shared::VAR_NAME_EXTENSION)) || places.contains(name) => Some(name.clone()),
                 _ => None,
             }
-        }
+        };
         for node in block.iter_mut() {
             // (also `return copy(...)`, the function's result copied to its place as it returns)
             let (copied, returned) = match &*node {
@@ -440,7 +463,8 @@ impl Optimizer<'_> {
                 _ => (call(node).filter(|(name, _)| *name == COPY).map(|(_, args)| args), false),
             };
             let Some([to, from, Expr::Literal(Literal::Int(_))]) = copied else { continue };
-            let Some(x) = local(to).or_else(|| result_place(to)) else { continue };
+            let Some(x) = local(to).map(str::to_string).or_else(|| result_place(to)) else { continue };
+            let x = x.as_str();
             let mut source = from;
             while let Expr::Cast { expr, .. } = source {
                 source = expr;
@@ -472,10 +496,11 @@ impl Optimizer<'_> {
         }
         let mut i = 0;
         while i + 1 < block.len() {
+            let place = |e: &Expr| local(e).map(str::to_string).or_else(|| result_place(e));
             let needless = match (call(&block[i]), call(&block[i + 1])) {
-                (Some((ZERO, [zeroed, Expr::Literal(Literal::Int(n))])), Some((name, args))) => local(zeroed).is_some_and(|x| match (name, args) {
-                    (COPY, [to, from, Expr::Literal(Literal::Int(copied))]) => local(to) == Some(x) && copied == n && !mentions(from, x),
-                    (name, [others @ .., last]) => self.results.contains(name) && local(last) == Some(x) && !others.iter().any(|a| mentions(a, x)),
+                (Some((ZERO, [zeroed, Expr::Literal(Literal::Int(n))])), Some((name, args))) => place(zeroed).is_some_and(|x| match (name, args) {
+                    (COPY, [to, from, Expr::Literal(Literal::Int(copied))]) => place(to).as_deref() == Some(x.as_str()) && copied == n && !mentions(from, &x),
+                    (name, [others @ .., last]) => self.results.contains(name) && place(last).as_deref() == Some(x.as_str()) && !others.iter().any(|a| mentions(a, &x)),
                     _ => false,
                 }),
                 _ => false,
@@ -696,6 +721,11 @@ impl Optimizer<'_> {
                 let chosen = if truth(cond)? { then } else { otherwise };
                 return (self.types.of(chosen) == self.types.of(e)).then(|| (**chosen).clone());
             }
+            // (a whole number written in the code made a float, `0 as R` in a generic function's
+            // copy for floats: that float)
+            Expr::Cast { expr, ty: super::Type::Float } if self.types.of(e) == Ty::Float => {
+                return Some(Expr::Literal(Literal::Float(f64::from(number(expr)?))));
+            }
             // an index known to be in range
             Expr::Call { name, args } if name == INDEX && args.len() == 3 => {
                 let (i, n) = (number(&args[0])?, number(&args[1])?);
@@ -784,9 +814,20 @@ fn fits(ty: &Ty, value: &Literal) -> bool {
 
 /// The value of `e` if it's a number (an int or a character), as the program holds it.
 fn number(e: &Expr) -> Option<i32> {
+    use super::Type;
     match e {
         Expr::Literal(Literal::Int(i)) => Some(*i as i32),
         Expr::Literal(Literal::Char(c)) => i32::try_from(*c).ok(),
+        // (the size of a type of number, the same on every target: `sizeof(T) == 16` in a
+        // library's generic function is worked out for each copy, see `matrix.sf`)
+        Expr::Sizeof(ty) => match ty {
+            Type::I8 | Type::U8 | Type::Bool => Some(1),
+            Type::I16 | Type::U16 => Some(2),
+            Type::Int | Type::U32 | Type::F32 | Type::Char => Some(4),
+            Type::Float | Type::I64 | Type::U64 => Some(8),
+            Type::I128 | Type::U128 => Some(16),
+            _ => None,
+        },
         _ => None,
     }
 }

@@ -3551,6 +3551,27 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
         let id = |s: &str| (Token::Identifier(s.to_string()), at);
         let number = |n: &str| (Token::NumberLiteral(n.to_string()), at);
         // `x.reshape((r, c))` and `x.reshape(n)`
+        // a reduction as a method with an axis, `keepdims=` or `ddof=` (`m.sum(axis=0)`,
+        // `m.mean(1)`, `v.std(ddof=1)`): the function for it (see `numpy_reduction`)
+        if head.is_none()
+            && tokens[i].0 == Token::Dot
+            && let Some(Token::Identifier(name)) = tokens.get(i + 1).map(|t| &t.0)
+            && NUMPY_REDUCTIONS.contains(&name.as_str())
+            && tokens.get(i + 2).is_some_and(|t| t.0 == Token::LParen)
+            && let Some((args, close)) = parts(tokens, i + 2)
+            && !args.is_empty()
+        {
+            let name = name.clone();
+            match numpy_reduction(&name, &args, tokens[i + 1].1, tokens[close].1) {
+                Ok(Some(made)) => {
+                    tokens.splice(i + 1..close + 1, made);
+                }
+                Ok(None) => {}
+                Err(e) => errors.push(e),
+            }
+            i += 1;
+            continue;
+        }
         if head.is_none() && tokens[i].0 == Token::Dot && is_word(&tokens.get(i + 1).map_or(Token::EOF, |t| t.0.clone()), "reshape") && tokens.get(i + 2).is_some_and(|t| t.0 == Token::LParen) {
             if let Some((args, close)) = parts(tokens, i + 2) {
                 // (a closing bracket where the call's closes: the call's values are within it)
@@ -3649,6 +3670,20 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
             out.push(t(Token::RParen));
             Some(out)
         };
+        // (`np.sum(x, axis=0)` is `(x).sum(axis=0)`: the keywords go with it)
+        let method_with = |name: &str, list: &[Vec<Tok>]| -> Option<Vec<Tok>> {
+            let mut out = method_of(name, list)?;
+            let close = out.pop()?;
+            for (n, (k, v)) in named.iter().enumerate() {
+                if n > 0 || list.len() > 1 {
+                    out.push(t(Token::Comma));
+                }
+                out.extend([id(k), t(Token::Assign)]);
+                out.extend(v.iter().cloned());
+            }
+            out.push(close);
+            Some(out)
+        };
         let cast = |part: &[Tok], ty: &str| -> Vec<Tok> { [t(Token::LParen)].into_iter().chain(part.iter().cloned()).chain([t(Token::RParen), id("as"), id(ty)]).collect() };
         let grouped = |part: &[Tok]| -> Vec<Tok> { [t(Token::LParen)].into_iter().chain(part.iter().cloned()).chain([t(Token::RParen)]).collect() };
         let too_many = |n: usize, errors: &mut Vec<Diagnostic>| {
@@ -3744,9 +3779,10 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
                 out.push(t(Token::RParen));
                 Some(out)
             }
-            ("sum" | "prod" | "mean" | "min" | "max" | "any" | "all" | "trace" | "allclose", list) if named.is_empty() => method_of(&function, list),
-            ("amin", list) if named.is_empty() => method_of("min", list),
-            ("amax", list) if named.is_empty() => method_of("max", list),
+            (f, list) if NUMPY_REDUCTIONS.contains(&f) => method_with(f, list),
+            ("amin", list) => method_with("min", list),
+            ("amax", list) => method_with("max", list),
+            ("trace" | "allclose", list) if named.is_empty() => method_of(&function, list),
             ("linalg.det" | "linalg.inv" | "linalg.solve" | "linalg.norm" | "linalg.cholesky", list) if named.is_empty() => method_of(&function["linalg.".len()..], list),
             ("linalg.matrix_rank", list) => method_of("rank", list),
             ("linalg.matrix_power", list) => method_of("power", list),
@@ -3760,6 +3796,79 @@ fn numpy_spellings(tokens: &mut Vec<Tok>, aliases: &[String], names: &[String], 
         }
         i += 1;
     }
+}
+
+/// numpy's reductions, as methods of a matrix or a vector (or `np.sum(x, ...)`, made one).
+const NUMPY_REDUCTIONS: &[&str] = &["sum", "prod", "mean", "min", "max", "any", "all", "argmin", "argmax", "std", "var", "cumsum", "cumprod"];
+
+/// Reduction `name` (see `NUMPY_REDUCTIONS`) called as a method with `args` (each a run of tokens)
+/// at `at`, its closing parenthesis at `end`: the call of its function for the axis,
+/// `keepdims=True` and `ddof=` given, from the name to the closing parenthesis: `sum_axis(0)`,
+/// `max_kept(1)` (all the values: `max_kept(MATRIX_MISSING)`), `std_ddof(1)`, `var_axis(0, 1)`
+/// (see `matrix.sf`). None where it isn't numpy's spelling: more values than an axis, or an axis
+/// that isn't a number written (a function of the program's own, say).
+fn numpy_reduction(name: &str, args: &[Vec<Tok>], at: Span, end: Span) -> Result<Option<Vec<Tok>>, Diagnostic> {
+    let deviation = matches!(name, "std" | "var");
+    let running = matches!(name, "cumsum" | "cumprod");
+    let (mut axis, mut keep, mut ddof, mut positional) = (None, false, None, 0);
+    for part in args {
+        match (part.first().map(|t| &t.0), part.get(1).map(|t| &t.0)) {
+            (Some(Token::Identifier(k)), Some(Token::Assign)) => {
+                let value = part[2..].to_vec();
+                let word = match &value[..] {
+                    [(Token::Identifier(w), _)] => Some(w.as_str()),
+                    _ => None,
+                };
+                match k.as_str() {
+                    "axis" => axis = (word != Some("None")).then_some(value),
+                    "keepdims" if !running => {
+                        keep = match word {
+                            Some("True" | "true") => true,
+                            Some("False" | "false") => false,
+                            _ => return Err(Diagnostic::error(format!("`keepdims=` of `{name}` is `True` or `False`, written out")).label(part[0].1, "here")),
+                        }
+                    }
+                    "ddof" if deviation => ddof = Some(value),
+                    other => {
+                        let takes = if deviation { "`axis=`, `keepdims=True` and `ddof=`" } else if running { "`axis=`" } else { "`axis=` and `keepdims=True`" };
+                        return Err(Diagnostic::error(format!("numpy's `{name}` takes no `{other}=` in Surf")).label(part[0].1, "this").help(format!("it takes {takes}")));
+                    }
+                }
+            }
+            _ => {
+                positional += 1;
+                let number = matches!(&part[..], [(Token::NumberLiteral(_), _)] | [(Token::Minus, _), (Token::NumberLiteral(_), _)]);
+                if positional > 1 || !number {
+                    return Ok(None);
+                }
+                axis = Some(part.clone());
+            }
+        }
+    }
+    let mut values: Vec<Vec<Tok>> = Vec::new();
+    let suffix = if keep {
+        values.push(axis.unwrap_or_else(|| vec![(Token::Identifier("MATRIX_MISSING".to_string()), at)]));
+        "_kept"
+    } else if let Some(axis) = axis {
+        values.push(axis);
+        "_axis"
+    } else if deviation && ddof.is_some() {
+        "_ddof"
+    } else {
+        ""
+    };
+    if deviation && !suffix.is_empty() {
+        values.push(ddof.unwrap_or_else(|| vec![(Token::NumberLiteral("0".to_string()), at)]));
+    }
+    let mut out = vec![(Token::Identifier(format!("{name}{suffix}")), at), (Token::LParen, at)];
+    for (n, value) in values.into_iter().enumerate() {
+        if n > 0 {
+            out.push((Token::Comma, at));
+        }
+        out.extend(value);
+    }
+    out.push((Token::RParen, end));
+    Ok(Some(out))
 }
 
 /// Python's keyword arguments to its built-ins, made calls of the functions they stand for (see

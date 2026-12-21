@@ -38,6 +38,8 @@ pub fn optimize(asm: &str) -> String {
         lines = jumps_over(lines);
         lines = repeated_compares(lines);
         lines = logic_tests(lines);
+        lines = addresses_into_arguments(lines);
+        lines = multiplies_by_one(lines);
         if lines == before {
             break;
         }
@@ -82,6 +84,74 @@ fn parts(instruction: &str) -> (&str, Vec<&str>) {
         Some((mnemonic, rest)) => (mnemonic, rest.split(", ").map(str::trim).collect()),
         None => (instruction, Vec::new()),
     }
+}
+
+/// `imul a, b, 1` (left by code put in place of a call, a step of 1): `mov a, b`, where nothing
+/// reads the flags it sets.
+fn multiplies_by_one(lines: Vec<String>) -> Vec<String> {
+    let mut out = lines;
+    for i in 0..out.len() {
+        let Some(text) = instr(&out[i]) else { continue };
+        let (m, o) = parts(text);
+        if m == "imul" && o.len() == 3 && o[2] == "1" && register(o[0]) && register(o[1]) && flags_dead(&out, i + 1) {
+            out[i] = format!("    mov {}, {}", o[0], o[1]);
+        }
+    }
+    out
+}
+
+/// An address made in a register only to be moved into another right before a call (`lea rax,
+/// [rsp+104]` / `mov rcx, rbx` / `mov r8, rax` / `call f`): made in that other register itself.
+/// The first is rax, r10 or r11, which no call is given a value in (a C function with a variable
+/// count of values is told how many are floats in al by an instruction of its own, right before
+/// the call), so nothing reads it after the move; an instruction between may name neither.
+fn addresses_into_arguments(lines: Vec<String>) -> Vec<String> {
+    let mut out = lines;
+    let mut i = 0;
+    while i + 2 < out.len() {
+        let Some(lea) = instr(&out[i]) else {
+            i += 1;
+            continue;
+        };
+        let (mnemonic, ops) = parts(lea);
+        if mnemonic != "lea" || ops.len() != 2 || !matches!(ops[0], "rax" | "r10" | "r11") {
+            i += 1;
+            continue;
+        }
+        let (scratch, address) = (ops[0].to_string(), ops[1].to_string());
+        let scratch_family = family(&scratch);
+        let address_families = families(&address);
+        // the move, right after or one instruction later, then the call
+        let mut found = None;
+        for j in [i + 1, i + 2] {
+            let Some(next) = out.get(j).and_then(|l| instr(l)) else { break };
+            let (m, o) = parts(next);
+            if m == "mov" && o.len() == 2 && o[1] == scratch && register(o[0]) && o[0].len() > 2 && o[0].starts_with('r') {
+                let target = o[0].to_string();
+                let between_ok = (i + 1..j).all(|k| {
+                    instr(&out[k]).is_some_and(|between| {
+                        let (bm, _) = parts(between);
+                        let named = families(between);
+                        !bm.starts_with('j') && bm != "call" && bm != "ret" && named.iter().all(|f| Some(f) != scratch_family.as_ref() && Some(f) != family(&target).as_ref() && !address_families.contains(f))
+                    })
+                });
+                let then_call = out.get(j + 1).and_then(|l| instr(l)).is_some_and(|c| c.starts_with("call "));
+                if between_ok && then_call && !address_families.contains(&family(&target).unwrap_or_default()) {
+                    found = Some((j, target));
+                }
+                break;
+            }
+            if families(next).iter().any(|f| Some(f) == scratch_family.as_ref()) {
+                break;
+            }
+        }
+        if let Some((j, target)) = found {
+            out[i] = format!("    lea {target}, {address}");
+            out.remove(j);
+        }
+        i += 1;
+    }
+    out
 }
 
 /// `test R, R` right after `and`, `or` or `xor` into R: the flags are already set that way (the

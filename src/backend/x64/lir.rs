@@ -9468,6 +9468,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if self.f.small
                     && floats > 0
                     && 13 * floats > 8 + 3 * others
+                    && self.cg.runtime_printf
                     && let Some(runtime_format) = common::runtime_print_format(template, &types, *newline)
                 {
                     // (one block for the function's prints, as big as the biggest, where no value
@@ -15849,12 +15850,23 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     });
     let saved: Vec<u8> = preference(os).iter().copied().filter(|r| returns && callee_saved(os) & bit(*r) != 0 && (reg.contains(r) || fills & bit(*r) != 0)).collect();
     let mut frame = if f.calls { f.outgoing + if windows { 32 } else { 0 } } else { 0 };
-    // (the smallest places first: those nearest rsp take a byte for where they are in each
-    // instruction that names them, not four, and an array's elements are reached from where it
-    // starts, wherever that is; nothing in the frame needs 16-byte alignment)
+    // (the places named most for their size first: those nearest rsp take a byte for where they
+    // are in each instruction that names them, not four, and an array's elements are reached from
+    // where it starts, wherever that is; ties the smallest first; nothing in the frame needs
+    // 16-byte alignment)
     let mut slot_at = vec![0; f.slots.len()];
+    let mut uses = vec![0i64; f.slots.len()];
+    for b in f.order.clone() {
+        for ins in &mut f.blocks[b].ins {
+            for addr in ins.addrs_mut() {
+                if let Base::Slot(s) = addr.base {
+                    uses[s] += 1;
+                }
+            }
+        }
+    }
     let mut by_size: Vec<usize> = (0..f.slots.len()).collect();
-    by_size.sort_by_key(|slot| f.slots[*slot]);
+    by_size.sort_by(|a, b| (uses[*b] * f.slots[*a]).cmp(&(uses[*a] * f.slots[*b])).then(f.slots[*a].cmp(&f.slots[*b])));
     for slot in by_size {
         slot_at[slot] = frame;
         frame += f.slots[slot];

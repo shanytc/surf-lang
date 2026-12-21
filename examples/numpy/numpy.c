@@ -2,8 +2,10 @@
  * for any shape, each making its result as numpy's does: a table of measurements made up by a
  * random-number generator; its Gram matrix and that one's largest eigenvalue, by power iteration
  * on vectors; each row's projection on the direction found; the table centered and scaled, and a
- * row of numbers added to every row (broadcasting); slices with steps; writes to a row, a column,
- * a part of a row and every third value; and loops through a vector's values and a matrix's rows.
+ * row of numbers added to every row (broadcasting); each column's mean and spread, each row's
+ * largest value and where it is, and the running sums of the rows' sums; slices with steps;
+ * writes to a row, a column, a part of a row and every third value; and loops through a vector's
+ * values and a matrix's rows.
  *
  *   build it:          gcc -O2 numpy.c -o numpy -lm
  *   for timing:        gcc -DROUNDS=5 ...   (all of it 5 times, printed once)
@@ -79,10 +81,88 @@ static double np_norm(const double *v, int n) {
     return sqrt(total);
 }
 
+/* numpy's sum of n values next to each other: below 8 one after another; up to 128 eight running
+ * sums of every eighth value, added as a tree, then the rest; above that cut in two at a multiple
+ * of 8, each half summed so */
+static double np_pairwise(const double *a, int n) {
+    if (n < 8) {
+        double s = 0.0;
+        for (int k = 0; k < n; k++) s = s + a[k];
+        return s;
+    }
+    if (n <= 128) {
+        double r[8];
+        int i;
+        for (int j = 0; j < 8; j++) r[j] = a[j];
+        for (i = 8; i < n - n % 8; i += 8)
+            for (int j = 0; j < 8; j++) r[j] = r[j] + a[i + j];
+        double s = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for (; i < n; i++) s = s + a[i];
+        return s;
+    }
+    int half = n / 2;
+    half -= half % 8;
+    return np_pairwise(a, half) + np_pairwise(a + half, n - half);
+}
+
+/* numpy's sum: from 0, in blocks of 8192 values (its buffer's), each summed pairwise */
 static double np_sum(const double *v, int n) {
     double total = 0.0;
-    for (int k = 0; k < n; k++) total = total + v[k];
+    for (int at = 0; at < n; at += 8192) total = total + np_pairwise(v + at, n - at < 8192 ? n - at : 8192);
     return total;
+}
+
+/* out = m.mean(axis=0): each column's values added one after another (numpy's, down a column) */
+static void np_mean_columns(double *out, const double *m, int rows, int cols) {
+    for (int j = 0; j < cols; j++) {
+        double s = 0.0;
+        for (int i = 0; i < rows; i++) s = s + m[i * cols + j];
+        out[j] = s / rows;
+    }
+}
+
+/* out = m.std(axis=0): each column's distances from its mean, squared, added the same way */
+static void np_std_columns(double *out, const double *m, int rows, int cols) {
+    np_mean_columns(out, m, rows, cols);
+    for (int j = 0; j < cols; j++) {
+        double s = 0.0;
+        for (int i = 0; i < rows; i++) {
+            double d = m[i * cols + j] - out[j];
+            s = s + d * d;
+        }
+        out[j] = sqrt(s / rows);
+    }
+}
+
+/* each row's largest value (m.max(axis=1)) and the first place it's at (m.argmax(axis=1)) */
+static void np_max_rows(double *best, long long *at, const double *m, int rows, int cols) {
+    for (int i = 0; i < rows; i++) {
+        double b = m[i * cols];
+        long long k = 0;
+        for (int j = 1; j < cols; j++)
+            if (m[i * cols + j] > b) {
+                b = m[i * cols + j];
+                k = j;
+            }
+        best[i] = b;
+        at[i] = k;
+    }
+}
+
+static double np_max(const double *v, int n) {
+    double b = v[0];
+    for (int k = 1; k < n; k++)
+        if (v[k] > b) b = v[k];
+    return b;
+}
+
+/* out = v.cumsum() */
+static void np_cumsum(double *out, const double *v, int n) {
+    double total = 0.0;
+    for (int k = 0; k < n; k++) {
+        total = total + v[k];
+        out[k] = total;
+    }
 }
 
 static double np_mean(const double *v, int n) {
@@ -134,8 +214,8 @@ static void np_linspace(double *out, double start, double stop, int n) {
 }
 
 static double x[ROWS * COLS], xt[COLS * ROWS], g[COLS * COLS], t[ROWS * COLS], u[ROWS * COLS];
-static double v[COLS], w[COLS], p[ROWS], q[ROWS], row[COLS];
-static long long ar[COLS];
+static double v[COLS], w[COLS], p[ROWS], q[ROWS], row[COLS], means[COLS], spread[COLS], best[ROWS], sums[ROWS];
+static long long ar[COLS], at[ROWS];
 
 static int table(int show) {
     for (int i = 0; i < ROWS; i++)
@@ -166,6 +246,17 @@ static int table(int show) {
     np_add_row(t, x, ar, ROWS, COLS);
     if (show) printf("mean %.6f, centered %.6f, shifted %.6f\n", mean, centered, np_sum(t, ROWS * COLS));
 
+    /* each column's mean and spread, each row's largest value and where it is, running sums */
+    np_mean_columns(means, x, ROWS, COLS);
+    np_std_columns(spread, x, ROWS, COLS);
+    np_max_rows(best, at, x, ROWS, COLS);
+    for (int i = 0; i < ROWS; i++) sums[i] = np_sum(&x[i * COLS], COLS);
+    np_cumsum(q, sums, ROWS);
+    long long at_sum = 0;
+    for (int i = 0; i < ROWS; i++) at_sum += at[i];
+    double widest = np_max(spread, COLS);
+    if (show) printf("columns %.6f (spread up to %.6f), row maxima %.6f at %lld, running %.6f\n", np_sum(means, COLS), widest, np_mean(best, ROWS), at_sum, q[ROWS - 1]);
+
     /* slices with steps */
     double corners = np_sum(t, np_slice(t, x, COLS, 0, ROWS, 2, 1, COLS, 2));
     double band = np_sum(t, np_slice(t, x, COLS, 1, 4, 1, 0, COLS, 1));
@@ -187,7 +278,7 @@ static int table(int show) {
         if (np_sum(&x[i * COLS], COLS) > 0.0) above++;
     double total = np_sum(x, ROWS * COLS);
     if (show) printf("after the writes %.6f (projections %.6f), %d of %d rows above 0\n", total, np_sum(p, ROWS), above, ROWS);
-    return millionths(largest) + millionths(total) + positive + above;
+    return millionths(largest) + millionths(total) + millionths(widest) + positive + above + (int)at_sum;
 }
 
 int main(void) {

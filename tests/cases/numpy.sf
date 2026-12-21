@@ -45,4 +45,17 @@ fn main() {
         k += tmp[1].sum();
     }
     printf("%.3f\n", k);
+
+    // reductions, of all the values and along an axis
+    let t = np.arange(12).reshape(4, 3) * 0.5;
+    let s0 = t.sum(axis=0);
+    let s1 = t.mean(axis=1);
+    printf("%.3f %.3f %.3f %.3f\n", s0[0], s0[2], s1[0], s1[3]);
+    printf("%.4f %.4f %d %d\n", t.std(axis=0)[1], t.var(ddof=1), t.argmax(axis=1)[2], t.argmin());
+    printf("%.3f %.3f %.3f %d\n", t.max(axis=0)[2], t.min(axis=1, keepdims=True)[3, 0], t.cumsum()[11], int(t.any(axis=0).all()));
+    let runs = np.cumsum(t, axis=0);
+    printf("%.3f %.3f\n", runs[3, 0], runs[2, 2]);
+
+    // Python's words for floats, read the same on every system
+    printf("%f %f %f\n", float("nan"), float(" -Infinity "), float("INF") + 1.0);
 }

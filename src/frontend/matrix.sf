@@ -22,8 +22,11 @@ struct Matrix<T> {
 impl<T> Matrix<T> {
     // `rows` x `cols` of `value`
     fn full(rows: int, cols: int, value: T) -> Matrix<T> {
-        if rows < 0 || cols < 0 {
-            matrix_size_error();
+        // (a shape's check: see `__sf_checks`)
+        if __sf_checks() != 0 {
+            if rows < 0 || cols < 0 {
+                matrix_size_error();
+            }
         }
         return Matrix<T> { rows: rows, cols: cols, data: matrix_list<T>(rows * cols, value) };
     }
@@ -243,10 +246,10 @@ impl<T> Matrix<T> {
 
     // `m[r0:r1:rs, c0:c1:cs] = x`: number `x` in each place those take (see `__block__`)
     fn __fill_block__(&mut self, r0: int, r1: int, rs: int, c0: int, c1: int, cs: int, value: T) {
-        let fr = matrix_axis_first(r0, r1, rs, self.rows, 0);
-        let nr = matrix_axis_count(r0, r1, rs, self.rows);
-        let fc = matrix_axis_first(c0, c1, cs, self.cols, 1);
-        let nc = matrix_axis_count(c0, c1, cs, self.cols);
+        let nr = 0;
+        let fr = matrix_side(r0, r1, rs, self.rows, 0, &nr);
+        let nc = 0;
+        let fc = matrix_side(c0, c1, cs, self.cols, 1, &nc);
         for i in 0..nr {
             matrix_fill<T>(self.data.items, (fr + i * rs) * self.cols + fc, cs, nc, value);
         }
@@ -260,10 +263,10 @@ impl<T> Matrix<T> {
     // `m[r0:r1:rs, c0:c1:cs]`: the rows and columns those take (a bound left out is
     // `MATRIX_MISSING`; an index is `i, MATRIX_INDEX, 1`), a new matrix of them
     fn __block__(&self, r0: int, r1: int, rs: int, c0: int, c1: int, cs: int) -> Matrix<T> {
-        let fr = matrix_axis_first(r0, r1, rs, self.rows, 0);
-        let nr = matrix_axis_count(r0, r1, rs, self.rows);
-        let fc = matrix_axis_first(c0, c1, cs, self.cols, 1);
-        let nc = matrix_axis_count(c0, c1, cs, self.cols);
+        let nr = 0;
+        let fr = matrix_side(r0, r1, rs, self.rows, 0, &nr);
+        let nc = 0;
+        let fc = matrix_side(c0, c1, cs, self.cols, 1, &nc);
         let out = Matrix<T>::__raw__(nr, nc);
         let x = self.data.items;
         let o = out.data.items;
@@ -278,10 +281,10 @@ impl<T> Matrix<T> {
     // `m[r0:r1:rs, c0:c1:cs] = value`: `value` a matrix of as many rows and columns, or one row or
     // column of it (or one value) stretched to fit, as numpy's
     fn __set_block__(&mut self, r0: int, r1: int, rs: int, c0: int, c1: int, cs: int, value: Matrix<T>) {
-        let fr = matrix_axis_first(r0, r1, rs, self.rows, 0);
-        let nr = matrix_axis_count(r0, r1, rs, self.rows);
-        let fc = matrix_axis_first(c0, c1, cs, self.cols, 1);
-        let nc = matrix_axis_count(c0, c1, cs, self.cols);
+        let nr = 0;
+        let fr = matrix_side(r0, r1, rs, self.rows, 0, &nr);
+        let nc = 0;
+        let fc = matrix_side(c0, c1, cs, self.cols, 1, &nc);
         if __sf_checks() != 0 {
             if (value.rows != 1 && value.rows != nr) || (value.cols != 1 && value.cols != nc) {
                 matrix_into_error(value.rows, value.cols, nr, nc);
@@ -331,8 +334,10 @@ struct Vector<T> {
 impl<T> Vector<T> {
     // `n` of `value`
     fn full(n: int, value: T) -> Vector<T> {
-        if n < 0 {
-            matrix_size_error();
+        if __sf_checks() != 0 {
+            if n < 0 {
+                matrix_size_error();
+            }
         }
         return Vector<T> { data: matrix_list<T>(n, value) };
     }
@@ -506,14 +511,10 @@ fn matrix_dtype(zero: string) -> string {
 
 // A list of `n` values, each `value`: one block (of zeros, unless `value` isn't one).
 fn matrix_list<T>(n: int, value: T) -> List<T> {
-    let list = List<T>::new();
-    list.reserve(n);
-    list.count = n;
-    if value != (0 as T) {
-        let x = list.items;
-        for k in 0..n {
-            x[k] = value;
-        }
+    let list = matrix_raw<T>(n);
+    let x = list.items;
+    for k in 0..n {
+        x[k] = value;
     }
     return list;
 }
@@ -606,6 +607,17 @@ fn matrix_slice_count(start: int, stop: int, step: int, n: int) -> int {
 }
 
 // Along one side of a matrix: an index (`start`, with `MATRIX_INDEX` for `stop`), or a slice.
+// The first place a side of `m[...]` takes of `n` (an index `start, MATRIX_INDEX, 1`, or a slice
+// `start:stop:step`, see `__block__`), on axis `axis`, and how many it takes, in `count`.
+fn matrix_side(start: int, stop: int, step: int, n: int, axis: int, count: *int) -> int {
+    if stop == MATRIX_INDEX {
+        *count = 1;
+        return matrix_index(start, n, axis);
+    }
+    *count = matrix_slice_count(start, stop, step, n);
+    return matrix_slice_first(start, stop, step, n);
+}
+
 fn matrix_axis_first(start: int, stop: int, step: int, n: int, axis: int) -> int {
     if stop == MATRIX_INDEX {
         return matrix_index(start, n, axis);
@@ -712,8 +724,9 @@ fn matrix_texts(texts: List<string>) -> List<string> {
     let out: List<string> = [];
     let first = texts[0];
     if first == "true" || first == "false" {
+        // (numpy's bools are 5 wide, `False`'s width, all true or not)
         for k in 0..n {
-            out.push(texts[k] == "true" ? "True" : "False");
+            out.push(texts[k] == "true" ? " True" : "False");
         }
         return out;
     }
@@ -790,16 +803,32 @@ fn matrix_floats(values: List<float>, signed: bool) -> List<string> {
         fractions.push(t[point + 1:len(t)]);
         tails.push(tail);
     }
+    // (numpy's widths are the finite values': a nan or an infinity fits in them, which are made
+    // wide enough for it if they aren't, an infinity's sign counted where one is below 0)
     let w = 0;
     let f = 0;
+    let e = 0;
+    let others = false;
+    let below = signed;
     for k in 0..n {
+        if tails[k] == "" && fractions[k] == "" && (wholes[k].contains("inf") || wholes[k].contains("nan")) {
+            others = true;
+            below = below || wholes[k] == "-inf";
+            continue;
+        }
         w = len(wholes[k]) > w ? len(wholes[k]) : w;
         f = len(fractions[k]) > f ? len(fractions[k]) : f;
+        e = len(tails[k]) > e ? len(tails[k]) : e;
+    }
+    if others {
+        let room = (below ? 4 : 3) - (f + 1 + e);
+        w = room > w ? room : w;
     }
     let out: List<string> = [];
     for k in 0..n {
         if tails[k] == "" && fractions[k] == "" && (wholes[k].contains("inf") || wholes[k].contains("nan")) {
-            out.push(" " * (w + 1 + f - len(wholes[k])) + wholes[k]);
+            let pad = w + 1 + f + e - len(wholes[k]);
+            out.push(" " * (pad > 0 ? pad : 0) + wholes[k]);
             continue;
         }
         // (scientific: the decimals padded with zeros; else with spaces after the point)
@@ -1077,9 +1106,42 @@ fn __matmul__<A, B>(a: Matrix<A>, b: Matrix<B>) -> Matrix<promote<A, B>> {
     let m = b.cols;
     for i in 0..a.rows {
         let j = 0;
-        // (made for speed: four columns at a time, four sums apart, each in the order it has
-        // alone, so the same numbers)
+        // (made for speed: eight columns at a time, then four, eight or four sums apart, each in
+        // the order it has alone, so the same numbers; the eight columns' values of a row of `b`
+        // are next to each other)
         if __sf_speed() != 0 {
+            while j + 8 <= m {
+                let s0 = 0 as promote<A, B>;
+                let s1 = 0 as promote<A, B>;
+                let s2 = 0 as promote<A, B>;
+                let s3 = 0 as promote<A, B>;
+                let s4 = 0 as promote<A, B>;
+                let s5 = 0 as promote<A, B>;
+                let s6 = 0 as promote<A, B>;
+                let s7 = 0 as promote<A, B>;
+                for k in 0..n {
+                    let v = x[i * n + k] as promote<A, B>;
+                    let r = k * m + j;
+                    s0 = s0 + v * (y[r] as promote<A, B>);
+                    s1 = s1 + v * (y[r + 1] as promote<A, B>);
+                    s2 = s2 + v * (y[r + 2] as promote<A, B>);
+                    s3 = s3 + v * (y[r + 3] as promote<A, B>);
+                    s4 = s4 + v * (y[r + 4] as promote<A, B>);
+                    s5 = s5 + v * (y[r + 5] as promote<A, B>);
+                    s6 = s6 + v * (y[r + 6] as promote<A, B>);
+                    s7 = s7 + v * (y[r + 7] as promote<A, B>);
+                }
+                let at = i * m + j;
+                o[at] = s0;
+                o[at + 1] = s1;
+                o[at + 2] = s2;
+                o[at + 3] = s3;
+                o[at + 4] = s4;
+                o[at + 5] = s5;
+                o[at + 6] = s6;
+                o[at + 7] = s7;
+                j += 8;
+            }
             while j + 4 <= m {
                 let s0 = 0 as promote<A, B>;
                 let s1 = 0 as promote<A, B>;
@@ -1150,84 +1212,643 @@ fn matrix_complex<T>(m: Matrix<T>) -> Matrix<complex> {
     return out;
 }
 
-fn matrix_sum<T>(m: Matrix<T>) -> T {
-    let x = m.data.items;
-    let total = 0 as T;
-    for k in 0..m.rows * m.cols {
-        total = total + x[k];
-    }
-    return total;
-}
+// ---------------------------------------------------------------------------------- reductions
+//
+// numpy's reductions of a matrix or a vector: of all its values, or along an axis (`axis=0` down
+// the columns, `1` along the rows, `-1` the last: a vector), a matrix keeping its two dimensions
+// with `keepdims=True` (see `preprocess::numpy_reductions`). Sums are numpy's to the last digit:
+// it adds values next to each other in memory pairwise (all of a matrix's, a row's; see
+// `matrix_add_up`), and others one after another (a column's, as it adds the rows).
 
-
-fn matrix_prod<T>(m: Matrix<T>) -> T {
-    let x = m.data.items;
-    let total = 1 as T;
-    for k in 0..m.rows * m.cols {
-        total = total * x[k];
-    }
-    return total;
-}
-
-
-fn matrix_mean<T>(m: Matrix<T>) -> inexact<T> {
-    let n = m.rows * m.cols;
-    if n == 0 {
-        __sf_fail("the mean of an empty matrix");
-    }
-    let x = m.data.items;
-    let total = 0 as inexact<T>;
-    for k in 0..n {
-        total = total + (x[k] as inexact<T>);
-    }
-    return total / (n as inexact<T>);
-}
-
-
-fn matrix_min<T>(m: Matrix<T>) -> T {
-    if m.rows * m.cols == 0 {
-        __sf_fail("the smallest value of an empty matrix");
-    }
-    let best = m.data[0];
-    for k in 1..m.rows * m.cols {
-        if m.data[k] < best {
-            best = m.data[k];
+// Axis `axis` of an array of `ndim` dimensions (`-1` the last), or numpy's error.
+fn matrix_axis(axis: int, ndim: int) -> int {
+    let a = axis < 0 ? axis + ndim : axis;
+    if __sf_checks() != 0 {
+        if a < 0 || a >= ndim {
+            matrix_fail("axis %d is out of bounds for array of dimension %d", axis, ndim, 0, 0, 0, 0);
         }
     }
-    return best;
+    return a;
+}
+
+// numpy's sum of the `n` values `step` apart from `x[first]`, each made an `R` first, added as its
+// `np.add.reduce` adds them: from 0, in blocks of 8192 values (its buffer's), each block's sum
+// added to those before it in order; and a block pairwise (see `matrix_pairwise`) where the
+// values are next to each other (`step` 1), else one after another.
+fn matrix_add_up<T, R>(x: *T, first: int, n: int, step: int) -> R {
+    let total = 0 as R;
+    // (whole numbers of 32 bits or fewer add up to the same in any order: one after another)
+    if sizeof(R) < 8 {
+        for k in 0..n {
+            total = total + (x[first + k * step] as R);
+        }
+        return total;
+    }
+    if step != 1 {
+        for k in 0..n {
+            total = total + (x[first + k * step] as R);
+        }
+        return total;
+    }
+    let done = 0;
+    while done < n {
+        let count = n - done < 8192 ? n - done : 8192;
+        total = total + matrix_pairwise<T, R>(x, first + done, count);
+        done += count;
+    }
+    return total;
+}
+
+// numpy's pairwise sum of the `n` values from `x[first]`: below 8 one after another; up to 128
+// eight running sums of every eighth value, added as a tree, then the rest one after another; and
+// above that cut in two at a multiple of 8, each half summed so. (A complex number is two values
+// to numpy: 4 running sums, below 4 and up to 64 of them.)
+fn matrix_pairwise<T, R>(x: *T, first: int, n: int) -> R {
+    let lanes = sizeof(R) == 16 ? 4 : 8;
+    let s = 0 as R;
+    if n < lanes {
+        for k in 0..n {
+            s = s + (x[first + k] as R);
+        }
+        return s;
+    }
+    if n > lanes * 16 {
+        let half = lanes == 4 ? (n - n % 8) div 2 : n div 2 - (n div 2) % 8;
+        return matrix_pairwise<T, R>(x, first, half) + matrix_pairwise<T, R>(x, first + half, n - half);
+    }
+    let k = lanes;
+    if lanes == 4 {
+        let r0 = x[first] as R;
+        let r1 = x[first + 1] as R;
+        let r2 = x[first + 2] as R;
+        let r3 = x[first + 3] as R;
+        while k < n - n % 4 {
+            let at = first + k;
+            r0 = r0 + (x[at] as R);
+            r1 = r1 + (x[at + 1] as R);
+            r2 = r2 + (x[at + 2] as R);
+            r3 = r3 + (x[at + 3] as R);
+            k += 4;
+        }
+        s = (r0 + r1) + (r2 + r3);
+    } else if __sf_speed() == 0 {
+        // (made for size: the eight running sums in an array, added in the same order)
+        let r: [R; 8];
+        for j in 0..8 {
+            r[j] = x[first + j] as R;
+        }
+        while k < n - n % 8 {
+            for j in 0..8 {
+                r[j] = r[j] + (x[first + k + j] as R);
+            }
+            k += 8;
+        }
+        s = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+    } else {
+        let r0 = x[first] as R;
+        let r1 = x[first + 1] as R;
+        let r2 = x[first + 2] as R;
+        let r3 = x[first + 3] as R;
+        let r4 = x[first + 4] as R;
+        let r5 = x[first + 5] as R;
+        let r6 = x[first + 6] as R;
+        let r7 = x[first + 7] as R;
+        while k < n - n % 8 {
+            let at = first + k;
+            r0 = r0 + (x[at] as R);
+            r1 = r1 + (x[at + 1] as R);
+            r2 = r2 + (x[at + 2] as R);
+            r3 = r3 + (x[at + 3] as R);
+            r4 = r4 + (x[at + 4] as R);
+            r5 = r5 + (x[at + 5] as R);
+            r6 = r6 + (x[at + 6] as R);
+            r7 = r7 + (x[at + 7] as R);
+            k += 8;
+        }
+        s = ((r0 + r1) + (r2 + r3)) + ((r4 + r5) + (r6 + r7));
+    }
+    while k < n {
+        s = s + (x[first + k] as R);
+        k += 1;
+    }
+    return s;
+}
+
+// `total / n`, as numpy divides by a count that may be 0 (an empty mean, a variance with as many
+// degrees of freedom left out as there are values): nan, or an infinity of the total's sign.
+fn matrix_quotient(total: float, n: int) -> float {
+    if n > 0 {
+        return total / (n as float);
+    }
+    // (the total times an infinity: one of its sign, or nan for 0)
+    let big = 1e308;
+    return total * (big * 10.0);
+}
+
+// A vector of a result for each line of a matrix along an axis, made a matrix that keeps the
+// matrix's two dimensions (numpy's `keepdims=True`): one row (`axis` 0) or one column.
+fn matrix_kept<R>(v: Vector<R>, axis: int) -> Matrix<R> {
+    let n = v.data.count;
+    let down = axis == 0 || axis == -2;
+    return Matrix<R> { rows: down ? 1 : n, cols: down ? n : 1, data: v.data };
+}
+
+// The values of `m` at `places`, one on each line along axis `a` (0 or 1): each line's smallest or
+// largest, at the place `matrix_place_of` finds it (the value numpy's `maximum.reduce` gives).
+fn matrix_values_at<T>(m: Matrix<T>, a: int, places: Vector<int>) -> Vector<T> {
+    let out = Vector<T>::__raw__(places.data.count);
+    let x = m.data.items;
+    let p = places.data.items;
+    let o = out.data.items;
+    for l in 0..places.data.count {
+        o[l] = x[a == 0 ? p[l] * m.cols + l : l * m.cols + p[l]];
+    }
+    return out;
+}
+
+// The place of the first largest (`_max`) or smallest (`_min`) of the `n` values (at least 1)
+// `step` apart from `x[first]`, as numpy's `argmax` finds it: the first nan, if there's one.
+fn matrix_place_of_max<T>(x: *T, first: int, n: int, step: int) -> int {
+    let best = x[first];
+    if best != best {
+        return 0;
+    }
+    let at = 0;
+    for k in 1..n {
+        let v = x[first + k * step];
+        if !(v <= best) {
+            best = v;
+            at = k;
+            if v != v {
+                return k;
+            }
+        }
+    }
+    return at;
+}
+
+fn matrix_place_of_min<T>(x: *T, first: int, n: int, step: int) -> int {
+    let best = x[first];
+    if best != best {
+        return 0;
+    }
+    let at = 0;
+    for k in 1..n {
+        let v = x[first + k * step];
+        if !(v >= best) {
+            best = v;
+            at = k;
+            if v != v {
+                return k;
+            }
+        }
+    }
+    return at;
+}
+
+// (numpy's errors for the smallest or the largest of no values, and for its place)
+fn matrix_none_error(most: bool) {
+    if most {
+        __sf_fail("zero-size array to reduction operation maximum which has no identity");
+    }
+    __sf_fail("zero-size array to reduction operation minimum which has no identity");
+}
+
+fn matrix_no_place_error(most: bool) {
+    if most {
+        __sf_fail("attempt to get argmax of an empty sequence");
+    }
+    __sf_fail("attempt to get argmin of an empty sequence");
+}
+
+// The product of the `n` values `step` apart from `x[first]`, one after another (numpy's).
+fn matrix_multiply_up<T, R>(x: *T, first: int, n: int, step: int) -> R {
+    let total = 1 as R;
+    for k in 0..n {
+        total = total * (x[first + k * step] as R);
+    }
+    return total;
+}
+
+// Whether any (`every`: every) of the `n` values `step` apart from `x[first]` isn't 0 (or false).
+fn matrix_truth<T>(x: *T, first: int, n: int, step: int, every: bool) -> bool {
+    for k in 0..n {
+        if (x[first + k * step] != (0 as T)) != every {
+            return !every;
+        }
+    }
+    return every;
+}
+
+// numpy's variance of the `n` values `step` apart from `x[first]`, with `ddof` degrees of freedom
+// left out: each value's distance from their mean (numpy's), squared, summed as numpy sums them,
+// divided by how many there are less `ddof` (at least 0).
+fn matrix_variance<T>(x: *T, first: int, n: int, step: int, ddof: int) -> float {
+    let mean = matrix_quotient(matrix_add_up<T, float>(x, first, n, step), n);
+    let squares = List<float>::new();
+    let total = 0.0;
+    if step == 1 {
+        squares = matrix_raw<float>(n);
+        let d = squares.items;
+        for k in 0..n {
+            let v = (x[first + k] as float) - mean;
+            d[k] = v * v;
+        }
+        total = matrix_add_up<float, float>(d, 0, n, 1);
+    } else {
+        for k in 0..n {
+            let v = (x[first + k * step] as float) - mean;
+            total = total + v * v;
+        }
+    }
+    return matrix_quotient(total, n - ddof > 0 ? n - ddof : 0);
+}
+
+// ---- of all the values, along an axis (a vector), and keeping two dimensions
+
+fn matrix_sum<T>(m: Matrix<T>) -> promote<T, int> {
+    return matrix_add_up<T, promote<T, int>>(m.data.items, 0, m.rows * m.cols, 1);
+}
+
+fn matrix_prod<T>(m: Matrix<T>) -> promote<T, int> {
+    return matrix_multiply_up<T, promote<T, int>>(m.data.items, 0, m.rows * m.cols, 1);
+}
+
+fn matrix_mean<T>(m: Matrix<T>) -> inexact<T> {
+    return matrix_mean_of<T>(m.data.items, m.rows * m.cols);
+}
+
+// numpy's mean of the `n` values at `x`: their sum (see `matrix_add_up`) divided by `n`, nan for none
+fn matrix_mean_of<T>(x: *T, n: int) -> inexact<T> {
+    if n == 0 {
+        return matrix_quotient(0.0, 0) as inexact<T>;
+    }
+    return matrix_add_up<T, inexact<T>>(x, 0, n, 1) / (n as inexact<T>);
+}
+
+fn matrix_var<T>(m: Matrix<T>) -> float {
+    return matrix_variance<T>(m.data.items, 0, m.rows * m.cols, 1, 0);
+}
+
+fn matrix_std<T>(m: Matrix<T>) -> float {
+    return sqrt(matrix_variance<T>(m.data.items, 0, m.rows * m.cols, 1, 0));
+}
+
+fn matrix_var_ddof<T>(m: Matrix<T>, ddof: int) -> float {
+    return matrix_variance<T>(m.data.items, 0, m.rows * m.cols, 1, ddof);
+}
+
+fn matrix_std_ddof<T>(m: Matrix<T>, ddof: int) -> float {
+    return sqrt(matrix_variance<T>(m.data.items, 0, m.rows * m.cols, 1, ddof));
+}
+
+fn matrix_min<T>(m: Matrix<T>) -> T {
+    if __sf_checks() != 0 {
+        if m.rows * m.cols == 0 {
+            matrix_none_error(false);
+        }
+    }
+    return m.data.items[matrix_place_of_min<T>(m.data.items, 0, m.rows * m.cols, 1)];
 }
 
 fn matrix_max<T>(m: Matrix<T>) -> T {
-    if m.rows * m.cols == 0 {
-        __sf_fail("the largest value of an empty matrix");
-    }
-    let best = m.data[0];
-    for k in 1..m.rows * m.cols {
-        if m.data[k] > best {
-            best = m.data[k];
+    if __sf_checks() != 0 {
+        if m.rows * m.cols == 0 {
+            matrix_none_error(true);
         }
     }
-    return best;
+    return m.data.items[matrix_place_of_max<T>(m.data.items, 0, m.rows * m.cols, 1)];
+}
+
+fn matrix_argmin<T>(m: Matrix<T>) -> int {
+    if __sf_checks() != 0 {
+        if m.rows * m.cols == 0 {
+            matrix_no_place_error(false);
+        }
+    }
+    return matrix_place_of_min<T>(m.data.items, 0, m.rows * m.cols, 1);
+}
+
+fn matrix_argmax<T>(m: Matrix<T>) -> int {
+    if __sf_checks() != 0 {
+        if m.rows * m.cols == 0 {
+            matrix_no_place_error(true);
+        }
+    }
+    return matrix_place_of_max<T>(m.data.items, 0, m.rows * m.cols, 1);
 }
 
 // whether any value isn't 0 (or false)
 fn matrix_any<T>(m: Matrix<T>) -> bool {
-    for k in 0..m.rows * m.cols {
-        if m.data[k] != (0 as T) {
-            return true;
-        }
-    }
-    return false;
+    return matrix_truth<T>(m.data.items, 0, m.rows * m.cols, 1, false);
 }
 
 // whether every value isn't 0 (or false)
 fn matrix_all<T>(m: Matrix<T>) -> bool {
-    for k in 0..m.rows * m.cols {
-        if m.data[k] == (0 as T) {
-            return false;
+    return matrix_truth<T>(m.data.items, 0, m.rows * m.cols, 1, true);
+}
+
+// the running sums (products) of the values, row after row, a vector (numpy's `cumsum`)
+fn matrix_cumsum<T>(m: Matrix<T>) -> Vector<promote<T, int>> {
+    return vector_cumsum<T>(m.__vector__());
+}
+
+fn matrix_cumprod<T>(m: Matrix<T>) -> Vector<promote<T, int>> {
+    return vector_cumprod<T>(m.__vector__());
+}
+
+// the running sums (products) along an axis, a matrix of the same shape
+fn matrix_cumsum_axis<T>(m: Matrix<T>, axis: int) -> Matrix<promote<T, int>> {
+    let a = matrix_axis(axis, 2);
+    let out = Matrix<promote<T, int>>::__raw__(m.rows, m.cols);
+    let x = m.data.items;
+    let o = out.data.items;
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    for l in 0..lines {
+        let at = a == 0 ? l : l * m.cols;
+        let total = 0 as promote<T, int>;
+        for k in 0..n {
+            total = total + (x[at + k * step] as promote<T, int>);
+            o[at + k * step] = total;
         }
     }
-    return true;
+    return out;
+}
+
+fn matrix_cumprod_axis<T>(m: Matrix<T>, axis: int) -> Matrix<promote<T, int>> {
+    let a = matrix_axis(axis, 2);
+    let out = Matrix<promote<T, int>>::__raw__(m.rows, m.cols);
+    let x = m.data.items;
+    let o = out.data.items;
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    for l in 0..lines {
+        let at = a == 0 ? l : l * m.cols;
+        let total = 1 as promote<T, int>;
+        for k in 0..n {
+            total = total * (x[at + k * step] as promote<T, int>);
+            o[at + k * step] = total;
+        }
+    }
+    return out;
+}
+
+// numpy's reductions along an axis (`m.sum(axis=0)`): one result for each line along it, a vector;
+// and kept a matrix of one row or one column (`keepdims=True`; of all the values, `axis` None,
+// a matrix of one value)
+// numpy's sums of each line of `m` along axis `axis` (see `matrix_add_up`), each of its values
+// made an `R`: a vector (the sums of numpy's means and variances too)
+fn matrix_sums<T, R>(m: Matrix<T>, axis: int) -> Vector<R> {
+    let a = matrix_axis(axis, 2);
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    let out = Vector<R>::__raw__(lines);
+    let x = m.data.items;
+    let o = out.data.items;
+    // (down the columns, made for speed: the rows added one after another, as numpy adds them,
+    // each column's values in the order a column's sum takes them, read in memory's order)
+    if __sf_speed() != 0 {
+        if step != 1 {
+            for j in 0..lines {
+                o[j] = 0 as R;
+            }
+            for i in 0..n {
+                let at = i * m.cols;
+                for j in 0..lines {
+                    o[j] = o[j] + (x[at + j] as R);
+                }
+            }
+            return out;
+        }
+    }
+    for l in 0..lines {
+        o[l] = matrix_add_up<T, R>(x, a == 0 ? l : l * m.cols, n, step);
+    }
+    return out;
+}
+
+fn matrix_sum_axis<T>(m: Matrix<T>, axis: int) -> Vector<promote<T, int>> {
+    return matrix_sums<T, promote<T, int>>(m, axis);
+}
+
+fn matrix_sum_kept<T>(m: Matrix<T>, axis: int) -> Matrix<promote<T, int>> {
+    if axis == MATRIX_MISSING {
+        return Matrix<promote<T, int>>::full(1, 1, matrix_sum<T>(m));
+    }
+    return matrix_kept<promote<T, int>>(matrix_sum_axis<T>(m, axis), axis);
+}
+fn matrix_prod_axis<T>(m: Matrix<T>, axis: int) -> Vector<promote<T, int>> {
+    let a = matrix_axis(axis, 2);
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    let out = Vector<promote<T, int>>::__raw__(lines);
+    let x = m.data.items;
+    let o = out.data.items;
+    for l in 0..lines {
+        let at = a == 0 ? l : l * m.cols;
+        o[l] = matrix_multiply_up<T, promote<T, int>>(x, at, n, step);
+    }
+    return out;
+}
+
+fn matrix_prod_kept<T>(m: Matrix<T>, axis: int) -> Matrix<promote<T, int>> {
+    if axis == MATRIX_MISSING {
+        return Matrix<promote<T, int>>::full(1, 1, matrix_prod<T>(m));
+    }
+    return matrix_kept<promote<T, int>>(matrix_prod_axis<T>(m, axis), axis);
+}
+fn matrix_mean_axis<T>(m: Matrix<T>, axis: int) -> Vector<inexact<T>> {
+    let out = matrix_sums<T, inexact<T>>(m, axis);
+    let n = matrix_axis(axis, 2) == 0 ? m.rows : m.cols;
+    let o = out.data.items;
+    for l in 0..out.data.count {
+        o[l] = n == 0 ? (matrix_quotient(0.0, 0) as inexact<T>) : o[l] / (n as inexact<T>);
+    }
+    return out;
+}
+
+fn matrix_mean_kept<T>(m: Matrix<T>, axis: int) -> Matrix<inexact<T>> {
+    if axis == MATRIX_MISSING {
+        return Matrix<inexact<T>>::full(1, 1, matrix_mean<T>(m));
+    }
+    return matrix_kept<inexact<T>>(matrix_mean_axis<T>(m, axis), axis);
+}
+// (numpy's way: the means along the axis; each value's distance from its line's, squared; those
+// summed along the axis as numpy sums, divided by how many less `ddof`)
+fn matrix_var_axis<T>(m: Matrix<T>, axis: int, ddof: int) -> Vector<float> {
+    let a = matrix_axis(axis, 2);
+    let n = a == 0 ? m.rows : m.cols;
+    let means = matrix_mean_axis<T>(m, axis);
+    let mo = means.data.items;
+    let squares = Matrix<float>::__raw__(m.rows, m.cols);
+    let x = m.data.items;
+    let d = squares.data.items;
+    for i in 0..m.rows {
+        for j in 0..m.cols {
+            let v = (x[i * m.cols + j] as float) - (mo[a == 0 ? j : i] as float);
+            d[i * m.cols + j] = v * v;
+        }
+    }
+    let out = matrix_sums<float, float>(squares, axis);
+    let o = out.data.items;
+    let count = n - ddof > 0 ? n - ddof : 0;
+    for l in 0..out.data.count {
+        o[l] = matrix_quotient(o[l], count);
+    }
+    return out;
+}
+
+fn matrix_var_kept<T>(m: Matrix<T>, axis: int, ddof: int) -> Matrix<float> {
+    if axis == MATRIX_MISSING {
+        return Matrix<float>::full(1, 1, matrix_var_ddof<T>(m, ddof));
+    }
+    return matrix_kept<float>(matrix_var_axis<T>(m, axis, ddof), axis);
+}
+fn matrix_std_axis<T>(m: Matrix<T>, axis: int, ddof: int) -> Vector<float> {
+    let out = matrix_var_axis<T>(m, axis, ddof);
+    let o = out.data.items;
+    for l in 0..out.data.count {
+        o[l] = sqrt(o[l]);
+    }
+    return out;
+}
+
+fn matrix_std_kept<T>(m: Matrix<T>, axis: int, ddof: int) -> Matrix<float> {
+    if axis == MATRIX_MISSING {
+        return Matrix<float>::full(1, 1, matrix_std_ddof<T>(m, ddof));
+    }
+    return matrix_kept<float>(matrix_std_axis<T>(m, axis, ddof), axis);
+}
+fn matrix_min_axis<T>(m: Matrix<T>, axis: int) -> Vector<T> {
+    let a = matrix_axis(axis, 2);
+    if __sf_checks() != 0 {
+        if (a == 0 ? m.rows : m.cols) == 0 && (a == 0 ? m.cols : m.rows) > 0 {
+            matrix_none_error(false);
+        }
+    }
+    return matrix_values_at<T>(m, a, matrix_argmin_axis<T>(m, axis));
+}
+
+fn matrix_min_kept<T>(m: Matrix<T>, axis: int) -> Matrix<T> {
+    if axis == MATRIX_MISSING {
+        return Matrix<T>::full(1, 1, matrix_min<T>(m));
+    }
+    return matrix_kept<T>(matrix_min_axis<T>(m, axis), axis);
+}
+fn matrix_max_axis<T>(m: Matrix<T>, axis: int) -> Vector<T> {
+    let a = matrix_axis(axis, 2);
+    if __sf_checks() != 0 {
+        if (a == 0 ? m.rows : m.cols) == 0 && (a == 0 ? m.cols : m.rows) > 0 {
+            matrix_none_error(true);
+        }
+    }
+    return matrix_values_at<T>(m, a, matrix_argmax_axis<T>(m, axis));
+}
+
+fn matrix_max_kept<T>(m: Matrix<T>, axis: int) -> Matrix<T> {
+    if axis == MATRIX_MISSING {
+        return Matrix<T>::full(1, 1, matrix_max<T>(m));
+    }
+    return matrix_kept<T>(matrix_max_axis<T>(m, axis), axis);
+}
+fn matrix_argmin_axis<T>(m: Matrix<T>, axis: int) -> Vector<int> {
+    let a = matrix_axis(axis, 2);
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    if __sf_checks() != 0 {
+        if n == 0 && lines > 0 {
+            matrix_no_place_error(false);
+        }
+    }
+    let out = Vector<int>::__raw__(lines);
+    let x = m.data.items;
+    let o = out.data.items;
+    for l in 0..lines {
+        let at = a == 0 ? l : l * m.cols;
+        o[l] = matrix_place_of_min<T>(x, at, n, step);
+    }
+    return out;
+}
+
+fn matrix_argmin_kept<T>(m: Matrix<T>, axis: int) -> Matrix<int> {
+    if axis == MATRIX_MISSING {
+        return Matrix<int>::full(1, 1, matrix_argmin<T>(m));
+    }
+    return matrix_kept<int>(matrix_argmin_axis<T>(m, axis), axis);
+}
+fn matrix_argmax_axis<T>(m: Matrix<T>, axis: int) -> Vector<int> {
+    let a = matrix_axis(axis, 2);
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    if __sf_checks() != 0 {
+        if n == 0 && lines > 0 {
+            matrix_no_place_error(true);
+        }
+    }
+    let out = Vector<int>::__raw__(lines);
+    let x = m.data.items;
+    let o = out.data.items;
+    for l in 0..lines {
+        let at = a == 0 ? l : l * m.cols;
+        o[l] = matrix_place_of_max<T>(x, at, n, step);
+    }
+    return out;
+}
+
+fn matrix_argmax_kept<T>(m: Matrix<T>, axis: int) -> Matrix<int> {
+    if axis == MATRIX_MISSING {
+        return Matrix<int>::full(1, 1, matrix_argmax<T>(m));
+    }
+    return matrix_kept<int>(matrix_argmax_axis<T>(m, axis), axis);
+}
+fn matrix_any_axis<T>(m: Matrix<T>, axis: int) -> Vector<bool> {
+    let a = matrix_axis(axis, 2);
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    let out = Vector<bool>::__raw__(lines);
+    let x = m.data.items;
+    let o = out.data.items;
+    for l in 0..lines {
+        let at = a == 0 ? l : l * m.cols;
+        o[l] = matrix_truth<T>(x, at, n, step, false);
+    }
+    return out;
+}
+
+fn matrix_any_kept<T>(m: Matrix<T>, axis: int) -> Matrix<bool> {
+    if axis == MATRIX_MISSING {
+        return Matrix<bool>::full(1, 1, matrix_any<T>(m));
+    }
+    return matrix_kept<bool>(matrix_any_axis<T>(m, axis), axis);
+}
+fn matrix_all_axis<T>(m: Matrix<T>, axis: int) -> Vector<bool> {
+    let a = matrix_axis(axis, 2);
+    let lines = a == 0 ? m.cols : m.rows;
+    let n = a == 0 ? m.rows : m.cols;
+    let step = a == 0 ? m.cols : 1;
+    let out = Vector<bool>::__raw__(lines);
+    let x = m.data.items;
+    let o = out.data.items;
+    for l in 0..lines {
+        let at = a == 0 ? l : l * m.cols;
+        o[l] = matrix_truth<T>(x, at, n, step, true);
+    }
+    return out;
+}
+
+fn matrix_all_kept<T>(m: Matrix<T>, axis: int) -> Matrix<bool> {
+    if axis == MATRIX_MISSING {
+        return Matrix<bool>::full(1, 1, matrix_all<T>(m));
+    }
+    return matrix_kept<bool>(matrix_all_axis<T>(m, axis), axis);
 }
 
 // the sum down the diagonal
@@ -2639,39 +3260,237 @@ fn __neg___vector<T>(v: Vector<T>) -> Vector<T> {
 
 // ---------------------------------------------------------------------------------- vectors' values
 
-// (a vector's functions, as methods or numpy's: `v.sum()`, `sum(v)`; see `Types::library_prefix`)
-fn vector_sum<T>(v: Vector<T>) -> T {
-    let x = v.data.items;
-    let total = 0 as T;
-    for k in 0..v.data.count {
-        total = total + x[k];
+
+// (a vector's functions, as methods or numpy's: `v.sum()`, `sum(v)`; see `Types::library_prefix`;
+// along an axis, 0 or -1, one value; kept, a vector of one)
+fn vector_sum<T>(v: Vector<T>) -> promote<T, int> {
+    return matrix_add_up<T, promote<T, int>>(v.data.items, 0, v.data.count, 1);
+}
+
+fn vector_sum_axis<T>(v: Vector<T>, axis: int) -> promote<T, int> {
+    matrix_axis(axis, 1);
+    return vector_sum<T>(v);
+}
+
+fn vector_sum_kept<T>(v: Vector<T>, axis: int) -> Vector<promote<T, int>> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
     }
-    return total;
+    return Vector<promote<T, int>>::full(1, vector_sum<T>(v));
+}
+fn vector_prod<T>(v: Vector<T>) -> promote<T, int> {
+    return matrix_multiply_up<T, promote<T, int>>(v.data.items, 0, v.data.count, 1);
 }
 
-
-fn vector_prod<T>(v: Vector<T>) -> T {
-    return matrix_prod(v.__matrix__());
+fn vector_prod_axis<T>(v: Vector<T>, axis: int) -> promote<T, int> {
+    matrix_axis(axis, 1);
+    return vector_prod<T>(v);
 }
 
+fn vector_prod_kept<T>(v: Vector<T>, axis: int) -> Vector<promote<T, int>> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<promote<T, int>>::full(1, vector_prod<T>(v));
+}
 fn vector_mean<T>(v: Vector<T>) -> inexact<T> {
-    return matrix_mean(v.__matrix__());
+    return matrix_mean_of<T>(v.data.items, v.data.count);
 }
 
+fn vector_mean_axis<T>(v: Vector<T>, axis: int) -> inexact<T> {
+    matrix_axis(axis, 1);
+    return vector_mean<T>(v);
+}
+
+fn vector_mean_kept<T>(v: Vector<T>, axis: int) -> Vector<inexact<T>> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<inexact<T>>::full(1, vector_mean<T>(v));
+}
+fn vector_var<T>(v: Vector<T>) -> float {
+    return matrix_variance<T>(v.data.items, 0, v.data.count, 1, 0);
+}
+fn vector_std<T>(v: Vector<T>) -> float {
+    return sqrt(matrix_variance<T>(v.data.items, 0, v.data.count, 1, 0));
+}
 fn vector_min<T>(v: Vector<T>) -> T {
-    return matrix_min(v.__matrix__());
+    if __sf_checks() != 0 {
+        if v.data.count == 0 {
+            matrix_none_error(false);
+        }
+    }
+    return v.data.items[matrix_place_of_min<T>(v.data.items, 0, v.data.count, 1)];
 }
 
+fn vector_min_axis<T>(v: Vector<T>, axis: int) -> T {
+    matrix_axis(axis, 1);
+    return vector_min<T>(v);
+}
+
+fn vector_min_kept<T>(v: Vector<T>, axis: int) -> Vector<T> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<T>::full(1, vector_min<T>(v));
+}
 fn vector_max<T>(v: Vector<T>) -> T {
-    return matrix_max(v.__matrix__());
+    if __sf_checks() != 0 {
+        if v.data.count == 0 {
+            matrix_none_error(true);
+        }
+    }
+    return v.data.items[matrix_place_of_max<T>(v.data.items, 0, v.data.count, 1)];
 }
 
+fn vector_max_axis<T>(v: Vector<T>, axis: int) -> T {
+    matrix_axis(axis, 1);
+    return vector_max<T>(v);
+}
+
+fn vector_max_kept<T>(v: Vector<T>, axis: int) -> Vector<T> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<T>::full(1, vector_max<T>(v));
+}
+fn vector_argmin<T>(v: Vector<T>) -> int {
+    if __sf_checks() != 0 {
+        if v.data.count == 0 {
+            matrix_no_place_error(false);
+        }
+    }
+    return matrix_place_of_min<T>(v.data.items, 0, v.data.count, 1);
+}
+
+fn vector_argmin_axis<T>(v: Vector<T>, axis: int) -> int {
+    matrix_axis(axis, 1);
+    return vector_argmin<T>(v);
+}
+
+fn vector_argmin_kept<T>(v: Vector<T>, axis: int) -> Vector<int> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<int>::full(1, vector_argmin<T>(v));
+}
+fn vector_argmax<T>(v: Vector<T>) -> int {
+    if __sf_checks() != 0 {
+        if v.data.count == 0 {
+            matrix_no_place_error(true);
+        }
+    }
+    return matrix_place_of_max<T>(v.data.items, 0, v.data.count, 1);
+}
+
+fn vector_argmax_axis<T>(v: Vector<T>, axis: int) -> int {
+    matrix_axis(axis, 1);
+    return vector_argmax<T>(v);
+}
+
+fn vector_argmax_kept<T>(v: Vector<T>, axis: int) -> Vector<int> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<int>::full(1, vector_argmax<T>(v));
+}
 fn vector_any<T>(v: Vector<T>) -> bool {
-    return matrix_any(v.__matrix__());
+    return matrix_truth<T>(v.data.items, 0, v.data.count, 1, false);
 }
 
+fn vector_any_axis<T>(v: Vector<T>, axis: int) -> bool {
+    matrix_axis(axis, 1);
+    return vector_any<T>(v);
+}
+
+fn vector_any_kept<T>(v: Vector<T>, axis: int) -> Vector<bool> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<bool>::full(1, vector_any<T>(v));
+}
 fn vector_all<T>(v: Vector<T>) -> bool {
-    return matrix_all(v.__matrix__());
+    return matrix_truth<T>(v.data.items, 0, v.data.count, 1, true);
+}
+
+fn vector_all_axis<T>(v: Vector<T>, axis: int) -> bool {
+    matrix_axis(axis, 1);
+    return vector_all<T>(v);
+}
+
+fn vector_all_kept<T>(v: Vector<T>, axis: int) -> Vector<bool> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<bool>::full(1, vector_all<T>(v));
+}
+fn vector_var_ddof<T>(v: Vector<T>, ddof: int) -> float {
+    return matrix_variance<T>(v.data.items, 0, v.data.count, 1, ddof);
+}
+
+fn vector_std_ddof<T>(v: Vector<T>, ddof: int) -> float {
+    return sqrt(matrix_variance<T>(v.data.items, 0, v.data.count, 1, ddof));
+}
+
+fn vector_var_axis<T>(v: Vector<T>, axis: int, ddof: int) -> float {
+    matrix_axis(axis, 1);
+    return vector_var_ddof<T>(v, ddof);
+}
+
+fn vector_std_axis<T>(v: Vector<T>, axis: int, ddof: int) -> float {
+    matrix_axis(axis, 1);
+    return vector_std_ddof<T>(v, ddof);
+}
+
+fn vector_var_kept<T>(v: Vector<T>, axis: int, ddof: int) -> Vector<float> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<float>::full(1, vector_var_ddof<T>(v, ddof));
+}
+
+fn vector_std_kept<T>(v: Vector<T>, axis: int, ddof: int) -> Vector<float> {
+    if axis != MATRIX_MISSING {
+        matrix_axis(axis, 1);
+    }
+    return Vector<float>::full(1, vector_std_ddof<T>(v, ddof));
+}
+
+// the running sums (products) of the values (numpy's `cumsum`, `cumprod`)
+fn vector_cumsum<T>(v: Vector<T>) -> Vector<promote<T, int>> {
+    let n = v.data.count;
+    let out = Vector<promote<T, int>>::__raw__(n);
+    let x = v.data.items;
+    let o = out.data.items;
+    let total = 0 as promote<T, int>;
+    for k in 0..n {
+        total = total + (x[k] as promote<T, int>);
+        o[k] = total;
+    }
+    return out;
+}
+
+fn vector_cumprod<T>(v: Vector<T>) -> Vector<promote<T, int>> {
+    let n = v.data.count;
+    let out = Vector<promote<T, int>>::__raw__(n);
+    let x = v.data.items;
+    let o = out.data.items;
+    let total = 1 as promote<T, int>;
+    for k in 0..n {
+        total = total * (x[k] as promote<T, int>);
+        o[k] = total;
+    }
+    return out;
+}
+
+fn vector_cumsum_axis<T>(v: Vector<T>, axis: int) -> Vector<promote<T, int>> {
+    matrix_axis(axis, 1);
+    return vector_cumsum<T>(v);
+}
+
+fn vector_cumprod_axis<T>(v: Vector<T>, axis: int) -> Vector<promote<T, int>> {
+    matrix_axis(axis, 1);
+    return vector_cumprod<T>(v);
 }
 
 fn vector_norm<T>(v: Vector<T>) -> float {
@@ -2800,21 +3619,21 @@ fn vector_arange1<T>(stop: T) -> Vector<T> {
 // `np.linspace(start, stop, num)`: `num` floats from `start` to `stop` (or short of it, if not
 // `endpoint`), evenly apart, as numpy works them out: each `k * step + start`, the last `stop`
 fn vector_linspace<A, B>(start: A, stop: B, num: int, endpoint: bool) -> Vector<float> {
-    if num < 0 {
-        vector_samples_error(num);
+    // (a shape's check: see `__sf_checks`)
+    if __sf_checks() != 0 {
+        if num < 0 {
+            vector_samples_error(num);
+        }
     }
     let out = Vector<float>::__raw__(num);
     let o = out.data.items;
     let first = start as float;
     let delta = (stop as float) - first;
+    // (no gaps, one value: numpy's `0 * delta + start`)
     let parts = endpoint ? num - 1 : num;
-    if parts > 0 {
-        let step = delta / (parts as float);
-        for k in 0..num {
-            o[k] = (k as float) * step + first;
-        }
-    } else if num > 0 {
-        o[0] = first;
+    let step = parts > 0 ? delta / (parts as float) : delta;
+    for k in 0..num {
+        o[k] = (k as float) * step + first;
     }
     if endpoint && num > 1 {
         o[num - 1] = stop as float;
