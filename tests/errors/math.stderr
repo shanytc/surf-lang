@@ -12,13 +12,13 @@ error: `sqrt` takes 1 value but 2 were given
 6 |     let a = sqrt(1, 2);
   |             ^^^^^^^^^^ 2 given
 
-error: `math.cbrt` isn't supported
+error: `math.gamma` isn't supported
  --> math.sf:7:13
   |
-7 |     let b = math.cbrt(8);
-  |             ^^^^^^^^^ not in Surf's math
+7 |     let b = math.gamma(8);
+  |             ^^^^^^^^^^ not in Surf's math
   |
-  = help: math has sqrt, pow, exp, log, log10, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, floor, ceil, trunc, fabs, fmod, hypot, isnan, isinf, degrees, radians, pi, e, tau, inf and nan
+  = help: math has sqrt, cbrt, pow, exp, exp2, expm1, log, log2, log10, log1p, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, floor, ceil, trunc, fabs, fmod, hypot, isnan, isinf, degrees, radians, pi, e, tau, inf and nan
 
 error: `math.log` takes 1 value but 3 were given
  --> math.sf:8:13

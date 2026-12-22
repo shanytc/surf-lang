@@ -871,9 +871,21 @@ impl Parser {
             // the runtime's functions, which the code generators emit only if they're used
             let mut runtime = Parser::from_source(runtime::FILE, runtime::SOURCE, None, &preprocess::Options::default()).named(runtime::FILE);
             runtime.is_runtime = true;
-            let functions = runtime.parse_program().unwrap_or_else(|errors| {
+            let mut functions = runtime.parse_program().unwrap_or_else(|errors| {
                 panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(runtime::SOURCE, errors).render("runtime.sf"))
             });
+            // (one function sets the globals: the runtime's first, then the program's)
+            let is_globals = |n: &IRNode| matches!(n, IRNode::Function { name, .. } if name == GLOBALS_FUNCTION);
+            if let Some(i) = functions.iter().position(is_globals) {
+                let IRNode::Function { body: runtime_body, .. } = functions.remove(i) else { unreachable!("found above") };
+                match nodes.iter_mut().find(|n| is_globals(n)) {
+                    Some(IRNode::Function { body, .. }) => {
+                        let mine = std::mem::replace(body, runtime_body);
+                        body.extend(mine);
+                    }
+                    _ => nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.to_string(), params: Vec::new(), return_type: Type::Void, body: runtime_body }),
+                }
+            }
             nodes.extend(functions);
             self.functions.extend(runtime.functions);
         }
@@ -7174,7 +7186,7 @@ impl Parser {
         let unknown = || {
             Diagnostic::error(format!("`math.{member}` isn't supported"))
                 .label(span, "not in Surf's math")
-                .help("math has sqrt, pow, exp, log, log10, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, floor, ceil, trunc, fabs, fmod, hypot, isnan, isinf, degrees, radians, pi, e, tau, inf and nan")
+                .help("math has sqrt, cbrt, pow, exp, exp2, expm1, log, log2, log10, log1p, sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, asinh, acosh, atanh, floor, ceil, trunc, fabs, fmod, hypot, isnan, isinf, degrees, radians, pi, e, tau, inf and nan")
         };
         if *self.peek() != Token::LParen {
             return Err(unknown());
@@ -7187,6 +7199,8 @@ impl Parser {
         let wanted = match member.as_str() {
             "log" => (1, 2),
             "floor" | "ceil" | "trunc" | "isnan" | "isinf" | "degrees" | "radians" => (1, 1),
+            // (C's, not Python's)
+            "rint" => return Err(unknown()),
             other => match runtime::builtin_arity(other) {
                 Some(arity) => arity,
                 None => return Err(unknown()),

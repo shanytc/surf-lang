@@ -290,6 +290,7 @@ pub fn generate(
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };
+    common::drop_unread_data(&mut cg.globals, &[&cg.out]);
     let mut asm = dialect.file_header(&externs, &libraries);
     asm.push_str(&common::data_section(dialect, &cg.literals, &globals, &cg.globals));
     asm.push_str(dialect.code_section());

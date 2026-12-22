@@ -236,6 +236,67 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
 
 /// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
 /// not, a division isn't tested for a zero divisor, and a pointer is used null or not, as in C.
+/// Calls of C's math functions call Surf's own (`exp` is `__sf_exp`, see `runtime::own_math`),
+/// unless the program has a function of that name; with `c_library` (`--clib`), those the
+/// system's C library has stay its own.
+pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, c_library: bool) {
+    let mine: HashSet<String> = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
+    let own = |name: &mut String| {
+        if !mine.contains(name.as_str())
+            && let Some(own) = super::runtime::own_math(name, target, c_library)
+        {
+            *name = own.to_string();
+        }
+    };
+    fn expr(e: &mut Expr, own: &dyn Fn(&mut String)) {
+        for inner in children_mut(e) {
+            expr(inner, own);
+        }
+        if let Expr::Call { name, .. } = e {
+            own(name);
+        }
+    }
+    fn nodes(list: &mut [IRNode], own: &dyn Fn(&mut String)) {
+        for node in list {
+            match node {
+                IRNode::Function { body, .. } => nodes(body, own),
+                IRNode::VarDecl(_) | IRNode::Break(_) | IRNode::Continue(_) | IRNode::Return(None) => {}
+                IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value, own),
+                IRNode::Print { args, .. } => {
+                    for arg in args {
+                        if let PrintArg::Expr(e) = arg {
+                            expr(e, own);
+                        }
+                    }
+                }
+                IRNode::Loop { cond, body, step } => {
+                    if let Some(cond) = cond {
+                        expr(cond, own);
+                    }
+                    nodes(body, own);
+                    nodes(step, own);
+                }
+                IRNode::If { cond, then_branch, else_branch } => {
+                    expr(cond, own);
+                    nodes(then_branch, own);
+                    if let Some(else_branch) = else_branch {
+                        nodes(else_branch, own);
+                    }
+                }
+                IRNode::Call { name, args } => {
+                    args.iter_mut().for_each(|a| expr(a, own));
+                    own(name);
+                }
+                IRNode::Store { dst, value } => {
+                    expr(dst, own);
+                    expr(value, own);
+                }
+            }
+        }
+    }
+    nodes(program, &own);
+}
+
 pub fn remove_checks(program: &mut [IRNode]) {
     fn unchecked(e: &mut Expr) {
         // (the libraries' own checks, `if __sf_checks() != 0 { ... }`, left out: see `strings.sf`)

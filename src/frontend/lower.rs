@@ -6757,14 +6757,43 @@ fn int_constant(e: &Expr) -> Option<i64> {
     }
 }
 
-/// The globals that `GLOBALS_FUNCTION` sets to constants, and the bytes each starts with: an int
-/// or a character set to a number, or an array of ints, `u32`s, characters or bytes set to a list of
-/// numbers (the elements left out are 0). They're the program's data, as C's are.
+/// The globals that `GLOBALS_FUNCTION` sets to constants, and the bytes each starts with: an int,
+/// a character or a float set to a number, or an array of numbers (ints of any size, characters, bytes,
+/// floats) set to a list of numbers (the elements left out are 0). They're the program's data, as
+/// C's are.
 fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMap<String, Data> {
     let number = |e: &Expr| int_constant(e).or(bits_literal(e).map(|n| i64::from(n as i32))).or(match e {
         Expr::Literal(Literal::Char(c)) => Some(i64::from(*c)),
         _ => None,
     });
+    // (a float's value, and an element's bytes for an array of 64-bit ints or of floats)
+    fn float_constant(e: &Expr) -> Option<f64> {
+        match e {
+            Expr::Literal(Literal::Float(f)) => Some(*f),
+            Expr::Literal(Literal::Int(n)) if n.unsigned_abs() <= 1 << 53 => Some(*n as f64),
+            Expr::Unary { op: Token::Minus, expr } => float_constant(expr).map(|f| -f),
+            Expr::Cast { expr, ty: Type::Float | Type::F32 } => float_constant(expr),
+            _ => None,
+        }
+    }
+    let element_bytes = |t: &Ty, e: &Expr| -> Option<Vec<u8>> {
+        match t {
+            Ty::Float => float_constant(e).map(|f| f.to_bits().to_le_bytes().to_vec()),
+            Ty::F32 => float_constant(e).map(|f| (f as f32).to_bits().to_le_bytes().to_vec()),
+            Ty::I64 | Ty::U64 => int_constant(e)
+                .or(bits_literal(e))
+                .or(match e {
+                    // (`0xFFFFFFFFFFFFFFFF`, `5u64`: its bits)
+                    Expr::Cast { expr, ty: Type::I64 | Type::U64 } => match &**expr {
+                        Expr::Literal(Literal::Int(n)) => Some(*n),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .map(|n| n.to_le_bytes().to_vec()),
+            _ => None,
+        }
+    };
     let width = |t: &Ty| match t {
         Ty::Int | Ty::Char | Ty::U32 => Some(4),
         Ty::U8 | Ty::I8 => Some(1),
@@ -6781,6 +6810,8 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
         let bytes: Option<Vec<u8>> = match (types.var(name), value) {
             // (a variable takes 8 bytes: the number, sign-extended)
             (Ty::Int | Ty::Char, value) => number(value).map(|n| (n as i32 as i64).to_le_bytes().to_vec()),
+            // (a float: its 8 bytes, `const PI: float = 3.14;`)
+            (Ty::Float, value) => float_constant(value).map(|f| f.to_bits().to_le_bytes().to_vec()),
             (Ty::Array(element, len), Expr::StructLit { name: None, fields, call: false, .. }) => width(&element).and_then(|size| {
                 let values: Option<Vec<i64>> = fields.iter().map(|(field, value)| field.is_none().then(|| number(value)).flatten()).collect();
                 values.filter(|v| v.len() <= len).map(|v| v.iter().flat_map(|n| n.to_le_bytes()[..size].to_vec()).collect())
@@ -6811,6 +6842,10 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
                     bytes.extend(one);
                 }
                 ok.then_some(bytes)
+            }
+            (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: false, .. }) if matches!(*element, Ty::Float | Ty::F32 | Ty::I64 | Ty::U64) => {
+                let values: Option<Vec<Vec<u8>>> = elems.iter().map(|e| element_bytes(&element, e)).collect();
+                values.filter(|v| v.len() <= len).map(|v| v.concat())
             }
             (Ty::Array(element, len), Expr::ArrayLit { elems, repeat: false, .. }) => width(&element).and_then(|size| {
                 let values: Option<Vec<i64>> = elems.iter().map(number).collect();

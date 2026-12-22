@@ -1,0 +1,2608 @@
+// ---------------------------------------------------------------------------------- math
+//
+// Surf's own exp, log, pow, sin and the rest of C's math functions: each gives the double nearest
+// the true value, the same on every system. A quick way finds almost every result with plain
+// doubles and a bound on its error; the engine (fixed point, hundreds of bits) the rest, with
+// more bits until its bound can't change the rounding. A result exactly a double or halfway
+// between two (pow's, hypot's) is found exactly. The tables at the end are made by
+// scripts/math_tables.py (with mpmath).
+
+// a + b exactly: the sum rounded, and in *e what rounding left out
+fn __sf_two_sum(a: float, b: float, e: *float) -> float {
+    let s = a + b;
+    let v = s - a;
+    *e = (a - (s - v)) + (b - v);
+    return s;
+}
+
+// the same where |a| >= |b| (or a is 0)
+fn __sf_fast_two_sum(a: float, b: float, e: *float) -> float {
+    let s = a + b;
+    *e = b - (s - a);
+    return s;
+}
+
+// a * b exactly (Dekker's way, without a fused multiply-add), for |a|, |b| below 2^996
+fn __sf_two_prod(a: float, b: float, e: *float) -> float {
+    let p = a * b;
+    let t = 134217729.0 * a;
+    let ah = t - (t - a);
+    let al = a - ah;
+    let u = 134217729.0 * b;
+    let bh = u - (u - b);
+    let bl = b - bh;
+    *e = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    return p;
+}
+
+// (ah + al) * (bh + bl), a double-double: the hi, with the lo in *lo
+fn __sf_dd_mul(ah: float, al: float, bh: float, bl: float, lo: *float) -> float {
+    let e = 0.0;
+    let p = __sf_two_prod(ah, bh, &e);
+    e = e + (ah * bl + al * bh);
+    return __sf_fast_two_sum(p, e, lo);
+}
+
+// (ah + al) + (bh + bl)
+fn __sf_dd_add(ah: float, al: float, bh: float, bl: float, lo: *float) -> float {
+    let e = 0.0;
+    let f = 0.0;
+    let s = __sf_two_sum(ah, bh, &e);
+    let t = __sf_two_sum(al, bl, &f);
+    s = __sf_two_sum(s, e + t, &e);
+    return __sf_fast_two_sum(s, e + f, lo);
+}
+
+// (ah + al) / (bh + bl)
+fn __sf_dd_div(ah: float, al: float, bh: float, bl: float, lo: *float) -> float {
+    let q = ah / bh;
+    let e = 0.0;
+    let p = __sf_two_prod(q, bh, &e);
+    let r = (((ah - p) - e) + al) - q * bl;
+    return __sf_fast_two_sum(q, r / bh, lo);
+}
+
+// the square root of ah + al (0 for 0)
+fn __sf_dd_sqrt(ah: float, al: float, lo: *float) -> float {
+    if ah <= 0.0 {
+        *lo = 0.0;
+        return 0.0;
+    }
+    let s = sqrt(ah);
+    let e = 0.0;
+    let p = __sf_two_prod(s, s, &e);
+    return __sf_fast_two_sum(s, ((ah - p) - e + al) / (s + s), lo);
+}
+
+// the high 32 bits of x: its sign, exponent and the first 20 bits of its mantissa
+fn __sf_high(x: float) -> int {
+    return ((&x) as *int)[1];
+}
+
+// the low 32 bits of x
+fn __sf_low(x: float) -> int {
+    return ((&x) as *int)[0];
+}
+
+// the double whose high and low 32 bits these are
+fn __sf_double(high: int, low: int) -> float {
+    let x = 0.0;
+    let words = (&x) as *int;
+    words[0] = low;
+    words[1] = high;
+    return x;
+}
+
+// 2^k, for -1074 <= k <= 1023, from its bits
+fn __sf_pow2(k: int) -> float {
+    if k >= -1022 {
+        return __sf_double((k + 1023) << 20, 0);
+    }
+    // (a subnormal: its one bit)
+    let b = k + 1074;
+    return b >= 32 ? __sf_double(1 << (b - 32), 0) : __sf_double(0, 1 << b);
+}
+
+// x * 2^k for |k| <= 2044, rounded once where the result is a normal double
+fn __sf_ldexp(x: float, k: int) -> float {
+    let half = k div 2;
+    return x * __sf_pow2(half) * __sf_pow2(k - half);
+}
+
+// x = m * 2^*e with m in [1, 2), for finite x > 0
+fn __sf_frexp(x: float, e: *int) -> float {
+    let extra = 0;
+    if x < 2.2250738585072014e-308 {
+        x = x * 18014398509481984.0;
+        extra = 54;
+    }
+    let k = ((__sf_high(x) >> 20) & 2047) - 1023;
+    *e = k - extra;
+    return x * __sf_pow2(-k);
+}
+
+// C's rint: the nearest whole number, halves to even, keeping the sign of 0
+fn __sf_rint(x: float) -> float {
+    if x > 0.0 {
+        if x < 4503599627370496.0 {
+            return (x + 4503599627370496.0) - 4503599627370496.0;
+        }
+    } else if x < 0.0 {
+        if x > -4503599627370496.0 {
+            return -((4503599627370496.0 - x) - 4503599627370496.0);
+        }
+    }
+    return x;
+}
+
+// (hi + lo) * 2^k rounded once, with hi the rounded hi + lo, |hi| in [2^-60, 2^60] and k in
+// [-2200, 1100]: infinity where that's too big, and a multiple of the smallest double where it's
+// that small
+fn __sf_scaled(hi: float, lo: float, k: int) -> float {
+    let e = ((__sf_high(hi) >> 20) & 2047) - 1023;
+    if e + k >= -1022 {
+        return __sf_ldexp(hi, k);
+    }
+    if e + k < -1076 {
+        return hi * 0.0;
+    }
+    // the multiple of 2^-1074 nearest: (hi + lo) * 2^(k + 1074) rounded to a whole number,
+    // halves to even (lo decides where hi alone is halfway)
+    let s = __sf_pow2(k + 1074);
+    let a = hi * s;
+    let b = lo * s;
+    let n = __sf_rint(a);
+    let d = a - n;
+    if d == 0.5 and b > 0.0 {
+        n = n + 1.0;
+    } else if d == -0.5 and b < 0.0 {
+        n = n - 1.0;
+    }
+    return n * __sf_double(0, 1);
+}
+
+fn __sf_math_abs(x: float) -> float {
+    return x <= 0.0 ? 0.0 - x : x;
+}
+
+// the sign (-1, 0 or 1) of the exact sum of the n doubles at t (which it changes): two_sum
+// passes carry each sum to the end, until the values don't overlap and the last is the largest
+fn __sf_sum_sign(t: *float, n: int) -> int {
+    let changed = true;
+    let passes = 0;
+    while changed and passes < 40 {
+        changed = false;
+        for i in 1..n {
+            let e = 0.0;
+            let s = __sf_two_sum(t[i - 1], t[i], &e);
+            if s != t[i] or e != t[i - 1] {
+                changed = true;
+            }
+            t[i] = s;
+            t[i - 1] = e;
+        }
+        passes = passes + 1;
+    }
+    let i = n - 1;
+    while i >= 0 {
+        if t[i] != 0.0 {
+            return t[i] > 0.0 ? 1 : -1;
+        }
+        i = i - 1;
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------------------- quick ways
+//
+// Most results are found with plain doubles and an exact first step, with a bound on what that
+// leaves out: where nothing within the bound rounds differently, that's the result; else (about
+// one time in 10^4) the engine (below) works it out. (The steps of `__sf_two_sum` and
+// `__sf_two_prod` are written out where the time goes.)
+
+// hi + lo where err (what it may be off by) can't change the rounding, else nan
+fn __sf_decided(hi: float, lo: float, err: float) -> float {
+    let up = hi + (lo + err);
+    if up != hi + (lo - err) {
+        return __sf_double(2146959360, 0);
+    }
+    return up;
+}
+
+// e^(xh + xl) = (hi + *lo) 2^*m (-707 < xh < 709.7), off by at most 2^-70 hi: 2^(k/32) e^r for
+// r = x - k ln2/32, e^r = 1 + r + r^2/2 + ... r^8/8!, with 2^(k/32) r and 2^(k/32) r^2/2 exactly;
+// 2^m, its bits written here, in *scale (read once the rest is done, it's no slower to read)
+fn __sf_exp_parts(xh: float, xl: float, lo: *float, m: *int, scale: *float) -> float {
+    // k: x 32/ln2 rounded (1.5 2^52 added and taken away rounds it)
+    let k = (xh * __SF_EXP_N + 6755399441055744.0) - 6755399441055744.0;
+    let n = k as int;
+    let e = n >> 5;
+    let w = scale as *int;
+    w[0] = 0;
+    w[1] = (e + 1023) << 20;
+    // r + dr = x - k ln2/32: the first product's exact, the second's rounding kept
+    let a = xh - k * __SF_EXP_L1;
+    let b = -(k * __SF_EXP_L2);
+    let r = a + b;
+    let v = r - a;
+    let dr = ((a - (r - v)) + (b - v)) + (xl - k * __SF_EXP_L3);
+    a = r;
+    r = a + dr;
+    v = r - a;
+    dr = (a - (r - v)) + (dr - v);
+    let j = (n & 31) * 2;
+    let th = __sf_exp_table[j];
+    let tl = __sf_exp_table[j + 1];
+    // r^2 = s + sl exactly; q = e^r - 1 - r - r^2/2
+    let s = r * r;
+    let c = 134217729.0 * r;
+    let r1 = c - (c - r);
+    let r2 = r - r1;
+    let sl = ((r1 * r1 - s) + 2.0 * r1 * r2) + r2 * r2;
+    let q = r * s * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 + r * (0.001388888888888889 + r * (0.0001984126984126984 + r * 2.48015873015873e-05)))));
+    // th r = p + pe and th s/2 = h2 + he, exactly
+    let p = th * r;
+    c = 134217729.0 * th;
+    let t1 = c - (c - th);
+    let t2 = th - t1;
+    let pe = ((t1 * r1 - p) + t1 * r2 + t2 * r1) + t2 * r2;
+    let half = 0.5 * s;
+    let h2 = th * half;
+    c = 134217729.0 * half;
+    let s1 = c - (c - half);
+    let s2 = half - s1;
+    let he = ((t1 * s1 - h2) + t1 * s2 + t2 * s1) + t2 * s2;
+    // th + p + h2 exactly (|th| >= |p| >= |h2|), then the rest (normalized: hi the rounded sum)
+    let hi = th + p;
+    let l = p - (hi - th);
+    a = hi;
+    hi = a + h2;
+    l = l + (h2 - (hi - a));
+    l = l + (pe + (he + (tl + (th * (0.5 * sl + q + dr + r * dr) + tl * (r + half)))));
+    let sum = hi + l;
+    *lo = l - (sum - hi);
+    *m = e;
+    return sum;
+}
+
+// e^(xh + xl), for -707 < xh < 709.7, where an error of `error` in it (relative) can't change the
+// rounding; else nan
+fn __sf_exp_quick(xh: float, xl: float, error: float) -> float {
+    let lo = 0.0;
+    let m = 0;
+    let scale = 0.0;
+    let hi = __sf_exp_parts(xh, xl, &lo, &m, &scale);
+    // (2^-70: the series in doubles, q ~ r^3/6, is off by 4.5 roundings of it, T q and the sums
+    // after by 8.5 more, 2.25 2^-53 T |r|^3 in all with |r| <= ln2/64, and the sums' and T's last
+    // bits by 2^-102.5 T: below 2^-71.4 hi)
+    return __sf_decided(hi, lo, hi * (8.470329472543003e-22 + error)) * scale;
+}
+
+// e^x - 1 = (hi + *lo) 2^*m (-38 < x < 709), off by at most *err: 2^m (T - 2^-m) + 2^m T p for
+// e^x = 2^m T e^r and p = e^r - 1 = r + r^2/2 + ..., T - 2^-m, T r and r^2 exactly: a small
+// result keeps all its digits
+fn __sf_expm1_parts(x: float, lo: *float, m: *int, err: *float) -> float {
+    let k = (x * __SF_EXP_N + 6755399441055744.0) - 6755399441055744.0;
+    let a = x - k * __SF_EXP_L1;
+    let b = -(k * __SF_EXP_L2);
+    let r = a + b;
+    let v = r - a;
+    let dr = ((a - (r - v)) + (b - v)) - k * __SF_EXP_L3;
+    let n = k as int;
+    let j = (n & 31) * 2;
+    let th = __sf_exp_table[j];
+    let tl = __sf_exp_table[j + 1];
+    // r^2 = s + sl exactly
+    let s = r * r;
+    let c = 134217729.0 * r;
+    let r1 = c - (c - r);
+    let r2 = r - r1;
+    let sl = ((r1 * r1 - s) + 2.0 * r1 * r2) + r2 * r2;
+    // q = p - r - r^2/2
+    let q = r * s * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 + r * (0.001388888888888889 + r * (0.0001984126984126984 + r * (2.48015873015873e-05 + r * 2.755731922398589e-06))))));
+    // th r = p1 + pe exactly
+    let p1 = th * r;
+    c = 134217729.0 * th;
+    let t1 = c - (c - th);
+    let t2 = th - t1;
+    let pe = ((t1 * r1 - p1) + t1 * r2 + t2 * r1) + t2 * r2;
+    // th s/2 = h2 + he exactly
+    let half = 0.5 * s;
+    let h2 = th * half;
+    c = 134217729.0 * half;
+    let s1 = c - (c - half);
+    let s2 = half - s1;
+    let he = ((t1 * s1 - h2) + t1 * s2 + t2 * s1) + t2 * s2;
+    // th - 2^-m exactly, then the sum
+    let e = n >> 5;
+    let w = __sf_pow2(-e);
+    let h = th - w;
+    v = h - th;
+    let l = (th - (h - v)) + (-w - v);
+    a = h;
+    h = a + p1;
+    v = h - a;
+    l = l + ((a - (h - v)) + (p1 - v));
+    a = h;
+    h = a + h2;
+    v = h - a;
+    l = l + ((a - (h - v)) + (h2 - v));
+    l = l + (tl + (pe + (he + th * (0.5 * sl + q + dr + r * dr) + tl * (r + half))));
+    let hi = h + l;
+    *lo = l - (hi - h);
+    *m = e;
+    // (the series in doubles, q ~ r^3/6, is off by 4.5 roundings of it, and T q and the sums after
+    // by 7 more: 2^-51 |T r| r^2 covers them twice over; 2^-99 (T - 1) for T's last bits (T = 1
+    // has none, the others are at least 1.0219); 2^-102 |hi|
+    // for the sums into l, which may be most of hi: T - 2^-m for a big m)
+    *err = 4.440892098500626e-16 * __sf_math_abs(p1) * s + 1.5777218104420236e-30 * (th - 1.0) + 1.9721522630525295e-31 * __sf_math_abs(hi);
+    return hi;
+}
+
+// log(x) + extra ln2 for a normal x > 0, as hi + *lo off by at most *err: k ln2 + log(c) +
+// log(1 + t) for x = 2^k m, c = j/32 next to m and t = (m - c)/c (exactly, as t + dt), its
+// series to t^12 with t^2 exact
+fn __sf_log_quick(x: float, extra: int, lo: *float, err: *float) -> float {
+    let e = ((__sf_high(x) >> 20) & 2047) - 1023;
+    let m = x * __sf_pow2(-e);
+    if m > 1.4142135623730951 {
+        m = m * 0.5;
+        e = e + 1;
+    }
+    let j = (m * 32.0 + 6755399441055744.0) - 6755399441055744.0;
+    let d = m - j * 0.03125;
+    let i = ((j as int) - 22) * 4;
+    let ic = __sf_log_table[i];
+    // t + dt = d (1/c), the product exact
+    let t = d * ic;
+    let a = 134217729.0 * d;
+    let d1 = a - (a - d);
+    let d2 = d - d1;
+    a = 134217729.0 * ic;
+    let c1 = a - (a - ic);
+    let c2 = ic - c1;
+    let dt = (((d1 * c1 - t) + d1 * c2 + d2 * c1) + d2 * c2) + d * __sf_log_table[i + 1];
+    // t^2 exactly, as s + sl
+    let s = t * t;
+    a = 134217729.0 * t;
+    let t1 = a - (a - t);
+    let t2 = t - t1;
+    let sl = ((t1 * t1 - s) + 2.0 * t1 * t2) + t2 * t2;
+    let q = t * s * (0.3333333333333333 + t * (-0.25 + t * (0.2 + t * (-0.16666666666666666 + t * (0.14285714285714285 + t * (-0.125 + t * (0.1111111111111111 + t * (-0.1 + t * (0.09090909090909091 - t * 0.08333333333333333)))))))));
+    // k ln2 (its first 42 bits: exact) + log(c) + t - t^2/2, exactly
+    let k = (e + extra) as float;
+    let lc = __sf_log_table[i + 2];
+    let p = k * __SF_LN2_42;
+    let h = p + lc;
+    let v = h - p;
+    let l = (p - (h - v)) + (lc - v);
+    p = h;
+    h = p + t;
+    v = h - p;
+    l = l + ((p - (h - v)) + (t - v));
+    p = h;
+    let half = -0.5 * s;
+    h = p + half;
+    v = h - p;
+    l = l + ((p - (h - v)) + (half - v));
+    l = l + (k * __SF_LN2_42_LO + __sf_log_table[i + 3] + (dt * (1.0 - t + s) - 0.5 * sl + q));
+    let hi = h + l;
+    *lo = l - (hi - h);
+    // (the series in doubles, q ~ t^3/3, is off by 4.55 roundings of it, and the sums after by 3
+    // more, 2.6 2^-53 |t|^3: 2^-50 |t|^3 covers them three times over, and the terms left out,
+    // t^13/13; 2^-102 |t| for dt and the sums' last bits; k ln2's low part, below 2^-42 |k|, is
+    // rounded by 2^-95 |k| and ln2's parts leave out 2^-95 |k|: 2^-93 (|k| + |log(c)|) covers
+    // them and log(c)'s last bits twice over)
+    let at = __sf_math_abs(t);
+    *err = 8.881784197001252e-16 * at * at * at + 1.9721522630525295e-31 * at + 1.0097419586828951e-28 * (__sf_math_abs(k) + __sf_math_abs(lc));
+    return hi;
+}
+
+// log(1 + uh + ul) for uh + ul > -1 (a double-double), quickly: log(v) + vl/v for v + vl = 1 + u,
+// where v is normal; else nan
+fn __sf_log1p_quick(uh: float, ul: float, uerr: float) -> float {
+    let v = 1.0 + uh;
+    let w = v - 1.0;
+    // 1 + uh - v exactly
+    let vh = (1.0 - (v - w)) + (uh - w);
+    if !(v >= 2.2250738585072014e-308) {
+        return __sf_double(2146959360, 0);
+    }
+    let lo = 0.0;
+    let err = 0.0;
+    let hi = __sf_log_quick(v, 0, &lo, &err);
+    // (log(1 + u) = log(v) + f - f^2/2 + ... for f = (vh + ul)/v, |f| <= 2^-52: the rest below
+    // |f|^3; f a double-double, off by 16 roundings' worth of its last bits, 2^-101 of it: where
+    // v is about 1, f is most of the result; the sums by 2^-100 of h; and the error of u, uerr,
+    // times log1p's slope, 1/(1 + u), at most 1/v for u >= 0)
+    let vl = 0.0;
+    let vs = __sf_two_sum(vh, ul, &vl);
+    let fl = 0.0;
+    let f = __sf_dd_div(vs, vl, v, 0.0, &fl);
+    let h = hi + f;
+    let w2 = h - hi;
+    let l = ((hi - (h - w2)) + (f - w2)) + (lo + (fl - 0.5 * f * f));
+    let af = __sf_math_abs(f);
+    return __sf_decided(h, l, err + 7.888609052210118e-31 * __sf_math_abs(h) + (3.944304526105059e-31 + af * af) * af + uerr / v);
+}
+
+// ------------------------------------------------------------------------------- exp
+
+fn __sf_exp(x: float) -> float {
+    if x != x {
+        return x + x;
+    }
+    if x > 709.8 {
+        return x * 1e308;
+    }
+    if x < -746.0 {
+        return 0.0;
+    }
+    if __sf_math_abs(x) < 5.551115123125783e-17 {
+        return 1.0;
+    }
+    if x > -707.0 and x < 709.7 {
+        let quick = __sf_exp_quick(x, 0.0, 0.0);
+        if quick == quick {
+            return quick;
+        }
+    }
+    return __sf_e_exp_of(x, false);
+}
+
+fn __sf_exp2(x: float) -> float {
+    if x != x {
+        return x + x;
+    }
+    if x >= 1024.0 {
+        return x * 1e308;
+    }
+    if x < -1080.0 {
+        return 0.0;
+    }
+    if __sf_math_abs(x) < 5.551115123125783e-17 {
+        return 1.0;
+    }
+    // a whole power of 2, exactly (2^-1075 is halfway to 0, which is even)
+    if __sf_rint(x) == x {
+        return __sf_scaled(1.0, 0.0, x as int);
+    }
+    if x > -1020.0 and x < 1023.9 {
+        // e^(x ln2)
+        let pl = 0.0;
+        let ph = __sf_two_prod(x, __SF_LN2_HI, &pl);
+        let quick = __sf_exp_quick(ph, pl + x * __SF_LN2_LO, 0.0);
+        if quick == quick {
+            return quick;
+        }
+    }
+    return __sf_e_exp_of(x, true);
+}
+
+fn __sf_expm1(x: float) -> float {
+    if x != x {
+        return x + x;
+    }
+    if x > 709.8 {
+        return x * 1e308;
+    }
+    if x < -38.0 {
+        return -1.0;
+    }
+    if __sf_math_abs(x) < 2.7755575615628914e-17 {
+        return x;
+    }
+    if x < 709.0 {
+        let lo = 0.0;
+        let m = 0;
+        let err = 0.0;
+        let hi = __sf_expm1_parts(x, &lo, &m, &err);
+        let quick = __sf_decided(hi, lo, err);
+        if quick == quick {
+            return quick * __sf_pow2(m);
+        }
+    }
+    return __sf_e_expm1_of(x);
+}
+
+// sinh (which 0), cosh (1) or tanh (2) of x
+fn __sf_hyperbolic(x: float, which: int) -> float {
+    if x != x {
+        return x + x;
+    }
+    let a = __sf_math_abs(x);
+    if a < 3.725290298461914e-09 {
+        return which == 1 ? 1.0 : x;
+    }
+    if which == 2 and a > 22.0 {
+        return x < 0.0 ? -1.0 : 1.0;
+    }
+    if a > 710.5 {
+        return which == 1 ? a * 1e308 : x * 1e308;
+    }
+    let quick = __sf_double(2146959360, 0);
+    let lo = 0.0;
+    let m = 0;
+    let err = 0.0;
+    if which == 2 or (which == 0 and a < 20.0) {
+        // from E = e^a - 1 (e^2a - 1 for tanh): 2 sinh = E + E/(E + 1), off by at most twice E's
+        // error (its slope in E, 1 + 1/(E + 1)^2, is at most 2), tanh = E/(E + 2), by its slope,
+        // 2/(E + 2)^2, times E's error (a little more, for E + 2 rounded)
+        let hi = __sf_expm1_parts(which == 2 ? a + a : a, &lo, &m, &err);
+        let s = __sf_pow2(m);
+        hi = hi * s;
+        lo = lo * s;
+        err = err * s;
+        let dl = 0.0;
+        let dh = __sf_dd_add(hi, lo, which == 2 ? 2.0 : 1.0, 0.0, &dl);
+        let ql = 0.0;
+        let qh = __sf_dd_div(hi, lo, dh, dl, &ql);
+        if which == 0 {
+            qh = __sf_dd_add(hi, lo, qh, ql, &ql);
+            quick = __sf_decided(qh, ql, 2.0 * err + 7.888609052210118e-31 * qh) * 0.5;
+        } else {
+            quick = __sf_decided(qh, ql, 2.0000001 * err / (dh * dh) + 7.888609052210118e-31 * qh);
+        }
+    } else if a < 709.0 {
+        // (e^a +- e^-a)/2 = (v +- 2^-2m / v) 2^(m - 1), for e^a = v 2^m (off by at most 2^-70 v,
+        // 1/v by that and 16 roundings' worth of its last bits: 2^-69 of the sum, which is at least
+        // v (cosh) or half of it (sinh, a >= 20))
+        let scale = 0.0;
+        let hi = __sf_exp_parts(a, 0.0, &lo, &m, &scale);
+        let il = 0.0;
+        let ih = __sf_dd_div(1.0, 0.0, hi, lo, &il);
+        let s = __sf_ldexp(1.0, -2 * m);
+        ih = __sf_dd_add(hi, lo, (which == 1 ? ih : -ih) * s, (which == 1 ? il : -il) * s, &il);
+        quick = __sf_decided(ih, il, 1.6940658945086007e-21 * hi) * __sf_pow2(m - 1);
+    }
+    if quick == quick {
+        return (which != 1 and x < 0.0) ? -quick : quick;
+    }
+    quick = __sf_e_hyperbolic(a, which);
+    return (which != 1 and x < 0.0) ? -quick : quick;
+}
+
+fn __sf_sinh(x: float) -> float {
+    return __sf_hyperbolic(x, 0);
+}
+
+fn __sf_cosh(x: float) -> float {
+    return __sf_hyperbolic(x, 1);
+}
+
+fn __sf_tanh(x: float) -> float {
+    return __sf_hyperbolic(x, 2);
+}
+
+// ------------------------------------------------------------------------------- log
+
+// what log, log2 and log10 give for x not positive and finite
+fn __sf_log_special(x: float) -> float {
+    if x == 0.0 {
+        return __sf_double(-1048576, 0);
+    }
+    if x > 0.0 {
+        return x;
+    }
+    return __sf_double(2146959360, 0);
+}
+
+// log (which 0), log2 (1) or log10 (2) of x
+fn __sf_log_any(x: float, which: int) -> float {
+    if !(x > 0.0 and x <= 1.7976931348623157e308) {
+        return __sf_log_special(x);
+    }
+    let extra = 0;
+    if x < 2.2250738585072014e-308 {
+        x = x * 18014398509481984.0;
+        extra = -54;
+    }
+    let lo = 0.0;
+    let err = 0.0;
+    let hi = __sf_log_quick(x, extra, &lo, &err);
+    if which != 0 {
+        // times 1/ln2 or 1/ln10
+        let mh = which == 1 ? __SF_INV_LN2_HI : __SF_INV_LN10_HI;
+        let ml = which == 1 ? __SF_INV_LN2_LO : __SF_INV_LN10_LO;
+        let pl = 0.0;
+        let ph = __sf_two_prod(hi, mh, &pl);
+        lo = pl + (hi * ml + lo * mh);
+        hi = ph;
+        err = err * 1.5 + 7.888609052210118e-31 * __sf_math_abs(ph);
+    }
+    let quick = __sf_decided(hi, lo, err);
+    if quick == quick {
+        return quick;
+    }
+    let e = 0;
+    let m = __sf_frexp(x, &e);
+    if m > 1.4142135623730951 {
+        m = m * 0.5;
+        e = e + 1;
+    }
+    return __sf_e_log_m(m, e + extra, which);
+}
+
+fn __sf_log(x: float) -> float {
+    return __sf_log_any(x, 0);
+}
+
+fn __sf_log2(x: float) -> float {
+    return __sf_log_any(x, 1);
+}
+
+fn __sf_log10(x: float) -> float {
+    return __sf_log_any(x, 2);
+}
+
+fn __sf_log1p(x: float) -> float {
+    if !(x > -1.0 and x <= 1.7976931348623157e308) {
+        return __sf_log_special(x + 1.0);
+    }
+    if __sf_math_abs(x) < 2.7755575615628914e-17 {
+        return x;
+    }
+    let quick = __sf_log1p_quick(x, 0.0, 0.0);
+    if quick == quick {
+        return quick;
+    }
+    return __sf_e_log1p_of(x);
+}
+
+// --------------------------------------------------------------- asinh, acosh, atanh
+
+fn __sf_asinh(x: float) -> float {
+    let a = __sf_math_abs(x);
+    if a != a or a > 1.7976931348623157e308 {
+        return x + x;
+    }
+    if a < 3.725290298461914e-09 {
+        return x;
+    }
+    let quick = 0.0;
+    if a > 3.273390607896142e150 {
+        // log(2a) (+ 1/(4a^2), below 2^-1000 of it)
+        let lo = 0.0;
+        let err = 0.0;
+        let hi = __sf_log_quick(a, 1, &lo, &err);
+        quick = __sf_decided(hi, lo, err);
+    } else {
+        // log1p(u), u = a + a^2/(1 + sqrt(1 + a^2)) (= a + a/(1/a + sqrt(1/a^2 + 1)))
+        let ul = 0.0;
+        let uh = 0.0;
+        if a < 1.0 {
+            let ql = 0.0;
+            let qh = __sf_two_prod(a, a, &ql);
+            let sl = 0.0;
+            let sh = __sf_dd_add(qh, ql, 1.0, 0.0, &sl);
+            sh = __sf_dd_sqrt(sh, sl, &sl);
+            sh = __sf_dd_add(sh, sl, 1.0, 0.0, &sl);
+            uh = __sf_dd_div(qh, ql, sh, sl, &ul);
+        } else {
+            let wl = 0.0;
+            let wh = __sf_dd_div(1.0, 0.0, a, 0.0, &wl);
+            let sl = 0.0;
+            let sh = __sf_dd_mul(wh, wl, wh, wl, &sl);
+            sh = __sf_dd_add(sh, sl, 1.0, 0.0, &sl);
+            sh = __sf_dd_sqrt(sh, sl, &sl);
+            sh = __sf_dd_add(sh, sl, wh, wl, &sl);
+            uh = __sf_dd_div(a, 0.0, sh, sl, &ul);
+        }
+        uh = __sf_dd_add(uh, ul, a, 0.0, &ul);
+        // (u off by at most 2^-96 of it: see log1p_quick)
+        quick = __sf_log1p_quick(uh, ul, 1.262177448353619e-29 * uh);
+    }
+    if quick != quick {
+        quick = __sf_e_arch_of(a, 0);
+    }
+    return x < 0.0 ? -quick : quick;
+}
+
+fn __sf_acosh(x: float) -> float {
+    if x != x or x > 1.7976931348623157e308 {
+        return x + x;
+    }
+    if x < 1.0 {
+        return __sf_double(2146959360, 0);
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    let quick = 0.0;
+    if x > 3.273390607896142e150 {
+        // log(2x) (- 1/(4x^2), below 2^-1000 of it)
+        let lo = 0.0;
+        let err = 0.0;
+        let hi = __sf_log_quick(x, 1, &lo, &err);
+        quick = __sf_decided(hi, lo, err);
+    } else {
+        // log1p(t + sqrt(t (x + 1))), t = x - 1
+        let tl = 0.0;
+        let th = __sf_two_sum(x, -1.0, &tl);
+        let pl = 0.0;
+        let ph = __sf_two_sum(x, 1.0, &pl);
+        ph = __sf_dd_mul(th, tl, ph, pl, &pl);
+        ph = __sf_dd_sqrt(ph, pl, &pl);
+        ph = __sf_dd_add(ph, pl, th, tl, &pl);
+        // (u off by at most 2^-96 of it: see log1p_quick)
+        quick = __sf_log1p_quick(ph, pl, 1.262177448353619e-29 * ph);
+    }
+    if quick != quick {
+        quick = __sf_e_arch_of(x, 1);
+    }
+    return quick;
+}
+
+fn __sf_atanh(x: float) -> float {
+    let a = __sf_math_abs(x);
+    if a != a {
+        return x + x;
+    }
+    if a < 3.725290298461914e-09 {
+        return x;
+    }
+    if a >= 1.0 {
+        if a == 1.0 {
+            return x * __sf_double(2146435072, 0);
+        }
+        return __sf_double(2146959360, 0);
+    }
+    // log1p(2a / (1 - a)) / 2
+    let dl = 0.0;
+    let dh = __sf_two_sum(1.0, -a, &dl);
+    let ul = 0.0;
+    let uh = __sf_dd_div(a + a, 0.0, dh, dl, &ul);
+    // (u off by at most 2^-96 of it: see log1p_quick)
+    let quick = __sf_log1p_quick(uh, ul, 1.262177448353619e-29 * uh) * 0.5;
+    if quick != quick {
+        quick = __sf_e_atanh_of(a);
+    }
+    return x < 0.0 ? -quick : quick;
+}
+
+// ------------------------------------------------------------------------------- pow
+
+// x^y where that's a double or exactly halfway between two (x > 0 finite, y finite, not 0):
+// true with it in *out. Where y = n/2^k it takes square roots while they're exact; then x^n of
+// an odd mantissa M is M^n 2^(En), exact while M^n fits a double (an odd M^n of more than 54
+// bits is neither a double nor halfway).
+fn __sf_pow_exact(x: float, y: float, out: *float) -> bool {
+    let k = 0;
+    while __sf_rint(y) != y {
+        if k == 6 {
+            return false;
+        }
+        let s = sqrt(x);
+        let e = 0.0;
+        if __sf_two_prod(s, s, &e) != x or e != 0.0 {
+            return false;
+        }
+        x = s;
+        y = y * 2.0;
+        k = k + 1;
+    }
+    if __sf_math_abs(y) > 1048576.0 {
+        return false;
+    }
+    // x = m 2^big with m odd
+    let big = 0;
+    let m = __sf_frexp(x, &big) * 4503599627370496.0;
+    big = big - 52;
+    while __sf_rint(m * 0.5) == m * 0.5 {
+        m = m * 0.5;
+        big = big + 1;
+    }
+    let n = y as int;
+    let r = 1.0;
+    let e = 0.0;
+    if m != 1.0 {
+        // (1/m^n isn't a double, nor halfway between two)
+        if n < 0 {
+            return false;
+        }
+        r = m;
+        for i in 1..n {
+            if e != 0.0 {
+                return false;
+            }
+            r = __sf_two_prod(r, m, &e);
+        }
+    }
+    // m^n is r + e, 1 to 2^107
+    let scale = big * n;
+    if scale > 1100 {
+        *out = __sf_double(2146435072, 0);
+        return true;
+    }
+    if scale < -1200 {
+        *out = 0.0;
+        return true;
+    }
+    *out = __sf_scaled(r, e, scale);
+    return true;
+}
+
+fn __sf_pow(x: float, y: float) -> float {
+    if y == 0.0 or x == 1.0 {
+        return 1.0;
+    }
+    if x != x or y != y {
+        return x + y;
+    }
+    let infinity = __sf_double(2146435072, 0);
+    let ay = __sf_math_abs(y);
+    // y: 0 not whole, 1 even, 2 odd
+    let kind = 0;
+    if ay >= 9007199254740992.0 {
+        kind = 1;
+    } else if __sf_rint(ay) == ay {
+        kind = __sf_rint(ay * 0.5) == ay * 0.5 ? 1 : 2;
+    }
+    let ax = __sf_math_abs(x);
+    if x == 0.0 {
+        if y < 0.0 {
+            return (kind == 2 and __sf_high(x) < 0) ? -infinity : infinity;
+        }
+        return kind == 2 ? x : 0.0;
+    }
+    if ax == infinity {
+        if x > 0.0 {
+            return y < 0.0 ? 0.0 : x;
+        }
+        if y < 0.0 {
+            return kind == 2 ? __sf_double(-2147483648, 0) : 0.0;
+        }
+        return kind == 2 ? x : infinity;
+    }
+    if ay == infinity {
+        if x == -1.0 {
+            return 1.0;
+        }
+        return (ax < 1.0) == (y < 0.0) ? infinity : 0.0;
+    }
+    let sign = 1.0;
+    if x < 0.0 {
+        if kind == 0 {
+            return __sf_double(2146959360, 0);
+        }
+        if kind == 2 {
+            sign = -1.0;
+        }
+    }
+    if ax == 1.0 {
+        return sign;
+    }
+    if y == 0.5 {
+        return sqrt(ax);
+    }
+    if y == -1.0 and ax < 4.49423283715579e307 and ax > 1.1125369292536007e-308 {
+        return sign / ax;
+    }
+    if y == 2.0 and ax > 1e-150 {
+        return ax * ax;
+    }
+    // e^(y log x)
+    let ll = 0.0;
+    let lh = 0.0;
+    if ax >= 2.2250738585072014e-308 {
+        let err = 0.0;
+        lh = __sf_log_quick(ax, 0, &ll, &err);
+        let guess = y * lh;
+        if guess > -707.0 and guess < 709.7 {
+            let pl = 0.0;
+            let ph = __sf_two_prod(y, lh, &pl);
+            pl = pl + y * ll;
+            let quick = __sf_exp_quick(ph, pl, __sf_math_abs(y) * err + 7.888609052210118e-31 * __sf_math_abs(ph));
+            if quick == quick {
+                return sign * quick;
+            }
+        }
+    }
+    let r = 0.0;
+    if __sf_pow_exact(ax, y, &r) {
+        return sign * r;
+    }
+    // the engine: x = m 2^e
+    let e = 0;
+    let m = __sf_frexp(ax, &e);
+    if m > 1.4142135623730951 {
+        m = m * 0.5;
+        e = e + 1;
+    }
+    let guess = y * ((e as float) * 0.6931471805599453 + __sf_e_log0(m));
+    if guess > 709.8 {
+        return sign * infinity;
+    }
+    if guess < -746.0 {
+        return sign * 0.0;
+    }
+    return sign * __sf_e_pow_of(m, e, y);
+}
+
+// --------------------------------------------------------------------- cbrt, hypot
+
+fn __sf_cbrt(x: float) -> float {
+    let a = __sf_math_abs(x);
+    if a == 0.0 or a != a or a > 1.7976931348623157e308 {
+        return x + x;
+    }
+    // a = m 2^3e with m in [1, 8)
+    let e = 0;
+    let m = __sf_frexp(a, &e);
+    let r = e % 3;
+    if r < 0 {
+        r = r + 3;
+    }
+    if r == 1 {
+        m = m * 2.0;
+    } else if r == 2 {
+        m = m * 4.0;
+    }
+    e = (e - r) div 3;
+    // Newton's steps, then one more with y^3 - m worked out exactly
+    let y = 1.0 + (m - 1.0) * 0.14285714285714285;
+    for i in 0..6 {
+        y = y - (y * y * y - m) / (3.0 * y * y);
+    }
+    let pl = 0.0;
+    let ph = __sf_two_prod(y, y, &pl);
+    let cl = 0.0;
+    let ch = __sf_two_prod(y, ph, &cl);
+    let d = ((ch - m) + cl) + y * pl;
+    let lo = 0.0;
+    let hi = __sf_fast_two_sum(y, -d / (3.0 * ph), &lo);
+    // (the step leaves out its square: below 2^-100 of y)
+    let quick = __sf_decided(hi, lo, 7.888609052210118e-31 * hi);
+    if quick != quick {
+        quick = __sf_e_cbrt_of(m, e, y);
+    } else {
+        quick = __sf_ldexp(quick, e);
+    }
+    return x < 0.0 ? -quick : quick;
+}
+
+fn __sf_hypot(x: float, y: float) -> float {
+    let a = __sf_math_abs(x);
+    let b = __sf_math_abs(y);
+    let infinity = __sf_double(2146435072, 0);
+    if a == infinity or b == infinity {
+        return infinity;
+    }
+    if a != a or b != b {
+        return a + b;
+    }
+    if a < b {
+        let t = a;
+        a = b;
+        b = t;
+    }
+    if b == 0.0 {
+        return a;
+    }
+    let ea = 0;
+    let ma = __sf_frexp(a, &ea);
+    let eb = 0;
+    let mb = __sf_frexp(b, &eb);
+    if ea - eb > 60 {
+        return a;
+    }
+    mb = mb * __sf_pow2(eb - ea);
+    let pl = 0.0;
+    let ph = __sf_two_prod(ma, ma, &pl);
+    let ql = 0.0;
+    let qh = __sf_two_prod(mb, mb, &ql);
+    let rl = 0.0;
+    let rh = __sf_dd_add(ph, pl, qh, ql, &rl);
+    rh = __sf_dd_sqrt(rh, rl, &rl);
+    // (the double-double is off by at most 2^-100 of it)
+    let quick = __sf_decided(rh, rl, 7.888609052210118e-31 * rh);
+    if quick == quick and ea > -1000 {
+        return __sf_ldexp(quick, ea);
+    }
+    // halfway between two doubles, or about: decided exactly (it can be, as 3, 4 and 5 scaled
+    // to 54 bits are), where ma and mb are whole numbers of half the result's last place
+    let u = rh < 2.0 ? 2.220446049250313e-16 : 4.440892098500626e-16;
+    let half = (rl < 0.0 and (rh == 1.0 or rh == 2.0)) ? u * 0.25 : u * 0.5;
+    if __sf_math_abs(__sf_math_abs(rl) - half) < u * 9.094947017729282e-13 {
+        let xs = ma / half;
+        let ys = mb / half;
+        if __sf_rint(ys) == ys {
+            // xs^2 + ys^2 - (r +- 1)^2 for r = rh/half: each square exactly as two doubles
+            let r = rh / half;
+            let t: [float; 8];
+            t[0] = __sf_two_prod(xs, xs, &t[1]);
+            t[2] = __sf_two_prod(ys, ys, &t[3]);
+            t[4] = -__sf_two_prod(r, r, &t[5]);
+            t[5] = -t[5];
+            t[6] = rl > 0.0 ? -(r + r) : r + r;
+            t[7] = -1.0;
+            let sign = __sf_sum_sign(&t[0], 8);
+            let other = rl > 0.0 ? rh + u : rh - 2.0 * half;
+            if sign == 0 {
+                // halves to even
+                if (__sf_low(rh) & 1) != 0 {
+                    rh = other;
+                }
+            } else if (sign > 0) == (rl > 0.0) {
+                rh = other;
+            }
+            if sign == 0 {
+                return __sf_scaled(rh, 0.0, ea);
+            }
+        }
+    }
+    return __sf_e_hypot_of(ma, mb, ea);
+}
+
+// ------------------------------------------------------------------- sin, cos, tan
+
+// x 2/pi's column j: x0 F_j + x1 F_(j-1) + x2 F_(j-2), for x's 24-bit pieces x0, x1, x2 and
+// 2/pi's F (whole numbers below 2^24: the column is exact)
+fn __sf_pi_column(x0: float, x1: float, x2: float, j: int) -> float {
+    let c = x0 * __sf_two_over_pi[j];
+    if j >= 1 {
+        c = c + x1 * __sf_two_over_pi[j - 1];
+    }
+    if j >= 2 {
+        c = c + x2 * __sf_two_over_pi[j - 2];
+    }
+    return c;
+}
+
+// sin(c + u) or cos(c + u), for |u| <= 1/64 (+ du) and c = j/32: a + b u + ..., with a + al
+// sin(c) and b + bl cos(c) for sin, cos(c) and -sin(c) for cos; cm = cos(u) - 1, sm = sin(u) - u
+// (and b - a u, the slope at c + u, for du).
+// The hi, with the lo in *lo; b u is exact.
+fn __sf_sincos_part(a: float, al: float, b: float, bl: float, u: float, du: float, cm: float, sm: float, lo: *float) -> float {
+    let p = b * u;
+    let c = 134217729.0 * b;
+    let b1 = c - (c - b);
+    let b2 = b - b1;
+    c = 134217729.0 * u;
+    let u1 = c - (c - u);
+    let u2 = u - u1;
+    let pe = ((b1 * u1 - p) + b1 * u2 + b2 * u1) + b2 * u2;
+    let h = a + p;
+    let v = h - a;
+    let l = ((a - (h - v)) + (p - v)) + (pe + (al + (bl * u + (b - a * u) * du + a * cm + b * sm)));
+    let hi = h + l;
+    *lo = l - (hi - h);
+    return hi;
+}
+
+// what a sincos_part of a, b and u (u2 = u^2, |u| <= 1/64) is off by, at most: a cm (cm ~ u^2/2)
+// in doubles by 4.5 roundings of it, b sm (sm ~ u^3/6) by 5.5, and the sums after by 5 more of
+// each: 2^-50 u^2 (|a| + |u| |b|) covers them and the series' terms left out
+fn __sf_trig_error(u: float, u2: float, a: float, b: float) -> float {
+    return 8.881784197001252e-16 * u2 * (__sf_math_abs(a) + __sf_math_abs(u) * __sf_math_abs(b));
+}
+
+// sin (which 0), cos (1) or tan (2) of a, for 2^-28 <= a < 10^6, where quickly known to the last
+// digit; else nan. a = n pi/2 + r (pi/2 in three parts, n times the first two exact), then
+// r = j/32 + u: sin and cos of j/32 from a table, of u by their series.
+fn __sf_trig_quick(a: float, which: int) -> float {
+    let n = 0.0;
+    let r = a;
+    let dr = 0.0;
+    if a > 0.7853981633974483 {
+        n = (a * 0.6366197723675814 + 6755399441055744.0) - 6755399441055744.0;
+        let r1 = a - n * __SF_PIO2_1;
+        let b = -(n * __SF_PIO2_2);
+        r = r1 + b;
+        let v = r - r1;
+        dr = ((r1 - (r - v)) + (b - v)) - n * __SF_PIO2_3;
+        let sum = r + dr;
+        dr = dr - (sum - r);
+        r = sum;
+        // (near a multiple of pi/2, the slow way: 2^-30)
+        if __sf_math_abs(r) < 9.313225746154785e-10 {
+            return __sf_double(2146959360, 0);
+        }
+    }
+    let jf = (r * 32.0 + 6755399441055744.0) - 6755399441055744.0;
+    let u = r - jf * 0.03125;
+    let j = jf as int;
+    let sh = 0.0;
+    let sl = 0.0;
+    if j < 0 {
+        j = -j;
+        sh = -__sf_sincos_table[j * 4];
+        sl = -__sf_sincos_table[j * 4 + 1];
+    } else {
+        sh = __sf_sincos_table[j * 4];
+        sl = __sf_sincos_table[j * 4 + 1];
+    }
+    let ch = __sf_sincos_table[j * 4 + 2];
+    let cl = __sf_sincos_table[j * 4 + 3];
+    let u2 = u * u;
+    let sm = u * u2 * (-0.16666666666666666 + u2 * (0.008333333333333333 + u2 * (-0.0001984126984126984 + u2 * 2.755731922398589e-06)));
+    let cm = u2 * (-0.5 + u2 * (0.041666666666666664 + u2 * (-0.001388888888888889 + u2 * (2.48015873015873e-05 - u2 * 2.755731922398589e-07))));
+    let k = n as int;
+    let lo = 0.0;
+    let hi = 0.0;
+    let err = 0.0;
+    if which == 2 {
+        let tl = 0.0;
+        let top = __sf_sincos_part(sh, sl, ch, cl, u, dr, cm, sm, &tl);
+        let bl = 0.0;
+        let bottom = __sf_sincos_part(ch, cl, -sh, -sl, u, dr, cm, sm, &bl);
+        if (k & 1) != 0 {
+            // -cos r / sin r
+            let t = top;
+            top = -bottom;
+            bottom = t;
+            t = tl;
+            tl = -bl;
+            bl = t;
+        }
+        hi = top / bottom;
+        let et = __sf_trig_error(u, u2, sh, ch);
+        let eb = __sf_trig_error(u, u2, ch, sh);
+        let p = hi * bottom;
+        let c = 134217729.0 * hi;
+        let q1 = c - (c - hi);
+        let q2 = hi - q1;
+        c = 134217729.0 * bottom;
+        let d1 = c - (c - bottom);
+        let d2 = bottom - d1;
+        let pe = ((q1 * d1 - p) + q1 * d2 + q2 * d1) + q2 * d2;
+        lo = (((top - p) - pe) + tl - hi * bl) / bottom;
+        // (the top's error and q times the bottom's, over the bottom; 2^-100 |q| for the quotient;
+        // 2^-96 (1 + q^2) for what's left out of r: tan's slope)
+        let aq = __sf_math_abs(hi);
+        err = (et + aq * eb) / __sf_math_abs(bottom) + 7.888609052210118e-31 * aq + 1.262177448353619e-29 * (1.0 + hi * hi);
+    } else {
+        let m = k + which;
+        if (m & 1) == 0 {
+            hi = __sf_sincos_part(sh, sl, ch, cl, u, dr, cm, sm, &lo);
+            err = __sf_trig_error(u, u2, sh, ch);
+        } else {
+            hi = __sf_sincos_part(ch, cl, -sh, -sl, u, dr, cm, sm, &lo);
+            err = __sf_trig_error(u, u2, ch, sh);
+        }
+        if (m & 2) != 0 {
+            hi = -hi;
+            lo = -lo;
+        }
+        // (and 2^-96 for what's left out of r and the table's last bits)
+        err = err + 1.262177448353619e-29;
+    }
+    let up = hi + (lo + err);
+    if up != hi + (lo - err) {
+        return __sf_double(2146959360, 0);
+    }
+    return up;
+}
+
+// sin (which 0), cos (1) or tan (2) of x
+fn __sf_trig(x: float, which: int) -> float {
+    let a = __sf_math_abs(x);
+    if a < 3.725290298461914e-09 {
+        return which == 1 ? 1.0 : x;
+    }
+    if a != a or a > 1.7976931348623157e308 {
+        return x - x;
+    }
+    if a < 1000000.0 {
+        let quick = __sf_trig_quick(a, which);
+        if quick == quick {
+            return (which != 1 and x < 0.0) ? -quick : quick;
+        }
+    }
+    return __sf_e_trig_of(x, which);
+}
+
+fn __sf_sin(x: float) -> float {
+    return __sf_trig(x, 0);
+}
+
+fn __sf_cos(x: float) -> float {
+    return __sf_trig(x, 1);
+}
+
+fn __sf_tan(x: float) -> float {
+    return __sf_trig(x, 2);
+}
+
+// ------------------------------------------------------- atan, atan2, asin, acos
+
+// the double nearest atan(z) for z = my/mx 2^d below 2^-60 (my, mx 1 to 2): z's own nearest
+// (atan's -z^3/3 + ... is below 2^-120 of it), but where z is halfway between two doubles or
+// within 2^-100 of it from there, decided by the exact sign of my - h mx for h that halfway
+// point (z = h exactly: atan is below it)
+fn __sf_atan_tiny(my: float, mx: float, d: int) -> float {
+    if d < -1076 {
+        return 0.0;
+    }
+    let ql = 0.0;
+    let qh = __sf_dd_div(my, 0.0, mx, 0.0, &ql);
+    // the result's last place, as a place of my/mx (a subnormal's: 2^-1074)
+    let g = qh >= 1.0 ? 2.220446049250313e-16 : 1.1102230246251565e-16;
+    if -1074 - d > -60 and __sf_pow2(-1074 - d) > g {
+        g = __sf_pow2(-1074 - d);
+    }
+    let p = __sf_rint(qh / g) * g;
+    let side = (qh - p) + ql;
+    let up = side >= 0.0;
+    let half = 0.5 * g;
+    let below = g;
+    if !up and (p == 1.0 or p == 0.5) and g < 2.220446049250313e-16 * p {
+        // (below a power of 2, the places are half as far apart)
+        half = 0.25 * g;
+        below = 0.5 * g;
+    }
+    let far = (up ? side - half : side + half);
+    let r = p;
+    if (far < 0.0 ? -far : far) > 7.888609052210118e-31 * qh {
+        if up and side > half {
+            r = p + g;
+        } else if !up and side < -half {
+            r = p - below;
+        }
+    } else {
+        // my - (p +- half) mx, exactly
+        let t: [float; 4];
+        t[0] = my;
+        t[1] = -__sf_two_prod(p, mx, &t[2]);
+        t[2] = -t[2];
+        t[3] = up ? -half * mx : half * mx;
+        let sign = __sf_sum_sign(&t[0], 4);
+        if up {
+            r = sign > 0 ? p + g : p;
+        } else {
+            r = sign >= 0 ? p : p - below;
+        }
+    }
+    return __sf_ldexp(r, d);
+}
+
+// atan(u + ul) for 0 <= u <= 1 (ul next to nothing), as hi + *lo off by at most *err: atan(c) +
+// atan(t) for c = j/16 next to u and t = (u - c)/(1 + u c) (as t + tl), its series to t^13
+fn __sf_atan_quick(u: float, ul: float, lo: *float, err: *float) -> float {
+    let jf = (u * 16.0 + 6755399441055744.0) - 6755399441055744.0;
+    let c = jf * 0.0625;
+    let n = u - c;
+    // 1 + u c: u c exactly, then 1 + it exactly (as d + dl)
+    let p = u * c;
+    let k = 134217729.0 * u;
+    let u1 = k - (k - u);
+    let u2 = u - u1;
+    k = 134217729.0 * c;
+    let c1 = k - (k - c);
+    let c2 = c - c1;
+    let pe = ((u1 * c1 - p) + u1 * c2 + u2 * c1) + u2 * c2;
+    let d = 1.0 + p;
+    let dl = (p - (d - 1.0)) + (pe + ul * c);
+    // t = (n + ul) / (d + dl), as t + tl
+    let t = n / d;
+    let q = t * d;
+    k = 134217729.0 * t;
+    let t1 = k - (k - t);
+    let t2 = t - t1;
+    k = 134217729.0 * d;
+    let d1 = k - (k - d);
+    let d2 = d - d1;
+    let qe = ((t1 * d1 - q) + t1 * d2 + t2 * d1) + t2 * d2;
+    let tl = (((n - q) - qe) + ul - t * dl) / d;
+    // atan(t) = t + t s
+    let z = t * t;
+    let sr = z * (-0.3333333333333333 + z * (0.2 + z * (-0.14285714285714285 + z * (0.1111111111111111 + z * (-0.09090909090909091 + z * 0.07692307692307693)))));
+    // atan(c) + t exactly (|atan(c)| >= |t| or atan(c) is 0), then the rest
+    let i = (jf as int) * 2;
+    let a = __sf_atan_table[i];
+    let h = a + t;
+    let l = (t - (h - a)) + (__sf_atan_table[i + 1] + (tl + (t * sr + tl * z * -1.0)));
+    let hi = h + l;
+    *lo = l - (hi - h);
+    // (t s in doubles is off by 4.5 roundings of it, |t|^3/3 each, and the sums after by 4 more:
+    // 2^-51 |t|^3 covers them and the terms left out, |t|^15/15; the table's entry, t + tl and
+    // the sums' last bits by 2^-102 (|hi| + |t|))
+    let at = __sf_math_abs(t);
+    *err = 4.440892098500626e-16 * at * at * at + 1.9721522630525295e-31 * (__sf_math_abs(hi) + at);
+    return hi;
+}
+
+// atan(y/x) for y, x >= 0 (double-doubles, not both 0), or pi less it (`from_pi`), where quickly
+// known to the last digit; else nan (and in *approx, about: within 2^-60)
+fn __sf_atan_yx_quick(yh: float, yl: float, xh: float, xl: float, from_pi: bool, approx: *float) -> float {
+    // the smaller over the larger, as qh + ql
+    let nh = yh;
+    let nl = yl;
+    let dh = xh;
+    let dl = xl;
+    let over = yh > xh;
+    if over {
+        nh = xh;
+        nl = xl;
+        dh = yh;
+        dl = yl;
+    }
+    let qh = nh / dh;
+    let p = qh * dh;
+    let k = 134217729.0 * qh;
+    let q1 = k - (k - qh);
+    let q2 = qh - q1;
+    k = 134217729.0 * dh;
+    let d1 = k - (k - dh);
+    let d2 = dh - d1;
+    let pe = ((q1 * d1 - p) + q1 * d2 + q2 * d1) + q2 * d2;
+    let ql = (((nh - p) - pe) + nl - qh * dl) / dh;
+    let lo = 0.0;
+    let err = 0.0;
+    let hi = __sf_atan_quick(qh, ql, &lo, &err);
+    // pi/2 less it, pi less that: exactly
+    if over {
+        let h = __SF_PI_2_HI - hi;
+        lo = ((__SF_PI_2_HI - h) - hi) + (__SF_PI_2_LO - lo);
+        hi = h;
+    }
+    if from_pi {
+        let h = __SF_PI_HI - hi;
+        lo = ((__SF_PI_HI - h) - hi) + (__SF_PI_LO - lo);
+        hi = h;
+    }
+    // (and 2^-100 |hi| for the quotient and the sums)
+    err = err + 7.888609052210118e-31 * __sf_math_abs(hi);
+    *approx = hi;
+    let up = hi + (lo + err);
+    if up != hi + (lo - err) {
+        return __sf_double(2146959360, 0);
+    }
+    return up;
+}
+
+fn __sf_atan(x: float) -> float {
+    let a = __sf_math_abs(x);
+    if a != a {
+        return x + x;
+    }
+    if a < 3.725290298461914e-09 {
+        return x;
+    }
+    // (above 2^60, pi/2 less below 2^-60 of it: pi/2's double)
+    let hi = __SF_PI_2_HI;
+    if a < 1.152921504606847e18 {
+        let approx = 0.0;
+        hi = __sf_atan_yx_quick(a, 0.0, 1.0, 0.0, false, &approx);
+        if hi != hi {
+            let e = 0;
+            __sf_frexp(a, &e);
+            if e < 0 {
+                e = 0;
+            }
+            hi = __sf_e_angle_of(a, 1.0, e + 1, approx);
+        }
+    }
+    return x < 0.0 ? -hi : hi;
+}
+
+// 1 - a^2 = (1 - a)(1 + a)
+fn __sf_one_minus_square(a: float, lo: *float) -> float {
+    let dl = 0.0;
+    let dh = __sf_two_sum(1.0, -a, &dl);
+    let pl = 0.0;
+    let ph = __sf_two_sum(1.0, a, &pl);
+    return __sf_dd_mul(dh, dl, ph, pl, lo);
+}
+
+fn __sf_asin(x: float) -> float {
+    let a = __sf_math_abs(x);
+    if a != a {
+        return x + x;
+    }
+    if a < 3.725290298461914e-09 {
+        return x;
+    }
+    if a > 1.0 {
+        return __sf_double(2146959360, 0);
+    }
+    if a == 1.0 {
+        return x < 0.0 ? -__SF_PI_2_HI : __SF_PI_2_HI;
+    }
+    // atan(a / sqrt(1 - a^2))
+    let sl = 0.0;
+    let sh = __sf_one_minus_square(a, &sl);
+    sh = __sf_dd_sqrt(sh, sl, &sl);
+    let approx = 0.0;
+    let hi = __sf_atan_yx_quick(a, 0.0, sh, sl, false, &approx);
+    if hi != hi {
+        hi = __sf_e_arc_of(a, 0, approx);
+    }
+    return x < 0.0 ? -hi : hi;
+}
+
+fn __sf_acos(x: float) -> float {
+    let a = __sf_math_abs(x);
+    if a != a {
+        return x + x;
+    }
+    if a > 1.0 {
+        return __sf_double(2146959360, 0);
+    }
+    if a == 1.0 {
+        return x < 0.0 ? __SF_PI_HI : 0.0;
+    }
+    // atan(sqrt(1 - a^2) / a), and pi less that for x < 0
+    let sl = 0.0;
+    let sh = __sf_one_minus_square(a, &sl);
+    sh = __sf_dd_sqrt(sh, sl, &sl);
+    let approx = 0.0;
+    let quick = __sf_atan_yx_quick(sh, sl, a, 0.0, x < 0.0, &approx);
+    if quick == quick {
+        return quick;
+    }
+    return __sf_e_arc_of(x, 1, approx);
+}
+
+fn __sf_atan2(y: float, x: float) -> float {
+    if x != x or y != y {
+        return x + y;
+    }
+    let ay = __sf_math_abs(y);
+    let ax = __sf_math_abs(x);
+    let left = __sf_high(x) < 0;
+    let infinity = __sf_double(2146435072, 0);
+    let r = 0.0;
+    if ay == 0.0 {
+        r = left ? __SF_PI_HI : 0.0;
+    } else if ax == infinity {
+        if ay == infinity {
+            r = left ? __SF_3PI_4 : __SF_PI_HI * 0.25;
+        } else {
+            r = left ? __SF_PI_HI : 0.0;
+        }
+    } else if ay == infinity or ax == 0.0 {
+        r = __SF_PI_2_HI;
+    } else {
+        let ex = 0;
+        let mx = __sf_frexp(ax, &ex);
+        let ey = 0;
+        let my = __sf_frexp(ay, &ey);
+        let d = ey - ex;
+        let lo = 0.0;
+        if d > 60 {
+            r = __SF_PI_2_HI;
+        } else if d < -60 {
+            if left {
+                r = __SF_PI_HI;
+            } else {
+                r = __sf_atan_tiny(my, mx, d);
+            }
+        } else {
+            let approx = 0.0;
+            r = __sf_atan_yx_quick(my * __sf_pow2(d), 0.0, mx, 0.0, left, &approx);
+            if r != r {
+                let e = ex > ey ? ex : ey;
+                r = __sf_e_angle_of(ay, left ? -ax : ax, e + 1, approx);
+            }
+        }
+    }
+    return __sf_high(y) < 0 ? -r : r;
+}
+
+// ------------------------------------------------------------------------------ engine
+//
+// Where the quick ways can't tell the rounding (about one result in 10^4), the engine works the
+// value out to hundreds of bits, and rounds it only where its bound on its error can't change
+// the rounding; else it works it out again with more bits (Ziv's way). So each result is the
+// double nearest the true value. Its numbers are fixed point, n pieces of 24 bits:
+// x[0] + x[1] 2^-24 + ... + x[n-1] 2^-24(n-1), each piece a whole number held in a double (x[0]
+// the whole part, with the sign; the others 0 to 2^24 - 1). A piece times a piece is exact, and
+// so is a sum of up to 32 such products, on every target (x87 too). Errors are counted in units
+// of the last piece, 2^-24(n-1).
+
+// x rounded down to a whole number (|x| < 2^51)
+fn __sf_floor51(x: float) -> float {
+    let t = (x + 6755399441055744.0) - 6755399441055744.0;
+    if t > x {
+        return t - 1.0;
+    }
+    return t;
+}
+
+// carried: each piece but the first 0 to 2^24 - 1
+fn __sf_fx_norm(a: *float, n: int) {
+    let i = n - 1;
+    while i > 0 {
+        let c = __sf_floor51(a[i] * 5.9604644775390625e-08);
+        a[i] = a[i] - c * 16777216.0;
+        a[i - 1] = a[i - 1] + c;
+        i = i - 1;
+    }
+}
+
+// a = x (|x| < 2^51; its bits past the last piece cut off): |x|'s pieces, exactly (a fraction
+// of x < 0 would round: -1 + 3e-8 isn't a double), then negated
+fn __sf_fx_set(a: *float, n: int, x: float) {
+    let v = x < 0.0 ? -x : x;
+    let w = __sf_floor51(v);
+    a[0] = w;
+    v = v - w;
+    for i in 1..n {
+        v = v * 16777216.0;
+        w = __sf_floor51(v);
+        a[i] = w;
+        v = v - w;
+    }
+    if x < 0.0 {
+        __sf_fx_neg(a, a, n);
+    }
+}
+
+fn __sf_fx_copy(c: *float, a: *float, n: int) {
+    for i in 0..n {
+        c[i] = a[i];
+    }
+}
+
+// c = a + sign b (sign 1 or -1)
+fn __sf_fx_add(c: *float, a: *float, b: *float, n: int, sign: float) {
+    for i in 0..n {
+        c[i] = a[i] + sign * b[i];
+    }
+    __sf_fx_norm(c, n);
+}
+
+// c = a b (c may be a or b): off by less than n + 2 units
+fn __sf_fx_mul(c: *float, a: *float, b: *float, n: int) {
+    let t: [float; 24];
+    let m = n + 1;
+    for k in 0..m {
+        let s = 0.0;
+        let i = k - n + 1;
+        if i < 0 {
+            i = 0;
+        }
+        while i <= k and i < n {
+            s = s + a[i] * b[k - i];
+            i = i + 1;
+        }
+        t[k] = s;
+    }
+    __sf_fx_norm(&t[0], m);
+    for k in 0..n {
+        c[k] = t[k];
+    }
+}
+
+// c = a k, for a whole number k (|k| < 2^28): exact
+fn __sf_fx_scale(c: *float, a: *float, k: float, n: int) {
+    for i in 0..n {
+        c[i] = a[i] * k;
+    }
+    __sf_fx_norm(c, n);
+}
+
+// c = a / d, for a whole number d (0 < d < 2^28): off by less than a unit (rounded down)
+fn __sf_fx_div(c: *float, a: *float, d: float, n: int) {
+    let r = 0.0;
+    for i in 0..n {
+        let t = r * 16777216.0 + a[i];
+        let q = __sf_floor51(t / d);
+        r = t - q * d;
+        if r < 0.0 {
+            q = q - 1.0;
+            r = r + d;
+        } else if r >= d {
+            q = q + 1.0;
+            r = r - d;
+        }
+        c[i] = q;
+    }
+}
+
+// c = a 2^-s (s >= 0): off by less than a unit
+fn __sf_fx_shr(c: *float, a: *float, s: int, n: int) {
+    let q = s div 24;
+    let i = n - 1;
+    while i >= 0 {
+        c[i] = i >= q ? a[i - q] : 0.0;
+        i = i - 1;
+    }
+    __sf_fx_norm(c, n);
+    if s > q * 24 {
+        __sf_fx_div(c, c, __sf_pow2(s - q * 24), n);
+    }
+}
+
+// a's value, about (to 2^-72): a negative one by its complement (-1 + 0.99... would round away
+// its digits)
+fn __sf_fx_value(a: *float) -> float {
+    if a[0] >= 0.0 {
+        return a[0] + (a[1] + (a[2] + a[3] * 5.9604644775390625e-08) * 5.9604644775390625e-08) * 5.9604644775390625e-08;
+    }
+    return (a[0] + 1.0) - ((16777215.0 - a[1]) + ((16777215.0 - a[2]) + (16777216.0 - a[3]) * 5.9604644775390625e-08) * 5.9604644775390625e-08) * 5.9604644775390625e-08;
+}
+
+// whether |a| is at most a unit (what's left of a series' terms: divided, rounded down, a
+// negative one stays -1 unit)
+fn __sf_fx_tiny(a: *float, n: int) -> bool {
+    let rest = a[0] == 0.0 ? 0.0 : 16777215.0;
+    if a[0] != 0.0 and a[0] != -1.0 {
+        return false;
+    }
+    for i in 1..n - 1 {
+        if a[i] != rest {
+            return false;
+        }
+    }
+    return a[0] == 0.0 ? a[n - 1] <= 1.0 : a[n - 1] == 16777215.0;
+}
+
+// c = -a
+fn __sf_fx_neg(c: *float, a: *float, n: int) {
+    for i in 0..n {
+        c[i] = -a[i];
+    }
+    __sf_fx_norm(c, n);
+}
+
+// c = 1/a (a not near 0, |1/a| < 2^24), by Newton's steps r += r (1 - a r) from the double
+// nearest: each doubles the bits right
+fn __sf_fx_recip(c: *float, a: *float, n: int) {
+    let r: [float; 24];
+    let t: [float; 24];
+    __sf_fx_set(&r[0], n, 1.0 / __sf_fx_value(a));
+    let rounds = n > 4 ? 3 : 1;
+    for k in 0..rounds {
+        __sf_fx_mul(&t[0], a, &r[0], n);
+        __sf_fx_neg(&t[0], &t[0], n);
+        t[0] = t[0] + 1.0;
+        __sf_fx_mul(&t[0], &r[0], &t[0], n);
+        __sf_fx_add(&r[0], &r[0], &t[0], n, 1.0);
+    }
+    __sf_fx_copy(c, &r[0], n);
+}
+
+// c = sqrt(a) (a > 0 not near 0, below 2^24): y = 1/sqrt(a) by y += y (1 - a y^2) / 2, then
+// a y and one step more
+fn __sf_fx_sqrt(c: *float, a: *float, n: int) {
+    let y: [float; 24];
+    let t: [float; 24];
+    __sf_fx_set(&y[0], n, 1.0 / sqrt(__sf_fx_value(a)));
+    let rounds = n > 4 ? 3 : 1;
+    for k in 0..rounds {
+        __sf_fx_mul(&t[0], &y[0], &y[0], n);
+        __sf_fx_mul(&t[0], a, &t[0], n);
+        __sf_fx_neg(&t[0], &t[0], n);
+        t[0] = t[0] + 1.0;
+        __sf_fx_div(&t[0], &t[0], 2.0, n);
+        __sf_fx_mul(&t[0], &y[0], &t[0], n);
+        __sf_fx_add(&y[0], &y[0], &t[0], n, 1.0);
+    }
+    let s: [float; 24];
+    __sf_fx_mul(&s[0], a, &y[0], n);
+    // s += y (a - s^2) / 2
+    __sf_fx_mul(&t[0], &s[0], &s[0], n);
+    __sf_fx_add(&t[0], a, &t[0], n, -1.0);
+    __sf_fx_mul(&t[0], &y[0], &t[0], n);
+    __sf_fx_div(&t[0], &t[0], 2.0, n);
+    __sf_fx_add(c, &s[0], &t[0], n, 1.0);
+}
+
+// a 2^s rounded to the nearest double, where an error of err units of a's last piece can't
+// change it; else nan (and for a 0)
+fn __sf_fx_round(a: *float, n: int, err: float, s: int) -> float {
+    let w: [float; 24];
+    let sign = 1.0;
+    __sf_fx_copy(&w[0], a, n);
+    if w[0] < 0.0 {
+        __sf_fx_neg(&w[0], &w[0], n);
+        sign = -1.0;
+    }
+    // the first piece that isn't 0, and its top bit: the value is 2^top to 2^(top + 1), times
+    // 2^-24p
+    let p = 0;
+    while p < n and w[p] == 0.0 {
+        p = p + 1;
+    }
+    if p == n {
+        // (0: decided only on the last try)
+        return err > 0.0 ? __sf_double(2146959360, 0) : 0.0;
+    }
+    let top = ((__sf_high(w[p]) >> 20) & 2047) - 1023;
+    // its last place, 2^last (or the smallest double's)
+    let last = top - 52 - 24 * p + s;
+    if last < -1074 {
+        last = -1074;
+    }
+    // w 2^t = m + f, m a whole number (below 2^53), f its fraction; for t < 0 (a result that
+    // small), w moved down first: off by a unit more
+    let t = s - last;
+    if t < 0 {
+        __sf_fx_shr(&w[0], &w[0], -t, n);
+        err = err * __sf_pow2(t) + 1.0;
+        t = 0;
+    }
+    let q = t div 24;
+    __sf_fx_scale(&w[0], &w[0], __sf_pow2(t - 24 * q), n);
+    let m = 0.0;
+    for i in 0..q + 1 {
+        if i < n {
+            m = m * 16777216.0 + w[i];
+        } else {
+            m = m * 16777216.0;
+        }
+    }
+    // f - 1/2, and the error in last places
+    let d: [float; 24];
+    let k = n - q;
+    if k < 2 {
+        return __sf_double(2146959360, 0);
+    }
+    d[0] = 0.0;
+    for j in 1..k {
+        d[j] = w[q + j];
+    }
+    d[1] = d[1] - 8388608.0;
+    __sf_fx_norm(&d[0], k);
+    let up = d[0] >= 0.0;
+    if d[0] < 0.0 {
+        __sf_fx_neg(&d[0], &d[0], k);
+    }
+    let j = 1;
+    while j < k and d[j] == 0.0 {
+        j = j + 1;
+    }
+    let e = err * __sf_pow2(t - 24 * (n - 1));
+    if j == k {
+        // halfway, exactly as far as it's known
+        if e > 0.0 {
+            return __sf_double(2146959360, 0);
+        }
+        up = __sf_rint(m * 0.5) != m * 0.5;
+    } else if d[j] * __sf_pow2(-24 * j) <= e {
+        return __sf_double(2146959360, 0);
+    }
+    if up {
+        m = m + 1.0;
+    }
+    return sign * __sf_ldexp(m, last);
+}
+
+// the engine's constants, worked out the first time they're needed, to 18 pieces: ln2, then pi/2
+let __sf_e_constants: [float; 36];
+let __sf_e_known: int = 0;
+
+// c = ln2: 2 atanh(1/3) = 2 (1/3 + 1/(3 3^3) + 1/(5 3^5) + ...)
+fn __sf_e_ln2(c: *float, n: int) {
+    if (__sf_e_known & 1) == 0 {
+        let s: [float; 24];
+        let p: [float; 24];
+        let t: [float; 24];
+        __sf_fx_set(&s[0], 18, 0.0);
+        __sf_fx_set(&p[0], 18, 1.0);
+        __sf_fx_div(&p[0], &p[0], 3.0, 18);
+        let k = 1.0;
+        while !__sf_fx_tiny(&p[0], 18) {
+            __sf_fx_div(&t[0], &p[0], k, 18);
+            __sf_fx_add(&s[0], &s[0], &t[0], 18, 1.0);
+            __sf_fx_div(&p[0], &p[0], 9.0, 18);
+            k = k + 2.0;
+        }
+        __sf_fx_scale(&s[0], &s[0], 2.0, 18);
+        __sf_fx_copy(&__sf_e_constants[0], &s[0], 18);
+        __sf_e_known = __sf_e_known | 1;
+    }
+    __sf_fx_copy(c, &__sf_e_constants[0], n);
+}
+
+// c = sum of (-1)^k / ((2k+1) m^(2k+1)), atan(1/m), times f
+fn __sf_e_atan_inv(c: *float, m: float, f: float) {
+    let p: [float; 24];
+    let t: [float; 24];
+    __sf_fx_set(c, 18, 0.0);
+    __sf_fx_set(&p[0], 18, f);
+    __sf_fx_div(&p[0], &p[0], m, 18);
+    let k = 1.0;
+    let sign = 1.0;
+    while !__sf_fx_tiny(&p[0], 18) {
+        __sf_fx_div(&t[0], &p[0], k, 18);
+        __sf_fx_add(c, c, &t[0], 18, sign);
+        __sf_fx_div(&p[0], &p[0], m * m, 18);
+        k = k + 2.0;
+        sign = -sign;
+    }
+}
+
+// c = pi/2 = 8 atan(1/5) - 2 atan(1/239) (Machin's)
+fn __sf_e_pi_2(c: *float, n: int) {
+    if (__sf_e_known & 2) == 0 {
+        let a: [float; 24];
+        let b: [float; 24];
+        __sf_e_atan_inv(&a[0], 5.0, 8.0);
+        __sf_e_atan_inv(&b[0], 239.0, 2.0);
+        __sf_fx_add(&a[0], &a[0], &b[0], 18, -1.0);
+        __sf_fx_copy(&__sf_e_constants[18], &a[0], 18);
+        __sf_e_known = __sf_e_known | 2;
+    }
+    __sf_fx_copy(c, &__sf_e_constants[18], n);
+}
+
+// e^x = v 2^k (x as n pieces, |x| < 1100; v 0.7 to 1.5, off by at most 2^17 units, and e^x
+// times x's own error): e^r 2^k for r = x - k ln2, e^r = (1 + r/64 + (r/64)^2/2 + ...)^64
+fn __sf_e_exp(v: *float, x: *float, n: int) -> int {
+    let r: [float; 24];
+    let t: [float; 24];
+    let s: [float; 24];
+    let k = __sf_rint(__sf_fx_value(x) * 1.4426950408889634);
+    __sf_e_ln2(&t[0], n);
+    __sf_fx_scale(&t[0], &t[0], k, n);
+    __sf_fx_add(&r[0], x, &t[0], n, -1.0);
+    __sf_fx_div(&r[0], &r[0], 64.0, n);
+    __sf_fx_set(&s[0], n, 1.0);
+    __sf_fx_set(&t[0], n, 1.0);
+    let j = 1.0;
+    while !__sf_fx_tiny(&t[0], n) {
+        __sf_fx_mul(&t[0], &t[0], &r[0], n);
+        __sf_fx_div(&t[0], &t[0], j, n);
+        __sf_fx_add(&s[0], &s[0], &t[0], n, 1.0);
+        j = j + 1.0;
+    }
+    for i in 0..6 {
+        __sf_fx_mul(&s[0], &s[0], &s[0], n);
+    }
+    __sf_fx_copy(v, &s[0], n);
+    return k as int;
+}
+
+// y = log(m) (m as n pieces, 0.5 to 2), from y0 (off by at most 2^-40): Newton's steps
+// y += m e^-y - 1, each doubling the bits right; off by at most 2^19 units
+fn __sf_e_log(y: *float, m: *float, y0: float, n: int) {
+    let e: [float; 24];
+    __sf_fx_set(y, n, y0);
+    let rounds = n > 12 ? 4 : n > 4 ? 3 : 1;
+    for i in 0..rounds {
+        __sf_fx_neg(&e[0], y, n);
+        let k = __sf_e_exp(&e[0], &e[0], n);
+        __sf_fx_mul(&e[0], &e[0], m, n);
+        if k > 0 {
+            __sf_fx_scale(&e[0], &e[0], __sf_pow2(k), n);
+        } else if k < 0 {
+            __sf_fx_shr(&e[0], &e[0], -k, n);
+        }
+        e[0] = e[0] - 1.0;
+        __sf_fx_add(y, y, &e[0], n, 1.0);
+    }
+}
+
+// c = a / b (b not near 0)
+fn __sf_fx_quot(c: *float, a: *float, b: *float, n: int) {
+    let r: [float; 24];
+    __sf_fx_recip(&r[0], b, n);
+    __sf_fx_mul(c, a, &r[0], n);
+}
+
+// c = a 2^s for s >= 0 (the value staying below 2^24): exact
+fn __sf_fx_shl(c: *float, a: *float, s: int, n: int) {
+    __sf_fx_copy(c, a, n);
+    while s > 0 {
+        let step = s < 24 ? s : 24;
+        __sf_fx_scale(c, c, __sf_pow2(step), n);
+        s = s - step;
+    }
+}
+
+// c = a 2^s, either way
+fn __sf_fx_times2(c: *float, a: *float, s: int, n: int) {
+    if s >= 0 {
+        __sf_fx_shl(c, a, s, n);
+    } else {
+        __sf_fx_shr(c, a, -s, n);
+    }
+}
+
+// c = a y for a double y (a y below 2^24, each of y's pieces' shares too: they've a's sign)
+fn __sf_fx_mul_double(c: *float, a: *float, y: float, n: int) {
+    let t: [float; 24];
+    let s: [float; 24];
+    let e = 0;
+    let m = __sf_frexp(y < 0.0 ? -y : y, &e);
+    // y = (m2 2^48 + m1 2^24 + m0) 2^(e - 52), each below 2^24
+    let w = m * 4503599627370496.0;
+    let m2 = __sf_floor51(w * 3.552713678800501e-15);
+    w = w - m2 * 281474976710656.0;
+    let m1 = __sf_floor51(w * 5.9604644775390625e-08);
+    let m0 = w - m1 * 16777216.0;
+    __sf_fx_scale(&t[0], a, m0, n);
+    __sf_fx_times2(&s[0], &t[0], e - 52, n);
+    __sf_fx_scale(&t[0], a, m1, n);
+    __sf_fx_times2(&t[0], &t[0], e - 28, n);
+    __sf_fx_add(&s[0], &s[0], &t[0], n, 1.0);
+    __sf_fx_scale(&t[0], a, m2, n);
+    __sf_fx_times2(&t[0], &t[0], e - 4, n);
+    __sf_fx_add(&s[0], &s[0], &t[0], n, 1.0);
+    if y < 0.0 {
+        __sf_fx_neg(&s[0], &s[0], n);
+    }
+    __sf_fx_copy(c, &s[0], n);
+}
+
+// the bound on the error at n pieces: none at 16, the last try (no result is that close to
+// halfway between two doubles: the hardest known are farther than 2^-160)
+fn __sf_e_bound(err: float, n: int) -> float {
+    return n < 16 ? err : 0.0;
+}
+
+// log(m) about (to 2^-50), for m 0.7 to 1.42: 2 atanh(t), t = (m - 1)/(m + 1)
+fn __sf_e_log0(m: float) -> float {
+    let t = (m - 1.0) / (m + 1.0);
+    let z = t * t;
+    let s = 0.0;
+    let k = 21.0;
+    while k > 2.0 {
+        s = 1.0 / k + z * s;
+        k = k - 2.0;
+    }
+    return 2.0 * t * (1.0 + z * s);
+}
+
+// m and e with x = m 2^e, m 0.7 to 1.42 (x > 0 as n pieces, below 2^24): m in place
+fn __sf_e_normal(m: *float, n: int) -> int {
+    let e = 0;
+    __sf_frexp(__sf_fx_value(m), &e);
+    if __sf_fx_value(m) * __sf_pow2(-e) > 1.4142135623730951 {
+        e = e + 1;
+    }
+    __sf_fx_times2(m, m, -e, n);
+    return e;
+}
+
+// y = log(m 2^e) (m as n pieces, 0.7 to 1.42): off by at most 2^17 + 2^11 units
+fn __sf_e_log_of(y: *float, m: *float, e: int, n: int) {
+    __sf_e_log(y, m, __sf_e_log0(__sf_fx_value(m)), n);
+    if e != 0 {
+        let t: [float; 24];
+        __sf_e_ln2(&t[0], n);
+        __sf_fx_scale(&t[0], &t[0], e as float, n);
+        __sf_fx_add(y, y, &t[0], n, 1.0);
+    }
+}
+
+// e^x (|x| < 1100), and 2^x (`two`)
+fn __sf_e_exp_of(x: float, two: bool) -> float {
+    let a: [float; 24];
+    let t: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&a[0], n, x);
+        if two {
+            __sf_e_ln2(&t[0], n);
+            __sf_fx_mul(&a[0], &a[0], &t[0], n);
+        }
+        let k = __sf_e_exp(&a[0], &a[0], n);
+        let r = __sf_fx_round(&a[0], n, __sf_e_bound(262144.0, n), k);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// e^x - 1 (-40 < x < 710)
+fn __sf_e_expm1_of(x: float) -> float {
+    let a: [float; 24];
+    let t: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&a[0], n, x);
+        let k = __sf_e_exp(&a[0], &a[0], n);
+        // (v - 2^-k) 2^k, or v 2^k - 1
+        let s = k;
+        if k >= 0 {
+            if k < 24 * (n - 1) {
+                __sf_fx_set(&t[0], n, __sf_pow2(-k));
+                __sf_fx_add(&a[0], &a[0], &t[0], n, -1.0);
+            }
+        } else {
+            __sf_fx_shr(&a[0], &a[0], -k, n);
+            a[0] = a[0] - 1.0;
+            s = 0;
+        }
+        let r = __sf_fx_round(&a[0], n, __sf_e_bound(262144.0, n), s);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// sinh (which 0), cosh (1) or tanh (2) of |x| (below 711): (v 2^k -+ 2^-k / v) / 2
+fn __sf_e_hyperbolic(a: float, which: int) -> float {
+    let v: [float; 24];
+    let w: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&v[0], n, a);
+        let k = __sf_e_exp(&v[0], &v[0], n);
+        __sf_fx_set(&w[0], n, 0.0);
+        if 2 * k < 24 * (n - 1) {
+            __sf_fx_recip(&w[0], &v[0], n);
+            __sf_fx_shr(&w[0], &w[0], 2 * k, n);
+        }
+        let r = 0.0;
+        if which == 2 {
+            let d: [float; 24];
+            __sf_fx_add(&d[0], &v[0], &w[0], n, 1.0);
+            __sf_fx_add(&v[0], &v[0], &w[0], n, -1.0);
+            __sf_fx_quot(&v[0], &v[0], &d[0], n);
+            r = __sf_fx_round(&v[0], n, __sf_e_bound(1048576.0, n), 0);
+        } else {
+            __sf_fx_add(&v[0], &v[0], &w[0], n, which == 0 ? -1.0 : 1.0);
+            r = __sf_fx_round(&v[0], n, __sf_e_bound(1048576.0, n), k - 1);
+        }
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// log x (which 0), log2 (1), log10 (2) of x = m 2^e (m a double, 0.7 to 1.42)
+fn __sf_e_log_m(m: float, e: int, which: int) -> float {
+    let y: [float; 24];
+    let a: [float; 24];
+    let t: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&a[0], n, m);
+        if which == 1 {
+            // e + log(m) / ln2
+            __sf_e_log(&y[0], &a[0], __sf_e_log0(m), n);
+            __sf_e_ln2(&t[0], n);
+            __sf_fx_quot(&y[0], &y[0], &t[0], n);
+            y[0] = y[0] + (e as float);
+        } else {
+            __sf_e_log_of(&y[0], &a[0], e, n);
+            if which == 2 {
+                // log 10 = log 1.25 + 3 ln2
+                __sf_fx_set(&a[0], n, 1.25);
+                __sf_e_log_of(&t[0], &a[0], 3, n);
+                __sf_fx_quot(&y[0], &y[0], &t[0], n);
+            }
+        }
+        __sf_fx_norm(&y[0], n);
+        let r = __sf_fx_round(&y[0], n, __sf_e_bound(2097152.0, n), 0);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// log(1 + x) (x > -1)
+fn __sf_e_log1p_of(x: float) -> float {
+    let y: [float; 24];
+    let a: [float; 24];
+    let n = 10;
+    while true {
+        if x < -0.5 {
+            // 1 + x exactly a double
+            __sf_fx_set(&a[0], n, 1.0 + x);
+        } else if x < 2251799813685248.0 {
+            __sf_fx_set(&a[0], n, x);
+            a[0] = a[0] + 1.0;
+        } else {
+            // (x + 1) 2^-e, x 2^-e and 2^-e apart
+            let e = 0;
+            let mx = __sf_frexp(x, &e);
+            __sf_fx_set(&a[0], n, mx);
+            if e < 24 * (n - 1) {
+                __sf_fx_set(&y[0], n, __sf_pow2(-e));
+                __sf_fx_add(&a[0], &a[0], &y[0], n, 1.0);
+            }
+            let f = __sf_e_normal(&a[0], n);
+            __sf_e_log_of(&y[0], &a[0], e + f, n);
+            let r = __sf_fx_round(&y[0], n, __sf_e_bound(2097152.0, n), 0);
+            if r == r {
+                return r;
+            }
+            n = 16;
+            continue;
+        }
+        let e = __sf_e_normal(&a[0], n);
+        __sf_e_log_of(&y[0], &a[0], e, n);
+        let r = __sf_fx_round(&y[0], n, __sf_e_bound(2097152.0, n), 0);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// x^y for x > 0 (x = m 2^e, m 0.7 to 1.42), |y log x| < 746: e^(y log x)
+fn __sf_e_pow_of(m: float, e: int, y: float) -> float {
+    let a: [float; 24];
+    let l: [float; 24];
+    let n = 10;
+    let ay = y < 0.0 ? -y : y;
+    while true {
+        __sf_fx_set(&a[0], n, m);
+        __sf_e_log_of(&l[0], &a[0], e, n);
+        __sf_fx_mul_double(&l[0], &l[0], y, n);
+        let k = __sf_e_exp(&l[0], &l[0], n);
+        let r = __sf_fx_round(&l[0], n, __sf_e_bound(262144.0 + ay * 1048576.0, n), k);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// --- sin, cos, tan
+
+// r (n pieces, |r| <= pi/4) and q with |x| = q pi/2 + r (x not near 0): q mod 4. Payne and
+// Hanek's way: |x| = (x0 + x1 2^-24 + x2 2^-48) 2^(e - 23) times 2/pi, 24 bits at a time, its
+// columns (sums of the products at one place) from those not multiples of 4
+fn __sf_e_reduce(r: *float, x: float, n: int) -> int {
+    let a = x < 0.0 ? -x : x;
+    let e = ((__sf_high(a) >> 20) & 2047) - 1023;
+    let y = __sf_ldexp(a, 23 - e);
+    let x0 = __sf_floor51(y);
+    y = (y - x0) * 16777216.0;
+    let x1 = __sf_floor51(y);
+    let x2 = (y - x1) * 16777216.0;
+    let j = 0;
+    if e > 48 {
+        j = (e - 25) div 24;
+    }
+    let s = e - 47 - 24 * j;
+    let t: [float; 24];
+    let m = n + 5;
+    for i in 0..m {
+        t[i] = __sf_pi_column(x0, x1, x2, j + i);
+    }
+    __sf_fx_norm(&t[0], m);
+    __sf_fx_times2(&t[0], &t[0], s, m);
+    // the whole part mod 4, the nearest whole number q, and r = (the rest) pi/2
+    t[0] = t[0] - 4.0 * __sf_floor51(t[0] * 0.25);
+    let half = t[1] >= 8388608.0;
+    let q = t[0] + (half ? 1.0 : 0.0);
+    t[0] = t[0] - q;
+    let p: [float; 24];
+    __sf_e_pi_2(&p[0], n);
+    __sf_fx_mul(r, &t[0], &p[0], n);
+    return (q as int) & 3;
+}
+
+// s = sin r, c = cos r (|r| <= 1, n pieces), by their series
+fn __sf_e_sincos(s: *float, c: *float, r: *float, n: int) {
+    let z: [float; 24];
+    let t: [float; 24];
+    __sf_fx_mul(&z[0], r, r, n);
+    // sin
+    __sf_fx_copy(&t[0], r, n);
+    __sf_fx_copy(s, r, n);
+    let k = 2.0;
+    while !__sf_fx_tiny(&t[0], n) {
+        __sf_fx_mul(&t[0], &t[0], &z[0], n);
+        __sf_fx_div(&t[0], &t[0], k * (k + 1.0), n);
+        __sf_fx_neg(&t[0], &t[0], n);
+        __sf_fx_add(s, s, &t[0], n, 1.0);
+        k = k + 2.0;
+    }
+    // cos
+    __sf_fx_set(&t[0], n, 1.0);
+    __sf_fx_set(c, n, 1.0);
+    k = 1.0;
+    while !__sf_fx_tiny(&t[0], n) {
+        __sf_fx_mul(&t[0], &t[0], &z[0], n);
+        __sf_fx_div(&t[0], &t[0], k * (k + 1.0), n);
+        __sf_fx_neg(&t[0], &t[0], n);
+        __sf_fx_add(c, c, &t[0], n, 1.0);
+        k = k + 2.0;
+    }
+}
+
+// sin (which 0), cos (1) or tan (2) of x
+fn __sf_e_trig_of(x: float, which: int) -> float {
+    let r: [float; 24];
+    let s: [float; 24];
+    let c: [float; 24];
+    let n = 10;
+    while true {
+        let q = __sf_e_reduce(&r[0], x, n);
+        __sf_e_sincos(&s[0], &c[0], &r[0], n);
+        let err = 4096.0;
+        let scale = 0;
+        if which == 2 {
+            if (q & 1) == 0 {
+                __sf_fx_quot(&r[0], &s[0], &c[0], n);
+            } else {
+                // -cos/sin, sin made 1 to 2 first (near a pole, 1/sin is too big for the pieces)
+                let ns = __sf_fx_value(&s[0]);
+                let f = 0;
+                __sf_frexp(ns < 0.0 ? -ns : ns, &f);
+                if f < 0 {
+                    __sf_fx_shl(&s[0], &s[0], -f, n);
+                    scale = -f;
+                }
+                __sf_fx_quot(&r[0], &c[0], &s[0], n);
+                __sf_fx_neg(&r[0], &r[0], n);
+            }
+            // (a/b off by err_a/|b| + |a/b| err_b/|b|: the divisor's share is all; s made 1 to
+            // 2 was off by 4096 2^scale units)
+            let bv = __sf_fx_value((q & 1) == 0 ? &c[0] : &s[0]);
+            let tv = __sf_fx_value(&r[0]);
+            err = 8192.0 * (1.0 + (tv < 0.0 ? -tv : tv) * __sf_pow2(scale)) / (bv < 0.0 ? -bv : bv);
+        } else {
+            let m = q + which;
+            __sf_fx_copy(&r[0], (m & 1) == 0 ? &s[0] : &c[0], n);
+            if (m & 2) != 0 {
+                __sf_fx_neg(&r[0], &r[0], n);
+            }
+        }
+        if which != 1 and x < 0.0 {
+            __sf_fx_neg(&r[0], &r[0], n);
+        }
+        let v = __sf_fx_round(&r[0], n, __sf_e_bound(err, n), scale);
+        if v == v {
+            return v;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// --- atan, atan2, asin, acos
+
+// th = the angle of (x, y) (n pieces, |x| and |y| up to 2, not both near 0) next to t0 (off by
+// at most 2^-40): Newton's steps th -= (x sin th - y cos th) / (x cos th + y sin th)
+fn __sf_e_angle(th: *float, y: *float, x: *float, t0: float, n: int) {
+    let r: [float; 24];
+    let s: [float; 24];
+    let c: [float; 24];
+    let f: [float; 24];
+    let g: [float; 24];
+    let p: [float; 24];
+    __sf_fx_set(th, n, t0);
+    __sf_e_pi_2(&p[0], n);
+    let rounds = n > 12 ? 4 : n > 4 ? 3 : 1;
+    for i in 0..rounds {
+        // sin and cos of th: of r = th - q pi/2, turned
+        let q = __sf_rint(__sf_fx_value(th) * 0.6366197723675814);
+        __sf_fx_scale(&r[0], &p[0], q, n);
+        __sf_fx_add(&r[0], th, &r[0], n, -1.0);
+        __sf_e_sincos(&s[0], &c[0], &r[0], n);
+        let k = (q as int) & 3;
+        if (k & 1) != 0 {
+            __sf_fx_copy(&r[0], &s[0], n);
+            __sf_fx_copy(&s[0], &c[0], n);
+            __sf_fx_neg(&c[0], &r[0], n);
+        }
+        if (k & 2) != 0 {
+            __sf_fx_neg(&s[0], &s[0], n);
+            __sf_fx_neg(&c[0], &c[0], n);
+        }
+        // f = x sin - y cos, g = x cos + y sin
+        __sf_fx_mul(&f[0], x, &s[0], n);
+        __sf_fx_mul(&r[0], y, &c[0], n);
+        __sf_fx_add(&f[0], &f[0], &r[0], n, -1.0);
+        __sf_fx_mul(&g[0], x, &c[0], n);
+        __sf_fx_mul(&r[0], y, &s[0], n);
+        __sf_fx_add(&g[0], &g[0], &r[0], n, 1.0);
+        __sf_fx_quot(&f[0], &f[0], &g[0], n);
+        __sf_fx_add(th, th, &f[0], n, -1.0);
+    }
+}
+
+// the angle of (x, y), doubles scaled by 2^-e (each below 2^24 then, not both near 0), next to t0
+fn __sf_e_angle_of(y: float, x: float, e: int, t0: float) -> float {
+    let a: [float; 24];
+    let b: [float; 24];
+    let th: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&a[0], n, __sf_ldexp(y, -e));
+        __sf_fx_set(&b[0], n, __sf_ldexp(x, -e));
+        __sf_e_angle(&th[0], &a[0], &b[0], t0, n);
+        let r = __sf_fx_round(&th[0], n, __sf_e_bound(262144.0, n), 0);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// asin (which 0) or acos (1) of x (|x| < 1): the angle of (sqrt(1 - x^2), x) or of (x, ...)
+fn __sf_e_arc_of(x: float, which: int, t0: float) -> float {
+    let a: [float; 24];
+    let b: [float; 24];
+    let t: [float; 24];
+    let th: [float; 24];
+    let n = 10;
+    let ax = x < 0.0 ? -x : x;
+    while true {
+        // 1 - x^2 = (1 - |x|)(1 + |x|), off by its product's n + 2 units; its root, of it made
+        // 1/4 to 1 (times 4^k) first: off by (n + 2) 2^k units, its share of the angle's error
+        __sf_fx_set(&b[0], n, ax);
+        __sf_fx_copy(&t[0], &b[0], n);
+        t[0] = t[0] + 1.0;
+        __sf_fx_neg(&b[0], &b[0], n);
+        b[0] = b[0] + 1.0;
+        __sf_fx_mul(&b[0], &b[0], &t[0], n);
+        let k = 0;
+        let d = __sf_fx_value(&b[0]);
+        while d < 0.25 {
+            d = d * 4.0;
+            k = k + 1;
+        }
+        __sf_fx_shl(&b[0], &b[0], 2 * k, n);
+        __sf_fx_sqrt(&b[0], &b[0], n);
+        __sf_fx_shr(&b[0], &b[0], k, n);
+        __sf_fx_set(&a[0], n, x);
+        if which == 0 {
+            __sf_e_angle(&th[0], &a[0], &b[0], t0, n);
+        } else {
+            __sf_e_angle(&th[0], &b[0], &a[0], t0, n);
+        }
+        let r = __sf_fx_round(&th[0], n, __sf_e_bound(262144.0 + (n as float + 2.0) * __sf_pow2(k), n), 0);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// cbrt(m) 2^e for m 1 to 8: Newton's steps y = (2y + m / y^2) / 3
+fn __sf_e_cbrt_of(m: float, e: int, y0: float) -> float {
+    let a: [float; 24];
+    let y: [float; 24];
+    let t: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&a[0], n, m);
+        __sf_fx_set(&y[0], n, y0);
+        let rounds = n > 12 ? 4 : 3;
+        for i in 0..rounds {
+            __sf_fx_mul(&t[0], &y[0], &y[0], n);
+            __sf_fx_quot(&t[0], &a[0], &t[0], n);
+            __sf_fx_scale(&y[0], &y[0], 2.0, n);
+            __sf_fx_add(&y[0], &y[0], &t[0], n, 1.0);
+            __sf_fx_div(&y[0], &y[0], 3.0, n);
+        }
+        let r = __sf_fx_round(&y[0], n, __sf_e_bound(65536.0, n), e);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// sqrt(a^2 + b^2) 2^e for a 1 to 2, b up to a
+fn __sf_e_hypot_of(ma: float, mb: float, e: int) -> float {
+    let a: [float; 24];
+    let b: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&a[0], n, ma);
+        __sf_fx_set(&b[0], n, mb);
+        __sf_fx_mul(&a[0], &a[0], &a[0], n);
+        __sf_fx_mul(&b[0], &b[0], &b[0], n);
+        __sf_fx_add(&a[0], &a[0], &b[0], n, 1.0);
+        __sf_fx_sqrt(&a[0], &a[0], n);
+        let r = __sf_fx_round(&a[0], n, __sf_e_bound(65536.0, n), e);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// asinh (which 0), acosh (1) of a >= 0 (acosh: a > 1): log(a + sqrt(a^2 +- 1)), and for
+// a >= 2^12 (a^2 too big for the pieces): log(2a) + log((1 + sqrt(1 +- 1/a^2)) / 2)
+fn __sf_e_arch_of(a: float, which: int) -> float {
+    let s: [float; 24];
+    let t: [float; 24];
+    let y: [float; 24];
+    let n = 10;
+    let sign = which == 0 ? 1.0 : -1.0;
+    while true {
+        if a < 4096.0 {
+            __sf_fx_set(&s[0], n, a);
+            __sf_fx_mul(&t[0], &s[0], &s[0], n);
+            t[0] = t[0] + sign;
+            __sf_fx_sqrt(&t[0], &t[0], n);
+            __sf_fx_add(&s[0], &s[0], &t[0], n, 1.0);
+            let e = __sf_e_normal(&s[0], n);
+            __sf_e_log_of(&y[0], &s[0], e, n);
+        } else {
+            let e = 0;
+            let m = __sf_frexp(a, &e);
+            // u = 1/a^2 = (1/m)^2 2^-2e
+            __sf_fx_set(&t[0], n, m);
+            __sf_fx_recip(&t[0], &t[0], n);
+            __sf_fx_mul(&t[0], &t[0], &t[0], n);
+            __sf_fx_shr(&t[0], &t[0], 2 * e, n);
+            if which == 1 {
+                __sf_fx_neg(&t[0], &t[0], n);
+            }
+            t[0] = t[0] + 1.0;
+            __sf_fx_sqrt(&t[0], &t[0], n);
+            t[0] = t[0] + 1.0;
+            __sf_fx_div(&t[0], &t[0], 2.0, n);
+            __sf_e_log(&s[0], &t[0], __sf_e_log0(__sf_fx_value(&t[0])), n);
+            // + log(m 2^(e + 1))
+            __sf_fx_set(&t[0], n, m);
+            __sf_e_log_of(&y[0], &t[0], e + 1, n);
+            __sf_fx_add(&y[0], &y[0], &s[0], n, 1.0);
+        }
+        let r = __sf_fx_round(&y[0], n, __sf_e_bound(4194304.0, n), 0);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// atanh(a) for 0 < a < 1: (log(1 + a) - log(1 - a)) / 2
+fn __sf_e_atanh_of(a: float) -> float {
+    let s: [float; 24];
+    let t: [float; 24];
+    let n = 10;
+    while true {
+        __sf_fx_set(&s[0], n, a);
+        s[0] = s[0] + 1.0;
+        let e = __sf_e_normal(&s[0], n);
+        __sf_e_log_of(&t[0], &s[0], e, n);
+        __sf_fx_set(&s[0], n, a);
+        __sf_fx_neg(&s[0], &s[0], n);
+        s[0] = s[0] + 1.0;
+        let f = __sf_e_normal(&s[0], n);
+        let u: [float; 24];
+        __sf_e_log_of(&u[0], &s[0], f, n);
+        __sf_fx_add(&t[0], &t[0], &u[0], n, -1.0);
+        let r = __sf_fx_round(&t[0], n, __sf_e_bound(4194304.0, n), -1);
+        if r == r {
+            return r;
+        }
+        n = 16;
+    }
+    return 0.0;
+}
+
+// ------------------------------------------------------------------------------ tables
+//
+// Made by scripts/math_tables.py (with mpmath): each a double-double (hi, lo) unless it says.
+
+// 2^(j/32) for j = 0..31, each as a double-double (hi, lo)
+let __sf_exp_table: [float; 64] = [
+    1.0, 0.0, 1.0218971486541166, 5.109225028973444e-17,
+    1.0442737824274138, 8.551889705537965e-17, 1.0671404006768237, -7.899853966841582e-17,
+    1.0905077326652577, -3.046782079812471e-17, 1.1143867425958924, 1.0410278456845571e-16,
+    1.1387886347566916, 8.912812676025408e-17, 1.1637248587775775, 3.8292048369240935e-17,
+    1.189207115002721, 3.982015231465646e-17, 1.215247359980469, -7.712630692681488e-17,
+    1.241857812073484, 4.658027591836937e-17, 1.2690509571917332, 2.667932131342186e-18,
+    1.2968395546510096, 2.5382502794888315e-17, 1.3252366431597413, -2.8587312100388614e-17,
+    1.3542555469368927, 7.70094837980299e-17, 1.383909881963832, -6.770511658794786e-17,
+    1.4142135623730951, -9.667293313452913e-17, 1.4451808069770467, -3.0237581349939873e-17,
+    1.4768261459394993, -3.483994556892796e-17, 1.5091644275934228, -1.016455327754295e-16,
+    1.5422108254079407, 7.949834809697621e-17, 1.5759808451078865, -1.0136916471278304e-17,
+    1.6104903319492543, 2.4707192569797888e-17, 1.645755478153965, -1.0125679913674773e-16,
+    1.681792830507429, 8.199010020581497e-17, 1.718619298122478, -1.851380418263111e-17,
+    1.7562521603732995, 2.960140695448873e-17, 1.7947090750031072, 1.8227458427912087e-17,
+    1.8340080864093424, 3.283107224245627e-17, 1.8741676341103, -6.122763413004143e-17,
+    1.9152065613971474, -1.0619946056195963e-16, 1.9571441241754002, 8.960767791036668e-17
+];
+
+// for c = j/32, j = 22..46: 1/c and log(c), each a double-double (4 values for each j)
+let __sf_log_table: [float; 100] = [
+    1.4545454545454546, -4.0371746350005693e-17, -0.3746934494414107, 3.9243112288632396e-18,
+    1.391304347826087, 3.8616453030440226e-17, -0.33024168687057687, 1.0828321637483858e-17,
+    1.3333333333333333, 7.401486830834377e-17, -0.2876820724517809, -2.607160616442564e-17,
+    1.28, -2.6645352591003756e-17, -0.24686007793152578, -1.361743371748368e-17,
+    1.2307692307692308, -6.832141690000964e-17, -0.2076393647782445, -1.2053243216686129e-17,
+    1.1851851851851851, 6.579099405186112e-17, -0.16989903679539747, 4.868008764439071e-19,
+    1.1428571428571428, 6.344131569286608e-17, -0.13353139262452263, 3.664457663660085e-18,
+    1.103448275862069, 1.5313421029312504e-17, -0.09844007281325252, 4.439009633675136e-18,
+    1.0666666666666667, 1.4802973661668754e-17, -0.06453852113757118, 6.470486661692933e-18,
+    1.032258064516129, 2.865091676452017e-17, -0.0317486983145803, -3.0382263084680858e-18,
+    1.0, 0.0, 0.0, 0.0,
+    0.9696969696969697, -2.6914497566670462e-17, 0.030771658666753687, 1.0431732029005968e-18,
+    0.9411764705882353, 1.3061447348531253e-17, 0.06062462181643484, 2.6424025938726934e-18,
+    0.9142857142857143, 2.8548592061789737e-17, 0.08961215868968714, -5.4268129336647135e-18,
+    0.8888888888888888, 4.9343245538895844e-17, 0.11778303565638346, -1.1971685747593677e-18,
+    0.8648648648648649, -4.800964430811488e-17, 0.1451820098444979, 8.242418783022475e-18,
+    0.8421052631578947, 4.674623261579606e-17, 0.17185025692665923, -6.0224538210113705e-18,
+    0.8205128205128205, 2.846725704167068e-17, 0.19782574332991987, 1.2821194372980142e-17,
+    0.8, -4.4408920985006264e-17, 0.22314355131420976, -9.091270597324799e-18,
+    0.7804878048780488, -2.7078610356711135e-17, 0.24783616390458127, -1.2432209578702523e-17,
+    0.7619047619047619, 4.229421046191072e-17, 0.27193371548364176, 7.83319637697442e-19,
+    0.7441860465116279, 1.0327656043024712e-17, 0.2954642128938359, -2.16461086040599e-17,
+    0.7272727272727273, -2.0185873175002847e-17, 0.3184537311185346, 2.7114779367326236e-17,
+    0.7111111111111111, -2.7138785046392715e-17, 0.3409265869705932, 1.7467136443544747e-17,
+    0.6956521739130435, 1.9308226515220113e-17, 0.3629054936893685, -2.1492361455310972e-17
+];
+
+// atan(j/16) for j = 0..16, each a double-double
+let __sf_atan_table: [float; 34] = [
+    0.0, 0.0, 0.06241880999595735, -1.5490756308295046e-18,
+    0.12435499454676144, -3.1253241424539383e-18, 0.18534794999569476, 4.180692268843079e-18,
+    0.24497866312686414, 1.0698755618734451e-17, 0.3028848683749714, -1.1010827903001369e-17,
+    0.35877067027057225, -2.4623815582638635e-17, 0.4124104415973873, -1.587652227770689e-17,
+    0.4636476090008061, 2.2698777452961687e-17, 0.5123894603107377, -2.5462781472855804e-17,
+    0.5585993153435624, -5.4556305485916264e-18, 0.6022873461349642, 2.950430737228402e-17,
+    0.6435011087932844, 1.5834785051444286e-17, 0.6823165548747481, 6.943223671560008e-18,
+    0.7188299996216245, -2.1478388444456983e-17, 0.7531512809621944, -2.4256934659182068e-17,
+    0.7853981633974483, 3.061616997868383e-17
+];
+
+// sin(j/32) and cos(j/32) for j = 0..26, each a double-double (4 values for each j)
+let __sf_sincos_table: [float; 108] = [
+    0.0, 0.0, 1.0, 0.0,
+    0.03124491398532608, -1.562781562225433e-18, 0.9995117584851364, -3.418806487972947e-17,
+    0.0624593178423802, -2.040259504585711e-18, 0.9980475107000991, 3.3232291674141346e-17,
+    0.09361273123551289, 1.4628632005878733e-18, 0.9956086864580017, 3.312922430932991e-17,
+    0.12467473338522769, -2.925947496057858e-18, 0.992197667229329, 4.754870575189364e-17,
+    0.15561499277355603, 8.886053372342288e-18, 0.9878177838164719, 4.91917302237681e-17,
+    0.18640329676226988, 2.3493796901281573e-18, 0.9824733131012553, -3.919920375420088e-17,
+    0.21700958109501015, 1.1170071073364376e-17, 0.9761694738686353, -7.850690609285027e-18,
+    0.24740395925452294, -7.53102495590706e-18, 0.9689124217106447, 5.071436662403936e-17,
+    0.2775567516463363, 1.7674070262791822e-17, 0.9607092430155619, -2.807827063516729e-17,
+    0.30743851458038085, 1.1004366442765296e-19, 0.9515679480481722, -3.8614834675674123e-17,
+    0.33702006902225307, 1.0312279860787216e-17, 0.9414974631278811, -4.8523830236797095e-18,
+    0.36627252908604757, -9.938814562106524e-18, 0.9305076219123143, 4.488760003328074e-18,
+    0.39516733024093426, -1.9613487871414228e-17, 0.9186091557949183, -4.0564150104514996e-17,
+    0.42367625720393803, -2.331800700068871e-17, 0.9058136834259364, 4.2864666490805214e-17,
+    0.4517714714916838, -8.234073942098903e-18, 0.8921336993669944, 2.3160655211380166e-17,
+    0.479425538604203, -5.103969860556013e-18, 0.8775825618903728, -4.2623149864279997e-17,
+    0.5066114548142574, -3.269413423618168e-17, 0.8621744799348805, 4.4132427578105805e-18,
+    0.5333026735360201, 5.129318115032044e-17, 0.8459244992310679, 1.549506647350329e-17,
+    0.5594731312473669, 1.575565514488728e-17, 0.8288484876093257, 1.1163935406617444e-17,
+    0.5850972729404622, -5.4883972461161805e-17, 0.8109631195052179, -3.091333486122179e-17,
+    0.6101500770757914, -1.479826990758988e-17, 0.7922858596771786, -2.9049779312834576e-17,
+    0.6346070800152693, -3.4568582392624965e-17, 0.7728349461524715, 4.231014921891023e-17,
+    0.6584443999105676, -3.7736386700306717e-17, 0.7526293724180665, -1.2970993013150526e-17,
+    0.6816387600233341, 4.410467313197903e-17, 0.7316888688738209, -1.0475824306512768e-17,
+    0.7041675114545337, -3.94095700584825e-17, 0.7100338835660797, 1.505272211891291e-17,
+    0.7260086552607126, -1.573621815339587e-17, 0.6876855622205048, 3.5430696752823923e-17
+];
+
+// 2/pi's bits after the point, 24 at a time as whole numbers (for reducing big angles, as
+// Payne and Hanek do)
+let __sf_two_over_pi: [float; 66] = [
+    10680707.0, 7228996.0, 1387004.0, 2578385.0, 16069853.0, 12639074.0,
+    9804092.0, 4427841.0, 16666979.0, 11263675.0, 12935607.0, 2387514.0,
+    4345298.0, 14681673.0, 3074569.0, 13734428.0, 16653803.0, 1880361.0,
+    10960616.0, 8533493.0, 3062596.0, 8710556.0, 7349940.0, 6258241.0,
+    3772886.0, 3769171.0, 3798172.0, 8675211.0, 12450088.0, 3874808.0,
+    9961438.0, 366607.0, 15675153.0, 9132554.0, 7151469.0, 3571407.0,
+    2607881.0, 12013382.0, 4155038.0, 6285869.0, 7677882.0, 13102053.0,
+    15825725.0, 473591.0, 9065106.0, 15363067.0, 6271263.0, 9264392.0,
+    5636912.0, 4652155.0, 7056368.0, 13614112.0, 10155062.0, 1944035.0,
+    9527646.0, 15080200.0, 6658437.0, 6231200.0, 6832269.0, 16767104.0,
+    5075751.0, 3212806.0, 1398474.0, 7579849.0, 6349435.0, 12618859.0
+];
+
+// constants, as double-doubles
+const __SF_LN2_HI: float = 0.6931471805599453;
+const __SF_LN2_LO: float = 2.3190468138462996e-17;
+const __SF_INV_LN2_HI: float = 1.4426950408889634;
+const __SF_INV_LN2_LO: float = 2.0355273740931033e-17;
+const __SF_INV_LN10_HI: float = 0.4342944819032518;
+const __SF_INV_LN10_LO: float = 1.098319650216765e-17;
+const __SF_PI_HI: float = 3.141592653589793;
+const __SF_PI_LO: float = 1.2246467991473532e-16;
+const __SF_PI_2_HI: float = 1.5707963267948966;
+const __SF_PI_2_LO: float = 6.123233995736766e-17;
+const __SF_EXP_L1: float = 0.021660849392446835;
+const __SF_EXP_L2: float = 5.1456092446457696e-14;
+const __SF_EXP_L3: float = 9.568252300058288e-26;
+const __SF_EXP_N: float = 46.16624130844683;
+const __SF_3PI_4: float = 2.356194490192345;
+const __SF_LN2_42: float = 0.6931471805598903;
+const __SF_LN2_42_LO: float = 5.497923018708371e-14;
+const __SF_PIO2_1: float = 1.5707963267341256;
+const __SF_PIO2_2: float = 6.077100506303966e-11;
+const __SF_PIO2_3: float = 2.0222662487959506e-21;

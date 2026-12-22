@@ -138,7 +138,8 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
 /// What only other systems run is checked here for a mistake that would crash it: a function
 /// without a frame (at `-O2`, one that calls nothing) must leave rsp where it found it, whatever
 /// the target's calling convention gives its parameters. So in every 64-bit target's code, a
-/// function either sets up a frame (`push rbp`) or doesn't move rsp before its `ret`.
+/// function either sets up a frame (`push rbp`) or doesn't move rsp before its `ret`. (Surf's
+/// math is made at `-O2` as `-O3` makes it, without a frame pointer: the next check's.)
 #[test]
 fn frame_free_functions_leave_the_stack_pointer_alone() {
     let dir = cases_dir();
@@ -154,7 +155,8 @@ fn frame_free_functions_leave_the_stack_pointer_alone() {
             let mut function: Option<(&str, Vec<&str>)> = None;
             for line in asm.lines() {
                 if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit") && !l.starts_with("__sf_trap_")) {
-                    function = Some((label, Vec::new()));
+                    let made_as_at_o3 = label.trim_start_matches('_').strip_prefix("sf_").is_some_and(surf_lang::frontend::runtime::math);
+                    function = (!made_as_at_o3).then(|| (label, Vec::new()));
                 } else if let Some((label, code)) = &mut function {
                     let instruction = line.trim();
                     if instruction == "ret" {

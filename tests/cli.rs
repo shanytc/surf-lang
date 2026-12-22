@@ -566,6 +566,32 @@ fn no_checks_leaves_out_the_run_time_checks() {
     }
 }
 
+/// `--clib`: C's math functions are the system C library's, as C's are (the program calls the
+/// library's `exp`), but for those it lacks (Windows' has no `log2`), which are Surf's own, so
+/// the program still starts; without it, each is Surf's own. Both print the same here.
+#[test]
+fn clib_calls_the_c_librarys_math() {
+    let source = "fn main() {\n    printf(\"%.6f %.6f\\n\", exp(1.0), log2(8.0));\n}\n";
+    let dir = workspace("clib", source);
+    for config in common::configs() {
+        let label = config.label();
+        let base = ["prog.sf", "-t", config.target.name(), "-b", config.backend.name()];
+        for (clib, extra) in [(false, &[][..]), (true, &["--clib"][..])] {
+            let run: Vec<&str> = base.iter().chain(extra).chain(&["--run"]).copied().collect();
+            let r = surf(&run, &dir);
+            assert_eq!((r.code, r.stdout.as_str()), (0, "2.718282 3.000000\n"), "{label} clib={clib}: {}", r.stderr);
+            let emit: Vec<&str> = base.iter().chain(extra).chain(&["--emit", "asm", "-o", "clib.asm"]).copied().collect();
+            let _ = std::fs::remove_file(dir.join("clib.runtime.asm"));
+            let r = surf(&emit, &dir);
+            assert_eq!(r.code, 0, "{label}: {}", r.stderr);
+            let asm = std::fs::read_to_string(dir.join("clib.asm")).unwrap() + &std::fs::read_to_string(dir.join("clib.runtime.asm")).unwrap_or_default();
+            assert_eq!(asm.contains("__sf_exp"), !clib, "{label} clib={clib}: Surf's own exp in the assembly");
+            let own_log2 = !clib || config.target.os == Os::Windows;
+            assert_eq!(asm.contains("__sf_log2"), own_log2, "{label} clib={clib}: Surf's own log2 in the assembly");
+        }
+    }
+}
+
 #[test]
 fn verbose_shows_ir_assembly_and_tools() {
     let config = common::configs()[0];

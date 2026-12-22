@@ -4,7 +4,7 @@ fn __sf_mine() {
 
 fn main() {
     let a = sqrt(1, 2);
-    let b = math.cbrt(8);
+    let b = math.gamma(8);
     let c = math.log(1, 2, 3);
     let d = 2.0.powf();
     let e = min(1);

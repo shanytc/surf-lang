@@ -375,12 +375,14 @@ pub fn generate<'a>(
         lane_numbers: false,
     };
 
-    if opt >= Opt::O3 {
+    // (at -O1 and -O2, Surf's math is made this way all the same: see `runtime::math`)
+    let every = opt >= Opt::O3;
+    if every || opt >= Opt::O1 {
         cg.results_read = lir::results_read(&cg, nodes);
         cg.lir = nodes
             .iter()
             .filter_map(|n| match n {
-                IRNode::Function { name, params, return_type, body } if lir::supported(&cg, name, params, return_type, body) => Some(name.clone()),
+                IRNode::Function { name, params, return_type, body } if (every || runtime::math(name)) && lir::supported(&cg, name, params, return_type, body) => Some(name.clone()),
                 _ => None,
             })
             .collect();
@@ -396,7 +398,7 @@ pub fn generate<'a>(
         cg.touched_globals = lir::touched_globals(&cg, nodes);
         cg.tables = lir::read_only_tables(&cg, nodes);
         // (traps where the system lets a program catch them: see `traps_table`)
-        cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
+        cg.trapping = every && matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
         if cg.trapping {
             // (the catcher can go on in any of the three)
             for f in [OUT_OF_RANGE_AT, runtime::NULL_USED, runtime::DIVISION_BY_ZERO] {
@@ -506,20 +508,7 @@ pub fn generate<'a>(
         let symbol = dialect.function_symbol(lir::LANE_NUMBERS);
         cg.globals.push(common::Global { name: lir::LANE_NUMBERS.to_string(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(crate::frontend::Data::Bytes(data)) });
     }
-    // (text written in the code that no code made reads, nor any data: left out, as the functions
-    // never called are; a short one's value is often put in the code itself)
-    {
-        let words = |code: &str| -> HashSet<String> { code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string).collect() };
-        let mut used = words(&cg.out);
-        used.extend(words(&runtime_code));
-        for g in &cg.globals {
-            if let Some(crate::frontend::Data::Addresses(parts)) = &g.data {
-                used.extend(parts.iter().map(|(name, _)| name.clone()));
-            }
-        }
-        let text = |name: &str| name.starts_with("__sf_short") || name.starts_with("__sf_text");
-        cg.globals.retain(|g| !text(&g.name) || used.contains(&g.symbol) || used.contains(&g.name));
-    }
+    common::drop_unread_data(&mut cg.globals, &[&cg.out, &runtime_code]);
     // (each object names what the other defines: the runtime's functions, the program's functions
     // and data)
     let mut data: Vec<String> = cg.globals.iter().map(|g| g.symbol.clone()).chain(globals.iter().cloned()).chain((0..cg.literals.len()).map(|i| format!("lit{i}"))).collect();

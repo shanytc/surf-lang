@@ -2701,6 +2701,11 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             if crate::frontend::runtime::is_runtime(name) && name.ends_with("_slow") && !lone {
                 return None;
             }
+            // (nor is one of the runtime's that seldom run, bigger than a call, but in another
+            // such that calls it only: see `runtime::cold`)
+            if crate::frontend::runtime::cold(name) && size > SMALL && !(callers.len() == 1 && crate::frontend::runtime::cold(callers[0])) {
+                return None;
+            }
             // (and for the shorter code, the other stays a function too: its test and call, in
             // place of each call of it, take more than the call; and so does any of the
             // runtime's that calls another, `__sf_u32_rem`'s `__sf_u32_div`: the call is made
@@ -2972,7 +2977,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os, low: HashSet::new() };
+        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os || crate::frontend::runtime::cold(name), low: HashSet::new() };
         let mut lower = Lower {
             cg,
             f,
@@ -6250,8 +6255,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             return Op::R(dst);
         }
         let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).map(|node| (*node, true));
+        // (in a function of the runtime's that seldom runs, only what's no bigger than a call, or
+        // called from there only: see `runtime::cold`)
         if let Some((node, always)) = self.cg.inline.get(name).copied().or(leaf)
-            && (always || self.depth > 0 || self.written_out > 0 || self.library || self.cg.recursive.contains(&self.function))
+            && (always || (!crate::frontend::runtime::cold(&self.function) && (self.depth > 0 || self.written_out > 0 || self.library || self.cg.recursive.contains(&self.function))))
             && self.f.wide.len() < BUDGET
             && self.inlining.len() < 12
             && !self.inlining.iter().any(|f| f == name)

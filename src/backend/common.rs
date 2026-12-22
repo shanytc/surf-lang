@@ -175,6 +175,24 @@ pub struct Global {
     pub data: Option<Data>,
 }
 
+/// `globals` without the data no code reads (no word of `code`, nor an address in other data):
+/// texts written in the code that nothing made reads (a short one's value is often put in the
+/// code itself), and the runtime's tables (`math.sf`'s, where there's no math). They're left out
+/// as the functions never called are.
+pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str]) {
+    let mut used: HashSet<String> = HashSet::new();
+    for c in code {
+        used.extend(c.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string));
+    }
+    for g in globals.iter() {
+        if let Some(Data::Addresses(parts)) = &g.data {
+            used.extend(parts.iter().map(|(name, _)| name.clone()));
+        }
+    }
+    let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || (runtime::is_runtime(&g.name) && g.data.is_some());
+    globals.retain(|g| !droppable(g) || used.contains(&g.symbol) || used.contains(&g.name));
+}
+
 /// The program's global variables (`IRNode::VarDecl`s outside functions), for `dialect`: each
 /// takes 8 bytes (an int, a pointer or a `float`), or its area's.
 pub fn globals(nodes: &[IRNode], dialect: Dialect) -> Vec<Global> {

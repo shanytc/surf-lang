@@ -44,6 +44,9 @@ build options:
       --no-checks           don't check indexes, divisors and null pointers while the
                             program runs (as C doesn't): smaller and faster, but a
                             mistake goes unnoticed
+      --clib                C's math functions (exp, log, sin, pow, ...) are the
+                            system's C library's, as C's are, not Surf's own (which
+                            give the double nearest the true value on every system)
       --cpu <name>          the instruction sets the program may use: sse2 (default,
                             every 64-bit x86 CPU), avx2, avx512, or native (this
                             machine's); the program checks the CPU as it starts
@@ -100,6 +103,8 @@ struct Options {
     /// `--no-checks` turns this off: indexes, divisors and null pointers aren't checked while the
     /// program runs
     checks: bool,
+    /// `--clib`: C's math functions (`exp`, `sin`, ...) are the system's C library's, not Surf's
+    c_library: bool,
 }
 
 impl Options {
@@ -172,6 +177,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         opt: Opt::default(),
         cpu: Cpu::default(),
         checks: true,
+        c_library: false,
     };
     let mut input: Option<PathBuf> = None;
     let mut setup_target: Option<String> = None;
@@ -209,6 +215,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "--assembler" => options.assembler = Some(PathBuf::from(value(&arg)?)),
             "--linker-path" => options.linker_path = Some(PathBuf::from(value(&arg)?)),
             "--no-checks" => options.checks = false,
+            "--clib" => options.c_library = true,
             "--cpu" => options.cpu = value(&arg)?.parse()?,
             "-D" => options.defines.push(define(&value(&arg)?)?),
             flag if flag.starts_with("-D") => options.defines.push(define(&flag[2..])?),
@@ -347,7 +354,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
-    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.emit == Emit::Exe)?;
+    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.c_library, o.emit == Emit::Exe)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -411,7 +418,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
 /// Errors in the program come back rendered with their source lines (`file` names the source).
 #[allow(clippy::too_many_arguments)]
-fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
+fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, c_library: bool, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
     let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
     let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
@@ -433,6 +440,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         if !checks {
             surf_lang::frontend::optimize::remove_checks(&mut ir);
         }
+        surf_lang::frontend::optimize::own_math(&mut ir, target, c_library);
         Ok(IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu))
     }));
     std::panic::set_hook(previous_hook);

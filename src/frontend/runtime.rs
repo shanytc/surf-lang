@@ -41,17 +41,53 @@ pub fn float_spec(single: bool, conversion: i32, precision: i32, flags: i32, wid
 
 /// The runtime function that stands in for function `name` on `target` when the program has
 /// none by that name: `fabs` is also an x87 instruction's name, which MASM and FASM won't take as
-/// a symbol; Windows' C runtime has no `trunc`, and its `_write` and `_hypot` can't be imported by
-/// GoLink on 32-bit (it drops the underscore); `round` is Python's (halves to even, giving an int).
+/// a symbol; Windows' C runtime has no `trunc`, and its `_write` can't be imported by GoLink on
+/// 32-bit (it drops the underscore); `round` is Python's (halves to even, giving an int).
 pub fn stand_in(name: &str, target: Target) -> Option<&'static str> {
     match name {
         "fabs" => Some("__sf_fabs"),
         "trunc" => Some("__sf_trunc"),
         "round" => Some("__sf_round_even"),
-        "hypot" => Some("__sf_hypot"),
         "write" if target.os == Os::Windows => Some("__sf_write_windows"),
         _ => None,
     }
+}
+
+/// Surf's own of C's math function `name` (see `math.sf`): each gives the double nearest the true
+/// value, the same on every system, where C libraries differ in the last digit. With `c_library`
+/// (`--clib`) the system's C library's is used where it has one (Windows' has C89's functions,
+/// not C99's).
+pub fn own_math(name: &str, target: Target, c_library: bool) -> Option<&'static str> {
+    let own = match name {
+        "exp" => "__sf_exp",
+        "exp2" => "__sf_exp2",
+        "expm1" => "__sf_expm1",
+        "log" => "__sf_log",
+        "log2" => "__sf_log2",
+        "log10" => "__sf_log10",
+        "log1p" => "__sf_log1p",
+        "pow" => "__sf_pow",
+        "sin" => "__sf_sin",
+        "cos" => "__sf_cos",
+        "tan" => "__sf_tan",
+        "asin" => "__sf_asin",
+        "acos" => "__sf_acos",
+        "atan" => "__sf_atan",
+        "atan2" => "__sf_atan2",
+        "sinh" => "__sf_sinh",
+        "cosh" => "__sf_cosh",
+        "tanh" => "__sf_tanh",
+        "asinh" => "__sf_asinh",
+        "acosh" => "__sf_acosh",
+        "atanh" => "__sf_atanh",
+        "cbrt" => "__sf_cbrt",
+        "hypot" => "__sf_hypot",
+        "rint" => "__sf_rint",
+        _ => return None,
+    };
+    // (Windows' `_hypot` can't be imported by GoLink on 32-bit: it drops the underscore)
+    let lacking = target.os == Os::Windows && matches!(name, "exp2" | "expm1" | "log2" | "log1p" | "asinh" | "acosh" | "atanh" | "cbrt" | "hypot" | "rint");
+    (!c_library || lacking).then_some(own)
 }
 
 /// Python's built-ins whose result has their arguments' type: `abs`, `min` and `max` work on
@@ -99,9 +135,17 @@ pub fn rust_method(name: &str) -> Option<(&'static str, usize)> {
         "sinh" => ("sinh", 0),
         "cosh" => ("cosh", 0),
         "tanh" => ("tanh", 0),
+        "asinh" => ("asinh", 0),
+        "acosh" => ("acosh", 0),
+        "atanh" => ("atanh", 0),
         "exp" => ("exp", 0),
+        "exp2" => ("exp2", 0),
+        "exp_m1" => ("expm1", 0),
         "ln" => ("log", 0),
+        "ln_1p" => ("log1p", 0),
+        "log2" => ("log2", 0),
         "log10" => ("log10", 0),
+        "cbrt" => ("cbrt", 0),
         "log" => ("log_base", 1),
         "floor" => ("floor", 0),
         "ceil" => ("ceil", 0),
@@ -144,27 +188,44 @@ pub fn is_runtime(name: &str) -> bool {
     name.starts_with(PREFIX)
 }
 
+/// Whether `name` is one of the runtime's functions that seldom run: the engine of Surf's math
+/// (`math.sf`'s `__sf_e_...` and its fixed-point numbers' `__sf_fx_...`), which a result needs
+/// once in hundreds of thousands. Each is made for the shortest code at every level, with
+/// nothing put in place of its calls but what's no bigger than a call, and isn't put in place of
+/// calls of it: its speed doesn't show, its size would.
+pub fn cold(name: &str) -> bool {
+    name.starts_with("__sf_e_") || name.starts_with("__sf_fx_")
+}
+
+/// The names of the functions written in `source`.
+fn function_names(source: &str) -> std::collections::HashSet<String> {
+    source
+        .lines()
+        .filter_map(|line| line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")))
+        .map(|rest| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
+        .collect()
+}
+
 /// Whether `name` is one of the functions written in the runtime's source (not one made for the
 /// program, as a vector's lanes divided: see `vectors`).
 pub fn written(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
-    let names = NAMES.get_or_init(|| {
-        SOURCE
-            .lines()
-            .filter_map(|line| line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")))
-            .map(|rest| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
-            .collect()
-    });
-    names.contains(name)
+    NAMES.get_or_init(|| function_names(SOURCE)).contains(name)
+}
+
+/// Whether `name` is one of the functions of Surf's math (`math.sf`): made as `-O3` makes them at
+/// `-O1` and `-O2` too, as C's library is compiled once, at its best (see `x64::generate`).
+pub fn math(name: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| function_names(include_str!("math.sf"))).contains(name)
 }
 
 /// The name the runtime's text is read under (its errors' file).
 pub const FILE: &str = "runtime.sf";
 
-/// The runtime's source.
 /// The runtime's source: numbers, structs and arrays (`runtime.sf`), then strings (`strings.sf`),
-/// then big numbers' digit runs (`limbs.sf`).
-pub const SOURCE: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"), include_str!("limbs.sf"));
+/// big numbers' digit runs (`limbs.sf`) and math (`math.sf`).
+pub const SOURCE: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"), include_str!("limbs.sf"), include_str!("math.sf"));
 
 /// Stops the program: a number turned into an enum's value isn't one of its values' numbers.
 pub const ENUM_NO_VALUE: &str = "__sf_enum_no_value";

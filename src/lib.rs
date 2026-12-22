@@ -62,12 +62,13 @@ pub fn try_compile_source(
 
 fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), CompileError> {
     let ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
-    let (ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size());
+    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size());
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
     let unknown = frontend::clib::unknown(&ir, &functions);
     if !unknown.is_empty() {
         return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&unknown)));
     }
+    frontend::optimize::own_math(&mut ir, target, false);
     Ok(IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu))
 }
 

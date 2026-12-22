@@ -771,23 +771,6 @@ fn __sf_is_inf(x: float) -> int {
     return x == x and x - x != 0.0;
 }
 
-// C's hypot: the length of (x, y), without overflowing for big x and y (Windows' C runtime
-// calls it _hypot, which GoLink can't import on 32-bit).
-fn __sf_hypot(x: float, y: float) -> float {
-    let a = __sf_fabs(x);
-    let b = __sf_fabs(y);
-    if a < b {
-        let t = a;
-        a = b;
-        b = t;
-    }
-    if a == 0.0 {
-        return 0.0;
-    }
-    let r = b / a;
-    return a * sqrt(1.0 + r * r);
-}
-
 // POSIX's write(fd, text, length) for stdout (1) and stderr (2) on Windows, through kernel32:
 // msvcrt's _write can't be imported by GoLink on 32-bit, which drops the underscore.
 fn __sf_write_windows(fd: int, text: *u8, length: int) -> int {

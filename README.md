@@ -725,6 +725,11 @@ when you say so: `int x = 7 / 2;` is an error that suggests `7 div 2`.
 Math comes in each language's style, each with its own meaning: C's `sqrt(x)` and `floor(x)`,
 Rust's `x.sqrt()` and `x.round()` (halves away from zero), Python's `math.sqrt(x)`, `math.pi`,
 `math.floor(x)` (an int) and `round(x)` (halves to even, an int), plus `abs`, `min` and `max`.
+C's math functions (`exp`, `log`, `pow`, `sin`, `atan2`, `cbrt` and the rest, in Rust's and
+Python's spellings too: `x.ln()`, `math.log2(x)`) are Surf's own, and each gives the double
+nearest the true value: the same digits on every system, where C libraries differ in the last
+one now and then (and Windows' has no `log2` or `cbrt`). `--clib` calls the system's C library's
+instead, as C programs do.
 ```c
 fn area(r: float) -> float {
     return math.pi * r * r;           // Python's math
