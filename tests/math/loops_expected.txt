@@ -1,0 +1,1043 @@
+exp 0
+exp 1
+exp 2
+exp 4.7182818284590446
+exp 5.0861612696304874
+exp 0
+exp 1
+exp 3.7182818284590451
+exp 4.0861612696304874
+exp 5.0861612696304874
+exp 0
+exp 2.7182818284590451
+exp 3.0861612696304874
+exp 4.0861612696304874
+exp 5.0861612696304874
+exp 2.3678794411714423
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp 9.0377773696307777
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp inf
+exp sum 1720.6880353416796
+exp next 11.121100000000167
+exp chain 1.4639777441930082
+exp odd nan
+exp2 0
+exp2 1
+exp2 2
+exp2 4
+exp2 4.5
+exp2 0
+exp2 1
+exp2 3
+exp2 3.5
+exp2 4.5
+exp2 0
+exp2 2
+exp2 2.5
+exp2 3.5
+exp2 4.5
+exp2 2.5
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 5.4142135623730949
+exp2 2.1259486421692558e+224
+exp2 2.1259486421692558e+224
+exp2 2.1259486421692558e+224
+exp2 2.1259486421692558e+224
+exp2 2.1259486422158232e+224
+exp2 2.1259486422158232e+224
+exp2 2.1259486422158232e+224
+exp2 4.6567253285146806e+213
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 inf
+exp2 sum 1444.538105203847
+exp2 next 11.121100000000167
+exp2 chain 1.1500315231903113
+exp2 odd nan
+expm1 0
+expm1 0
+expm1 0
+expm1 1.7182818284590453
+expm1 1.0861612696304876
+expm1 0
+expm1 0
+expm1 1.7182818284590453
+expm1 1.0861612696304876
+expm1 1.0861612696304876
+expm1 0
+expm1 1.7182818284590453
+expm1 1.0861612696304876
+expm1 1.0861612696304876
+expm1 1.0861612696304876
+expm1 -0.63212055882855767
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 6.0377773696307786
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 inf
+expm1 sum 719.6880353416791
+expm1 next 11.121100000000167
+expm1 chain 0.79731107752694796
+expm1 odd nan
+log 0
+log -inf
+log -inf
+log -inf
+log nan
+log 0
+log -inf
+log -inf
+log nan
+log nan
+log 0
+log 0
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log 6.6136526387274337
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log -25.647505623661797
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log nan
+log -inf
+log -inf
+log -inf
+log -inf
+log sum -997.37799469593244
+log next 11.121100000000167
+log chain inf
+log odd nan
+log2 0
+log2 -inf
+log2 -inf
+log2 -inf
+log2 nan
+log2 0
+log2 -inf
+log2 -inf
+log2 nan
+log2 nan
+log2 0
+log2 0
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 9.5414838640542747
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 -37.001529174428676
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 nan
+log2 -inf
+log2 -inf
+log2 -inf
+log2 -inf
+log2 sum -1438.9122868396043
+log2 next 11.121100000000167
+log2 chain inf
+log2 odd nan
+log10 0
+log10 -inf
+log10 -inf
+log10 -inf
+log10 nan
+log10 0
+log10 -inf
+log10 -inf
+log10 nan
+log10 nan
+log10 0
+log10 0
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 2.8722728462242051
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 -11.138570166938937
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 nan
+log10 -inf
+log10 -inf
+log10 -inf
+log10 -inf
+log10 sum -433.15575946817529
+log10 next 11.121100000000167
+log10 chain inf
+log10 odd nan
+log1p 0
+log1p 0
+log1p 0
+log1p 0.69314718055994529
+log1p -inf
+log1p 0
+log1p 0
+log1p 0.69314718055994529
+log1p -inf
+log1p -inf
+log1p 0
+log1p 0.69314718055994529
+log1p -inf
+log1p -inf
+log1p -inf
+log1p -inf
+log1p -inf
+log1p 709.19620864216608
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p 8.1190710575633318
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p 13.498824919099004
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p nan
+log1p 52.043166406988895
+log1p 52.043166406988895
+log1p 50.656872045869008
+log1p 51.350019226428955
+log1p sum 386.95821211781811
+log1p next 11.121100000000167
+log1p chain 0.38691042872609893
+log1p odd nan
+sin 0
+sin 0
+sin 0
+sin 0.8414709848078965
+sin 0
+sin 0
+sin 0
+sin 0.8414709848078965
+sin 0
+sin 9.9999999999999694e-311
+sin 0
+sin 0.8414709848078965
+sin 0
+sin 9.9999999999999694e-311
+sin 0
+sin -0.8414709848078965
+sin -0.38807449430624741
+sin 0.4533964905016491
+sin 0
+sin 0
+sin 0.47942553860420301
+sin 0.47942553860420301
+sin 1.3887229654298847
+sin 0.93532647492823562
+sin 0.33609475895514995
+sin 0.78949124945679905
+sin 1.3887229654298847
+sin 0.90929742682568171
+sin 0.70089649157734724
+sin -0.2084009352483345
+sin -0.2084009352483345
+sin 0.39083078072475119
+sin 0.23229740068075524
+sin -0.36693431529233045
+sin -0.91103130376306751
+sin -0.70263036851473304
+sin -0.5615103604548658
+sin -0.5615103604548658
+sin -1.4137112102220546
+sin -1.2551778301780585
+sin -1.2551778301780585
+sin -0.71108084170732155
+sin -0.71108084170732155
+sin -0.85220084976718879
+sin -0.01072986495929229
+sin sum 460.49433816534105
+sin next 11.121100000000167
+sin chain 0.47202305160610336
+sin odd nan
+cos 0
+cos 1
+cos 2
+cos 2.5403023058681398
+cos 3.0806046117362795
+cos 0
+cos 1
+cos 1.5403023058681398
+cos 2.0806046117362795
+cos 3.0806046117362795
+cos 0
+cos 0.54030230586813977
+cos 1.0806046117362795
+cos 2.0806046117362795
+cos 3.0806046117362795
+cos 2.5403023058681398
+cos 1.6489933681811064
+cos 1.1086910623129667
+cos 0.2173821246259332
+cos -0.78261787537406691
+cos 0.094964686516305852
+cos -0.90503531348369415
+cos -1.3211821500308365
+cos -0.4298732123438031
+cos -1.2304488493525441
+cos -0.33913991166551055
+cos -1.1397155486742514
+cos -2.0172981105646244
+cos -1.0392546298401633
+cos -0.62310779329302057
+cos 0.37689220670697943
+cos 1.1774678437157204
+cos 2.1648214619355688
+cos 2.9653970989443095
+cos 3.8044194270959952
+cos 2.8263759463715337
+cos 1.8363834497710882
+cos 0.83638344977108847
+cos 1.3595982351662275
+cos 0.37224461694637911
+cos 1.3722446169463791
+cos 0.53322228879469358
+cos 1.5332222887946936
+cos 2.523214785395139
+cos 3.0635170912632788
+cos sum 842.12843184993869
+cos next 11.121100000000167
+cos chain 0.47082713554346611
+cos odd nan
+tan 0
+tan 0
+tan 0
+tan 1.5574077246549023
+tan 0
+tan 0
+tan 0
+tan 1.5574077246549023
+tan 0
+tan 9.9999999999999694e-311
+tan 0
+tan 1.5574077246549023
+tan 0
+tan 9.9999999999999694e-311
+tan 0
+tan -1.5574077246549023
+tan -2.0660938505656592
+tan -0.50868612591075679
+tan 0
+tan 0
+tan 0.54630248984379048
+tan 0.54630248984379048
+tan -1.6387373734177284
+tan -1.1300512475069717
+tan -0.38155018368238891
+tan -0.89023630959314559
+tan -1.6387373734177284
+tan -2.1850398632615189
+tan -2.398119280849341
+tan -0.21307941758782212
+tan -0.21307941758782212
+tan -0.96158048141240493
+tan -1.1221444142512029
+tan -0.37364335042662017
+tan -1.022132633982815
+tan -0.80905321639499284
+tan -0.95159975946927067
+tan -0.95159975946927067
+tan -2.5803779850761694
+tan -2.4198140522373714
+tan -2.4198140522373714
+tan -1.7713247686811766
+tan -1.7713247686811766
+tan -1.6287782256068988
+tan -0.071370500951996485
+tan sum 616.86561261615407
+tan next 11.121100000000167
+tan chain 0.66824216879429787
+tan odd nan
+asin 0
+asin 0
+asin 0
+asin 1.5707963267948966
+asin 0
+asin 0
+asin 0
+asin 1.5707963267948966
+asin 0
+asin 9.9999999999999694e-311
+asin 0
+asin 1.5707963267948966
+asin 0
+asin 9.9999999999999694e-311
+asin 0
+asin -1.5707963267948966
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin nan
+asin sum 571.99437717927708
+asin next 11.121100000000167
+asin chain 0.60349691437889075
+asin odd nan
+acos 0
+acos 1.5707963267948966
+acos 3.1415926535897931
+acos 3.1415926535897931
+acos 6.2831853071795862
+acos 0
+acos 1.5707963267948966
+acos 1.5707963267948966
+acos 4.7123889803846897
+acos 6.2831853071795862
+acos 0
+acos 0
+acos 3.1415926535897931
+acos 4.7123889803846897
+acos 6.2831853071795862
+acos 6.2831853071795862
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos nan
+acos sum 1000.3727459424133
+acos next 11.121100000000167
+acos chain 0.44370063681675453
+acos odd nan
+atan 0
+atan 0
+atan 0
+atan 0.78539816339744828
+atan 0
+atan 0
+atan 0
+atan 0.78539816339744828
+atan 0
+atan 9.9999999999999694e-311
+atan 0
+atan 0.78539816339744828
+atan 0
+atan 9.9999999999999694e-311
+atan 0
+atan -0.78539816339744828
+atan 0.78539816339744828
+atan 1.5707963267948966
+atan 0
+atan 0
+atan 0.46364760900080609
+atan 0.46364760900080609
+atan 1.5707963267948966
+atan 0
+atan 1.5694544059686091
+atan 3.1402507327635059
+atan 1.5707963267948968
+atan 1.1071487177940906
+atan 2.6765361781096555
+atan 1.5693874603155646
+atan 1.5693874603155646
+atan -6.694565304442678e-05
+atan 1.5697528189522929
+atan 3.1392072249209022
+atan 1.5693411304158251
+atan -4.6329899739738778e-05
+atan 1.2489994424985147
+atan 1.2489994424985147
+atan 2.8197957692934112
+atan 1.2499760046880739
+atan 1.2499760046880739
+atan 2.819842099193151
+atan 2.819842099193151
+atan 1.5707963267948966
+atan 2.3561944901923448
+atan sum 439.57789807644474
+atan next 11.121100000000167
+atan chain 0.4443896952710561
+atan odd nan
+sinh 0
+sinh 0
+sinh 0
+sinh 1.1752011936438014
+sinh 0
+sinh 0
+sinh 0
+sinh 1.1752011936438014
+sinh 0
+sinh 9.9999999999999694e-311
+sinh 0
+sinh 1.1752011936438014
+sinh 0
+sinh 9.9999999999999694e-311
+sinh 0
+sinh -1.1752011936438014
+sinh inf
+sinh inf
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh -inf
+sinh nan
+sinh inf
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh -inf
+sinh nan
+sinh inf
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh nan
+sinh inf
+sinh inf
+sinh inf
+sinh inf
+sinh sum 544.0942422821289
+sinh next 11.121100000000167
+sinh chain 0.58020892112799194
+sinh odd nan
+cosh 0
+cosh 1
+cosh 2
+cosh 3.5430806348152437
+cosh 5.0861612696304874
+cosh 0
+cosh 1
+cosh 2.5430806348152437
+cosh 4.0861612696304874
+cosh 5.0861612696304874
+cosh 0
+cosh 1.5430806348152437
+cosh 3.0861612696304874
+cosh 4.0861612696304874
+cosh 5.0861612696304874
+cosh 3.5430806348152437
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh inf
+cosh sum 1176.5937930595514
+cosh next 11.121100000000167
+cosh chain 0.88376882306501614
+cosh odd nan
+tanh 0
+tanh 0
+tanh 0
+tanh 0.76159415595576485
+tanh 0
+tanh 0
+tanh 0
+tanh 0.76159415595576485
+tanh 0
+tanh 9.9999999999999694e-311
+tanh 0
+tanh 0.76159415595576485
+tanh 0
+tanh 9.9999999999999694e-311
+tanh 0
+tanh -0.76159415595576485
+tanh 0.23840584404423515
+tanh 1
+tanh 0
+tanh 0
+tanh 0.46211715726000974
+tanh 0.46211715726000974
+tanh 1.4261447373358267
+tanh 0.4261447373358267
+tanh 1.4261447373358267
+tanh 2.4261447373358269
+tanh 1.4261447373358269
+tanh 0.9640275800758169
+tanh 1.9640275800758169
+tanh 1
+tanh 1
+tanh 1.0000000000000001e-17
+tanh 1
+tanh 2
+tanh 1
+tanh 0
+tanh 0.99505475368673046
+tanh 0.99505475368673046
+tanh 1.9950547536867305
+tanh 0.99505475368673046
+tanh 0.99505475368673046
+tanh 1.9950547536867305
+tanh 1.9950547536867305
+tanh 1
+tanh 1.7615941559557649
+tanh sum 434.51958436983222
+tanh next 11.121100000000167
+tanh chain 0.43769986992094695
+tanh odd nan
+asinh 0
+asinh 0
+asinh 0
+asinh 0.88137358701954305
+asinh 0
+asinh 0
+asinh 0
+asinh 0.88137358701954305
+asinh 0
+asinh 9.9999999999999694e-311
+asinh 0
+asinh 0.88137358701954305
+asinh 0
+asinh 9.9999999999999694e-311
+asinh 0
+asinh -0.88137358701954305
+asinh 709.00798223570644
+asinh 709.88935582272597
+asinh 0
+asinh 0
+asinh 0.48121182505960347
+asinh 0.48121182505960347
+asinh 1.9248473002384139
+asinh -707.96450852248756
+asinh -700.65770825301206
+asinh 9.2316475697139051
+asinh 1.9248473002384143
+asinh 1.4436354751788096
+asinh 8.7017523036027562
+asinh 7.2581168284239475
+asinh 7.2581168284239475
+asinh -0.048683441051543312
+asinh 7.575935783526349
+asinh 14.882736053001839
+asinh 7.2095127155470475
+asinh -0.04860411287689903
+asinh 1.7698423463551678
+asinh 1.7698423463551678
+asinh 53.119861572784117
+asinh 45.495242348206226
+asinh 45.495242348206226
+asinh 53.168465685661012
+asinh 53.168465685661012
+asinh 51.350019226428948
+asinh 52.231392813448494
+asinh sum 467.98010190505545
+asinh next 11.121100000000167
+asinh chain 0.48149317654051382
+asinh odd nan
+acosh 0
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh 0
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh 0
+acosh 0
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh nan
+acosh sum nan
+acosh next 11.121100000000167
+acosh chain nan
+acosh odd nan
+atanh 0
+atanh 0
+atanh 0
+atanh inf
+atanh nan
+atanh 0
+atanh 0
+atanh inf
+atanh nan
+atanh nan
+atanh 0
+atanh inf
+atanh nan
+atanh nan
+atanh nan
+atanh -inf
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh nan
+atanh sum 696.02735821081671
+atanh next 11.121100000000167
+atanh chain 0.70810421943684654
+atanh odd nan
+cbrt 0
+cbrt 0
+cbrt 0
+cbrt 1
+cbrt 0
+cbrt 0
+cbrt 0
+cbrt 1
+cbrt 0
+cbrt 4.6415888336127742e-104
+cbrt 0
+cbrt 1
+cbrt 0
+cbrt 4.6415888336127742e-104
+cbrt 0
+cbrt -1
+cbrt 4.6415888336127785e+102
+cbrt 4.6415888336127785e+102
+cbrt 0
+cbrt 0
+cbrt 0.79370052598409979
+cbrt 0.79370052598409979
+cbrt 2.0536215758789731
+cbrt -4.6415888336127785e+102
+cbrt -4.6415888336127785e+102
+cbrt 11.119800423143186
+cbrt 2.0536215758789726
+cbrt 1.2599210498948725
+cbrt 10.180162820440328
+cbrt 8.9202417705454558
+cbrt 8.9202439249801451
+cbrt -0.14593492228406751
+cbrt 9.9334334768749173
+cbrt 18.999612324139129
+cbrt 8.7556142515477973
+cbrt -0.16462751899765671
+cbrt 1.2776220513097516
+cbrt 1.2776198968750623
+cbrt 21544348.177938737
+cbrt 21544338.098570336
+cbrt 21544338.098570336
+cbrt 21544348.342568409
+cbrt 21544348.342568409
+cbrt 21544346.900318839
+cbrt 21544347.900318839
+cbrt sum 751.13078092966907
+cbrt next 11.121100000000167
+cbrt chain 0.61543088289944103
+cbrt odd nan
+pow 652.62446778682772
+pow special inf
+pow special nan
+pow special inf
+pow special nan
+pow special nan
+pow special nan
+pow special nan
+pow special nan
+pow special inf
+pow special inf
+pow special inf
+pow special -413826728.40800005
+pow special inf
+pow special nan
+pow special 1.9990697674418605
+pow special inf
+pow special inf
+pow special 1
+atan2 1600.1835368959755
+atan2 special 0.46364760900080609
+atan2 special 1.1058067969678029
+atan2 special 5.8195376981787801
+atan2 special -1.1071487177940904
+atan2 special -1.5707963267948966
+atan2 special 0
+atan2 special 3.1411275373442633
+atan2 special -0.98230544203613424
+atan2 special 4.7105285174149678
+atan2 special -0.0020726206308299133
+atan2 special 4.1062350855502761
+atan2 special 0.0040257431473087572
+atan2 special 3.1425692157793526
+atan2 special 1.5698197646053371
+atan2 special 1.5698660945050771
+atan2 special 0.00093023228981947703
+atan2 special 6.6049358615762284
+atan2 special 1.5707963267948966
+hypot 12393.560658399918
+hypot special 1e+308
+hypot special 1e+308
+hypot special 1e+308
+hypot special 1456.1080339887499
+hypot special 1e+308
+hypot special inf
+hypot special inf
+hypot special 1e+308
+hypot special 1e+22
+hypot special 2514.407991746014
+hypot special 1e+22
+hypot special 1455.9960386228763
+hypot special 1e+22
+hypot special 2099.0004882811336
+hypot special 2102.0004651161785
+hypot special 1e+308
+hypot special 1e+308
+hypot special 1e+308
+two calls 462302.77504119871
+two calls last 100.77475941631116
+two calls before 99.706077916607697
+on itself 0.48940222718021487
+found 300.22094864701415
+85

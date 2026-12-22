@@ -193,13 +193,13 @@ impl Dialect {
             Syntax::Masm => ".data\n",
             Syntax::Nasm => "section .data\n",
             // (in an object file a section is only 4-aligned unless it says so, and data
-            // that starts with values is 8-aligned; a program FASM writes whole has pages)
+            // that starts with values is 16-aligned; a program FASM writes whole has pages)
             Syntax::Fasm if self.target.os == Os::Windows && self.format != Format::Executable => {
-                "section '.data' data readable writeable align 8\n"
+                "section '.data' data readable writeable align 16\n"
             }
             Syntax::Fasm if self.target.os == Os::Windows => "section '.data' data readable writeable\n",
-            // 32-bit ELF sections are only 4-aligned unless they say so; `zeroed` needs 8
-            Syntax::Fasm => "section '.data' writeable align 8\n",
+            // 32-bit ELF sections are only 4-aligned unless they say so; pairs of doubles need 16
+            Syntax::Fasm => "section '.data' writeable align 16\n",
         }
     }
 

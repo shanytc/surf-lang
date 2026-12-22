@@ -70,7 +70,8 @@ pub enum Cpu {
     /// SSE2, which every 64-bit x86 CPU has: 128-bit vectors (the default)
     #[default]
     Sse2,
-    /// AVX2 (Intel since 2013, AMD since 2015): 256-bit vectors
+    /// AVX2 (Intel since 2013, AMD since 2015): 256-bit vectors, and the fused multiply-add
+    /// (FMA3) the same CPUs have
     Avx2,
     /// AVX-512 (F, BW, DQ and VL): 512-bit vectors
     Avx512,

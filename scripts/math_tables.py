@@ -4,6 +4,8 @@ Surf reads them back exactly (Python's repr round-trips).
 
 usage: python scripts/math_tables.py"""
 import os
+import struct
+
 import mpmath as mp
 
 mp.mp.prec = 400
@@ -39,6 +41,24 @@ def split_bits(v, bits):
     scale = mp.mpf(2) ** (bits - 1 - e)
     head = mp.nint(v * scale) / scale
     return float(head), v - head
+
+
+def bits_of(x):
+    return struct.unpack("<Q", struct.pack("<d", float(x)))[0]
+
+
+def double_of(b):
+    return struct.unpack("<d", struct.pack("<Q", b & (1 << 64) - 1))[0]
+
+
+def multiple(v, bits):
+    """v's nearest multiple of 2^-bits, and the rest."""
+    head = mp.nint(v * mp.mpf(2) ** bits) / mp.mpf(2) ** bits
+    return float(head), v - head
+
+
+def number(name, v):
+    return f"const {name}: float = {lit(v)};"
 
 
 out = []
@@ -108,6 +128,57 @@ consts.append(f"const __SF_PIO2_1: float = {lit(p1)};")
 consts.append(f"const __SF_PIO2_2: float = {lit(p2)};")
 consts.append(f"const __SF_PIO2_3: float = {lit(rest)};")
 out.append("// constants, as double-doubles\n" + "\n".join(consts))
+
+# the first stages' tables (see math.sf: the cheap way nearly every call takes)
+def log_rows(base, error):
+    rows = []
+    for i in range(128):
+        c = 1 + (mp.mpf(i) + mp.mpf(1) / 2) / 128
+        hi, rest = multiple(mp.log(c) / base, 42)
+        rows += [c, 1 / (c * base), hi, rest + mp.mpf(error)]
+    return rows
+
+
+out.append("// log's first stage: for each 128th from 1 to 2, c in its middle, 1/c, and log(c) as a\n// multiple of 2^-42 and the rest, with the stage's error, 1.15e-18, added (one sum less)\n" + table("__sf_log_short", log_rows(mp.mpf(1), 1.15e-18)))
+vals = []
+for n in range(128):
+    s = mp.sin(n * mp.pi / 64) if n % 64 else mp.mpf(0)
+    hi, rest = multiple(s, 25)
+    vals += [hi, rest]
+out.append("// sin of n pi/64 for n = 0..127, the whole circle: a multiple of 2^-25 and the rest (its cosine 32\n// further on)\n" + table("__sf_circle", vals))
+step = mp.pi / 64
+first, rest = split_bits(step, 32)
+second, rest = split_bits(rest, 32)
+out.append("// 64/pi, and pi/64 in three parts, n times the first two exact for n below 2^21\n" + "\n".join(number(f"__SF_CIRCLE_{k}", v) for k, v in (("N", 1 / step), ("1", first), ("2", second), ("3", rest))))
+
+
+def middles(count):
+    """The middles of each 16th of an octave from 2^-4 up."""
+    return [mp.mpf(2) ** (i // 16 - 4) * (1 + (mp.mpf(i % 16) + mp.mpf(1) / 2) / 16) for i in range(count)]
+
+
+out.append("// atan's first stage: atan(c), as a double-double, for c in the middle of each 16th of an octave\n// from 2^-4 to 2^4\n" + table("__sf_atan_short", [v for c in middles(128) for v in dd(mp.atan(c))]))
+out.append("// log2's, as __sf_log_short: c, 1/(c ln 2), log2(c) as a multiple of 2^-42, and the rest with the\n// error, 1.8e-18\n" + table("__sf_log2_short", log_rows(mp.log(2), 1.8e-18)))
+out.append("// log10's, as __sf_log_short: c, 1/(c ln 10), log10(c) as a multiple of 2^-42, and the rest with the\n// error, 6.2e-19\n" + table("__sf_log10_short", log_rows(mp.log(10), 6.2e-19)))
+hi, rest = multiple(mp.log(2) / mp.log(10), 42)
+out.append(number("__SF_LG2_42", hi) + "\n" + number("__SF_LG2_42_LO", rest))
+vals = []
+for i in range(128):
+    # (1 and 1/2 at the ends, where log x may be 0)
+    r = mp.mpf(1) if i == 0 else mp.mpf(1) / 2 if i == 127 else mp.nint(256 / (1 + (mp.mpf(i) + mp.mpf(1) / 2) / 128)) / 256
+    hi, rest = multiple(-mp.log(r), 42)
+    vals += [r, hi, rest]
+out.append("// pow's first stage: for each 128th from 1 to 2, r near 1/z in 8 bits, and -log(r) as a multiple of\n// 2^-42 and the rest\n" + table("__sf_pow_short", vals, 3))
+step = mp.log(2) / 512
+powers = [float(mp.mpf(2) ** (mp.mpf(j) / 512)) for j in range(512)]
+tails = [mp.mpf(2) ** (mp.mpf(j) / 512) / mp.mpf(t) - 1 for j, t in enumerate(powers)]
+tails[0] = double_of(0x43B0000000000001)
+last = [double_of(bits_of(t) - (j << 43) + 1 - (bits_of(0.005859375) >> 8)) for j, t in enumerate(powers)]
+out.append("// exp's and exp2's first stage: 2^(j/512) for j = 0..511, then the rest of\n// each over it; for j = 0, whose sums may be below 1, a number that makes `low` say what can't be told there;\n// then the first's bits less j 2^43 and 1.5 2^-8's, for `__sf_rounded`\n" + table("__sf_exp_fine", powers + tails + last))
+first, rest = split_bits(step, 34)
+out.append("// 512/ln2, and ln2/512 in two parts, k times the first exact for k below 2^19\n" + "\n".join(number(f"__SF_FINE_{k}", v) for k, v in (("N", 1 / step), ("1", first), ("2", rest))))
+out.append("// the cube roots of 1, 2 and 4\n" + table("__sf_cbrt_two", [mp.cbrt(k) for k in (1, 2, 4)], 3))
+out.append("// tanh's first stage: tanh(c), as a double-double, and 1 - tanh(c)^2, for c in the middle of each 16th\n// of an octave from 2^-4 to 8\n" + table("__sf_tanh_short", [v for c in middles(112) for v in (*dd(mp.tanh(c)), 1 - mp.tanh(c) ** 2)], 3))
 
 MARK = "// Made by scripts/math_tables.py"
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "frontend", "math.sf")

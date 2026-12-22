@@ -41,6 +41,15 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("WakeConditionVariable", "kernel32.lib"),
     ("WakeAllConditionVariable", "kernel32.lib"),
     ("GetActiveProcessorCount", "kernel32.lib"),
+    ("ReadFile", "kernel32.lib"),
+    ("GetTickCount", "kernel32.lib"),
+    ("GetTickCount64", "kernel32.lib"),
+    ("QueryPerformanceCounter", "kernel32.lib"),
+    ("QueryPerformanceFrequency", "kernel32.lib"),
+    ("InitializeSRWLock", "kernel32.lib"),
+    ("InitializeConditionVariable", "kernel32.lib"),
+    ("GetLastError", "kernel32.lib"),
+    ("ExitProcess", "kernel32.lib"),
 ];
 
 /// The function called `name` among `nodes` (the program and the runtime).
@@ -177,7 +186,8 @@ pub struct Global {
 
 /// `globals` without the data no code reads (no word of `code`, nor an address in other data):
 /// texts written in the code that nothing made reads (a short one's value is often put in the
-/// code itself), and the runtime's tables (`math.sf`'s, where there's no math). They're left out
+/// code itself), and the runtime's tables (`math.sf`'s, where there's no math, and its engine's
+/// constants). They're left out
 /// as the functions never called are.
 pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str]) {
     let mut used: HashSet<String> = HashSet::new();
@@ -189,7 +199,7 @@ pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str]) {
             used.extend(parts.iter().map(|(name, _)| name.clone()));
         }
     }
-    let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || (runtime::is_runtime(&g.name) && g.data.is_some());
+    let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || (runtime::is_runtime(&g.name) && (g.data.is_some() || runtime::cold(&g.name)));
     globals.retain(|g| !droppable(g) || used.contains(&g.symbol) || used.contains(&g.name));
 }
 
@@ -1095,11 +1105,12 @@ pub fn cpu_check(d: Dialect, need: u32) -> String {
     ins(cpuid);
     ins("cmp eax, 7");
     ins(&format!("jb {done}"));
-    // AVX, and the system saving the vector registers (OSXSAVE, then XCR0's SSE and AVX bits)
+    // AVX and FMA, and the system saving the vector registers (OSXSAVE, then XCR0's SSE and AVX
+    // bits)
     ins("mov eax, 1");
     ins(cpuid);
-    ins("and ecx, 402653184");
-    ins("cmp ecx, 402653184");
+    ins("and ecx, 402657280");
+    ins("cmp ecx, 402657280");
     ins(&format!("jne {done}"));
     ins("xor ecx, ecx");
     ins(xgetbv);
@@ -1962,6 +1973,11 @@ pub fn utf8_encode(value: &str, value8: &str, buf: &str, tmp: &str, tmp8: &str, 
     code
 }
 
+/// What a literal that's doubles starts with: 8 or 16 bytes, read by one instruction, which start at
+/// a multiple of that (`addpd` needs it, and a double across two of the processor's lines is read
+/// twice), with no 0 after them.
+pub const NUMBERS: &str = "#";
+
 /// The data section holding every literal (`lit<i> db ...,0`), the 4-byte `globals` (0 at first)
 /// and the global `variables` that start with values; then the zeroed section with the others,
 /// which take no room in the file. A section is left out if it would be empty (FASM would
@@ -1992,7 +2008,24 @@ pub fn data_section(dialect: Dialect, literals: &[String], globals: &[String], v
     for global in globals {
         s.push_str(&format!("{global} dd 0\n"));
     }
+    // (the biggest first: each starts where the one before ends)
+    for bytes in [16, 8] {
+        let mut aligned = false;
+        for (i, operands) in literals.iter().enumerate() {
+            let Some(numbers) = operands.strip_prefix(NUMBERS).filter(|n| n.split(',').count() == bytes) else { continue };
+            if !std::mem::replace(&mut aligned, true) {
+                s.push_str(&match dialect.syntax {
+                    crate::backend::Syntax::Nasm => format!("align {bytes}, db 0\n"),
+                    _ => format!("align {bytes}\n"),
+                });
+            }
+            s.push_str(&format!("lit{i} db {numbers}\n"));
+        }
+    }
     for (i, operands) in literals.iter().enumerate() {
+        if operands.starts_with(NUMBERS) {
+            continue;
+        }
         let all = if operands.is_empty() { "0".to_string() } else { format!("{operands},0") };
         for (n, line) in db_lines(&all).iter().enumerate() {
             let label = if n == 0 { format!("lit{i}") } else { "   ".to_string() };

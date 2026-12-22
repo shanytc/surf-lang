@@ -878,6 +878,13 @@ impl CodeGen<'_> {
         format!("lit{id}")
     }
 
+    /// Doubles in the program's data, by their bits, where one instruction reads them all: at a
+    /// multiple of their size (see `common::data_section`).
+    fn numbers(&mut self, bits: &[u64]) -> String {
+        let bytes: Vec<String> = bits.iter().flat_map(|b| b.to_le_bytes()).map(|b| b.to_string()).collect();
+        self.literal(&format!("{}{}", common::NUMBERS, bytes.join(",")))
+    }
+
     fn string_literal(&mut self, s: &str) -> String {
         self.literal(&common::encode_string(s))
     }

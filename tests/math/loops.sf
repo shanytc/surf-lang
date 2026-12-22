@@ -1,0 +1,645 @@
+// Loops that call the math library, two rounds of which are worked out at once at -O2 and -O3: the
+// same sums, to the last bit, as one at a time.
+fn show(name: string, s: float) {
+    printf("%s %.17g\n", name, s);
+}
+
+fn main() {
+    let special = [0.0, -0.0, 1.0, -1.0, 1e-310, -1e-310, 1e308, -1e308, 0.5, 2.0, 745.2, -745.2, 709.79, 1e-17, 1024.0, -1075.0, 3.0, 1e22];
+    let huge = 1e308 * 10.0;
+    let none = huge - huge;
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + exp(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("exp", s);
+            }
+        }
+    }
+    let s_exp = 0.0;
+    let x_exp = 0.01;
+    for i in 0..1001 {
+        s_exp = s_exp + exp(x_exp * 0.09);
+        x_exp = x_exp + 0.0111;
+    }
+    show("exp sum", s_exp);
+    show("exp next", x_exp);
+    let n_exp = 0;
+    let t_exp = 0.0;
+    while n_exp < 40 {
+        let y = exp(n_exp * 0.02);
+        t_exp = y - t_exp * 0.5;
+        n_exp = n_exp + 1;
+    }
+    show("exp chain", t_exp);
+    show("exp odd", exp(huge) + exp(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + exp2(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("exp2", s);
+            }
+        }
+    }
+    let s_exp2 = 0.0;
+    let x_exp2 = 0.01;
+    for i in 0..1001 {
+        s_exp2 = s_exp2 + exp2(x_exp2 * 0.09);
+        x_exp2 = x_exp2 + 0.0111;
+    }
+    show("exp2 sum", s_exp2);
+    show("exp2 next", x_exp2);
+    let n_exp2 = 0;
+    let t_exp2 = 0.0;
+    while n_exp2 < 40 {
+        let y = exp2(n_exp2 * 0.02);
+        t_exp2 = y - t_exp2 * 0.5;
+        n_exp2 = n_exp2 + 1;
+    }
+    show("exp2 chain", t_exp2);
+    show("exp2 odd", exp2(huge) + exp2(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + expm1(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("expm1", s);
+            }
+        }
+    }
+    let s_expm1 = 0.0;
+    let x_expm1 = 0.01;
+    for i in 0..1001 {
+        s_expm1 = s_expm1 + expm1(x_expm1 * 0.09);
+        x_expm1 = x_expm1 + 0.0111;
+    }
+    show("expm1 sum", s_expm1);
+    show("expm1 next", x_expm1);
+    let n_expm1 = 0;
+    let t_expm1 = 0.0;
+    while n_expm1 < 40 {
+        let y = expm1(n_expm1 * 0.02);
+        t_expm1 = y - t_expm1 * 0.5;
+        n_expm1 = n_expm1 + 1;
+    }
+    show("expm1 chain", t_expm1);
+    show("expm1 odd", expm1(huge) + expm1(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + log(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("log", s);
+            }
+        }
+    }
+    let s_log = 0.0;
+    let x_log = 0.01;
+    for i in 0..1001 {
+        s_log = s_log + log(x_log * 0.09);
+        x_log = x_log + 0.0111;
+    }
+    show("log sum", s_log);
+    show("log next", x_log);
+    let n_log = 0;
+    let t_log = 0.0;
+    while n_log < 40 {
+        let y = log(n_log * 0.02);
+        t_log = y - t_log * 0.5;
+        n_log = n_log + 1;
+    }
+    show("log chain", t_log);
+    show("log odd", log(huge) + log(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + log2(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("log2", s);
+            }
+        }
+    }
+    let s_log2 = 0.0;
+    let x_log2 = 0.01;
+    for i in 0..1001 {
+        s_log2 = s_log2 + log2(x_log2 * 0.09);
+        x_log2 = x_log2 + 0.0111;
+    }
+    show("log2 sum", s_log2);
+    show("log2 next", x_log2);
+    let n_log2 = 0;
+    let t_log2 = 0.0;
+    while n_log2 < 40 {
+        let y = log2(n_log2 * 0.02);
+        t_log2 = y - t_log2 * 0.5;
+        n_log2 = n_log2 + 1;
+    }
+    show("log2 chain", t_log2);
+    show("log2 odd", log2(huge) + log2(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + log10(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("log10", s);
+            }
+        }
+    }
+    let s_log10 = 0.0;
+    let x_log10 = 0.01;
+    for i in 0..1001 {
+        s_log10 = s_log10 + log10(x_log10 * 0.09);
+        x_log10 = x_log10 + 0.0111;
+    }
+    show("log10 sum", s_log10);
+    show("log10 next", x_log10);
+    let n_log10 = 0;
+    let t_log10 = 0.0;
+    while n_log10 < 40 {
+        let y = log10(n_log10 * 0.02);
+        t_log10 = y - t_log10 * 0.5;
+        n_log10 = n_log10 + 1;
+    }
+    show("log10 chain", t_log10);
+    show("log10 odd", log10(huge) + log10(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + log1p(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("log1p", s);
+            }
+        }
+    }
+    let s_log1p = 0.0;
+    let x_log1p = 0.01;
+    for i in 0..1001 {
+        s_log1p = s_log1p + log1p(x_log1p * 0.09);
+        x_log1p = x_log1p + 0.0111;
+    }
+    show("log1p sum", s_log1p);
+    show("log1p next", x_log1p);
+    let n_log1p = 0;
+    let t_log1p = 0.0;
+    while n_log1p < 40 {
+        let y = log1p(n_log1p * 0.02);
+        t_log1p = y - t_log1p * 0.5;
+        n_log1p = n_log1p + 1;
+    }
+    show("log1p chain", t_log1p);
+    show("log1p odd", log1p(huge) + log1p(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + sin(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("sin", s);
+            }
+        }
+    }
+    let s_sin = 0.0;
+    let x_sin = 0.01;
+    for i in 0..1001 {
+        s_sin = s_sin + sin(x_sin * 0.09);
+        x_sin = x_sin + 0.0111;
+    }
+    show("sin sum", s_sin);
+    show("sin next", x_sin);
+    let n_sin = 0;
+    let t_sin = 0.0;
+    while n_sin < 40 {
+        let y = sin(n_sin * 0.02);
+        t_sin = y - t_sin * 0.5;
+        n_sin = n_sin + 1;
+    }
+    show("sin chain", t_sin);
+    show("sin odd", sin(huge) + sin(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + cos(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("cos", s);
+            }
+        }
+    }
+    let s_cos = 0.0;
+    let x_cos = 0.01;
+    for i in 0..1001 {
+        s_cos = s_cos + cos(x_cos * 0.09);
+        x_cos = x_cos + 0.0111;
+    }
+    show("cos sum", s_cos);
+    show("cos next", x_cos);
+    let n_cos = 0;
+    let t_cos = 0.0;
+    while n_cos < 40 {
+        let y = cos(n_cos * 0.02);
+        t_cos = y - t_cos * 0.5;
+        n_cos = n_cos + 1;
+    }
+    show("cos chain", t_cos);
+    show("cos odd", cos(huge) + cos(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + tan(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("tan", s);
+            }
+        }
+    }
+    let s_tan = 0.0;
+    let x_tan = 0.01;
+    for i in 0..1001 {
+        s_tan = s_tan + tan(x_tan * 0.09);
+        x_tan = x_tan + 0.0111;
+    }
+    show("tan sum", s_tan);
+    show("tan next", x_tan);
+    let n_tan = 0;
+    let t_tan = 0.0;
+    while n_tan < 40 {
+        let y = tan(n_tan * 0.02);
+        t_tan = y - t_tan * 0.5;
+        n_tan = n_tan + 1;
+    }
+    show("tan chain", t_tan);
+    show("tan odd", tan(huge) + tan(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + asin(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("asin", s);
+            }
+        }
+    }
+    let s_asin = 0.0;
+    let x_asin = 0.01;
+    for i in 0..1001 {
+        s_asin = s_asin + asin(x_asin * 0.09);
+        x_asin = x_asin + 0.0111;
+    }
+    show("asin sum", s_asin);
+    show("asin next", x_asin);
+    let n_asin = 0;
+    let t_asin = 0.0;
+    while n_asin < 40 {
+        let y = asin(n_asin * 0.02);
+        t_asin = y - t_asin * 0.5;
+        n_asin = n_asin + 1;
+    }
+    show("asin chain", t_asin);
+    show("asin odd", asin(huge) + asin(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + acos(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("acos", s);
+            }
+        }
+    }
+    let s_acos = 0.0;
+    let x_acos = 0.01;
+    for i in 0..1001 {
+        s_acos = s_acos + acos(x_acos * 0.09);
+        x_acos = x_acos + 0.0111;
+    }
+    show("acos sum", s_acos);
+    show("acos next", x_acos);
+    let n_acos = 0;
+    let t_acos = 0.0;
+    while n_acos < 40 {
+        let y = acos(n_acos * 0.02);
+        t_acos = y - t_acos * 0.5;
+        n_acos = n_acos + 1;
+    }
+    show("acos chain", t_acos);
+    show("acos odd", acos(huge) + acos(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + atan(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("atan", s);
+            }
+        }
+    }
+    let s_atan = 0.0;
+    let x_atan = 0.01;
+    for i in 0..1001 {
+        s_atan = s_atan + atan(x_atan * 0.09);
+        x_atan = x_atan + 0.0111;
+    }
+    show("atan sum", s_atan);
+    show("atan next", x_atan);
+    let n_atan = 0;
+    let t_atan = 0.0;
+    while n_atan < 40 {
+        let y = atan(n_atan * 0.02);
+        t_atan = y - t_atan * 0.5;
+        n_atan = n_atan + 1;
+    }
+    show("atan chain", t_atan);
+    show("atan odd", atan(huge) + atan(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + sinh(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("sinh", s);
+            }
+        }
+    }
+    let s_sinh = 0.0;
+    let x_sinh = 0.01;
+    for i in 0..1001 {
+        s_sinh = s_sinh + sinh(x_sinh * 0.09);
+        x_sinh = x_sinh + 0.0111;
+    }
+    show("sinh sum", s_sinh);
+    show("sinh next", x_sinh);
+    let n_sinh = 0;
+    let t_sinh = 0.0;
+    while n_sinh < 40 {
+        let y = sinh(n_sinh * 0.02);
+        t_sinh = y - t_sinh * 0.5;
+        n_sinh = n_sinh + 1;
+    }
+    show("sinh chain", t_sinh);
+    show("sinh odd", sinh(huge) + sinh(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + cosh(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("cosh", s);
+            }
+        }
+    }
+    let s_cosh = 0.0;
+    let x_cosh = 0.01;
+    for i in 0..1001 {
+        s_cosh = s_cosh + cosh(x_cosh * 0.09);
+        x_cosh = x_cosh + 0.0111;
+    }
+    show("cosh sum", s_cosh);
+    show("cosh next", x_cosh);
+    let n_cosh = 0;
+    let t_cosh = 0.0;
+    while n_cosh < 40 {
+        let y = cosh(n_cosh * 0.02);
+        t_cosh = y - t_cosh * 0.5;
+        n_cosh = n_cosh + 1;
+    }
+    show("cosh chain", t_cosh);
+    show("cosh odd", cosh(huge) + cosh(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + tanh(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("tanh", s);
+            }
+        }
+    }
+    let s_tanh = 0.0;
+    let x_tanh = 0.01;
+    for i in 0..1001 {
+        s_tanh = s_tanh + tanh(x_tanh * 0.09);
+        x_tanh = x_tanh + 0.0111;
+    }
+    show("tanh sum", s_tanh);
+    show("tanh next", x_tanh);
+    let n_tanh = 0;
+    let t_tanh = 0.0;
+    while n_tanh < 40 {
+        let y = tanh(n_tanh * 0.02);
+        t_tanh = y - t_tanh * 0.5;
+        n_tanh = n_tanh + 1;
+    }
+    show("tanh chain", t_tanh);
+    show("tanh odd", tanh(huge) + tanh(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + asinh(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("asinh", s);
+            }
+        }
+    }
+    let s_asinh = 0.0;
+    let x_asinh = 0.01;
+    for i in 0..1001 {
+        s_asinh = s_asinh + asinh(x_asinh * 0.09);
+        x_asinh = x_asinh + 0.0111;
+    }
+    show("asinh sum", s_asinh);
+    show("asinh next", x_asinh);
+    let n_asinh = 0;
+    let t_asinh = 0.0;
+    while n_asinh < 40 {
+        let y = asinh(n_asinh * 0.02);
+        t_asinh = y - t_asinh * 0.5;
+        n_asinh = n_asinh + 1;
+    }
+    show("asinh chain", t_asinh);
+    show("asinh odd", asinh(huge) + asinh(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + acosh(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("acosh", s);
+            }
+        }
+    }
+    let s_acosh = 0.0;
+    let x_acosh = 0.01;
+    for i in 0..1001 {
+        s_acosh = s_acosh + acosh(x_acosh * 0.09);
+        x_acosh = x_acosh + 0.0111;
+    }
+    show("acosh sum", s_acosh);
+    show("acosh next", x_acosh);
+    let n_acosh = 0;
+    let t_acosh = 0.0;
+    while n_acosh < 40 {
+        let y = acosh(n_acosh * 0.02);
+        t_acosh = y - t_acosh * 0.5;
+        n_acosh = n_acosh + 1;
+    }
+    show("acosh chain", t_acosh);
+    show("acosh odd", acosh(huge) + acosh(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + atanh(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("atanh", s);
+            }
+        }
+    }
+    let s_atanh = 0.0;
+    let x_atanh = 0.01;
+    for i in 0..1001 {
+        s_atanh = s_atanh + atanh(x_atanh * 0.09);
+        x_atanh = x_atanh + 0.0111;
+    }
+    show("atanh sum", s_atanh);
+    show("atanh next", x_atanh);
+    let n_atanh = 0;
+    let t_atanh = 0.0;
+    while n_atanh < 40 {
+        let y = atanh(n_atanh * 0.02);
+        t_atanh = y - t_atanh * 0.5;
+        n_atanh = n_atanh + 1;
+    }
+    show("atanh chain", t_atanh);
+    show("atanh odd", atanh(huge) + atanh(none));
+    for from in 0..18 {
+        for count in 0..5 {
+            let s = 0.0;
+            for i in 0..count {
+                s = s + cbrt(special[(from + i) % 18]);
+            }
+            if count > 2 or from < 3 {
+                show("cbrt", s);
+            }
+        }
+    }
+    let s_cbrt = 0.0;
+    let x_cbrt = 0.01;
+    for i in 0..1001 {
+        s_cbrt = s_cbrt + cbrt(x_cbrt * 0.09);
+        x_cbrt = x_cbrt + 0.0111;
+    }
+    show("cbrt sum", s_cbrt);
+    show("cbrt next", x_cbrt);
+    let n_cbrt = 0;
+    let t_cbrt = 0.0;
+    while n_cbrt < 40 {
+        let y = cbrt(n_cbrt * 0.02);
+        t_cbrt = y - t_cbrt * 0.5;
+        n_cbrt = n_cbrt + 1;
+    }
+    show("cbrt chain", t_cbrt);
+    show("cbrt odd", cbrt(huge) + cbrt(none));
+    let s_pow = 0.0;
+    let x_pow = 0.0;
+    for i in 0..777 {
+        let x = x_pow;
+        s_pow = s_pow + pow(x, 1.5 - x * 0.3);
+        x_pow = x_pow + 0.013;
+    }
+    show("pow", s_pow);
+    for from in 0..18 {
+        let s = 0.0;
+        for i in 0..3 {
+            s = s + pow(special[(from + i) % 18], special[(from + 2 * i + 5) % 18]);
+        }
+        show("pow special", s);
+    }
+    let s_atan2 = 0.0;
+    let x_atan2 = 0.0;
+    for i in 0..777 {
+        let x = x_atan2;
+        s_atan2 = s_atan2 + atan2(x, 1.0 - x);
+        x_atan2 = x_atan2 + 0.013;
+    }
+    show("atan2", s_atan2);
+    for from in 0..18 {
+        let s = 0.0;
+        for i in 0..3 {
+            s = s + atan2(special[(from + i) % 18], special[(from + 2 * i + 5) % 18]);
+        }
+        show("atan2 special", s);
+    }
+    let s_hypot = 0.0;
+    let x_hypot = 0.0;
+    for i in 0..777 {
+        let x = x_hypot;
+        s_hypot = s_hypot + hypot(x, x * 3.0);
+        x_hypot = x_hypot + 0.013;
+    }
+    show("hypot", s_hypot);
+    for from in 0..18 {
+        let s = 0.0;
+        for i in 0..3 {
+            s = s + hypot(special[(from + i) % 18], special[(from + 2 * i + 5) % 18]);
+        }
+        show("hypot special", s);
+    }
+    let both = 0.0;
+    let last = 0.0;
+    let prev = 1.0;
+    for i in 0..301 {
+        let y = exp(i * 0.01) * log(i * 0.5 + 1.0);
+        both = both + y * prev;
+        prev = last;
+        last = y;
+    }
+    show("two calls", both);
+    show("two calls last", last);
+    show("two calls before", prev);
+    // each from the one before
+    let z = 0.3;
+    for i in 0..101 {
+        z = exp(z) * 0.3;
+    }
+    show("on itself", z);
+    let k = 0;
+    let found = 0.0;
+    while true {
+        found = found + log(k + 1.0);
+        if found > 300.0 {
+            break;
+        }
+        k = k + 1;
+    }
+    show("found", found);
+    printf("%d\n", k);
+}

@@ -197,6 +197,13 @@ pub fn cold(name: &str) -> bool {
     name.starts_with("__sf_e_") || name.starts_with("__sf_fx_")
 }
 
+/// Whether `name` is one of the first stages of Surf's math (`math.sf`): the cheap way nearly every
+/// call takes, put in place of a call in a loop though bigger than others are (see `x64::lir`);
+/// what's behind them, `math`'s other functions, stay calls.
+pub fn first_stage(name: &str) -> bool {
+    matches!(name, "__sf_circle_trig" | "__sf_circle_tan") || name.strip_prefix(PREFIX).is_some_and(|f| own_math(f, crate::backend::Target::WINDOWS_X64, false) == Some(name))
+}
+
 /// The names of the functions written in `source`.
 fn function_names(source: &str) -> std::collections::HashSet<String> {
     source

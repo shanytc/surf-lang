@@ -6,6 +6,10 @@
 //! cases, angles next to multiples of pi/2, and values drawn at random. Every configuration must
 //! print `tests/math/expected.txt`, which `scripts/math_values.py` works out with mpmath: the C
 //! libraries' own functions aren't correctly rounded, so here no C program can be the reference.
+//!
+//! `tests/math/loops.sf` calls them in loops, two rounds of which x64 code works out at once: sums
+//! that must be the same, to the last bit, as one round at a time gives (`loops_expected.txt`, what
+//! `-O1`, which makes no pairs, prints).
 
 mod common;
 
@@ -13,11 +17,23 @@ use std::path::Path;
 
 #[test]
 fn math_gives_the_nearest_double_everywhere() {
+    prints_everywhere("values.sf", "expected.txt");
+}
+
+#[test]
+fn math_in_loops_is_the_same_everywhere() {
+    prints_everywhere("loops.sf", "loops_expected.txt");
+}
+
+/// `tests/math/<program>` prints `tests/math/<expected>` in every configuration.
+fn prints_everywhere(program: &str, expected: &str) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("math");
-    let expected = common::normalise(&std::fs::read(dir.join("expected.txt")).expect("tests/math/expected.txt"));
-    let program = dir.join("values.sf");
+    let name_of_expected = expected;
+    let expected = common::normalise(&std::fs::read(dir.join(expected)).expect(expected));
+    let stem = program.trim_end_matches(".sf");
+    let program = dir.join(program);
     let failures: Vec<String> = common::parallel_map(common::every_level(), |config| {
-        let name = format!("math-{}", config.label().replace(['/', '+'], "-"));
+        let name = format!("math-{stem}-{}", config.label().replace(['/', '+'], "-"));
         match common::run_surf_file(&name, &program, &[], config) {
             Ok(out) if common::normalise(out.as_bytes()) == expected => None,
             Ok(out) => Some(format!("{}:\n{}", config.label(), common::diff_report(&expected, &common::normalise(out.as_bytes())))),
@@ -27,5 +43,5 @@ fn math_gives_the_nearest_double_everywhere() {
     .into_iter()
     .flatten()
     .collect();
-    assert!(failures.is_empty(), "{} configurations differ from tests/math/expected.txt:\n\n{}", failures.len(), failures.join("\n\n"));
+    assert!(failures.is_empty(), "{} configurations differ from tests/math/{name_of_expected}:\n\n{}", failures.len(), failures.join("\n\n"));
 }
