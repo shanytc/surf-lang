@@ -769,7 +769,8 @@ fn __sf_atanh(x: float) -> float {
 fn __sf_pow_exact(x: float, y: float, out: *float) -> bool {
     let k = 0;
     while __sf_rint(y) != y {
-        if k == 6 {
+        // (x's roots are doubles 9 times over for 2^512, 5 for another number's power)
+        if k == 10 {
             return false;
         }
         let s = sqrt(x);
@@ -1711,7 +1712,8 @@ fn __sf_fx_round(a: *float, n: int, err: float, s: int) -> float {
     let t = s - last;
     if t < 0 {
         __sf_fx_shr(&w[0], &w[0], -t, n);
-        err = err * __sf_pow2(t) + 1.0;
+        // (no error on the last try, which must decide)
+        err = err > 0.0 ? err * __sf_pow2(t) + 1.0 : 0.0;
         t = 0;
     }
     let q = t div 24;
@@ -1728,7 +1730,7 @@ fn __sf_fx_round(a: *float, n: int, err: float, s: int) -> float {
     let d: [float; 24];
     let k = n - q;
     if k < 2 {
-        return __sf_double(2146959360, 0);
+        return err > 0.0 ? __sf_double(2146959360, 0) : sign * __sf_ldexp(m, last);
     }
     d[0] = 0.0;
     for j in 1..k {

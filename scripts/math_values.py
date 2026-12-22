@@ -170,6 +170,10 @@ def reference(name, args):
         return exact_sqrt(Fraction(x) ** 2 + Fraction(args[1]) ** 2)
     if name == "pow":
         y = args[1]
+        if x > 0 and math.frexp(x)[0] == 0.5:
+            e = Fraction(y) * (math.frexp(x)[1] - 1)
+            if e.denominator == 1 and abs(e) < 5000:
+                return float(Fraction(2) ** int(e)) if e < 1024 else inf
         if y == int(y) and abs(y) <= 4096:
             f = Fraction(x) ** int(y)
             try:
@@ -270,6 +274,10 @@ def pairs(name, rng, n):
         ps.append(p)
     if name == "pow":
         ps += [(2.0, -1075.0), (2.0, -1074.5), (0.5, 1074.0), (3.0, 33.0), (3.0, 34.0), (10.0, 22.0), (10.0, 23.0), (2.0, 1023.5), (134217727.0, 2.0), (-1.0, 1e300)]
+    if name == "pow":
+        # powers of 2 to a multiple of 1/128 or less: exact, down to halfway between 0 and the
+        # smallest double (2^-1075), which no number of digits decides
+        ps += [(2.0 ** 128, -1075 / 128), (2.0 ** 128, -1074 / 128), (2.0 ** 512, -1075 / 512), (2.0 ** 512, -1073 / 512), (2.0 ** 256, 1.99609375), (2.0 ** -128, 1075 / 128), (2.0 ** 512, -1075 / 512 - 2.0 ** -40)]
     return ps
 
 
