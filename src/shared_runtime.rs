@@ -86,6 +86,10 @@ fn parts(backend: Backend, target: Target, format: Format, cpu: Cpu, by_cpu: boo
         Some(n) if n.parse::<u32>().is_ok() => Some(format!("{}_avx2_{n}", word.trim_end_matches(n).trim_end_matches('_'))),
         _ => word.strip_prefix(own.as_str()).map(|rest| format!("{other}{rest}")),
     });
+    // (NASM's `align` makes labels of its own, numbered by the macros used before them, and GoLink
+    // finds the same ones in both: here the numbers start past any of the other's)
+    let fused = fused.replace("alignmode p6\n", "alignmode p6\n%macro surf_none 0\n%endmacro\n%rep 50000\nsurf_none\n%endrep\n");
+    debug_assert!(plain.matches("align ").count() < 10_000);
     let mut firsts = String::new();
     let mut elsewhere = Vec::new();
     let mut starts = HashMap::new();
