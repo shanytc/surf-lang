@@ -144,9 +144,9 @@ impl Dialect {
         }
         // (the shared runtime's, by the name programs call it)
         if let Some(start) = self.shared
-            && let Some(math) = runtime::shared_math(name)
+            && let Some(shared) = runtime::shared_name(name)
         {
-            return self.extern_symbol(&format!("{start}{math}"));
+            return self.extern_symbol(&format!("{start}{shared}"));
         }
         // (a function made for a type such as `Option<*int>` has the type's name in its own:
         // the characters assemblers don't take in a name are written as letters)
@@ -274,11 +274,13 @@ impl Dialect {
     pub fn bytes(self, symbol: &str, data: &[u8], bytes: i64) -> String {
         let mut all = data.to_vec();
         all.resize((bytes.max(0) as usize).max(data.len()), 0);
+        // (tables start where 16 bytes do: two doubles of a row are read at once)
+        let start = if self.x64() && all.len() >= 1024 { 16 } else { 8 };
         let mut text = match self.syntax {
-            Syntax::Masm if self.x64() => "align 8\n".to_string(),
+            Syntax::Masm if self.x64() => format!("align {start}\n"),
             Syntax::Masm => "align 4\n".to_string(),
-            Syntax::Nasm => "align 8, db 0\n".to_string(),
-            Syntax::Fasm => "align 8\n".to_string(),
+            Syntax::Nasm => format!("align {start}, db 0\n"),
+            Syntax::Fasm => format!("align {start}\n"),
         };
         // (short lines: MASM limits their length)
         for (i, line) in all.chunks(16).enumerate() {
@@ -421,7 +423,7 @@ impl Dialect {
     /// sorted by name, and where it has addresses in it, which move with it.
     pub fn library_footer(self) -> String {
         let Some(start) = self.shared else { return String::new() };
-        let mut names: Vec<String> = runtime::SHARED.iter().map(|(name, _)| format!("{start}{name}")).collect();
+        let mut names: Vec<String> = runtime::shared_names(self.target).map(|name| format!("{start}{name}")).collect();
         if !self.direct() {
             // (a linker makes it: 32-bit programs are one object, whose functions aren't seen from
             // outside unless they say so)

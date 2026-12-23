@@ -1,6 +1,7 @@
 //! Surf's math as a library of its own beside the program (`--shared-runtime`): `surf.dll`,
 //! `libsurf.so` or `libsurf.dylib`, as gcc's programs have C's library in `cygwin1.dll` or
-//! `msvcrt.dll`. A program that calls C's math functions is then only as big as its calls of them.
+//! `msvcrt.dll`. A program that calls C's math functions is then only as big as its calls of them
+//! (and on 64-bit targets the text of a float it prints is made there too, as C's printf does it).
 //!
 //! The library is made from a Surf program that names each math function (`fn surf_exp(x: float) ->
 //! float { return exp(x); }`), whose code is the runtime's function itself (`dialect::shared`), compiled at `-O3` and linked with the tools the program is made
@@ -20,7 +21,6 @@ use crate::backend::{common, Backend, Cpu, Format, Opt, Os, Target};
 use crate::frontend::runtime::{self, MathFrom};
 use crate::frontend::{lower, optimize, preprocess, Parser};
 use crate::toolchain::{self, Linker, LinkerTools};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// What comes before the hash at the end of the library's file.
@@ -41,9 +41,9 @@ pub fn needed(libraries: &[String]) -> bool {
     libraries.iter().any(|l| runtime::is_shared_library(l))
 }
 
-/// The library's program.
-fn source(target: Target, cpu: Cpu) -> String {
-    runtime::SHARED
+/// The library's program: its math, and with `texts` what makes floats' texts.
+fn source(target: Target, cpu: Cpu, texts: bool) -> String {
+    let math: String = runtime::SHARED
         .iter()
         .map(|(name, values)| {
             let symbol = runtime::shared_symbol(name, target, cpu);
@@ -52,33 +52,61 @@ fn source(target: Target, cpu: Cpu) -> String {
                 _ => format!("fn {symbol}(x: float, y: float) -> float {{ return {name}(x, y); }}\n"),
             }
         })
-        .collect()
+        .collect();
+    if !texts || !target.is_64_bit() {
+        return math;
+    }
+    let named = |name| runtime::shared_symbol(name, target, cpu);
+    format!(
+        "{math}fn {}(x: float, spec: int, out: *u8) -> *u8 {{ {}(x, spec, out); return out; }}\nfn {}(format: *u8, values: *i64) {{ {}(format, values); }}\n",
+        named("float_spec"),
+        runtime::FLOAT_SPEC,
+        named("printf"),
+        runtime::PRINTF
+    )
 }
 
 /// The library's assembly (without checks: what they guard is tested, and a library that can't
 /// stop the program needs nothing else to run).
-fn assembly(backend: Backend, target: Target, format: Format, cpu: Cpu) -> (String, Vec<String>) {
+fn assembly(backend: Backend, target: Target, format: Format, cpu: Cpu, texts: bool) -> (String, Vec<String>) {
     let options = preprocess::Options { target, ..preprocess::Options::default() };
-    let mut parser = Parser::from_source("surf_runtime.sf", &source(target, cpu), None, &options);
+    let mut parser = Parser::from_source("surf_runtime.sf", &source(target, cpu, texts), None, &options);
     let ir = parser.parse_program().expect("the shared runtime's program has no errors");
     let (mut ir, functions) = lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size());
     optimize::remove_checks(&mut ir);
     optimize::own_math(&mut ir, target, MathFrom::Own);
-    IRTranslator::translate_cpu(&ir, &functions, backend, target, format, Opt::O3, cpu)
+    let (asm, libraries) = IRTranslator::translate_cpu(&ir, &functions, backend, target, format, Opt::O3, cpu);
+    (if target.os == Os::Linux { by_table(&asm, backend) } else { asm }, libraries)
+}
+
+/// Linux's library `asm` with its calls of C's functions by its table of where they are (the PLT):
+/// its code is the same wherever it's loaded, and so doesn't say how far away they are.
+fn by_table(asm: &str, backend: Backend) -> String {
+    let c: Vec<&str> = asm.lines().filter_map(|l| l.trim().strip_prefix(if backend == Backend::NASM { "extern " } else { "extrn " })).collect();
+    asm.lines()
+        .map(|line| match line.trim().split_once(' ') {
+            Some((word @ ("call" | "jmp"), name)) if c.contains(&name) && !name.starts_with("sf_") => {
+                if backend == Backend::NASM { format!("    {word} {name} wrt ..plt\n") } else { format!("    {word} plt {name}\n") }
+            }
+            _ => format!("{line}\n"),
+        })
+        .collect()
 }
 
 /// The library's assembly, in as many parts as it's assembled in: one, or for each kind of CPU
 /// (see the top of this file) if `by_cpu`, those two and what tells one CPU from another.
 fn parts(backend: Backend, target: Target, format: Format, cpu: Cpu, by_cpu: bool) -> Vec<String> {
     if !(by_cpu && target.is_64_bit() && cpu == Cpu::Sse2) {
-        return vec![assembly(backend, target, format, cpu).0];
+        return vec![assembly(backend, target, format, cpu, true).0];
     }
+    // (floats' texts are made the same way on every CPU, by the first)
     let (plain, fused) = std::thread::scope(|threads| {
-        let fused = threads.spawn(|| assembly(backend, target, format, Cpu::Avx2).0);
-        (assembly(backend, target, format, cpu).0, fused.join().expect("the shared runtime's code made"))
+        let fused = threads.spawn(|| assembly(backend, target, format, Cpu::Avx2, false).0);
+        (assembly(backend, target, format, cpu, true).0, fused.join().expect("the shared runtime's code made"))
     });
-    let d = Dialect::new(backend.syntax(), target, format);
-    let name = |start: &str, name: &str| d.extern_symbol(&format!("{start}{name}"));
+    let mut d = Dialect::new(backend.syntax(), target, format);
+    // (what this makes is the library's: its functions are marked as such, see `Dialect::exports`)
+    d.shared = runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| *start == runtime::shared_symbol("", target, cpu));
     // (what's Surf's own has the same names in both, and so have the numbers in the code and the
     // places in it, which GoLink sees too)
     let (own, other) = (d.extern_symbol("sf_"), d.extern_symbol("sf_avx2_"));
@@ -90,35 +118,16 @@ fn parts(backend: Backend, target: Target, format: Format, cpu: Cpu, by_cpu: boo
     // finds the same ones in both: here the numbers start past any of the other's)
     let fused = fused.replace("alignmode p6\n", "alignmode p6\n%macro surf_none 0\n%endmacro\n%rep 50000\nsurf_none\n%endrep\n");
     debug_assert!(plain.matches("align ").count() < 10_000);
-    let mut firsts = String::new();
-    let mut elsewhere = Vec::new();
-    let mut starts = HashMap::new();
-    for (math, _) in runtime::SHARED {
-        let (plain, first, fused) = (d.extern_symbol(&runtime::shared_symbol(math, target, cpu)), name("surf_first_", math), d.extern_symbol(&runtime::shared_symbol(math, target, Cpu::Avx2)));
-        starts.insert(d.function_start(&plain), common::cpu_choice(d, &fused, &first));
-        elsewhere.push(fused);
-        firsts.push_str(&common::cpu_first(d, &plain, &first));
-    }
-    // (the object that has the functions: the last, with its own header)
-    let at = plain.rfind(toolchain::RUNTIME_PART).unwrap_or(0);
-    let mut chosen = plain[..at].to_string();
-    let mut imported = false;
-    for line in plain[at..].split_inclusive('\n') {
-        // (what's in the other objects is named before the first section of this one)
-        if !imported && d.code_section().trim_start() == line {
-            chosen.push_str(&common::cpu_choice_imports(d, &elsewhere));
-            chosen.push_str(line);
-            chosen.push_str(&firsts);
-            imported = true;
-            continue;
-        }
-        chosen.push_str(line);
-        if let Some(choice) = starts.remove(line) {
-            chosen.push_str(&choice);
-        }
-    }
-    assert!(imported && starts.is_empty(), "the shared runtime's functions are where they're expected");
-    vec![chosen, fused, common::cpu_finder(d)]
+    // (a program's name for a function is that of the jump to the right one)
+    let functions: Vec<(String, String, String)> = runtime::SHARED
+        .iter()
+        .map(|(math, _)| {
+            let of = |cpu| d.extern_symbol(&runtime::shared_symbol(math, target, cpu));
+            (of(cpu), d.extern_symbol(&format!("surf_plain_{math}")), of(Cpu::Avx2))
+        })
+        .collect();
+    let plain = renamed(&plain, |word| functions.iter().find(|f| f.0 == word).map(|f| f.1.clone()));
+    vec![plain, fused, common::cpu_choice(d, &functions)]
 }
 
 /// `asm` with each word `to` gives another for replaced by it.
@@ -235,7 +244,7 @@ fn make(work: &Path, target: Target, cpu: Cpu, tools: &Tools, stamp: &[u8]) -> R
                 objects.extend(toolchain::assemble_text(tools.backend, target, tools.assembler, asm, &part.with_extension("asm"), &obj)?);
             }
             let objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
-            let exports: Vec<String> = runtime::SHARED.iter().map(|(name, _)| runtime::shared_symbol(name, target, cpu)).collect();
+            let exports: Vec<String> = runtime::shared_names(target).map(|name| runtime::shared_symbol(name, target, cpu)).collect();
             toolchain::link_library(tools.linker, target, linker_tools, &objects, &exports, &library)?;
         }
     }

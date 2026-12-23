@@ -241,7 +241,8 @@ impl IRTranslator {
         opt: Opt,
         cpu: Cpu) -> (String, Vec<String>) {
         // (the libraries' choices between speed and size made: see `optimize::speed`)
-        let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2);
+        let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
+        let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some());
         // the types of the program as written: the optimizer and the code generators use the same
         let types = Types::infer(&chosen);
         // (and the texts of floats it makes: the runtime's code for others left out)
@@ -264,7 +265,7 @@ impl IRTranslator {
         let mut dialect = Dialect::new(backend.syntax(), target, format);
         dialect.unicode = crate::backend::common::prints_unicode(nodes);
         dialect.library = !functions.contains_key("main");
-        dialect.shared = if dialect.library { crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp"))) } else { None };
+        dialect.shared = if dialect.library { shared } else { None };
         let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
         if !target.is_64_bit() {
             let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);

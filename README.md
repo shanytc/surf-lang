@@ -737,7 +737,9 @@ They're put in the program, which needs nothing beside it. With `--shared-runtim
 library in the program's folder instead (`surf.dll`, `libsurf.so` or `libsurf.dylib`; `surf-avx2`
 for `--cpu avx2` and up, `surf32` for 32-bit programs), as C's are for gcc's programs: a program
 that calls them all is about 110 KB smaller, every program in the folder uses the same library, and
-the results are the same. The build makes the library if it isn't there or another version of Surf
+the results are the same. In 64-bit programs that use it, the text of the floats they print is made
+there too, as C's `printf` is in C's library: one that prints `exp` of a few numbers has some 80
+bytes of code in it. The build makes the library if it isn't there or another version of Surf
 made it.
 On 64-bit systems `surf` has each function twice, for any CPU and for those with AVX2 and FMA, and
 picks the one for the CPU it runs on, as Microsoft's and GNU's C libraries do; both give the same

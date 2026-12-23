@@ -32,17 +32,19 @@ use super::{Expr, IRNode, Literal, PrintArg, Token};
 /// other is left out (with the functions only it calls).
 /// (And each call of `__sf_collections()` 1 where the program makes Python's `collections`, else
 /// 0: see `lower::makes_collections`.)
-/// (And each call of `__sf_fma()` 1 where the code may multiply and add in one step, `fused`, else 0.)
-pub fn speed(nodes: &[IRNode], fast: bool, fused: bool) -> Vec<IRNode> {
-    fn expr(e: &mut Expr, fast: bool, fused: bool, collections: bool) {
+/// (And each call of `__sf_fma()` 1 where the code may multiply and add in one step, `fused`, else 0;
+/// of `__sf_shared()` 1 in the shared runtime, whose functions are only ever called, `shared`, else 0.)
+pub fn speed(nodes: &[IRNode], fast: bool, fused: bool, shared: bool) -> Vec<IRNode> {
+    fn expr(e: &mut Expr, fast: bool, fused: bool, shared: bool, collections: bool) {
         if let Expr::Call { name, args } = e
             && args.is_empty()
-            && matches!(name.as_str(), "__sf_speed" | "__sf_fma" | "__sf_collections" | "__sf_checks")
+            && matches!(name.as_str(), "__sf_speed" | "__sf_fma" | "__sf_shared" | "__sf_collections" | "__sf_checks")
         {
             // (`__sf_checks()` is 0 already where the program has no checks: see `remove_checks`)
             let on = match name.as_str() {
                 "__sf_speed" => fast,
                 "__sf_fma" => fused,
+                "__sf_shared" => shared,
                 "__sf_collections" => collections,
                 _ => true,
             };
@@ -50,14 +52,14 @@ pub fn speed(nodes: &[IRNode], fast: bool, fused: bool) -> Vec<IRNode> {
             return;
         }
         for c in children_mut(e) {
-            expr(c, fast, fused, collections);
+            expr(c, fast, fused, shared, collections);
         }
     }
     let collections = super::lower::makes_collections(nodes);
     let mut out = nodes.to_vec();
     for node in &mut out {
         if let IRNode::Function { body, .. } = node {
-            super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, collections));
+            super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections));
         }
     }
     out

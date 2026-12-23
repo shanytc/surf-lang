@@ -133,12 +133,26 @@ consts.append(f"const __SF_PIO2_3: float = {lit(rest)};")
 out.append("// constants, as double-doubles\n" + "\n".join(consts))
 
 # the first stages' tables (see math.sf: the cheap way nearly every call takes)
-def log_rows(base, error):
+def log_rows(base, error, part):
+    """For each 128th from 1 to 2, z in it and c in its middle: r near 1/(z base), of few enough bits that
+    t = z r - 1/base is exact, c r - 1/base, -log(r base) (over base) less 1023 log(2)'s first part, a
+    multiple of 2^-42, and the rest, less 1023 times the second's."""
     rows = []
+    one = mp.mpf(float(1 / base))
     for i in range(128):
-        c = 1 + (mp.mpf(i) + mp.mpf(1) / 2) / 128
-        hi, rest = multiple(mp.log(c) / base, 42)
-        rows += [c, 1 / (c * base), hi, rest + mp.mpf(error)]
+        ends = [1 + mp.mpf(i + e) / 128 for e in (0, 1)]
+        c = (ends[0] + ends[1]) / 2
+        best = None
+        for bits in range(7, 12):
+            unit = mp.mpf(2) ** -bits
+            for k in range(-1, 3):
+                r = (mp.floor(1 / (base * c) / unit) + k) * unit
+                most = max(abs(e * r - one) for e in ends)
+                if most <= 2 * unit and r <= 512 * unit and (best is None or most < best[0]):
+                    best = (most, r)
+        r = best[1]
+        hi, rest = multiple(-mp.log(r * base) / base, 42)
+        rows += [r, c * r - one, mp.mpf(hi) - 1023 * mp.mpf(part[0]), rest - 1023 * mp.mpf(part[1]) - (1 / base - one) + mp.mpf(error)]
     return rows
 
 
@@ -186,10 +200,11 @@ def arc_row(c,w,n,odd):
 rows = []
 for i in range(33):
     a, g, q, _ = arc_row(mp.mpf(i) / 64, mp.mpf(1) / 128, 7, 0)
-    rows += [*multiple(a, 25), *multiple(g, 25), *q]
-out.append("// asin's and acos's first stage: for c = 0, 1/64 ... 1/2, asin(c) and its slope there, each a multiple of\n// 2^-25 and the rest, and the rest of asin(c + u) over u^2 for |u| to 1/128\n" + table("__sf_arc_short", rows, 11))
-half = dd(mp.pi / 2)
-ends = [(0.0, 0.0, 1.0), (*half, -2.0), (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), (*half, -1.0), (0.0, 0.0, 2.0), (*half, 1.0), (*dd(mp.pi), -2.0)]
+    a, g = multiple(a, 25), multiple(g, 25)
+    rows += [mp.mpf(a[0]) - mp.mpf(g[0]) * i / 64, a[1], *g, *q, *[0] * 5]
+out.append("// asin's and acos's first stage: for c = 0, 1/64 ... 1/2, asin(c) = A and its slope G, each a multiple of\n// 2^-25 and the rest, A less G c for the first, and the rest of asin(c + u) over u^2 for |u| to 1/128\n" + table("__sf_arc_short", rows, 16))
+half = multiple(mp.pi / 2, 25)
+ends = [(0.0, 0.0, 1.0), (*half, -2.0), (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), (*half, -1.0), (0.0, 0.0, 2.0), (*half, 1.0), (*multiple(mp.pi, 25), -2.0)]
 out.append("// where from and how many times that is the result: asin to 1/2, above it; (none); acos of x to 1/2, above\n// it, of -x so\n" + table("__sf_arc_ends", [v for e in ends for v in e], 3))
 vals = []
 for n in range(128):
@@ -203,10 +218,12 @@ def middles(count):
 
 
 out.append("// atan's first stage: atan(c), as a double-double, for c in the middle of each 16th of an octave\n// from 7/16 to 2^8\n" + table("__sf_atan_short", [v for c in middles(192)[44:] for v in dd(mp.atan(c))]))
-out.append("// log2's first stage: for each 128th from 1 to 2, c in its middle, 1/(c ln 2), log2(c) as a multiple of\n// 2^-42, and the rest with the stage's error, 1.8e-18\n" + table("__sf_log2_short", log_rows(mp.log(2), 1.8e-18)))
-out.append("// log10's, as log2's: c, 1/(c ln 10), log10(c) as a multiple of 2^-42, and the rest with the\n// error, 6.2e-19\n" + table("__sf_log10_short", log_rows(mp.log(10), 6.2e-19)))
-hi, rest = multiple(mp.log(2) / mp.log(10), 42)
-out.append(number("__SF_LG2_42", hi) + "\n" + number("__SF_LG2_42_LO", rest))
+first = [float(v) for v in multiple(mp.log(2), 42)]
+out.append("// log's first stage: for each 128th from 1 to 2, z in it and c in its middle, r near 1/z of so few bits that\n// z r - 1 is exact, c r - 1, and -log(r) - 1023 ln2 in two parts as ln2's, a multiple of 2^-42 and the rest, with\n// the stage's error, 1.1e-20, in it\n" + table("__sf_ln_short", log_rows(mp.mpf(1), 1.1e-20, first)))
+out.append("// log2's, as log's: r near 1/(z ln 2), c r - 1/ln 2, and -log2(r ln 2) - 1023, its rest with the error, 1.2e-19\n" + table("__sf_log2_short", log_rows(mp.log(2), 1.2e-19, (1, 0))))
+second = [float(v) for v in multiple(mp.log(2) / mp.log(10), 42)]
+out.append("// log10's, as log's, the error 6.5e-20\n" + table("__sf_log10_short", log_rows(mp.log(10), 6.5e-20, second)))
+out.append(number("__SF_LG2_42", second[0]) + "\n" + number("__SF_LG2_42_LO", second[1]))
 vals = []
 for i in range(128):
     # (1 and 1/2 at the ends, where log x may be 0)
@@ -214,15 +231,15 @@ for i in range(128):
     hi, rest = multiple(-mp.log(r), 42)
     c = mp.nint(4096 / r) / 4096
     vals += [r, hi, rest, c, c * r - 1]
-out.append("// log's and pow's first stage: for each 128th from 1 to 2, r near 1/z in 8 bits, -log(r) as a\n// multiple of 2^-42 and the rest, and for z r - 1 = (z - c) r + d (see `__sf_off_one`) c, 1/r in 12\n// bits after the point, and d\n" + table("__sf_log_short", vals, 5))
-step = mp.log(2) / 512
-powers = [float(mp.mpf(2) ** (mp.mpf(j) / 512)) for j in range(512)]
-tails = [mp.mpf(2) ** (mp.mpf(j) / 512) / mp.mpf(t) - 1 for j, t in enumerate(powers)]
+out.append("// pow's first stage, its logarithm: for each 128th from 1 to 2, r near 1/z in 8 bits, -log(r) as a\n// multiple of 2^-42 and the rest, and for z r - 1 = (z - c) r + d (see `__sf_off_one`) c, 1/r in 12\n// bits after the point, and d\n" + table("__sf_log_short", vals, 5))
+step = mp.log(2) / 1024
+powers = [float(mp.mpf(2) ** (mp.mpf(j) / 1024)) for j in range(1024)]
+tails = [mp.mpf(2) ** (mp.mpf(j) / 1024) / mp.mpf(t) - 1 for j, t in enumerate(powers)]
 tails[0] = double_of(0x43B0000000000001)
-last = [double_of(bits_of(t) - (j << 43) + 1 - (bits_of(0.005859375) >> 8)) for j, t in enumerate(powers)]
-out.append("// exp's and exp2's first stage: 2^(j/512) for j = 0..511, then the rest of\n// each over it; for j = 0, whose sums may be below 1, a number that makes `low` say what can't be told there;\n// then the first's bits less j 2^43 and 1.5 2^-8's, for `__sf_rounded`\n" + table("__sf_exp_fine", powers + tails + last))
-first, rest = split_bits(step, 34)
-out.append("// 512/ln2, and ln2/512 in two parts, k times the first exact for k below 2^19\n" + "\n".join(number(f"__SF_FINE_{k}", v) for k, v in (("N", 1 / step), ("1", first), ("2", rest))))
+last = [double_of(bits_of(t) - (j << 42) - (994 << 52)) for j, t in enumerate(powers)]
+out.append("// exp's and exp2's first stage: 2^(j/1024) for j = 0..1023, then the rest of\n// each over it; for j = 0, whose sums may be below 1, a number that makes `low` say what can't be told there;\n// then the first's bits less j 2^43 and 1.5 2^-8's, for `__sf_rounded`\n" + table("__sf_exp_fine", powers + tails + last))
+first, rest = split_bits(step, 33)
+out.append("// 1024/ln2, and ln2/1024 in two parts, k times the first exact for k below 2^20\n" + "\n".join(number(f"__SF_FINE_{k}", v) for k, v in (("N", 1 / step), ("1", first), ("2", rest))))
 out.append("// the cube roots of 1, 2 and 4\n" + table("__sf_cbrt_two", [mp.cbrt(k) for k in (1, 2, 4)], 3))
 out.append("// tanh's first stage: tanh(c), as a double-double, and 1 - tanh(c)^2, for c in the middle of each 16th\n// of an octave from 2^-4 to 8\n" + table("__sf_tanh_short", [v for c in middles(112) for v in (*dd(mp.tanh(c)), 1 - mp.tanh(c) ** 2)], 3))
 

@@ -343,6 +343,7 @@ pub fn generate<'a>(
         once_limit,
         static_texts: Default::default(),
         runtime_printf: false,
+        shared_text: false,
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         shadow: false,
@@ -389,7 +390,9 @@ pub fn generate<'a>(
         cg.unused_params = lir::unused_params(nodes);
         cg.unkept = lir::unkept_params(nodes);
         cg.static_texts = lir::static_texts(nodes);
-        cg.runtime_printf = common::runtime_printf_pays(nodes, types);
+        // (floats' texts are made in the shared library if the program has it for its math)
+        cg.shared_text = functions.contains_key("main") && common::uses_shared(nodes);
+        cg.runtime_printf = cg.shared_text || common::runtime_printf_pays(nodes, types);
         let (inline, leaves) = lir::inlined(&cg, nodes);
         cg.inline = inline;
         cg.leaf_inline = leaves;
@@ -410,6 +413,8 @@ pub fn generate<'a>(
     // (the shared runtime is the runtime's functions themselves: its program's only name them)
     if dialect.shared.is_some() {
         cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_shared(name)).map(str::to_string));
+        // (those for floats' texts where its program names them: see `shared_runtime::parts`)
+        cg.runtime.extend(runtime::SHARED_TEXT.iter().filter(|(name, _)| functions.contains_key(&runtime::shared_symbol(name, dialect.target, cpu))).map(|(_, own)| own.to_string()));
     }
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
@@ -630,6 +635,8 @@ struct CodeGen<'a> {
     /// whether prints of floats may use the runtime's printf, made for size: where the program's
     /// prints save more bytes by it than it takes (see `common::runtime_printf_pays`)
     runtime_printf: bool,
+    /// floats' texts are made by the shared library's functions (see `runtime::SHARED_TEXT`)
+    shared_text: bool,
     /// the program's functions the code made so far calls, and those put in place of a call
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,

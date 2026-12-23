@@ -1141,44 +1141,38 @@ fn cpu_registers(wide: bool) -> (&'static str, &'static str, &'static str) {
     if wide { ("r9d", "r10d", "rbx") } else { ("esi", "edi", "ebx") }
 }
 
-/// What the shared runtime's functions for 64-bit programs that may run on any CPU start with, those
-/// every CPU runs: where it has AVX2 and FMA, function `fused` instead, one jump away (and none where
-/// it hasn't); at the first call, `first`, which finds out.
-pub fn cpu_choice(d: Dialect, fused: &str, first: &str) -> String {
-    format!("    cmp {}, 1\n    ja {fused}\n    jb {first}\n", d.dword(&format!("[{}]", d.function_symbol(CPU_KNOWN))))
-}
-
-/// Where the shared runtime keeps what it found of the CPU: its level (see `Cpu::level`) plus 1.
-const CPU_KNOWN: &str = "cpu_known";
-/// The function that finds it out, using no register that has one of a math function's values.
-const CPU_FOUND: &str = "cpu_found";
-
-/// What function `name` does at the first call, as `first` (see `cpu_choice`). In the object that has
-/// `name`: a function for programs can't be gone to from another one on Linux, where a program may
-/// have its own in its place.
-pub fn cpu_first(d: Dialect, name: &str, first: &str) -> String {
-    format!("{}    call {}\n    jmp {name}\n{}", d.function_start(first), d.function_symbol(CPU_FOUND), d.function_end(first))
-}
-
-/// What that object needs of the others: the functions `code`, and these.
-pub fn cpu_choice_imports(d: Dialect, code: &[String]) -> String {
-    let code: Vec<String> = code.iter().cloned().chain([d.function_symbol(CPU_FOUND)]).collect();
-    d.imports(&code, &[d.function_symbol(CPU_KNOWN)])
-}
-
-/// The object that finds out what the CPU has, and keeps it.
-pub fn cpu_finder(d: Dialect) -> String {
-    let (level, _, bx) = cpu_registers(true);
-    let found = d.function_symbol(CPU_FOUND);
-    let known = d.function_symbol(CPU_KNOWN);
+/// The functions of the shared runtime for 64-bit programs that may run on any CPU, `functions`: each by
+/// its name for programs, that of its code for every CPU and that for those with AVX2 and FMA. A
+/// function is a jump to where a table says, in one step; the table first has what finds out what the
+/// CPU has and writes the right functions there. (Two threads may do that at once: they write the same.)
+pub fn cpu_choice(d: Dialect, functions: &[(String, String, String)]) -> String {
+    let symbol = |name: &str| d.function_symbol(name);
+    let (table, plain, fused, found) = (symbol("cpu_table"), symbol("cpu_plain"), symbol("cpu_fused"), symbol("cpu_found"));
+    let first = |i: usize| symbol(&format!("cpu_first_{i}"));
+    let (level, saved, bx) = cpu_registers(true);
+    let names = |of: fn(&(String, String, String)) -> &String| functions.iter().map(|f| of(f).clone()).collect::<Vec<_>>();
+    let addresses = |name: &str, of: Vec<String>| d.addresses(name, &of.into_iter().map(|f| (f, 0)).collect::<Vec<_>>(), 0);
+    let go = |i: usize| format!("    jmp {}\n", d.qword(&format!("[{table}+{}]", 8 * i)));
     let mut s = d.runtime_header(&[]);
-    s.push_str(&d.exports(&[found.clone(), known.clone()]));
-    s.push_str(d.zeroed_section());
-    s.push_str(&d.zeroed(&known, 8));
+    s.push_str(&d.exports(&names(|f| &f.0)));
+    s.push_str(&d.imports(&[names(|f| &f.1), names(|f| &f.2)].concat(), &[]));
+    s.push_str(d.data_section());
+    s.push_str(&addresses(&table, (0..functions.len()).map(first).collect()));
+    s.push_str(&addresses(&plain, names(|f| &f.1)));
+    s.push_str(&addresses(&fused, names(|f| &f.2)));
     s.push_str(d.code_section());
+    for (i, (name, ..)) in functions.iter().enumerate() {
+        s.push_str(&format!("align 16\n{}{}{}", d.function_start(name), go(i), d.function_end(name)));
+    }
+    for i in 0..functions.len() {
+        s.push_str(&format!("{}    call {found}\n{}{}", d.function_start(&first(i)), go(i), d.function_end(&first(i))));
+    }
+    // (using no register that has one of a math function's values)
     s.push_str(&d.function_start(&found));
     s.push_str(&cpu_level(true, "surf_cpu_done"));
-    s.push_str(&format!("    pop {bx}\n    inc {level}\n    mov {}, {level}\n    ret\n", d.dword(&format!("[{known}]"))));
+    s.push_str(&format!("    pop {bx}\n    inc {level}\n    cmp {level}, 1\n    lea rax, [{plain}]\n    lea rcx, [{fused}]\n    cmovne rax, rcx\n    lea rcx, [{table}]\n    mov edx, {}\n", functions.len()));
+    let saved = saved.trim_end_matches('d');
+    s.push_str(&format!("surf_cpu_next:\n    mov {saved}, {}\n    mov {}, {saved}\n    dec edx\n    jnz surf_cpu_next\n    ret\n", d.qword("[rax+rdx*8-8]"), d.qword("[rcx+rdx*8-8]")));
     s.push_str(&d.function_end(&found));
     s.push_str(&d.file_footer(&[]));
     s
@@ -1772,6 +1766,26 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
         }
     }
     kinds
+}
+
+/// Whether program `nodes` calls the shared library's functions (`--shared-runtime`).
+pub fn uses_shared(nodes: &[IRNode]) -> bool {
+    let uses = std::cell::Cell::new(false);
+    let look = |name: &str| uses.set(uses.get() || runtime::shared_function(name).is_some());
+    crate::frontend::optimize::visit(
+        nodes,
+        &mut |node| {
+            if let IRNode::Call { name, .. } = node {
+                look(name);
+            }
+        },
+        &mut |e| {
+            if let Expr::Call { name, .. } = e {
+                look(name);
+            }
+        },
+    );
+    uses.get()
 }
 
 /// About how many bytes the runtime's printf (`runtime::PRINTF`) takes, made for size.

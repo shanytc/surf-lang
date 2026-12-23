@@ -626,6 +626,56 @@ fn shared_runtime_gives_the_same_math() {
     assert!(failures.is_empty(), "{} of {} builds failed:\n\n{}", failures.len(), builds.len(), failures.join("\n\n"));
 }
 
+/// The shared library's functions, those for every CPU and those with AVX2 and FMA, give what the ones in
+/// a program do, for 60,000 values each: enough for their first stages to leave many to the next
+/// ones; and they leave the registers a caller keeps values in as they were.
+#[test]
+fn shared_runtime_gives_the_same_for_many_values() {
+    let functions = [
+        ("exp", "exp(x * 23.0)"), ("exp2", "exp2(x * 33.0)"), ("expm1", "expm1(x * 20.0)"), ("log", "log(exp(x * 20.0))"), ("log2", "log2(exp(x * 20.0))"),
+        ("log10", "log10(exp(x * 20.0))"), ("log1p", "log1p(exp(x * 5.0) - 0.999)"), ("pow", "pow(x + 30.5, x * 3.7)"), ("sin", "sin(x * 3.0)"), ("cos", "cos(x * 3.0)"),
+        ("tan", "tan(x * 3.0)"), ("asin", "asin(x * 0.0333)"), ("acos", "acos(x * 0.0333)"), ("atan", "atan(x * 3.0)"), ("atan2", "atan2(x, 3.3 - x * x)"),
+        ("sinh", "sinh(x * 20.0)"), ("cosh", "cosh(x * 20.0)"), ("tanh", "tanh(x * 0.7)"), ("asinh", "asinh(x * 3.0)"), ("acosh", "acosh(1.0 + x * x)"),
+        ("atanh", "atanh(x * 0.0333)"), ("cbrt", "cbrt(x * x * x)"),
+    ];
+    let mut source = String::from("fn main() {\n    let h = 0;\n    let v = [0.0; 1];\n    let q = &v[0] as *int;\n    let a = 1.0;\n    let b = 2.0;\n    let d = 3.0;\n");
+    for (name, call) in functions {
+        source.push_str(&format!(
+            "    h = 7;\n    a = 1.0;\n    b = 2.0;\n    d = 3.0;\n    for i in 0..60000 {{\n        let x = -29.99 + (i as float) * 0.00099973;\n        v[0] = {call};\n        \
+             h = ((h << 5) ^ (h >> 27)) ^ q[0] ^ (q[1] << 7);\n        a += x;\n        b += a * 0.001;\n        d = d * 0.999 + b;\n    }}\n    \
+             printf(\"{name} %d %.17g %.17g %.3f %12.4e|\\n\", h, a, b, d, v[0]);\n"
+        ));
+    }
+    source.push_str("}\n");
+    for config in common::configs().into_iter().filter(|c| c.target.is_64_bit()) {
+        let label = config.label().replace(['/', '+'], "-");
+        let build = |name: &str, more: &[&str]| {
+            let dir = workspace(&format!("shared-many-{name}-{label}"), &source);
+            let r = surf(&[&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "-O3", "--no-checks", "--run"], more].concat(), &dir);
+            assert_eq!(r.code, 0, "{label}: {}", r.stderr);
+            (dir, r.stdout)
+        };
+        let (_, expected) = build("own", &[]);
+        assert_eq!(expected.lines().count(), functions.len());
+        let (dir, got) = build("library", &["--shared-runtime"]);
+        assert!(got == expected, "{label}: {}", common::diff_report(&expected, &got));
+        // (the ones for every CPU, on one that has the others: `inc r9d`, before the comparison that
+        // chooses, made `mov r9b, 1`: what it finds is then that the CPU hasn't got them)
+        let library = dir.join(surf_lang::shared_runtime::file_name(config.target, Cpu::default()));
+        let mut data = std::fs::read(&library).unwrap();
+        let places: Vec<usize> = data.windows(4).enumerate().filter(|(_, w)| *w == [0x5b, 0x41, 0xff, 0xc1]).map(|(i, _)| i).collect();
+        if let [at] = places[..]
+            && !cfg!(target_os = "macos")
+        {
+            data[at + 2..at + 4].copy_from_slice(&[0xb1, 0x01]);
+            std::fs::write(&library, data).unwrap();
+            let r = std::process::Command::new(dir.join(exe_name(config.target))).current_dir(&dir).output().unwrap();
+            let got = common::normalise(&r.stdout);
+            assert!(got == expected, "{label}, every CPU's: {}", common::diff_report(&expected, &got));
+        }
+    }
+}
+
 /// The shared library is made when it isn't there or was made from other code, kept when it's the
 /// one wanted, and never put in place of something else by its name; a program without math has none.
 #[test]

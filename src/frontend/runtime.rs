@@ -125,6 +125,16 @@ pub const SHARED: &[(&str, usize)] = &[
     ("acos", 1), ("atan", 1), ("atan2", 2), ("sinh", 1), ("cosh", 1), ("tanh", 1), ("asinh", 1), ("acosh", 1), ("atanh", 1), ("cbrt", 1), ("hypot", 2),
 ];
 
+/// The shared library's functions that make floats' texts, for 64-bit programs that have it for their
+/// math, as C's `printf` is in C's library: the runtime's function each one is.
+pub const SHARED_TEXT: [(&str, &str); 2] = [("float_spec", FLOAT_SPEC), ("printf", PRINTF)];
+
+/// The names of all the shared library's functions for programs for `target`.
+pub fn shared_names(target: Target) -> impl Iterator<Item = &'static str> {
+    let texts = if target.is_64_bit() { &SHARED_TEXT[..] } else { &[] };
+    SHARED.iter().map(|(name, _)| *name).chain(texts.iter().map(|(name, _)| *name))
+}
+
 /// The shared libraries, by the start of their functions' names: each its own, so that programs
 /// of every kind can be in one folder.
 pub const SHARED_LIBRARIES: [(&str, &str); 3] = [("surf_avx2_", "surf-avx2"), ("surf32_", "surf32"), ("surf_", "surf")];
@@ -160,7 +170,8 @@ pub fn shared_function(symbol: &str) -> Option<(&'static str, &'static str)> {
         1 => (&symbol["surf32_".len()..], "surf32.lib"),
         _ => (&symbol["surf_".len()..], "surf.lib"),
     };
-    SHARED.iter().find(|(f, _)| *f == rest).map(|(f, _)| (*f, library))
+    let text = SHARED_TEXT.iter().filter(|_| library != "surf32.lib").map(|(f, _)| *f);
+    SHARED.iter().map(|(f, _)| *f).chain(text).find(|f| *f == rest).map(|f| (f, library))
 }
 
 /// Whether `symbol`, as a call names it, is one of the functions of Surf's math a program calls,
@@ -173,7 +184,7 @@ pub fn math_symbol(symbol: &str) -> bool {
     let symbol = symbol.strip_prefix('_').unwrap_or(symbol);
     match symbol.strip_prefix("sf_") {
         Some(name) => shared_math(name).is_some() || stage(name),
-        None => shared_function(symbol).is_some(),
+        None => shared_function(symbol).is_some_and(|(name, _)| SHARED.iter().any(|(f, _)| *f == name)),
     }
 }
 
@@ -181,6 +192,11 @@ pub fn math_symbol(symbol: &str) -> bool {
 pub fn shared_math(name: &str) -> Option<&'static str> {
     let rest = name.strip_prefix(PREFIX)?;
     SHARED.iter().find(|(f, _)| *f == rest).map(|(f, _)| *f)
+}
+
+/// The shared library's name for the runtime's function `name`, if it has it.
+pub fn shared_name(name: &str) -> Option<&'static str> {
+    shared_math(name).or_else(|| SHARED_TEXT.iter().find(|(_, own)| *own == name).map(|(f, _)| *f))
 }
 
 /// Whether `library` is the import library of one of the shared libraries.
@@ -316,7 +332,13 @@ pub fn first_stage(name: &str) -> bool {
 
 /// Whether `name` is the first stage of several of Surf's math functions, which do nothing but call it.
 fn stage(name: &str) -> bool {
-    matches!(name, "__sf_circle_trig" | "__sf_circle_tan" | "__sf_circle_fused" | "__sf_circle_tan_fused" | "__sf_arc")
+    matches!(name, "__sf_circle_trig" | "__sf_circle_tan" | "__sf_circle_fused" | "__sf_circle_tan_fused" | "__sf_arc") || small(name)
+}
+
+/// Whether `name` is the first stage for the arguments near 0 of one of those: called as the last step of
+/// it, and as often.
+pub fn small(name: &str) -> bool {
+    matches!(name, "__sf_small_sin" | "__sf_small_cos" | "__sf_small_tan")
 }
 
 /// The names of the functions written in `source`.
