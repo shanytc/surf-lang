@@ -2227,12 +2227,13 @@ fn __sf_circle_fused(x: float, turn: int) -> float {
         let sm = __sf_muladd(u * z, __sf_muladd(z, __sf_muladd(z, -0.00019841020588822364, 0.008333333332769716), -0.16666666666666666), ul);
         let cm = z * __sf_muladd(z * z, __sf_muladd(z, 2.4801338048883633e-05, -0.0013888888888325271), __sf_muladd(z, 0.041666666666666664, -0.5));
         let h = __sf_muladd(ch, u, sh);
-        let l = __sf_muladd(sh, cm, __sf_muladd(ch, sm, __sf_muladd(cosine[1], u, sine[1]) + __sf_muladd(ch, u, sh - h)));
+        let l = __sf_muladd(ch, sm, __sf_muladd(ch, u, sh - h)) + __sf_muladd(sh, cm, __sf_muladd(cosine[1], u, sine[1]));
         // (4 roundings of u^2/2, and u ul, left out: below 2^-53 u^2; ul's own and pi/64's end, 2^-90 k)
         let err = __sf_muladd(z, 4.5e-16, __sf_fabs(k) * 1.7e-27);
         let up = h + (l + err);
         if h + (l - err) >= up {
-            return up;
+            // (between the two and so the same, but there sooner)
+            return h + l;
         }
     }
     return __sf_trig(x, turn >> 5);
@@ -2259,22 +2260,22 @@ fn __sf_circle_tan_fused(x: float) -> float {
         let sm = __sf_muladd(u * z, __sf_muladd(z, __sf_muladd(z, -0.00019841020588822364, 0.008333333332769716), -0.16666666666666666), ul);
         let cm = z * __sf_muladd(z * z, __sf_muladd(z, 2.4801338048883633e-05, -0.0013888888888325271), __sf_muladd(z, 0.041666666666666664, -0.5));
         let a1 = __sf_muladd(ch, u, sh);
-        let l = __sf_muladd(sh, cm, __sf_muladd(ch, sm, __sf_muladd(cl, u, sl) + __sf_muladd(ch, u, sh - a1)));
+        let l = __sf_muladd(ch, sm, __sf_muladd(ch, u, sh - a1)) + __sf_muladd(sh, cm, __sf_muladd(cl, u, sl));
         let b1 = __sf_nmuladd(sh, u, ch);
-        let bl = __sf_muladd(ch, cm, __sf_nmuladd(sh, sm, __sf_nmuladd(sl, u, cl) + __sf_nmuladd(sh, u, ch - b1)));
+        let bl = __sf_nmuladd(sh, sm, __sf_nmuladd(sh, u, ch - b1)) + __sf_muladd(ch, cm, __sf_nmuladd(sl, u, cl));
         // (each its nearest double and the rest: what's left out below is the rests' product)
         let h = a1 + l;
         l = l - (h - a1);
         let bh = b1 + bl;
         bl = bl - (bh - b1);
         let v = 1.0 / bh;
-        let q = h * v;
+        let q = h / bh;
         l = (__sf_nmuladd(q, bh, h) + __sf_nmuladd(q, bl, l)) * v;
         // (each part's error, 2.6e-16 u^2, times (1 + |q|)/|cos| <= sqrt(2)/cos^2; the rest's roundings)
         let err = __sf_muladd(z, 4.0e-16, __sf_fabs(k) * 2.5e-27 + 1.0e-31) * (v * v);
         let up = q + (l + err);
         if q + (l - err) >= up {
-            return up;
+            return q + l;
         }
     }
     return __sf_trig(x, 2);
@@ -2404,11 +2405,11 @@ fn __sf_sincos(x: float) -> float {
             let cm = z * __sf_muladd(z * z, __sf_muladd(z, 2.4801338048883633e-05, -0.0013888888888325271), __sf_muladd(z, 0.041666666666666664, -0.5));
             let err = __sf_muladd(z, 4.5e-16, __sf_fabs(k) * 1.7e-27);
             let h = __sf_muladd(ch, u, sh);
-            let l = __sf_muladd(sh, cm, __sf_muladd(ch, sm, __sf_muladd(cl, u, sl) + __sf_muladd(ch, u, sh - h)));
+            let l = __sf_muladd(ch, sm, __sf_muladd(ch, u, sh - h)) + __sf_muladd(sh, cm, __sf_muladd(cl, u, sl));
             let sin = h + (l + err);
             let low = h + (l - err);
             h = __sf_nmuladd(sh, u, ch);
-            l = __sf_muladd(ch, cm, __sf_nmuladd(sh, sm, __sf_nmuladd(sl, u, cl) + __sf_nmuladd(sh, u, ch - h)));
+            l = __sf_nmuladd(sh, sm, __sf_nmuladd(sh, u, ch - h)) + __sf_muladd(ch, cm, __sf_nmuladd(sl, u, cl));
             let cos = h + (l + err);
             if low >= sin and h + (l - err) >= cos {
                 return __sf_both(sin, cos);

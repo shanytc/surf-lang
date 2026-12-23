@@ -1143,43 +1143,45 @@ fn cpu_registers(wide: bool) -> (&'static str, &'static str, &'static str) {
 
 /// What the shared runtime's functions for 64-bit programs that may run on any CPU start with, those
 /// every CPU runs: where it has AVX2 and FMA, function `fused` instead, one jump away (and none where
-/// it hasn't); at the first call, `first`, which finds out (see `cpu_finder`).
+/// it hasn't); at the first call, `first`, which finds out.
 pub fn cpu_choice(d: Dialect, fused: &str, first: &str) -> String {
     format!("    cmp {}, 1\n    ja {fused}\n    jb {first}\n", d.dword(&format!("[{}]", d.function_symbol(CPU_KNOWN))))
 }
 
 /// Where the shared runtime keeps what it found of the CPU: its level (see `Cpu::level`) plus 1.
 const CPU_KNOWN: &str = "cpu_known";
+/// The function that finds it out, using no register that has one of a math function's values.
+const CPU_FOUND: &str = "cpu_found";
 
-/// The rest of it, an object of its own: for each pair of `functions`, the second, which finds out
-/// what the CPU has, using no register that has one of the call's values, and goes back to the first.
-pub fn cpu_finder(d: Dialect, functions: &[(String, String)]) -> String {
+/// What function `name` does at the first call, as `first` (see `cpu_choice`). In the object that has
+/// `name`: a function for programs can't be gone to from another one on Linux, where a program may
+/// have its own in its place.
+pub fn cpu_first(d: Dialect, name: &str, first: &str) -> String {
+    format!("{}    call {}\n    jmp {name}\n{}", d.function_start(first), d.function_symbol(CPU_FOUND), d.function_end(first))
+}
+
+/// What that object needs of the others: the functions `code`, and these.
+pub fn cpu_choice_imports(d: Dialect, code: &[String]) -> String {
+    let code: Vec<String> = code.iter().cloned().chain([d.function_symbol(CPU_FOUND)]).collect();
+    d.imports(&code, &[d.function_symbol(CPU_KNOWN)])
+}
+
+/// The object that finds out what the CPU has, and keeps it.
+pub fn cpu_finder(d: Dialect) -> String {
     let (level, _, bx) = cpu_registers(true);
-    let found = d.function_symbol("cpu_found");
+    let found = d.function_symbol(CPU_FOUND);
     let known = d.function_symbol(CPU_KNOWN);
     let mut s = d.runtime_header(&[]);
-    s.push_str(&d.imports(&functions.iter().map(|(name, _)| name.clone()).collect::<Vec<String>>(), &[]));
-    s.push_str(&d.exports(&functions.iter().map(|(_, first)| first.clone()).chain([known.clone()]).collect::<Vec<String>>()));
+    s.push_str(&d.exports(&[found.clone(), known.clone()]));
     s.push_str(d.zeroed_section());
     s.push_str(&d.zeroed(&known, 8));
     s.push_str(d.code_section());
-    for (name, first) in functions {
-        s.push_str(&d.function_start(first));
-        s.push_str(&format!("    call {found}\n    jmp {name}\n"));
-        s.push_str(&d.function_end(first));
-    }
     s.push_str(&d.function_start(&found));
     s.push_str(&cpu_level(true, "surf_cpu_done"));
     s.push_str(&format!("    pop {bx}\n    inc {level}\n    mov {}, {level}\n    ret\n", d.dword(&format!("[{known}]"))));
     s.push_str(&d.function_end(&found));
     s.push_str(&d.file_footer(&[]));
     s
-}
-
-/// What an object of the shared runtime that uses `cpu_choice` needs of the others: `code`, and what
-/// was found.
-pub fn cpu_choice_imports(d: Dialect, code: &[String]) -> String {
-    d.imports(code, &[d.function_symbol(CPU_KNOWN)])
 }
 
 /// The code of [`CPU_CHECK`] for a program that needs level `need`, 64-bit or 32-bit.

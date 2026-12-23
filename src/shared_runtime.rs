@@ -86,14 +86,14 @@ fn parts(backend: Backend, target: Target, format: Format, cpu: Cpu, by_cpu: boo
         Some(n) if n.parse::<u32>().is_ok() => Some(format!("{}_avx2_{n}", word.trim_end_matches(n).trim_end_matches('_'))),
         _ => word.strip_prefix(own.as_str()).map(|rest| format!("{other}{rest}")),
     });
-    let mut functions = Vec::new();
+    let mut firsts = String::new();
     let mut elsewhere = Vec::new();
     let mut starts = HashMap::new();
     for (math, _) in runtime::SHARED {
         let (plain, first, fused) = (d.extern_symbol(&runtime::shared_symbol(math, target, cpu)), name("surf_first_", math), d.extern_symbol(&runtime::shared_symbol(math, target, Cpu::Avx2)));
         starts.insert(d.function_start(&plain), common::cpu_choice(d, &fused, &first));
-        elsewhere.extend([fused, first.clone()]);
-        functions.push((plain, first));
+        elsewhere.push(fused);
+        firsts.push_str(&common::cpu_first(d, &plain, &first));
     }
     // (the object that has the functions: the last, with its own header)
     let at = plain.rfind(toolchain::RUNTIME_PART).unwrap_or(0);
@@ -101,9 +101,12 @@ fn parts(backend: Backend, target: Target, format: Format, cpu: Cpu, by_cpu: boo
     let mut imported = false;
     for line in plain[at..].split_inclusive('\n') {
         // (what's in the other objects is named before the first section of this one)
-        if !imported && d.code_section().trim_start().starts_with(line) {
+        if !imported && d.code_section().trim_start() == line {
             chosen.push_str(&common::cpu_choice_imports(d, &elsewhere));
+            chosen.push_str(line);
+            chosen.push_str(&firsts);
             imported = true;
+            continue;
         }
         chosen.push_str(line);
         if let Some(choice) = starts.remove(line) {
@@ -111,7 +114,7 @@ fn parts(backend: Backend, target: Target, format: Format, cpu: Cpu, by_cpu: boo
         }
     }
     assert!(imported && starts.is_empty(), "the shared runtime's functions are where they're expected");
-    vec![chosen, fused, common::cpu_finder(d, &functions)]
+    vec![chosen, fused, common::cpu_finder(d)]
 }
 
 /// `asm` with each word `to` gives another for replaced by it.
