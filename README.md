@@ -743,6 +743,9 @@ made it.
 fn area(r: float) -> float {
     return math.pi * r * r;           // Python's math
 }
+On 64-bit systems `surf` has each function twice, for any CPU and for those with AVX2 and FMA, and
+picks the one for the CPU it runs on, as Microsoft's and GNU's C libraries do; both give the same
+results, to the last bit.
 
 fn main() {
     // `/` divides exactly (Python 3); `div` and `~/` give ints

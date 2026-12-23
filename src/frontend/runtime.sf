@@ -143,14 +143,16 @@ fn __sf_atomic_cas_ptr(at: **u8, expected: *u8, new: *u8) -> *u8 {
 // `flags`: 1 `+`, 2 `0` (pad with zeros), 4 `#`, 8 `-` (left-aligned).
 // printf with floats made as every target makes them: `format` is one the code generators make
 // (see `common::runtime_print_format`), C's with `%<spec>r` for a float's text (`spec` as
-// `__sf_float_spec` takes it): each conversion is a `%`, flags, digits and `.` (all below `A`),
+// `__sf_float_spec` takes it, in base 16 with the digits `0` to `?`, but for the
+// bits it differs from `%.6f`'s in, none of them for `%f`): each conversion is a `%`, flags, digits and `.` (all below `A`),
 // then its letter, and takes one value; `values` are the values, 8 bytes each (a float's bits).
 // The text between is printed as it is (`%%` a percent sign), and each other conversion by printf
 // with its value. On 64-bit targets: a value passed whole, printf reads what the conversion says
 // of it.
 fn __sf_printf(format: *u8, values: *i64) {
-    let text: *u8 = malloc(1400);
-    let piece: *u8 = malloc(64);
+    // (a float's text, then a conversion on its own)
+    let text: *u8 = malloc(1464);
+    let piece = text + 1400;
     let p = format;
     let v = values;
     while *p != 0 {
@@ -170,16 +172,14 @@ fn __sf_printf(format: *u8, values: *i64) {
             let spec = 0;
             p = p + 1;
             while *p < b'A' {
-                // (the digits: the flags and `.` are below `0`)
-                if *p >= b'0' {
-                    spec = spec * 10 + (*p - b'0');
-                }
+                // (16 digits, `0` to `?`; what other conversions have here isn't used)
+                spec = (spec << 4) | (*p & 15);
                 p = p + 1;
             }
             let letter = *p;
             p = p + 1;
             if letter == b'r' {
-                printf("%s", __sf_float_spec((v as *float)[0], spec, text));
+                printf("%s", __sf_float_spec((v as *float)[0], spec ^ 0x70066, text));
             } else {
                 let n = p - start;
                 for j in 0..n {
@@ -191,7 +191,6 @@ fn __sf_printf(format: *u8, values: *i64) {
             v = v + 1;
         }
     }
-    free(piece);
     free(text);
 }
 

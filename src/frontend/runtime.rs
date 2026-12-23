@@ -85,6 +85,13 @@ pub fn own_math(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Surf's own function that is the shared library's `name`: `own_math`'s, and `__sf_sincos`, which
+/// no program names (it isn't C's `sincos`): both of an angle's at once, where a program asks for
+/// both (see `x64::lir`'s `sines_and_cosines`).
+pub fn own_shared(name: &str) -> Option<&'static str> {
+    if name == "sincos" { Some("__sf_sincos") } else { own_math(name) }
+}
+
 /// Where a program's calls of C's math functions go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MathFrom {
@@ -114,7 +121,7 @@ pub fn math_function(name: &str, target: Target, from: MathFrom) -> Option<Strin
 /// The functions of the shared library and how many values each takes (`rint` isn't one: it's
 /// shorter than a call).
 pub const SHARED: &[(&str, usize)] = &[
-    ("exp", 1), ("exp2", 1), ("expm1", 1), ("log", 1), ("log2", 1), ("log10", 1), ("log1p", 1), ("pow", 2), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1),
+    ("exp", 1), ("exp2", 1), ("expm1", 1), ("log", 1), ("log2", 1), ("log10", 1), ("log1p", 1), ("pow", 2), ("sin", 1), ("cos", 1), ("sincos", 1), ("tan", 1), ("asin", 1),
     ("acos", 1), ("atan", 1), ("atan2", 2), ("sinh", 1), ("cosh", 1), ("tanh", 1), ("asinh", 1), ("acosh", 1), ("atanh", 1), ("cbrt", 1), ("hypot", 2),
 ];
 
@@ -165,7 +172,7 @@ pub fn math_symbol(symbol: &str) -> bool {
     let symbol = symbol.strip_prefix("__imp_").unwrap_or(symbol);
     let symbol = symbol.strip_prefix('_').unwrap_or(symbol);
     match symbol.strip_prefix("sf_") {
-        Some(name) => shared_math(name).is_some() || matches!(name, "__sf_circle_trig" | "__sf_circle_tan"),
+        Some(name) => shared_math(name).is_some() || stage(name),
         None => shared_function(symbol).is_some(),
     }
 }
@@ -304,7 +311,12 @@ pub fn engine(name: &str) -> bool {
 /// call takes, put in place of a call in a loop though bigger than others are (see `x64::lir`);
 /// what's behind them, `math`'s other functions, stay calls.
 pub fn first_stage(name: &str) -> bool {
-    matches!(name, "__sf_circle_trig" | "__sf_circle_tan") || name.strip_prefix(PREFIX).is_some_and(|f| own_math(f) == Some(name))
+    stage(name) || name.strip_prefix(PREFIX).is_some_and(|f| own_math(f) == Some(name))
+}
+
+/// Whether `name` is the first stage of several of Surf's math functions, which do nothing but call it.
+fn stage(name: &str) -> bool {
+    matches!(name, "__sf_circle_trig" | "__sf_circle_tan" | "__sf_circle_fused" | "__sf_circle_tan_fused" | "__sf_arc")
 }
 
 /// The names of the functions written in `source`.

@@ -1086,16 +1086,13 @@ pub const UTF8_CONSOLE: &str = "__sf_utf8_console";
 /// `runtime::CPU_MISSING`. It keeps every register a function must keep.
 pub const CPU_CHECK: &str = "__sf_cpu_check";
 
-/// The code of [`CPU_CHECK`] for a program that needs level `need`, 64-bit or 32-bit.
-pub fn cpu_check(d: Dialect, need: u32) -> String {
-    let wide = d.target.is_64_bit();
-    let symbol = d.function_symbol(CPU_CHECK);
-    let missing = d.function_symbol(runtime::CPU_MISSING);
+/// Code that finds which instruction sets the CPU has (and the system saves the registers of) and
+/// puts the level (see `Cpu::level`) in `level`, using `saved` too: `bx`, which `cpuid` changes, is
+/// pushed, and the code ends at label `done`.
+fn cpu_level(wide: bool, done: &str) -> String {
     // (`cpuid` and `xgetbv` as bytes: MASM32's assembler knows neither)
     let (cpuid, xgetbv) = ("db 15, 162", "db 15, 1, 208");
-    // the level found, and the system's register-saving bits
-    let (level, saved, bx) = if wide { ("r9d", "r10d", "rbx") } else { ("esi", "edi", "ebx") };
-    let (done, fail) = ("__sf_cpu_done", "__sf_cpu_fail");
+    let (level, saved, bx) = cpu_registers(wide);
     let mut lines: Vec<String> = Vec::new();
     let mut ins = |s: &str| lines.push(format!("    {s}\n"));
     ins(&format!("push {bx}"));
@@ -1136,6 +1133,63 @@ pub fn cpu_check(d: Dialect, need: u32) -> String {
     ins(&format!("jne {done}"));
     ins(&format!("mov {level}, 2"));
     lines.push(format!("{done}:\n"));
+    lines.concat()
+}
+
+/// The registers `cpu_level` uses: the level's, the system's register-saving bits', and `cpuid`'s.
+fn cpu_registers(wide: bool) -> (&'static str, &'static str, &'static str) {
+    if wide { ("r9d", "r10d", "rbx") } else { ("esi", "edi", "ebx") }
+}
+
+/// What the shared runtime's functions for 64-bit programs that may run on any CPU start with, those
+/// every CPU runs: where it has AVX2 and FMA, function `fused` instead, one jump away (and none where
+/// it hasn't); at the first call, `first`, which finds out (see `cpu_finder`).
+pub fn cpu_choice(d: Dialect, fused: &str, first: &str) -> String {
+    format!("    cmp {}, 1\n    ja {fused}\n    jb {first}\n", d.dword(&format!("[{}]", d.function_symbol(CPU_KNOWN))))
+}
+
+/// Where the shared runtime keeps what it found of the CPU: its level (see `Cpu::level`) plus 1.
+const CPU_KNOWN: &str = "cpu_known";
+
+/// The rest of it, an object of its own: for each pair of `functions`, the second, which finds out
+/// what the CPU has, using no register that has one of the call's values, and goes back to the first.
+pub fn cpu_finder(d: Dialect, functions: &[(String, String)]) -> String {
+    let (level, _, bx) = cpu_registers(true);
+    let found = d.function_symbol("cpu_found");
+    let known = d.function_symbol(CPU_KNOWN);
+    let mut s = d.runtime_header(&[]);
+    s.push_str(&d.imports(&functions.iter().map(|(name, _)| name.clone()).collect::<Vec<String>>(), &[]));
+    s.push_str(&d.exports(&functions.iter().map(|(_, first)| first.clone()).chain([known.clone()]).collect::<Vec<String>>()));
+    s.push_str(d.zeroed_section());
+    s.push_str(&d.zeroed(&known, 8));
+    s.push_str(d.code_section());
+    for (name, first) in functions {
+        s.push_str(&d.function_start(first));
+        s.push_str(&format!("    call {found}\n    jmp {name}\n"));
+        s.push_str(&d.function_end(first));
+    }
+    s.push_str(&d.function_start(&found));
+    s.push_str(&cpu_level(true, "surf_cpu_done"));
+    s.push_str(&format!("    pop {bx}\n    inc {level}\n    mov {}, {level}\n    ret\n", d.dword(&format!("[{known}]"))));
+    s.push_str(&d.function_end(&found));
+    s.push_str(&d.file_footer(&[]));
+    s
+}
+
+/// What an object of the shared runtime that uses `cpu_choice` needs of the others: `code`, and what
+/// was found.
+pub fn cpu_choice_imports(d: Dialect, code: &[String]) -> String {
+    d.imports(code, &[d.function_symbol(CPU_KNOWN)])
+}
+
+/// The code of [`CPU_CHECK`] for a program that needs level `need`, 64-bit or 32-bit.
+pub fn cpu_check(d: Dialect, need: u32) -> String {
+    let wide = d.target.is_64_bit();
+    let symbol = d.function_symbol(CPU_CHECK);
+    let missing = d.function_symbol(runtime::CPU_MISSING);
+    let (level, _, bx) = cpu_registers(wide);
+    let (done, fail) = ("__sf_cpu_done", "__sf_cpu_fail");
+    let mut lines: Vec<String> = vec![cpu_level(wide, done)];
     let mut ins = |s: &str| lines.push(format!("    {s}\n"));
     ins(&format!("cmp {level}, {need}"));
     if !wide {
@@ -1719,13 +1773,13 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
 }
 
 /// About how many bytes the runtime's printf (`runtime::PRINTF`) takes, made for size.
-const RUNTIME_PRINTF_BYTES: usize = 265;
+const RUNTIME_PRINTF_BYTES: usize = 260;
 
 /// Whether the runtime's printf pays for itself in program `nodes` (`types` its types), made for
 /// size: `lir` prints floats through it where that looks shorter (see its prints), and each such
-/// print is then about 17 bytes shorter for each float (8 longer for the call, 3 for each other
-/// value: measured on the Matrix and Numpy demos); it's used where those prints save more than it
-/// takes.
+/// print is then about 20 bytes shorter for each float (8 longer for the call, 3 for each other
+/// value: measured on the Math demo), and its format longer or shorter; it's used where
+/// those prints save more than it takes.
 pub fn runtime_printf_pays(nodes: &[IRNode], types: &crate::frontend::types::Types) -> bool {
     let mut saved = 0usize;
     crate::frontend::optimize::visit(
@@ -1744,11 +1798,14 @@ pub fn runtime_printf_pays(nodes: &[IRNode], types: &crate::frontend::types::Typ
                     PrintArg::Expr(e) => types.of(e).resolved(),
                 })
                 .collect();
-            let Some((shown, _)) = plan(template, &tys, *newline, false) else { return };
+            let Some((shown, format)) = plan(template, &tys, *newline, false) else { return };
             let floats = shown.iter().filter(|how| matches!(how, Shown::FloatText { .. })).count();
             let others = shown.len() - floats;
-            if floats > 0 && 13 * floats > 8 + 3 * others && plan(template, &tys, *newline, true).is_some() {
-                saved += 17 * floats - 8 - 3 * others;
+            if floats > 0
+                && 13 * floats > 8 + 3 * others
+                && let Some((_, runtime_format)) = plan(template, &tys, *newline, true)
+            {
+                saved += (20 * floats + format.len()).saturating_sub(8 + 3 * others + runtime_format.len());
             }
         },
         &mut |_| {},
@@ -1821,11 +1878,24 @@ pub fn runtime_print_format(template: Option<&str>, types: &[Ty], newline: bool)
     plan(template, types, newline, true).map(|(_, format)| format)
 }
 
+/// What `runtime::float_spec` gives for `%f` (`%.6f`), the usual one: the runtime's printf is told
+/// how a float's differs from it.
+const USUAL_SPEC: i64 = 0x70066;
+
+/// `n` in base 16 with the digits `0` to `?`, one after the other in ASCII: the runtime's printf
+/// takes each with an `and`.
+fn base_16(n: i64) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    format!("{n:x}").chars().map(|c| char::from(b'0' + c.to_digit(16).expect("a digit") as u8)).collect()
+}
+
 fn plan(template: Option<&str>, types: &[Ty], newline: bool, runtime_floats: bool) -> Option<(Vec<Shown>, String)> {
     // (a float's conversion for the runtime's printf)
     let float = |how: Shown, ty: &Ty, conversion: String| match how {
         Shown::FloatText { conversion: c, precision, flags, width } if runtime_floats => {
-            runtime::float_spec(*ty == Ty::F32, i32::from(c), precision, flags, width).map(|spec| format!("%{spec}r"))
+            runtime::float_spec(*ty == Ty::F32, i32::from(c), precision, flags, width).map(|spec| format!("%{}r", base_16(spec ^ USUAL_SPEC)))
         }
         _ => Some(conversion),
     };

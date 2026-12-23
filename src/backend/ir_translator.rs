@@ -174,7 +174,7 @@ impl Backend {
         if target.os == Os::Windows { Backend::MASM32 } else { Backend::NASM }
     }
 
-    fn syntax(self) -> Syntax {
+    pub(crate) fn syntax(self) -> Syntax {
         match self {
             Backend::MASM32 => Syntax::Masm,
             Backend::NASM => Syntax::Nasm,
@@ -241,7 +241,7 @@ impl IRTranslator {
         opt: Opt,
         cpu: Cpu) -> (String, Vec<String>) {
         // (the libraries' choices between speed and size made: see `optimize::speed`)
-        let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os);
+        let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2);
         // the types of the program as written: the optimizer and the code generators use the same
         let types = Types::infer(&chosen);
         // (and the texts of floats it makes: the runtime's code for others left out)

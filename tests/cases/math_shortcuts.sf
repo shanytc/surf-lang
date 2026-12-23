@@ -1,0 +1,65 @@
+// What the compiler leaves out around floats and Surf's math: a loop that runs once and the bool
+// it decides, a quotient printed and then used again, the sine and cosine of one angle, the bigger
+// of two numbers, a number's sign; and floats printed in many ways, enough of them for the
+// runtime's own printf at -Os.
+let zero = 0.0;
+
+fn low(b: u8) -> int { return b; }
+fn low_signed(b: i8) -> int { return b; }
+
+fn totals(show: bool, n: int) -> float {
+    let a = 0.0;
+    let b = 0.0;
+    for i in 1..=n {
+        a += i * 0.5;
+        b += 1.0 / i;
+    }
+    if show { printf("means %.6f %.6f\n", a / 12.0, b / 12.0); }
+    let kept = a / 12.0;
+    a += 1.0;
+    return kept + a / 12.0 + b / 12.0;
+}
+
+fn again(n: int) -> float {
+    let sum = 0.0;
+    let all = 0.0;
+    for i in 0..n {
+        sum += i;
+        all += sum / 7.0;
+        printf("%.3f\n", sum / 7.0);
+        all += sum / 7.0;
+    }
+    return all;
+}
+
+fn both(x: float) -> float {
+    let s = sin(x);
+    let c = cos(x);
+    if x > 1.0 { return s * c + cos(x); }
+    return s - c + sin(x);
+}
+
+fn bigger(a: float, b: float) -> float { return a > b ? a : b; }
+fn smaller(a: float, b: float) -> float { return a < b ? a : b; }
+
+fn main() {
+    for round in 0..1 {
+        let show = round == 0;
+        printf("%.6f\n", totals(show, 40));
+        printf("%.6f\n", totals(not show, 9));
+    }
+    printf("%d %d\n", low(300 as u8), low_signed(200 as i8));
+    printf("%.6f\n", again(4));
+    for i in 0..4 { printf("%.9f\n", both(0.4 * i)); }
+    let huge = (zero + 1e308) * 10.0;
+    let nan = huge - huge;
+    printf("%.1f %.1f %.1f %.1f\n", bigger(1.0, 2.0), bigger(nan, 2.0), smaller(3.0, 2.0), smaller(nan, 2.0));
+    printf("%d %d\n", bigger(2.0, nan) == 2.0 ? 1 : 0, smaller(2.0, nan) == 2.0 ? 1 : 0);
+    printf("%.1f %.1f %.1f %.1f\n", bigger(-zero, zero), bigger(zero, -zero), smaller(-zero, zero), smaller(zero, -zero));
+    let x = 1234.5678;
+    printf("%f|%.0f|%.1f|%.12f|%e|%.3e|%g|%.10g\n", x, x, x, x, x, x, x, x);
+    printf("%+f|%+.2f|%F|%E|%G|%.15f|%.16f|%.17g\n", x, x, x, x, x * 1e9, x, x, x);
+    printf("%d%% %f|%s|%f|%c|%f|%f\n", 7, -x, "text", x * 1e-9, 'q', -zero, x * 1e20);
+    printf("%f|%f|%f|%f|%f|%f\n", asin(0.5), acos(0.5), atan(2.0), hypot(3.0, 4.0), tanh(-0.5), log(10.0));
+    printf("%f|%f|%f|%f|%f|%f\n", asin(-0.5), atan2(-1.0, -2.0), sinh(-1.0), expm1(-0.5), exp2(-3.0), pow(2.5, 3.5));
+}

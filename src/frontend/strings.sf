@@ -61,6 +61,12 @@ fn __sf_speed() -> int {
     return 1;
 }
 
+// 1 where `__sf_muladd` and `__sf_nmuladd` round once (64-bit programs for AVX2), else 0: put in place
+// of each call as `__sf_speed`'s is
+fn __sf_fma() -> int {
+    return 0;
+}
+
 // 1 where the program checks what it does as it runs (indexes, and matrices' shapes: see
 // `matrix.sf`), 0 where it's made with `--no-checks`: put in place of each call as `__sf_speed`
 // is (see `optimize::remove_checks`), so the checks a program is made without leave no code.

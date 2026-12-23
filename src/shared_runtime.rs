@@ -7,12 +7,20 @@
 //! with. It ends with a stamp, the SHA-256 of the code it was made from: a build makes it only if
 //! it isn't there yet or its stamp is another's. What its functions are called and take never
 //! changes, so a program built earlier runs with a library made later.
+//!
+//! The library for 64-bit programs that may run on any CPU has its functions twice: as every such
+//! CPU runs them, and for those with AVX2 and FMA, which work them out quicker; each call goes to
+//! the ones for the CPU it runs on (`common::cpu_choice`), as in Microsoft's and GNU's C libraries. Both
+//! give the double nearest the true value, so what a program prints doesn't depend on it. (Where
+//! FASM writes the library itself, in one go, it has the first alone.)
 
 use crate::backend::ir_translator::IRTranslator;
-use crate::backend::{Backend, Cpu, Format, Opt, Os, Target};
+use crate::backend::dialect::Dialect;
+use crate::backend::{common, Backend, Cpu, Format, Opt, Os, Target};
 use crate::frontend::runtime::{self, MathFrom};
 use crate::frontend::{lower, optimize, preprocess, Parser};
 use crate::toolchain::{self, Linker, LinkerTools};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// What comes before the hash at the end of the library's file.
@@ -40,7 +48,7 @@ fn source(target: Target, cpu: Cpu) -> String {
         .map(|(name, values)| {
             let symbol = runtime::shared_symbol(name, target, cpu);
             match values {
-                1 => format!("fn {symbol}(x: float) -> float {{ return {name}(x); }}\n"),
+                1 => format!("fn {symbol}(x: float) -> float {{ return {}(x); }}\n", if *name == "sincos" { "__sf_sincos" } else { name }),
                 _ => format!("fn {symbol}(x: float, y: float) -> float {{ return {name}(x, y); }}\n"),
             }
         })
@@ -59,10 +67,72 @@ fn assembly(backend: Backend, target: Target, format: Format, cpu: Cpu) -> (Stri
     IRTranslator::translate_cpu(&ir, &functions, backend, target, format, Opt::O3, cpu)
 }
 
+/// The library's assembly, in as many parts as it's assembled in: one, or for each kind of CPU
+/// (see the top of this file) if `by_cpu`, those two and what tells one CPU from another.
+fn parts(backend: Backend, target: Target, format: Format, cpu: Cpu, by_cpu: bool) -> Vec<String> {
+    if !(by_cpu && target.is_64_bit() && cpu == Cpu::Sse2) {
+        return vec![assembly(backend, target, format, cpu).0];
+    }
+    let (plain, fused) = std::thread::scope(|threads| {
+        let fused = threads.spawn(|| assembly(backend, target, format, Cpu::Avx2).0);
+        (assembly(backend, target, format, cpu).0, fused.join().expect("the shared runtime's code made"))
+    });
+    let d = Dialect::new(backend.syntax(), target, format);
+    let name = |start: &str, name: &str| d.extern_symbol(&format!("{start}{name}"));
+    // (what's Surf's own has the same names in both, and so have the numbers in the code and the
+    // places in it, which GoLink sees too)
+    let (own, other) = (d.extern_symbol("sf_"), d.extern_symbol("sf_avx2_"));
+    let fused = renamed(&fused, |word| match word.strip_prefix("lit").or_else(|| word.strip_prefix("label_")) {
+        Some(n) if n.parse::<u32>().is_ok() => Some(format!("{}_avx2_{n}", word.trim_end_matches(n).trim_end_matches('_'))),
+        _ => word.strip_prefix(own.as_str()).map(|rest| format!("{other}{rest}")),
+    });
+    let mut functions = Vec::new();
+    let mut elsewhere = Vec::new();
+    let mut starts = HashMap::new();
+    for (math, _) in runtime::SHARED {
+        let (plain, first, fused) = (d.extern_symbol(&runtime::shared_symbol(math, target, cpu)), name("surf_first_", math), d.extern_symbol(&runtime::shared_symbol(math, target, Cpu::Avx2)));
+        starts.insert(d.function_start(&plain), common::cpu_choice(d, &fused, &first));
+        elsewhere.extend([fused, first.clone()]);
+        functions.push((plain, first));
+    }
+    // (the object that has the functions: the last, with its own header)
+    let at = plain.rfind(toolchain::RUNTIME_PART).unwrap_or(0);
+    let mut chosen = plain[..at].to_string();
+    let mut imported = false;
+    for line in plain[at..].split_inclusive('\n') {
+        // (what's in the other objects is named before the first section of this one)
+        if !imported && d.code_section().trim_start().starts_with(line) {
+            chosen.push_str(&common::cpu_choice_imports(d, &elsewhere));
+            imported = true;
+        }
+        chosen.push_str(line);
+        if let Some(choice) = starts.remove(line) {
+            chosen.push_str(&choice);
+        }
+    }
+    assert!(imported && starts.is_empty(), "the shared runtime's functions are where they're expected");
+    vec![chosen, fused, common::cpu_finder(d, &functions)]
+}
+
+/// `asm` with each word `to` gives another for replaced by it.
+fn renamed(asm: &str, to: impl Fn(&str) -> Option<String>) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(asm.len() + asm.len() / 8);
+    let mut rest = asm;
+    while let Some(start) = rest.find(part) {
+        let end = rest[start..].find(|c| !part(c)).map_or(rest.len(), |n| start + n);
+        let word = &rest[start..end];
+        out.push_str(&rest[..start]);
+        out.push_str(&to(word).unwrap_or_else(|| word.to_string()));
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
 /// The stamp the library made by this compiler has: the same whichever assembler and linker made
 /// it, as they give the same instructions.
-fn stamp(target: Target, cpu: Cpu) -> Vec<u8> {
-    let (asm, _) = assembly(Backend::NASM, target, Format::Object, cpu);
+fn stamp(target: Target, cpu: Cpu, by_cpu: bool) -> Vec<u8> {
+    let asm = parts(Backend::NASM, target, Format::Object, cpu, by_cpu).concat();
     [STAMP, crate::sha256::hex_digest(asm.as_bytes()).as_bytes(), b"\n"].concat()
 }
 
@@ -107,8 +177,14 @@ pub struct Tools<'a> {
 pub fn provide(dir: &Path, target: Target, cpu: Cpu, tools: &Tools) -> Result<(PathBuf, bool), String> {
     let cpu = runtime::shared_cpu(target, cpu);
     let path = dir.join(file_name(target, cpu));
-    let stamp = stamp(target, cpu);
-    match look(&path, &stamp)? {
+    // (FASM alone makes the simpler one, but the other does as well)
+    let by_cpu = tools.linker_tools.is_some();
+    let stamp = stamp(target, cpu, by_cpu);
+    let found = match look(&path, &stamp)? {
+        Found::Older if !by_cpu => look(&path, &self::stamp(target, cpu, true))?,
+        found => found,
+    };
+    match found {
         Found::Current => return Ok((path, false)),
         Found::Foreign => return Err(format!("{} is not Surf's runtime: move it, or build the program into another folder", path.display())),
         Found::Nothing | Found::Older => {}
@@ -130,22 +206,27 @@ pub fn provide(dir: &Path, target: Target, cpu: Cpu, tools: &Tools) -> Result<(P
 /// Make the library in folder `work`.
 fn make(work: &Path, target: Target, cpu: Cpu, tools: &Tools, stamp: &[u8]) -> Result<PathBuf, String> {
     let format = tools.linker.input_format();
-    let (mut asm, _) = assembly(tools.backend, target, format, cpu);
+    let mut parts = parts(tools.backend, target, format, cpu, tools.linker_tools.is_some());
     if tools.linker == Linker::GoLink && !target.is_64_bit() {
         // (GoLink exports a name as the code has it: here without 32-bit C's underscore, which it
         // drops from the names programs import; MASM adds none to a `syscall` function's)
-        asm = asm.replace("_surf32_", "surf32_");
-        asm = asm.lines().map(|l| if l.starts_with("surf32_") && l.ends_with(" proc") { format!("{l} syscall\n") } else { format!("{l}\n") }).collect();
+        for asm in &mut parts {
+            *asm = asm.replace("_surf32_", "surf32_");
+            *asm = asm.lines().map(|l| if l.starts_with("surf32_") && l.ends_with(" proc") { format!("{l} syscall\n") } else { format!("{l}\n") }).collect();
+        }
     }
     let library = work.join(file_name(target, cpu));
-    let asm_path = work.join("runtime.asm");
     match tools.linker_tools {
         None => {
-            toolchain::assemble_text(tools.backend, target, tools.assembler, &asm, &asm_path, &library)?;
+            toolchain::assemble_text(tools.backend, target, tools.assembler, &parts[0], &work.join("runtime.asm"), &library)?;
         }
         Some(linker_tools) => {
-            let obj = work.join("runtime").with_extension(target.obj_extension());
-            let objects = toolchain::assemble_text(tools.backend, target, tools.assembler, &asm, &asm_path, &obj)?;
+            let mut objects = Vec::new();
+            for (i, asm) in parts.iter().enumerate() {
+                let part = work.join(format!("runtime{i}"));
+                let obj = part.with_extension(target.obj_extension());
+                objects.extend(toolchain::assemble_text(tools.backend, target, tools.assembler, asm, &part.with_extension("asm"), &obj)?);
+            }
             let objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
             let exports: Vec<String> = runtime::SHARED.iter().map(|(name, _)| runtime::shared_symbol(name, target, cpu)).collect();
             toolchain::link_library(tools.linker, target, linker_tools, &objects, &exports, &library)?;

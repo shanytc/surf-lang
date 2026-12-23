@@ -1,7 +1,7 @@
 pub mod ir_translator;
 pub(crate) mod common;
 mod peephole;
-mod dialect;
+pub(crate) mod dialect;
 pub mod target;
 mod x64;
 mod x86;

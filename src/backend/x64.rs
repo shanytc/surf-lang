@@ -409,7 +409,7 @@ pub fn generate<'a>(
 
     // (the shared runtime is the runtime's functions themselves: its program's only name them)
     if dialect.shared.is_some() {
-        cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_math(name)).map(str::to_string));
+        cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_shared(name)).map(str::to_string));
     }
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();

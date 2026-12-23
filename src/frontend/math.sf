@@ -92,6 +92,23 @@ fn __sf_muladd(a: float, b: float, c: float) -> float {
     return a * b + c;
 }
 
+// z r - 1 exactly, for z from 1 to 2, r near 1/z in 8 bits and c 1/r in 12 bits after the point, d = c r - 1:
+// z - c is exact, a multiple of 2^-52, so its product with r a multiple of 2^-60, and all of it is below
+// 2^-7. With FMA it's one instruction, which needs neither c nor d (see `x64::lir`)
+fn __sf_off_one(z: float, r: float, c: float, d: float) -> float {
+    return (z - c) * r + d;
+}
+
+// a, which isn't below 0, with x's sign
+fn __sf_signed(a: float, x: float) -> float {
+    return x < 0.0 ? -a : a;
+}
+
+// two results of one function, in one register (on 32-bit the first alone)
+fn __sf_both(a: float, b: float) -> float {
+    return a;
+}
+
 // (`c + a * -b` where b is a constant: a sum can be worked out in either of its registers, a
 // difference only in its first, after a copy; so too `(a - h) + t` below, for `t - (h - a)`)
 fn __sf_nmuladd(a: float, b: float, c: float) -> float {
@@ -395,9 +412,31 @@ fn __sf_expm1_parts(x: float, lo: *float, m: *int, err: *float) -> float {
     return hi;
 }
 
+// c0 + c1 t + ... for t + tl next to 0 and `many` coefficients, each a double-double at c: the first
+// `exact` terms in double-doubles, what comes after them, below 2^-45 of the whole, in doubles
+fn __sf_dd_series(t: float, tl: float, c: *float, exact: int, many: int, lo: *float) -> float {
+    let h = 0.0;
+    let i = many + many - 2;
+    while i >= exact + exact {
+        h = h * t + c[i];
+        i = i - 2;
+    }
+    let l = 0.0;
+    while i >= 0 {
+        let p = h * t;
+        let pe = __sf_prod_error(h, t, p) + (h * tl + l * t);
+        h = c[i] + p;
+        l = (p - (h - c[i])) + (pe + c[i + 1]);
+        i = i - 2;
+    }
+    *lo = l;
+    return h;
+}
+
 // log(x) + extra ln2 for a normal x > 0, as hi + *lo off by at most *err: k ln2 + log(c) +
 // log(1 + t) for x = 2^k m, c = j/32 next to m and t = (m - c)/c (exactly, as t + dt), its
-// series to t^12 with t^2 exact
+// series to t^12 with t^2 exact; or, but for the shortest code, all of it in double-doubles: what a
+// first stage couldn't tell this does, but for one in 2^30
 fn __sf_log_quick(x: float, extra: int, lo: *float, err: *float) -> float {
     let w = __sf_high(x);
     let e = ((w >> 20) & 2047) - 1023;
@@ -414,6 +453,27 @@ fn __sf_log_quick(x: float, extra: int, lo: *float, err: *float) -> float {
     // t + dt = d (1/c), the product exact
     let t = d * ic;
     let dt = (__sf_prod_error(d, ic, t)) + d * __sf_log_table[i + 1];
+    if __sf_speed() != 0 {
+        // log(1 + t)/t to t^19, its first eight terms in double-doubles
+        let sl = 0.0;
+        let sh = __sf_dd_series(t, dt, &__sf_log_series[0], 8, 20, &sl);
+        sh = __sf_dd_mul(sh, sl, t, dt, &sl);
+        let k = (e + extra) as float;
+        let lc = __sf_log_table[i + 2];
+        let p = k * __SF_LN2_42;
+        let h = p + lc;
+        let v = h - p;
+        let l = (p - (h - v)) + (lc - v);
+        p = h;
+        h = p + sh;
+        v = h - p;
+        l = (l + ((p - (h - v)) + (sh - v))) + (k * __SF_LN2_42_LO + __sf_log_table[i + 3] + sl);
+        let hi = h + l;
+        *lo = l - (hi - h);
+        // (the series and its product by 2^-97 of t; k ln2 and log(c) as below)
+        *err = 2.524354896707238e-29 * __sf_math_abs(t) + 1.0097419586828951e-28 * (__sf_math_abs(k) + __sf_math_abs(lc));
+        return hi;
+    }
     // t^2 exactly, as s + sl
     let s = t * t;
     let sl = __sf_prod_error(t, t, s);
@@ -580,6 +640,11 @@ fn __sf_exp2(x: float) -> float {
 fn __sf_exp2_slower(x: float) -> float {
     if __sf_speed() != 0 {
         if x > -990.0 and x < 990.0 {
+            // (a whole power of 2, exactly)
+            let whole = x as int;
+            if whole as float == x {
+                return __sf_power(1.0, whole);
+            }
             let kk = x + 13194139533312.0;
             let y = x - (kk - 13194139533312.0);
             let r = y * 0.6931471805599453;
@@ -804,7 +869,7 @@ fn __sf_sinh(y: float) -> float {
         let err = __sf_muladd(__sf_fabs(ph), __sf_muladd(__sf_fabs(r), 1.6e-15, own), least * cc);
         let up = h + (l + err);
         if h + (l - err) >= up {
-            return y < 0.0 ? -up : up;
+            return __sf_signed(up, y);
         }
     }
     return __sf_sinh_slower(y);
@@ -927,7 +992,7 @@ fn __sf_tanh(x: float) -> float {
         let err = __sf_muladd(__sf_fabs(p), __sf_muladd(z, 3.0e-16, own), 1.0e-31);
         let up = g + (l + err);
         if g + (l - err) >= up {
-            return x < 0.0 ? -up : up;
+            return __sf_signed(up, x);
         }
     }
     if a >= 8.0 and a < 22.0 {
@@ -941,7 +1006,7 @@ fn __sf_tanh(x: float) -> float {
         let l = ((1.0 - g) - v) + 0.5 * v * v;
         let up = g + (l + v * 1.0e-15 + v * v * v);
         if g + (l - v * 1.0e-15 - v * v * v) >= up {
-            return x < 0.0 ? -up : up;
+            return __sf_signed(up, x);
         }
     }
     // (1 - 2 e^(-2a) is nearer 1 than the double before it from 19.1 on)
@@ -987,7 +1052,7 @@ fn __sf_tanh_second(y: float) -> float {
         let err = __sf_muladd(__sf_fabs(p) * f * (f + f), __sf_muladd(__sf_fabs(r), 6.0e-16, own), t * 2.2e-22);
         let up = t + (l + err);
         if t + (l - err) >= up {
-            return y < 0.0 ? -up : up;
+            return __sf_signed(up, y);
         }
     }
     return __sf_tanh_slower(y);
@@ -1057,24 +1122,22 @@ fn __sf_log(x: float) -> float {
     let w = __sf_high(x);
     if w >= 1048576 and w < 2146435072 {
         let d = w - 1072693248;
-        let row = &__sf_log_short[(d >> 11) & 508];
-        let t = (__sf_mantissa(x) - row[0]) * row[1];
+        let row = &__sf_log_short[((d >> 13) & 127) * 5];
+        let t = __sf_off_one(__sf_mantissa(x), row[0], row[3], row[4]);
         let k = (d >> 20) as float;
-        let a = __sf_muladd(k, __SF_LN2_42, row[2]);
+        let a = __sf_muladd(k, __SF_LN2_42, row[1]);
         let h = a + t;
         // (in this order no more than six numbers are needed at a time: Windows' functions have
         // that many registers to themselves, and give any others back as they were)
-        let b = ((a - h) + t) + __sf_muladd(k, __SF_LN2_42_LO, row[3]);
+        let b = ((a - h) + t) + __sf_muladd(k, __SF_LN2_42_LO, row[2]);
         let s = t * t;
         let c = __sf_nmuladd(s, 0.5, b);
-        let p = __sf_muladd(t, -0.16666858748732793, 0.20000219522295695) * s;
+        let p = __sf_muladd(s, 0.1418058945887512, __sf_muladd(t, -0.16667239096460582, 0.20000005096566154)) * s;
         let s3 = s * t;
-        let l = __sf_muladd(s3, p + __sf_muladd(t, -0.24999999999631048, 0.33333333332911674), c);
-        // (t is off by 1/c's rounding and its own, 2^-53 |t| each, |t| <= 2^-8: 2^-60; the series by
-        // 2^-61.8, the rest's roundings by 2^-66)
-        // (the error's in the table: l is the sum's upper end)
-        let up = h + l;
-        if h + (l - 2.3e-18) >= up {
+        let l = __sf_muladd(s3, p + __sf_muladd(t, -0.24999999993590577, 0.3333333333327695), c);
+        // (t is exact; the series is off by 7e-21, t^2/2 and the two sums by a rounding of 2^-15 each)
+        let up = h + (l + 2.0e-20);
+        if h + (l - 2.0e-20) >= up {
             return up;
         }
     }
@@ -1177,16 +1240,16 @@ fn __sf_log1p(x: float) -> float {
             let v = 1.0 + x;
             let o = x < 1.0 ? x - (v - 1.0) : 1.0 - (v - x);
             let d = __sf_high(v) - 1072693248;
-            let row = &__sf_log_short[(d >> 11) & 508];
-            let t = (__sf_mantissa(v) - row[0]) * row[1];
+            let row = &__sf_log_short[((d >> 13) & 127) * 5];
+            let t = __sf_off_one(__sf_mantissa(v), row[0], row[3], row[4]);
             let k = (d >> 20) as float;
-            let a = __sf_muladd(k, __SF_LN2_42, row[2]);
+            let a = __sf_muladd(k, __SF_LN2_42, row[1]);
             let h = a + t;
             let s = t * t;
-            let p = __sf_muladd(s, __sf_muladd(t, -0.16666858748732793, 0.20000219522295695), __sf_muladd(t, -0.24999999999631048, 0.33333333332911674));
-            let l = ((a - h) + t) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[3])) + o / v);
-            let up = h + l;
-            if h + (l - 2.3e-18) >= up {
+            let p = __sf_muladd(s, __sf_muladd(s, 0.1418058945887512, __sf_muladd(t, -0.16667239096460582, 0.20000005096566154)), __sf_muladd(t, -0.24999999993590577, 0.3333333333327695));
+            let l = ((a - h) + t) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[2])) + o / v);
+            let up = h + (l + 2.0e-20);
+            if h + (l - 2.0e-20) >= up {
                 return up;
             }
         } else if w >= 1045430272 {
@@ -1229,16 +1292,16 @@ fn __sf_log1p_slower(x: float) -> float {
 // log(v + o v), v at least 1.2 and o below 2^-51: log's first stage; nan where it can't tell
 fn __sf_log_with(v: float, o: float) -> float {
     let d = __sf_high(v) - 1072693248;
-    let row = &__sf_log_short[(d >> 11) & 508];
-    let t = (__sf_mantissa(v) - row[0]) * row[1];
+    let row = &__sf_log_short[((d >> 13) & 127) * 5];
+    let t = __sf_off_one(__sf_mantissa(v), row[0], row[3], row[4]);
     let k = (d >> 20) as float;
-    let a = __sf_muladd(k, __SF_LN2_42, row[2]);
+    let a = __sf_muladd(k, __SF_LN2_42, row[1]);
     let h = a + t;
     let s = t * t;
-    let p = __sf_muladd(s, __sf_muladd(t, -0.16666858748732793, 0.20000219522295695), __sf_muladd(t, -0.24999999999631048, 0.33333333332911674));
-    let l = (((a - h) + t) + __sf_nmuladd(s, 0.5, __sf_muladd(k, __SF_LN2_42_LO, row[3]) + o)) + (t * s) * p;
-    let up = h + l;
-    if h + (l - 2.3e-18) >= up {
+    let p = __sf_muladd(s, __sf_muladd(s, 0.1418058945887512, __sf_muladd(t, -0.16667239096460582, 0.20000005096566154)), __sf_muladd(t, -0.24999999993590577, 0.3333333333327695));
+    let l = (((a - h) + t) + __sf_nmuladd(s, 0.5, __sf_muladd(k, __SF_LN2_42_LO, row[2]) + o)) + (t * s) * p;
+    let up = h + (l + 2.0e-20);
+    if h + (l - 2.0e-20) >= up {
         return up;
     }
     return __sf_double(2146959360, 0);
@@ -1271,7 +1334,7 @@ fn __sf_asinh(x: float) -> float {
         let e = ((q - s1 * s1) - (s - s1) * (s + s1)) + ((a < 1.0 ? p - (q - 1.0) : 1.0 - (q - p)) + __sf_prod_error(a, a, p));
         let up = __sf_log_with(v, (e + 2.0 * s * (a - (v - s))) / (2.0 * s * v));
         if up == up {
-            return x < 0.0 ? -up : up;
+            return __sf_signed(up, x);
         }
     }
     return __sf_asinh_slower(x);
@@ -1421,19 +1484,19 @@ fn __sf_atanh(x: float) -> float {
         // (n's end less v times d's, and n - v d, over n = v d)
         let o = (((n - v1 * d1) - v1 * (d - d1)) - (v - v1) * d) + (a - (n - 1.0)) + v * (a - (1.0 - d));
         let u = __sf_high(v) - 1072693248;
-        let row = &__sf_log_short[(u >> 11) & 508];
+        let row = &__sf_log_short[((u >> 13) & 127) * 5];
         let mv = __sf_mantissa(v);
-        let t = (mv - row[0]) * row[1];
+        let t = __sf_off_one(mv, row[0], row[3], row[4]);
         let k = (u >> 20) as float;
-        let c = __sf_muladd(k, __SF_LN2_42, row[2]);
+        let c = __sf_muladd(k, __SF_LN2_42, row[1]);
         let h = c + t;
         let s = t * t;
-        let p = __sf_muladd(s, __sf_muladd(t, -0.16666858748732793, 0.20000219522295695), __sf_muladd(t, -0.24999999999631048, 0.33333333332911674));
-        let l = ((c - h) + t) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[3])) + o / n);
-        let up = h + l;
-        if h + (l - 2.4e-18) >= up {
+        let p = __sf_muladd(s, __sf_muladd(s, 0.1418058945887512, __sf_muladd(t, -0.16667239096460582, 0.20000005096566154)), __sf_muladd(t, -0.24999999993590577, 0.3333333333327695));
+        let l = ((c - h) + t) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[2])) + o / n);
+        let up = h + (l + 2.0e-20);
+        if h + (l - 2.0e-20) >= up {
             up = up * 0.5;
-            return x < 0.0 ? -up : up;
+            return __sf_signed(up, x);
         }
     }
     return __sf_atanh_slower(x);
@@ -1555,11 +1618,8 @@ fn __sf_pow(x: float, y: float) -> float {
     let wy = __sf_high(y) & 2147483647;
     if w >= 1048576 and w < 2146435072 and wy >= 1005584384 and wy < 1105199104 {
         let d = w - 1072693248;
-        let row = &__sf_pow_short[((d >> 13) & 127) * 3];
-        let z = __sf_mantissa(x);
-        let c = row[0];
-        let z1 = __sf_head(z);
-        let t = (z1 * c - 1.0) + (z - z1) * c;
+        let row = &__sf_log_short[((d >> 13) & 127) * 5];
+        let t = __sf_off_one(__sf_mantissa(x), row[0], row[3], row[4]);
         let k = (d >> 20) as float;
         let a = __sf_muladd(k, __SF_LN2_42, row[1]);
         let s = t * t;
@@ -1722,7 +1782,7 @@ fn __sf_cbrt(x: float) -> float {
         let up = t + (l + err);
         if t + (l - err) >= up {
             up = __sf_power(up, q - 1024);
-            return x < 0.0 ? -up : up;
+            return __sf_signed(up, x);
         }
     }
     return __sf_cbrt_slower(x);
@@ -1770,7 +1830,7 @@ fn __sf_cbrt_slower(x: float) -> float {
     return x < 0.0 ? -quick : quick;
 }
 
-// (first a cheap way, for |x| and |y| in [2^-400, 2^500): the squares and their sum exactly, r the root of
+// (first a cheap way, for |x| and |y| in [2^-256, 2^256): the squares and their sum exactly, r the root of
 // it rounded, and what r^2 is short of the sum by over 2 r)
 fn __sf_hypot(x: float, y: float) -> float {
     // (for the shortest code, without this stage)
@@ -1779,17 +1839,15 @@ fn __sf_hypot(x: float, y: float) -> float {
     }
     let a = __sf_fabs(x);
     let b = __sf_fabs(y);
-    let wa = __sf_high(a) - 653262848;
-    let wb = __sf_high(b) - 653262848;
-    if wa >= 0 and wa < 943718400 and wb >= 0 and wb < 943718400 {
+    let w = (__sf_high(a) - 804257792) | (__sf_high(b) - 804257792);
+    if w >= 0 and w < 536870912 {
         let m = a < b ? b : a;
         let n = a < b ? a : b;
         let p = m * m;
         let q = n * n;
         let s = p + q;
         let r = sqrt(s);
-        let r1 = __sf_head(r);
-        let e = ((s - r1 * r1) - (r - r1) * (r + r1)) + ((q - (s - p)) + (__sf_prod_error(m, m, p) + __sf_prod_error(n, n, q)));
+        let e = __sf_root_left(s, r) + ((q - (s - p)) + (__sf_prod_error(m, m, p) + __sf_prod_error(n, n, q)));
         let l = e * (0.5 / r);
         // (r + r1's rounding, 2^-74 of r, and the sums'; l^2/(2 r), 2^-107)
         let err = r * 2.5e-22;
@@ -2118,7 +2176,7 @@ fn __sf_small_trig(x: float, turn: int) -> float {
     let err = __sf_muladd(sh, 7.5e-19, z * 1.0e-16 + 1.0e-23);
     let up = h + (l + err);
     if h + (l - err) >= up {
-        return x < 0.0 ? -up : up;
+        return __sf_signed(up, x);
     }
     return __sf_trig(x, 0);
 }
@@ -2144,7 +2202,80 @@ fn __sf_small_tan(x: float) -> float {
     let err = __sf_muladd(__sf_fabs(e), 1.0e-15, __sf_muladd(z, 2.2e-15, th * 4.0e-21 + 1.0e-23));
     let up = h + (l + err);
     if h + (l - err) >= up {
-        return x < 0.0 ? -up : up;
+        return __sf_signed(up, x);
+    }
+    return __sf_trig(x, 2);
+}
+
+// Where multiplying and adding is one step, sin (`turn` 0) and cos (32) for 2^-26 <= |x| < 2^16 with no
+// number split: S + C u rounded once, and once more what that left out
+fn __sf_circle_fused(x: float, turn: int) -> float {
+    let w = (__sf_high(x) & 2147483647) - 1045430272;
+    if w >= 0 and w < 44040192 {
+        // n pi/64 less x in two parts, the first exact, the second's rounding kept
+        let kk = __sf_muladd(x, __SF_CIRCLE_N, 6755399441055744.0);
+        let k = kk - 6755399441055744.0;
+        let a = __sf_nmuladd(k, __SF_CIRCLE_1, x);
+        let u = __sf_nmuladd(k, __SF_CIRCLE_23, a);
+        let ul = __sf_nmuladd(k, __SF_CIRCLE_23, a - u);
+        let z = u * u;
+        let i = 2 * __sf_low(kk) + 2 * turn;
+        let sine = &__sf_circle_whole[i & 254];
+        let cosine = &__sf_circle_whole[(i + 64) & 254];
+        let sh = sine[0];
+        let ch = cosine[0];
+        let sm = __sf_muladd(u * z, __sf_muladd(z, __sf_muladd(z, -0.00019841020588822364, 0.008333333332769716), -0.16666666666666666), ul);
+        let cm = z * __sf_muladd(z * z, __sf_muladd(z, 2.4801338048883633e-05, -0.0013888888888325271), __sf_muladd(z, 0.041666666666666664, -0.5));
+        let h = __sf_muladd(ch, u, sh);
+        let l = __sf_muladd(sh, cm, __sf_muladd(ch, sm, __sf_muladd(cosine[1], u, sine[1]) + __sf_muladd(ch, u, sh - h)));
+        // (4 roundings of u^2/2, and u ul, left out: below 2^-53 u^2; ul's own and pi/64's end, 2^-90 k)
+        let err = __sf_muladd(z, 4.5e-16, __sf_fabs(k) * 1.7e-27);
+        let up = h + (l + err);
+        if h + (l - err) >= up {
+            return up;
+        }
+    }
+    return __sf_trig(x, turn >> 5);
+}
+
+// tan so: both, and their quotient with what's left of it over the cosine
+fn __sf_circle_tan_fused(x: float) -> float {
+    let w = (__sf_high(x) & 2147483647) - 1045430272;
+    if w >= 0 and w < 44040192 {
+        // n pi/64 less x in two parts, the first exact, the second's rounding kept
+        let kk = __sf_muladd(x, __SF_CIRCLE_N, 6755399441055744.0);
+        let k = kk - 6755399441055744.0;
+        let a = __sf_nmuladd(k, __SF_CIRCLE_1, x);
+        let u = __sf_nmuladd(k, __SF_CIRCLE_23, a);
+        let ul = __sf_nmuladd(k, __SF_CIRCLE_23, a - u);
+        let z = u * u;
+        let i = 2 * __sf_low(kk);
+        let sine = &__sf_circle_whole[i & 254];
+        let cosine = &__sf_circle_whole[(i + 64) & 254];
+        let sh = sine[0];
+        let sl = sine[1];
+        let ch = cosine[0];
+        let cl = cosine[1];
+        let sm = __sf_muladd(u * z, __sf_muladd(z, __sf_muladd(z, -0.00019841020588822364, 0.008333333332769716), -0.16666666666666666), ul);
+        let cm = z * __sf_muladd(z * z, __sf_muladd(z, 2.4801338048883633e-05, -0.0013888888888325271), __sf_muladd(z, 0.041666666666666664, -0.5));
+        let a1 = __sf_muladd(ch, u, sh);
+        let l = __sf_muladd(sh, cm, __sf_muladd(ch, sm, __sf_muladd(cl, u, sl) + __sf_muladd(ch, u, sh - a1)));
+        let b1 = __sf_nmuladd(sh, u, ch);
+        let bl = __sf_muladd(ch, cm, __sf_nmuladd(sh, sm, __sf_nmuladd(sl, u, cl) + __sf_nmuladd(sh, u, ch - b1)));
+        // (each its nearest double and the rest: what's left out below is the rests' product)
+        let h = a1 + l;
+        l = l - (h - a1);
+        let bh = b1 + bl;
+        bl = bl - (bh - b1);
+        let v = 1.0 / bh;
+        let q = h * v;
+        l = (__sf_nmuladd(q, bh, h) + __sf_nmuladd(q, bl, l)) * v;
+        // (each part's error, 2.6e-16 u^2, times (1 + |q|)/|cos| <= sqrt(2)/cos^2; the rest's roundings)
+        let err = __sf_muladd(z, 4.0e-16, __sf_fabs(k) * 2.5e-27 + 1.0e-31) * (v * v);
+        let up = q + (l + err);
+        if q + (l - err) >= up {
+            return up;
+        }
     }
     return __sf_trig(x, 2);
 }
@@ -2249,16 +2380,85 @@ fn __sf_circle_tan(x: float) -> float {
     return __sf_trig(x, 2);
 }
 
+// sin and cos of x at once, in one register (see `__sf_both`), as __sf_circle_trig works out each: what
+// it isn't sure of by itself, by __sf_trig. Not on 32-bit, where a program calls each.
+fn __sf_sincos(x: float) -> float {
+    let w = (__sf_high(x) & 2147483647) - 1045430272;
+    if __sf_fma() != 0 {
+        if w >= 0 and w < 44040192 {
+            // n pi/64 less x in two parts, the first exact, the second's rounding kept
+            let kk = __sf_muladd(x, __SF_CIRCLE_N, 6755399441055744.0);
+            let k = kk - 6755399441055744.0;
+            let a = __sf_nmuladd(k, __SF_CIRCLE_1, x);
+            let u = __sf_nmuladd(k, __SF_CIRCLE_23, a);
+            let ul = __sf_nmuladd(k, __SF_CIRCLE_23, a - u);
+            let z = u * u;
+            let i = 2 * __sf_low(kk);
+            let sine = &__sf_circle_whole[i & 254];
+            let cosine = &__sf_circle_whole[(i + 64) & 254];
+            let sh = sine[0];
+            let sl = sine[1];
+            let ch = cosine[0];
+            let cl = cosine[1];
+            let sm = __sf_muladd(u * z, __sf_muladd(z, __sf_muladd(z, -0.00019841020588822364, 0.008333333332769716), -0.16666666666666666), ul);
+            let cm = z * __sf_muladd(z * z, __sf_muladd(z, 2.4801338048883633e-05, -0.0013888888888325271), __sf_muladd(z, 0.041666666666666664, -0.5));
+            let err = __sf_muladd(z, 4.5e-16, __sf_fabs(k) * 1.7e-27);
+            let h = __sf_muladd(ch, u, sh);
+            let l = __sf_muladd(sh, cm, __sf_muladd(ch, sm, __sf_muladd(cl, u, sl) + __sf_muladd(ch, u, sh - h)));
+            let sin = h + (l + err);
+            let low = h + (l - err);
+            h = __sf_nmuladd(sh, u, ch);
+            l = __sf_muladd(ch, cm, __sf_nmuladd(sh, sm, __sf_nmuladd(sl, u, cl) + __sf_nmuladd(sh, u, ch - h)));
+            let cos = h + (l + err);
+            if low >= sin and h + (l - err) >= cos {
+                return __sf_both(sin, cos);
+            }
+        }
+    } else if w >= 0 and w < 44040192 {
+        let k = __sf_muladd(x, __SF_CIRCLE_N, 6755399441055744.0) - 6755399441055744.0;
+        let a = __sf_muladd(k, -__SF_CIRCLE_1, x);
+        let b = k * __SF_CIRCLE_2;
+        let u = a - b;
+        let ul = __sf_muladd(k, -__SF_CIRCLE_3, (a - u) - b);
+        let z = u * u;
+        let n = k as int;
+        let uh = (u + 50331648.0) - 50331648.0;
+        let sm = ((u - uh) + ul) + u * z * __sf_muladd(z, __sf_muladd(z, -0.00019841020588822364, 0.008333333332769716), -0.16666666666666666);
+        let cm = __sf_nmuladd(u, ul, z * __sf_muladd(z, __sf_muladd(z, __sf_muladd(z, 2.4801338048883633e-05, -0.0013888888888325271), 0.041666666666666664), -0.5));
+        let sine = &__sf_circle[(n & 127) * 2];
+        let cosine = &__sf_circle[((n + 32) & 127) * 2];
+        let sh = sine[0];
+        let sl = sine[1];
+        let ch = cosine[0];
+        let cl = cosine[1];
+        let s = sh + sl;
+        let c = ch + cl;
+        let err = __sf_muladd(z, 4.440892098500626e-16, 6.617444900424222e-24);
+        let h = sh + ch * uh;
+        let l = __sf_muladd(cl, uh, sl) + __sf_muladd(s, cm, c * sm);
+        let sin = h + (l + err);
+        let low = h + (l - err);
+        h = ch - sh * uh;
+        l = __sf_nmuladd(sl, uh, cl) + __sf_nmuladd(s, sm, c * cm);
+        let cos = h + (l + err);
+        if low >= sin and h + (l - err) >= cos {
+            return __sf_both(sin, cos);
+        }
+    }
+    let sin = __sf_sin(x);
+    return __sf_both(sin, __sf_cos(x));
+}
+
 fn __sf_sin(x: float) -> float {
-    return __sf_circle_trig(x, 0);
+    return __sf_fma() != 0 and __sf_speed() != 0 ? __sf_circle_fused(x, 0) : __sf_circle_trig(x, 0);
 }
 
 fn __sf_cos(x: float) -> float {
-    return __sf_circle_trig(x, 32);
+    return __sf_fma() != 0 and __sf_speed() != 0 ? __sf_circle_fused(x, 32) : __sf_circle_trig(x, 32);
 }
 
 fn __sf_tan(x: float) -> float {
-    return __sf_circle_tan(x);
+    return __sf_fma() != 0 and __sf_speed() != 0 ? __sf_circle_tan_fused(x) : __sf_circle_tan(x);
 }
 
 // ------------------------------------------------------- atan, atan2, asin, acos
@@ -2314,7 +2514,8 @@ fn __sf_atan_tiny(my: float, mx: float, d: int) -> float {
 }
 
 // atan(u + ul) for 0 <= u <= 1 (ul next to nothing), as hi + *lo off by at most *err: atan(c) +
-// atan(t) for c = j/16 next to u and t = (u - c)/(1 + u c) (as t + tl), its series to t^13
+// atan(t) for c = j/16 next to u and t = (u - c)/(1 + u c) (as t + tl), its series to t^13; or, but
+// for the shortest code, to t^23 in double-doubles
 fn __sf_atan_quick(u: float, ul: float, lo: *float, err: *float) -> float {
     let jf = (u * 16.0 + 6755399441055744.0) - 6755399441055744.0;
     let c = jf * 0.0625;
@@ -2329,6 +2530,22 @@ fn __sf_atan_quick(u: float, ul: float, lo: *float, err: *float) -> float {
     let q = t * d;
     let qe = __sf_prod_error(t, d, q);
     let tl = (((n - q) - qe) + ul - t * dl) / d;
+    if __sf_speed() != 0 {
+        // atan(t)/t in z = t^2, its first six terms in double-doubles
+        let zl = 0.0;
+        let zh = __sf_dd_mul(t, tl, t, tl, &zl);
+        let sl = 0.0;
+        let sh = __sf_dd_series(zh, zl, &__sf_atan_series[0], 6, 12, &sl);
+        sh = __sf_dd_mul(sh, sl, t, tl, &sl);
+        let i = (jf as int) * 2;
+        let a = __sf_atan_table[i];
+        let h = a + sh;
+        let l = (sh - (h - a)) + (__sf_atan_table[i + 1] + sl);
+        let hi = h + l;
+        *lo = l - (hi - h);
+        *err = 6.310887241768095e-30 * (__sf_math_abs(hi) + __sf_math_abs(t));
+        return hi;
+    }
     // atan(t) = t + t s
     let z = t * t;
     // (in pairs, side by side: a term after the other would wait for it; the first, whose sum's
@@ -2425,7 +2642,7 @@ fn __sf_atan(x: float) -> float {
         let err = __sf_muladd(__sf_fabs(t), 3.5e-16, 7.0e-20);
         let up = h + (l + err);
         if h + (l - err) >= up {
-            return x < 0.0 ? -up : up;
+            return __sf_signed(up, x);
         }
         return __sf_atan_slower(x);
     }
@@ -2459,7 +2676,7 @@ fn __sf_atan_low_slow(x: float, a: float, w: int) -> float {
         let l = (rest + (err - (v * q) * (q2 * q2))) + e;
         let up = h + l;
         if h + (l - 2.0 * err) >= up {
-            return x < 0.0 ? -up : up;
+            return __sf_signed(up, x);
         }
     } else if w >= 1045430272 and w < 1068498944 {
         let s = x * x;
@@ -2508,45 +2725,75 @@ fn __sf_one_minus_square(a: float, lo: *float) -> float {
     return __sf_dd_mul(dh, dl, ph, pl, lo);
 }
 
-// (first a cheap way: x + x^3 P(x^2) to 1/2, and above it by asin's half angle; about one result in
-// fifty isn't decided by it)
+// asin (`turned` 0) and acos (1)'s first stage, for 2^-26 <= |x| < 1. To 1/2 asin|x|, and above it 2 asin(s) from
+// pi/2, s = sqrt((1 - |x|)/2) and what's left of it: of y = c + u exactly, c the nearest 64th, A + G u and a series
+// for each c, A and G multiples of 2^-25 and the rest; then a multiple of it from 0, pi/2 or pi. About one
+// result in two thousand isn't decided by it
+fn __sf_arc(x: float, turned: int) -> float {
+    let a = __sf_fabs(x);
+    let w = __sf_high(a) - 1045430272;
+    if w >= 0 and w < 27262976 {
+        let y = a;
+        let yl = 0.0;
+        let which = turned * (4 - 2 * (__sf_high(x) >> 31));
+        if w >= 26214400 {
+            let z = 0.5 - 0.5 * a;
+            y = sqrt(z);
+            yl = __sf_root_left(z, y) * (0.5 / y);
+            which = which + 1;
+        }
+        let kk = y + 105553116266496.0;
+        let u = y - (kk - 105553116266496.0);
+        let row = &__sf_arc_short[__sf_low(kk) * 11];
+        let z = u * u;
+        let g = row[2];
+        let h = 0.0;
+        let l = 0.0;
+        if __sf_fma() != 0 {
+            h = __sf_muladd(g, u, row[0]);
+            l = __sf_muladd(g, u, row[0] - h);
+        } else {
+            let uh = (u + 50331648.0) - 50331648.0;
+            h = row[0] + g * uh;
+            l = g * (u - uh);
+        }
+        l = (l + __sf_muladd(row[3], u, row[1])) + __sf_muladd(__sf_muladd(u + u, row[4], g), yl, z * __sf_muladd(z, __sf_muladd(z, __sf_muladd(z, row[10], __sf_muladd(u, row[9], row[8])), __sf_muladd(u, row[7], row[6])), __sf_muladd(u, row[5], row[4])));
+        // (the series by 1.1e-20, 1.7e-16 of the most u^2 is, and by 3 roundings of 0.39 u^2; s's end times what
+        // the slope at y is more than G + 2 p u, 2^-54 u^2; the tables' ends by
+        // 2^-79, and s's square, where it's split, by 2^-75 of s)
+        let end = &__sf_arc_ends[which * 3];
+        let m = end[2];
+        let err = __sf_muladd(z, 9.0e-16, __sf_muladd(y, 1.2e-22, 1.5e-23));
+        let b = end[0];
+        h = m * h;
+        let r = b + h;
+        l = ((b - r) + h) + __sf_muladd(m, l, end[1]);
+        let up = r + (l + err);
+        if r + (l - err) >= up {
+            return turned == 0 ? __sf_signed(up, x) : up;
+        }
+    }
+    if turned != 0 {
+        return __sf_acos_slower(x);
+    }
+    return __sf_asin_slower(x);
+}
+
+// z - y^2 for y = sqrt(z) rounded: exactly
+fn __sf_root_left(z: float, y: float) -> float {
+    if __sf_fma() != 0 {
+        return __sf_nmuladd(y, y, z);
+    }
+    let y1 = __sf_head(y);
+    return (z - y1 * y1) - (y - y1) * (y + y1);
+}
+
 fn __sf_asin(x: float) -> float {
     // (for the shortest code, without this stage and its table)
     if __sf_speed() == 0 {
         return __sf_asin_slower(x);
     }
-    let a = __sf_fabs(x);
-    let w = __sf_high(a) - 1045430272;
-    if w >= 0 and w < 26214400 {
-        let z = x * x;
-        let z2 = z * z;
-        let z4 = z2 * z2;
-        let e = x * z * __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z2, 0.030744526924322196, __sf_muladd(z, -0.024063914377949608, 0.0225861124015735)), __sf_muladd(z2, __sf_muladd(z, 0.0003664940923274731, 0.008799140451914983), __sf_muladd(z, 0.008135014193193648, 0.009792863988301035))), __sf_muladd(z2, __sf_muladd(z, 0.011549075679439491, 0.013965010669331847), __sf_muladd(z, 0.017352757444179825, 0.02237215928067093))), __sf_muladd(z2, __sf_muladd(z, 0.030381944441346388, 0.04464285714288356), __sf_muladd(z, 0.07499999999999991, 0.16666666666666666)));
-        // (x^3 P by 4 roundings of it, and its sum with err by one more)
-        let err = __sf_fabs(e) * 7.4e-16;
-        let up = x + (e + err);
-        if x + (e - err) >= up {
-            return up;
-        }
-    } else if a < 1.0 and w >= 0 {
-        // asin|x| = pi/2 - 2 asin(s), s = sqrt(z), z = (1 - |x|)/2 exactly; s + sl the root's double-double
-        let z = 0.5 - 0.5 * a;
-        let s = sqrt(z);
-        let s1 = __sf_head(s);
-        let sl = ((z - s1 * s1) - (s - s1) * (s + s1)) * (0.5 / s);
-        let z2 = z * z;
-        let z4 = z2 * z2;
-        let e = __sf_muladd(s * z, __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z2, 0.030744526924322196, __sf_muladd(z, -0.024063914377949608, 0.0225861124015735)), __sf_muladd(z2, __sf_muladd(z, 0.0003664940923274731, 0.008799140451914983), __sf_muladd(z, 0.008135014193193648, 0.009792863988301035))), __sf_muladd(z2, __sf_muladd(z, 0.011549075679439491, 0.013965010669331847), __sf_muladd(z, 0.017352757444179825, 0.02237215928067093))), __sf_muladd(z2, __sf_muladd(z, 0.030381944441346388, 0.04464285714288356), __sf_muladd(z, 0.07499999999999991, 0.16666666666666666))), sl);
-        // (twice e's 4.5 roundings of s z P, P below 0.19, and the sum's; sl's, 2^-72 of s)
-        let err = s * __sf_muladd(z, 2.7e-16, 1.0e-21) + 1.0e-31;
-        let h = __SF_PI_2_HI - 2.0 * s;
-        let l = ((__SF_PI_2_HI - h) - 2.0 * s) + (__SF_PI_2_LO - 2.0 * e);
-        let up = h + (l + err);
-        if h + (l - err) >= up {
-            return x < 0.0 ? -up : up;
-        }
-    }
-    return __sf_asin_slower(x);
+    return __sf_arc(x, 0);
 }
 
 fn __sf_asin_slower(x: float) -> float {
@@ -2575,54 +2822,12 @@ fn __sf_asin_slower(x: float) -> float {
     return x < 0.0 ? -hi : hi;
 }
 
-// (first a cheap way: pi/2 - asin x to 1/2, and above it asin's half angle)
 fn __sf_acos(x: float) -> float {
     // (for the shortest code, without this stage and its table)
     if __sf_speed() == 0 {
         return __sf_acos_slower(x);
     }
-    let a = __sf_fabs(x);
-    let w = __sf_high(a) - 1045430272;
-    if w >= 0 and w < 26214400 {
-        let z = x * x;
-        let z2 = z * z;
-        let z4 = z2 * z2;
-        let e = x * z * __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z2, 0.030744526924322196, __sf_muladd(z, -0.024063914377949608, 0.0225861124015735)), __sf_muladd(z2, __sf_muladd(z, 0.0003664940923274731, 0.008799140451914983), __sf_muladd(z, 0.008135014193193648, 0.009792863988301035))), __sf_muladd(z2, __sf_muladd(z, 0.011549075679439491, 0.013965010669331847), __sf_muladd(z, 0.017352757444179825, 0.02237215928067093))), __sf_muladd(z2, __sf_muladd(z, 0.030381944441346388, 0.04464285714288356), __sf_muladd(z, 0.07499999999999991, 0.16666666666666666)));
-        let h = __SF_PI_2_HI - x;
-        let l = ((__SF_PI_2_HI - h) - x) + (__SF_PI_2_LO - e);
-        let err = __sf_fabs(e) * 7.4e-16 + 1.0e-31;
-        let up = h + (l + err);
-        if h + (l - err) >= up {
-            return up;
-        }
-    } else if a < 1.0 and w >= 0 {
-        // asin|x| = pi/2 - 2 asin(s), s = sqrt(z), z = (1 - |x|)/2 exactly; s + sl the root's double-double
-        let z = 0.5 - 0.5 * a;
-        let s = sqrt(z);
-        let s1 = __sf_head(s);
-        let sl = ((z - s1 * s1) - (s - s1) * (s + s1)) * (0.5 / s);
-        let z2 = z * z;
-        let z4 = z2 * z2;
-        let e = __sf_muladd(s * z, __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z4, __sf_muladd(z2, 0.030744526924322196, __sf_muladd(z, -0.024063914377949608, 0.0225861124015735)), __sf_muladd(z2, __sf_muladd(z, 0.0003664940923274731, 0.008799140451914983), __sf_muladd(z, 0.008135014193193648, 0.009792863988301035))), __sf_muladd(z2, __sf_muladd(z, 0.011549075679439491, 0.013965010669331847), __sf_muladd(z, 0.017352757444179825, 0.02237215928067093))), __sf_muladd(z2, __sf_muladd(z, 0.030381944441346388, 0.04464285714288356), __sf_muladd(z, 0.07499999999999991, 0.16666666666666666))), sl);
-        // (twice e's 4.5 roundings of s z P, P below 0.19, and the sum's; sl's, 2^-72 of s)
-        let err = s * __sf_muladd(z, 2.7e-16, 1.0e-21) + 1.0e-31;
-        if x > 0.0 {
-            let h = 2.0 * s;
-            let l = 2.0 * e;
-            let up = h + (l + err);
-            if h + (l - err) >= up {
-                return up;
-            }
-        } else {
-            let h = __SF_PI_HI - 2.0 * s;
-            let l = ((__SF_PI_HI - h) - 2.0 * s) + (__SF_PI_LO - 2.0 * e);
-            let up = h + (l + err);
-            if h + (l - err) >= up {
-                return up;
-            }
-        }
-    }
-    return __sf_acos_slower(x);
+    return __sf_arc(x, 1);
 }
 
 fn __sf_acos_slower(x: float) -> float {
@@ -2731,7 +2936,7 @@ fn __sf_atan2(y: float, x: float) -> float {
         }
         let up = h + (l + err);
         if h + (l - err) >= up {
-            return y < 0.0 ? -up : up;
+            return __sf_signed(up, y);
         }
     }
     return __sf_atan2_slower(y, x);
@@ -3842,6 +4047,30 @@ let __sf_atan_table: [float; 34] = [
     0.7853981633974483, 3.061616997868383e-17
 ];
 
+// log(1 + t)/t's series, each a double-double
+let __sf_log_series: [float; 40] = [
+    1.0, 0.0, -0.5, 0.0,
+    0.3333333333333333, 1.850371707708594e-17, -0.25, 0.0,
+    0.2, -1.1102230246251566e-17, -0.16666666666666666, -9.25185853854297e-18,
+    0.14285714285714285, 7.93016446160826e-18, -0.125, 0.0,
+    0.1111111111111111, 6.1679056923619804e-18, -0.1, 5.551115123125783e-18,
+    0.09090909090909091, -2.523234146875356e-18, -0.08333333333333333, -4.625929269271485e-18,
+    0.07692307692307693, -4.270088556250602e-18, -0.07142857142857142, -3.96508223080413e-18,
+    0.06666666666666667, 9.251858538542971e-19, -0.0625, 0.0,
+    0.058823529411764705, 8.163404592832033e-19, -0.05555555555555555, -3.0839528461809902e-18,
+    0.05263157894736842, 2.921639538487254e-18, -0.05, 2.7755575615628915e-18
+];
+
+// atan(t)/t's in t^2, so
+let __sf_atan_series: [float; 24] = [
+    1.0, 0.0, -0.3333333333333333, -1.850371707708594e-17,
+    0.2, -1.1102230246251566e-17, -0.14285714285714285, -7.93016446160826e-18,
+    0.1111111111111111, 6.1679056923619804e-18, -0.09090909090909091, 2.523234146875356e-18,
+    0.07692307692307693, -4.270088556250602e-18, -0.06666666666666667, -9.251858538542971e-19,
+    0.058823529411764705, 8.163404592832033e-19, -0.05263157894736842, -2.921639538487254e-18,
+    0.047619047619047616, 2.64338815386942e-18, -0.043478260869565216, -1.206764157201257e-18
+];
+
 // sin(j/32) and cos(j/32) for j = 0..26, each a double-double (4 values for each j)
 let __sf_sincos_table: [float; 108] = [
     0.0, 0.0, 1.0, 0.0,
@@ -3910,139 +4139,6 @@ const __SF_LN2_42_LO: float = 5.497923018708371e-14;
 const __SF_PIO2_1: float = 1.5707963267341256;
 const __SF_PIO2_2: float = 6.077100506303966e-11;
 const __SF_PIO2_3: float = 2.0222662487959506e-21;
-
-// log's first stage: for each 128th from 1 to 2, c in its middle, 1/c, and log(c) as a
-// multiple of 2^-42 and the rest, with the stage's error, 1.15e-18, added (one sum less)
-let __sf_log_short: [float; 512] = [
-    1.00390625, 0.9961089494163424, 0.0038986404156275967, 2.972749690092895e-14,
-    1.01171875, 0.9884169884169884, 0.011650617220084314, -1.0903859971735932e-13,
-    1.01953125, 0.9808429118773946, 0.019342962843211353, -8.041738850522586e-14,
-    1.02734375, 0.973384030418251, 0.026976587698300136, -9.805935516843176e-14,
-    1.03515625, 0.9660377358490566, 0.034552381506728125, -6.839024742328777e-14,
-    1.04296875, 0.9588014981273408, 0.04207121392073532, -4.826199000551128e-14,
-    1.05078125, 0.9516728624535316, 0.04953393512232651, -4.9879159107981424e-14,
-    1.05859375, 0.9446494464944649, 0.056941376400118315, 2.011054943556496e-14,
-    1.06640625, 0.9377289377289377, 0.06429435070549516, -9.790403511990217e-14,
-    1.07421875, 0.9309090909090909, 0.07159365318693744, 7.137423225343178e-14,
-    1.08203125, 0.924187725631769, 0.07884006170775137, 2.4651339061766117e-14,
-    1.08984375, 0.9175627240143369, 0.0860343373417436, 5.956037987625642e-14,
-    1.09765625, 0.9110320284697508, 0.0931772248541165, 6.678823517162898e-14,
-    1.10546875, 0.9045936395759717, 0.10026945316371894, -4.378522617078398e-14,
-    1.11328125, 0.8982456140350877, 0.10731173578915332, -6.52656380273107e-14,
-    1.12109375, 0.89198606271777, 0.11430477128010352, -4.4888383522387e-14,
-    1.12890625, 0.8858131487889274, 0.12124924363297396, -1.0427126278273009e-13,
-    1.13671875, 0.8797250859106529, 0.12814582269197672, -4.667916403945796e-14,
-    1.14453125, 0.8737201365187713, 0.13499516453748583, 1.8997308041578766e-14,
-    1.15234375, 0.8677966101694915, 0.14179791186029433, -3.698344506697097e-14,
-    1.16015625, 0.8619528619528619, 0.1485546943231384, -1.24800489807516e-15,
-    1.16796875, 0.8561872909698997, 0.15526612891108016, 4.3793658292406055e-14,
-    1.17578125, 0.8504983388704319, 0.16193282026938505, -7.179275019295677e-14,
-    1.18359375, 0.8448844884488449, 0.16855536102980295, 3.715547754170472e-15,
-    1.19140625, 0.839344262295082, 0.17513433212775453, 9.461631580665082e-14,
-    1.19921875, 0.8338762214983714, 0.18167030310769405, -5.937391333384702e-14,
-    1.20703125, 0.8284789644012945, 0.18816383241824042, -5.742963393200757e-14,
-    1.21484375, 0.8231511254019293, 0.1946154676995775, 9.41665314571825e-14,
-    1.22265625, 0.8178913738019169, 0.20102574606062262, -3.1880699375437736e-14,
-    1.23046875, 0.8126984126984127, 0.20739519434596332, 1.0726982577289732e-13,
-    1.23828125, 0.807570977917981, 0.21372432939779173, -7.359465186440515e-14,
-    1.24609375, 0.8025078369905956, 0.2200136583053336, -5.149552234141408e-14,
-    1.25390625, 0.7975077881619937, 0.22626367865041175, 4.1642417302872265e-14,
-    1.26171875, 0.7925696594427245, 0.23247487874300532, 8.874622297974631e-14,
-    1.26953125, 0.7876923076923077, 0.23864773785021498, -3.996935909530134e-14,
-    1.27734375, 0.7828746177370031, 0.24478272641772492, -3.3998661083618336e-14,
-    1.28515625, 0.7781155015197568, 0.2508803062858078, 1.5985163463624904e-15,
-    1.29296875, 0.7734138972809668, 0.2569409308975992, -9.874688015966391e-14,
-    1.30078125, 0.7687687687687688, 0.2629650455007777, 1.0364751459896662e-13,
-    1.30859375, 0.764179104477612, 0.26895308734560786, -1.0389515784002987e-13,
-    1.31640625, 0.7596439169139466, 0.27490548587275043, 4.881785364676999e-14,
-    1.32421875, 0.7551622418879056, 0.2808226629008459, 4.1887241378637006e-14,
-    1.33203125, 0.750733137829912, 0.28670503280386583, 8.848224604006821e-14,
-    1.33984375, 0.7463556851311953, 0.29255300268641804, -4.059882886015129e-14,
-    1.34765625, 0.7420289855072464, 0.2983669725517757, 2.1593843741973492e-14,
-    1.35546875, 0.7377521613832853, 0.30414733546740536, -1.0863713679707913e-13,
-    1.36328125, 0.7335243553008596, 0.30989447772276435, 1.0033911982039215e-13,
-    1.37109375, 0.7293447293447294, 0.3156087789864159, -1.1259159624680828e-13,
-    1.37890625, 0.7252124645892352, 0.3212906124538222, -8.788427769971544e-14,
-    1.38671875, 0.7211267605633803, 0.32694034499581903, 3.428955012666946e-14,
-    1.39453125, 0.7170868347338936, 0.3325583373000427, 3.390801133672229e-14,
-    1.40234375, 0.713091922005571, 0.3381449440087181, -1.685800122813039e-15,
-    1.41015625, 0.7091412742382271, 0.34370051385326406, 5.439003329899065e-14,
-    1.41796875, 0.7052341597796143, 0.34922538978526063, 2.7673861265736624e-14,
-    1.42578125, 0.7013698630136986, 0.35471990910286877, 6.026053639181278e-14,
-    1.43359375, 0.6975476839237057, 0.3601844035749764, 3.141127843579351e-14,
-    1.44140625, 0.6937669376693767, 0.3656191995610243, -5.95759446492931e-14,
-    1.44921875, 0.6900269541778976, 0.37102461812787624, -3.572787740010439e-15,
-    1.45703125, 0.6863270777479893, 0.3764009751641879, 6.515513356459127e-14,
-    1.46484375, 0.6826666666666666, 0.3817485814909105, -6.216917364573391e-14,
-    1.47265625, 0.6790450928381963, 0.38706774296838375, 6.453456175308486e-14,
-    1.48046875, 0.6754617414248021, 0.39235876060297414, -1.102700647753062e-13,
-    1.48828125, 0.6719160104986877, 0.39762193064711937, 1.911984926685097e-14,
-    1.49609375, 0.6684073107049608, 0.4028575447011917, -1.0821184887954719e-13,
-    1.50390625, 0.6649350649350649, 0.40806588980831293, -9.118198350652295e-14,
-    1.51171875, 0.661498708010336, 0.4132472485503058, -8.648031131986288e-14,
-    1.51953125, 0.6580976863753213, 0.41840189913887116, 1.2660303984938317e-14,
-    1.52734375, 0.6547314578005116, 0.42353011550585506, -5.176797069420155e-14,
-    1.53515625, 0.6513994910941476, 0.42863216738965093, 4.783035703406531e-14,
-    1.54296875, 0.6481012658227848, 0.43370832042160146, -4.206188773358986e-14,
-    1.55078125, 0.6448362720403022, 0.4387588362076258, 2.1480471783400094e-15,
-    1.55859375, 0.6416040100250626, 0.44378397241030143, -4.481783440333765e-16,
-    1.56640625, 0.6384039900249376, 0.44878398282708076, -7.405128229345057e-14,
-    1.57421875, 0.6352357320099256, 0.45375911746714337, -2.2861345308664915e-14,
-    1.58203125, 0.6320987654320988, 0.4587096226268841, 9.258226464599121e-14,
-    1.58984375, 0.628992628992629, 0.4636357409631273, -9.480429468045365e-14,
-    1.59765625, 0.6259168704156479, 0.46853771156315815, 8.111692164005236e-14,
-    1.60546875, 0.6228710462287105, 0.4734157700165724, 9.970889404699685e-14,
-    1.61328125, 0.6198547215496368, 0.47827014848144245, 2.7834014616306364e-14,
-    1.62109375, 0.6168674698795181, 0.4831010757511649, -2.907508644638664e-14,
-    1.62890625, 0.6139088729016786, 0.4879087773192623, -2.3324592005188252e-14,
-    1.63671875, 0.6109785202863962, 0.4926934754425929, -1.7641771490304045e-14,
-    1.64453125, 0.6080760095011877, 0.49745538920274157, 7.737204804213856e-14,
-    1.65234375, 0.6052009456264775, 0.5021947345667286, -1.3089044780543624e-14,
-    1.66015625, 0.6023529411764705, 0.5069117244447625, 9.184268736132311e-14,
-    1.66796875, 0.5995316159250585, 0.51160656874913, -6.793989995330391e-14,
-    1.67578125, 0.5967365967365967, 0.5162794744485382, -8.36697300829965e-14,
-    1.68359375, 0.5939675174013921, 0.5209306456242757, -9.039862014153511e-14,
-    1.69140625, 0.5912240184757506, 0.5255602835229638, -3.642781870783041e-14,
-    1.69921875, 0.5885057471264368, 0.5301685866090793, 4.2334747202652294e-14,
-    1.70703125, 0.585812356979405, 0.5347557506161138, -8.612416037495721e-14,
-    1.71484375, 0.5831435079726651, 0.5393219685956865, -7.760925420418717e-14,
-    1.72265625, 0.5804988662131519, 0.5438674309673388, -5.52863899870574e-14,
-    1.73046875, 0.5778781038374717, 0.5483923255656009, -2.774935266856243e-14,
-    1.73828125, 0.5752808988764045, 0.5528968376866032, 7.449014570236688e-14,
-    1.74609375, 0.5727069351230425, 0.557381150134006, 3.3781963248598653e-16,
-    1.75390625, 0.5701559020044543, 0.561845443262655, 3.68657786817464e-14,
-    1.76171875, 0.5676274944567627, 0.5662898950231465, -3.0654078485481326e-14,
-    1.76953125, 0.565121412803532, 0.5707146810034374, 3.4183043084806536e-14,
-    1.77734375, 0.5626373626373626, 0.5751199744713631, 2.484810058797599e-14,
-    1.78515625, 0.5601750547045952, 0.5795059464146561, -1.3911761733001037e-14,
-    1.79296875, 0.5577342047930284, 0.5838727655809635, 1.9220450209816172e-14,
-    1.80078125, 0.5553145336225597, 0.5882205985171822, -9.618071093689886e-14,
-    1.80859375, 0.5529157667386609, 0.5925496096067491, -7.747266253105306e-14,
-    1.81640625, 0.5505376344086022, 0.5968599611078389, -4.506115985909748e-14,
-    1.82421875, 0.5481798715203426, 0.6011518131892899, 4.494094196026439e-14,
-    1.83203125, 0.5458422174840085, 0.605425323966756, -3.9077698156752544e-14,
-    1.83984375, 0.5435244161358811, 0.6096806495368128, 4.2494788957603775e-14,
-    1.84765625, 0.5412262156448203, 0.613917944012428, -5.75584451560511e-14,
-    1.85546875, 0.5389473684210526, 0.6181373595550212, 5.748649768056745e-14,
-    1.86328125, 0.5366876310272537, 0.622339046408797, -1.8260348866916552e-14,
-    1.87109375, 0.534446764091858, 0.6265231529314406, -8.780247797440356e-14,
-    1.87890625, 0.5322245322245323, 0.6306898256261775, 2.122578941404529e-14,
-    1.88671875, 0.5300207039337475, 0.6348392091729238, 8.641130342525083e-14,
-    1.89453125, 0.5278350515463918, 0.6389714464578446, 7.60729716684202e-14,
-    1.90234375, 0.5256673511293635, 0.6430866786031402, -1.128550752156564e-13,
-    1.91015625, 0.523517382413088, 0.6471850449952399, 6.967366464722477e-14,
-    1.91796875, 0.5213849287169042, 0.6512666833150433, -8.523309681316155e-14,
-    1.92578125, 0.5192697768762677, 0.6553317295631587, -3.1027067233522744e-14,
-    1.93359375, 0.5171717171717172, 0.6593803180892337, -1.0586954463342907e-13,
-    1.94140625, 0.5150905432595574, 0.6634125816169671, 9.91070098099468e-14,
-    1.94921875, 0.5130260521042084, 0.6674286512718481, 1.0805209338364666e-13,
-    1.95703125, 0.5109780439121756, 0.6714286566052579, 4.4468040378487686e-14,
-    1.96484375, 0.5089463220675944, 0.6754127256201627, 1.3986176783782165e-14,
-    1.97265625, 0.5069306930693069, 0.6793809847958983, -1.0090599198118343e-13,
-    1.98046875, 0.504930966469428, 0.6833335591115883, 3.2360354011502444e-14,
-    1.98828125, 0.5029469548133595, 0.6872705720709291, 3.114870150311309e-14,
-    1.99609375, 0.5009784735812133, 0.6911921457242443, -1.0229567936814195e-13
-];
 
 // sin of n pi/64 for n = 0..127, the whole circle: a multiple of 2^-25 and the rest (its cosine 32
 // further on)
@@ -4415,6 +4511,127 @@ const __SF_CIRCLE_1: float = 0.049087385210441425;
 const __SF_CIRCLE_2: float = 1.8990939082199894e-12;
 const __SF_CIRCLE_3: float = 6.319582027487346e-23;
 
+// asin's and acos's first stage: for c = 0, 1/64 ... 1/2, asin(c) and its slope there, each a multiple of
+// 2^-25 and the rest, and the rest of asin(c + u) over u^2 for |u| to 1/128
+let __sf_arc_short: [float; 363] = [
+    0.0, 0.0, 1.0, 0.0, -5.903342796037346e-24, 0.16666666666666743, 7.73762946962207e-19, 0.0749999999009589, -2.53546642460576e-14, 0.04464610246695009, 2.3737761086137586e-10,
+    0.01562562584877014, 1.0003966807958616e-08, 1.0001221001148224, -7.446032151756317e-09, 0.00781536189631289, 0.1668498653048257, 0.005865339031376213, 0.07522911006043251, 0.004892557545557137, 0.04491360392787147, 0.004286976362745261,
+    0.031255096197128296, -7.697633141214346e-09, 1.0004886388778687, 2.9128721329585324e-10, 0.015647916155138313, 0.16740058103796138, 0.011766548018057186, 0.07591918767168629, 0.00984381728047887, 0.04572141594386845, 0.008659080896301859,
+    0.0468921959400177, -1.2806735830236305e-08, 1.0011004507541656, -4.129086127771316e-09, 0.023514960331785573, 0.1683221867579546, 0.01773992757399267, 0.07707852868180524, 0.01491364796844627, 0.047085619067990886, 0.013203973263268595,
+    0.06254076957702637, -7.780534976386898e-09, 1.0019588768482208, -1.1111981640939924e-08, 0.031434003630940836, 0.16962034900460712, 0.023822648195813787, 0.07872114311962679, 0.02016428623845647, 0.04903354629082642, 0.018014480330084223,
+    0.0782046914100647, 5.246895873346848e-10, 1.0030657947063446, 4.380615188207072e-09, 0.03942287591596993, 0.1713030964881222, 0.030053206872804793, 0.08086703601491128, 0.02566160875608871, 0.05160460445988389, 0.023191449482296293,
+    0.09388786554336548, 9.564151000523148e-09, 1.0044237077236176, 5.1953336113782895e-09, 0.047499840610945476, 0.17338091793446914, 0.03647191042430829, 0.083542612419295, 0.03147651441408104, 0.05485147223652588, 0.028846941767165738,
+    0.10959425568580627, 2.2472753466240804e-10, 1.0060356557369232, -3.225521164421451e-09, 0.05568371291390019, 0.1758668912362777, 0.043121395714709666, 0.08678121885319089, 0.03768646035106698, 0.058841725779179864, 0.03510790781491572,
+    0.12532782554626465, 5.621800748437067e-09, 1.007905274629593, -1.3271653622935768e-08, 0.06399398484812313, 0.17877684655983736, 0.05004719802685269, 0.0906238379040519, 0.044377202237636956, 0.06365996282634875, 0.04212051713891474,
+    0.14109265804290771, 1.4129861591376201e-09, 1.0100367963314056, 8.04838697921201e-09, 0.07245095881977093, 0.1821295668086673, 0.057298380376298474, 0.09511995783059833, 0.05164479824299764, 0.06941051946464985, 0.05005534996592517,
+    0.15689286589622498, 5.124236226015573e-09, 1.0124351978302002, -2.3608679336042567e-09, 0.08107589152907566, 0.18594702970112098, 0.06492823848730385, 0.10032864512803262, 0.05959794794364229, 0.076220903113091, 0.0591137129140318,
+    0.17273268103599548, -2.8715221421818783e-09, 1.0151060223579407, 7.361283801641853e-09, 0.0898911503046961, 0.19025469671350217, 0.07299509861397888, 0.10631985538234447, 0.0683607528752073, 0.0842461020797233, 0.06953540971967419,
+    0.18861639499664307, -8.821238970297844e-09, 1.0180556178092957, 2.9519487816686887e-09, 0.09892038420352173, 0.1950818553073524, 0.08156322849045378, 0.11317602676715247, 0.07807600542155721, 0.09367397900051119, 0.08160839147625837,
+    0.2045484185218811, -1.3641329464073384e-08, 1.021291047334671, -3.6176645375445694e-09, 0.10818871255061745, 0.20046202224418996, 0.0907038855792569, 0.12099401169826507, 0.08890913856448582, 0.10473201593665286, 0.09568083528367255,
+    0.22053325176239014, 9.15844318809446e-09, 1.0248201787471771, 5.605380530269386e-09, 0.11772293399742201, 0.2064334174477902, 0.10049653164769606, 0.12988741608286056, 0.10105300239601334, 0.1176957574196805, 0.11217636658465359,
+    0.23657560348510742, 7.360435483715595e-09, 1.0286518037319183, -8.599553621749631e-09, 0.12755175966508267, 0.21303951987139969, 0.1110302487837123, 0.13998943309177725, 0.11473367651367895, 0.13289940041776901, 0.13161336369151266,
+    0.252680242061615, 1.3080463663251283e-08, 1.0327955484390259, 1.0549618623808221e-08, 0.13770607453181927, 0.22032971925091527, 0.12240539958384428, 0.15145628050434592, 0.1302175835515482, 0.15074911538452015, 0.15462958384126382,
+    0.2688521444797516, 8.848719455307678e-09, 1.0372621715068817, -9.744075983380437e-09, 0.14821923194088948, 0.22836008058360474, 0.13473558382024675, 0.1644713788206839, 0.14782024228981636, 0.17173986165886496, 0.18201375761306593,
+    0.2850964367389679, 3.5137783261355446e-09, 1.0420633852481842, -1.0806846366471165e-08, 0.15912738697725626, 0.2371942418035816, 0.14814995596061953, 0.17925044335534962, 0.1679170946487391, 0.19647669925704853, 0.21474635362111527,
+    0.3014184534549713, -9.692787870124463e-09, 1.047212153673172, -7.169031267767849e-09, 0.1704698755219592, 0.24690446960684273, 0.16279598318118835, 0.19604770988429246, 0.1909569670589467, 0.22570191939962805, 0.25405247607839887,
+    0.31782370805740356, -4.129522811269708e-09, 1.0527227222919464, -1.0356316029718527e-08, 0.18228964708842085, 0.25757290393793375, 0.17884274290912114, 0.21516357342252918, 0.21747889369818807, 0.2603297485207246, 0.3014709069507014,
+    0.33431798219680786, 1.18395605296032e-08, 1.0586107075214386, 2.2047203803127217e-09, 0.19463376113159475, 0.26929302858202336, 0.19648488368887446, 0.23695399783064638, 0.24813325136456243, 0.301490968067399, 0.3589447611338007,
+    0.3509073555469513, -1.1955870157605168e-08, 1.0648933351039886, -1.4080433791655e-08, 0.2075539584719221, 0.2821714139942587, 0.21594740492716852, 0.2618421562568997, 0.2837084534181663, 0.35059059619312866, 0.4289412600881716,
+    0.3675980567932129, 6.810062882335208e-09, 1.0715894401073456, -1.4612640650689768e-08, 0.2211073218850863, 0.2963297894456477, 0.23749145203078537, 0.29033289722906425, 0.3251648513849506, 0.4093828847982519, 0.5146109989998325,
+    0.3843967616558075, 1.2839831587921008e-08, 1.0787197947502136, -1.480902628505249e-08, 0.23535704289625906, 0.3119075154342549, 0.26142137657240183, 0.32303080996984457, 0.37367803710726305, 0.48006942209987685, 0.6200011566546143,
+    0.40131044387817383, -6.884333302616456e-09, 1.0863072276115417, -4.810103627272339e-09, 0.2503733155405216, 0.3290645449814766, 0.2880933804228421, 0.3606629011227305, 0.43069448203366567, 0.5654282798671008, 0.7503429286356869,
+    0.4183463752269745, 1.1216493647706106e-08, 1.0943769216537476, -1.2762916523439964e-08, 0.26623438251379283, 0.34798498507968845, 0.3179261537693978, 0.40410721578736625, 0.49800347397424993, 0.6689851736573152, 0.912441882686373,
+    0.43551236391067505, 7.153758722972969e-09, 1.1029565930366516, -1.3422922432130832e-08, 0.28302776500928484, 0.3688813987582868, 0.35141403716781167, 0.454429169947227, 0.5778307318349556, 0.7952419103321193, 1.1152121969403366,
+    0.45281660556793213, -1.0823006557266919e-08, 1.1120768785476685, -3.5766030560811196e-09, 0.3008517149680177, 0.392000026128151, 0.3891433977546896, 0.512927953645142, 0.6729610651705806, 0.9499835720267369, 1.3704137709738233,
+    0.47026777267456055, -7.588590482886897e-09, 1.1217716932296753, 1.809511649075982e-09, 0.3198169379405117, 0.41762715226765507, 0.4318131241769324, 0.5811961786416262, 0.786900247513462, 1.1406948230903995, 1.693677972622629,
+    0.4878751337528229, 1.3787470047652468e-08, 1.132078617811203, 2.472357034207361e-09, 0.34004864689368514, 0.44609691494046166, 0.4802604344230841, 0.6611970734878981, 0.9240902613194096, 1.3771287887466381, 2.1059479572519226,
+    0.5056486129760742, 1.3675322344245878e-08, 1.1430394053459167, -3.1553677665734306e-09, 0.36168902295790256, 0.47780093145483027, 0.5354935851207192, 0.7553651085448795, 1.0901978050906005, 1.672091242200073, 2.635520444453111,
+    0.5235987901687622, -1.4570463333954142e-08, 1.1547005474567413, -9.077489803989515e-09, 0.3849001794597505, 0.5132002392798052, 0.5987336124931799, 0.8667381638253349, 1.292504275586941, 2.042531628555665, 3.320969382580825
+];
+
+// where from and how many times that is the result: asin to 1/2, above it; (none); acos of x to 1/2, above
+// it, of -x so
+let __sf_arc_ends: [float; 24] = [
+    0.0, 0.0, 1.0,
+    1.5707963267948966, 6.123233995736766e-17, -2.0,
+    0.0, 0.0, 1.0,
+    0.0, 0.0, 1.0,
+    1.5707963267948966, 6.123233995736766e-17, -1.0,
+    0.0, 0.0, 2.0,
+    1.5707963267948966, 6.123233995736766e-17, 1.0,
+    3.141592653589793, 1.2246467991473532e-16, -2.0
+];
+
+// sin of n pi/64 as double-doubles, for the circle where multiplying and adding is one step, and
+// pi/64 less its first part
+let __sf_circle_whole: [float; 256] = [
+    0.0, 0.0, 0.049067674327418015, -6.79610372051828e-19,
+    0.0980171403295606, -1.634582362244256e-18, 0.14673047445536175, 3.726947147046568e-18,
+    0.19509032201612828, -7.991079068461731e-18, 0.2429801799032639, -8.751431529719663e-18,
+    0.2902846772544624, -1.892797870777425e-17, 0.33688985339222005, -4.200094003347509e-19,
+    0.3826834323650898, -1.0050772696461588e-17, 0.4275550934302821, 9.411189816295473e-18,
+    0.47139673682599764, 6.516678136069013e-18, 0.5141027441932218, -4.5712707523615624e-17,
+    0.5555702330196022, 4.709410940561677e-17, 0.5956993044924334, -1.3438641936579467e-17,
+    0.6343932841636455, 1.0420901929280035e-17, 0.6715589548470184, -4.048903774929669e-17,
+    0.7071067811865476, -4.833646656726457e-17, 0.7409511253549591, -1.4708616952297345e-17,
+    0.773010453362737, -3.256590703364977e-17, 0.8032075314806449, -3.306060980481491e-17,
+    0.8314696123025452, 1.4073856984728024e-18, 0.8577286100002721, -4.818344793633662e-17,
+    0.881921264348355, -1.9843248405890562e-17, 0.9039892931234433, -6.609754468748431e-18,
+    0.9238795325112867, 1.7645047084336677e-17, 0.9415440651830208, -2.789637954769834e-17,
+    0.9569403357322088, 4.05538698618757e-17, 0.970031253194544, 1.8365300348428844e-17,
+    0.9807852804032304, 1.8546939997825006e-17, 0.989176509964781, -4.098730993704711e-17,
+    0.9951847266721969, -4.248691367830441e-17, 0.9987954562051724, -1.2291693337075465e-17,
+    1.0, 0.0, 0.9987954562051724, -1.2291693337075465e-17,
+    0.9951847266721969, -4.248691367830441e-17, 0.989176509964781, -4.098730993704711e-17,
+    0.9807852804032304, 1.8546939997825006e-17, 0.970031253194544, 1.8365300348428844e-17,
+    0.9569403357322088, 4.05538698618757e-17, 0.9415440651830208, -2.789637954769834e-17,
+    0.9238795325112867, 1.7645047084336677e-17, 0.9039892931234433, -6.609754468748431e-18,
+    0.881921264348355, -1.9843248405890562e-17, 0.8577286100002721, -4.818344793633662e-17,
+    0.8314696123025452, 1.4073856984728024e-18, 0.8032075314806449, -3.306060980481491e-17,
+    0.773010453362737, -3.256590703364977e-17, 0.7409511253549591, -1.4708616952297345e-17,
+    0.7071067811865476, -4.833646656726457e-17, 0.6715589548470184, -4.048903774929669e-17,
+    0.6343932841636455, 1.0420901929280035e-17, 0.5956993044924334, -1.3438641936579467e-17,
+    0.5555702330196022, 4.709410940561677e-17, 0.5141027441932218, -4.5712707523615624e-17,
+    0.47139673682599764, 6.516678136069013e-18, 0.4275550934302821, 9.411189816295473e-18,
+    0.3826834323650898, -1.0050772696461588e-17, 0.33688985339222005, -4.200094003347509e-19,
+    0.2902846772544624, -1.892797870777425e-17, 0.2429801799032639, -8.751431529719663e-18,
+    0.19509032201612828, -7.991079068461731e-18, 0.14673047445536175, 3.726947147046568e-18,
+    0.0980171403295606, -1.634582362244256e-18, 0.049067674327418015, -6.79610372051828e-19,
+    0.0, 0.0, -0.049067674327418015, 6.79610372051828e-19,
+    -0.0980171403295606, 1.634582362244256e-18, -0.14673047445536175, -3.726947147046568e-18,
+    -0.19509032201612828, 7.991079068461731e-18, -0.2429801799032639, 8.751431529719663e-18,
+    -0.2902846772544624, 1.892797870777425e-17, -0.33688985339222005, 4.200094003347509e-19,
+    -0.3826834323650898, 1.0050772696461588e-17, -0.4275550934302821, -9.411189816295473e-18,
+    -0.47139673682599764, -6.516678136069013e-18, -0.5141027441932218, 4.5712707523615624e-17,
+    -0.5555702330196022, -4.709410940561677e-17, -0.5956993044924334, 1.3438641936579467e-17,
+    -0.6343932841636455, -1.0420901929280035e-17, -0.6715589548470184, 4.048903774929669e-17,
+    -0.7071067811865476, 4.833646656726457e-17, -0.7409511253549591, 1.4708616952297345e-17,
+    -0.773010453362737, 3.256590703364977e-17, -0.8032075314806449, 3.306060980481491e-17,
+    -0.8314696123025452, -1.4073856984728024e-18, -0.8577286100002721, 4.818344793633662e-17,
+    -0.881921264348355, 1.9843248405890562e-17, -0.9039892931234433, 6.609754468748431e-18,
+    -0.9238795325112867, -1.7645047084336677e-17, -0.9415440651830208, 2.789637954769834e-17,
+    -0.9569403357322088, -4.05538698618757e-17, -0.970031253194544, -1.8365300348428844e-17,
+    -0.9807852804032304, -1.8546939997825006e-17, -0.989176509964781, 4.098730993704711e-17,
+    -0.9951847266721969, 4.248691367830441e-17, -0.9987954562051724, 1.2291693337075465e-17,
+    -1.0, 0.0, -0.9987954562051724, 1.2291693337075465e-17,
+    -0.9951847266721969, 4.248691367830441e-17, -0.989176509964781, 4.098730993704711e-17,
+    -0.9807852804032304, -1.8546939997825006e-17, -0.970031253194544, -1.8365300348428844e-17,
+    -0.9569403357322088, -4.05538698618757e-17, -0.9415440651830208, 2.789637954769834e-17,
+    -0.9238795325112867, -1.7645047084336677e-17, -0.9039892931234433, 6.609754468748431e-18,
+    -0.881921264348355, 1.9843248405890562e-17, -0.8577286100002721, 4.818344793633662e-17,
+    -0.8314696123025452, -1.4073856984728024e-18, -0.8032075314806449, 3.306060980481491e-17,
+    -0.773010453362737, 3.256590703364977e-17, -0.7409511253549591, 1.4708616952297345e-17,
+    -0.7071067811865476, 4.833646656726457e-17, -0.6715589548470184, 4.048903774929669e-17,
+    -0.6343932841636455, -1.0420901929280035e-17, -0.5956993044924334, 1.3438641936579467e-17,
+    -0.5555702330196022, -4.709410940561677e-17, -0.5141027441932218, 4.5712707523615624e-17,
+    -0.47139673682599764, -6.516678136069013e-18, -0.4275550934302821, -9.411189816295473e-18,
+    -0.3826834323650898, 1.0050772696461588e-17, -0.33688985339222005, 4.200094003347509e-19,
+    -0.2902846772544624, 1.892797870777425e-17, -0.2429801799032639, 8.751431529719663e-18,
+    -0.19509032201612828, 7.991079068461731e-18, -0.14673047445536175, -3.726947147046568e-18,
+    -0.0980171403295606, 1.634582362244256e-18, -0.049067674327418015, 6.79610372051828e-19
+];
+const __SF_CIRCLE_23: float = 1.899093908283185e-12;
+
 // atan's first stage: atan(c), as a double-double, for c in the middle of each 16th of an octave
 // from 7/16 to 2^8
 let __sf_atan_short: [float; 296] = [
@@ -4494,8 +4711,8 @@ let __sf_atan_short: [float; 296] = [
     1.5666979890850479, 1.0353073476793074e-16, 1.5668280936558632, 8.065176162391688e-17
 ];
 
-// log2's, as __sf_log_short: c, 1/(c ln 2), log2(c) as a multiple of 2^-42, and the rest with the
-// error, 1.8e-18
+// log2's first stage: for each 128th from 1 to 2, c in its middle, 1/(c ln 2), log2(c) as a multiple of
+// 2^-42, and the rest with the stage's error, 1.8e-18
 let __sf_log2_short: [float; 512] = [
     1.00390625, 1.4370814415080726, 0.005624549193953499, -7.538989602418809e-14,
     1.01171875, 1.4259842875195932, 0.0168082876864446, 1.0929040496066058e-13,
@@ -4627,7 +4844,7 @@ let __sf_log2_short: [float; 512] = [
     1.99609375, 0.722759159427739, 0.9971794809375751, 4.620349312616339e-14
 ];
 
-// log10's, as __sf_log_short: c, 1/(c ln 10), log10(c) as a multiple of 2^-42, and the rest with the
+// log10's, as log2's: c, 1/(c ln 10), log10(c) as a multiple of 2^-42, and the rest with the
 // error, 6.2e-19
 let __sf_log10_short: [float; 512] = [
     1.00390625, 0.4326046201059629, 0.0016931580194068374, 3.813866175946605e-14,
@@ -4763,137 +4980,138 @@ let __sf_log10_short: [float; 512] = [
 const __SF_LG2_42: float = 0.3010299956640665;
 const __SF_LG2_42_LO: float = -8.532344317057107e-14;
 
-// pow's first stage: for each 128th from 1 to 2, r near 1/z in 8 bits, and -log(r) as a multiple of
-// 2^-42 and the rest
-let __sf_pow_short: [float; 384] = [
-    1.0, 0.0, 0.0,
-    0.98828125, 0.011787955751970003, 7.223757580209288e-14,
-    0.98046875, 0.019724505347767263, 1.1326399700142234e-14,
-    0.97265625, 0.027724548014930406, -7.554530328896727e-14,
-    0.96484375, 0.03578910785154221, 4.3066973476878145e-14,
-    0.95703125, 0.04391923393473007, 1.0541743854342862e-13,
-    0.953125, 0.04800921918626955, 9.106054379130929e-14,
-    0.9453125, 0.05623971832278585, 9.023009281142904e-14,
-    0.9375, 0.0645385211375924, -2.1225608044809997e-14,
-    0.9296875, 0.07290677080800378, 8.399594274044337e-14,
-    0.92578125, 0.07711730334449385, -6.255850200176405e-14,
-    0.91796875, 0.0855919303353403, 6.322009333691484e-14,
-    0.91015625, 0.0941389909139616, -9.969653023079706e-14,
-    0.90625, 0.09844007281321865, 3.3871241029241416e-14,
-    0.8984375, 0.10709813555627079, 9.631011033519217e-14,
-    0.890625, 0.11583181552509814, 2.3568822182038756e-14,
-    0.88671875, 0.12022742699809896, 6.083738419972574e-14,
-    0.87890625, 0.1290770422751848, -4.2451216089619995e-14,
-    0.875, 0.13353139262449076, 3.1859736349078334e-14,
-    0.8671875, 0.14250006260726877, 1.4256439478199035e-14,
-    0.86328125, 0.14701474296180095, 8.710783796122478e-15,
-    0.85546875, 0.15610571466299916, 6.249274931606537e-14,
-    0.8515625, 0.16068238169054894, -7.547106028244807e-14,
-    0.84375, 0.16989903679541385, -1.6376276414097503e-14,
-    0.83984375, 0.17453941635199044, -9.076231556699796e-14,
-    0.83203125, 0.1838852787700489, 8.84637355812087e-14,
-    0.828125, 0.18859116980752333, 2.6693431578015818e-14,
-    0.82421875, 0.1933193110035063, -1.0320443688698849e-14,
-    0.81640625, 0.20284319251481975, -6.827661787185498e-14,
-    0.8125, 0.20763936477828793, -4.3425422595242564e-14,
-    0.80859375, 0.21245865121409224, 1.0115944196590467e-13,
-    0.80078125, 0.2221674653410446, 1.0970699320566433e-13,
-    0.796875, 0.22705745063535687, -1.078736749871691e-14,
-    0.79296875, 0.2319714654377094, 6.573097737831975e-14,
-    0.7890625, 0.2369097470784709, -1.1318526912023687e-13,
-    0.78125, 0.2468600779316148, -8.899851356560444e-14,
-    0.77734375, 0.25187261975497677, 9.331234677945918e-14,
-    0.7734375, 0.25691041378513546, -1.0822171646799124e-13,
-    0.76953125, 0.26197371574153294, 4.102651071698446e-14,
-    0.765625, 0.2670627852489815, 6.371947269815667e-14,
-    0.7578125, 0.27731928541629713, -6.279055732660844e-14,
-    0.75390625, 0.28248725557477883, -1.0190482133505088e-13,
-    0.75, 0.28768207245184385, -6.292357389008195e-14,
-    0.74609375, 0.29290401643288533, 4.727452940514406e-14,
-    0.7421875, 0.29815337231912054, -4.4204083338755686e-14,
-    0.73828125, 0.3034304294199046, 1.548345993498083e-14,
-    0.734375, 0.30873548164959175, 2.1522127491642888e-14,
-    0.73046875, 0.3140688276250785, -1.0263280755261064e-13,
-    0.7265625, 0.3194307707663029, 5.834357420090924e-14,
-    0.72265625, 0.3248216194012912, -5.351646604259541e-14,
-    0.71875, 0.33024168687052224, 5.4612144489920215e-14,
-    0.71484375, 0.3356912916381134, 2.8136969901227338e-14,
-    0.7109375, 0.3411707574027787, -1.156568624616423e-14,
-    0.70703125, 0.3466804132137895, -5.277820018864269e-14,
-    0.703125, 0.35222059358943625, -8.414918193489195e-14,
-    0.69921875, 0.3577916386389006, -9.314286694228276e-14,
-    0.6953125, 0.36339389418753854, -6.120773136055512e-14,
-    0.69140625, 0.36902771190580097, -6.763694466838294e-14,
-    0.6875, 0.3746934494413381, 7.260466149925637e-14,
-    0.68359375, 0.38039147055610556, -5.713877721652611e-14,
-    0.6796875, 0.3861221452650625, -2.9052332860840534e-14,
-    0.67578125, 0.3918858499816906, 9.290239498917686e-14,
-    0.671875, 0.3976829676660145, 9.491339403096215e-14,
-    0.66796875, 0.403513887976942, -3.935475170804319e-14,
-    0.6640625, 0.40937900742937927, -7.856027301951135e-14,
-    0.66015625, 0.41527872955657585, -8.685084519048513e-14,
-    0.65625, 0.4212134650763346, -3.1063837541003616e-14,
-    0.65625, 0.4212134650763346, -3.1063837541003616e-14,
-    0.65234375, 0.4271836320629063, -9.895853155747038e-14,
-    0.6484375, 0.4331896561229769, 4.23575007881984e-14,
-    0.64453125, 0.4392319705789305, 5.1379053454446376e-14,
-    0.640625, 0.44531101665529604, 6.800902736039238e-14,
-    0.63671875, 0.45142724367269693, 1.032095196170246e-13,
-    0.63671875, 0.45142724367269693, 1.032095196170246e-13,
-    0.6328125, 0.4575811092472577, -7.929985030417945e-14,
-    0.62890625, 0.463773079495013, 8.647188083899856e-14,
-    0.625, 0.4700036292456389, 9.667719603235566e-14,
-    0.62109375, 0.4762732422593672, -3.623014231206613e-14,
-    0.62109375, 0.4762732422593672, -3.623014231206613e-14,
-    0.6171875, 0.4825824114525403, 5.534430207540162e-14,
-    0.61328125, 0.4889316391313514, -9.698528013658646e-14,
-    0.609375, 0.4953214372301318, -1.0634899648532451e-13,
-    0.609375, 0.4953214372301318, -1.0634899648532451e-13,
-    0.60546875, 0.5017523275603253, -9.429331319885203e-15,
-    0.6015625, 0.5082248420658289, 1.0446439784833471e-13,
-    0.59765625, 0.5147395230872007, -7.371094138879885e-14,
-    0.59765625, 0.5147395230872007, -7.371094138879885e-14,
-    0.59375, 0.521296923633372, -8.590204918402764e-14,
-    0.58984375, 0.5278976076647268, -8.867353426378923e-14,
-    0.58984375, 0.5278976076647268, -8.867353426378923e-14,
-    0.5859375, 0.5345421503832313, 7.545158798754567e-14,
-    0.58203125, 0.5412311385341582, -5.4828310811468674e-14,
-    0.58203125, 0.5412311385341582, -5.4828310811468674e-14,
-    0.578125, 0.5479651707155426, -9.521443188786736e-14,
-    0.57421875, 0.5547448577008254, 7.95898808074715e-16,
-    0.57421875, 0.5547448577008254, 7.95898808074715e-16,
-    0.5703125, 0.561570822771273, -4.697812205000102e-14,
-    0.56640625, 0.5684437020590849, -9.682523838163498e-14,
-    0.56640625, 0.5684437020590849, -9.682523838163498e-14,
-    0.5625, 0.5753641449034603, 1.0152652766306816e-13,
-    0.55859375, 0.582332814219626, 2.917923890401381e-14,
-    0.55859375, 0.582332814219626, 2.917923890401381e-14,
-    0.5546875, 0.5893503868783228, -2.1007135784857706e-14,
-    0.5546875, 0.5893503868783228, -2.1007135784857706e-14,
-    0.55078125, 0.5964175541014356, -4.140144639843906e-14,
-    0.546875, 0.603535021870357, -9.883674306179806e-14,
-    0.546875, 0.603535021870357, -9.883674306179806e-14,
-    0.54296875, 0.6107035113489019, -3.1165899173794433e-14,
-    0.54296875, 0.6107035113489019, -3.1165899173794433e-14,
-    0.5390625, 0.6179237593223661, -8.311429400161732e-15,
-    0.53515625, 0.6251965186513644, 7.317429021725252e-14,
-    0.53515625, 0.6251965186513644, 7.317429021725252e-14,
-    0.53125, 0.6325225587434034, 1.0711543657844876e-13,
-    0.53125, 0.6325225587434034, 1.0711543657844876e-13,
-    0.52734375, 0.6399026660410527, 8.030091961825816e-14,
-    0.52734375, 0.6399026660410527, 8.030091961825816e-14,
-    0.5234375, 0.6473376445287613, -1.1019610326139043e-13,
-    0.51953125, 0.6548283162578628, -5.404231283494931e-14,
-    0.51953125, 0.6548283162578628, -5.404231283494931e-14,
-    0.515625, 0.6623755218931819, 9.681087609174425e-15,
-    0.515625, 0.6623755218931819, 9.681087609174425e-15,
-    0.51171875, 0.6699801212785133, -1.0232084821304799e-13,
-    0.51171875, 0.6699801212785133, -1.0232084821304799e-13,
-    0.5078125, 0.6776429940239268, 5.32517734371131e-14,
-    0.5078125, 0.6776429940239268, 5.32517734371131e-14,
-    0.50390625, 0.6853650401178584, 3.19898201408802e-14,
-    0.50390625, 0.6853650401178584, 3.19898201408802e-14,
-    0.5, 0.6931471805598903, 5.497923018708371e-14
+// log's and pow's first stage: for each 128th from 1 to 2, r near 1/z in 8 bits, -log(r) as a
+// multiple of 2^-42 and the rest, and for z r - 1 = (z - c) r + d (see `__sf_off_one`) c, 1/r in 12
+// bits after the point, and d
+let __sf_log_short: [float; 640] = [
+    1.0, 0.0, 0.0, 1.0, 0.0,
+    0.98828125, 0.011787955751970003, 7.223757580209288e-14, 1.011962890625, 0.00010395050048828125,
+    0.98046875, 0.019724505347767263, 1.1326399700142234e-14, 1.02001953125, 9.72747802734375e-05,
+    0.97265625, 0.027724548014930406, -7.554530328896727e-14, 1.028076171875, -3.528594970703125e-05,
+    0.96484375, 0.03578910785154221, 4.3066973476878145e-14, 1.036376953125, -5.817413330078125e-05,
+    0.95703125, 0.04391923393473007, 1.0541743854342862e-13, 1.044921875, 2.288818359375e-05,
+    0.953125, 0.04800921918626955, 9.106054379130929e-14, 1.049072265625, -0.000102996826171875,
+    0.9453125, 0.05623971832278585, 9.023009281142904e-14, 1.057861328125, 9.5367431640625e-06,
+    0.9375, 0.0645385211375924, -2.1225608044809997e-14, 1.066650390625, -1.52587890625e-05,
+    0.9296875, 0.07290677080800378, 8.399594274044337e-14, 1.07568359375, 4.9591064453125e-05,
+    0.92578125, 0.07711730334449385, -6.255850200176405e-14, 1.080078125, -8.392333984375e-05,
+    0.91796875, 0.0855919303353403, 6.322009333691484e-14, 1.08935546875, -5.7220458984375e-06,
+    0.91015625, 0.0941389909139616, -9.969653023079706e-14, 1.0986328125, -7.2479248046875e-05,
+    0.90625, 0.09844007281321865, 3.3871241029241416e-14, 1.103515625, 6.103515625e-05,
+    0.8984375, 0.10709813555627079, 9.631011033519217e-14, 1.113037109375, -5.7220458984375e-06,
+    0.890625, 0.11583181552509814, 2.3568822182038756e-14, 1.122802734375, -3.814697265625e-06,
+    0.88671875, 0.12022742699809896, 6.083738419972574e-14, 1.127685546875, -6.008148193359375e-05,
+    0.87890625, 0.1290770422751848, -4.2451216089619995e-14, 1.1376953125, -7.2479248046875e-05,
+    0.875, 0.13353139262449076, 3.1859736349078334e-14, 1.142822265625, -3.0517578125e-05,
+    0.8671875, 0.14250006260726877, 1.4256439478199035e-14, 1.153076171875, -6.67572021484375e-05,
+    0.86328125, 0.14701474296180095, 8.710783796122478e-15, 1.158447265625, 6.580352783203125e-05,
+    0.85546875, 0.15610571466299916, 6.249274931606537e-14, 1.1689453125, -3.814697265625e-06,
+    0.8515625, 0.16068238169054894, -7.547106028244807e-14, 1.17431640625, 3.814697265625e-06,
+    0.84375, 0.16989903679541385, -1.6376276414097503e-14, 1.185302734375, 9.918212890625e-05,
+    0.83984375, 0.17453941635199044, -9.076231556699796e-14, 1.190673828125, -2.002716064453125e-05,
+    0.83203125, 0.1838852787700489, 8.84637355812087e-14, 1.201904296875, 2.193450927734375e-05,
+    0.828125, 0.18859116980752333, 2.6693431578015818e-14, 1.20751953125, -2.288818359375e-05,
+    0.82421875, 0.1933193110035063, -1.0320443688698849e-14, 1.21337890625, 8.96453857421875e-05,
+    0.81640625, 0.20284319251481975, -6.827661787185498e-14, 1.224853515625, -2.193450927734375e-05,
+    0.8125, 0.20763936477828793, -4.3425422595242564e-14, 1.230712890625, -4.57763671875e-05,
+    0.80859375, 0.21245865121409224, 1.0115944196590467e-13, 1.23681640625, 8.20159912109375e-05,
+    0.80078125, 0.2221674653410446, 1.0970699320566433e-13, 1.248779296875, -9.5367431640625e-07,
+    0.796875, 0.22705745063535687, -1.078736749871691e-14, 1.2548828125, -1.52587890625e-05,
+    0.79296875, 0.2319714654377094, 6.573097737831975e-14, 1.260986328125, -7.724761962890625e-05,
+    0.7890625, 0.2369097470784709, -1.1318526912023687e-13, 1.267333984375, 5.7220458984375e-06,
+    0.78125, 0.2468600779316148, -8.899851356560444e-14, 1.280029296875, 2.288818359375e-05,
+    0.77734375, 0.25187261975497677, 9.331234677945918e-14, 1.286376953125, -4.291534423828125e-05,
+    0.7734375, 0.25691041378513546, -1.0822171646799124e-13, 1.29296875, 3.0517578125e-05,
+    0.76953125, 0.26197371574153294, 4.102651071698446e-14, 1.299560546875, 5.245208740234375e-05,
+    0.765625, 0.2670627852489815, 6.371947269815667e-14, 1.30615234375, 2.288818359375e-05,
+    0.7578125, 0.27731928541629713, -6.279055732660844e-14, 1.319580078125, -5.7220458984375e-06,
+    0.75390625, 0.28248725557477883, -1.0190482133505088e-13, 1.326416015625, -6.67572021484375e-06,
+    0.75, 0.28768207245184385, -6.292357389008195e-14, 1.333251953125, -6.103515625e-05,
+    0.74609375, 0.29290401643288533, 4.727452940514406e-14, 1.34033203125, 1.33514404296875e-05,
+    0.7421875, 0.29815337231912054, -4.4204083338755686e-14, 1.347412109375, 3.24249267578125e-05,
+    0.73828125, 0.3034304294199046, 1.548345993498083e-14, 1.3544921875, -3.814697265625e-06,
+    0.734375, 0.30873548164959175, 2.1522127491642888e-14, 1.36181640625, 8.392333984375e-05,
+    0.73046875, 0.3140688276250785, -1.0263280755261064e-13, 1.368896484375, -6.389617919921875e-05,
+    0.7265625, 0.3194307707663029, 5.834357420090924e-14, 1.37646484375, 8.7738037109375e-05,
+    0.72265625, 0.3248216194012912, -5.351646604259541e-14, 1.3837890625, 3.814697265625e-06,
+    0.71875, 0.33024168687052224, 5.4612144489920215e-14, 1.391357421875, 3.814697265625e-05,
+    0.71484375, 0.3356912916381134, 2.8136969901227338e-14, 1.39892578125, 1.33514404296875e-05,
+    0.7109375, 0.3411707574027787, -1.156568624616423e-14, 1.406494140625, -7.05718994140625e-05,
+    0.70703125, 0.3466804132137895, -5.277820018864269e-14, 1.414306640625, -4.100799560546875e-05,
+    0.703125, 0.35222059358943625, -8.414918193489195e-14, 1.422119140625, -7.2479248046875e-05,
+    0.69921875, 0.3577916386389006, -9.314286694228276e-14, 1.43017578125, 5.7220458984375e-06,
+    0.6953125, 0.36339389418753854, -6.120773136055512e-14, 1.438232421875, 2.09808349609375e-05,
+    0.69140625, 0.36902771190580097, -6.763694466838294e-14, 1.4462890625, -2.6702880859375e-05,
+    0.6875, 0.3746934494413381, 7.260466149925637e-14, 1.45458984375, 3.0517578125e-05,
+    0.68359375, 0.38039147055610556, -5.713877721652611e-14, 1.462890625, 2.288818359375e-05,
+    0.6796875, 0.3861221452650625, -2.9052332860840534e-14, 1.47119140625, -4.9591064453125e-05,
+    0.67578125, 0.3918858499816906, 9.290239498917686e-14, 1.479736328125, -2.193450927734375e-05,
+    0.671875, 0.3976829676660145, 9.491339403096215e-14, 1.48828125, -6.103515625e-05,
+    0.66796875, 0.403513887976942, -3.935475170804319e-14, 1.4970703125, -3.814697265625e-06,
+    0.6640625, 0.40937900742937927, -7.856027301951135e-14, 1.505859375, -1.52587890625e-05,
+    0.66015625, 0.41527872955657585, -8.685084519048513e-14, 1.514892578125, 6.580352783203125e-05,
+    0.65625, 0.4212134650763346, -3.1063837541003616e-14, 1.52392578125, 7.62939453125e-05,
+    0.65625, 0.4212134650763346, -3.1063837541003616e-14, 1.52392578125, 7.62939453125e-05,
+    0.65234375, 0.4271836320629063, -9.895853155747038e-14, 1.532958984375, 1.621246337890625e-05,
+    0.6484375, 0.4331896561229769, 4.23575007881984e-14, 1.542236328125, 4.38690185546875e-05,
+    0.64453125, 0.4392319705789305, 5.1379053454446376e-14, 1.551513671875, -9.5367431640625e-07,
+    0.640625, 0.44531101665529604, 6.800902736039238e-14, 1.56103515625, 3.814697265625e-05,
+    0.63671875, 0.45142724367269693, 1.032095196170246e-13, 1.570556640625, 2.86102294921875e-06,
+    0.63671875, 0.45142724367269693, 1.032095196170246e-13, 1.570556640625, 2.86102294921875e-06,
+    0.6328125, 0.4575811092472577, -7.929985030417945e-14, 1.580322265625, 4.76837158203125e-05,
+    0.62890625, 0.463773079495013, 8.647188083899856e-14, 1.590087890625, 1.621246337890625e-05,
+    0.625, 0.4700036292456389, 9.667719603235566e-14, 1.60009765625, 6.103515625e-05,
+    0.62109375, 0.4762732422593672, -3.623014231206613e-14, 1.610107421875, 2.765655517578125e-05,
+    0.62109375, 0.4762732422593672, -3.623014231206613e-14, 1.610107421875, 2.765655517578125e-05,
+    0.6171875, 0.4825824114525403, 5.534430207540162e-14, 1.620361328125, 6.67572021484375e-05,
+    0.61328125, 0.4889316391313514, -9.698528013658646e-14, 1.630615234375, 2.574920654296875e-05,
+    0.609375, 0.4953214372301318, -1.0634899648532451e-13, 1.64111328125, 5.340576171875e-05,
+    0.609375, 0.4953214372301318, -1.0634899648532451e-13, 1.64111328125, 5.340576171875e-05,
+    0.60546875, 0.5017523275603253, -9.429331319885203e-15, 1.651611328125, -9.5367431640625e-07,
+    0.6015625, 0.5082248420658289, 1.0446439784833471e-13, 1.662353515625, 9.5367431640625e-06,
+    0.59765625, 0.5147395230872007, -7.371094138879885e-14, 1.673095703125, -6.389617919921875e-05,
+    0.59765625, 0.5147395230872007, -7.371094138879885e-14, 1.673095703125, -6.389617919921875e-05,
+    0.59375, 0.521296923633372, -8.590204918402764e-14, 1.684326171875, 6.866455078125e-05,
+    0.58984375, 0.5278976076647268, -8.867353426378923e-14, 1.6953125, -3.0517578125e-05,
+    0.58984375, 0.5278976076647268, -8.867353426378923e-14, 1.6953125, -3.0517578125e-05,
+    0.5859375, 0.5345421503832313, 7.545158798754567e-14, 1.706787109375, 7.05718994140625e-05,
+    0.58203125, 0.5412311385341582, -5.4828310811468674e-14, 1.718017578125, -6.008148193359375e-05,
+    0.58203125, 0.5412311385341582, -5.4828310811468674e-14, 1.718017578125, -6.008148193359375e-05,
+    0.578125, 0.5479651707155426, -9.521443188786736e-14, 1.729736328125, 3.814697265625e-06,
+    0.57421875, 0.5547448577008254, 7.95898808074715e-16, 1.741455078125, -2.384185791015625e-05,
+    0.57421875, 0.5547448577008254, 7.95898808074715e-16, 1.741455078125, -2.384185791015625e-05,
+    0.5703125, 0.561570822771273, -4.697812205000102e-14, 1.75341796875, -3.814697265625e-06,
+    0.56640625, 0.5684437020590849, -9.682523838163498e-14, 1.765625, 6.103515625e-05,
+    0.56640625, 0.5684437020590849, -9.682523838163498e-14, 1.765625, 6.103515625e-05,
+    0.5625, 0.5753641449034603, 1.0152652766306816e-13, 1.77783203125, 3.0517578125e-05,
+    0.55859375, 0.582332814219626, 2.917923890401381e-14, 1.790283203125, 4.100799560546875e-05,
+    0.55859375, 0.582332814219626, 2.917923890401381e-14, 1.790283203125, 4.100799560546875e-05,
+    0.5546875, 0.5893503868783228, -2.1007135784857706e-14, 1.802734375, -4.57763671875e-05,
+    0.5546875, 0.5893503868783228, -2.1007135784857706e-14, 1.802734375, -4.57763671875e-05,
+    0.55078125, 0.5964175541014356, -4.140144639843906e-14, 1.815673828125, 3.910064697265625e-05,
+    0.546875, 0.603535021870357, -9.883674306179806e-14, 1.82861328125, 2.288818359375e-05,
+    0.546875, 0.603535021870357, -9.883674306179806e-14, 1.82861328125, 2.288818359375e-05,
+    0.54296875, 0.6107035113489019, -3.1165899173794433e-14, 1.841796875, 3.814697265625e-05,
+    0.54296875, 0.6107035113489019, -3.1165899173794433e-14, 1.841796875, 3.814697265625e-05,
+    0.5390625, 0.6179237593223661, -8.311429400161732e-15, 1.85498046875, -4.9591064453125e-05,
+    0.53515625, 0.6251965186513644, 7.317429021725252e-14, 1.86865234375, 2.09808349609375e-05,
+    0.53515625, 0.6251965186513644, 7.317429021725252e-14, 1.86865234375, 2.09808349609375e-05,
+    0.53125, 0.6325225587434034, 1.0711543657844876e-13, 1.88232421875, -1.52587890625e-05,
+    0.53125, 0.6325225587434034, 1.0711543657844876e-13, 1.88232421875, -1.52587890625e-05,
+    0.52734375, 0.6399026660410527, 8.030091961825816e-14, 1.896240234375, -2.956390380859375e-05,
+    0.52734375, 0.6399026660410527, 8.030091961825816e-14, 1.896240234375, -2.956390380859375e-05,
+    0.5234375, 0.6473376445287613, -1.1019610326139043e-13, 1.910400390625, -2.47955322265625e-05,
+    0.51953125, 0.6548283162578628, -5.404231283494931e-14, 1.9248046875, -3.814697265625e-06,
+    0.51953125, 0.6548283162578628, -5.404231283494931e-14, 1.9248046875, -3.814697265625e-06,
+    0.515625, 0.6623755218931819, 9.681087609174425e-15, 1.939453125, 3.0517578125e-05,
+    0.515625, 0.6623755218931819, 9.681087609174425e-15, 1.939453125, 3.0517578125e-05,
+    0.51171875, 0.6699801212785133, -1.0232084821304799e-13, 1.9541015625, -4.9591064453125e-05,
+    0.51171875, 0.6699801212785133, -1.0232084821304799e-13, 1.9541015625, -4.9591064453125e-05,
+    0.5078125, 0.6776429940239268, 5.32517734371131e-14, 1.96923828125, 3.814697265625e-06,
+    0.5078125, 0.6776429940239268, 5.32517734371131e-14, 1.96923828125, 3.814697265625e-06,
+    0.50390625, 0.6853650401178584, 3.19898201408802e-14, 1.984375, -6.103515625e-05,
+    0.50390625, 0.6853650401178584, 3.19898201408802e-14, 1.984375, -6.103515625e-05,
+    0.5, 0.6931471805598903, 5.497923018708371e-14, 2.0, 0.0
 ];
 
 // exp's and exp2's first stage: 2^(j/512) for j = 0..511, then the rest of

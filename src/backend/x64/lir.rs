@@ -561,6 +561,8 @@ enum Ins {
     /// `dst` = `yes` if the floats `a cc b`, else `no`, with no jumps: a mask of the comparison
     /// (`cmpsd`) picks the bits of one or the other
     FSelect { cc: Cc, dst: V, a: V, b: V, yes: V, no: V },
+    /// `dst` = `a`, which isn't below 0, with the sign of `of`: `andpd`, `xorpd`
+    FSigned { dst: V, a: V, of: V },
     /// the program stops with an error that says where (`at`) if the float `src` is 0 (a divisor)
     FZero { src: V, at: String },
     // two doubles in one vector register, one of each of two rounds of a loop (see `two_rounds`);
@@ -663,6 +665,7 @@ impl Ins {
             | Ins::FMulMemSub { dst, .. }
             | Ins::FSet { dst, .. }
             | Ins::FSelect { dst, .. }
+            | Ins::FSigned { dst, .. }
             | Ins::Pair { dst, .. }
             | Ins::PairMulSub { dst, .. }
             | Ins::PairSqrt { dst, .. }
@@ -719,6 +722,7 @@ impl Ins {
             | Ins::FMulMemSub { dst, .. }
             | Ins::FSet { dst, .. }
             | Ins::FSelect { dst, .. }
+            | Ins::FSigned { dst, .. }
             | Ins::Pair { dst, .. }
             | Ins::PairMulSub { dst, .. }
             | Ins::PairSqrt { dst, .. }
@@ -839,6 +843,7 @@ impl Ins {
                 out.push(*b);
             }
             Ins::FSelect { a, b, yes, no, .. } => out.extend([*a, *b, *yes, *no]),
+            Ins::FSigned { a, of, .. } => out.extend([*a, *of]),
         }
         out
     }
@@ -948,6 +953,7 @@ impl Ins {
                 out.push(a);
                 out.push(b);
             }
+            Ins::FSigned { a, of, .. } => out.extend([a, of]),
             Ins::FSelect { a, b, yes, no, .. } => {
                 out.push(a);
                 out.push(b);
@@ -1020,6 +1026,7 @@ impl Ins {
                 | Ins::FRound { .. }
                 | Ins::FSet { .. }
                 | Ins::FSelect { .. }
+                | Ins::FSigned { .. }
                 | Ins::Pair { .. }
                 | Ins::PairMulSub { .. }
                 | Ins::PairSqrt { .. }
@@ -6606,6 +6613,38 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::FMulSub { op: "msub", dst, a, b, c });
             return Op::R(dst);
         }
+        // (`math.sf`'s two results of one function, in one register)
+        if !user
+            && name == "__sf_both"
+            && let [a, b] = args
+        {
+            let (first, second) = (self.fexpr(a), self.fexpr(b));
+            let dst = self.f.fresh_float(true);
+            self.is_var.push(false);
+            self.emit(Ins::PairOf { dst, first, second });
+            return Op::R(dst);
+        }
+        // (a result's sign, its argument's)
+        if !user
+            && name == "__sf_signed"
+            && let [a, of] = args
+        {
+            let (a, of) = (self.fexpr(a), self.fexpr(of));
+            let dst = self.fv();
+            self.emit(Ins::FSigned { dst, a, of });
+            return Op::R(dst);
+        }
+        // (its number near 1 less 1, exactly: `a b - 1`, rounded once)
+        if !user
+            && name == "__sf_off_one"
+            && self.cg.cpu >= Cpu::Avx2
+            && let [a, b, _, _] = args
+        {
+            let (a, b, c) = (self.fexpr(a), self.fexpr(b), self.fconst(1.0));
+            let dst = self.fv();
+            self.emit(Ins::FMulSub { op: "msub", dst, a, b, c });
+            return Op::R(dst);
+        }
         // (its first stages' multiply-adds)
         if !user
             && let Some(op) = match name {
@@ -10224,6 +10263,11 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 }),
                 Ins::Set { cc, dst, cmp: Cmp::Regs(a, Op::I(b)), .. } => known.get(a).map(|a| (*dst, i64::from(cc.holds(*a, *b)))),
                 Ins::Ext { dst, src } => known.get(src).map(|c| (*dst, *c)),
+                // (a bool given to a function whose code is put here)
+                Ins::Narrow { signed, size: size @ (1 | 2), dst, src } => known.get(src).map(|c| {
+                    let bits = 64 - 8 * u32::from(*size);
+                    (*dst, if *signed { c << bits >> bits } else { ((*c as u64) << bits >> bits) as i64 })
+                }),
                 // (`0x80000000 >> 0`, `~c`: a function's code put in place of a call with numbers)
                 Ins::Shift { left, wide: false, dst, a, count: Op::I(k) } => known.get(a).map(|a| {
                     let (a, k) = (*a as i32, (*k & 31) as u32);
@@ -12497,7 +12541,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -13336,6 +13380,14 @@ enum Known {
     Shift(bool, bool, V, Op),
     /// an address worked out from registers
     Lea(Addr),
+    /// arithmetic on floats, in a function that calls Surf's math (what it's called with, twice)
+    FBin(FOp, bool, V, V),
+    /// a call of one of Surf's math functions
+    Math(String, Vec<Op>),
+    /// a float number, in such a function
+    FNumber(u64),
+    /// a float divided by a number (and whether they're 4 bytes), the float read for nothing else (see `reuse`)
+    FDivBy(bool, V, u64),
     /// a number other than 0 (and whether on 64 bits), for the shorter code: `mov r, n` takes 5
     /// bytes, a register that has it already none (`x / 4096` three times with `idiv`)
     Number(i64, bool),
@@ -13344,7 +13396,10 @@ enum Known {
 /// The registers what's known is made of.
 fn known_reads(k: &Known) -> Vec<V> {
     match k {
-        Known::Number(..) => Vec::new(),
+        Known::Number(..) | Known::FNumber(_) => Vec::new(),
+        Known::FBin(_, _, a, b) => vec![*a, *b],
+        Known::FDivBy(_, a, _) => vec![*a],
+        Known::Math(_, args) => args.iter().filter_map(|a| if let Op::R(v) = a { Some(*v) } else { None }).collect(),
         Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
         Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
         Known::Div(a, Divisor::Number(_), ..) => vec![*a],
@@ -13378,6 +13433,35 @@ fn reuse(f: &mut Func) {
             }
         }
     }
+    // the floats read by nothing but divisions by one number, two or more of them (and where they're
+    // changed: `sum += x`): known across any
+    // call, the quotient takes no register its dividend didn't (`sum / N` printed, then returned)
+    let mut others: HashSet<V> = HashSet::new();
+    let mut float_numbers: HashMap<V, u64> = HashMap::new();
+    for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
+        if let Ins::FConst { dst, bits } = ins
+            && writes[*dst] == 1
+        {
+            float_numbers.insert(*dst, *bits);
+        }
+    }
+    let mut divided: HashMap<(V, u64, bool), u32> = HashMap::new();
+    for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
+        if let Ins::FBin { op: FOp::Div, a, b: by, single, .. } = ins
+            && let Some(bits) = float_numbers.get(by)
+        {
+            *divided.entry((*a, *bits, *single)).or_default() += 1;
+        } else {
+            let defs = ins.defs();
+            others.extend(ins.uses().into_iter().filter(|v| !defs.contains(v)));
+        }
+    }
+    others.extend(f.order.iter().flat_map(|b| f.blocks[*b].term.uses()));
+    let by_one: HashMap<V, usize> = divided.keys().fold(HashMap::new(), |mut m, (a, ..)| {
+        *m.entry(*a).or_default() += 1;
+        m
+    });
+    divided.retain(|(a, ..), n| *n > 1 && by_one[a] == 1 && !others.contains(a));
     // the values that stand for others: each is read in the other's place
     let mut stands: HashMap<V, V> = HashMap::new();
     let mut into = vec![Vec::new(); f.blocks.len()];
@@ -13389,6 +13473,7 @@ fn reuse(f: &mut Func) {
     let mut at_end: Vec<Option<Vec<(Known, V)>>> = vec![None; f.blocks.len()];
     let wide = f.wide.clone();
     let small = f.small;
+    let math = f.order.iter().any(|b| f.blocks[*b].ins.iter().any(Ins::math));
     let order = reverse_postorder(f);
     for i in 0..order.len() {
         let b = order[i];
@@ -13525,6 +13610,10 @@ fn reuse(f: &mut Func) {
                 Ins::Shift { left, wide, a, count, .. } => Some(Known::Shift(*left, *wide, *a, *count)),
                 Ins::Lea { addr, .. } => Some(Known::Lea(addr.clone())),
                 Ins::Mov { dst, src: Op::I(c) } if small && *c != 0 => Some(Known::Number(*c, wide[*dst])),
+                Ins::FBin { op: FOp::Div, a, b: by, single, .. } if float_numbers.get(by).is_some_and(|bits| divided.contains_key(&(*a, *bits, *single))) => Some(Known::FDivBy(*single, *a, float_numbers[by])),
+                Ins::FBin { op, a, b, single, .. } if math => Some(Known::FBin(*op, *single, *a, *b)),
+                Ins::FConst { bits, .. } if math => Some(Known::FNumber(*bits)),
+                Ins::Call { symbol, args, .. } if ins.math() => Some(Known::Math(symbol.clone(), args.iter().map(|(a, _)| *a).collect())),
                 _ => None,
             };
             let defs = ins.defs();
@@ -13560,30 +13649,19 @@ fn reuse(f: &mut Func) {
             };
             let changes = |read: &Addr| match (&ins, written) {
                 (Ins::Vector(_), _) => true,
+                (call, _) if call.math() => false,
                 (Ins::Call { .. }, _) => !private(read),
                 (_, Some(to)) if private(to) => read.base == to.base,
                 (_, Some(_)) => !private(read),
                 _ => false,
             };
-            let reads = |k: &Known| match k {
-                Known::Number(..) => Vec::new(),
-                Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
-                Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
-                Known::Div(a, Divisor::Number(_), ..) => vec![*a],
-                Known::Load(addr, ..) | Known::Lea(addr) | Known::FLoad(addr, _) => {
-                    let mut used = Vec::new();
-                    addr.uses(&mut used);
-                    used
-                }
-                Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) => match b {
-                    Op::R(b) => vec![*a, *b],
-                    Op::I(_) => vec![*a],
-                },
-            };
+            let reads = known_reads;
             // (nor a number across a call: kept, it would take a register the function saves)
+            // (of floats, only what's called with: across any other call it would take one too)
             let call = matches!(ins, Ins::Call { .. });
+            let other_call = call && !ins.math();
             known.retain(|(k, value)| {
-                !defs.contains(value) && !matches!(k, Known::Load(read, ..) | Known::FLoad(read, _) if changes(read)) && !reads(k).iter().any(|r| defs.contains(r)) && !(call && matches!(k, Known::Number(..)))
+                !defs.contains(value) && !matches!(k, Known::Load(read, ..) | Known::FLoad(read, _) if changes(read)) && !reads(k).iter().any(|r| defs.contains(r)) && !(call && matches!(k, Known::Number(..) | Known::FNumber(_))) && !(other_call && matches!(k, Known::FBin(..)))
             });
             // (what's just been stored whole is what a read of the place gives)
             if let Ins::Store { addr, src: Op::R(src), size } = &ins
@@ -13627,6 +13705,86 @@ fn reuse(f: &mut Func) {
             *used = standing(&stands, *used);
         }
     }
+}
+
+/// The sine and the cosine of the same angle are worked out by one call, which gives both in one
+/// register (`math.sf`'s `__sf_sincos`): most of what either takes, the angle's place in the circle,
+/// is the same for both. Returns whether there were any.
+fn sines_and_cosines(f: &mut Func) -> bool {
+    let of = |ins: &Ins| match ins {
+        Ins::Call { symbol, args, ret: Some(ret), .. } if args.len() == 1 && ins.math() => {
+            let bare = symbol.trim_end_matches(']');
+            let cosine = bare.ends_with("surf_cos") || bare.ends_with("surf_avx2_cos");
+            if cosine || bare.ends_with("surf_sin") || bare.ends_with("surf_avx2_sin") { Some((cosine, args[0].0, *ret)) } else { None }
+        }
+        _ => None,
+    };
+    let mut any = false;
+    if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| of(ins).is_some())) {
+        return false;
+    }
+    let (_, writes) = counts(f);
+    let once = |v: V| writes.get(v).is_some_and(|n| *n == 1);
+    for b in f.order.clone() {
+        // (the blocks that can only be got to through this one)
+        let mut around = HashSet::from([b]);
+        let mut todo = if b == f.order[0] { Vec::new() } else { vec![f.order[0]] };
+        while let Some(x) = todo.pop() {
+            if around.insert(x) {
+                todo.extend(f.blocks[x].term.targets());
+            }
+        }
+        let after: Vec<B> = f.order.iter().copied().filter(|x| !around.contains(x) && f.blocks[*x].weight >= f.blocks[b].weight).collect();
+        let mut at = 0;
+        while at < f.blocks[b].ins.len() {
+            let ins = &f.blocks[b].ins;
+            let Some((cosine, angle, first)) = of(&ins[at]) else {
+                at += 1;
+                continue;
+            };
+            // (the other one, before the angle, or what the other gives, is anything else)
+            let mut other = None;
+            for (i, later) in ins.iter().enumerate().skip(at + 1) {
+                if let Some((c, a, ret)) = of(later)
+                    && c != cosine
+                    && a == angle
+                    && ret != first
+                    && Op::R(ret) != angle
+                    && !ins[at + 1..i].iter().any(|x| x.uses().contains(&ret) || x.defs().contains(&ret))
+                {
+                    other = Some((i, ret));
+                    break;
+                }
+                if later.defs().iter().any(|d| Op::R(*d) == angle) {
+                    break;
+                }
+            }
+            let mut place = other.map(|(i, second)| (b, i, second));
+            // (or in a block that comes after, each of the three written once)
+            if place.is_none() && once(first) && matches!(angle, Op::R(v) if once(v)) {
+                place = after.iter().find_map(|&x| {
+                    f.blocks[x].ins.iter().enumerate().find_map(|(i, later)| of(later).filter(|(c, a, ret)| *c != cosine && *a == angle && once(*ret)).map(|(_, _, ret)| (x, i, ret)))
+                });
+            }
+            let Some((from, i, second)) = place.filter(|_| Op::R(first) != angle) else {
+                at += 1;
+                continue;
+            };
+            let both = f.fresh_float(true);
+            let (sine, cos) = if cosine { (second, first) } else { (first, second) };
+            f.blocks[from].ins.remove(i);
+            let ins = &mut f.blocks[b].ins;
+            if let Ins::Call { symbol, ret, .. } = &mut ins[at] {
+                let end = symbol.trim_end_matches(']').len();
+                symbol.replace_range(end - 3..end, "sincos");
+                *ret = Some(both);
+            }
+            ins.splice(at + 1..at + 1, [Ins::PairSecond { dst: cos, a: both }, Ins::FMov { dst: sine, src: both }]);
+            any = true;
+            at += 3;
+        }
+    }
+    any
 }
 
 /// `compare`, which reads `value`, reading it from memory instead (it's `size` bytes there,
@@ -13833,6 +13991,10 @@ impl PartialEq for Known {
             (Known::Lea(a), Known::Lea(b)) => a == b,
             (Known::FLoad(a, single), Known::FLoad(b, single2)) => a == b && single == single2,
             (Known::Number(a, wide), Known::Number(b, wide2)) => a == b && wide == wide2,
+            (Known::FBin(op, single, a, b), Known::FBin(op2, single2, a2, b2)) => op == op2 && single == single2 && a == a2 && b == b2,
+            (Known::Math(name, args), Known::Math(name2, args2)) => name == name2 && args == args2,
+            (Known::FNumber(a), Known::FNumber(b)) => a == b,
+            (Known::FDivBy(s1, a1, n1), Known::FDivBy(s2, a2, n2)) => s1 == s2 && a1 == a2 && n1 == n2,
             _ => false,
         }
     }
@@ -14064,6 +14226,7 @@ impl Graph {
                             g.hints[*from].push(Hint::Reg(RSI));
                         }
                     }
+                    Ins::FSigned { dst, a: src, .. } => g.same(*dst, *src),
                     Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FAbs { dst, a: src } | Ins::FHead { dst, a: src } | Ins::FSqrt { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
                     Ins::FBin { op, dst, a, b, .. } => {
                         g.same(*dst, *a);
@@ -16151,6 +16314,36 @@ impl Emit<'_, '_, '_> {
                 }
                 self.emit(&format!("movzx {}, {d8}", self.r(*dst, 4)));
             }
+            Ins::FSigned { dst, a, of } => {
+                let lit = self.cg.numbers(&[1u64 << 63]);
+                let mem = self.cg.qword(&format!("[{lit}]"));
+                let d = self.r(*dst, 8);
+                self.emit(&format!("movsd {XMM_SCRATCH}, {mem}"));
+                self.emit(&format!("andpd {XMM_SCRATCH}, {}", self.r(*of, 8)));
+                if self.reg[*dst] != self.reg[*a] {
+                    self.emit(&format!("movapd {d}, {}", self.r(*a, 8)));
+                }
+                self.emit(&format!("xorpd {d}, {XMM_SCRATCH}"));
+            }
+            // the greater or the less of two: `maxsd` and `minsd` give their second operand where the two
+            // are equal or one's a NaN, as `x < y ? y : x` does x and `x < y ? x : y` y
+            Ins::FSelect { cc: Cc::L | Cc::G, dst, a, b, yes, no } if self.reg[*a] != self.reg[*b] && ((yes, no) == (a, b) || (yes, no) == (b, a)) => {
+                let least = (yes == a) == matches!(ins, Ins::FSelect { cc: Cc::L, .. });
+                let op = if least { "minsd" } else { "maxsd" };
+                let (d, first, second) = (self.r(*dst, 8), self.r(*yes, 8), self.r(*no, 8));
+                if self.reg[*dst] == self.reg[*yes] {
+                    self.emit(&format!("{op} {d}, {second}"));
+                } else if self.cg.cpu >= Cpu::Avx2 {
+                    self.emit(&format!("v{op} {d}, {first}, {second}"));
+                } else if self.reg[*dst] == self.reg[*no] {
+                    self.emit(&format!("movapd {XMM_SCRATCH}, {first}"));
+                    self.emit(&format!("{op} {XMM_SCRATCH}, {second}"));
+                    self.emit(&format!("movapd {d}, {XMM_SCRATCH}"));
+                } else {
+                    self.emit(&format!("movapd {d}, {first}"));
+                    self.emit(&format!("{op} {d}, {second}"));
+                }
+            }
             Ins::FSelect { cc, dst, a, b, yes, no } => {
                 // the mask: all ones where the comparison holds (`cmpsd`'s are false for a NaN but
                 // for "not equal" and the "not less" ones, as C's comparisons are); where `dst`
@@ -17456,6 +17649,12 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // checks)
     if !f.small {
         hoist(&mut f);
+    }
+    if sines_and_cosines(&mut f) {
+        let name = runtime::shared_symbol("sincos", cg.d.target, cg.cpu);
+        if !cg.c_functions.contains(&name) {
+            cg.c_functions.push(name);
+        }
     }
     // (with each value read once, tests of the same register are seen to be the same)
     known_tests(&mut f);

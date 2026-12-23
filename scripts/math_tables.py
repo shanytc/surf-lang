@@ -78,6 +78,9 @@ vals = []
 for j in range(17):
     vals += dd(mp.atan(mp.mpf(j) / 16))
 out.append("// atan(j/16) for j = 0..16, each a double-double\n" + table("__sf_atan_table", vals))
+# log(1 + t)/t's and atan(t)/t's series
+out.append("// log(1 + t)/t's series, each a double-double\n" + table("__sf_log_series", [v for i in range(20) for v in dd(mp.mpf((-1) ** i) / (i + 1))]))
+out.append("// atan(t)/t's in t^2, so\n" + table("__sf_atan_series", [v for i in range(12) for v in dd(mp.mpf((-1) ** i) / (2 * i + 1))]))
 # sin and cos at j/32, j = 0..26 (r = j/32 + u for |r| <= pi/4)
 vals = []
 for j in range(27):
@@ -139,7 +142,6 @@ def log_rows(base, error):
     return rows
 
 
-out.append("// log's first stage: for each 128th from 1 to 2, c in its middle, 1/c, and log(c) as a\n// multiple of 2^-42 and the rest, with the stage's error, 1.15e-18, added (one sum less)\n" + table("__sf_log_short", log_rows(mp.mpf(1), 1.15e-18)))
 vals = []
 for n in range(128):
     s = mp.sin(n * mp.pi / 64) if n % 64 else mp.mpf(0)
@@ -165,14 +167,44 @@ second, rest = split_bits(rest, 32)
 out.append("// 64/pi, and pi/64 in three parts, n times the first two exact for n below 2^21\n" + "\n".join(number(f"__SF_CIRCLE_{k}", v) for k, v in (("N", 1 / step), ("1", first), ("2", second), ("3", rest))))
 
 
+def arc_row(c,w,n,odd):
+    """p2.. (n of them): asin(c + u) = A + G u + u^2 p(u) on |u| <= w, by interpolation at Chebyshev's points"""
+    A=mp.asin(c);G=1/mp.sqrt(1-c*c)
+    f=lambda u:(mp.asin(c+u)-A-G*u)/u**2
+    pts=[w*mp.cos(mp.pi*(2*k+1)/(2*n)) for k in range(n)]
+    pts=[p if abs(p)>w*mp.mpf(10)**-6 else w*mp.mpf(10)**-6 for p in pts]
+    M=mp.matrix(n,n);b=mp.matrix(n,1)
+    for i,p in enumerate(pts):
+        for j in range(n):M[i,j]=p**j
+        b[i]=f(p)
+    q=mp.lu_solve(M,b)
+    q=[mp.mpf(float(q[j])) for j in range(n)]
+    e=max(abs((mp.polyval(q[::-1],u)-f(u))*u*u) for u in [w*mp.mpf(k)/40+mp.mpf(10)**-7 for k in range(-40,40)])
+    return A,G,q,e
+
+
+rows = []
+for i in range(33):
+    a, g, q, _ = arc_row(mp.mpf(i) / 64, mp.mpf(1) / 128, 7, 0)
+    rows += [*multiple(a, 25), *multiple(g, 25), *q]
+out.append("// asin's and acos's first stage: for c = 0, 1/64 ... 1/2, asin(c) and its slope there, each a multiple of\n// 2^-25 and the rest, and the rest of asin(c + u) over u^2 for |u| to 1/128\n" + table("__sf_arc_short", rows, 11))
+half = dd(mp.pi / 2)
+ends = [(0.0, 0.0, 1.0), (*half, -2.0), (0.0, 0.0, 1.0), (0.0, 0.0, 1.0), (*half, -1.0), (0.0, 0.0, 2.0), (*half, 1.0), (*dd(mp.pi), -2.0)]
+out.append("// where from and how many times that is the result: asin to 1/2, above it; (none); acos of x to 1/2, above\n// it, of -x so\n" + table("__sf_arc_ends", [v for e in ends for v in e], 3))
+vals = []
+for n in range(128):
+    vals += dd(mp.sin(n * mp.pi / 64)) if n % 64 else (0.0, 0.0)
+out.append("// sin of n pi/64 as double-doubles, for the circle where multiplying and adding is one step, and\n// pi/64 less its first part\n" + table("__sf_circle_whole", vals) + "\n" + number("__SF_CIRCLE_23", mp.pi / 64 - mp.mpf(first)))
+
+
 def middles(count):
     """The middles of each 16th of an octave from 2^-4 up."""
     return [mp.mpf(2) ** (i // 16 - 4) * (1 + (mp.mpf(i % 16) + mp.mpf(1) / 2) / 16) for i in range(count)]
 
 
 out.append("// atan's first stage: atan(c), as a double-double, for c in the middle of each 16th of an octave\n// from 7/16 to 2^8\n" + table("__sf_atan_short", [v for c in middles(192)[44:] for v in dd(mp.atan(c))]))
-out.append("// log2's, as __sf_log_short: c, 1/(c ln 2), log2(c) as a multiple of 2^-42, and the rest with the\n// error, 1.8e-18\n" + table("__sf_log2_short", log_rows(mp.log(2), 1.8e-18)))
-out.append("// log10's, as __sf_log_short: c, 1/(c ln 10), log10(c) as a multiple of 2^-42, and the rest with the\n// error, 6.2e-19\n" + table("__sf_log10_short", log_rows(mp.log(10), 6.2e-19)))
+out.append("// log2's first stage: for each 128th from 1 to 2, c in its middle, 1/(c ln 2), log2(c) as a multiple of\n// 2^-42, and the rest with the stage's error, 1.8e-18\n" + table("__sf_log2_short", log_rows(mp.log(2), 1.8e-18)))
+out.append("// log10's, as log2's: c, 1/(c ln 10), log10(c) as a multiple of 2^-42, and the rest with the\n// error, 6.2e-19\n" + table("__sf_log10_short", log_rows(mp.log(10), 6.2e-19)))
 hi, rest = multiple(mp.log(2) / mp.log(10), 42)
 out.append(number("__SF_LG2_42", hi) + "\n" + number("__SF_LG2_42_LO", rest))
 vals = []
@@ -180,8 +212,9 @@ for i in range(128):
     # (1 and 1/2 at the ends, where log x may be 0)
     r = mp.mpf(1) if i == 0 else mp.mpf(1) / 2 if i == 127 else mp.nint(256 / (1 + (mp.mpf(i) + mp.mpf(1) / 2) / 128)) / 256
     hi, rest = multiple(-mp.log(r), 42)
-    vals += [r, hi, rest]
-out.append("// pow's first stage: for each 128th from 1 to 2, r near 1/z in 8 bits, and -log(r) as a multiple of\n// 2^-42 and the rest\n" + table("__sf_pow_short", vals, 3))
+    c = mp.nint(4096 / r) / 4096
+    vals += [r, hi, rest, c, c * r - 1]
+out.append("// log's and pow's first stage: for each 128th from 1 to 2, r near 1/z in 8 bits, -log(r) as a\n// multiple of 2^-42 and the rest, and for z r - 1 = (z - c) r + d (see `__sf_off_one`) c, 1/r in 12\n// bits after the point, and d\n" + table("__sf_log_short", vals, 5))
 step = mp.log(2) / 512
 powers = [float(mp.mpf(2) ** (mp.mpf(j) / 512)) for j in range(512)]
 tails = [mp.mpf(2) ** (mp.mpf(j) / 512) / mp.mpf(t) - 1 for j, t in enumerate(powers)]
