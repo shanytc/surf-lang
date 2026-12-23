@@ -258,11 +258,16 @@ pub fn generate(
     if check_cpu {
         cg.runtime.insert(runtime::CPU_MISSING.to_string());
     }
+    // (the shared runtime is the runtime's functions themselves: its program's only name them)
+    if dialect.shared.is_some() {
+        cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_math(name)).map(str::to_string));
+    }
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
     for n in nodes {
         if let IRNode::Function { name, params, return_type, body } = n
             && !runtime::is_runtime(name)
+            && dialect.shared.is_none()
         {
             cg.function(name, params, return_type, body);
             emitted.push(n);
@@ -296,6 +301,7 @@ pub fn generate(
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
+    asm.push_str(&dialect.library_footer());
     (asm, libraries)
 }
 

@@ -4,7 +4,7 @@
 //! Their names start with `__sf_`, which programs can't use.
 
 use super::{Expr, Literal, Token};
-use crate::backend::{Os, Target};
+use crate::backend::{Cpu, Os, Target};
 
 /// The prefix of the runtime's names.
 pub const PREFIX: &str = "__sf_";
@@ -54,11 +54,9 @@ pub fn stand_in(name: &str, target: Target) -> Option<&'static str> {
 }
 
 /// Surf's own of C's math function `name` (see `math.sf`): each gives the double nearest the true
-/// value, the same on every system, where C libraries differ in the last digit. With `c_library`
-/// (`--clib`) the system's C library's is used where it has one (Windows' has C89's functions,
-/// not C99's).
-pub fn own_math(name: &str, target: Target, c_library: bool) -> Option<&'static str> {
-    let own = match name {
+/// value, the same on every system, where C libraries differ in the last digit.
+pub fn own_math(name: &str) -> Option<&'static str> {
+    Some(match name {
         "exp" => "__sf_exp",
         "exp2" => "__sf_exp2",
         "expm1" => "__sf_expm1",
@@ -84,10 +82,89 @@ pub fn own_math(name: &str, target: Target, c_library: bool) -> Option<&'static 
         "hypot" => "__sf_hypot",
         "rint" => "__sf_rint",
         _ => return None,
-    };
+    })
+}
+
+/// Where a program's calls of C's math functions go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MathFrom {
+    /// Surf's own, in the program (see `own_math`)
+    #[default]
+    Own,
+    /// the system's C library (`--clib`) where it has the function (Windows' has C89's functions,
+    /// not C99's), else Surf's own
+    CLibrary,
+    /// Surf's own, in a library beside the program (`--shared-runtime`), made for CPUs with these
+    /// instructions (see `shared_runtime`)
+    Shared(Cpu),
+}
+
+/// The function that C's math function `name` is in a program for `target` (none: the C library's).
+pub fn math_function(name: &str, target: Target, from: MathFrom) -> Option<String> {
+    let own = own_math(name)?;
     // (Windows' `_hypot` can't be imported by GoLink on 32-bit: it drops the underscore)
-    let lacking = target.os == Os::Windows && matches!(name, "exp2" | "expm1" | "log2" | "log1p" | "asinh" | "acosh" | "atanh" | "cbrt" | "hypot" | "rint");
-    (!c_library || lacking).then_some(own)
+    let lacking = || target.os == Os::Windows && matches!(name, "exp2" | "expm1" | "log2" | "log1p" | "asinh" | "acosh" | "atanh" | "cbrt" | "hypot" | "rint");
+    match from {
+        MathFrom::CLibrary if !lacking() => None,
+        MathFrom::Shared(cpu) if SHARED.iter().any(|(f, _)| *f == name) => Some(shared_symbol(name, target, cpu)),
+        _ => Some(own.to_string()),
+    }
+}
+
+/// The functions of the shared library and how many values each takes (`rint` isn't one: it's
+/// shorter than a call).
+pub const SHARED: &[(&str, usize)] = &[
+    ("exp", 1), ("exp2", 1), ("expm1", 1), ("log", 1), ("log2", 1), ("log10", 1), ("log1p", 1), ("pow", 2), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1),
+    ("acos", 1), ("atan", 1), ("atan2", 2), ("sinh", 1), ("cosh", 1), ("tanh", 1), ("asinh", 1), ("acosh", 1), ("atanh", 1), ("cbrt", 1), ("hypot", 2),
+];
+
+/// The shared libraries, by the start of their functions' names: each its own, so that programs
+/// of every kind can be in one folder.
+pub const SHARED_LIBRARIES: [(&str, &str); 3] = [("surf_avx2_", "surf-avx2"), ("surf32_", "surf32"), ("surf_", "surf")];
+
+/// The instructions the shared library for programs for `cpu` uses (AVX-512 gives math nothing).
+pub fn shared_cpu(target: Target, cpu: Cpu) -> Cpu {
+    if target.is_64_bit() { cpu.min(Cpu::Avx2) } else { Cpu::Sse2 }
+}
+
+fn shared_library(target: Target, cpu: Cpu) -> (&'static str, &'static str) {
+    SHARED_LIBRARIES[match (target.is_64_bit(), shared_cpu(target, cpu)) {
+        (false, _) => 1,
+        (true, Cpu::Sse2) => 2,
+        (true, _) => 0,
+    }]
+}
+
+/// The name of the shared library's file, without what a system adds to it.
+pub fn shared_stem(target: Target, cpu: Cpu) -> &'static str {
+    shared_library(target, cpu).1
+}
+
+/// What the shared library's math function `name` is called (`exp`: `surf_exp`).
+pub fn shared_symbol(name: &str, target: Target, cpu: Cpu) -> String {
+    format!("{}{name}", shared_library(target, cpu).0)
+}
+
+/// The shared library's function called `symbol`, if it's one: C's name for it, and its import
+/// library.
+pub fn shared_function(symbol: &str) -> Option<(&'static str, &'static str)> {
+    let (rest, library) = match SHARED_LIBRARIES.iter().position(|(start, _)| symbol.starts_with(start))? {
+        0 => (&symbol["surf_avx2_".len()..], "surf-avx2.lib"),
+        1 => (&symbol["surf32_".len()..], "surf32.lib"),
+        _ => (&symbol["surf_".len()..], "surf.lib"),
+    };
+    SHARED.iter().find(|(f, _)| *f == rest).map(|(f, _)| (*f, library))
+}
+
+/// C's name for Surf's own function `name` if it's one the shared library has (`__sf_exp`: `exp`).
+pub fn shared_math(name: &str) -> Option<&'static str> {
+    let rest = name.strip_prefix(PREFIX)?;
+    SHARED.iter().find(|(f, _)| *f == rest).map(|(f, _)| *f)
+}
+
+/// Whether `library` is the import library of one of the shared libraries.
+pub fn is_shared_library(library: &str) -> bool {
+    library.strip_suffix(".lib").is_some_and(|stem| SHARED_LIBRARIES.iter().any(|(_, s)| *s == stem))
 }
 
 /// Python's built-ins whose result has their arguments' type: `abs`, `min` and `max` work on
@@ -209,7 +286,7 @@ pub fn cold(name: &str) -> bool {
 /// call takes, put in place of a call in a loop though bigger than others are (see `x64::lir`);
 /// what's behind them, `math`'s other functions, stay calls.
 pub fn first_stage(name: &str) -> bool {
-    matches!(name, "__sf_circle_trig" | "__sf_circle_tan") || name.strip_prefix(PREFIX).is_some_and(|f| own_math(f, crate::backend::Target::WINDOWS_X64, false) == Some(name))
+    matches!(name, "__sf_circle_trig" | "__sf_circle_tan") || name.strip_prefix(PREFIX).is_some_and(|f| own_math(f) == Some(name))
 }
 
 /// The names of the functions written in `source`.

@@ -407,6 +407,10 @@ pub fn generate<'a>(
         }
     }
 
+    // (the shared runtime is the runtime's functions themselves: its program's only name them)
+    if dialect.shared.is_some() {
+        cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_math(name)).map(str::to_string));
+    }
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
     // (`-O3`: from `main`, only the functions the code made so far calls; one whose calls were all
@@ -429,6 +433,7 @@ pub fn generate<'a>(
         for n in nodes {
             if let IRNode::Function { name, params, return_type, body } = n
                 && !runtime::is_runtime(name)
+                && dialect.shared.is_none()
                 && (!on_demand || cg.called.contains(name))
                 && done.insert(name.clone())
             {
@@ -534,10 +539,11 @@ pub fn generate<'a>(
     asm.push_str(dialect.code_section());
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
+    asm.push_str(&dialect.library_footer());
     if split {
         asm.push_str(&format!("\n{}\n", crate::toolchain::RUNTIME_PART));
         asm.push_str(&dialect.runtime_header(&externs));
-        let program: Vec<String> = own.iter().cloned().chain(std::iter::once(dialect.function_symbol("main"))).collect();
+        let program: Vec<String> = own.iter().cloned().chain((!dialect.library).then(|| dialect.function_symbol("main"))).collect();
         asm.push_str(&dialect.imports(&program, &data));
         asm.push_str(&dialect.exports(&runtime_symbols));
         asm.push_str(dialect.code_section());
@@ -2729,7 +2735,7 @@ impl CodeGen<'_> {
         } else if surf {
             self.d.function_symbol(name)
         } else {
-            self.d.extern_symbol(common::c_function(name, self.d.target))
+            self.d.called(common::c_function(name, self.d.target))
         };
         // C functions may be variadic (printf): floats go in both registers on Windows
         if direct {

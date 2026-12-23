@@ -237,15 +237,15 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
 /// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
 /// not, a division isn't tested for a zero divisor, and a pointer is used null or not, as in C.
 /// Calls of C's math functions call Surf's own (`exp` is `__sf_exp`, see `runtime::own_math`),
-/// unless the program has a function of that name; with `c_library` (`--clib`), those the
-/// system's C library has stay its own.
-pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, c_library: bool) {
+/// unless the program has a function of that name; or another library's, as `from` says.
+pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, from: super::runtime::MathFrom) {
     let mine: HashSet<String> = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
     let own = |name: &mut String| {
         if !mine.contains(name.as_str())
-            && let Some(own) = super::runtime::own_math(name, target, c_library)
+            && let Some(function) = super::runtime::math_function(name, target, from)
         {
-            *name = own.to_string();
+            // (a program with a `surf_exp` of its own has Surf's `exp` in it)
+            *name = if mine.contains(&function) { super::runtime::own_math(name).unwrap_or_default().to_string() } else { function };
         }
     };
     fn expr(e: &mut Expr, own: &dyn Fn(&mut String)) {

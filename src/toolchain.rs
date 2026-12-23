@@ -20,6 +20,7 @@
 //! Windows and ~/.local/share/surf/tools elsewhere.
 
 use crate::backend::{library_for, Arch, Backend, Format, Os, Target};
+use crate::frontend::runtime::is_shared_library;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -333,10 +334,35 @@ pub fn assemble_text(backend: Backend, target: Target, tool: &Path, asm: &str, a
 
 /// Link object files (in one folder) into an executable, as `link` does one.
 pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Path], libs: &[String], exe: &Path) -> Result<(), String> {
+    link_product(linker, target, tools, objs, libs, &Product::Program, exe)
+}
+
+/// As `link_all`, for a program that uses the shared library `library`, in the program's folder
+/// (see `shared_runtime`).
+pub fn link_with(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Path], libs: &[String], library: &Path, exe: &Path) -> Result<(), String> {
+    link_product(linker, target, tools, objs, libs, &Product::ProgramWith(library), exe)
+}
+
+/// Link object files (in one folder) into a shared library whose functions `exports` programs call.
+pub fn link_library(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Path], exports: &[String], library: &Path) -> Result<(), String> {
+    link_product(linker, target, tools, objs, &[], &Product::Library(exports), library)
+}
+
+/// What a linker makes.
+enum Product<'a> {
+    Program,
+    /// a program that uses this shared library, in the program's folder
+    ProgramWith(&'a Path),
+    /// a shared library with these functions for programs
+    Library(&'a [String]),
+}
+
+fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Path], libs: &[String], product: &Product, exe: &Path) -> Result<(), String> {
+    let exports: Option<&[String]> = if let Product::Library(names) = product { Some(*names) } else { None };
     let objs = objs.iter().map(|o| absolute(o)).collect::<Result<Vec<PathBuf>, String>>()?;
     let exe = absolute(exe)?;
     let obj = objs[0].clone();
-    let names: Vec<std::ffi::OsString> = objs.iter().map(|o| std::ffi::OsString::from(file_name(o))).collect();
+    let mut names: Vec<std::ffi::OsString> = objs.iter().map(|o| std::ffi::OsString::from(file_name(o))).collect();
     let mut cmd = Command::new(&tools.linker);
     cmd.current_dir(parent_dir(&obj));
     let mut temp_dir = None;
@@ -357,8 +383,9 @@ pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
                 temp_dir = Some(dir);
                 cmd.args(implibs?);
             }
-            cmd.args(libs.iter().map(|lib| lib_dir.join(lib)));
-            cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"]);
+            // (the shared runtime's import library is made here, with the others)
+            cmd.args(libs.iter().filter(|lib| !is_shared_library(lib)).map(|lib| lib_dir.join(lib)));
+            entry_options(&mut cmd, exports);
             cmd.arg(format!("/OUT:{}", exe.display()));
         }
         Linker::Msvc | Linker::Lld => {
@@ -369,7 +396,7 @@ pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
             temp_dir = Some(dir);
             let implibs = implibs?;
             cmd.arg("/nologo").args(&names).args(&implibs);
-            cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"]);
+            entry_options(&mut cmd, exports);
             cmd.arg(if x64 { "/MACHINE:X64" } else { "/MACHINE:X86" });
             // (Visual Studio's linker writes what made the program into it, which no program
             // reads: the "Rich" header of its tools' versions, a debug record of its sections, and
@@ -391,22 +418,65 @@ pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
         }
         Linker::GoLink => {
             let info = read_coffs(&objs)?;
-            if x64 {
-                cmd.args(["/console", "/entry", "main", "/fo"]);
-            } else {
-                cmd.args(["/console", "/mix", "/entry", "_main", "/fo"]);
+            if !x64 {
+                cmd.arg("/mix");
             }
+            match exports {
+                Some(exports) => {
+                    cmd.arg("/dll");
+                    for name in exports {
+                        cmd.args(["/export", name]);
+                    }
+                }
+                None => {
+                    cmd.args(["/console", "/entry", if x64 { "main" } else { "_main" }]);
+                }
+            }
+            cmd.arg("/fo");
             cmd.arg(&exe).args(&names);
             cmd.args(dlls_for(&info.imports).into_iter().map(|(dll, _)| dll));
         }
         Linker::Cc => {
             match (target.os, target.arch) {
                 // the generated code uses absolute addresses: link a non-PIE executable
+                (Os::Linux, Arch::X86) if exports.is_some() => cmd.args(["-m32", "-Wl,-z,notext"]),
+                (Os::Linux, Arch::X64) if exports.is_some() => &mut cmd,
                 (Os::Linux, Arch::X86) => cmd.args(["-m32", "-no-pie"]),
                 (Os::Linux, Arch::X64) => cmd.args(["-no-pie"]),
                 (Os::MacOs, _) => cmd.args(["-arch", "x86_64"]),
                 (Os::Windows, _) => return Err("the cc linker is for Linux and macOS targets".to_string()),
             };
+            match product {
+                Product::Program => {}
+                // (looked for where the program is, wherever that is)
+                Product::ProgramWith(library) => {
+                    names.push(absolute(library)?.into_os_string());
+                    if target.os == Os::Linux {
+                        cmd.arg("-Wl,-rpath,$ORIGIN");
+                    }
+                }
+                Product::Library(exports) => {
+                    let name = file_name(&exe);
+                    // (only the functions for programs are seen from outside: the rest call each
+                    // other directly)
+                    let dir = unique_temp_dir("surf-exports")?;
+                    let list = dir.join("exports.txt");
+                    let text = if target.os == Os::MacOs {
+                        exports.iter().map(|e| format!("_{e}\n")).collect()
+                    } else {
+                        format!("{{ global: {}; local: *; }};\n", exports.join("; "))
+                    };
+                    std::fs::write(&list, text).map_err(|e| format!("cannot write {}: {e}", list.display()))?;
+                    if target.os == Os::MacOs {
+                        cmd.arg("-dynamiclib").arg(format!("-Wl,-install_name,@executable_path/{name}"));
+                        cmd.arg(format!("-Wl,-exported_symbols_list,{}", list.display()));
+                    } else {
+                        cmd.arg("-shared").arg(format!("-Wl,-soname,{name}")).arg("-nostartfiles");
+                        cmd.arg(format!("-Wl,--version-script={}", list.display()));
+                    }
+                    temp_dir = Some(dir);
+                }
+            }
             // -lm: C's math functions (sqrt, ...) are in their own library on Linux
             cmd.args(&names).arg("-o").arg(&exe).arg("-lm");
         }
@@ -426,6 +496,19 @@ pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
         return Err(message);
     }
     Ok(())
+}
+
+/// Microsoft's linkers' options for a console program that starts at `main`, or for a DLL with the
+/// functions `exports`, which has nothing to do as it's loaded.
+fn entry_options(cmd: &mut Command, exports: Option<&[String]>) {
+    match exports {
+        Some(exports) => {
+            cmd.args(["/DLL", "/NOENTRY", "/NODEFAULTLIB"]).args(exports.iter().map(|e| format!("/EXPORT:{e}")));
+        }
+        None => {
+            cmd.args(["/SUBSYSTEM:CONSOLE", "/ENTRY:main", "/NODEFAULTLIB"]);
+        }
+    }
 }
 
 /// What linking needs to know about a COFF object file.
@@ -495,6 +578,8 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
         // undefined external: section 0, class IMAGE_SYM_CLASS_EXTERNAL, value 0
         if section == 0 && storage_class == 2 && value == 0 {
             let plain = if decorated { name.strip_prefix('_').unwrap_or(&name).to_string() } else { name.clone() };
+            // (called through the table of addresses: see `dialect::called`)
+            let plain = plain.strip_prefix("__imp_").map(str::to_string).unwrap_or(plain);
             if !info.imports.contains(&plain) {
                 info.imports.push(plain);
             }
@@ -611,12 +696,17 @@ fn setup_hint(backend: Backend) -> String {
 /// process can read the same clock tick, so a counter tells them apart, and `create_dir` (not
 /// `create_dir_all`) fails instead of reusing a folder that already exists.
 fn unique_temp_dir(prefix: &str) -> Result<PathBuf, String> {
+    unique_dir_in(&std::env::temp_dir(), prefix)
+}
+
+/// A new, empty folder in folder `parent`: see `unique_temp_dir`.
+pub fn unique_dir_in(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     loop {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()));
+        let dir = parent.join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()));
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

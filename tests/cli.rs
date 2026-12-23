@@ -592,6 +592,97 @@ fn clib_calls_the_c_librarys_math() {
     }
 }
 
+/// `--shared-runtime`: C's math functions are Surf's own, in a library beside the program, with
+/// every assembler and linker and each kind of CPU; they give the same as those in the program.
+#[test]
+fn shared_runtime_gives_the_same_math() {
+    let math = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("math");
+    let source = std::fs::read_to_string(math.join("calls.sf")).unwrap();
+    let expected = common::normalise(&std::fs::read(math.join("calls_expected.txt")).unwrap());
+    let mut builds = Vec::new();
+    for config in common::configs() {
+        for linker in Linker::ALL.into_iter().filter(|l| l.supports(config.backend, config.target) && linker_installed(*l, config.target)) {
+            for cpu in common::cpus().into_iter().filter(|c| *c == Cpu::default() || config.target.is_64_bit()) {
+                builds.push((config, linker, cpu));
+            }
+        }
+    }
+    let failures: Vec<String> = common::parallel_map(&builds, |(config, linker, cpu)| {
+        let label = format!("{}-{}-{}", config.label().replace(['/', '+'], "-"), linker.name(), cpu.name());
+        let dir = workspace(&format!("shared-{label}"), &source);
+        let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "-l", linker.name(), "--cpu", cpu.name(), "--shared-runtime", "--run"], &dir);
+        let library = surf_lang::shared_runtime::file_name(config.target, *cpu);
+        if r.code != 0 || r.stdout != expected {
+            return Some(format!("{label}: exit code {}\n{}\n{}", r.code, r.stderr, common::diff_report(&expected, &r.stdout)));
+        }
+        let program = std::fs::metadata(dir.join(exe_name(config.target))).unwrap().len();
+        let library = std::fs::metadata(dir.join(library)).map_or(0, |m| m.len());
+        (library <= program).then(|| format!("{label}: the math isn't in the library ({library} bytes, the program {program})"))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(!builds.is_empty());
+    assert!(failures.is_empty(), "{} of {} builds failed:\n\n{}", failures.len(), builds.len(), failures.join("\n\n"));
+}
+
+/// The shared library is made when it isn't there or was made from other code, kept when it's the
+/// one wanted, and never put in place of something else by its name; a program without math has none.
+#[test]
+fn shared_runtime_is_made_only_when_needed() {
+    let config = common::configs()[0];
+    let dir = workspace("shared-made", "fn main() {\n    printf(\"%.6f\\n\", exp(1.0));\n}\n");
+    let library = dir.join(surf_lang::shared_runtime::file_name(config.target, Cpu::default()));
+    let build = |file: &str| surf(&[file, "-t", config.target.name(), "-b", config.backend.name(), "--shared-runtime", "--run"], &dir);
+    let _ = std::fs::remove_file(&library);
+
+    std::fs::write(dir.join("plain.sf"), "fn main() {\n    print(3);\n}\n").unwrap();
+    let r = build("plain.sf");
+    assert_eq!((r.code, r.stdout.as_str()), (0, "3\n"), "{}", r.stderr);
+    assert!(!library.exists(), "a program without math needs no library");
+
+    let r = build("prog.sf");
+    assert_eq!((r.code, r.stdout.as_str()), (0, "2.718282\n"), "{}", r.stderr);
+    assert!(r.stderr.contains("Surf's runtime"), "{}", r.stderr);
+    let made = std::fs::read(&library).unwrap();
+
+    let r = build("prog.sf");
+    assert_eq!((r.code, r.stdout.as_str()), (0, "2.718282\n"), "{}", r.stderr);
+    assert!(!r.stderr.contains("Surf's runtime"), "made again: {}", r.stderr);
+
+    // (another version's: the stamp at its end is another)
+    let mut older = made.clone();
+    let at = older.len() - 2;
+    older[at] = b'x';
+    std::fs::write(&library, older).unwrap();
+    let r = build("prog.sf");
+    assert_eq!((r.code, r.stdout.as_str()), (0, "2.718282\n"), "{}", r.stderr);
+    assert!(r.stderr.contains("Surf's runtime"), "not made again: {}", r.stderr);
+
+    std::fs::write(&library, "something else").unwrap();
+    let r = build("prog.sf");
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("is not Surf's runtime"), "{}", r.stderr);
+    assert_eq!(std::fs::read(&library).unwrap(), b"something else");
+
+    let r = surf(&["prog.sf", "--clib", "--shared-runtime"], &dir);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("can't be combined"), "{}", r.stderr);
+    let left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".surf-runtime")).collect();
+    assert!(left.is_empty(), "folders left behind: {left:?}");
+}
+
+/// A program's own functions may have the shared library's names: `exp` is then Surf's own, in it.
+#[test]
+fn shared_runtime_leaves_a_programs_names_alone() {
+    let source = "fn surf_exp(x: int) -> int {\n    return x + 1;\n}\n\nfn main() {\n    printf(\"%d %.6f %.6f\\n\", surf_exp(4), exp(1.0), log(2.0));\n}\n";
+    for config in common::configs() {
+        let dir = workspace(&format!("shared-names-{}", config.label().replace(['/', '+'], "-")), source);
+        let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), "--shared-runtime", "--run"], &dir);
+        assert_eq!((r.code, r.stdout.as_str()), (0, "5 2.718282 0.693147\n"), "{}: {}", config.label(), r.stderr);
+    }
+}
+
 #[test]
 fn verbose_shows_ir_assembly_and_tools() {
     let config = common::configs()[0];

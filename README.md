@@ -732,6 +732,13 @@ one now and then (and Windows' has no `log2` or `cbrt`). They're faster than new
 library of Cygwin's gcc: a cheap way nearly every call takes, with a test of whether it settled the
 last digit, and slower ways behind it for when it didn't (`-Os` leaves the cheap way and its tables
 out). `--clib` calls the system's C library's instead, as C programs do.
+
+They're put in the program, which needs nothing beside it. With `--shared-runtime` they're in a
+library in the program's folder instead (`surf.dll`, `libsurf.so` or `libsurf.dylib`; `surf-avx2`
+for `--cpu avx2` and up, `surf32` for 32-bit programs), as C's are for gcc's programs: a program
+that calls them all is about 110 KB smaller, every program in the folder uses the same library, and
+the results are the same. The build makes the library if it isn't there or another version of Surf
+made it.
 ```c
 fn area(r: float) -> float {
     return math.pi * r * r;           // Python's math

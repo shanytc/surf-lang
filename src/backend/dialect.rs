@@ -8,6 +8,7 @@
 use crate::backend::common::{library_for, sized_register};
 use crate::backend::target::{Arch, Os, Target};
 use crate::backend::Format;
+use crate::frontend::runtime;
 
 /// An assembler's syntax.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,11 +26,16 @@ pub struct Dialect {
     /// whether the program may print text that isn't ASCII (see `common::prints_unicode`): only
     /// then does `main` set a Windows console to UTF-8
     pub unicode: bool,
+    /// whether there's no `main` (a library, or an object without one)
+    pub library: bool,
+    /// the shared runtime itself: what its functions' names start with (`surf_`: `__sf_exp` is
+    /// `surf_exp` in it)
+    pub shared: Option<&'static str>,
 }
 
 impl Dialect {
     pub fn new(syntax: Syntax, target: Target, format: Format) -> Dialect {
-        Dialect { syntax, target, format, unicode: true }
+        Dialect { syntax, target, format, unicode: true, library: false, shared: None }
     }
 
     fn x64(self) -> bool {
@@ -104,12 +110,43 @@ impl Dialect {
         if decorated { format!("_{name}") } else { name.to_string() }
     }
 
+    /// Whether C function `name` is called through the program's table of the addresses of DLLs'
+    /// functions, in one step, not by a jump the linker makes there: the shared runtime's, in
+    /// 64-bit programs for Windows.
+    fn direct_import(self, name: &str) -> bool {
+        self.x64() && self.target.os == Os::Windows && runtime::shared_function(name).is_some()
+    }
+
+    /// What a `call` of C function `name` names.
+    pub fn called(self, name: &str) -> String {
+        if self.direct_import(name) { self.qword(&format!("[__imp_{name}]")) } else { self.extern_symbol(name) }
+    }
+
+    /// The lines that say C functions `externs` are defined elsewhere.
+    fn extern_lines(self, externs: &[String]) -> String {
+        let line = |e: &String| {
+            let (symbol, kind) = if self.direct_import(e) { (format!("__imp_{e}"), "qword") } else { (self.extern_symbol(e), "proc") };
+            match self.syntax {
+                Syntax::Masm => format!("extrn {symbol}:{kind}\n"),
+                Syntax::Nasm => format!("extern {symbol}\n"),
+                Syntax::Fasm => format!("extrn {symbol}\n"),
+            }
+        };
+        externs.iter().map(line).collect()
+    }
+
     /// The source-level name of a Surf function. Everything except the entry point `main`
     /// gets an `sf_` prefix, so user names can't collide with instructions (`add`, `sub`),
     /// assembler directives or C runtime functions.
     pub fn function_symbol(self, name: &str) -> String {
         if name == "main" {
             return self.extern_symbol("main");
+        }
+        // (the shared runtime's, by the name programs call it)
+        if let Some(start) = self.shared
+            && let Some(math) = runtime::shared_math(name)
+        {
+            return self.extern_symbol(&format!("{start}{math}"));
         }
         // (a function made for a type such as `Option<*int>` has the type's name in its own:
         // the characters assemblers don't take in a name are written as letters)
@@ -137,9 +174,7 @@ impl Dialect {
                 s.push_str("option casemap:none
 
 ");
-                for e in externs {
-                    s.push_str(&format!("extrn {}:proc\n", self.extern_symbol(e)));
-                }
+                s.push_str(&self.extern_lines(externs));
             }
             Syntax::Masm => {
                 // .686: the Pentium Pro's instructions, with the x87 FPU that floats use
@@ -155,13 +190,17 @@ impl Dialect {
                 // (code aligned with `nop`s of several bytes, as MASM does: those before a loop
                 // are run on the way in)
                 s.push_str(if self.x64() { "bits 64\ndefault rel\n%use smartalign\nalignmode p6\n\n" } else { "bits 32\n\n" });
-                for e in externs {
-                    s.push_str(&format!("extern {}\n", self.extern_symbol(e)));
+                s.push_str(&self.extern_lines(externs));
+                if !self.library {
+                    s.push_str(&format!("global {main}\n"));
                 }
-                s.push_str(&format!("global {main}\n"));
             }
             Syntax::Fasm if self.direct() => {
                 let format = if self.x64() { "PE64" } else { "PE" };
+                if self.library {
+                    s.push_str(&format!("format {format} console DLL\nentry surf_library_start\n\n"));
+                    return s;
+                }
                 // reserve a 1 MB stack, like Microsoft's linker (FASM's default is smaller)
                 s.push_str(&format!("format {format} console\nentry {main}\nstack 100000h\n"));
             }
@@ -173,10 +212,10 @@ impl Dialect {
                     (_, true) => "ELF64",
                 };
                 s.push_str(&format!("format {format}\n\n"));
-                for e in externs {
-                    s.push_str(&format!("extrn {}\n", self.extern_symbol(e)));
+                s.push_str(&self.extern_lines(externs));
+                if !self.library {
+                    s.push_str(&format!("public {main}\n"));
                 }
-                s.push_str(&format!("public {main}\n"));
                 if self.target == Target::WINDOWS_X86 {
                     // mark the object SafeSEH-compatible (it registers no exception handlers),
                     // so linkers can keep SafeSEH on
@@ -289,6 +328,8 @@ impl Dialect {
         match self.syntax {
             Syntax::Masm => "\n.code\n",
             Syntax::Nasm => "\nsection .text\n",
+            // (an object's section is only 4-aligned unless it says so: loops are 16-aligned)
+            Syntax::Fasm if self.target.os == Os::Windows && self.format != Format::Executable => "\nsection '.text' code readable executable align 16\n",
             Syntax::Fasm if self.target.os == Os::Windows => "\nsection '.text' code readable executable\n",
             Syntax::Fasm => "\nsection '.text' executable align 16\n",
         }
@@ -315,15 +356,11 @@ impl Dialect {
         match self.syntax {
             Syntax::Masm => {
                 s.push_str("option casemap:none\n\n");
-                for e in externs {
-                    s.push_str(&format!("extrn {}:proc\n", self.extern_symbol(e)));
-                }
+                s.push_str(&self.extern_lines(externs));
             }
             Syntax::Nasm => {
                 s.push_str(if self.x64() { "bits 64\ndefault rel\n%use smartalign\nalignmode p6\n\n" } else { "bits 32\n\n" });
-                for e in externs {
-                    s.push_str(&format!("extern {}\n", self.extern_symbol(e)));
-                }
+                s.push_str(&self.extern_lines(externs));
             }
             Syntax::Fasm => {
                 let format = match (self.target.os, self.x64()) {
@@ -333,9 +370,7 @@ impl Dialect {
                     (_, true) => "ELF64",
                 };
                 s.push_str(&format!("format {format}\n\n"));
-                for e in externs {
-                    s.push_str(&format!("extrn {}\n", self.extern_symbol(e)));
-                }
+                s.push_str(&self.extern_lines(externs));
             }
         }
         s
@@ -344,7 +379,10 @@ impl Dialect {
     /// Symbols defined in this object that the other one uses.
     pub fn exports(self, symbols: &[String]) -> String {
         let word = if self.syntax == Syntax::Nasm { "global" } else { "public" };
-        symbols.iter().map(|s| format!("{word} {s}\n")).collect()
+        // (a library's functions are marked as such on Linux, or a program would take a copy of
+        // one's first bytes, as it does of data)
+        let kind = if self.shared.is_some() && self.syntax == Syntax::Nasm && self.target.os == Os::Linux { ":function" } else { "" };
+        symbols.iter().map(|s| format!("{word} {s}{kind}\n")).collect()
     }
 
     /// Symbols the other object defines: its functions (`code`) and its data.
@@ -367,6 +405,7 @@ impl Dialect {
     pub fn file_footer(self, externs: &[String]) -> String {
         match self.syntax {
             Syntax::Masm if self.x64() => "end\n".to_string(),
+            Syntax::Masm if self.library => "end\n".to_string(),
             Syntax::Masm => "end main\n".to_string(),
             Syntax::Fasm if self.direct() => self.pe_imports(externs),
             // ELF: an empty .note.GNU-stack section marks the stack non-executable (without it
@@ -375,6 +414,37 @@ impl Dialect {
             Syntax::Fasm if self.target.os == Os::Linux => "\nsection '.note.GNU-stack'\n".to_string(),
             _ => String::new(),
         }
+    }
+
+    /// The rest of the shared runtime's assembly. Where FASM writes it whole, for its functions:
+    /// what Windows calls as it loads it (which says it may go on), the table of its functions,
+    /// sorted by name, and where it has addresses in it, which move with it.
+    pub fn library_footer(self) -> String {
+        let Some(start) = self.shared else { return String::new() };
+        let mut names: Vec<String> = runtime::SHARED.iter().map(|(name, _)| format!("{start}{name}")).collect();
+        if !self.direct() {
+            // (a linker makes it: 32-bit programs are one object, whose functions aren't seen from
+            // outside unless they say so)
+            let seen: Vec<String> = names.iter().map(|name| self.extern_symbol(name)).collect();
+            return if !self.x64() && self.syntax != Syntax::Masm { self.exports(&seen) } else { String::new() };
+        }
+        names.sort_unstable();
+        let n = names.len();
+        let mut s = String::from("\nsection '.start' code readable executable\nsurf_library_start:\n    mov eax, 1\n");
+        s.push_str(if self.x64() { "    ret\n" } else { "    ret 12\n" });
+        s.push_str("\nsection '.edata' export data readable\n");
+        // (its own name in the table is for people to read: Windows goes by the file's)
+        s.push_str(&format!("    dd 0,0,0,RVA __library,1,{n},{n},RVA __functions,RVA __names,RVA __ordinals\n__functions:\n"));
+        s.extend(names.iter().map(|name| format!("    dd RVA {}\n", self.extern_symbol(name))));
+        s.push_str("__names:\n");
+        s.extend(names.iter().map(|name| format!("    dd RVA __name_of_{name}\n")));
+        s.push_str("__ordinals:\n");
+        s.extend((0..n).map(|i| format!("    dw {i}\n")));
+        s.push_str("__library db 'surf.dll',0\n");
+        s.extend(names.iter().map(|name| format!("__name_of_{name} db '{name}',0\n")));
+        // (a table of addresses with none in it isn't one Windows takes)
+        s.push_str("\nsection '.reloc' fixups data readable discardable\n    if $=$$\n    dd 0,8\n    end if\n");
+        s
     }
 
     fn pe_imports(self, externs: &[String]) -> String {
@@ -394,7 +464,7 @@ impl Dialect {
         }
 
         let mut s = String::from("; imported functions: call the stub, which jumps through the import table\n");
-        for e in externs {
+        for e in externs.iter().filter(|e| !self.direct_import(e)) {
             s.push_str(&format!("{}: jmp {jump} [__imp_{e}]\n", self.extern_symbol(e)));
         }
 

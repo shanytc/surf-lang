@@ -6660,7 +6660,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         } else if surf {
             self.cg.called.insert(name.to_string());
         }
-        let symbol = if surf { self.cg.d.function_symbol(name) } else { self.cg.d.extern_symbol(common::c_function(name, self.cg.d.target)) };
+        let symbol = if surf { self.cg.d.function_symbol(name) } else { self.cg.d.called(common::c_function(name, self.cg.d.target)) };
         // a function made this way takes its ints as 32-bit values; any other gets every
         // argument whole
         let halves = surf && self.cg.lir.contains(name);
@@ -13159,6 +13159,31 @@ fn retarget(term: &mut Term, from: B, to: B) {
     }
 }
 
+/// See `Emit::tail_call`; `bare`: function `f` has nothing in its frame and no registers to give
+/// back.
+fn tail_call(f: &Func, windows: bool, bare: bool, b: B) -> bool {
+    let block = &f.blocks[b];
+    let Some(Ins::Call { args, kept, ret, .. }) = block.ins.last() else { return false };
+    let floats: Vec<bool> = (0..args.len()).map(|i| kept[i].is_some_and(|(_, _, float)| float) || matches!(args[i].0, Op::R(v) if f.float[v])).collect();
+    if arg_places(windows, &floats).iter().any(|at| matches!(at, ArgAt::Stack(_))) {
+        return false;
+    }
+    // (for the shorter code, not where the frame given back would be written again: a jump to
+    // the one there is is shorter)
+    let returned = match &block.term {
+        Term::Ret(v) => *v,
+        Term::Jmp(to) if f.blocks[*to].ins.is_empty() && (bare || !f.small) => match f.blocks[*to].term {
+            Term::Ret(v) => v,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    match returned {
+        None => true,
+        Some(v) => *ret == Some(v),
+    }
+}
+
 /// The places in the frame whose address a pointer may hold: a write through a pointer may be to
 /// them. An address only compared or worked with (the check that two arrays don't overlap, before
 /// a loop copies one to the other a vector at a time) isn't one.
@@ -16347,27 +16372,7 @@ impl Emit<'_, '_, '_> {
     /// the call gave: a tail call, made a jump (see `in_tail`). Its arguments all go in registers
     /// (the stack's above the return address are the caller's).
     fn tail_call(&self, b: B) -> bool {
-        let block = &self.f.blocks[b];
-        let Some(Ins::Call { args, kept, ret, .. }) = block.ins.last() else { return false };
-        let floats: Vec<bool> = (0..args.len()).map(|i| kept[i].is_some_and(|(_, _, float)| float) || matches!(args[i].0, Op::R(v) if self.f.float[v])).collect();
-        if arg_places(self.windows, &floats).iter().any(|at| matches!(at, ArgAt::Stack(_))) {
-            return false;
-        }
-        // (for the shorter code, not where the frame given back would be written again: a jump to
-        // the one there is is shorter)
-        let bare = self.frame == 0 && self.saved.is_empty() && self.saved_xmm.is_empty();
-        let returned = match &block.term {
-            Term::Ret(v) => *v,
-            Term::Jmp(to) if self.f.blocks[*to].ins.is_empty() && (bare || !self.f.small) => match self.f.blocks[*to].term {
-                Term::Ret(v) => v,
-                _ => return false,
-            },
-            _ => return false,
-        };
-        match returned {
-            None => true,
-            Some(v) => *ret == Some(v),
-        }
+        tail_call(self.f, self.windows, self.frame == 0 && self.saved.is_empty() && self.saved_xmm.is_empty(), b)
     }
 
     /// Whether going to block `b` is just returning: then a `ret` stands for the jump.
@@ -17365,7 +17370,15 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         _ => m,
     });
     let saved: Vec<u8> = preference(os).iter().copied().filter(|r| returns && callee_saved(os) & bit(*r) != 0 && (reg.contains(r) || fills & bit(*r) != 0)).collect();
-    let mut frame = if f.calls { f.outgoing + if windows { 32 } else { 0 } } else { 0 };
+    let tail = name != "main" && escaping_places(&f).is_empty();
+    let bare = f.slots.is_empty() && saved.is_empty() && !(returns && float_preference(os).iter().any(|r| callee_saved(os) & bit(*r) != 0 && reg.contains(r)));
+    // (a call made a jump needs no room: the caller's is above the return address)
+    let stays = |b: &B| {
+        let calls = f.blocks[*b].ins.iter().filter(|ins| matches!(ins, Ins::Call { .. })).count();
+        calls > usize::from(tail && tail_call(&f, windows, bare, *b))
+    };
+    let calls = f.calls && f.order.iter().any(stays);
+    let mut frame = if calls { f.outgoing + if windows { 32 } else { 0 } } else { 0 };
     // (the places named most for their size first: those nearest rsp take a byte for where they
     // are in each instruction that names them, not four, and an array's elements are reached from
     // where it starts, wherever that is; ties the smallest first; nothing in the frame needs
@@ -17396,7 +17409,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         }
     }
     // (rsp is a multiple of 16 at each call: it's 8 short of one on entry)
-    if f.calls && (8 + 8 * saved.len() as i64 + frame) % 16 != 0 {
+    if calls && (8 + 8 * saved.len() as i64 + frame) % 16 != 0 {
         frame += 8;
     }
 
@@ -17427,7 +17440,6 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     let unclean = unclean(&f);
     let natural = not_negative(&f);
-    let tail = name != "main" && escaping_places(&f).is_empty();
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
     Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
     cg.range_errors();

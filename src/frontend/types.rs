@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 /// one becomes a double, as C's prototypes make it), `p` a pointer. `sqrt` takes `"d"`, `pow`
 /// `"dd"`, `strtod` (a string and a pointer) `"pp"`.
 pub fn c_double_function(name: &str) -> Option<&'static str> {
+    // (the shared runtime's take what C's do)
+    let name = super::runtime::shared_function(name).map_or(name, |(c, _)| c);
     Some(match name {
         "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "exp"
         | "exp2" | "expm1" | "log" | "log2" | "log10" | "log1p" | "cbrt" | "rint" | "floor" | "ceil" | "fabs" | "trunc" => "d",

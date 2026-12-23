@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use surf_lang::backend::{Backend, Cpu, Format, IRTranslator as IR, Opt, Target};
 use surf_lang::diagnostics::{CompileError, Diagnostic};
+use surf_lang::frontend::runtime::MathFrom;
 use surf_lang::frontend::{preprocess, Parser};
-use surf_lang::setup;
+use surf_lang::{setup, shared_runtime};
 use surf_lang::toolchain::{self, Linker, LinkerTools};
 
 const USAGE: &str = "\
@@ -47,6 +48,10 @@ build options:
       --clib                C's math functions (exp, log, sin, pow, ...) are the
                             system's C library's, as C's are, not Surf's own (which
                             give the double nearest the true value on every system)
+      --shared-runtime      C's math functions are Surf's own, in a library beside the
+                            program (surf.dll, libsurf.so or libsurf.dylib, made if
+                            it isn't there), not in the program: smaller, and programs
+                            in one folder share it
       --cpu <name>          the instruction sets the program may use: sse2 (default,
                             every 64-bit x86 CPU), avx2, avx512, or native (this
                             machine's); the program checks the CPU as it starts
@@ -103,11 +108,31 @@ struct Options {
     /// `--no-checks` turns this off: indexes, divisors and null pointers aren't checked while the
     /// program runs
     checks: bool,
-    /// `--clib`: C's math functions (`exp`, `sin`, ...) are the system's C library's, not Surf's
-    c_library: bool,
+    /// where C's math functions (`exp`, `sin`, ...) come from: `--clib`, `--shared-runtime`
+    math: Math,
+}
+
+/// Where a program's math functions come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Math {
+    /// Surf's own, in the program
+    #[default]
+    Own,
+    /// `--clib`: the system's C library
+    CLibrary,
+    /// `--shared-runtime`: Surf's own, in a library beside the program (see `shared_runtime`)
+    Shared,
 }
 
 impl Options {
+    fn math_from(&self) -> MathFrom {
+        match self.math {
+            Math::Own => MathFrom::Own,
+            Math::CLibrary => MathFrom::CLibrary,
+            Math::Shared => MathFrom::Shared(self.cpu),
+        }
+    }
+
     fn backend(&self) -> Backend {
         self.backend.unwrap_or_else(|| Backend::default_for(self.target))
     }
@@ -177,7 +202,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         opt: Opt::default(),
         cpu: Cpu::default(),
         checks: true,
-        c_library: false,
+        math: Math::Own,
     };
     let mut input: Option<PathBuf> = None;
     let mut setup_target: Option<String> = None;
@@ -215,7 +240,13 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "--assembler" => options.assembler = Some(PathBuf::from(value(&arg)?)),
             "--linker-path" => options.linker_path = Some(PathBuf::from(value(&arg)?)),
             "--no-checks" => options.checks = false,
-            "--clib" => options.c_library = true,
+            "--clib" | "--shared-runtime" => {
+                let math = if arg == "--clib" { Math::CLibrary } else { Math::Shared };
+                if options.math != Math::Own && options.math != math {
+                    return Err("--clib and --shared-runtime can't be combined: the math functions come from one of them".to_string());
+                }
+                options.math = math;
+            }
             "--cpu" => options.cpu = value(&arg)?.parse()?,
             "-D" => options.defines.push(define(&value(&arg)?)?),
             flag if flag.starts_with("-D") => options.defines.push(define(&flag[2..])?),
@@ -354,7 +385,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
-    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.c_library, o.emit == Emit::Exe)?;
+    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -382,7 +413,20 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         eprintln!("assembler: {}", assembler.display());
     }
 
+    // the shared runtime, if the program uses it, in the program's folder
+    let shared = |linker_tools: Option<&LinkerTools>| -> Result<Option<PathBuf>, String> {
+        if !shared_runtime::needed(&libs) {
+            return Ok(None);
+        }
+        let dir = output.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let (path, made) = shared_runtime::provide(dir, target, o.cpu, &shared_runtime::Tools { backend, assembler: &assembler, linker, linker_tools })?;
+        if made {
+            eprintln!("built {} (Surf's runtime: {} needs it beside it)", path.display(), output.display());
+        }
+        Ok(Some(path))
+    };
     if format == Format::Executable {
+        shared(None)?;
         // FASM writes the program itself
         toolchain::assemble(backend, target, &assembler, &asm_path, &output)?;
         eprintln!("built {} ({target}, {} backend, direct: no linker)", output.display(), backend.name());
@@ -410,7 +454,10 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         eprintln!("linker: {} ({})", linker.name(), tools.linker.display());
     }
     let objects: Vec<&Path> = if runtime_asm.is_some() { vec![&obj_path, &runtime_obj] } else { vec![&obj_path] };
-    toolchain::link_all(linker, target, &tools, &objects, &libs, &output)?;
+    match shared(Some(&tools))? {
+        Some(library) => toolchain::link_with(linker, target, &tools, &objects, &libs, &library, &output)?,
+        None => toolchain::link_all(linker, target, &tools, &objects, &libs, &output)?,
+    }
     eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
     Ok(Some(output))
 }
@@ -418,7 +465,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
 /// Errors in the program come back rendered with their source lines (`file` names the source).
 #[allow(clippy::too_many_arguments)]
-fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, c_library: bool, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
+fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
     let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
     let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
@@ -440,7 +487,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         if !checks {
             surf_lang::frontend::optimize::remove_checks(&mut ir);
         }
-        surf_lang::frontend::optimize::own_math(&mut ir, target, c_library);
+        surf_lang::frontend::optimize::own_math(&mut ir, target, math);
         Ok(IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu))
     }));
     std::panic::set_hook(previous_hook);

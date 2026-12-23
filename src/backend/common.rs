@@ -108,6 +108,9 @@ pub fn add_extern(name: &str, target: Target, externs: &mut Vec<String>, librari
 
 /// The Windows import library that provides a C runtime / Win32 function (default `msvcrt.lib`).
 pub fn library_for(sym: &str) -> &'static str {
+    if let Some((_, library)) = runtime::shared_function(sym) {
+        return library;
+    }
     RUNTIME_LOOKUP
         .iter()
         .find(|(s, _)| *s == sym)

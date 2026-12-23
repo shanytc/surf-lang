@@ -2,6 +2,7 @@
 
 pub mod frontend;      // Lexer / Parser / IR definitions (exact code you already have)
 pub mod backend;
+pub mod shared_runtime; // Surf's math as a DLL beside the program (`--shared-runtime`)
 pub mod toolchain;     // assemblers + linkers, shared by the CLI and the tests
 pub mod setup;         // `--setup`: download and install assemblers/linkers
 pub mod diagnostics;   // compile errors with source locations, rendered like rustc's
@@ -68,7 +69,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     if !unknown.is_empty() {
         return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&unknown)));
     }
-    frontend::optimize::own_math(&mut ir, target, false);
+    frontend::optimize::own_math(&mut ir, target, frontend::runtime::MathFrom::Own);
     Ok(IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu))
 }
 

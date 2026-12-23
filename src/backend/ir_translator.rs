@@ -263,6 +263,8 @@ impl IRTranslator {
         );
         let mut dialect = Dialect::new(backend.syntax(), target, format);
         dialect.unicode = crate::backend::common::prints_unicode(nodes);
+        dialect.library = !functions.contains_key("main");
+        dialect.shared = if dialect.library { crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp"))) } else { None };
         let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
         if !target.is_64_bit() {
             let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);
