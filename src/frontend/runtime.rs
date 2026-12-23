@@ -272,14 +272,18 @@ pub fn is_runtime(name: &str) -> bool {
 /// what's no bigger than a call, and isn't put in place of calls of it: its speed doesn't show, its
 /// size would.
 pub fn cold(name: &str) -> bool {
-    name.starts_with("__sf_e_")
-        || name.starts_with("__sf_fx_")
+    engine(name)
         || matches!(
             name,
             "__sf_pow_slower" | "__sf_pow_exact" | "__sf_hypot_slower" | "__sf_cbrt_slower" | "__sf_hyperbolic" | "__sf_exp_parts" | "__sf_expm1_parts"
                 | "__sf_exp_slower" | "__sf_exp2_slower" | "__sf_expm1_slower" | "__sf_log_quick" | "__sf_log1p_quick" | "__sf_log_any" | "__sf_asinh_slower"
                 | "__sf_acosh_slower" | "__sf_atan2_slower" | "__sf_atan_tiny" | "__sf_trig" | "__sf_trig_quick" | "__sf_sincos_part"
         )
+}
+
+/// Whether `name` is one of the engine's of Surf's math: see `cold`.
+pub fn engine(name: &str) -> bool {
+    name.starts_with("__sf_e_") || name.starts_with("__sf_fx_")
 }
 
 /// Whether `name` is one of the first stages of Surf's math (`math.sf`): the cheap way nearly every

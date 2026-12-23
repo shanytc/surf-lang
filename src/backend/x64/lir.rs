@@ -2918,7 +2918,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             }
             // (nor is one of the runtime's that seldom run, bigger than a call, but in another
             // such that calls it only: see `runtime::cold`)
-            if crate::frontend::runtime::cold(name) && size > SMALL && !(callers.len() == 1 && crate::frontend::runtime::cold(callers[0])) {
+            if cg.cold(name) && size > SMALL && !(callers.len() == 1 && cg.cold(callers[0])) {
                 return None;
             }
             // (and for the shorter code, the other stays a function too: its test and call, in
@@ -3200,7 +3200,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os || crate::frontend::runtime::cold(name), low: HashSet::new(), pairs: HashMap::new(), pairing: 0 };
+        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os || cg.cold(name), low: HashSet::new(), pairs: HashMap::new(), pairing: 0 };
         let mut lower = Lower {
             cg,
             f,
@@ -6647,7 +6647,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (in a function of the runtime's that seldom runs, only what's no bigger than a call, or
         // called from there only: see `runtime::cold`)
         if let Some((node, always)) = self.cg.inline.get(name).copied().or(leaf)
-            && (always || (!crate::frontend::runtime::cold(&self.function) && (self.depth > 0 || self.written_out > 0 || self.library || self.cg.recursive.contains(&self.function))))
+            && (always || (!self.cg.cold(&self.function) && (self.depth > 0 || self.written_out > 0 || self.library || self.cg.recursive.contains(&self.function))))
             && self.f.wide.len() < BUDGET
             && self.inlining.len() < 12
             && !self.inlining.iter().any(|f| f == name)
@@ -10155,6 +10155,8 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
         let block = &mut f.blocks[b];
         // (divisor checks of numbers other than 0: they go)
         let mut sure = Vec::new();
+        // the floats known here: a constant's negation is a constant too
+        let mut floats: HashMap<V, u64> = HashMap::new();
         for (index, ins) in block.ins.iter_mut().enumerate() {
             match &*ins {
                 Ins::Zero { src, .. } if known.get(src).is_some_and(|c| *c != 0) => {
@@ -10233,6 +10235,18 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
             {
                 *ins = Ins::FConst { dst: *dst, bits: bits as u64 };
                 changed = true;
+            }
+            if let Ins::FNeg { dst, a } = ins
+                && let Some(bits) = floats.get(a)
+            {
+                *ins = Ins::FConst { dst: *dst, bits: bits ^ 1 << 63 };
+                changed = true;
+            }
+            for d in ins.defs() {
+                floats.remove(&d);
+            }
+            if let Ins::FConst { dst, bits } = ins {
+                floats.insert(*dst, *bits);
             }
             for d in ins.defs() {
                 if !always.contains_key(&d) {
@@ -14132,9 +14146,6 @@ impl Graph {
                 }
             }
         }
-        let mut reg = vec![NONE; n];
-        let mut spilled = Vec::new();
-        let mut saved: u32 = 0;
         // (rdi and rsi are saved already where `rep stos` / `rep movs` use them: free for the
         // addresses they're given)
         let fills: u32 = callee_saved(os)
@@ -14142,66 +14153,96 @@ impl Graph {
                 Ins::Fill { from, .. } => m | bit(RDI) | if from.is_some() { bit(RSI) } else { 0 },
                 _ => m,
             });
-        while let Some(v) = stack.pop() {
-            let mut free = allowed(v);
-            for u in ones(&self.with[v]) {
-                if reg[u] != NONE {
-                    free &= !bit(reg[u]);
-                }
-            }
-            // the cheapest register in bytes of code: one with a longer name (r8 to r15) costs a
-            // byte in most instructions, one that must be saved its push and pop, and one that
-            // makes a move unnecessary saves the move
-            let score = |r: u8| {
-                let mut bytes = 0;
-                if r >= 8 && (r < XMM || r >= XMM + 8) {
-                    bytes += if f.wide[v] { self.count[v] / 2 } else { self.count[v] };
-                }
-                let given = fills & bit(r) != 0 && self.hints[v].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r));
-                // (and for the faster code, more than its bytes: the push and the pop are made at
-                // each call, a register's longer name costs nothing)
-                if callee_saved(os) & bit(r) != 0 && saved & bit(r) == 0 && !given {
-                    bytes += if f.small { if r >= 8 { 4 } else { 2 } } else { 16 };
-                }
-                for hint in &self.hints[v] {
-                    match hint {
-                        Hint::Reg(wanted) if *wanted == r => bytes -= if r >= 8 { 3 } else { 2 },
-                        Hint::Same(other) if reg[*other] == r => bytes -= if r >= 8 { 3 } else { 2 },
-                        // (the other isn't placed yet, and can't be here: the move would stay)
-                        Hint::Same(other) if reg[*other] == NONE && self.count[*other] > 0 && allowed(*other) & bit(r) == 0 => bytes += 1,
-                        _ => {}
-                    }
-                }
-                // (a register a value around it, not placed yet, would take to save a move: a
-                // parameter's, an argument's; taking it would make that value move)
+        // the registers the values get, chosen one value after another from the end of `stack`: with
+        // those a caller wants back that they use, and the values that got none
+        let choose = |mut stack: Vec<V>| {
+            let mut reg = vec![NONE; n];
+            let mut spilled = Vec::new();
+            let mut saved: u32 = 0;
+            while let Some(v) = stack.pop() {
+                let mut free = allowed(v);
                 for u in ones(&self.with[v]) {
-                    if reg[u] == NONE && self.count[u] > 0 && self.hints[u].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r)) {
-                        bytes += if r >= 8 { 3 } else { 2 };
+                    if reg[u] != NONE {
+                        free &= !bit(reg[u]);
                     }
                 }
-                bytes
-            };
-            let order = if f.float[v] { float_preference(os) } else { preference(os) };
-            match order.iter().copied().filter(|r| free & bit(*r) != 0).min_by_key(|r| score(*r)) {
-                Some(r) => {
-                    reg[v] = r;
-                    saved |= bit(r) & callee_saved(os);
-                }
-                None if !f.unspillable[v] => spilled.push(v),
-                // (a value read from the frame for one instruction must have a register: the
-                // least used of those around it that has one it could take is kept in the frame)
-                None => {
-                    let evicted = ones(&self.with[v]).filter(|u| reg[*u] != NONE && !f.unspillable[*u] && allowed(v) & bit(reg[*u]) != 0 && !spilled.contains(u)).min_by_key(|u| (self.cost[*u], *u));
-                    match evicted {
-                        Some(u) => spilled.push(u),
-                        None if spilled.is_empty() => panic!("internal error: no register for a value read from the frame"),
-                        None => {}
+                // the cheapest register in bytes of code: one with a longer name (r8 to r15) costs a
+                // byte in most instructions, one that must be saved its push and pop, and one that
+                // makes a move unnecessary saves the move
+                let score = |r: u8| {
+                    let mut bytes = 0;
+                    if r >= 8 && (r < XMM || r >= XMM + 8) {
+                        bytes += if f.wide[v] { self.count[v] / 2 } else { self.count[v] };
+                    }
+                    let given = fills & bit(r) != 0 && self.hints[v].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r));
+                    // (and for the faster code, more than its bytes: the push and the pop are made at
+                    // each call, a register's longer name costs nothing)
+                    if callee_saved(os) & bit(r) != 0 && saved & bit(r) == 0 && !given {
+                        bytes += if f.small { if r >= 8 { 4 } else { 2 } } else { 16 };
+                    }
+                    for hint in &self.hints[v] {
+                        match hint {
+                            Hint::Reg(wanted) if *wanted == r => bytes -= if r >= 8 { 3 } else { 2 },
+                            Hint::Same(other) if reg[*other] == r => bytes -= if r >= 8 { 3 } else { 2 },
+                            // (the other isn't placed yet, and can't be here: the move would stay)
+                            Hint::Same(other) if reg[*other] == NONE && self.count[*other] > 0 && allowed(*other) & bit(r) == 0 => bytes += 1,
+                            _ => {}
+                        }
+                    }
+                    // (a register a value around it, not placed yet, would take to save a move: a
+                    // parameter's, an argument's; taking it would make that value move)
+                    for u in ones(&self.with[v]) {
+                        if reg[u] == NONE && self.count[u] > 0 && self.hints[u].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r)) {
+                            bytes += if r >= 8 { 3 } else { 2 };
+                        }
+                    }
+                    bytes
+                };
+                let order = if f.float[v] { float_preference(os) } else { preference(os) };
+                match order.iter().copied().filter(|r| free & bit(*r) != 0).min_by_key(|r| score(*r)) {
+                    Some(r) => {
+                        reg[v] = r;
+                        saved |= bit(r) & callee_saved(os);
+                    }
+                    None if !f.unspillable[v] => spilled.push(v),
+                    // (a value read from the frame for one instruction must have a register: the
+                    // least used of those around it that has one it could take is kept in the frame)
+                    None => {
+                        let evicted = ones(&self.with[v]).filter(|u| reg[*u] != NONE && !f.unspillable[*u] && allowed(v) & bit(reg[*u]) != 0 && !spilled.contains(u)).min_by_key(|u| (self.cost[*u], *u));
+                        match evicted {
+                            Some(u) => spilled.push(u),
+                            None if spilled.is_empty() => panic!("internal error: no register for a value read from the frame"),
+                            None => {}
+                        }
                     }
                 }
             }
-        }
+            (reg, saved, spilled)
+        };
+        let (mut reg, mut saved, spilled) = choose(stack.clone());
         if !spilled.is_empty() {
             return Err(spilled);
+        }
+        // (for the faster code, where vector registers a caller wants back are used: floats once more
+        // as they first appear, which needs no more registers than there are values at a time where
+        // the code goes straight on; the better of the two)
+        let floats_saved = |saved: u32| (saved & (0xFFFF << XMM)).count_ones();
+        if !f.small && floats_saved(saved) > 0 {
+            let mut appear: Vec<V> = Vec::new();
+            for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
+                appear.extend(ins.defs().into_iter().filter(|v| f.float[*v]));
+            }
+            let mut seen = vec![false; n];
+            appear.retain(|v| !std::mem::replace(&mut seen[*v], true));
+            // (the ones never given a value are the parameters: before all others)
+            let mut again: Vec<V> = stack.iter().copied().filter(|v| !f.float[*v]).collect();
+            let placed: HashSet<V> = stack.iter().copied().filter(|v| f.float[*v]).collect();
+            again.extend(appear.iter().rev().filter(|v| placed.contains(v)));
+            again.extend(stack.iter().copied().filter(|v| f.float[*v] && !seen[*v]));
+            let (other, other_saved, spilled) = choose(again);
+            if spilled.is_empty() && floats_saved(other_saved) < floats_saved(saved) {
+                (reg, saved) = (other, other_saved);
+            }
         }
         self.settle(&mut reg, saved, &allowed, f);
         Ok(reg)
@@ -16500,6 +16541,13 @@ impl Emit<'_, '_, '_> {
                 }
                 if emit.returns_at(to) {
                     emit.emit("ret");
+                } else if let Term::Ret(v) = emit.f.blocks[to].term
+                    && !emit.f.small
+                    && emit.f.blocks[to].ins.is_empty()
+                    && emit.saved.len() + emit.saved_xmm.len() <= 3
+                {
+                    // (for the faster code, a short way out is made again, not jumped to)
+                    emit.leave(v);
                 } else {
                     emit.emit(&format!("jmp {}", labels[to].as_ref().expect("a block jumped to has a label")));
                 }
@@ -17414,6 +17462,10 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
 
     let symbol = cg.d.function_symbol(name);
+    // (math's functions, called again and again, start where the processor starts reading)
+    if !f.small && crate::frontend::runtime::first_stage(name) {
+        cg.emit("align 16");
+    }
     cg.out.push_str(&cg.d.function_start(&symbol));
     for r in &saved {
         cg.emit(&format!("push {}", self::name(*r, 8)));

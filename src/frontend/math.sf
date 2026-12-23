@@ -92,6 +92,8 @@ fn __sf_muladd(a: float, b: float, c: float) -> float {
     return a * b + c;
 }
 
+// (`c + a * -b` where b is a constant: a sum can be worked out in either of its registers, a
+// difference only in its first, after a copy; so too `(a - h) + t` below, for `t - (h - a)`)
 fn __sf_nmuladd(a: float, b: float, c: float) -> float {
     return c - a * b;
 }
@@ -489,7 +491,7 @@ fn __sf_exp(x: float) -> float {
     if __sf_whole(kk, 509000) != 0 {
         let k = kk - 6755399441055744.0;
         let n = __sf_kept_low(kk);
-        let r = __sf_nmuladd(k, __SF_FINE_1, x) - k * __SF_FINE_2;
+        let r = __sf_muladd(k, -__SF_FINE_1, x) + k * -__SF_FINE_2;
         let row = &__sf_exp_fine[n & 511];
         let t = row[0];
         let s = r * r;
@@ -627,7 +629,7 @@ fn __sf_expm1(x: float) -> float {
         let kk = __sf_muladd(x, __SF_FINE_N, 6755399441055744.0);
         let k = kk - 6755399441055744.0;
         let n = __sf_low(kk);
-        let a = __sf_nmuladd(k, __SF_FINE_1, x);
+        let a = __sf_muladd(k, -__SF_FINE_1, x);
         let b = k * __SF_FINE_2;
         let r = a - b;
         let rl = (a - r) - b;
@@ -640,7 +642,7 @@ fn __sf_expm1(x: float) -> float {
         let o = n >= 0 ? (c - g) - 1.0 : c - (g + 1.0);
         let p = c * r;
         let h = g + p;
-        let l = (p - (h - g)) + (o + __sf_muladd(c, __sf_muladd(s, __sf_muladd(s, __sf_muladd(r, 0.008333333333333333, 0.041666666666666664), __sf_muladd(r, 0.16666666666666666, 0.5)), rl), tail * c));
+        let l = ((g - h) + p) + (o + __sf_muladd(c, __sf_muladd(s, __sf_muladd(s, __sf_muladd(r, 0.008333333333333333, 0.041666666666666664), __sf_muladd(r, 0.16666666666666666, 0.5)), rl), tail * c));
         // (A r's rounding and A's last bits times r, none where A is 1; the rest's 4 of A r^2/2; and the
         // last bits, k's second product's most: 2^-79 c)
         let own = n == 0 ? 0.0 : 2.6e-16;
@@ -752,7 +754,7 @@ fn __sf_sinh(y: float) -> float {
             let kk = __sf_muladd(x, __SF_FINE_N, 6755399441055744.0);
             let k = kk - 6755399441055744.0;
             let n = __sf_low(kk);
-            let r = __sf_nmuladd(k, __SF_FINE_1, x) - k * __SF_FINE_2;
+            let r = __sf_muladd(k, -__SF_FINE_1, x) + k * -__SF_FINE_2;
             let row = &__sf_exp_fine[n & 511];
             let t = row[0];
             let s = r * r;
@@ -771,7 +773,7 @@ fn __sf_sinh(y: float) -> float {
         let kk = __sf_muladd(x, __SF_FINE_N, 6755399441055744.0);
         let k = kk - 6755399441055744.0;
         let n = __sf_low(kk);
-        let a = __sf_nmuladd(k, __SF_FINE_1, x);
+        let a = __sf_muladd(k, -__SF_FINE_1, x);
         let b = k * __SF_FINE_2;
         let r = a - b;
         let rl = (a - r) - b;
@@ -795,7 +797,7 @@ fn __sf_sinh(y: float) -> float {
         let sl = ((ah - ss) - bh) + (al - bl);
         let ph = cc * r;
         let h = ss + ph;
-        let l = (ph - (h - ss)) + (sl + __sf_muladd(ss, q, __sf_muladd(cc, v, cl * r)));
+        let l = ((ss - h) + ph) + (sl + __sf_muladd(ss, q, __sf_muladd(cc, v, cl * r)));
         // (the first product's rounding, none where A is B; the rest's, of r^2/2; and k's second product's, 2^-79)
         let own = n == 0 ? 0.0 : 1.7e-16;
         let least = n == 0 ? 1.0e-31 : 2.5e-24;
@@ -827,7 +829,7 @@ fn __sf_cosh(y: float) -> float {
             let kk = __sf_muladd(x, __SF_FINE_N, 6755399441055744.0);
             let k = kk - 6755399441055744.0;
             let n = __sf_low(kk);
-            let r = __sf_nmuladd(k, __SF_FINE_1, x) - k * __SF_FINE_2;
+            let r = __sf_muladd(k, -__SF_FINE_1, x) + k * -__SF_FINE_2;
             let row = &__sf_exp_fine[n & 511];
             let t = row[0];
             let s = r * r;
@@ -846,7 +848,7 @@ fn __sf_cosh(y: float) -> float {
         let kk = __sf_muladd(x, __SF_FINE_N, 6755399441055744.0);
         let k = kk - 6755399441055744.0;
         let n = __sf_low(kk);
-        let a = __sf_nmuladd(k, __SF_FINE_1, x);
+        let a = __sf_muladd(k, -__SF_FINE_1, x);
         let b = k * __SF_FINE_2;
         let r = a - b;
         let rl = (a - r) - b;
@@ -870,7 +872,7 @@ fn __sf_cosh(y: float) -> float {
         let sl = ((ah - ss) - bh) + (al - bl);
         let ph = ss * r;
         let h = cc + ph;
-        let l = (ph - (h - cc)) + (cl + __sf_muladd(cc, q, __sf_muladd(ss, v, sl * r)));
+        let l = ((cc - h) + ph) + (cl + __sf_muladd(cc, q, __sf_muladd(ss, v, sl * r)));
         // (the first product's rounding; the rest's, of r^2, with the series' own; and k's second product's, 2^-79)
         let err = __sf_muladd(__sf_fabs(ph), 1.3e-16, __sf_muladd(s, 1.4e-14, 2.5e-24) * cc);
         let up = h + (l + err);
@@ -920,7 +922,7 @@ fn __sf_tanh(x: float) -> float {
             e = 0.0;
         }
         let g = t + p;
-        let l = (p - (g - t)) + (e + tl);
+        let l = ((t - g) + p) + (e + tl);
         // (q, u, the product, the divisor and the quotient, and the last sums; or 4 of the series')
         let err = __sf_muladd(__sf_fabs(p), __sf_muladd(z, 3.0e-16, own), 1.0e-31);
         let up = g + (l + err);
@@ -933,7 +935,7 @@ fn __sf_tanh(x: float) -> float {
         let kk = __sf_muladd(-2.0 * a, __SF_FINE_N, 6755399441055744.0);
         let k = kk - 6755399441055744.0;
         let n = __sf_low(kk);
-        let r = __sf_nmuladd(k, __SF_FINE_1, -2.0 * a) - k * __SF_FINE_2;
+        let r = __sf_muladd(k, -__SF_FINE_1, -2.0 * a) + k * -__SF_FINE_2;
         let v = __sf_power(2.0 * __sf_exp_fine[n & 511], n >> 9) * (1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * 0.041666666666666664))));
         let g = 1.0 - v;
         let l = ((1.0 - g) - v) + 0.5 * v * v;
@@ -957,7 +959,7 @@ fn __sf_tanh_second(y: float) -> float {
         let kk = __sf_muladd(x, __SF_FINE_N, 6755399441055744.0);
         let k = kk - 6755399441055744.0;
         let n = __sf_low(kk);
-        let a = __sf_nmuladd(k, __SF_FINE_1, x);
+        let a = __sf_muladd(k, -__SF_FINE_1, x);
         let b = k * __SF_FINE_2;
         let r = a - b;
         let rl = (a - r) - b;
@@ -969,7 +971,7 @@ fn __sf_tanh_second(y: float) -> float {
         let g = c - 1.0;
         let p = c * r;
         let e = g + p;
-        let l = (p - (e - g)) + (((c - g) - 1.0) + __sf_muladd(c, __sf_muladd(s, __sf_muladd(s, __sf_muladd(r, 0.008333333333333333, 0.041666666666666664), __sf_muladd(r, 0.16666666666666666, 0.5)), rl), cl + cl * r));
+        let l = ((g - e) + p) + (((c - g) - 1.0) + __sf_muladd(c, __sf_muladd(s, __sf_muladd(s, __sf_muladd(r, 0.008333333333333333, 0.041666666666666664), __sf_muladd(r, 0.16666666666666666, 0.5)), rl), cl + cl * r));
         let h = e + l;
         l = l - (h - e);
         // E + 2 = d + o
@@ -1060,9 +1062,14 @@ fn __sf_log(x: float) -> float {
         let k = (d >> 20) as float;
         let a = __sf_muladd(k, __SF_LN2_42, row[2]);
         let h = a + t;
+        // (in this order no more than six numbers are needed at a time: Windows' functions have
+        // that many registers to themselves, and give any others back as they were)
+        let b = ((a - h) + t) + __sf_muladd(k, __SF_LN2_42_LO, row[3]);
         let s = t * t;
-        let p = __sf_muladd(s, __sf_muladd(t, -0.16666858748732793, 0.20000219522295695), __sf_muladd(t, -0.24999999999631048, 0.33333333332911674));
-        let l = ((t - (h - a)) + __sf_nmuladd(s, 0.5, __sf_muladd(k, __SF_LN2_42_LO, row[3]))) + (t * s) * p;
+        let c = __sf_nmuladd(s, 0.5, b);
+        let p = __sf_muladd(t, -0.16666858748732793, 0.20000219522295695) * s;
+        let s3 = s * t;
+        let l = __sf_muladd(s3, p + __sf_muladd(t, -0.24999999999631048, 0.33333333332911674), c);
         // (t is off by 1/c's rounding and its own, 2^-53 |t| each, |t| <= 2^-8: 2^-60; the series by
         // 2^-61.8, the rest's roundings by 2^-66)
         // (the error's in the table: l is the sum's upper end)
@@ -1115,7 +1122,7 @@ fn __sf_log2(x: float) -> float {
         let h = a + t;
         let s = t * t;
         let p = __sf_muladd(s, __sf_muladd(t, -0.0266674236293446, 0.046167526451124374), __sf_muladd(t, -0.08325616299600366, 0.1601510046373746));
-        let l = (t - (h - a)) + __sf_muladd(s, __sf_muladd(t, p, -0.34657359027997264), row[3]);
+        let l = ((a - h) + t) + __sf_muladd(s, __sf_muladd(t, p, -0.34657359027997264), row[3]);
         let up = h + l;
         if h + (l - 3.6e-18) >= up {
             return up;
@@ -1144,7 +1151,7 @@ fn __sf_log10(x: float) -> float {
         let h = a + t;
         let s = t * t;
         let p = __sf_muladd(s, __sf_muladd(t, -10.787782910856597, 5.622086422767474), __sf_muladd(t, -3.0520178883951723, 1.76729937013711));
-        let l = (t - (h - a)) + __sf_muladd(s, __sf_muladd(t, p, -1.151292546497023), __sf_muladd(k, __SF_LG2_42_LO, row[3]));
+        let l = ((a - h) + t) + __sf_muladd(s, __sf_muladd(t, p, -1.151292546497023), __sf_muladd(k, __SF_LG2_42_LO, row[3]));
         let up = h + l;
         if h + (l - 1.24e-18) >= up {
             return up;
@@ -1177,7 +1184,7 @@ fn __sf_log1p(x: float) -> float {
             let h = a + t;
             let s = t * t;
             let p = __sf_muladd(s, __sf_muladd(t, -0.16666858748732793, 0.20000219522295695), __sf_muladd(t, -0.24999999999631048, 0.33333333332911674));
-            let l = (t - (h - a)) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[3])) + o / v);
+            let l = ((a - h) + t) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[3])) + o / v);
             let up = h + l;
             if h + (l - 2.3e-18) >= up {
                 return up;
@@ -1229,7 +1236,7 @@ fn __sf_log_with(v: float, o: float) -> float {
     let h = a + t;
     let s = t * t;
     let p = __sf_muladd(s, __sf_muladd(t, -0.16666858748732793, 0.20000219522295695), __sf_muladd(t, -0.24999999999631048, 0.33333333332911674));
-    let l = ((t - (h - a)) + __sf_nmuladd(s, 0.5, __sf_muladd(k, __SF_LN2_42_LO, row[3]) + o)) + (t * s) * p;
+    let l = (((a - h) + t) + __sf_nmuladd(s, 0.5, __sf_muladd(k, __SF_LN2_42_LO, row[3]) + o)) + (t * s) * p;
     let up = h + l;
     if h + (l - 2.3e-18) >= up {
         return up;
@@ -1422,7 +1429,7 @@ fn __sf_atanh(x: float) -> float {
         let h = c + t;
         let s = t * t;
         let p = __sf_muladd(s, __sf_muladd(t, -0.16666858748732793, 0.20000219522295695), __sf_muladd(t, -0.24999999999631048, 0.33333333332911674));
-        let l = (t - (h - c)) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[3])) + o / n);
+        let l = ((c - h) + t) + (__sf_muladd(s, __sf_muladd(t, p, -0.5), __sf_muladd(k, __SF_LN2_42_LO, row[3])) + o / n);
         let up = h + l;
         if h + (l - 2.4e-18) >= up {
             up = up * 0.5;
@@ -1895,7 +1902,7 @@ fn __sf_sincos_part(a: float, al: float, b: float, bl: float, u: float, du: floa
     // a + p - q/2, each sum's rounding kept
     let h = a + p;
     let v = h - a;
-    let l = (a - (h - v)) + (p - v);
+    let l = ((v - h) + a) + (p - v);
     let m = -0.5 * q;
     let g = h + m;
     v = g - h;
@@ -2110,10 +2117,10 @@ fn __sf_circle_trig(x: float, turn: int) -> float {
     }
     if w >= 0 and w < 44040192 {
         let k = __sf_muladd(x, __SF_CIRCLE_N, 6755399441055744.0) - 6755399441055744.0;
-        let a = __sf_nmuladd(k, __SF_CIRCLE_1, x);
+        let a = __sf_muladd(k, -__SF_CIRCLE_1, x);
         let b = k * __SF_CIRCLE_2;
         let u = a - b;
-        let ul = __sf_nmuladd(k, __SF_CIRCLE_3, (a - u) - b);
+        let ul = __sf_muladd(k, -__SF_CIRCLE_3, (a - u) - b);
         let z = u * u;
         let n = k as int;
         // u as a multiple of 2^-27 and the rest
@@ -2153,10 +2160,10 @@ fn __sf_circle_tan(x: float) -> float {
     }
     if w >= 0 and w < 44040192 {
         let k = __sf_muladd(x, __SF_CIRCLE_N, 6755399441055744.0) - 6755399441055744.0;
-        let a = __sf_nmuladd(k, __SF_CIRCLE_1, x);
+        let a = __sf_muladd(k, -__SF_CIRCLE_1, x);
         let b = k * __SF_CIRCLE_2;
         let u = a - b;
-        let ul = __sf_nmuladd(k, __SF_CIRCLE_3, (a - u) - b);
+        let ul = __sf_muladd(k, -__SF_CIRCLE_3, (a - u) - b);
         let z = u * u;
         let n = k as int;
         // u as a multiple of 2^-27 and the rest
@@ -2366,14 +2373,22 @@ fn __sf_atan(x: float) -> float {
         }
         let s = t * t;
         let h = hi + t;
-        let l = ((t - (h - hi)) + lo) + (t * s) * __sf_muladd(s * s, -0.1428027001210002, __sf_muladd(s, 0.19999999195957896, -0.33333333333300025));
+        let l = (((hi - h) + t) + lo) + (t * s) * __sf_muladd(s * s, -0.1428027001210002, __sf_muladd(s, 0.19999999195957896, -0.33333333333300025));
         // (t by 3 roundings; the series by 2^-64 and the sums' roundings)
         let err = __sf_muladd(__sf_fabs(t), 3.5e-16, 7.0e-20);
         let up = h + (l + err);
         if h + (l - err) >= up {
             return x < 0.0 ? -up : up;
         }
-    } else if w >= 1068498944 and w < 1071382528 {
+        return __sf_atan_slower(x);
+    }
+    return __sf_atan_low_slow(x, a, w);
+}
+
+// (atan's cheap ways below 1/16 and 7/16, for |x| = a with high bits w: apart, for the registers
+// the way above would have to give back for them)
+fn __sf_atan_low_slow(x: float, a: float, w: int) -> float {
+    if w >= 1068498944 and w < 1071382528 {
         let h = 0.0;
         let err = 0.0;
         let kk = a + 26388279066624.0;
@@ -2624,7 +2639,7 @@ fn __sf_atan2(y: float, x: float) -> float {
             let s2 = s * s;
             let e = t * s * __sf_muladd(s2 * s2, __sf_muladd(s, 0.07494649247521336, -0.09089222865232227), __sf_muladd(s2, __sf_muladd(s, 0.11111104864391541, -0.14285714274842037), __sf_muladd(s, 0.1999999999999183, -0.3333333333333333)));
             h = hi + t;
-            l = (t - (h - hi)) + ((lo + tl) + e);
+            l = ((hi - h) + t) + ((lo + tl) + e);
             // (tl's share changes with t by t^2 of it)
             err = __sf_fabs(t) * __sf_muladd(s, 4.2e-16, 2.5e-22) + __sf_fabs(h) * 1.0e-31;
         } else if w < 1071382528 {
@@ -2656,7 +2671,7 @@ fn __sf_atan2(y: float, x: float) -> float {
             hi = row[0];
             let s = t * t;
             h = hi + t;
-            l = ((t - (h - hi)) + (row[1] + tl)) + (t * s) * __sf_muladd(s * s, -0.1428027001210002, __sf_muladd(s, 0.19999999195957896, -0.33333333333300025));
+            l = (((hi - h) + t) + (row[1] + tl)) + (t * s) * __sf_muladd(s * s, -0.1428027001210002, __sf_muladd(s, 0.19999999195957896, -0.33333333333300025));
             // (t by 4 roundings, and tl's share, which changes with t, by 2^-53 of it; the series by 2^-64 and the
             // sums' roundings)
             err = __sf_muladd(__sf_fabs(t), 6.2e-16, 7.0e-20);

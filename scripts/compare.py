@@ -59,7 +59,12 @@ PROGRAMS = [
     ("Keys", "examples/keys/keys.c", "examples/keys/keys.sf", 3, False),
     ("Arrays", "examples/arrays/arrays.c", "examples/arrays/arrays.sf", 3, False),
     ("Numpy", "examples/numpy/numpy.c", "examples/numpy/numpy.sf", 10, False),
+    ("Math", "examples/math/math.c", "examples/math/math.sf", 10, False),
 ]
+# The programs whose Surf builds have the math functions in a library beside them
+# (`--shared-runtime`), as gcc's have C's in a DLL; a table of their own says what the library
+# takes, and the program with the functions in it, Surf's default (see `main`)
+SHARED = {"Math"}
 # Sorts' twelve sorts, each timed by itself (-D ONLY=its number): how many times it sorts the
 # demo's 2,000 numbers, so that each takes long enough to measure
 SORTS = [
@@ -315,11 +320,12 @@ def main():
     # (each compiler's files apart)
     tag = lambda cc: "-mingw" if cc.mingw else ""
 
-    sizes, files, times, sorts = [], [], [], []
+    sizes, files, times, sorts, shared = [], [], [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         for name, c, sf, rounds, demo in programs:
             c, sf = ROOT / c, ROOT / sf
+            library = ["--shared-runtime"] if name in SHARED else []
             row = [name]
             for level in GCC_LEVELS:
                 def measure(cc):
@@ -330,7 +336,7 @@ def main():
             for level, _ in SURF_LEVELS:
                 obj = tmp / f"{name}-surf{''.join(level)}.obj"
                 # (the file named as it is in its folder: the program's error messages say where)
-                run([surf, *level, "-b", "nasm", "--emit", "obj", "-o", str(obj), sf.name], cwd=sf.parent)
+                run([surf, *level, *library, "-b", "nasm", "--emit", "obj", "-o", str(obj), sf.name], cwd=sf.parent)
                 row.append(code_bytes(obj))
             sizes.append(row)
             # the executable files (gcc's without its symbols, as Surf's are)
@@ -343,9 +349,19 @@ def main():
                 row.append(best_of(ccs, measure))
             for level, _ in SURF_LEVELS:
                 out = tmp / f"{name}-file-surf{''.join(level)}{exe}"
-                run([surf, *level, "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
+                run([surf, *level, *library, "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
                 row.append(out.stat().st_size)
             files.append(row)
+            if library:
+                # the program with the functions in it, and the library's file
+                inside = []
+                for level, _ in SURF_LEVELS:
+                    out = tmp / f"{name}-inside-surf{''.join(level)}{exe}"
+                    run([surf, *level, "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
+                    inside.append(out.stat().st_size)
+                beside = lambda level: next(p.stat().st_size for p in tmp.iterdir() if p.suffix in (".dll", ".so", ".dylib") and ("avx2" in p.name) == ("avx2" in level))
+                shared.append([f"{name}: bytes of the program with the functions in it", *inside])
+                shared.append([f"{name}: bytes of the library beside it", *[beside(level) for level, _ in SURF_LEVELS]])
             if args.sizes or rounds is None:
                 continue
             defines = ["DEMO"] if demo else []
@@ -360,9 +376,16 @@ def main():
             for level, _ in SURF_LEVELS:
                 out = tmp / f"{name}-surf{''.join(level)}{exe}"
                 flags = [x for d in defines for x in ("-D", d)]
-                run([surf, *level, *flags, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
+                run([surf, *level, *flags, *library, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
                 surf_built.append(out)
-            costs = best_times([*gcc_built.values(), *surf_built], tmp)
+            inside_built = []
+            for level, _ in SURF_LEVELS if library else []:
+                out = tmp / f"{name}-inside-timed-surf{''.join(level)}{exe}"
+                run([surf, *level, *flags, "-D", f"ROUNDS={rounds}", "-b", "nasm", "-o", str(out), sf.name], cwd=sf.parent)
+                inside_built.append(out)
+            costs = best_times([*gcc_built.values(), *surf_built, *inside_built], tmp)
+            if library:
+                shared.append([f"{name}: run time with the functions in it", *[costs[out] for out in inside_built]])
             row = [name]
             for level in GCC_TIMED:
                 row.append(best_of_built(ccs, [gcc_built[(level, i)] for i in range(len(ccs))], costs))
@@ -422,6 +445,17 @@ def main():
             *heading(["Program"], GCC_TIMED),
         ]
         lines += [table_row(row, gcc=[1, 2], surf=surf(3), better=("faster", "slower")) for row in times]
+    if shared:
+        names = " and ".join(sorted({row[0].split(":")[0] for row in shared}))
+        lines += [
+            "",
+            f"{names} above is built with `--shared-runtime`: its math functions are in a library beside it,",
+            "as C's are in a DLL for gcc's (not counted for either). By default they're in the program:",
+            "",
+            "| " + " | ".join(["", *[level for _, level in SURF_LEVELS]]) + " |",
+            "|---|" + "---:|" * len(SURF_LEVELS),
+            *["| " + " | ".join([row[0], *["n/a" if n is None else f"{n:,}" for n in row[1:]]]) + " |" for row in shared],
+        ]
     if sorts:
         lines += [
             "",

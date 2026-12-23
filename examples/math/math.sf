@@ -1,0 +1,207 @@
+// Math: C's math functions at work, the same program as math.c, to compare the two in size and
+// speed: numbers drawn from the normal distribution, and how likely each is (log, sqrt, cos,
+// exp); ways between cities, on a round Earth and on a flat map (sin, cos, asin, atan2, tan,
+// asinh, hypot, acos); savings that grow, and how long until they double (pow, log1p, expm1,
+// log2, exp2, log10); a wave's strongest notes (sin, cos); a small neural network's answers
+// (tanh, exp); and hanging chains and their like (cosh, sinh, acosh, atanh, atan, cbrt).
+//
+//   run it:            surf math.sf -r
+//   for timing:        surf -D ROUNDS=5 math.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what math.c's does (tests/demos.rs checks it, with DEMO
+// defined: the same work, smaller): sums to a few digits, where C's libraries agree.
+
+#ifdef DEMO
+#define DRAWS 400
+#define CITIES 12
+#define YEARS 40
+#define SAMPLES 64
+#define INPUTS 100
+#else
+#define DRAWS 60000
+#define CITIES 180
+#define YEARS 6000
+#define SAMPLES 512
+#define INPUTS 12000
+#endif
+#define NOTES 24
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+const PI = 3.141592653589793;
+let seed: u32 = 2024;
+
+// a number from 0 to 1, neither of them
+fn uniform() -> float {
+    seed = seed * 1664525 + 1013904223;
+    return ((seed >> 8) + 0.5) / 16777216.0;
+}
+
+// a checksum of a float: its value in millionths, rounded, the last six digits
+fn millionths(x: float) -> int {
+    let m = floor(x * 1e6 + 0.5);
+    return (m - floor(m / 1e6) * 1e6) as int;
+}
+
+// numbers drawn from the normal distribution, their mean and spread, and how likely they are
+fn normal(show: bool) -> int {
+    let sum = 0.0;
+    let squares = 0.0;
+    let likely = 0.0;
+    for i in 0..DRAWS {
+        let u = uniform();
+        let v = uniform();
+        let x = sqrt(-2.0 * log(u)) * cos(2.0 * PI * v);
+        sum += x;
+        squares += x * x;
+        likely += exp(-0.5 * x * x);
+    }
+    let mean = sum / DRAWS;
+    let spread = sqrt(squares / DRAWS - mean * mean);
+    let density = likely / DRAWS / sqrt(2.0 * PI);
+    if show { printf("Normal: mean %.6f, spread %.6f, density %.6f\n", mean, spread, density); }
+    return millionths(mean) ^ millionths(spread) ^ millionths(density);
+}
+
+let latitude = [0.0; CITIES];
+let longitude = [0.0; CITIES];
+
+// the ways between every two of some cities: on the Earth, and on Mercator's map of it
+fn cities(show: bool) -> int {
+    for i in 0..CITIES {
+        latitude[i] = asin(uniform() * 1.8 - 0.9);
+        longitude[i] = (uniform() * 2.0 - 1.0) * PI;
+    }
+    let earth = 0.0;
+    let turns = 0.0;
+    let map = 0.0;
+    let farthest = 0.0;
+    for i in 0..CITIES {
+        for j in 0..i {
+            let a = sin((latitude[i] - latitude[j]) / 2.0);
+            let b = sin((longitude[i] - longitude[j]) / 2.0);
+            let c = cos(latitude[i]);
+            let d = cos(latitude[j]);
+            let way = 2.0 * asin(sqrt(a * a + c * d * b * b));
+            earth += way;
+            if way > farthest { farthest = way; }
+            turns += fabs(atan2(sin(longitude[i] - longitude[j]) * c, d * sin(latitude[i]) - sin(latitude[j]) * c * cos(longitude[i] - longitude[j])));
+            map += hypot(longitude[i] - longitude[j], asinh(tan(latitude[i])) - asinh(tan(latitude[j])));
+        }
+    }
+    let pairs = CITIES * (CITIES - 1) / 2;
+    let corner = acos(cos(farthest) / 1.5);
+    if show { printf("Cities: %.3f km apart, %.6f to turn, %.6f on the map, corner %.6f\n", earth / pairs * 6371.0, turns / pairs, map / pairs, corner); }
+    return millionths(earth / pairs) ^ millionths(turns / pairs) ^ millionths(map / pairs) ^ millionths(corner);
+}
+
+// savings at many rates: what they come to, and how long until they double
+fn savings(show: bool) -> int {
+    let total = 0.0;
+    let doubled = 0.0;
+    let digits = 0.0;
+    let halves = 0.0;
+    for i in 1..=YEARS {
+        let rate = 0.1 * i / YEARS;
+        let years = 1.0 + i % 40;
+        total += pow(1.0 + rate, years);
+        let continuous = expm1(rate * years);
+        doubled += log(2.0) / log1p(rate);
+        digits += log10(1000.0 * (1.0 + continuous));
+        halves += exp2(-years / 8.0) * log2(3.0 + continuous);
+    }
+    if show { printf("Savings: %.6f times, doubled in %.6f years, %.6f digits, %.6f left\n", total / YEARS, doubled / YEARS, digits / YEARS, halves / YEARS); }
+    return millionths(total / YEARS) ^ millionths(doubled / YEARS) ^ millionths(digits / YEARS) ^ millionths(halves / YEARS);
+}
+
+let wave = [0.0; SAMPLES];
+
+// how loud each note is in a wave of three
+fn notes(show: bool) -> int {
+    for i in 0..SAMPLES {
+        let t = 2.0 * PI * i / SAMPLES;
+        wave[i] = sin(3.0 * t) + 0.5 * cos(7.0 * t) + 0.25 * sin(11.0 * t + 1.0);
+    }
+    let found = 0;
+    let sum = 0;
+    for note in 0..NOTES {
+        let re = 0.0;
+        let im = 0.0;
+        for i in 0..SAMPLES {
+            let t = 2.0 * PI * note * i / SAMPLES;
+            re += wave[i] * cos(t);
+            im -= wave[i] * sin(t);
+        }
+        let loud = sqrt(re * re + im * im) * 2.0 / SAMPLES;
+        sum ^= millionths(loud);
+        if loud > 0.1 {
+            if show { printf("Note %d: %.6f\n", note, loud); }
+            found += 1;
+        }
+    }
+    return sum ^ found;
+}
+
+let weight = [[0.0; 4]; 4];
+let out = [0.0; 5];
+
+// a network of three inputs, four cells and one answer, from 0 to 1
+fn network(show: bool) -> int {
+    for i in 0..4 {
+        for j in 0..4 { weight[i][j] = uniform() * 4.0 - 2.0; }
+    }
+    for i in 0..5 { out[i] = uniform() * 4.0 - 2.0; }
+    let sum = 0.0;
+    let squares = 0.0;
+    for n in 0..INPUTS {
+        let a = uniform();
+        let b = uniform();
+        let c = uniform();
+        let answer = out[4];
+        for i in 0..4 {
+            answer += out[i] * tanh(weight[i][0] * a + weight[i][1] * b + weight[i][2] * c + weight[i][3]);
+        }
+        answer = 1.0 / (1.0 + exp(-answer));
+        sum += answer;
+        squares += answer * answer;
+    }
+    let mean = sum / INPUTS;
+    let spread = sqrt(squares / INPUTS - mean * mean);
+    if show { printf("Network: mean %.6f, spread %.6f\n", mean, spread); }
+    return millionths(mean) ^ millionths(spread);
+}
+
+// chains hung from two poles: their lengths and slopes, and the way back from each
+fn chains(show: bool) -> int {
+    let length = 0.0;
+    let slope = 0.0;
+    let back = 0.0;
+    let side = 0.0;
+    for i in 1..=INPUTS {
+        let x = 3.0 * i / INPUTS;
+        let height = cosh(x);
+        let along = sinh(x);
+        length += along;
+        slope += atan(along);
+        back += acosh(height) + atanh(along / height * 0.99);
+        side += cbrt(height * along);
+    }
+    if show { printf("Chains: %.6f long, slope %.6f, back %.6f, side %.6f\n", length / INPUTS, slope / INPUTS, back / INPUTS, side / INPUTS); }
+    return millionths(length / INPUTS) ^ millionths(slope / INPUTS) ^ millionths(back / INPUTS) ^ millionths(side / INPUTS);
+}
+
+fn main() {
+    let sum = 0;
+    for round in 0..ROUNDS {
+        let show = round == 0;
+        seed = 2024;
+        sum = normal(show);
+        sum ^= cities(show);
+        sum ^= savings(show);
+        sum ^= notes(show);
+        sum ^= network(show);
+        sum ^= chains(show);
+    }
+    printf("Checksum %d\n", sum);
+}

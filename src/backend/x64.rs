@@ -691,6 +691,13 @@ struct CodeGen<'a> {
 }
 
 impl CodeGen<'_> {
+    /// Whether runtime function `name` is made for the shortest code at every level (see
+    /// `runtime::cold`): in the shared runtime, one copy for every program, only what's behind the
+    /// second stages.
+    pub(super) fn cold(&self, name: &str) -> bool {
+        if self.d.shared.is_some() { runtime::engine(name) } else { runtime::cold(name) }
+    }
+
     fn emit(&mut self, instr: &str) {
         self.out.push_str("    ");
         self.out.push_str(instr);
