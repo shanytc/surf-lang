@@ -700,6 +700,24 @@ impl CodeGen<'_> {
 
     fn emit(&mut self, instr: &str) {
         self.out.push_str("    ");
+        // (the same bits moved, joined or cleared, a byte shorter)
+        let (op, rest) = instr.split_once(' ').unwrap_or((instr, ""));
+        let short = match op {
+            "movapd" => "movaps",
+            "xorpd" => "xorps",
+            "andpd" => "andps",
+            "andnpd" => "andnps",
+            "orpd" => "orps",
+            "unpcklpd" if !rest.contains('[') => "movlhps",
+            _ => "",
+        };
+        if !short.is_empty() {
+            self.out.push_str(short);
+            self.out.push(' ');
+            self.out.push_str(rest);
+            self.out.push('\n');
+            return;
+        }
         self.out.push_str(instr);
         self.out.push('\n');
     }

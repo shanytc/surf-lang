@@ -156,6 +156,20 @@ pub fn shared_function(symbol: &str) -> Option<(&'static str, &'static str)> {
     SHARED.iter().find(|(f, _)| *f == rest).map(|(f, _)| (*f, library))
 }
 
+/// Whether `symbol`, as a call names it, is one of the functions of Surf's math a program calls,
+/// in the program or in the shared library: what it gives depends on its arguments alone, and
+/// nothing can see it called (C's own may set `errno`).
+pub fn math_symbol(symbol: &str) -> bool {
+    // (`qword ptr [__imp_surf_exp]` on Windows, `_surf_exp` on macOS)
+    let symbol = symbol.split_once('[').map_or(symbol, |(_, rest)| rest.trim_end_matches(']'));
+    let symbol = symbol.strip_prefix("__imp_").unwrap_or(symbol);
+    let symbol = symbol.strip_prefix('_').unwrap_or(symbol);
+    match symbol.strip_prefix("sf_") {
+        Some(name) => shared_math(name).is_some() || matches!(name, "__sf_circle_trig" | "__sf_circle_tan"),
+        None => shared_function(symbol).is_some(),
+    }
+}
+
 /// C's name for Surf's own function `name` if it's one the shared library has (`__sf_exp`: `exp`).
 pub fn shared_math(name: &str) -> Option<&'static str> {
     let rest = name.strip_prefix(PREFIX)?;

@@ -981,6 +981,11 @@ impl Ins {
         }
     }
 
+    /// Whether it calls one of Surf's own math functions: nothing changes but its result.
+    fn math(&self) -> bool {
+        matches!(self, Ins::Call { symbol, ret: Some(_), .. } if runtime::math_symbol(symbol))
+    }
+
     /// Whether it does nothing but give `dst` its value (so it can go if that's never read).
     fn pure(&self) -> bool {
         matches!(
@@ -10102,8 +10107,15 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
     // where that's no longer (a small number, or the only use)
     let (reads, writes) = counts(f);
     let mut always: HashMap<V, i64> = HashMap::new();
+    // (and the floats that are one number all along)
+    let mut numbers: HashMap<V, u64> = HashMap::new();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
+            if let Ins::FConst { dst, bits } = ins
+                && writes[*dst] == 1
+            {
+                numbers.insert(*dst, *bits);
+            }
             if let Ins::Mov { dst, src: Op::I(c) } = ins
                 && writes[*dst] == 1
                 && (reads[*dst] == 1 || i8::try_from(*c).is_ok())
@@ -10156,10 +10168,14 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
         // (divisor checks of numbers other than 0: they go)
         let mut sure = Vec::new();
         // the floats known here: a constant's negation is a constant too
-        let mut floats: HashMap<V, u64> = HashMap::new();
+        let mut floats: HashMap<V, u64> = numbers.clone();
         for (index, ins) in block.ins.iter_mut().enumerate() {
             match &*ins {
                 Ins::Zero { src, .. } if known.get(src).is_some_and(|c| *c != 0) => {
+                    sure.push(index);
+                    changed = true;
+                }
+                Ins::FZero { src, .. } if floats.get(src).is_some_and(|bits| f64::from_bits(*bits) != 0.0) => {
                     sure.push(index);
                     changed = true;
                 }
@@ -10236,6 +10252,13 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 *ins = Ins::FConst { dst: *dst, bits: bits as u64 };
                 changed = true;
             }
+            // (a whole number made a float)
+            if let Ins::FFromInt { dst, src } = ins
+                && let Some(c) = known.get(src)
+            {
+                *ins = Ins::FConst { dst: *dst, bits: f64::from(*c as i32).to_bits() };
+                changed = true;
+            }
             if let Ins::FNeg { dst, a } = ins
                 && let Some(bits) = floats.get(a)
             {
@@ -10279,6 +10302,20 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
             }
         }
         at_end[b] = Some(known);
+    }
+    // (a division by a power of two is a multiplication by its inverse, to the last bit)
+    for b in f.order.clone() {
+        for i in (0..f.blocks[b].ins.len()).rev() {
+            let Ins::FBin { op: FOp::Div, dst, a, b: by, single } = f.blocks[b].ins[i] else { continue };
+            let Some(x) = numbers.get(&by).map(|bits| f64::from_bits(*bits)) else { continue };
+            if x.to_bits() << 12 != 0 || !(1e-30..1e30).contains(&x.abs()) {
+                continue;
+            }
+            let inverse = f.fresh_float(false);
+            f.blocks[b].ins[i] = Ins::FBin { op: FOp::Mul, dst, a, b: inverse, single };
+            f.blocks[b].ins.insert(i, Ins::FConst { dst: inverse, bits: (1.0 / x).to_bits() });
+            changed = true;
+        }
     }
     changed
 }
@@ -10991,6 +11028,7 @@ fn hoist(f: &mut Func) {
         if outside.is_empty() {
             continue;
         }
+        let math = body.iter().any(|b| f.blocks[*b].ins.iter().any(Ins::math));
         // what the loop changes
         let mut defined = vec![false; f.wide.len()];
         let (mut calls, mut anywhere) = (false, false);
@@ -11001,6 +11039,7 @@ fn hoist(f: &mut Func) {
                     defined[d] = true;
                 }
                 match ins {
+                    ins if ins.math() => {}
                     Ins::Call { .. } | Ins::Params(_) => calls = true,
                     Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::Move16 { to: addr, .. } | Ins::FStore { addr, .. } => match &addr.base {
                         Base::Slot(slot) => {
@@ -11049,6 +11088,10 @@ fn hoist(f: &mut Func) {
                     && match &ins {
                         ins if ins.pure() => true,
                         Ins::Load { addr, .. } => first && unchanged(addr),
+                        // (a float for one of Surf's math functions, which then goes too: C's
+                        // may set `errno`, so a C compiler leaves them)
+                        Ins::FLoad { addr, .. } => first && math && unchanged(addr),
+                        ins if ins.math() => true,
                         Ins::Range { .. } | Ins::Null { .. } | Ins::Zero { .. } => first,
                         _ => false,
                     };
@@ -11056,7 +11099,7 @@ fn hoist(f: &mut Func) {
                     for d in ins.defs() {
                         defined[d] = false;
                     }
-                    if remade(&ins) && !long(&ins) && (small || !matches!(&ins, Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. })) {
+                    if matches!(ins, Ins::FLoad { .. }) || remade(&ins) && !long(&ins) && (small || !matches!(&ins, Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. })) {
                         remade_from.push((moved.len(), b));
                     }
                     moved.push(ins);
@@ -11064,7 +11107,7 @@ fn hoist(f: &mut Func) {
                     // (what's stored before a check can't be seen if the check fails: the program
                     // stops there; so a check after stores can still go before the loop. Not after
                     // a call, which may print)
-                    first &= ins.pure() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. });
+                    first &= ins.pure() || ins.math() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. });
                     kept.push(ins);
                 }
             }
@@ -11073,15 +11116,40 @@ fn hoist(f: &mut Func) {
         // (arithmetic can't fail or be seen: what the rest of the loop works out from values
         // made outside it goes too, though a round may not get there)
         let rest: Vec<B> = f.order.iter().copied().filter(|b| body.contains(b) && !chain.contains(b)).collect();
+        // (a call of Surf's math goes too where the first round is sure to come to it, and a load
+        // for one if nothing in the loop could stop the program first)
+        let safe = math && body.iter().all(|b| f.blocks[*b].ins.iter().all(|ins| ins.pure() || ins.math() || matches!(ins, Ins::Load { .. } | Ins::FLoad { .. } | Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. })));
+        let sure_of = |b: B, f: &Func| {
+            let mut seen = HashSet::from([head]);
+            let mut todo = vec![head];
+            while let Some(x) = todo.pop() {
+                for to in f.blocks[x].term.targets() {
+                    if to == head || !body.contains(&to) {
+                        return false;
+                    }
+                    if to != b && seen.insert(to) {
+                        todo.push(to);
+                    }
+                }
+            }
+            true
+        };
         for b in rest {
+            let certain = math && sure_of(b, f);
             let mut kept = Vec::new();
             for ins in std::mem::take(&mut f.blocks[b].ins) {
-                let goes = ins.pure() && !ins.uses().iter().any(|v| defined[*v]) && ins.defs().iter().all(|d| writes[*d] == 1);
+                let may = ins.pure()
+                    || certain
+                        && match &ins {
+                            Ins::FLoad { addr, .. } => safe && unchanged(addr),
+                            ins => ins.math(),
+                        };
+                let goes = may && !ins.uses().iter().any(|v| defined[*v]) && ins.defs().iter().all(|d| writes[*d] == 1);
                 if goes {
                     for d in ins.defs() {
                         defined[d] = false;
                     }
-                    if remade(&ins) && !long(&ins) && (small || !matches!(&ins, Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. })) {
+                    if matches!(ins, Ins::FLoad { .. }) || remade(&ins) && !long(&ins) && (small || !matches!(&ins, Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. })) {
                         remade_from.push((moved.len(), b));
                     }
                     moved.push(ins);
