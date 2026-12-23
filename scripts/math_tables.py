@@ -146,6 +146,19 @@ for n in range(128):
     hi, rest = multiple(s, 25)
     vals += [hi, rest]
 out.append("// sin of n pi/64 for n = 0..127, the whole circle: a multiple of 2^-25 and the rest (its cosine 32\n// further on)\n" + table("__sf_circle", vals))
+sines, tans = [], []
+for i in range(105):
+    c = mp.mpf(i) / 128
+    t = mp.tan(c)
+    for v, into in ((mp.sin(c), sines), (mp.cos(c), sines), (t, tans), (1 + t * t, tans)):
+        into.extend(multiple(v, 25))
+out.append("// sin and cos of c = 0, 1/128 ... 104/128, each a multiple of 2^-25 and the rest\n" + table("__sf_sine_short", sines))
+out.append("// tan c and 1 + tan^2 c, so\n" + table("__sf_tan_short", tans))
+near = []
+for i in range(16, 113):
+    c = mp.mpf(i) / 256
+    near.extend(multiple(mp.atan(c), 25) + (float(1 / (1 + c * c)),))
+out.append("// atan c and 1/(1 + c^2) for c = 16/256, 17/256 ... 112/256, atan c a multiple of 2^-25 and\n// the rest\n" + table("__sf_atan_near", near))
 step = mp.pi / 64
 first, rest = split_bits(step, 32)
 second, rest = split_bits(rest, 32)
@@ -157,7 +170,7 @@ def middles(count):
     return [mp.mpf(2) ** (i // 16 - 4) * (1 + (mp.mpf(i % 16) + mp.mpf(1) / 2) / 16) for i in range(count)]
 
 
-out.append("// atan's first stage: atan(c), as a double-double, for c in the middle of each 16th of an octave\n// from 2^-4 to 2^4\n" + table("__sf_atan_short", [v for c in middles(128) for v in dd(mp.atan(c))]))
+out.append("// atan's first stage: atan(c), as a double-double, for c in the middle of each 16th of an octave\n// from 7/16 to 2^8\n" + table("__sf_atan_short", [v for c in middles(192)[44:] for v in dd(mp.atan(c))]))
 out.append("// log2's, as __sf_log_short: c, 1/(c ln 2), log2(c) as a multiple of 2^-42, and the rest with the\n// error, 1.8e-18\n" + table("__sf_log2_short", log_rows(mp.log(2), 1.8e-18)))
 out.append("// log10's, as __sf_log_short: c, 1/(c ln 10), log10(c) as a multiple of 2^-42, and the rest with the\n// error, 6.2e-19\n" + table("__sf_log10_short", log_rows(mp.log(10), 6.2e-19)))
 hi, rest = multiple(mp.log(2) / mp.log(10), 42)

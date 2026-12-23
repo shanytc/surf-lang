@@ -15840,17 +15840,17 @@ impl Emit<'_, '_, '_> {
             }
             Ins::FRaw { dst, src } | Ins::FOfRaw { dst, src } => self.emit(&format!("movq {}, {}", self.r(*dst, 8), self.r(*src, 8))),
             Ins::FMantissa { dst, a } => {
-                let (d, x) = (self.r(*dst, 8), self.r(*a, 8));
-                let (mask, one) = (self.fmem(&FMem::Bits((1u64 << 52) - 1)), self.fmem(&FMem::Bits(1023u64 << 52)));
+                let (d, x) = (self.r(*dst, 8).to_string(), self.r(*a, 8).to_string());
                 if d == x {
-                    self.emit(&format!("movsd {XMM_SCRATCH}, {mask}"));
-                    self.emit(&format!("andpd {d}, {XMM_SCRATCH}"));
+                    let mask = self.two(&Two::Bits((1u64 << 52) - 1));
+                    self.emit(&format!("andpd {d}, {mask}"));
                 } else {
+                    let mask = self.fmem(&FMem::Bits((1u64 << 52) - 1));
                     self.emit(&format!("movsd {d}, {mask}"));
                     self.emit(&format!("andpd {d}, {x}"));
                 }
-                self.emit(&format!("movsd {XMM_SCRATCH}, {one}"));
-                self.emit(&format!("orpd {d}, {XMM_SCRATCH}"));
+                let one = self.two(&Two::Bits(1023u64 << 52));
+                self.emit(&format!("orpd {d}, {one}"));
             }
             Ins::FBinMem { op, dst, a, b, single } => {
                 let (d, mem) = (self.r(*dst, 8), self.fmem(b));
@@ -16658,9 +16658,12 @@ fn usual_way(f: &Func, head: B) -> Option<Usual> {
 /// the nearest double however it's worked out. A round that must go aside (the first stage couldn't
 /// tell, or the loop ends) is left to the loop as it was, which starts it again: nothing a pair of rounds
 /// works out is kept until both are done.
-fn two_rounds(f: &mut Func, without: &HashSet<B>) {
+///
+/// The blocks of the loops it did so are given: what's left of them as they were.
+fn two_rounds(f: &mut Func, without: &HashSet<B>) -> HashSet<B> {
+    let mut paired = HashSet::new();
     if f.small {
-        return;
+        return paired;
     }
     for head in f.heads.clone().into_iter().rev() {
         if f.order.contains(&head)
@@ -16668,7 +16671,93 @@ fn two_rounds(f: &mut Func, without: &HashSet<B>) {
             && let Some(usual) = usual_way(f, head)
         {
             f.pairing = head;
+            let body = usual.body.clone();
             pair_rounds(f, head, usual);
+            // (the loop's first block is another then)
+            if !f.heads.contains(&head) {
+                paired.extend(body);
+            }
+        }
+    }
+    paired
+}
+
+/// An exponential's last step (`__sf_rounded`, (T + q T) 2^m) in floats where it isn't worked out for two
+/// rounds at once: P + q P, with P = T 2^m ready long before q is, so what waits for the result has it after a
+/// multiplication and an addition. In whole numbers it takes fewer instructions but comes later: z after those
+/// two, then its bits to a general register, three steps and back. The test of z's bits stays, and nothing
+/// waits for it. The double is the same: the test said that the sum rounds to it however it's worked out.
+fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
+    if f.small {
+        return;
+    }
+    let (_, writes) = counts(f);
+    let mut made: HashMap<V, (B, usize)> = HashMap::new();
+    for &b in &f.order {
+        for (at, ins) in f.blocks[b].ins.iter().enumerate() {
+            made.extend(ins.defs().into_iter().filter(|d| writes[*d] == 1).map(|d| (d, (b, at))));
+        }
+    }
+    let ins_of = |f: &Func, v: V| made.get(&v).map(|(b, at)| f.blocks[*b].ins[*at].clone());
+    for b in f.order.clone().into_iter().filter(|b| !paired.contains(b)) {
+        let mut at = 0;
+        while at < f.blocks[b].ins.len() {
+            at += 1;
+            // `dst` = (kk << 43) + the row's third number + (z >> 8), z = q T + a number
+            let Ins::FOfRaw { dst, src } = f.blocks[b].ins[at - 1] else { continue };
+            let Some(Ins::Bin { op: BinOp::Add, a: sum, b: Op::R(last), .. }) = ins_of(f, src) else { continue };
+            let Some(Ins::Shift { left: false, a: raw, count: Op::I(8), .. }) = ins_of(f, last) else { continue };
+            let Some(Ins::Bin { op: BinOp::Add, a: up, b: Op::R(rest), .. }) = ins_of(f, sum) else { continue };
+            let Some(Ins::Shift { left: true, a: kk, count: Op::I(43), .. }) = ins_of(f, up) else { continue };
+            let Some(Ins::Load { addr: Addr { base: Base::Reg(row), index: None, disp: 8192, .. }, size: 8, .. }) = ins_of(f, rest) else { continue };
+            let Some(Ins::FRaw { src: z, .. }) = ins_of(f, raw) else { continue };
+            let (l, off) = match ins_of(f, z) {
+                Some(Ins::FBin { op: FOp::Add, a, b, single: false, .. }) => (a, b),
+                _ => continue,
+            };
+            let Some(Ins::FBin { op: FOp::Mul, a: x, b: y, single: false, .. }) = ins_of(f, l) else { continue };
+            let first = |v: V| matches!(ins_of(f, v), Some(Ins::FLoad { addr: Addr { base: Base::Reg(from), index: None, disp: 0, .. }, single: false, .. }) if from == row);
+            let (q, t) = if first(y) {
+                (x, y)
+            } else if first(x) {
+                (y, x)
+            } else {
+                continue;
+            };
+            let (m, up, bits, raw) = (f.fresh(true, false), f.fresh(true, false), f.fresh(true, false), f.fresh(true, false));
+            let (power, part) = (f.fresh_float(false), f.fresh_float(false));
+            let mut new = vec![
+                Ins::Shift { left: false, wide: true, dst: m, a: kk, count: Op::I(9) },
+                Ins::Shift { left: true, wide: true, dst: up, a: m, count: Op::I(52) },
+                Ins::Load { dst: bits, addr: Addr::at(Base::Reg(row), 0), size: 8, signed: false },
+                Ins::Bin { op: BinOp::Add, wide: true, dst: raw, a: up, b: Op::R(bits) },
+                Ins::FOfRaw { dst: power, src: raw },
+            ];
+            if fused {
+                new.push(Ins::FMulSub { op: "madd", dst, a: q, b: power, c: power });
+                // (and z, for the test alone)
+                let (zb, zat) = made[&z];
+                f.blocks[zb].ins[zat] = Ins::FMulSub { op: "madd", dst: z, a: q, b: t, c: off };
+            } else {
+                new.push(Ins::FBin { op: FOp::Mul, dst: part, a: q, b: power, single: false });
+                new.push(Ins::FBin { op: FOp::Add, dst, a: part, b: power, single: false });
+            }
+            f.blocks[b].ins.splice(at - 1..at, new);
+            // (a read whose value nothing needs isn't dropped by itself; the places in `made` don't hold after this)
+            if counts(f).0[rest] == 1 {
+                let sum_block = made[&sum].0;
+                let gone = |ins: &Ins| ins.defs().iter().any(|d| *d == rest || *d == sum || *d == src);
+                f.blocks[made[&rest].0].ins.retain(|ins| !gone(ins));
+                f.blocks[sum_block].ins.retain(|ins| !gone(ins));
+                f.blocks[b].ins.retain(|ins| !gone(ins));
+            }
+            loop {
+                let live = faint(f);
+                if !remove_dead(f, &live) {
+                    break;
+                }
+            }
+            return soon_rounded(f, paired, fused);
         }
     }
 }
@@ -17254,7 +17343,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     let alone = f.clone();
     let mut without: HashSet<B> = HashSet::new();
     let reg = loop {
-        two_rounds(&mut f, &without);
+        let paired = two_rounds(&mut f, &without);
+        soon_rounded(&mut f, &paired, cg.cpu >= Cpu::Avx2);
         finish(&mut f);
         match allocate(&mut f, os) {
             Ok(reg) => break reg,

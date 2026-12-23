@@ -1,0 +1,467 @@
+// Calls of the math library one at a time: their results stored, or each worked out from the one before,
+// so that no two rounds of a loop can be done at once (see loops.sf). All the bits of all the results count.
+fn mix(h: u64, x: float) -> u64 {
+    let v = x;
+    return (h ^ ((&v) as *u64)[0]) * 1099511628211;
+}
+
+fn all(name: string, ys: *float, last: float) {
+    let h: u64 = 14695981039346656037;
+    for i in 0..400 {
+        h = mix(h, ys[i]);
+    }
+    print("{} {} {}", name, h, mix(1, last));
+}
+
+fn main() {
+    let ys = [0.0; 400];
+    let r = 0.0;
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = log(1.2 + 0.05 * r);
+    }
+    all("log", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = log(9.0 + 0.05 * r);
+    }
+    all("log far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log2(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = log2(1.2 + 0.05 * r);
+    }
+    all("log2", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log2(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = log2(9.0 + 0.05 * r);
+    }
+    all("log2 far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log10(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = log10(1.2 + 0.05 * r);
+    }
+    all("log10", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log10(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = log10(9.0 + 0.05 * r);
+    }
+    all("log10 far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log1p(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = log1p(1.2 + 0.05 * r);
+    }
+    all("log1p", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = log1p(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = log1p(9.0 + 0.05 * r);
+    }
+    all("log1p far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = atan(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = atan(0.2 + 0.05 * r);
+    }
+    all("atan", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = atan(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = atan(9.0 + 0.05 * r);
+    }
+    all("atan far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = atan(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = atan(-0.6 + 0.05 * r);
+    }
+    all("atan below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = sinh(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = sinh(0.2 + 0.05 * r);
+    }
+    all("sinh", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = sinh(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = sinh(9.0 + 0.05 * r);
+    }
+    all("sinh far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = sinh(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = sinh(-0.6 + 0.05 * r);
+    }
+    all("sinh below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cosh(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = cosh(0.2 + 0.05 * r);
+    }
+    all("cosh", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cosh(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = cosh(9.0 + 0.05 * r);
+    }
+    all("cosh far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cosh(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = cosh(-0.6 + 0.05 * r);
+    }
+    all("cosh below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = tanh(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = tanh(0.2 + 0.05 * r);
+    }
+    all("tanh", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = tanh(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = tanh(9.0 + 0.05 * r);
+    }
+    all("tanh far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = tanh(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = tanh(-0.6 + 0.05 * r);
+    }
+    all("tanh below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = asinh(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = asinh(0.2 + 0.05 * r);
+    }
+    all("asinh", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = asinh(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = asinh(9.0 + 0.05 * r);
+    }
+    all("asinh far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = asinh(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = asinh(-0.6 + 0.05 * r);
+    }
+    all("asinh below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cbrt(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = cbrt(0.2 + 0.05 * r);
+    }
+    all("cbrt", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cbrt(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = cbrt(9.0 + 0.05 * r);
+    }
+    all("cbrt far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cbrt(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = cbrt(-0.6 + 0.05 * r);
+    }
+    all("cbrt below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = sin(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = sin(0.2 + 0.05 * r);
+    }
+    all("sin", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = sin(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = sin(9.0 + 0.05 * r);
+    }
+    all("sin far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = sin(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = sin(-0.6 + 0.05 * r);
+    }
+    all("sin below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cos(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = cos(0.2 + 0.05 * r);
+    }
+    all("cos", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cos(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = cos(9.0 + 0.05 * r);
+    }
+    all("cos far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = cos(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = cos(-0.6 + 0.05 * r);
+    }
+    all("cos below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = tan(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = tan(0.2 + 0.05 * r);
+    }
+    all("tan", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = tan(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = tan(9.0 + 0.05 * r);
+    }
+    all("tan far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = tan(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = tan(-0.6 + 0.05 * r);
+    }
+    all("tan below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = exp(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = exp(0.2 + 0.05 * r);
+    }
+    all("exp", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = exp(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = exp(9.0 + 0.05 * r);
+    }
+    all("exp far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = exp(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = exp(-0.6 + 0.05 * r);
+    }
+    all("exp below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = exp2(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = exp2(0.2 + 0.05 * r);
+    }
+    all("exp2", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = exp2(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = exp2(9.0 + 0.05 * r);
+    }
+    all("exp2 far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = exp2(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = exp2(-0.6 + 0.05 * r);
+    }
+    all("exp2 below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = expm1(i * 0.0171 + 0.0007);
+    }
+    for i in 0..400 {
+        r = expm1(0.2 + 0.05 * r);
+    }
+    all("expm1", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = expm1(i * 1.7 + 0.3);
+    }
+    for i in 0..400 {
+        r = expm1(9.0 + 0.05 * r);
+    }
+    all("expm1 far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = expm1(-0.0037 * i - 0.0001);
+    }
+    for i in 0..400 {
+        r = expm1(-0.6 + 0.05 * r);
+    }
+    all("expm1 below 0", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = acosh(1.0 + i * i * 0.0001);
+    }
+    for i in 0..400 {
+        r = acosh(1.03 + 0.05 * r);
+    }
+    all("acosh", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = acosh(1.05 + i * 1.7);
+    }
+    for i in 0..400 {
+        r = acosh(9.0 + 0.05 * r);
+    }
+    all("acosh far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = asin((i - 200) * 0.00499);
+    }
+    for i in 0..400 {
+        r = asin(0.2 + 0.05 * r);
+    }
+    all("asin", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = asin(0.5 + i * 0.00124);
+    }
+    for i in 0..400 {
+        r = asin(0.7 + 0.05 * r);
+    }
+    all("asin high", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = acos((i - 200) * 0.00499);
+    }
+    for i in 0..400 {
+        r = acos(0.2 + 0.05 * r);
+    }
+    all("acos", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = acos(0.5 + i * 0.00124);
+    }
+    for i in 0..400 {
+        r = acos(0.7 + 0.05 * r);
+    }
+    all("acos high", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = atanh((i - 200) * 0.00499);
+    }
+    for i in 0..400 {
+        r = atanh(0.2 + 0.05 * r);
+    }
+    all("atanh", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = atanh(0.5 + i * 0.00124);
+    }
+    for i in 0..400 {
+        r = atanh(0.7 + 0.05 * r);
+    }
+    all("atanh high", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = pow(0.01 + i * 0.0171, 2.7 - i * 0.03);
+    }
+    for i in 0..400 {
+        r = pow(1.0 + 0.05 * r, 7.3);
+    }
+    all("pow", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = pow(1.0 + i * 0.00001, 30000.0 + i);
+    }
+    for i in 0..400 {
+        r = pow(30.0 + r, 1.7 - 0.01 * r);
+    }
+    all("pow far", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = atan2(i * 0.0171 - 3.0, 1.3 - i * 0.01);
+    }
+    for i in 0..400 {
+        r = atan2(0.2 + 0.05 * r, 1.3);
+    }
+    all("atan2", ys, r);
+    r = 0.4;
+    for i in 0..400 {
+        ys[i] = hypot(i * 0.0171 - 3.0, 1.3 - i * 0.01);
+    }
+    for i in 0..400 {
+        r = hypot(0.2 + 0.05 * r, 1.3);
+    }
+    all("hypot", ys, r);
+}

@@ -9,7 +9,9 @@
 //!
 //! `tests/math/loops.sf` calls them in loops, two rounds of which x64 code works out at once: sums
 //! that must be the same, to the last bit, as one round at a time gives (`loops_expected.txt`, what
-//! `-O1`, which makes no pairs, prints).
+//! `-O1`, which makes no pairs, prints). `tests/math/calls.sf` calls them one at a time, where x64 code
+//! ends the exponentials another way, sooner done (`calls_expected.txt`, what `-Os` prints too, without
+//! any of the first stages).
 
 mod common;
 
@@ -23,6 +25,11 @@ fn math_gives_the_nearest_double_everywhere() {
 #[test]
 fn math_in_loops_is_the_same_everywhere() {
     prints_everywhere("loops.sf", "loops_expected.txt");
+}
+
+#[test]
+fn math_one_call_at_a_time_is_the_same_everywhere() {
+    prints_everywhere("calls.sf", "calls_expected.txt");
 }
 
 /// `tests/math/<program>` prints `tests/math/<expected>` in every configuration.
