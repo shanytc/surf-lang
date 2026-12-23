@@ -942,6 +942,10 @@ fn __sf_tanh(x: float) -> float {
             return x < 0.0 ? -up : up;
         }
     }
+    // (1 - 2 e^(-2a) is nearer 1 than the double before it from 19.1 on)
+    if a >= 22.0 {
+        return x < 0.0 ? -1.0 : 1.0;
+    }
     return __sf_tanh_second(x);
 }
 
