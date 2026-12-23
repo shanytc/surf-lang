@@ -585,7 +585,9 @@ fn clib_calls_the_c_librarys_math() {
             let r = surf(&emit, &dir);
             assert_eq!(r.code, 0, "{label}: {}", r.stderr);
             let asm = std::fs::read_to_string(dir.join("clib.asm")).unwrap() + &std::fs::read_to_string(dir.join("clib.runtime.asm")).unwrap_or_default();
-            assert_eq!(asm.contains("__sf_exp"), !clib, "{label} clib={clib}: Surf's own exp in the assembly");
+            // (the function itself, not one whose name starts with it: `log2` uses `__sf_exponent`)
+            let own_exp = asm.split("__sf_exp").skip(1).any(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+            assert_eq!(own_exp, !clib, "{label} clib={clib}: Surf's own exp in the assembly");
             let own_log2 = !clib || config.target.os == Os::Windows;
             assert_eq!(asm.contains("__sf_log2"), own_log2, "{label} clib={clib}: Surf's own log2 in the assembly");
         }
