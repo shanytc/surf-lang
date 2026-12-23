@@ -150,7 +150,7 @@ fn __sf_two_prod(a: float, b: float, e: *float) -> float {
 
 // (ah + al) * (bh + bl), a double-double: the hi, with the lo in *lo
 fn __sf_dd_mul(ah: float, al: float, bh: float, bl: float, lo: *float) -> float {
-    let e = 0.0;
+    let e: float;
     let p = __sf_two_prod(ah, bh, &e);
     e = e + (ah * bl + al * bh);
     return __sf_fast_two_sum(p, e, lo);
@@ -158,8 +158,8 @@ fn __sf_dd_mul(ah: float, al: float, bh: float, bl: float, lo: *float) -> float 
 
 // (ah + al) + (bh + bl)
 fn __sf_dd_add(ah: float, al: float, bh: float, bl: float, lo: *float) -> float {
-    let e = 0.0;
-    let f = 0.0;
+    let e: float;
+    let f: float;
     let s = __sf_two_sum(ah, bh, &e);
     let t = __sf_two_sum(al, bl, &f);
     s = __sf_two_sum(s, e + t, &e);
@@ -169,7 +169,7 @@ fn __sf_dd_add(ah: float, al: float, bh: float, bl: float, lo: *float) -> float 
 // (ah + al) / (bh + bl)
 fn __sf_dd_div(ah: float, al: float, bh: float, bl: float, lo: *float) -> float {
     let q = ah / bh;
-    let e = 0.0;
+    let e: float;
     let p = __sf_two_prod(q, bh, &e);
     let r = (((ah - p) - e) + al) - q * bl;
     return __sf_fast_two_sum(q, r / bh, lo);
@@ -182,7 +182,7 @@ fn __sf_dd_sqrt(ah: float, al: float, lo: *float) -> float {
         return 0.0;
     }
     let s = sqrt(ah);
-    let e = 0.0;
+    let e: float;
     let p = __sf_two_prod(s, s, &e);
     return __sf_fast_two_sum(s, ((ah - p) - e + al) / (s + s), lo);
 }
@@ -286,7 +286,7 @@ fn __sf_sum_sign(t: *float, n: int) -> int {
     while changed and passes < 40 {
         changed = false;
         for i in 1..n {
-            let e = 0.0;
+            let e: float;
             let s = __sf_two_sum(t[i - 1], t[i], &e);
             if s != t[i] or e != t[i - 1] {
                 changed = true;
@@ -374,9 +374,9 @@ fn __sf_exp_parts(xh: float, xl: float, lo: *float, m: *int, scale: *float) -> f
 // e^(xh + xl), for -707 < xh < 709.7, where an error of `error` in it (relative) can't change the
 // rounding; else nan
 fn __sf_exp_quick(xh: float, xl: float, error: float) -> float {
-    let lo = 0.0;
+    let lo: float;
     let m = 0;
-    let scale = 0.0;
+    let scale: float;
     let hi = __sf_exp_parts(xh, xl, &lo, &m, &scale);
     // (2^-70: the series in doubles, q ~ r^3/6, is off by 4.5 roundings of it, T q and the sums
     // after by 8.5 more, 2.25 2^-53 T |r|^3 in all with |r| <= ln2/64, and the sums' and T's last
@@ -481,7 +481,7 @@ fn __sf_log_quick(x: float, extra: int, lo: *float, err: *float) -> float {
     let dt = (__sf_prod_error(d, ic, t)) + d * __sf_log_table[i + 1];
     if __sf_speed() != 0 {
         // log(1 + t)/t to t^19, its first eight terms in double-doubles
-        let sl = 0.0;
+        let sl: float;
         let sh = __sf_dd_series(t, dt, &__sf_log_series[0], 8, 20, &sl);
         sh = __sf_dd_mul(sh, sl, t, dt, &sl);
         let k = (e + extra) as float;
@@ -546,16 +546,16 @@ fn __sf_log1p_quick(uh: float, ul: float, uerr: float) -> float {
     if !(v >= 2.2250738585072014e-308) {
         return __sf_double(2146959360, 0);
     }
-    let lo = 0.0;
-    let err = 0.0;
+    let lo: float;
+    let err: float;
     let hi = __sf_log_quick(v, 0, &lo, &err);
     // (log(1 + u) = log(v) + f - f^2/2 + ... for f = (vh + ul)/v, |f| <= 2^-52: the rest below
     // |f|^3; f a double-double, off by 16 roundings' worth of its last bits, 2^-101 of it: where
     // v is about 1, f is most of the result; the sums by 2^-100 of h; and the error of u, uerr,
     // times log1p's slope, 1/(1 + u), at most 1/v for u >= 0)
-    let vl = 0.0;
+    let vl: float;
     let vs = __sf_two_sum(vh, ul, &vl);
-    let fl = 0.0;
+    let fl: float;
     let f = __sf_dd_div(vs, vl, v, 0.0, &fl);
     let h = hi + f;
     let w2 = h - hi;
@@ -653,7 +653,13 @@ fn __sf_exp2(x: float) -> float {
         let row = &__sf_exp_fine[n & 1023];
         let t = row[0];
         let s = r * r;
-        let q = __sf_muladd(s, 0.24022650695910072, __sf_muladd(r, 0.6931471805599453, row[1024])) + (s * r) * __sf_muladd(r, 0.00961812913582156, 0.055504108903230195);
+        let q = 0.0;
+        // (the row's number is there late: with FMA, whose sums are done sooner, in the one that's last)
+        if __sf_fma() != 0 {
+            q = __sf_muladd(s, 0.24022650695910072, r * 0.6931471805599453) + __sf_muladd(s * r, __sf_muladd(r, 0.00961812913582156, 0.055504108903230195), row[1024]);
+        } else {
+            q = __sf_muladd(s, 0.24022650695910072, __sf_muladd(r, 0.6931471805599453, row[1024])) + (s * r) * __sf_muladd(r, 0.00961812913582156, 0.055504108903230195);
+        }
         // T + l, and l's bits below T's last, 2^-52 (T and the sum are in [1, 2); l + 1.5 2^-9 in [2^-9, 2^-8)): 512 to one of them, of which
         // the middle, 1 here (255 is taken off with the 1.5 2^-9), is halfway between two doubles; l is off by less than 1.3 (q's four sums and products 2^-65
         // each and what T's row leaves out of q 2^-65.5, times T, T q 2^-64 and this sum 2^-62), and 2 would do
@@ -662,27 +668,26 @@ fn __sf_exp2(x: float) -> float {
         if (__sf_kept_low(z) & 511) >= 3 {
             return __sf_rounded(z, kk, row, l);
         }
+        return __sf_exp2_second(x);
     }
     return __sf_exp2_slower(x);
 }
 
-fn __sf_exp2_slower(x: float) -> float {
-    if __sf_speed() != 0 {
-        if x > -990.0 and x < 990.0 {
-            // (a whole power of 2, exactly)
-            let whole = x as int;
-            if whole as float == x {
-                return __sf_power(1.0, whole);
-            }
-            let kk = x + 6597069766656.0;
-            let y = x - (kk - 6597069766656.0);
-            let r = y * 0.6931471805599453;
-            let second = __sf_fine_second(__sf_low(kk), r, __sf_prod_error(y, 0.6931471805599453, r) + y * 2.3190468138462996e-17, 0.0);
-            if second == second {
-                return second;
-            }
-        }
+// (as exp's: r is y ln2 rounded, and what that leaves out from y's first 21 bits and ln2's first 32, whose
+// product is exact, and the rests: off by less than 2^-84)
+fn __sf_exp2_second(x: float) -> float {
+    let kk = x + 6597069766656.0;
+    let y = x - (kk - 6597069766656.0);
+    let r = y * 0.6931471805599453;
+    let yh = __sf_head(y);
+    let second = __sf_fine_second(__sf_low(kk), r, (yh * 0.6931471803691238 - r) + (yh * 1.9082149292705877e-10 + (y - yh) * 0.6931471805599453), 0.0);
+    if second != second {
+        return __sf_exp2_slower(x);
     }
+    return second;
+}
+
+fn __sf_exp2_slower(x: float) -> float {
     if x != x {
         return x + x;
     }
@@ -701,7 +706,7 @@ fn __sf_exp2_slower(x: float) -> float {
     }
     if x > -1020.0 and x < 1023.9 {
         // e^(x ln2)
-        let pl = 0.0;
+        let pl: float;
         let ph = __sf_two_prod(x, __SF_LN2_HI, &pl);
         let quick = __sf_exp_quick(ph, pl + x * __SF_LN2_LO, 0.0);
         if quick == quick {
@@ -764,9 +769,9 @@ fn __sf_expm1_slower(x: float) -> float {
         return x;
     }
     if x < 709.0 {
-        let lo = 0.0;
+        let lo: float;
         let m = 0;
-        let err = 0.0;
+        let err: float;
         let hi = __sf_expm1_parts(x, &lo, &m, &err);
         let quick = __sf_decided(hi, lo, err);
         if quick == quick {
@@ -804,9 +809,9 @@ fn __sf_hyperbolic(x: float, which: int) -> float {
         hi = hi * s;
         lo = lo * s;
         err = err * s;
-        let dl = 0.0;
+        let dl: float;
         let dh = __sf_dd_add(hi, lo, which == 2 ? 2.0 : 1.0, 0.0, &dl);
-        let ql = 0.0;
+        let ql: float;
         let qh = __sf_dd_div(hi, lo, dh, dl, &ql);
         if which == 0 {
             qh = __sf_dd_add(hi, lo, qh, ql, &ql);
@@ -818,9 +823,9 @@ fn __sf_hyperbolic(x: float, which: int) -> float {
         // (e^a +- e^-a)/2 = (v +- 2^-2m / v) 2^(m - 1), for e^a = v 2^m (off by at most 2^-70 v,
         // 1/v by that and 16 roundings' worth of its last bits: 2^-69 of the sum, which is at least
         // v (cosh) or half of it (sinh, a >= 20))
-        let scale = 0.0;
+        let scale: float;
         let hi = __sf_exp_parts(a, 0.0, &lo, &m, &scale);
-        let il = 0.0;
+        let il: float;
         let ih = __sf_dd_div(1.0, 0.0, hi, lo, &il);
         let s = __sf_ldexp(1.0, -2 * m);
         ih = __sf_dd_add(hi, lo, (which == 1 ? ih : -ih) * s, (which == 1 ? il : -il) * s, &il);
@@ -1114,14 +1119,14 @@ fn __sf_log_any(x: float, which: int) -> float {
         x = x * 18014398509481984.0;
         extra = -54;
     }
-    let lo = 0.0;
-    let err = 0.0;
+    let lo: float;
+    let err: float;
     let hi = __sf_log_quick(x, extra, &lo, &err);
     if which != 0 {
         // times 1/ln2 or 1/ln10
         let mh = which == 1 ? __SF_INV_LN2_HI : __SF_INV_LN10_HI;
         let ml = which == 1 ? __SF_INV_LN2_LO : __SF_INV_LN10_LO;
-        let pl = 0.0;
+        let pl: float;
         let ph = __sf_two_prod(hi, mh, &pl);
         lo = pl + (hi * ml + lo * mh);
         hi = ph;
@@ -1372,32 +1377,21 @@ fn __sf_asinh_slower(x: float) -> float {
     let quick = 0.0;
     if a > 3.273390607896142e150 {
         // log(2a) (+ 1/(4a^2), below 2^-1000 of it)
-        let lo = 0.0;
-        let err = 0.0;
+        let lo: float;
+        let err: float;
         let hi = __sf_log_quick(a, 1, &lo, &err);
         quick = __sf_decided(hi, lo, err);
     } else {
-        // log1p(u), u = a + a^2/(1 + sqrt(1 + a^2)) (= a + a/(1/a + sqrt(1/a^2 + 1)))
+        // log1p(u), u = a + a^2/(1 + sqrt(1 + a^2))
         let ul = 0.0;
         let uh = 0.0;
-        if a < 1.0 {
-            let ql = 0.0;
-            let qh = __sf_two_prod(a, a, &ql);
-            let sl = 0.0;
-            let sh = __sf_dd_add(qh, ql, 1.0, 0.0, &sl);
-            sh = __sf_dd_sqrt(sh, sl, &sl);
-            sh = __sf_dd_add(sh, sl, 1.0, 0.0, &sl);
-            uh = __sf_dd_div(qh, ql, sh, sl, &ul);
-        } else {
-            let wl = 0.0;
-            let wh = __sf_dd_div(1.0, 0.0, a, 0.0, &wl);
-            let sl = 0.0;
-            let sh = __sf_dd_mul(wh, wl, wh, wl, &sl);
-            sh = __sf_dd_add(sh, sl, 1.0, 0.0, &sl);
-            sh = __sf_dd_sqrt(sh, sl, &sl);
-            sh = __sf_dd_add(sh, sl, wh, wl, &sl);
-            uh = __sf_dd_div(a, 0.0, sh, sl, &ul);
-        }
+        let ql: float;
+        let qh = __sf_two_prod(a, a, &ql);
+        let sl: float;
+        let sh = __sf_dd_add(qh, ql, 1.0, 0.0, &sl);
+        sh = __sf_dd_sqrt(sh, sl, &sl);
+        sh = __sf_dd_add(sh, sl, 1.0, 0.0, &sl);
+        uh = __sf_dd_div(qh, ql, sh, sl, &ul);
         uh = __sf_dd_add(uh, ul, a, 0.0, &ul);
         // (u off by at most 2^-96 of it: see log1p_quick)
         quick = __sf_log1p_quick(uh, ul, 1.262177448353619e-29 * uh);
@@ -1455,15 +1449,15 @@ fn __sf_acosh_slower(x: float) -> float {
     let quick = 0.0;
     if x > 3.273390607896142e150 {
         // log(2x) (- 1/(4x^2), below 2^-1000 of it)
-        let lo = 0.0;
-        let err = 0.0;
+        let lo: float;
+        let err: float;
         let hi = __sf_log_quick(x, 1, &lo, &err);
         quick = __sf_decided(hi, lo, err);
     } else {
         // log1p(t + sqrt(t (x + 1))), t = x - 1
-        let tl = 0.0;
+        let tl: float;
         let th = __sf_two_sum(x, -1.0, &tl);
-        let pl = 0.0;
+        let pl: float;
         let ph = __sf_two_sum(x, 1.0, &pl);
         ph = __sf_dd_mul(th, tl, ph, pl, &pl);
         ph = __sf_dd_sqrt(ph, pl, &pl);
@@ -1536,9 +1530,9 @@ fn __sf_atanh_slower(x: float) -> float {
         return __sf_double(2146959360, 0);
     }
     // log1p(2a / (1 - a)) / 2
-    let dl = 0.0;
+    let dl: float;
     let dh = __sf_two_sum(1.0, -a, &dl);
-    let ul = 0.0;
+    let ul: float;
     let uh = __sf_dd_div(a + a, 0.0, dh, dl, &ul);
     // (u off by at most 2^-96 of it: see log1p_quick)
     let quick = __sf_log1p_quick(uh, ul, 1.262177448353619e-29 * uh) * 0.5;
@@ -1739,11 +1733,11 @@ fn __sf_pow_slower(x: float, y: float) -> float {
     let ll = 0.0;
     let lh = 0.0;
     if ax >= 2.2250738585072014e-308 {
-        let err = 0.0;
+        let err: float;
         lh = __sf_log_quick(ax, 0, &ll, &err);
         let guess = y * lh;
         if guess > -707.0 and guess < 709.7 {
-            let pl = 0.0;
+            let pl: float;
             let ph = __sf_two_prod(y, lh, &pl);
             pl = pl + y * ll;
             let quick = __sf_exp_quick(ph, pl, __sf_math_abs(y) * err + 7.888609052210118e-31 * __sf_math_abs(ph));
@@ -1832,12 +1826,12 @@ fn __sf_cbrt_slower(x: float) -> float {
     for i in 0..6 {
         y = y - (y * y * y - m) / (3.0 * y * y);
     }
-    let pl = 0.0;
+    let pl: float;
     let ph = __sf_two_prod(y, y, &pl);
-    let cl = 0.0;
+    let cl: float;
     let ch = __sf_two_prod(y, ph, &cl);
     let d = ((ch - m) + cl) + y * pl;
-    let lo = 0.0;
+    let lo: float;
     let hi = __sf_fast_two_sum(y, -d / (3.0 * ph), &lo);
     // (the step leaves out its square: below 2^-100 of y)
     let quick = __sf_decided(hi, lo, 7.888609052210118e-31 * hi);
@@ -1904,11 +1898,11 @@ fn __sf_hypot_slower(x: float, y: float) -> float {
         return a;
     }
     mb = mb * __sf_pow2(eb - ea);
-    let pl = 0.0;
+    let pl: float;
     let ph = __sf_two_prod(ma, ma, &pl);
-    let ql = 0.0;
+    let ql: float;
     let qh = __sf_two_prod(mb, mb, &ql);
-    let rl = 0.0;
+    let rl: float;
     let rh = __sf_dd_add(ph, pl, qh, ql, &rl);
     rh = __sf_dd_sqrt(rh, rl, &rl);
     // (the double-double is off by at most 2^-100 of it)
@@ -2097,9 +2091,9 @@ fn __sf_trig_quick(a: float, which: int) -> float {
     let hi = 0.0;
     let err = 0.0;
     if which == 2 {
-        let tl = 0.0;
+        let tl: float;
         let top = __sf_sincos_part(sh, sl, ch, cl, u, dr, u2, u2l, c4, sm, &tl);
-        let bl = 0.0;
+        let bl: float;
         let bottom = __sf_sincos_part(ch, cl, -sh, -sl, u, dr, u2, u2l, c4, sm, &bl);
         let et = __sf_trig_error(u, u2, sh, ch);
         let eb = __sf_trig_error(u, u2, ch, sh);
@@ -2476,26 +2470,32 @@ fn __sf_sincos(x: float) -> float {
 // whether x is one for the __sf_small_... (with FMA only in the shared runtime: in a program's loop two rounds
 // of the other way are worked out at once, but not where there are two ways)
 fn __sf_near_zero(x: float) -> int {
-    return __sf_speed() != 0 and (__sf_fma() == 0 or __sf_shared() != 0) and ((__sf_high(x) & 2147483647) - 1045430272) as u32 < 26869760 ? 1 : 0;
+    return (__sf_fma() == 0 or __sf_shared() != 0) and ((__sf_high(x) & 2147483647) - 1045430272) as u32 < 26869760 ? 1 : 0;
 }
 
 fn __sf_sin(x: float) -> float {
-    if __sf_near_zero(x) != 0 {
-        return __sf_small_sin(x);
+    if __sf_speed() != 0 {
+        if __sf_near_zero(x) != 0 {
+            return __sf_small_sin(x);
+        }
     }
     return __sf_fma() != 0 and __sf_speed() != 0 ? __sf_circle_fused(x, 0) : __sf_circle_trig(x, 0);
 }
 
 fn __sf_cos(x: float) -> float {
-    if __sf_near_zero(x) != 0 {
-        return __sf_small_cos(x);
+    if __sf_speed() != 0 {
+        if __sf_near_zero(x) != 0 {
+            return __sf_small_cos(x);
+        }
     }
     return __sf_fma() != 0 and __sf_speed() != 0 ? __sf_circle_fused(x, 32) : __sf_circle_trig(x, 32);
 }
 
 fn __sf_tan(x: float) -> float {
-    if __sf_near_zero(x) != 0 {
-        return __sf_small_tan(x);
+    if __sf_speed() != 0 {
+        if __sf_near_zero(x) != 0 {
+            return __sf_small_tan(x);
+        }
     }
     return __sf_fma() != 0 and __sf_speed() != 0 ? __sf_circle_tan_fused(x) : __sf_circle_tan(x);
 }
@@ -2510,7 +2510,7 @@ fn __sf_atan_tiny(my: float, mx: float, d: int) -> float {
     if d < -1076 {
         return 0.0;
     }
-    let ql = 0.0;
+    let ql: float;
     let qh = __sf_dd_div(my, 0.0, mx, 0.0, &ql);
     // the result's last place, as a place of my/mx (a subnormal's: 2^-1074)
     let g = qh >= 1.0 ? 2.220446049250313e-16 : 1.1102230246251565e-16;
@@ -2571,9 +2571,9 @@ fn __sf_atan_quick(u: float, ul: float, lo: *float, err: *float) -> float {
     let tl = (((n - q) - qe) + ul - t * dl) / d;
     if __sf_speed() != 0 {
         // atan(t)/t in z = t^2, its first six terms in double-doubles
-        let zl = 0.0;
+        let zl: float;
         let zh = __sf_dd_mul(t, tl, t, tl, &zl);
-        let sl = 0.0;
+        let sl: float;
         let sh = __sf_dd_series(zh, zl, &__sf_atan_series[0], 6, 12, &sl);
         sh = __sf_dd_mul(sh, sl, t, tl, &sl);
         let i = (jf as int) * 2;
@@ -2625,8 +2625,8 @@ fn __sf_atan_yx_quick(yh: float, yl: float, xh: float, xl: float, from_pi: bool,
     let p = qh * dh;
     let pe = __sf_prod_error(qh, dh, p);
     let ql = (((nh - p) - pe) + nl - qh * dl) / dh;
-    let lo = 0.0;
-    let err = 0.0;
+    let lo: float;
+    let err: float;
     let hi = __sf_atan_quick(qh, ql, &lo, &err);
     // pi/2 less it, pi less that: exactly
     if over {
@@ -2757,9 +2757,9 @@ fn __sf_atan_slower(x: float) -> float {
 
 // 1 - a^2 = (1 - a)(1 + a)
 fn __sf_one_minus_square(a: float, lo: *float) -> float {
-    let dl = 0.0;
+    let dl: float;
     let dh = __sf_two_sum(1.0, -a, &dl);
-    let pl = 0.0;
+    let pl: float;
     let ph = __sf_two_sum(1.0, a, &pl);
     return __sf_dd_mul(dh, dl, ph, pl, lo);
 }
@@ -2830,29 +2830,41 @@ fn __sf_asin(x: float) -> float {
 }
 
 fn __sf_asin_slower(x: float) -> float {
+    return __sf_arc_slower(x, 0);
+}
+
+// asin (which 0) or acos (1) of x: atan(a / sqrt(1 - a^2)), a = |x|, or atan(sqrt(1 - a^2) / a), from pi for x < 0
+fn __sf_arc_slower(x: float, which: int) -> float {
     let a = __sf_math_abs(x);
     if a != a {
         return x + x;
     }
-    if a < 3.725290298461914e-09 {
-        return x;
-    }
     if a > 1.0 {
         return __sf_double(2146959360, 0);
     }
+    if which == 0 and a < 3.725290298461914e-09 {
+        return x;
+    }
     if a == 1.0 {
+        if which != 0 {
+            return x < 0.0 ? __SF_PI_HI : 0.0;
+        }
         return x < 0.0 ? -__SF_PI_2_HI : __SF_PI_2_HI;
     }
-    // atan(a / sqrt(1 - a^2))
-    let sl = 0.0;
+    let sl: float;
     let sh = __sf_one_minus_square(a, &sl);
     sh = __sf_dd_sqrt(sh, sl, &sl);
     let approx = 0.0;
-    let hi = __sf_atan_yx_quick(a, 0.0, sh, sl, false, &approx);
-    if hi != hi {
-        hi = __sf_e_arc_of(a, 0, approx);
+    let hi = 0.0;
+    if which == 0 {
+        hi = __sf_atan_yx_quick(a, 0.0, sh, sl, false, &approx);
+    } else {
+        hi = __sf_atan_yx_quick(sh, sl, a, 0.0, x < 0.0, &approx);
     }
-    return x < 0.0 ? -hi : hi;
+    if hi != hi {
+        hi = __sf_e_arc_of(which == 0 ? a : x, which, approx);
+    }
+    return (which == 0 and x < 0.0) ? -hi : hi;
 }
 
 fn __sf_acos(x: float) -> float {
@@ -2864,26 +2876,7 @@ fn __sf_acos(x: float) -> float {
 }
 
 fn __sf_acos_slower(x: float) -> float {
-    let a = __sf_math_abs(x);
-    if a != a {
-        return x + x;
-    }
-    if a > 1.0 {
-        return __sf_double(2146959360, 0);
-    }
-    if a == 1.0 {
-        return x < 0.0 ? __SF_PI_HI : 0.0;
-    }
-    // atan(sqrt(1 - a^2) / a), and pi less that for x < 0
-    let sl = 0.0;
-    let sh = __sf_one_minus_square(a, &sl);
-    sh = __sf_dd_sqrt(sh, sl, &sl);
-    let approx = 0.0;
-    let quick = __sf_atan_yx_quick(sh, sl, a, 0.0, x < 0.0, &approx);
-    if quick == quick {
-        return quick;
-    }
-    return __sf_e_arc_of(x, 1, approx);
+    return __sf_arc_slower(x, 1);
 }
 
 // (first a cheap way, for |y| and |x| in [2^-400, 2^400]: atan's, of q + ql = |y|/|x|, or for a |y| above

@@ -250,6 +250,10 @@ enum Cc {
     A,
     /// not above, as unsigned numbers
     Be,
+    /// of two floats compared (`Cmp::Float`): one's a NaN
+    P,
+    /// neither's a NaN
+    Np,
 }
 
 impl Cc {
@@ -292,6 +296,8 @@ impl Cc {
             Cc::Ae => Cc::B,
             Cc::A => Cc::Be,
             Cc::Be => Cc::A,
+            Cc::P => Cc::Np,
+            Cc::Np => Cc::P,
         }
     }
 
@@ -308,6 +314,8 @@ impl Cc {
             Cc::Ae => "ae",
             Cc::A => "a",
             Cc::Be => "be",
+            Cc::P => "p",
+            Cc::Np => "np",
         }
     }
 
@@ -324,6 +332,8 @@ impl Cc {
             Cc::Ae => (a as u32) >= (b as u32),
             Cc::A => (a as u32) > (b as u32),
             Cc::Be => (a as u32) <= (b as u32),
+            Cc::P => false,
+            Cc::Np => true,
         }
     }
 }
@@ -6292,6 +6302,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Lea { dst, addr: Addr::at(Base::Symbol(symbol), 0) });
             return Op::R(dst);
         }
+        // (the numbers of the engine of Surf's math: it writes them before it reads them, so they're not
+        // cleared first. Tried with other values there: every result the same)
+        if name == ZERO && !used && runtime::engine(&self.function) {
+            return Op::I(0);
+        }
         // `memset(at, 0, n)` of a few bytes (`sizeof` a value): cleared here as `ZERO` clears
         // them, where that's done with no call (see below)
         // (the numbers maybe made the width C takes them at: `(u64)4`)
@@ -6908,8 +6923,8 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn branch(&mut self, cond: &Expr, yes: B, no: B) {
         match cond {
             Expr::Binary { left, op, right } if is_comparison(op) && (self.is_float(left) || self.is_float(right)) => {
-                // (`<`, `<=`, `>`, `>=`: a jump on what `ucomisd` says, no 0 or 1 made first; `==`
-                // and `!=` need a NaN told apart too)
+                // (a jump on what `ucomisd` says, no 0 or 1 made first; `==` and `!=` need a NaN, equal to
+                // nothing, told apart too: `x != x` is that alone)
                 let (a, b) = (self.fexpr(left), self.fexpr(right));
                 let cc = match op {
                     Token::Greater => Some((Cc::A, a, b)),
@@ -6921,9 +6936,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if let Some((cc, x, y)) = cc {
                     self.end(Term::Br { cc, wide: false, cmp: Cmp::Float(x, y), yes, no });
                 } else {
-                    let dst = self.v(false);
-                    self.emit(Ins::FSet { cc: Cc::of(op), dst, a, b });
-                    self.compare_branch(Cc::Ne, false, Op::R(dst), Op::I(0), yes, no);
+                    let (equal, other) = if *op == Token::EqualEqual { (yes, no) } else { (no, yes) };
+                    if a != b {
+                        let ordered = self.block();
+                        self.end(Term::Br { cc: Cc::Ne, wide: false, cmp: Cmp::Float(a, b), yes: other, no: ordered });
+                        self.start(ordered);
+                    }
+                    self.end(Term::Br { cc: Cc::P, wide: false, cmp: Cmp::Float(a, b), yes: other, no: equal });
                 }
             }
             // (one the ranges of what it compares decide: `a >= 0` where `a = x & 0xFFFFFF`)
@@ -15150,6 +15169,8 @@ struct Emit<'c, 'a, 'f> {
     saved: Vec<u8>,
     /// the callee-saved vector registers it uses (Windows), each with where it's kept in the frame
     saved_xmm: Vec<(u8, i64)>,
+    /// the registers of the two floats the block before compared as it ended
+    compared: Option<(u8, u8)>,
     windows: bool,
     /// whether a call right before the function returns may be a jump to the function called
     /// (not in `main`, nor where a pointer may point into the frame: see `tail_call`)
@@ -16195,15 +16216,19 @@ impl Emit<'_, '_, '_> {
                     Ins::FAbs { .. } => (!(1u64 << 63), "andpd"),
                     _ => (!0u64 << 32, "andpd"),
                 };
-                let lit = self.cg.numbers(&[bits]);
-                let mem = self.cg.qword(&format!("[{lit}]"));
-                if self.reg[*dst] != self.reg[*a] {
+                // (the mask for both halves, which the operation reads itself)
+                if self.reg[*dst] == self.reg[*a] || self.f.small {
+                    if self.reg[*dst] != self.reg[*a] {
+                        self.emit(&format!("movapd {}, {}", self.r(*dst, 8), self.r(*a, 8)));
+                    }
+                    let mask = self.two(&Two::Bits(bits));
+                    self.emit(&format!("{op} {}, {mask}", self.r(*dst, 8)));
+                } else {
+                    let lit = self.cg.numbers(&[bits]);
+                    let mem = self.cg.qword(&format!("[{lit}]"));
                     // (the mask where the result goes: no copy)
                     self.emit(&format!("movsd {}, {mem}", self.r(*dst, 8)));
                     self.emit(&format!("{op} {}, {}", self.r(*dst, 8), self.r(*a, 8)));
-                } else {
-                    self.emit(&format!("movsd {XMM_SCRATCH}, {mem}"));
-                    self.emit(&format!("{op} {}, {XMM_SCRATCH}", self.r(*dst, 8)));
                 }
             }
             // (in the register it goes to: `sqrtsd` keeps the register's upper bytes, and would
@@ -16948,6 +16973,9 @@ impl Emit<'_, '_, '_> {
             if tail {
                 continue;
             }
+            // (the same two floats the block before compared as it ended, and only it goes here: the flags
+            // still say how)
+            let compared = std::mem::take(&mut self.compared);
             let go = |emit: &mut Self, to: B| {
                 if Some(to) == next {
                     return;
@@ -16974,9 +17002,12 @@ impl Emit<'_, '_, '_> {
                     let flagged = matches!(cc, Cc::E | Cc::Ne)
                         && matches!((cmp, block.ins.last()), (Cmp::Regs(x, Op::I(0)), Some(Ins::Bin { op: BinOp::Add | BinOp::Sub, wide: w, dst, a, b: Op::I(c) }))
                             if self.reg[*x] == self.reg[*dst] && self.reg[*dst] == self.reg[*a] && *c != 0 && w == wide);
+                    let floats = if let Cmp::Float(a, b) = cmp { Some((self.reg[*a], self.reg[*b])) } else { None };
+                    let flagged = flagged || (floats.is_some() && floats == compared && block.ins.is_empty() && labels[b].is_none());
                     if !flagged {
                         self.compare(*wide, cmp);
                     }
+                    self.compared = floats;
                     if Some(*yes) == next {
                         self.emit(&format!("j{} {}", cc.negated().letters(), labels[*no].as_ref().expect("a block jumped to has a label")));
                     } else {
@@ -18071,10 +18102,20 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (the first two in the 32 bytes above the return address that every caller leaves for it, the
     // rest in the frame; each where 16 bytes start, as one that crosses the end of 64 is slow to read back)
     let framed = saved_xmm.len() > 2;
-    if framed {
+    // (for the shorter code, all below the frame's own places, where those take more than 128 bytes: what's
+    // further from rsp takes 3 bytes more to name)
+    let low = if calls { f.outgoing + if windows { 32 } else { 0 } } else { 0 };
+    let below = f.small && !saved_xmm.is_empty() && frame + 8 * saved.len() as i64 + 16 * saved_xmm.len() as i64 > 128;
+    if below {
+        let taken = 16 * saved_xmm.len() as i64;
+        for at in &mut slot_at {
+            *at += taken;
+        }
+        frame += taken;
+    } else if framed {
         frame = (frame + 15) / 16 * 16;
     }
-    for (_, at) in saved_xmm.iter_mut().skip(2) {
+    for (_, at) in saved_xmm.iter_mut().skip(if below { usize::MAX } else { 2 }) {
         *at = frame;
         frame += 16;
     }
@@ -18084,6 +18125,11 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     for (i, (_, at)) in saved_xmm.iter_mut().take(2).enumerate() {
         *at = frame + 8 * saved.len() as i64 + 8 + 16 * i as i64;
+    }
+    if below {
+        for (i, (_, at)) in saved_xmm.iter_mut().enumerate() {
+            *at = low + 16 * i as i64;
+        }
     }
 
     let symbol = cg.d.function_symbol(name);
@@ -18118,7 +18164,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     let unclean = unclean(&f);
     let natural = not_negative(&f);
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
-    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
+    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }
