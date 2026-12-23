@@ -76,11 +76,13 @@ fn assembly(backend: Backend, target: Target, format: Format, cpu: Cpu, texts: b
     optimize::remove_checks(&mut ir);
     optimize::own_math(&mut ir, target, MathFrom::Own);
     let (asm, libraries) = IRTranslator::translate_cpu(&ir, &functions, backend, target, format, Opt::O3, cpu);
-    (if target.os == Os::Linux { by_table(&asm, backend) } else { asm }, libraries)
+    (if target.os == Os::Linux && target.is_64_bit() { by_table(&asm, backend) } else { asm }, libraries)
 }
 
 /// Linux's library `asm` with its calls of C's functions by its table of where they are (the PLT):
 /// its code is the same wherever it's loaded, and so doesn't say how far away they are.
+/// (Not in 32-bit code: there the table's code finds it by ebx, which this code uses as any other;
+/// its calls are set right as it's loaded.)
 fn by_table(asm: &str, backend: Backend) -> String {
     let c: Vec<&str> = asm.lines().filter_map(|l| l.trim().strip_prefix(if backend == Backend::NASM { "extern " } else { "extrn " })).collect();
     asm.lines()
