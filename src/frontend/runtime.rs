@@ -277,7 +277,7 @@ pub fn cold(name: &str) -> bool {
             name,
             "__sf_pow_slower" | "__sf_pow_exact" | "__sf_hypot_slower" | "__sf_cbrt_slower" | "__sf_hyperbolic" | "__sf_exp_parts" | "__sf_expm1_parts"
                 | "__sf_exp_slower" | "__sf_exp2_slower" | "__sf_expm1_slower" | "__sf_log_quick" | "__sf_log1p_quick" | "__sf_log_any" | "__sf_asinh_slower"
-                | "__sf_acosh_slower" | "__sf_atan2_slower" | "__sf_atan_tiny" | "__sf_trig" | "__sf_trig_quick" | "__sf_sincos_part"
+                | "__sf_acosh_slower" | "__sf_atan2_slower" | "__sf_atan_tiny" | "__sf_trig" | "__sf_trig_quick" | "__sf_trig_near" | "__sf_sincos_part"
         )
 }
 
