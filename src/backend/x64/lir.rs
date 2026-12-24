@@ -28,6 +28,7 @@
 //! function made this way as 32-bit values; one made the first way, and a C function, gets them
 //! sign-extended; floats go as doubles, in the registers each system's convention says.
 
+mod sums;
 mod twos;
 
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
@@ -479,7 +480,7 @@ enum Ins {
     Un { neg: bool, dst: V, a: V },
     /// `dst` = how many 0 bits `a` ends with, 32 bits (`tzcnt`, which processors without it run as
     /// `bsf`: the same for what isn't 0; see `halving`)
-    Ctz { dst: V, a: V },
+    Ctz { wide: bool, dst: V, a: V },
     /// `dst` = `a << count` (`left`) or `a >> count` (keeping the sign)
     Shift { left: bool, wide: bool, dst: V, a: V, count: Op },
     /// `dst` = `a / b` or (`rem`) `a % b`, 32 bits, toward zero
@@ -3224,7 +3225,7 @@ enum Place {
 fn wide_name(e: &Expr) -> bool {
     match e {
         Expr::Cast { expr, ty: Type::Pointer(_) } => wide_name(expr),
-        Expr::Call { name, .. } => matches!(name.strip_prefix("__sf_wide_"), Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "set" | "from_int" | "from_u32" | "neg" | "not" | "shl" | "shr" | "div")),
+        Expr::Call { name, .. } => matches!(name.strip_prefix("__sf_wide_"), Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "set" | "from_int" | "from_pointer" | "from_u32" | "neg" | "not" | "shl" | "shr" | "div")),
         _ => false,
     }
 }
@@ -3322,7 +3323,7 @@ fn wide_locals(body: &[IRNode]) -> HashSet<String> {
         /// an operation's numbers, and where it puts its result (`whole`: that address isn't wanted)
         fn operation(&mut self, name: &str, args: &[Expr], whole: bool) {
             let out = match name.strip_prefix("__sf_wide_") {
-                Some("set" | "from_int" | "from_u32") => 0,
+                Some("set" | "from_int" | "from_pointer" | "from_u32") => 0,
                 Some("neg" | "not") => 1,
                 _ => 2,
             };
@@ -5366,7 +5367,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let value = self.read(&halving.n);
         let a = self.reg(value, false);
         let zeros = self.v(false);
-        self.emit(Ins::Ctz { dst: zeros, a });
+        self.emit(Ins::Ctz { wide: false, dst: zeros, a });
         let shifted = self.v(false);
         self.emit(Ins::Shift { left: false, wide: false, dst: shifted, a, count: Op::R(zeros) });
         self.assign(&halving.n, Op::R(shifted));
@@ -6704,7 +6705,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.emit(Ins::Shift { left: true, wide: true, dst: up, a: high, count: Op::I(32) });
                 (self.wide_arith(BinOp::Or, Op::R(up), low), out)
             }
-            ("from_int", [out, value]) => {
+            ("from_int" | "from_pointer", [out, value]) => {
                 let value = self.expr(value);
                 (self.wide(value), out)
             }
@@ -7251,6 +7252,16 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: with_bytes, a, b: Op::R(moved) });
             self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: joined, a: with_bytes, b: Op::R(added) });
             return Op::R(joined);
+        }
+        // (the 0s a 64-bit number ends with: `strings.sf`'s `__sf_low_zeros`)
+        if name == "__sf_low_zeros"
+            && let [x] = args
+        {
+            let v = self.expr(x);
+            let a = self.reg(v, true);
+            let dst = self.v(false);
+            self.emit(Ins::Ctz { wide: true, dst, a });
+            return Op::R(dst);
         }
         // (a short string's hash, `strings.sf`'s `__sf_short_hash`, with its value as a 64-bit
         // number: its halves, the high one the value shifted right by 32 (its top byte is 0: no
@@ -11444,19 +11455,49 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 }
             }
             // (a shift takes the count's low bits; any other number must fit in 32)
-            let shift = matches!(ins, Ins::Shift { .. });
+            let shift = match ins {
+                Ins::Shift { wide: false, .. } => Some(31),
+                Ins::Shift { .. } | Ins::ShiftZeros { .. } => Some(63),
+                _ => None,
+            };
             for op in ins.numbers_mut() {
                 if let Op::R(v) = *op
                     && let Some(c) = known.get(&v)
                     && fits(*c)
                 {
-                    *op = Op::I(if shift { c & 31 } else { *c });
+                    *op = Op::I(shift.map_or(*c, |bits| c & bits));
                     changed = true;
                 }
             }
+            // (a copy of a number too long to be written again: known, and still copied)
+            let copied = match &*ins {
+                Ins::Mov { dst, src: Op::R(s) } if wide[*dst] && wide[*s] => known.get(s).map(|c| (*dst, *c)),
+                _ => None,
+            };
             // what the instruction gives, if that's a number now
             let value = match &*ins {
                 Ins::Mov { dst, src: Op::I(c) } => Some((*dst, *c)),
+                Ins::Mov { dst, src: Op::R(s) } if !wide[*dst] => known.get(s).map(|c| (*dst, CodeGen::int(*c))),
+                // (64-bit numbers: a short string's value, taken apart where it's added to a text)
+                Ins::Bin { op, wide: true, dst, a, b } => {
+                    let b = match b {
+                        Op::I(b) => Some(b),
+                        Op::R(b) => known.get(b),
+                    };
+                    known.get(a).zip(b).map(|(a, b)| {
+                        let value = match op {
+                            BinOp::Add => a.wrapping_add(*b),
+                            BinOp::Sub => a.wrapping_sub(*b),
+                            BinOp::Mul => a.wrapping_mul(*b),
+                            BinOp::And => a & b,
+                            BinOp::Or => a | b,
+                            BinOp::Xor => a ^ b,
+                        };
+                        (*dst, value)
+                    })
+                }
+                Ins::Shift { left, wide: true, dst, a, count: Op::I(k) } => known.get(a).map(|a| (*dst, if *left { a << (k & 63) } else { a >> (k & 63) })),
+                Ins::ShiftZeros { dst, a, count: Op::I(k) } => known.get(a).map(|a| (*dst, ((*a as u64) >> (k & 63)) as i64)),
                 Ins::Bin { op, wide: false, dst, a, b: Op::I(b) } => known.get(a).map(|a| {
                     let value = match op {
                         BinOp::Add => a.wrapping_add(*b),
@@ -11527,8 +11568,11 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                     known.remove(&d);
                 }
             }
+            if let Some((dst, c)) = copied {
+                known.insert(dst, c);
+            }
             if let Some((dst, c)) = value {
-                if !matches!(ins, Ins::Mov { .. }) {
+                if !matches!(ins, Ins::Mov { src: Op::I(_), .. }) {
                     *ins = Ins::Mov { dst, src: Op::I(c) };
                     changed = true;
                 }
@@ -11649,7 +11693,7 @@ pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<String
     cg.globals
         .iter()
         .filter_map(|g| match &g.data {
-            Some(crate::frontend::Data::Bytes(bytes)) if fine(nodes, (&g.name, g.kind == VarKind::Float)) => Some((g.symbol.clone(), (bytes.clone(), g.bytes))),
+            Some(crate::frontend::Data::Bytes(bytes)) if fine(nodes, (&g.name, g.kind == VarKind::Float || g.name.starts_with("__sf_short"))) => Some((g.symbol.clone(), (bytes.clone(), g.bytes))),
             _ => None,
         })
         .collect()
@@ -13294,7 +13338,7 @@ fn known_tests(f: &mut Func) -> bool {
 }
 
 /// A byte (or 16 bits) of a value made of one already, the same way: a copy, not a second
-/// `movzx`/`movsx` (`(u8)('0' + n)` put in a `u8`).
+/// `movzx`/`movsx` (`(u8)('0' + n)` put in a `u8`); and so where it was just read from memory as one.
 fn narrowed_twice(f: &mut Func) {
     let (_, writes) = counts(f);
     let mut made: HashMap<V, (bool, u8)> = HashMap::new();
@@ -13308,11 +13352,18 @@ fn narrowed_twice(f: &mut Func) {
         }
     }
     for b in f.order.clone() {
+        let mut read: HashMap<V, (bool, u8)> = HashMap::new();
         for ins in f.blocks[b].ins.iter_mut() {
             if let Ins::Narrow { signed, size, dst, src } = *ins
-                && made.get(&src) == Some(&(signed, size))
+                && (made.get(&src) == Some(&(signed, size)) || read.get(&src) == Some(&(signed, size)))
             {
                 *ins = Ins::Mov { dst, src: Op::R(src) };
+            }
+            for d in ins.defs() {
+                read.remove(&d);
+            }
+            if let Ins::Load { dst, size: size @ (1 | 2), signed, .. } = ins {
+                read.insert(*dst, (*signed, *size));
             }
         }
     }
@@ -17366,7 +17417,10 @@ impl Emit<'_, '_, '_> {
                     (_, Op::R(src)) => self.emit(&format!("{} {mem}, {}", op.word(), self.r(*src, *size))),
                 }
             }
-            Ins::Ctz { dst, a } => self.emit(&format!("tzcnt {}, {}", self.r(*dst, 4), self.r(*a, 4))),
+            Ins::Ctz { wide, dst, a } => {
+                let size = if *wide { 8 } else { 4 };
+                self.emit(&format!("tzcnt {}, {}", self.r(*dst, size), self.r(*a, size)));
+            }
             Ins::Un { neg, dst, a } => {
                 if self.reg[*dst] != self.reg[*a] {
                     self.emit(&format!("mov {}, {}", self.r(*dst, 4), self.r(*a, 4)));
@@ -19445,6 +19499,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
             }
         }
     }
+    narrowed_twice(&mut f);
     merge_copies(&mut f);
     numbers_stored(&mut f);
     direct_places(&mut f);
@@ -19464,6 +19519,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (with each value read once, tests of the same register are seen to be the same)
     known_tests(&mut f);
     byte_tests(&mut f);
+    // (four rounds of a loop that waits for a sum multiplied in each)
+    sums::four_rounds(&mut f);
     // (two rounds of a loop at once, if the registers they need are there)
     let alone = f.clone();
     let mut without: HashSet<B> = HashSet::new();

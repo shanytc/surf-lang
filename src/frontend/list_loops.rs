@@ -289,7 +289,7 @@ fn harmless(nodes: &[IRNode], quiet: &HashSet<String>) -> bool {
             fine &= args.first().is_some_and(plain_place);
         } else if name.starts_with("__sf_wide_") && !matches!(name, "__sf_wide_cmp" | "__sf_wide_truth" | "__sf_wide_float") {
             // (those that make one of an int, or of two, write to the first)
-            let to = if matches!(name, "__sf_wide_set" | "__sf_wide_from_int" | "__sf_wide_from_u32") { args.first() } else { args.last() };
+            let to = if matches!(name, "__sf_wide_set" | "__sf_wide_from_int" | "__sf_wide_from_pointer" | "__sf_wide_from_u32") { args.first() } else { args.last() };
             fine &= to.is_some_and(plain_place) || name == "__sf_wide_text";
         }
     };
@@ -821,7 +821,7 @@ fn only_variables(nodes: &[IRNode]) -> bool {
             && match name {
                 super::lower::COPY | super::lower::ZERO => args.first().is_some_and(local),
                 "__sf_wide_cmp" | "__sf_wide_truth" | "__sf_wide_float" => true,
-                _ if name.starts_with("__sf_wide_") => ["set", "from_int", "from_u32"].contains(&&name[10..]) || args.last().is_some_and(local),
+                _ if name.starts_with("__sf_wide_") => ["set", "from_int", "from_pointer", "from_u32"].contains(&&name[10..]) || args.last().is_some_and(local),
                 _ => true,
             };
     };

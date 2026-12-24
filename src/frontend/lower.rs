@@ -1268,6 +1268,9 @@ impl Lowering<'_> {
                 self.wide("from_float", to, vec![out, value])
             } else if *from == Ty::U32 {
                 self.wide("from_u32", to, vec![out, value])
+            } else if from.is_ptr() && self.pointer == 8 {
+                // (all its 64 bits)
+                self.wide("from_pointer", to, vec![out, value])
             } else {
                 self.wide("from_int", to, vec![out, value])
             };
@@ -1333,9 +1336,14 @@ impl Lowering<'_> {
                     return None;
                 }
                 if to_ty.is_ptr() {
-                    // (as an int is turned into a pointer: from its low half)
+                    // (its low 64 bits, or 32 where a pointer has as many, as an int is turned into one)
                     if !from.is_wide() {
                         return None;
+                    }
+                    if self.pointer == 8 {
+                        let value = self.expr(expr);
+                        let to = self.lower_type(to);
+                        return Some(deref(cast(value, pointer_to(to))));
                     }
                     let low = self.convert(expr, &Ty::Int);
                     let to = self.lower_type(to);
@@ -2440,6 +2448,9 @@ impl Lowering<'_> {
                         let value = if self.types.of(part) == Ty::Char {
                             let added = self.expr(part);
                             call("__sf_str_append_char", vec![Expr::Variable(name.clone()), added])
+                        } else if let Some(n) = self.int_text(part) {
+                            let n = self.expr(n);
+                            call("__sf_str_append_int", vec![Expr::Variable(name.clone()), n])
                         } else {
                             let added = self.string(part);
                             call("__sf_str_append", vec![Expr::Variable(name.clone()), added])
@@ -3451,6 +3462,12 @@ impl Lowering<'_> {
         }
     }
 
+    /// The int whose digits `e` is: `n` of `str(n)`.
+    fn int_text<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let Expr::Cast { expr, .. } = unmarked(e) else { return None };
+        matches!(self.types.of(expr).resolved(), Ty::Int | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16).then_some(&**expr)
+    }
+
     /// `place = place + added`, one after the other: each added to the string where it is, if only
     /// `place` holds it.
     fn appended_at(&mut self, place: &Expr, added: &[&Expr]) -> Option<Vec<IRNode>> {
@@ -3470,6 +3487,9 @@ impl Lowering<'_> {
                         statement(if self.types.of(a) == Ty::Char {
                             let c = self.expr(a);
                             call("__sf_str_append_char_at", vec![at, c])
+                        } else if let Some(n) = self.int_text(a) {
+                            let n = self.expr(n);
+                            call("__sf_str_append_int_at", vec![at, n])
                         } else {
                             let b = self.string(a);
                             call("__sf_str_append_at", vec![at, b])

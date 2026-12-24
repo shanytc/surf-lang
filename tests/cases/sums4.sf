@@ -1,0 +1,90 @@
+// Sums multiplied in every round, done four rounds at a time; 64-bit numbers shifted by constants
+// through functions; numbers and short pieces added to a text where it is.
+fn up(x: u64, n: int) -> u64 { return x << n; }
+fn down(x: u64, n: int) -> u64 { return x >> n; }
+fn keep(x: i64, n: int) -> i64 { return x >> n; }
+
+fn by31(v: *u8, n: int) -> u64 {
+    let h: u64 = 7;
+    for i in 0..n { h = h * 31 + v[i] as u64; }
+    return h;
+}
+fn by_long(v: *u8, n: int) -> u64 {
+    let h: u64 = 14695981039346656037;
+    for i in 0..n { h = h * 1099511628211 + v[i] as u64; }
+    return h;
+}
+fn ints(v: *int, from: int, n: int) -> int {
+    let h = 1;
+    for i in from..n { h = h * -7 + v[i]; }
+    return h;
+}
+fn two(v: *int, n: int) -> i64 {
+    let a: i64 = 3;
+    let b = 5;
+    let count = 0;
+    for i in 0..n {
+        a = a * 1000003 + v[i] as i64;
+        b = (i ^ 5) + b * 33 + v[i];
+        if v[i] < 0 { count += 1; }
+        v[i] = v[i] + 1;
+    }
+    return a + b as i64 * 3 + count as i64;
+}
+fn digits(s: *u8, n: int) -> int {
+    let value = 0;
+    for i in 0..n { value = value * 10 + (s[i] as int - 48); }
+    return value;
+}
+fn past(v: *int, i: int, n: int) -> int {
+    let h = 1;
+    do { h = h * 31 + v[i]; i += 1; } while (i < n);
+    return h + i;
+}
+
+fn main() {
+    let b: [u8; 40];
+    let v: [int; 40];
+    for i in 0..40 {
+        b[i] = (i * 37 + 11) as u8;
+        v[i] = i * 7919 * (i % 3 - 1) + 5;
+    }
+    for n in 0..14 {
+        print(by31(b, n), " ", by_long(b, n), " ", ints(v, 0, n), " ", ints(v, 3, n), " ", past(v, 4, n));
+        print(two(v, n * 3));
+    }
+    print(digits("2147483", 7), " ", digits("987654321", 9), " ", digits("12", 2));
+    let t: u64 = 0;
+    let s: i64 = 0;
+    for i in 0..10 {
+        t = t * 3 + up(i as u64 + 5, 40) + down(0xF123456789ABCDEFu64 - i as u64, 36);
+        s = s * 3 + keep(-1234567890123456789i64 + i as i64, 33) + up(3u64, 50) as i64 + keep(-9000000000i64, 32);
+    }
+    print(t, " ", s, " ", up(3, 40), " ", down(0xF123456789ABCDEFu64, 60), " ", keep(-1234567890123456789i64, 60));
+
+    // (a 64-bit number as a pointer and back, and an address as a number)
+    let bits: u64 = 0x8123456789ABCDEFu64;
+    print(sizeof(*u8) != 8 || ((bits as *u8) as u64) == bits ? 1 : 0);
+    let kept = 5;
+    let address = (&kept) as u64;
+    *(address as *int) = 9;
+    print(kept);
+
+    let text = "";
+    let n = 1;
+    for i in 0..11 {
+        text += str(n);
+        text += ", ";
+        text += str(-n);
+        text += i % 2 == 0 ? "é" : "abcdef";
+        text += str(n - 1);
+        text += '\n';
+        let held = text;
+        text += str(i);
+        if len(held) >= len(text) { print("wrong"); }
+        n *= 10;
+        if i == 9 { n = 2147483647; }
+    }
+    text += str(-2147483647 - 1);
+    print(text, " ", len(text));
+}

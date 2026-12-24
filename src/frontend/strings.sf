@@ -943,7 +943,19 @@ fn __sf_str_reset_mt(s: *u8) -> *u8 {
 }
 
 fn __sf_str_append(a: *u8, b: *u8) -> *u8 {
-    let s = __sf_str_appended(a, b);
+    if __sf_str_put_short(a, b) {
+        return a;
+    }
+    // (two short strings that fit in one: nothing to let go of)
+    if __sf_speed() != 0 && __sf_short_fit(a, b) {
+        return __sf_short_join(a, b);
+    }
+    return __sf_str_append_rest(a, b);
+}
+
+// The rest of `__sf_str_append`, a function of its own for the faster code.
+fn __sf_str_append_rest(a: *u8, b: *u8) -> *u8 {
+    let s = __sf_speed() != 0 ? __sf_str_appended_block(a, b) : __sf_str_appended(a, b);
     if s != a {
         __sf_str_release(a);
     }
@@ -951,6 +963,9 @@ fn __sf_str_append(a: *u8, b: *u8) -> *u8 {
 }
 
 fn __sf_str_append_mt(a: *u8, b: *u8) -> *u8 {
+    if __sf_str_put_short(a, b) {
+        return a;
+    }
     let s = __sf_str_appended(a, b);
     if s != a {
         __sf_str_release_mt(a);
@@ -983,6 +998,31 @@ fn __sf_str_append_char_mt(a: *u8, c: int) -> *u8 {
     return s;
 }
 
+// `a` with `value`'s digits after it (`s += str(n)`), as `__sf_str_append`.
+fn __sf_str_append_int(a: *u8, value: int) -> *u8 {
+    if __sf_str_put_int(a, value) {
+        return a;
+    }
+    return __sf_str_append_int_slow(a, value);
+}
+
+fn __sf_str_append_int_slow(a: *u8, value: int) -> *u8 {
+    let b = __sf_str_of_int(value);
+    let s = __sf_str_append(a, b);
+    __sf_str_release(b);
+    return s;
+}
+
+fn __sf_str_append_int_mt(a: *u8, value: int) -> *u8 {
+    if __sf_str_put_int(a, value) {
+        return a;
+    }
+    let b = __sf_str_of_int(value);
+    let s = __sf_str_append_mt(a, b);
+    __sf_str_release_mt(b);
+    return s;
+}
+
 // `s += b` and `s += c` for a string kept in memory (a field, a list's value, a global), at `at`.
 fn __sf_str_append_at(at: **u8, b: *u8) {
     *at = __sf_str_append(*at, b);
@@ -990,6 +1030,10 @@ fn __sf_str_append_at(at: **u8, b: *u8) {
 
 fn __sf_str_append_char_at(at: **u8, c: int) {
     *at = __sf_str_append_char(*at, c);
+}
+
+fn __sf_str_append_int_at(at: **u8, value: int) {
+    *at = __sf_str_append_int(*at, value);
 }
 
 // The same where working out `b` called functions of the program's, which could change what's at
@@ -1011,6 +1055,10 @@ fn __sf_str_append_at_mt(at: **u8, b: *u8) {
 
 fn __sf_str_append_char_at_mt(at: **u8, c: int) {
     *at = __sf_str_append_char_mt(*at, c);
+}
+
+fn __sf_str_append_int_at_mt(at: **u8, value: int) {
+    *at = __sf_str_append_int_mt(*at, value);
 }
 
 fn __sf_str_append_over_mt(a: *u8, b: *u8, at: **u8) {
@@ -1056,6 +1104,46 @@ fn __sf_str_put_char(a: *u8, c: int) -> bool {
     a[n + 1] = 0;
     head[-5] = n + 1;
     head[-4] += 1;
+    head[-3] = 0;
+    head[-2] = 0;
+    return true;
+}
+
+// Whether `b`, a short string of ASCII, could be put after `a` where it is, as `__sf_str_put_char`:
+// its bytes and the 0s after them written as one number, where there's room for eight.
+fn __sf_str_put_short(a: *u8, b: *u8) -> bool {
+    if __sf_speed() == 0 or sizeof(*u8) != 8 or a == 0 or __sf_short(a) or not __sf_short(b) {
+        return false;
+    }
+    let head = a as *int;
+    let sizes = (head - 5) as *u64;
+    let both = *sizes;
+    let at = both as int;
+    let text = b as u64;
+    if head[-6] != 1 or at + 7 > head[-1] or (text & 0x8080808080808000u64) != 0 {
+        return false;
+    }
+    *((a + at) as *u64) = text >> 8;
+    *sizes = both + ((text & 255) >> 1) * 0x100000001u64;
+    head[-3] = 0;
+    head[-2] = 0;
+    return true;
+}
+
+// The same for the digits of `value`, written where they go.
+fn __sf_str_put_int(a: *u8, value: int) -> bool {
+    if __sf_speed() == 0 or sizeof(*u8) != 8 or a == 0 or __sf_short(a) {
+        return false;
+    }
+    let head = a as *int;
+    let at = head[-5];
+    if head[-6] != 1 or at + 12 > head[-1] {
+        return false;
+    }
+    let n = value >= 0 && value < 100000000 ? __sf_digits_few(value as u64, a + at) : __sf_digits(value as i64, 1, a + at);
+    a[at + n] = 0;
+    head[-5] = at + n;
+    head[-4] += n;
     head[-3] = 0;
     head[-2] = 0;
     return true;
@@ -1999,7 +2087,8 @@ fn __sf_fmt_int(b: *u8, value: int, width: int) -> *u8 {
     return to;
 }
 
-// The digits of `value` (a u64's bits, or an i64's `with_sign`) written at `out`; how many bytes.
+// The digits of `value` (a u64's bits, or an i64's `with_sign`) written at `out`, where there's room for
+// 24 bytes; how many. (No loop and nothing to foresee for a number of up to eight digits.)
 fn __sf_digits(value: u64, with_sign: int, out: *u8) -> int {
     let v = value;
     let at = out;
@@ -2008,31 +2097,54 @@ fn __sf_digits(value: u64, with_sign: int, out: *u8) -> int {
         at = at + 1;
         v = 0 - v;
     }
-    let size = 1;
-    let most: u64 = 10;
-    while size < 20 && v >= most {
-        size += 1;
-        most = most * 10;
+    let before = (at - out) as int;
+    if v < 100000000 {
+        return before + __sf_digits_few(v, at);
     }
-    let i = size;
-    while i > 2 {
-        let q = v div 100;
-        let r = (v - q * 100) as int;
-        let tens = (r * 103) >> 10;
-        i -= 2;
-        at[i] = (tens + 48) as u8;
-        at[i + 1] = (r - tens * 10 + 48) as u8;
-        v = q;
-    }
-    let r = v as int;
-    let tens = (r * 103) >> 10;
-    if i == 2 {
-        at[0] = (tens + 48) as u8;
-        at[1] = (r - tens * 10 + 48) as u8;
+    let high = v div 100000000;
+    let size = 0;
+    if high < 100000000 {
+        size = __sf_digits_few(high, at);
     } else {
-        at[0] = (r + 48) as u8;
+        let top = high div 100000000;
+        size = __sf_digits_few(top, at);
+        *((at + size) as *u64) = __sf_digits_eight(high - top * 100000000) + 0x3030303030303030u64;
+        size += 8;
     }
-    return (at - out) as int + size;
+    *((at + size) as *u64) = __sf_digits_eight(v - high * 100000000) + 0x3030303030303030u64;
+    return before + size + 8;
+}
+
+// The digits of `v`, below 100,000,000, at `out`, and 0s after them up to eight bytes; how many.
+fn __sf_digits_few(v: u64, out: *u8) -> int {
+    let digits = __sf_digits_eight(v);
+    // (the bits of the 0s it starts with, but for the last digit)
+    let none = __sf_low_zeros((digits | 0x0100000000000000u64) as *u8) & 0x38;
+    *(out as *u64) = (digits + 0x3030303030303030u64) >> none;
+    return 8 - (none >> 3);
+}
+
+// The eight digits of `v`, below 100,000,000, each in a byte, the first in the lowest: `v` in two
+// halves of four digits, both of those in two of two, all four of those in two of one.
+fn __sf_digits_eight(v: u64) -> u64 {
+    let q = v div 10000;
+    let x = q + ((v - q * 10000) << 32);
+    let h = ((x * 10486) >> 20) & 0x0000007F0000007Fu64;
+    let y = h + ((x - h * 100) << 16);
+    let t = ((y * 103) >> 10) & 0x000F000F000F000Fu64;
+    return t + ((y - t * 10) << 8);
+}
+
+// How many of the lowest bits of `v`, a number other than 0, are 0. (One instruction at `-O3`:
+// see `backend::x64::lir`.)
+fn __sf_low_zeros(v: *u8) -> int {
+    let w = v as u64;
+    let n = 0;
+    while (w & 1) == 0 {
+        w = w >> 1;
+        n += 1;
+    }
+    return n;
 }
 
 // The 64-bit number at `a`.

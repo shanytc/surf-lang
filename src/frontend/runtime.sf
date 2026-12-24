@@ -1024,6 +1024,12 @@ fn __sf_wide_from_int(out: *int, value: int) -> *int {
     return out;
 }
 
+// A pointer of 64 bits as a number.
+fn __sf_wide_from_pointer(out: *int, value: *u8) -> *int {
+    *(out as **u8) = value;
+    return out;
+}
+
 fn __sf_wide_from_u32(out: *int, value: int) -> *int {
     out[0] = value;
     out[1] = 0;
@@ -1463,6 +1469,14 @@ fn __sf_big_from_int(out: *int, value: int, n: int) -> *int {
     for i in 1..n {
         out[i] = value >> 31;
     }
+    return out;
+}
+
+fn __sf_big_from_pointer(out: *int, value: *u8, n: int) -> *int {
+    for i in 0..n {
+        out[i] = 0;
+    }
+    *(out as **u8) = value;
     return out;
 }
 
