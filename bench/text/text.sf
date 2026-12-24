@@ -1,0 +1,31 @@
+// One text of 80 MB built a piece at a time, then its lines counted. VARIANT: single characters.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    let text = "";
+#if VARIANT
+    for i in 0..60000000 {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        text += x % 32 == 0 ? '\n' : (97 + (x % 26) as int) as char;
+    }
+#else
+    for i in 0..4000000 {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        text += "line ";
+        text += str(i);
+        text += ": ";
+        text += str((x % 1000000) as int);
+        text += '\n';
+    }
+#endif
+    let lines = 0;
+    let check: u64 = 0;
+    for b in text.bytes() {
+        if b == '\n' as u8 { lines += 1; }
+        check = check * 31 + b as u64;
+    }
+    print(len(text), " ", lines, " ", check);
+}

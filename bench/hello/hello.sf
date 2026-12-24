@@ -1,0 +1,4 @@
+// The smallest program that says something: what a build costs before it does anything.
+fn main() {
+    print("Hello, world!");
+}

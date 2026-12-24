@@ -22,11 +22,15 @@ const PRINT_LOCK: &str = "__sf_print_lock";
 const PRINT_UNLOCK: &str = "__sf_print_unlock";
 
 /// The runtime's functions that a program with threads calls in place of others.
-const THREADED: [(&str, &str); 5] = [
+const THREADED: [(&str, &str); 9] = [
     ("__sf_str_retain", "__sf_str_retain_mt"),
     ("__sf_str_release", "__sf_str_release_mt"),
     ("__sf_str_offset", "__sf_str_offset_mt"),
     ("__sf_str_append", "__sf_str_append_mt"),
+    ("__sf_str_append_char", "__sf_str_append_char_mt"),
+    ("__sf_str_append_at", "__sf_str_append_at_mt"),
+    ("__sf_str_append_char_at", "__sf_str_append_char_at_mt"),
+    ("__sf_str_append_over", "__sf_str_append_over_mt"),
     ("__sf_str_reset", "__sf_str_reset_mt"),
 ];
 

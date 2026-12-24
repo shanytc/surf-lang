@@ -1,0 +1,66 @@
+// Text added to strings where they are: variables, fields, lists' and arrays' values, globals;
+// with characters and several at once; a string held elsewhere too stays as it was, and what's
+// added may change the very string it's added to.
+struct Page { text: string, notes: list[string], n: int }
+
+impl Page {
+    fn put(self, s: string) { self.text += s; self.n += 1; }
+    fn mark(self, c: char) { self.text += c; }
+    fn name(self) -> string { self.text += "<"; return self.text + ">"; }
+    fn fresh(self) -> string { self.text = "new"; return "!"; }
+}
+
+let whole = "";
+let turns = 0;
+
+fn change() -> string { whole += "[changed]"; turns += 1; return "x"; }
+fn turn() -> int { turns += 1; return 0; }
+
+fn grow(at: *string, s: string) { *at += s; *at += '.'; }
+
+fn main() {
+    let a = "";
+    for i in 0..40 { a += (97 + i % 26) as char; }
+    let b = a;
+    a += 'é'; a += '!'; a = a + "one" + '2' + str(3);
+    print(a, " ", len(a), " ", b);
+
+    let p = Page { text: "", notes: ["first"], n: 0 };
+    for i in 0..5 { p.put(f"line {i};"); p.mark('|'); }
+    let kept = p.text;
+    p.text += p.text;
+    p.text = p.text + "a" + 'b' + p.text;
+    print(p.text, " ", p.n);
+    print(kept);
+    p.text = "p";
+    p.text += p.name();
+    print(p.text);
+    p.text += p.fresh();
+    print(p.text);
+    p.text = p.text + "1" + p.name() + "2";
+    print(p.text);
+    p.notes[0] += " note, that's long enough for a block"; p.notes[-1] += '?';
+    p.notes[turn()] += "!";
+    print(p.notes[0], " ", turns);
+
+    for i in 0..3 { whole += "global "; whole += 'g'; }
+    whole += change();
+    whole = whole + "y" + change();
+    print(whole, " ", turns);
+
+    let words = ["zero and some more", "one"];
+    let same = words[0];
+    words[0] += ", added"; words[1] += words[0]; words[1] += '1';
+    print(words[0], " ", words[1], " ", same);
+
+    let s = "through a pointer"; let t = s;
+    grow(&s, " it grows"); grow(&s, "");
+    print(s, " ", t);
+
+    let book: map[string]string = {};
+    book["k"] = ""; for i in 0..4 { book["k"] += "value "; book["k"] += 'v'; }
+    print(book["k"]);
+    let e = ""; e += ""; e += 'a'; e = e + "" + 'b'; print(e, len(e));
+    let add = |w: string| { a += w; };
+    add(" captured"); add("!"); print(a);
+}

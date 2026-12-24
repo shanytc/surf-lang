@@ -246,7 +246,7 @@ fn __sf_str_new(size: int) -> *u8 {
 // short (the empty one is 0), so two equal strings look the same. Only a 64-bit target's: a
 // 32-bit one's 4 bytes hold none (the runtime isn't preprocessed: a pointer's size says which).
 fn __sf_short(s: *u8) -> bool {
-    return sizeof(*u8) == 8 and ((s as int) & 1) != 0;
+    return ((s as int) & (sizeof(*u8) == 8 ? 1 : 0)) != 0;
 }
 
 // The most bytes a short string holds.
@@ -958,6 +958,109 @@ fn __sf_str_append_mt(a: *u8, b: *u8) -> *u8 {
     return s;
 }
 
+// `a` with character `c` after it (`s += c`), as `__sf_str_append`.
+fn __sf_str_append_char(a: *u8, c: int) -> *u8 {
+    if __sf_str_put_char(a, c) {
+        return a;
+    }
+    return __sf_str_append_char_slow(a, c);
+}
+
+fn __sf_str_append_char_slow(a: *u8, c: int) -> *u8 {
+    let b = __sf_str_of_char(c);
+    let s = __sf_str_append(a, b);
+    __sf_str_release(b);
+    return s;
+}
+
+fn __sf_str_append_char_mt(a: *u8, c: int) -> *u8 {
+    if __sf_str_put_char(a, c) {
+        return a;
+    }
+    let b = __sf_str_of_char(c);
+    let s = __sf_str_append_mt(a, b);
+    __sf_str_release_mt(b);
+    return s;
+}
+
+// `s += b` and `s += c` for a string kept in memory (a field, a list's value, a global), at `at`.
+fn __sf_str_append_at(at: **u8, b: *u8) {
+    *at = __sf_str_append(*at, b);
+}
+
+fn __sf_str_append_char_at(at: **u8, c: int) {
+    *at = __sf_str_append_char(*at, c);
+}
+
+// The same where working out `b` called functions of the program's, which could change what's at
+// `at`: `a` is what was there before, held meanwhile.
+fn __sf_str_append_over(a: *u8, b: *u8, at: **u8) {
+    if *at == a {
+        __sf_str_release(a);
+        *at = __sf_str_append(a, b);
+        return;
+    }
+    let s = __sf_str_add(a, b);
+    __sf_str_release(a);
+    __sf_str_set(at, s);
+}
+
+fn __sf_str_append_at_mt(at: **u8, b: *u8) {
+    *at = __sf_str_append_mt(*at, b);
+}
+
+fn __sf_str_append_char_at_mt(at: **u8, c: int) {
+    *at = __sf_str_append_char_mt(*at, c);
+}
+
+fn __sf_str_append_over_mt(a: *u8, b: *u8, at: **u8) {
+    if *at == a {
+        __sf_str_release_mt(a);
+        *at = __sf_str_append_mt(a, b);
+        return;
+    }
+    let s = __sf_str_add(a, b);
+    __sf_str_release_mt(a);
+    let old = *at;
+    *at = s;
+    __sf_str_release_mt(old);
+}
+
+// Whether `c`, a character of one byte, could be put after `a` where it is: a block held only
+// here, with room for one more.
+fn __sf_str_put_char(a: *u8, c: int) -> bool {
+    if a == 0 or __sf_short(a) or c >= 0x80 {
+        return false;
+    }
+    let head = a as *int;
+    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+        // (how many bytes and characters it has, side by side, as one number; the character and
+        // the 0 after it as one too)
+        let sizes = (head - 5) as *u64;
+        let both = *sizes;
+        let at = both as int;
+        if head[-6] != 1 or at >= head[-1] {
+            return false;
+        }
+        *((a + at) as *u16) = c as u16;
+        *sizes = both + 0x100000001u64;
+        head[-3] = 0;
+        head[-2] = 0;
+        return true;
+    }
+    let n = head[-5];
+    if head[-6] != 1 or n >= head[-1] {
+        return false;
+    }
+    a[n] = c as u8;
+    a[n + 1] = 0;
+    head[-5] = n + 1;
+    head[-4] += 1;
+    head[-3] = 0;
+    head[-2] = 0;
+    return true;
+}
+
 // (`a` with `b` after it: `a` itself if there was room, else a new string, `a` still held)
 fn __sf_str_appended(a: *u8, b: *u8) -> *u8 {
     // (two short strings that fit in one: put together here)
@@ -982,12 +1085,15 @@ fn __sf_str_appended_block(a: *u8, b: *u8) -> *u8 {
         if head[-6] == 1 and na + nb <= head[-1] {
             let from = __sf_str_bytes(&b);
             let to = a + na;
+            let chars = 0;
             for i in 0..nb {
-                to[i] = from[i];
+                let c = from[i];
+                to[i] = c;
+                chars += (c & 0xC0) != 0x80 ? 1 : 0;
             }
             to[nb] = 0;
             head[-5] = na + nb;
-            head[-4] = head[-4] + __sf_str_len(b);
+            head[-4] = head[-4] + chars;
             head[-3] = 0;
             head[-2] = 0;
             return a;
@@ -1586,6 +1692,19 @@ fn __sf_str_first(s: *u8) -> int {
 
 // `str(n)`, `str(x)`: a number's text.
 fn __sf_str_of_int(value: int) -> *u8 {
+    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+        let digits: [u8; 24];
+        let text = &digits[0];
+        let n = __sf_digits(value as i64, 1, text);
+        if n <= __sf_short_most() {
+            return __sf_short_of(text, n);
+        }
+        let s = __sf_str_new(n);
+        for i in 0..n {
+            s[i] = text[i];
+        }
+        return s;
+    }
     let s = __sf_str_new(12);
     return __sf_str_done(s, sprintf(s, "%d", value));
 }

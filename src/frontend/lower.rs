@@ -236,6 +236,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         closures: closures(&nodes),
         deferred: HashMap::new(),
         unset: HashSet::new(),
+        ahead: false,
         filled: HashSet::new(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         global_order: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
@@ -498,6 +499,8 @@ struct Lowering<'a> {
     /// string variables declared by the statement just before the one that gives them their first
     /// value (`let s = ...`): nothing to let go of there
     unset: HashSet<String>,
+    /// in what's read before something that calls the program's functions is worked out (see `before`)
+    ahead: bool,
     /// arrays declared by the statement just before the one that gives them values written out
     /// that fill them whole (`let a = [0; 12]`, see `fills_whole`): not cleared first
     filled: HashSet<String>,
@@ -889,6 +892,20 @@ fn surely_reached(nodes: &[IRNode], t: &str) -> bool {
 fn fixed(name: &str, params: &[Ty]) -> bool {
     super::preprocess::library_function(name)
         && params.iter().all(|p| matches!(p, Ty::Str | Ty::Cell(_)) || (!p.is_ptr() && !p.in_memory() && !p.counted() && !matches!(p, Ty::View(_) | Ty::Struct(_) | Ty::Array(..))))
+}
+
+/// What `e` adds to what's in `place`, one after the other, if that's what it is: `t` and `u` of
+/// `place + t + u`.
+fn added_to<'e>(e: &'e Expr, place: &Expr) -> Option<Vec<&'e Expr>> {
+    let Expr::Binary { left, op: Token::Plus, right } = unmarked(e) else { return None };
+    let first = match (unmarked(left), place) {
+        (Expr::Variable(v), Expr::Variable(name)) => v == name,
+        (Expr::Binary { .. } | Expr::Variable(_), _) | (_, Expr::Variable(_)) => false,
+        (left, place) => format!("{left:?}") == format!("{place:?}"),
+    };
+    let mut parts = if first { Vec::new() } else { added_to(left, place)? };
+    parts.push(&**right);
+    Some(parts)
 }
 
 /// `e` without the marks of where it's written around it (`At`: a division's place).
@@ -2410,19 +2427,33 @@ impl Lowering<'_> {
                     // (a string variable kept from round to round, made empty: see `strings::reused`)
                     out.push(IRNode::Assign { name: name.clone(), value: call(super::strings::RESET, vec![Expr::Variable(name.clone())]) });
                 } else if ty == Ty::Str
-                    && let Expr::Binary { left, op: Token::Plus, right } = unmarked(value)
-                    && matches!(unmarked(left), Expr::Variable(v) if v == name)
-                    && self.types.of(right) == Ty::Str
-                    && !super::lending::mentions(right, name)
+                    && let Some(parts) = added_to(value, &Expr::Variable(name.clone()))
+                    && parts.iter().all(|part| matches!(self.types.of(part), Ty::Str | Ty::Char) && !super::lending::mentions(part, name))
                     && !self.unset.contains(name)
                     && !self.globals.contains(name)
                     && !self.addressed.contains(name)
                     && !super::cells::is_cell(name)
                 {
-                    // `s += t`: `t` added to the string `s` holds, where it is if only `s` holds it
-                    // (see `__sf_str_append`), which `s` gives up for the new one
-                    let added = self.string(right);
-                    out.push(IRNode::Assign { name: name.clone(), value: call("__sf_str_append", vec![Expr::Variable(name.clone()), added]) });
+                    // `s += t`, and `s = s + t + u`: each added to the string `s` holds, where it is
+                    // if only `s` holds it (see `__sf_str_append`), which `s` gives up for the new one
+                    for part in parts {
+                        let value = if self.types.of(part) == Ty::Char {
+                            let added = self.expr(part);
+                            call("__sf_str_append_char", vec![Expr::Variable(name.clone()), added])
+                        } else {
+                            let added = self.string(part);
+                            call("__sf_str_append", vec![Expr::Variable(name.clone()), added])
+                        };
+                        out.push(IRNode::Assign { name: name.clone(), value });
+                    }
+                } else if ty == Ty::Str
+                    && !self.unset.contains(name)
+                    && !super::cells::is_cell(name)
+                    && let Some(added) = added_to(value, &Expr::Variable(name.clone()))
+                    && let Some(statements) = self.appended_at(&Expr::Variable(name.clone()), &added)
+                {
+                    // (a global, or a variable whose address is taken)
+                    out.extend(statements);
                 } else if ty.counted() {
                     // the new string is made (held once for the variable), then the one it held is let go of
                     self.list_wanted = list_name(&ty);
@@ -2491,7 +2522,13 @@ impl Lowering<'_> {
             }
             IRNode::Store { dst, value } => {
                 let ty = self.types.of(dst);
-                if ty.counted() {
+                if ty == Ty::Str
+                    && let Some(added) = added_to(value, dst)
+                    && let Some(statements) = self.appended_at(dst, &added)
+                {
+                    // `p.text += t`: `t` added where the string is, as a variable's
+                    out.extend(statements);
+                } else if ty.counted() {
                     // a string kept in memory (a field, an array's value, `*p`)
                     self.list_wanted = list_name(&ty);
                     let value = self.string_owned(value);
@@ -2884,7 +2921,7 @@ impl Lowering<'_> {
                 let element = self.types.list_element(&self.types.of(left)).unwrap_or(Ty::Unknown);
                 let size = if element.in_memory() { self.size(&element) } else { self.size_align(&element.declared()).0 };
                 let lowered = if element.in_memory() { self.area(&element) } else { self.capture_type(&element) };
-                let list = self.expr(left);
+                let list = self.before(std::slice::from_ref(right), |l| l.expr(left));
                 let (index, at) = match &**right {
                     Expr::Bounds { index, at } => (self.expr(index), at.clone()),
                     other => (self.expr(other), self.here.clone()),
@@ -3390,6 +3427,69 @@ impl Lowering<'_> {
         if matches!(ty, Ty::Cell(_) | Ty::Ptr(_)) { None } else { ty.array() }
     }
 
+    /// Whether working `e` out calls nothing of the program's, which could change any place.
+    fn calls_nothing(&self, e: &Expr) -> bool {
+        let plain = |e: &Expr| {
+            let ty = self.types.of(e);
+            ty == Ty::Str || !(ty.counted() || ty.in_memory())
+        };
+        match e {
+            Expr::Literal(_) | Expr::Variable(_) => true,
+            Expr::At { expr, .. } => self.calls_nothing(expr),
+            Expr::Field { base, .. } => self.calls_nothing(base),
+            Expr::Ternary { cond, then, otherwise } => [cond, then, otherwise].into_iter().all(|e| plain(e) && self.calls_nothing(e)),
+            Expr::Method { receiver, method, args } => {
+                strings::text_method(&self.types.of(receiver), method).is_some() && std::iter::once(&**receiver).chain(args).all(|e| plain(e) && self.calls_nothing(e))
+            }
+            Expr::Call { name, args } => (name == "len" || name == strings::FORMAT) && !self.made_by_program(name) && args.iter().all(|e| plain(e) && self.calls_nothing(e)),
+            Expr::Bounds { index, .. } => self.calls_nothing(index),
+            Expr::Unary { op: Token::Star, expr } => self.calls_nothing(expr),
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => plain(expr) && self.calls_nothing(expr),
+            // (`a + i`, an array's or a list's value, or an operation on plain ones)
+            Expr::Binary { left, right, .. } => (plain(e) || matches!(**right, Expr::Bounds { .. })) && self.calls_nothing(left) && self.calls_nothing(right),
+            _ => false,
+        }
+    }
+
+    /// `place = place + added`, one after the other: each added to the string where it is, if only
+    /// `place` holds it.
+    fn appended_at(&mut self, place: &Expr, added: &[&Expr]) -> Option<Vec<IRNode>> {
+        if !added.iter().all(|a| matches!(self.types.of(a), Ty::Str | Ty::Char)) || !self.calls_nothing(place) {
+            return None;
+        }
+        let quiet = added.iter().all(|a| self.calls_nothing(a) && !(added.len() > 1 && format!("{a:?}").contains(&format!("{place:?}"))));
+        // (after the first, one that reads a place could read this one, under another name)
+        let reads = |e: &Expr| !matches!(unmarked(e), Expr::Literal(_) | Expr::Variable(_));
+        if quiet && !added[1..].iter().any(|a| reads(a)) {
+            return Some(
+                added
+                    .iter()
+                    .map(|a| {
+                        let at = self.address(place);
+                        let at = cast(at, pointer_to(bytes()));
+                        statement(if self.types.of(a) == Ty::Char {
+                            let c = self.expr(a);
+                            call("__sf_str_append_char_at", vec![at, c])
+                        } else {
+                            let b = self.string(a);
+                            call("__sf_str_append_at", vec![at, b])
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        // (else all put together first, the string there held meanwhile)
+        if self.types.of(added[0]) != Ty::Str {
+            return None;
+        }
+        let all = added[1..].iter().fold(added[0].clone(), |sum, a| Expr::Binary { left: Box::new(sum), op: Token::Plus, right: Box::new((*a).clone()) });
+        let before = self.string(place);
+        let before = call("__sf_str_retain", vec![before]);
+        let b = self.string(&all);
+        let at = self.address(place);
+        Some(vec![statement(call("__sf_str_append_over", vec![before, b, cast(at, pointer_to(bytes()))]))])
+    }
+
     /// String `e` for a place that holds it: held once for that.
     fn string_owned(&mut self, e: &Expr) -> Expr {
         let value = self.string_value(e);
@@ -3397,11 +3497,21 @@ impl Lowering<'_> {
         if self.new_string(e) || written_text(e).is_some() { value } else { call(STR_RETAIN, vec![value]) }
     }
 
+    /// What `made` lowers, which is read after `later` is worked out too: a string (a list, ...)
+    /// it looks at in a place that `later` could change is held meanwhile (`g + change_g()`).
+    fn before<T>(&mut self, later: &[Expr], made: impl FnOnce(&mut Self) -> T) -> T {
+        let ahead = self.ahead;
+        self.ahead |= !later.iter().all(|e| self.calls_nothing(e));
+        let lowered = made(self);
+        self.ahead = ahead;
+        lowered
+    }
+
     /// String `e` to look at.
     fn string(&mut self, e: &Expr) -> Expr {
         let value = self.string_value(e);
         if !self.new_string(e) {
-            return value;
+            return if self.ahead && !self.steady(e) { self.held(call(STR_RETAIN, vec![value])) } else { value };
         }
         let slot = self.holds;
         let held = self.held(value);
@@ -3433,14 +3543,19 @@ impl Lowering<'_> {
         call(STR_HOLD, vec![place, value])
     }
 
+    /// Whether string `e` stays there whatever functions are called: a new one, held for this,
+    /// written text, or a variable that only this function can change.
+    fn steady(&self, e: &Expr) -> bool {
+        match unmarked(e) {
+            Expr::Variable(v) => !self.globals.contains(v) && !self.addressed.contains(v) && !super::cells::is_cell(v),
+            e => self.new_string(e) || written_text(e).is_some(),
+        }
+    }
+
     /// String `e` as an argument of one of the program's functions. One read from a place the
     /// function could change while it has it (a global, a field, an array) is held for the call.
     fn string_argument(&mut self, e: &Expr) -> Expr {
-        let steady = match e {
-            Expr::Variable(v) => !self.globals.contains(v),
-            _ => self.new_string(e) || written_text(e).is_some(),
-        };
-        if steady {
+        if self.steady(e) {
             return self.string(e);
         }
         let value = self.string_value(e);
@@ -3581,7 +3696,7 @@ impl Lowering<'_> {
             // `a + b`, with a character on either side too
             Expr::Binary { left, op: Token::Plus, right } => match (self.types.of(left), self.types.of(right)) {
                 (Ty::Str, Ty::Char) => {
-                    let (a, c) = (self.string(left), self.expr(right));
+                    let (a, c) = (self.before(std::slice::from_ref(right), |l| l.string(left)), self.expr(right));
                     call("__sf_str_add_char", vec![a, c])
                 }
                 (Ty::Char, Ty::Str) => {
@@ -3589,14 +3704,14 @@ impl Lowering<'_> {
                     call("__sf_str_char_add", vec![c, b])
                 }
                 _ => {
-                    let (a, b) = (self.string(left), self.string(right));
+                    let (a, b) = (self.before(std::slice::from_ref(right), |l| l.string(left)), self.string(right));
                     call("__sf_str_add", vec![a, b])
                 }
             },
             // `s * 3`, `3 * s`
             Expr::Binary { left, op: Token::Star, right } => {
                 let (text, times) = if self.types.of(left) == Ty::Str { (left, right) } else { (right, left) };
-                let (text, times) = (self.string(text), self.index(times));
+                let (text, times) = (self.before(std::slice::from_ref(times), |l| l.string(text)), self.index(times));
                 call("__sf_str_repeat", vec![text, times])
             }
             // `str(x)`, `String(x)`, `x as string`
@@ -3908,11 +4023,11 @@ impl Lowering<'_> {
             let from = self.types.of(receiver);
             return self.as_string(receiver, &from);
         }
-        let value = self.expr(receiver);
+        let value = self.before(args, |l| l.expr(receiver));
         let mut lowered = vec![value];
         for (i, takes) in m.takes.iter().enumerate() {
             lowered.push(match (args.get(i), takes) {
-                (Some(a), Takes::Text) => self.text_argument(a),
+                (Some(a), Takes::Text) => self.before(&args[i + 1..], |l| l.text_argument(a)),
                 (Some(a), Takes::Number) => self.index(a),
                 (Some(a), Takes::Fill) if self.types.of(a) == Ty::Str => {
                     let text = self.string(a);
@@ -3982,7 +4097,7 @@ impl Lowering<'_> {
                 if matches!(op, Token::EqualEqual | Token::BangEqual | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual)
                     && (is_string(self, left) || is_string(self, right)) =>
             {
-                let (a, b) = (self.text_argument(left), self.text_argument(right));
+                let (a, b) = (self.before(std::slice::from_ref(right), |l| l.text_argument(left)), self.text_argument(right));
                 match op {
                     Token::EqualEqual => call("__sf_str_eq", vec![a, b]),
                     Token::BangEqual => bin(call("__sf_str_eq", vec![a, b]), Token::EqualEqual, int(0)),
@@ -4671,7 +4786,7 @@ impl Lowering<'_> {
                             let lowered = self.expr(receiver);
                             self.view_data(lowered)
                         }
-                        _ => self.expr(receiver),
+                        _ => self.before(args, |l| l.expr(receiver)),
                     };
                     (m.function.clone(), this, params.get(1..).unwrap_or_default().to_vec(), returns)
                 }
@@ -5994,7 +6109,7 @@ impl Lowering<'_> {
                     if *ty == Ty::Str {
                         return match written_text(&values[i - first]) {
                             Some(_) => a.clone(),
-                            None => PrintArg::Expr(self.c_text(&values[i - first])),
+                            None => PrintArg::Expr(self.before(&values[i - first + 1..], |l| l.c_text(&values[i - first]))),
                         };
                     }
                     match a {

@@ -1,0 +1,59 @@
+// What an expression reads from a global, a field or a list before it calls a function that puts
+// something else there: what was there, not what its memory holds since.
+struct P { t: string }
+impl P { fn ch(self) -> string { self.t = "field was changed " + str(self.t.len()); return "x"; } }
+let g = "";
+let gl: list[int] = [];
+fn reset() { g = "global text number "; g += str(1); }
+fn ch() -> string { g = "something else entirely " + str(len(g)); return "x"; }
+fn two(a: string, b: string) -> string { return a + "/" + b; }
+fn chn() -> int { gl = [9, 9, 9, 9]; let q = [7, 7, 7]; return len(q); }
+fn cnt(a: list[int], n: int) -> int { return a[0] + n; }
+fn pick(s: string) -> string { g = "gone and replaced " + str(1); let z = "filler string xx " + str(2); return s; }
+let gs: list[string] = [];
+let m: map[string]string = {};
+struct Q { l: list[int], s: string }
+let q = Q { l: [], s: "" };
+fn chl(n: int) -> int { gl = [n, n, n, n]; let w = [7, 7, 7, 7]; return w[0] - 6; }
+fn chs() -> string { gs = ["r1 replaced and long", "r2 replaced and long"]; m["k"] = "map value replaced"; q.s = "struct text replaced"; q.l = [5, 5, 5]; return "x"; }
+fn set() { gl = [1, 2, 3, 4]; gs = ["first item is long " + str(1), "second " + str(2)]; m["k"] = "map value one " + str(1); q.l = [1, 2, 3]; q.s = "struct text one " + str(1); }
+
+fn strings() {
+    reset(); let a = g + ch(); print(a);
+    reset(); print(g + ch());
+    reset(); print(two(g, ch()));
+    reset(); print(g, ch());
+    reset(); print(g == ch(), g < ch());
+    reset(); print(f"{g} {ch()}");
+    reset(); print(pick(g));
+    let p = P { t: "field text number " + str(5) };
+    print(p.t + p.ch()); print(two(p.t, p.ch())); print(p.t, p.ch());
+    let l = ["list item number " + str(1)];
+    let f = || { l[0] = "replaced item " + str(2); return "y"; };
+    print(l[0] + f()); print(two(l[0], f()));
+    gl = [1, 2, 3, 4]; print(cnt(gl, chn()));
+    reset(); let m = g.upper() + ch(); print(m); 
+    reset(); print(g.contains(ch()), g.replace("o", ch()));
+}
+
+fn lists() {
+    set(); print(gl[chl(9)]);
+    set(); print(gl[0] + chl(9), " ", gl[0]);
+    set(); gl[chl(8)] = 5; print(gl);
+    set(); gl.push(chl(9)); print(gl);
+    set(); print(gs[0] + chs());
+    set(); print(gs[0], " ", chs());
+    set(); print(m["k"] + chs());
+    set(); print(q.s + chs(), q.s < chs());
+    set(); print(q.s * chl(1), q.s.find(chs()), q.s.replace("t", chs()));
+    set(); let j = gs.join(chs()); print(j);
+    set(); print(q.l[0] + len(chs()), q.l);
+    set(); for v in gl { if v == 2 { chl(3); } print(v); }
+    set(); for s in gs { chs(); print(s); }
+    set(); print(gl == [chl(2), 2, 3, 4]);
+}
+
+fn main() {
+    strings();
+    lists();
+}

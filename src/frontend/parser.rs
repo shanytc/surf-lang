@@ -5209,7 +5209,19 @@ impl Parser {
         }
         let body = self.loop_body("the `for` header", label)?;
         let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
-        let from = if bytes { method("bytes") } else { itself.unwrap_or_else(|| Expr::Variable(all.clone())) };
+        // (a string's bytes: where they are and how many worked out once, before the loop: it holds
+        // the string, whose text then stays as it is)
+        let count = if bytes { method("byte_len") } else { Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all.clone())] } };
+        let (first, many) = (self.hidden("first"), self.hidden("many"));
+        let count = if bytes {
+            nodes.push(IRNode::VarDecl(vec![local(&first, None), local(&many, None)]));
+            nodes.push(assign(&first, method("bytes")));
+            nodes.push(assign(&many, count));
+            Expr::Variable(many)
+        } else {
+            count
+        };
+        let from = if bytes { Expr::Variable(first) } else { itself.unwrap_or_else(|| Expr::Variable(all.clone())) };
         let go_marker = |name: &str| Expr::Call { name: name.to_string(), args: vec![from.clone(), Expr::Variable(at.clone())] };
         let element = if go_range && index.is_some() {
             // (Go's `for k, v := range x`: a map's value, or an array's, see `channels::GO_VALUE`)
@@ -5264,7 +5276,6 @@ impl Parser {
             _ => body,
         };
         each.extend(body);
-        let count = if bytes { method("byte_len") } else { Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all)] } };
         nodes.push(IRNode::Loop {
             cond: Some(bin(Expr::Variable(at.clone()), Token::Less, count)),
             body: each,
