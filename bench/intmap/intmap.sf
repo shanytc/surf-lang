@@ -1,0 +1,36 @@
+// 4 million changes to a map of about a million numbers, then 4 million lookups, half of them of
+// numbers that may not be there. VARIANT: the keys are 0, 1, 2, ... instead of spread out.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#define MANY 4000000
+#define KEYS 1048576
+
+let x: u64 = 88172645463325252;
+fn next() -> u64 {
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    return x;
+}
+fn key(n: u64) -> u64 {
+#if VARIANT
+    return n;
+#else
+    return n * 0x9E3779B97F4A7C15;
+#endif
+}
+
+fn main() {
+    let m: dict[u64, u64] = {};
+    for i in 0..MANY {
+        let k = key(next() % KEYS);
+        m[k] = m.get(k, 0) + 1;
+    }
+    let found: u64 = 0;
+    let sum: u64 = 0;
+    for i in 0..MANY {
+        let n = m.get(key(next() % (2 * KEYS)), 0);
+        if n > 0 { found += 1; }
+        sum += n;
+    }
+    print(len(m), " ", found, " ", sum);
+}

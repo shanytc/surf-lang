@@ -1,0 +1,25 @@
+// 10 million 64-bit numbers put in order by the language's own sort. VARIANT: in order already,
+// but for one in a hundred.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#define MANY 10000000
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    let v: list[u64] = [];
+    for i in 0..MANY {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+#if VARIANT
+        v.append(x % 100 == 0 ? x >> 40 : i as u64);
+#else
+        v.append(x);
+#endif
+    }
+    v.sort();
+    let check: u64 = 0;
+    for i in 0..MANY {
+        check = check * 31 + v[i];
+    }
+    print(v[0], " ", v[MANY div 2], " ", check);
+}

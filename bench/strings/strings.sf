@@ -1,0 +1,25 @@
+// 3 million short strings made and kept in a list, then read. VARIANT: each 24 bytes longer.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#define MANY 3000000
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    let v: list[string] = [];
+    for i in 0..MANY {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+#if VARIANT
+        v.append(f"a longer name, number id{x % 10000000}");
+#else
+        v.append(f"id{x % 10000000}");
+#endif
+    }
+    let bytes: u64 = 0;
+    let sevens = 0;
+    for s in v {
+        bytes += len(s) as u64;
+        if s.ends_with("7") { sevens += 1; }
+    }
+    print(bytes, " ", sevens);
+}

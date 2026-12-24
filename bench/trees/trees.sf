@@ -1,0 +1,43 @@
+// Binary trees made, walked and freed, a node at a time. VARIANT: few deep trees rather than
+// many small ones.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#if VARIANT
+#define DEPTH 20
+#define TREES 12
+#else
+#define DEPTH 10
+#define TREES 12000
+#endif
+
+struct Node { left: *Node, right: *Node }
+
+fn make(depth: int) -> *Node {
+    if depth == 0 {
+        return new Node { left: null, right: null };
+    }
+    return new Node { left: make(depth - 1), right: make(depth - 1) };
+}
+fn count(n: *Node) -> int {
+    return n.left == null ? 1 : 1 + count(n.left) + count(n.right);
+}
+fn drop_tree(n: *Node) {
+    if n.left != null {
+        drop_tree(n.left);
+        drop_tree(n.right);
+    }
+    delete n;
+}
+
+fn main() {
+    let kept = make(16);
+    let total: u64 = 0;
+    for i in 0..TREES {
+        let t = make(DEPTH);
+        total += count(t) as u64;
+        drop_tree(t);
+    }
+    print(total, " ", count(kept));
+    drop_tree(kept);
+}

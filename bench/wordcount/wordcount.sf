@@ -1,0 +1,34 @@
+// A text of 8 million words is made, then how often each word is in it is counted. VARIANT: a
+// million different words rather than 5,000.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#define MANY 8000000
+#if VARIANT
+#define WORDS 1000000
+#else
+#define WORDS 5000
+#endif
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    let text = "";
+    for i in 0..MANY {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        text += f"w{x % WORDS}";
+        text += (i % 12 == 11) ? "\n" : " ";
+    }
+    let counts: dict[string, int] = {};
+    for word in text.split() {
+        counts[word] = counts.get(word, 0) + 1;
+    }
+    let best = "";
+    let most = 0;
+    for word, n in counts.items() {
+        if n > most || (n == most && word < best) {
+            most = n;
+            best = word;
+        }
+    }
+    print(len(text), " ", len(counts), " ", best, " ", most);
+}
