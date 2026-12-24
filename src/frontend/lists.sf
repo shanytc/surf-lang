@@ -46,9 +46,9 @@ impl<T> List<T> {
         }
         if self.items != null {
             memcpy(bigger, self.items, self.count * sizeof(T));
-            // (one of 32 MB or more, too small now, isn't kept for later: that's memory the program
-            // would be seen to use)
-            if self.room * sizeof(T) >= 33554432 {
+            // (one of 1 MB or more, too small now, isn't kept for later: all those a list outgrows are
+            // as big as the last, memory the program would be seen to use)
+            if self.room * sizeof(T) >= 1048576 {
                 free(self.items);
             } else if __sf_speed() != 0 {
                 __sf_list_block_free(self.items, self.room * sizeof(T));

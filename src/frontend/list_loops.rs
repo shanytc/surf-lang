@@ -19,6 +19,9 @@ use crate::shared::VAR_NAME_EXTENSION;
 /// How big a loop (its expressions) is made twice at most: with the checks and without.
 const TWICE: usize = 120;
 
+/// The same for the shorter code, of a loop inside another.
+const TWICE_SHORT: usize = 30;
+
 const AT: &str = "__sf_list_at";
 
 /// Which value an index says, checked (see `strings.sf`): never below 0.
@@ -36,6 +39,9 @@ struct Loops<'a> {
     quiet: &'a HashSet<String>,
     function: String,
     pointer: i64,
+    small: bool,
+    /// how many loops the one looked at is in
+    depth: usize,
     made: usize,
     declared: Vec<Local>,
     /// the variables declared without a type of their own (or a 64-bit number's): what they're
@@ -52,8 +58,9 @@ struct Loops<'a> {
 pub const NATURAL: &str = "__sf_natural";
 
 /// Lowered program `nodes`, for a target whose pointers take `pointer` bytes, with its loops
-/// through lists made quick.
-pub fn list_loops(nodes: Vec<IRNode>, pointer: i64) -> Vec<IRNode> {
+/// through lists made quick: for the shorter code (`small`), no loop is made twice, and nothing
+/// outside loops is touched.
+pub fn list_loops(nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNode> {
     let mut lists = false;
     each_expr(&nodes, &mut |e| lists |= matches!(e, Expr::Call { name, .. } if name == AT));
     if !lists {
@@ -82,9 +89,9 @@ pub fn list_loops(nodes: Vec<IRNode>, pointer: i64) -> Vec<IRNode> {
                 let mut ones = HashSet::new();
                 always_one(&body, &mut ones);
                 ones.retain(|v| !given.contains(v) && !taken.contains(v));
-                let mut loops = Loops { ones, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, made: 0, declared: Vec::new() };
+                let mut loops = Loops { ones, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, small, depth: 0, made: 0, declared: Vec::new() };
                 let mut body = loops.nodes(body, &Held::new());
-                if !name.starts_with("__sf_") {
+                if !small && !name.starts_with("__sf_") {
                     exprs_mut(&mut body, &mut |e| others(e, pointer));
                 }
                 if !loops.declared.is_empty() {
@@ -455,6 +462,14 @@ impl Loops<'_> {
         back(body)
     }
 
+    /// A loop's body.
+    fn inside(&mut self, body: Vec<IRNode>, held: &Held) -> Vec<IRNode> {
+        self.depth += 1;
+        let body = self.nodes(body, held);
+        self.depth -= 1;
+        body
+    }
+
     /// Loop `node` made quick, after what's to be done before it.
     fn one(&mut self, node: IRNode, held: &Held, out: &mut Vec<IRNode>) {
         let node = self.read_in_place(node);
@@ -493,12 +508,31 @@ impl Loops<'_> {
         }
         if held.is_empty() {
             let IRNode::Loop { cond, body, step } = node else { unreachable!("a loop") };
-            out.push(IRNode::Loop { cond, body: self.nodes(body, &held), step: self.nodes(step, &held) });
+            out.push(IRNode::Loop { cond, body: self.inside(body, &held), step: self.nodes(step, &held) });
             return;
         }
         // (`for i in a..=b`, whose rounds are counted down beside `i`: up to the last `i`, where
         // that's an index, so not the greatest int)
-        let mut shaped = self.up_to_last(&node);
+        // (for the shorter code: only the loop without checks where no test is needed, `for x in xs`)
+        if self.small
+            && let Some((sure, counter)) = self.sure(&node, &changed, &held)
+            && same(&sure, &bin(var(&counter), Token::GreaterEqual, int(0)))
+            && starts_natural(out, &counter)
+        {
+            let mut quick = vec![node];
+            exprs_mut(&mut quick, &mut |e| replace(e, &held, Some((&counter, &changed))));
+            let own = self.fresh(NATURAL, Type::Int);
+            let inside = mentions(&quick, &counter);
+            rename(&mut quick, &counter, &own);
+            out.push(IRNode::Assign { name: own.clone(), value: var(&counter) });
+            out.append(&mut quick);
+            if inside + 1 < self.mentioned.get(&counter).copied().unwrap_or(usize::MAX) {
+                out.push(IRNode::Assign { name: counter, value: var(&own) });
+            }
+            return;
+        }
+        let twice = !self.small || (self.depth > 0 && expressions(&node) <= TWICE_SHORT);
+        let mut shaped = if twice { self.up_to_last(&node) } else { None };
         let sure = match &shaped {
             Some((last, _, shaped)) => {
                 let steady_last = last.clone();
@@ -510,7 +544,7 @@ impl Loops<'_> {
         if sure.is_none() {
             shaped = None;
         }
-        if let Some((sure, counter)) = sure.or_else(|| self.sure(&node, &changed, &held)) {
+        if let Some((sure, counter)) = sure.or_else(|| if twice { self.sure(&node, &changed, &held) } else { None }) {
             // the loop without checks where they can't fail, and with them
             let mut quick = vec![match shaped {
                 Some((last, value, shaped)) => {
@@ -525,7 +559,9 @@ impl Loops<'_> {
             // (its counter a variable of its own, known not to be below 0)
             let own = self.fresh(NATURAL, Type::Int);
             rename(&mut quick, &counter, &own);
-            if let Some(fours) = self.by_fours(&quick[0], &own, &held) {
+            if !self.small
+                && let Some(fours) = self.by_fours(&quick[0], &own, &held)
+            {
                 quick.insert(0, fours);
             }
             quick.insert(0, IRNode::Assign { name: own.clone(), value: var(&counter) });
@@ -539,7 +575,7 @@ impl Loops<'_> {
         if let Some(cond) = &mut cond {
             replace(cond, &held, None);
         }
-        out.push(IRNode::Loop { cond, body: self.nodes(body, &held), step: self.nodes(step, &held) });
+        out.push(IRNode::Loop { cond, body: self.inside(body, &held), step: self.nodes(step, &held) });
     }
 
     /// The rounds of quick loop `node`, whose counter `counter` goes up by more than 1 at a time
@@ -671,9 +707,7 @@ impl Loops<'_> {
         let counter = Counter { name: name.clone(), by: (**by).clone(), limit, inclusive: *op == Token::LessEqual };
         // (one with a loop inside is left with its checks, and a big one: made twice, it would
         // take more room than it's worth)
-        let mut size = 0;
-        each_expr(std::slice::from_ref(node), &mut |_| size += 1);
-        if size > TWICE || body.iter().any(|n| has_loop(n)) {
+        if expressions(node) > TWICE || body.iter().any(|n| has_loop(n)) {
             return None;
         }
         // each index made of the counter
@@ -748,6 +782,31 @@ impl Loops<'_> {
             _ => self.steady(e, changed),
         }
     }
+}
+
+/// How big `node` is: its expressions.
+fn expressions(node: &IRNode) -> usize {
+    let mut size = 0;
+    each_expr(std::slice::from_ref(node), &mut |_| size += 1);
+    size
+}
+
+/// Whether the last of `before` to give variable `v` a value gives it a number that isn't below 0.
+fn starts_natural(before: &[IRNode], v: &str) -> bool {
+    for node in before.iter().rev() {
+        match node {
+            IRNode::Assign { name, value } if name == v => return matches!(value, Expr::Literal(Literal::Int(n)) if *n >= 0),
+            IRNode::VarDecl(locals) if locals.iter().any(|l| l.name == v) => return locals.iter().any(|l| l.name == v && matches!(l.init, Some(Literal::Int(n)) if n >= 0)),
+            other => {
+                let mut names = Vec::new();
+                assigned(std::slice::from_ref(other), &mut names);
+                if names.iter().any(|n| n == v) {
+                    return false;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Calls `f` with `e` and everything in it.

@@ -3078,6 +3078,10 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // place of each call of it, take more than the call; and so does any of the
             // runtime's that calls another, `__sf_u32_rem`'s `__sf_u32_div`: the call is made
             // where it's put, with more around it; but see `lone`)
+            // (a list's index checked is a comparison and a jump in place, the call aside)
+            if name == crate::frontend::list_loops::INDEX_OF {
+                return Some((name.clone(), (node, true)));
+            }
             if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone {
                 let mut calls = false;
                 each_call(body, &mut |called| calls |= !matches!(called, INDEX | NONNULL | ZERO | COPY));
@@ -13408,6 +13412,79 @@ fn leas(f: &mut Func) {
     }
 }
 
+/// A register given a value in one place only, a copy of another, is the other wherever it's read, if
+/// on every way from the copy to where it's read the other keeps its value (`merge_copies` sees to
+/// those in one block).
+fn copies_seen_through(f: &mut Func) {
+    let (_, mut writes) = counts(f);
+    let mut writers: HashMap<V, HashSet<B>> = HashMap::new();
+    let mut readers: HashMap<V, HashSet<B>> = HashMap::new();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            ins.defs().into_iter().for_each(|d| drop(writers.entry(d).or_default().insert(b)));
+            ins.uses().into_iter().for_each(|u| drop(readers.entry(u).or_default().insert(b)));
+        }
+        f.blocks[b].term.uses().into_iter().for_each(|u| drop(readers.entry(u).or_default().insert(b)));
+    }
+    for b in f.order.clone() {
+        let mut i = 0;
+        while i < f.blocks[b].ins.len() {
+            let (to, from) = match f.blocks[b].ins[i] {
+                Ins::Mov { dst, src: Op::R(src) } if f.wide[dst] == f.wide[src] && !f.float[dst] && !f.float[src] => (dst, src),
+                Ins::FMov { dst, src } => (dst, src),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            if to == from || writes[to] != 1 {
+                i += 1;
+                continue;
+            }
+            // each place the code gets to from the copy, and whether `from` may be another value there
+            let none = HashSet::new();
+            let (given, read) = (writers.get(&from).unwrap_or(&none), readers.get(&to).unwrap_or(&none));
+            let mut same = true;
+            let mut seen: HashSet<(B, bool)> = HashSet::new();
+            let mut todo = vec![(b, i + 1, false)];
+            'ways: while let Some((at, first, mut stale)) = todo.pop() {
+                if first > 0 || given.contains(&at) || read.contains(&at) || at == b {
+                    for (k, ins) in f.blocks[at].ins.iter().enumerate().skip(first) {
+                        if at == b && k == i {
+                            continue 'ways;
+                        }
+                        if stale && ins.uses().contains(&to) {
+                            same = false;
+                            break 'ways;
+                        }
+                        stale |= ins.defs().contains(&from);
+                    }
+                    if stale && f.blocks[at].term.uses().contains(&to) {
+                        same = false;
+                        break;
+                    }
+                }
+                for next in f.blocks[at].term.targets() {
+                    if seen.insert((next, stale)) {
+                        todo.push((next, 0, stale));
+                    }
+                }
+            }
+            if !same {
+                i += 1;
+                continue;
+            }
+            f.blocks[b].ins.remove(i);
+            writes[to] = 0;
+            for at in readers.remove(&to).unwrap_or_default() {
+                let block = &mut f.blocks[at];
+                block.ins.iter_mut().flat_map(Ins::uses_mut).chain(block.term.uses_mut()).filter(|u| **u == to).for_each(|u| *u = from);
+                readers.entry(from).or_default().insert(at);
+            }
+        }
+    }
+}
+
 /// Copies within a block that needn't be made: a value worked out only to be copied into a
 /// variable (`t = a + b; x = t`) is worked out into it (`x = a + b`), and a copy of a variable read
 /// only by the instructions that follow, before the variable changes (`t = x; ... t ...`), is the
@@ -16534,7 +16611,8 @@ fn hardly_ever(symbol: &str) -> bool {
 /// The blocks that call what's hardly ever called (a list's index from its end or out of range, a
 /// list that grows) go after the others, out of the way of what runs again and again.
 fn rare_last(f: &mut Func) {
-    let (last, rest): (Vec<B>, Vec<B>) = f.order.iter().copied().partition(|b| *b != f.order[0] && rare(&f.blocks[*b]));
+    // (for the shorter code only those in loops: the jump back takes room)
+    let (last, rest): (Vec<B>, Vec<B>) = f.order.iter().copied().partition(|b| *b != f.order[0] && rare(&f.blocks[*b]) && (!f.small || f.blocks[*b].weight > 1));
     if !last.is_empty() {
         f.order = rest.into_iter().chain(last).collect();
     }
@@ -19877,6 +19955,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     narrowed_twice(&mut f);
     merge_copies(&mut f);
+    if f.small {
+        copies_seen_through(&mut f);
+    }
     numbers_stored(&mut f);
     direct_places(&mut f);
     checked_again(&mut f);
@@ -20055,9 +20136,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     for (r, at) in &saved_xmm {
         cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
     }
-    if !f.small {
-        rare_last(&mut f);
-    }
+    rare_last(&mut f);
     let unclean = unclean(&f);
     let natural = not_negative(&f);
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };

@@ -244,7 +244,7 @@ impl IRTranslator {
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
         let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some());
         // (its loops through lists made quick: see `list_loops`)
-        let chosen = if opt == Opt::O3 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8) } else { chosen };
+        let chosen = if opt >= Opt::O3 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // the types of the program as written: the optimizer and the code generators use the same
         let types = Types::infer(&chosen);
         // (and the texts of floats it makes: the runtime's code for others left out)

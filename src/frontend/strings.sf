@@ -573,7 +573,7 @@ fn __sf_fn_new(size: int, code: *u8, drop: *u8) -> *u8 {
 // end if `i` is negative. A list starts with where its values are, then how many it has (see
 // `lists.sf`). Stops the program if there's no such value, saying where (`at`).
 fn __sf_list_at(list: *u8, i: int, size: int, at: *u8) -> *u8 {
-    return __sf_list_in(*(list as **u8), *((list + sizeof(*u8)) as *int), i, size, at);
+    return *(list as **u8) + __sf_list_index(i, *((list + sizeof(*u8)) as *int), at) * size;
 }
 
 // The same for a list whose `count` values are at `items`. (One test for the two ways an index can
