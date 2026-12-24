@@ -1170,14 +1170,17 @@ fn __sf_str_put_int(a: *u8, value: int) -> bool {
         return false;
     }
     let head = a as *int;
-    let at = head[-5];
+    // (both sizes as one number, read and written: one written as two and then read as one would
+    // have the processor wait for the writes)
+    let sizes = (head - 5) as *u64;
+    let both = *sizes;
+    let at = both as int;
     if head[-6] != 1 or at + 12 > head[-1] {
         return false;
     }
     let n = value >= 0 && value < 100000000 ? __sf_digits_few(value as u64, a + at) : __sf_digits(value as i64, 1, a + at);
     a[at + n] = 0;
-    head[-5] = at + n;
-    head[-4] += n;
+    *sizes = both + n as u64 * 0x100000001u64;
     head[-3] = 0;
     head[-2] = 0;
     return true;
@@ -1188,14 +1191,15 @@ fn __sf_str_put_wide(a: *u8, value: u64, with_sign: int) -> bool {
         return false;
     }
     let head = a as *int;
-    let at = head[-5];
+    let sizes = (head - 5) as *u64;
+    let both = *sizes;
+    let at = both as int;
     if head[-6] != 1 or at + 24 > head[-1] {
         return false;
     }
     let n = value < 100000000 ? __sf_digits_few(value, a + at) : __sf_digits(value, with_sign, a + at);
     a[at + n] = 0;
-    head[-5] = at + n;
-    head[-4] += n;
+    *sizes = both + n as u64 * 0x100000001u64;
     head[-3] = 0;
     head[-2] = 0;
     return true;
