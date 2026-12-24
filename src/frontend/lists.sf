@@ -701,7 +701,8 @@ fn list_push_text(out: List<string>, text: *u8, n: int) {
 fn list_split_whitespace(s: string) -> List<string> {
     let out = List<string>::new();
     let n = __sf_str_size(*(&s as **u8));
-    let text = __sf_str_bytes(&s as **u8);
+    let kept: [*u8; 2];
+    let text = __sf_str_ended(*(&s as **u8), &kept[0]);
     let start = 0;
     let i = 0;
     while i < n {
@@ -724,6 +725,108 @@ fn list_split_whitespace(s: string) -> List<string> {
         list_push_text(out, text + start, n - start);
     }
     return out;
+}
+
+// The same one at a time, for a loop through them (see `strings::part_loops`): where the first word
+// at or after byte `from` of `s` starts (how many bytes `s` has, if there's none), where the word
+// that starts at `from` ends, and the text between two such places.
+fn text_word(s: string, from: int) -> int {
+    let n = __sf_str_size(*(&s as **u8));
+    let kept: [*u8; 2];
+    let text = __sf_str_ended(*(&s as **u8), &kept[0]);
+    let i = from;
+    while i < n {
+        let b = text[i] as int;
+        if b < 128 {
+            if b != 32 && (b < 9 || b > 13) {
+                return i;
+            }
+            i += 1;
+        } else {
+            if __sf_char_space(__sf_str_decode(text + i)) == 0 {
+                return i;
+            }
+            i += __sf_str_step(b);
+        }
+    }
+    return n;
+}
+
+fn text_word_end(s: string, from: int) -> int {
+    let n = __sf_str_size(*(&s as **u8));
+    let kept: [*u8; 2];
+    let text = __sf_str_ended(*(&s as **u8), &kept[0]);
+    let i = from;
+    while i < n {
+        if __sf_speed() != 0 && sizeof(*u8) == 8 && i + 8 <= n {
+            // (on to the first of eight bytes that's no letter, digit or mark: up to 32, or 128 or more)
+            let eight = *((text + i) as *u64);
+            let others = ((eight - 0x2121212121212121u64) | eight) & 0x8080808080808080u64;
+            if others == 0 {
+                i += 8;
+                continue;
+            }
+            i += __sf_low_zeros(others) >> 3;
+        }
+        let b = text[i] as int;
+        if b < 128 {
+            if b == 32 || (b >= 9 && b <= 13) {
+                return i;
+            }
+            i += 1;
+        } else {
+            if __sf_char_space(__sf_str_decode(text + i)) != 0 {
+                return i;
+            }
+            i += __sf_str_step(b);
+        }
+    }
+    return n;
+}
+
+// Where the part of `s` that starts at `from` ends: the next `separator`, or `s`'s end (an empty one
+// is nowhere).
+fn text_part_end(s: string, separator: string, from: int) -> int {
+    let n = __sf_str_size(*(&s as **u8));
+    let step = __sf_str_size(*(&separator as **u8));
+    if step == 0 {
+        return n;
+    }
+    let text = __sf_str_bytes(&s as **u8);
+    let mark = __sf_str_bytes(&separator as **u8);
+    let first = mark[0];
+    let i = from;
+    while i + step <= n {
+        if text[i] == first && (step == 1 || memcmp(text + i, mark, step) == 0) {
+            return i;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+// Where the part after the one that ends at `end` starts (past `s`'s end after the last).
+fn text_part_after(separator: string, end: int) -> int {
+    let step = __sf_str_size(*(&separator as **u8));
+    return end + (step > 0 ? step : 1);
+}
+
+fn text_size(s: string) -> int {
+    return __sf_str_size(*(&s as **u8));
+}
+
+fn text_between(s: string, from: int, to: int) -> string {
+    let part = "";
+    let text = __sf_str_bytes(&s as **u8) + from;
+    let n = to - from;
+    if __sf_speed() != 0 && sizeof(*u8) == 8 && n > 0 && n <= 7 && from + 8 <= __sf_str_size(*(&s as **u8)) {
+        // (a short string's value, its bytes read at once: see `strings.sf`)
+        let value = ((*(text as *u64) << 8) & (0xFFFFFFFFFFFFFFFFu64 >> (56 - 8 * n))) | (2 * n + 1) as u64;
+        *(&part as *u64) = value;
+        return part;
+    }
+    *(&part as **u8) = __sf_str_from(text, n);
+    return part;
 }
 
 fn list_lines(s: string) -> List<string> {

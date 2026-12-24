@@ -1,0 +1,42 @@
+// Loops through the parts of a text, each made as it's come to; f-strings added a piece at a time;
+// texts of 7 bytes, which a string's value holds itself on 64-bit targets.
+fn show(t: string, sep: string) {
+    let out = "";
+    for p in t.split(sep) { out += "[" + p + "]"; }
+    print(out);
+}
+let count = 0;
+fn next() -> int { count += 1; return count; }
+fn parts() {
+    let text = "  a bb\tccc é ünï  日本語\n x\u{3000}y ";
+    for w in text.split() { print(w, len(w)); if w == "ccc" { text += " more"; } }
+    for i, p in enumerate(text.split(" ")) { if i == 2 { continue; } if i > 5 { break; } print(i, p); }
+    show("a,b,,c,", ","); show("", ","); show("abc", ""); show("a--b---c", "--"); show("--", "--"); show("x", "longer");
+    for l in "one\ntwo\n\nthree".lines() { print("<" + l + ">"); }
+    for w in "".split() { print("none", w); }
+    for w in "   ".split() { print("none", w); }
+    let kept = [""];
+    for w in "alpha beta-long-word gamma".split() { kept.push(w); for c in w.split("a") { print(c); } }
+    print(kept);
+}
+fn main() {
+    parts();
+    let s = "";
+    let big: u64 = 18446744073709551615; let neg: i64 = -9223372036854775807; let c = 'é'; let name = "Ann"; let x = 2.5;
+    for i in 0..5 {
+        s += f"<{i}|{big}|{neg}|{c}|{name}|{{}}|{next()}{next()}>";
+        s += f"{x:.2f} {x} {i:3} {name}\t";
+        s = s + f"{big - i as u64}" + "!" + f"{i as u8}" + str(neg + i as i64);
+        s = f"{s}-{i}-{s}";
+        s = f"{s}+{i}";
+        if len(s) > 400 { s = f"{s}"; }
+    }
+    print(s, len(s));
+    let small = "";
+    for i in 0..9 { small += f"{i}"; print(small, small == "0123456", len(small)); }
+    let words = ["1234567", "12345678", "abcdéf", "ünïcö", "x"];
+    for w in words { print(w, w + "!", w.upper(), w.find("5"), f"[{w:9}]", w[1:4], w.trim(), w.replace("5", "--")); for ch in w { print(ch); } }
+    print(int("1234567") + 1, float("12.4567"), float("1234567"), int(" 12345 "), "1234567".parse_float());
+    let m: dict[string, int] = {}; for w in words { m[w] = len(w); } m["123" + "4567"] += 1; print(m);
+    printf("%s|%s|%s\n", words[0], "1234567", words[3]);
+}

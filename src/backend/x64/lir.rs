@@ -7225,8 +7225,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // `__sf_short_pair`, with their values as 64-bit numbers. The second's bytes, its value
         // shifted right by 8, go 8 bits past the first's size in bytes (its first byte is 2 *
         // size + 1, so 4 * that + 4 bits up); its first byte, 2 * size + 1, added to the first's,
-        // less 1, makes the first byte 2 * (both sizes) + 1. The top byte of a short string's value
-        // is 0, so shifting it right keeps no sign.)
+        // less 1, makes the first byte 2 * (both sizes) + 1.)
         if name == "__sf_short_pair"
             && let [x, y] = args
         {
@@ -7241,7 +7240,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Shift { left: true, wide: false, dst: times, a: size_a, count: Op::I(2) });
             self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: count, a: times, b: Op::I(4) });
             let (bytes, moved) = (self.v(true), self.v(true));
-            self.emit(Ins::Shift { left: false, wide: true, dst: bytes, a: b, count: Op::I(8) });
+            self.emit(Ins::ShiftZeros { dst: bytes, a: b, count: Op::I(8) });
             self.emit(Ins::Shift { left: true, wide: true, dst: moved, a: bytes, count: Op::R(count) });
             let (low_b, first_b, less) = (self.v(false), self.v(false), self.v(false));
             self.emit(Ins::Mov { dst: low_b, src: Op::R(b) });
@@ -7257,15 +7256,14 @@ impl<'c, 'a> Lower<'c, 'a> {
         if name == "__sf_low_zeros"
             && let [x] = args
         {
-            let v = self.expr(x);
+            let v = self.wide_value(x);
             let a = self.reg(v, true);
             let dst = self.v(false);
             self.emit(Ins::Ctz { wide: true, dst, a });
             return Op::R(dst);
         }
         // (a short string's hash, `strings.sf`'s `__sf_short_hash`, with its value as a 64-bit
-        // number: its halves, the high one the value shifted right by 32 (its top byte is 0: no
-        // sign), each multiplied, added, and the high half of that folded into the low)
+        // number: its halves, the high one the value shifted right by 32, each multiplied, added, and the high half of that folded into the low)
         if name == "__sf_short_hash"
             && let [x] = args
         {

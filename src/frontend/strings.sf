@@ -240,9 +240,9 @@ fn __sf_str_new(size: int) -> *u8 {
     return s;
 }
 
-// A short string: one of up to 6 bytes, held in the 8 bytes of its value, not at an address: the
+// A short string: one of up to 7 bytes, held in the 8 bytes of its value, not at an address: the
 // first byte is its size times 2, plus 1 (odd, where an address is even), then its bytes, then
-// 0s. Kept in memory, it's C's text one byte after where it is. Every string that fits is made
+// 0s. Kept in memory with a 0 after it, it's C's text one byte after where it is (`__sf_str_ended`). Every string that fits is made
 // short (the empty one is 0), so two equal strings look the same. Only a 64-bit target's: a
 // 32-bit one's 4 bytes hold none (the runtime isn't preprocessed: a pointer's size says which).
 fn __sf_short(s: *u8) -> bool {
@@ -251,7 +251,7 @@ fn __sf_short(s: *u8) -> bool {
 
 // The most bytes a short string holds.
 fn __sf_short_most() -> int {
-    return sizeof(*u8) == 8 ? 6 : 0;
+    return sizeof(*u8) == 8 ? 7 : 0;
 }
 
 // The bytes of the string at `at` (C's text, for as long as it stays there).
@@ -264,6 +264,14 @@ fn __sf_str_bytes(at: **u8) -> *u8 {
         return "";
     }
     return s;
+}
+
+// The same with a 0 after them, `s` kept at `at`, the first of two places: for what reads up to the 0,
+// as C does, or a character's bytes before it knows how many there are.
+fn __sf_str_ended(s: *u8, at: **u8) -> *u8 {
+    at[0] = s;
+    at[1] = 0 as *u8;
+    return __sf_str_bytes(at);
 }
 
 // The short string of the `n` bytes at `text` (no more than a short string holds).
@@ -448,11 +456,10 @@ fn __sf_str_text(s: *u8) -> *u8 {
     return s;
 }
 
-// String `s` for C to read, kept at `at` (a place of the caller's own) while C reads it: its
+// String `s` for C to read, kept at `at` (two places of the caller's own) while C reads it: its
 // bytes' address (a short string's are at `at` itself).
 fn __sf_str_c(s: *u8, at: **u8) -> *u8 {
-    *at = s;
-    return __sf_str_bytes(at);
+    return __sf_str_ended(s, at);
 }
 
 // One more place holds `s`; returns it.
@@ -523,7 +530,8 @@ fn __sf_str_offset_mt(s: *u8, i: int) -> int {
     if __sf_str_len(s) == __sf_str_size(s) {
         return i;
     }
-    let b = __sf_str_bytes(&s);
+    let kept: [*u8; 2];
+    let b = __sf_str_ended(s, &kept[0]);
     let k = 0;
     let at = 0;
     while k < i {
@@ -835,10 +843,11 @@ fn __sf_str_at(s: *u8, i: int, at: *u8) -> int {
     if k < 0 or k >= chars {
         __sf_str_out_of_range(i, chars, at);
     }
-    let b = __sf_str_bytes(&s);
     if chars == __sf_str_size(s) {
-        return b[k];
+        return __sf_str_bytes(&s)[k];
     }
+    let kept: [*u8; 2];
+    let b = __sf_str_ended(s, &kept[0]);
     return __sf_str_decode(b + __sf_str_offset(s, k));
 }
 
@@ -1023,6 +1032,31 @@ fn __sf_str_append_int_mt(a: *u8, value: int) -> *u8 {
     return s;
 }
 
+// The same for a number of 64 bits (`with_sign`: an i64's).
+fn __sf_str_append_wide(a: *u8, value: u64, with_sign: int) -> *u8 {
+    if __sf_str_put_wide(a, value, with_sign) {
+        return a;
+    }
+    let digits: [u8; 24];
+    let n = __sf_digits(value, with_sign, &digits[0]);
+    let b = __sf_str_from(&digits[0], n);
+    let s = __sf_str_append(a, b);
+    __sf_str_release(b);
+    return s;
+}
+
+fn __sf_str_append_wide_mt(a: *u8, value: u64, with_sign: int) -> *u8 {
+    if __sf_str_put_wide(a, value, with_sign) {
+        return a;
+    }
+    let digits: [u8; 24];
+    let n = __sf_digits(value, with_sign, &digits[0]);
+    let b = __sf_str_from(&digits[0], n);
+    let s = __sf_str_append_mt(a, b);
+    __sf_str_release_mt(b);
+    return s;
+}
+
 // `s += b` and `s += c` for a string kept in memory (a field, a list's value, a global), at `at`.
 fn __sf_str_append_at(at: **u8, b: *u8) {
     *at = __sf_str_append(*at, b);
@@ -1141,6 +1175,24 @@ fn __sf_str_put_int(a: *u8, value: int) -> bool {
         return false;
     }
     let n = value >= 0 && value < 100000000 ? __sf_digits_few(value as u64, a + at) : __sf_digits(value as i64, 1, a + at);
+    a[at + n] = 0;
+    head[-5] = at + n;
+    head[-4] += n;
+    head[-3] = 0;
+    head[-2] = 0;
+    return true;
+}
+
+fn __sf_str_put_wide(a: *u8, value: u64, with_sign: int) -> bool {
+    if __sf_speed() == 0 or sizeof(*u8) != 8 or a == 0 or __sf_short(a) {
+        return false;
+    }
+    let head = a as *int;
+    let at = head[-5];
+    if head[-6] != 1 or at + 24 > head[-1] {
+        return false;
+    }
+    let n = value < 100000000 ? __sf_digits_few(value, a + at) : __sf_digits(value, with_sign, a + at);
     a[at + n] = 0;
     head[-5] = at + n;
     head[-4] += n;
@@ -1589,7 +1641,8 @@ fn __sf_char_is(c: int, what: int) -> int {
 // has a letter of that case and none of the other.
 fn __sf_str_is(s: *u8, what: int) -> int {
     let size = __sf_str_size(s);
-    let t = __sf_str_bytes(&s);
+    let kept: [*u8; 2];
+    let t = __sf_str_ended(s, &kept[0]);
     let i = 0;
     let found = 0;
     while i < size {
@@ -1617,7 +1670,8 @@ fn __sf_str_is(s: *u8, what: int) -> int {
 // Python's `title`), or each the other way round (5, `swapcase`).
 fn __sf_str_case(s: *u8, how: int) -> *u8 {
     let size = __sf_str_size(s);
-    let t = __sf_str_bytes(&s);
+    let kept: [*u8; 2];
+    let t = __sf_str_ended(s, &kept[0]);
     let out = __sf_str_new(size);
     let i = 0;
     let o = 0;
@@ -1648,7 +1702,8 @@ fn __sf_str_case(s: *u8, how: int) -> *u8 {
 // `s` without the blank space at its start (`sides` 1), its end (2) or both (3).
 fn __sf_str_trim(s: *u8, sides: int) -> *u8 {
     let a = 0;
-    let t = __sf_str_bytes(&s);
+    let kept: [*u8; 2];
+    let t = __sf_str_ended(s, &kept[0]);
     let b = __sf_str_size(s);
     if (sides & 1) != 0 {
         while a < b and __sf_char_space(__sf_str_decode(t + a)) != 0 {
@@ -1771,7 +1826,8 @@ fn __sf_str_zfill(s: *u8, width: int) -> *u8 {
 
 // The first character of `s` (a blank if it has none): the one to fill with, given as a string.
 fn __sf_str_first(s: *u8) -> int {
-    let t = __sf_str_bytes(&s);
+    let kept: [*u8; 2];
+    let t = __sf_str_ended(s, &kept[0]);
     if __sf_str_size(s) == 0 {
         return 32;
     }
@@ -1805,9 +1861,10 @@ fn __sf_str_of_float(x: float) -> *u8 {
 
 // `error: can't turn "12x" into an int at prog.sf:5:7` on stderr, then exit code 1.
 fn __sf_str_not_a_number(s: *u8, kind: *u8, at: *u8) {
+    let kept: [*u8; 2];
     fflush(0);
     let text: *u8 = malloc(400 + __sf_str_size(s));
-    sprintf(text, "error: can't turn \"%s\" into %s at %s\n", __sf_str_bytes(&s), kind, at);
+    sprintf(text, "error: can't turn \"%s\" into %s at %s\n", __sf_str_ended(s, &kept[0]), kind, at);
     __sf_say(text);
     exit(1);
 }
@@ -1845,7 +1902,8 @@ fn __sf_str_to_int(s: *u8, at: *u8) -> int {
 
 // `float(s)`: the same for a number with a point or an exponent.
 fn __sf_str_to_float(s: *u8, at: *u8) -> float {
-    let text = __sf_str_bytes(&s);
+    let kept: [*u8; 2];
+    let text = __sf_str_ended(s, &kept[0]);
     // (Python's words for floats, read here: not every C library's `strtod` reads them)
     let found = 0;
     let word = __sf_float_word(text, __sf_str_size(s), &found);
@@ -1913,7 +1971,8 @@ fn __sf_float_word(text: *u8, size: int, found: *int) -> float {
 // `input("name? ")`: shows `prompt`, and gives the line typed (without the Enter).
 fn __sf_input(prompt: *u8) -> *u8 {
     if __sf_str_size(prompt) > 0 {
-        printf("%s", __sf_str_bytes(&prompt));
+        let kept: [*u8; 2];
+        printf("%s", __sf_str_ended(prompt, &kept[0]));
     }
     fflush(0);
     let room = 64;
@@ -2119,7 +2178,7 @@ fn __sf_digits(value: u64, with_sign: int, out: *u8) -> int {
 fn __sf_digits_few(v: u64, out: *u8) -> int {
     let digits = __sf_digits_eight(v);
     // (the bits of the 0s it starts with, but for the last digit)
-    let none = __sf_low_zeros((digits | 0x0100000000000000u64) as *u8) & 0x38;
+    let none = __sf_low_zeros(digits | 0x0100000000000000u64) & 0x38;
     *(out as *u64) = (digits + 0x3030303030303030u64) >> none;
     return 8 - (none >> 3);
 }
@@ -2137,8 +2196,8 @@ fn __sf_digits_eight(v: u64) -> u64 {
 
 // How many of the lowest bits of `v`, a number other than 0, are 0. (One instruction at `-O3`:
 // see `backend::x64::lir`.)
-fn __sf_low_zeros(v: *u8) -> int {
-    let w = v as u64;
+fn __sf_low_zeros(v: u64) -> int {
+    let w = v;
     let n = 0;
     while (w & 1) == 0 {
         w = w >> 1;

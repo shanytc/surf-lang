@@ -178,6 +178,128 @@ pub const FORMAT: &str = "__sf_format";
 /// added next if only it holds them (see `strings.sf`).
 pub const RESET: &str = "__sf_str_reset";
 
+/// Program `nodes` with each loop through a text's words, lines or parts (`for word in text.split()`,
+/// `text.split(",")`, `text.lines()`) making each as it's come to, not a list of them all first: the
+/// text of the last one is where the next one's goes, and a big text's words take no memory. The
+/// loop keeps the text (and the separator) it was given, whatever the program does with its own.
+///
+/// As the parser writes such a loop: `all = s.list_split(mark); while at < len(all) { part =
+/// *(all + at); ... } at += 1`, with `all` named nowhere else.
+pub fn part_loops(nodes: Vec<super::ir::IRNode>) -> Vec<super::ir::IRNode> {
+    nodes
+        .into_iter()
+        .map(|node| match node {
+            super::ir::IRNode::Function { name, params, return_type, body } if !super::runtime::is_runtime(&name) => {
+                super::ir::IRNode::Function { name, params, return_type, body: parts_in(body) }
+            }
+            other => other,
+        })
+        .collect()
+}
+
+fn parts_in(stmts: Vec<super::ir::IRNode>) -> Vec<super::ir::IRNode> {
+    use super::ir::IRNode;
+    let mut out: Vec<IRNode> = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        let stmt = match stmt {
+            IRNode::Loop { cond, body, step } => IRNode::Loop { cond, body: parts_in(body), step },
+            IRNode::If { cond, then_branch, else_branch } => IRNode::If { cond, then_branch: parts_in(then_branch), else_branch: else_branch.map(parts_in) },
+            other => other,
+        };
+        out.push(stmt);
+        if matches!(out.last(), Some(IRNode::Loop { .. })) {
+            parts_loop(&mut out);
+        }
+    }
+    out
+}
+
+/// The loop `out` ends in, if it's through a text's parts (see `part_loops`), made so.
+fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
+    use super::ast::{Expr, Literal, Type};
+    use super::ir::{IRNode, Local};
+    use super::token::Token;
+    fn bare(e: &Expr) -> &Expr {
+        match e {
+            Expr::At { expr, .. } => bare(expr),
+            e => e,
+        }
+    }
+    let named = |stmts: &[IRNode], var: &str| {
+        let (mut given, mut read) = (0, 0);
+        super::optimize::visit(stmts, &mut |n| given += usize::from(matches!(n, IRNode::Assign { name, .. } if name == var)), &mut |e| read += usize::from(matches!(e, Expr::Variable(v) if v == var)));
+        given + read
+    };
+    let var = |name: &str| Expr::Variable(name.to_string());
+    let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
+
+    // the list the loop goes through: `at < len(all)`
+    let Some(IRNode::Loop { cond: Some(cond), body, step }) = out.last() else { return None };
+    let Expr::Binary { left, op: Token::Less, right } = bare(cond) else { return None };
+    let (Expr::Variable(at), Expr::Call { name: len, args }) = (bare(left), bare(right)) else { return None };
+    let [Expr::Variable(all)] = &args[..] else { return None };
+    if len != "len" || !all.contains(".items") || named(step, all) != 0 {
+        return None;
+    }
+    let (all, at) = (all.clone(), at.clone());
+    // the part each round is given: `part = *(all + at)`, the only other place that names it
+    let element = |value: &Expr| {
+        matches!(bare(value), Expr::Unary { op: Token::Star, expr }
+            if matches!(bare(expr), Expr::Binary { left, op: Token::Plus, right } if matches!(bare(left), Expr::Variable(v) if *v == all) && matches!(bare(right), Expr::Variable(v) if *v == at)))
+    };
+    let given = body.iter().position(|n| matches!(n, IRNode::Assign { value, .. } if element(value)))?;
+    if named(body, &all) != 1 {
+        return None;
+    }
+    // where it's made, among the statements just before the loop
+    let last = out.len() - 1;
+    let made = (last.saturating_sub(4)..last).rev().find(|i| matches!(&out[*i], IRNode::Assign { name, .. } if *name == all))?;
+    if !out[made + 1..last].iter().all(|n| matches!(n, IRNode::VarDecl(_))) {
+        return None;
+    }
+    let IRNode::Assign { value, .. } = &out[made] else { return None };
+    let (name, args) = match bare(value) {
+        Expr::Call { name, args } => (name, args.iter().collect::<Vec<_>>()),
+        Expr::Method { receiver, method, args } => (method, std::iter::once(&**receiver).chain(args).collect()),
+        _ => return None,
+    };
+    let (text, mark) = match (name.as_str(), &args[..]) {
+        ("list_split_whitespace", [text]) => ((*text).clone(), None),
+        ("list_split", [text, mark]) => ((*text).clone(), Some((*mark).clone())),
+        ("list_lines", [text]) => ((*text).clone(), Some(Expr::Literal(Literal::String("\n".to_string())))),
+        _ => return None,
+    };
+
+    let (from, to, separator) = (format!("{all}_from"), format!("{all}_to"), format!("{all}_mark"));
+    let whole = Local { name: String::new(), ty: Type::Int, init: Some(Literal::Int(0)), data: None };
+    let assign = |name: &str, value: Expr| IRNode::Assign { name: name.to_string(), value };
+    let mut before = vec![assign(&all, text), IRNode::VarDecl(vec![Local { name: from.clone(), ..whole.clone() }, Local { name: to.clone(), ..whole }])];
+    let (cond, end, next) = match mark {
+        Some(mark) => {
+            before.push(IRNode::VarDecl(vec![Local { name: separator.clone(), ty: Type::String, init: None, data: None }]));
+            before.push(assign(&separator, mark));
+            (Token::LessEqual, call("text_part_end", vec![var(&all), var(&separator), var(&from)]), call("text_part_after", vec![var(&separator), var(&to)]))
+        }
+        None => {
+            before.push(assign(&from, call("text_word", vec![var(&all), Expr::Literal(Literal::Int(0))])));
+            (Token::Less, call("text_word_end", vec![var(&all), var(&from)]), call("text_word", vec![var(&all), var(&to)]))
+        }
+    };
+    let many = format!("{all}_size");
+    before.push(IRNode::VarDecl(vec![Local { name: many.clone(), ty: Type::Int, init: None, data: None }]));
+    before.push(assign(&many, call("text_size", vec![var(&all)])));
+    let Some(IRNode::Loop { mut body, mut step, .. }) = out.pop() else { return None };
+    let IRNode::Assign { name: part, .. } = &body[given] else { return None };
+    let part = assign(part, call("text_between", vec![var(&all), var(&from), var(&to)]));
+    body[given] = part;
+    body.insert(given, assign(&to, end));
+    step.push(assign(&from, next));
+    let cond = Expr::Binary { left: Box::new(var(&from)), op: cond, right: Box::new(var(&many)) };
+    out.push(IRNode::Loop { cond: Some(cond), body, step });
+    out.splice(made..=made, before);
+    Some(())
+}
+
 /// Program `nodes` with each string variable declared in a loop's body as an empty string, to be
 /// added to (`let word = ""; ... word += part;`), kept from round to round: declared before the
 /// loop, and made empty where it was declared (`RESET`), so the place its bytes took is used

@@ -82,7 +82,7 @@ const STR_RELEASE_ALL: &str = "__sf_str_release_all";
 /// A string's bytes for C to read (the empty string's are a 0, though it may have no address)
 const STR_TEXT: &str = "__sf_str_c";
 /// How many bytes a short string holds, on a 64-bit target (see `strings.sf`).
-const SHORT: usize = 6;
+const SHORT: usize = 7;
 /// The bytes before a string's own: who holds it, its sizes (see `strings.sf`)
 const STR_HEADER: usize = 24;
 
@@ -163,6 +163,8 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     let nodes = constant_arrays(nodes, defs);
     // (a string variable a loop's rounds each start empty kept from round to round, see `strings`)
     let nodes = super::strings::reused(nodes, defs);
+    // (a loop through a text's words, lines or parts makes each as it's come to, see `strings`)
+    let nodes = super::strings::part_loops(nodes);
     let nodes = super::operators::expand(nodes, defs);
     let (nodes, functions, mut defs) = super::vectors::expand(nodes, functions, defs);
     // (a loop's rows of a matrix are new vectors, its own: see `matrices::Brackets::rows`)
@@ -2435,6 +2437,10 @@ impl Lowering<'_> {
                     // (a string variable kept from round to round, made empty: see `strings::reused`)
                     out.push(IRNode::Assign { name: name.clone(), value: call(super::strings::RESET, vec![Expr::Variable(name.clone())]) });
                 } else if ty == Ty::Str
+                    && let Some(pieces) = self.pieces_added(value, name)
+                {
+                    self.lower_stmt(&IRNode::Assign { name: name.clone(), value: pieces }, out);
+                } else if ty == Ty::Str
                     && let Some(parts) = added_to(value, &Expr::Variable(name.clone()))
                     && parts.iter().all(|part| matches!(self.types.of(part), Ty::Str | Ty::Char) && !super::lending::mentions(part, name))
                     && !self.unset.contains(name)
@@ -2451,6 +2457,9 @@ impl Lowering<'_> {
                         } else if let Some(n) = self.int_text(part) {
                             let n = self.expr(n);
                             call("__sf_str_append_int", vec![Expr::Variable(name.clone()), n])
+                        } else if let Some((n, sign)) = self.wide_shown(part) {
+                            let n = self.expr(n);
+                            call("__sf_str_append_wide", vec![Expr::Variable(name.clone()), n, int(i64::from(sign))])
                         } else {
                             let added = self.string(part);
                             call("__sf_str_append", vec![Expr::Variable(name.clone()), added])
@@ -3462,6 +3471,76 @@ impl Lowering<'_> {
         }
     }
 
+    /// The 64-bit number whose digits `e` is, and whether it has a sign: `n` of `str(n)`.
+    fn wide_shown<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, bool)> {
+        let Expr::Cast { expr, ty: Type::String } = unmarked(e) else { return None };
+        match self.types.of(expr).resolved() {
+            Ty::I64 => Some((expr, true)),
+            Ty::U64 => Some((expr, false)),
+            _ => None,
+        }
+    }
+
+    /// `value` with each string put together from pieces that it adds to `name`'s (`s += f"w{n}, "`)
+    /// taken apart: `s + "w" + str(n) + ", "`, so that each goes straight to where it stays. Only where
+    /// that's how they're added (see `Assign`), and every piece is a text, a character or a whole
+    /// number, shown as `str` shows it.
+    fn pieces_added(&self, value: &Expr, name: &str) -> Option<Expr> {
+        let place = Expr::Variable(name.to_string());
+        let formats = |e: &Expr| matches!(unmarked(e), Expr::Call { name, .. } if name == strings::FORMAT);
+        // (`s = f"{s}, {n}"` too: what it starts with is `s` itself)
+        let rest;
+        let parts = match unmarked(value) {
+            Expr::Call { name: f, args } if f == strings::FORMAT => {
+                let [Expr::Literal(Literal::String(template)), Expr::Variable(first), ..] = &args[..] else { return None };
+                let template = template.strip_prefix("{}").filter(|_| first == name)?;
+                let mut args = args.clone();
+                args[0] = Expr::Literal(Literal::String(template.to_string()));
+                args.remove(1);
+                rest = Expr::Call { name: f.clone(), args };
+                vec![&rest]
+            }
+            _ => added_to(value, &place)?,
+        };
+        if !parts.iter().any(|p| formats(p)) || self.unset.contains(name) || self.globals.contains(name) || self.addressed.contains(name) || super::cells::is_cell(name) {
+            return None;
+        }
+        let mut sum = place;
+        let mut add = |right: Expr| sum = Expr::Binary { left: Box::new(sum.clone()), op: Token::Plus, right: Box::new(right) };
+        for part in parts {
+            if !matches!(self.types.of(part), Ty::Str | Ty::Char) || super::lending::mentions(part, name) {
+                return None;
+            }
+            let Expr::Call { name: f, args } = unmarked(part) else {
+                add(part.clone());
+                continue;
+            };
+            let Some(Expr::Literal(Literal::String(template))) = args.first().filter(|_| f == strings::FORMAT) else {
+                add(part.clone());
+                continue;
+            };
+            let mut values = args.iter().skip(1);
+            for piece in format::parse_braces(template) {
+                match piece {
+                    Piece::Text(text) => add(Expr::Literal(Literal::String(text))),
+                    Piece::Hole(hole) => {
+                        let value = values.next()?;
+                        if hole.percent || !hole.flags.is_empty() || hole.width.is_some() || hole.precision.is_some() || hole.conversion.is_some() {
+                            return None;
+                        }
+                        let ty = self.types.of(value);
+                        match ty {
+                            Ty::Str | Ty::Char => add(value.clone()),
+                            Ty::Int | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I64 | Ty::U64 => add(Expr::Cast { expr: Box::new(value.clone()), ty: Type::String }),
+                            _ => return None,
+                        }
+                    }
+                }
+            }
+        }
+        Some(sum)
+    }
+
     /// The int whose digits `e` is: `n` of `str(n)`.
     fn int_text<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
         let Expr::Cast { expr, .. } = unmarked(e) else { return None };
@@ -3596,8 +3675,9 @@ impl Lowering<'_> {
     /// String `s` (lowered) for C to read: kept in a place of the function's own while C reads it
     /// (a short string's bytes are in its value: see `strings.sf`), its bytes' address.
     fn c_bytes(&mut self, s: Expr) -> Expr {
-        let place = self.temp(bytes());
-        call(STR_TEXT, vec![s, address_of(Expr::Variable(place))])
+        // (and a 0 after it, where C's text ends)
+        let place = self.temp(Type::Array(Box::new(bytes()), 2));
+        call(STR_TEXT, vec![s, cast(address_of(Expr::Variable(place)), pointer_to(bytes()))])
     }
 
     /// Text written in the code, as a string: data that starts with a string's header (held by
