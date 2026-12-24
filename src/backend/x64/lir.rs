@@ -536,6 +536,10 @@ enum Ins {
     FAbs { dst: V, a: V },
     /// `dst` = the float `a` with its low 32 bits cleared: `andpd` too
     FHead { dst: V, a: V },
+    /// `a`'s bits, 42 to the left: the steps in an exponential's kk, of 1024 to a power of 2
+    FSteps { dst: V, a: V },
+    /// `a`'s sign and exponent, its other bits 0
+    FPower { dst: V, a: V },
     /// `dst` = the square root of the float `a`: `sqrtsd`, IEEE's correctly rounded root, the one
     /// C's `sqrt` gives
     FSqrt { dst: V, a: V },
@@ -614,6 +618,8 @@ enum FOp {
     Sub,
     Mul,
     Div,
+    /// the sum of two doubles' bits as whole numbers (`math.sf`'s exponentials: a table's row and a power of 2)
+    Bits,
 }
 
 impl FOp {
@@ -623,6 +629,7 @@ impl FOp {
             FOp::Sub => "subsd",
             FOp::Mul => "mulsd",
             FOp::Div => "divsd",
+            FOp::Bits => "paddq",
         }
     }
 }
@@ -668,6 +675,8 @@ impl Ins {
             | Ins::FNeg { dst, .. }
             | Ins::FAbs { dst, .. }
             | Ins::FHead { dst, .. }
+            | Ins::FSteps { dst, .. }
+            | Ins::FPower { dst, .. }
             | Ins::FSqrt { dst, .. }
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
@@ -728,6 +737,8 @@ impl Ins {
             | Ins::FNeg { dst, .. }
             | Ins::FAbs { dst, .. }
             | Ins::FHead { dst, .. }
+            | Ins::FSteps { dst, .. }
+            | Ins::FPower { dst, .. }
             | Ins::FSqrt { dst, .. }
             | Ins::FFromInt { dst, .. }
             | Ins::FToInt { dst, .. }
@@ -821,7 +832,7 @@ impl Ins {
             }
             Ins::Vector(k) => k.uses(&mut out),
             Ins::FConst { .. } => {}
-            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FHead { a: src, .. } | Ins::FSqrt { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FBits { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FHead { a: src, .. } | Ins::FSteps { a: src, .. } | Ins::FPower { a: src, .. } | Ins::FSqrt { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FBits { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(*src),
             Ins::FWords { hi, lo, .. } => {
                 out.push(*hi);
                 out.extend(*lo);
@@ -936,7 +947,7 @@ impl Ins {
             }
             Ins::Vector(k) => k.uses_mut(&mut out),
             Ins::FConst { .. } => {}
-            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FHead { a: src, .. } | Ins::FSqrt { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FBits { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(src),
+            Ins::FMov { src, .. } | Ins::FNeg { a: src, .. } | Ins::FAbs { a: src, .. } | Ins::FHead { a: src, .. } | Ins::FSteps { a: src, .. } | Ins::FPower { a: src, .. } | Ins::FSqrt { a: src, .. } | Ins::FFromInt { src, .. } | Ins::FToInt { src, .. } | Ins::FBits { src, .. } | Ins::FRound { src, .. } | Ins::FZero { src, .. } => out.push(src),
             Ins::FWords { hi, lo, .. } => {
                 out.push(hi);
                 out.extend(lo.as_mut());
@@ -1046,6 +1057,8 @@ impl Ins {
                 | Ins::FNeg { .. }
                 | Ins::FAbs { .. }
                 | Ins::FHead { .. }
+                | Ins::FSteps { .. }
+                | Ins::FPower { .. }
                 | Ins::FSqrt { .. }
                 | Ins::FFromInt { .. }
                 | Ins::FToInt { .. }
@@ -3239,6 +3252,8 @@ struct Lower<'c, 'a> {
     /// the bits of the doubles `__sf_whole` and `__sf_kept_low` were asked about: each, and the
     /// register they're in
     raw: Vec<(V, V)>,
+    /// and their low halves, where they're made already
+    low_halves: Vec<(V, V)>,
 }
 
 impl<'c, 'a> Lower<'c, 'a> {
@@ -3262,6 +3277,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             param_texts: HashMap::new(),
             unversioned: 0,
             raw: Vec::new(),
+            low_halves: Vec::new(),
             unjammed: 0,
             unchosen: 0,
             free_choices: false,
@@ -6578,6 +6594,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             && let [x] = args
         {
             let src = self.fexpr(x);
+            if let Some((_, low)) = self.low_halves.iter().rev().find(|(of, _)| *of == src) {
+                return Op::R(*low);
+            }
             let raw = self.raw_of(src).unwrap_or_else(|| {
                 let raw = self.v(true);
                 self.emit(Ins::FRaw { dst: raw, src });
@@ -6610,6 +6629,30 @@ impl<'c, 'a> Lower<'c, 'a> {
                 return Op::R(dst);
             }
         }
+        // (an exponential's power of 2 with its fraction: in vector registers, where kk and what it's for are)
+        if !user
+            && name == "__sf_fine_power"
+            && let [kk, row] = args
+        {
+            let kk = self.fexpr(kk);
+            let row = self.expr(row);
+            let row = self.reg(row, true);
+            let (steps, bits, dst) = (self.fv(), self.fv(), self.fv());
+            self.emit(Ins::FSteps { dst: steps, a: kk });
+            self.emit(Ins::FLoad { dst: bits, addr: Addr::at(Base::Reg(row), 16384), single: false });
+            self.emit(Ins::FBin { op: FOp::Bits, dst, a: steps, b: bits, single: false });
+            return Op::R(dst);
+        }
+        if !user
+            && name == "__sf_fine_test"
+            && let [t] = args
+        {
+            let a = self.fexpr(t);
+            let (power, dst) = (self.fv(), self.fv());
+            self.emit(Ins::FPower { dst: power, a });
+            self.emit(Ins::FBinMem { op: FOp::Bits, dst, a: power, b: FMem::Bits(FINE_TEST.wrapping_sub(1.0f64.to_bits())), single: false });
+            return Op::R(dst);
+        }
         if !user
             && name == "__sf_power"
             && let [x, power] = args
@@ -6639,7 +6682,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if !user
             && let Some(one) = match name {
                 "__sf_whole" => Some(6755399441055744.0f64),
-                "__sf_whole_part" => Some(6597069766656.0),
+                "__sf_whole_part" => Some(6597069767650.0),
                 _ => None,
             }
             && let [x, Expr::Literal(Literal::Int(limit))] = args
@@ -6647,6 +6690,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             let src = self.fexpr(x);
             let (raw, off, dst) = (self.v(true), self.v(true), self.v(false));
             self.emit(Ins::FRaw { dst: raw, src });
+            // (the low half first: what's made of it doesn't wait for the sum, which can then be where `raw` was)
+            let low = self.v(false);
+            self.emit(Ins::Mov { dst: low, src: Op::R(raw) });
+            self.low_halves.push((src, low));
             self.emit(Ins::AddWide { dst: off, a: raw, number: (*limit as u64).wrapping_sub(one.to_bits()) });
             self.emit(Ins::Set { cc: Cc::B, wide: true, dst, cmp: Cmp::Regs(off, Op::I(2 * limit)) });
             self.raw.push((src, raw));
@@ -10913,6 +10960,9 @@ fn rows_read(f: &mut Func) {
 /// table's 1024 rows (`__sf_whole(kk, 1017856)`).
 const STEPS_OFF: i64 = 994 * 1024;
 
+/// What `math.sf`'s `__sf_fine_test` gives for 1, by its bits.
+const FINE_TEST: u64 = 0x3F67_FFFF_FFFF_FF00;
+
 /// Instruction `ins`'s memory operands based on `t` made from address `place` instead (see
 /// `folded_addresses`), if `ins` uses `t` only so and each can be written that way.
 fn fold_address(ins: &mut Ins, t: V, place: &Addr) -> bool {
@@ -12656,7 +12706,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -13944,7 +13994,7 @@ fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
             return false;
         }
         let new = match *next {
-            Ins::FBin { op, dst, a, b, single } if b == value && a != value => Ins::FBinMem { op, dst, a, b: mem, single },
+            Ins::FBin { op, dst, a, b, single } if b == value && a != value && op != FOp::Bits => Ins::FBinMem { op, dst, a, b: mem, single },
             Ins::FBin { op: op @ (FOp::Add | FOp::Mul), dst, a, b, single } if a == value && b != value => Ins::FBinMem { op, dst, a: b, b: mem, single },
             Ins::FMulSub { op, dst, a, b, c } if c == value && a != value && b != value => Ins::FMulSubMem { op, dst, a, b, c: mem },
             Ins::FMulSub { op, dst, a, b, c } if b == value && a != value && c != value => Ins::FMulMemSub { op, dst, a, b: mem, c },
@@ -14342,10 +14392,10 @@ impl Graph {
                         }
                     }
                     Ins::FSigned { dst, a: src, .. } => g.same(*dst, *src),
-                    Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FAbs { dst, a: src } | Ins::FHead { dst, a: src } | Ins::FSqrt { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
+                    Ins::FMov { dst, src } | Ins::FNeg { dst, a: src } | Ins::FAbs { dst, a: src } | Ins::FHead { dst, a: src } | Ins::FSteps { dst, a: src } | Ins::FPower { dst, a: src } | Ins::FSqrt { dst, a: src } | Ins::FRound { dst, src } => g.same(*dst, *src),
                     Ins::FBin { op, dst, a, b, .. } => {
                         g.same(*dst, *a);
-                        if matches!(op, FOp::Add | FOp::Mul) {
+                        if matches!(op, FOp::Add | FOp::Mul | FOp::Bits) {
                             g.same(*dst, *b);
                         } else if dst != b && a != b {
                             // (`a - b` where `b` is would take a third register: `subsd` writes
@@ -15213,6 +15263,11 @@ impl Emit<'_, '_, '_> {
 
     fn sized(&self, size: u8, mem: &str) -> String {
         match size {
+            16 => match self.cg.d.syntax {
+                crate::backend::dialect::Syntax::Masm => format!("xmmword ptr {mem}"),
+                crate::backend::dialect::Syntax::Fasm => format!("dqword {mem}"),
+                crate::backend::dialect::Syntax::Nasm => mem.to_string(),
+            },
             8 => self.cg.d.qword(mem),
             4 => self.cg.d.dword(mem),
             2 => self.cg.d.word(mem),
@@ -16195,7 +16250,7 @@ impl Emit<'_, '_, '_> {
                 } else if self.reg[*dst] != self.reg[*b] {
                     self.emit(&format!("movapd {d}, {x}"));
                     self.emit(&format!("{word} {d}, {y}"));
-                } else if matches!(op, FOp::Add | FOp::Mul) {
+                } else if matches!(op, FOp::Add | FOp::Mul | FOp::Bits) {
                     // (dst is where `b` is: the same sum or product the other way round)
                     self.emit(&format!("{word} {d}, {x}"));
                 } else {
@@ -16210,10 +16265,11 @@ impl Emit<'_, '_, '_> {
             }
             // (the sign bit flipped, or cleared: a mask of it, or of every other bit, from the
             // program's data into the scratch register, and `xorpd` or `andpd` with it)
-            Ins::FNeg { dst, a } | Ins::FAbs { dst, a } | Ins::FHead { dst, a } => {
+            Ins::FNeg { dst, a } | Ins::FAbs { dst, a } | Ins::FHead { dst, a } | Ins::FPower { dst, a } => {
                 let (bits, op) = match ins {
                     Ins::FNeg { .. } => (1u64 << 63, "xorpd"),
                     Ins::FAbs { .. } => (!(1u64 << 63), "andpd"),
+                    Ins::FPower { .. } => (0xFFFu64 << 52, "andpd"),
                     _ => (!0u64 << 32, "andpd"),
                 };
                 // (the mask for both halves, which the operation reads itself)
@@ -16257,6 +16313,17 @@ impl Emit<'_, '_, '_> {
                 }
             }
             Ins::FRaw { dst, src } | Ins::FOfRaw { dst, src } => self.emit(&format!("movq {}, {}", self.r(*dst, 8), self.r(*src, 8))),
+            Ins::FSteps { dst, a } => {
+                let (d, x) = (self.r(*dst, 8).to_string(), self.r(*a, 8).to_string());
+                if d != x && self.cg.cpu >= Cpu::Avx2 {
+                    self.emit(&format!("vpsllq {d}, {x}, 42"));
+                } else {
+                    if d != x {
+                        self.emit(&format!("movapd {d}, {x}"));
+                    }
+                    self.emit(&format!("psllq {d}, 42"));
+                }
+            }
             Ins::FMantissa { dst, a, bits } => {
                 let (d, x) = (self.r(*dst, 8).to_string(), self.r(*a, 8).to_string());
                 if d == x {
@@ -16292,7 +16359,16 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("cvtdq2pd {d}, {d}"));
             }
             Ins::FBinMem { op, dst, a, b, single } => {
-                let (d, mem) = (self.r(*dst, 8), self.fmem(b));
+                // (a sum of whole numbers reads 16 bytes: a number twice, or a row of a table that starts where 16 do)
+                let mem = match (op, b) {
+                    (FOp::Bits, FMem::Bits(bits)) => self.two(&Two::Bits(*bits)),
+                    (FOp::Bits, FMem::At(addr)) => {
+                        let mem = self.mem(addr);
+                        self.sized(16, &mem)
+                    }
+                    _ => self.fmem(b),
+                };
+                let d = self.r(*dst, 8);
                 if self.reg[*dst] != self.reg[*a] && self.cg.cpu >= Cpu::Avx2 {
                     self.emit(&format!("v{} {d}, {}, {mem}", op.word(), self.r(*a, 8)));
                 } else {
@@ -17362,7 +17438,7 @@ fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
             // (kk's steps and `STEPS_OFF` are there from the test of its range: with that taken off, the row's
             // third number is T's bits less what the steps' own low ones add)
             let steps = made.iter().find_map(|(v, (b, at))| match &f.blocks[*b].ins[*at] {
-                Ins::AddWide { a, number, .. } if *a == kk && [6755399441055744.0f64, 6597069766656.0].iter().any(|one| number.wrapping_add(one.to_bits()) == STEPS_OFF as u64) => Some(*v),
+                Ins::AddWide { a, number, .. } if *a == kk && number.wrapping_add(6755399441055744.0f64.to_bits()) == STEPS_OFF as u64 => Some(*v),
                 _ => None,
             });
             let mut new = match steps {
@@ -17396,7 +17472,7 @@ fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
                 f.blocks[sum_block].ins.retain(|ins| !gone(ins));
                 f.blocks[b].ins.retain(|ins| !gone(ins));
             }
-            // (the row's index from those too: `STEPS_OFF` is a whole number of tables)
+            // (the row's index before that sum, not waiting for it: kk's bits aren't needed after it)
             if let Some(steps) = steps {
                 let low: Vec<V> = f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter_map(|i| match i {
                     Ins::Mov { dst, src: Op::R(from) } if *from == kk && writes[*dst] == 1 => Some(*dst),
@@ -17407,12 +17483,11 @@ fn soon_rounded(f: &mut Func, paired: &HashSet<B>, fused: bool) {
                     let masked = f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| masks(i)).count() as u32;
                     if masked == counts(f).0[low] {
                         for b in f.order.clone() {
-                            for ins in &mut f.blocks[b].ins {
-                                if let Ins::Mov { dst, src } = ins
-                                    && *dst == low
-                                {
-                                    *src = Op::R(steps);
-                                }
+                            f.blocks[b].ins.retain(|i| !matches!(i, Ins::Mov { dst, .. } if *dst == low));
+                        }
+                        for b in f.order.clone() {
+                            if let Some(at) = f.blocks[b].ins.iter().position(|i| i.defs().contains(&steps)) {
+                                f.blocks[b].ins.insert(at, Ins::Mov { dst: low, src: Op::R(kk) });
                             }
                         }
                     }
@@ -17654,7 +17729,7 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
                 && match &steps[at] {
                     Step::Do(ins) => matches!(
                         ins,
-                        Ins::FBin { single: false, .. } | Ins::FBinMem { single: false, b: FMem::Bits(_), .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSqrt { .. } | Ins::FMantissa { .. } | Ins::FMulSub { .. }
+                        Ins::FBin { single: false, .. } | Ins::FBinMem { single: false, b: FMem::Bits(_), .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FMantissa { .. } | Ins::FMulSub { .. }
                     ) || matches!(ins, Ins::FLoad { single: false, .. }) && free[at],
                     Step::Unless { .. } => false,
                 }
@@ -17759,9 +17834,10 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
                             FOp::Sub => "subpd",
                             FOp::Mul => "mulpd",
                             FOp::Div => "divpd",
+                            FOp::Bits => "paddq",
                         };
                         // (a number second, where it's read from memory)
-                        let turned = matches!(op, FOp::Add | FOp::Mul) && matches!(rounds.numbers.get(&a), Some(x) if rounds.numbers.get(&a2) == Some(x));
+                        let turned = matches!(op, FOp::Add | FOp::Mul | FOp::Bits) && matches!(rounds.numbers.get(&a), Some(x) if rounds.numbers.get(&a2) == Some(x));
                         let ((a, a2), (b, b2)) = if turned { ((b, b2), (a, a2)) } else { ((a, a2), (b, b2)) };
                         let x = rounds.pair(f, a, a2);
                         (word, x, rounds.two(f, b, b2))
@@ -17772,12 +17848,15 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
                             FOp::Sub => "subpd",
                             FOp::Mul => "mulpd",
                             FOp::Div => "divpd",
+                            FOp::Bits => "paddq",
                         };
                         mask(word, a, a2, bits, f, &mut rounds)
                     }
                     (Ins::FNeg { a, .. }, Ins::FNeg { a: a2, .. }) => mask("xorpd", a, a2, 1u64 << 63, f, &mut rounds),
                     (Ins::FAbs { a, .. }, Ins::FAbs { a: a2, .. }) => mask("andpd", a, a2, !(1u64 << 63), f, &mut rounds),
                     (Ins::FHead { a, .. }, Ins::FHead { a: a2, .. }) => mask("andpd", a, a2, !0u64 << 32, f, &mut rounds),
+                    (Ins::FPower { a, .. }, Ins::FPower { a: a2, .. }) => mask("andpd", a, a2, 0xFFFu64 << 52, f, &mut rounds),
+                    (Ins::FSteps { a, .. }, Ins::FSteps { a: a2, .. }) => mask("psllq", a, a2, 42, f, &mut rounds),
                     (Ins::FMantissa { a, bits: last, .. }, Ins::FMantissa { a: a2, .. }) => {
                         let (op, a, b) = mask("andpd", a, a2, (1u64 << last) - 1, f, &mut rounds);
                         let bare = f.fresh_pair();

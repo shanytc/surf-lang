@@ -234,12 +234,13 @@ for i in range(128):
 out.append("// pow's first stage, its logarithm: for each 128th from 1 to 2, r near 1/z in 8 bits, -log(r) as a\n// multiple of 2^-42 and the rest, and for z r - 1 = (z - c) r + d (see `__sf_off_one`) c, 1/r in 12\n// bits after the point, and d\n" + table("__sf_log_short", vals, 5))
 step = mp.log(2) / 1024
 powers = [float(mp.mpf(2) ** (mp.mpf(j) / 1024)) for j in range(1024)]
-tails = [mp.mpf(2) ** (mp.mpf(j) / 1024) / mp.mpf(t) - 1 for j, t in enumerate(powers)]
+more = mp.mpf(5) / 2**65
+tails = [mp.mpf(2) ** (mp.mpf(j) / 1024) / mp.mpf(t) - 1 + more for j, t in enumerate(powers)]
 tails[0] = double_of(0x43B0000000000001)
 last = [double_of(bits_of(t) - (j << 42) - (994 << 52)) for j, t in enumerate(powers)]
-out.append("// exp's and exp2's first stage: 2^(j/1024) for j = 0..1023, then the rest of\n// each over it; for j = 0, whose sums may be below 1, a number that makes `low` say what can't be told there;\n// then the first's bits less j 2^43 and 1.5 2^-8's, for `__sf_rounded`\n" + table("__sf_exp_fine", powers + tails + last))
+out.append("// exp's and exp2's first stage: 2^(j/1024) for j = 0..1023, then the rest of\n// each over it and `__SF_FINE_MORE`; for j = 0, whose sums may be below 1, a number that makes `low` say what can't be told there;\n// then the first's bits less j 2^43 and 1.5 2^-8's, for `__sf_rounded`\n" + table("__sf_exp_fine", powers + tails + last))
 first, rest = split_bits(step, 33)
-out.append("// 1024/ln2, and ln2/1024 in two parts, k times the first exact for k below 2^20\n" + "\n".join(number(f"__SF_FINE_{k}", v) for k, v in (("N", 1 / step), ("1", first), ("2", rest))))
+out.append("// 1024/ln2, and ln2/1024 in two parts, k times the first exact for k below 2^20\n" + "\n".join(number(f"__SF_FINE_{k}", v) for k, v in (("N", 1 / step), ("1", first), ("2", rest), ("MORE", more))))
 out.append("// the cube roots of 1, 2 and 4\n" + table("__sf_cbrt_two", [mp.cbrt(k) for k in (1, 2, 4)], 3))
 out.append("// tanh's first stage: tanh(c), as a double-double, and 1 - tanh(c)^2, for c in the middle of each 16th\n// of an octave from 2^-4 to 8\n" + table("__sf_tanh_short", [v for c in middles(112) for v in (*dd(mp.tanh(c)), 1 - mp.tanh(c) ** 2)], 3))
 
