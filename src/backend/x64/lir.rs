@@ -17260,6 +17260,24 @@ impl Emit<'_, '_, '_> {
             }
             self.emit("align 16");
             self.cg.place_label(&big);
+            // (the lines this turn's will be 512 bytes on: the processor fetches ahead on its own, but
+            // these rounds catch up with it. Measured: a tenth faster where the numbers are in the
+            // second cache or further, a twenty-fifth slower where they're in the first)
+            let bytes = turns as i64 * k.lanes * i64::from(size);
+            let mut read: Vec<usize> = k.values.iter().filter_map(|v| if let Lanes::Load(n) = v { Some(*n) } else { None }).collect();
+            read.dedup();
+            if bytes % 64 == 0 && read.len() == 1 {
+                for line in 0..bytes / 64 {
+                    let addr = &k.arrays[read[0]];
+                    let (base, disp) = match &addr.base {
+                        Base::Reg(v) => (self.r(*v, 8).to_string(), addr.disp),
+                        Base::Slot(slot) => ("rsp".to_string(), addr.disp + self.slot_at[*slot]),
+                        Base::Incoming(_) | Base::Symbol(_) => unreachable!("a kernel's array starts from a register or the frame"),
+                    };
+                    let at = CodeGen::memory(&base, Some(("r11", i64::from(size))), disp - ahead * i64::from(size) + 512 + 64 * line);
+                    code.line(format!("prefetcht0 {}", self.sized(1, &at)));
+                }
+            }
             for turn in 0..turns {
                 moved.set((turn as i64 * k.lanes - ahead) * i64::from(size));
                 folding(self, &mut code, turn);
