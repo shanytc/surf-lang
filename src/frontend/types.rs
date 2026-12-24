@@ -510,11 +510,34 @@ pub fn bits_literal(e: &Expr) -> Option<i64> {
     }
 }
 
+/// The int `e` works out to if it's made of whole numbers written in the code alone (`2 * 1024`,
+/// a constant's too), each step within an int's range: no other type would give anything else.
+fn int_constant(e: &Expr) -> Option<i64> {
+    let n = match e {
+        Expr::At { expr, .. } => int_constant(expr),
+        Expr::Unary { op: Token::Minus, expr } => int_constant(expr)?.checked_neg(),
+        Expr::Binary { left, op, right } => {
+            let (a, b) = (int_constant(left)?, int_constant(right)?);
+            match op {
+                Token::Plus => a.checked_add(b),
+                Token::Minus => a.checked_sub(b),
+                Token::Star => a.checked_mul(b),
+                Token::Shl if (0..32).contains(&b) => a.checked_mul(1 << b),
+                _ => None,
+            }
+        }
+        Expr::Literal(Literal::Int(n)) => Some(*n),
+        _ => None,
+    }?;
+    Ty::Int.holds(n).then_some(n)
+}
+
 /// The type of one side of an operation (`own`, written as `e`) next to a side of type `other`:
 /// a whole number written in the code is of the other side's type if that's a `u32`, an `i64` or
-/// a `u64` that holds it (`u + 1` is a `u32`; `u > -1` compares an int with a `u32`).
+/// a `u64` that holds it (`u + 1` is a `u32`; `u > -1` compares an int with a `u32`), and so is
+/// one worked out from such numbers alone (`u % (2 * 1024)`).
 fn beside(e: &Expr, own: &Ty, other: &Ty) -> Ty {
-    match (int_literal(e), other.promoted()) {
+    match (int_literal(e).or_else(|| int_constant(e)), other.promoted()) {
         (Some(n), t) if t.beyond_int() && t.holds(n) => t,
         // (a number of 128 bits: a `u128` next to one, as a smaller one is)
         _ => match (big_literal(e), other) {

@@ -319,8 +319,9 @@ impl Cc {
         }
     }
 
-    /// Whether it holds of two numbers.
-    fn holds(self, a: i64, b: i64) -> bool {
+    /// Whether `a cc b` holds for two numbers compared as 32 bits or (`wide`) 64.
+    fn holds(self, wide: bool, a: i64, b: i64) -> bool {
+        let unsigned = |n: i64| if wide { n as u64 } else { u64::from(n as u32) };
         match self {
             Cc::E => a == b,
             Cc::Ne => a != b,
@@ -328,10 +329,10 @@ impl Cc {
             Cc::Le => a <= b,
             Cc::G => a > b,
             Cc::Ge => a >= b,
-            Cc::B => (a as u32) < (b as u32),
-            Cc::Ae => (a as u32) >= (b as u32),
-            Cc::A => (a as u32) > (b as u32),
-            Cc::Be => (a as u32) <= (b as u32),
+            Cc::B => unsigned(a) < unsigned(b),
+            Cc::Ae => unsigned(a) >= unsigned(b),
+            Cc::A => unsigned(a) > unsigned(b),
+            Cc::Be => unsigned(a) <= unsigned(b),
             Cc::P => false,
             Cc::Np => true,
         }
@@ -481,6 +482,12 @@ enum Ins {
     Shift { left: bool, wide: bool, dst: V, a: V, count: Op },
     /// `dst` = `a / b` or (`rem`) `a % b`, 32 bits, toward zero
     Div { rem: bool, dst: V, a: V, b: V },
+    /// `dst` = `a >> count`, 64 bits, zeros coming in at the top
+    ShiftZeros { dst: V, a: V, count: Op },
+    /// `dst` = `a / b` or (`rem`) `a % b`, 64 bits, `signed` (toward zero) or not
+    DivWide { rem: bool, signed: bool, dst: V, a: V, b: V },
+    /// `dst` = the high 64 bits of the product of `a` and `b`, `signed` or not
+    MulHigh { signed: bool, dst: V, a: V, b: V },
     /// both at once: `quot` = `a / b` and `rem` = `a % b`
     DivRem { quot: V, rem: V, a: V, b: V },
     /// `dst` = `a / by` or (`rem`) `a % by`, 32 bits, toward zero, for `by` a power of two or its
@@ -660,6 +667,9 @@ impl Ins {
             | Ins::Ctz { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
+            | Ins::DivWide { dst, .. }
+            | Ins::MulHigh { dst, .. }
+            | Ins::ShiftZeros { dst, .. }
             | Ins::DivBy { dst, .. }
             | Ins::Adc { dst, .. }
             | Ins::Cmov { dst, .. }
@@ -722,6 +732,9 @@ impl Ins {
             | Ins::Ctz { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
+            | Ins::DivWide { dst, .. }
+            | Ins::MulHigh { dst, .. }
+            | Ins::ShiftZeros { dst, .. }
             | Ins::DivBy { dst, .. }
             | Ins::Adc { dst, .. }
             | Ins::Cmov { dst, .. }
@@ -811,12 +824,12 @@ impl Ins {
                 out.push(*yes);
                 out.push(*no);
             }
-            Ins::Shift { a, count, .. } => {
+            Ins::Shift { a, count, .. } | Ins::ShiftZeros { a, count, .. } => {
                 out.push(*a);
                 op(count, &mut out);
             }
             Ins::Un { a, .. } | Ins::Ctz { a, .. } => out.push(*a),
-            Ins::Div { a, b, .. } | Ins::DivRem { a, b, .. } => {
+            Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(*a);
                 out.push(*b);
             }
@@ -926,12 +939,12 @@ impl Ins {
                 out.push(yes);
                 out.push(no);
             }
-            Ins::Shift { a, count, .. } => {
+            Ins::Shift { a, count, .. } | Ins::ShiftZeros { a, count, .. } => {
                 out.push(a);
                 op(count, &mut out);
             }
             Ins::Un { a, .. } | Ins::Ctz { a, .. } => out.push(a),
-            Ins::Div { a, b, .. } | Ins::DivRem { a, b, .. } => {
+            Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(a);
                 out.push(b);
             }
@@ -1024,7 +1037,7 @@ impl Ins {
         match self {
             Ins::Mov { src, .. } | Ins::Store { src, .. } | Ins::MemBin { src, .. } => vec![src],
             Ins::Bin { b, .. } | Ins::Set { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } => vec![b],
-            Ins::Shift { count, .. } => vec![count],
+            Ins::Shift { count, .. } | Ins::ShiftZeros { count, .. } => vec![count],
             Ins::Call { args, .. } => args.iter_mut().map(|(arg, _)| arg).collect(),
             _ => Vec::new(),
         }
@@ -1045,6 +1058,8 @@ impl Ins {
                 | Ins::Un { .. }
                 | Ins::Ctz { .. }
                 | Ins::Shift { .. }
+                | Ins::ShiftZeros { .. }
+                | Ins::MulHigh { .. }
                 | Ins::Set { cmp: Cmp::Regs(..), .. }
                 | Ins::Cmov { cmp: Cmp::Regs(..), .. }
                 | Ins::Ext { .. }
@@ -1147,7 +1162,7 @@ fn lane_rounds<S>(values: &[LanesOf<S>]) -> Vec<bool> {
         rounds[i] = match value {
             LanesOf::Load(_) | LanesOf::Counter => true,
             LanesOf::Splat(_) => false,
-            LanesOf::Bin(_, a, b) | LanesOf::Mask { a, b, .. } => rounds[*a] || rounds[*b],
+            LanesOf::Bin(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => rounds[*a] || rounds[*b],
             LanesOf::Shift { a, .. } | LanesOf::Not(a) => rounds[*a],
         };
     }
@@ -1249,6 +1264,9 @@ enum LanesOf<S> {
     Not(usize),
     /// -1 in the lanes where the comparison holds, 0 in the others (as signed ints)
     Mask { cc: Cc, a: usize, b: usize },
+    /// (bytes) 1 in the lanes where the comparison holds (of unsigned bytes), 0 in the others;
+    /// `one` is the value with 1 in each
+    Ones { cc: Cc, a: usize, b: usize, one: usize },
 }
 
 type Lanes = LanesOf<Op>;
@@ -1259,6 +1277,8 @@ type Lanes = LanesOf<Op>;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fold {
     Sum,
+    /// the lanes' sum as bytes, unsigned, into an int
+    Bytes,
     Max,
     Min,
     Any(i64),
@@ -1535,6 +1555,7 @@ fn reads_var(e: &Expr, name: &str) -> bool {
 
 /// A 0, for the lanes of a value taken away from nothing.
 static ZERO_EXPR: Expr = Expr::Literal(Literal::Int(0));
+static ONE_EXPR: Expr = Expr::Literal(Literal::Int(1));
 
 /// Whether a value of type `ty` is an int of 32 bits or fewer.
 fn small_int(ty: &Ty) -> bool {
@@ -3135,6 +3156,182 @@ enum Place {
     Global(String),
 }
 
+/// Whether address `e` is a call that gives a 64-bit number (see `wide_result`).
+fn wide_name(e: &Expr) -> bool {
+    match e {
+        Expr::Cast { expr, ty: Type::Pointer(_) } => wide_name(expr),
+        Expr::Call { name, .. } => matches!(name.strip_prefix("__sf_wide_"), Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "set" | "from_int" | "from_u32" | "neg" | "not" | "shl" | "shr" | "div")),
+        _ => false,
+    }
+}
+
+/// Address `e` without the pointer casts around it.
+fn uncast(e: &Expr) -> &Expr {
+    match e {
+        Expr::Cast { expr, ty: Type::Pointer(_) } => uncast(expr),
+        _ => e,
+    }
+}
+
+/// Whether `lower` says that address `e` is a 64-bit number's (its `wide_from`).
+fn wide_marked(e: &Expr) -> bool {
+    matches!(e, Expr::Cast { ty: Type::Pointer(to), .. } if **to == Type::Float)
+}
+
+/// How many of the runtime's function `name`'s first arguments are 64-bit numbers' addresses it
+/// only reads the numbers from.
+fn wide_reads(name: &str) -> usize {
+    match name {
+        "__sf_wide_text" | "__sf_wide_float" | "__sf_wide_abs" | "__sf_wide_pow" => 1,
+        "__sf_wide_min" | "__sf_wide_max" | "__sf_wide_cmp" => 2,
+        // (its second is; its first is no number's address)
+        "__sf_fmt_wide" => 2,
+        _ => 0,
+    }
+}
+
+/// The variable whose address `e` is.
+fn wide_variable(e: &Expr) -> Option<&String> {
+    match e {
+        Expr::Cast { expr, ty: Type::Pointer(_) } => wide_variable(expr),
+        Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
+            Expr::Variable(name) => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The address of the 64-bit number whose low half `e` is, as an int (`lower`'s `converted`).
+fn low_half(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::Unary { op: Token::Star, expr } => match &**expr {
+            Expr::Cast { expr, ty: Type::Pointer(to) } if **to == Type::Int => Some(expr),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The variables of `body` that are only used as whole 64-bit numbers, by what's made here
+/// (`Lower::wide_result` and the like): none of them needs a place in memory. (An array of 8 bytes
+/// used only so might be one as well, and may as well be in a register.)
+fn wide_locals(body: &[IRNode]) -> HashSet<String> {
+    #[derive(Default)]
+    struct Uses {
+        all: HashMap<String, usize>,
+        whole: HashMap<String, usize>,
+    }
+    impl Uses {
+        /// every mention of a variable in `e`
+        fn count(&mut self, e: &Expr) {
+            if let Expr::Variable(name) = e {
+                *self.all.entry(name.clone()).or_default() += 1;
+            }
+            for inner in children(e) {
+                self.count(inner);
+            }
+        }
+        /// `e`, whose value is a 64-bit number's address and is only read for the number
+        fn value(&mut self, e: &Expr) {
+            if let Some(name) = wide_variable(e) {
+                *self.whole.entry(name.clone()).or_default() += 1;
+                return;
+            }
+            match e {
+                Expr::Cast { expr, ty: Type::Pointer(_) } => self.value(expr),
+                Expr::Call { name, args } if wide_name(e) => self.operation(name, args, true),
+                Expr::Ternary { cond, then, otherwise } => {
+                    self.other(cond);
+                    self.value(then);
+                    self.value(otherwise);
+                }
+                _ => self.other(e),
+            }
+        }
+        /// an operation's numbers, and where it puts its result (`whole`: that address isn't wanted)
+        fn operation(&mut self, name: &str, args: &[Expr], whole: bool) {
+            let out = match name.strip_prefix("__sf_wide_") {
+                Some("set" | "from_int" | "from_u32") => 0,
+                Some("neg" | "not") => 1,
+                _ => 2,
+            };
+            for (i, arg) in args.iter().enumerate() {
+                if i == out && whole || i < out && !(i == 1 && name.contains("_sh")) {
+                    self.value(arg);
+                } else {
+                    self.other(arg);
+                }
+            }
+        }
+        /// any other expression
+        fn other(&mut self, e: &Expr) {
+            if let Some(x) = low_half(e) {
+                return self.value(x);
+            }
+            match e {
+                Expr::Call { name, args } if wide_name(e) => self.operation(name, args, false),
+                Expr::Call { name, args } if name == "__sf_wide_truth" => args.iter().for_each(|a| self.value(a)),
+                Expr::Call { name, args } if wide_reads(name) > 0 => {
+                    for (i, arg) in args.iter().enumerate() {
+                        if i < wide_reads(name) && wide_variable(arg).is_some() { self.value(arg) } else { self.other(arg) }
+                    }
+                }
+                Expr::Binary { left, op, right } if is_comparison(op) && CodeGen::constant(right) == Some(0) && matches!(&**left, Expr::Call { name, .. } if name == "__sf_wide_cmp") => {
+                    let Expr::Call { args, .. } = &**left else { unreachable!() };
+                    if let [a, b, sign] = &args[..]
+                        && CodeGen::constant(sign).is_some()
+                    {
+                        self.value(a);
+                        self.value(b);
+                    }
+                }
+                _ => children(e).into_iter().for_each(|inner| self.other(inner)),
+            }
+        }
+        fn call(&mut self, name: &str, args: &[Expr]) {
+            let call = Expr::Call { name: name.to_string(), args: args.to_vec() };
+            match args {
+                _ if wide_name(&call) => self.operation(name, args, true),
+                [to, from, Expr::Literal(Literal::Int(8))] if name == COPY => {
+                    self.value(to);
+                    self.value(from);
+                }
+                [to, Expr::Literal(Literal::Int(8))] if name == ZERO => self.value(to),
+                _ => self.other(&call),
+            }
+        }
+        fn nodes(&mut self, nodes: &[IRNode]) {
+            for node in nodes {
+                match node {
+                    IRNode::Loop { cond, body, step } => {
+                        cond.iter().for_each(|c| self.other(c));
+                        self.nodes(body);
+                        self.nodes(step);
+                    }
+                    IRNode::If { cond, then_branch, else_branch } => {
+                        self.other(cond);
+                        self.nodes(then_branch);
+                        self.nodes(else_branch.as_deref().unwrap_or_default());
+                    }
+                    IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => self.call(name, args),
+                    node => top_exprs(std::slice::from_ref(node), &mut |e| self.other(e)),
+                }
+            }
+        }
+    }
+    let mut uses = Uses::default();
+    top_exprs(body, &mut |e| uses.count(e));
+    uses.nodes(body);
+    // (one also given a value as other variables are isn't one of these)
+    uses.whole.iter().filter(|(name, n)| uses.all.get(*name) == Some(n)).map(|(name, _)| name.clone()).collect()
+}
+
+/// Whether `e` is the address of a temporary `lower` made for one result (`wide_temp`), which nothing else reads.
+fn scratch(e: &Expr) -> bool {
+    matches!(e, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(name) if name.contains("_.t")))
+}
+
 fn fits(c: i64) -> bool {
     i32::try_from(c).is_ok()
 }
@@ -3445,8 +3642,15 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// address is taken (`in_memory`), else in registers.
     fn locals(&mut self, body: &[IRNode], in_memory: &HashSet<String>) {
         let mut declared = HashSet::new();
+        let numbers = wide_locals(body);
         for (local, kind, area) in common::locals(body) {
             if !declared.insert(local.clone()) {
+                continue;
+            }
+            // (a 64-bit number no address is wanted of)
+            if area == Some(8) && numbers.contains(&local) {
+                let place = Place::Reg(self.variable(true));
+                self.vars.insert(local, (place, Ty::ptr_to(Ty::U8)));
                 continue;
             }
             let ty = if kind == VarKind::Str { Ty::ptr_to(Ty::U8) } else { self.cg.types.var(&local).resolved() };
@@ -5866,7 +6070,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn compare(&mut self, cc: Cc, wide: bool, left: Op, right: Op) -> Op {
         let (left, right) = if wide { (self.wide(left), self.wide(right)) } else { (left, right) };
         let (cc, a, b) = match (left, right) {
-            (Op::I(a), Op::I(b)) => return Op::I(i64::from(cc.holds(a, b))),
+            (Op::I(a), Op::I(b)) => return Op::I(i64::from(cc.holds(wide, a, b))),
             (Op::I(_), Op::R(b)) => (cc.swapped(), b, left),
             (Op::R(a), b) => (cc, a, b),
         };
@@ -5958,6 +6162,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let value = self.expr(expr);
                 self.compare(Cc::E, wide, value, Op::I(0))
             }
+            // (a 64-bit number just worked out, as an int: its low half)
+            Expr::Unary { op: Token::Star, .. } if low_half(e).is_some_and(|x| self.held_whole(x)) => {
+                let value = self.wide_value(low_half(e).expect("checked"));
+                let (src, dst) = (self.reg(value, true), self.v(false));
+                self.emit(Ins::Mov { dst, src: Op::R(src) });
+                Op::R(dst)
+            }
             Expr::Unary { op: Token::Star, expr } => {
                 let (addr, ty) = self.place(expr);
                 self.load(addr, &ty)
@@ -6000,14 +6211,19 @@ impl<'c, 'a> Lower<'c, 'a> {
             {
                 let Expr::Binary { left, op, right } = &**cond else { unreachable!() };
                 // (`u32`s: compared as unsigned numbers, see `unsigned_sides`)
-                let (cc, left, right) = match unsigned_sides(op, left, right) {
-                    Some(sides) => sides,
-                    None => (Cc::of(op), (**left).clone(), (**right).clone()),
-                };
                 let wide = self.is_ptr(e);
-                let compared_wide = self.is_ptr(&left) || self.is_ptr(&right);
-                let (l, r) = (self.expr(&left), self.expr(&right));
-                let (l, r) = if compared_wide { (self.wide(l), self.wide(r)) } else { (l, r) };
+                let (cc, l, r, compared_wide) = match self.wide_comparison(left, op, right) {
+                    Some((cc, l, r)) => (cc, l, r, true),
+                    None => {
+                        let (cc, left, right) = match unsigned_sides(op, left, right) {
+                            Some(sides) => sides,
+                            None => (Cc::of(op), (**left).clone(), (**right).clone()),
+                        };
+                        let compared_wide = self.is_ptr(&left) || self.is_ptr(&right);
+                        let (l, r) = (self.expr(&left), self.expr(&right));
+                        if compared_wide { (cc, self.wide(l), self.wide(r), true) } else { (cc, l, r, false) }
+                    }
+                };
                 let a = self.reg(l, compared_wide);
                 let (yes, no) = (self.expr(then), self.expr(otherwise));
                 let (yes, no) = if wide { (self.wide(yes), self.wide(no)) } else { (yes, no) };
@@ -6076,6 +6292,9 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// `left op right` on ints and pointers. `at` is where a division is written, for the error
     /// when it divides by zero.
     fn binary(&mut self, left: &Expr, op: &Token, right: &Expr, at: Option<&String>) -> Op {
+        if let Some((cc, a, b)) = self.wide_comparison(left, op, right) {
+            return self.compare(cc, true, a, b);
+        }
         let (lt, rt) = (self.cg.types.of(left).resolved(), self.cg.types.of(right).resolved());
         // (ints divided by a number above 0: a quotient by another such number is one quotient,
         // by the product of the two if that fits, rounded toward 0 the same (`(x div 10) div 24`
@@ -6303,7 +6522,384 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     /// A call of `name`; its value, if that's `used`.
+    // ---- 64-bit numbers ----
+    //
+    // `lower` keeps an `i64` or `u64` in memory and works on it with calls of the runtime that are
+    // given addresses (`__sf_wide_add(a, b, out)`, whose value is `out`), as a 32-bit processor
+    // needs. Here each of those calls is the instruction that does it, on registers: its result
+    // goes to `out` only where that's a place of the program's, or its address is wanted.
+
+    /// What a call of the runtime's 64-bit function `name` works out, if it's one made here, and
+    /// where the call would put it.
+    fn wide_result<'e>(&mut self, name: &str, args: &'e [Expr]) -> Option<(Op, &'e Expr)> {
+        let op = name.strip_prefix("__sf_wide_")?;
+        let bin = match op {
+            "add" => Some(BinOp::Add),
+            "sub" => Some(BinOp::Sub),
+            "mul" => Some(BinOp::Mul),
+            "and" => Some(BinOp::And),
+            "or" => Some(BinOp::Or),
+            "xor" => Some(BinOp::Xor),
+            _ => None,
+        };
+        let number = |e: &Expr| CodeGen::constant(e);
+        Some(match (op, args) {
+            (_, [a, b, out]) if bin.is_some() => {
+                let (a, b) = (self.wide_value(a), self.wide_value(b));
+                (self.wide_arith(bin?, a, b), out)
+            }
+            ("set", [out, low, high]) if number(low).is_some() && number(high).is_some() => {
+                let (low, high) = (number(low)?, number(high)?);
+                (Op::I((high << 32) | i64::from(low as u32)), out)
+            }
+            ("set", [out, low, high]) => {
+                let (low, high) = (self.expr(low), self.expr(high));
+                let low = self.zeros_above(low);
+                let (high, up) = (self.wide_reg(high), self.v(true));
+                self.emit(Ins::Shift { left: true, wide: true, dst: up, a: high, count: Op::I(32) });
+                (self.wide_arith(BinOp::Or, Op::R(up), low), out)
+            }
+            ("from_int", [out, value]) => {
+                let value = self.expr(value);
+                (self.wide(value), out)
+            }
+            ("from_u32", [out, value]) => {
+                let value = self.expr(value);
+                (self.zeros_above(value), out)
+            }
+            ("neg", [a, out]) => {
+                let a = self.wide_value(a);
+                (self.wide_arith(BinOp::Sub, Op::I(0), a), out)
+            }
+            ("not", [a, out]) => {
+                let a = self.wide_value(a);
+                (self.wide_arith(BinOp::Xor, a, Op::I(-1)), out)
+            }
+            ("shl", [a, n, out]) | ("shr", [a, n, out, _]) => {
+                let sign = args.get(3).is_some_and(|s| number(s) != Some(0));
+                let (a, n) = (self.wide_value(a), self.expr(n));
+                let a = self.reg(a, true);
+                let count = match n {
+                    Op::I(c) => Op::I(c & 63),
+                    other => other,
+                };
+                let dst = self.v(true);
+                self.emit(if op == "shl" || sign { Ins::Shift { left: op == "shl", wide: true, dst, a, count } } else { Ins::ShiftZeros { dst, a, count } });
+                (Op::R(dst), out)
+            }
+            ("div", [a, b, out, sign, rest, message]) if number(sign).is_some() && number(rest).is_some() => {
+                let (signed, rem) = (number(sign)? != 0, number(rest)? != 0);
+                (self.wide_division(a, b, signed, rem, message), out)
+            }
+            _ => return None,
+        })
+    }
+
+    /// `a op b`, 64 bits (a number that an instruction can't hold in a register first).
+    fn wide_arith(&mut self, op: BinOp, a: Op, b: Op) -> Op {
+        if let (Op::I(a), Op::I(b)) = (a, b) {
+            return Op::I(match op {
+                BinOp::Add => a.wrapping_add(b),
+                BinOp::Sub => a.wrapping_sub(b),
+                BinOp::Mul => a.wrapping_mul(b),
+                BinOp::And => a & b,
+                BinOp::Or => a | b,
+                BinOp::Xor => a ^ b,
+            });
+        }
+        let (a, b) = if matches!(a, Op::I(_)) && op != BinOp::Sub { (b, a) } else { (a, b) };
+        let a = self.reg(a, true);
+        let b = match b {
+            Op::I(c) if !fits(c) => Op::R(self.reg(b, true)),
+            other => other,
+        };
+        let dst = self.v(true);
+        self.emit(Ins::Bin { op, wide: true, dst, a, b });
+        Op::R(dst)
+    }
+
+    /// The 32 bits of `op` as 64, zeros above them.
+    fn zeros_above(&mut self, op: Op) -> Op {
+        match op {
+            Op::I(c) => Op::I(i64::from(c as u32)),
+            Op::R(_) => {
+                let (a, up, dst) = (self.wide_reg(op), self.v(true), self.v(true));
+                self.emit(Ins::Shift { left: true, wide: true, dst: up, a, count: Op::I(32) });
+                self.emit(Ins::ShiftZeros { dst, a: up, count: Op::I(32) });
+                Op::R(dst)
+            }
+        }
+    }
+
+    /// The register of the 64-bit variable whose address `e` is, if it's in one (see `wide_locals`).
+    fn wide_home(&self, e: &Expr) -> Option<V> {
+        match &self.vars.get(wide_variable(e)?)?.0 {
+            Place::Reg(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// The 64-bit `value` put at address `to`, which is given back as (base, disp) if it's in memory.
+    fn wide_store(&mut self, to: &Expr, value: Op) -> Option<(Base, i64)> {
+        if let Some(home) = self.wide_home(to) {
+            self.mov(home, value);
+            return None;
+        }
+        let (base, disp) = self.base(to);
+        let (base, disp) = self.operand(base, disp, false);
+        self.store(Addr::at(base.clone(), disp), value, 8);
+        Some((base, disp))
+    }
+
+    /// Whether the 64-bit number at address `e` is in a register, or is worked out into one here
+    /// (`wide_value`), a choice's either way: it may have no place in memory.
+    fn held_whole(&self, e: &Expr) -> bool {
+        match uncast(e) {
+            Expr::Ternary { then, otherwise, .. } => self.held_whole(then) || self.held_whole(otherwise),
+            inner => wide_name(e) || wide_name(inner) || self.wide_home(e).is_some(),
+        }
+    }
+
+    /// The 64-bit number at address `e`: read from there, or worked out if a call made here gives it.
+    fn wide_value(&mut self, e: &Expr) -> Op {
+        if let Some(home) = self.wide_home(e) {
+            return Op::R(home);
+        }
+        if let Some((value, out)) = self.wide_call(e) {
+            if !scratch(out) {
+                self.wide_store(out, value);
+                if let Some(home) = self.wide_home(out) {
+                    return Op::R(home);
+                }
+            }
+            return value;
+        }
+        // (a choice between two)
+        if let Expr::Ternary { cond, then, otherwise } = uncast(e) {
+            let dst = self.variable(true);
+            let (yes, no, end) = (self.block(), self.block(), self.block());
+            self.branch(cond, yes, no);
+            for (block, value) in [(yes, then), (no, otherwise)] {
+                self.start(block);
+                let value = self.wide_value(value);
+                self.mov(dst, value);
+                self.jump(end);
+            }
+            self.start(end);
+            return Op::R(dst);
+        }
+        let (base, disp) = self.base(e);
+        let (base, disp) = self.operand(base, disp, false);
+        let dst = self.v(true);
+        self.emit(Ins::Load { dst, addr: Addr::at(base, disp), size: 8, signed: false });
+        Op::R(dst)
+    }
+
+    /// `e`'s value and where its call puts it, if it's a call made here (see `wide_result`).
+    fn wide_call<'e>(&mut self, e: &'e Expr) -> Option<(Op, &'e Expr)> {
+        match e {
+            Expr::Cast { expr, ty: Type::Pointer(_) } => self.wide_call(expr),
+            Expr::Call { name, args } => self.wide_result(name, args),
+            _ => None,
+        }
+    }
+
+    /// A comparison of two 64-bit numbers (`__sf_wide_cmp(a, b, signed) < 0`).
+    fn wide_comparison(&mut self, left: &Expr, op: &Token, right: &Expr) -> Option<(Cc, Op, Op)> {
+        let Expr::Call { name, args } = left else { return None };
+        let [a, b, sign] = &args[..] else { return None };
+        if name != "__sf_wide_cmp" || !is_comparison(op) || CodeGen::constant(right) != Some(0) {
+            return None;
+        }
+        let signed = CodeGen::constant(sign)? != 0;
+        let (a, b) = (self.wide_value(a), self.wide_value(b));
+        let a = self.reg(a, true);
+        let b = match b {
+            Op::I(c) if !fits(c) => Op::R(self.reg(b, true)),
+            other => other,
+        };
+        let cc = match Cc::of(op) {
+            Cc::L if !signed => Cc::B,
+            Cc::Le if !signed => Cc::Be,
+            Cc::G if !signed => Cc::A,
+            Cc::Ge if !signed => Cc::Ae,
+            cc => cc,
+        };
+        Some((cc, Op::R(a), b))
+    }
+
+    /// `a / d`, unsigned, for `d` not a power of 2 (Granlund and Montgomery): the high half of `a`
+    /// times a multiplier, 2^(64 + k) / d rounded up, exact where that's at most 2^k / d above it.
+    fn unsigned_quotient(&mut self, a: V, d: u64) -> Op {
+        let zeros = d.trailing_zeros();
+        let multiplier = |odd: u64, bits: u32| (0..=64 - (odd - 1).leading_zeros()).find_map(|k| {
+            // (2^(64 + k) can be 2^128: worked out from one less)
+            let below = if k == 64 { u128::MAX } else { (1u128 << (64 + k)) - 1 };
+            let m = below / u128::from(odd) + 1;
+            let above = m.wrapping_mul(u128::from(odd)).wrapping_sub(below.wrapping_add(1));
+            (m <= u128::from(u64::MAX) && above <= 1u128 << (k + 64 - bits)).then_some((m as u64, k))
+        });
+        let shifted = |this: &mut Self, a: V, count: u32| {
+            if count == 0 {
+                return a;
+            }
+            let dst = this.v(true);
+            this.emit(Ins::ShiftZeros { dst, a, count: Op::I(i64::from(count)) });
+            dst
+        };
+        // (as it is, or with `d`'s factors of 2 taken off both first)
+        let way = multiplier(d, 64).map(|(m, k)| (0, m, k)).or_else(|| (zeros > 0).then(|| multiplier(d >> zeros, 64 - zeros)).flatten().map(|(m, k)| (zeros, m, k)));
+        if let Some((first, m, k)) = way {
+            let a = shifted(self, a, first);
+            let m = self.reg(Op::I(m as i64), true);
+            let high = self.v(true);
+            self.emit(Ins::MulHigh { signed: false, dst: high, a: m, b: a });
+            return Op::R(shifted(self, high, k));
+        }
+        // (a multiplier of 65 bits, its top one added apart: (((a - high) >> 1) + high) >> (k - 1))
+        let k = 64 - (d - 1).leading_zeros();
+        let below = if k == 64 { u128::MAX } else { (1u128 << (64 + k)) - 1 };
+        let m = self.reg(Op::I((below / u128::from(d) + 1) as u64 as i64), true);
+        let high = self.v(true);
+        self.emit(Ins::MulHigh { signed: false, dst: high, a: m, b: a });
+        let rest = self.wide_arith(BinOp::Sub, Op::R(a), Op::R(high));
+        let rest = self.reg(rest, true);
+        let half = shifted(self, rest, 1);
+        let sum = self.wide_arith(BinOp::Add, Op::R(half), Op::R(high));
+        let sum = self.reg(sum, true);
+        Op::R(shifted(self, sum, k - 1))
+    }
+
+    /// `a / d`, signed and toward zero, for `d` other than 0, 1 and -1 (Granlund and Montgomery's
+    /// signed way, whose multiplier is 2^63 to 2^64: as a signed one 2^64 less, so `a` is added).
+    fn signed_quotient(&mut self, a: V, d: i64) -> Op {
+        let size = d.unsigned_abs();
+        let bits = 64 - (size - 1).leading_zeros();
+        let m = self.reg(Op::I(((1u128 << (63 + bits)) / u128::from(size) + 1) as u64 as i64), true);
+        let high = self.v(true);
+        self.emit(Ins::MulHigh { signed: true, dst: high, a: m, b: a });
+        let sum = self.wide_arith(BinOp::Add, Op::R(high), Op::R(a));
+        let sum = self.reg(sum, true);
+        let (quotient, sign) = (self.v(true), self.v(true));
+        self.emit(Ins::Shift { left: false, wide: true, dst: quotient, a: sum, count: Op::I(i64::from(bits) - 1) });
+        self.emit(Ins::Shift { left: false, wide: true, dst: sign, a, count: Op::I(63) });
+        // (1 more for an `a` below 0; for a `d` below 0 the other way about)
+        let (from, less) = if d < 0 { (sign, quotient) } else { (quotient, sign) };
+        self.wide_arith(BinOp::Sub, Op::R(from), Op::R(less))
+    }
+
+    /// `a / b` or (`rem`) `a % b`, 64 bits; `message` is what a division by zero says.
+    fn wide_division(&mut self, a: &Expr, b: &Expr, signed: bool, rem: bool, message: &Expr) -> Op {
+        let (a, b) = (self.wide_value(a), self.wide_value(b));
+        // (an unsigned one by a power of 2: a shift, or its low bits)
+        if let Op::I(c) = b
+            && !signed
+            && (c as u64).is_power_of_two()
+        {
+            if rem {
+                return self.wide_arith(BinOp::And, a, Op::I(c.wrapping_sub(1)));
+            }
+            let (a, dst) = (self.reg(a, true), self.v(true));
+            self.emit(Ins::ShiftZeros { dst, a, count: Op::I(i64::from((c as u64).trailing_zeros())) });
+            return Op::R(dst);
+        }
+        let known = match b {
+            Op::I(c) => Some(c),
+            Op::R(_) => None,
+        };
+        // (by any other number, for speed: a multiplication, 3 cycles or 4 where `div` takes 7 to 18)
+        if let Some(c) = known
+            && !self.f.small
+            && c != 0
+            && !(signed && matches!(c, 1 | -1))
+        {
+            let a = self.reg(a, true);
+            let quotient = if signed { self.signed_quotient(a, c) } else { self.unsigned_quotient(a, c as u64) };
+            if !rem {
+                return quotient;
+            }
+            let times = self.wide_arith(BinOp::Mul, quotient, Op::I(c));
+            return self.wide_arith(BinOp::Sub, Op::R(a), times);
+        }
+        let (a, b, dst) = (self.reg(a, true), self.reg(b, true), self.v(true));
+        if known.is_none_or(|c| c == 0) {
+            let (fails, goes_on) = (self.block(), self.block());
+            self.end(Term::Br { cc: Cc::E, wide: true, cmp: Cmp::Regs(b, Op::I(0)), yes: fails, no: goes_on });
+            self.start(fails);
+            self.call(runtime::DIVISION_BY_ZERO, std::slice::from_ref(message), false);
+            self.jump(goes_on);
+            self.start(goes_on);
+        }
+        if !signed || known.is_some_and(|c| c != -1) {
+            self.emit(Ins::DivWide { rem, signed, dst, a, b });
+            return Op::R(dst);
+        }
+        // (by -1: the number negated, as the least one divided by it would be a trap)
+        let (negate, divide, end) = (self.block(), self.block(), self.block());
+        self.end(Term::Br { cc: Cc::E, wide: true, cmp: Cmp::Regs(b, Op::I(-1)), yes: negate, no: divide });
+        self.start(negate);
+        if rem {
+            self.emit(Ins::Mov { dst, src: Op::I(0) });
+        } else {
+            let zero = self.reg(Op::I(0), true);
+            self.emit(Ins::Bin { op: BinOp::Sub, wide: true, dst, a: zero, b: Op::R(a) });
+        }
+        self.jump(end);
+        self.start(divide);
+        self.emit(Ins::DivWide { rem, signed, dst, a, b });
+        self.start(end);
+        Op::R(dst)
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], used: bool) -> Op {
+        // (a 64-bit number's operation, its result put where the call says)
+        if let Some((value, out)) = self.wide_result(name, args) {
+            return match self.wide_store(out, value) {
+                Some((base, disp)) if used => Op::R(self.address(base, disp)),
+                _ => Op::I(0),
+            };
+        }
+        // (a function that only reads a number in a register is given the address of a copy)
+        if args.iter().take(wide_reads(name)).any(|a| self.wide_home(a).is_some()) {
+            let mut args = args.to_vec();
+            for (i, arg) in args.iter_mut().enumerate().take(wide_reads(name)) {
+                if let Some(home) = self.wide_home(arg) {
+                    let copy = format!("{}.read{i}", wide_variable(arg).expect("checked"));
+                    let slot = match self.vars.get(&copy) {
+                        Some((Place::Slot(slot), _)) => *slot,
+                        _ => self.slot(8),
+                    };
+                    self.vars.insert(copy.clone(), (Place::Slot(slot), Ty::ptr_to(Ty::U8)));
+                    self.emit(Ins::Store { addr: Addr::slot(slot), src: Op::R(home), size: 8 });
+                    *arg = Expr::Cast { expr: Box::new(Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(copy)) }), ty: Type::Pointer(Box::new(Type::Int)) };
+                }
+            }
+            return self.call(name, &args, used);
+        }
+        if name == "__sf_wide_truth"
+            && let [a] = args
+        {
+            let a = self.wide_value(a);
+            let a = self.reg(a, true);
+            return self.compare(Cc::Ne, true, Op::R(a), Op::I(0));
+        }
+        if name == COPY
+            && let [to, from, Expr::Literal(Literal::Int(8))] = args
+            && (self.held_whole(from) || self.wide_home(to).is_some() || wide_marked(from))
+        {
+            let value = self.wide_value(from);
+            return match self.wide_store(to, value) {
+                Some((base, disp)) if used => Op::R(self.address(base, disp)),
+                _ => Op::I(0),
+            };
+        }
+        if name == ZERO
+            && let [to, Expr::Literal(Literal::Int(8))] = args
+            && let Some(home) = self.wide_home(to)
+        {
+            self.emit(Ins::Mov { dst: home, src: Op::I(0) });
+            return Op::I(0);
+        }
         // a function's address: where its code is (the function made, as one that's called)
         if name == crate::frontend::lower::FN_ADDRESS
             && let [Expr::Literal(Literal::String(function))] = args
@@ -6889,7 +7485,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn compare_branch(&mut self, cc: Cc, wide: bool, left: Op, right: Op, yes: B, no: B) {
         let (left, right) = if wide { (self.wide(left), self.wide(right)) } else { (left, right) };
         let (cc, a, b) = match (left, right) {
-            (Op::I(a), Op::I(b)) => return self.jump(if cc.holds(a, b) { yes } else { no }),
+            (Op::I(a), Op::I(b)) => return self.jump(if cc.holds(wide, a, b) { yes } else { no }),
             (Op::I(_), Op::R(b)) => (cc.swapped(), b, left),
             (Op::R(a), b) => (cc, a, b),
         };
@@ -6968,6 +7564,12 @@ impl<'c, 'a> Lower<'c, 'a> {
 
     /// Go to `yes` if `cond` holds, else to `no`.
     fn branch(&mut self, cond: &Expr, yes: B, no: B) {
+        if let Expr::Binary { left, op, right } = cond
+            && let Some((cc, a, b)) = self.wide_comparison(left, op, right)
+        {
+            self.compare_branch(cc, true, a, b, yes, no);
+            return;
+        }
         match cond {
             Expr::Binary { left, op, right } if is_comparison(op) && (self.is_float(left) || self.is_float(right)) => {
                 // (a jump on what `ucomisd` says, no 0 or 1 made first; `==` and `!=` need a NaN, equal to
@@ -7320,7 +7922,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let ty = stored(self.cg.types, address);
         let size = match ty {
             Ty::Int => 4,
-            Ty::U8 | Ty::I8 => 1,
+            Ty::U8 | Ty::I8 | Ty::Bool => 1,
             Ty::Float => 8,
             _ => return None,
         };
@@ -7551,6 +8153,76 @@ impl<'c, 'a> Lower<'c, 'a> {
         Some(plan.values.len() - 1)
     }
 
+    /// Whether `e` is a byte from 0 to 255 whatever type it's seen as: an element of an array of
+    /// them, a value of that type that stays the same, or a number.
+    fn byte_side(&self, e: &Expr, changed: &HashSet<String>) -> bool {
+        let byte = |e: &Expr| matches!(self.cg.types.of(e).resolved(), Ty::U8 | Ty::Bool);
+        match e {
+            Expr::At { expr, .. } => self.byte_side(expr, changed),
+            Expr::Cast { expr, ty: Type::Int | Type::U32 } => self.byte_side(expr, changed),
+            Expr::Unary { op: Token::Star, .. } => byte(e),
+            _ => CodeGen::constant(e).is_some_and(|c| (0..256).contains(&c)) || byte(e) && self.invariant(e, changed),
+        }
+    }
+
+    /// 1 in the lanes where condition `cond` holds (of unsigned bytes, elements of arrays among
+    /// them), 0 in the others.
+    fn byte_ones<'e>(&self, cond: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+        let one = |plan: &mut Plan<'e>| {
+            plan.values.iter().position(|v| matches!(v, LanesOf::Splat(e) if std::ptr::eq(*e, &ONE_EXPR))).unwrap_or_else(|| {
+                plan.values.push(LanesOf::Splat(&ONE_EXPR));
+                plan.values.len() - 1
+            })
+        };
+        let value = match cond {
+            Expr::At { expr, .. } => return self.byte_ones(expr, plan, changed),
+            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } => {
+                let a = self.byte_ones(left, plan, changed)?;
+                let b = self.byte_ones(right, plan, changed)?;
+                LanesOf::Bin(if *op == Token::AndAnd { VBin::And } else { VBin::Or }, a, b)
+            }
+            Expr::Binary { left, op, right } if is_comparison(op) && self.byte_side(left, changed) && self.byte_side(right, changed) => {
+                let a = self.lanes(left, plan, changed)?;
+                let b = self.lanes(right, plan, changed)?;
+                LanesOf::Ones { cc: Cc::of(op), a, b, one: one(plan) }
+            }
+            // (a flag)
+            Expr::Unary { op: Token::Star, .. } if self.byte_side(cond, changed) => {
+                let a = self.lanes(cond, plan, changed)?;
+                if self.cg.types.of(cond).resolved() == Ty::Bool {
+                    return (plan.size == 1).then_some(a);
+                }
+                plan.values.push(LanesOf::Splat(&ZERO_EXPR));
+                let b = plan.values.len() - 1;
+                LanesOf::Ones { cc: Cc::Ne, a, b, one: one(plan) }
+            }
+            _ => return None,
+        };
+        plan.values.push(value);
+        (plan.size == 1).then_some(plan.values.len() - 1)
+    }
+
+    /// Bytes to add up in each lane for `s += e`: elements as they are, or 1 where `e` holds.
+    fn byte_terms<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+        match e {
+            Expr::At { expr, .. } | Expr::Cast { expr, ty: Type::Int | Type::U32 } => self.byte_terms(expr, plan, changed),
+            Expr::Unary { op: Token::Star, .. } if self.byte_side(e, changed) => self.lanes(e, plan, changed).filter(|_| plan.size == 1),
+            Expr::Binary { op, .. } if is_comparison(op) || matches!(op, Token::AndAnd | Token::OrOr) => self.byte_ones(e, plan, changed),
+            _ => None,
+        }
+    }
+
+    /// Whether every comparison in `cond` is of bytes (see `byte_ones`).
+    fn of_bytes(&self, cond: &Expr, changed: &HashSet<String>) -> bool {
+        match cond {
+            Expr::At { expr, .. } | Expr::Cast { expr, ty: Type::Int | Type::U32 } => self.of_bytes(expr, changed),
+            Expr::Binary { left, op: Token::AndAnd | Token::OrOr, right } => self.of_bytes(left, changed) && self.of_bytes(right, changed),
+            Expr::Binary { left, op, right } if is_comparison(op) => self.byte_side(left, changed) && self.byte_side(right, changed),
+            Expr::Unary { op: Token::Star, .. } => self.byte_side(cond, changed),
+            _ => false,
+        }
+    }
+
     /// The loop with this condition, body and step, as a kernel can do it, if it can: a loop that
     /// counts up by 1 to a limit that stays the same, whose body only writes elements of arrays at
     /// the counter (each the same work on elements of arrays at the counter and on values that
@@ -7626,6 +8298,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                     match value {
                         Expr::Binary { left, op: Token::Plus, right } if is_it(left) || is_it(right) => {
                             let other = if is_it(left) { right } else { left };
+                            if self.of_bytes(other, &changed) {
+                                let value = self.byte_terms(other, &mut plan, &changed)?;
+                                if !fold(&mut plan, name, Fold::Bytes, value) {
+                                    return None;
+                                }
+                                continue;
+                            }
                             let value = self.lanes(other, &mut plan, &changed)?;
                             fold(&mut plan, name, Fold::Sum, value)
                         }
@@ -7654,6 +8333,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let [IRNode::Assign { name, value }] = then[..] else { return None };
                     let is_it = |e: &Expr| matches!(e, Expr::Variable(v) if v == name);
                     match (cond, value) {
+                        // (the same of bytes)
+                        (_, Expr::Binary { left, op: Token::Plus, right }) if is_it(left) && CodeGen::constant(right) == Some(1) && self.of_bytes(cond, &changed) => {
+                            let value = self.byte_ones(cond, &mut plan, &changed)?;
+                            fold(&mut plan, name, Fold::Bytes, value)
+                        }
                         // `if (a[i] == k) s += 1`: a count
                         (_, Expr::Binary { left, op: Token::Plus, right }) if is_it(left) && CodeGen::constant(right).is_some() => {
                             let mask = self.mask(cond, &mut plan, &changed)?;
@@ -7695,10 +8379,10 @@ impl<'c, 'a> Lower<'c, 'a> {
         if plan.refs.is_empty() || (plan.stores.is_empty() && plan.folds.is_empty()) {
             return None;
         }
-        // (bytes are only written, and only with what takes nothing from higher bits: summing
-        // them would need wider lanes)
+        // (bytes are written only with what takes nothing from higher bits, and added up only as
+        // unsigned ones)
         let ints_only = |v: &LanesOf<&Expr>| matches!(v, LanesOf::Counter | LanesOf::Shift { .. } | LanesOf::Mask { .. } | LanesOf::Bin(VBin::Mul | VBin::Max | VBin::Min, ..));
-        if plan.size == 1 && (!plan.folds.is_empty() || plan.values.iter().any(ints_only)) {
+        if plan.folds.iter().any(|(_, how, _)| (*how == Fold::Bytes) != (plan.size == 1)) || plan.size == 1 && plan.values.iter().any(ints_only) {
             return None;
         }
         // (doubles: every array as far apart from one lane to the next, nothing folded, the
@@ -8196,6 +8880,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 LanesOf::Shift { left, a, by } => Lanes::Shift { left: *left, a: *a, by: *by },
                 LanesOf::Not(a) => Lanes::Not(*a),
                 LanesOf::Mask { cc, a, b } => Lanes::Mask { cc: *cc, a: *a, b: *b },
+                LanesOf::Ones { cc, a, b, one } => Lanes::Ones { cc: *cc, a: *a, b: *b, one: *one },
             });
         }
         let mut folds = Vec::new();
@@ -10382,7 +11067,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                     };
                     (*dst, CodeGen::int(value))
                 }),
-                Ins::Set { cc, dst, cmp: Cmp::Regs(a, Op::I(b)), .. } => known.get(a).map(|a| (*dst, i64::from(cc.holds(*a, *b)))),
+                Ins::Set { cc, wide, dst, cmp: Cmp::Regs(a, Op::I(b)) } => known.get(a).map(|a| (*dst, i64::from(cc.holds(*wide, *a, *b)))),
                 Ins::Ext { dst, src } => known.get(src).map(|c| (*dst, *c)),
                 // (a bool given to a function whose code is put here)
                 Ins::Narrow { signed, size: size @ (1 | 2), dst, src } => known.get(src).map(|c| {
@@ -10453,7 +11138,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
         for index in sure.into_iter().rev() {
             block.ins.remove(index);
         }
-        if let Term::Br { cc, cmp: Cmp::Regs(a, other), yes, no, .. } = &mut block.term {
+        if let Term::Br { cc, wide, cmp: Cmp::Regs(a, other), yes, no } = &mut block.term {
             if let Op::R(v) = *other
                 && let Some(c) = known.get(&v)
                 && fits(*c)
@@ -10462,7 +11147,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 changed = true;
             }
             if let (Some(a), Op::I(other)) = (known.get(a), *other) {
-                block.term = Term::Jmp(if cc.holds(*a, other) { *yes } else { *no });
+                block.term = Term::Jmp(if cc.holds(*wide, *a, other) { *yes } else { *no });
                 changed = true;
             }
         }
@@ -10641,8 +11326,8 @@ fn thread(f: &mut Func) -> bool {
             }
             match &block.term {
                 Term::Jmp(next) => at = *next,
-                Term::Br { cc, cmp: Cmp::Regs(a, Op::I(k)), yes, no, .. } => {
-                    target = known.get(a).map(|c| if cc.holds(*c, *k) { *yes } else { *no });
+                Term::Br { cc, wide, cmp: Cmp::Regs(a, Op::I(k)), yes, no } => {
+                    target = known.get(a).map(|c| if cc.holds(*wide, *c, *k) { *yes } else { *no });
                     break;
                 }
                 _ => break,
@@ -12121,7 +12806,7 @@ fn known_tests(f: &mut Func) -> bool {
             return Some(!held);
         }
         match (cc, held) {
-            (Cc::E, true) | (Cc::Ne, false) => Some(other.holds(k, k)),
+            (Cc::E, true) | (Cc::Ne, false) => Some(other.holds(true, k, k)),
             (Cc::E, false) | (Cc::Ne, true) => match other {
                 Cc::E => Some(false),
                 Cc::Ne => Some(true),
@@ -12345,6 +13030,9 @@ fn dead_stores(f: &mut Func) {
                     | Ins::Ext { .. }
                     | Ins::Narrow { .. }
                     | Ins::Div { .. }
+                    | Ins::DivWide { .. }
+                    | Ins::MulHigh { .. }
+                    | Ins::ShiftZeros { .. }
                     | Ins::DivRem { .. }
                     | Ins::DivBy { .. }
                     | Ins::FConst { .. }
@@ -12706,7 +13394,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -13739,6 +14427,9 @@ fn reuse(f: &mut Func) {
                     | Ins::Narrow { .. }
                     | Ins::Store { .. }
                     | Ins::Div { .. }
+                    | Ins::DivWide { .. }
+                    | Ins::MulHigh { .. }
+                    | Ins::ShiftZeros { .. }
                     | Ins::DivRem { .. }
                     | Ins::DivBy { .. }
                     | Ins::FConst { .. }
@@ -14411,6 +15102,19 @@ impl Graph {
                         g.hints[*a].push(Hint::Reg(RAX));
                         g.hints[*dst].push(Hint::Reg(if *rem { RDX } else { RAX }));
                     }
+                    // (the factors either way round: rax holds one)
+                    Ins::MulHigh { dst, a, b, .. } => {
+                        changed = bit(RAX) | bit(RDX);
+                        g.forbidden[*b] |= changed;
+                        g.hints[*a].push(Hint::Reg(RAX));
+                        g.hints[*dst].push(Hint::Reg(RDX));
+                    }
+                    Ins::DivWide { rem, dst, a, b, .. } => {
+                        changed = bit(RAX) | bit(RDX);
+                        g.forbidden[*b] |= changed;
+                        g.hints[*a].push(Hint::Reg(RAX));
+                        g.hints[*dst].push(Hint::Reg(if *rem { RDX } else { RAX }));
+                    }
                     // (by a power of two, where the registers are; by another number, in eax and
                     // edx: see `Emit::divide_by`)
                     Ins::DivBy { by, .. } if i64::from(*by as i32).unsigned_abs().is_power_of_two() => {}
@@ -14433,7 +15137,7 @@ impl Graph {
                         g.hints[*rem].push(Hint::Reg(RDX));
                     }
                     // the count of a shift is in cl
-                    Ins::Shift { dst, a, count: Op::R(count), .. } => {
+                    Ins::Shift { dst, a, count: Op::R(count), .. } | Ins::ShiftZeros { dst, a, count: Op::R(count) } => {
                         changed = bit(RCX);
                         spared = Some(*count);
                         g.forbidden[*dst] |= changed;
@@ -14481,7 +15185,7 @@ impl Graph {
                             g.same(*dst, *b);
                         }
                     }
-                    Ins::Un { dst, a, .. } | Ins::Shift { dst, a, .. } | Ins::AddWide { dst, a, .. } => g.same(*dst, *a),
+                    Ins::Un { dst, a, .. } | Ins::Shift { dst, a, .. } | Ins::ShiftZeros { dst, a, .. } | Ins::AddWide { dst, a, .. } => g.same(*dst, *a),
                     _ => {}
                 }
                 if changed != 0 {
@@ -14741,7 +15445,9 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
         // the frame from there)
         let made = f.order.iter().flat_map(|b| &f.blocks[*b].ins).find(|ins| ins.defs().contains(&v)).cloned();
         let number = matches!(made, Some(Ins::FConst { .. }));
-        let one_of_many = number && f.order.iter().flat_map(|b| &f.blocks[*b].ins).any(|ins| matches!(ins, Ins::Call { args, .. } if args.len() > FLOAT_ARGS && ins.uses().contains(&v)));
+        // (the same of an address, where a call takes more than there are sure to be registers for)
+        let at_once = if number { FLOAT_ARGS } else { 10 };
+        let one_of_many = f.order.iter().flat_map(|b| &f.blocks[*b].ins).any(|ins| matches!(ins, Ins::Call { args, .. } if args.len() > at_once && ins.uses().contains(&v)));
         let often = |ins: &Ins| match ins {
             Ins::Lea { addr: Addr { base: Base::Symbol(_), .. }, .. } => 6,
             _ => u32::MAX,
@@ -15185,6 +15891,48 @@ impl VectorCode {
         }
     }
 
+    /// `d` = 1 in the lanes of a byte where `a cc b` holds (as unsigned ones), 0 in the others;
+    /// `one` holds 1 in each.
+    fn byte_ones(&mut self, cc: Cc, width: i64, d: usize, a: usize, b: usize, one: usize) {
+        // (the sides swapped for greater)
+        let (cc, a, b) = match cc {
+            Cc::G => (Cc::L, b, a),
+            Cc::Ge => (Cc::Le, b, a),
+            _ => (cc, a, b),
+        };
+        let (d, a, b, one) = (Self::reg(width, d), Self::reg(width, a), Self::reg(width, b), Self::reg(width, one));
+        if self.cpu == Cpu::Avx512 {
+            let predicate = match cc {
+                Cc::E => 0,
+                Cc::L => 1,
+                Cc::Le => 2,
+                _ => 4,
+            };
+            self.line(format!("vpcmpub k1, {a}, {b}, {predicate}"));
+            self.line(format!("vpmovm2b {d}, k1"));
+            self.line(format!("vpandd {d}, {d}, {one}"));
+            return;
+        }
+        // (below: what's left of `b` less `a`, 0 where it's less than nothing; at most: the lesser
+        // of the two is `a`)
+        let steps: &[(&str, &str, &str)] = match cc {
+            Cc::E => &[("pcmpeqb", &a, &b), ("pand", &d, &one)],
+            Cc::Ne => &[("pcmpeqb", &a, &b), ("pandn", &d, &one)],
+            Cc::L => &[("psubusb", &b, &a), ("pminub", &d, &one)],
+            _ => &[("pminub", &a, &b), ("pcmpeqb", &d, &a), ("pand", &d, &one)],
+        };
+        for (word, x, y) in steps {
+            if self.cpu == Cpu::Sse2 {
+                if *x != d {
+                    self.line(format!("movdqa {d}, {x}"));
+                }
+                self.line(format!("{word} {d}, {y}"));
+            } else {
+                self.line(format!("v{word} {d}, {x}, {y}"));
+            }
+        }
+    }
+
     /// Register `a`'s lanes put together with `op` (a sum, the greatest or the least), into its
     /// first lane: halves folded onto each other.
     fn across(&mut self, op: VBin, width: i64, a: usize) {
@@ -15509,7 +16257,7 @@ impl Emit<'_, '_, '_> {
             rounds[i] = match value {
                 Lanes::Load(_) | Lanes::Counter => true,
                 Lanes::Splat(_) => false,
-                Lanes::Bin(_, a, b) | Lanes::Mask { a, b, .. } => rounds[*a] || rounds[*b],
+                Lanes::Bin(_, a, b) | Lanes::Mask { a, b, .. } | Lanes::Ones { a, b, .. } => rounds[*a] || rounds[*b],
                 Lanes::Shift { a, .. } | Lanes::Not(a) => rounds[*a],
             };
         }
@@ -15561,6 +16309,7 @@ impl Emit<'_, '_, '_> {
                 code.bin(VBin::Xor, size, width, i, *a, 15);
             }
             Lanes::Mask { cc, a, b } => code.mask(*cc, width, i, *a, *b),
+            Lanes::Ones { cc, a, b, one } => code.byte_ones(*cc, width, i, *a, *b, *one),
         };
         // before the rounds: what stays the same, the counter's step, and the folds' first values
         // (a sum starts from the variable's value in its first lane)
@@ -15577,7 +16326,7 @@ impl Emit<'_, '_, '_> {
         for (n, fold) in k.folds.iter().enumerate() {
             let acc = first_fold + n;
             match fold.how {
-                Fold::Sum => code.line(format!("{} xmm{acc}, {}", if cpu == Cpu::Sse2 { "movd" } else { "vmovd" }, self.r(fold.from, 4))),
+                Fold::Sum | Fold::Bytes => code.line(format!("{} xmm{acc}, {}", if cpu == Cpu::Sse2 { "movd" } else { "vmovd" }, self.r(fold.from, 4))),
                 Fold::Max | Fold::Min => code.splat(width, acc, self.r(fold.from, 4)),
                 Fold::Any(_) => code.bin(VBin::Xor, 4, width, acc, acc, acc),
             }
@@ -15600,11 +16349,21 @@ impl Emit<'_, '_, '_> {
         for (n, fold) in k.folds.iter().enumerate() {
             let acc = first_fold + n;
             let op = match fold.how {
-                Fold::Sum => VBin::Add,
+                Fold::Sum | Fold::Bytes => VBin::Add,
                 Fold::Max => VBin::Max,
                 Fold::Min => VBin::Min,
                 Fold::Any(_) => VBin::Or,
             };
+            if fold.how == Fold::Bytes {
+                // (each 8 bytes' sum, below 2^12, in the lower of two lanes)
+                code.zero(15);
+                match cpu {
+                    Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", fold.value)),
+                    _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(fold.value))),
+                }
+                code.bin(op, 4, width, acc, acc, 15);
+                continue;
+            }
             code.bin(op, 4, width, acc, acc, fold.value);
         }
         if let Some(i) = k.values.iter().position(|v| *v == Lanes::Counter) {
@@ -15632,7 +16391,7 @@ impl Emit<'_, '_, '_> {
         for (n, fold) in k.folds.iter().enumerate() {
             let acc = first_fold + n;
             let op = match fold.how {
-                Fold::Sum => VBin::Add,
+                Fold::Sum | Fold::Bytes => VBin::Add,
                 Fold::Max => VBin::Max,
                 Fold::Min => VBin::Min,
                 Fold::Any(_) => VBin::Or,
@@ -16091,6 +16850,40 @@ impl Emit<'_, '_, '_> {
                 let result = if *rem { RDX } else { RAX };
                 if self.reg[*dst] != result {
                     self.emit(&format!("mov {}, {}", self.r(*dst, 4), name(result, 4)));
+                }
+            }
+            Ins::ShiftZeros { dst, a, count } => {
+                if let Op::R(count) = count
+                    && self.reg[*count] != RCX
+                {
+                    self.emit(&format!("mov ecx, {}", self.r(*count, 4)));
+                }
+                if self.reg[*dst] != self.reg[*a] {
+                    self.emit(&format!("mov {}, {}", self.r(*dst, 8), self.r(*a, 8)));
+                }
+                match count {
+                    Op::I(c) => self.emit(&format!("shr {}, {c}", self.r(*dst, 8))),
+                    Op::R(_) => self.emit(&format!("shr {}, cl", self.r(*dst, 8))),
+                }
+            }
+            Ins::MulHigh { signed, dst, a, b } => {
+                if self.reg[*a] != RAX {
+                    self.emit(&format!("mov rax, {}", self.r(*a, 8)));
+                }
+                self.emit(&format!("{} {}", if *signed { "imul" } else { "mul" }, self.r(*b, 8)));
+                if self.reg[*dst] != RDX {
+                    self.emit(&format!("mov {}, rdx", self.r(*dst, 8)));
+                }
+            }
+            Ins::DivWide { rem, signed, dst, a, b } => {
+                if self.reg[*a] != RAX {
+                    self.emit(&format!("mov rax, {}", self.r(*a, 8)));
+                }
+                self.emit(if *signed { "cqo" } else { "xor edx, edx" });
+                self.emit(&format!("{} {}", if *signed { "idiv" } else { "div" }, self.r(*b, 8)));
+                let result = if *rem { RDX } else { RAX };
+                if self.reg[*dst] != result {
+                    self.emit(&format!("mov {}, {}", self.r(*dst, 8), name(result, 8)));
                 }
             }
             Ins::DivBy { rem, dst, a, by, positive, small } => self.divide_by(*rem, *dst, *a, *by, *positive, *small),

@@ -483,7 +483,12 @@ impl Expand<'_> {
                     let wanted = self.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
                     return Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] };
                 }
-                return value;
+                // (a class seen as the one it's made from, whose constructor or method is meant:
+                // `C(int k) : B(k)`)
+                return match &from {
+                    Ty::Struct(_) => Expr::Cast { ty: ty.clone(), expr: Box::new(value) },
+                    _ => value,
+                };
             }
             // `float(n)`, `n as i64`: a struct as a number, by its `__float__` or `__int__`
             Expr::Cast { ty, expr } if Ty::from_declared(ty).is_number() && matches!(self.types.of(expr), Ty::Struct(_)) => {

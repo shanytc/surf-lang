@@ -1,0 +1,43 @@
+// Lists of whole numbers put in order, short ones and long ones (by their digits, at -O3), and
+// `new` and `delete` of small structs, mixed.
+struct Node { left: *Node, right: *Node, key: i64 }
+
+fn put(at: *Node, key: i64) -> *Node {
+    if at == null {
+        return new Node { left: null, right: null, key: key };
+    }
+    if key < at.key { at.left = put(at.left, key); } else { at.right = put(at.right, key); }
+    return at;
+}
+fn take(at: *Node) -> i64 {
+    if at == null { return 0i64; }
+    let sum = take(at.left) * 3i64 + at.key + take(at.right);
+    delete at;
+    return sum;
+}
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    for n in [0, 1, 12, 13, 399, 400, 5000] {
+        for shape in 0..5 {
+            let a: list[int] = [];
+            let b: list[u32] = [];
+            let c: list[i64] = [];
+            let d: list[u64] = [];
+            for i in 0..n {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                let v = shape == 0 ? x : shape == 1 ? x >> 44 : shape == 2 ? (n - i) as u64 : shape == 3 ? (x >> 62) << 61 : x & 0xFF00FF00FFu64;
+                a.append(v as int); b.append(v as u32); c.append(v as i64); d.append(v);
+            }
+            a.sort(); b.sort(); c.sort(); d.sort();
+            let h: u64 = 0;
+            for i in 0..n { h = h * 31 + (a[i] as u64) + (b[i] as u64) * 7 + (c[i] as u64) * 11 + d[i] * 13; }
+            print(n, " ", shape, " ", h);
+        }
+    }
+    for round in 0..3 {
+        let tree: *Node = null;
+        for i in 0..500 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; tree = put(tree, (x >> 1) as i64); }
+        print(take(tree));
+    }
+}

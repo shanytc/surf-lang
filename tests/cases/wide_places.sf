@@ -1,0 +1,42 @@
+// 64- and 128-bit numbers inside structs, tuples, arrays, lists, sets and maps are the same only
+// if all of their bits are: here they differ in the upper half alone.
+struct P { a: i64, b: int }
+
+fn main() {
+    let k = 4294967296i64;
+    let m: dict[u64, int] = {};
+    let n: dict[i64, int] = {};
+    for i in 0..2000 {
+        m[(i as u64) << 32] = i;
+        n[((i - 1000) as i64) * k + 7i64] = i;
+    }
+    let bad = 0;
+    for i in 0..2000 {
+        if m.get((i as u64) << 32, -1) != i { bad += 1; }
+        if n.get(((i - 1000) as i64) * k + 7i64, -1) != i { bad += 1; }
+    }
+    print(len(m), " ", len(n), " ", bad, " ", m.get(5000u64 << 32, -1));
+    let w: dict[u128, int] = {};
+    for i in 0..200 { w[(i as u128) << 96] = i; }
+    for i in 0..200 { if w[(i as u128) << 96] != i { bad += 1; } }
+    print(len(w), " ", bad);
+    let q: dict[P, int] = {};
+    q[P { a: 1i64, b: 1 }] = 1;
+    q[P { a: 1i64 + k, b: 1 }] = 2;
+    print(len(q), " ", q[P { a: 1i64, b: 1 }]);
+    let l: list[i64] = [1i64, 5i64, 2i64 * k + 5i64];
+    print(l.contains(1i64 + k), " ", l.contains(5i64), " ", l.index(2i64 * k + 5i64), " ", l.count(5i64));
+    let s: set[i64] = {1i64};
+    s.add(1i64 + k);
+    print(len(s), " ", (1i64 + 2i64 * k) in s, " ", (1i64 + k) in s);
+    let x = P { a: 1i64, b: 2 };
+    let y = P { a: 1i64 + k, b: 2 };
+    print(x == y, " ", x == x);
+    let t = (1i64, 2);
+    let u = (1i64 + k, 2);
+    print(t == u, " ", t == t);
+    let a: [i64; 2] = [1i64, 2i64];
+    let b: [i64; 2] = [1i64 + k, 2i64];
+    print(a == b, " ", a == a);
+    print(Some(1i64) == Some(1i64 + k));
+}

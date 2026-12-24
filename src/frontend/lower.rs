@@ -88,6 +88,54 @@ const STR_HEADER: usize = 24;
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
+/// Whether the program's `new` can have its memory from the small blocks strings and lists are kept
+/// in (see `__sf_block` in `strings.sf`): all of it given back with `delete`, through a pointer to
+/// the struct made. (C's `free` of a `new`, or a `delete` of a `malloc`, works too: a program that
+/// has any of these gets each `new` from the system's heap.)
+fn new_in_blocks(nodes: &[IRNode], types: &Types) -> bool {
+    let c_heap = |name: &str| matches!(name, "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "strdup");
+    let mut fine = true;
+    for node in nodes {
+        if matches!(node, IRNode::Function { name, .. } if super::runtime::is_runtime(name)) {
+            continue;
+        }
+        let one = std::slice::from_ref(node);
+        super::operators::each_expr(one, &mut |e| {
+            if matches!(e, Expr::Call { name, .. } | Expr::Variable(name) if c_heap(name)) {
+                fine = false;
+            }
+        });
+        each_statement(one, &mut |n| {
+            if let IRNode::Call { name, args } = n {
+                let whole = |e: &Expr| matches!(types.of(e), Ty::Ptr(inner) if matches!(*inner, Ty::Struct(_)));
+                fine &= !c_heap(name) && (name != DELETE || args.first().is_some_and(whole));
+            }
+        });
+    }
+    fine
+}
+
+/// `f` of each statement in `nodes`, those inside others too.
+fn each_statement(nodes: &[IRNode], f: &mut impl FnMut(&IRNode)) {
+    for node in nodes {
+        f(node);
+        match node {
+            IRNode::Function { body, .. } => each_statement(body, f),
+            IRNode::If { then_branch, else_branch, .. } => {
+                each_statement(then_branch, f);
+                if let Some(other) = else_branch {
+                    each_statement(other, f);
+                }
+            }
+            IRNode::Loop { body, step, .. } => {
+                each_statement(body, f);
+                each_statement(step, f);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64) -> (Vec<IRNode>, Functions) {
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
@@ -138,10 +186,12 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         }
     });
     let collections = makes_collections(&nodes) || made_collection;
+    let small_blocks = new_in_blocks(&nodes, &types);
     let mut l = Lowering {
         defs,
         set_ways,
         collections,
+        small_blocks,
         types: &types,
         pointer,
         layouts: HashMap::new(),
@@ -368,6 +418,8 @@ struct Lowering<'a> {
     set_ways: [bool; 4],
     /// whether the program makes Python's `Counter`, `defaultdict` or `OrderedDict` (see `maps.sf`)
     collections: bool,
+    /// whether `new` has its memory from the small blocks (see `new_in_blocks`)
+    small_blocks: bool,
     types: &'a Types,
     pointer: i64,
     layouts: HashMap<String, Layout>,
@@ -479,6 +531,14 @@ struct DropScope {
 fn bool_text(value: Expr) -> Expr {
     let text = |word: &str| Box::new(Expr::Literal(Literal::String(word.to_string())));
     Expr::Ternary { cond: Box::new(value), then: text("true"), otherwise: text("false") }
+}
+
+/// `from`, where a value of type `t` is copied from: a 64-bit number's address says 8 bytes that
+/// belong together are there (as a double's does: the type itself is an area of bytes by now), for
+/// the generator that copies one whole (another 8 bytes may be two ints just written, and a read of
+/// both at once would wait for them).
+fn wide_from(from: Expr, t: &Ty) -> Expr {
+    if matches!(t, Ty::I64 | Ty::U64) { cast(from, pointer_to(Type::Float)) } else { from }
 }
 
 /// Type `ty` as the code generators know it: a `bool` is a byte (holding 1 or 0), a `u32` an int
@@ -2064,7 +2124,7 @@ impl Lowering<'_> {
             args[0] = cast(place, bytes());
             return call(name, args);
         }
-        call(COPY, vec![place, value, int(size)])
+        call(COPY, vec![place, wide_from(value, t), int(size)])
     }
 
     fn stamped(&self, copy: Expr, t: &Ty) -> Expr {
@@ -2460,8 +2520,15 @@ impl Lowering<'_> {
                     },
                     _ => None,
                 };
+                let given_back = |l: &mut Self, at: Expr| match &class {
+                    Some(s) if l.small_blocks && !l.defs.is_polymorphic(s) => {
+                        let size = l.size(&Ty::Struct(s.clone()));
+                        call("__sf_delete_small", vec![cast(at, bytes()), int(size)])
+                    }
+                    _ => call("free", vec![at]),
+                };
                 // cleaning up the class the value really is (through a pointer to a `Base`, maybe a class made from it)
-                let destructor = class.and_then(|s| {
+                let destructor = class.clone().and_then(|s| {
                     let any = std::iter::once(s.clone()).chain(self.defs.subclasses(&s)).any(|c| self.types.needs_drop(&Ty::Struct(c)));
                     if !any {
                         None
@@ -2476,9 +2543,13 @@ impl Lowering<'_> {
                         let at = self.temp(pointer_to(Type::U8));
                         out.push(IRNode::Assign { name: at.clone(), value: pointer });
                         out.push(statement(call(&function, vec![Expr::Variable(at.clone())])));
-                        out.push(statement(call("free", vec![Expr::Variable(at)])));
+                        let free = given_back(self, Expr::Variable(at));
+                        out.push(statement(free));
                     }
-                    None => out.push(statement(call("free", vec![pointer]))),
+                    None => {
+                        let free = given_back(self, pointer);
+                        out.push(statement(free));
+                    }
                 }
             }
             // Rust's `drop(x)`: what `x` holds is let go of now (with a channel's last `Sender`, it
@@ -3646,7 +3717,7 @@ impl Lowering<'_> {
                 let at = bin(Expr::Variable(object.clone()), Token::Plus, int(*offset));
                 if ty.in_memory() {
                     let bytes_in = l.size(ty);
-                    body.push(IRNode::Call { name: COPY.to_string(), args: vec![at.clone(), value, int(bytes_in)] });
+                    body.push(IRNode::Call { name: COPY.to_string(), args: vec![at.clone(), wide_from(value, ty), int(bytes_in)] });
                     if l.types.needs_drop(ty) {
                         let keep = l.keep_function(ty);
                         body.push(statement(call(&keep, vec![at])));
@@ -3728,7 +3799,10 @@ impl Lowering<'_> {
         let mut values = args.iter().skip(1);
         for piece in format::parse_braces(&template) {
             built = match piece {
-                Piece::Text(text) => call("__sf_fmt_text", vec![built, Expr::Literal(Literal::String(text))]),
+                Piece::Text(text) => {
+                    let size = crate::backend::common::string_bytes(&text).len();
+                    call("__sf_fmt_bytes", vec![built, Expr::Literal(Literal::String(text)), int(size as i64)])
+                }
                 Piece::Hole(hole) => match values.next() {
                     Some(value) => self.format_value(built, value, &hole),
                     None => built,
@@ -3777,6 +3851,10 @@ impl Lowering<'_> {
             }
             Ty::Float => float(built, value, false),
             Ty::F32 => float(built, value, true),
+            // (its digits alone, written where they go)
+            t @ (Ty::I64 | Ty::U64) if hole.width.unwrap_or(0) == 0 && !decimals && hole.flags.is_empty() && !matches!(hole.conversion, Some('x' | 'X' | 'o' | 'b')) => {
+                call("__sf_fmt_wide", vec![built, value, int(i64::from(!t.is_unsigned()))])
+            }
             t if t.is_wide() || t == Ty::U32 => {
                 // (with decimals, it's shown as a float is)
                 let shown = self.number_text(value, &t, Some(hole));
@@ -4289,7 +4367,7 @@ impl Lowering<'_> {
                     } else {
                         let copy = self.temp_record(p);
                         let size = self.size(p);
-                        self.stamped(call(COPY, vec![copy, value, int(size)]), p)
+                        self.stamped(call(COPY, vec![copy, wide_from(value, p), int(size)]), p)
                     }
                 }
                 Some(p) if p.counted() && (self.types.of(a).counted() || self.types.of(a).array().is_some()) => {
@@ -4349,7 +4427,7 @@ impl Lowering<'_> {
         let value = self.value_into(a, p);
         let copy = self.temp_record(p);
         let size = self.size(p);
-        let copied = self.stamped(call(COPY, vec![copy.clone(), value, int(size)]), p);
+        let copied = self.stamped(call(COPY, vec![copy.clone(), wide_from(value, p), int(size)]), p);
         if !self.types.needs_drop(p) {
             return copied;
         }
@@ -4482,6 +4560,19 @@ impl Lowering<'_> {
         {
             let held = self.types.of(place).pointee();
             return int(i64::from(self.types.needs_drop(&held)));
+        }
+        // `__sf_whole(&place)` (in `arrays.sf`): what whole number a place holds: 1 a `u32`, 2 an
+        // int, 3 a `u64`, 4 an `i64`; 0 anything else
+        if name == "__sf_whole"
+            && let [place] = args
+        {
+            return int(match self.types.of(place).pointee() {
+                Ty::U32 => 1,
+                Ty::Int => 2,
+                Ty::U64 => 3,
+                Ty::I64 => 4,
+                _ => 0,
+            });
         }
         // `__sf_forget(&place)` (in `lists.sf`): what's at a place of any type is let go of
         if name == "__sf_forget"
@@ -4635,7 +4726,10 @@ impl Lowering<'_> {
         let value = self.literal(strukt, fields, call_form);
         let size = self.size(&Ty::Struct(strukt.to_string()));
         let ty = self.lower_type(&Type::Pointer(Box::new(Type::Struct(strukt.to_string()))));
-        cast(call(NEW, vec![int(size), value]), ty)
+        // (a class others are made from, or made from one, is given back through a pointer that
+        // may not say how big it is)
+        let small = self.small_blocks && !self.defs.is_polymorphic(strukt);
+        cast(call(if small { "__sf_new_small" } else { NEW }, vec![int(size), value]), ty)
     }
 
     /// Struct `strukt` made from `fields` (see `Expr::StructLit`), in a temporary area.
@@ -4802,7 +4896,7 @@ impl Lowering<'_> {
                 let at = l.at_offset(dst.clone(), offset, &field.ty);
                 if ty.in_memory() {
                     let size = l.size(&ty);
-                    body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, value, int(size)] });
+                    body.push(IRNode::Call { name: COPY.to_string(), args: vec![at, wide_from(value, &ty), int(size)] });
                 } else if ty.counted() && taken.contains(&i) {
                     body.push(IRNode::Store { dst: deref(at), value });
                 } else if ty.counted() {
@@ -5409,6 +5503,11 @@ impl Lowering<'_> {
                 let f = self.key_method(t, "__key_eq__").expect("matched above");
                 let held = |at: Expr| deref(cast(at, pointer_to(bytes())));
                 call(&f, vec![held(a), held(b)])
+            }
+            // (64 bits or 128: every one of them)
+            t if t.is_wide() => {
+                let ints = |at: Expr| cast(at, pointer_to(Type::Int));
+                return bin(self.wide("cmp", t, vec![ints(a), ints(b), int(0)]), Token::BangEqual, int(0));
             }
             _ => {
                 let lowered = self.lower_type(&t.declared());

@@ -1,0 +1,146 @@
+// Bytes counted and added up in a loop: many at a time in vector registers at -O3, whatever number
+// of them there is, with the same answers as one at a time.
+let a: [u8; 1000];
+let b: [u8; 1000];
+let c: [i8; 1000];
+let f: [bool; 1000];
+
+fn count0(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] == k { t += 1; }
+    }
+    return t;
+}
+fn count1(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] != k { t += 1; }
+    }
+    return t;
+}
+fn count2(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] < k { t += 1; }
+    }
+    return t;
+}
+fn count3(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] <= k { t += 1; }
+    }
+    return t;
+}
+fn count4(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] > k { t += 1; }
+    }
+    return t;
+}
+fn count5(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] >= k { t += 1; }
+    }
+    return t;
+}
+fn count6(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if k < a[i] { t += 1; }
+    }
+    return t;
+}
+fn count7(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] < b[i] { t += 1; }
+    }
+    return t;
+}
+fn count8(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] >= b[i] && a[i] != 7 { t += 1; }
+    }
+    return t;
+}
+fn count9(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] == 1 || b[i] > 200 { t += 1; }
+    }
+    return t;
+}
+fn count10(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if f[i] { t += 1; }
+    }
+    return t;
+}
+fn count11(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if !f[i] { t += 1; }
+    }
+    return t;
+}
+fn count12(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] != 0 { t += 1; }
+    }
+    return t;
+}
+fn count13(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if c[i] < 0 { t += 1; }
+    }
+    return t;
+}
+fn count14(n: int, k: u8, m: int) -> int {
+    let t = 0;
+    for i in 0..n {
+        if a[i] == m { t += 1; }
+    }
+    return t;
+}
+fn sums(n: int) -> int {
+    let s = 5;
+    let t = 0;
+    let u = 2147483000;
+    for i in 0..n {
+        s += a[i];
+        t += (a[i] > 99) as int;
+        u += b[i];
+    }
+    return s * 3 + t * 5 + u;
+}
+fn signed_sum(n: int) -> int {
+    let s = 0;
+    for i in 0..n { s += c[i]; }
+    return s;
+}
+
+fn main() {
+    let x: u32 = 12345u;
+    for i in 0..1000 {
+        x = x * 1103515245u + 12345u;
+        a[i] = i % 3 == 0 ? (x >> 30) as u8 : (x >> 16) as u8;
+        b[i] = (x >> 9) as u8;
+        c[i] = (x >> 11) as i8;
+        f[i] = (x & 65536u) != 0u;
+    }
+    let sizes = [0, 1, 7, 15, 16, 17, 31, 32, 33, 64, 100, 999, 1000];
+    for n in sizes {
+        for k in [0, 1, 2, 127, 128, 255] {
+            print(n, " ", k, " ", count0(n, k as u8, k - 1), " ", count1(n, k as u8, k - 1), " ", count2(n, k as u8, k - 1), " ", count3(n, k as u8, k - 1), " ", count4(n, k as u8, k - 1), " ", count5(n, k as u8, k - 1), " ", count6(n, k as u8, k - 1), " ", count7(n, k as u8, k - 1), " ", count8(n, k as u8, k - 1), " ", count9(n, k as u8, k - 1), " ", count10(n, k as u8, k - 1), " ", count11(n, k as u8, k - 1), " ", count12(n, k as u8, k - 1), " ", count13(n, k as u8, k - 1), " ", count14(n, k as u8, k - 1));
+        }
+        print(sums(n), " ", signed_sum(n));
+    }
+}

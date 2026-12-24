@@ -36,7 +36,10 @@ impl<T> List<T> {
         } else {
             bigger = __sf_block(room * sizeof(T));
         }
-        memset(bigger, 0, room * sizeof(T));
+        // (a value written where another was lets go of that one: a place not used yet holds none)
+        if __sf_held(&bigger[0]) != 0 {
+            memset(bigger, 0, room * sizeof(T));
+        }
         if self.items != null {
             memcpy(bigger, self.items, self.count * sizeof(T));
             if __sf_speed() != 0 {
@@ -271,7 +274,9 @@ impl<T> List<T> {
 // Smallest first (an insertion sort for a few values, a merge of two sorted halves for more).
 fn list_sort<T>(xs: List<T>) {
     let spare: *T = malloc((xs.count + 1) * sizeof(T));
-    list_sort_part<T>(xs, 0, xs.count, spare);
+    if !array_sort_whole<T>(xs.items, xs.count, spare) {
+        list_sort_part<T>(xs, 0, xs.count, spare);
+    }
     free(spare);
 }
 
@@ -618,25 +623,68 @@ fn list_range_step<T>(start: T, stop: T, step: T) -> List<T> {
 
 // ---------------------------------------------------------------------------------- strings
 
-// The parts of `s` between each `separator`.
+// The parts of `s` between each `separator`: found in one go through its bytes (a character's
+// bytes are never found inside another's).
 fn list_split(s: string, separator: string) -> List<string> {
     let out = List<string>::new();
-    let start = 0;
-    let n = len(s);
-    let step = len(separator);
+    let n = __sf_str_size(*(&s as **u8));
+    let step = __sf_str_size(*(&separator as **u8));
     if step == 0 {
         out.push(s);
         return out;
     }
-    loop {
-        let at = s.slice(start, n).find(separator);
-        if at < 0 {
-            out.push(s.slice(start, n));
-            return out;
+    let text = __sf_str_bytes(&s as **u8);
+    let mark = __sf_str_bytes(&separator as **u8);
+    let start = 0;
+    let i = 0;
+    while i + step <= n {
+        if text[i] == mark[0] && (step == 1 || memcmp(text + i, mark, step) == 0) {
+            list_push_text(out, text + start, i - start);
+            i += step;
+            start = i;
+        } else {
+            i += 1;
         }
-        out.push(s.slice(start, start + at));
-        start = start + at + step;
     }
+    list_push_text(out, text + start, n - start);
+    return out;
+}
+
+// The string of the `n` bytes at `text` put after the list's others.
+fn list_push_text(out: List<string>, text: *u8, n: int) {
+    out.reserve(1);
+    *((out.items + out.count) as **u8) = __sf_str_from(text, n);
+    out.count += 1;
+}
+
+// The words of `s`: what's between its spaces, tabs and ends of lines, however many of them are
+// side by side (Python's `s.split()`, Rust's `split_whitespace`).
+fn list_split_whitespace(s: string) -> List<string> {
+    let out = List<string>::new();
+    let n = __sf_str_size(*(&s as **u8));
+    let text = __sf_str_bytes(&s as **u8);
+    let start = 0;
+    let i = 0;
+    while i < n {
+        let b = text[i] as int;
+        let step = 1;
+        let blank = b == 32 || (b >= 9 && b <= 13);
+        if b >= 128 {
+            step = __sf_str_step(b);
+            blank = __sf_char_space(__sf_str_decode(text + i)) != 0;
+        }
+        if blank {
+            if i > start {
+                list_push_text(out, text + start, i - start);
+            }
+            start = i + step;
+        }
+        i += step;
+    }
+    if n > start {
+        list_push_text(out, text + start, n - start);
+    }
+    return out;
 }
 
 fn list_lines(s: string) -> List<string> {
@@ -656,12 +704,38 @@ fn list_chars(s: string) -> List<string> {
 // is `list_join_py`).
 fn list_join(words: List<string>, separator: string) -> string {
     let out = "";
-    for i in 0..words.count {
-        if i > 0 {
-            out = out + separator;
-        }
-        out = out + words.items[i];
+    let n = words.count;
+    if n == 0 {
+        return out;
     }
+    let between = *(&separator as **u8);
+    let step = __sf_str_size(between);
+    let size = step * (n - 1);
+    let chars = __sf_str_len(between) * (n - 1);
+    for i in 0..n {
+        let word = *((words.items + i) as **u8);
+        size += __sf_str_size(word);
+        chars += __sf_str_len(word);
+    }
+    // (made as long as it'll be, once)
+    let made = __sf_str_new(size);
+    let mark = __sf_str_bytes(&separator as **u8);
+    let at = made;
+    for i in 0..n {
+        if i > 0 && step > 0 {
+            memcpy(at, mark, step);
+            at = at + step;
+        }
+        let word = (words.items + i) as **u8;
+        let more = __sf_str_size(*word);
+        if more > 0 {
+            memcpy(at, __sf_str_bytes(word), more);
+            at = at + more;
+        }
+    }
+    let head = made as *int;
+    head[-4] = chars;
+    *(&out as **u8) = __sf_str_fit(made);
     return out;
 }
 

@@ -927,7 +927,8 @@ Signed and unsigned numbers together are right by value: a comparison sees the n
 is true, where C says false), and arithmetic is done in the signed type that holds both (an `int`
 and a `u32` make an `i64`, an `i64` and a `u64` an `i128`). Only a signed number with a `u128` has
 no such type, and asks for a conversion. A number written in the code takes the other side's type
-if it fits (`u + 1` is a `u32`). 64- and 128-bit numbers work the same on 32-bit systems; for now
+if it fits (`u + 1` is a `u32`), and so does one worked out from such numbers alone
+(`u % (2 * 1024)`). 64- and 128-bit numbers work the same on 32-bit systems; for now
 they're worked on by Surf's runtime rather than in registers, so they're slower than ints.
 ```c
 fn hash(text: *u8) -> u32 {               // FNV-1a: arithmetic that wraps at 2^32

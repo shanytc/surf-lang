@@ -1,0 +1,28 @@
+// A class made from another, in a program whose lists bring operators of their own: the
+// constructor `C(int k) : B(k)` runs is B's.
+class B {
+public:
+    int k;
+    B(int k) { this->k = k; }
+    ~B() { print("~B ", k); }
+    int twice() { return this->k * 2; }
+};
+class C : public B {
+public:
+    int more;
+    C(int k) : B(k) { this->more = k + 1; }
+    ~C() { print("~C ", more); }
+};
+
+fn main() {
+    let xs = [3, 4].map(|x| { let n = 0; for k in 0..x { n += k; } return n; });
+    print(xs);
+    let q: *B = new C(2);
+    print(q.k, " ", q.twice());
+    delete q;
+    let p: *B = new B(7);
+    delete p;
+    let ys = vec![1, 2];
+    ys.push(3);
+    print(len(ys));
+}

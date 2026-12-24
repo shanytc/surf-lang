@@ -1692,7 +1692,10 @@ impl Parser {
             let library = super::types::Types::library_prefix(&ty);
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
-                ("split" | "lines" | "chars", super::types::Ty::Str) => format!("list_{method}"),
+                // (Python's `s.split()`: its words)
+                ("split", super::types::Ty::Str) if args.is_empty() => "list_split_whitespace".to_string(),
+                ("splitlines", super::types::Ty::Str) => "list_lines".to_string(),
+                ("split" | "split_whitespace" | "lines" | "chars", super::types::Ty::Str) => format!("list_{method}"),
                 // (a matrix's: `m.det()` is `matrix_det(m)`, see `matrix.sf`)
                 _ if of_matrix => format!("matrix_{method}"),
                 _ if of_list => format!("list_{method}"),

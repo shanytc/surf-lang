@@ -159,8 +159,159 @@ fn array_sort<T>(a: *T, n: int) {
         return;
     }
     let spare: *T = malloc((n + 1) * sizeof(T));
-    array_sort_part<T>(a, 0, n, spare);
+    if !array_sort_whole<T>(a, n, spare) {
+        array_sort_part<T>(a, 0, n, spare);
+    }
     free(spare);
+}
+
+// Many whole numbers put in order by their digits (see `array_radix`), where the program is made
+// for speed; false if `T` is something else, or there are few. (Those that are equal are the
+// same: no one can tell whether they kept their order.)
+fn array_sort_whole<T>(a: *T, n: int, spare: *T) -> bool {
+    if __sf_speed() != 0 {
+        if n >= 400 {
+            if __sf_whole(&a[0]) == 1 {
+                array_radix<u32>(a as *u32, spare as *u32, n, 0u32);
+                return true;
+            }
+            if __sf_whole(&a[0]) == 2 {
+                array_radix<u32>(a as *u32, spare as *u32, n, 0x80000000u32);
+                return true;
+            }
+            if __sf_whole(&a[0]) == 3 {
+                array_radix<u64>(a as *u64, spare as *u64, n, 0u64);
+                return true;
+            }
+            if __sf_whole(&a[0]) == 4 {
+                array_radix<u64>(a as *u64, spare as *u64, n, 0x8000000000000000u64);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// The `n` numbers at `a` in order, each seen with the bits of `flip` turned over (the sign's, for
+// signed ones), with room for as many at `spare`: a digit of 8 bits at a time, the lowest first,
+// each number put after those whose digit is less and those before it whose digit is the same. No
+// two are compared. A digit all of them share is passed over, and of numbers longer than it takes
+// to tell `n` apart only the digits at the top are looked at: what those leave out of order,
+// seldom anything, is put right by moving each back past the greater ones before it (unless
+// that's many: then every digit after all).
+fn array_radix<T>(a: *T, spare: *T, n: int, flip: T) {
+    // (how many numbers have each value of the four digits at the top; and the bits that aren't
+    // the same in all of them)
+    let counts: [int; 1024];
+    let top: *int = &counts[0];
+    array_radix_count<T>(a, n, flip, sizeof(T) as int - 4, top);
+    let first = a[0] ^ flip;
+    let last = first;
+    let varied = first ^ first;
+    let sorted = true;
+    for i in 0..n {
+        let v = a[i] ^ flip;
+        sorted = sorted && last <= v;
+        varied |= v ^ first;
+        last = v;
+    }
+    if sorted {
+        return;
+    }
+    let bits = -6;
+    let rest = n;
+    while rest > 0 {
+        rest = rest >> 1;
+        bits -= 1;
+    }
+    let digits = sizeof(T) as int;
+    let low = digits;
+    while low > 0 && bits < 0 {
+        low -= 1;
+        if (((varied >> (low * 8)) as int) & 255) != 0 {
+            bits += 8;
+        }
+    }
+    let from = a;
+    let to = spare;
+    let counted = digits - 4;
+    while true {
+        for d in low..digits {
+            if (((varied >> (d * 8)) as int) & 255) != 0 {
+                if d < counted || d >= counted + 4 {
+                    counted = d < digits - 4 ? d : digits - 4;
+                    memset(top, 0, 4096);
+                    array_radix_count<T>(from, n, flip, counted, top);
+                }
+                let places = top + (d - counted) * 256;
+                let at = 0;
+                for k in 0..256 {
+                    let here = places[k];
+                    places[k] = at;
+                    at += here;
+                }
+                array_radix_pass<T>(from, to, n, flip, d * 8, places);
+                let other = from;
+                from = to;
+                to = other;
+            }
+        }
+        if from != a {
+            memcpy(a, from, n * sizeof(T));
+            to = from;
+            from = a;
+        }
+        if low == 0 {
+            return;
+        }
+        let moves = 0;
+        for i in 1..n {
+            let v = a[i];
+            let j = i;
+            while j > 0 && (v ^ flip) < (a[j - 1] ^ flip) && moves < n {
+                a[j] = a[j - 1];
+                j -= 1;
+                moves += 1;
+            }
+            a[j] = v;
+            if moves >= n {
+                break;
+            }
+        }
+        if moves < n {
+            return;
+        }
+        low = 0;
+        counted = digits;
+    }
+}
+
+// How many of the `n` numbers at `a` have each value of digits `digit` to `digit + 3`, added to
+// the 256 counts of each at `counts`.
+fn array_radix_count<T>(a: *T, n: int, flip: T, digit: int, counts: *int) {
+    let shift = digit * 8;
+    let second = counts + 256;
+    let third = counts + 512;
+    let fourth = counts + 768;
+    for i in 0..n {
+        let four = ((a[i] ^ flip) >> shift) as u32;
+        counts[(four & 255) as int] += 1;
+        second[((four >> 8) & 255) as int] += 1;
+        third[((four >> 16) & 255) as int] += 1;
+        fourth[(four >> 24) as int] += 1;
+    }
+}
+
+// The `n` numbers at `from` put at `to`, each where the next with its digit (the one `shift` bits
+// up) goes: `places` says where, for each value of the digit.
+fn array_radix_pass<T>(from: *T, to: *T, n: int, flip: T, shift: int, places: *int) {
+    for i in 0..n {
+        let v = from[i];
+        let k = (((v ^ flip) >> shift) as int) & 255;
+        let at = places[k];
+        places[k] = at + 1;
+        to[at] = v;
+    }
 }
 
 fn array_sort_part<T>(a: *T, from: int, to: int, spare: *T) {

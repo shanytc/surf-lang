@@ -359,6 +359,13 @@ fn __sf_str_done(s: *u8, used: int) -> *u8 {
     let head = s as *int;
     let chars = 0;
     let i = 0;
+    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+        // (eight bytes at a time while all are ASCII)
+        while i + 8 <= used && (*((s + i) as *u64) & 0x8080808080808080u64) == 0 {
+            i += 8;
+        }
+        chars = i;
+    }
     while i < used {
         if (s[i] & 0xC0) != 0x80 {
             chars += 1;
@@ -414,6 +421,9 @@ fn __sf_str_empty(s: *u8) -> int {
 
 // A string of the `size` bytes at `text`.
 fn __sf_str_from(text: *u8, size: int) -> *u8 {
+    if size <= __sf_short_most() {
+        return __sf_short_of(text, size);
+    }
     let s = __sf_str_new(size);
     if size > 0 {
         memcpy(s, text, size);
@@ -1740,7 +1750,7 @@ fn __sf_nonnull(p: *u8, at: *u8) -> *u8 {
 // bytes), each piece is added by a function that gives the room back (it moves when it grows),
 // and `__sf_fmt_done` makes the string.
 fn __sf_fmt_new() -> *u8 {
-    let b: *u8 = malloc(8 + 120);
+    let b = __sf_block(8 + 120);
     let head = b as *int;
     head[0] = 120;
     head[1] = 0;
@@ -1755,10 +1765,19 @@ fn __sf_fmt_room(b: *u8, more: int) -> *u8 {
     let room = (head[1] + more) * 2;
     let bigger: *u8 = malloc(8 + room);
     memcpy(bigger, b, 8 + head[1]);
-    free(b);
+    __sf_fmt_free(b);
     let moved = bigger as *int;
     moved[0] = room;
     return bigger;
+}
+
+// (the first one is a small block, any bigger one the heap's)
+fn __sf_fmt_free(b: *u8) {
+    if *(b as *int) == 120 {
+        __sf_block_free(b, 8 + 120);
+    } else {
+        free(b);
+    }
 }
 
 fn __sf_fmt_bytes(b: *u8, text: *u8, n: int) -> *u8 {
@@ -1814,7 +1833,61 @@ fn __sf_fmt_char(b: *u8, c: int, width: int) -> *u8 {
 fn __sf_fmt_int(b: *u8, value: int, width: int) -> *u8 {
     let to = __sf_fmt_room(b, 16 + width);
     let head = to as *int;
+    if __sf_speed() != 0 && sizeof(*u8) == 8 && width == 0 {
+        head[1] = head[1] + __sf_digits(value as i64, 1, to + 8 + head[1]);
+        return to;
+    }
     head[1] = head[1] + sprintf(to + 8 + head[1], "%*d", width, value);
+    return to;
+}
+
+// The digits of `value` (a u64's bits, or an i64's `with_sign`) written at `out`; how many bytes.
+fn __sf_digits(value: u64, with_sign: int, out: *u8) -> int {
+    let v = value;
+    let at = out;
+    if with_sign != 0 && (v as i64) < 0 {
+        *at = b'-';
+        at = at + 1;
+        v = 0 - v;
+    }
+    let size = 1;
+    let most: u64 = 10;
+    while size < 20 && v >= most {
+        size += 1;
+        most = most * 10;
+    }
+    let i = size;
+    while i > 2 {
+        let q = v div 100;
+        let r = (v - q * 100) as int;
+        let tens = (r * 103) >> 10;
+        i -= 2;
+        at[i] = (tens + 48) as u8;
+        at[i + 1] = (r - tens * 10 + 48) as u8;
+        v = q;
+    }
+    let r = v as int;
+    let tens = (r * 103) >> 10;
+    if i == 2 {
+        at[0] = (tens + 48) as u8;
+        at[1] = (r - tens * 10 + 48) as u8;
+    } else {
+        at[0] = (r + 48) as u8;
+    }
+    return (at - out) as int + size;
+}
+
+// The 64-bit number at `a`.
+fn __sf_fmt_wide(b: *u8, a: *int, with_sign: int) -> *u8 {
+    let to = __sf_fmt_room(b, 24);
+    let head = to as *int;
+    let text = to + 8 + head[1];
+    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+        head[1] = head[1] + __sf_digits(*(a as *u64), with_sign, text);
+        return to;
+    }
+    __sf_wide_text(a, with_sign, 10, 0, 0, 0, text);
+    head[1] = head[1] + strlen(text);
     return to;
 }
 
@@ -1831,6 +1904,6 @@ fn __sf_fmt_float(b: *u8, x: float, single: int, conversion: int, precision: int
 fn __sf_fmt_done(b: *u8) -> *u8 {
     let head = b as *int;
     let s = __sf_str_from(b + 8, head[1]);
-    free(b);
+    __sf_fmt_free(b);
     return s;
 }

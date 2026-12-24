@@ -829,6 +829,25 @@ fn __sf_new(n: int, src: *u8) -> *u8 {
     return __sf_copy(p, src, n);
 }
 
+// The same in a small block (see `__sf_block` in `strings.sf`), where the program is made for
+// speed and gives back all it makes with `new` by `delete`; and one of `n` bytes given back.
+fn __sf_new_small(n: int, src: *u8) -> *u8 {
+    if __sf_speed() != 0 {
+        return __sf_copy(__sf_block(n), src, n);
+    }
+    return __sf_new(n, src);
+}
+
+fn __sf_delete_small(p: *u8, n: int) {
+    if __sf_speed() != 0 {
+        if p != 0 {
+            __sf_block_free(p, n);
+        }
+        return;
+    }
+    free(p);
+}
+
 // Write which class the value at `dst` is (a class made from another, or that others are made
 // from, starts with its number); returns `dst`.
 fn __sf_stamp(dst: *u8, id: int) -> *u8 {
@@ -1251,25 +1270,62 @@ fn __sf_wide_text(a: *int, with_sign: int, base: int, upper: int, width: int, fl
     } else {
         __sf_wide_set(value, a[0], a[1]);
     }
-    limbs[0] = value[0] & 0xFFFF;
-    limbs[1] = __sf_u32_shr(value[0], 16);
-    limbs[2] = value[1] & 0xFFFF;
-    limbs[3] = __sf_u32_shr(value[1], 16);
     // the digits, last first
     let digits: [u8; 66];
     let count = 0;
-    loop {
-        let rest = 0;
-        for i in (0..4).rev() {
-            let part = rest * 65536 + limbs[i];
-            limbs[i] = part div base;
-            rest = part % base;
+    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+        // (a 64-bit processor's own divisions; by ten, two digits at a time: `r * 103 >> 10` is
+        // `r / 10` for what's below 100)
+        let v: u64 = *(&value[0] as *u64);
+        if base == 10 {
+            while v >= 100 {
+                let q = v div 100;
+                let r = (v - q * 100) as int;
+                let tens = (r * 103) >> 10;
+                digits[count] = (r - tens * 10 + 48) as u8;
+                digits[count + 1] = (tens + 48) as u8;
+                count += 2;
+                v = q;
+            }
+            let r = v as int;
+            if r >= 10 {
+                let tens = (r * 103) >> 10;
+                digits[count] = (r - tens * 10 + 48) as u8;
+                count += 1;
+                r = tens;
+            }
+            digits[count] = (r + 48) as u8;
+            count += 1;
+        } else {
+            let by = base as u64;
+            loop {
+                let rest = (v % by) as int;
+                digits[count] = (rest < 10 ? rest + 48 : rest - 10 + (upper ? 65 : 97)) as u8;
+                count += 1;
+                v = v div by;
+                if v == 0 {
+                    break;
+                }
+            }
         }
-        let digit = rest < 10 ? rest + 48 : rest - 10 + (upper ? 65 : 97);
-        digits[count] = digit as u8;
-        count += 1;
-        if limbs[0] == 0 and limbs[1] == 0 and limbs[2] == 0 and limbs[3] == 0 {
-            break;
+    } else {
+        limbs[0] = value[0] & 0xFFFF;
+        limbs[1] = __sf_u32_shr(value[0], 16);
+        limbs[2] = value[1] & 0xFFFF;
+        limbs[3] = __sf_u32_shr(value[1], 16);
+        loop {
+            let rest = 0;
+            for i in (0..4).rev() {
+                let part = rest * 65536 + limbs[i];
+                limbs[i] = part div base;
+                rest = part % base;
+            }
+            let digit = rest < 10 ? rest + 48 : rest - 10 + (upper ? 65 : 97);
+            digits[count] = digit as u8;
+            count += 1;
+            if limbs[0] == 0 and limbs[1] == 0 and limbs[2] == 0 and limbs[3] == 0 {
+                break;
+            }
         }
     }
     let sign = negative ? 45 : ((flags & 4) != 0 ? 43 : 0);

@@ -423,7 +423,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             || (*token == Token::Dot
                 && matches!(
                     word(tokens.get(i + 1)),
-                    Some("push" | "append" | "push_back" | "add" | "insert" | "pop" | "pop_at" | "remove" | "clear" | "extend" | "reserve" | "sort" | "split" | "lines" | "join")
+                    Some("push" | "append" | "push_back" | "add" | "insert" | "pop" | "pop_at" | "remove" | "clear" | "extend" | "reserve" | "sort" | "split" | "split_whitespace" | "splitlines" | "lines" | "join")
                 ));
         out.push(tokens[i].clone());
         i += 1;
@@ -650,7 +650,7 @@ impl Generics {
             return false;
         }
         // (and what's a function of `lists.sf` under a method's name, or Python's own: `xs.map(f)`, `sum(xs)`)
-        let named = |w: &str| self.templates.contains_key(&format!("list_{w}")) || matches!(w, "split" | "lines" | "join" | "chars" | "range");
+        let named = |w: &str| self.templates.contains_key(&format!("list_{w}")) || matches!(w, "split" | "split_whitespace" | "splitlines" | "lines" | "join" | "chars" | "range");
         let lists = self.templates.contains_key("List")
             && tokens.windows(2).any(|w| {
                 (w[0].0 == Token::Dot && matches!(word(Some(&w[1])), Some("push" | "append" | "add" | "push_back" | "insert" | "pop" | "remove" | "clear" | "extend" | "sort" | "par_iter" | "par_iter_mut" | "into_par_iter")))
@@ -817,6 +817,8 @@ impl Generics {
             let written = |w: &str| {
                 w == target
                     || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
+                    // (Python's `s.split()` and `s.splitlines()`)
+                    || matches!((w, target.as_str()), ("split", "list_split_whitespace") | ("splitlines", "list_lines"))
                     || target.strip_prefix("set_").is_some_and(|rest| rest == w)
                     || target.strip_prefix("map_").is_some_and(|rest| rest == w)
                     || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)

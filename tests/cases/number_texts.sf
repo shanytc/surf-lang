@@ -1,0 +1,20 @@
+// Numbers' texts in strings put together from pieces, and strings taken apart and joined.
+fn side(n: int) -> i64 { print("<", n, ">"); return n as i64; }
+fn main() {
+    let t: u64 = 1;
+    let line = "";
+    for i in 0..21 {
+        let a = t - 1u64; let s = t as i64; let n = a as int;
+        line = f"{a} {t} {s} {-s} {n} {-n} é{a}é";
+        print(line, " ", len(line));
+        t = t * 10u64;
+    }
+    print(f"{18446744073709551615u64} {-9223372036854775807i64 - 1i64} {-2147483647 - 1} {2147483647}");
+    print(f"{side(1)}{side(2)}{side(3)}|{side(4)}");
+    let long = f"{line}{line}{line}{line}{line}{t}{line}"; print(long, " ", len(long));
+    for n in 0..40 { let x = "aé€".repeat(n); let y = "abcdefgh".repeat(n) + x + "abcdefghi"; print(len(f"{x}"), " ", len(f"{y}{n}"), " ", y.split("h").len()); }
+    print("  a rose  is\ta\nrose é x ".split(), " ", "   ".split(), " ", "a b".split_whitespace());
+    print("a,b,,c".split(","), " ", "aXXbXXXc".split("XX"), " ", "héé€hé".split("é"), " ", "x\ny".splitlines());
+    let w = ["a", "", "long word here", "é€"];
+    print(w.join(", "), "|", w.join(""), "|", " - ".join(w), "|", len(w.join("é")));
+}

@@ -1,0 +1,60 @@
+// 64-bit whole numbers: divided by numbers written in the code (by a multiplication), compared,
+// shifted, and an int's constants beside them (`u % (2 * SIZE)` stays a `u64`).
+const SIZE = 1048576;
+
+fn unsigned_ones(x: u64) {
+    print(x div 2u64, " ", x % 2u64);
+    print(x div 3u64, " ", x % 3u64);
+    print(x div 5u64, " ", x % 5u64);
+    print(x div 7u64, " ", x % 7u64);
+    print(x div 10u64, " ", x % 10u64);
+    print(x div 12u64, " ", x % 12u64);
+    print(x div 100u64, " ", x % 100u64);
+    print(x div 641u64, " ", x % 641u64);
+    print(x div 1000u64, " ", x % 1000u64);
+    print(x div 1023u64, " ", x % 1023u64);
+    print(x div 4294967295u64, " ", x % 4294967295u64);
+    print(x div 4294967296u64, " ", x % 4294967296u64);
+    print(x div 4294967297u64, " ", x % 4294967297u64);
+    print(x div 5000000000u64, " ", x % 5000000000u64);
+    print(x div 1000000000000000000u64, " ", x % 1000000000000000000u64);
+    print(x div 9223372036854775807u64, " ", x % 9223372036854775807u64);
+    print(x div 9223372036854775808u64, " ", x % 9223372036854775808u64);
+    print(x div 9223372036854775809u64, " ", x % 9223372036854775809u64);
+    print(x div 18446744073709551615u64, " ", x % 18446744073709551615u64);
+    print(x % (2 * SIZE), " ", x div (SIZE - 1), " ", x + (3 - 1), " ", x > (1 << 20));
+}
+
+fn signed_ones(x: i64) {
+    print(x div (1i64), " ", x % (1i64));
+    print(x div (-1i64), " ", x % (-1i64));
+    print(x div (2i64), " ", x % (2i64));
+    print(x div (-2i64), " ", x % (-2i64));
+    print(x div (3i64), " ", x % (3i64));
+    print(x div (-3i64), " ", x % (-3i64));
+    print(x div (7i64), " ", x % (7i64));
+    print(x div (-7i64), " ", x % (-7i64));
+    print(x div (10i64), " ", x % (10i64));
+    print(x div (1000i64), " ", x % (1000i64));
+    print(x div (-1000i64), " ", x % (-1000i64));
+    print(x div (4294967296i64), " ", x % (4294967296i64));
+    print(x div (-4294967297i64), " ", x % (-4294967297i64));
+    print(x div (9223372036854775807i64), " ", x % (9223372036854775807i64));
+    print(x div (-9223372036854775807i64), " ", x % (-9223372036854775807i64));
+}
+
+fn order(a: u64, b: u64) {
+    let x = a as i64;
+    let y = b as i64;
+    print(a < b, " ", a <= b, " ", a > b, " ", a >= b, " ", x < y, " ", x >= y, " ", a > 9223372036854775807u64, " ", 9223372036854775808u64 < 5u64);
+    print(a >> 63, " ", x >> 63, " ", a << 1, " ", (a > b ? a : b) as int, " ", (a ^ b) as int);
+}
+
+fn main() {
+    let xs: [u64; 12] = [0u64, 1u64, 999u64, 2147483647u64, 2147483648u64, 4294967295u64, 4294967296u64, 1000000000000u64, 9223372036854775807u64, 9223372036854775808u64, 18446744073709551614u64, 18446744073709551615u64];
+    for x in xs {
+        unsigned_ones(x);
+        signed_ones(x as i64);
+        for y in xs { order(x, y); }
+    }
+}
