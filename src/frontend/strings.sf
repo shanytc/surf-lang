@@ -1347,6 +1347,22 @@ fn __sf_hash_pair(low: u32, high: u32) -> u32 {
     return __sf_hash_word(low ^ __sf_hash_word(high));
 }
 
+// A 64-bit number's hash: the 128 bits of its product with 2^64 over the golden ratio, the high half
+// folded into the low, and the low 32 of that. Every bit of the number reaches the lowest of the hash
+// (numbers that differ only at the top do too, whose product's low half doesn't show it). Worked out
+// here 32 bits at a time; `lir` makes it a multiplication for each half.
+fn __sf_hash_wide(k: u64) -> u32 {
+    let low = k & 0xFFFFFFFFu64;
+    let high = k >> 32;
+    let a = low * 0x7F4A7C15u64;
+    let b = low * 0x9E3779B9u64;
+    let c = high * 0x7F4A7C15u64;
+    let d = high * 0x9E3779B9u64;
+    let middle = (a >> 32) + (b & 0xFFFFFFFFu64) + (c & 0xFFFFFFFFu64);
+    let top = d + (b >> 32) + (c >> 32) + (middle >> 32);
+    return (a ^ top) as u32;
+}
+
 // Two ints' hash (a struct of them, `(x, y)`: see `lower`'s `hash_at`): the 64-bit number
 // `hi * 2^32 + lo` times 2^64 over the golden ratio (0x9E3779B97F4A7C15), the high half of that,
 // as C's hash tables take one of a pair packed in 64 bits: points of a grid, alike but for a

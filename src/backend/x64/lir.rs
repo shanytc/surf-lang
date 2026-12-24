@@ -7283,6 +7283,21 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Bin { op: BinOp::Xor, wide: false, dst: hash, a: sum, b: Op::R(top) });
             return Op::R(hash);
         }
+        // (a 64-bit number's hash, `strings.sf`'s `__sf_hash_wide`: the two halves of its product with
+        // 2^64 over the golden ratio, one folded into the other)
+        if name == "__sf_hash_wide"
+            && let [x] = args
+        {
+            let k = self.wide_value(x);
+            let k = self.reg(k, true);
+            let (golden, low, high, both, hash) = (self.v(true), self.v(true), self.v(true), self.v(true), self.v(false));
+            self.emit(Ins::Mov { dst: golden, src: Op::I(0x9E37_79B9_7F4A_7C15_u64 as i64) });
+            self.emit(Ins::Bin { op: BinOp::Mul, wide: true, dst: low, a: k, b: Op::R(golden) });
+            self.emit(Ins::MulHigh { signed: false, dst: high, a: golden, b: k });
+            self.emit(Ins::Bin { op: BinOp::Xor, wide: true, dst: both, a: low, b: Op::R(high) });
+            self.emit(Ins::Mov { dst: hash, src: Op::R(both) });
+            return Op::R(hash);
+        }
         // (two ints' hash, `strings.sf`'s `__sf_hash_fib`: the 64-bit number `hi * 2^32 + lo`
         // (each sign-extended) times 2^64 over the golden ratio, the high half of that)
         if name == "__sf_hash_fib"
@@ -12506,6 +12521,34 @@ fn hoist(f: &mut Func) {
         for &(i, b) in back.iter().rev() {
             let ins = moved.remove(i);
             f.blocks[b].ins.insert(0, ins);
+        }
+        // (the same long number, wanted in several places, once)
+        let mut numbers: HashMap<(i64, bool), V> = HashMap::new();
+        let mut same: HashMap<V, V> = HashMap::new();
+        moved.retain(|ins| match ins {
+            Ins::Mov { dst, src: Op::I(c) } if long(ins) => match numbers.get(&(*c, f.wide[*dst])) {
+                Some(first) => {
+                    same.insert(*dst, *first);
+                    false
+                }
+                None => {
+                    numbers.insert((*c, f.wide[*dst]), *dst);
+                    true
+                }
+            },
+            _ => true,
+        });
+        if !same.is_empty() {
+            let renamed = |v: &mut V| *v = same.get(v).copied().unwrap_or(*v);
+            for ins in &mut moved {
+                ins.uses_mut().into_iter().for_each(renamed);
+            }
+            for &b in &f.order {
+                for ins in &mut f.blocks[b].ins {
+                    ins.uses_mut().into_iter().for_each(renamed);
+                }
+                f.blocks[b].term.uses_mut().into_iter().for_each(renamed);
+            }
         }
         if moved.is_empty() {
             continue;

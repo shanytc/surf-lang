@@ -399,11 +399,9 @@ impl<K, V> Map<K, V> {
     fn __contains__(&self, key: K) -> bool { return self.contains(key); }
 
     // The value of `key`, or `other` if it isn't there (Python's `get`).
+    // (it's what is asked instead of `k in m`, not after it: the key found last isn't tried first)
     fn get(&self, key: K, other: V) -> V {
-        let e = self.recent(key);
-        if e < 0 {
-            e = self.find(key, __sf_hash(&key));
-        }
+        let e = self.find(key, __sf_hash(&key));
         if e < 0 {
             return other;
         }
@@ -448,10 +446,7 @@ impl<K, V> Map<K, V> {
 
     // `m.get(&k)` (Rust), `m.get(k)` (Java, JavaScript): the value of `key`, if it's there.
     fn get_some(&self, key: K) -> Option<V> {
-        let e = self.recent(key);
-        if e < 0 {
-            e = self.find(key, __sf_hash(&key));
-        }
+        let e = self.find(key, __sf_hash(&key));
         if e < 0 {
             return None;
         }

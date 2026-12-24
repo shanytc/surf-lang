@@ -5790,6 +5790,7 @@ impl Lowering<'_> {
                 let bits = call("__sf_hash_word", vec![word(0)]);
                 Expr::Ternary { cond: Box::new(bin(value, Token::EqualEqual, Expr::Literal(Literal::Float(0.0)))), then: Box::new(cast(int(0), Type::U32)), otherwise: Box::new(bits) }
             }
+            t if t.is_wide() && t.parts() == 2 => call("__sf_hash_wide", vec![at]),
             t if t.is_wide() => {
                 let mut hash = call("__sf_hash_pair", vec![word(0), word(1)]);
                 for k in (2..t.parts()).step_by(2) {
