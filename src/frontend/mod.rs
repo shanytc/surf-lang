@@ -22,6 +22,7 @@ pub mod list_loops;
 pub mod vectors;
 pub mod operators;
 pub mod threads;
+mod builders;
 pub mod clib;
 
 pub use lexer::Lexer;

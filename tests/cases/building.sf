@@ -1,0 +1,92 @@
+// Texts built in loops, a piece at a time: every kind of piece, long and short, ASCII and not,
+// with ways out of the loop, loops inside loops, and strings held elsewhere too.
+fn show(s: string) { let n = 0; for b in s.bytes() { n = n * 31 + b as int; } print(len(s), " ", n, " ", s); }
+
+fn chars(n: int) -> string {
+    let s = "";
+    for i in 0..n { s += (97 + i % 26) as char; }
+    return s;
+}
+fn mixed(n: int) -> string {
+    let s = "start ";
+    for i in 0..n {
+        if i % 7 == 3 { s += 'é'; } else if i % 11 == 5 { s += '中'; } else { s += '.'; }
+        s += str(i * 1234567 - 5000000);
+        s += ", ";
+        if i % 5 == 0 { s += "a longer piece that isn't short"; }
+        if i % 6 == 0 { s += "ünï"; }
+    }
+    return s;
+}
+fn stops(n: int, at: int) -> string {
+    let s = "";
+    for i in 0..n {
+        if i == at { break; }
+        if i % 3 == 0 { continue; }
+        s += str(i); s += ' ';
+    }
+    s += "end";
+    return s;
+}
+fn table(rows: int, columns: int) -> string {
+    let s = "";
+    for r in 0..rows {
+        for c in 0..columns { s += str(r * c); s += '\t'; }
+        s += '\n';
+    }
+    return s;
+}
+fn held() -> string {
+    let s = "abcdefghij";
+    let t = s;
+    for i in 0..5 { s += 'x'; }
+    let u = s;
+    for i in 0..5 { s += str(i); }
+    show(t); show(u);
+    return s;
+}
+fn two(n: int) -> string {
+    let a = ""; let b = "";
+    for i in 0..n { if i % 2 == 0 { a += str(i as i64 * 10000000000); a += ';'; } else { b += f"{i}:{i * i}, "; } }
+    return a + b;
+}
+fn words(w: list[string]) -> string {
+    let s = "";
+    for x in w { if len(s) > 0 { s += ", "; } s += x; }
+    let t = "";
+    for x in w { t += x; t += "|"; }
+    let e = "";
+    for i in 0..0 { e += 'z'; }
+    return s + "/" + t + "/" + e;
+}
+fn early(n: int) -> string {
+    let s = "";
+    let i = 0;
+    while true { s += 'q'; i += 1; if i > n { return s; } }
+    return "never";
+}
+fn outer(n: int) -> int {
+    let total = 0;
+    for r in 0..n {
+        let s = "";
+        for c in 0..r { s += (65 + c % 26) as char; if c > 40 { break; } }
+        total = total * 31 + len(s) + s.find("C");
+    }
+    return total;
+}
+fn main() {
+    for n in [0, 1, 6, 7, 8, 9, 31, 32, 33, 100] { show(chars(n)); }
+    show(mixed(3)); show(mixed(40));
+    show(stops(20, 100)); show(stops(20, 9)); show(stops(0, 0));
+    show(table(4, 5));
+    show(held());
+    show(two(25));
+    show(words(["one", "two and more than seven", "drei", "", "vier ß", "x"]));
+    show(early(3)); show(early(50));
+    print(outer(60));
+    let big = "";
+    for i in 0..100000 { big += str(i); big += (i % 10 + 48) as char; }
+    let sum = 0;
+    for b in big.bytes() { sum = sum * 31 + b as int; }
+    print(len(big), " ", sum, " ", big.find("999991"), " ", big[-3], " ", big.upper() == big);
+}

@@ -964,6 +964,7 @@ fn __sf_str_append(a: *u8, b: *u8) -> *u8 {
 
 // The rest of `__sf_str_append`, a function of its own for the faster code.
 fn __sf_str_append_rest(a: *u8, b: *u8) -> *u8 {
+    a = __sf_str_roomy(a, b);
     let s = __sf_speed() != 0 ? __sf_str_appended_block(a, b) : __sf_str_appended(a, b);
     if s != a {
         __sf_str_release(a);
@@ -971,10 +972,31 @@ fn __sf_str_append_rest(a: *u8, b: *u8) -> *u8 {
     return s;
 }
 
+// `a` with room for `b` after it, where only `a`'s variable holds its block and the block is one of
+// the system's: made bigger where it is if there's place after it (`a`'s bytes are copied if not, by
+// the system), rather than a new one beside it. Twice as big; four times from 256 KB to 32 MB, whose
+// pages take no memory until they're written: fewer copies, each of which writes new ones.
+fn __sf_str_roomy(a: *u8, b: *u8) -> *u8 {
+    if __sf_speed() == 0 or a == 0 or a == b or __sf_short(a) {
+        return a;
+    }
+    let head = a as *int;
+    let need = head[-5] + __sf_str_size(b);
+    if head[-6] != 1 or need <= head[-1] or head[-1] + 25 < 4096 {
+        return a;
+    }
+    let room = need >= 262144 && need <= 33554432 ? need * 4 : need < 1000000000 ? need * 2 : need;
+    let block: *u8 = realloc(a - 24, room + 25);
+    let made = block as *int;
+    made[5] = room;
+    return block + 24;
+}
+
 fn __sf_str_append_mt(a: *u8, b: *u8) -> *u8 {
     if __sf_str_put_short(a, b) {
         return a;
     }
+    a = __sf_str_roomy(a, b);
     let s = __sf_str_appended(a, b);
     if s != a {
         __sf_str_release_mt(a);
@@ -1203,6 +1225,91 @@ fn __sf_str_put_wide(a: *u8, value: u64, with_sign: int) -> bool {
     head[-3] = 0;
     head[-2] = 0;
     return true;
+}
+
+// A string being built in a loop (see `builders.rs`): `at` is where its next byte goes and `end` where
+// its room ends, while its block isn't told; both 0 where it has no block, or one held elsewhere too.
+// Each piece gives the place after it, or 0 if it can't be written there (`at` and `end` 0: there's
+// never room). At `-Os` none is, and the string is added to as anywhere else.
+fn __sf_str_open(s: *u8) -> *u8 {
+    if __sf_speed() == 0 or s == 0 or __sf_short(s) {
+        return 0 as *u8;
+    }
+    let head = s as *int;
+    if head[-6] != 1 {
+        return 0 as *u8;
+    }
+    return s + head[-5];
+}
+
+fn __sf_str_open_end(s: *u8, at: *u8) -> *u8 {
+    if __sf_speed() == 0 or at == 0 {
+        return 0 as *u8;
+    }
+    let head = s as *int;
+    return s + head[-1];
+}
+
+// (every byte written was a character)
+fn __sf_str_close(s: *u8, at: *u8) {
+    if __sf_speed() == 0 {
+        return;
+    }
+    let head = s as *int;
+    let sizes = (head - 5) as *u64;
+    let both = *sizes;
+    let more = ((at - s) as int - both as int) as u64;
+    *at = 0;
+    *sizes = both + more * 0x100000001u64;
+    head[-3] = 0;
+    head[-2] = 0;
+}
+
+fn __sf_str_fits_char(at: *u8, end: *u8, c: int) -> bool {
+    return __sf_speed() != 0 && at < end && c < 0x80;
+}
+
+fn __sf_str_write_int(at: *u8, end: *u8, value: int) -> *u8 {
+    if __sf_speed() == 0 or at + 12 > end {
+        return 0 as *u8;
+    }
+    return at + (value >= 0 && value < 100000000 ? __sf_digits_few(value as u64, at) : __sf_digits(value as i64, 1, at));
+}
+
+fn __sf_str_write_wide(at: *u8, end: *u8, value: u64, with_sign: int) -> *u8 {
+    if __sf_speed() == 0 or at + 24 > end {
+        return 0 as *u8;
+    }
+    return at + (value < 100000000 ? __sf_digits_few(value, at) : __sf_digits(value, with_sign, at));
+}
+
+fn __sf_str_write(at: *u8, end: *u8, b: *u8) -> *u8 {
+    if __sf_speed() == 0 {
+        return 0 as *u8;
+    }
+    if __sf_short(b) {
+        let text = b as u64;
+        if at + 7 > end or (text & 0x8080808080808000u64) != 0 {
+            return 0 as *u8;
+        }
+        *(at as *u64) = text >> 8;
+        return at + ((text & 255) >> 1) as int;
+    }
+    return __sf_str_write_block(at, end, b);
+}
+
+// (of a string as long as it has characters: all ASCII)
+fn __sf_str_write_block(at: *u8, end: *u8, b: *u8) -> *u8 {
+    if b == 0 {
+        return at;
+    }
+    let head = b as *int;
+    let n = head[-5];
+    if at + n > end or head[-4] != n {
+        return 0 as *u8;
+    }
+    memcpy(at, b, n);
+    return at + n;
 }
 
 // (`a` with `b` after it: `a` itself if there was room, else a new string, `a` still held)
