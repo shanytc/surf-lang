@@ -635,11 +635,21 @@ fn into(load: &str, renames: &[(&str, &str)], swapped: &[&str]) -> Option<String
     Some(format!("{m} {to}, {source}"))
 }
 
-/// Instructions after a `jmp` or `ret`, up to the next label (or anything else): never run.
+/// Instructions after a `jmp` or `ret`, up to the next label something names (or anything else): never
+/// run.
 fn dead_code(lines: Vec<String>) -> Vec<String> {
+    let mut named: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in lines.iter().filter(|l| label(l).is_none()) {
+        for (at, _) in line.match_indices("label_") {
+            named.insert(line[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect());
+        }
+    }
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut dead = false;
     for line in lines {
+        if dead && label(&line).is_some_and(|l| l.starts_with("label_") && !named.contains(l)) {
+            continue;
+        }
         match instr(&line) {
             Some(_) if dead => continue,
             Some(i) => {
@@ -709,6 +719,14 @@ mod tests {
     fn clean(lines: &[&str]) -> Vec<String> {
         let asm: String = lines.iter().map(|l| format!("{l}\n")).collect();
         optimize(&asm).lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn code_nothing_jumps_to() {
+        assert_eq!(clean(&["    je f", "    jmp g", "label_4:", "    jmp f"]), vec!["    je f", "    jmp g"]);
+        // (a label a table names)
+        let kept = ["    jmp rax", "label_4:", "    ret", "    dd label_4"];
+        assert_eq!(clean(&kept), kept.to_vec());
     }
 
     #[test]

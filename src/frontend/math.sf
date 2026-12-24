@@ -7,6 +7,14 @@
 // between two (pow's, hypot's) is found exactly. The tables at the end are made by
 // scripts/math_tables.py (with mpmath).
 
+// (whether the CPU has AVX2 and FMA, looked for once as the program starts, if it has both kinds of
+// these functions: see `by_cpu`; the code generator writes this one)
+let __sf_cpu_fused: int = 0;
+
+fn __sf_cpu_has_fma() -> int {
+    return 0;
+}
+
 // a + b exactly: the sum rounded, and in *e what rounding left out
 fn __sf_two_sum(a: float, b: float, e: *float) -> float {
     let s = a + b;
@@ -1201,6 +1209,10 @@ fn __sf_log_slower(x: float) -> float {
     // (next to 1, where the result is small: t = x - 1 exactly, t - t^2/2 exactly but for its last
     // bits, t^2 from t's first 21 bits, and t^3 times the rest of the series)
     if __sf_speed() != 0 {
+        // (below 0 there's none: said here, not a call or two on)
+        if x < 0.0 {
+            return __sf_double(2146959360, 0);
+        }
         if x > 0.985 and x < 1.015 {
             let t = x - 1.0;
             let t1 = __sf_head(t);
@@ -1242,11 +1254,19 @@ fn __sf_log2(x: float) -> float {
         if h + (l - 2.4e-19) >= up {
             return up;
         }
+        // (a power of 2, whose logarithm is a whole number, never told by the test)
+        if __sf_low(x) == 0 and (__sf_high(x) & 1048575) == 0 {
+            return k - 1023.0;
+        }
     }
     return __sf_log2_slower(x);
 }
 
 fn __sf_log2_slower(x: float) -> float {
+    // (below 0 there's none: said here, not a call or two on)
+    if __sf_speed() != 0 and x < 0.0 {
+        return __sf_double(2146959360, 0);
+    }
     return __sf_log_any(x, 1);
 }
 
@@ -1275,6 +1295,10 @@ fn __sf_log10(x: float) -> float {
 }
 
 fn __sf_log10_slower(x: float) -> float {
+    // (below 0 there's none: said here, not a call or two on)
+    if __sf_speed() != 0 and x < 0.0 {
+        return __sf_double(2146959360, 0);
+    }
     return __sf_log_any(x, 2);
 }
 
@@ -1629,13 +1653,18 @@ fn __sf_pow_exact(x: float, y: float, out: *float) -> bool {
 }
 
 // x^y where the first stage couldn't tell: its own y log x = k ln2/1024 + a + b, more of e^(a + b).
-// (the log is off by less than 2^-65 of it, so the result over its power of 2, below 2, by
-// |k| ln2/1024 2^-64; a, b and k's second product's roundings are far below that or 2^-79)
+// (the log is off by less than 2^-66.5 of it, and by less than 2^-72 of 1 and it together, which is far less
+// away from 1; p2's roundings are 2^-72 of y log x: so the result over its power of 2, below 2, is off by the
+// lesser of |k| ln2/1024 2^-65.4 and |y| 2^-71 + |k| ln2/1024 2^-70; a, b and k's second product's roundings
+// are far below that or 2^-79)
 fn __sf_pow_second(x: float, y: float, k: float, a: float, p2: float) -> float {
     let b = p2 - k * __SF_FINE_2;
     let r = a + b;
     let part = r - a;
-    let second = __sf_fine_second(k as int, r, (a - (r - part)) + (b - part), __sf_fabs(k) * 7.4e-23);
+    let ak = __sf_fabs(k);
+    let more = ak * 1.5e-23;
+    let far = __sf_fabs(y) * 6.0e-22 + ak * 6.0e-25;
+    let second = __sf_fine_second(k as int, r, (a - (r - part)) + (b - part), far < more ? far : more);
     if second == second {
         return second;
     }
@@ -1644,7 +1673,7 @@ fn __sf_pow_second(x: float, y: float, k: float, a: float, p2: float) -> float {
 
 // (first a cheap way, for a normal x > 0: log x = H + L, H its first 21 bits, L to 2^-73 of it: t = z r
 // - 1 and t^2/2 are exact, and so are log(r)'s and their sums less H; y H = p + p2 exactly from y's
-// halves, and e^(p + p2 + y L), exp's way; about one result in seventy isn't decided by it)
+// halves, and e^(p + p2 + y L), exp's way; about one result in two hundred isn't decided by it)
 fn __sf_pow(x: float, y: float) -> float {
     // (for the shortest code, without this stage and its table)
     if __sf_speed() == 0 {
@@ -1679,13 +1708,17 @@ fn __sf_pow(x: float, y: float) -> float {
             let g = __sf_muladd(s, 0.5, r + two[1024]) + (s * r) * __sf_muladd(r, 0.041666666788801834, 0.16666666738255545);
             let o = g * b;
             // (exp's way of telling: off by less than 1.3 of 512, and by the log's share: its error is
-            // below 2^-65 of it, y log x is k ln2/1024 and T below 2, so below |k| 2^-13.5)
+            // below 2^-66.4 of it, y log x is k ln2/1024 and T below 2, so below |k| 2^-14.9)
             // (|n| without a jump: two rounds of a loop are worked out at once where there's none)
             let sign = n >> 31;
-            let off = ((n ^ sign) - sign + 4096) >> 13;
+            let off = ((n ^ sign) - sign + 8192) >> 14;
             let z = o + 0.002929687499999889;
             if ((__sf_kept_low(z) + off) & 511) > 2 * off + 1 {
                 return __sf_rounded(z, kk, two, o);
+            }
+            // (1, which the test never tells)
+            if x == 1.0 {
+                return x;
             }
             return __sf_pow_second(x, y, q, p - q * __SF_FINE_1, p2);
         }
@@ -1704,6 +1737,12 @@ fn __sf_pow_slower(x: float, y: float) -> float {
     let ay = __sf_math_abs(y);
     // y: 0 not whole, 1 even, 2 odd
     let kind = 0;
+    if __sf_speed() != 0 and x < 0.0 and ay < 2147483648.0 and x >= -1.7976931348623157e308 {
+        // (a number below 0 to a power that isn't whole: none)
+        if ((ay as int) as float) != ay {
+            return __sf_double(2146959360, 0);
+        }
+    }
     if ay >= 9007199254740992.0 {
         kind = 1;
     } else if __sf_rint(ay) == ay {
@@ -1873,18 +1912,18 @@ fn __sf_hypot(x: float, y: float) -> float {
     if __sf_speed() == 0 {
         return __sf_hypot_slower(x, y);
     }
-    let a = __sf_fabs(x);
-    let b = __sf_fabs(y);
-    let w = (__sf_high(a) - 804257792) | (__sf_high(b) - 804257792);
+    let w = ((__sf_high(x) & 2147483647) - 804257792) | ((__sf_high(y) & 2147483647) - 804257792);
     if w >= 0 and w < 536870912 {
-        let m = a < b ? b : a;
-        let n = a < b ? a : b;
-        let p = m * m;
-        let q = n * n;
+        let p = x * x;
+        let q = y * y;
         let s = p + q;
         let r = sqrt(s);
-        let e = __sf_root_left(s, r) + ((q - (s - p)) + (__sf_prod_error(m, m, p) + __sf_prod_error(n, n, q)));
-        let l = e * (0.5 / r);
+        // (1/(2 r) by s, whose division needn't wait for the root)
+        let half = r * (0.5 / s);
+        let more = p < q ? q : p;
+        let less = p < q ? p : q;
+        let e = __sf_root_left(s, r) + ((less - (s - more)) + (__sf_prod_error(x, x, p) + __sf_prod_error(y, y, q)));
+        let l = e * half;
         // (r + r1's rounding, 2^-74 of r, and the sums'; l^2/(2 r), 2^-107)
         let err = r * 2.5e-22;
         let up = r + (l + err);
@@ -2493,7 +2532,7 @@ fn __sf_sincos(x: float) -> float {
 // whether x is one for the __sf_small_... (with FMA only in the shared runtime: in a program's loop two rounds
 // of the other way are worked out at once, but not where there are two ways)
 fn __sf_near_zero(x: float) -> int {
-    return (__sf_fma() == 0 or __sf_shared() != 0) and ((__sf_high(x) & 2147483647) - 1045430272) as u32 < 26869760 ? 1 : 0;
+    return ((__sf_high(x) & 2147483647) - 1045430272) as u32 < 26869760 ? 1 : 0;
 }
 
 fn __sf_sin(x: float) -> float {
@@ -2787,7 +2826,7 @@ fn __sf_one_minus_square(a: float, lo: *float) -> float {
     return __sf_dd_mul(dh, dl, ph, pl, lo);
 }
 
-// asin (`turned` 0) and acos (1)'s first stage, for 2^-26 <= |x| < 1. To 1/2 asin|x|, and above it 2 asin(s) from
+// asin (`turned` 0) and acos (-1)'s first stage, for 2^-26 <= |x| < 1. To 1/2 asin|x|, and above it 2 asin(s) from
 // pi/2, s = sqrt((1 - |x|)/2) and what's left of it: of y = c + u exactly, c the nearest 64th, (A - G c) + G y and a series
 // for each c, A and G multiples of 2^-25 and the rest; then a multiple of it from 0, pi/2 or pi. About one
 // result in two thousand isn't decided by it
@@ -2797,11 +2836,12 @@ fn __sf_arc(x: float, turned: int) -> float {
     if w >= 0 and w < 27262976 {
         let y = a;
         let yl = 0.0;
-        let which = turned * (4 - 2 * (__sf_high(x) >> 31));
+        let which = turned & (4 - 2 * (__sf_high(x) >> 31));
         if w >= 26214400 {
             let z = 0.5 - 0.5 * a;
             y = sqrt(z);
-            yl = __sf_root_left(z, y) * (0.5 / y);
+            // (1/(2 y) by z, whose division needn't wait for the root)
+            yl = __sf_root_left(z, y) * (y * (0.5 / z));
             which = which + 1;
         }
         let kk = y + 105553116266496.0;
@@ -2811,13 +2851,18 @@ fn __sf_arc(x: float, turned: int) -> float {
         let row = &__sf_arc_short[__sf_low(kk) * 16];
         let z = u * u;
         let g = row[2];
-        let l = (__sf_muladd(g, y - yh, row[1]) + row[3] * u) + __sf_muladd(__sf_muladd(u + u, row[4], g), yl, z * __sf_muladd(z * z, __sf_muladd(z, row[10], __sf_muladd(u, row[9], row[8])), __sf_muladd(z, __sf_muladd(u, row[7], row[6]), __sf_muladd(u, row[5], row[4]))));
+        // (both exact: where from is a multiple of 2^-25 and the rest)
+        let r = row[0] + g * yh;
+        // (in this order few values are kept at once, and few registers saved)
+        let first = __sf_muladd(g, y - yh, row[1]) + row[3] * u;
+        let left = __sf_muladd(u + u, row[4], g) * yl;
+        let p = __sf_muladd(z, row[10], __sf_muladd(u, row[9], row[8]));
+        p = __sf_muladd(z * z, p, __sf_muladd(z, __sf_muladd(u, row[7], row[6]), __sf_muladd(u, row[5], row[4])));
+        let l = first + __sf_muladd(z, p, left);
         // (the series by 1.1e-20, 1.7e-16 of the most u^2 is, and by 3 roundings of 0.39 u^2; s's end times what
         // the slope at y is more than G + 2 p u, 2^-54 u^2; the tables' ends by
         // 2^-79, and s's square, where it's split, by 2^-75 of s)
         let err = __sf_muladd(z, 9.0e-16, __sf_muladd(y, 1.2e-22, 1.5e-23));
-        // (both exact: where from is a multiple of 2^-25 and the rest)
-        let r = row[0] + g * yh;
         if which != 0 {
             let end = &__sf_arc_ends[which * 3];
             let m = end[2];
@@ -2895,7 +2940,7 @@ fn __sf_acos(x: float) -> float {
     if __sf_speed() == 0 {
         return __sf_acos_slower(x);
     }
-    return __sf_arc(x, 1);
+    return __sf_arc(x, -1);
 }
 
 fn __sf_acos_slower(x: float) -> float {

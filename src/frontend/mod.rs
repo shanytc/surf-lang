@@ -7,6 +7,7 @@ mod typecheck;
 pub mod types;
 pub mod format;
 pub mod runtime;
+pub mod by_cpu;
 pub mod strings;
 pub mod structs;
 pub mod cells;

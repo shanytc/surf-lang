@@ -50,11 +50,24 @@ fn order(a: u64, b: u64) {
     print(a >> 63, " ", x >> 63, " ", a << 1, " ", (a > b ? a : b) as int, " ", (a ^ b) as int);
 }
 
+// (-2^31 fits in an instruction, and what taking it away adds, 2^31, doesn't)
+fn edges(x: i64) {
+    print(x - (-2147483648i64), " ", x + 2147483648i64, " ", x - 2147483648i64, " ", x + (-2147483648i64));
+    print(1i64 - (x - (-2147483648i64)), " ", x - (-2147483647i64), " ", x - (-2147483649i64));
+    let v = x;
+    for i in 0..3 {
+        v -= -2147483648i64;
+        v ^= i as i64;
+    }
+    print(v);
+}
+
 fn main() {
     let xs: [u64; 12] = [0u64, 1u64, 999u64, 2147483647u64, 2147483648u64, 4294967295u64, 4294967296u64, 1000000000000u64, 9223372036854775807u64, 9223372036854775808u64, 18446744073709551614u64, 18446744073709551615u64];
     for x in xs {
         unsigned_ones(x);
         signed_ones(x as i64);
+        edges(x as i64);
         for y in xs { order(x, y); }
     }
 }

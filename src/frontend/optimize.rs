@@ -238,11 +238,16 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
         .collect()
 }
 
-/// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
-/// not, a division isn't tested for a zero divisor, and a pointer is used null or not, as in C.
 /// Calls of C's math functions call Surf's own (`exp` is `__sf_exp`, see `runtime::own_math`),
 /// unless the program has a function of that name; or another library's, as `from` says.
 pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, from: super::runtime::MathFrom) {
+    // (the indexes in Surf's own math are in range, and its pointers its own, for every argument, as
+    // its tests see: checked there, never here)
+    for node in program.iter_mut() {
+        if matches!(node, IRNode::Function { name, .. } if super::runtime::math(name)) {
+            remove_checks(std::slice::from_mut(node));
+        }
+    }
     let mine: HashSet<String> = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.clone()) } else { None }).collect();
     let own = |name: &mut String| {
         if !mine.contains(name.as_str())
@@ -301,6 +306,8 @@ pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, from: su
     nodes(program, &own);
 }
 
+/// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
+/// not, a division isn't tested for a zero divisor, and a pointer is used null or not, as in C.
 pub fn remove_checks(program: &mut [IRNode]) {
     fn unchecked(e: &mut Expr) {
         // (the libraries' own checks, `if __sf_checks() != 0 { ... }`, left out: see `strings.sf`)

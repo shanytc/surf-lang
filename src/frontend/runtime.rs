@@ -23,6 +23,23 @@ pub const OUT_OF_RANGE_AT: &str = "__sf_out_of_range_at";
 /// (see `common::CPU_CHECK`).
 pub const CPU_MISSING: &str = "__sf_cpu_missing";
 
+/// `__sf_cpu_has_fma()`: 1 if the CPU has AVX2 and FMA, else 0 (see `by_cpu`).
+pub const CPU_FUSED: &str = "__sf_cpu_has_fma";
+/// What the names of the functions `by_cpu` makes end with: those for CPUs with AVX2 and FMA, and
+/// those for any.
+pub const FUSED: &str = "__fma";
+pub const ANY: &str = "__any";
+
+/// The name in `math.sf` of the function `name` was made from (see `by_cpu`).
+pub fn made_from(name: &str) -> &str {
+    name.strip_suffix(FUSED).or_else(|| name.strip_suffix(ANY)).unwrap_or(name)
+}
+
+/// Whether `name` is a function made for CPUs with AVX2 and FMA in a program for any (see `by_cpu`).
+pub fn fused(name: &str) -> bool {
+    name.ends_with(FUSED) && is_runtime(name)
+}
+
 /// Writes a float as text (Python's shortest, or a C format) into a buffer and returns it.
 pub const FLOAT_TEXT: &str = "__sf_float_text";
 /// `FLOAT_TEXT` told what to do in one int (see `float_spec`): fewer arguments at each call.
@@ -183,7 +200,7 @@ pub fn math_symbol(symbol: &str) -> bool {
     let symbol = symbol.strip_prefix("__imp_").unwrap_or(symbol);
     let symbol = symbol.strip_prefix('_').unwrap_or(symbol);
     match symbol.strip_prefix("sf_") {
-        Some(name) => shared_math(name).is_some() || stage(name),
+        Some(name) => shared_math(made_from(name)).is_some() || stage(made_from(name)),
         None => shared_function(symbol).is_some_and(|(name, _)| SHARED.iter().any(|(f, _)| *f == name)),
     }
 }
@@ -327,6 +344,11 @@ pub fn engine(name: &str) -> bool {
 /// call takes, put in place of a call in a loop though bigger than others are (see `x64::lir`);
 /// what's behind them, `math`'s other functions, stay calls.
 pub fn first_stage(name: &str) -> bool {
+    // (the ones for any CPU are called where the program has both)
+    if name.ends_with(ANY) {
+        return false;
+    }
+    let name = made_from(name);
     stage(name) || name.strip_prefix(PREFIX).is_some_and(|f| own_math(f) == Some(name))
 }
 
@@ -338,7 +360,7 @@ fn stage(name: &str) -> bool {
 /// Whether `name` is the first stage for the arguments near 0 of one of those: called as the last step of
 /// it, and as often.
 pub fn small(name: &str) -> bool {
-    matches!(name, "__sf_small_sin" | "__sf_small_cos" | "__sf_small_tan")
+    matches!(made_from(name), "__sf_small_sin" | "__sf_small_cos" | "__sf_small_tan")
 }
 
 /// The names of the functions written in `source`.
@@ -361,7 +383,7 @@ pub fn written(name: &str) -> bool {
 /// `-O1` and `-O2` too, as C's library is compiled once, at its best (see `x64::generate`).
 pub fn math(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(|| function_names(include_str!("math.sf"))).contains(name)
+    NAMES.get_or_init(|| function_names(include_str!("math.sf"))).contains(made_from(name))
 }
 
 /// The name the runtime's text is read under (its errors' file).

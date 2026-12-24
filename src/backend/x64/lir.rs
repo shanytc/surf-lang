@@ -3044,11 +3044,18 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
     }
     let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
     let program_callers = callers.clone();
+    // (the math functions made for both kinds of CPU: see `by_cpu`)
+    let choices: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { name.strip_suffix(runtime::ANY) } else { None }).collect();
     let inline: HashMap<String, (&'n IRNode, bool)> = nodes
         .iter()
         .filter_map(|node| {
             let IRNode::Function { name, body, .. } = node else { return None };
             let callers = callers.get(name)?;
+            // (a choice between two, and either of them, is called: it gives the same for the same
+            // values, which a loop sees by its name)
+            if choices.contains(runtime::made_from(name)) && (!runtime::fused(name) || !callers.iter().all(|c| runtime::fused(c))) {
+                return None;
+            }
             if name == "main" || !cg.lir.contains(name) || callers.iter().any(|c| *c == name) {
                 return None;
             }
@@ -18759,7 +18766,13 @@ impl Emit<'_, '_, '_> {
         match (op, b) {
             (BinOp::Add | BinOp::Sub, Op::I(c)) => {
                 let c = if op == BinOp::Sub { c.wrapping_neg() } else { *c };
-                if !together {
+                if wide && c == 1 << 31 {
+                    // (-2^31 fits in an instruction, 2^31 doesn't)
+                    if !together {
+                        self.emit(&format!("mov {d}, {x}"));
+                    }
+                    self.emit(&format!("sub {d}, -2147483648"));
+                } else if !together {
                     // (the sum of a register and a number, into another register)
                     if c == 0 {
                         self.emit(&format!("mov {d}, {x}"));
@@ -19353,6 +19366,47 @@ fn parked(f: &mut Func, quick: impl Fn(&str) -> bool) -> bool {
         }
     }
     any
+}
+
+/// A first stage's last step, `up = h + (l + e); if h + (l - e) >= up { return up; }`, where it isn't worked out
+/// for two rounds at once: `h + l`, one addition sooner for what waits for the result. It lies between the two
+/// sums, which are the same double, so it is that double.
+fn sooner_sums(f: &mut Func, paired: &HashSet<B>) {
+    let (_, writes) = counts(f);
+    let mut made: HashMap<V, Ins> = HashMap::new();
+    let mut from: HashMap<B, u32> = HashMap::new();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            made.extend(ins.defs().into_iter().filter(|d| writes[*d] == 1).map(|d| (d, ins.clone())));
+        }
+        f.blocks[b].term.targets().into_iter().for_each(|to| *from.entry(to).or_default() += 1);
+    }
+    let sum = |v: V, minus: bool| match made.get(&v) {
+        Some(Ins::FBin { op: FOp::Add, a, b, single: false, .. }) if !minus => Some((*a, *b)),
+        Some(Ins::FBin { op: FOp::Sub, a, b, single: false, .. }) if minus => Some((*a, *b)),
+        _ => None,
+    };
+    for b in f.order.clone().into_iter().filter(|b| !paired.contains(b)) {
+        let Term::Br { cc: Cc::Ae, cmp: Cmp::Float(low, up), yes, .. } = f.blocks[b].term else { continue };
+        let (Some((h, more)), Some((h2, less))) = (sum(up, false), sum(low, false)) else { continue };
+        let (Some((l, e)), Some((l2, e2))) = (sum(more, false), sum(less, true)) else { continue };
+        if h != h2 || l != l2 || e != e2 || from.get(&yes) != Some(&1) || writes[h] != 1 || writes[l] != 1 {
+            continue;
+        }
+        let Some(at) = f.blocks[yes].ins.iter().position(|ins| ins.uses().contains(&up)) else { continue };
+        let sooner = f.fresh_float(false);
+        for v in f.blocks[yes].ins[at..].iter_mut().flat_map(Ins::uses_mut) {
+            if *v == up {
+                *v = sooner;
+            }
+        }
+        for v in f.blocks[yes].term.uses_mut() {
+            if *v == up {
+                *v = sooner;
+            }
+        }
+        f.blocks[yes].ins.insert(at, Ins::FBin { op: FOp::Add, dst: sooner, a: h, b: l, single: false });
+    }
 }
 
 /// An exponential's last step (`__sf_rounded`, (T + q T) 2^m) in floats where it isn't worked out for two
@@ -20081,6 +20135,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         let paired = two_rounds(&mut f, &without);
         twos::in_twos(&mut f, &without, &paired);
         soon_rounded(&mut f, &paired, cg.cpu >= Cpu::Avx2);
+        if !f.small && runtime::math(name) {
+            sooner_sums(&mut f, &paired);
+        }
         if !f.small && runtime::is_runtime(name) {
             rows_read(&mut f);
         }

@@ -1158,7 +1158,13 @@ impl CodeGen<'_> {
             // (the runtime's own functions report their failures the usual way, and so do Surf's
             // libraries', which go with them: see `preprocess::library_function`)
             self.trap_now = self.trapping && !runtime::is_runtime(name) && !crate::frontend::preprocess::library_function(name);
+            // (one for CPUs with AVX2 and FMA, in a program for any: see `by_cpu`)
+            let cpu = self.cpu;
+            if runtime::fused(name) {
+                self.cpu = Cpu::Avx2;
+            }
             lir::function(self, name, params, return_type, body);
+            self.cpu = cpu;
             self.trap_now = false;
             return;
         }

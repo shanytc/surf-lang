@@ -202,7 +202,7 @@ pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str]) {
             used.extend(parts.iter().map(|(name, _)| name.clone()));
         }
     }
-    let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || (runtime::is_runtime(&g.name) && (g.data.is_some() || runtime::cold(&g.name)));
+    let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || g.name.ends_with("__sf_cpu_fused") || (runtime::is_runtime(&g.name) && (g.data.is_some() || runtime::cold(&g.name)));
     globals.retain(|g| !droppable(g) || used.contains(&g.symbol) || used.contains(&g.name));
 }
 
@@ -562,11 +562,24 @@ pub fn main_calls_exit(target: Target) -> bool {
 /// runs (`is_limb`). Each code generator writes these itself (`hand_code`), and never puts one in
 /// place of a call.
 pub fn hand_written(name: &str) -> bool {
-    is_atomic(name) || is_limb(name)
+    is_atomic(name) || is_limb(name) || name == runtime::CPU_FUSED
 }
 
 /// The instructions of hand-written function `name` (see `hand_written`), after its label.
 pub fn hand_code(name: &str, d: Dialect) -> Vec<String> {
+    if name == runtime::CPU_FUSED {
+        // (a level of 1 or more is 1)
+        let wide = d.target.is_64_bit();
+        let (level, _, bx) = cpu_registers(wide);
+        let done = "__sf_cpu_known";
+        let mut lines: Vec<String> = cpu_level(wide, done).lines().map(|l| l.trim_start().to_string()).collect();
+        lines.extend(["xor eax, eax".to_string(), format!("test {level}, {level}"), "setne al".to_string()]);
+        if !wide {
+            lines.extend(["pop edi", "pop esi"].map(str::to_string));
+        }
+        lines.extend([format!("pop {bx}"), "ret".to_string()]);
+        return lines;
+    }
     if is_limb(name) { limb_code(name, d) } else { atomic_code(name, d) }
 }
 

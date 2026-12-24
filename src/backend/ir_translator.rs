@@ -242,6 +242,14 @@ impl IRTranslator {
         cpu: Cpu) -> (String, Vec<String>) {
         // (the libraries' choices between speed and size made: see `optimize::speed`)
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
+        // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
+        // see `by_cpu`)
+        let twice = if target.is_64_bit() && cpu == Cpu::Sse2 && opt >= Opt::O1 && opt != Opt::Os && shared.is_none() {
+            crate::frontend::by_cpu::math_by_cpu(nodes, functions)
+        } else {
+            None
+        };
+        let (nodes, functions) = twice.as_ref().map_or((nodes, functions), |(nodes, functions)| (&nodes[..], functions));
         let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some());
         // (its loops through lists made quick: see `list_loops`)
         let chosen = if opt >= Opt::O3 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
