@@ -39,6 +39,7 @@ pub fn optimize(asm: &str) -> String {
         lines = repeated_compares(lines);
         lines = logic_tests(lines);
         lines = addresses_into_arguments(lines);
+        lines = moved_back(lines);
         lines = multiplies_by_one(lines);
         if lines == before {
             break;
@@ -96,6 +97,37 @@ fn multiplies_by_one(lines: Vec<String>) -> Vec<String> {
         if m == "imul" && o.len() == 3 && o[2] == "1" && register(o[0]) && register(o[1]) && flags_dead(&out, i + 1) {
             out[i] = format!("    mov {}, {}", o[0], o[1]);
         }
+    }
+    out
+}
+
+/// `mov rbx, rcx` then `mov rcx, rbx`, with only moves and addresses made in other registers
+/// between (an argument kept, then given on): the first alone, as the two hold the same. Of 32 bits
+/// (`mov esi, edx`, `mov edx, esi`), where a call follows: what it's given has no upper half.
+fn moved_back(lines: Vec<String>) -> Vec<String> {
+    let mut out = lines;
+    let mut i = 0;
+    while i < out.len() {
+        let copy = instr(&out[i]).map(parts).filter(|(m, o)| *m == "mov" && o.len() == 2 && register(o[0]) && register(o[1]) && o[0] != o[1]);
+        let Some((_, o)) = copy else {
+            i += 1;
+            continue;
+        };
+        let (to, from) = (o[0].to_string(), o[1].to_string());
+        let (one, other) = (family(&to), family(&from));
+        // (whether `line` only gives a register other than these two a value, or writes to memory)
+        let apart = |line: &str| {
+            instr(line).map(parts).is_some_and(|(m, o)| matches!(m, "mov" | "lea") && o.len() == 2 && (o[0].contains('[') || !families(o[0]).iter().any(|f| Some(f) == one.as_ref() || Some(f) == other.as_ref())))
+        };
+        let back = (i + 1..out.len()).find(|j| !apart(&out[*j]));
+        if let Some(j) = back
+            && instr(&out[j]).is_some_and(|text| text == format!("mov {from}, {to}"))
+            && (!register32(&to) || (j + 1..out.len()).find(|k| !apart(&out[*k])).is_some_and(|k| instr(&out[k]).is_some_and(|text| text.starts_with("call "))))
+        {
+            out.remove(j);
+            continue;
+        }
+        i += 1;
     }
     out
 }

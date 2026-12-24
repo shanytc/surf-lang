@@ -279,13 +279,18 @@ fn __sf_short_of(text: *u8, n: int) -> *u8 {
     if n == 0 {
         return 0 as *u8;
     }
-    let v = 0 as *u8;
-    let p = &v as *u8;
-    p[0] = ((n << 1) | 1) as u8;
-    for i in 0..n {
-        p[1 + i] = text[i];
+    if sizeof(*u8) == 8 {
+        // (put together as one number, the last byte first: no writes of one byte for the reader of
+        // all eight to wait for)
+        let whole: u64 = 0;
+        let i = n;
+        while i > 0 {
+            i -= 1;
+            whole = (whole << 8) | text[i] as u64;
+        }
+        return ((whole << 8) | ((n << 1) | 1) as u64) as *u8;
     }
-    return v;
+    return 0 as *u8;
 }
 
 // Short strings `a` and `b` (or empty) one after the other, no more than a short string holds.
@@ -647,11 +652,12 @@ fn __sf_str_release(s: *u8) {
 
 fn __sf_str_release_slow(s: *u8) {
     let head = s as *int;
-    if head[-6] < 0 {
+    let left = head[-6] - 1;
+    if left < -1 {
         return;
     }
-    head[-6] = head[-6] - 1;
-    if head[-6] == 0 {
+    head[-6] = left;
+    if left == 0 {
         // (a lambda's or a shared variable's place: the block's size kept 8 bytes before it; a
         // string's: its bytes and their room)
         if head[-5] == -1 {
@@ -1168,7 +1174,7 @@ fn __sf_str_put_char(a: *u8, c: int) -> bool {
 // Whether `b`, a short string of ASCII, could be put after `a` where it is, as `__sf_str_put_char`:
 // its bytes and the 0s after them written as one number, where there's room for eight.
 fn __sf_str_put_short(a: *u8, b: *u8) -> bool {
-    if __sf_speed() == 0 or sizeof(*u8) != 8 or a == 0 or __sf_short(a) or not __sf_short(b) {
+    if sizeof(*u8) != 8 or a == 0 or __sf_short(a) or not __sf_short(b) {
         return false;
     }
     let head = a as *int;
@@ -1975,6 +1981,32 @@ fn __sf_str_of_int(value: int) -> *u8 {
             s[i] = text[i];
         }
         return s;
+    }
+    if sizeof(*u8) == 8 {
+        // (the shorter code: a digit at a time, the last first; as 64 bits, the least int's negative is
+        // a number too)
+        let digits: [u8; 12];
+        let end = &digits[0] + 12;
+        let v: u64 = value as i64;
+        if value < 0 {
+            v = 0 - v;
+        }
+        let at = end;
+        loop {
+            // (a tenth, for what 32 bits hold: a multiplication is much faster than a division)
+            let q = (v * 3435973837u64) >> 35;
+            at = at - 1;
+            *at = (v - q * 10 + 48) as u8;
+            v = q;
+            if v == 0 {
+                break;
+            }
+        }
+        if value < 0 {
+            at = at - 1;
+            *at = b'-';
+        }
+        return __sf_str_from(at, (end - at) as int);
     }
     let s = __sf_str_new(12);
     return __sf_str_done(s, sprintf(s, "%d", value));

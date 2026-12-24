@@ -72,7 +72,7 @@ fn assembly(backend: Backend, target: Target, format: Format, cpu: Cpu, texts: b
     let options = preprocess::Options { target, ..preprocess::Options::default() };
     let mut parser = Parser::from_source("surf_runtime.sf", &source(target, cpu, texts), None, &options);
     let ir = parser.parse_program().expect("the shared runtime's program has no errors");
-    let (mut ir, functions) = lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size());
+    let (mut ir, functions) = lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), false);
     optimize::remove_checks(&mut ir);
     optimize::own_math(&mut ir, target, MathFrom::Own);
     let (asm, libraries) = IRTranslator::translate_cpu(&ir, &functions, backend, target, format, Opt::O3, cpu);

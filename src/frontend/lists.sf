@@ -105,8 +105,13 @@ impl<T> List<T> {
         if n > 0 {
             list.reserve(n);
             let items = list.items;
-            for i in 0..n {
-                items[i] = value;
+            // (bytes: for the shorter code, C's function, which writes many at a time)
+            if __sf_speed() == 0 && sizeof(T) == 1 {
+                memset(items as *u8, *(&value as *u8) as int, n);
+            } else {
+                for i in 0..n {
+                    items[i] = value;
+                }
             }
             list.count = n;
         }
@@ -295,6 +300,10 @@ impl<T> List<T> {
 
 // Smallest first (an insertion sort for a few values, a merge of two sorted halves for more).
 fn list_sort<T>(xs: List<T>) {
+    if __sf_speed() == 0 && __sf_whole(&xs.items[0]) != 0 {
+        __sf_sort_digits<T>(xs.items, xs.count);
+        return;
+    }
     let spare: *T = malloc((xs.count + 1) * sizeof(T));
     if !array_sort_whole<T>(xs.items, xs.count, spare) {
         list_sort_part<T>(xs, 0, xs.count, spare);

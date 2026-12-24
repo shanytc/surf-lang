@@ -148,7 +148,7 @@ fn each_statement(nodes: &[IRNode], f: &mut impl FnMut(&IRNode)) {
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
-pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64) -> (Vec<IRNode>, Functions) {
+pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool) -> (Vec<IRNode>, Functions) {
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
@@ -381,8 +381,9 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // text written in the code that's used as a string: data, with a string's header before it
     out.extend(std::mem::take(&mut l.text_data).into_iter().map(|local| IRNode::VarDecl(vec![local])));
     stored_types(&mut out);
-    // (a loop that only adds to a text keeps where the next piece goes: strings of 64-bit programs)
-    if pointer == 8 {
+    // (a loop that only adds to a text keeps where the next piece goes: strings of 64-bit programs, but
+    // for the shorter code)
+    if pointer == 8 && !small {
         super::builders::builders(&mut out);
     }
     // (a program that starts threads counts atomically and prints each `print` whole)

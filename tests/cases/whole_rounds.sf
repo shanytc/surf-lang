@@ -1,0 +1,57 @@
+// Whole numbers put in order by their digits (at -Os with little code: signed ones, few, many the
+// same, far out of order), and loops that are a whole number of vector rounds.
+let data: [u8; 4096];
+let words: [int; 2048];
+
+fn below(b: u8) -> int { let n = 0; for i in 0..4096 { if data[i] < b { n += 1; } } return n; }
+fn above(b: u8) -> int { let n = 0; for i in 0..4096 { if data[i] > b { n += 1; } } return n; }
+fn most(b: u8) -> int { let n = 0; for i in 0..4096 { if data[i] <= b { n += 1; } } return n; }
+fn least(b: u8) -> int { let n = 0; for i in 0..4096 { if data[i] >= b { n += 1; } } return n; }
+fn same(b: u8) -> int { let n = 0; for i in 0..4096 { if data[i] == b { n += 1; } } return n; }
+fn fixed() -> int { let n = 0; for i in 0..4091 { if data[i] > 200 { n += 1; } if data[i] <= 9 { n += 1; } } return n; }
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    for n in [0, 1, 2, 40, 41, 64, 65, 400, 3000] {
+        for kind in 0..6 {
+            let a: list[int] = []; let b: list[u32] = []; let c: list[i64] = []; let d: list[u64] = [];
+            for i in 0..n {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                let v = x;
+                if kind == 1 { v = x % 7; }
+                if kind == 2 { v = (x % 5) << 40 | (x % 1000); }
+                if kind == 3 { v = (n - i) as u64; }
+                if kind == 4 { v = (x % 20) - 10; }
+                if kind == 5 { v = (x % 3) << 61 | (n - i) as u64; }
+                a.append(v as int); b.append(v as u32); c.append(v as i64); d.append(v);
+            }
+            a.sort(); b.sort(); c.sort(); d.sort();
+            let h: u64 = 0;
+            for i in 0..n {
+                h = h * 31 + (a[i] as u32) as u64;
+                h = h * 31 + b[i] as u64;
+                h = h * 31 + c[i] as u64;
+                h = h * 31 + d[i];
+            }
+            printf("%d %d %d\n", kind, (h >> 32) as int, h as int);
+        }
+    }
+    let e: [int; 60];
+    for i in 0..60 { e[i] = (i * 37) % 60 - 30; }
+    e.sort();
+    printf("%d %d %d\n", e[0], e[30], e[59]);
+    for i in 0..4096 { data[i] = (i * 7 + i div 13) as u8; }
+    for b in 0..256 {
+        printf("%d %d %d %d %d\n", below(b as u8), above(b as u8), most(b as u8), least(b as u8), same(b as u8));
+    }
+    printf("%d\n", fixed());
+    for i in 0..2048 { words[i] = i * 1000003; }
+    let s = 5;
+    let m = -2147483647;
+    for i in 0..2048 { s += words[i]; }
+    for i in 0..2048 { if words[i] > m { m = words[i]; } }
+    for i in 0..2048 { words[i] = 7; }
+    let t = 0;
+    for i in 0..2048 { t += words[i] * 3; }
+    printf("%d %d %d\n", s, m, t);
+}

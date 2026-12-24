@@ -151,6 +151,10 @@ fn array_rotate_right<T>(a: *T, n: int, k: int) {
 // Smallest first, as a list's `sort` (an insertion sort for a few values, a merge of two sorted
 // halves for more: values that are equal keep their order).
 fn array_sort<T>(a: *T, n: int) {
+    if __sf_speed() == 0 && __sf_whole(&a[0]) != 0 {
+        __sf_sort_digits<T>(a, n);
+        return;
+    }
     // (a few values are sorted where they are, with one value's room on the stack)
     if n <= 12 {
         let one: T;
@@ -161,6 +165,89 @@ fn array_sort<T>(a: *T, n: int) {
     let spare: *T = malloc((n + 1) * sizeof(T));
     if !array_sort_whole<T>(a, n, spare) {
         array_sort_part<T>(a, 0, n, spare);
+    }
+    free(spare);
+}
+
+// The same for whole numbers where the program is made small, with little code: by their digits of
+// 8 bits, the lowest first, but only those that tell the numbers' top 32 bits apart; then what
+// those leave out of order (all of it, if they're few) is put right by moving each number back past
+// the greater ones before it. If one has far to go, the numbers go by every digit after all.
+fn __sf_sort_digits<T>(a: *T, n: int) {
+    if n < 2 {
+        return;
+    }
+    let low = 0;
+    let many = n > 40;
+    let varied = a[0] ^ a[0];
+    let spare: *T = null;
+    if many {
+        spare = malloc(n * sizeof(T));
+        for i in 0..n {
+            varied |= a[i] ^ a[0];
+        }
+        if sizeof(T) == 8 {
+            while low < 32 && ((varied >> low) as u64) > 0xFFFFFFFFu64 {
+                low += 8;
+            }
+        }
+    }
+    let flip = 0;
+    if __sf_whole(&a[0]) % 2 == 0 {
+        flip = 128;
+    }
+    while true {
+        let shift = low;
+        let from = a;
+        let to = spare;
+        while many && shift < sizeof(T) as int * 8 {
+            let counts: [int; 256];
+            let places: *int = &counts[0];
+            memset(places, 0, 1024);
+            // (the top digit's sign bit turned over, for signed ones)
+            let turn = shift == sizeof(T) as int * 8 - 8 ? flip : 0;
+            for i in 0..n {
+                places[((from[i] >> shift) as int & 255) ^ turn] += 1;
+            }
+            let at = 0;
+            for k in 0..256 {
+                let here = places[k];
+                places[k] = at;
+                at += here;
+            }
+            for i in 0..n {
+                let v = from[i];
+                let k = ((v >> shift) as int & 255) ^ turn;
+                let at = places[k];
+                places[k] = at + 1;
+                to[at] = v;
+            }
+            let other = from;
+            from = to;
+            to = other;
+            shift += 8;
+        }
+        if from != a {
+            memcpy(a, from, n * sizeof(T));
+        }
+        let far = false;
+        for i in 1..n {
+            let v = a[i];
+            let j = i;
+            while j > 0 && v < a[j - 1] {
+                a[j] = a[j - 1];
+                j -= 1;
+            }
+            a[j] = v;
+            if i - j > 64 {
+                far = true;
+                break;
+            }
+        }
+        if !far {
+            break;
+        }
+        low = 0;
     }
     free(spare);
 }
