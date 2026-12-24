@@ -12751,12 +12751,88 @@ enum Kept {
     Frame(usize, i64),
 }
 
+/// Whether each of these places in the frame (a slot no pointer reaches, the bytes from its start,
+/// how many) may still be read as each block starts, before it's written again whole: one list for
+/// each block, by its number.
+fn still_read(f: &Func, places: &[(usize, i64, i64)]) -> Vec<Vec<bool>> {
+    // what a block does with each first: reads it (true), writes it whole (false), or neither
+    let mut first: Vec<Vec<Option<bool>>> = vec![vec![None; places.len()]; f.blocks.len()];
+    for &b in &f.order {
+        let first = &mut first[b];
+        let note = |first: &mut Vec<Option<bool>>, slot: usize, bytes: Option<(i64, i64)>, writes: bool| {
+            for (i, (at, from, size)) in places.iter().enumerate() {
+                if *at != slot || first[i].is_some() {
+                    continue;
+                }
+                let (start, end) = bytes.unwrap_or((i64::MIN, i64::MAX));
+                if writes {
+                    if start <= *from && from + size <= end {
+                        first[i] = Some(false);
+                    }
+                } else if start < from + size && *from < end {
+                    first[i] = Some(true);
+                }
+            }
+        };
+        for ins in &f.blocks[b].ins {
+            match ins {
+                Ins::Load { addr: Addr { base: Base::Slot(slot), index: None, disp }, size, .. } => note(first, *slot, Some((*disp, disp + i64::from(*size))), false),
+                Ins::FLoad { addr: Addr { base: Base::Slot(slot), index: None, disp }, single, .. } => note(first, *slot, Some((*disp, disp + if *single { 4 } else { 8 })), false),
+                Ins::Store { addr: Addr { base: Base::Slot(slot), index: None, disp }, size, .. } => note(first, *slot, Some((*disp, disp + i64::from(*size))), true),
+                Ins::FStore { addr: Addr { base: Base::Slot(slot), index: None, disp }, single, .. } => note(first, *slot, Some((*disp, disp + if *single { 4 } else { 8 })), true),
+                // (a store at an index may not write it, and reads nothing)
+                Ins::Store { .. } | Ins::FStore { .. } => {}
+                Ins::Vector(_) => first.iter_mut().filter(|x| x.is_none()).for_each(|x| *x = Some(true)),
+                other => {
+                    if let Ins::Call { kept, .. } = other {
+                        for (slot, ..) in kept.iter().flatten() {
+                            note(first, *slot, None, false);
+                        }
+                    }
+                    if let Ins::Utf8 { slot, .. } = other {
+                        note(first, *slot, None, false);
+                    }
+                    for addr in other.clone().addrs_mut() {
+                        if let Base::Slot(slot) = addr.base {
+                            note(first, slot, None, false);
+                        }
+                    }
+                }
+            }
+        }
+        if let Term::Br { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } = &f.blocks[b].term
+            && let Base::Slot(slot) = addr.base
+        {
+            note(first, slot, None, false);
+        }
+    }
+    let mut live: Vec<Vec<bool>> = first.iter().map(|one| one.iter().map(|x| *x == Some(true)).collect()).collect();
+    loop {
+        let mut changed = false;
+        for &b in f.order.iter().rev() {
+            for to in f.blocks[b].term.targets() {
+                for i in 0..places.len() {
+                    if live[to][i] && !live[b][i] && first[b][i].is_none() {
+                        live[b][i] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return live;
+        }
+    }
+}
+
 /// A value a loop reads or changes in memory lives in a register while the loop runs: read before
 /// it, written back on each way out of it (its checks that fail end the program, which reads it
 /// no more). That's a global int that's `private` (see `private_globals`), in a loop that calls
 /// nothing, or an int or a float in a place in the frame no pointer can reach (see
 /// `escaping_places`: nothing the loop calls can either), each read and written whole, by name, in
-/// the loop. Loops inside others first, so the reads and writes before and after them can go on
+/// the loop. A place in the frame is read before the loop only if the loop may read it before it
+/// writes it, and written back only where it may be read after (see `still_read`): a variable of
+/// the loop's body is neither. Loops inside others first, so the reads and writes before and after them can go on
 /// out. With `only`, only those places in the frame (and no global). The registers it makes.
 fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, HashSet<String>>, HashSet<String>), only: Option<&HashSet<usize>>) -> Vec<V> {
     let escaping = escaping_places(f);
@@ -12899,6 +12975,18 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
             Kept::Global(s) => Addr::at(Base::Symbol(s.clone()), 0),
             Kept::Frame(slot, disp) => Addr { base: Base::Slot(*slot), index: None, disp: *disp },
         };
+        let frame: Vec<(usize, i64, i64)> = regs
+            .iter()
+            .filter_map(|(k, size, ..)| match k {
+                Kept::Frame(slot, disp) => Some((*slot, *disp, i64::from(*size))),
+                Kept::Global(_) => None,
+            })
+            .collect();
+        let live = still_read(f, &frame);
+        let needed = |k: &Kept, b: B| match k {
+            Kept::Frame(slot, disp) => frame.iter().position(|(s, d, _)| s == slot && d == disp).is_none_or(|i| live[b][i]),
+            Kept::Global(_) => true,
+        };
         let held = |addr: &Addr| key(addr).and_then(|k| regs.iter().find(|(kept, ..)| *kept == k).map(|(.., r)| *r));
         // in the loop: the register
         for &b in &body {
@@ -12936,7 +13024,10 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
         // (a place the loop only reads holds what it held)
         let written: Vec<&(Kept, u8, bool, V)> = regs.iter().filter(|(k, ..)| stored.contains(k)).collect();
         for to in exits.into_iter().filter(|_| !written.is_empty()) {
-            let stores = written.iter().map(|r| write(r)).collect();
+            let stores: Vec<Ins> = written.iter().filter(|(k, ..)| needed(k, to)).map(|r| write(r)).collect();
+            if stores.is_empty() {
+                continue;
+            }
             f.blocks.push(Block { ins: stores, term: Term::Jmp(to), weight: f.blocks[to].weight });
             let out = f.blocks.len() - 1;
             for &b in &body {
@@ -12946,7 +13037,7 @@ fn promote(f: &mut Func, private: &HashSet<String>, touched: &(HashMap<String, H
             f.order.insert(place, out);
         }
         // the way in: each read first
-        let loads = regs.iter().map(read).collect();
+        let loads = regs.iter().filter(|(k, ..)| needed(k, head)).map(read).collect();
         f.blocks.push(Block { ins: loads, term: Term::Jmp(head), weight });
         let pre = f.blocks.len() - 1;
         let after = match outside[..] {
