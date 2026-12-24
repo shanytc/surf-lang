@@ -1,0 +1,91 @@
+// Loops through lists, whose values are read without a check of each where the whole loop is in
+// range (see `list_loops`), and 64-bit numbers and sums done several at a time.
+fn total(xs: list[u64]) -> u64 {
+    let s: u64 = 0;
+    for x in xs { s += x; }
+    return s;
+}
+
+fn total_ints(xs: list[int]) -> int {
+    let s = 0;
+    for x in xs { s += x; }
+    return s;
+}
+
+fn shift(xs: list[int], by: int) {
+    for i in by..len(xs) { xs[i - by] = xs[i] + 1; }
+}
+
+fn beside(xs: list[i64], ys: list[i64], n: int) {
+    for i in 0..n { xs[i] = xs[i] + ys[i]; }
+    for i in 1..=n - 1 { xs[i] = xs[i - 1] + ys[i]; }
+}
+
+// (each round reads what it has just written)
+fn after(xs: list[int], ys: list[int], n: int) -> int {
+    let s = 0;
+    for i in 0..n { xs[i] = 14; s += ys[i]; }
+    return s;
+}
+
+fn strike(n: int) -> u64 {
+    let prime = vec![true; n + 1];
+    let i = 2;
+    while i * i <= n {
+        if prime[i] {
+            let j = i * i;
+            while j <= n { prime[j] = false; j += i; }
+        }
+        i += 1;
+    }
+    let sum: u64 = 0;
+    for i in 2..=n { if prime[i] { sum += i as u64; } }
+    return sum;
+}
+
+fn count_from(xs: list[int], start: int, step: int, last: int) -> int {
+    let m = 0;
+    let j = start;
+    while j < last { xs[j] += j; m += xs[j]; j += step; }
+    return m * 100 + j;
+}
+
+fn above(xs: list[int], least: int) -> int {
+    let at = 0;
+    for i in 0..len(xs) { if xs[i] > least { at += i; } }
+    return at;
+}
+
+fn main() {
+    for n in 0..40 {
+        let wide: list[u64] = vec![0; n];
+        let ints = vec![3; n];
+        for i in 0..n { wide[i] = (i as u64) * 1000000007u64 + (1u64 << (i % 64)); ints[i] = i * i - 7 * i; }
+        print(total(wide), " ", total_ints(ints), " ", above(ints, 20));
+    }
+    let xs = vec![0; 37];
+    for i in 0..37 { xs[i] = (i * 37) % 23; }
+    shift(xs, 0);
+    shift(xs, 5);
+    print(xs);
+    let a: list[i64] = vec![0; 19];
+    let b: list[i64] = vec![5000000000; 19];
+    beside(a, b, 19);
+    beside(a, a, 11);
+    print(a);
+    print(after(xs, xs, 37), " ", after(xs, vec![2; 37], 37));
+    for n in [2, 3, 4, 10, 97, 1000, 65537] { print(strike(n)); }
+    for step in 1..9 {
+        let ys = vec![step; 60];
+        print(count_from(ys, step % 3, step, 60), " ", count_from(ys, 0, step + 16, 33), " ", ys[24]);
+    }
+    // (an index counted from the end, in a loop: with its checks)
+    let back = 0;
+    for i in -5..5 { back = back * 3 + xs[i]; }
+    print(back);
+    let rows = vec![vec![1.5; 3]; 4];
+    rows[1][2] = 8.0;
+    print(rows, " ", len(rows), " ", vec!["ab"; 2], " ", vec![7; 0]);
+    let fixed = [4, 5, 6];
+    print(fixed);
+}

@@ -1,0 +1,43 @@
+// How many steps each point of the Mandelbrot set's picture takes. VARIANT: a small part of it.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#define W 1200
+#define H 800
+#if VARIANT
+#define LEFT -0.7463
+#define TOP 0.1102
+#define STEP 0.0000025
+#define MOST 1000
+#else
+#define LEFT -2.0
+#define TOP -1.0
+#define STEP 0.0025
+#define MOST 300
+#endif
+
+fn steps(cx: float, cy: float) -> int {
+    let x = 0.0;
+    let y = 0.0;
+    for i in 0..MOST {
+        let xx = x * x;
+        let yy = y * y;
+        if xx + yy > 4.0 { return i; }
+        y = 2.0 * x * y + cy;
+        x = xx - yy + cx;
+    }
+    return MOST;
+}
+
+fn main() {
+    let total: u64 = 0;
+    let inside = 0;
+    for row in 0..H {
+        for col in 0..W {
+            let n = steps(LEFT + col * STEP, TOP + row * STEP);
+            total += n as u64;
+            if n == MOST { inside += 1; }
+        }
+    }
+    print(total, " ", inside);
+}

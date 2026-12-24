@@ -107,6 +107,23 @@ fn close_of_round(tokens: &[Tok], open: usize) -> Option<usize> {
     })
 }
 
+/// Where the `;` and the `]` of the `[value; count]` at `tokens[open]` are, if it's one.
+fn repeated(tokens: &[Tok], open: usize) -> Option<(usize, usize)> {
+    let (mut depth, mut semi) = (0i32, None);
+    for (k, (token, _)) in tokens.iter().enumerate().skip(open) {
+        match token {
+            Token::LBracket | Token::LParen | Token::LBrace => depth += 1,
+            Token::RBracket | Token::RParen | Token::RBrace => depth -= 1,
+            Token::SemiColon if depth == 1 => semi = Some(k),
+            _ => {}
+        }
+        if depth == 0 {
+            return semi.map(|semi| (semi, k));
+        }
+    }
+    None
+}
+
 /// The parts of a list between `tokens[open]` and `tokens[close]`, split at its commas.
 fn parts(tokens: &[Tok], open: usize, close: usize) -> Vec<Vec<Tok>> {
     let mut out = vec![Vec::new()];
@@ -323,6 +340,37 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
         // `std::vector<`: the `std::` goes
         if name == Some("std") && next(1) == Some(&Token::ColonColon) && word(tokens.get(i + 2)) == Some("vector") {
             i += 2;
+            continue;
+        }
+        // Rust's `vec![value; count]`: a list of that many of the value, however many that is (one
+        // written out inside another, `vec![vec![0; 3]; n]`, is made anew for each)
+        if name == Some("vec")
+            && next(1) == Some(&Token::Bang)
+            && next(2) == Some(&Token::LBracket)
+            && let Some((semi, close)) = repeated(&tokens, i + 2)
+        {
+            any = true;
+            let of = |name: &str| (Token::Identifier(name.to_string()), span);
+            let value = i + 3;
+            let inner = (word(tokens.get(value)) == Some("vec") && tokens.get(value + 2).is_some_and(|(t, _)| *t == Token::LBracket)).then(|| repeated(&tokens, value + 2)).flatten().filter(|(_, end)| end + 1 == semi);
+            let mut made = match inner {
+                Some((inner_semi, inner_close)) => {
+                    let mut made = vec![of("list_rows"), (Token::LParen, span)];
+                    made.extend(tokens[value + 3..inner_semi].iter().cloned());
+                    made.push((Token::Comma, tokens[inner_semi].1));
+                    made.extend(tokens[inner_semi + 1..inner_close].iter().cloned());
+                    made
+                }
+                None => {
+                    let mut made = vec![of("list_filled"), (Token::LParen, span)];
+                    made.extend(tokens[value..semi].iter().cloned());
+                    made
+                }
+            };
+            made.push((Token::Comma, tokens[semi].1));
+            made.extend(tokens[semi + 1..close].iter().cloned());
+            made.push((Token::RParen, tokens[close].1));
+            tokens.splice(i..=close, made);
             continue;
         }
         // `vec![...]`: the values in brackets

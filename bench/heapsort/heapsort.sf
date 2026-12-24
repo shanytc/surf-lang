@@ -1,0 +1,47 @@
+// 4 million 64-bit numbers put in order by heapsort, written by hand. VARIANT: 200,000 at a time
+// (which the CPU's caches hold), twenty times.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#if VARIANT
+#define N 200000
+#define ROUNDS 20
+#else
+#define N 4000000
+#define ROUNDS 1
+#endif
+
+fn sift(a: list[u64], start: int, end: int) {
+    let root = start;
+    let value = a[root];
+    loop {
+        let child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && a[child] < a[child + 1] { child += 1; }
+        if a[child] <= value { break; }
+        a[root] = a[child];
+        root = child;
+    }
+    a[root] = value;
+}
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    let hash: u64 = 0;
+    for round in 0..ROUNDS {
+        let a: list[u64] = [];
+        for i in 0..N {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            a.push(x);
+        }
+        for i in (0..N div 2).rev() { sift(a, i, N); }
+        for end in (1..N).rev() {
+            let top = a[0];
+            a[0] = a[end];
+            a[end] = top;
+            sift(a, 0, end);
+        }
+        for i in 0..N { hash = hash * 31 + a[i]; }
+    }
+    print(hash);
+}

@@ -1,0 +1,32 @@
+// The numbers of a list added up, again and again. VARIANT: 64-bit numbers.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#if VARIANT
+#define NUMBER u64
+#else
+#define NUMBER u32
+#endif
+#define N 100000
+#define ROUNDS 100000
+
+fn sum(a: list[NUMBER]) -> NUMBER {
+    let s: NUMBER = 0;
+    for x in a { s += x; }
+    return s;
+}
+
+fn main() {
+    let a: list[NUMBER] = [];
+    let x: u64 = 88172645463325252;
+    for i in 0..N {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        a.push(x as NUMBER);
+    }
+    let total: NUMBER = 0;
+    for round in 0..ROUNDS {
+        a[round % N] = round as NUMBER;
+        total = total * 3 + sum(a);
+    }
+    print(total);
+}

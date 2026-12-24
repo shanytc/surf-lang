@@ -4,9 +4,9 @@ error: mismatched types
 16 |     xs.push("four");
    |             ^^^^^^ expected `int`, found `string`
    |
-  ::: lists.sf:52:31
+  ::: lists.sf:63:31
    |
-52 |     fn push(&mut self, value: T) {
+63 |     fn push(&mut self, value: T) {
    |                               - the method's parameter is `int`
    |
    = help: for the whole number it spells, write `int("four")`
@@ -60,9 +60,9 @@ error: mismatched types
  22 |     let kept = xs.filter(|x| x + 1);
     |                          ^^^^^^^^^ expected `fn(int) -> bool`, found `fn(int) -> int`
     |
-   ::: lists.sf:458:38
+   ::: lists.sf:485:38
     |
-458 | fn list_filter<T>(xs: List<T>, keep: fn(T) -> bool) -> List<T> {
+485 | fn list_filter<T>(xs: List<T>, keep: fn(T) -> bool) -> List<T> {
     |                                      ------------- the method's parameter is `fn(int) -> bool`
 
 error: mismatched types
@@ -74,9 +74,9 @@ error: mismatched types
    |            `n` is declared as `int` here
 
 error: `<` doesn't work on structs
-   --> lists.sf:282:31
+   --> lists.sf:309:31
     |
-282 |             while j > from && xs.items[j] < xs.items[j - 1] {
+309 |             while j > from && xs.items[j] < xs.items[j - 1] {
     |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ on a struct
     |
     = note: structs can be compared with `==` and `!=`, which compare each field
@@ -84,9 +84,9 @@ error: `<` doesn't work on structs
     = note: this is in `list_sort_part<Point>`: `list_sort_part` written out for the types it's used with
 
 error: `<` doesn't work on structs
-   --> lists.sf:298:48
+   --> lists.sf:325:48
     |
-298 |         let left = b >= to || (a < middle && !(xs.items[b] < xs.items[a]));
+325 |         let left = b >= to || (a < middle && !(xs.items[b] < xs.items[a]));
     |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^ on a struct
     |
     = note: structs can be compared with `==` and `!=`, which compare each field

@@ -755,6 +755,15 @@ impl Checker<'_> {
         {
             return None;
         }
+        // (and one filled with a number, `vec![0; n]`, is of the numbers wanted, if they hold it)
+        if let Some(element) = self.types.list_element(expected)
+            && let Some(value) = super::structs::filled_with(value)
+            && element.is_number()
+            && is_constant(value)
+            && fits(&element, &self.types.of(value), value)
+        {
+            return self.mismatch(&element, value, span);
+        }
         // an optional takes nothing, itself, or what it holds (which is wrapped)
         if let Some(holds) = self.types.optional_inner(expected) {
             let found = self.types.of(value);

@@ -1447,6 +1447,8 @@ struct Plan<'e> {
     stored: Vec<usize>,
     /// each store's place: how many values there were when the loop got to it
     store_at: Vec<usize>,
+    /// the arrays the round reads (not doubles) after it has written: with how many stores before
+    late: Vec<(usize, usize)>,
 }
 
 /// The variables whose address `nodes` take other than to read a part of them right there
@@ -3165,6 +3167,12 @@ fn wide_name(e: &Expr) -> bool {
     }
 }
 
+/// Whether a call of `name` never comes back: the runtime's way out for a list's index that's out
+/// of range, and C's `exit` (not a function of the program's by that name).
+fn never_returns(cg: &CodeGen, name: &str) -> bool {
+    name == "__sf_list_outside_slow" || (name == "exit" && !cg.functions.contains_key(name))
+}
+
 /// Address `e` without the pointer casts around it.
 fn uncast(e: &Expr) -> &Expr {
     match e {
@@ -3266,6 +3274,12 @@ fn wide_locals(body: &[IRNode]) -> HashSet<String> {
         }
         /// any other expression
         fn other(&mut self, e: &Expr) {
+            // (`&*p`: the address, not what's there: the variable needs its place)
+            if let Expr::Unary { op: Token::Ampersand, expr } = e
+                && let Expr::Unary { op: Token::Star, expr: address } = &**expr
+            {
+                return self.other(address);
+            }
             if let Some(x) = low_half(e) {
                 return self.value(x);
             }
@@ -3377,6 +3391,8 @@ struct Lower<'c, 'a> {
     unshared: HashSet<String>,
     /// counters of the loops around, each as 64 bits too (see `IRNode::Loop` in `stmt`)
     shadows: HashMap<String, V>,
+    /// the registers of the variables never below 0 (see `list_loops::NATURAL`)
+    natural: HashSet<V>,
     /// parameters of the code put in place of calls that hold a string written in the code
     text_params: HashSet<String>,
     /// the parameters of the code put in place of calls that are given text written in the code
@@ -3470,6 +3486,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             written_out: 0,
             unshared: HashSet::new(),
             shadows: HashMap::new(),
+            natural: HashSet::new(),
             text_params: HashSet::new(),
             param_texts: HashMap::new(),
             unversioned: 0,
@@ -3658,7 +3675,13 @@ impl<'c, 'a> Lower<'c, 'a> {
                 Some(bytes) => Place::Slot(self.slot(bytes)),
                 None if in_memory.contains(&local) => Place::Slot(self.slot(8)),
                 None if ty.is_float() => Place::Reg(self.float_variable()),
-                None => Place::Reg(self.variable(ty.is_ptr())),
+                None => {
+                    let register = self.variable(ty.is_ptr());
+                    if ty == Ty::Int && local.contains(crate::frontend::list_loops::NATURAL) {
+                        self.natural.insert(register);
+                    }
+                    Place::Reg(register)
+                }
             };
             self.vars.insert(local, (place, ty));
         }
@@ -3963,7 +3986,10 @@ impl<'c, 'a> Lower<'c, 'a> {
         match op {
             Op::R(v) if !self.f.wide[v] => {
                 let dst = self.v(true);
-                self.emit(Ins::Ext { dst, src: v });
+                self.emit(match self.natural.contains(&v) {
+                    true => Ins::Range { dst, src: v, len: i64::from(i32::MAX), at: String::new(), checked: false },
+                    false => Ins::Ext { dst, src: v },
+                });
                 Op::R(dst)
             }
             other => other,
@@ -4310,7 +4336,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 match self.vars[name].0.clone() {
                     Place::Slot(slot) => (Base::Slot(slot), 0),
                     Place::Global(symbol) => (Base::Symbol(symbol), 0),
-                    Place::Reg(_) => unreachable!("a variable whose address is taken lives in memory"),
+                    Place::Reg(_) => unreachable!("variable `{name}`, whose address is taken, lives in memory"),
                 }
             }
             Expr::Cast { expr, ty: Type::Pointer(_) | Type::String } if self.cg.types.of(expr).is_ptr() => self.base(expr),
@@ -7926,11 +7952,16 @@ impl<'c, 'a> Lower<'c, 'a> {
             Ty::Float => 8,
             _ => return None,
         };
-        if plan.size != 0 && plan.size != size {
+        self.array_of(address, size, size == 8, plan, changed)
+    }
+
+    /// The same for elements of `size` bytes, doubles if `float` (else whole numbers).
+    fn array_of<'e>(&self, address: &'e Expr, size: u8, float: bool, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+        if plan.size != 0 && (plan.size != size || plan.float != float) {
             return None;
         }
         plan.size = size;
-        plan.float = size == 8;
+        plan.float = float;
         let Expr::Binary { left, op: Token::Plus, right } = address else { return None };
         let (pointer, index) = if self.is_ptr(left) { (&**left, &**right) } else { (&**right, &**left) };
         // (a pointer checked where it's read, `spare.at[i]`: checked once, before the rounds, as
@@ -7959,7 +7990,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if CodeGen::element_size(&self.cg.types.of(pointer)) != i64::from(size) {
             return None;
         }
-        let (stride, by, plus) = if size == 8 {
+        let (stride, by, plus) = if float {
             self.strided(index, plan.counter, changed)?
         } else {
             let (by, plus) = self.counter_plus(index, plan.counter, changed)?;
@@ -7976,6 +8007,45 @@ impl<'c, 'a> Lower<'c, 'a> {
         Some(plan.refs.len() - 1)
     }
 
+    /// The 64-bit number at address `e`, worked out in every lane of a kernel; `written` are the
+    /// 64-bit variables the loop writes.
+    fn wide_lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>, written: &HashSet<&String>) -> Option<usize> {
+        let value = match uncast(e) {
+            inner if wide_variable(inner).is_some() => {
+                let name = wide_variable(inner)?;
+                if self.wide_home(inner).is_none() || written.contains(name) || name == plan.counter {
+                    return None;
+                }
+                LanesOf::Splat(inner)
+            }
+            Expr::Call { name, args } if name == "__sf_wide_set" && matches!(&args[..], [out, a, b] if scratch(out) && CodeGen::constant(a).is_some() && CodeGen::constant(b).is_some()) => LanesOf::Splat(uncast(e)),
+            Expr::Call { name, args } if args.len() == 3 && scratch(&args[2]) && wide_name(e) => {
+                let op = match name.as_str() {
+                    "__sf_wide_add" => VBin::Add,
+                    "__sf_wide_sub" => VBin::Sub,
+                    "__sf_wide_and" => VBin::And,
+                    "__sf_wide_or" => VBin::Or,
+                    "__sf_wide_xor" => VBin::Xor,
+                    _ => return None,
+                };
+                let a = self.wide_lanes(&args[0], plan, changed, written)?;
+                let b = self.wide_lanes(&args[1], plan, changed, written)?;
+                LanesOf::Bin(op, a, b)
+            }
+            address @ Expr::Binary { op: Token::Plus, .. } => {
+                let array = self.array_of(address, 8, false, plan, changed)?;
+                plan.late.push((array, plan.stores.len()));
+                if let Some(found) = plan.values.iter().position(|v| matches!(v, LanesOf::Load(a) if *a == array)) {
+                    return Some(found);
+                }
+                LanesOf::Load(array)
+            }
+            _ => return None,
+        };
+        plan.values.push(value);
+        Some(plan.values.len() - 1)
+    }
+
     /// `e`, worked out in every lane of a kernel: its value's place in `plan.values`.
     fn lanes<'e>(&self, e: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
         if plan.float || self.cg.types.of(e).resolved() == Ty::Float {
@@ -7985,6 +8055,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let value = match e {
             Expr::Unary { op: Token::Star, expr } => {
                 let array = self.array_ref(expr, plan, changed)?;
+                plan.late.push((array, plan.stores.len()));
                 if let Some(found) = plan.values.iter().position(|v| matches!(v, LanesOf::Load(a) if *a == array)) {
                     return Some(found);
                 }
@@ -8251,10 +8322,17 @@ impl<'c, 'a> Lower<'c, 'a> {
         if self.is_ptr(limit) || !self.invariant(limit, &changed) {
             return None;
         }
-        let mut plan = Plan { counter, limit, inclusive, size: 0, refs: Vec::new(), nulls: Vec::new(), values: Vec::new(), stores: Vec::new(), folds: Vec::new(), float: false, temps: Vec::new(), stored: Vec::new(), store_at: Vec::new() };
+        let mut plan = Plan { counter, limit, inclusive, size: 0, refs: Vec::new(), nulls: Vec::new(), values: Vec::new(), stores: Vec::new(), folds: Vec::new(), float: false, temps: Vec::new(), stored: Vec::new(), store_at: Vec::new(), late: Vec::new() };
         let mut folded = HashSet::new();
         // (the double variables the body declares)
         let mut declared: HashSet<&'e str> = HashSet::new();
+        // (the 64-bit variables it writes)
+        let mut written: HashSet<&String> = HashSet::new();
+        for node in body {
+            if let IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) = node {
+                written.extend(if name == COPY { args.first() } else { args.last() }.and_then(wide_variable));
+            }
+        }
         for node in body.iter().filter(|n| !marker(n)) {
             // a variable folded: an int in a register, folded once and read nowhere else (the
             // loop assigns it, so no value of the kernel reads it)
@@ -8285,6 +8363,40 @@ impl<'c, 'a> Lower<'c, 'a> {
                     }
                     _ => false,
                 },
+                // (64-bit numbers: one added to a variable, or put in an array)
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) if name == "__sf_wide_add" && args.len() == 3 => {
+                    let to = wide_variable(&args[2])?;
+                    let other = match (wide_variable(&args[0]) == Some(to), wide_variable(&args[1]) == Some(to)) {
+                        (true, false) => &args[1],
+                        (false, true) => &args[0],
+                        _ => return None,
+                    };
+                    let value = self.wide_lanes(other, &mut plan, &changed, &written)?;
+                    plan.folds.push((to.as_str(), Fold::Sum, value));
+                    self.wide_home(&args[2]).is_some() && folded.insert(to.clone())
+                }
+                // (`s = s + a[i]`: worked out into a place of its own, then copied)
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) if name == COPY && matches!(uncast(&args[1]), Expr::Call { name, args: sum } if name == "__sf_wide_add" && sum.len() == 3 && scratch(&sum[2])) && wide_variable(&args[0]).is_some() => {
+                    let to = wide_variable(&args[0])?;
+                    let Expr::Call { args: sum, .. } = uncast(&args[1]) else { return None };
+                    let other = match (wide_variable(&sum[0]) == Some(to), wide_variable(&sum[1]) == Some(to)) {
+                        (true, false) => &sum[1],
+                        (false, true) => &sum[0],
+                        _ => return None,
+                    };
+                    let value = self.wide_lanes(other, &mut plan, &changed, &written)?;
+                    plan.folds.push((to.as_str(), Fold::Sum, value));
+                    self.wide_home(&args[0]).is_some() && folded.insert(to.clone())
+                }
+                IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) if name == COPY && matches!(args.get(2).and_then(CodeGen::constant), Some(8)) && wide_marked(&args[1]) => {
+                    let value = self.wide_lanes(&args[1], &mut plan, &changed, &written)?;
+                    let Expr::Binary { op: Token::Plus, .. } = uncast(&args[0]) else { return None };
+                    let array = self.array_of(uncast(&args[0]), 8, false, &mut plan, &changed)?;
+                    plan.stored.push(array);
+                    plan.store_at.push(plan.values.len());
+                    plan.stores.push((array, value));
+                    true
+                }
                 IRNode::Store { dst: Expr::Unary { op: Token::Star, expr }, value } => {
                     let value = self.lanes(value, &mut plan, &changed)?;
                     let array = self.array_ref(expr, &mut plan, &changed)?;
@@ -8385,6 +8497,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         if plan.folds.iter().any(|(_, how, _)| (*how == Fold::Bytes) != (plan.size == 1)) || plan.size == 1 && plan.values.iter().any(ints_only) {
             return None;
         }
+        if plan.size == 8 && !plan.float && plan.folds.iter().any(|(name, ..)| matches!(self.vars.get(*name), Some((Place::Reg(v), _)) if !self.f.wide[*v])) {
+            return None;
+        }
         // (doubles: every array as far apart from one lane to the next, nothing folded, the
         // values in the vector registers there are; arrays from the same start apart by more than
         // an element from each other's lanes, as far as is known now)
@@ -8408,6 +8523,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
             }
             return Some(plan);
+        }
+        // (each round's reads come before its writes: not where the loop reads what it may just have
+        // written, the same array's element or another's that may start at the same place)
+        if plan.late.iter().any(|&(read, before)| plan.stores[..before].iter().any(|&(array, _)| array == read || self.may_overlap(&plan, array, read))) {
+            return None;
         }
         if plan.values.len() + plan.folds.len() > KERNEL_REGISTERS {
             return None;
@@ -8864,6 +8984,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         for value in &plan.values {
             values.push(match value {
                 LanesOf::Load(a) => Lanes::Load(*a),
+                LanesOf::Splat(e) if plan.size == 8 => Lanes::Splat(self.wide_value(e)),
                 LanesOf::Splat(e) => {
                     let value = self.expr(e);
                     Lanes::Splat(match value {
@@ -8887,7 +9008,13 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut globals = Vec::new();
         let mut any = Vec::new();
         for (name, how, value) in &plan.folds {
-            let Op::R(v) = self.read(name) else { unreachable!("a variable folded is in a register") };
+            let v = match self.vars.get(*name) {
+                Some((Place::Reg(v), _)) if plan.size == 8 => *v,
+                _ => {
+                    let Op::R(v) = self.read(name) else { unreachable!("a variable folded is in a register") };
+                    v
+                }
+            };
             if let Fold::Any(number) = how {
                 // (the lanes' masks put together, then the number if any is set)
                 let set = self.v(false);
@@ -10200,6 +10327,99 @@ impl<'c, 'a> Lower<'c, 'a> {
         true
     }
 
+    /// `if a[i] { total += x }` in a loop, for a variable `total` (an int or a 64-bit number) in a
+    /// register and an `x` in one too (or a number): what the test reads is data, which the
+    /// processor can't tell beforehand, so `x` or 0 is added, chosen by a `cmov`. Whether it was
+    /// done. Not for the shorter code.
+    fn add_if(&mut self, cond: &Expr, then_branch: &[IRNode]) -> bool {
+        if self.f.small || self.depth == 0 {
+            return false;
+        }
+        let read = |e: &Expr| matches!(e, Expr::Unary { op: Token::Star, .. });
+        // (what's compared: one side read from memory, the other that too or a number or variable)
+        let (left, op, right) = match cond {
+            Expr::Binary { left, op, right } if is_comparison(op) => {
+                let simple = |e: &Expr| read(e) || matches!(e, Expr::Variable(_)) || CodeGen::constant(e).is_some();
+                if !(read(left) && simple(right) || read(right) && simple(left)) {
+                    return false;
+                }
+                (&**left, op.clone(), Some(&**right))
+            }
+            e if read(e) => (e, Token::BangEqual, None),
+            _ => return false,
+        };
+        if [Some(left), right].into_iter().flatten().any(|e| !small_int(&self.cg.types.of(e).resolved())) {
+            return false;
+        }
+        let mut then = then_branch.iter().filter(|n| !marker(n));
+        let (Some(only), None) = (then.next(), then.next()) else { return false };
+        let in_register = |this: &Self, v: &String| matches!(this.vars.get(v), Some((Place::Reg(_), Ty::Int)));
+        // (the variable added to, and what's added)
+        let (total, added, wide) = match only {
+            IRNode::Assign { name, value: Expr::Binary { left, op: Token::Plus, right } } if in_register(self, name) && matches!(&**left, Expr::Variable(v) if v == name) => {
+                let Expr::Variable(x) = &**right else { return false };
+                if !in_register(self, x) || x == name {
+                    return false;
+                }
+                (None, &**right, Some(name))
+            }
+            IRNode::Call { name, args } | IRNode::Eval(Expr::Call { name, args }) => {
+                let (to, sum) = match name.as_str() {
+                    COPY => match uncast(&args[1]) {
+                        Expr::Call { name, args: sum } if name == "__sf_wide_add" && sum.len() == 3 && scratch(&sum[2]) => (&args[0], sum),
+                        _ => return false,
+                    },
+                    "__sf_wide_add" if args.len() == 3 => (&args[2], args),
+                    _ => return false,
+                };
+                let Some(home) = wide_variable(to) else { return false };
+                let other = match (wide_variable(&sum[0]) == Some(home), wide_variable(&sum[1]) == Some(home)) {
+                    (true, false) => &sum[1],
+                    (false, true) => &sum[0],
+                    _ => return false,
+                };
+                let simple = match uncast(other) {
+                    Expr::Call { name, args } if name == "__sf_wide_from_int" => matches!(&args[1], Expr::Variable(v) if in_register(self, v)),
+                    Expr::Call { name, args } if name == "__sf_wide_set" => CodeGen::constant(&args[1]).is_some() && CodeGen::constant(&args[2]).is_some(),
+                    inner => wide_variable(inner).is_some() && self.wide_home(inner).is_some(),
+                };
+                if !simple || self.wide_home(to).is_none() {
+                    return false;
+                }
+                (Some(to), other, None)
+            }
+            _ => return false,
+        };
+        let l = self.expr(left);
+        let l = self.reg(l, false);
+        let r = match right {
+            Some(right) => self.expr(right),
+            None => Op::I(0),
+        };
+        let long = total.is_some();
+        let x = if long { self.wide_value(added) } else { self.expr(added) };
+        let x = self.reg(x, long);
+        let none = self.reg(Op::I(0), long);
+        let part = self.v(long);
+        self.emit(Ins::Cmov { cc: Cc::of(&op), wide: false, cmp: Cmp::Regs(l, r), dst: part, yes: x, no: none, long });
+        let sum = self.v(long);
+        match (total, wide) {
+            (Some(to), _) => {
+                let old = self.wide_home(to).expect("a 64-bit variable in a register");
+                self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: sum, a: old, b: Op::R(part) });
+                self.wide_store(to, Op::R(sum));
+            }
+            (None, Some(name)) => {
+                let old = self.read(name);
+                let old = self.reg(old, false);
+                self.emit(Ins::Bin { op: BinOp::Add, wide: false, dst: sum, a: old, b: Op::R(part) });
+                self.assign(name, Op::R(sum));
+            }
+            _ => unreachable!("one or the other"),
+        }
+        true
+    }
+
     /// `if a < b { *p = a; i += 1 } else { *p = b; j += 1 }` (a merge: which of two values goes
     /// next is as good as random) without a jump the processor would guess wrong half the time:
     /// the comparison once, the value stored chosen by a `cmov`, and each variable moved by what
@@ -10350,6 +10570,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             IRNode::Function { .. } => {}
             IRNode::If { cond, then_branch, else_branch: Some(else_branch) } if self.select(cond, then_branch, else_branch) => {}
             IRNode::If { cond, then_branch, else_branch: None } if self.without_jump(cond, then_branch) => {}
+            IRNode::If { cond, then_branch, else_branch: None } if self.add_if(cond, then_branch) => {}
             // (`if a && b < c { x += 1 }` in the version of a loop whose choices go either way as
             // by chance, see `coin_flips`: `a` tested with a jump, `b < c` without one, see
             // `without_jump`)
@@ -10691,6 +10912,16 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             IRNode::Eval(Expr::Call { name, args }) | IRNode::Call { name, args } => {
                 self.call(name, args, false);
+                if never_returns(self.cg, name) {
+                    // (nothing the function holds is needed after it; what's written after it in
+                    // the code is in a block nothing leads to)
+                    self.end(Term::Never);
+                    let ended = self.cur;
+                    self.f.blocks[ended].weight = 1;
+                    let after = self.block();
+                    self.cur = after;
+                    self.f.order.push(after);
+                }
             }
             IRNode::Eval(e) => {
                 self.expr(e);
@@ -15765,7 +15996,11 @@ impl VectorCode {
     /// and minima of signed ints: they're put together from what it has, in registers 14 and 15.
     /// (`d` may be `a`, not `b`.)
     fn bin(&mut self, op: VBin, size: u8, width: i64, d: usize, a: usize, b: usize) {
-        let s = if size == 1 { "b" } else { "d" };
+        let s = match size {
+            1 => "b",
+            8 => "q",
+            _ => "d",
+        };
         if self.cpu == Cpu::Sse2 {
             match op {
                 VBin::Mul => {
@@ -15853,6 +16088,21 @@ impl VectorCode {
         }
     }
 
+    /// `d` = the 64-bit register `r` in every 8-byte lane.
+    fn splat_wide(&mut self, width: i64, d: usize, r: &str) {
+        match self.cpu {
+            Cpu::Sse2 => {
+                self.line(format!("movq xmm{d}, {r}"));
+                self.line(format!("punpcklqdq xmm{d}, xmm{d}"));
+            }
+            Cpu::Avx2 => {
+                self.line(format!("vmovq xmm{d}, {r}"));
+                self.line(format!("vpbroadcastq ymm{d}, xmm{d}"));
+            }
+            Cpu::Avx512 => self.line(format!("vpbroadcastq {}, {r}", Self::reg(width, d))),
+        }
+    }
+
     /// `d` = -1 in the 4-byte lanes where `a cc b` holds (as signed ints), 0 in the others.
     fn mask(&mut self, cc: Cc, width: i64, d: usize, a: usize, b: usize) {
         if self.cpu == Cpu::Avx512 {
@@ -15935,20 +16185,31 @@ impl VectorCode {
 
     /// Register `a`'s lanes put together with `op` (a sum, the greatest or the least), into its
     /// first lane: halves folded onto each other.
-    fn across(&mut self, op: VBin, width: i64, a: usize) {
+    /// (`size`: how many bytes a lane is)
+    fn across(&mut self, op: VBin, size: u8, width: i64, a: usize) {
         if width == 64 {
             self.line(format!("vextracti64x4 ymm13, zmm{a}, 1"));
-            self.bin(op, 4, 32, a, a, 13);
+            self.bin(op, size, 32, a, a, 13);
         }
         if width >= 32 {
             self.line(format!("vextracti128 xmm13, ymm{a}, 1"));
-            self.bin(op, 4, 16, a, a, 13);
+            self.bin(op, size, 16, a, a, 13);
         }
         let shuffle = if self.cpu == Cpu::Sse2 { "pshufd" } else { "vpshufd" };
-        for order in [78, 177] {
+        for order in if size == 8 { &[78][..] } else { &[78, 177] } {
             self.line(format!("{shuffle} xmm13, xmm{a}, {order}"));
-            self.bin(op, 4, 16, a, a, 13);
+            self.bin(op, size, 16, a, a, 13);
         }
+    }
+}
+
+/// What puts two folds of the same kind together.
+fn fold_op(how: Fold) -> VBin {
+    match how {
+        Fold::Sum | Fold::Bytes => VBin::Add,
+        Fold::Max => VBin::Max,
+        Fold::Min => VBin::Min,
+        Fold::Any(_) => VBin::Or,
     }
 }
 
@@ -16240,6 +16501,16 @@ impl Emit<'_, '_, '_> {
             (Cpu::Avx512, 1) => "vmovdqu8",
             (Cpu::Avx512, _) => "vmovdqu32",
         };
+        // (how many bytes from the counter's elements those read are: see `turns`)
+        let moved = std::cell::Cell::new(0);
+        // the lanes a fold adds up in, and what goes to the variable (`movd`, `movq`)
+        let lane = if size == 8 { 8 } else { 4 };
+        let move_word = match (cpu, lane) {
+            (Cpu::Sse2, 8) => "movq",
+            (Cpu::Sse2, _) => "movd",
+            (_, 8) => "vmovq",
+            _ => "vmovd",
+        };
         let element = |emit: &Self, n: usize| {
             let addr = &k.arrays[n];
             let (base, disp) = match &addr.base {
@@ -16247,7 +16518,7 @@ impl Emit<'_, '_, '_> {
                 Base::Slot(slot) => ("rsp".to_string(), addr.disp + emit.slot_at[*slot]),
                 Base::Incoming(_) | Base::Symbol(_) => unreachable!("a kernel's array starts from a register or the frame"),
             };
-            sized(CodeGen::memory(&base, Some(("r11", i64::from(size))), disp))
+            sized(CodeGen::memory(&base, Some(("r11", i64::from(size))), disp + moved.get()))
         };
         let reg = |n: usize| VectorCode::reg(width, n);
         let mut code = VectorCode { cpu, lines: Vec::new() };
@@ -16263,6 +16534,12 @@ impl Emit<'_, '_, '_> {
         }
         let value = |emit: &Self, code: &mut VectorCode, i: usize| match &k.values[i] {
             Lanes::Load(array) => code.line(format!("{moving} {}, {}", reg(i), element(emit, *array))),
+            Lanes::Splat(Op::I(0)) => code.zero(i),
+            Lanes::Splat(Op::I(c)) if size == 8 => {
+                code.line(format!("mov r11, {c}"));
+                code.splat_wide(width, i, "r11");
+            }
+            Lanes::Splat(Op::R(v)) if size == 8 => code.splat_wide(width, i, emit.r(*v, 8)),
             Lanes::Splat(Op::I(c)) => {
                 // (a byte in each of the four of a lane)
                 let c = if size == 1 { (c & 255) * 0x0101_0101 } else { *c } as u32 as i32;
@@ -16326,45 +16603,125 @@ impl Emit<'_, '_, '_> {
         for (n, fold) in k.folds.iter().enumerate() {
             let acc = first_fold + n;
             match fold.how {
-                Fold::Sum | Fold::Bytes => code.line(format!("{} xmm{acc}, {}", if cpu == Cpu::Sse2 { "movd" } else { "vmovd" }, self.r(fold.from, 4))),
+                Fold::Sum | Fold::Bytes => code.line(format!("{move_word} xmm{acc}, {}", self.r(fold.from, lane))),
                 Fold::Max | Fold::Min => code.splat(width, acc, self.r(fold.from, 4)),
                 Fold::Any(_) => code.bin(VBin::Xor, 4, width, acc, acc, acc),
             }
         }
         code.line(format!("movsxd r11, {}", self.r(k.counter, 4)));
         let (top, done) = (self.cg.new_label(), self.cg.new_label());
+        // one round's work, `turn` rounds on from the counter, folded into that turn's registers
+        let folding = |emit: &Self, code: &mut VectorCode, turn: usize| {
+            for i in 0..k.values.len() {
+                if rounds[i] && k.values[i] != Lanes::Counter {
+                    value(emit, code, i);
+                }
+            }
+            for (n, fold) in k.folds.iter().enumerate() {
+                let acc = first_fold + turn * k.folds.len() + n;
+                let op = fold_op(fold.how);
+                if fold.how == Fold::Bytes {
+                    // (each 8 bytes' sum, below 2^12, in the lower of two lanes)
+                    code.zero(15);
+                    match cpu {
+                        Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", fold.value)),
+                        _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(fold.value))),
+                    }
+                    code.bin(op, 4, width, acc, acc, 15);
+                    continue;
+                }
+                code.bin(op, lane, width, acc, acc, fold.value);
+            }
+        };
+        // a loop that only folds: several rounds in one turn, each with registers of its own to
+        // fold into (one round's fold needn't wait for the one before it), while that many are
+        // left; r11 is then ahead by the turn's other rounds, so that one comparison tells
+        let turns = if k.stores.is_empty() && !k.folds.is_empty() && !k.values.contains(&Lanes::Counter) {
+            ((KERNEL_REGISTERS - k.values.len()) / k.folds.len()).min(4)
+        } else {
+            1
+        };
+        if turns > 1 {
+            let ahead = (turns as i64 - 1) * k.lanes;
+            for turn in 1..turns {
+                for (n, fold) in k.folds.iter().enumerate() {
+                    let acc = first_fold + turn * k.folds.len() + n;
+                    match fold.how {
+                        // (the greatest or least starts as the first turn's does)
+                        Fold::Max | Fold::Min if cpu == Cpu::Sse2 => code.copy(acc, first_fold + n),
+                        Fold::Max | Fold::Min => code.line(format!("vmovdqa{} {}, {}", if width == 64 { "32" } else { "" }, reg(acc), reg(first_fold + n))),
+                        _ => code.zero(acc),
+                    }
+                }
+            }
+            code.line(format!("add r11, {ahead}"));
+            let (big, small) = (self.cg.new_label(), self.cg.new_label());
+            let ends: Vec<String> = k.lasts.iter().map(|last| match last {
+                Op::R(v) => self.r(*v, 8).to_string(),
+                Op::I(c) => c.to_string(),
+            }).collect();
+            for last in &ends {
+                code.line(format!("cmp r11, {last}"));
+                code.line(format!("jg {small}"));
+            }
+            for line in std::mem::take(&mut code.lines) {
+                self.emit(&line);
+            }
+            self.emit("align 16");
+            self.cg.place_label(&big);
+            for turn in 0..turns {
+                moved.set((turn as i64 * k.lanes - ahead) * i64::from(size));
+                folding(self, &mut code, turn);
+            }
+            moved.set(0);
+            code.line(format!("add r11, {}", turns as i64 * k.lanes));
+            for (n, last) in ends.iter().enumerate() {
+                code.line(format!("cmp r11, {last}"));
+                code.line(if n + 1 == ends.len() { format!("jle {big}") } else { format!("jg {small}") });
+            }
+            for line in std::mem::take(&mut code.lines) {
+                self.emit(&line);
+            }
+            self.cg.place_label(&small);
+            for turn in 1..turns {
+                for (n, fold) in k.folds.iter().enumerate() {
+                    code.bin(fold_op(fold.how), lane, width, first_fold + n, first_fold + n, first_fold + turn * k.folds.len() + n);
+                }
+            }
+            code.line(format!("sub r11, {ahead}"));
+            for last in &ends {
+                code.line(format!("cmp r11, {last}"));
+                code.line(format!("jg {done}"));
+            }
+        }
         let lines = std::mem::take(&mut code.lines);
         for line in lines {
             self.emit(&line);
         }
         self.cg.place_label(&top);
-        for i in 0..k.values.len() {
-            if rounds[i] && k.values[i] != Lanes::Counter {
-                value(self, &mut code, i);
-            }
-        }
-        for &(array, v) in &k.stores {
-            code.line(format!("{moving} {}, {}", element(self, array), reg(v)));
-        }
-        for (n, fold) in k.folds.iter().enumerate() {
-            let acc = first_fold + n;
-            let op = match fold.how {
-                Fold::Sum | Fold::Bytes => VBin::Add,
-                Fold::Max => VBin::Max,
-                Fold::Min => VBin::Min,
-                Fold::Any(_) => VBin::Or,
-            };
-            if fold.how == Fold::Bytes {
-                // (each 8 bytes' sum, below 2^12, in the lower of two lanes)
-                code.zero(15);
-                match cpu {
-                    Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", fold.value)),
-                    _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(fold.value))),
+        if k.stores.is_empty() {
+            folding(self, &mut code, 0);
+        } else {
+            for i in 0..k.values.len() {
+                if rounds[i] && k.values[i] != Lanes::Counter {
+                    value(self, &mut code, i);
                 }
-                code.bin(op, 4, width, acc, acc, 15);
-                continue;
             }
-            code.bin(op, 4, width, acc, acc, fold.value);
+            for &(array, v) in &k.stores {
+                code.line(format!("{moving} {}, {}", element(self, array), reg(v)));
+            }
+            for (n, fold) in k.folds.iter().enumerate() {
+                let acc = first_fold + n;
+                if fold.how == Fold::Bytes {
+                    code.zero(15);
+                    match cpu {
+                        Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", fold.value)),
+                        _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(fold.value))),
+                    }
+                }
+                let (from, lane) = if fold.how == Fold::Bytes { (15, 4) } else { (fold.value, lane) };
+                code.bin(fold_op(fold.how), lane, width, acc, acc, from);
+            }
         }
         if let Some(i) = k.values.iter().position(|v| *v == Lanes::Counter) {
             code.bin(VBin::Add, 4, width, i, i, 13);
@@ -16390,14 +16747,8 @@ impl Emit<'_, '_, '_> {
         // after them: the folds' values put together, and the counter where the rounds got to
         for (n, fold) in k.folds.iter().enumerate() {
             let acc = first_fold + n;
-            let op = match fold.how {
-                Fold::Sum | Fold::Bytes => VBin::Add,
-                Fold::Max => VBin::Max,
-                Fold::Min => VBin::Min,
-                Fold::Any(_) => VBin::Or,
-            };
-            code.across(op, width, acc);
-            code.line(format!("{} {}, xmm{acc}", if cpu == Cpu::Sse2 { "movd" } else { "vmovd" }, self.r(fold.to, 4)));
+            code.across(fold_op(fold.how), lane, width, acc);
+            code.line(format!("{move_word} {}, xmm{acc}", self.r(fold.to, lane)));
         }
         code.line(format!("mov {}, r11d", self.r(k.counter_out, 4)));
         if cpu != Cpu::Sse2 {

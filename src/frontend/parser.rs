@@ -944,6 +944,12 @@ impl Parser {
         let (token, span) = self.peeked.pop_front().unwrap_or_else(|| self.lexer.next_token());
         self.cur_token = token;
         self.cur_span = span;
+        if let Token::Identifier(name) = &self.cur_token
+            && matches!(name.as_str(), "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "strdup")
+            && !self.in_library(span)
+        {
+            self.defs.c_heap = true;
+        }
         // `board.draw` (a file's name, then something it declares) is `draw`, unless `board` is a
         // variable or struct
         while let Token::Identifier(m) = self.cur_token.clone()

@@ -86,29 +86,39 @@ const SHORT: usize = 6;
 /// The bytes before a string's own: who holds it, its sizes (see `strings.sf`)
 const STR_HEADER: usize = 24;
 
-/// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
-/// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 /// Whether the program's `new` can have its memory from the small blocks strings and lists are kept
 /// in (see `__sf_block` in `strings.sf`): all of it given back with `delete`, through a pointer to
 /// the struct made. (C's `free` of a `new`, or a `delete` of a `malloc`, works too: a program that
-/// has any of these gets each `new` from the system's heap.)
-fn new_in_blocks(nodes: &[IRNode], types: &Types) -> bool {
-    let c_heap = |name: &str| matches!(name, "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "strdup");
+/// names any of these itself gets each `new` from the system's heap, and so does one that sees a
+/// struct as another through a pointer.)
+fn new_in_blocks(nodes: &[IRNode], types: &Types, defs: &Defs) -> bool {
+    if defs.c_heap {
+        return false;
+    }
+    let pointed = |ty: &Ty| match ty {
+        Ty::Ptr(inner) => match &**inner {
+            Ty::Struct(s) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
     let mut fine = true;
     for node in nodes {
-        if matches!(node, IRNode::Function { name, .. } if super::runtime::is_runtime(name)) {
+        // (the runtime's own functions; a method's name starts as theirs do)
+        if matches!(node, IRNode::Function { name, .. } if super::runtime::is_runtime(name) && super::structs::method_parts(name).is_none()) {
             continue;
         }
         let one = std::slice::from_ref(node);
         super::operators::each_expr(one, &mut |e| {
-            if matches!(e, Expr::Call { name, .. } | Expr::Variable(name) if c_heap(name)) {
-                fine = false;
+            if let Expr::Cast { ty, expr } = e
+                && let (Some(to), Some(from)) = (pointed(&Ty::from_declared(ty)), pointed(&types.of(expr)))
+            {
+                fine &= to == from || defs.is_polymorphic(&to) || defs.is_polymorphic(&from);
             }
         });
         each_statement(one, &mut |n| {
             if let IRNode::Call { name, args } = n {
-                let whole = |e: &Expr| matches!(types.of(e), Ty::Ptr(inner) if matches!(*inner, Ty::Struct(_)));
-                fine &= !c_heap(name) && (name != DELETE || args.first().is_some_and(whole));
+                fine &= name != DELETE || args.first().is_some_and(|p| pointed(&types.of(p)).is_some());
             }
         });
     }
@@ -136,6 +146,8 @@ fn each_statement(nodes: &[IRNode], f: &mut impl FnMut(&IRNode)) {
     }
 }
 
+/// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
+/// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64) -> (Vec<IRNode>, Functions) {
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
@@ -186,7 +198,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         }
     });
     let collections = makes_collections(&nodes) || made_collection;
-    let small_blocks = new_in_blocks(&nodes, &types);
+    let small_blocks = new_in_blocks(&nodes, &types, defs);
     let mut l = Lowering {
         defs,
         set_ways,
@@ -2877,7 +2889,20 @@ impl Lowering<'_> {
                     Expr::Bounds { index, at } => (self.expr(index), at.clone()),
                     other => (self.expr(other), self.here.clone()),
                 };
-                cast(call("__sf_list_at", vec![list, index, int(size), Expr::Literal(Literal::String(at))]), pointer_to(lowered))
+                // (an index written as a negative number)
+                let back = match &index {
+                    Expr::Literal(Literal::Int(n)) if *n < 0 => Some(-n),
+                    Expr::Unary { op: Token::Minus, expr } => match &**expr {
+                        Expr::Literal(Literal::Int(n)) if *n > 0 => Some(*n),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let (from, index) = match back {
+                    Some(back) if i32::try_from(back).is_ok() => ("__sf_list_last", int(back)),
+                    _ => ("__sf_list_at", index),
+                };
+                cast(call(from, vec![list, index, int(size), Expr::Literal(Literal::String(at))]), pointer_to(lowered))
             }
             // `len(xs)` of a list: its method
             Expr::Call { name, args }
@@ -3507,6 +3532,16 @@ impl Lowering<'_> {
             let from = self.defs.method(&list, "from").map(|m| m.function.clone()).unwrap_or_else(|| panic!("no `{list}` for a list of an array's values"));
             let values = self.expr(e);
             return call(&from, vec![cast(values, bytes()), int(n as i64)]);
+        }
+        // a list filled with a number, `vec![0; n]`, where one of other numbers is wanted
+        if let Expr::Call { name, args } = e
+            && let Some(value) = structs::filled_with(e)
+            && let Some(list) = self.list_wanted.take()
+            && name.strip_prefix("list_filled<") != list.strip_prefix("List<")
+            && self.types.of(value).is_number()
+            && let Some(filled) = self.defs.method(&list, "filled").map(|m| m.function.clone())
+        {
+            return self.string_value(&Expr::Call { name: filled, args: args.clone() });
         }
         match e {
             Expr::At { expr, .. } => self.string_value(expr),
@@ -4175,8 +4210,9 @@ impl Lowering<'_> {
         {
             return self.value_into(&Expr::Call { name: make, args: vec![e.clone()] }, expected);
         }
-        // an array where a list is wanted: a new list of its values, to look at
-        if expected.counted() && self.types.of(e).array().is_some() {
+        // an array where a list is wanted: a new list of its values, to look at (and one filled
+        // with a number: of the numbers wanted)
+        if expected.counted() && (self.types.of(e).array().is_some() || structs::filled_with(e).is_some()) {
             self.list_wanted = list_name(expected);
             let value = self.string(e);
             self.list_wanted = None;
@@ -6802,6 +6838,33 @@ fn rename_var(stmts: &mut [IRNode], from: &str, to: &str) {
         }
     }
     super::cells::exprs_mut(stmts, &mut |e| expr(e, from, to));
+    printed(stmts, from, to);
+}
+
+/// The variables `stmts` print as they are, `from` named `to`.
+fn printed(stmts: &mut [IRNode], from: &str, to: &str) {
+    for s in stmts {
+        match s {
+            IRNode::Print { args, .. } => {
+                for a in args {
+                    if let PrintArg::Variable(v) = a
+                        && v == from
+                    {
+                        *v = to.to_string();
+                    }
+                }
+            }
+            IRNode::If { then_branch, else_branch, .. } => {
+                printed(then_branch, from, to);
+                printed(else_branch.as_deref_mut().unwrap_or_default(), from, to);
+            }
+            IRNode::Loop { body, step, .. } => {
+                printed(body, from, to);
+                printed(step, from, to);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The functions of `maps.sf` that make Python's `Counter`, `defaultdict` and `OrderedDict`.

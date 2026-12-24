@@ -18,6 +18,7 @@ pub mod tuples;
 mod lending;
 pub mod preprocess;
 pub mod optimize;
+pub mod list_loops;
 pub mod vectors;
 pub mod operators;
 pub mod threads;

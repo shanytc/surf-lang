@@ -1,0 +1,30 @@
+// The primes below N, by the sieve of Eratosthenes, ten times. VARIANT: ten times as many numbers.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#if VARIANT
+#define N 50000000
+#define ROUNDS 2
+#else
+#define N 5000000
+#define ROUNDS 20
+#endif
+
+fn main() {
+    let total: u64 = 0;
+    for round in 0..ROUNDS {
+        let prime = vec![true; N + 1];
+        let i = 2;
+        while i * i <= N {
+            if prime[i] {
+                let j = i * i;
+                while j <= N { prime[j] = false; j += i; }
+            }
+            i += 1;
+        }
+        for i in 2..=N - round {
+            if prime[i] { total += i as u64; }
+        }
+    }
+    print(total);
+}

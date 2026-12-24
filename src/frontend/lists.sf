@@ -20,9 +20,13 @@ impl<T> List<T> {
 
     // Makes room for `more` values after the ones it has.
     fn reserve(&mut self, more: int) {
-        if self.count + more <= self.room {
-            return;
+        if self.count + more > self.room {
+            self.grow_slow(more);
         }
+    }
+
+    // (a place of its own, so that `push` is short where it's used)
+    fn grow_slow(&mut self, more: int) {
         // (no `max` here: a program may have a `max` of its own)
         let room = self.room * 2 > 8 ? self.room * 2 : 8;
         if room < self.count + more {
@@ -42,7 +46,11 @@ impl<T> List<T> {
         }
         if self.items != null {
             memcpy(bigger, self.items, self.count * sizeof(T));
-            if __sf_speed() != 0 {
+            // (one of 32 MB or more, too small now, isn't kept for later: that's memory the program
+            // would be seen to use)
+            if self.room * sizeof(T) >= 33554432 {
+                free(self.items);
+            } else if __sf_speed() != 0 {
                 __sf_list_block_free(self.items, self.room * sizeof(T));
             } else {
                 __sf_block_free(self.items, self.room * sizeof(T));
@@ -87,6 +95,20 @@ impl<T> List<T> {
         list.reserve(n);
         for i in 0..n {
             list.push(values[i]);
+        }
+        return list;
+    }
+
+    // A list of `n` places that all hold `value` (Rust's `vec![value; n]`).
+    fn filled(value: T, n: int) -> List<T> {
+        let list = List<T>::new();
+        if n > 0 {
+            list.reserve(n);
+            let items = list.items;
+            for i in 0..n {
+                items[i] = value;
+            }
+            list.count = n;
         }
         return list;
     }
@@ -586,6 +608,23 @@ fn list_size_check<T>(k: int) {
         __sf_say("error: a window or a chunk must hold at least one value\n");
         exit(1);
     }
+}
+
+// Rust's `vec![value; n]`.
+fn list_filled<T>(value: T, n: int) -> List<T> {
+    return List<T>::filled(value, n);
+}
+
+// Rust's `vec![vec![value; columns]; rows]`: each row a list of its own.
+fn list_rows<T>(value: T, columns: int, rows: int) -> List<List<T>> {
+    let out = List<List<T>>::new();
+    if rows > 0 {
+        out.reserve(rows);
+    }
+    for i in 0..rows {
+        out.push(List<T>::filled(value, columns));
+    }
+    return out;
 }
 
 // 0, 1, ... up to (not with) `n` (Python's `range(n)` where a list is wanted).

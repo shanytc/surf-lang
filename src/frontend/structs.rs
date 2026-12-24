@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use super::Type;
+use super::{Expr, Type};
 use crate::diagnostics::Span;
 
 /// Who can use a field or method: anyone (the default, also `pub`, `public`), only the struct's
@@ -213,6 +213,9 @@ pub struct Defs {
     /// float doesn't keep: a decimal made of it has its written digits, see
     /// `operators::float_as_decimal`); `None` where one number is written two ways
     pub float_texts: HashMap<u64, Option<String>>,
+    /// whether the program itself (not Surf's libraries) names C's `malloc`, `free` and the like
+    /// (see `lower::new_in_blocks`)
+    pub c_heap: bool,
 }
 
 /// The method `Point(...)` and `new Point(...)` run when a struct has one (TypeScript's
@@ -438,5 +441,14 @@ mod tests {
         assert_eq!(display_name("__sf_fabs"), "__sf_fabs");
         // structs with underscores can't make the same name
         assert_ne!(method_function("A_b", "c"), method_function("A", "b_c"));
+    }
+}
+
+/// The value a list is filled with, if `e` makes one so (`vec![value; n]`, see `lists.sf`).
+pub fn filled_with(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::At { expr, .. } => filled_with(expr),
+        Expr::Call { name, args } if name.starts_with("list_filled<") => args.first(),
+        _ => None,
     }
 }
