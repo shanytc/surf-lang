@@ -681,6 +681,10 @@ fn __sf_exp2(x: float) -> float {
                 return t + l;
             }
         }
+        // (a whole number, never told for its row's sake: T 2^m itself)
+        if (x + 6755399441055744.0) - 6755399441055744.0 == x {
+            return t;
+        }
         return __sf_exp2_second(x);
     }
     return __sf_exp2_slower(x);
@@ -691,10 +695,6 @@ fn __sf_exp2(x: float) -> float {
 fn __sf_exp2_second(x: float) -> float {
     let kk = x + 6597069766656.0;
     let y = x - (kk - 6597069766656.0);
-    // (a whole number's, always here for its row's sake)
-    if y == 0.0 {
-        return __sf_power(__sf_exp_fine[__sf_low(kk) & 1023], __sf_low(kk) >> 10);
-    }
     let r = y * 0.6931471805599453;
     let yh = __sf_head(y);
     let second = __sf_fine_second(__sf_low(kk), r, (yh * 0.6931471803691238 - r) + (yh * 1.9082149292705877e-10 + (y - yh) * 0.6931471805599453), 0.0);
