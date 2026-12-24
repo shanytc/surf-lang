@@ -660,7 +660,7 @@ fn __sf_exp2(x: float) -> float {
         return __sf_exp2_slower(x);
     }
     let kk = x + 6597069767650.0;
-    if __sf_whole_part(kk, 1017856) != 0 {
+    if __sf_whole_part(kk, 1011712) != 0 {
         let n = __sf_kept_low(kk);
         let r = x - (kk - 6597069767650.0);
         let row = &__sf_exp_fine[n & 1023];
@@ -673,17 +673,23 @@ fn __sf_exp2(x: float) -> float {
             if (__sf_kept_low(z) & 510) != 0 {
                 return __sf_muladd(q, t, t);
             }
+            if s == 0.0 {
+                return t;
+            }
         } else {
             // (T early in the products: what's last is a sum)
-            let l = (r * 0.6931471805599453 + row[1024]) * t + (s * t) * ((r * 0.055504108903230195 + 0.24022650695910072) + s * 0.00961812913582156);
+            let st = s * t;
+            let l = (r * 0.6931471805599453 + row[1024]) * t + st * ((r * 0.055504108903230195 + 0.24022650695910072) + s * 0.00961812913582156);
             let z = l + __sf_fine_test(t);
             if (__sf_kept_low(z) & 510) != 0 {
                 return t + l;
             }
-        }
-        // (a whole number, never told for its row's sake: T 2^m itself)
-        if (x + 6755399441055744.0) - 6755399441055744.0 == x {
-            return t;
+            // (below 988, where s t isn't rounded to 0 for a larger r)
+            // (r is 0, or too small to count: x is a row's own number, as every whole one is, never told for its
+            // row's sake, and T 2^m the double nearest its power)
+            if st == 0.0 {
+                return t;
+            }
         }
         return __sf_exp2_second(x);
     }
