@@ -1,0 +1,83 @@
+// Loops through lists whose indexes are checked twice, some of them from the end; counts of
+// unsigned comparisons; 64-bit globals changed in loops and seen by what the loops call.
+let x: u64 = 88172645463325252;
+let total: i64 = 0;
+let big: u64 = 5;
+
+fn next() -> u64 { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; }
+fn show_slow() { print("now ", x, " ", total); }
+fn bump_slow(n: int) -> int { total += n as i64; if n % 3 == 0 { return n; } return -n; }
+fn by_pointer(p: *u64) { *p = *p * 3 + 1; }
+fn early(n: int) -> i64 {
+    for i in 0..n { total -= i as i64; if total < -500 { return total; } }
+    return 7;
+}
+
+fn sift(a: list[u64], start: int, end: int) {
+    let root = start;
+    let value = a[root];
+    loop {
+        let child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && a[child] < a[child + 1] { child += 1; }
+        if a[child] <= value { break; }
+        a[root] = a[child];
+        root = child;
+    }
+    a[root] = value;
+}
+
+// each index read twice, from -n to n - 1
+fn twice(a: list[int], from: int, to: int) -> int {
+    let sum = 0;
+    let before = 0;
+    for i in from..to {
+        if a[i] > before { sum += a[i] * 3; } else { sum -= a[i]; }
+        a[i] = a[i] + 1;
+        before = a[i];
+        if before % 5 == 0 { a.push(before); }
+    }
+    return sum;
+}
+
+fn counts(a: list[u64], b: list[u32], k: u64, m: u32) -> list[int] {
+    let c: list[int] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let p = 0; let q = 0; let r = 0; let s = 0; let t = 0; let u = 0; let v = 0; let w = 0;
+    for i in 0..len(a) {
+        p += (a[i] < k) as int; q += (a[i] <= k) as int; r += (a[i] > k) as int; s += (a[i] >= k) as int;
+        t += (b[i] < m) as int; u += (b[i] <= m) as int; v += (m < b[i]) as int; w += (b[i] >= m) as int;
+        if a[i] < a[len(a) - 1 - i] { p += 100; }
+    }
+    c[0] = p; c[1] = q; c[2] = r; c[3] = s; c[4] = t; c[5] = u; c[6] = v; c[7] = w;
+    return c;
+}
+
+fn main() {
+    let s: u64 = 0;
+    for i in 0..100 { s += next() >> 5; }
+    print(s, " ", x);
+    for i in 0..10 { s += next(); if i % 4 == 0 { show_slow(); } total += i as i64; }
+    print(x, " ", total);
+    for i in 0..10 { total += 1000000007; s += bump_slow(i) as u64; }
+    print(total, " ", s);
+    for i in 0..10 { by_pointer(&big); s ^= big; }
+    print(big, " ", s, " ", early(100), " ", total, " ", early(3), " ", total);
+    for i in 0..5 { for j in 0..5 { total = total * 3 - j as i64; x += total as u64; } print(f"{x} {total}"); }
+
+    let a: list[u64] = [];
+    for i in 0..1000 { a.push(next() >> 40); }
+    for i in (0..500).rev() { sift(a, i, 1000); }
+    for end in (1..1000).rev() { let top = a[0]; a[0] = a[end]; a[end] = top; sift(a, 0, end); }
+    let good = true;
+    for i in 1..1000 { if a[i - 1] > a[i] { good = false; } }
+    print(good, " ", a[0], " ", a[499], " ", a[-1]);
+
+    let n: list[int] = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5];
+    print(twice(n, -5, 4), " ", n);
+    print(twice(n, 0, 9), " ", n, " ", twice(n, -len(n), 0));
+
+    let b: list[u64] = []; let e: list[u32] = [];
+    for i in 0..64 { b.push(next() >> (i as int)); e.push((next() >> 33) as u32 * (i % 3) as u32); }
+    b[7] = 1 << 40; e[9] = 3000000000; e[10] = 3000000001;
+    print(counts(b, e, 1 << 40, 3000000000));
+}

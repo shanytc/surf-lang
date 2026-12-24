@@ -468,9 +468,9 @@ enum Ins {
     Load { dst: V, addr: Addr, size: u8, signed: bool },
     /// the low `size` bytes of `src` to the address
     Store { addr: Addr, src: Op, size: u8 },
-    /// `dst` = `a` plus the carry of comparison `cmp` (unsigned below), or (`sub`) `a` plus 1 less
+    /// `dst` = `a` plus the carry of comparison `cmp` (unsigned below; of 64 bits if `wide`), or (`sub`) `a` plus 1 less
     /// that carry: `cmp` / `adc dst, 0` (`sbb dst, -1`)
-    Adc { dst: V, a: V, cmp: Cmp, sub: bool },
+    Adc { dst: V, a: V, cmp: Cmp, wide: bool, sub: bool },
     Bin { op: BinOp, wide: bool, dst: V, a: V, b: Op },
     /// `dst` = `a op` what's at the address
     BinMem { op: BinOp, wide: bool, dst: V, a: V, addr: Addr },
@@ -12025,6 +12025,117 @@ fn direct_places(f: &mut Func) {
     }
 }
 
+/// A place past the start of what a pointer points to (`p + 24`, `p` read or written through
+/// elsewhere) isn't address 0: a test whether it is goes one way. A method's `self`, a field of a
+/// block, put in place of its call checks that.
+fn fields_not_null(f: &mut Func) -> bool {
+    let (_, writes) = counts(f);
+    let mut bases = HashSet::new();
+    let mut fields = Vec::new();
+    for &b in &f.order {
+        for ins in &mut f.blocks[b].ins {
+            if let Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::I(1..=4096) } | Ins::Lea { dst, addr: Addr { base: Base::Reg(a), index: None, disp: 1..=4096 } } = ins {
+                fields.push((*dst, *a));
+            }
+            for addr in ins.addrs_mut() {
+                if let Base::Reg(v) = addr.base {
+                    bases.insert(v);
+                }
+            }
+        }
+    }
+    fields.retain(|(v, of)| writes[*v] == 1 && bases.contains(of));
+    let mut changed = false;
+    for b in f.order.clone() {
+        if let Term::Br { cc: cc @ (Cc::E | Cc::Ne), wide: true, cmp: Cmp::Regs(v, Op::I(0)), yes, no } = f.blocks[b].term
+            && fields.iter().any(|(field, _)| *field == v)
+        {
+            f.blocks[b].term = Term::Jmp(if cc == Cc::Ne { yes } else { no });
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// An index checked against a list's length twice, neither changed between the two and the first
+/// check on the only way to the second: the second's is the first's. (`if a[i] <= v { break; } a[j] =
+/// a[i]`.) A check is `d = i`, a jump if `i` isn't below the length (as unsigned numbers) to a
+/// block that calls `__sf_list_back_slow` for `d` and comes back.
+fn checked_again(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let mut into: HashMap<B, Vec<B>> = HashMap::new();
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            into.entry(to).or_default().push(b);
+        }
+    }
+    // each check: by its block, what it's of, the length, where the index goes, the block after
+    let mut checks: HashMap<B, (V, Op, V, B)> = HashMap::new();
+    for &b in &f.order {
+        if let Term::Br { cc: Cc::Ae, wide: false, cmp: Cmp::Regs(x, length), yes, no } = f.blocks[b].term
+            && into[&yes].len() == 1
+            && matches!(f.blocks[yes].term, Term::Jmp(to) if to == no)
+            && let [Ins::Call { symbol, args, ret: Some(d), .. }] = &f.blocks[yes].ins[..]
+            && symbol.ends_with("__sf_list_back_slow")
+            && matches!(args[..], [(Op::R(i), false), (l, false), _] if i == x && l == length)
+            && writes[*d] == 2
+            && let Some(Ins::Mov { dst, src: Op::R(from) }) = f.blocks[b].ins.last()
+            && dst == d
+            && *from == x
+        {
+            checks.insert(b, (x, length, *d, no));
+        }
+    }
+    let changes = |b: B, x: V, length: Op, f: &Func| f.blocks[b].ins.iter().any(|ins| ins.defs().iter().any(|v| *v == x || length == Op::R(*v)));
+    let mut again: Vec<(B, V, V)> = Vec::new();
+    for (&b, &(x, length, d, _)) in &checks {
+        let mut at = b;
+        for _ in 0..16 {
+            if changes(at, x, length, f) {
+                break;
+            }
+            at = match into.get(&at).map(|ways| &ways[..]) {
+                Some([only]) => *only,
+                // (or after a check: from it)
+                Some([p, q]) if checks.get(p).is_some_and(|c| c.3 == at) && matches!(&f.blocks[*p].term, Term::Br { yes, .. } if yes == q) => *p,
+                Some([p, q]) if checks.get(q).is_some_and(|c| c.3 == at) && matches!(&f.blocks[*q].term, Term::Br { yes, .. } if yes == p) => *q,
+                _ => break,
+            };
+            if at == b {
+                break;
+            }
+            if let Some(&(x2, length2, d2, _)) = checks.get(&at)
+                && x2 == x
+                && length2 == length
+            {
+                again.push((b, d, d2));
+                break;
+            }
+        }
+    }
+    let (reads, _) = counts(f);
+    // (the first of them all, where one before is the same as one before it: that one goes)
+    let before: HashMap<V, V> = again.iter().map(|(_, d, d2)| (*d, *d2)).collect();
+    for (b, d, mut d2) in again {
+        while let Some(first) = before.get(&d2) {
+            d2 = *first;
+        }
+        // (read only by the block after: the first's itself is, so what's worked out from it is seen
+        // to be the same: see `reuse`)
+        let after = checks[&b].3;
+        let there = f.blocks[after].ins.iter().flat_map(Ins::uses).filter(|v| *v == d).count();
+        if there == reads[d] as usize && !f.blocks[after].ins.iter().any(|ins| ins.defs().contains(&d2)) {
+            f.blocks[after].ins.iter_mut().flat_map(Ins::uses_mut).filter(|v| **v == d).for_each(|v| *v = d2);
+            f.blocks[b].ins.pop();
+            f.blocks[b].term = Term::Jmp(after);
+            continue;
+        }
+        *f.blocks[b].ins.last_mut().expect("a check's") = Ins::Mov { dst: d, src: Op::R(d2) };
+        f.blocks[b].term = Term::Jmp(checks[&b].3);
+    }
+    f.clean();
+}
+
 /// An address worked out by a `lea` for one instruction after it in its block, which uses it only
 /// as the base of its memory operands: those are the `lea`'s address itself (`mov dword [rax+4], 7`
 /// for `lea rcx, [rax+4]` / `mov dword [rcx], 7`), its registers unchanged in between. Loops
@@ -12503,6 +12614,10 @@ fn hoist(f: &mut Func) {
             true
         };
         for b in rest {
+            // (what only a call hardly ever made is given stays with it, in no register)
+            if rare(&f.blocks[b]) {
+                continue;
+            }
             let certain = math && sure_of(b, f);
             let mut kept = Vec::new();
             for ins in std::mem::take(&mut f.blocks[b].ins) {
@@ -14029,7 +14144,8 @@ fn forward_stores(f: &mut Func) {
 
 /// `count += x == 0` counts with the carry: `cmp x, 1` / `adc count, 0` (`x` is below 1, as an
 /// unsigned number, exactly when it's 0), and `count += x != 0` with `sbb count, -1`: no 0 or 1
-/// made in a register first.
+/// made in a register first. So does one unsigned number below another, the carry itself: `child +=
+/// a[child] < a[child + 1]`.
 fn carries(f: &mut Func) {
     let (reads, _) = counts(f);
     for b in f.order.clone() {
@@ -14044,7 +14160,20 @@ fn carries(f: &mut Func) {
                         Cmp::Left(addr, size, Op::I(0)) => Some(Cmp::Left(addr.clone(), *size, Op::I(1))),
                         _ => None,
                     };
-                    one.filter(|_| count != *bit).map(|cmp| Ins::Adc { dst: *dst, a: count, cmp, sub: *cc == Cc::Ne })
+                    one.filter(|_| count != *bit).map(|cmp| Ins::Adc { dst: *dst, a: count, cmp, wide: false, sub: *cc == Cc::Ne })
+                }
+                (Ins::Set { cc: cc @ (Cc::B | Cc::Ae | Cc::A | Cc::Be), wide, dst: bit, cmp }, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::R(other) }) if reads[*bit] == 1 && (*other == *bit || *a == *bit) => {
+                    let count = if *other == *bit { *a } else { *other };
+                    let whole = if *wide { 8 } else { 4 };
+                    // (above: below with the sides the other way round)
+                    let below = match (cc, cmp) {
+                        (Cc::B | Cc::Ae, cmp) => Some(cmp.clone()),
+                        (_, Cmp::Regs(x, Op::R(y))) => Some(Cmp::Regs(*y, Op::R(*x))),
+                        (_, Cmp::Left(addr, size, Op::R(y))) if *size == whole => Some(Cmp::Right(*y, addr.clone())),
+                        (_, Cmp::Right(x, addr)) => Some(Cmp::Left(addr.clone(), whole, Op::R(*x))),
+                        _ => None,
+                    };
+                    below.filter(|_| count != *bit).map(|cmp| Ins::Adc { dst: *dst, a: count, cmp, wide: *wide, sub: matches!(cc, Cc::Ae | Cc::Be) })
                 }
                 _ => None,
             };
@@ -16177,10 +16306,13 @@ fn spill(f: &mut Func, spilled: &[V]) -> Vec<(usize, V)> {
 /// after it, rather than kept in a register calls keep, which the function would save on entry
 /// and give back on return however seldom it made those calls (the map's `place`: its index
 /// made again now and then, the rest of it without a register saved).
-fn around_slow_calls(f: &mut Func) {
+/// With `only`, those of these values that live across no calls but ones hardly ever made (see
+/// `rare`), in loops too: there are too few registers that calls keep, and others are free. Returns
+/// whether there were any.
+fn around_slow_calls(f: &mut Func, only: Option<&[V]>) -> bool {
     let live_out = liveness(f);
     let n = f.wide.len();
-    let seldom = |ins: &Ins, weight: u64| matches!(ins, Ins::Call { symbol, .. } if symbol.ends_with("_slow")) && weight <= 1;
+    let seldom = |ins: &Ins, weight: u64| matches!(ins, Ins::Call { symbol, .. } if symbol.ends_with("_slow") && (weight <= 1 || only.is_some() && hardly_ever(symbol)));
     // (the values live across each call, after it: the call's result isn't)
     let across = |f: &Func, b: B, visit: &mut dyn FnMut(usize, &Ins, &Bits)| {
         let block = &f.blocks[b];
@@ -16201,6 +16333,13 @@ fn around_slow_calls(f: &mut Func) {
         }
     };
     let (mut rare, mut other) = (vec![false; n], vec![false; n]);
+    // (a number or a place's address is made again instead: see `spill`)
+    if only.is_some() {
+        let (_, writes) = counts(f);
+        for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|ins| remade(ins)) {
+            ins.defs().into_iter().filter(|d| writes[*d] == 1).for_each(|d| other[d] = true);
+        }
+    }
     for &b in &f.order {
         let weight = f.blocks[b].weight;
         across(f, b, &mut |_, ins, live| {
@@ -16211,14 +16350,14 @@ fn around_slow_calls(f: &mut Func) {
         });
     }
     let chosen: HashMap<V, usize> = (0..n)
-        .filter(|v| rare[*v] && !other[*v] && !f.float[*v])
+        .filter(|v| rare[*v] && !other[*v] && !f.float[*v] && only.is_none_or(|only| only.contains(v)))
         .map(|v| {
             f.slots.push(8);
             (v, f.slots.len() - 1)
         })
         .collect();
     if chosen.is_empty() {
-        return;
+        return false;
     }
     for b in f.order.clone() {
         let weight = f.blocks[b].weight;
@@ -16238,13 +16377,14 @@ fn around_slow_calls(f: &mut Func) {
             ins.splice(k..k, before);
         }
     }
+    true
 }
 
 /// A machine register for each virtual register of `f` (which changes: what's never read goes,
 /// and what gets no register is kept in the frame).
 fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
     if !f.small {
-        around_slow_calls(f);
+        around_slow_calls(f, None);
     }
     // (the registers `promote` made: one kept in the frame after all stays there)
     let mut made: HashSet<V> = HashSet::new();
@@ -16258,6 +16398,8 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
             Ok(reg) => return Ok(reg),
             // (two doubles don't fit in a place in the frame: the caller makes those loops without them)
             Err(spilled) if spilled.iter().any(|v| f.pairs.contains_key(v)) => return Err(spilled.iter().filter_map(|v| f.pairs.get(v).copied()).collect()),
+            // (one that only calls hardly ever made keep from a register is written before them)
+            Err(spilled) if !f.small && around_slow_calls(f, Some(&spilled)) => {}
             Err(spilled) => {
                 let kept_at = spill(f, &spilled);
                 // (a value kept in the frame for want of registers somewhere in the function is
@@ -16350,7 +16492,13 @@ fn unclean(f: &Func) -> Vec<bool> {
 
 /// Whether block `b` calls what's hardly ever called (see `rare_last`).
 fn rare(b: &Block) -> bool {
-    b.ins.iter().any(|ins| matches!(ins, Ins::Call { symbol, .. } if symbol.ends_with("__sf_list_back_slow") || symbol.ends_with("__grow_slow")))
+    b.ins.iter().any(|ins| matches!(ins, Ins::Call { symbol, .. } if hardly_ever(symbol)))
+}
+
+/// The runtime's functions that a loop hardly ever calls: a list's index from its end or out of
+/// range, a list that grows.
+fn hardly_ever(symbol: &str) -> bool {
+    symbol.ends_with("__sf_list_back_slow") || symbol.ends_with("__grow_slow")
 }
 
 /// The blocks that call what's hardly ever called (a list's index from its end or out of range, a
@@ -17663,8 +17811,8 @@ impl Emit<'_, '_, '_> {
                 self.moves(vec![(self.reg[*quot], RAX, Move::Half), (self.reg[*rem], RDX, Move::Half)]);
             }
             // (the comparison first: a move leaves the flags as they are)
-            Ins::Adc { dst, a, cmp, sub } => {
-                self.compare(false, cmp);
+            Ins::Adc { dst, a, cmp, wide, sub } => {
+                self.compare(*wide, cmp);
                 if self.reg[*dst] != self.reg[*a] {
                     self.emit(&format!("mov {}, {}", self.r(*dst, 4), self.r(*a, 4)));
                 }
@@ -19629,6 +19777,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
 
     let mut f = Lower::new(cg, name, params, return_type, body).finish(body);
     f.clean();
+    if fields_not_null(&mut f) {
+        f.clean();
+    }
     for _ in 0..8 {
         if !(constants(&mut f, &cg.tables) | thread(&mut f) | known_tests(&mut f) | set_branches(&mut f)) {
             break;
@@ -19675,6 +19826,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     merge_copies(&mut f);
     numbers_stored(&mut f);
     direct_places(&mut f);
+    checked_again(&mut f);
     reuse(&mut f);
     // (and again, for the faster code: a pointer read from a place that `promote` or
     // `direct_places` found no pointer reaches is the same in every round now, and so are its
