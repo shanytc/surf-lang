@@ -11617,14 +11617,16 @@ fn thread(f: &mut Func) -> bool {
         let mut target = None;
         for _ in 0..4 {
             let block = &f.blocks[at];
-            if at == p || block.ins.len() + copies.len() > 3 || !block.ins.iter().all(|ins| matches!(ins, Ins::Mov { .. })) {
+            if at == p || block.ins.len() + copies.len() > 3 || !block.ins.iter().all(|ins| matches!(ins, Ins::Mov { .. } | Ins::Narrow { signed: false, size: 1, .. })) {
                 break;
             }
             for ins in &block.ins {
-                let Ins::Mov { dst, src } = ins else { unreachable!() };
-                let value = match src {
-                    Op::I(c) => Some(*c),
-                    Op::R(from) => known.get(from).copied(),
+                // (a bool's byte too: `c & 255`)
+                let (dst, value) = match ins {
+                    Ins::Mov { dst, src: Op::I(c) } => (dst, Some(*c)),
+                    Ins::Mov { dst, src: Op::R(from) } => (dst, known.get(from).copied()),
+                    Ins::Narrow { dst, src, .. } => (dst, known.get(src).map(|c| c & 255)),
+                    _ => unreachable!(),
                 };
                 match value {
                     Some(c) => known.insert(*dst, c),
