@@ -31,7 +31,9 @@ PROGRAMS = ["bytes", "intmap", "sort", "strings", "wordcount", "trees", "sieve",
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
 LIMIT = 60
-CORE = 2
+# (the core each run is pinned to: `--core`, or one in the last half, away from the first few, which
+# the system and other programs use most, and in many CPUs with a cache of its own)
+CORE = (os.cpu_count() or 4) * 5 // 8
 
 
 def msvc():
@@ -60,10 +62,11 @@ LEVELS = {
     "O3": ("-O3", "-O3", "/O2", "3"),
     "Os": ("-Os", "-Os", "/O1", "z"),
 }
-# each kind of CPU: Surf's flags, gcc's, MSVC's and Rust's
+# each kind of CPU: Surf's flags, gcc's, MSVC's and Rust's. (gcc would round a multiplication and an
+# addition once where the CPU can, which prints other last digits than the rest: not here)
 CPUS = {
     "sse2": ([], [], [], []),
-    "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"]),
+    "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3", "-ffp-contract=off"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"]),
 }
 
 
@@ -89,7 +92,7 @@ def builds(surf, level, cpu):
 def run(exe):
     """One run: (milliseconds, most memory held in MB, what it printed), or a word for what went wrong."""
     start = time.perf_counter()
-    p = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p = subprocess.Popen([exe], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **({"creationflags": subprocess.HIGH_PRIORITY_CLASS} if WINDOWS else {}))
     if WINDOWS:
         import ctypes
         from ctypes import wintypes
@@ -115,7 +118,7 @@ def run(exe):
         _, status, usage = os.wait4(p.pid, 0)
         took = (time.perf_counter() - start) * 1000
         memory, code = usage.ru_maxrss * 1024 / 1e6, status
-    return (took, memory, out.decode().strip()) if code == 0 else "fails"
+    return (took, memory, out.decode().replace("\r\n", "\n").strip()) if code == 0 else "fails"
 
 
 def main():
@@ -125,7 +128,9 @@ def main():
     parser.add_argument("--runs", type=int, default=7)
     parser.add_argument("--levels", default="O3,Os", help=f"of {','.join(LEVELS)}, with commas between")
     parser.add_argument("--cpus", default="sse2,avx2", help=f"of {','.join(CPUS)}, with commas between")
+    parser.add_argument("--core", type=int, default=CORE, help="the core each run is pinned to: a quiet one")
     args = parser.parse_args()
+    globals()["CORE"] = args.core
     programs = args.only.split(",") if args.only else PROGRAMS
     surf = str(Path(args.surf).resolve()) if args.surf else None
     if not surf:
@@ -146,7 +151,7 @@ def compare(surf, programs, level, cpu, times_run):
             for v in (0, 1):
                 exes, results = {}, {}
                 for name, command in made:
-                    out = str(Path(tmp) / f"{p}{v}-{name.replace(' ', '-')}{EXE}")
+                    out = str(Path(tmp) / f"{p}{v}-{name.replace(' ', '-').replace('/', '')}{EXE}")
                     line, env = command(p, v, out)
                     done = subprocess.run(line, cwd=ROOT / "bench" / p, env=env, capture_output=True, text=True)
                     if done.returncode == 0:
