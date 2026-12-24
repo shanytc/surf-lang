@@ -736,7 +736,7 @@ out). `--clib` calls the system's C library's instead, as C programs do.
 They're put in the program, which needs nothing beside it. With `--shared-runtime` they're in a
 library in the program's folder instead (`surf.dll`, `libsurf.so` or `libsurf.dylib`; `surf-avx2`
 for `--cpu avx2` and up, `surf32` for 32-bit programs), as C's are for gcc's programs: a program
-that calls them all is about 120 KB smaller (45 KB at `-Os`), every program in the folder uses the same library, and
+that calls them all is about 130 KB smaller at `-O3` (35 KB at `-Os`), every program in the folder uses the same library, and
 the results are the same. In 64-bit programs that use it, the text of the floats they print is made
 there too, as C's `printf` is in C's library: one that prints `exp` of a few numbers has some 80
 bytes of code in it. The build makes the library if it isn't there or another version of Surf
@@ -3847,7 +3847,7 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Words | 5,328† | 3,552 | 5,152 | 2,112† | 6,273 | 4,467 | 4,275 | 4,077 | 3,821 | 2,422 | **2,096** ✅ | ✅ 1% smaller |
 | Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,185 | 2,555 | 2,555 | 2,491 | 2,491 | 1,054 | **1,001** ✅ | ✅ 2% smaller |
 | Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,639 | 19,196 | 19,132 | 24,793 | 24,729 | **2,533** ✅ | **2,409** ✅ | ✅ 15% smaller |
-| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,454 | 15,165 | 15,165 | 15,112 | 15,112 | 6,486 | **5,802** ✅ | ✅ 7% smaller |
+| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,454 | 15,101 | 15,101 | 15,112 | 15,048 | 6,379 | **5,695** ✅ | ✅ 9% smaller |
 | Threads | 688 | 432 | 528† | 368 | 831 | 1,314 | 1,314 | 1,250 | 1,314 | **300** ✅ | **295** ✅ | ✅ 20% smaller |
 | Bignum | 3,696 | 3,072 | 4,080 | 1,936 | **1,749** ✅ | 44,239 | 44,239 | 43,355 | 43,355 | **1,375** ✅ | **1,360** ✅ | ✅ 30% smaller |
 | Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **4,028** ✅ | **7,332** ✅ | **7,332** ✅ | **7,394** ✅ | **7,394** ✅ | **2,597** ✅ | **2,582** ✅ | ✅ 67% smaller |
@@ -3857,7 +3857,7 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 | Keys | 6,240 | 5,088† | 6,608 | 3,072 | 5,092 | 26,915 | 26,915 | 29,087 | 29,087 | **2,875** ✅ | **2,787** ✅ | ✅ 9% smaller |
 | Arrays | 3,968† | 2,592 | 7,040† | 1,680 | 1,899 | 2,786 | 2,914 | 2,722 | 2,850 | **1,146** ✅ | **1,141** ✅ | ✅ 32% smaller |
 | Numpy | 6,400† | 3,328 | 5,376 | 2,592† | 4,690 | 5,591 | 5,588 | 5,446 | 5,443 | **2,035** ✅ | **2,141** ✅ | ✅ 21% smaller |
-| Math | 5,344† | 4,320† | 5,680† | 2,672 | 12,445 | 7,292 | 7,068 | 7,015 | 6,774 | 2,790 | **2,663** ✅ | ✅ 0% smaller |
+| Math | 5,344† | 4,320† | 5,680† | 2,672 | 12,445 | 7,292 | 7,068 | 7,009 | 6,768 | 2,782 | **2,655** ✅ | ✅ 1% smaller |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
@@ -3869,7 +3869,7 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Words | 12,800 | 14,336 | 11,264 | **10,240** ✅ | **10,752** ✅ | **10,752** ✅ | **6,144** ✅ | **6,144** ✅ | **8,192** ✅ | **4,096** ✅ | ✅ 64% smaller |
 | Crunch | 10,752 | 12,288 | 10,240 | **4,608** ✅ | **6,144** ✅ | **7,168** ✅ | **4,096** ✅ | **4,608** ✅ | **4,608** ✅ | **3,072** ✅ | ✅ 70% smaller |
 | Sorts | 13,824 | 43,520† | 12,288 | 12,800 | 25,088 | 25,600 | 28,672 | 28,672 | **8,192** ✅ | **6,656** ✅ | ✅ 46% smaller |
-| Matrix | 19,456 | 24,064 | 15,872 | 33,280 | 26,112 | 26,624 | 20,992 | 21,504 | **14,848** ✅ | **10,752** ✅ | ✅ 32% smaller |
+| Matrix | 19,456 | 24,064 | 15,872 | 33,280 | 26,112 | 26,112 | 20,992 | 21,504 | **14,848** ✅ | **10,752** ✅ | ✅ 32% smaller |
 | Threads | 9,728 | 9,728 | 9,728 | **7,168** ✅ | **8,192** ✅ | **8,704** ✅ | **7,680** ✅ | **8,192** ✅ | **5,632** ✅ | **5,120** ✅ | ✅ 47% smaller |
 | Bignum | 12,288 | 13,312 | 11,264 | 16,384 | 79,872 | 80,384 | 71,680 | 72,192 | 12,288 | **9,728** ✅ | ✅ 14% smaller |
 | Decimals | 19,968 | 29,184 | 17,408 | 26,112 | 37,376 | 38,400 | 32,256 | 32,768 | 18,432 | **13,824** ✅ | ✅ 21% smaller |
@@ -3878,7 +3878,7 @@ Bytes of each executable file (gcc's without its symbols, `-s`):
 | Sets | 15,360 | 17,408 | 13,312 | 17,920 | 40,448 | 40,960 | 37,376 | 37,376 | **11,776** ✅ | **10,240** ✅ | ✅ 23% smaller |
 | Keys | 15,360 | 16,384 | 12,800 | 24,064 | 40,960 | 41,984 | 39,936 | 40,448 | 14,336 | **11,776** ✅ | ✅ 8% smaller |
 | Arrays | 11,776 | 25,088† | 10,752 | 10,752 | **9,728** ✅ | **10,240** ✅ | **7,168** ✅ | **8,192** ✅ | **8,192** ✅ | **5,632** ✅ | ✅ 48% smaller |
-| Numpy | 12,288 | 15,360 | 11,776 | 32,256 | 31,232 | 31,232 | 18,944 | 19,968 | 16,384 | **11,264** ✅ | ✅ 4% smaller |
+| Numpy | 12,288 | 15,360 | 11,776 | 32,256 | 31,232 | 31,744 | 18,944 | 19,968 | 16,384 | **11,264** ✅ | ✅ 4% smaller |
 | Math | 17,408 | 18,432 | 13,312 | 20,992 | **11,264** ✅ | **11,776** ✅ | **9,216** ✅ | **10,752** ✅ | **6,656** ✅ | **5,120** ✅ | ✅ 62% smaller |
 
 Run time of each demo, many times over (millions of the processor's cycles a run takes, the least of 7, the
@@ -3886,31 +3886,31 @@ builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,439† | 616† | 520† | 2,541 | 550 | 542 | **509** ✅ | **505** ✅ | 1,063 | 991 | ✅ 3% faster |
-| Mines | 1,718† | 657 | 396† | 1,109 | **395** ✅ | **391** ✅ | **373** ✅ | **374** ✅ | 602 | 567 | ✅ 6% faster |
-| Words | 1,512† | 515† | 505† | 1,190 | 531 | 535 | **501** ✅ | **499** ✅ | 866 | 645 | ✅ 1% faster |
-| Crunch | 1,051† | 413† | 370† | 1,160 | **245** ✅ | **244** ✅ | **242** ✅ | **242** ✅ | 485 | 507 | ✅ 35% faster |
-| Sorts | 1,286† | 524† | 316† | 985 | **274** ✅ | **250** ✅ | **253** ✅ | **248** ✅ | 616 | 459 | ✅ 22% faster |
-| Matrix | 528† | 125† | 109† | 689 | **107** ✅ | **105** ✅ | **106** ✅ | **104** ✅ | 136 | 133 | ✅ 5% faster |
-| Threads | 1,689 | 1,611 | 1,488† | 1,877 | 1,498 | **1,296** ✅ | **1,474** ✅ | **1,463** ✅ | 1,636 | 1,767 | ✅ 13% faster |
-| Bignum | 3,332† | 636† | 634† | **624** ✅ | **425** ✅ | **431** ✅ | **471** ✅ | **424** ✅ | **520** ✅ | **463** ✅ | ✅ 33% faster |
-| Decimals | 852† | 409† | 364† | 875 | **336** ✅ | **333** ✅ | **336** ✅ | **337** ✅ | 446 | 437 | ✅ 9% faster |
-| Fractions | 307† | 215† | 198† | **145** ✅ | **71** ✅ | **71** ✅ | **72** ✅ | **72** ✅ | **87** ✅ | **87** ✅ | ✅ 64% faster |
-| Maps | 353† | 187† | 187† | 459 | **152** ✅ | **149** ✅ | **147** ✅ | **148** ✅ | 270 | 267 | ✅ 21% faster |
-| Sets | 668† | 357† | 350† | 670 | **276** ✅ | **273** ✅ | **283** ✅ | **289** ✅ | 456 | 438 | ✅ 22% faster |
-| Keys | 758† | 337† | 348† | 987 | **273** ✅ | **271** ✅ | **279** ✅ | **279** ✅ | 427 | 418 | ✅ 20% faster |
-| Arrays | 335† | 225† | 208† | 266 | **157** ✅ | **160** ✅ | **156** ✅ | **158** ✅ | **185** ✅ | **178** ✅ | ✅ 25% faster |
-| Numpy | 88† | 29† | 29† | 58 | **28** ✅ | **28** ✅ | **27** ✅ | **27** ✅ | 41 | 40 | ✅ 7% faster |
-| Math | 226† | 177† | 175† | 287 | **165** ✅ | **168** ✅ | **164** ✅ | **164** ✅ | 179 | 179 | ✅ 6% faster |
+| Blocks | 3,507 | 633† | 536† | 2,554 | 560 | 556 | **521** ✅ | **517** ✅ | 1,051 | 1,027 | ✅ 4% faster |
+| Mines | 1,736† | 662 | 400† | 1,135 | **394** ✅ | **396** ✅ | **378** ✅ | **378** ✅ | 608 | 594 | ✅ 6% faster |
+| Words | 1,509† | 525† | 510† | 1,214 | 530 | 546 | **504** ✅ | **504** ✅ | 870 | 672 | ✅ 1% faster |
+| Crunch | 1,054† | 407† | 371† | 1,160 | **245** ✅ | **244** ✅ | **243** ✅ | **243** ✅ | 482 | 511 | ✅ 35% faster |
+| Sorts | 1,292† | 530† | 317† | 989 | **269** ✅ | **252** ✅ | **258** ✅ | **244** ✅ | 616 | 461 | ✅ 23% faster |
+| Matrix | 532† | 125† | 110† | 694 | **107** ✅ | **106** ✅ | **105** ✅ | **105** ✅ | 134 | 131 | ✅ 5% faster |
+| Threads | 1,525 | 1,507 | 1,508 | 1,648 | **1,292** ✅ | **1,468** ✅ | **1,351** ✅ | **1,463** ✅ | 1,660 | **1,501** ✅ | ✅ 14% faster |
+| Bignum | 3,373† | 634† | 630† | **623** ✅ | **427** ✅ | **419** ✅ | **469** ✅ | **424** ✅ | **519** ✅ | **467** ✅ | ✅ 33% faster |
+| Decimals | 849† | 408† | 361† | 859 | **333** ✅ | **333** ✅ | **337** ✅ | **336** ✅ | 440 | 433 | ✅ 8% faster |
+| Fractions | 316† | 214† | 199† | **145** ✅ | **71** ✅ | **71** ✅ | **72** ✅ | **72** ✅ | **86** ✅ | **87** ✅ | ✅ 64% faster |
+| Maps | 351† | 183† | 185† | 459 | **149** ✅ | **150** ✅ | **146** ✅ | **146** ✅ | 265 | 263 | ✅ 20% faster |
+| Sets | 656† | 351† | 346† | 658 | **271** ✅ | **273** ✅ | **282** ✅ | **281** ✅ | 450 | 431 | ✅ 22% faster |
+| Keys | 744† | 331† | 340† | 966 | **269** ✅ | **269** ✅ | **273** ✅ | **272** ✅ | 414 | 405 | ✅ 19% faster |
+| Arrays | 325† | 221† | 207† | 263 | **157** ✅ | **156** ✅ | **149** ✅ | **150** ✅ | **178** ✅ | **173** ✅ | ✅ 28% faster |
+| Numpy | 81† | 26† | 26† | 49 | 26 | **25** ✅ | **24** ✅ | **24** ✅ | 37 | 36 | ✅ 8% faster |
+| Math | 211† | 166† | 167† | 269 | **150** ✅ | **149** ✅ | **151** ✅ | **150** ✅ | 168 | 167 | ✅ 10% faster |
 
 Math above is built with `--shared-runtime`: its math functions are in a library beside it,
 as C's are in a DLL for gcc's (not counted for either). By default they're in the program:
 
 |  | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Math: bytes of the program with the functions in it | 143,872 | 148,992 | 141,312 | 144,896 | 136,704 | 53,248 | 50,688 |
-| Math: bytes of the library beside it | 255,574 | 255,574 | 127,062 | 255,574 | 127,062 | 255,574 | 255,574 |
-| Math: run time with the functions in it | 306 | 203 | 173 | 227 | 176 | 990 | 976 |
+| Math: bytes of the program with the functions in it | 140,800 | 145,920 | 137,728 | 141,824 | 133,632 | 41,984 | 39,936 |
+| Math: bytes of the library beside it | 247,894 | 247,894 | 122,966 | 247,894 | 122,966 | 247,894 | 247,894 |
+| Math: run time with the functions in it | 290 | 189 | 160 | 194 | 159 | 914 | 909 |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3918,18 +3918,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 151† | 173† | 625 | 153 | **134** ✅ | **150** ✅ | **132** ✅ | 347 | 318 | ✅ 13% faster |
-| insertion | 986,430 | 60 | 82† | 64† | 503 | 64 | **63** ✅ | **62** ✅ | **63** ✅ | 275 | 104 | ✅ 3% faster |
-| selection | 1,994 | 60 | 599† | 204† | 305 | **121** ✅ | **119** ✅ | **123** ✅ | **122** ✅ | 204 | **203** ✅ | ✅ 42% faster |
-| quick | 11,559 | 1,500 | 153† | 149† | 344 | **132** ✅ | **131** ✅ | **130** ✅ | **130** ✅ | 327 | 215 | ✅ 13% faster |
-| merge | 21,952 | 1,500 | 192† | 195† | 682 | **184** ✅ | **180** ✅ | 239 | 206 | 611 | 350 | ✅ 6% faster |
-| heap | 20,167 | 1,500 | 371† | 314† | 809 | **277** ✅ | **276** ✅ | **276** ✅ | **278** ✅ | 515 | 485 | ✅ 12% faster |
-| counting | 2,000 | 6,000 | 174† | 176† | 316 | **157** ✅ | **155** ✅ | **157** ✅ | **155** ✅ | 242 | 177 | ✅ 11% faster |
-| radix | 6,000 | 4,000 | 318† | 322† | 624 | **315** ✅ | **308** ✅ | **316** ✅ | **309** ✅ | 464 | 356 | ✅ 3% faster |
-| bucket | 130,077 | 400 | 121† | 120† | 479 | **100** ✅ | **112** ✅ | **98** ✅ | **98** ✅ | 273 | 124 | ✅ 18% faster |
-| shell | 29,874 | 1,500 | 359† | 357† | 738 | **288** ✅ | **291** ✅ | **274** ✅ | **272** ✅ | 585 | **349** ✅ | ✅ 24% faster |
-| comb | 9,363 | 2,000 | 430† | 460† | 847 | **407** ✅ | **409** ✅ | **410** ✅ | **408** ✅ | 562 | 550 | ✅ 5% faster |
-| intro | 13,072 | 1,500 | 160† | 149† | 354 | **133** ✅ | **132** ✅ | **133** ✅ | **132** ✅ | 321 | 220 | ✅ 11% faster |
+| bubble | 984,437 | 40 | 151† | 173† | 626 | 152 | **134** ✅ | **149** ✅ | **133** ✅ | 346 | 317 | ✅ 12% faster |
+| insertion | 986,430 | 60 | 79† | 65† | 502 | 67 | **63** ✅ | **62** ✅ | **63** ✅ | 275 | 103 | ✅ 5% faster |
+| selection | 1,994 | 60 | 595† | 204† | 295 | **120** ✅ | **120** ✅ | **120** ✅ | **121** ✅ | 206 | 204 | ✅ 41% faster |
+| quick | 11,559 | 1,500 | 150† | 150† | 333 | **132** ✅ | **131** ✅ | **130** ✅ | **129** ✅ | 327 | 214 | ✅ 14% faster |
+| merge | 21,952 | 1,500 | 188† | 192† | 688 | **183** ✅ | **177** ✅ | 212 | **174** ✅ | 606 | 360 | ✅ 7% faster |
+| heap | 20,167 | 1,500 | 372† | 313† | 810 | **276** ✅ | **274** ✅ | **276** ✅ | **276** ✅ | 515 | 484 | ✅ 12% faster |
+| counting | 2,000 | 6,000 | 175† | 179† | 315 | **156** ✅ | **155** ✅ | **158** ✅ | **155** ✅ | 242 | 176 | ✅ 11% faster |
+| radix | 6,000 | 4,000 | 316† | 319† | 627 | **315** ✅ | **303** ✅ | **312** ✅ | **306** ✅ | 459 | 356 | ✅ 4% faster |
+| bucket | 130,077 | 400 | 121† | 120† | 480 | **108** ✅ | **114** ✅ | **96** ✅ | **97** ✅ | 272 | 123 | ✅ 20% faster |
+| shell | 29,874 | 1,500 | 359† | 361† | 744 | **285** ✅ | **291** ✅ | **275** ✅ | **275** ✅ | 576 | **350** ✅ | ✅ 23% faster |
+| comb | 9,363 | 2,000 | 427† | 461† | 865 | 443 | **413** ✅ | **406** ✅ | **411** ✅ | 563 | 549 | ✅ 5% faster |
+| intro | 13,072 | 1,500 | 161† | 150† | 351 | **133** ✅ | **132** ✅ | **133** ✅ | **133** ✅ | 324 | 220 | ✅ 12% faster |
 <!-- compare:end -->
 
 ## Optimizing
@@ -3996,7 +3996,7 @@ At `-O3` and `-Os` on 64-bit Windows and Linux, a check that fails is a trap: a 
 after the function's code, or right after the check at `-Os`, instead of code that hands the
 runtime what to report; the program sets up what catches it as it starts (Windows' vectored
 exception handler, Linux's `SIGILL`), and a table in its data says what each trap reports, so the
-message is the same, and the code is 5% to 17% smaller (Words at `-Os`: 2,931 bytes, 2,426 with
+message is the same, and the code is 5% to 17% smaller (Words at `-Os`: 2,931 bytes, 2,422 with
 traps). `--no-checks` leaves those checks out, as C does: the code is smaller and faster still,
 and a mistake goes unnoticed.
 
