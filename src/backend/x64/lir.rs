@@ -3288,10 +3288,20 @@ fn low_half(e: &Expr) -> Option<&Expr> {
 /// (`Lower::wide_result` and the like): none of them needs a place in memory. (An array of 8 bytes
 /// used only so might be one as well, and may as well be in a register.)
 fn wide_locals(body: &[IRNode]) -> HashSet<String> {
+    // (one also given a value as other variables are isn't one of these)
+    let (all, whole) = wide_uses(body, false);
+    whole.into_iter().filter(|(name, n)| all.get(name) == Some(n)).map(|(name, _)| name).collect()
+}
+
+/// How often each variable of `body` is named, and how often as a whole 64-bit number (see
+/// `wide_locals`), `named` if one whose address a call is given isn't: a global, which the call
+/// reads where it is.
+fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<String, usize>, HashMap<String, usize>) {
     #[derive(Default)]
     struct Uses {
         all: HashMap<String, usize>,
         whole: HashMap<String, usize>,
+        named: bool,
     }
     impl Uses {
         /// every mention of a variable in `e`
@@ -3349,7 +3359,12 @@ fn wide_locals(body: &[IRNode]) -> HashSet<String> {
             match e {
                 Expr::Call { name, args } if wide_name(e) => self.operation(name, args, false),
                 Expr::Call { name, args } if name == "__sf_wide_truth" => args.iter().for_each(|a| self.value(a)),
-                Expr::Call { name, args } if wide_reads(name) > 0 => {
+                // (`return x`: copied to where the caller wants it)
+                Expr::Call { name, args } if self.named && name == COPY && matches!(args[..], [_, _, Expr::Literal(Literal::Int(8))]) => {
+                    self.other(&args[0]);
+                    self.value(&args[1]);
+                }
+                Expr::Call { name, args } if wide_reads(name) > 0 && !self.named => {
                     for (i, arg) in args.iter().enumerate() {
                         if i < wide_reads(name) && wide_variable(arg).is_some() { self.value(arg) } else { self.other(arg) }
                     }
@@ -3397,11 +3412,10 @@ fn wide_locals(body: &[IRNode]) -> HashSet<String> {
             }
         }
     }
-    let mut uses = Uses::default();
+    let mut uses = Uses { named, ..Uses::default() };
     top_exprs(body, &mut |e| uses.count(e));
     uses.nodes(body);
-    // (one also given a value as other variables are isn't one of these)
-    uses.whole.iter().filter(|(name, n)| uses.all.get(*name) == Some(n)).map(|(name, _)| name.clone()).collect()
+    (uses.all, uses.whole)
 }
 
 /// Whether `e` is the address of a temporary `lower` made for one result (`wide_temp`), which nothing else reads.
@@ -12647,7 +12661,26 @@ pub(super) fn private_globals(cg: &CodeGen, nodes: &[IRNode]) -> HashSet<String>
         .iter()
         .filter(|g| g.kind == VarKind::Int && !taken.contains(&g.name) && matches!(cg.types.var(&g.name).resolved(), Ty::Int | Ty::U32 | Ty::Char | Ty::I64 | Ty::U64))
         .map(|g| g.symbol.clone())
+        .chain(whole_globals(cg, nodes))
         .collect()
+}
+
+/// The program's 64-bit numbers that are globals named only for the whole number (see
+/// `wide_uses`), nowhere for their address. Their symbols.
+fn whole_globals(cg: &CodeGen, nodes: &[IRNode]) -> Vec<String> {
+    let (mut all, mut whole) = (HashMap::new(), HashMap::new());
+    let functions = nodes.iter().filter_map(|n| match n {
+        IRNode::Function { body, .. } => Some(&body[..]),
+        _ => None,
+    });
+    let outside: Vec<IRNode> = nodes.iter().filter(|n| !matches!(n, IRNode::Function { .. })).cloned().collect();
+    for body in functions.chain([&outside[..]]) {
+        let (a, w) = wide_uses(body, true);
+        a.into_iter().for_each(|(name, n)| *all.entry(name).or_insert(0) += n);
+        w.into_iter().for_each(|(name, n)| *whole.entry(name).or_insert(0) += n);
+    }
+    let eight = |g: &str| matches!(cg.types.var(g).resolved(), Ty::Array(of, 8) if of.is_byte());
+    cg.globals.iter().filter(|g| eight(&g.name) && whole.contains_key(&g.name) && all.get(&g.name) == whole.get(&g.name)).map(|g| g.symbol.clone()).collect()
 }
 
 /// The private globals (see `private_globals`, by symbol) a call of each of the program's
@@ -19608,6 +19641,13 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (each value kept in a register through a loop is read before it and written after it: not
     // for the shorter code)
     if !f.small {
+        // (a copy of a place's address that nothing reads would keep the place in memory)
+        loop {
+            let live = faint(&f);
+            if !remove_dead(&mut f, &live) {
+                break;
+            }
+        }
         direct_places(&mut f);
         promote(&mut f, &cg.private_globals, &cg.touched_globals, None);
     }
