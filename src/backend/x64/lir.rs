@@ -28,6 +28,8 @@
 //! function made this way as 32-bit values; one made the first way, and a C function, gets them
 //! sign-extended; floats go as doubles, in the registers each system's convention says.
 
+mod twos;
+
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
 use crate::backend::common::{self, Shown, VarKind};
 use crate::backend::dialect::Syntax;
@@ -185,7 +187,7 @@ enum Op {
 }
 
 /// What an address starts from.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Base {
     Reg(V),
     /// a place in the frame (a variable in memory, a struct's or array's bytes)
@@ -612,6 +614,13 @@ enum Ins {
     PairLoad { dst: V, first: Addr, second: Addr },
     /// `dst` = the second of the pair `a`, as one double: `pshufd`
     PairSecond { dst: V, a: V },
+    /// `dst` = the first or the second of `a` (the low bit of `pick`) and of `b` (the next): `unpckhpd`, `shufpd`
+    PairPick { dst: V, a: V, b: V, pick: u8 },
+    /// both doubles stored side by side: `movupd`
+    PairStore { addr: Addr, src: V },
+    /// the program stops with an error that says where (`at`) if either of the pair `src` isn't 0 (all its bits
+    /// set: `cmpeqpd`'s answer)
+    PairZero { src: V, at: String },
 }
 
 /// The second operand of an operation on pairs: a register, or a number twice in the program's data.
@@ -619,10 +628,15 @@ enum Ins {
 enum Two {
     Reg(V),
     Bits(u64),
+    /// a pair waiting in the frame, in 16 bytes of its own that start at a multiple of 16
+    At(usize),
 }
 
+/// The bytes of a pair's place in the frame. (Any other of 16 bytes is where such a place could be too.)
+const PAIR: i64 = 16;
+
 /// An operation on two floats.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FOp {
     Add,
     Sub,
@@ -713,13 +727,14 @@ impl Ins {
             | Ins::PairSqrt { dst, .. }
             | Ins::PairConst { dst, .. }
             | Ins::PairOf { dst, .. }
+            | Ins::PairPick { dst, .. }
             | Ins::PairLoad { dst, .. }
             | Ins::ExponentRow { dst, .. }
             | Ins::PairSecond { dst, .. } => vec![*dst],
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
             Ins::Vector(k) => k.defs(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -778,13 +793,14 @@ impl Ins {
             | Ins::PairSqrt { dst, .. }
             | Ins::PairConst { dst, .. }
             | Ins::PairOf { dst, .. }
+            | Ins::PairPick { dst, .. }
             | Ins::PairLoad { dst, .. }
             | Ins::ExponentRow { dst, .. }
             | Ins::PairSecond { dst, .. } => vec![dst],
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
             Ins::Call { ret, .. } => ret.iter_mut().collect(),
             Ins::Vector(k) => k.defs_mut(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -857,7 +873,8 @@ impl Ins {
             Ins::FMulSub { a, b, c, .. } => out.extend([*a, *b, *c]),
             Ins::FMantissa { a, .. } | Ins::FExponent { a, .. } | Ins::AddWide { a, .. } | Ins::PairSqrt { a, .. } | Ins::PairSecond { a, .. } => out.push(*a),
             Ins::PairConst { .. } => {}
-            Ins::PairOf { first, second, .. } => out.extend([*first, *second]),
+            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } => out.extend([*first, *second]),
+            Ins::PairZero { src, .. } => out.push(*src),
             Ins::PairLoad { first, second, .. } => {
                 first.uses(&mut out);
                 second.uses(&mut out);
@@ -890,7 +907,7 @@ impl Ins {
                 out.push(*a);
                 at.uses(&mut out);
             }
-            Ins::FStore { addr, src, .. } => {
+            Ins::FStore { addr, src, .. } | Ins::PairStore { addr, src } => {
                 addr.uses(&mut out);
                 out.push(*src);
             }
@@ -973,7 +990,8 @@ impl Ins {
             Ins::FMulSub { a, b, c, .. } => out.extend([a, b, c]),
             Ins::FMantissa { a, .. } | Ins::FExponent { a, .. } | Ins::AddWide { a, .. } | Ins::PairSqrt { a, .. } | Ins::PairSecond { a, .. } => out.push(a),
             Ins::PairConst { .. } => {}
-            Ins::PairOf { first, second, .. } => out.extend([first, second]),
+            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } => out.extend([first, second]),
+            Ins::PairZero { src, .. } => out.push(src),
             Ins::PairLoad { first, second, .. } => {
                 first.uses_mut(&mut out);
                 second.uses_mut(&mut out);
@@ -1006,7 +1024,7 @@ impl Ins {
                 out.push(a);
                 at.uses_mut(&mut out);
             }
-            Ins::FStore { addr, src, .. } => {
+            Ins::FStore { addr, src, .. } | Ins::PairStore { addr, src } => {
                 addr.uses_mut(&mut out);
                 out.push(src);
             }
@@ -1028,7 +1046,7 @@ impl Ins {
     /// Its memory operands (and the address a `lea` makes).
     fn addrs_mut(&mut self) -> Vec<&mut Addr> {
         match self {
-            Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => vec![addr],
+            Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::PairStore { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => vec![addr],
             Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
             Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
             Ins::PairLoad { first, second, .. } => vec![first, second],
@@ -1099,6 +1117,7 @@ impl Ins {
                 | Ins::PairSqrt { .. }
                 | Ins::PairConst { .. }
                 | Ins::PairOf { .. }
+                | Ins::PairPick { .. }
                 | Ins::PairSecond { .. }
         )
     }
@@ -1550,6 +1569,11 @@ fn calls_anything(e: &Expr) -> bool {
         Expr::Call { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } => true,
         _ => children(e).into_iter().any(calls_anything),
     }
+}
+
+/// Whether working out `e` takes a root.
+fn calls_sqrt(e: &Expr) -> bool {
+    matches!(e, Expr::Call { name, .. } if name == "sqrt") || children(e).into_iter().any(calls_sqrt)
 }
 
 /// Whether `e` reads variable `name`.
@@ -2960,6 +2984,19 @@ pub const ONCE_LIMITS: [usize; 2] = [usize::MAX, 200];
 /// Blocks' `rate` and `land`, 248, stay functions, and what they call is put in them).
 const ONCE: usize = 200;
 
+/// As `ONCE`, for a function that takes roots in a loop in a loop.
+const ROOTED: usize = 600;
+
+/// Whether a loop in a loop of `nodes` takes a root.
+fn nested_roots(nodes: &[IRNode], depth: usize) -> bool {
+    nodes.iter().any(|node| {
+        let IRNode::Loop { body, .. } = node else { return false };
+        let mut root = false;
+        top_exprs(body, &mut |e| root |= calls_sqrt(e));
+        root && (depth > 0 || nested_roots(body, depth + 1))
+    })
+}
+
 /// How many virtual registers a function may have before no more code is put in place of its
 /// calls or loops made once for each round: what's worked out about registers takes time and
 /// room that grows with the square of their number.
@@ -3077,7 +3114,10 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 && crate::frontend::preprocess::library_code(callers[0])
                 && !crate::frontend::preprocess::library_function(callers[0])
                 && program_callers.get(callers[0]).is_some_and(|c| c.iter().any(|c| !crate::frontend::preprocess::library_code(c)));
-            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE) && !library && !wrapped;
+            // (a loop in a loop on doubles, with roots, is written out round by round, see
+            // `Lower::roots`: it uses every vector register, which a call would save first)
+            let rooted = cg.opt != Opt::Os && size <= ROOTED && nested_roots(body, 0);
+            let once = callers.len() == 1 && cg.lir.contains(callers[0]) && ((cg.opt == Opt::Os && size <= cg.once_limit) || size <= ONCE || rooted) && !library && !wrapped;
             // (for the shorter code, no bigger function in place of calls in loops)
             // (for the shorter code: where the function's code, once for each of its `k` calls,
             // takes no more than the function and its calls do)
@@ -3466,6 +3506,8 @@ struct Lower<'c, 'a> {
     /// its counter, the counter's first number and step, the rounds, and how many of the loop's
     /// statements are its body
     unroll: Option<(String, i64, i64, i64, usize)>,
+    /// whether a loop with roots was made once for each round (see `roots`)
+    rooted: bool,
     /// the variables that are a number here (a counter in a round of a loop made that way)
     fixed: HashMap<String, i64>,
     /// the counters of the loops whose bodies are being lowered, each with its range
@@ -3537,6 +3579,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             counted: Vec::new(),
             once: false,
             unroll: None,
+            rooted: false,
             fixed: HashMap::new(),
             ranges: HashMap::new(),
             test_ranges: Vec::new(),
@@ -5935,11 +5978,39 @@ impl<'c, 'a> Lower<'c, 'a> {
         let first = starts[counter];
         // (a loop's own code is left alone: the counter would be changed under it; a loop that
         // runs once is its body, however long)
-        if rounds > ROUNDS || (rounds > 1 && rounds as usize * size(body, &|_, _| false) > UNROLLED) || assigns(body, counter) {
+        // (measured: the ten pairs of n-body's five bodies, a root and a division in each)
+        const ROOTS: usize = 1300;
+        let most = if self.roots(body, 0) { ROOTS } else { UNROLLED };
+        if rounds > ROUNDS || (rounds > 1 && rounds as usize * size(body, &|_, _| false) > most) || assigns(body, counter) {
             return None;
         }
         // (the statements of the body: in a `while`, the last is the step, see `stmts`)
         Some((counter.clone(), first, by, rounds, body.len()))
+    }
+
+    /// Whether `nodes` only work on floats, with a root among it, and choose nothing: once for each
+    /// round they're one long run of code, of which much can be done two at a time (see `in_twos`).
+    /// Loops in them (up to two deep) count. After such a loop, one with no root does too: what
+    /// it works on was just worked out two at a time.
+    fn roots(&self, nodes: &[IRNode], depth: usize) -> bool {
+        fn plain(e: &Expr) -> bool {
+            match e {
+                Expr::Call { name, args } => (name == "sqrt" || name == INDEX) && args.iter().all(plain),
+                Expr::Ternary { .. } => false,
+                e => children(e).into_iter().all(plain),
+            }
+        }
+        let straight = |node: &IRNode| match node {
+            IRNode::Assign { value, .. } => plain(value),
+            IRNode::Store { dst, value } => plain(dst) && plain(value),
+            IRNode::VarDecl(_) => true,
+            IRNode::Eval(Expr::Call { name, .. }) => name == "__sf_nonnull",
+            IRNode::Loop { body, .. } => depth < 2 && self.roots(body, depth + 1),
+            _ => false,
+        };
+        let mut root = false;
+        top_exprs(nodes, &mut |e| root |= calls_sqrt(e));
+        (root || self.rooted) && nodes.iter().all(straight)
     }
 
     fn counted_loop(&self, starts: &HashMap<String, i64>, cond: &Option<Expr>, body: &[IRNode], step: &[IRNode]) -> Option<Vec<(String, (i64, i64))>> {
@@ -6034,13 +6105,34 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// or declares variables (which start as their number, or 0).
     fn starts(&self, nodes: &[IRNode], at: usize) -> HashMap<String, i64> {
         let mut starts = HashMap::new();
+        // (in a loop made once for each round, its counter is a number: `j = i + 1`)
+        let number = |e: &Expr| {
+            CodeGen::constant(e).or_else(|| match e {
+                Expr::Variable(v) => self.fixed.get(v).copied(),
+                Expr::Binary { left, op: op @ (Token::Plus | Token::Minus), right } => {
+                    let (Expr::Variable(v), Some(c)) = (&**left, CodeGen::constant(right)) else { return None };
+                    let sum = self.fixed.get(v)? + if *op == Token::Plus { c } else { -c };
+                    i32::try_from(sum).is_ok().then_some(sum)
+                }
+                _ => None,
+            })
+        };
+        // (`j = start`, with `start` given its number before that)
+        let mut same: Vec<(&String, &String)> = Vec::new();
         for node in nodes[..at].iter().rev() {
             match node {
-                IRNode::Assign { name, value } => match CodeGen::constant(value) {
-                    Some(c) => {
-                        starts.entry(name.clone()).or_insert(c);
+                IRNode::Assign { name, value } => match (number(value), value) {
+                    (Some(c), _) => {
+                        if !starts.contains_key(name) && !same.iter().any(|(to, _)| *to == name) {
+                            starts.insert(name.clone(), c);
+                        }
+                        for (to, _) in same.iter().filter(|(_, from)| *from == name) {
+                            starts.insert((*to).clone(), c);
+                        }
+                        same.retain(|(_, from)| *from != name);
                     }
-                    None => break,
+                    (None, Expr::Variable(from)) if !self.fixed.is_empty() && !starts.contains_key(name) && !same.iter().any(|(to, from)| *to == name || *from == name) => same.push((name, from)),
+                    _ => break,
                 },
                 IRNode::VarDecl(locals) => {
                     for local in locals {
@@ -10689,6 +10781,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.once = false;
                 let exit = self.block();
                 self.written_out += 1;
+                self.rooted |= rounds > 1 && self.roots(&body[..statements], 0);
                 for round in 0..rounds {
                     let value = first + by * round;
                     let next = self.block();
@@ -12245,7 +12338,7 @@ fn hoist(f: &mut Func) {
                 match ins {
                     ins if ins.math() => {}
                     Ins::Call { .. } | Ins::Params(_) => calls = true,
-                    Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::Move16 { to: addr, .. } | Ins::FStore { addr, .. } => match &addr.base {
+                    Ins::Store { addr, .. } | Ins::MemBin { addr, .. } | Ins::Move16 { to: addr, .. } | Ins::FStore { addr, .. } | Ins::PairStore { addr, .. } => match &addr.base {
                         Base::Slot(slot) => {
                             slots.insert(*slot);
                         }
@@ -13562,7 +13655,7 @@ fn known_zero(f: &mut Func) {
                     && body.iter().all(|x| {
                         f.blocks[*x].ins.iter().all(|ins| match ins {
                             Ins::Store { src: Op::I(0), .. } | Ins::Move16 { from: None, .. } | Ins::Fill { from: None, .. } => true,
-                            Ins::Store { .. } | Ins::FStore { .. } | Ins::MemBin { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Call { .. } | Ins::Vector(_) | Ins::Params(_) | Ins::Utf8 { .. } => false,
+                            Ins::Store { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::MemBin { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Call { .. } | Ins::Vector(_) | Ins::Params(_) | Ins::Utf8 { .. } => false,
                             other => other.uses().iter().all(|v| !alias.contains_key(v)) || matches!(other, Ins::Load { .. } | Ins::FLoad { .. }),
                         })
                     });
@@ -13636,6 +13729,7 @@ fn known_zero(f: &mut Func) {
                 }
                 Ins::Store { addr, size, .. } | Ins::MemBin { addr, size, .. } => write(&mut zeros, &exposed, addr, i64::from(*size)),
                 Ins::FStore { addr, single, .. } => write(&mut zeros, &exposed, addr, if *single { 4 } else { 8 }),
+                Ins::PairStore { addr, .. } => write(&mut zeros, &exposed, addr, 16),
                 Ins::Utf8 { slot, .. } => {
                     zeros.remove(slot);
                 }
@@ -13704,7 +13798,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -14987,7 +15081,7 @@ fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
     for next in &mut ins[at + 1..] {
         if !next.uses().contains(&value) {
             let kept = matches!(mem, FMem::Bits(_))
-                || !(matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::FStore { .. } | Ins::Utf8 { .. } | Ins::Fill { .. })
+                || !(matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::Utf8 { .. } | Ins::Fill { .. })
                     || next.defs().iter().any(|d| made_of.contains(d)));
             if kept {
                 continue;
@@ -15094,7 +15188,7 @@ fn fuse(f: &mut Func) {
                     reader = Some(j);
                     break;
                 }
-                if matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::FStore { .. }) || next.defs().iter().any(|d| made_of.contains(d)) {
+                if matches!(next, Ins::Store { .. } | Ins::MemBin { .. } | Ins::Call { .. } | Ins::Move16 { .. } | Ins::Params(_) | Ins::Vector(_) | Ins::FStore { .. } | Ins::PairStore { .. }) || next.defs().iter().any(|d| made_of.contains(d)) {
                     break;
                 }
             }
@@ -15471,6 +15565,13 @@ impl Graph {
                     Ins::BinMem { dst, a, .. } | Ins::FBinMem { dst, a, .. } => g.same(*dst, *a),
                     Ins::FMulSub { dst, c, .. } | Ins::FMulMemSub { dst, c, .. } => g.same(*dst, *c),
                     Ins::Pair { op: "subpd" | "divpd", dst, a, b: Two::Reg(b) } => {
+                        g.same(*dst, *a);
+                        if dst != b && a != b {
+                            put(&mut g.with[*dst], *b);
+                            put(&mut g.with[*b], *dst);
+                        }
+                    }
+                    Ins::PairPick { dst, a, b, .. } => {
                         g.same(*dst, *a);
                         if dst != b && a != b {
                             put(&mut g.with[*dst], *b);
@@ -16384,6 +16485,7 @@ impl Emit<'_, '_, '_> {
     fn two(&mut self, b: &Two) -> String {
         match b {
             Two::Reg(v) => self.r(*v, 8).to_string(),
+            Two::At(slot) => self.sized(16, &self.mem(&Addr::slot(*slot))),
             Two::Bits(bits) => {
                 let lit = self.cg.numbers(&[*bits, *bits]);
                 match self.cg.d.syntax {
@@ -17717,6 +17819,36 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("unpcklpd {XMM_SCRATCH}, {y}"));
                     self.emit(&format!("movapd {d}, {XMM_SCRATCH}"));
                 }
+            }
+            // (never `d` == `y` alone: see `Graph::build`)
+            Ins::PairPick { dst, a, b, pick } => {
+                let (d, x, y) = (self.r(*dst, 8), self.r(*a, 8), self.r(*b, 8));
+                if d != x {
+                    self.emit(&format!("movapd {d}, {x}"));
+                }
+                match pick {
+                    3 => self.emit(&format!("unpckhpd {d}, {y}")),
+                    // (which of the first in the low bit, which of the second in the next, as `pick` has them)
+                    pick => self.emit(&format!("shufpd {d}, {y}, {pick}")),
+                }
+            }
+            Ins::PairStore { addr, src } => {
+                let to = self.mem(addr);
+                let to = self.sized(16, &to);
+                self.emit(&format!("movups {to}, {}", self.r(*src, 8)));
+            }
+            Ins::PairZero { src, at } => {
+                let fail = self.cg.new_label();
+                self.emit(&format!("pshufd {XMM_SCRATCH}, {}, 238", self.r(*src, 8)));
+                self.emit(&format!("orpd {XMM_SCRATCH}, {}", self.r(*src, 8)));
+                self.emit(&format!("ucomisd {XMM_SCRATCH}, {XMM_SCRATCH}"));
+                self.emit(&format!("jp {fail}"));
+                self.cg.zero_fails.push((fail, at.clone()));
+            }
+            Ins::PairLoad { dst, first, second } if first.base == second.base && first.index == second.index && second.disp == first.disp + 8 => {
+                let from = self.mem(first);
+                let from = self.sized(16, &from);
+                self.emit(&format!("movups {}, {from}", self.r(*dst, 8)));
             }
             Ins::PairLoad { dst, first, second } => {
                 let (x, y) = (self.mem(first), self.mem(second));
@@ -19337,6 +19469,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     let mut without: HashSet<B> = HashSet::new();
     let reg = loop {
         let paired = two_rounds(&mut f, &without);
+        twos::in_twos(&mut f, &without, &paired);
         soon_rounded(&mut f, &paired, cg.cpu >= Cpu::Avx2);
         if !f.small && runtime::is_runtime(name) {
             rows_read(&mut f);
@@ -19408,6 +19541,11 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     let mut by_size: Vec<usize> = (0..f.slots.len()).collect();
     by_size.sort_by(|a, b| (uses[*b] * f.slots[*a]).cmp(&(uses[*a] * f.slots[*b])).then(f.slots[*a].cmp(&f.slots[*b])));
+    // (pairs of doubles where a multiple of 16 is, see `Two::At`)
+    by_size.sort_by_key(|slot| f.slots[*slot] != PAIR);
+    if f.slots.contains(&PAIR) {
+        frame = (frame + 15) / 16 * 16;
+    }
     for slot in by_size {
         slot_at[slot] = frame;
         frame += f.slots[slot];
@@ -19422,6 +19560,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (the first two in the 32 bytes above the return address that every caller leaves for it, the
     // rest in the frame; each where 16 bytes start, as one that crosses the end of 64 is slow to read back)
     let framed = saved_xmm.len() > 2;
+    let pairs_kept = f.slots.contains(&PAIR);
     // (for the shorter code, all below the frame's own places, where those take more than 128 bytes: what's
     // further from rsp takes 3 bytes more to name)
     let low = if calls { f.outgoing + if windows { 32 } else { 0 } } else { 0 };
@@ -19440,7 +19579,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         frame += 16;
     }
     // (rsp is a multiple of 16 at each call: it's 8 short of one on entry)
-    if (calls || framed) && (8 + 8 * saved.len() as i64 + frame) % 16 != 0 {
+    if (calls || framed || pairs_kept) && (8 + 8 * saved.len() as i64 + frame) % 16 != 0 {
         frame += 8;
     }
     for (i, (_, at)) in saved_xmm.iter_mut().take(2).enumerate() {
