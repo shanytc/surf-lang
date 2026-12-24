@@ -21,6 +21,9 @@ const TWICE: usize = 120;
 
 const AT: &str = "__sf_list_at";
 
+/// Which value an index says, checked (see `strings.sf`): never below 0.
+pub const INDEX_OF: &str = "__sf_list_index";
+
 /// Where a list's values are and how many it has: the variables that hold them during a loop.
 type Held = HashMap<String, (String, String)>;
 
@@ -81,6 +84,9 @@ pub fn list_loops(nodes: Vec<IRNode>, pointer: i64) -> Vec<IRNode> {
                 ones.retain(|v| !given.contains(v) && !taken.contains(v));
                 let mut loops = Loops { ones, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, made: 0, declared: Vec::new() };
                 let mut body = loops.nodes(body, &Held::new());
+                if !name.starts_with("__sf_") {
+                    exprs_mut(&mut body, &mut |e| others(e, pointer));
+                }
                 if !loops.declared.is_empty() {
                     body.insert(0, IRNode::VarDecl(loops.declared));
                 }
@@ -474,10 +480,14 @@ impl Loops<'_> {
                 let items = self.fresh("values", Type::Pointer(Box::new(Type::U8)));
                 let count = self.fresh("count", Type::Int);
                 // (a variable not given a list yet: a loop that doesn't run reads nothing of it)
-                let there = |e: Expr, none: Expr| Expr::Ternary { cond: Box::new(bin(var(&v), Token::BangEqual, int(0))), then: Box::new(e), otherwise: Box::new(none) };
                 let bytes = Type::Pointer(Box::new(Type::U8));
-                out.push(IRNode::Assign { name: items.clone(), value: there(load(var(&v), bytes.clone()), Expr::Cast { expr: Box::new(int(0)), ty: bytes }) });
-                out.push(IRNode::Assign { name: count.clone(), value: there(load(bin(var(&v), Token::Plus, int(self.pointer)), Type::Int), int(0)) });
+                out.push(IRNode::Assign { name: items.clone(), value: Expr::Cast { expr: Box::new(int(0)), ty: bytes.clone() } });
+                out.push(IRNode::Assign { name: count.clone(), value: int(0) });
+                let there = vec![
+                    IRNode::Assign { name: items.clone(), value: load(var(&v), bytes) },
+                    IRNode::Assign { name: count.clone(), value: load(bin(var(&v), Token::Plus, int(self.pointer)), Type::Int) },
+                ];
+                out.push(IRNode::If { cond: bin(var(&v), Token::BangEqual, int(0)), then_branch: there, else_branch: None });
                 held.insert(v, (items, count));
             }
         }
@@ -563,7 +573,7 @@ impl Loops<'_> {
                 && let Expr::Cast { expr, ty: Type::Pointer(to) } = &**left
                 && let Expr::Variable(items) = &**expr
                 && held.values().any(|(i, _)| i == items)
-                && count(right, counter) == 1
+                && beside(right, counter, &[]).is_some()
             {
                 uses += 1;
                 match kinds.iter().find(|(i, _)| i == items) {
@@ -785,7 +795,7 @@ fn put_at(e: &mut Expr, items: &str, moved: &str, counter: &str) {
     if let Expr::Binary { left, op: Token::Plus, right } = e
         && let Expr::Cast { expr, .. } = &mut **left
         && matches!(&**expr, Expr::Variable(v) if v == items)
-        && count(right, counter) == 1
+        && beside(right, counter, &[]).is_some()
     {
         **expr = var(moved);
         return;
@@ -872,6 +882,35 @@ fn beside(e: &Expr, counter: &str, changed: &[String]) -> Option<Beside> {
     }
 }
 
+/// The place of the value of type `to` that `args` (`__sf_list_at`'s) say, in a list whose `count`
+/// values are at `items`.
+fn checked(items: Expr, count: Expr, to: &Type, args: &[Expr]) -> Expr {
+    let values = Expr::Cast { expr: Box::new(items), ty: Type::Pointer(Box::new(to.clone())) };
+    bin(values, Token::Plus, Expr::Call { name: INDEX_OF.to_string(), args: vec![args[1].clone(), count, args[3].clone()] })
+}
+
+/// `e` with each value of a list that isn't looked at in a quick loop read as an array's element is,
+/// its index checked first, if the index calls nothing that could change the list.
+fn others(e: &mut Expr, pointer: i64) {
+    for c in children_mut(e) {
+        others(c, pointer);
+    }
+    if let Expr::Cast { expr, ty: Type::Pointer(to) } = e
+        && let Expr::Call { name, args } = &**expr
+        && name == AT
+        && let Expr::Variable(v) = &args[0]
+        && same(&args[2], &int(plain_size(to)))
+    {
+        let mut calls = false;
+        walk(&args[1], &mut |e| calls |= matches!(e, Expr::Call { name, .. } if name != INDEX_OF) || matches!(e, Expr::Method { .. } | Expr::Bind { .. }));
+        if !calls {
+            let items = load(var(v), Type::Pointer(Box::new(Type::U8)));
+            let count = load(bin(var(v), Token::Plus, int(pointer)), Type::Int);
+            *e = checked(items, count, to, args);
+        }
+    }
+}
+
 /// `e` with each index of a list in `held` made from where its values are and how many it has,
 /// known before the loop, and its length that number; with `sure`, unchecked where the index is
 /// made of that counter (and variables not in the names given with it).
@@ -893,6 +932,18 @@ fn replace(e: &mut Expr, held: &Held, sure: Option<(&String, &Vec<String>)>) {
     for c in children_mut(e) {
         replace(c, held, sure);
     }
+    // (a number's place: as an array's element too, at an index checked first)
+    if let Expr::Cast { expr, ty: Type::Pointer(to) } = e
+        && let Expr::Call { name, args } = &**expr
+        && name == AT
+        && let Expr::Variable(v) = &args[0]
+        && let Some((items, count)) = held.get(v)
+        && !matches!(args[1], Expr::Literal(_))
+        && same(&args[2], &int(plain_size(to)))
+    {
+        *e = checked(var(items), var(count), to, args);
+        return;
+    }
     let Expr::Call { name, args } = e else { return };
     let Some(Expr::Variable(v)) = args.first() else { return };
     let Some((items, count)) = held.get(v) else { return };
@@ -904,6 +955,15 @@ fn replace(e: &mut Expr, held: &Held, sure: Option<(&String, &Vec<String>)>) {
         return;
     }
     let (index, size) = (args[1].clone(), args[2].clone());
+    // (a value of 1, 2, 4 or 8 bytes: as an array's element is)
+    if let Some(ty) = sized(&size) {
+        let bytes = |e| Expr::Cast { expr: Box::new(e), ty: Type::Pointer(Box::new(Type::U8)) };
+        *e = bytes(match sure {
+            Some((counter, changed)) if beside(&index, counter, changed).is_some() => bin(Expr::Cast { expr: Box::new(var(items)), ty: Type::Pointer(Box::new(ty)) }, Token::Plus, index),
+            _ => checked(var(items), var(count), &ty, args),
+        });
+        return;
+    }
     if let Some((counter, changed)) = sure
         && beside(&index, counter, changed).is_some()
     {
@@ -911,6 +971,15 @@ fn replace(e: &mut Expr, held: &Held, sure: Option<(&String, &Vec<String>)>) {
         return;
     }
     *e = Expr::Call { name: "__sf_list_in".to_string(), args: vec![var(items), var(count), index, size, args[3].clone()] };
+}
+
+/// A type whose values take `size` bytes, if that's what a register takes.
+fn sized(size: &Expr) -> Option<Type> {
+    match size {
+        Expr::Literal(Literal::Int(n @ (2 | 4 | 8))) => Some(Type::Array(Box::new(Type::U8), *n as usize)),
+        Expr::Literal(Literal::Int(1)) => Some(Type::U8),
+        _ => None,
+    }
 }
 
 /// The bytes a value of type `ty` takes, if it's a number of 1, 2, 4 or 8 bytes (else 0).

@@ -515,6 +515,9 @@ enum Ins {
     Move16 { to: Addr, from: Option<Addr> },
     /// the program stops with an error that says where (`at`) if `src` is null (a pointer used)
     Null { src: V, at: String },
+    /// the processor fetches what's at the address into its cache, if anything is: nothing a
+    /// program can tell but by the time it takes
+    Prefetch { addr: Addr },
     /// `dst` = the address of frame place `slot`, where character `src` is written as UTF-8 text
     /// (for `print`)
     Utf8 { dst: V, src: V, slot: usize },
@@ -716,7 +719,7 @@ impl Ins {
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
             Ins::Vector(k) => k.defs(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -781,7 +784,7 @@ impl Ins {
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
             Ins::Call { ret, .. } => ret.iter_mut().collect(),
             Ins::Vector(k) => k.defs_mut(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
         }
     }
 
@@ -802,6 +805,7 @@ impl Ins {
                     from.uses(&mut out);
                 }
             }
+            Ins::Prefetch { addr } => addr.uses(&mut out),
             Ins::Store { addr, src, .. } | Ins::MemBin { addr, src, .. } => {
                 addr.uses(&mut out);
                 op(src, &mut out);
@@ -917,6 +921,7 @@ impl Ins {
                     from.uses_mut(&mut out);
                 }
             }
+            Ins::Prefetch { addr } => addr.uses_mut(&mut out),
             Ins::Store { addr, src, .. } | Ins::MemBin { addr, src, .. } => {
                 addr.uses_mut(&mut out);
                 op(src, &mut out);
@@ -1023,7 +1028,7 @@ impl Ins {
     /// Its memory operands (and the address a `lea` makes).
     fn addrs_mut(&mut self) -> Vec<&mut Addr> {
         match self {
-            Ins::Lea { addr, .. } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => vec![addr],
+            Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => vec![addr],
             Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
             Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
             Ins::PairLoad { first, second, .. } => vec![first, second],
@@ -1553,6 +1558,23 @@ fn reads_var(e: &Expr, name: &str) -> bool {
         Expr::Variable(v) => v == name,
         _ => children(e).into_iter().any(|c| reads_var(c, name)),
     }
+}
+
+/// The variable that says where a loop down a heap is, if `node` is one: `c` where a round makes
+/// `c = 2 * r + 1` and goes on from there, `r = c`.
+fn heap_child(node: &IRNode) -> Option<String> {
+    let IRNode::Loop { body, step, .. } = node else { return None };
+    let given = || body.iter().chain(step).filter_map(|n| if let IRNode::Assign { name, value } = n { Some((name, bare(value))) } else { None });
+    let is = |e: &Expr, k: i64| CodeGen::constant(e) == Some(k);
+    given().find_map(|(c, value)| {
+        let Expr::Binary { left, op: Token::Plus, right } = value else { return None };
+        let Expr::Binary { left: x, op: Token::Star, right: y } = bare(left) else { return None };
+        let r = match (bare(x), bare(y)) {
+            (Expr::Variable(r), k) | (k, Expr::Variable(r)) if is(k, 2) => r,
+            _ => return None,
+        };
+        (is(right, 1) && given().any(|(name, value)| name == r && matches!(value, Expr::Variable(v) if v == c))).then(|| c.clone())
+    })
 }
 
 /// A 0, for the lanes of a value taken away from nothing.
@@ -3407,6 +3429,8 @@ struct Lower<'c, 'a> {
     /// being made is that whose choices go without jumps
     unchosen: u32,
     free_choices: bool,
+    /// in a loop of `free_choices` down a heap (see `heap_child`): the place in it
+    heap_child: Option<String>,
     /// the number the counter of the loop about to be done several elements at a time starts
     /// from, if it's one (see `vectorized`)
     vector_start: Option<i64>,
@@ -3495,6 +3519,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             unjammed: 0,
             unchosen: 0,
             free_choices: false,
+            heap_child: None,
             innermost: Vec::new(),
             vector_start: None,
             exit: 0,
@@ -4593,6 +4618,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                     (known, None) => known,
                 }
             }
+            // (a list's index, checked: see `strings.sf`)
+            Expr::Call { name, .. } if name == crate::frontend::list_loops::INDEX_OF => Some((0, i64::from(i32::MAX))),
             // (`x - y` where `x >= y` is known and `y` isn't negative: from 0 up to what `x` can be)
             Expr::Binary { left, op: Token::Minus, right }
                 if matches!((&**left, &**right), (Expr::Variable(x), Expr::Variable(y)) if self.at_least.iter().any(|(a, b)| a == x && b == y))
@@ -9318,6 +9345,18 @@ impl<'c, 'a> Lower<'c, 'a> {
                 && !self.f.small
                 && let Some(bound) = self.coin_flips(node)
             {
+                // (a bound known now: the one version)
+                let known = CodeGen::constant(&bound).or_else(|| if let Expr::Variable(b) = bare(&bound) { self.fixed.get(b).copied() } else { None });
+                if let Some(bound) = known {
+                    self.unchosen += 1;
+                    self.free_choices = bound > UNFORESEEN;
+                    self.heap_child = heap_child(node);
+                    self.stmts(std::slice::from_ref(node));
+                    self.free_choices = false;
+                    self.heap_child = None;
+                    self.unchosen -= 1;
+                    continue;
+                }
                 let (free, written, end) = (self.block(), self.block(), self.block());
                 let at = self.expr(&bound);
                 let at = Op::R(self.reg(at, false));
@@ -9325,8 +9364,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.unchosen += 1;
                 self.start(free);
                 self.free_choices = true;
+                self.heap_child = heap_child(node);
                 self.stmts(std::slice::from_ref(node));
                 self.free_choices = false;
+                self.heap_child = None;
                 self.jump(end);
                 self.start(written);
                 self.stmts(std::slice::from_ref(node));
@@ -10222,17 +10263,52 @@ impl<'c, 'a> Lower<'c, 'a> {
         body.iter().find_map(|n| {
             let IRNode::If { cond: Expr::Binary { left, op: Token::AndAnd, right }, then_branch, else_branch: None } = n else { return None };
             let Expr::Binary { op: Token::Less | Token::LessEqual, right: bound, .. } = bare(left) else { return None };
-            let Expr::Variable(b) = bare(bound) else { return None };
+            let steady = match bare(bound) {
+                Expr::Variable(b) => (self.fixed.contains_key(b) || matches!(self.vars.get(b), Some((Place::Reg(_), Ty::Int)))) && !assigns(body, b) && !assigns(step, b),
+                bound => CodeGen::constant(bound).is_some(),
+            };
             let Expr::Binary { left: x, right: y, .. } = bare(right) else { return None };
-            let read = |e: &Expr| matches!(bare(e), Expr::Unary { op: Token::Star, .. });
-            (self.jump_free(right, then_branch)
-                && (read(x) || read(y))
-                && matches!(self.vars.get(b), Some((Place::Reg(_), Ty::Int)))
-                && !self.fixed.contains_key(b)
-                && !assigns(body, b)
-                && !assigns(step, b))
-            .then(|| (**bound).clone())
+            // (64-bit numbers: compared by a call, whose code is an instruction or two)
+            let read = |e: &Expr| match bare(e) {
+                Expr::Unary { op: Token::Star, .. } => true,
+                Expr::Call { name, args } => name == "__sf_wide_cmp" && args.iter().take(2).any(|a| wide_variable(a).is_none()),
+                _ => false,
+            };
+            (self.jump_free(right, then_branch) && (read(x) || read(y)) && steady).then(|| (**bound).clone())
         })
+    }
+
+    /// In a loop down a heap, before the choice `a[c] < a[c + 1]` (`cond`): what it chooses from two
+    /// rounds on, `a[4c + 3]` to `a[4c + 10]`, on its way to the cache. With a jump the processor
+    /// guesses the way down and reads ahead by itself, half the time for nothing; without one it
+    /// waits for each round's values before it knows where the next ones are.
+    fn fetch_ahead(&mut self, cond: &Expr) {
+        let Some(child) = self.heap_child.clone() else { return };
+        let Expr::Binary { left, .. } = cond else { return };
+        let place = match bare(left) {
+            Expr::Unary { op: Token::Star, expr } => expr,
+            Expr::Call { name, args } if name == "__sf_wide_cmp" => &args[0],
+            _ => return,
+        };
+        // (the casts between pointers say nothing here)
+        fn uncast(e: &Expr) -> &Expr {
+            match bare(e) {
+                Expr::Cast { expr, .. } => uncast(expr),
+                e => e,
+            }
+        }
+        let Expr::Binary { left: values, op: Token::Plus, .. } = uncast(place) else { return };
+        if !self.is_ptr(values) || !matches!(uncast(values), Expr::Variable(_)) {
+            return;
+        }
+        let size = CodeGen::element_size(&self.cg.types.of(values));
+        if !matches!(size, 1 | 2 | 4 | 8) {
+            return;
+        }
+        let (base, disp) = self.base(values);
+        let index = self.index(&Expr::Variable(child));
+        let addr = self.indexed((base, disp + 7 * size), index, 4 * size, false);
+        self.emit(Ins::Prefetch { addr });
     }
 
     /// Whether `without_jump` makes `if cond { then_branch }` (it does without looking at the
@@ -10575,6 +10651,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // by chance, see `coin_flips`: `a` tested with a jump, `b < c` without one, see
             // `without_jump`)
             IRNode::If { cond: Expr::Binary { left, op: Token::AndAnd, right }, then_branch, else_branch: None } if self.free_choices && self.jump_free(right, then_branch) => {
+                self.fetch_ahead(right);
                 let inner = IRNode::If { cond: (**right).clone(), then_branch: then_branch.clone(), else_branch: None };
                 self.stmt(&IRNode::If { cond: (**left).clone(), then_branch: vec![inner], else_branch: None });
             }
@@ -15938,6 +16015,8 @@ fn unclean(f: &Func) -> Vec<bool> {
             for ins in &f.blocks[b].ins {
                 match ins {
                     Ins::Params(list) => list.iter().for_each(|(v, _)| mark(*v, &mut unclean)),
+                    // (a list's index from its end: a sum of ints, made by this generator's code)
+                    Ins::Call { symbol, .. } if symbol.ends_with("__sf_list_back_slow") => {}
                     Ins::Call { ret: Some(ret), .. } => mark(*ret, &mut unclean),
                     Ins::Mov { dst, src: Op::R(src) } | Ins::Bin { op: BinOp::Add | BinOp::Sub, dst, a: src, b: Op::I(0), .. } if f.wide[*src] || unclean[*src] => mark(*dst, &mut unclean),
                     _ => {}
@@ -15947,6 +16026,20 @@ fn unclean(f: &Func) -> Vec<bool> {
         if !changed {
             return unclean;
         }
+    }
+}
+
+/// Whether block `b` calls what's hardly ever called (see `rare_last`).
+fn rare(b: &Block) -> bool {
+    b.ins.iter().any(|ins| matches!(ins, Ins::Call { symbol, .. } if symbol.ends_with("__sf_list_back_slow") || symbol.ends_with("__grow_slow")))
+}
+
+/// The blocks that call what's hardly ever called (a list's index from its end or out of range, a
+/// list that grows) go after the others, out of the way of what runs again and again.
+fn rare_last(f: &mut Func) {
+    let (last, rest): (Vec<B>, Vec<B>) = f.order.iter().copied().partition(|b| *b != f.order[0] && rare(&f.blocks[*b]));
+    if !last.is_empty() {
+        f.order = rest.into_iter().chain(last).collect();
     }
 }
 
@@ -17766,6 +17859,7 @@ impl Emit<'_, '_, '_> {
                 self.cg.place_label(&fine);
                 self.cg.zero_fails.push((fail, at.clone()));
             }
+            Ins::Prefetch { addr } => self.emit(&format!("prefetcht0 {}", self.sized(1, &self.mem(addr)))),
             Ins::Null { src, at } => {
                 self.emit(&format!("test {0}, {0}", self.r(*src, 8)));
                 if self.cg.trap_now {
@@ -18084,8 +18178,9 @@ impl Emit<'_, '_, '_> {
         // such a line takes more rounds of it, as gcc and clang do)
         let at: HashMap<B, usize> = f.order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
         let mut heads = vec![false; f.blocks.len()];
+        // (a block out of the way that goes back to where it's from makes no loop)
         if !f.small {
-            for (i, &b) in f.order.iter().enumerate() {
+            for (i, &b) in f.order.iter().enumerate().filter(|(_, b)| !rare(&f.blocks[**b])) {
                 for to in f.blocks[b].term.targets() {
                     if at.get(&to).is_some_and(|&j| j <= i) {
                         heads[to] = true;
@@ -18107,7 +18202,7 @@ impl Emit<'_, '_, '_> {
         let mut aligned_to: Option<usize> = None;
         let mut loop_end: Vec<usize> = (0..f.order.len()).collect();
         if !f.small {
-            for (k, &b) in f.order.iter().enumerate() {
+            for (k, &b) in f.order.iter().enumerate().filter(|(_, b)| !rare(&f.blocks[**b])) {
                 for to in f.blocks[b].term.targets() {
                     if let Some(&i) = at.get(&to)
                         && i <= k
@@ -19383,6 +19478,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     }
     for (r, at) in &saved_xmm {
         cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
+    }
+    if !f.small {
+        rare_last(&mut f);
     }
     let unclean = unclean(&f);
     let natural = not_negative(&f);

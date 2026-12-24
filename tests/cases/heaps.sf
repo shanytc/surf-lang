@@ -1,0 +1,52 @@
+// going down a heap: the bigger child chosen without a jump on big heaps, what's two rounds on
+// fetched ahead; through pointers and through lists of every kind of number
+fn down(a: *int, start: int, end: int) {
+    let root = start;
+    let value = a[root];
+    loop {
+        let child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && a[child] < a[child + 1] { child += 1; }
+        if a[child] <= value { break; }
+        a[root] = a[child];
+        root = child;
+    }
+    a[root] = value;
+}
+fn lists<T>(a: list[T], start: int, end: int) {
+    let root = start;
+    let value = a[root];
+    loop {
+        let child = 2 * root + 1;
+        if child >= end { break; }
+        if child + 1 < end && a[child] < a[child + 1] { child += 1; }
+        if a[child] <= value { break; }
+        a[root] = a[child];
+        root = child;
+    }
+    a[root] = value;
+}
+fn main() {
+    for n in [1, 2, 3, 200, 256, 257, 258, 1000, 5000] {
+        let x = 12345;
+        let a: list[int] = []; let b: list[i64] = []; let c: list[u8] = []; let d: list[float] = []; let e: list[i16] = [];
+        let p = malloc(n * 4) as *int;
+        for i in 0..n {
+            x = (x * 1103 + 12345) % 1000003;
+            p[i] = x; a.push(x); b.push(x as i64 * -5000000000i64); c.push((x % 256) as u8); d.push(x * 0.37); e.push((x % 30000 - 15000) as i16);
+        }
+        for i in (0..n div 2).rev() { down(p, i, n); lists(a, i, n); lists(b, i, n); lists(c, i, n); lists(d, i, n); lists(e, i, n); }
+        for end in (1..n).rev() {
+            let t = p[0]; p[0] = p[end]; p[end] = t; down(p, 0, end);
+            let t1 = a[0]; a[0] = a[end]; a[end] = t1; lists(a, 0, end);
+            let t2 = b[0]; b[0] = b[end]; b[end] = t2; lists(b, 0, end);
+            let t3 = c[0]; c[0] = c[end]; c[end] = t3; lists(c, 0, end);
+            let t4 = d[0]; d[0] = d[end]; d[end] = t4; lists(d, 0, end);
+            let t5 = e[0]; e[0] = e[end]; e[end] = t5; lists(e, 0, end);
+        }
+        let bad = 0;
+        for i in 1..n { if p[i-1] > p[i] || a[i-1] > a[i] || b[i-1] > b[i] || c[i-1] > c[i] || d[i-1] > d[i] || e[i-1] > e[i] || a[i] != p[i] { bad += 1; } }
+        print(n, " ", bad, " ", a[n - 1], " ", b[0], " ", c[n div 2], " ", d[n div 2] > d[0] ? 1 : 0, " ", e[0]);
+        free(p);
+    }
+}

@@ -571,14 +571,19 @@ fn __sf_list_at(list: *u8, i: int, size: int, at: *u8) -> *u8 {
 // The same for a list whose `count` values are at `items`. (One test for the two ways an index can
 // be out of the ordinary, as a number without a sign: below 0, or not below `count`.)
 fn __sf_list_in(items: *u8, count: int, i: int, size: int, at: *u8) -> *u8 {
+    return items + __sf_list_index(i, count, at) * size;
+}
+
+// Which value of a list of `count` index `i` is: from 0 up.
+fn __sf_list_index(i: int, count: int, at: *u8) -> int {
     if __sf_checks() == 0 {
-        return items + (i < 0 ? i + count : i) * size;
+        return i < 0 ? i + count : i;
     }
     let __sf_natural = i;
     if (i as u32) >= (count as u32) {
         __sf_natural = __sf_list_back_slow(i, count, at);
     }
-    return items + __sf_natural * size;
+    return __sf_natural;
 }
 
 // Index `i`, not one of 0 to `count` - 1, from the front, if it's one counted from the end.
