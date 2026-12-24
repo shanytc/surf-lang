@@ -5,12 +5,13 @@ Surf, C and Rust as programs in that language are, all printing the same.
 For each program, and a variation of it (VARIANT=1: other data, so that a win isn't one lucky
 case), it measures the time a run takes (milliseconds, the median of RUNS, pinned to one core, the
 builds run in turns), the most memory it holds, and the size of the executable file, for each
-compiler's plain build and one for CPUs with AVX2. Rust's second build is also "adjusted": what a
-Rust programmer would change for speed, as each .rs file says. A build that prints something else
+compiler at the same level and for the same kind of CPU: a table for each pair of those. Rust's
+second build is "adjusted": what a Rust programmer would change for speed, as each .rs file says. A build that prints something else
 than the others, fails or takes longer than LIMIT seconds is shown as such.
 
     python3 scripts/rivals.py                    # every program
     python3 scripts/rivals.py --only intmap,sort # some of them
+    python3 scripts/rivals.py --levels O0,O1,O2,O3,Os --cpus sse2,avx2
     python3 scripts/rivals.py --surf path/to/surf.exe --runs 3
 
 Rivals that aren't installed are left out. Only the standard library of Python 3.8 or later.
@@ -50,28 +51,38 @@ def msvc():
     return (cl, env) if cl else None
 
 
-def builds(surf):
-    """The builds to compare: (heading, function giving the command and its environment)."""
+# each level: Surf's and gcc's own flag, MSVC's nearest and Rust's. (MSVC has no /O3: /O2 is its
+# fastest, and /O1 its smallest, so each stands for two of the others'.)
+LEVELS = {
+    "O0": ("-O0", "-O0", "/Od", "0"),
+    "O1": ("-O1", "-O1", "/O1", "1"),
+    "O2": ("-O2", "-O2", "/O2", "2"),
+    "O3": ("-O3", "-O3", "/O2", "3"),
+    "Os": ("-Os", "-Os", "/O1", "z"),
+}
+# each kind of CPU: Surf's flags, gcc's, MSVC's and Rust's
+CPUS = {
+    "sse2": ([], [], [], []),
+    "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"]),
+}
+
+
+def builds(surf, level, cpu):
+    """The builds to compare at `level` for `cpu`: (heading, function giving the command and its environment)."""
     made = []
-
-    def surf_build(*flags):
-        return lambda p, v, out: ([surf, "-O3", *flags, "-D", f"VARIANT={v}", "-o", out, f"{p}.sf"], None)
-
-    made.append(("Surf", surf_build()))
-    made.append(("Surf avx2", surf_build("--cpu", "avx2")))
+    (surf_level, gcc_level, cl_level, rust_level), (surf_cpu, gcc_cpu, cl_cpu, rust_cpu) = LEVELS[level], CPUS[cpu]
+    made.append((f"Surf {surf_level}", lambda p, v, out: ([surf, surf_level, *surf_cpu, "-D", f"VARIANT={v}", "-o", out, f"{p}.sf"], None)))
     gcc = os.environ.get("MINGW_CC") or (next((c for c in (r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe") if Path(c).exists()), None) if WINDOWS else None) or shutil.which("gcc")
     if gcc:
         env = dict(os.environ, PATH=str(Path(gcc).parent) + os.pathsep + os.environ["PATH"])
-        c = lambda *flags: lambda p, v, out: ([gcc, "-O3", *flags, "-s", "-w", f"-DVARIANT={v}", f"{p}.c", "-o", out], env)
-        made += [("gcc", c()), ("gcc avx2", c("-march=x86-64-v3"))]
+        made.append((f"gcc {gcc_level}", lambda p, v, out: ([gcc, gcc_level, *gcc_cpu, "-s", "-w", f"-DVARIANT={v}", f"{p}.c", "-o", out], env)))
     cl = msvc()
     if cl:
-        m = lambda *flags: lambda p, v, out: ([cl[0], "/nologo", "/O2", *flags, "/w", f"/DVARIANT={v}", f"{p}.c", f"/Fo{out}.obj", f"/Fe{out}"], cl[1])
-        made += [("MSVC", m()), ("MSVC avx2", m("/arch:AVX2"))]
+        made.append((f"MSVC {cl_level}", lambda p, v, out: ([cl[0], "/nologo", cl_level, *cl_cpu, "/w", f"/DVARIANT={v}", f"{p}.c", f"/Fo{out}.obj", f"/Fe{out}"], cl[1])))
     if shutil.which("rustc"):
         target = ["+stable-x86_64-pc-windows-msvc", "--target", "x86_64-pc-windows-msvc"] if WINDOWS else []
-        r = lambda *flags: lambda p, v, out: (["rustc", *target, "-Awarnings", "-Copt-level=3", "-Cstrip=symbols", *flags, *(["--cfg", "variant"] if v else []), f"{p}.rs", "-o", out], None)
-        made += [("Rust", r()), ("Rust adjusted", r("-Ctarget-cpu=x86-64-v3", "--cfg", "adjusted"))]
+        r = lambda *flags: lambda p, v, out: (["rustc", *target, "-Awarnings", f"-Copt-level={rust_level}", "-Cstrip=symbols", *rust_cpu, *flags, *(["--cfg", "variant"] if v else []), f"{p}.rs", "-o", out], None)
+        made += [(f"Rust {rust_level}", r()), (f"Rust {rust_level} adjusted", r("--cfg", "adjusted"))]
     return made
 
 
@@ -112,13 +123,23 @@ def main():
     parser.add_argument("--surf", help="the surf executable to use")
     parser.add_argument("--only", help="these programs only, with commas between")
     parser.add_argument("--runs", type=int, default=7)
+    parser.add_argument("--levels", default="O3,Os", help=f"of {','.join(LEVELS)}, with commas between")
+    parser.add_argument("--cpus", default="sse2,avx2", help=f"of {','.join(CPUS)}, with commas between")
     args = parser.parse_args()
     programs = args.only.split(",") if args.only else PROGRAMS
     surf = str(Path(args.surf).resolve()) if args.surf else None
     if not surf:
         subprocess.run(["cargo", "build", "--release", "--quiet"], cwd=ROOT, check=True)
         surf = str(Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / f"surf{EXE}")
-    made = builds(surf)
+    for level in args.levels.split(","):
+        for cpu in args.cpus.split(","):
+            compare(surf, programs, level, cpu, args.runs)
+
+
+def compare(surf, programs, level, cpu, times_run):
+    """The tables for one level and kind of CPU."""
+    print(f"{level}, {cpu}", file=sys.stderr, flush=True)
+    made = builds(surf, level, cpu)
     times, memories, sizes = [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         for p in programs:
@@ -134,7 +155,7 @@ def main():
                         results[name] = "doesn't build"
                         print(f"{p} ({name}): {(done.stderr or done.stdout).strip()[:400]}", file=sys.stderr)
                 runs = {name: [] for name in exes}
-                for _ in range(args.runs):
+                for _ in range(times_run):
                     for name, exe in exes.items():
                         if name not in results:
                             r = run(exe)
@@ -160,7 +181,7 @@ def main():
                 print(" | ".join(rows[0]), file=sys.stderr, flush=True)
     heading = "| Program | " + " | ".join(name for name, _ in made) + " |\n|---|" + "---:|" * len(made)
     for title, table in (("Milliseconds", times), ("Most memory held, MB", memories), ("Executable file, KB", sizes)):
-        print(f"{title}:\n\n{heading}")
+        print(f"{title}, {level}, {cpu}:\n\n{heading}")
         print("\n".join("| " + " | ".join(row) + " |" for row in table) + "\n")
 
 
