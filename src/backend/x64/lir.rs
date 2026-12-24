@@ -28,6 +28,7 @@
 //! function made this way as 32-bit values; one made the first way, and a C function, gets them
 //! sign-extended; floats go as doubles, in the registers each system's convention says.
 
+mod abreast;
 mod sums;
 mod twos;
 
@@ -617,6 +618,8 @@ enum Ins {
     PairSecond { dst: V, a: V },
     /// `dst` = the first or the second of `a` (the low bit of `pick`) and of `b` (the next): `unpckhpd`, `shufpd`
     PairPick { dst: V, a: V, b: V, pick: u8 },
+    /// `dst` (an int) = the top bits of four doubles, the first's lowest: two pairs' `shufps`, `movmskps`
+    PairMask { dst: V, a: V, b: V },
     /// both doubles stored side by side: `movupd`
     PairStore { addr: Addr, src: V },
     /// the program stops with an error that says where (`at`) if either of the pair `src` isn't 0 (all its bits
@@ -631,6 +634,11 @@ enum Two {
     Bits(u64),
     /// a pair waiting in the frame, in 16 bytes of its own that start at a multiple of 16
     At(usize),
+}
+
+/// Whether an operation on pairs gives something else with its operands turned round.
+fn ordered(op: &str) -> bool {
+    matches!(op, "subpd" | "divpd" | "cmpltpd" | "cmplepd" | "cmpnltpd" | "cmpnlepd")
 }
 
 /// The bytes of a pair's place in the frame. (Any other of 16 bytes is where such a place could be too.)
@@ -729,6 +737,7 @@ impl Ins {
             | Ins::PairConst { dst, .. }
             | Ins::PairOf { dst, .. }
             | Ins::PairPick { dst, .. }
+            | Ins::PairMask { dst, .. }
             | Ins::PairLoad { dst, .. }
             | Ins::ExponentRow { dst, .. }
             | Ins::PairSecond { dst, .. } => vec![*dst],
@@ -795,6 +804,7 @@ impl Ins {
             | Ins::PairConst { dst, .. }
             | Ins::PairOf { dst, .. }
             | Ins::PairPick { dst, .. }
+            | Ins::PairMask { dst, .. }
             | Ins::PairLoad { dst, .. }
             | Ins::ExponentRow { dst, .. }
             | Ins::PairSecond { dst, .. } => vec![dst],
@@ -874,7 +884,7 @@ impl Ins {
             Ins::FMulSub { a, b, c, .. } => out.extend([*a, *b, *c]),
             Ins::FMantissa { a, .. } | Ins::FExponent { a, .. } | Ins::AddWide { a, .. } | Ins::PairSqrt { a, .. } | Ins::PairSecond { a, .. } => out.push(*a),
             Ins::PairConst { .. } => {}
-            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } => out.extend([*first, *second]),
+            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } | Ins::PairMask { a: first, b: second, .. } => out.extend([*first, *second]),
             Ins::PairZero { src, .. } => out.push(*src),
             Ins::PairLoad { first, second, .. } => {
                 first.uses(&mut out);
@@ -991,7 +1001,7 @@ impl Ins {
             Ins::FMulSub { a, b, c, .. } => out.extend([a, b, c]),
             Ins::FMantissa { a, .. } | Ins::FExponent { a, .. } | Ins::AddWide { a, .. } | Ins::PairSqrt { a, .. } | Ins::PairSecond { a, .. } => out.push(a),
             Ins::PairConst { .. } => {}
-            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } => out.extend([first, second]),
+            Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } | Ins::PairMask { a: first, b: second, .. } => out.extend([first, second]),
             Ins::PairZero { src, .. } => out.push(src),
             Ins::PairLoad { first, second, .. } => {
                 first.uses_mut(&mut out);
@@ -1119,6 +1129,7 @@ impl Ins {
                 | Ins::PairConst { .. }
                 | Ins::PairOf { .. }
                 | Ins::PairPick { .. }
+                | Ins::PairMask { .. }
                 | Ins::PairSecond { .. }
         )
     }
@@ -11584,6 +11595,25 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 *ins = Ins::FConst { dst: *dst, bits: bits ^ 1 << 63 };
                 changed = true;
             }
+            // (two numbers' sum, difference, product or quotient: what the processor would give, as
+            // it's one rounding of the exact result there too; not one that isn't a number)
+            if let Ins::FBin { op, dst, a, b, single } = ins
+                && let (Some(x), Some(y)) = (floats.get(a), floats.get(b))
+            {
+                let (x, y) = (f64::from_bits(*x), f64::from_bits(*y));
+                let made = match op {
+                    FOp::Add => x + y,
+                    FOp::Sub => x - y,
+                    FOp::Mul => x * y,
+                    FOp::Div => x / y,
+                    FOp::Bits => f64::NAN,
+                };
+                let made = if *single { f64::from(made as f32) } else { made };
+                if made.is_finite() {
+                    *ins = Ins::FConst { dst: *dst, bits: made.to_bits() };
+                    changed = true;
+                }
+            }
             for d in ins.defs() {
                 floats.remove(&d);
             }
@@ -14129,7 +14159,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -15909,7 +15939,7 @@ impl Graph {
                     Ins::Mov { dst, src: Op::R(src) } | Ins::Ext { dst, src } | Ins::Narrow { dst, src, .. } | Ins::Range { dst, src, .. } => g.same(*dst, *src),
                     Ins::BinMem { dst, a, .. } | Ins::FBinMem { dst, a, .. } => g.same(*dst, *a),
                     Ins::FMulSub { dst, c, .. } | Ins::FMulMemSub { dst, c, .. } => g.same(*dst, *c),
-                    Ins::Pair { op: "subpd" | "divpd", dst, a, b: Two::Reg(b) } => {
+                    Ins::Pair { op, dst, a, b: Two::Reg(b) } if ordered(op) => {
                         g.same(*dst, *a);
                         if dst != b && a != b {
                             put(&mut g.with[*dst], *b);
@@ -18127,7 +18157,7 @@ impl Emit<'_, '_, '_> {
             }
             Ins::Pair { op, dst, a, b } => {
                 let (d, x, y) = (self.r(*dst, 8), self.r(*a, 8), self.two(b));
-                let either = !matches!(*op, "subpd" | "divpd");
+                let either = !ordered(op);
                 if d == x {
                     self.emit(&format!("{op} {d}, {y}"));
                 } else if self.cg.cpu >= Cpu::Avx2 {
@@ -18198,6 +18228,11 @@ impl Emit<'_, '_, '_> {
                     // (which of the first in the low bit, which of the second in the next, as `pick` has them)
                     pick => self.emit(&format!("shufpd {d}, {y}, {pick}")),
                 }
+            }
+            Ins::PairMask { dst, a, b } => {
+                self.emit(&format!("movaps {XMM_SCRATCH}, {}", self.r(*a, 8)));
+                self.emit(&format!("shufps {XMM_SCRATCH}, {}, 221", self.r(*b, 8)));
+                self.emit(&format!("movmskps {}, {XMM_SCRATCH}", self.r(*dst, 4)));
             }
             Ins::PairStore { addr, src } => {
                 let to = self.mem(addr);
@@ -19849,6 +19884,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     let alone = f.clone();
     let mut without: HashSet<B> = HashSet::new();
     let reg = loop {
+        abreast::abreast(&mut f, &without);
         let paired = two_rounds(&mut f, &without);
         twos::in_twos(&mut f, &without, &paired);
         soon_rounded(&mut f, &paired, cg.cpu >= Cpu::Avx2);

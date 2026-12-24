@@ -1,0 +1,134 @@
+// Loops that only work numbers out, inside another: four rounds of the outer one may be done at once
+// (see lir/abreast.rs). The results, their order and what's left undone must be as written.
+let calls: int = 0;
+
+fn steps(cx: float, cy: float, most: int) -> int {
+    let x = 0.0;
+    let y = 0.0;
+    for i in 0..most {
+        let xx = x * x;
+        let yy = y * y;
+        if xx + yy > 4.0 { return i; }
+        y = 2.0 * x * y + cy;
+        x = xx - yy + cx;
+    }
+    return most;
+}
+
+fn root(a: float) -> float {
+    let x = a;
+    for i in 0..40 {
+        let next = 0.5 * (x + a / x);
+        if next >= x { return x; }
+        x = next;
+    }
+    return -1.0;
+}
+
+fn two_ways(a: float) -> float {
+    let x = a;
+    let s = 0.0;
+    for i in 0..25 {
+        if x < 0.001 { return s; }
+        s += x;
+        if s > 9.5 { return 0.0 - x; }
+        x = x * 0.75 - 0.0001;
+    }
+    return 100.0 + s;
+}
+
+fn noted(n: int) -> int { calls += n; return calls; }
+
+fn main() {
+    // counts, of rows of every length
+    for w in 0..11 {
+        let total = 0;
+        let mix = 7;
+        for col in 0..w {
+            let n = steps(-2.0 + col as float * 0.3, 0.4, 50);
+            total += n;
+            mix = mix * 31 + n;
+        }
+        printf("%d %d %d\n", w, total, mix);
+    }
+    // the picture, its rounds in order
+    for row in 0..12 {
+        for col in 0..40 {
+            let n = steps(-2.2 + col as float * 0.08, -1.1 + row as float * 0.2, 30);
+            printf("%c", n == 30 ? 35 : 97 + n % 26);
+        }
+        printf("\n");
+    }
+    // floats given back, on two ways and at the end
+    let sum = 0.0;
+    for k in 1..30 { sum += root(k as float); }
+    printf("%.12f\n", sum);
+    for k in 0..23 { printf("%.9f ", two_ways(k as float * 0.37)); }
+    printf("\n");
+    // rounds passed over, and a loop left early
+    let seen = 0;
+    for k in 0..60 {
+        let n = steps(-1.9 + k as float * 0.05, 0.1, 80);
+        if n % 3 == 1 { continue; }
+        seen = seen * 3 + n + noted(k);
+        if n > 70 { break; }
+    }
+    printf("%d %d\n", seen, calls);
+    // NaNs and infinities among them
+    let odd = 0;
+    for k in 0..17 {
+        let huge = 1.0e308 * (k % 5) as float;
+        let a = (k as float - 8.0) * 0.5 + (huge * 10.0 - huge * 10.0 * (k % 4) as float) * 1.0e-9;
+        let x = a;
+        let n = 0;
+        for i in 0..20 {
+            if x * x > 1000000.0 { break; }
+            x = x * 1.5 - 0.25;
+            n += 1;
+        }
+        odd = odd * 7 + n;
+        printf("%d ", n);
+    }
+    printf("%d\n", odd);
+    // the same number of steps for all, the end not known, and a start that isn't 0
+    let deep = 3 + calls % 5;
+    let all = 0.0;
+    for k in 5..32 {
+        let v = 1.0;
+        let t = 0.0;
+        for i in 2..deep + 9 { v = v * 0.5 + k as float; t = t + 0.125; if t > 1.0e9 { v = 0.0; } }
+        all = all * 0.5 + v + t;
+    }
+    printf("%.12f\n", all);
+    // below, not below, and not above
+    let a = 0;
+    let b = 0;
+    let c = 0;
+    for k in 0..37 {
+        let start = 3.0 + k as float * 1.7;
+        let x = start;
+        let i = 0;
+        while i < 45 { if x < 1.0 { break; } x = x * 0.83; i += 1; }
+        a = a * 5 + i;
+        x = start;
+        i = 0;
+        while i < 45 { if !(x >= 2.0) { break; } x = x * 0.91; i += 1; }
+        b = b * 5 + i;
+        x = start;
+        i = 0;
+        while i < 45 { if x <= 0.5 { break; } x = x - 1.25; i += 1; }
+        c = c * 5 + i;
+    }
+    printf("%d %d %d\n", a, b, c);
+    // the counter itself, wide, and used after
+    let far: i64 = 0;
+    let at: i64 = 3000000000;
+    while at < 3000000026 {
+        let x = (at - 3000000000) as float * 0.1;
+        let n = 0;
+        while n < 33 { if x > 50.0 { break; } x = x * 1.25 + 0.5; n += 1; }
+        far = far * 3 + n as i64 + at;
+        at += 1;
+    }
+    printf("%lld\n", far);
+}
