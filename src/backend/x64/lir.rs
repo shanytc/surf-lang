@@ -16248,11 +16248,16 @@ impl Graph {
         let mut gone: Vec<bool> = (0..n).map(|v| self.count[v] == 0).collect();
         let mut around: Vec<u32> = (0..n).map(|v| ones(&self.with[v]).filter(|u| !gone[*u]).count() as u32).collect();
         let mut stack = Vec::new();
+        // (one that's sure stays so: those around it only go)
+        let is_sure = |v: V, around: &[u32]| around[v] < allowed(v).count_ones();
+        let key = |v: V| std::cmp::Reverse((f.unspillable[v], self.cost[v], v));
+        let mut sure: std::collections::BinaryHeap<_> = (0..n).filter(|v| !gone[*v] && is_sure(*v, &around)).map(key).collect();
         loop {
             let left = || (0..n).filter(|v| !gone[*v]);
-            let sure = left().filter(|v| around[*v] < allowed(*v).count_ones()).min_by_key(|v| (f.unspillable[*v], self.cost[*v], *v));
             let worth = |v: &V| (self.cost[*v] as f64) / f64::from(around[*v].max(1));
             let Some(pick) = sure
+                .pop()
+                .map(|std::cmp::Reverse((_, _, v))| v)
                 .or_else(|| left().filter(|v| !f.unspillable[*v]).min_by(|a, b| worth(a).total_cmp(&worth(b)).then(a.cmp(b))))
                 .or_else(|| left().next())
             else {
@@ -16262,7 +16267,11 @@ impl Graph {
             stack.push(pick);
             for u in ones(&self.with[pick]) {
                 if !gone[u] {
+                    let was = is_sure(u, &around);
                     around[u] -= 1;
+                    if !was && is_sure(u, &around) {
+                        sure.push(key(u));
+                    }
                 }
             }
         }
@@ -16275,15 +16284,29 @@ impl Graph {
             });
         // the registers the values get, chosen one value after another from the end of `stack`: with
         // those a caller wants back that they use, and the values that got none
+        // (the registers each would take to save a move: a parameter's, an argument's)
+        let wants: Vec<u32> = (0..n)
+            .map(|v| if self.count[v] > 0 { self.hints[v].iter().fold(0, |m, h| if let Hint::Reg(wanted) = h { m | bit(*wanted) } else { m }) } else { 0 })
+            .collect();
         let choose = |mut stack: Vec<V>| {
             let mut reg = vec![NONE; n];
             let mut spilled = Vec::new();
             let mut saved: u32 = 0;
             while let Some(v) = stack.pop() {
                 let mut free = allowed(v);
+                // (a register a value around it, not placed yet, would take to save a move: taking it
+                // would make that value move)
+                let mut wanted_around = [0i64; 32];
                 for u in ones(&self.with[v]) {
                     if reg[u] != NONE {
                         free &= !bit(reg[u]);
+                    } else {
+                        let mut wanted = wants[u];
+                        while wanted != 0 {
+                            let r = wanted.trailing_zeros() as usize;
+                            wanted_around[r] += if r >= 8 { 3 } else { 2 };
+                            wanted &= wanted - 1;
+                        }
                     }
                 }
                 // the cheapest register in bytes of code: one with a longer name (r8 to r15) costs a
@@ -16309,14 +16332,7 @@ impl Graph {
                             _ => {}
                         }
                     }
-                    // (a register a value around it, not placed yet, would take to save a move: a
-                    // parameter's, an argument's; taking it would make that value move)
-                    for u in ones(&self.with[v]) {
-                        if reg[u] == NONE && self.count[u] > 0 && self.hints[u].iter().any(|h| matches!(h, Hint::Reg(wanted) if *wanted == r)) {
-                            bytes += if r >= 8 { 3 } else { 2 };
-                        }
-                    }
-                    bytes
+                    bytes + wanted_around[bit(r).trailing_zeros() as usize]
                 };
                 let order = if f.float[v] { float_preference(os) } else { preference(os) };
                 match order.iter().copied().filter(|r| free & bit(*r) != 0).min_by_key(|r| score(*r)) {
