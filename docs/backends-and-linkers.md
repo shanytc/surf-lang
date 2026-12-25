@@ -24,7 +24,7 @@ On Windows, FASM can also do steps 2 and 3 in one go (`direct`): it writes the f
 
 | Backend | Assembler | Targets | Generated syntax |
 |---|---|---|---|
-| `masm` | `ml.exe` (MASM32's 6.14 or Visual Studio's), `ml64.exe` (Visual Studio) | Windows | `dword ptr [x]`, `offset lit0`, `name proc` / `endp`; 32-bit adds `.model flat, c` |
+| `masm` | 32-bit: `ml.exe` (MASM32's 6.14 or Visual Studio's); 64-bit: built into the compiler, or `ml64.exe` (Visual Studio) | Windows | `dword ptr [x]`, `offset lit0`, `name proc` / `endp`; 32-bit adds `.model flat, c` |
 | `nasm` | `nasm` (`-f win32/win64/elf32/elf64/macho64`) | all | `dword [x]`, `extern printf`, `section .text`; 64-bit adds `default rel` |
 | `fasm` | `FASM.EXE` / `fasm` | Windows, Linux | `format MS COFF`, `MS64 COFF`, `ELF`, `ELF64`, or `PE`/`PE64 console` for `direct` |
 
@@ -54,16 +54,29 @@ Conventions:
 
 | Linker | Tool | Import libraries | Targets |
 |---|---|---|---|
+| `surf` | built into the compiler | none: it writes the import table itself | `windows-x64` |
 | `masm` | MASM32's `link.exe` (Microsoft LINK 5.12) | made on the fly with MASM32's `lib.exe` | `windows-x86` |
-| `msvc` | Visual Studio's `link.exe` | made on the fly with Visual Studio's `lib.exe` | Windows |
-| `lld` | LLVM's `lld-link.exe` | made on the fly with `llvm-lib.exe` | Windows |
+| `msvc` | Visual Studio's `link.exe` | made on the fly by the compiler | Windows |
+| `lld` | LLVM's `lld-link.exe` | made on the fly by the compiler | Windows |
 | `golink` | GoLink | none: GoLink reads the DLLs directly | Windows |
 | `direct` | none | FASM writes the import table into the `.exe` | Windows, `fasm` only |
 | `cc` | the system C compiler driver (`cc`, `gcc` or `clang`) | the C library is linked by the driver | Linux, macOS |
 
 For `msvc` and `lld`, the compiler reads the object file's symbol table to see which C functions it
-calls, writes a `.def` file per DLL and has the librarian turn it into an import library (in a
-temporary folder that is removed afterwards). Nothing from MASM32 is needed.
+calls and writes an import library per DLL (in a temporary folder that is removed afterwards).
+Nothing from MASM32 is needed.
+
+### Built in: 64-bit Windows
+
+For `windows-x64` the compiler needs no other tool: it assembles MASM's code itself
+(`src/assembler.rs`: the same bytes as `ml64`, which `tests/assembler.rs` compares it with) and puts
+the program together itself (`src/linker.rs`). That's most of a small program's build time saved:
+starting `ml64.exe` and `link.exe` takes longer than compiling it.
+
+What the built-in assembler doesn't know (AVX-512, so far) goes to `ml64.exe`; if the linker isn't
+named and the built-in one meets something it doesn't know, `msvc`, `lld` or `golink` links the program.
+`--assembler <path>` or `$SURF_ML64` makes the compiler use `ml64.exe` for all of it, and
+`-l msvc` (or another) that linker. `$SURF_LINK_MAP` (a map for a profiler) also uses `msvc`.
 
 Generated code calls Windows functions such as `SetConsoleOutputCP` by their plain names, as it
 calls C functions, on every target. MASM32's ready-made `kernel32.lib` only has the 32-bit stdcall
@@ -100,11 +113,12 @@ programs with `-arch x86_64`.
 |---|---|---|---|
 | `windows-x86` | `masm` | `masm` | the MASM32 package: `ml.exe` + `link.exe` + libraries (falls back to `msvc`, `lld`, `golink`) |
 | `windows-x86` | `nasm` | first installed of `masm`, `msvc`, `golink`, `lld` | NASM ships no linker; its documentation targets Microsoft's LINK |
-| `windows-x64` | `masm`, `nasm` | first installed of `msvc`, `lld`, `golink` | MASM32's linker is 32-bit only |
+| `windows-x64` | `masm`, `nasm` | `surf` | built in: nothing to install, and the fastest |
 | Windows | `fasm` | `direct` | FASM needs nothing else; the result is a small self-contained `.exe` |
 | Linux, macOS | any | `cc` | the system's own linker setup, which knows where the C library is |
 
-`surf --setup nasm` installs GoLink on Windows when no linker is installed, so NASM works on its own.
+`surf --setup nasm` installs GoLink on Windows when no linker is installed, so NASM works on its own for
+`windows-x86` too.
 
 ### Verified combinations
 
@@ -112,12 +126,12 @@ The CLI tests (`tests/cli.rs`) build and run a program with every target × back
 combination whose tools are installed, and the differential tests run every program on each target
 with each backend's default.
 
-| Target | `masm` | `msvc` | `lld` | `golink` | `direct` | `cc` |
-|---|---|---|---|---|---|---|
-| `windows-x86` (masm, nasm, fasm) | ✔ | ✔ | ✔ | ✔ | ✔ (fasm) | — |
-| `windows-x64` (masm, nasm, fasm) | — | ✔ | ✔ | ✔ | ✔ (fasm) | — |
-| `linux-x86`, `linux-x64` (nasm, fasm) | — | — | — | — | — | CI |
-| `macos-x64` (nasm) | — | — | — | — | — | CI |
+| Target | `surf` | `masm` | `msvc` | `lld` | `golink` | `direct` | `cc` |
+|---|---|---|---|---|---|---|---|
+| `windows-x86` (masm, nasm, fasm) | — | ✔ | ✔ | ✔ | ✔ | ✔ (fasm) | — |
+| `windows-x64` (masm, nasm, fasm) | ✔ | — | ✔ | ✔ | ✔ | ✔ (fasm) | — |
+| `linux-x86`, `linux-x64` (nasm, fasm) | — | — | — | — | — | — | CI |
+| `macos-x64` (nasm) | — | — | — | — | — | — | CI |
 
 Linux and macOS combinations are tested by [continuous integration](targets.md#continuous-integration);
 on Windows, the tests also assemble Linux and macOS objects with NASM and FASM and check their
@@ -149,12 +163,12 @@ Each tool is looked for in this order; the first one that exists is used. `--ass
 | Tool | Search order |
 |---|---|
 | MASM `ml.exe` | `$SURF_ML`, `<MASM32>\bin\ml.exe`, Visual Studio's x86 `ml.exe` |
-| MASM `ml64.exe` | `$SURF_ML64`, Visual Studio's x64 `ml64.exe` |
+| MASM, 64-bit | `$SURF_ML64`, the one built in; for what that doesn't know, Visual Studio's x64 `ml64.exe` |
 | NASM | `$SURF_NASM`, `<tools>/nasm`; Windows: `%LOCALAPPDATA%\bin\NASM\nasm.exe` (winget), `C:\Program Files\NASM\nasm.exe`; elsewhere: `nasm` on `PATH`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin` |
 | FASM | `$SURF_FASM`, `<tools>/fasm`; Windows: `C:\fasm\FASM.EXE`; elsewhere: `fasm` on `PATH` and the same folders |
 | `masm` linker | `<MASM32>\bin\link.exe` and `<MASM32>\lib` |
-| `msvc` linker | `$SURF_MSVC`, else the newest Visual Studio with C++ tools (found with `vswhere`): `VC\Tools\MSVC\<version>\bin\Hostx64\x86` (or `\x64` for 64-bit) |
-| `lld` linker | `$SURF_LLVM`, else `C:\Program Files\LLVM\bin` (`lld-link.exe`, `llvm-lib.exe`) |
+| `msvc` linker | `$SURF_MSVC`, else the newest Visual Studio with C++ tools (found by its installer's files, or `vswhere`): `VC\Tools\MSVC\<version>\bin\Hostx64\x86` (or `\x64` for 64-bit) |
+| `lld` linker | `$SURF_LLVM`, else `C:\Program Files\LLVM\bin` (`lld-link.exe`) |
 | `golink` linker | `$SURF_GOLINK`, `<tools>\golink\GoLink.exe`, `C:\GoLink\GoLink.exe` |
 | `cc` linker | `$SURF_LINK_CC`, `$CC`, then `cc`, `gcc`, `clang` on `PATH` |
 

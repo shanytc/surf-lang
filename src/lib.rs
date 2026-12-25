@@ -6,6 +6,7 @@ pub mod backend;
 pub mod shared_runtime; // Surf's math as a DLL beside the program (`--shared-runtime`)
 pub mod assembler; // 64-bit MASM code made into objects without ml64.exe
 pub mod import_library; // import libraries for Windows linkers
+pub mod linker; // the objects of a 64-bit Windows program put together without a linker
 pub mod toolchain;     // assemblers + linkers, shared by the CLI and the tests
 pub mod setup;         // `--setup`: download and install assemblers/linkers
 pub mod diagnostics;   // compile errors with source locations, rendered like rustc's

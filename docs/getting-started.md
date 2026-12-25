@@ -11,7 +11,7 @@
 
   | System | You need | Install |
   |---|---|---|
-  | Windows, `masm` backend (default) | 64-bit (default): Visual Studio's C++ tools (`ml64`); 32-bit: the MASM32 SDK or Visual Studio | Visual Studio installer; `surf --setup masm` for MASM32 |
+  | Windows, `masm` backend (default) | 64-bit (default): nothing; 32-bit: the MASM32 SDK or Visual Studio | `surf --setup masm` for MASM32 |
   | Windows, `nasm` backend | NASM, plus any supported linker (MASM32's, Visual Studio's, LLVM's or GoLink) | `surf --setup nasm` (adds GoLink if you have no linker) |
   | Windows, `fasm` backend | FASM only; it writes the `.exe` itself | `surf --setup fasm` |
   | Linux | NASM and/or FASM, and a C compiler; for 32-bit programs also the 32-bit C library | `sudo apt install nasm fasm gcc gcc-multilib` (or your distribution's equivalent) |
@@ -81,7 +81,7 @@ Build it and run it:
 
 ```console
 > surf hello.sf --run
-built hello.exe (windows-x64, masm backend, msvc linker)
+built hello.exe (windows-x64, masm backend, surf linker)
 1 squared is 1
 2 squared is 4
 3 squared is 9
@@ -105,7 +105,7 @@ compiler: `built hello (linux-x64, nasm backend, cc linker)`.
 
 ```console
 > surf hello.sf -b nasm --run
-built hello.exe (windows-x64, nasm backend, msvc linker)
+built hello.exe (windows-x64, nasm backend, surf linker)
 1 squared is 1
 2 squared is 4
 3 squared is 9

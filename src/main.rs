@@ -22,13 +22,14 @@ build options:
                               nasm   NASM, every target
                               fasm   FASM, Windows and Linux targets
   -l, --linker <name>       how the executable is made (default: the backend's own toolchain)
+                              surf    the one built in          default on windows-x64 (not fasm)
                               masm    MASM32's link.exe         default for masm, windows-x86
                               direct  FASM writes the .exe      default for fasm on Windows
                               msvc    Visual Studio's link.exe  Windows
                               lld     LLVM's lld-link           Windows
                               golink  GoLink                    Windows
                               cc      the system C compiler     default on Linux and macOS
-                            nasm has no Windows linker of its own: it uses the first
+                            nasm has no linker of its own: for windows-x86 it uses the first
                             installed of masm, msvc, golink, lld
   -o, --output <path>       output file (default: FILE's name, in the current directory, with
                             .asm / .obj or .o / .exe or nothing; intermediates go next to it)
@@ -315,12 +316,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             return Err(match linker {
                 Linker::Direct => format!("the direct linker only works with the fasm backend for Windows targets (only FASM can write an executable itself), not {} for {target}", backend.name()),
                 Linker::Cc => format!("the cc linker is for Linux and macOS targets, not {target}"),
+                Linker::Surf => format!("the surf linker is 64-bit Windows only, not {target}"),
                 Linker::Masm => format!("the masm linker (MASM32's link.exe) is 32-bit Windows only, not {target}"),
                 _ => format!("the {} linker is for Windows targets, not {target}", linker.name()),
             });
         }
         if linker == Linker::Direct && options.linker_path.is_some() {
             return Err("--linker-path can't be used with the direct linker: there is no linker".to_string());
+        }
+        if linker == Linker::Surf && options.linker_path.is_some() {
+            return Err("--linker-path can't be used with the surf linker: it's built in".to_string());
         }
     }
     // the .asm/.obj intermediates are written next to the output, with its name
@@ -361,7 +366,11 @@ impl From<String> for BuildError {
 fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     let source = std::fs::read_to_string(&o.input).map_err(|e| format!("cannot read {}: {e}", o.input.display()))?;
     let (target, backend) = (o.target, o.backend());
-    let linker = o.linker.unwrap_or_else(|| toolchain::default_linker(backend, target));
+    let mut linker = o.linker.unwrap_or_else(|| toolchain::default_linker(backend, target));
+    // (a linker given by its path is one of the others, and only those make a map for a profiler)
+    if o.linker.is_none() && linker == Linker::Surf && (o.linker_path.is_some() || std::env::var_os("SURF_LINK_MAP").is_some()) {
+        linker = toolchain::outside_linker(backend, target);
+    }
     if !linker.supports(backend, target) {
         return Err(format!("the {} linker doesn't work with the {} backend for {target}", linker.name(), backend.name()).into());
     }
@@ -419,7 +428,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     // the shared runtime, if the program uses it, in the program's folder
-    let shared = |linker_tools: Option<&LinkerTools>| -> Result<Option<PathBuf>, String> {
+    let shared = |linker: Linker, linker_tools: Option<&LinkerTools>| -> Result<Option<PathBuf>, String> {
         if !shared_runtime::needed(&libs) {
             return Ok(None);
         }
@@ -431,7 +440,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         Ok(Some(path))
     };
     if format == Format::Executable {
-        shared(None)?;
+        shared(linker, None)?;
         // FASM writes the program itself
         let tool = match assembler {
             Some(path) => path.to_path_buf(),
@@ -455,6 +464,26 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         return Ok(None);
     }
 
+    let objects: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
+    if o.linker.is_none() && linker == Linker::Surf {
+        // (`link_with` is the same for it: a program says itself which library its functions are from)
+        let linked = toolchain::find_linker(linker, target).and_then(|tools| {
+            shared(linker, Some(&tools))?;
+            toolchain::link_all(linker, target, &tools, &objects, &libs, &output)
+        });
+        if let Err(what) = linked {
+            // (something in the program it doesn't know: another's to do)
+            if o.verbose {
+                eprintln!("{what}");
+            }
+            linker = toolchain::outside_linker(backend, target);
+        } else {
+            parts_gone(&made, parts.len());
+            surf_lang::fast::done("linked");
+            eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
+            return Ok(Some(output));
+        }
+    }
     let tools = match &o.linker_path {
         Some(path) => LinkerTools::at(linker, path.clone()),
         None => toolchain::find_linker(linker, target)?,
@@ -462,18 +491,22 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if o.verbose {
         eprintln!("linker: {} ({})", linker.name(), tools.linker.display());
     }
-    let objects: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
-    match shared(Some(&tools))? {
+    match shared(linker, Some(&tools))? {
         Some(library) => toolchain::link_with(linker, target, &tools, &objects, &libs, &library, &output)?,
         None => toolchain::link_all(linker, target, &tools, &objects, &libs, &output)?,
     }
-    // (the parts' files go: the first's and the runtime's are what a small program leaves)
-    for obj in made.iter().take(parts.len()).skip(1) {
-        let _ = (std::fs::remove_file(obj), std::fs::remove_file(obj.with_extension("asm")));
-    }
+    parts_gone(&made, parts.len());
     surf_lang::fast::done("linked");
     eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
     Ok(Some(output))
+}
+
+/// Remove the files of the `parts` parts of a big program `made` starts with, but the first's: that and the
+/// runtime's are what a small program leaves.
+fn parts_gone(made: &[PathBuf], parts: usize) {
+    for obj in made.iter().take(parts).skip(1) {
+        let _ = (std::fs::remove_file(obj), std::fs::remove_file(obj.with_extension("asm")));
+    }
 }
 
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).

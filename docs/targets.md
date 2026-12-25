@@ -5,7 +5,7 @@ machine you're on, 64-bit (32-bit only on a 32-bit Windows installation).
 
 | Target | Runs on | Code | File format | Backends |
 |---|---|---|---|---|
-| `windows-x64` (default on Windows) | 64-bit Windows | 64-bit, Microsoft x64 ABI | PE / COFF | masm (`ml64`), nasm, fasm |
+| `windows-x64` (default on Windows) | 64-bit Windows | 64-bit, Microsoft x64 ABI | PE / COFF | masm, nasm, fasm |
 | `windows-x86` | Windows | 32-bit x86, cdecl | PE / COFF | masm, nasm, fasm |
 | `linux-x86` | Linux with 32-bit libraries | 32-bit x86, System V i386 | ELF32 | nasm, fasm |
 | `linux-x64` (default on Linux) | Linux | 64-bit, System V AMD64 | ELF64 | nasm, fasm |
@@ -25,7 +25,7 @@ Why some combinations are missing:
 
 | System | Compiler | Assembler | Linking |
 |---|---|---|---|
-| Windows | Rust | Visual Studio C++ tools (64-bit MASM) and/or MASM32 (32-bit MASM), NASM, FASM (`surf --setup`) | Visual Studio's or MASM32's linker, LLVM, GoLink, or FASM itself |
+| Windows | Rust | 64-bit MASM: built in; MASM32 or Visual Studio (32-bit MASM), NASM, FASM (`surf --setup`) | 64-bit: built in; Visual Studio's or MASM32's linker, LLVM, GoLink, or FASM itself |
 | Linux | Rust | `sudo apt install nasm fasm` (or your distribution's equivalent) | the system C compiler: `sudo apt install gcc`; for `linux-x86` also `gcc-multilib` |
 | macOS | Rust | `brew install nasm` | the Xcode command line tools: `xcode-select --install` |
 
@@ -44,8 +44,8 @@ $ surf hello.sf -t linux-x86 --run     # 32-bit (needs gcc-multilib)
 $ surf hello.sf --run                  # macos-x64 with NASM
 
 # on Windows
-> surf hello.sf --run                  # windows-x64 with MASM (ml64)
-built hello.exe (windows-x64, masm backend, msvc linker)
+> surf hello.sf --run                  # windows-x64 with MASM
+built hello.exe (windows-x64, masm backend, surf linker)
 1 squared is 1
 2 squared is 4
 3 squared is 9

@@ -10,9 +10,10 @@
 //!   fasm   $SURF_FASM, <tools>/fasm, then C:\fasm\FASM.EXE or `fasm` on PATH
 //!
 //! Linkers:
+//!   surf    built in (windows-x64, see `crate::linker`)
 //!   masm    MASM32's link.exe + its import libraries (windows-x86)   <MASM32>: $SURF_MASM32 or C:\masm32
-//!   msvc    Visual Studio's link.exe + lib.exe (Windows)             $SURF_MSVC or found via vswhere
-//!   lld     LLVM's lld-link.exe + llvm-lib.exe (Windows)             $SURF_LLVM or C:\Program Files\LLVM\bin
+//!   msvc    Visual Studio's link.exe (Windows)                       $SURF_MSVC, or found by its installer's files
+//!   lld     LLVM's lld-link.exe (Windows)                            $SURF_LLVM or C:\Program Files\LLVM\bin
 //!   golink  GoLink.exe, links against DLLs directly (Windows)        $SURF_GOLINK, <tools>\golink
 //!   direct  no linker: FASM writes the executable itself (Windows)
 //!   cc      the system C compiler driver (Linux, macOS)              $SURF_LINK_CC, $CC, or `cc`
@@ -44,10 +45,12 @@ pub enum Linker {
     Direct,
     /// The system C compiler driver (`cc`), which links against libc (Linux, macOS)
     Cc,
+    /// The one built in, for 64-bit Windows (see `crate::linker`)
+    Surf,
 }
 
 impl Linker {
-    pub const ALL: [Linker; 6] = [Linker::Masm, Linker::Msvc, Linker::Lld, Linker::GoLink, Linker::Direct, Linker::Cc];
+    pub const ALL: [Linker; 7] = [Linker::Surf, Linker::Masm, Linker::Msvc, Linker::Lld, Linker::GoLink, Linker::Direct, Linker::Cc];
 
     /// Name as accepted by `--linker`.
     pub fn name(self) -> &'static str {
@@ -58,6 +61,7 @@ impl Linker {
             Linker::GoLink => "golink",
             Linker::Direct => "direct",
             Linker::Cc => "cc",
+            Linker::Surf => "surf",
         }
     }
 
@@ -69,6 +73,7 @@ impl Linker {
                 Linker::Msvc | Linker::Lld | Linker::GoLink => target.os == Os::Windows,
                 Linker::Direct => backend.supports(target, Format::Executable),
                 Linker::Cc => target.os != Os::Windows,
+                Linker::Surf => target == Target::WINDOWS_X64,
             }
     }
 
@@ -88,7 +93,7 @@ impl std::str::FromStr for Linker {
         Linker::ALL
             .into_iter()
             .find(|l| l.name().eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("unknown linker `{name}` (expected masm, msvc, lld, golink, direct or cc)"))
+            .ok_or_else(|| format!("unknown linker `{name}` (expected surf, masm, msvc, lld, golink, direct or cc)"))
     }
 }
 
@@ -98,8 +103,14 @@ impl std::str::FromStr for Linker {
 /// - windows-x86, masm: MASM32's link.exe (else msvc, lld, golink, whichever is installed)
 /// - windows-x86, nasm: NASM ships no linker; its docs target Microsoft's LINK, so the first
 ///   installed of masm, msvc, golink, lld
-/// - windows-x64, masm/nasm: the first installed of msvc, lld, golink (MASM32 is 32-bit only)
+/// - windows-x64, masm/nasm: `surf`, the one built in
 pub fn default_linker(backend: Backend, target: Target) -> Linker {
+    if target == Target::WINDOWS_X64 && backend != Backend::FASM { Linker::Surf } else { outside_linker(backend, target) }
+}
+
+/// The linker for what the one built in doesn't do (see `default_linker`): on windows-x64 the first installed
+/// of msvc, lld, golink (MASM32 is 32-bit only).
+pub fn outside_linker(backend: Backend, target: Target) -> Linker {
     if target.os != Os::Windows {
         return Linker::Cc;
     }
@@ -207,7 +218,7 @@ impl LinkerTools {
             Linker::Masm => LinkerTools { lib_dir: dir.parent().map(|d| d.join("lib")), librarian: Some(dir.join("lib.exe")), linker: path },
             Linker::Msvc => LinkerTools { linker: path, librarian: None, lib_dir: None },
             Linker::Lld => LinkerTools { linker: path, librarian: None, lib_dir: None },
-            Linker::GoLink | Linker::Direct | Linker::Cc => LinkerTools { linker: path, librarian: None, lib_dir: None },
+            Linker::GoLink | Linker::Direct | Linker::Cc | Linker::Surf => LinkerTools { linker: path, librarian: None, lib_dir: None },
         }
     }
 }
@@ -239,6 +250,7 @@ pub fn find_linker(linker: Linker, target: Target) -> Result<LinkerTools, String
             let candidates = vec![tools_dir().join(r"golink\GoLink.exe"), PathBuf::from(r"C:\GoLink\GoLink.exe")];
             find_tool("SURF_GOLINK", &candidates, "GoLink", "surf --setup golink").map(|p| LinkerTools::at(linker, p))
         }
+        Linker::Surf => Ok(LinkerTools { linker: PathBuf::from("built in"), librarian: None, lib_dir: None }),
         Linker::Direct => Err("the direct linker has no tools: FASM writes the executable itself".to_string()),
         Linker::Cc => {
             for var in ["SURF_LINK_CC", "CC"] {
@@ -526,6 +538,12 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
     let objs = objs.iter().map(|o| absolute(o)).collect::<Result<Vec<PathBuf>, String>>()?;
     let exe = absolute(exe)?;
     let obj = objs[0].clone();
+    if linker == Linker::Surf {
+        let name = file_name(&exe).to_string();
+        let objects = objs.iter().map(|o| std::fs::read(o).map_err(|e| format!("cannot read {}: {e}", o.display()))).collect::<Result<Vec<_>, String>>()?;
+        let program = crate::linker::link(&objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e))).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
+        return std::fs::write(&exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()));
+    }
     let mut names: Vec<std::ffi::OsString> = objs.iter().map(|o| std::ffi::OsString::from(file_name(o))).collect();
     let mut cmd = Command::new(&tools.linker);
     cmd.current_dir(parent_dir(&obj));
@@ -644,6 +662,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
             // -lm: C's math functions (sqrt, ...) are in their own library on Linux
             cmd.args(&names).arg("-o").arg(&exe).arg("-lm");
         }
+        Linker::Surf => unreachable!("done above"),
         Linker::Direct => return Err("nothing to link: with the direct linker FASM writes the executable itself".to_string()),
     }
 
