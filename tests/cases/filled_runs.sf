@@ -1,0 +1,596 @@
+// Loops that give a run of elements a value whose bytes are all the same: one instruction at -Os. Every
+// size of element, lengths of all kinds, and what's before and after left as it was.
+let g0: [u8; 64];
+let g1: [u8; 64];
+let g2: [u8; 64];
+let g3: [u8; 64];
+let g4: [u8; 64];
+let g5: [u8; 64];
+let g6: [u8; 64];
+let g7: [u8; 64];
+let g8: [u8; 64];
+let g9: [u8; 64];
+let g10: [u8; 64];
+let g11: [u8; 64];
+let g12: [u8; 64];
+let g13: [u8; 64];
+let g14: [u8; 64];
+let g15: [u8; 64];
+let g16: [int; 64];
+let g17: [int; 64];
+let g18: [int; 64];
+let g19: [int; 64];
+let g20: [int; 64];
+let g21: [int; 64];
+let g22: [int; 64];
+let g23: [int; 64];
+let g24: [int; 64];
+let g25: [int; 64];
+let g26: [int; 64];
+let g27: [int; 64];
+let g28: [int; 64];
+let g29: [int; 64];
+let g30: [int; 64];
+let g31: [int; 64];
+let g32: [u32; 64];
+let g33: [u32; 64];
+let g34: [u32; 64];
+let g35: [u32; 64];
+let g36: [u32; 64];
+let g37: [u32; 64];
+let g38: [u32; 64];
+let g39: [u32; 64];
+let g40: [u32; 64];
+let g41: [u32; 64];
+let g42: [u32; 64];
+let g43: [u32; 64];
+let g44: [u32; 64];
+let g45: [u32; 64];
+let g46: [u32; 64];
+let g47: [u32; 64];
+let g48: [i64; 64];
+let g49: [i64; 64];
+let g50: [i64; 64];
+let g51: [i64; 64];
+let g52: [i64; 64];
+let g53: [i64; 64];
+let g54: [i64; 64];
+let g55: [i64; 64];
+let g56: [i64; 64];
+let g57: [i64; 64];
+let g58: [i64; 64];
+let g59: [i64; 64];
+let g60: [i64; 64];
+let g61: [i64; 64];
+let g62: [i64; 64];
+let g63: [i64; 64];
+fn run0() {
+    for i in 0..64 { g0[i] = (i * 3 + 1) as u8; }
+    for i in 0..64 { g0[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g0[i] as u32; }
+    print(h);
+}
+fn run1() {
+    for i in 0..64 { g1[i] = (i * 3 + 1) as u8; }
+    for i in 3..40 { g1[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g1[i] as u32; }
+    print(h);
+}
+fn run2() {
+    for i in 0..64 { g2[i] = (i * 3 + 1) as u8; }
+    for i in 5..18 { g2[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g2[i] as u32; }
+    print(h);
+}
+fn run3() {
+    for i in 0..64 { g3[i] = (i * 3 + 1) as u8; }
+    for i in 1..63 { g3[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g3[i] as u32; }
+    print(h);
+}
+fn run4() {
+    for i in 0..64 { g4[i] = (i * 3 + 1) as u8; }
+    for i in 0..64 { g4[i] = 255; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g4[i] as u32; }
+    print(h);
+}
+fn run5() {
+    for i in 0..64 { g5[i] = (i * 3 + 1) as u8; }
+    for i in 3..40 { g5[i] = 255; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g5[i] as u32; }
+    print(h);
+}
+fn run6() {
+    for i in 0..64 { g6[i] = (i * 3 + 1) as u8; }
+    for i in 5..18 { g6[i] = 255; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g6[i] as u32; }
+    print(h);
+}
+fn run7() {
+    for i in 0..64 { g7[i] = (i * 3 + 1) as u8; }
+    for i in 1..63 { g7[i] = 255; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g7[i] as u32; }
+    print(h);
+}
+fn run8() {
+    for i in 0..64 { g8[i] = (i * 3 + 1) as u8; }
+    for i in 0..64 { g8[i] = 7; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g8[i] as u32; }
+    print(h);
+}
+fn run9() {
+    for i in 0..64 { g9[i] = (i * 3 + 1) as u8; }
+    for i in 3..40 { g9[i] = 7; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g9[i] as u32; }
+    print(h);
+}
+fn run10() {
+    for i in 0..64 { g10[i] = (i * 3 + 1) as u8; }
+    for i in 5..18 { g10[i] = 7; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g10[i] as u32; }
+    print(h);
+}
+fn run11() {
+    for i in 0..64 { g11[i] = (i * 3 + 1) as u8; }
+    for i in 1..63 { g11[i] = 7; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g11[i] as u32; }
+    print(h);
+}
+fn run12() {
+    for i in 0..64 { g12[i] = (i * 3 + 1) as u8; }
+    for i in 0..64 { g12[i] = 200; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g12[i] as u32; }
+    print(h);
+}
+fn run13() {
+    for i in 0..64 { g13[i] = (i * 3 + 1) as u8; }
+    for i in 3..40 { g13[i] = 200; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g13[i] as u32; }
+    print(h);
+}
+fn run14() {
+    for i in 0..64 { g14[i] = (i * 3 + 1) as u8; }
+    for i in 5..18 { g14[i] = 200; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g14[i] as u32; }
+    print(h);
+}
+fn run15() {
+    for i in 0..64 { g15[i] = (i * 3 + 1) as u8; }
+    for i in 1..63 { g15[i] = 200; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g15[i] as u32; }
+    print(h);
+}
+fn run16() {
+    for i in 0..64 { g16[i] = (i * 3 + 1) as int; }
+    for i in 0..64 { g16[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g16[i] as u32; }
+    print(h);
+}
+fn run17() {
+    for i in 0..64 { g17[i] = (i * 3 + 1) as int; }
+    for i in 3..40 { g17[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g17[i] as u32; }
+    print(h);
+}
+fn run18() {
+    for i in 0..64 { g18[i] = (i * 3 + 1) as int; }
+    for i in 5..18 { g18[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g18[i] as u32; }
+    print(h);
+}
+fn run19() {
+    for i in 0..64 { g19[i] = (i * 3 + 1) as int; }
+    for i in 1..63 { g19[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g19[i] as u32; }
+    print(h);
+}
+fn run20() {
+    for i in 0..64 { g20[i] = (i * 3 + 1) as int; }
+    for i in 0..64 { g20[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g20[i] as u32; }
+    print(h);
+}
+fn run21() {
+    for i in 0..64 { g21[i] = (i * 3 + 1) as int; }
+    for i in 3..40 { g21[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g21[i] as u32; }
+    print(h);
+}
+fn run22() {
+    for i in 0..64 { g22[i] = (i * 3 + 1) as int; }
+    for i in 5..18 { g22[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g22[i] as u32; }
+    print(h);
+}
+fn run23() {
+    for i in 0..64 { g23[i] = (i * 3 + 1) as int; }
+    for i in 1..63 { g23[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g23[i] as u32; }
+    print(h);
+}
+fn run24() {
+    for i in 0..64 { g24[i] = (i * 3 + 1) as int; }
+    for i in 0..64 { g24[i] = 16843009; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g24[i] as u32; }
+    print(h);
+}
+fn run25() {
+    for i in 0..64 { g25[i] = (i * 3 + 1) as int; }
+    for i in 3..40 { g25[i] = 16843009; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g25[i] as u32; }
+    print(h);
+}
+fn run26() {
+    for i in 0..64 { g26[i] = (i * 3 + 1) as int; }
+    for i in 5..18 { g26[i] = 16843009; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g26[i] as u32; }
+    print(h);
+}
+fn run27() {
+    for i in 0..64 { g27[i] = (i * 3 + 1) as int; }
+    for i in 1..63 { g27[i] = 16843009; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g27[i] as u32; }
+    print(h);
+}
+fn run28() {
+    for i in 0..64 { g28[i] = (i * 3 + 1) as int; }
+    for i in 0..64 { g28[i] = 257; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g28[i] as u32; }
+    print(h);
+}
+fn run29() {
+    for i in 0..64 { g29[i] = (i * 3 + 1) as int; }
+    for i in 3..40 { g29[i] = 257; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g29[i] as u32; }
+    print(h);
+}
+fn run30() {
+    for i in 0..64 { g30[i] = (i * 3 + 1) as int; }
+    for i in 5..18 { g30[i] = 257; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g30[i] as u32; }
+    print(h);
+}
+fn run31() {
+    for i in 0..64 { g31[i] = (i * 3 + 1) as int; }
+    for i in 1..63 { g31[i] = 257; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g31[i] as u32; }
+    print(h);
+}
+fn run32() {
+    for i in 0..64 { g32[i] = (i * 3 + 1) as u32; }
+    for i in 0..64 { g32[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g32[i] as u32; }
+    print(h);
+}
+fn run33() {
+    for i in 0..64 { g33[i] = (i * 3 + 1) as u32; }
+    for i in 3..40 { g33[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g33[i] as u32; }
+    print(h);
+}
+fn run34() {
+    for i in 0..64 { g34[i] = (i * 3 + 1) as u32; }
+    for i in 5..18 { g34[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g34[i] as u32; }
+    print(h);
+}
+fn run35() {
+    for i in 0..64 { g35[i] = (i * 3 + 1) as u32; }
+    for i in 1..63 { g35[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g35[i] as u32; }
+    print(h);
+}
+fn run36() {
+    for i in 0..64 { g36[i] = (i * 3 + 1) as u32; }
+    for i in 0..64 { g36[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g36[i] as u32; }
+    print(h);
+}
+fn run37() {
+    for i in 0..64 { g37[i] = (i * 3 + 1) as u32; }
+    for i in 3..40 { g37[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g37[i] as u32; }
+    print(h);
+}
+fn run38() {
+    for i in 0..64 { g38[i] = (i * 3 + 1) as u32; }
+    for i in 5..18 { g38[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g38[i] as u32; }
+    print(h);
+}
+fn run39() {
+    for i in 0..64 { g39[i] = (i * 3 + 1) as u32; }
+    for i in 1..63 { g39[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g39[i] as u32; }
+    print(h);
+}
+fn run40() {
+    for i in 0..64 { g40[i] = (i * 3 + 1) as u32; }
+    for i in 0..64 { g40[i] = 2155905152; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g40[i] as u32; }
+    print(h);
+}
+fn run41() {
+    for i in 0..64 { g41[i] = (i * 3 + 1) as u32; }
+    for i in 3..40 { g41[i] = 2155905152; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g41[i] as u32; }
+    print(h);
+}
+fn run42() {
+    for i in 0..64 { g42[i] = (i * 3 + 1) as u32; }
+    for i in 5..18 { g42[i] = 2155905152; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g42[i] as u32; }
+    print(h);
+}
+fn run43() {
+    for i in 0..64 { g43[i] = (i * 3 + 1) as u32; }
+    for i in 1..63 { g43[i] = 2155905152; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g43[i] as u32; }
+    print(h);
+}
+fn run44() {
+    for i in 0..64 { g44[i] = (i * 3 + 1) as u32; }
+    for i in 0..64 { g44[i] = 1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g44[i] as u32; }
+    print(h);
+}
+fn run45() {
+    for i in 0..64 { g45[i] = (i * 3 + 1) as u32; }
+    for i in 3..40 { g45[i] = 1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g45[i] as u32; }
+    print(h);
+}
+fn run46() {
+    for i in 0..64 { g46[i] = (i * 3 + 1) as u32; }
+    for i in 5..18 { g46[i] = 1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g46[i] as u32; }
+    print(h);
+}
+fn run47() {
+    for i in 0..64 { g47[i] = (i * 3 + 1) as u32; }
+    for i in 1..63 { g47[i] = 1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g47[i] as u32; }
+    print(h);
+}
+fn run48() {
+    for i in 0..64 { g48[i] = (i * 3 + 1) as i64; }
+    for i in 0..64 { g48[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g48[i] as u32; }
+    print(h);
+}
+fn run49() {
+    for i in 0..64 { g49[i] = (i * 3 + 1) as i64; }
+    for i in 3..40 { g49[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g49[i] as u32; }
+    print(h);
+}
+fn run50() {
+    for i in 0..64 { g50[i] = (i * 3 + 1) as i64; }
+    for i in 5..18 { g50[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g50[i] as u32; }
+    print(h);
+}
+fn run51() {
+    for i in 0..64 { g51[i] = (i * 3 + 1) as i64; }
+    for i in 1..63 { g51[i] = 0; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g51[i] as u32; }
+    print(h);
+}
+fn run52() {
+    for i in 0..64 { g52[i] = (i * 3 + 1) as i64; }
+    for i in 0..64 { g52[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g52[i] as u32; }
+    print(h);
+}
+fn run53() {
+    for i in 0..64 { g53[i] = (i * 3 + 1) as i64; }
+    for i in 3..40 { g53[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g53[i] as u32; }
+    print(h);
+}
+fn run54() {
+    for i in 0..64 { g54[i] = (i * 3 + 1) as i64; }
+    for i in 5..18 { g54[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g54[i] as u32; }
+    print(h);
+}
+fn run55() {
+    for i in 0..64 { g55[i] = (i * 3 + 1) as i64; }
+    for i in 1..63 { g55[i] = -1; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g55[i] as u32; }
+    print(h);
+}
+fn run56() {
+    for i in 0..64 { g56[i] = (i * 3 + 1) as i64; }
+    for i in 0..64 { g56[i] = 72340172838076673; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g56[i] as u32; }
+    print(h);
+}
+fn run57() {
+    for i in 0..64 { g57[i] = (i * 3 + 1) as i64; }
+    for i in 3..40 { g57[i] = 72340172838076673; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g57[i] as u32; }
+    print(h);
+}
+fn run58() {
+    for i in 0..64 { g58[i] = (i * 3 + 1) as i64; }
+    for i in 5..18 { g58[i] = 72340172838076673; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g58[i] as u32; }
+    print(h);
+}
+fn run59() {
+    for i in 0..64 { g59[i] = (i * 3 + 1) as i64; }
+    for i in 1..63 { g59[i] = 72340172838076673; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g59[i] as u32; }
+    print(h);
+}
+fn run60() {
+    for i in 0..64 { g60[i] = (i * 3 + 1) as i64; }
+    for i in 0..64 { g60[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g60[i] as u32; }
+    print(h);
+}
+fn run61() {
+    for i in 0..64 { g61[i] = (i * 3 + 1) as i64; }
+    for i in 3..40 { g61[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g61[i] as u32; }
+    print(h);
+}
+fn run62() {
+    for i in 0..64 { g62[i] = (i * 3 + 1) as i64; }
+    for i in 5..18 { g62[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g62[i] as u32; }
+    print(h);
+}
+fn run63() {
+    for i in 0..64 { g63[i] = (i * 3 + 1) as i64; }
+    for i in 1..63 { g63[i] = 4294967295; }
+    let h: u32 = 0;
+    for i in 0..64 { h = h * 31 + g63[i] as u32; }
+    print(h);
+}
+// (an array of the function's own, cleared, written and cleared again; the counter read after; a list's place)
+fn own(k: int) -> int {
+    let a: [int; 50];
+    let i = 0;
+    for i in 0..50 { a[i] = 0; }
+    a[k] = 9;
+    let s = 0;
+    for i in 0..50 { s += a[i]; }
+    for i in 0..50 { a[i] = 0; }
+    for i in 0..50 { s += a[i] * 100; }
+    i = 0;
+    while i < 50 { a[i] = -1; i += 1; }
+    for j in 0..50 { s += a[j]; }
+    return s * 100 + i;
+}
+fn main() {
+    run0();
+    run1();
+    run2();
+    run3();
+    run4();
+    run5();
+    run6();
+    run7();
+    run8();
+    run9();
+    run10();
+    run11();
+    run12();
+    run13();
+    run14();
+    run15();
+    run16();
+    run17();
+    run18();
+    run19();
+    run20();
+    run21();
+    run22();
+    run23();
+    run24();
+    run25();
+    run26();
+    run27();
+    run28();
+    run29();
+    run30();
+    run31();
+    run32();
+    run33();
+    run34();
+    run35();
+    run36();
+    run37();
+    run38();
+    run39();
+    run40();
+    run41();
+    run42();
+    run43();
+    run44();
+    run45();
+    run46();
+    run47();
+    run48();
+    run49();
+    run50();
+    run51();
+    run52();
+    run53();
+    run54();
+    run55();
+    run56();
+    run57();
+    run58();
+    run59();
+    run60();
+    run61();
+    run62();
+    run63();
+    print(own(7));
+}

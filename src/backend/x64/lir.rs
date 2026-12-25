@@ -511,9 +511,9 @@ enum Ins {
     Range { dst: V, src: V, len: i64, at: String, checked: bool },
     /// the program stops with an error that says where (`at`) if `src` is 0 (a divisor)
     Zero { src: V, at: String },
-    /// `bytes` bytes at the address in `to` cleared (or, with `from`, copied from there): `rep
-    /// stos` / `rep movsb`, in rdi, rcx and rax (rsi): the shorter code
-    Fill { to: V, from: Option<V>, bytes: i64 },
+    /// `bytes` bytes at the address in `to` made `byte` (or, with `from`, copied from there): `rep
+    /// stos` / `rep movs`, in rdi, rcx and rax (rsi): the shorter code
+    Fill { to: V, from: Option<V>, bytes: i64, byte: u8 },
     /// the 16 bytes at `to` = those at `from`, or 0s if there's no `from` (SSE2, through xmm0:
     /// code made this way keeps nothing in the xmm registers)
     Move16 { to: Addr, from: Option<Addr> },
@@ -6717,7 +6717,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let (base, disp) = self.base(from);
                 self.address(base, disp)
             });
-            self.emit(Ins::Fill { to: at, from, bytes: n });
+            self.emit(Ins::Fill { to: at, from, bytes: n, byte: 0 });
             return if used { Op::R(at) } else { Op::I(0) };
         }
         let (to, to_disp) = self.base(to);
@@ -9126,6 +9126,40 @@ impl<'c, 'a> Lower<'c, 'a> {
             && (limit - start) % lanes == 0
     }
 
+    /// The loop `plan` describes, if it does nothing but give a run of elements known now a value whose bytes are
+    /// all the same (`for i in 0..n { heads[i] = -1; }`): for the shorter code (`-Os`), one instruction in its
+    /// place. Whether it was one.
+    fn filled(&mut self, plan: &Plan, starts: &HashMap<String, i64>) -> bool {
+        let (Some(limit), Some(start)) = (CodeGen::constant(plan.limit), starts.get(plan.counter).copied()) else { return false };
+        let ([(array, value)], [r]) = (&plan.stores[..], &plan.refs[..]) else { return false };
+        let limit = limit + i64::from(plan.inclusive);
+        let size = i64::from(plan.size);
+        let inside = match r.len {
+            Some(len) => start + r.by >= 0 && limit + r.by <= len,
+            None => true,
+        };
+        if self.cg.opt != Opt::Os || plan.float || *array != 0 || !plan.folds.is_empty() || !plan.nulls.is_empty() || !plan.temps.is_empty() || r.plus.is_some() || !inside {
+            return false;
+        }
+        let Some(LanesOf::Splat(value)) = plan.values.get(*value) else { return false };
+        let Some(value) = CodeGen::constant(value) else { return false };
+        let bytes = &value.to_le_bytes()[..size as usize];
+        let byte = bytes[0];
+        let (room, least) = ((limit - start) * size, 32);
+        if bytes.iter().any(|b| *b != byte) || room <= least || room / 4 > i64::from(i32::MAX) {
+            return false;
+        }
+        let (base, disp) = self.base(r.pointer);
+        let disp = disp + (start + r.by) * size;
+        if !fits(disp) {
+            return false;
+        }
+        let to = self.address(base, disp);
+        self.emit(Ins::Fill { to, from: None, bytes: room, byte });
+        self.assign(plan.counter, Op::I(limit));
+        true
+    }
+
     /// The loop `plan` describes, done `lanes` elements at a time for as long as that can be
     /// (`Ins::Vector`); the loop itself does what's left, from where the rounds got to. The rounds
     /// start only if one can: the loop gets that far, every index checked is in range all through
@@ -10173,7 +10207,16 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 let written = if self.f.small { None } else { self.written_out(body, 0) };
                 let planned: &[IRNode] = written.as_deref().unwrap_or(body);
-                if let Some(plan) = self.vector_plan(cond, planned, step).filter(|plan| !self.f.small || self.whole_rounds(plan, &starts)) {
+                let plan = self.vector_plan(cond, planned, step);
+                if self.f.small
+                    && let Some(plan) = &plan
+                    && self.filled(plan, &starts)
+                {
+                    self.unroll = None;
+                    self.once = false;
+                    return kept_after;
+                }
+                if let Some(plan) = plan.filter(|plan| !self.f.small || self.whole_rounds(plan, &starts)) {
                     let lanes = if plan.float { 2 } else { vector_bytes(self.cg.cpu) / i64::from(plan.size) };
                     // (or, from where it starts, to a limit known to be that near: `if n <= 16 {
                     // for i in 0..n ... }`)
@@ -14217,7 +14260,7 @@ fn known_zero(f: &mut Func) {
                 let quiet = through
                     && body.iter().all(|x| {
                         f.blocks[*x].ins.iter().all(|ins| match ins {
-                            Ins::Store { src: Op::I(0), .. } | Ins::Move16 { from: None, .. } | Ins::Fill { from: None, .. } => true,
+                            Ins::Store { src: Op::I(0), .. } | Ins::Move16 { from: None, .. } | Ins::Fill { from: None, byte: 0, .. } => true,
                             Ins::Store { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::MemBin { .. } | Ins::Move16 { .. } | Ins::Fill { .. } | Ins::Call { .. } | Ins::Vector(_) | Ins::Params(_) | Ins::Utf8 { .. } => false,
                             other => other.uses().iter().all(|v| !alias.contains_key(v)) || matches!(other, Ins::Load { .. } | Ins::FLoad { .. }),
                         })
@@ -14268,12 +14311,14 @@ fn known_zero(f: &mut Func) {
                 (None, None) => zeros.retain(|slot, _| !exposed.contains(slot)),
             };
             match ins {
-                Ins::Fill { to, from: None, bytes } => {
+                Ins::Fill { to, from: None, bytes, byte: 0 } => {
                     if let Some((slot, d)) = alias.get(to) {
+                        // (cleared already)
+                        gone[k] = zero_covers(&zeros, *slot, *d, d + bytes);
                         zero_add(&mut zeros, *slot, *d, d + bytes);
                     }
                 }
-                Ins::Fill { to, from: Some(_), bytes } => match alias.get(to) {
+                Ins::Fill { to, bytes, .. } => match alias.get(to) {
                     Some((slot, d)) => zero_take(&mut zeros, *slot, *d, d + bytes),
                     None => zeros.retain(|slot, _| !exposed.contains(slot)),
                 },
@@ -18020,20 +18065,23 @@ impl Emit<'_, '_, '_> {
             }
             Ins::Bin { op, wide, dst, a, b } => self.bin(*op, *wide, *dst, *a, b),
             // (rdi first: the address may be in rcx or rax; rsi then, the same way)
-            Ins::Fill { to, from, bytes } => {
+            Ins::Fill { to, from, bytes, byte } => {
                 let moves: Vec<(u8, u8, Move)> = std::iter::once((RDI, self.reg[*to], Move::Whole)).chain(from.map(|f| (RSI, self.reg[f], Move::Whole))).collect();
                 self.moves(moves);
-                let (count, op) = match (from, bytes % 8, bytes % 4) {
-                    (None, 0, _) => (bytes / 8, "rep stosq"),
-                    (None, _, 0) => (bytes / 4, "rep stosd"),
-                    (None, ..) => (*bytes, "rep stosb"),
-                    (Some(_), 0, _) => (bytes / 8, "rep movsq"),
-                    (Some(_), _, 0) => (bytes / 4, "rep movsd"),
-                    (Some(_), ..) => (*bytes, "rep movsb"),
+                // (4 bytes at a time, not 8: a byte less of code)
+                let (count, op) = match (from, bytes % 4) {
+                    (None, 0) => (bytes / 4, "rep stosd"),
+                    (None, _) => (*bytes, "rep stosb"),
+                    (Some(_), 0) => (bytes / 4, "rep movsd"),
+                    (Some(_), _) => (*bytes, "rep movsb"),
                 };
                 self.emit(&format!("mov ecx, {count}"));
-                if from.is_none() {
-                    self.emit("xor eax, eax");
+                match byte {
+                    _ if from.is_some() => {}
+                    0 => self.emit("xor eax, eax"),
+                    0xFF => self.emit("or eax, -1"),
+                    _ if bytes % 4 != 0 => self.emit(&format!("mov al, {byte}")),
+                    _ => self.emit(&format!("mov eax, {}", i32::from_le_bytes([*byte; 4]))),
                 }
                 self.emit(op);
             }
