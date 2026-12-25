@@ -112,6 +112,7 @@ struct Block {
     first: int,
     last: int,
     next: int,
+    before: int,
     open: bool,
     // its lines in the document
     line: int,
@@ -444,7 +445,7 @@ fn is_block_tag(name: string) -> bool {
 
 impl Converter {
     fn new_block(&mut self, kind: int, parent: int) -> int {
-        self.blocks.push(Block { kind: kind, parent: parent, first: NONE, last: NONE, next: NONE, open: true, line: self.line, end_line: self.line, from: self.text.n, to: self.text.n, info_from: 0, info_to: 0, tight: true });
+        self.blocks.push(Block { kind: kind, parent: parent, first: NONE, last: NONE, next: NONE, before: NONE, open: true, line: self.line, end_line: self.line, from: self.text.n, to: self.text.n, info_from: 0, info_to: 0, tight: true });
         return len(self.blocks) - 1;
     }
 
@@ -523,6 +524,7 @@ impl Converter {
         }
         let b = self.new_block(kind, self.tip);
         let last = self.blocks[self.tip].last;
+        self.blocks[b].before = last;
         if last == NONE { self.blocks[self.tip].first = b; } else { self.blocks[last].next = b; }
         self.blocks[self.tip].last = b;
         self.tip = b;
@@ -540,17 +542,12 @@ impl Converter {
         }
     }
 
+    // Block `b`, its parent's last, taken out.
     fn unlink(&mut self, b: int) {
         let parent = self.blocks[b].parent;
-        let k = self.blocks[parent].first;
-        if k == b {
-            self.blocks[parent].first = self.blocks[b].next;
-            if self.blocks[parent].last == b { self.blocks[parent].last = NONE; }
-            return;
-        }
-        while self.blocks[k].next != b { k = self.blocks[k].next; }
-        self.blocks[k].next = self.blocks[b].next;
-        if self.blocks[parent].last == b { self.blocks[parent].last = k; }
+        let before = self.blocks[b].before;
+        self.blocks[parent].last = before;
+        if before == NONE { self.blocks[parent].first = NONE; } else { self.blocks[before].next = NONE; }
     }
 
     // Whether there are blank lines after `b`, before what follows it.
