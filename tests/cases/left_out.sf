@@ -1,0 +1,28 @@
+// What a struct's literal leaves out: a map, a set or a list is an empty one, in a struct inside it too. C's functions
+// that give a pointer give all of it. Texts written out and joined are one text.
+struct Box { m: Map<string, int>, xs: list[int], s: Set<int>, n: int }
+struct Outer { b: Box, k: int }
+
+fn main() {
+    let b = Box { n: 1 };
+    print(len(b.m), " ", len(b.xs), " ", len(b.s));
+    b.m["a"] = 3;
+    b.xs.push(5);
+    b.s.add(7);
+    print(b.m["a"], " ", b.xs[0], " ", 7 in b.s);
+    let o = Outer { k: 2 };
+    o.b.m["z"] = 1;
+    o.b.xs.push(4);
+    print(len(o.b.m), " ", len(o.b.xs), " ", o.b.n, " ", o.k, " ", len(b.m));
+
+    let text: *u8 = malloc(6);
+    memcpy(text, "hello", 6);
+    let l = strchr(text, 'l' as int);
+    print(l - text, " ", l[2]);
+    let file: *void = fopen("no/such/file/there", "rb");
+    print(file == null, " ", getenv("SURF_NO_SUCH_NAME") == null);
+
+    let long = "one, " + "two, "
+        + "three" + ", four";
+    print(long, " ", "a" + "b" + str(3) + "c" + "d");
+}

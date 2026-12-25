@@ -5131,6 +5131,20 @@ impl Lowering<'_> {
         value
     }
 
+    /// What a field of type `ty` is where a struct's literal leaves it out, if that's more than zeros.
+    fn empty_value(&self, ty: &Ty) -> Option<Expr> {
+        if list_name(ty).is_some() {
+            return Some(Expr::ArrayLit { elems: Vec::new(), len: 0, repeat: false, elem: None, at: 0 });
+        }
+        if let Some(name) = shared_name(ty).filter(|name| name.starts_with("Map<") || name.starts_with("Set<")) {
+            let new = self.defs.method(&name, "new")?;
+            return Some(call(&new.function, Vec::new()));
+        }
+        let Ty::Struct(name) = ty else { return None };
+        let holds = self.defs.strukt(name)?.fields.iter().any(|f| self.empty_value(&Ty::from_declared(&f.ty)).is_some());
+        holds.then(|| Expr::StructLit { name: Some(name.clone()), fields: Vec::new(), call: false, at: 0, heap: super::Heap::No })
+    }
+
     /// Struct `strukt` made from `fields` at `target`.
     fn literal_in(&mut self, target: Expr, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
         if call_form && let Some(m) = self.defs.method(strukt, CONSTRUCTOR).cloned() {
@@ -5174,13 +5188,15 @@ impl Lowering<'_> {
             order.push((i, value));
             next = i + 1;
         }
-        // (a list left out is an empty list, not no list)
-        let empty = Expr::ArrayLit { elems: Vec::new(), len: 0, repeat: false, elem: None, at: 0 };
-        for (i, field) in def.fields.iter().enumerate() {
-            if list_name(&Ty::from_declared(&field.ty)).is_some() && !order.iter().any(|(given, _)| *given == i) {
-                order.push((i, &empty));
-            }
-        }
+        // (a list, a map or a set left out is an empty one, not none; and so in a struct left out)
+        let empty: Vec<(usize, Expr)> = def
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !order.iter().any(|(given, _)| given == i))
+            .filter_map(|(i, field)| self.empty_value(&Ty::from_declared(&field.ty)).map(|value| (i, value)))
+            .collect();
+        order.extend(empty.iter().map(|(i, value)| (*i, value)));
         let indices: Vec<usize> = order.iter().map(|(i, _)| *i).collect();
         // (a string or a list just made by a call, `data: matrix_raw(n)`: the struct's from here,
         // as it is, not held by the function and then once more by the struct)

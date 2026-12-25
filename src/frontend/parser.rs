@@ -6404,6 +6404,11 @@ impl Parser {
             let rhs = operand(self);
             self.set_wanted = None;
             let rhs = rhs?;
+            // (two texts written out are one, `"a long one " + "in two parts"`)
+            if let (Expr::Literal(Literal::String(text)), Token::Plus, Expr::Literal(Literal::String(more))) = (&mut expr, &op, &rhs) {
+                text.push_str(more);
+                continue;
+            }
             let right_span = Span::new(right_start, self.prev_end);
             self.checks.push(Check::Operator { op: op.clone(), left: (expr.clone(), left_span), right: (rhs.clone(), right_span) });
             expr = self.binary(expr, op, rhs, op_span);

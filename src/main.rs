@@ -149,7 +149,18 @@ enum Action {
 #[global_allocator]
 static MEMORY: surf_lang::fast::Blocks = surf_lang::fast::Blocks;
 
+/// The compiler runs on a thread with room for code nested deeply (a sum of thousands of parts, say): Windows' first
+/// thread has 1 MB. What isn't used is only addresses, which a 32-bit compiler has fewer of.
 fn main() -> ExitCode {
+    let room = if cfg!(target_pointer_width = "64") { 512 << 20 } else { 128 << 20 };
+    match std::thread::Builder::new().stack_size(room).spawn(started).map(|thread| thread.join()) {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => ExitCode::FAILURE,
+        Err(_) => started(),
+    }
+}
+
+fn started() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Ok(Action::Help) => {
             println!("{USAGE}");

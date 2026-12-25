@@ -275,7 +275,7 @@ fn give(tasks: impl Iterator<Item = Task>) {
     (0..given.saturating_sub(new)).for_each(|_| MORE.notify_one());
     for _ in 0..new {
         // (with room for code nested deeply)
-        let made = std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+        let made = std::thread::Builder::new().stack_size(if cfg!(target_pointer_width = "64") { 256 << 20 } else { 16 << 20 }).spawn(|| {
             let mut pool = POOL.lock().unwrap();
             loop {
                 match pool.tasks.pop_front() {

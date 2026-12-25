@@ -51,6 +51,22 @@ const MATH: &[&str] = &[
     "nextafter", "nexttoward", "erf", "erfc", "tgamma", "lgamma",
 ];
 
+/// Whether C's function `name` gives a pointer, to anything: memory, or what only C looks into (a file).
+pub fn gives_pointer(name: &str) -> bool {
+    matches!(
+        name,
+        "malloc" | "calloc" | "realloc" | "aligned_alloc" | "memcpy" | "memmove" | "memset" | "memchr" | "bsearch" | "fopen" | "freopen" | "tmpfile" | "gmtime" | "localtime" | "localeconv" | "signal" | "tss_get"
+    )
+}
+
+/// Whether C's function `name` gives text, a pointer to its bytes.
+pub fn gives_text(name: &str) -> bool {
+    matches!(
+        name,
+        "getenv" | "fgets" | "gets" | "tmpnam" | "strcpy" | "strncpy" | "strcat" | "strncat" | "strchr" | "strrchr" | "strpbrk" | "strstr" | "strtok" | "strerror" | "strdup" | "strndup" | "setlocale" | "asctime" | "ctime"
+    )
+}
+
 /// POSIX's and Windows' functions that Surf's programs (keys read without Enter, the time, threads)
 /// and its runtime call.
 const SYSTEM: &[&str] = &[
