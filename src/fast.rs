@@ -54,7 +54,8 @@ impl Hasher for Fast {
 }
 
 /// Pieces up to `LARGEST` bytes, in sizes of 16 to 1,024 by 16 and then the powers of two, from blocks of a
-/// thread's own; one given back goes to the front of its size's list. Larger ones are the system's.
+/// thread's own; one given back goes to the front of its size's list. Larger ones are the system's, and kept
+/// for any thread to use again: each page the system gives anew is one it stops the thread to clear.
 pub struct Blocks;
 
 const BLOCK: usize = 1 << 20;
@@ -82,12 +83,51 @@ fn size_class(size: usize) -> (usize, usize) {
     }
 }
 
+/// The lists of the larger pieces given back: four sizes to each power of two.
+static LARGE: [Mutex<usize>; LARGES] = [const { Mutex::new(0) }; LARGES];
+const LARGES: usize = 4 * 16;
+
+/// The number of a larger size's list, and the bytes of its pieces (none: too large to keep).
+fn large_class(size: usize) -> Option<(usize, usize)> {
+    let power = (size - 1).ilog2();
+    let step = 1 << (power - 2);
+    let steps = size.div_ceil(step);
+    let class = (power - LARGEST.trailing_zeros()) as usize * 4 + steps - 5;
+    (class < LARGES).then_some((class, steps * step))
+}
+
+unsafe fn alloc_large(size: usize) -> *mut u8 {
+    let Some((class, bytes)) = large_class(size) else {
+        return unsafe { System.alloc(Layout::from_size_align_unchecked(size, 16)) };
+    };
+    let mut first = LARGE[class].lock().unwrap();
+    let at = *first as *mut u8;
+    if at.is_null() {
+        drop(first);
+        return unsafe { System.alloc(Layout::from_size_align_unchecked(bytes, 16)) };
+    }
+    *first = unsafe { *at.cast::<usize>() };
+    at
+}
+
+unsafe fn dealloc_large(at: *mut u8, size: usize) {
+    let Some((class, _)) = large_class(size) else {
+        return unsafe { System.dealloc(at, Layout::from_size_align_unchecked(size, 16)) };
+    };
+    let mut first = LARGE[class].lock().unwrap();
+    unsafe { *at.cast::<usize>() = *first };
+    *first = at as usize;
+}
+
 // SAFETY: a piece is part of a block no other piece overlaps, at a multiple of 16 bytes, at least as large as
 // asked, and is on its list only between `dealloc` and the next `alloc` of its size.
 unsafe impl GlobalAlloc for Blocks {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if layout.size() > LARGEST || layout.align() > 16 {
+        if layout.align() > 16 {
             return unsafe { System.alloc(layout) };
+        }
+        if layout.size() > LARGEST {
+            return unsafe { alloc_large(layout.size()) };
         }
         let (class, bytes) = size_class(layout.size());
         OWN.with(|own| {
@@ -112,8 +152,11 @@ unsafe impl GlobalAlloc for Blocks {
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        if layout.size() > LARGEST || layout.align() > 16 {
+        if layout.align() > 16 {
             return unsafe { System.dealloc(at, layout) };
+        }
+        if layout.size() > LARGEST {
+            return unsafe { dealloc_large(at, layout.size()) };
         }
         let (class, _) = size_class(layout.size());
         OWN.with(|own| {
@@ -123,12 +166,15 @@ unsafe impl GlobalAlloc for Blocks {
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let small = |n: usize| n <= LARGEST && layout.align() <= 16;
-        if !small(layout.size()) && !small(size) {
+        if layout.align() > 16 {
             return unsafe { System.realloc(at, layout, size) };
         }
-        if small(layout.size()) && small(size) && size_class(layout.size()).0 == size_class(size).0 {
-            return at;
+        // (which list it's of; none: the system's)
+        let list = |n: usize| if n <= LARGEST { Some(size_class(n).0) } else { large_class(n).map(|(class, _)| SIZES + class) };
+        match (list(layout.size()), list(size)) {
+            (Some(was), Some(is)) if was == is => return at,
+            (None, None) => return unsafe { System.realloc(at, Layout::from_size_align_unchecked(layout.size(), 16), size) },
+            _ => {}
         }
         let new = unsafe { self.alloc(Layout::from_size_align_unchecked(size, layout.align())) };
         if !new.is_null() {
@@ -174,18 +220,27 @@ pub fn done(what: &str) {
 }
 
 thread_local! {
-    static ABREAST: Cell<bool> = const { Cell::new(false) };
+    /// How many threads what's done here may be given: any number (0), one on a thread of `abreast`, or its
+    /// share of them for one of several things done at once (see `together`).
+    static SHARE: Cell<usize> = const { Cell::new(0) };
 }
+
+/// The most threads used at once.
+const MOST: usize = 12;
 
 /// How many threads are worth starting for `items` things to do, `least` of them worth one.
 pub fn threads(items: usize, least: usize) -> usize {
     static CORES: OnceLock<usize> = OnceLock::new();
     // (what's done on a thread of `abreast` is one of enough things done at once)
-    if ABREAST.get() {
+    let share = match SHARE.get() {
+        0 => MOST,
+        share => share,
+    };
+    if share == 1 {
         return 1;
     }
     let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    (items / least.max(1)).clamp(1, cores.min(12))
+    (items / least.max(1)).clamp(1, cores.min(share))
 }
 
 /// `work(0)` to `work(n - 1)`, each on a thread of its own (the first here), their results in order. One
@@ -198,7 +253,7 @@ pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
             let thread = std::thread::Builder::new().stack_size(16 << 20);
             let made = thread.spawn_scoped(s, move || {
                 take_left();
-                ABREAST.set(true);
+                SHARE.set(1);
                 let result = work(i);
                 leave();
                 result
@@ -206,15 +261,63 @@ pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
             made.ok()
         };
         let started: Vec<_> = (1..n).map(start).collect();
-        let was = ABREAST.replace(true);
+        let was = SHARE.replace(1);
         let first = work(0);
-        ABREAST.set(was);
+        SHARE.set(was);
         let rest = started.into_iter().enumerate().map(|(i, t)| match t {
             Some(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
             None => work(i + 1),
         });
         std::iter::once(first).chain(rest).collect()
     })
+}
+
+/// Something done while other things are: on a thread of its own, or already (see `Together::start`).
+pub enum Later<'s, R> {
+    Done(R),
+    Thread(std::thread::ScopedJoinHandle<'s, R>),
+}
+
+impl<R> Later<'_, R> {
+    /// What it gives, once it's done.
+    pub fn get(self) -> R {
+        match self {
+            Later::Done(r) => r,
+            Later::Thread(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+        }
+    }
+}
+
+/// Things done at once, none of which waits for another (see `together`).
+pub struct Together<'s, 'e> {
+    scope: &'s std::thread::Scope<'s, 'e>,
+    share: usize,
+}
+
+impl<'s> Together<'s, '_> {
+    /// Start `work`, which may itself be done in parts, on its share of the threads.
+    pub fn start<R: Send + 's>(&self, work: impl FnOnce() -> R + Send + 's) -> Later<'s, R> {
+        if self.share == 0 {
+            return Later::Done(work());
+        }
+        let share = self.share;
+        let made = std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(self.scope, move || {
+            take_left();
+            SHARE.set(share);
+            let result = work();
+            leave();
+            result
+        });
+        Later::Thread(made.expect("the system has room for a thread"))
+    }
+}
+
+/// `work`, which starts about `count` things that may be done at once if there are `items` enough to look at
+/// for threads to be worth it (else each is done as it's started).
+pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&Together<'s, 'e>) -> R) -> R {
+    let threads = threads(items, FEW);
+    let share = if threads < 2 { 0 } else { (2 * threads).div_ceil(count.max(1)).max(1) };
+    std::thread::scope(|scope| work(&Together { scope, share }))
 }
 
 /// Fewer functions (or what else a program has many of) than twice this are gone through on one thread:
@@ -313,6 +416,11 @@ mod tests {
 
     #[test]
     fn pieces_keep_their_bytes() {
+        for size in (LARGEST + 1..LARGEST * 9).step_by(777).chain((16..32).flat_map(|p| [(1 << p) - 1, 1 << p, (1 << p) + 1])).filter(|n| *n > LARGEST) {
+            let class = large_class(size);
+            assert!(class.is_none_or(|(class, bytes)| bytes >= size && bytes <= size + size / 4 && large_class(bytes) == Some((class, bytes))), "{size}");
+        }
+        assert_eq!(large_class(LARGEST + 1).unwrap().0, 0);
         let mut held: Vec<(*mut u8, Layout, u8)> = Vec::new();
         for i in 0..4000usize {
             let layout = Layout::from_size_align(1 + i * 37 % 40000, 1 << (i % 5)).unwrap();

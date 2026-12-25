@@ -380,30 +380,75 @@ pub fn generate<'a>(
         lane_numbers: false,
     };
 
-    // (what `lir` makes the functions with: all but a very big one, see `lir::supported`)
-    cg.results_read = Arc::new(lir::results_read(&cg, nodes));
-    let kinds: HashMap<&str, common::VarKind> = cg.globals.iter().map(|g| (g.name.as_str(), g.kind)).collect();
-    let supported = cg.parts(nodes, |cg, part| {
-        let supported = part.iter().filter_map(|n| match n {
-            IRNode::Function { name, params, body, .. } if lir::supported(cg, &kinds, name, params, body) => Some(name.clone()),
-            _ => None,
+    // (each looks through the whole program, and none needs another's: all at once, in a big one. What `cg`
+    // knows goes to each with types of its own, as in `parts`)
+    struct Lent<'t>(CodeGen<'t>);
+    // SAFETY: as in `ahead`.
+    unsafe impl Send for Lent<'_> {}
+    let optimized = opt >= Opt::O1;
+    let owned: Vec<Types> = (0..4).map(|_| types.another()).collect();
+    let mut lent = owned.iter().map(|types| Lent(CodeGen { types, ..cg.clone() }));
+    let mut lent = || lent.next().expect("one each");
+    let (for_results, for_kinds, for_globals, for_tables) = (lent(), lent(), lent(), lent());
+    let runtime_text = functions.contains_key("main");
+    crate::fast::together(nodes.len(), 9, |at_once| {
+        let results_read = at_once.start(move || {
+            let lent = for_results;
+            lir::results_read(&lent.0, nodes)
         });
-        supported.collect::<Vec<_>>()
+        // (what `lir` makes the functions with: all but a very big one, see `lir::supported`)
+        let supported = at_once.start(move || {
+            let lent = for_kinds;
+            let cg = &lent.0;
+            let kinds: HashMap<&str, common::VarKind> = cg.globals.iter().map(|g| (g.name.as_str(), g.kind)).collect();
+            let supported = cg.parts(nodes, |cg, part| {
+                let supported = part.iter().filter_map(|n| match n {
+                    IRNode::Function { name, params, body, .. } if lir::supported(cg, &kinds, name, params, body) => Some(name.clone()),
+                    _ => None,
+                });
+                supported.collect::<Vec<_>>()
+            });
+            supported.into_iter().flatten().collect()
+        });
+        let unused_params = at_once.start(move || lir::unused_params(nodes));
+        let unkept = at_once.start(move || lir::unkept_params(nodes));
+        let static_texts = at_once.start(move || lir::static_texts(nodes));
+        // (floats' texts are made in the shared library if the program has it for its math)
+        let shared_text = at_once.start(move || runtime_text && common::uses_shared(nodes));
+        // (these are for what `-O0` doesn't do)
+        let globals = optimized.then(|| {
+            at_once.start(move || {
+                let mut lent = for_globals;
+                let cg = &mut lent.0;
+                cg.private_globals = Arc::new(lir::private_globals(cg, nodes));
+                (cg.private_globals.clone(), lir::touched_globals(cg, nodes))
+            })
+        });
+        let recursive = optimized.then(|| at_once.start(move || lir::recursive(nodes)));
+        let tables = at_once.start(move || {
+            let lent = for_tables;
+            lir::read_only_tables(&lent.0, nodes)
+        });
+        cg.results_read = Arc::new(results_read.get());
+        cg.lir = Arc::new(supported.get());
+        cg.unused_params = Arc::new(unused_params.get());
+        cg.unkept = Arc::new(unkept.get());
+        cg.static_texts = Arc::new(static_texts.get());
+        cg.shared_text = shared_text.get();
+        if let Some(globals) = globals {
+            let (private, touched) = globals.get();
+            cg.private_globals = private;
+            cg.touched_globals = Arc::new(touched);
+        }
+        if let Some(recursive) = recursive {
+            cg.recursive = Arc::new(recursive.get());
+        }
+        cg.tables = Arc::new(tables.get());
     });
-    cg.lir = Arc::new(supported.into_iter().flatten().collect());
-    cg.unused_params = Arc::new(lir::unused_params(nodes));
-    cg.unkept = Arc::new(lir::unkept_params(nodes));
-    cg.static_texts = Arc::new(lir::static_texts(nodes));
-    // (floats' texts are made in the shared library if the program has it for its math)
-    cg.shared_text = functions.contains_key("main") && common::uses_shared(nodes);
     cg.runtime_printf = cg.shared_text || common::runtime_printf_pays(nodes, types);
-    let (inline, leaves) = if opt < Opt::O1 { Default::default() } else { lir::inlined(&cg, nodes) };
+    let (inline, leaves) = if optimized { lir::inlined(&cg, nodes) } else { Default::default() };
     cg.inline = Arc::new(inline);
     cg.leaf_inline = Arc::new(leaves);
-    cg.recursive = Arc::new(lir::recursive(nodes));
-    cg.private_globals = Arc::new(lir::private_globals(&cg, nodes));
-    cg.touched_globals = Arc::new(lir::touched_globals(&cg, nodes));
-    cg.tables = Arc::new(lir::read_only_tables(&cg, nodes));
     // (traps where the system lets a program catch them: see `traps_table`)
     cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
     if cg.trapping {
@@ -431,7 +476,7 @@ pub fn generate<'a>(
     if check_cpu {
         cg.runtime.insert(runtime::CPU_MISSING.to_string());
     }
-    let mut ahead = if dialect.shared.is_none() { cg.ahead(nodes) } else { HashMap::default() };
+    let mut ahead = if dialect.shared.is_none() { cg.ahead(nodes, on_demand.then_some("main")) } else { HashMap::default() };
     crate::fast::done("code: functions ahead");
     let mut done = BTreeSet::new();
     // (the runtime's functions go in an object of their own, linked with the program's as C's
@@ -469,7 +514,10 @@ pub fn generate<'a>(
             let node = common::function_named(nodes, &wanted);
             if let IRNode::Function { name, params, return_type, body } = node {
                 let start = cg.out.len();
-                cg.function(name, params, return_type, body);
+                match ahead.remove(name.as_str()) {
+                    Some(made) => cg.join(made),
+                    None => cg.function(name, params, return_type, body),
+                }
                 if split {
                     runtime_code.push_str(&cg.out.split_off(start));
                     runtime_symbols.push(dialect.function_symbol(name));
@@ -1173,32 +1221,70 @@ impl CodeGen<'_> {
         }
     }
 
-    /// The code of a big program's own functions, made on several threads: each function's apart, numbered from
-    /// nothing, to be put with the rest where it belongs (see `join`).
-    fn ahead<'n>(&self, nodes: &'n [IRNode]) -> HashMap<&'n str, Made> {
-        let functions: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::is_runtime(name))).collect();
-        let threads = crate::fast::threads(functions.len(), 100);
+    /// The code of the functions the program needs, made on several threads: each function's apart, numbered
+    /// from nothing, to be put with the rest where it belongs (see `join`). `wanted` first (or all but the
+    /// runtime's), then what their code calls: whichever is known to be needed is made by the thread that's free.
+    fn ahead<'n>(&self, nodes: &'n [IRNode], wanted: Option<&str>) -> HashMap<&'n str, Made> {
+        let functions: HashMap<&str, &IRNode> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some((name.as_str(), n)) } else { None }).collect();
+        let own = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::is_runtime(name)));
+        let threads = crate::fast::threads(own.clone().count(), 10);
         if threads < 2 {
             return HashMap::default();
         }
+        struct Work<'n> {
+            /// those to be made next, the last first
+            left: Vec<&'n IRNode>,
+            asked: HashSet<&'n str>,
+            /// how many threads are making one, which may ask for more
+            busy: usize,
+        }
+        let mut work = Work { left: Vec::new(), asked: HashSet::default(), busy: 0 };
+        match wanted {
+            Some(first) => work.left.extend(functions.get(first)),
+            None => work.left.extend(own),
+        }
+        work.left.extend(self.runtime.iter().filter_map(|f| functions.get(f.as_str())));
+        for n in &work.left {
+            let IRNode::Function { name, .. } = n else { unreachable!("a function") };
+            work.asked.insert(name);
+        }
+        let work = Mutex::new(work);
+        let more = std::sync::Condvar::new();
         let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
         struct Lent<'t>(CodeGen<'t>);
         // SAFETY: all that keeps it on one thread is its types, which keep what they find as they go: each has
         // `types` of its own here, which only the thread that takes it uses.
         unsafe impl Send for Lent<'_> {}
-        let own: Vec<Mutex<Option<Lent>>> = types.iter().map(|types| Mutex::new(Some(Lent(CodeGen { types, ..self.clone() })))).collect();
-        let next = AtomicUsize::new(0);
+        let own: Vec<Mutex<Option<Lent>>> = types.iter().map(|types| Mutex::new(Some(Lent(CodeGen { types, runtime: BTreeSet::new(), called: BTreeSet::new(), ..self.clone() })))).collect();
+        // (a thread that panics ends the wait of the others)
+        struct Busy<'w, 'n>(&'w Mutex<Work<'n>>, &'w std::sync::Condvar);
+        impl Drop for Busy<'_, '_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).busy -= 1;
+                self.1.notify_all();
+            }
+        }
         let made = crate::fast::abreast(threads, |i| {
-            const FEW: usize = 8;
             let Lent(mut cg) = own[i].lock().unwrap().take().expect("one each");
             let globals = cg.globals.len();
             let mut made: Vec<(&str, Made)> = Vec::new();
             loop {
-                let from = next.fetch_add(FEW, Ordering::Relaxed);
-                if from >= functions.len() {
+                let mut now = work.lock().unwrap();
+                while now.left.is_empty() && now.busy > 0 {
+                    now = more.wait(now).unwrap();
+                }
+                // (a few at once where there are many)
+                let few = (now.left.len() / (threads * 4)).clamp(1, 8).min(now.left.len());
+                if few == 0 {
                     return made;
                 }
-                for n in &functions[from..functions.len().min(from + FEW)] {
+                let at = now.left.len() - few;
+                let next = now.left.split_off(at);
+                now.busy += 1;
+                drop(now);
+                let busy = Busy(&work, &more);
+                let from = made.len();
+                for n in next {
                     let IRNode::Function { name, params, return_type, body } = n else { unreachable!("a function") };
                     cg.function(name, params, return_type, body);
                     let part = Made {
@@ -1216,6 +1302,16 @@ impl CodeGen<'_> {
                     cg.literal_ids.clear();
                     made.push((name, part));
                 }
+                let mut now = work.lock().unwrap();
+                for name in made[from..].iter().flat_map(|(_, part)| part.called.iter().chain(&part.runtime)) {
+                    if let Some((name, n)) = functions.get_key_value(name.as_str())
+                        && now.asked.insert(name)
+                    {
+                        now.left.push(n);
+                    }
+                }
+                drop(now);
+                drop(busy);
             }
         });
         made.into_iter().flatten().collect()
