@@ -192,10 +192,21 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (how the program's sets are made, see `sets.sf`'s `made`)
     let mut set_ways = [true, false, false, false];
     let mut made_collection = false;
+    // (and each function made of a lambda, with the variables the lambda captured: what `#closure(...)` lists
+    // after the function's name)
+    let mut closures: HashMap<String, Vec<String>> = HashMap::default();
     let ways = crate::fast::parts(&nodes, |part| {
         let mut set_ways = [false; 4];
         let mut made_collection = false;
+        let mut closures = Vec::new();
         super::operators::each_expr(part, &mut |e| {
+            if let Expr::Call { name, args } = e
+                && name == structs::CLOSURE
+                && let Some(Expr::Literal(Literal::String(function))) = args.first()
+            {
+                let captured = args[1..].iter().filter_map(|a| if let Expr::Variable(v) = a { Some(v.clone()) } else { None }).collect();
+                closures.push((function.clone(), captured));
+            }
             let how = match e {
                 Expr::Method { method, args, .. } if method == "__made__" => args.first(),
                 // (Java's `new HashSet<Integer>()`: `Set<int>::made_new(2)`)
@@ -211,9 +222,10 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                 made_collection = true;
             }
         });
-        (set_ways, made_collection)
+        (set_ways, made_collection, closures)
     });
-    for (ways, collection) in ways {
+    for (ways, collection, found) in ways {
+        closures.extend(found);
         (0..4).for_each(|way| set_ways[way] |= ways[way]);
         made_collection |= collection;
     }
@@ -256,7 +268,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         function_values: Vec::new(),
         c_lambdas: Vec::new(),
         list_wanted: None,
-        closures: closures(&nodes),
+        closures,
         deferred: HashMap::default(),
         unset: HashSet::default(),
         ahead: false,
@@ -736,26 +748,6 @@ fn statement(e: Expr) -> IRNode {
         Expr::Call { name, args } => IRNode::Call { name, args },
         other => IRNode::Eval(other),
     }
-}
-
-/// The IR name of parameter `param` of function `func`.
-/// Each function made of a lambda in `nodes` (the program as written), with the variables the
-/// lambda captured: what `#closure(...)` lists after the function's name.
-fn closures(nodes: &[IRNode]) -> HashMap<String, Vec<String>> {
-    let found = crate::fast::parts(nodes, |part| {
-        let mut found = Vec::new();
-        super::optimize::visit(part, &mut |_| {}, &mut |e| {
-            if let Expr::Call { name, args } = e
-                && name == structs::CLOSURE
-                && let Some(Expr::Literal(Literal::String(function))) = args.first()
-            {
-                let captured = args[1..].iter().filter_map(|a| if let Expr::Variable(v) = a { Some(v.clone()) } else { None }).collect();
-                found.push((function.clone(), captured));
-            }
-        });
-        found
-    });
-    found.into_iter().flatten().collect()
 }
 
 /// The struct of a list of type `ty` (`List<int>`), if it's one (see `lists.sf`).

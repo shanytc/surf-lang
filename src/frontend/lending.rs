@@ -79,7 +79,9 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
     let check = Check { types, defs, readers: &readers };
     let mut lends = HashMap::default();
     for (name, (params, body)) in &functions {
-        if dispatched(name) {
+        // (most functions take no struct, as is seen from what's written)
+        let struct_written = |ty: &Type| ty.has_holes() || matches!(Ty::from_declared(ty), Ty::Struct(_));
+        if !params.iter().any(|(p, ty)| p != "self" && struct_written(ty)) || dispatched(name) {
             continue;
         }
         let flags: Vec<bool> = params
