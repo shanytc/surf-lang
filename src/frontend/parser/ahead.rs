@@ -32,7 +32,7 @@ struct Read {
     function_spans: HashMap<String, Span>,
     function_info: HashMap<String, FuncInfo>,
     vars: HashMap<String, VarInfo>,
-    checks: Vec<Check>,
+    checks: Pieces<Check>,
     func_decls: HashMap<String, Vec<Decl>>,
     loop_vars: HashMap<String, (String, Span)>,
     const_pointees: HashMap<String, Span>,
@@ -42,7 +42,7 @@ struct Read {
     method_sites: Vec<(String, usize)>,
     global_uses: Vec<(String, String, Span)>,
     constants: HashMap<String, i64>,
-    flows: Vec<Flow>,
+    flows: Pieces<Flow>,
     optionals: Vec<&'static super::super::structs::EnumDef>,
     float_texts: HashMap<u64, Option<String>>,
     c_heap: bool,
@@ -308,7 +308,7 @@ impl Parser {
         self.function_spans.extend(read.function_spans);
         self.function_info.extend(read.function_info);
         self.vars.extend(read.vars);
-        self.checks.extend(read.checks);
+        self.checks.append(read.checks);
         for (func, decls) in read.func_decls {
             self.func_decls.entry(func).or_default().extend(decls);
         }
@@ -324,7 +324,7 @@ impl Parser {
         self.method_sites.extend(read.method_sites.into_iter().map(|(func, at)| (func, at + checks)));
         self.global_uses.extend(read.global_uses);
         self.constants.extend(read.constants);
-        self.flows.extend(read.flows);
+        self.flows.append(read.flows);
         for optional in read.optionals {
             let mut known = self.defs.optionals.write().unwrap();
             if !known.iter().any(|e| e.name == optional.name) {

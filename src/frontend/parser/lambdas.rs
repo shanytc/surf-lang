@@ -315,7 +315,7 @@ impl Parser {
         let decls = std::mem::replace(&mut self.decls, outer_decls);
         self.func_decls.entry(name.clone()).or_default().extend(decls);
         let flows = std::mem::replace(&mut self.flows, outer_flows);
-        self.lifted_flows.extend(flows);
+        self.lifted_flows.append(flows);
         self.current_func = outer_func;
         let node = made?;
         let _ = start;

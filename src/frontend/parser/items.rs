@@ -2158,8 +2158,8 @@ impl Parser {
             let lit = self.brace_literal(None, start)?;
             let Expr::StructLit { fields, .. } = lit else { unreachable!("brace_literal makes struct literals") };
             // the braces are the array's values, not a struct: their check is the array's
-            if matches!(self.checks.last(), Some(Check::StructLit { name: None, .. })) {
-                self.checks.pop();
+            if matches!(self.checks.latest().last(), Some(Check::StructLit { name: None, .. })) {
+                self.checks.latest().pop();
             }
             if fields.iter().any(|(name, _)| name.is_some()) {
                 return Err(Diagnostic::error("an array's values have no names").label(ty_span, "an array").help("write the values in order: `{1, 2, 3}`"));

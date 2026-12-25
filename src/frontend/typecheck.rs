@@ -7,7 +7,7 @@
 //! type (`int x`, `let x: int`, `auto x = ...`, `p: *int`, `-> int`) are compared with it.
 
 use std::cell::RefCell;
-use crate::fast::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet, Pieces};
 
 use super::format::Hole;
 use super::parser::closest;
@@ -176,12 +176,12 @@ pub(crate) enum Into {
 /// Run `checks` on the program `nodes`: one error for each that fails.
 pub(crate) fn check(
     nodes: &[IRNode],
-    checks: &[Check],
+    checks: &Pieces<Check>,
     vars: &HashMap<String, VarInfo>,
     functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
     function_info: &HashMap<String, FuncInfo>,
     defs: &mut Defs,
-    flows: &[Flow],
+    flows: &Pieces<Flow>,
     source: &[char],
 ) -> Vec<Diagnostic> {
     let autos = vars
@@ -233,15 +233,16 @@ pub(crate) fn check(
     if threads > 1 {
         let base_of = base.program();
         let own: Vec<std::sync::Mutex<Option<Types>>> = (0..threads).map(|_| std::sync::Mutex::new(Some(types.another()))).collect();
-        let parts: Vec<&[Check]> = checks.chunks(checks.len().div_ceil(threads * 4)).collect();
+        let parts: Vec<&[Check]> = checks.pieces().flat_map(|piece| piece.chunks(checks.len().div_ceil(threads * 4))).collect();
         let mut runs: Vec<&[Flow]> = Vec::new();
-        let mut rest = flows;
         let each = flows.len().div_ceil(threads * 4).max(1);
-        while !rest.is_empty() {
-            let end = rest.iter().skip(each).position(|f| matches!(f, Flow::Function)).map_or(rest.len(), |at| at + each);
-            let (run, more) = rest.split_at(end);
-            runs.push(run);
-            rest = more;
+        for mut rest in flows.pieces() {
+            while !rest.is_empty() {
+                let end = rest.iter().skip(each).position(|f| matches!(f, Flow::Function)).map_or(rest.len(), |at| at + each);
+                let (run, more) = rest.split_at(end);
+                runs.push(run);
+                rest = more;
+            }
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
         let made = crate::fast::abreast(threads, |i| {
@@ -252,7 +253,7 @@ pub(crate) fn check(
                 let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let found = match (parts.get(at), runs.get(at.wrapping_sub(parts.len()))) {
                     (Some(part), _) => part.iter().filter_map(|c| checker.check(c)).collect(),
-                    (_, Some(run)) => checker.moves(run),
+                    (_, Some(run)) => checker.moves(run.iter()),
                     _ => return made,
                 };
                 made.push((at, found, checker.more.take()));
@@ -278,7 +279,7 @@ pub(crate) fn check(
         errors.append(&mut moves);
     } else {
         errors.extend(checks.iter().filter_map(|c| checker.check(c)));
-        errors.extend(checker.moves(flows));
+        errors.extend(checker.moves(flows.iter()));
     }
     errors.extend(checker.implementations());
     errors.extend(checker.more.take());
@@ -2150,7 +2151,7 @@ impl Checker<'_> {
     /// Values with destructors used after they've been moved (into another variable, a function,
     /// ...), moved in a loop (the next round would have nothing to move), or moved out of where
     /// they can't be (a field, an array, `self`, a global, a `for` loop's variable).
-    fn moves(&self, flows: &[Flow]) -> Vec<Diagnostic> {
+    fn moves<'f>(&self, flows: impl Iterator<Item = &'f Flow>) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         // where each variable moved out of was moved
         let mut moved: HashMap<String, Span> = HashMap::default();

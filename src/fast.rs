@@ -320,6 +320,98 @@ pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&To
     std::thread::scope(|scope| work(&Together { scope, share }))
 }
 
+/// A long list in pieces: one made on another thread becomes a piece of it as it is, not copied.
+#[derive(Debug, Clone)]
+pub struct Pieces<T> {
+    /// the pieces before the last, each with how many values come before it
+    done: Vec<(usize, Vec<T>)>,
+    /// the piece that's added to
+    last: Vec<T>,
+    /// how many come before that
+    before: usize,
+}
+
+impl<T> Default for Pieces<T> {
+    fn default() -> Self {
+        Pieces { done: Vec::new(), last: Vec::new(), before: 0 }
+    }
+}
+
+impl<T> Pieces<T> {
+    pub fn push(&mut self, value: T) {
+        self.last.push(value);
+    }
+
+    pub fn len(&self) -> usize {
+        self.before + self.last.len()
+    }
+
+    /// The values added since the last piece was put in.
+    pub fn latest(&mut self) -> &mut Vec<T> {
+        &mut self.last
+    }
+
+    /// `more` at the end, in its pieces.
+    pub fn append(&mut self, more: Pieces<T>) {
+        for piece in more.done.into_iter().map(|(_, piece)| piece).chain(std::iter::once(more.last)).filter(|piece| !piece.is_empty()) {
+            if !self.last.is_empty() {
+                let full = std::mem::take(&mut self.last);
+                let before = self.before;
+                self.before += full.len();
+                self.done.push((before, full));
+            }
+            self.done.push((self.before, piece));
+            self.before += self.done.last().expect("just put there").1.len();
+        }
+    }
+
+    pub fn pieces(&self) -> impl DoubleEndedIterator<Item = &[T]> {
+        self.done.iter().map(|(_, piece)| &piece[..]).chain(std::iter::once(&self.last[..]))
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
+        self.pieces().flatten()
+    }
+
+    pub fn get(&self, at: usize) -> Option<&T> {
+        if at >= self.before {
+            return self.last.get(at - self.before);
+        }
+        let (before, piece) = &self.done[self.done.partition_point(|(before, _)| *before <= at) - 1];
+        piece.get(at - before)
+    }
+
+    /// The first `n`, the last of them first.
+    pub fn back_from(&self, n: usize) -> impl Iterator<Item = &T> {
+        let last = &self.last[..n.saturating_sub(self.before).min(self.last.len())];
+        let done = &self.done[..self.done.partition_point(|(before, _)| *before < n)];
+        last.iter().rev().chain(done.iter().rev().flat_map(move |(before, piece)| piece[..(n - before).min(piece.len())].iter().rev()))
+    }
+
+    /// Only those that `keep` says (a value's place isn't what it was, then).
+    pub fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        let whole = std::mem::take(self);
+        for mut piece in whole.done.into_iter().map(|(_, piece)| piece).chain(std::iter::once(whole.last)) {
+            piece.retain(&keep);
+            self.append(Pieces { done: Vec::new(), last: piece, before: 0 });
+        }
+    }
+
+    /// Let go of them, on several threads if they're many.
+    pub fn free(self)
+    where
+        T: Send,
+    {
+        let pieces: Vec<Mutex<Vec<T>>> = self.done.into_iter().map(|(_, piece)| piece).chain(std::iter::once(self.last)).map(Mutex::new).collect();
+        let next = AtomicUsize::new(0);
+        abreast(threads(self.before, 20_000), |_| {
+            while let Some(piece) = pieces.get(next.fetch_add(1, Ordering::Relaxed)) {
+                drop(std::mem::take(&mut *piece.lock().unwrap()));
+            }
+        });
+    }
+}
+
 /// Fewer functions (or what else a program has many of) than twice this are gone through on one thread:
 /// starting another takes as long.
 const FEW: usize = 500;

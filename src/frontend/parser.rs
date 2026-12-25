@@ -11,7 +11,7 @@
 //!
 //! Types are checked once the whole program is read (see `typecheck`).
 
-use crate::fast::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet, Pieces};
 use std::collections::VecDeque;
 
 use crate::diagnostics::{Diagnostic, Sources, Span};
@@ -362,7 +362,7 @@ pub struct Parser {
     /// every variable (by IR name): its name as written and how its type is given
     vars: HashMap<String, VarInfo>,
     /// type checks, run once the whole program is read
-    checks: Vec<Check>,
+    checks: Pieces<Check>,
     current_func: Option<String>, // the current function being parsed
     /// the return type of the current function
     return_type: Type,
@@ -475,7 +475,7 @@ pub struct Parser {
     /// `rewrite_atomics`)
     atomic_vars: HashSet<String>,
     lifted: Vec<IRNode>,
-    lifted_flows: Vec<Flow>,
+    lifted_flows: Pieces<Flow>,
     /// the lambda being read is what a value is piped into (`x |> |v| v * 2 |> print`): its
     /// value ends where the next `|>` starts
     stage_lambda: bool,
@@ -516,7 +516,7 @@ pub struct Parser {
     /// where), in order; each becomes a field unless the struct declares it (see `resolve_defs`)
     assigned_fields: Vec<(String, String, Span)>,
     /// what each function does with its variables, in order (see `typecheck::Flow`)
-    flows: Vec<Flow>,
+    flows: Pieces<Flow>,
     /// set by a block opened with `:` (Python): how far its header's line is indented (its lines
     /// are indented more); the block's parser takes it
     pending_indent: Option<usize>,
@@ -620,7 +620,7 @@ impl Parser {
             function_spans: HashMap::default(),
             function_info: HashMap::default(),
             vars: HashMap::default(),
-            checks: Vec::new(),
+            checks: Pieces::default(),
             current_func: None,
             return_type: Type::Void,
             return_unwritten: false,
@@ -674,7 +674,7 @@ impl Parser {
             void_lambdas: HashSet::default(),
             atomic_vars: HashSet::default(),
             lifted: Vec::new(),
-            lifted_flows: Vec::new(),
+            lifted_flows: Pieces::default(),
             stage_lambda: false,
             holes: None,
             def_block: false,
@@ -692,7 +692,7 @@ impl Parser {
             class_members: HashMap::default(),
             first_pass: false,
             assigned_fields: Vec::new(),
-            flows: Vec::new(),
+            flows: Pieces::default(),
             pending_indent: None,
             layout: Vec::new(),
             pipes: Vec::new(),
@@ -777,7 +777,7 @@ impl Parser {
         let mut nodes = self.parse_items();
         // the functions made of lambdas
         nodes.append(&mut self.lifted);
-        self.flows.append(&mut self.lifted_flows);
+        self.flows.append(std::mem::take(&mut self.lifted_flows));
         if !self.global_inits.is_empty() {
             // sets the globals, top to bottom; `main` calls it first (see `lower`)
             let body = std::mem::take(&mut self.global_inits);
@@ -809,7 +809,7 @@ impl Parser {
             self.probed_copies.extend(types.wanted_maps());
             // an array's method (`a.reverse()`, `x in a`): its copy of `arrays.sf`'s function
             if let Some(generics) = self.lexer.generics.as_ref() {
-                for check in &self.checks {
+                for check in self.checks.iter() {
                     if let Check::Method { receiver, method, .. } = check
                         && let Some((element, _)) = types.of(receiver).array()
                         && element != super::types::Ty::Unknown
@@ -856,6 +856,10 @@ impl Parser {
         let type_errors =
             typecheck::check(&nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input);
         self.errors.extend(type_errors);
+        // (done with, and no longer the other holders of the program's expressions: see `ast::Part`)
+        let (checks, flows) = (std::mem::take(&mut self.checks), std::mem::take(&mut self.flows));
+        checks.free();
+        flows.free();
         let races = self.races(&nodes);
         self.errors.extend(races);
 
@@ -1573,7 +1577,7 @@ impl Parser {
             let mut args: Vec<Option<String>> = vec![None; call.args];
             let mut values: Vec<Option<Expr>> = vec![None; call.args];
             let mut seen = vec![false; call.args];
-            for check in self.checks[..call.checks.min(self.checks.len())].iter().rev() {
+            for check in self.checks.back_from(call.checks) {
                 if seen.iter().all(|s| *s) {
                     break;
                 }
@@ -3804,9 +3808,9 @@ impl Parser {
     fn assignment(&mut self, target: Expr, target_span: Span, operator: Option<(Token, Span)>, value: Expr, value_span: Span) -> IRNode {
         // a variable assigned isn't used: it's given a new value (after the value is worked out)
         if let Expr::Variable(name) = &target
-            && let Some(i) = self.flows.iter().rposition(|f| matches!(f, Flow::Use { var, span } if var == name && *span == target_span))
+            && let Some(i) = self.flows.latest().iter().rposition(|f| matches!(f, Flow::Use { var, span } if var == name && *span == target_span))
         {
-            self.flows.remove(i);
+            self.flows.latest().remove(i);
         }
         if operator.is_none() {
             let into = match &target {
@@ -4791,8 +4795,8 @@ impl Parser {
             self.expect_closing(Token::RParen, open, "`)` after the loop header")?;
             let items = match items {
                 Expr::Method { receiver, method, args } if method == "entries" && args.is_empty() => {
-                    if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entries")) {
-                        self.checks.remove(at);
+                    if let Some(at) = self.checks.latest().iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entries")) {
+                        self.checks.latest().remove(at);
                     }
                     receiver.take()
                 }
@@ -5114,8 +5118,8 @@ impl Parser {
         // (Java's `m.entrySet()`: the map's pairs, as the map itself gives them)
         let items = match items {
             Expr::Method { receiver, method, args } if method == "entrySet" && args.is_empty() => {
-                if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entrySet")) {
-                    self.checks.remove(at);
+                if let Some(at) = self.checks.latest().iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entrySet")) {
+                    self.checks.latest().remove(at);
                 }
                 receiver.take()
             }
@@ -5145,8 +5149,8 @@ impl Parser {
         // value
         let mut enumerate = enumerate;
         let forget = |parser: &mut Self, name: &str| {
-            if let Some(at) = parser.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == name)) {
-                parser.checks.remove(at);
+            if let Some(at) = parser.checks.latest().iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == name)) {
+                parser.checks.latest().remove(at);
             }
         };
         // (not `m.iter_mut()`, which gives where each value is: see `maps.sf`)
