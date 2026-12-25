@@ -324,6 +324,9 @@ impl IRTranslator {
             if room { crate::fast::abreast(ways.len(), one) } else { (0..ways.len()).map(one).collect() }
         };
         let (_, asm, libs) = made.into_iter().min_by_key(|(bytes, _, _)| *bytes).expect("a weight to try");
+        // (the program isn't waited for)
+        let count = chosen.len();
+        crate::fast::aside(chosen, count);
         (asm, libs)
     }
 }

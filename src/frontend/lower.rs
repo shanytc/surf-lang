@@ -423,6 +423,12 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             _ => None,
         })
         .collect();
+    // (what it was made from isn't waited for)
+    drop(l);
+    drop(ahead);
+    drop(types);
+    let count = nodes.len();
+    crate::fast::aside(nodes, count);
     (out, functions)
 }
 

@@ -853,8 +853,15 @@ impl Parser {
         self.check_undeclared();
         self.check_calls();
         self.make_void_lambdas(&mut nodes);
-        let type_errors =
-            typecheck::check(&nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input);
+        // (the runtime is read meanwhile)
+        let (sources, whole) = (self.lexer.sources.clone(), &nodes);
+        let (type_errors, runtime) = crate::fast::together(usize::MAX, 2, |at_once| {
+            let runtime = (!self.is_runtime).then(|| {
+                at_once.start(move || Parser::runtime(if runtime::wants_math(&sources.text, whole) { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH }))
+            });
+            let type_errors = self.type_errors(&nodes);
+            (type_errors, runtime.map(|r| r.get()))
+        });
         self.errors.extend(type_errors);
         // (done with, and no longer the other holders of the program's expressions: see `ast::Part`)
         let (checks, flows) = (std::mem::take(&mut self.checks), std::mem::take(&mut self.flows));
@@ -880,14 +887,7 @@ impl Parser {
         if !errors.is_empty() {
             return Err(errors);
         }
-        if !self.is_runtime {
-            // the runtime's functions, which the code generators emit only if they're used
-            let source = if runtime::wants_math(&self.lexer.sources.text, &nodes) { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH };
-            let mut runtime = Parser::from_source(runtime::FILE, source, None, &preprocess::Options::default()).named(runtime::FILE);
-            runtime.is_runtime = true;
-            let mut functions = runtime.parse_program().unwrap_or_else(|errors| {
-                panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(source, errors).render("runtime.sf"))
-            });
+        if let Some((mut functions, signatures)) = runtime {
             // (one function sets the globals: the runtime's first, then the program's)
             let is_globals = |n: &IRNode| matches!(n, IRNode::Function { name, .. } if name == GLOBALS_FUNCTION);
             if let Some(i) = functions.iter().position(is_globals) {
@@ -901,9 +901,25 @@ impl Parser {
                 }
             }
             nodes.extend(functions);
-            self.functions.extend(runtime.functions);
+            self.functions.extend(signatures);
         }
         Ok(nodes)
+    }
+
+    /// The errors in what the program's values are used for.
+    fn type_errors(&mut self, nodes: &[IRNode]) -> Vec<Diagnostic> {
+        typecheck::check(nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input)
+    }
+
+    /// The runtime's functions (its text: `source`), which the code generators emit only if they're used, and
+    /// what they take and give.
+    fn runtime(source: &str) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>) {
+        let mut runtime = Parser::from_source(runtime::FILE, source, None, &preprocess::Options::default()).named(runtime::FILE);
+        runtime.is_runtime = true;
+        let functions = runtime.parse_program().unwrap_or_else(|errors| {
+            panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(source, errors).render("runtime.sf"))
+        });
+        (functions, runtime.functions)
     }
 
     /// Every function, struct, trait and global of the file, as IR.

@@ -272,6 +272,18 @@ pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
     })
 }
 
+/// Let go of `value`, which has about `items` parts, while other things are done.
+pub fn aside<T: Send + 'static>(value: T, items: usize) {
+    if threads(items, FEW) > 1 {
+        // (it goes with the thread that isn't started, if there's no room for one)
+        let _ = std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
+            take_left();
+            drop(value);
+            leave();
+        });
+    }
+}
+
 /// Something done while other things are: on a thread of its own, or already (see `Together::start`).
 pub enum Later<'s, R> {
     Done(R),
