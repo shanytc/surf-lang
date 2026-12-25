@@ -7,7 +7,7 @@
 //! type (`int x`, `let x: int`, `auto x = ...`, `p: *int`, `-> int`) are compared with it.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::format::Hole;
 use super::parser::closest;
@@ -220,7 +220,7 @@ pub(crate) fn check(
                 _ => None,
             })
             .collect(),
-        resolved: RefCell::new(HashSet::new()),
+        resolved: RefCell::new(HashSet::default()),
         more: RefCell::new(Vec::new()),
     };
     errors.extend(checks.iter().filter_map(|c| checker.check(c)));
@@ -2071,14 +2071,14 @@ impl Checker<'_> {
     fn moves(&self, flows: &[Flow]) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         // where each variable moved out of was moved
-        let mut moved: HashMap<String, Span> = HashMap::new();
+        let mut moved: HashMap<String, Span> = HashMap::default();
         // the rest of this branch isn't run (after `return`, `break`, `continue`)
         let mut gone = false;
         // the `if`s around: what was moved before it, and how each branch ended
         let mut ifs: Vec<(HashMap<String, Span>, Vec<(HashMap<String, Span>, bool)>)> = Vec::new();
         // the loops around: what was moved before each, and the variables declared in it
         let mut loops: Vec<(HashMap<String, Span>, HashSet<String>, bool)> = Vec::new();
-        let mut reported: HashSet<String> = HashSet::new();
+        let mut reported: HashSet<String> = HashSet::default();
         let drops = |var: &str| self.types.has_destructor(&self.types.var(var));
         let source = |var: &str| self.vars.get(var).map_or_else(|| var.to_string(), |v| v.source.clone());
         // moved in a loop: the next round has nothing to move
@@ -2203,7 +2203,7 @@ impl Checker<'_> {
                         }
                     }
                 }
-                Flow::Loop => loops.push((moved.clone(), HashSet::new(), gone)),
+                Flow::Loop => loops.push((moved.clone(), HashSet::default(), gone)),
                 Flow::EndLoop => {
                     if !gone {
                         in_round(&moved, &loops, &mut errors, &mut reported);

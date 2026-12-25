@@ -72,7 +72,8 @@ fn swapped(op: &Token) -> Option<Token> {
     })
 }
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::{BTreeSet, HashMap};
+use crate::fast::HashMap;
+use std::collections::BTreeSet;
 
 /// The FPU control word Surf programs run with: round to nearest, 53-bit (double) precision,
 /// exceptions masked (Windows' default; Linux starts with 64-bit precision).
@@ -131,7 +132,7 @@ struct Frame {
     loads: Vec<(&'static str, String)>,
     /// the variables whose address is taken (`&x`): the only ones of its own that a function
     /// called can change
-    pointed: std::collections::HashSet<String>,
+    pointed: crate::fast::HashSet<String>,
 }
 
 impl Frame {
@@ -143,7 +144,7 @@ impl Frame {
         let mut singles = Vec::new();
         let mut loads = Vec::new();
         // `-O2`: the two most used ints, characters and pointers live in esi and edi
-        let chosen = if opt >= Opt::O2 { Self::registers(func_name, params, body, types) } else { HashMap::new() };
+        let chosen = if opt >= Opt::O2 { Self::registers(func_name, params, body, types) } else { HashMap::default() };
 
         // cdecl: caller pushes args right-to-left, so param i lives above param i - 1
         let mut offset = 8;
@@ -240,7 +241,7 @@ pub fn generate(
         last_check: None,
         assigned_at_once: Default::default(),
         literals: Vec::new(),
-        literal_ids: HashMap::new(),
+        literal_ids: HashMap::default(),
         labels: 0,
         out: String::new(),
         depth: 0,
@@ -324,7 +325,7 @@ struct CodeGen<'a> {
     last_check: Option<(&'static str, i64, usize)>,
     /// the variables of the function being generated that aren't set to 0 where they're declared
     /// (see `common::assigned_at_once`)
-    assigned_at_once: std::collections::HashSet<String>,
+    assigned_at_once: crate::fast::HashSet<String>,
     literals: Vec<String>,
     literal_ids: HashMap<String, usize>,
     labels: usize,

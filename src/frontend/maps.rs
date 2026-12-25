@@ -15,7 +15,7 @@
 //! are its methods, and so are the comparisons (`a <= b` is `a.issubset(b)`); `a |= b` (written
 //! `a = a | b`) changes `a` itself, as Python's does (`a.update(b)`).
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use super::ast::{Expr, Literal, Type};
 use super::ir::IRNode;
@@ -81,7 +81,7 @@ pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || s.name.starts_with("List<") || super::tuples::size(&s.name).is_some()) {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
     nodes
         .into_iter()
         .map(|node| match node {

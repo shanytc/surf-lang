@@ -8,7 +8,7 @@
 //! that isn't known (`s` is short, or not only held here). A piece that doesn't fit, or isn't ASCII,
 //! is added as anywhere else, `s` made whole first, and `at` and `end` worked out again.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::optimize::visit;
 use super::{Expr, IRNode, Literal, Local, PrintArg, Token, Type};
@@ -65,7 +65,7 @@ pub fn builders(nodes: &mut [IRNode]) {
             && !super::runtime::is_runtime(name)
         {
             let mut made = 0;
-            *body = loops(std::mem::take(body), name, &HashSet::new(), &mut made);
+            *body = loops(std::mem::take(body), name, &HashSet::default(), &mut made);
         }
     }
 }
@@ -85,7 +85,7 @@ fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut 
                 let mut built: Vec<String> = built_in(&stmt).into_iter().filter(|s| !done.contains(s)).collect();
                 built.sort();
                 let IRNode::Loop { cond, body, step } = stmt else { unreachable!() };
-                let mut places: HashMap<String, (String, String)> = HashMap::new();
+                let mut places: HashMap<String, (String, String)> = HashMap::default();
                 for s in &built {
                     *made += 1;
                     let (at, end) = (format!("{function}_.w{made}_var"), format!("{function}_.e{made}_var"));
@@ -112,9 +112,9 @@ fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut 
 /// The string variables loop `node` does nothing with but add to them. (None if it goes on from
 /// inside another loop around it, past what follows it.)
 fn built_in(node: &IRNode) -> Vec<String> {
-    let mut names: HashMap<String, usize> = HashMap::new();
-    let mut other: HashSet<String> = HashSet::new();
-    let mut mentions: HashMap<String, usize> = HashMap::new();
+    let mut names: HashMap<String, usize> = HashMap::default();
+    let mut other: HashSet<String> = HashSet::default();
+    let mut mentions: HashMap<String, usize> = HashMap::default();
     visit(
         std::slice::from_ref(node),
         &mut |n| match n {

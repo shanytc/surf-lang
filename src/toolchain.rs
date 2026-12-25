@@ -634,6 +634,18 @@ fn import_libraries(librarian: &Path, imports: &[String], x64: bool, dir: &Path)
 /// Visual Studio's tools folder for `arch` (`...\VC\Tools\MSVC\<newest>\bin\Hostx64\x86` or
 /// `...\x64`), or $SURF_MSVC.
 pub fn msvc_bin_dir(arch: Arch) -> Option<PathBuf> {
+    // (looked for once: the assembler and the linker are both there, and asking takes a while)
+    static FOUND: std::sync::Mutex<Vec<(Arch, Option<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+    let mut found = FOUND.lock().unwrap();
+    if let Some((_, dir)) = found.iter().find(|(a, _)| *a == arch) {
+        return dir.clone();
+    }
+    let dir = look_for_msvc(arch);
+    found.push((arch, dir.clone()));
+    dir
+}
+
+fn look_for_msvc(arch: Arch) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("SURF_MSVC") {
         return Some(PathBuf::from(dir));
     }

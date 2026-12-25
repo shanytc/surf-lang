@@ -308,7 +308,28 @@ fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
 pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec<super::ir::IRNode> {
     use super::ast::{Expr, Literal};
     use super::ir::IRNode;
-    let types = super::types::Types::infer_with(&nodes, std::collections::HashMap::new(), defs);
+    // (whether a body has an empty string at all: most have none, and the types aren't needed)
+    fn empties(body: &[IRNode]) -> bool {
+        let empty = |l: &Literal| matches!(l, Literal::String(text) if text.is_empty());
+        let mut found = false;
+        super::optimize::visit(
+            body,
+            &mut |n| {
+                found |= match n {
+                    IRNode::VarDecl(locals) => locals.iter().any(|l| l.init.as_ref().is_some_and(empty)),
+                    IRNode::Assign { value: Expr::Literal(l), .. } => empty(l),
+                    _ => false,
+                }
+            },
+            &mut |_| {},
+        );
+        found
+    }
+    let wanted = |name: &str, body: &[IRNode]| !super::runtime::is_runtime(name) && empties(body) && !closures(body);
+    if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, body, .. } if wanted(name, body))) {
+        return nodes;
+    }
+    let types = super::types::Types::infer_with(&nodes, crate::fast::HashMap::default(), defs);
     fn closures(body: &[IRNode]) -> bool {
         let mut found = false;
         super::optimize::visit(body, &mut |_| {}, &mut |e| found |= matches!(e, Expr::Call { name, .. } if name == super::structs::CLOSURE));
@@ -373,7 +394,7 @@ pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec
     nodes
         .into_iter()
         .map(|node| match node {
-            IRNode::Function { name, params, return_type, body } if !closures(&body) && !super::runtime::is_runtime(&name) => {
+            IRNode::Function { name, params, return_type, body } if wanted(&name, &body) => {
                 let whole = body.clone();
                 IRNode::Function { name, params, return_type, body: through(body, &types, &whole) }
             }

@@ -7,7 +7,7 @@
 //! lock while it prints, so what two threads print never mixes within one `print`. A program
 //! without threads is made exactly as it would be without this.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use super::optimize::children_mut;
 use super::structs::Defs;
@@ -110,7 +110,7 @@ pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if !marked && !defs.structs.iter().any(|s| s.name.starts_with("Channel<")) {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
     nodes
         .into_iter()
         .map(|node| match node {

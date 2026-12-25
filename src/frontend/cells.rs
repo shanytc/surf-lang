@@ -16,7 +16,7 @@
 //! A loop's counter that only the loop itself changes is copied too, by the lambdas made in the
 //! loop's body: each sees the value of its own time around, as in JavaScript (`let`) and Go.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::optimize::{children, children_mut, visit};
 use super::structs::{self, Defs};
@@ -27,7 +27,7 @@ use super::{Expr, IRNode, Local, PrintArg, Token, Type};
 pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     let mut nodes = bind(nodes, defs);
     // each captured variable: how many lambdas capture it
-    let mut captured: HashMap<String, usize> = HashMap::new();
+    let mut captured: HashMap<String, usize> = HashMap::default();
     visit(&nodes, &mut |_| {}, &mut |e| {
         for v in captures(e) {
             *captured.entry(v.clone()).or_default() += 1;
@@ -36,8 +36,8 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if captured.is_empty() {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
-    let mut shared = HashSet::new();
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
+    let mut shared = HashSet::default();
     for node in &nodes {
         if let IRNode::Function { body, .. } = node {
             changed(body, &captured, &types, &mut shared);
@@ -80,7 +80,7 @@ fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if !any {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
     let mut made = Vec::new();
     fn in_expr(e: &mut Expr, types: &Types, defs: &Defs, made: &mut Vec<IRNode>) {
         for inner in children_mut(e) {
@@ -279,7 +279,7 @@ fn changed(stmts: &[IRNode], captured: &HashMap<String, usize>, types: &Types, s
                 changed(body, captured, types, shared);
                 // a counter the loop's step changes: each lambda made in the body has its own
                 // time around's value, if every lambda that captures it is made there
-                let mut in_body: HashMap<String, usize> = HashMap::new();
+                let mut in_body: HashMap<String, usize> = HashMap::default();
                 visit(body, &mut |_| {}, &mut |e| {
                     for v in captures(e) {
                         *in_body.entry(v.clone()).or_default() += 1;

@@ -12,7 +12,7 @@
 //! number written in many places: shorter calls, and no matrix made of the number.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::ast::{Expr, Literal};
 use super::ir::IRNode;
@@ -91,9 +91,9 @@ pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> (Vec<IRNode>, Brackets) {
     if !defs.structs.iter().any(|s| s.name.starts_with("Vector<") || s.name.starts_with("Matrix<")) {
         return (nodes, Brackets::default());
     }
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
-    let ctx = Ctx { types: &types, defs, rows: RefCell::new(HashSet::new()) };
-    let mut shared = HashSet::new();
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
+    let ctx = Ctx { types: &types, defs, rows: RefCell::new(HashSet::default()) };
+    let mut shared = HashSet::default();
     super::optimize::visit(&nodes, &mut |_| {}, &mut |e| {
         if let Expr::Variable(v) = e
             && kind(&types.of(e)).is_some()

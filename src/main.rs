@@ -145,6 +145,9 @@ enum Action {
     Help,
 }
 
+#[global_allocator]
+static MEMORY: surf_lang::fast::Blocks = surf_lang::fast::Blocks;
+
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Ok(Action::Help) => {
@@ -385,7 +388,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
-    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe)?;
+    let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
         eprintln!("--------------- {} ({target}) ---------------\n{asm}", backend.name().to_uppercase());
@@ -433,11 +436,13 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         return Ok(Some(output));
     }
 
-    toolchain::assemble(backend, target, &assembler, &asm_path, &obj_path)?;
+    // (the program's own part and its runtime's at the same time)
     let runtime_obj = toolchain::runtime_object(&obj_path);
-    if let Some(path) = &runtime_asm {
-        toolchain::assemble(backend, target, &assembler, path, &runtime_obj)?;
-    }
+    std::thread::scope(|s| {
+        let runtime = runtime_asm.as_ref().map(|path| s.spawn(|| toolchain::assemble(backend, target, &assembler, path, &runtime_obj)));
+        let own = toolchain::assemble(backend, target, &assembler, &asm_path, &obj_path);
+        own.and(runtime.map_or(Ok(()), |r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+    })?;
     if o.emit == Emit::Obj {
         match &runtime_asm {
             Some(_) => eprintln!("wrote {} and {} ({} objects for {target}: the program and its runtime, linked together)", obj_path.display(), runtime_obj.display(), backend.name()),
@@ -465,7 +470,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 /// Check the program and generate its assembly; returns (IR dump, assembly, libraries).
 /// Errors in the program come back rendered with their source lines (`file` names the source).
 #[allow(clippy::too_many_arguments)]
-fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool) -> Result<(String, String, Vec<String>), BuildError> {
+fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<(String, String, Vec<String>), BuildError> {
     let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
     let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
@@ -474,11 +479,13 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         return Err(BuildError::Compile(CompileError::in_sources(parser.sources().clone(), vec![error]).render(file)));
     }
 
+    let shown = if dump { format!("{ir:?}") } else { String::new() };
+
     // the program is valid, so a panic in code generation is a compiler bug (or an unsupported feature)
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir.clone(), &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os);
+        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os);
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         let unknown = surf_lang::frontend::clib::unknown(&ir, &functions);
         if !unknown.is_empty() {
@@ -488,7 +495,9 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
             surf_lang::frontend::optimize::remove_checks(&mut ir);
         }
         surf_lang::frontend::optimize::own_math(&mut ir, target, math);
-        Ok(IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu))
+        let made = IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu);
+        std::mem::forget((ir, functions));
+        Ok(made)
     }));
     std::panic::set_hook(previous_hook);
     let result = match result {
@@ -505,7 +514,9 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         BuildError::Message(format!("internal compiler error: {message}
   = note: this is a bug in surf, or something it doesn't support yet"))
     })?;
-    Ok((format!("{ir:?}"), asm, libs))
+    // (what's left of the program goes when the compiler ends, all at once, not piece by piece)
+    std::mem::forget(parser);
+    Ok((shown, asm, libs))
 }
 
 /// Run the built program with the console attached; exit with its exit code.

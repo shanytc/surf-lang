@@ -12,7 +12,7 @@ use super::optimize::{children_mut, visit};
 use super::runtime::{self, ANY, FUSED};
 use super::{Expr, IRNode, Literal, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 /// What the program knows of its CPU: whether it has AVX2 and FMA (`math.sf`).
 const HAS_FMA: &str = "__sf_cpu_fused";
@@ -34,7 +34,7 @@ fn shared(name: &str) -> bool {
 
 /// The functions `body` calls.
 fn called(body: &[IRNode]) -> HashSet<String> {
-    let names = std::cell::RefCell::new(HashSet::new());
+    let names = std::cell::RefCell::new(HashSet::default());
     visit(
         body,
         &mut |n| {
@@ -59,7 +59,7 @@ fn called(body: &[IRNode]) -> HashSet<String> {
 
 /// The functions reached from `from`, going on past those `on` holds for.
 fn reached(bodies: &HashMap<&str, &[IRNode]>, from: &str, on: impl Fn(&str) -> bool) -> HashSet<String> {
-    let mut found = HashSet::from([from.to_string()]);
+    let mut found = HashSet::from_iter([from.to_string()]);
     let mut todo = vec![from.to_string()];
     while let Some(name) = todo.pop() {
         let Some(body) = bodies.get(name.as_str()) else { continue };

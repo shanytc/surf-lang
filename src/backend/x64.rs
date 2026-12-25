@@ -35,7 +35,8 @@ use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
 use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 mod lir;
 /// The weights `-Os` tries for a call against a function's code in its place (see `lir::CALLS`).
@@ -161,7 +162,7 @@ impl Frame {
         let chosen = match leaf_chosen {
             Some(chosen) => chosen,
             None if opt >= Opt::O2 => Self::registers(func_name, params, body, os, types),
-            None => HashMap::new(),
+            None => HashMap::default(),
         };
         // (a leaf's parameters that are never used need no place)
         let used: Vec<String> = if leaf { common::register_candidates_used(body, 1) } else { Vec::new() };
@@ -285,7 +286,7 @@ impl Frame {
                 eligible.contains(name) && !ty.is_float() && !matches!(ty, Ty::Array(..) | Ty::Struct(_) | Ty::View(_))
             })
             .collect();
-        let mut chosen: HashMap<String, &'static str> = HashMap::new();
+        let mut chosen: HashMap<String, &'static str> = HashMap::default();
         for (name, register) in names.iter().zip(arrival) {
             if candidates.contains(name) && !needed(register) {
                 chosen.insert(name.clone(), register);
@@ -329,16 +330,16 @@ pub fn generate<'a>(
     let mut cg = CodeGen {
         opt,
         cpu,
-        lir: HashSet::new(),
-        results_read: HashSet::new(),
-        inline: HashMap::new(),
-        leaf_inline: HashMap::new(),
-        recursive: HashSet::new(),
-        unused_params: HashMap::new(),
-        unkept: HashMap::new(),
-        private_globals: HashSet::new(),
-        touched_globals: (HashMap::new(), HashSet::new()),
-        tables: HashMap::new(),
+        lir: HashSet::default(),
+        results_read: HashSet::default(),
+        inline: HashMap::default(),
+        leaf_inline: HashMap::default(),
+        recursive: HashSet::default(),
+        unused_params: HashMap::default(),
+        unkept: HashMap::default(),
+        private_globals: HashSet::default(),
+        touched_globals: (HashMap::default(), HashSet::default()),
+        tables: HashMap::default(),
         inline_call,
         once_limit,
         static_texts: Default::default(),
@@ -363,7 +364,7 @@ pub fn generate<'a>(
         traps: Vec::new(),
         trap_stubs: Vec::new(),
         literals: Vec::new(),
-        literal_ids: HashMap::new(),
+        literal_ids: HashMap::default(),
         labels: 0,
         out: String::new(),
         depth: 0,
@@ -660,7 +661,7 @@ struct CodeGen<'a> {
     last_check: Option<(String, i64, usize)>,
     /// the variables of the function being generated that aren't set to 0 where they're declared
     /// (see `common::assigned_at_once`)
-    assigned_at_once: std::collections::HashSet<String>,
+    assigned_at_once: crate::fast::HashSet<String>,
     /// divisions of the function being generated whose divisor is zero: (label, where the division
     /// is written), each given its error code after the function's end
     zero_fails: Vec<(String, String)>,

@@ -263,6 +263,8 @@ pub struct SourceFile {
 pub struct Sources {
     pub text: Vec<char>,
     pub files: Vec<SourceFile>,
+    /// where the line endings are in `text`
+    lines: Vec<usize>,
     /// the file the program starts from
     pub main: usize,
 }
@@ -280,6 +282,7 @@ impl Sources {
         let start = self.text.len();
         self.text.extend(text.chars());
         self.text.push('\n');
+        self.lines.extend(self.text[start..].iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| start + i));
         self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len() });
         self.files.len() - 1
     }
@@ -299,7 +302,7 @@ impl Sources {
         let f = self.file_at(pos);
         let (name, start) = self.files.get(f).map_or(("", 0), |file| (file.name.as_str(), file.start));
         let before = &self.text[start..pos.min(self.text.len()).max(start)];
-        let line = before.iter().filter(|&&c| c == '\n').count() + 1;
+        let line = self.lines.partition_point(|&at| at < pos.max(start)) - self.lines.partition_point(|&at| at < start) + 1;
         let column = before.iter().rev().take_while(|&&c| c != '\n').count() + 1;
         format!("{name}:{line}:{column}")
     }

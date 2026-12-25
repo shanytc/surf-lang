@@ -11,7 +11,7 @@
 //! name: one also called through a function value, a trait's or a class's dispatch, or a
 //! constructor's maker is given its arguments by code that passes on what it got, as its own.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::ast::{Expr, PrintArg, Type};
 use super::ir::IRNode;
@@ -37,7 +37,7 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
         .collect();
     // functions called with what other code was given, as it was: function values (and
     // lambdas), traits' default methods
-    let mut forwarded = HashSet::new();
+    let mut forwarded = HashSet::default();
     for (_, body) in functions.values() {
         values(body, &mut forwarded);
     }
@@ -73,7 +73,7 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
     }
 
     let check = Check { types, defs, readers: &readers };
-    let mut lends = HashMap::new();
+    let mut lends = HashMap::default();
     for (name, (params, body)) in &functions {
         if dispatched(name) {
             continue;

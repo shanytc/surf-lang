@@ -229,7 +229,7 @@ impl Parser {
         self.prescan_enums(&tokens);
         // aliases' types, which can name structs, traits and other aliases
         // (a name declared twice is reported where it's declared again; the first one counts)
-        let mut raw: HashMap<String, Vec<Token>> = HashMap::new();
+        let mut raw: HashMap<String, Vec<Token>> = HashMap::default();
         for (name, written) in raw_aliases {
             raw.entry(name).or_insert(written);
         }
@@ -1310,7 +1310,7 @@ impl Parser {
     /// and what `impl` and `implements` name is checked.
     pub(super) fn resolve_defs(&mut self) {
         // traits including others: parents first, then the trait's own members
-        let mut done: HashSet<String> = HashSet::new();
+        let mut done: HashSet<String> = HashSet::default();
         let names: Vec<String> = self.defs.traits.iter().map(|t| t.name.clone()).collect();
         for name in &names {
             self.flatten_trait(name, &mut done, &mut Vec::new());
@@ -1392,7 +1392,7 @@ impl Parser {
                 s.fields.push(Field { name: field, ty: Type::Infer, span, access: Access::Public });
             }
         }
-        let mut done: HashSet<String> = HashSet::new();
+        let mut done: HashSet<String> = HashSet::default();
         let names: Vec<String> = self.defs.structs.iter().map(|s| s.name.clone()).collect();
         for name in names {
             let mut path = Vec::new();
@@ -1783,8 +1783,8 @@ impl Parser {
     }
 
     /// A set made Rust's way (`HashSet` or `BTreeSet`, whose values stay in the order they were
-    /// first added, as every set's do): `HashSet::new()`, `::default()`, `::with_capacity(n)` an
-    /// empty one, `HashSet::from([a, b])` one of those values: `#set1(...)` (see
+    /// first added, as every set's do): `HashSet::default()`, `::default()`, `::with_capacity(n)` an
+    /// empty one, `HashSet::from_iter([a, b])` one of those values: `#set1(...)` (see
     /// `maps::set_literal`), of the type where it goes or of what's put in it first.
     pub(crate) fn rust_set(&mut self) -> PResult<Expr> {
         self.advance(); // `HashSet`
@@ -1868,8 +1868,8 @@ impl Parser {
     }
 
     /// A map made Rust's way (`HashMap` or `BTreeMap`, which keep their keys in the order they
-    /// were first added, as every map does: see `maps.sf`): `HashMap::new()`, `::default()` and
-    /// `::with_capacity(n)` an empty one, `HashMap::from([(k1, v1), (k2, v2)])` one with those
+    /// were first added, as every map does: see `maps.sf`): `HashMap::default()`, `::default()` and
+    /// `::with_capacity(n)` an empty one, `HashMap::from_iter([(k1, v1), (k2, v2)])` one with those
     /// keys and values; a map written out (see `map_literal`), of the type of where it goes or
     /// of what's put in it first (see `Types::new_map`).
     pub(crate) fn rust_map(&mut self) -> PResult<Expr> {
@@ -1902,7 +1902,7 @@ impl Parser {
 
     /// A map made JavaScript's way: `new Map()` an empty one, `new Map([[k1, v1], [k2, v2]])` one
     /// with those keys and values; of the type of where it goes, or of what's put in it first
-    /// (`m.set(k, v)`: see `Types::new_map`), as Rust's `HashMap::new()` is (see `rust_map`).
+    /// (`m.set(k, v)`: see `Types::new_map`), as Rust's `HashMap::default()` is (see `rust_map`).
     pub(crate) fn js_map(&mut self) -> PResult<Expr> {
         self.advance(); // `new`
         self.advance(); // `Map`

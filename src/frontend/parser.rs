@@ -11,7 +11,8 @@
 //!
 //! Types are checked once the whole program is read (see `typecheck`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::fast::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 use crate::diagnostics::{Diagnostic, Sources, Span};
 use crate::shared::VAR_NAME_EXTENSION;
@@ -611,63 +612,63 @@ impl Parser {
             cur_span,
             peeked: VecDeque::new(),
             prev_end: 0,
-            functions: HashMap::new(),
-            function_spans: HashMap::new(),
-            function_info: HashMap::new(),
-            vars: HashMap::new(),
+            functions: HashMap::default(),
+            function_spans: HashMap::default(),
+            function_info: HashMap::default(),
+            vars: HashMap::default(),
             checks: Vec::new(),
             current_func: None,
             return_type: Type::Void,
             return_unwritten: false,
             scopes: Vec::new(),
             decls: Vec::new(),
-            func_decls: HashMap::new(),
-            name_counts: HashMap::new(),
+            func_decls: HashMap::default(),
+            name_counts: HashMap::default(),
             hidden_count: 0,
             loop_pattern: Vec::new(),
             part_count: 0,
-            loop_vars: HashMap::new(),
+            loop_vars: HashMap::default(),
             loops: Vec::new(),
-            const_pointees: HashMap::new(),
+            const_pointees: HashMap::default(),
             pending_pointee: None,
             single_body: false,
             in_for_header: false,
             nesting: 0,
             undeclared: Vec::new(),
             calls: Vec::new(),
-            foreign_calls: HashMap::new(),
+            foreign_calls: HashMap::default(),
             file: "input.sf".to_string(),
             is_runtime: false,
             errors: Vec::new(),
             unclosed_reported: false,
             misaligned: None,
             defs: Defs::default(),
-            struct_names: HashSet::new(),
-            trait_names: HashSet::new(),
-            struct_aliases: HashMap::new(),
-            aliases: HashMap::new(),
-            alias_cycles: HashSet::new(),
-            alias_spans: HashMap::new(),
-            newtype_names: HashSet::new(),
-            enum_infos: HashMap::new(),
-            variant_owners: HashMap::new(),
-            enum_constants: HashMap::new(),
+            struct_names: HashSet::default(),
+            trait_names: HashSet::default(),
+            struct_aliases: HashMap::default(),
+            aliases: HashMap::default(),
+            alias_cycles: HashSet::default(),
+            alias_spans: HashMap::default(),
+            newtype_names: HashSet::default(),
+            enum_infos: HashMap::default(),
+            variant_owners: HashMap::default(),
+            enum_constants: HashMap::default(),
             in_arm: false,
             case_value: false,
             hoisted: Vec::new(),
             narrowed: Vec::new(),
             want_value: false,
             block_value: None,
-            method_names: HashSet::new(),
+            method_names: HashSet::default(),
             self_type: None,
             impl_methods: Vec::new(),
-            globals: HashMap::new(),
-            global_names: HashSet::new(),
-            function_names: HashSet::new(),
+            globals: HashMap::default(),
+            global_names: HashSet::default(),
+            function_names: HashSet::default(),
             lambda_count: 0,
             lambda_values: Vec::new(),
-            void_lambdas: HashSet::new(),
-            atomic_vars: HashSet::new(),
+            void_lambdas: HashSet::default(),
+            atomic_vars: HashSet::default(),
             lifted: Vec::new(),
             lifted_flows: Vec::new(),
             stage_lambda: false,
@@ -680,11 +681,11 @@ impl Parser {
             global_uses: Vec::new(),
             global_inits: Vec::new(),
             at_top_level: false,
-            constants: HashMap::new(),
+            constants: HashMap::default(),
             go_var: false,
             method: None,
             self_var: None,
-            class_members: HashMap::new(),
+            class_members: HashMap::default(),
             first_pass: false,
             assigned_fields: Vec::new(),
             flows: Vec::new(),
@@ -789,7 +790,7 @@ impl Parser {
             let copies = self.operator_copies(&nodes);
             self.probed_copies.extend(copies);
             // an array that grows is a list: its copy of `List`
-            let types = super::types::Types::infer_with(&nodes, HashMap::new(), &self.defs);
+            let types = super::types::Types::infer_with(&nodes, HashMap::default(), &self.defs);
             for (_, index) in &self.method_sites {
                 if let Some(Check::Method { receiver, method, args, .. }) = self.checks.get(*index) {
                     let values: Vec<Expr> = args.iter().map(|(value, _)| value.clone()).collect();
@@ -869,10 +870,11 @@ impl Parser {
         }
         if !self.is_runtime {
             // the runtime's functions, which the code generators emit only if they're used
-            let mut runtime = Parser::from_source(runtime::FILE, runtime::SOURCE, None, &preprocess::Options::default()).named(runtime::FILE);
+            let source = if runtime::wants_math(&self.lexer.sources.text, &nodes) { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH };
+            let mut runtime = Parser::from_source(runtime::FILE, source, None, &preprocess::Options::default()).named(runtime::FILE);
             runtime.is_runtime = true;
             let mut functions = runtime.parse_program().unwrap_or_else(|errors| {
-                panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(runtime::SOURCE, errors).render("runtime.sf"))
+                panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(source, errors).render("runtime.sf"))
             });
             // (one function sets the globals: the runtime's first, then the program's)
             let is_globals = |n: &IRNode| matches!(n, IRNode::Function { name, .. } if name == GLOBALS_FUNCTION);
@@ -1412,7 +1414,7 @@ impl Parser {
     /// function of the operator for the two sides (`__mul__<int,float>`).
     fn operator_copies(&self, nodes: &[IRNode]) -> Vec<String> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
-        let types = super::types::Types::infer_with(nodes, HashMap::new(), &self.defs);
+        let types = super::types::Types::infer_with(nodes, HashMap::default(), &self.defs);
         let mut copies = Vec::new();
         super::operators::each_expr(nodes, &mut |e| {
             // `-m`: the generic `__neg__`'s copy for it
@@ -1502,7 +1504,7 @@ impl Parser {
                 other => other.clone(),
             })
             .collect();
-        let again = super::types::Types::infer_with(&typed, HashMap::new(), &self.defs);
+        let again = super::types::Types::infer_with(&typed, HashMap::default(), &self.defs);
         let mut gives = again.returns(function);
         // (a tuple written out, whose struct isn't made yet: its values' types say which it is,
         // `|x| (x, x * x)` a `Tuple2<int,int>`)
@@ -1521,7 +1523,7 @@ impl Parser {
 
     fn generic_calls(&self, nodes: &[IRNode]) -> Vec<(String, usize, String, Vec<String>)> {
         let Some(generics) = self.lexer.generics.as_ref() else { return Vec::new() };
-        let types = super::types::Types::infer_with(nodes, HashMap::new(), &self.defs);
+        let types = super::types::Types::infer_with(nodes, HashMap::default(), &self.defs);
         let mut found = Vec::new();
         for call in &self.calls {
             // (`sum(xs)`, `sorted(xs)`: a list's function, called Python's way: see `lists.sf`)
@@ -1759,7 +1761,7 @@ impl Parser {
         })?;
         // which of the function's calls of it this is, and the variable each one's value is put in
         let nth = self.calls.iter().filter(|c| c.from == call.from && c.name == call.name).position(|c| c.span == call.span)?;
-        let direct: RefCell<HashMap<*const Expr, String>> = RefCell::new(HashMap::new());
+        let direct: RefCell<HashMap<*const Expr, String>> = RefCell::new(HashMap::default());
         let made: RefCell<Vec<Option<String>>> = RefCell::new(Vec::new());
         crate::frontend::optimize::visit(
             body,
@@ -6447,7 +6449,7 @@ impl Parser {
                 self.advance();
                 Expr::Cast { expr: Box::new(int(i64::from(b))), ty: Type::U8 }
             }
-            // a map Rust's way: `HashMap::new()` (see `rust_map`)
+            // a map Rust's way: `HashMap::default()` (see `rust_map`)
             Token::Identifier(id)
                 if matches!(id.as_str(), "HashMap" | "BTreeMap")
                     && *self.peek() == Token::ColonColon
@@ -6486,7 +6488,7 @@ impl Parser {
             {
                 self.csharp_out()?
             }
-            // a set Rust's way: `HashSet::new()` (see `rust_set`)
+            // a set Rust's way: `HashSet::default()` (see `rust_set`)
             Token::Identifier(id)
                 if matches!(id.as_str(), "HashSet" | "BTreeSet")
                     && *self.peek() == Token::ColonColon

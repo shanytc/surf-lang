@@ -8,7 +8,7 @@
 //! done in vector registers, as an array's), else the loop with them, which stops where the program
 //! as written does.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::cells::exprs_mut;
 use super::operators::each_expr;
@@ -71,7 +71,7 @@ pub fn list_loops(nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNode> 
         .into_iter()
         .map(|node| match node {
             IRNode::Function { name, params, return_type, body } => {
-                let mut taken = HashSet::new();
+                let mut taken = HashSet::default();
                 each_expr(&body, &mut |e| {
                     if let Expr::Unary { op: Token::Ampersand, expr } = e
                         && let Expr::Variable(v) = &**expr
@@ -81,16 +81,16 @@ pub fn list_loops(nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNode> 
                 });
                 let mut own: HashSet<String> = params.iter().map(|(p, _)| param(&name, p)).collect();
                 declared(&body, &mut own);
-                let mut declared_plain = HashSet::new();
+                let mut declared_plain = HashSet::default();
                 plainly_declared(&body, &mut declared_plain);
                 let mentioned = all_mentions(&body);
                 let mut given = Vec::new();
                 values_given(&body, &mut given);
-                let mut ones = HashSet::new();
+                let mut ones = HashSet::default();
                 always_one(&body, &mut ones);
                 ones.retain(|v| !given.contains(v) && !taken.contains(v));
                 let mut loops = Loops { ones, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, small, depth: 0, made: 0, declared: Vec::new() };
-                let mut body = loops.nodes(body, &Held::new());
+                let mut body = loops.nodes(body, &Held::default());
                 if !small && !name.starts_with("__sf_") {
                     exprs_mut(&mut body, &mut |e| others(e, pointer));
                 }
@@ -182,7 +182,7 @@ fn plainly_declared(nodes: &[IRNode], names: &mut HashSet<String>) {
 /// How many times each variable is named in `nodes`, read or written (a 64-bit number cleared where
 /// it's declared aside).
 fn all_mentions(nodes: &[IRNode]) -> HashMap<String, usize> {
-    let mut found: HashMap<String, usize> = HashMap::new();
+    let mut found: HashMap<String, usize> = HashMap::default();
     each_expr(nodes, &mut |e| {
         if let Expr::Variable(v) = e {
             *found.entry(v.clone()).or_default() += 1;
@@ -329,7 +329,7 @@ fn harmless(nodes: &[IRNode], quiet: &HashSet<String>) -> bool {
 
 /// The program's functions that change nothing but their own variables and lists' values.
 fn quiet_functions(nodes: &[IRNode]) -> HashSet<String> {
-    let mut quiet = HashSet::new();
+    let mut quiet = HashSet::default();
     loop {
         let before = quiet.len();
         for node in nodes {

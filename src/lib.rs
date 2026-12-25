@@ -1,5 +1,6 @@
 //! Public entry-points for use by the CLI **and** the test-harness.
 
+pub mod fast;
 pub mod frontend;      // Lexer / Parser / IR definitions (exact code you already have)
 pub mod backend;
 pub mod shared_runtime; // Surf's math as a DLL beside the program (`--shared-runtime`)

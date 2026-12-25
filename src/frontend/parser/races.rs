@@ -13,7 +13,7 @@
 //! is taken to be what the lock keeps); atomics, locks, channels, OpenMP's reductions, whose
 //! changes aren't a variable given a new value.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::*;
 use crate::frontend::structs;
@@ -60,12 +60,12 @@ impl Parser {
             })
             .collect();
         let mut errors = Vec::new();
-        let mut reported: HashSet<String> = HashSet::new();
+        let mut reported: HashSet<String> = HashSet::default();
         for node in nodes {
             let IRNode::Function { name: func, body, .. } = node else { continue };
             // the lambdas kept in variables (`let work = || ...;`, and the hidden ones that `go f()`
             // and `std::thread t(f)` keep what they call in)
-            let mut held: HashMap<String, String> = HashMap::new();
+            let mut held: HashMap<String, String> = HashMap::default();
             crate::frontend::optimize::visit(
                 body,
                 &mut |n| {

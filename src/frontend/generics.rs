@@ -18,7 +18,7 @@
 //! the types, until no new name appears. What a copy does with its types is checked as any code
 //! is, in the copy.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use super::token::Token;
 use crate::diagnostics::{Diagnostic, Span};
@@ -922,7 +922,7 @@ pub fn expand(tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) 
     if !maybe {
         return (tokens, None);
     }
-    let mut templates: HashMap<String, Template> = HashMap::new();
+    let mut templates: HashMap<String, Template> = HashMap::default();
     let mut rest: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut pending_impls: Vec<(String, Vec<String>, Vec<Tok>)> = Vec::new();
     let mut depth = 0i32;

@@ -6,7 +6,7 @@
 
 use super::lower::{CALL, FN_ADDRESS};
 use super::{Expr, IRNode, PrintArg};
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 /// C99's and C11's standard library (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`,
 /// `<math.h>`, `<time.h>`, `<signal.h>`, `<setjmp.h>`, `<locale.h>`, `<wchar.h>`, `<wctype.h>`,

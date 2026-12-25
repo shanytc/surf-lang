@@ -12,7 +12,7 @@ use super::structs::Defs;
 use super::types::{Ty, Types};
 use super::{Expr, IRNode, PrintArg, Token};
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 /// Each operator: its token, Python's method, Rust's trait and method.
 const OPERATORS: [(Token, &str, &str, &str); 19] = [
@@ -362,7 +362,7 @@ pub fn expand(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if !used(defs) {
         return nodes;
     }
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
     let mut x = Expand { types: &types, defs, func: String::new(), kept: 0 };
     nodes.iter().map(|n| x.node(n)).collect()
 }

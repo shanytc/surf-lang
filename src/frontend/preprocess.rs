@@ -15,7 +15,7 @@
 //! The files' texts are kept one after another (see `Sources`), so every token's span says which
 //! file it's in; a macro's tokens get the span of where the macro is used.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::lexer::Lexer;
@@ -199,7 +199,7 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
 
 /// Maps as other languages write them, made Surf's `Map<K, V>` (see `maps.sf`): Python's
 /// `dict[str, int]` and `Dict[str, int]`, Rust's `HashMap<K, V>` and `BTreeMap<K, V>` (whose
-/// `HashMap::new()` the parser reads: see `Parser::rust_map`), Go's `map[K]V` (see `go_maps`).
+/// `HashMap::default()` the parser reads: see `Parser::rust_map`), Go's `map[K]V` (see `go_maps`).
 /// Whether the program uses maps.
 fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
     // (Python's `Counter` where the program has it from `collections`, not one of its own)
@@ -327,7 +327,7 @@ fn map_spellings(tokens: &mut Vec<Tok>, collections: bool) -> bool {
                 any = true;
             }
         }
-        // `HashMap<K, V>`, `BTreeMap<K, V>`: Surf's `Map<K, V>` (Rust's `HashMap::new()` too says
+        // `HashMap<K, V>`, `BTreeMap<K, V>`: Surf's `Map<K, V>` (Rust's `HashMap::default()` too says
         // the program uses maps)
         if rust {
             any = true;
@@ -590,7 +590,7 @@ fn set_spellings(tokens: &mut Vec<Tok>) -> bool {
 /// `BTreeSet<T>`, Java's `HashSet<T>`, `TreeSet<T>` and `LinkedHashSet<T>` (Java's `Set<T>` is
 /// Surf's), C#'s `HashSet<T>` and `SortedSet<T>`, C++'s `std::set<T>` and `std::unordered_set<T>`
 /// as types are `Set<T>` (whose values stay in the order they were first added, as every set's
-/// do). Made: Rust's `HashSet::new()` and Java's `new HashSet<>()` (see `Parser::new_set`), and
+/// do). Made: Rust's `HashSet::default()` and Java's `new HashSet<>()` (see `Parser::new_set`), and
 /// JavaScript's `new Set(...)` the parser reads; Java's and C#'s `new HashSet<T>()` is
 /// `Set<T>::made_new(how)`, `new HashSet<T>(xs)` `Set<T>::made_from(how, xs)` and C#'s
 /// `new HashSet<T> { a, b }` `Set<T>::made_from(0, [a, b])`, `how` saying it's Java's (2: a type of
@@ -1066,7 +1066,7 @@ fn cpp_pairs(tokens: &[Tok], open: usize, close: usize) -> Option<Vec<Tok>> {
 pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         for text in [LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
@@ -1088,7 +1088,7 @@ pub fn library_struct(name: &str) -> bool {
 pub fn library_function(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
         for text in [LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
@@ -2236,7 +2236,7 @@ fn parallel_spellings(tokens: &mut Vec<Tok>) -> bool {
     let mut made = 0;
     // what goes after a loop's or statement's last token (an OpenMP loop's ending, ...), the
     // innermost's first
-    let mut inserts: HashMap<usize, Vec<Tok>> = HashMap::new();
+    let mut inserts: HashMap<usize, Vec<Tok>> = HashMap::default();
     let mut i = 0;
     while i < tokens.len() {
         if let Some(ending) = inserts.remove(&i) {
@@ -2763,7 +2763,7 @@ fn bignum_spellings(tokens: &mut Vec<Tok>, go: bool) -> bool {
     let mut used = false;
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     // (Go's `nil`s that are big integers: see `Exp` below)
-    let mut nothing: HashSet<usize> = HashSet::new();
+    let mut nothing: HashSet<usize> = HashSet::default();
     let mut i = 0;
     while i < tokens.len() {
         let at = |k: usize, w: &str| tokens.get(i + k).is_some_and(|(t, _)| is_word(t, w));
@@ -2965,7 +2965,7 @@ fn complex_spellings(tokens: &mut Vec<Tok>) -> bool {
     let mut used = false;
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
-    let mut inserts: HashMap<usize, Vec<Tok>> = HashMap::new();
+    let mut inserts: HashMap<usize, Vec<Tok>> = HashMap::default();
     let name = |span: Span| -> Vec<Tok> {
         vec![(Token::Identifier("complex".to_string()), span), (Token::ColonColon, span), (Token::Identifier("new".to_string()), span)]
     };
@@ -3318,7 +3318,7 @@ fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
     // (and two arrays put together, `a + b`: names declared as arrays, `a: [int; 3]`, `a = [1, 2]`,
     // C's `int a[3]`, on both sides of a `+`)
     const C_TYPES: [&str; 20] = ["int", "char", "float", "double", "long", "short", "unsigned", "bool", "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "size_t", "string", "String"];
-    let mut arrays: HashSet<&str> = HashSet::new();
+    let mut arrays: HashSet<&str> = HashSet::default();
     for (k, w) in tokens.windows(3).enumerate() {
         if let Token::Identifier(name) = &w[0].0 {
             let declared = matches!((&w[1].0, &w[2].0), (Token::Colon | Token::Assign, Token::LBracket))
@@ -4244,7 +4244,7 @@ impl Pre {
             return;
         }
         let tokens = std::mem::take(segment);
-        let expanded = self.expand(&tokens, &HashSet::new(), 0);
+        let expanded = self.expand(&tokens, &HashSet::default(), 0);
         let expanded = self.rust_macros(expanded, 0);
         // `board::draw` is `draw`: a file's names are the program's
         let mut i = 0;
@@ -4517,7 +4517,7 @@ impl Pre {
             tokens.push(line[i].clone());
             i += 1;
         }
-        let tokens = self.expand(&tokens, &HashSet::new(), 0);
+        let tokens = self.expand(&tokens, &HashSet::default(), 0);
         if tokens.is_empty() {
             self.errors.push(Diagnostic::error("`#if` needs a condition").label(span, "nothing to check"));
             return false;
@@ -4828,7 +4828,7 @@ impl Pre {
             {
                 let call = Span::new(span.start, tokens[end - 1].1.end);
                 let used = rules.iter().find_map(|rule| {
-                    let mut bound = HashMap::new();
+                    let mut bound = HashMap::default();
                     (matches(&rule.pattern, &input, 0, &mut bound, None) == Some(input.len())).then(|| (rule.clone(), bound))
                 });
                 let error = match used {
@@ -4981,7 +4981,7 @@ fn matches(pattern: &[Matcher], input: &[Tok], mut pos: usize, bound: &mut HashM
                     if at >= input.len() {
                         break;
                     }
-                    let mut round = HashMap::new();
+                    let mut round = HashMap::default();
                     match matches(inner, input, at, &mut round, sep.as_ref().or(next)) {
                         Some(end) if end > at => {
                             rounds.push(round);

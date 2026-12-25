@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use crate::fast::HashMap;
 use crate::backend::dialect::{Dialect, Syntax};
 use crate::backend::target::{Os, Target};
 use crate::backend::{x64, x86};
@@ -254,9 +254,10 @@ impl IRTranslator {
         // (its loops through lists made quick: see `list_loops`)
         let chosen = if opt >= Opt::O3 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // the types of the program as written: the optimizer and the code generators use the same
-        let types = Types::infer(&chosen);
+        let written = chosen;
+        let types = Types::infer(&written);
         // (and the texts of floats it makes: the runtime's code for others left out)
-        let chosen = crate::frontend::optimize::floats(&chosen, crate::backend::common::float_kinds(&chosen, &types));
+        let chosen = crate::frontend::optimize::floats(&written, crate::backend::common::float_kinds(&written, &types));
         let nodes = &chosen[..];
         let optimized;
         let nodes = if opt >= Opt::O2 {
@@ -285,15 +286,24 @@ impl IRTranslator {
         // place, and the one with the fewest instructions kept; see `x64::lir::CALLS`)
         let weights: &[usize] = if opt == Opt::Os { &x64::CALLS } else { &x64::CALLS[1..2] };
         let limits: &[usize] = if opt == Opt::Os { &x64::ONCE_LIMITS } else { &x64::ONCE_LIMITS[..1] };
-        weights
-            .iter()
-            .flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit)))
-            .map(|(weight, limit)| {
-                let (asm, libs) = x64::generate(nodes, functions, dialect, opt, cpu, &types, weight, limit);
-                (peephole(asm), libs)
+        let ways: Vec<(usize, usize)> = weights.iter().flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit))).collect();
+        let make = |(weight, limit): (usize, usize), types: &Types| {
+            let (asm, libs) = x64::generate(nodes, functions, dialect, opt, cpu, types, weight, limit);
+            let asm = peephole(asm);
+            (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, asm, libs)
+        };
+        // (each way on a thread of its own, with room for code nested deeply; the
+        // types keep what they find as they go, so each thread has its own)
+        let made: Vec<(usize, String, Vec<String>)> = if ways.len() == 1 {
+            vec![make(ways[0], &types)]
+        } else {
+            std::thread::scope(|s| {
+                let threads: Vec<_> = ways.iter().map(|way| std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(s, || make(*way, &Types::infer(&written))).expect("a thread")).collect();
+                threads.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
             })
-            .min_by_key(|(asm, _)| code_bytes(asm))
-            .expect("a weight to try")
+        };
+        let (_, asm, libs) = made.into_iter().min_by_key(|(bytes, _, _)| *bytes).expect("a weight to try");
+        (asm, libs)
     }
 }
 

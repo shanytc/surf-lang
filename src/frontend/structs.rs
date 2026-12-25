@@ -11,7 +11,7 @@
 //! [`method_function`]); a method that takes the struct (`self`, `this`) gets it as its first
 //! parameter.
 
-use std::collections::HashMap;
+use crate::fast::HashMap;
 
 use super::{Expr, Type};
 use crate::diagnostics::Span;
@@ -205,10 +205,10 @@ pub struct Defs {
     pub bases: HashMap<String, (String, Span)>,
     /// variables (IR names) that see values others own: `for x in a` (`a`'s values aren't cleaned
     /// up through `x`, see `lower`)
-    pub borrowed: std::collections::HashSet<String>,
+    pub borrowed: crate::fast::HashSet<String>,
     /// the lambdas written with Rust's `move`: the shared values they use (a list, a channel's
     /// `Sender`, ...) are theirs, the variables outside them no longer hold them (see `lower`)
-    pub moving: std::collections::HashSet<String>,
+    pub moving: crate::fast::HashSet<String>,
     /// the text each float written in the code is written with, by its bits (`1.10`, which the
     /// float doesn't keep: a decimal made of it has its written digits, see
     /// `operators::float_as_decimal`); `None` where one number is written two ways

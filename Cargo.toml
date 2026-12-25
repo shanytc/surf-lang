@@ -9,11 +9,18 @@ path = "src/main.rs"
 
 [dependencies]
 
+# The compiler itself, as quick as it can be made: optimized as one piece.
+[profile.release]
+lto = "thin"
+codegen-units = 16
+
 # The tests' build in CI (`cargo test --profile ci`): optimized as a release is, so the thousands of
 # programs the tests build are compiled several times faster, with debug assertions and overflow
 # checks on as in a debug build, so the compiler stops on the same mistakes. What the tests check,
 # the programs' output against C's, doesn't depend on how the compiler itself was built.
 [profile.ci]
 inherits = "release"
+lto = false
+codegen-units = 16
 debug-assertions = true
 overflow-checks = true

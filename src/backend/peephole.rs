@@ -444,7 +444,7 @@ fn opposite(cc: &str) -> Option<&'static str> {
 /// A conditional jump over a `jmp`, `jl A` / `jmp B` / `A:`, is the opposite conditional jump:
 /// `jge B` / `A:` (labels in between, that nothing jumps to, go).
 fn jumps_over(lines: Vec<String>) -> Vec<String> {
-    let referenced: std::collections::HashSet<&str> = lines.iter().filter_map(|l| instr(l)).filter_map(|i| i.split_once(' ').map(|(_, o)| o.trim())).collect();
+    let referenced: crate::fast::HashSet<&str> = lines.iter().filter_map(|l| instr(l)).filter_map(|i| i.split_once(' ').map(|(_, o)| o.trim())).collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
@@ -638,7 +638,7 @@ fn into(load: &str, renames: &[(&str, &str)], swapped: &[&str]) -> Option<String
 /// Instructions after a `jmp` or `ret`, up to the next label something names (or anything else): never
 /// run.
 fn dead_code(lines: Vec<String>) -> Vec<String> {
-    let mut named: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut named: crate::fast::HashSet<String> = crate::fast::HashSet::default();
     for line in lines.iter().filter(|l| label(l).is_none()) {
         for (at, _) in line.match_indices("label_") {
             named.insert(line[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect());
@@ -668,7 +668,7 @@ fn dead_code(lines: Vec<String>) -> Vec<String> {
 /// Jumps to the next line left out, and jumps to a jump sent to where that one goes.
 fn jumps(lines: Vec<String>) -> Vec<String> {
     // where each label's code jumps straight on to, if it starts with a `jmp`
-    let mut on: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut on: crate::fast::HashMap<String, String> = crate::fast::HashMap::default();
     for (i, line) in lines.iter().enumerate() {
         if let Some(name) = label(line) {
             let first = lines[i + 1..].iter().find(|l| label(l).is_none());

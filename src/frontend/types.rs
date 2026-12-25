@@ -14,7 +14,7 @@
 use super::structs::{self, Defs, Method, MethodSig, TraitDef};
 use super::{Expr, Heap, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 /// C library functions that give a double, and what they take: `d` a double (an int passed to
 /// one becomes a double, as C's prototypes make it), `p` a pointer. `sqrt` takes `"d"`, `pow`
@@ -565,6 +565,13 @@ pub struct Types {
     /// `auto` variables and their initial values
     autos: HashMap<String, Expr>,
     changed: bool,
+    /// the function being looked at, set where only it can see its variables (see `Visits`)
+    current: Option<String>,
+    /// something only `current` can see was found out, and something others may see
+    found_here: bool,
+    found_shared: u32,
+    /// `current` has something for which `hints` makes a difference
+    hintable: std::cell::Cell<bool>,
     /// the program's structs and traits
     defs: Defs,
     /// the types of fields made by assigning to them (Python's `self.x = x`, see `Field`), as
@@ -585,7 +592,7 @@ pub struct Types {
     /// the types of the parts of the expression being worked out, known already from looking at
     /// it as a vector (by where each part is: it's there for as long as they're kept)
     known: std::cell::RefCell<HashMap<usize, Ty>>,
-    /// variables given a map written out (`HashMap::new()`, see `maps::LITERAL`) of no type
+    /// variables given a map written out (`HashMap::default()`, see `maps::LITERAL`) of no type
     /// written: of the type of what's put in them first (see `new_map`)
     new_maps: HashSet<String>,
     /// variables given an empty set (`set()`, see `maps::SET_LITERAL`) of no type written: of
@@ -606,9 +613,19 @@ pub struct FreeOperator {
     pub coerce_right: Option<String>,
 }
 
+/// What the last look at a function found. Looking again finds nothing new if that look found nothing (`done`)
+/// and nothing other functions can see (`shared`, `Types::found_shared` as it began) was found since; and
+/// `hints` add nothing if nothing in it is `hintable`.
+#[derive(Clone, Copy, Default)]
+struct Visits {
+    done: bool,
+    shared: u32,
+    hintable: bool,
+}
+
 impl Types {
     pub fn infer(nodes: &[IRNode]) -> Types {
-        Types::build(nodes, HashMap::new(), &Defs::default(), false)
+        Types::build(nodes, HashMap::default(), &Defs::default(), false)
     }
 
     /// Like `infer`, but each `auto` variable (in `autos`, with its initial value) gets the type
@@ -657,6 +674,10 @@ impl Types {
         let autos: Vec<(String, Expr)> = t.autos.iter().map(|(v, e)| (v.clone(), e.clone())).collect();
         // first what addresses, declarations, calls and assignments say; then, for the pointers
         // still to anything, what's stored through them
+        // (a function is looked at again only if that may find something: see `Visits`)
+        let names: HashSet<&str> = nodes.iter().filter_map(|n| match n { IRNode::Function { name, .. } => Some(name.as_str()), _ => None }).collect();
+        let alone = !names.iter().any(|n| n.starts_with("__sf_lambda"));
+        let mut visits = vec![Visits::default(); nodes.len()];
         for hints in [false, true] {
             t.hints = hints;
             for _ in 0..64 {
@@ -665,12 +686,21 @@ impl Types {
                     let ty = t.of(init);
                     t.set(var, ty);
                 }
-                for n in nodes {
+                for (n, visit) in nodes.iter().zip(&mut visits) {
                     match n {
                         IRNode::Function { name, body, .. } => {
+                            if visit.done && visit.shared == t.found_shared && !(hints && visit.hintable) {
+                                continue;
+                            }
+                            t.current = alone.then(|| name.clone());
+                            t.found_here = false;
+                            t.hintable.set(false);
+                            visit.shared = t.found_shared;
                             for stmt in body {
                                 t.stmt(name, stmt);
                             }
+                            *visit = Visits { done: !t.found_here, hintable: !hints && t.hintable.get(), ..*visit };
+                            t.current = None;
                         }
                         IRNode::VarDecl(_) => t.stmt("", n),
                         _ => {}
@@ -707,7 +737,7 @@ impl Types {
         let new = old.join(&t);
         if new != old {
             self.fields.insert(key, new);
-            self.changed = true;
+            self.found(None);
         }
     }
 
@@ -917,7 +947,7 @@ impl Types {
 
     /// The type of field `field` of what `base` is (or points to), if it has one.
     /// The variable and map struct (`Map<string,int>`) a map written out without a type
-    /// (`let mut m = HashMap::new();`, see `new_maps`) turns out to be when method `method` is
+    /// (`let mut m = HashMap::default();`, see `new_maps`) turns out to be when method `method` is
     /// called on it with `args`: Rust's `m.insert(k, v)` and `m.entry(k).or_insert(v)` say the
     /// types of its keys and values.
     pub fn new_map(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, String)> {
@@ -1936,6 +1966,22 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         }
     }
 
+    /// Something new is known: of variable `var`, or of what every function can see.
+    fn found(&mut self, var: Option<&str>) {
+        self.changed = true;
+        // (a variable is named after its function: not of another whose name starts as this one's does)
+        let own = |current: &str, var: &str| {
+            var.strip_prefix(current).is_some_and(|rest| rest.starts_with('_')) && !var.match_indices('_').any(|(i, _)| i > current.len() && self.params.contains_key(&var[..i]))
+        };
+        match (&self.current, var) {
+            (Some(current), Some(var)) if own(current, var) => self.found_here = true,
+            _ => {
+                self.found_here = true;
+                self.found_shared += 1;
+            }
+        }
+    }
+
     fn set(&mut self, var: &str, t: Ty) {
         if self.fixed.contains(var) {
             // a variable or parameter declared as a class, given a value of a class made from it,
@@ -1945,7 +1991,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 && self.defs.is_made_from(class, &base)
             {
                 self.vars.insert(var.to_string(), Ty::View(base));
-                self.changed = true;
+                self.found(Some(var));
             }
             return;
         }
@@ -1953,7 +1999,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         let new = old.join(&t);
         if new != old {
             self.vars.insert(var.to_string(), new);
-            self.changed = true;
+            self.found(Some(var));
         }
     }
 
@@ -1965,7 +2011,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         let new = old.join(&t);
         if new != old {
             self.returns.insert(func.to_string(), new);
-            self.changed = true;
+            self.found(None);
         }
     }
 
@@ -2000,7 +2046,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// is), and then nothing if `held` is a `u32`, an `i64` or a `u64` that holds it.
     fn given(&self, held: &Ty, value: &Expr) -> Option<Ty> {
         match int_literal(value) {
-            Some(_) if !self.hints => None,
+            Some(_) if !self.hints => {
+                self.hintable.set(self.hintable.get() || held.join(&self.of(value)) != *held);
+                None
+            }
             Some(n) if held.beyond_int() && held.holds(n) => None,
             _ => Some(self.of(value)),
         }
@@ -2048,7 +2097,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// (`let p = &bytes[1];`, a parameter given a `*u8`) keeps its type: a value stored through
     /// it becomes that type, as one assigned to a variable does (`*p = 300` writes one byte).
     fn hint(&mut self, expr: &Expr, pointee: Ty) {
-        if !self.hints {
+        if !self.hints && self.hintable.get() {
             return;
         }
         // the variable (or function) whose type this would change
@@ -2072,7 +2121,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if known && !self.hinted.contains(&name) {
             return;
         }
-        self.hinted.insert(name);
+        if !self.hints {
+            self.hintable.set(true);
+            return;
+        }
+        self.found_here |= self.hinted.insert(name);
         self.points_to(expr, pointee);
     }
 
@@ -2296,7 +2349,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     && !self.fixed.contains(name)
                     && self.var(name) == Ty::Unknown
                 {
-                    self.new_maps.insert(name.clone());
+                    self.found_here |= self.new_maps.insert(name.clone());
                     if let [key, value, ..] = &args[..]
                         && let (key, value) = (self.of(key), self.of(value))
                         && key != Ty::Unknown
@@ -2313,7 +2366,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     && !self.fixed.contains(name)
                     && self.var(name) == Ty::Unknown
                 {
-                    self.new_sets.insert(name.clone());
+                    self.found_here |= self.new_sets.insert(name.clone());
                 }
                 let held = self.var(name);
                 self.expect(value, &held);

@@ -22,7 +22,7 @@ use super::structs::Defs;
 use super::types::{Ty, Types};
 use super::PrintArg;
 use crate::shared::VAR_NAME_EXTENSION;
-use std::collections::HashMap;
+use crate::fast::HashMap;
 use super::{Expr, IRNode, Literal, Token, Type};
 use crate::diagnostics::{Diagnostic, Span};
 
@@ -316,7 +316,7 @@ pub fn expand(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs) -> (Vec<IR
     if !used(&nodes, defs) {
         return (nodes, functions.clone(), defs.clone());
     }
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
     let mut x = Expand { types: &types, functions: functions.clone(), made: Vec::new(), sites: 0 };
     for (_, (params, result)) in x.functions.iter_mut() {
         for (_, ty) in params.iter_mut() {

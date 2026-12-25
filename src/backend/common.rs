@@ -6,7 +6,7 @@ use crate::frontend::format::{self, Hole, Piece};
 use crate::frontend::runtime;
 use crate::frontend::types::Ty;
 use crate::frontend::{Data, Expr, IRNode, Literal, PrintArg, Token, Type};
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 /// Function name -> (parameters, return type).
 pub type Functions = HashMap<String, (Vec<(String, Type)>, Type)>;
@@ -193,7 +193,7 @@ pub struct Global {
 /// constants). They're left out
 /// as the functions never called are.
 pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str]) {
-    let mut used: HashSet<String> = HashSet::new();
+    let mut used: HashSet<String> = HashSet::default();
     for c in code {
         used.extend(c.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string));
     }
@@ -260,7 +260,7 @@ pub fn assigned_at_once(body: &[IRNode]) -> HashSet<String> {
                     let mut waiting: HashSet<String> = locals.iter().filter(|l| l.init.is_none()).map(|l| l.name.clone()).collect();
                     for next in &list[i + 1..] {
                         let IRNode::Assign { name, value } = next else { break };
-                        let mut read = HashSet::new();
+                        let mut read = HashSet::default();
                         mentioned(value, &mut read);
                         if !waiting.contains(name) || read.iter().any(|r| waiting.contains(r)) {
                             break;
@@ -283,15 +283,15 @@ pub fn assigned_at_once(body: &[IRNode]) -> HashSet<String> {
             }
         }
     }
-    let mut found = HashSet::new();
+    let mut found = HashSet::default();
     block(body, &mut found);
     found
 }
 
 /// Whether `body` mentions variable `name` at all (reads it, assigns it or takes its address).
 pub fn mentions(body: &[IRNode], name: &str) -> bool {
-    let mut uses: HashMap<String, u64> = HashMap::new();
-    let mut pointed: HashSet<String> = HashSet::new();
+    let mut uses: HashMap<String, u64> = HashMap::default();
+    let mut pointed: HashSet<String> = HashSet::default();
     count_uses(body, 1, &mut uses, &mut pointed);
     uses.contains_key(name) || pointed.contains(name)
 }
@@ -299,8 +299,8 @@ pub fn mentions(body: &[IRNode], name: &str) -> bool {
 /// The variables of a function's `body` whose address is taken (`&x`): the only ones of its own
 /// that a function it calls can change.
 pub fn pointed(body: &[IRNode]) -> HashSet<String> {
-    let mut uses: HashMap<String, u64> = HashMap::new();
-    let mut pointed: HashSet<String> = HashSet::new();
+    let mut uses: HashMap<String, u64> = HashMap::default();
+    let mut pointed: HashSet<String> = HashSet::default();
     count_uses(body, 1, &mut uses, &mut pointed);
     pointed
 }
@@ -308,8 +308,8 @@ pub fn pointed(body: &[IRNode]) -> HashSet<String> {
 /// Like `register_candidates`, for variables used at least `least` times (1: all of them, for
 /// registers that cost nothing to use).
 pub fn register_candidates_used(body: &[IRNode], least: u64) -> Vec<String> {
-    let mut uses: HashMap<String, u64> = HashMap::new();
-    let mut pointed: HashSet<String> = HashSet::new();
+    let mut uses: HashMap<String, u64> = HashMap::default();
+    let mut pointed: HashSet<String> = HashSet::default();
     count_uses(body, 1, &mut uses, &mut pointed);
     let mut list: Vec<(String, u64)> = uses.into_iter().filter(|(name, n)| *n >= least && !pointed.contains(name)).collect();
     list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -1242,7 +1242,7 @@ const READ_TEXT: &[&str] = &[
 /// names) have a string or character that isn't ASCII, use `char` values (any Unicode character),
 /// or call a C function that reads text.
 pub fn prints_unicode(nodes: &[IRNode]) -> bool {
-    let mut functions: HashMap<&str, &IRNode> = HashMap::new();
+    let mut functions: HashMap<&str, &IRNode> = HashMap::default();
     for n in nodes {
         if let IRNode::Function { name, .. } = n {
             functions.insert(name.as_str(), n);
@@ -1255,7 +1255,7 @@ pub fn prints_unicode(nodes: &[IRNode]) -> bool {
             _ => false,
         }
     }
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::default();
     let mut todo: Vec<&str> = vec!["main"];
     // (global variables' first values too)
     let mut found = nodes.iter().any(|n| match n {
@@ -1397,7 +1397,7 @@ pub const SET_CODE_PAGE: &str = "SetConsoleOutputCP";
 pub fn externs_and_libraries(nodes: &[&IRNode], functions: &Functions, dialect: Dialect) -> (Vec<String>, Vec<String>) {
     let target = dialect.target;
     let mut libraries = Vec::new();
-    let mut externs = HashSet::new();
+    let mut externs = HashSet::default();
     if main_calls_exit(target) && functions.contains_key("main") {
         externs.insert("exit".to_string());
         libraries.push(library_for("exit").to_string());
@@ -1713,7 +1713,7 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
         return ALL;
     }
     let mut kinds = 0;
-    let mut reached: HashSet<String> = HashSet::from(["main".to_string()]);
+    let mut reached: HashSet<String> = HashSet::from_iter(["main".to_string()]);
     let mut todo = vec!["main".to_string()];
     while let Some(name) = todo.pop() {
         let Some(body) = bodies.get(name.as_str()) else { continue };

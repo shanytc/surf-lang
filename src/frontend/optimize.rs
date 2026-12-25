@@ -21,7 +21,7 @@
 //! generation goes on using the types of the program as written (so leaving out `x = 2.5;` after a
 //! `return` still leaves `x` a float).
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::lower::{COPY, INDEX, NONNULL, ZERO};
 use super::types::{Ty, Types};
@@ -106,7 +106,7 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
             })
             .collect();
         let inline = inlinable(&program, types);
-        let mut o = Optimizer { types, constants: HashMap::new(), results, inline, changed: false, places: HashSet::new() };
+        let mut o = Optimizer { types, constants: HashMap::default(), results, inline, changed: false, places: HashSet::default() };
         for node in &mut program {
             if let IRNode::Function { body, .. } = node {
                 o.merge_inits(body);
@@ -134,8 +134,8 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
 /// else: the struct it returns, made in the caller's place (see `Lowering::returned_in_place`).
 fn result_places(body: &[IRNode]) -> HashSet<String> {
     let ret = format!("___sf_ret{}", crate::shared::VAR_NAME_EXTENSION);
-    let mut given: HashMap<String, usize> = HashMap::new();
-    let mut from_ret: HashSet<String> = HashSet::new();
+    let mut given: HashMap<String, usize> = HashMap::default();
+    let mut from_ret: HashSet<String> = HashSet::default();
     visit(body, &mut |n| {
         if let IRNode::Assign { name, value } = n {
             *given.entry(name.clone()).or_default() += 1;
@@ -211,7 +211,7 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
     fn address_taken(e: &Expr, names: &[String]) -> bool {
         match e {
             Expr::Unary { op: Token::Ampersand, expr } => {
-                let mut inside = HashSet::new();
+                let mut inside = HashSet::default();
                 variables_in(expr, &mut inside);
                 names.iter().any(|n| inside.contains(n))
             }
@@ -396,7 +396,7 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
     if !bodies.contains_key("main") {
         return;
     }
-    let mut reached: HashSet<String> = HashSet::from(["main".to_string()]);
+    let mut reached: HashSet<String> = HashSet::from_iter(["main".to_string()]);
     let mut todo = vec!["main".to_string()];
     while let Some(name) = todo.pop() {
         let Some(body) = bodies.get(name.as_str()) else { continue };
@@ -430,7 +430,7 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
     // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
     // gets one, see `__sf_block`)
     if !reached.contains("__sf_block") {
-        drop_calls(program, &HashSet::from(["__sf_blocks_free".to_string()]));
+        drop_calls(program, &HashSet::from_iter(["__sf_blocks_free".to_string()]));
     }
     program.retain(|n| match n {
         IRNode::Function { name, .. } => reached.contains(name) || (super::runtime::is_runtime(name) && !library_method(name)),
@@ -505,7 +505,7 @@ impl Optimizer<'_> {
             }
         }
         fn mentions(e: &Expr, name: &str) -> bool {
-            let mut names = HashSet::new();
+            let mut names = HashSet::default();
             variables_in(e, &mut names);
             names.contains(name)
         }
@@ -940,9 +940,9 @@ fn binary(a: i32, op: &Token, b: i32) -> Option<i32> {
 /// The variables of `program` that always hold the number they're declared with: declared once,
 /// with a number of their type, and never given another value or their address taken.
 fn constants(program: &[IRNode], types: &Types) -> HashMap<String, Literal> {
-    let mut declared: HashMap<String, (usize, Option<Literal>)> = HashMap::new();
-    let mut written: HashSet<String> = HashSet::new();
-    let mut pointed: HashSet<String> = HashSet::new();
+    let mut declared: HashMap<String, (usize, Option<Literal>)> = HashMap::default();
+    let mut written: HashSet<String> = HashSet::default();
+    let mut pointed: HashSet<String> = HashSet::default();
     visit(
         program,
         &mut |node| match node {
@@ -992,8 +992,8 @@ fn variables_in(e: &Expr, names: &mut HashSet<String>) {
 
 /// The variables `nodes` uses (reads, assigns or takes the address of): all but declarations.
 fn used_names(nodes: &[IRNode]) -> HashSet<String> {
-    let mut used = HashSet::new();
-    let mut in_exprs = HashSet::new();
+    let mut used = HashSet::default();
+    let mut in_exprs = HashSet::default();
     visit(
         nodes,
         &mut |node| match node {

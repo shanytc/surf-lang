@@ -43,7 +43,7 @@ struct Inner {
 }
 
 fn preds(f: &Func) -> HashMap<B, Vec<B>> {
-    let mut preds: HashMap<B, Vec<B>> = HashMap::new();
+    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {
             preds.entry(to).or_default().push(b);
@@ -54,14 +54,14 @@ fn preds(f: &Func) -> HashMap<B, Vec<B>> {
 
 /// The blocks of the loop entered at `head`.
 fn body(f: &Func, preds: &HashMap<B, Vec<B>>, head: B) -> HashSet<B> {
-    let mut around = HashSet::from([head]);
+    let mut around = HashSet::from_iter([head]);
     let mut todo = vec![f.order[0]];
     while let Some(b) = todo.pop() {
         if around.insert(b) {
             todo.extend(f.blocks[b].term.targets());
         }
     }
-    let mut body = HashSet::from([head]);
+    let mut body = HashSet::from_iter([head]);
     let mut todo: Vec<B> = preds.get(&head).into_iter().flatten().copied().filter(|p| !around.contains(p)).collect();
     while let Some(b) = todo.pop() {
         if body.insert(b) {
@@ -337,7 +337,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     }
 
     // what differs from one round to the next
-    let mut differ: HashSet<V> = HashSet::from([at]);
+    let mut differ: HashSet<V> = HashSet::from_iter([at]);
     loop {
         let before = differ.len();
         for i in start.iter().chain(loops.parts.iter().filter_map(|p| if let Part::Do(i) = p { Some(i) } else { None })) {
@@ -381,7 +381,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
     // the value of each result on each way: (a register or number, on its own or in pairs)
     let mut values: Vec<Vec<Value>> = Vec::new();
     for way in &loops.ways {
-        let mut held: HashMap<V, Value> = HashMap::new();
+        let mut held: HashMap<V, Value> = HashMap::default();
         for i in &way.moves {
             let (dst, value) = match i {
                 Ins::Mov { dst, src: Op::R(v) } | Ins::FMov { dst, src: v } => (*dst, held.get(v).copied().unwrap_or(Value::Reg(*v))),
@@ -415,7 +415,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
             f.slots.len() - 1
         })
         .collect();
-    let mut code = Four { pairs: HashMap::new(), same: HashMap::new(), changing: within.clone(), numbers, twice: HashMap::new(), looping: false, before: Vec::new(), ins: Vec::new() };
+    let mut code = Four { pairs: HashMap::default(), same: HashMap::default(), changing: within.clone(), numbers, twice: HashMap::default(), looping: false, before: Vec::new(), ins: Vec::new() };
     let base = f.fresh(wide, false);
     let mut set = vec![Ins::Mov { dst: base, src: Op::R(at) }];
     let read: HashSet<V> = values.iter().flatten().filter_map(|v| if let Value::Reg(v) = v { Some(*v) } else { None }).collect();
@@ -432,7 +432,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
         }
     }
     // the counter of each of the four rounds, and what's made of it: ints one by one, floats in pairs
-    let mut own: Vec<HashMap<V, V>> = vec![HashMap::new(); ROUNDS as usize];
+    let mut own: Vec<HashMap<V, V>> = vec![HashMap::default(); ROUNDS as usize];
     own[0].insert(at, at);
     for (round, names) in own.iter_mut().enumerate().skip(1) {
         let next = f.fresh(wide, false);

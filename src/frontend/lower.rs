@@ -23,7 +23,7 @@
 //! a `float` is 8-byte aligned on every target), the struct's size a multiple of its largest
 //! alignment. A trait view is a pointer, then the struct's number (an int).
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use super::format::{self, Hole, Piece};
 use super::strings::{self, Gives, Takes, TextMethod};
@@ -172,7 +172,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     let (functions, defs) = (&functions, &defs);
     // (a variable shared by a function and its lambdas lives in a cell from here on)
     let nodes = super::cells::share(nodes, defs);
-    let types = Types::infer_with(&nodes, HashMap::new(), defs);
+    let types = Types::infer_with(&nodes, HashMap::default(), defs);
     // (how the program's sets are made, see `sets.sf`'s `made`)
     let mut set_ways = [true, false, false, false];
     super::operators::each_expr(&nodes, &mut |e| {
@@ -208,49 +208,49 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         small_blocks,
         types: &types,
         pointer,
-        layouts: HashMap::new(),
+        layouts: HashMap::default(),
         generated: Vec::new(),
-        made: HashSet::new(),
-        literals: HashMap::new(),
-        fitting: HashMap::new(),
-        array_functions: HashMap::new(),
-        by_value: HashSet::new(),
+        made: HashSet::default(),
+        literals: HashMap::default(),
+        fitting: HashMap::default(),
+        array_functions: HashMap::default(),
+        by_value: HashSet::default(),
         func: String::new(),
         temps: Vec::new(),
-        pointer_params: HashSet::new(),
+        pointer_params: HashSet::default(),
         sret: None,
         in_place: None,
         returns: Ty::Void,
         drop_scopes: Vec::new(),
-        flags: HashMap::new(),
+        flags: HashMap::default(),
         before: Vec::new(),
         after: Vec::new(),
         consuming: false,
         last_temp: None,
         holds: 0,
         hold_count: 0,
-        texts: HashMap::new(),
-        shorts: HashMap::new(),
+        texts: HashMap::default(),
+        shorts: HashMap::default(),
         text_data: Vec::new(),
         function_values: Vec::new(),
         c_lambdas: Vec::new(),
         list_wanted: None,
         closures: closures(&nodes),
-        deferred: HashMap::new(),
-        unset: HashSet::new(),
+        deferred: HashMap::default(),
+        unset: HashSet::default(),
         ahead: false,
-        filled: HashSet::new(),
+        filled: HashSet::default(),
         globals: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         global_order: nodes.iter().filter_map(|n| match n { IRNode::VarDecl(locals) => Some(locals.iter().map(|l| l.name.clone())), _ => None }).flatten().collect(),
         borrowing: false,
         empty_first: Vec::new(),
         here: String::new(),
-        nonnull: HashSet::new(),
-        addressed: HashSet::new(),
+        nonnull: HashSet::default(),
+        addressed: HashSet::default(),
         lone_return: false,
-        lends: HashMap::new(),
-        self_readers: HashSet::new(),
-        fresh: HashSet::new(),
+        lends: HashMap::default(),
+        self_readers: HashSet::default(),
+        fresh: HashSet::default(),
     };
     (l.lends, l.self_readers) = super::lending::lent(&nodes, &types, defs, &l.closures);
     // globals that start with constants are data (see `constant_globals`): what sets them is left
@@ -709,7 +709,7 @@ fn statement(e: Expr) -> IRNode {
 /// Each function made of a lambda in `nodes` (the program as written), with the variables the
 /// lambda captured: what `#closure(...)` lists after the function's name.
 fn closures(nodes: &[IRNode]) -> HashMap<String, Vec<String>> {
-    let mut found = HashMap::new();
+    let mut found = HashMap::default();
     super::optimize::visit(nodes, &mut |_| {}, &mut |e| {
         if let Expr::Call { name, args } = e
             && name == structs::CLOSURE
@@ -1093,7 +1093,7 @@ impl Lowering<'_> {
         let def = self.defs.strukt(strukt).unwrap_or_else(|| panic!("no struct `{strukt}`")).clone();
         // a class made from another, or that others are made from, starts with which class it is
         let (mut offset, mut align) = if self.defs.is_polymorphic(strukt) { (CLASS_HEADER, CLASS_HEADER) } else { (0, 1) };
-        let mut offsets = HashMap::new();
+        let mut offsets = HashMap::default();
         for f in &def.fields {
             let (size, a) = self.size_align(&f.ty);
             offset = (offset + a - 1) / a * a;
@@ -1119,7 +1119,7 @@ impl Lowering<'_> {
             }
         }
         let data = (4 + align - 1) / align * align;
-        let mut offsets = HashMap::from([(ENUM_TAG.to_string(), 0)]);
+        let mut offsets = HashMap::from_iter([(ENUM_TAG.to_string(), 0)]);
         let mut size = data;
         for v in &def.variants {
             let mut offset = data;
@@ -7183,7 +7183,7 @@ fn constant_globals(l: &mut Lowering, nodes: &[IRNode], types: &Types) -> HashMa
         Ty::U16 | Ty::I16 => Some(2),
         _ => None,
     };
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     let globals = nodes.iter().find_map(|n| match n {
         IRNode::Function { name, body, .. } if name == GLOBALS_FUNCTION => Some(body),
         _ => None,

@@ -364,7 +364,7 @@ pub fn small(name: &str) -> bool {
 }
 
 /// The names of the functions written in `source`.
-fn function_names(source: &str) -> std::collections::HashSet<String> {
+fn function_names(source: &str) -> crate::fast::HashSet<String> {
     source
         .lines()
         .filter_map(|line| line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")))
@@ -375,14 +375,14 @@ fn function_names(source: &str) -> std::collections::HashSet<String> {
 /// Whether `name` is one of the functions written in the runtime's source (not one made for the
 /// program, as a vector's lanes divided: see `vectors`).
 pub fn written(name: &str) -> bool {
-    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    static NAMES: std::sync::OnceLock<crate::fast::HashSet<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| function_names(SOURCE)).contains(name)
 }
 
 /// Whether `name` is one of the functions of Surf's math (`math.sf`): made as `-O3` makes them at
 /// `-O1` and `-O2` too, as C's library is compiled once, at its best (see `x64::generate`).
 pub fn math(name: &str) -> bool {
-    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    static NAMES: std::sync::OnceLock<crate::fast::HashSet<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| function_names(include_str!("math.sf"))).contains(made_from(name))
 }
 
@@ -392,6 +392,25 @@ pub const FILE: &str = "runtime.sf";
 /// The runtime's source: numbers, structs and arrays (`runtime.sf`), then strings (`strings.sf`),
 /// big numbers' digit runs (`limbs.sf`) and math (`math.sf`).
 pub const SOURCE: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"), include_str!("limbs.sf"), include_str!("math.sf"));
+
+/// `SOURCE` without the math, more than half of it, which nothing before it calls: for a program that
+/// can't come to call it either (see `wants_math`).
+pub const SOURCE_WITHOUT_MATH: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"), include_str!("limbs.sf"));
+
+/// Whether a program of `nodes`, read from `text` (its libraries' included), may call a math function: it names
+/// one, or a power, or its spelling became a call of one (`x.ln()`).
+pub fn wants_math(text: &[char], nodes: &[super::IRNode]) -> bool {
+    let named = |name: &str| own_shared(name).is_some() || (name.starts_with(PREFIX) && math(name));
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    if text.windows(2).any(|w| w == ['*', '*']) || text.chunk_by(|a, b| part(*a) && part(*b)).any(|word| part(word[0]) && named(&word.iter().collect::<String>())) {
+        return true;
+    }
+    let mut called = false;
+    super::operators::each_expr(nodes, &mut |e| {
+        called |= matches!(e, super::Expr::Call { name, .. } | super::Expr::Method { method: name, .. } if named(name)) || matches!(e, super::Expr::Binary { op: super::Token::Power, .. });
+    });
+    called
+}
 
 /// Stops the program: a number turned into an enum's value isn't one of its values' numbers.
 pub const ENUM_NO_VALUE: &str = "__sf_enum_no_value";
