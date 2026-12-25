@@ -822,16 +822,56 @@ fn look_for_msvc(arch: Arch) -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
+    // (`vswhere` takes longer to say it than a small program to compile)
+    if let Some(dir) = installed_msvc().and_then(|install| msvc_tools(&install, arch)) {
+        return Some(dir);
+    }
     let vswhere = PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
     let out = Command::new(vswhere)
-        .args(["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"])
+        .args(["-latest", "-products", "*", "-requires", CPP_TOOLS, "-property", "installationPath"])
         .output()
         .ok()?;
     let install = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
     if install.is_empty() {
         return None;
     }
-    let msvc = Path::new(&install).join(r"VC\Tools\MSVC");
+    msvc_tools(Path::new(&install), arch)
+}
+
+/// The part of Visual Studio with its C++ tools.
+const CPP_TOOLS: &str = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64";
+
+/// The newest Visual Studio with C++ tools, from what its installer keeps of each, as `vswhere` finds it. None
+/// if that can't be read or isn't as expected, or if one isn't a release (`vswhere` knows which count).
+fn installed_msvc() -> Option<PathBuf> {
+    let kept = PathBuf::from(std::env::var_os("ProgramData")?).join(r"Microsoft\VisualStudio\Packages\_Instances");
+    let mut newest: Option<(Vec<u32>, PathBuf)> = None;
+    for instance in std::fs::read_dir(kept).ok()? {
+        let state = std::fs::read_to_string(instance.ok()?.path().join("state.json")).ok()?;
+        let (version, path) = vs_instance(&state)?;
+        if state.contains(&format!("\"{CPP_TOOLS}\"")) && newest.as_ref().is_none_or(|(v, _)| version > *v) {
+            newest = Some((version, path));
+        }
+    }
+    newest.map(|(_, path)| path)
+}
+
+/// The version and folder of the Visual Studio whose installer's `state.json` is `state`, if it's a release.
+fn vs_instance(state: &str) -> Option<(Vec<u32>, PathBuf)> {
+    let value = |name: &str| {
+        let start = state.find(&format!("\"{name}\":\""))? + name.len() + 4;
+        let text = &state[start..start + state[start..].find('"')?];
+        // (a folder's `\\`; anything else written with a `\` isn't looked into)
+        let plain = text.replace("\\\\", "/");
+        (!plain.contains('\\')).then(|| plain.replace('/', "\\"))
+    };
+    let version: Vec<u32> = value("installationVersion")?.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    value("channelId")?.ends_with(".Release").then_some((version, PathBuf::from(value("installationPath")?)))
+}
+
+/// The folder of the newest C++ tools for `arch` in the Visual Studio in `install`.
+fn msvc_tools(install: &Path, arch: Arch) -> Option<PathBuf> {
+    let msvc = install.join(r"VC\Tools\MSVC");
     let newest = std::fs::read_dir(&msvc)
         .ok()?
         .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
@@ -921,4 +961,20 @@ fn tool_output(out: &Output) -> String {
         s.push_str(&format!("\n... ({} more lines)", lines.len() - MAX_LINES));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_studio_from_its_installers_state() {
+        let state = |channel: &str, path: &str| format!(r#"{{"installedChannelId":"x","installationPath":"{path}","installationVersion":"17.14.36908.2","channelId":"{channel}"}}"#);
+        let found = vs_instance(&state("VisualStudio.17.Release", r"C:\\Program Files\\VS"));
+        assert_eq!(found, Some((vec![17, 14, 36908, 2], PathBuf::from(r"C:\Program Files\VS"))));
+        // (`vswhere` is asked about others)
+        assert_eq!(vs_instance(&state("VisualStudio.17.Preview", r"C:\\VS")), None);
+        assert_eq!(vs_instance(&state("VisualStudio.17.Release", r"C:\\V\u00e9")), None);
+        assert_eq!(vs_instance("{}"), None);
+    }
 }

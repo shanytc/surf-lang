@@ -662,7 +662,6 @@ impl Types {
                 t.fields.insert((owner, f.name.clone()), Ty::Unknown);
             }
         }
-        crate::fast::done("T vectors asked");
         let (mut params_of, mut returns, mut fixed_returns) = (HashMap::default(), HashMap::default(), HashSet::default());
         // (a big program's names put together on several threads)
         let signatures = crate::fast::parts(nodes, |part| {
@@ -702,9 +701,7 @@ impl Types {
         }
 
         (t.params, t.returns, t.fixed_returns) = (Arc::new(params_of), Arc::new(returns), Arc::new(fixed_returns));
-        crate::fast::done("T signatures");
         if t.apart(nodes) {
-            crate::fast::done("T end of apart");
             t.finish_fields();
             return t;
         }
@@ -788,7 +785,6 @@ impl Types {
         // (each thread takes the next few functions as it's done with some)
         let next = std::sync::atomic::AtomicUsize::new(0);
         let shared = std::sync::atomic::AtomicBool::new(globals.found_shared > 0);
-        crate::fast::done("T globals");
         let starts: Vec<Mutex<Option<Types>>> = (0..threads).map(|_| Mutex::new(Some(start(self)))).collect();
         let found = crate::fast::abreast(threads, |i| {
             const FEW: usize = 16;
@@ -822,7 +818,6 @@ impl Types {
                 }
             }
         });
-        crate::fast::done("T threads");
         let mut kept = !shared.into_inner();
         let mut made = self.defs.optionals.write().unwrap();
         if made.len() > optionals {
@@ -848,7 +843,6 @@ impl Types {
                 self.new_maps.extend(t.new_maps);
                 self.new_sets.extend(t.new_sets);
             }
-            crate::fast::done("T merged");
             self.hints = true;
         } else {
             drop(found);

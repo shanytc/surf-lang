@@ -189,7 +189,6 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     crate::fast::done("lowering: cells");
     let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
     types.share();
-    crate::fast::done("L inferred");
     // (how the program's sets are made, see `sets.sf`'s `made`)
     let mut set_ways = [true, false, false, false];
     let mut made_collection = false;
@@ -221,7 +220,6 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (whether the program makes Python's `collections`, which print as Python's: see `maps.sf`)
     // (or a `defaultdict` or an `OrderedDict`, made by `#map(#made, n)`: see `maps::MADE`)
     let collections = makes_collections(&nodes) || made_collection;
-    crate::fast::done("L ways");
     let small_blocks = new_in_blocks(&nodes, &types, defs);
     crate::fast::done("lowering: types");
     let mut l = Lowering {
