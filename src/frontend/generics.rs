@@ -278,6 +278,72 @@ fn go_fields(item: &mut Vec<Tok>, input: &[char]) {
 ///
 /// Whether there's any sign of a list in them (the file lists are written in is added if so).
 pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
+    // (a big program's functions, on several threads: nothing written of a list goes on after a `}`
+    // that ends one, outside every other)
+    let threads = crate::fast::threads(tokens.len(), 50_000);
+    if threads < 2 {
+        let (tokens, any) = lists_written(tokens);
+        return if any { (new_lists(tokens), true) } else { (tokens, false) };
+    }
+    let (each, mut depth, mut from) = (tokens.len() / (threads * 4), 0i32, 0);
+    let mut ends = Vec::new();
+    for (i, w) in tokens.windows(2).enumerate() {
+        match w[0].0 {
+            Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth -= 1,
+            Token::RBrace => {
+                depth -= 1;
+                if depth == 0 && i - from >= each && word(Some(&w[1])).is_some() {
+                    ends.push(i + 1 - from);
+                    from = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    let mut rest = &mut tokens[..];
+    for len in ends {
+        let (part, more) = rest.split_at_mut(len);
+        parts.push(std::sync::Mutex::new(part));
+        rest = more;
+    }
+    parts.push(std::sync::Mutex::new(rest));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made = crate::fast::abreast(threads, |_| {
+        let mut made = Vec::new();
+        loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(part) = parts.get(at) else { return made };
+            let own: Vec<Tok> = part.lock().unwrap().iter_mut().map(taken).collect();
+            let (own, any) = lists_written(own);
+            made.push((at, own, any));
+        }
+    });
+    let mut made: Vec<_> = made.into_iter().flatten().collect();
+    made.sort_by_key(|(at, ..)| *at);
+    let any = made.iter().any(|(_, _, any)| *any);
+    if any {
+        // (those parts that have what that looks for)
+        let looked_for = |own: &[Tok]| own.iter().any(|t| matches!(word(Some(t)), Some("List" | "append")));
+        let parts: Vec<std::sync::Mutex<&mut Vec<Tok>>> = made.iter_mut().map(|(_, own, _)| std::sync::Mutex::new(own)).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        crate::fast::abreast(threads, |_| {
+            while let Some(part) = parts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let mut own = part.lock().unwrap();
+                if looked_for(&own) {
+                    **own = new_lists(std::mem::take(&mut **own));
+                }
+            }
+        });
+    }
+    let more = made.iter().map(|(_, own, _)| own.len()).sum::<usize>() / 8;
+    (crate::fast::joined(made.into_iter().map(|(_, own, _)| own).collect(), more, |_, _| {}), any)
+}
+
+/// The first half of `list_spellings`: the types made `List<...>` and the values `[...]`, and whether
+/// there may be any list.
+fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
     let builtin = |t: Option<&Tok>| word(t).is_some_and(|w| super::parser::type_named(w).is_some() || w.chars().next().is_some_and(char::is_uppercase));
     let list = |span: Span| (Token::Identifier("List".to_string()), span);
     let mut any = false;
@@ -462,7 +528,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
         // (and Python's functions of lists, which take an array's values as a list too:
         // `sum([1, 2])`, `sorted(xs)`, `zip(a, b)`, `enumerate(xs)` but a loop's)
         let after_dot = i > 0 && tokens[i - 1].0 == Token::Dot;
-        let after_in = i > 0 && word(tokens.get(i - 1)) == Some("in");
+        let after_in = word(out.last()) == Some("in");
         any |= !after_dot
             && next(1) == Some(&Token::LParen)
             && (matches!(name, Some("sum" | "sorted" | "zip" | "sorted_by" | "sorted_desc" | "sorted_by_desc" | "min_by" | "max_by" | "min_or" | "max_or" | "min_by_or" | "max_by_or"))
@@ -473,14 +539,15 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
                     word(tokens.get(i + 1)),
                     Some("push" | "append" | "push_back" | "add" | "insert" | "pop" | "pop_at" | "remove" | "clear" | "extend" | "reserve" | "sort" | "split" | "split_whitespace" | "splitlines" | "lines" | "join")
                 ));
-        out.push(tokens[i].clone());
+        // (what's behind is looked at no more, but for whether it's a dot)
+        out.push(taken(&mut tokens[i]));
         i += 1;
     }
-    if !any {
-        return (out, false);
-    }
-    // what's written with `List<...>` now
-    let tokens = out;
+    (out, any)
+}
+
+/// The other half, for a program that has lists: new ones written with `List<...>` now, and Go's `append`.
+fn new_lists(mut tokens: Vec<Tok>) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
@@ -547,10 +614,10 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             i += 6;
             continue;
         }
-        out.push(tokens[i].clone());
+        out.push(taken(&mut tokens[i]));
         i += 1;
     }
-    (out, true)
+    out
 }
 
 /// The function of `lists.sf` that makes Python's `range(...)` a list, by how many values the
@@ -910,7 +977,7 @@ impl Generics {
 
 /// The program's tokens with its generics written out, a copy for each use (see the module's
 /// description), and what's kept of the generics if it has any. `input` is the program's text.
-pub fn expand(tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) {
+pub fn expand(mut tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) {
     // (most programs have none: nothing to do)
     let maybe = tokens.windows(3).any(|w| {
         // (`<T> T max(...)`: a `<` where a definition starts)
@@ -935,7 +1002,7 @@ pub fn expand(tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) 
             _ => {}
         }
         if depth != 0 || *token == Token::LBrace || *token == Token::RBrace {
-            rest.push(tokens[i].clone());
+            rest.push(taken(&mut tokens[i]));
             i += 1;
             continue;
         }
@@ -1034,7 +1101,7 @@ pub fn expand(tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) 
                 continue;
             }
         }
-        rest.push(tokens[i].clone());
+        rest.push(taken(&mut tokens[i]));
         i += 1;
     }
     // (a function the program writes itself, by the name of a generic one that came with a
@@ -1067,6 +1134,11 @@ pub fn expand(tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) 
         }
     }
     if templates.is_empty() {
+        // (as it was: the texts that went along are given back)
+        let mut texts = rest.into_iter().filter(|(t, _)| matches!(t, Token::Identifier(_) | Token::NumberLiteral(_)));
+        for tok in tokens.iter_mut().filter(|(t, _)| matches!(t, Token::Identifier(s) | Token::NumberLiteral(s) if s.is_empty())) {
+            tok.0 = texts.next().expect("each went along").0;
+        }
         return (tokens, None);
     }
     for (name, own, item) in pending_impls {
@@ -1090,15 +1162,25 @@ pub fn expand(tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) 
     (out, Some(generics))
 }
 
+/// `tok` with its text, if it's a name or a number: what's left behind has none.
+fn taken(tok: &mut Tok) -> Tok {
+    let token = match &mut tok.0 {
+        Token::Identifier(text) => Token::Identifier(std::mem::take(text)),
+        Token::NumberLiteral(text) => Token::NumberLiteral(std::mem::take(text)),
+        other => other.clone(),
+    };
+    (token, tok.1)
+}
+
 /// `tokens` with each use of a generic (`Pair<int>`, `max<float>(...)`, `Pair[int]`, or the
 /// name alone of one whose parameters all have defaults) made one name; names not seen before
 /// are added to `made`.
-fn uses(tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Vec<String>, errors: &mut Vec<Diagnostic>) -> Vec<Tok> {
+fn uses(mut tokens: Vec<Tok>, templates: &HashMap<String, Template>, made: &mut Vec<String>, errors: &mut Vec<Diagnostic>) -> Vec<Tok> {
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len());
     let mut i = 0;
     while i < tokens.len() {
         let Some(template) = word(tokens.get(i)).and_then(|w| templates.get(w)) else {
-            out.push(tokens[i].clone());
+            out.push(taken(&mut tokens[i]));
             i += 1;
             continue;
         };

@@ -320,6 +320,41 @@ pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&To
     std::thread::scope(|scope| work(&Together { scope, share }))
 }
 
+/// `pieces` one after another in one list with room for `more`, copied on several threads if they're many.
+/// Each piece is given to `ready` first, with its number.
+pub fn joined<T: Send>(pieces: Vec<Vec<T>>, more: usize, ready: impl Fn(usize, &mut Vec<T>) + Sync) -> Vec<T> {
+    let mut total = 0;
+    let places: Vec<(usize, usize, Mutex<Vec<T>>)> = pieces
+        .into_iter()
+        .map(|piece| {
+            let (at, len) = (total, piece.len());
+            total += len;
+            (at, len, Mutex::new(piece))
+        })
+        .collect();
+    let mut all: Vec<T> = Vec::with_capacity(total + more);
+    let start = AtomicUsize::new(all.as_mut_ptr() as usize);
+    let next = AtomicUsize::new(0);
+    abreast(threads(total, 50_000).min(places.len().max(1)), |_| {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some((at, len, piece)) = places.get(i) else { return };
+            let mut piece = std::mem::take(&mut *piece.lock().unwrap());
+            ready(i, &mut piece);
+            assert_eq!(piece.len(), *len, "a piece stays as long as it was");
+            // SAFETY: `all` has room for `total`, each piece's place is its own, and its values are the
+            // list's from here on: the piece lets go of its memory without them.
+            unsafe {
+                std::ptr::copy_nonoverlapping(piece.as_ptr(), (start.load(Ordering::Relaxed) as *mut T).add(*at), *len);
+                piece.set_len(0);
+            }
+        }
+    });
+    // SAFETY: every place up to `total` was filled above.
+    unsafe { all.set_len(total) };
+    all
+}
+
 /// A long list in pieces: one made on another thread becomes a piece of it as it is, not copied.
 #[derive(Debug, Clone)]
 pub struct Pieces<T> {

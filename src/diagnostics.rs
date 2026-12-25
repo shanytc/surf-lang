@@ -12,6 +12,7 @@
 //! ```
 
 use std::fmt;
+use std::sync::Arc;
 
 /// A piece of the source: character offsets, `end` exclusive. An empty span is a position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -261,7 +262,7 @@ pub struct SourceFile {
 /// another: spans are offsets into it.
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
-    pub text: Vec<char>,
+    pub text: Arc<Vec<char>>,
     pub files: Vec<SourceFile>,
     /// where the line endings are in `text`
     lines: Vec<usize>,
@@ -277,11 +278,17 @@ impl Sources {
         sources
     }
 
+    /// Make room for `more` characters.
+    pub fn reserve(&mut self, more: usize) {
+        Arc::make_mut(&mut self.text).reserve(more);
+    }
+
     /// Add file `name` with `text` (and a line ending after it); returns its number.
     pub fn add(&mut self, name: &str, text: &str) -> usize {
         let start = self.text.len();
-        self.text.extend(text.chars());
-        self.text.push('\n');
+        let all = Arc::make_mut(&mut self.text);
+        all.extend(text.chars());
+        all.push('\n');
         self.lines.extend(self.text[start..].iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| start + i));
         self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len() });
         self.files.len() - 1

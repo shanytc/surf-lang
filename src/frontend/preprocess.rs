@@ -3286,7 +3286,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     TokenStream {
         generics: generics.map(Arc::new),
-        input: Arc::new(p.sources.text.clone()),
+        input: p.sources.text.clone(),
         end: tokens.len().saturating_sub(1),
         tokens: Arc::new(tokens),
         next: 0,
@@ -4259,6 +4259,9 @@ struct Pre {
     root: PathBuf,
     /// files soon to be imported, their tokens made ahead (see `read_ahead`)
     ahead: HashMap<PathBuf, Ahead>,
+    /// files' tokens that go in `out` as they are: before which of its tokens, how far their places in the
+    /// text are moved, and they themselves (see `settle`)
+    whole: Vec<(usize, usize, Vec<Tok>)>,
     /// Go's `import "math/big"` was read (see `bignum_spellings`)
     go_big: bool,
     /// whether the program imports Python's `collections` (its `Counter`, see `map_spellings`)
@@ -4275,6 +4278,28 @@ struct Ahead {
     tokens: Vec<Tok>,
     errors: Vec<Diagnostic>,
     hit_unterminated_string: bool,
+    /// the names in it, if they're all that may change it (a macro's, a file's): it has no directive and
+    /// imports nothing
+    names: Option<HashSet<String>>,
+}
+
+/// The names in `tokens`, if nothing but one that's a macro's or a file's makes them anything else than
+/// they are (see `Ahead::names`).
+fn names_of_plain(tokens: &[Tok]) -> Option<HashSet<String>> {
+    let mut names: HashSet<String> = HashSet::default();
+    for (token, _) in tokens {
+        match token {
+            Token::Directive(_) | Token::Dollar => return None,
+            Token::Identifier(name) if !names.contains(name) => {
+                if matches!(name.as_str(), "import" | "from" | "mod" | "use" | "pub" | "crate" | "macro_rules") {
+                    return None;
+                }
+                names.insert(name.clone());
+            }
+            _ => {}
+        }
+    }
+    Some(names)
 }
 
 /// The tokens of `text` from `start` on, and the errors in it.
@@ -4333,7 +4358,13 @@ impl Pre {
         let index = self.sources.add(name, text);
         let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
         let ahead = path.as_ref().and_then(|p| self.ahead.remove(p)).filter(|ahead| ahead.errors.is_empty() && ahead.text == text);
+        let known = |name: &String| self.macros.contains_key(name) || self.modules.contains(name) || self.rules.contains_key(name);
         let (mut tokens, errors, unterminated) = match ahead {
+            Some(ahead) if ahead.names.as_ref().is_some_and(|names| !names.iter().any(known)) => {
+                self.whole.push((self.out.len(), start, ahead.tokens));
+                self.hit_unterminated_string |= ahead.hit_unterminated_string;
+                return index;
+            }
             Some(mut ahead) => {
                 ahead.tokens.iter_mut().for_each(|(_, at)| *at = Span::new(at.start + start, at.end + start));
                 (ahead.tokens, ahead.errors, ahead.hit_unterminated_string)
@@ -4352,7 +4383,34 @@ impl Pre {
         let left_out = |at: usize| skipped.iter().any(|s| s.start <= at && at < s.end.max(s.start + 1));
         self.errors.extend(errors.into_iter().filter(|e| !e.span().is_some_and(|s| left_out(s.start))));
         self.hit_unterminated_string |= unterminated;
+        if self.reading.is_empty() {
+            self.settle();
+        }
         index
+    }
+
+    /// Put the tokens of the files that go in `out` as they are (see `whole`) there.
+    fn settle(&mut self) {
+        if self.whole.is_empty() {
+            return;
+        }
+        let mut rest = std::mem::take(&mut self.out);
+        let mut pieces = Vec::new();
+        let mut moved = Vec::new();
+        for (at, by, tokens) in std::mem::take(&mut self.whole).into_iter().rev() {
+            pieces.extend([rest.split_off(at), tokens]);
+            moved.extend([0, by]);
+        }
+        pieces.push(rest);
+        moved.push(0);
+        pieces.reverse();
+        moved.reverse();
+        let more = pieces.iter().map(Vec::len).sum::<usize>() / 32;
+        self.out = crate::fast::joined(pieces, more, |i, piece| {
+            if moved[i] > 0 {
+                piece.iter_mut().for_each(|(_, at)| *at = Span::new(at.start + moved[i], at.end + moved[i]));
+            }
+        });
     }
 
     /// Make the tokens of the files a file with `tokens`, in folder `dir`, imports, on several threads: those
@@ -4374,10 +4432,14 @@ impl Pre {
                 let mut chars: Vec<char> = text.chars().collect();
                 chars.push('\n');
                 let (tokens, errors, hit_unterminated_string) = lexed(&chars, 0);
-                Some((path, Ahead { text, tokens, errors, hit_unterminated_string }))
+                let names = names_of_plain(&tokens);
+                Some((path, Ahead { text, tokens, errors, hit_unterminated_string, names }))
             });
             read.collect::<Vec<_>>()
         });
+        // (room for them all at once)
+        let chars: usize = found.iter().flatten().map(|(_, ahead)| ahead.text.len() + 1).sum();
+        self.sources.reserve(chars + chars / 32);
         self.ahead.extend(found.into_iter().flatten().filter(|(path, _)| !self.imported.contains(path)));
     }
 
