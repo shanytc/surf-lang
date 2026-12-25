@@ -226,7 +226,7 @@ thread_local! {
 }
 
 /// The most threads used at once.
-const MOST: usize = 12;
+const MOST: usize = 32;
 
 /// How many threads are worth starting for `items` things to do, `least` of them worth one.
 pub fn threads(items: usize, least: usize) -> usize {
