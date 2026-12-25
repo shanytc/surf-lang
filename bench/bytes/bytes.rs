@@ -1,4 +1,4 @@
-// See bytes.sf.
+// See bytes.sf. Adjusted: counted in bytes, 255 at a time (as many as a byte counts), which are then added up.
 const VARIANT: bool = cfg!(variant);
 
 struct Random(u64);
@@ -14,6 +14,13 @@ impl Random {
 const SIZE: usize = 1_000_000;
 const ROUNDS: usize = 2000;
 
+#[cfg(adjusted)]
+fn count(data: &[u8], byte: u8) -> usize {
+    let few = |part: &[u8]| part.iter().map(|&b| if VARIANT { b < byte } else { b == byte } as u8).sum::<u8>() as usize;
+    data.chunks(255).map(few).sum()
+}
+
+#[cfg(not(adjusted))]
 fn count(data: &[u8], byte: u8) -> usize {
     if VARIANT {
         data.iter().filter(|&&b| b < byte).count()
