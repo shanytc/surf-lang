@@ -13553,10 +13553,10 @@ fn copies_seen_through(f: &mut Func) {
     let mut readers: HashMap<V, HashSet<B>> = HashMap::default();
     for &b in &f.order {
         for ins in &f.blocks[b].ins {
-            ins.defs().into_iter().for_each(|d| drop(writers.entry(d).or_default().insert(b)));
-            ins.uses().into_iter().for_each(|u| drop(readers.entry(u).or_default().insert(b)));
+            ins.defs().into_iter().for_each(|d| { writers.entry(d).or_default().insert(b); });
+            ins.uses().into_iter().for_each(|u| { readers.entry(u).or_default().insert(b); });
         }
-        f.blocks[b].term.uses().into_iter().for_each(|u| drop(readers.entry(u).or_default().insert(b)));
+        f.blocks[b].term.uses().into_iter().for_each(|u| { readers.entry(u).or_default().insert(b); });
     }
     for b in f.order.clone() {
         let mut i = 0;

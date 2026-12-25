@@ -192,7 +192,7 @@ pub fn assembler(backend: Backend) -> Result<PathBuf, String> {
 pub struct LinkerTools {
     /// the linker itself
     pub linker: PathBuf,
-    /// lib.exe / llvm-lib.exe, to make import libraries (msvc, lld)
+    /// lib.exe, to make import libraries (masm: the others' are made by `import_library`)
     pub librarian: Option<PathBuf>,
     /// directory of ready-made import libraries (masm: MASM32's lib directory)
     pub lib_dir: Option<PathBuf>,
@@ -204,8 +204,8 @@ impl LinkerTools {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         match linker {
             Linker::Masm => LinkerTools { lib_dir: dir.parent().map(|d| d.join("lib")), librarian: Some(dir.join("lib.exe")), linker: path },
-            Linker::Msvc => LinkerTools { librarian: Some(dir.join("lib.exe")), linker: path, lib_dir: None },
-            Linker::Lld => LinkerTools { librarian: Some(dir.join("llvm-lib.exe")), linker: path, lib_dir: None },
+            Linker::Msvc => LinkerTools { linker: path, librarian: None, lib_dir: None },
+            Linker::Lld => LinkerTools { linker: path, librarian: None, lib_dir: None },
             Linker::GoLink | Linker::Direct | Linker::Cc => LinkerTools { linker: path, librarian: None, lib_dir: None },
         }
     }
@@ -508,7 +508,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
             if !info.imports.is_empty() {
                 let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
                 let dir = unique_temp_dir("surf-implib")?;
-                let implibs = import_libraries(librarian, &info.imports, false, &dir);
+                let implibs = import_libraries(librarian, &info.imports, &dir);
                 temp_dir = Some(dir);
                 cmd.args(implibs?);
             }
@@ -519,9 +519,8 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
         }
         Linker::Msvc | Linker::Lld => {
             let info = read_coffs(&objs)?;
-            let librarian = tools.librarian.as_ref().ok_or("no librarian to make import libraries")?;
             let dir = unique_temp_dir("surf-implib")?;
-            let implibs = import_libraries(librarian, &info.imports, x64, &dir);
+            let implibs = own_import_libraries(&info.imports, x64, &dir);
             temp_dir = Some(dir);
             let implibs = implibs?;
             cmd.arg("/nologo").args(&names).args(&implibs);
@@ -761,8 +760,20 @@ fn dlls_for(imports: &[String]) -> Vec<(String, Vec<&String>)> {
     dlls
 }
 
-/// Make one import library per DLL (via a .def file) in `dir`; returns their paths.
-fn import_libraries(librarian: &Path, imports: &[String], x64: bool, dir: &Path) -> Result<Vec<PathBuf>, String> {
+/// Make one import library per DLL in `dir`; returns their paths.
+fn own_import_libraries(imports: &[String], x64: bool, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let made = dlls_for(imports).into_iter().map(|(dll, functions)| {
+        let functions: Vec<&str> = functions.into_iter().map(String::as_str).collect();
+        let lib = dir.join(dll.trim_end_matches(".dll").to_string() + ".lib");
+        std::fs::write(&lib, crate::import_library::import_library(&dll, &functions, x64)).map_err(|e| format!("cannot write {}: {e}", lib.display()))?;
+        Ok(lib)
+    });
+    made.collect()
+}
+
+/// Make one import library per DLL (via a .def file) in `dir`, for MASM32's linker, with its own `lib.exe`:
+/// it's older than the libraries `own_import_libraries` makes. Returns their paths.
+fn import_libraries(librarian: &Path, imports: &[String], dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut libs = Vec::new();
     for (dll, funcs) in dlls_for(imports) {
         let stem = dll.trim_end_matches(".dll");
@@ -778,7 +789,7 @@ fn import_libraries(librarian: &Path, imports: &[String], x64: bool, dir: &Path)
             .current_dir(dir)
             .arg("/nologo")
             .arg(format!("/def:{stem}.def"))
-            .arg(if x64 { "/machine:x64" } else { "/machine:x86" })
+            .arg("/machine:x86")
             .arg(format!("/out:{stem}.lib"))
             .output()
             .map_err(|e| format!("cannot start {}: {e}", librarian.display()))?;
