@@ -3097,6 +3097,10 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
     for (name, more) in found.into_iter().flatten() {
         callers.entry(name).or_default().extend(more);
     }
+    // (and in the runtime's functions the program has no use for)
+    for (name, more) in cg.others {
+        callers.entry(callee_of(functions, target, name).to_string()).or_default().extend(more.iter().map(String::as_str));
+    }
     let program_callers = &callers;
     // (the math functions made for both kinds of CPU: see `by_cpu`)
     let choices: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { name.strip_suffix(runtime::ANY) } else { None }).collect();

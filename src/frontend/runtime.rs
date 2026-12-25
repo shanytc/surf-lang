@@ -47,6 +47,14 @@ pub const FLOAT_SPEC: &str = "__sf_float_spec";
 /// `__sf_printf(format, values)`: printf with each float's text made by the runtime (`%<spec>r`
 /// in the format, see `float_spec`), the values 8 bytes each in a block (64-bit targets).
 pub const PRINTF: &str = "__sf_printf";
+/// The runtime's functions that what comes after `lower` calls itself, where the program as lowered may not name
+/// them (`optimize::drop_unreached` keeps them): the checks' errors, floats printed, what a check that's put
+/// back becomes, bytes cleared and copied, and a list's index looked at where a loop's are found in range.
+/// A code generator that comes to call another has to add it here: it stops where a function isn't there.
+pub const ASKED: &[&str] = &[
+    DIVISION_BY_ZERO, NULL_USED, OUT_OF_RANGE, OUT_OF_RANGE_AT, CPU_MISSING, CPU_FUSED, FLOAT_TEXT, FLOAT_SPEC, PRINTF, super::lower::COPY, super::lower::ZERO,
+    super::lower::INDEX, super::lower::NONNULL, super::list_loops::INDEX_OF, "__sf_list_in",
+];
 
 /// What `FLOAT_SPEC` is told, if it fits: the conversion in the lowest byte, then whether it's an
 /// f32's value and the flags (4 bits), the precision plus 1 in the third byte, the width in the
@@ -406,7 +414,12 @@ fn names_math(name: &str) -> bool {
 /// If it doesn't, a spelling in it may still have become a call of one (`x.ln()`): see `nodes_want_math`.
 pub fn text_wants_math(text: &[char]) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_';
-    if text.windows(2).any(|w| w == ['*', '*']) {
+    // (not the type of a pointer to a pointer: `as **u8`, `p: **T`)
+    let power = |at: usize| {
+        let mut before = text[..at].iter().rev().skip_while(|c| **c == ' ');
+        !matches!((before.next(), before.next(), before.next()), (Some(':'), ..) | (Some('s'), Some('a'), Some(' ')))
+    };
+    if text.windows(2).enumerate().any(|(at, w)| w == ['*', '*'] && power(at)) {
         return true;
     }
     // (each different word once)

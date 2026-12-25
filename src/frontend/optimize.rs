@@ -415,6 +415,70 @@ pub fn remove_checks(program: &mut [IRNode]) {
 /// needs them (but not the methods of Surf's libraries' structs, `BigInt`'s say: a call is
 /// written for each use of one).
 fn drop_unused_functions(program: &mut Vec<IRNode>) {
+    let Some(reached) = reached(program, &["main"], &|_, _| {}) else { return };
+    // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
+    // gets one, see `__sf_block`)
+    if !reached.contains("__sf_block") {
+        drop_calls(program, &HashSet::from_iter(["__sf_blocks_free".to_string()]));
+    }
+    program.retain(|n| match n {
+        IRNode::Function { name, .. } => reached.contains(name) || (super::runtime::is_runtime(name) && !library_method(name)),
+        _ => true,
+    });
+}
+
+/// The functions of `program` (just lowered) that nothing can come to call left out, the runtime's too: a small
+/// program uses few of them, and all that's done from here on is done for each. What the code generators call
+/// themselves stays (`runtime::ASKED`), and so does all of Surf's math where any of it is called (its functions
+/// for the CPU at hand are chosen among later: see `by_cpu`).
+/// Gives the functions left that those of the runtime left out call, with the names of those that do: where a
+/// function's code goes is chosen by how many places call it in Surf's libraries, not by which of them the
+/// program at hand comes to use (see `x64::lir::inlined`).
+pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target) -> HashMap<String, Vec<String>> {
+    use super::runtime;
+    // (C's names of the runtime's functions, `abs`: see `runtime::stand_in`)
+    let also = |name: &str, mention: &mut dyn FnMut(&str)| {
+        if let Some(other) = runtime::stand_in(name, target) {
+            mention(other);
+        }
+        if runtime::typed_builtin(name) {
+            mention(runtime::typed_builtin_for(name, true));
+            mention(runtime::typed_builtin_for(name, false));
+        }
+    };
+    let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).collect();
+    let mut others: HashMap<String, Vec<String>> = HashMap::default();
+    let Some(mut found) = reached(program, &from, &also) else { return others };
+    if found.iter().any(|name| runtime::math(name)) {
+        let math = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).filter(|name| runtime::math(name));
+        let from: Vec<&str> = from.into_iter().chain(math).collect();
+        found = reached(program, &from, &also).expect("there's a `main`");
+    }
+    for node in program.iter() {
+        let IRNode::Function { name, body, .. } = node else { continue };
+        if found.contains(name) || !runtime::is_runtime(name) || library_method(name) {
+            continue;
+        }
+        let mut calls: Vec<String> = Vec::new();
+        let add = std::cell::RefCell::new(|called: &String| calls.push(called.clone()));
+        visit(
+            body,
+            &mut |n| if let IRNode::Call { name, .. } = n { (add.borrow_mut())(name) },
+            &mut |e| if let Expr::Call { name, .. } = e { (add.borrow_mut())(name) },
+        );
+        for called in calls {
+            if found.contains(&called) || runtime::stand_in(&called, target).is_some() || runtime::typed_builtin(&called) {
+                others.entry(called).or_default().push(name.clone());
+            }
+        }
+    }
+    program.retain(|n| !matches!(n, IRNode::Function { name, .. } if !found.contains(name)));
+    others
+}
+
+/// The functions of `program` that those named `from` can reach, themselves among them: through calls, or their
+/// names used as values, or others `also` says a name stands for. None for a program without `main`.
+fn reached(program: &[IRNode], from: &[&str], also: &(dyn Fn(&str, &mut dyn FnMut(&str)) + Sync)) -> Option<HashSet<String>> {
     let bodies: HashMap<&str, &[IRNode]> = program
         .iter()
         .filter_map(|n| match n {
@@ -423,7 +487,7 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
         })
         .collect();
     if !bodies.contains_key("main") {
-        return;
+        return None;
     }
     // the functions each names
     let named = crate::fast::parts(program, |part| {
@@ -431,10 +495,14 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
         for n in part {
             let IRNode::Function { name, body, .. } = n else { continue };
             let found = std::cell::RefCell::new(HashSet::default());
-            let mention = |name: &str| {
+            let add = |name: &str| {
                 if let Some((name, _)) = bodies.get_key_value(name) {
                     found.borrow_mut().insert(*name);
                 }
+            };
+            let mention = |name: &str| {
+                add(name);
+                also(name, &mut |other| add(other));
             };
             visit(
                 body,
@@ -459,22 +527,12 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
         named
     });
     let named: HashMap<&str, Vec<&str>> = named.into_iter().flatten().collect();
-    let mut reached: HashSet<&str> = HashSet::from_iter(["main"]);
-    let mut todo = vec!["main"];
+    let mut reached: HashSet<&str> = HashSet::from_iter(from.iter().copied());
+    let mut todo = from.to_vec();
     while let Some(name) = todo.pop() {
         todo.extend(named.get(name).into_iter().flatten().filter(|name| reached.insert(name)));
     }
-    let reached: HashSet<String> = reached.into_iter().map(str::to_string).collect();
-    drop((bodies, named));
-    // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
-    // gets one, see `__sf_block`)
-    if !reached.contains("__sf_block") {
-        drop_calls(program, &HashSet::from_iter(["__sf_blocks_free".to_string()]));
-    }
-    program.retain(|n| match n {
-        IRNode::Function { name, .. } => reached.contains(name) || (super::runtime::is_runtime(name) && !library_method(name)),
-        _ => true,
-    });
+    Some(reached.into_iter().map(str::to_string).collect())
 }
 
 /// Whether function `name` is a method of a struct of Surf's libraries (`BigInt`, `List_of_int`).

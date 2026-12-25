@@ -156,12 +156,42 @@ fn each_statement(nodes: &[IRNode], f: &mut impl FnMut(&IRNode)) {
     }
 }
 
+/// The bodies of the runtime's functions in `nodes` (those written in its source) taken out, and these by their
+/// functions' names: see `runtime_back`.
+fn runtime_aside(mut nodes: Vec<IRNode>) -> (Vec<IRNode>, HashMap<String, Vec<IRNode>>) {
+    let mut aside = HashMap::default();
+    for node in &mut nodes {
+        if let IRNode::Function { name, body, .. } = node
+            && super::runtime::written(name)
+        {
+            aside.insert(name.clone(), std::mem::take(body));
+        }
+    }
+    (nodes, aside)
+}
+
+/// `nodes` with the bodies `runtime_aside` took out where they were.
+fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>) -> Vec<IRNode> {
+    for node in &mut nodes {
+        if let IRNode::Function { name, body, .. } = node
+            && let Some(own) = aside.remove(name)
+        {
+            *body = own;
+        }
+    }
+    nodes
+}
+
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool) -> (Vec<IRNode>, Functions) {
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
+    // (the runtime's own functions have none of what the steps up to the vectors look for, whose types say what
+    // they take and give: put aside, as working out what's in them again for each step takes longer than the
+    // program's own)
+    let (nodes, aside) = runtime_aside(nodes);
     let nodes = super::threads::channel_loops(nodes, defs);
     crate::fast::done("lowering: channels");
     // (a matrix's `m[i, j]` and a vector's `v[i]` calls of their methods, see `matrices`)
@@ -178,7 +208,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (a loop through a text's words, lines or parts makes each as it's come to, see `strings`)
     let nodes = super::strings::part_loops(nodes);
     crate::fast::done("lowering: strings");
-    let nodes = super::operators::expand(nodes, defs);
+    let nodes = runtime_back(super::operators::expand(nodes, defs), aside);
     let (nodes, functions, mut defs) = super::vectors::expand(nodes, functions, defs);
     crate::fast::done("lowering: operators, vectors");
     // (a loop's rows of a matrix are new vectors, its own: see `matrices::Brackets::rows`)
@@ -4924,7 +4954,7 @@ impl Lowering<'_> {
         }
         // `__sf_whole(&place)` (in `arrays.sf`): what whole number a place holds: 1 a `u32`, 2 an
         // int, 3 a `u64`, 4 an `i64`; 0 anything else
-        if name == "__sf_whole"
+        if name == "__sf_whole_kind"
             && let [place] = args
         {
             return int(match self.types.of(place).pointee() {

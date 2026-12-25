@@ -325,6 +325,7 @@ impl Frame {
 pub fn generate<'a, R: Send>(
     nodes:     &'a [IRNode],
     functions: &'a Functions,
+    others:    &'a HashMap<String, Vec<String>>,
     dialect:   Dialect,
     opt:       Opt,
     cpu:       Cpu,
@@ -335,6 +336,7 @@ pub fn generate<'a, R: Send>(
     let mut cg = CodeGen {
         opt,
         cpu,
+        others,
         lir: Default::default(),
         results_read: Default::default(),
         inline: Default::default(),
@@ -843,6 +845,9 @@ struct CodeGen<'a> {
     /// at `-Os`, the biggest function called from one place put in place of its call (see
     /// `lir::ONCE_LIMITS`)
     once_limit: usize,
+    /// the runtime's functions left out of the program that call one that's in it, by that one (see
+    /// `optimize::drop_unreached`)
+    others: &'a HashMap<String, Vec<String>>,
     /// what `put_in_place` and `put_in_place_in` were asked for the function being made, where it matters (see `Kept`)
     asked: Option<std::cell::RefCell<Asked>>,
     /// the variables and the global arrays that only ever hold strings written in the code (see

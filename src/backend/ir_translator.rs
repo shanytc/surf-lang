@@ -253,6 +253,8 @@ impl IRTranslator {
         format: Format,
         opt: Opt,
         cpu: Cpu) -> (String, Vec<String>) {
+        let mut nodes = nodes;
+        let others = crate::frontend::optimize::drop_unreached(&mut nodes, target);
         // (the libraries' choices between speed and size made: see `optimize::speed`)
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
         // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
@@ -307,7 +309,7 @@ impl IRTranslator {
         let weights: &[usize] = if opt == Opt::Os { &x64::CALLS } else { &x64::CALLS[1..2] };
         let limits: &[usize] = if opt == Opt::Os { &x64::ONCE_LIMITS } else { &x64::ONCE_LIMITS[..1] };
         let ways: Vec<(usize, usize)> = weights.iter().flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit))).collect();
-        let made: Vec<(usize, String, Vec<String>)> = x64::generate(nodes, functions, dialect, opt, cpu, &types, &ways, &|asm, libs| {
+        let made: Vec<(usize, String, Vec<String>)> = x64::generate(nodes, functions, &others, dialect, opt, cpu, &types, &ways, &|asm, libs| {
             let asm = peephole(asm);
             (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, asm, libs)
         });
