@@ -3160,11 +3160,13 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.imported.insert(c.clone());
     }
     let main = p.file(name, text, &dir, canonical);
+    crate::fast::done("files read");
     p.sources.main = main;
     drop_c_static(&mut p.out);
     // (a program with its own `set` or `Set` has no Python's sets: asked before the library's
     // files are added, some of which have a `set` or `Set` method: maps', JavaScript's `m.set`)
-    let own_set = p.out.windows(2).any(|w| {
+    let mut found = Found { kinds: 0, stale: true };
+    let own_set = found.has(&p.out, SETTING) && p.out.windows(2).any(|w| {
         matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "struct" | "class" | "enum" | "type" | "union")) && (is_word(&w[1].0, "set") || is_word(&w[1].0, "Set"))
     });
     // the end of the file is after its last token (or at its start)
@@ -3175,63 +3177,80 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // (numpy's functions, made Surf's matrices' and vectors', see `numpy_spellings`)
     let (numpy, numpy_names) = (p.numpy.clone(), p.numpy_names.clone());
     numpy_spellings(&mut p.out, &numpy, &numpy_names, &mut p.errors);
-    let own_matrix = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Matrix"));
+    crate::fast::done("tokens: numpy");
+    found.stale = true;
+    let matrices = found.has(&p.out, MATRICES);
+    let own_matrix = matrices && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Matrix"));
     // (and vectors, numpy's 1-D arrays: a program's own `Vector` stays its own, matrices' named
     // apart from it)
-    let own_vector = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Vector"));
+    let own_vector = matrices && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Vector"));
     let uses = |p: &Pre, name: &str| p.out.iter().any(|(t, _)| is_word(t, name));
-    if !own_matrix && (uses(&p, "Matrix") || (!own_vector && uses(&p, "Vector")) || !numpy.is_empty() || !numpy_names.is_empty()) {
+    if !own_matrix && (matrices && (uses(&p, "Matrix") || (!own_vector && uses(&p, "Vector"))) || !numpy.is_empty() || !numpy_names.is_empty()) {
         let text = if own_vector { MATRIX.replace("Vector<", "MatrixVector<") } else { MATRIX.to_string() };
         p.file("matrix.sf", &text, &dir, None);
+        found.stale = true;
     }
     // a program that starts threads (or uses channels) gets the file they're started and waited for in
-    let channels = channel_spellings(&mut p.out);
-    let parallel = parallel_spellings(&mut p.out);
-    if thread_spellings(&mut p.out) || channels || parallel {
+    let channels = found.run(&mut p.out, CHANNELS, channel_spellings);
+    let parallel = found.run(&mut p.out, PARALLEL, parallel_spellings);
+    if found.run(&mut p.out, THREADING, thread_spellings) || channels || parallel {
         p.file("threads.sf", THREADS, &dir, None);
+        found.stale = true;
     }
-    if complex_spellings(&mut p.out) {
+    if found.run(&mut p.out, COMPLEXES, complex_spellings) {
         p.file("complex.sf", COMPLEX, &dir, None);
+        found.stale = true;
     }
-    let decimals = decimal_spellings(&mut p.out);
-    let fractions = fraction_spellings(&mut p.out);
-    if bignum_spellings(&mut p.out, p.go_big) || decimals || fractions {
+    let decimals = found.run(&mut p.out, DECIMALS, decimal_spellings);
+    let fractions = found.run(&mut p.out, FRACTIONS, fraction_spellings);
+    let go_big = p.go_big;
+    let bignums = if go_big { bignum_spellings(&mut p.out, true) } else { found.run(&mut p.out, BIGNUMS, |tokens| bignum_spellings(tokens, false)) };
+    if bignums || decimals || fractions {
         p.file("bignum.sf", BIGNUM, &dir, None);
+        found.stale = true;
     }
     if decimals {
         p.file("decimal.sf", DECIMAL, &dir, None);
+        found.stale = true;
     }
     if fractions {
         p.file("fraction.sf", FRACTION, &dir, None);
+        found.stale = true;
     }
-    cpp_strings(&mut p.out);
-    java_method_references(&mut p.out);
-    go_packages(&mut p.out);
-    let mut keyword_errors = python_keywords(&mut p.out);
+    found.stale = true;
+    found.run(&mut p.out, STD, cpp_strings);
+    found.run(&mut p.out, JAVA, java_method_references);
+    found.run(&mut p.out, GO_PACKAGES, go_packages);
+    let mut keyword_errors = found.run(&mut p.out, KEYWORDS, python_keywords);
     p.errors.append(&mut keyword_errors);
+    crate::fast::done("tokens: threads to keywords");
+    let collections = p.collections;
     // a program that uses maps gets the file they're written in (see `maps.sf`), before lists:
     // a map's keys and values are given as lists (unless it has a `Map` of its own)
-    let own_map = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));
-    if !own_map && map_spellings(&mut p.out, p.collections) {
+    let own_map = found.has(&p.out, MAPPING) && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "Map"));
+    if !own_map && found.run(&mut p.out, MAPPING | BRACES, |tokens| map_spellings(tokens, collections)) {
         p.file("maps.sf", MAPS, &dir, None);
+        found.stale = true;
     }
     // and one that uses sets the file they're written in (see `sets.sf`), before lists too
-    if !own_set && set_spellings(&mut p.out) {
+    if !own_set && found.run(&mut p.out, SETTING | STD | BRACES, set_spellings) {
         p.file("sets.sf", SETS, &dir, None);
+        found.stale = true;
     }
     // a program that may write tuples gets the file they're written in (see `tuples.sf`), unless
     // it has a `TupleN` of its own
     let tuple_named = |t: &Token| matches!(t, Token::Identifier(t) if t.starts_with("Tuple") && t[5..].parse::<u8>().is_ok());
-    let own_tuple = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && tuple_named(&w[1].0));
+    let own_tuple = found.has(&p.out, TUPLE_NAMES) && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && tuple_named(&w[1].0));
     if !own_tuple {
-        tuple_spellings(&mut p.out);
-        if super::tuples::may_tuple(&p.out) || p.out.iter().any(|(t, _)| tuple_named(t)) {
+        found.run(&mut p.out, TUPLED | STD, tuple_spellings);
+        if super::tuples::may_tuple(&p.out) || found.has(&p.out, TUPLE_NAMES) && p.out.iter().any(|(t, _)| tuple_named(t)) {
             p.file("tuples.sf", TUPLES, &dir, None);
+            found.stale = true;
         }
     }
     // a program that uses lists gets the file they're written in (see `lists.sf`)
     // (unless it has a `List` of its own; every language's way of writing a list is made `List<T>` first)
-    let own = p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "List"));
+    let own = found.has(&p.out, LISTING) && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && is_word(&w[1].0, "List"));
     if !own {
         let (tokens, any) = super::generics::list_spellings(std::mem::take(&mut p.out));
         p.out = tokens;
@@ -3246,6 +3265,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
             p.file("arrays.sf", ARRAYS, &dir, None);
         }
     }
+    crate::fast::done("tokens: maps, sets, tuples, lists");
     p.out.push((Token::EOF, Span::at(eof)));
     // (generics are written out here, a copy for each use: see `generics`)
     let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text);
@@ -3261,6 +3281,127 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         hit_unterminated_string: p.hit_unterminated_string,
         sources: p.sources,
         modules: p.modules,
+    }
+}
+
+// What a program's tokens have that the passes of `preprocess` look for (see `Found`): one bit each.
+const CHANNELS: u32 = 1;
+const PARALLEL: u32 = 1 << 1;
+const THREADING: u32 = 1 << 2;
+const COMPLEXES: u32 = 1 << 3;
+const DECIMALS: u32 = 1 << 4;
+const FRACTIONS: u32 = 1 << 5;
+const BIGNUMS: u32 = 1 << 6;
+const STD: u32 = 1 << 7;
+const JAVA: u32 = 1 << 8;
+const GO_PACKAGES: u32 = 1 << 9;
+const KEYWORDS: u32 = 1 << 10;
+const MAPPING: u32 = 1 << 11;
+/// braces where a value goes: a set's or a map's values
+const BRACES: u32 = 1 << 12;
+const SETTING: u32 = 1 << 13;
+const TUPLED: u32 = 1 << 14;
+const TUPLE_NAMES: u32 = 1 << 15;
+const MATRICES: u32 = 1 << 16;
+const LISTING: u32 = 1 << 17;
+
+/// Which of the other languages' spellings a program's tokens may have, found in one look through
+/// them: each pass that writes some of them Surf's way is run only if there's a word (or a number,
+/// or brackets) it does something with. Most programs have next to none, and a big one is read
+/// in a fraction of the time.
+struct Found {
+    kinds: u32,
+    /// the tokens may have changed since
+    stale: bool,
+}
+
+impl Found {
+    /// Whether `tokens` may have any of `kinds`.
+    fn has(&mut self, tokens: &[Tok], kinds: u32) -> bool {
+        if self.stale {
+            self.kinds = kinds_in(tokens);
+            self.stale = false;
+        }
+        self.kinds & kinds != 0
+    }
+
+    /// `pass` run on `tokens` if they may have any of `kinds`; else what a pass that did nothing gives.
+    fn run<T: Default>(&mut self, tokens: &mut Vec<Tok>, kinds: u32, pass: impl FnOnce(&mut Vec<Tok>) -> T) -> T {
+        if !self.has(tokens, kinds) {
+            return T::default();
+        }
+        self.stale = true;
+        pass(tokens)
+    }
+}
+
+/// The kinds of spellings `tokens` may have (see `Found`). A pass that looks for another word needs
+/// it here too.
+fn kinds_in(tokens: &[Tok]) -> u32 {
+    let mut kinds = 0;
+    let mut before = &Token::EOF;
+    for (token, _) in tokens {
+        match token {
+            Token::Identifier(w) => kinds |= kinds_of(w),
+            Token::NumberLiteral(text) => {
+                if text.ends_with(['j', 'J']) {
+                    kinds |= COMPLEXES;
+                }
+                if text.ends_with(['m', 'M']) {
+                    kinds |= DECIMALS;
+                }
+                if text.bytes().any(|c| !c.is_ascii_digit()) && super::lexer::big_written(text) {
+                    kinds |= BIGNUMS;
+                }
+            }
+            Token::LParen if *before == Token::RBracket => kinds |= PARALLEL, // (a C++ lambda)
+            Token::LBrace => {
+                let value_goes = matches!(
+                    before,
+                    Token::Assign | Token::ColonAssign | Token::LParen | Token::Comma | Token::LBracket | Token::Pipe | Token::Ampersand | Token::Minus | Token::Caret
+                        | Token::PipeAssign | Token::AmpersandAssign | Token::MinusAssign | Token::CaretAssign
+                        | Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual
+                ) || is_word(before, "in")
+                    || is_word(before, "return");
+                if value_goes {
+                    kinds |= BRACES;
+                }
+            }
+            // (a generic's, which may have a tuple's type in it: `Set<(int, int)>`)
+            Token::Less if matches!(before, Token::Identifier(w) if w.chars().next().is_some_and(char::is_uppercase) || matches!(w.as_str(), "vector" | "list" | "set" | "map" | "unordered_map" | "unordered_set" | "deque" | "optional")) => {
+                kinds |= TUPLED;
+            }
+            _ => {}
+        }
+        before = token;
+    }
+    kinds
+}
+
+/// The kinds of spellings the word `w` is in (see `Found`).
+fn kinds_of(w: &str) -> u32 {
+    match w {
+        "chan" | "queue" => CHANNELS,
+        "mpsc" => CHANNELS | THREADING,
+        "__sf_omp" | "par_iter" | "into_par_iter" | "par_iter_mut" | "ThreadPoolExecutor" | "ProcessPoolExecutor" | "multiprocessing" => PARALLEL,
+        "std" => STD | PARALLEL | THREADING,
+        "go" | "threading" | "thread" | "WaitGroup" | "PTHREAD_MUTEX_INITIALIZER" | "Lock" | "LockGuard" | "RLock" | "Mutex" | "RWMutex" | "Arc" | "Rc" | "Ordering" | "sync" | "channel_sender" | "unwrap" | "expect" | "_Atomic" => THREADING,
+        "complex" => COMPLEXES,
+        "Decimal" | "decimal" | "MidpointRounding" => DECIMALS,
+        "Fraction" | "Ratio" | "BigRational" | "Rational64" | "Rational32" => FRACTIONS,
+        "big" => FRACTIONS | BIGNUMS,
+        "BigInt" | "bigint" | "BigInteger" | "BigUint" | "Numerics" | "to_bigint" | "to_biguint" => BIGNUMS,
+        "Integer" | "Long" | "Double" | "Math" => JAVA,
+        "maps" | "slices" => GO_PACKAGES,
+        "sort" | "move_to_end" | "popitem" | "sorted" | "min" | "max" => KEYWORDS,
+        "map" | "unordered_map" | "collections" | "Counter" | "most_common" | "dict" | "Dict" | "Map" | "defaultdict" | "OrderedDict" | "HashMap" | "BTreeMap" | "TreeMap" | "LinkedHashMap" | "Dictionary" | "SortedDictionary" | "forEach" => MAPPING,
+        "set" | "Set" | "frozenset" | "itertools" | "HashSet" | "BTreeSet" | "TreeSet" | "LinkedHashSet" | "SortedSet" => SETTING,
+        "tuple" => TUPLED,
+        "Matrix" | "Vector" => MATRICES,
+        "List" => LISTING,
+        _ if w.starts_with("Tuple") => TUPLED | TUPLE_NAMES,
+        _ if ["atomic", "Atomic", "pthread_", "thrd_", "mtx_"].iter().any(|p| w.starts_with(p)) => THREADING,
+        _ => 0,
     }
 }
 
@@ -4155,7 +4296,7 @@ impl Pre {
     fn file(&mut self, name: &str, text: &str, dir: &Path, path: Option<PathBuf>) -> usize {
         let index = self.sources.add(name, text);
         let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
-        let mut lexer = Lexer::over(self.sources.text[..end].to_vec(), start);
+        let mut lexer = Lexer::over(&self.sources.text[..end], start);
         let mut tokens = Vec::new();
         loop {
             let (token, span) = lexer.next_token();
@@ -4164,17 +4305,18 @@ impl Pre {
             }
             tokens.push((token, span));
         }
+        let (errors, unterminated) = (lexer.errors, lexer.hit_unterminated_string);
         if let Some(p) = &path {
             self.reading.push(p.clone());
         }
-        let skipped = self.run(&tokens, dir, path.as_deref());
+        let skipped = self.run(&mut tokens, dir, path.as_deref());
         if path.is_some() {
             self.reading.pop();
         }
         // what's in code an `#if` leaves out isn't checked
         let left_out = |at: usize| skipped.iter().any(|s| s.start <= at && at < s.end.max(s.start + 1));
-        self.errors.extend(lexer.errors.into_iter().filter(|e| !e.span().is_some_and(|s| left_out(s.start))));
-        self.hit_unterminated_string |= lexer.hit_unterminated_string;
+        self.errors.extend(errors.into_iter().filter(|e| !e.span().is_some_and(|s| left_out(s.start))));
+        self.hit_unterminated_string |= unterminated;
         index
     }
 
@@ -4195,7 +4337,7 @@ impl Pre {
 
     /// The tokens of one file, `#`-directives and imports done; returns where the tokens an `#if`
     /// leaves out are.
-    fn run(&mut self, tokens: &[Tok], dir: &Path, path: Option<&Path>) -> Vec<Span> {
+    fn run(&mut self, tokens: &mut [Tok], dir: &Path, path: Option<&Path>) -> Vec<Span> {
         let mut skipped = Vec::new();
         let mut conds: Vec<Cond> = Vec::new();
         let mut segment: Vec<Tok> = Vec::new();
@@ -4215,10 +4357,10 @@ impl Pre {
                 i += 1;
                 continue;
             }
-            let starts = i == 0
+            let starts = |tokens: &[Tok]| i == 0
                 || matches!(tokens[i - 1].0, Token::SemiColon | Token::RBrace | Token::LBrace)
                 || !self.same_line(tokens[i - 1].1.end, tokens[i].1.start);
-            if depth == 0 && starts && self.at_import(tokens, i) {
+            if depth == 0 && starts(tokens) && self.at_import(tokens, i) {
                 self.flush(&mut segment);
                 i = self.import(tokens, i, dir);
                 continue;
@@ -4228,7 +4370,14 @@ impl Pre {
                 Token::RBrace => depth -= 1,
                 _ => {}
             }
-            segment.push(tokens[i].clone());
+            // (a name's or a number's text goes with it: what's behind is looked at no more, but for its kind)
+            let (token, span) = &mut tokens[i];
+            let taken = match token {
+                Token::Identifier(s) => Token::Identifier(std::mem::take(s)),
+                Token::NumberLiteral(s) => Token::NumberLiteral(std::mem::take(s)),
+                other => other.clone(),
+            };
+            segment.push((taken, *span));
             i += 1;
         }
         self.flush(&mut segment);
@@ -4244,8 +4393,11 @@ impl Pre {
             return;
         }
         let tokens = std::mem::take(segment);
-        let expanded = self.expand(&tokens, &HashSet::default(), 0);
-        let expanded = self.rust_macros(expanded, 0);
+        let c_macros = tokens.iter().any(|(t, _)| matches!(t, Token::Identifier(name) if self.macros.contains_key(name)));
+        let expanded = if c_macros { self.expand(&tokens, &HashSet::default(), 0) } else { tokens };
+        let rust = expanded.windows(2).any(|w| w[1].0 == Token::Bang && matches!(&w[0].0, Token::Identifier(name) if name == "macro_rules" || self.rules.contains_key(name)));
+        let mut expanded = if rust { self.rust_macros(expanded, 0) } else { expanded };
+        self.out.reserve(expanded.len());
         // `board::draw` is `draw`: a file's names are the program's
         let mut i = 0;
         while i < expanded.len() {
@@ -4264,7 +4416,8 @@ impl Pre {
                 i += 2;
                 continue;
             }
-            self.out.push(expanded[i].clone());
+            let span = expanded[i].1;
+            self.out.push((std::mem::replace(&mut expanded[i].0, Token::Invalid), span));
             i += 1;
         }
     }

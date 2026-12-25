@@ -9,8 +9,8 @@ pub const DIRECTIVES: &[&str] = &["include", "define", "undef", "if", "ifdef", "
 /// character, an unterminated string) are recorded in `errors` and lexing goes on, so one run
 /// can report every mistake.
 #[derive(Debug, Clone)]
-pub struct Lexer {
-    pub(crate) input: Vec<char>,
+pub struct Lexer<'a> {
+    pub(crate) input: std::borrow::Cow<'a, [char]>,
     pub(crate) pos: usize,
     /// where the last token ended: "end of file" is reported there, after the last code
     last_end: usize,
@@ -21,14 +21,14 @@ pub struct Lexer {
     pending: std::collections::VecDeque<(Token, Span)>,
 }
 
-impl Lexer {
+impl<'a> Lexer<'a> {
     pub fn new(input: &str) -> Self {
-        Lexer { input: input.chars().collect(), pos: 0, last_end: 0, errors: Vec::new(), hit_unterminated_string: false, pending: Default::default() }
+        Lexer { input: input.chars().collect::<Vec<char>>().into(), pos: 0, last_end: 0, errors: Vec::new(), hit_unterminated_string: false, pending: Default::default() }
     }
 
     /// A lexer reading `input` from offset `start` (one file of a program's text, see `preprocess`).
-    pub(crate) fn over(input: Vec<char>, start: usize) -> Self {
-        Lexer { input, pos: start, last_end: start, errors: Vec::new(), hit_unterminated_string: false, pending: Default::default() }
+    pub(crate) fn over(input: &'a [char], start: usize) -> Self {
+        Lexer { input: input.into(), pos: start, last_end: start, errors: Vec::new(), hit_unterminated_string: false, pending: Default::default() }
     }
 
     fn peek(&self) -> char {
