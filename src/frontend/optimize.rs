@@ -510,6 +510,8 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
             }
         }
     }
+    // (a function nothing calls that says something by being there: see `lower::makes_collections`)
+    found.insert(super::lower::COLLECTIONS_MADE.to_string());
     program.retain(|n| !matches!(n, IRNode::Function { name, .. } if !found.contains(name)));
     (!program.iter().any(unwritten)).then_some(others)
 }
