@@ -128,9 +128,9 @@ pub fn may_tuple(tokens: &[Tok]) -> bool {
         Some((Token::Identifier(w), _)) => Some(w.as_str()),
         _ => None,
     };
-    for (i, (token, _)) in tokens.iter().enumerate() {
+    crate::fast::any_at(tokens.len(), |i| {
         let before = i.checked_sub(1).map(|k| &tokens[k].0);
-        match token {
+        match &tokens[i].0 {
             Token::LParen => {
                 let opens = match before {
                     Some(Token::Identifier(w)) => matches!(w.as_str(), "return" | "in" | "yield" | "and" | "or" | "not"),
@@ -174,8 +174,8 @@ pub fn may_tuple(tokens: &[Tok]) -> bool {
             Token::Identifier(w) if matches!(w.as_str(), "zip" | "enumerate" | "items" | "product") && tokens.get(i + 1).is_some_and(|(t, _)| *t == Token::LParen) => return true,
             _ => {}
         }
-    }
-    false
+        false
+    })
 }
 
 /// Whether the parentheses opened at `tokens[open]` hold a comma of their own (not one of

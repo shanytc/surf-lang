@@ -7,7 +7,10 @@ use std::cell::Cell;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Fast>>;
 pub type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<Fast>>;
@@ -187,26 +190,6 @@ unsafe impl GlobalAlloc for Blocks {
     }
 }
 
-/// The lists and blocks of threads that have ended, for the ones started next.
-struct Left([usize; SIZES], usize, usize);
-static LEFT: Mutex<Vec<Left>> = Mutex::new(Vec::new());
-
-fn take_left() {
-    let Some(left) = LEFT.lock().unwrap().pop() else { return };
-    OWN.with(|own| {
-        if own.left.get() == 0 && own.free.iter().all(|f| f.get().is_null()) {
-            own.free.iter().zip(left.0).for_each(|(f, at)| f.set(at as *mut u8));
-            own.next.set(left.1 as *mut u8);
-            own.left.set(left.2);
-        }
-    });
-}
-
-fn leave() {
-    let left = OWN.with(|own| Left(std::array::from_fn(|i| own.free[i].replace(null_mut()) as usize), own.next.get() as usize, own.left.replace(0)));
-    LEFT.lock().unwrap().push(left);
-}
-
 /// Where the compiler's time goes: with `SURF_TIMES` set, each part of its work done is told with the
 /// milliseconds since the last one.
 pub fn done(what: &str) {
@@ -243,117 +226,215 @@ pub fn threads(items: usize, least: usize) -> usize {
     (items / least.max(1)).clamp(1, cores.min(share))
 }
 
-/// `work(0)` to `work(n - 1)`, each on a thread of its own (the first here), their results in order. One
-/// the system has no room for is done here too.
-pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    let work = &work;
-    std::thread::scope(|s| {
-        let start = |i| {
-            // (with room for code nested deeply)
-            let thread = std::thread::Builder::new().stack_size(16 << 20);
-            let made = thread.spawn_scoped(s, move || {
-                take_left();
-                SHARE.set(1);
-                let result = work(i);
-                leave();
-                result
-            });
-            made.ok()
-        };
-        let started: Vec<_> = (1..n).map(start).collect();
-        let was = SHARE.replace(1);
-        let first = work(0);
-        SHARE.set(was);
-        let rest = started.into_iter().enumerate().map(|(i, t)| match t {
-            Some(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
-            None => work(i + 1),
+/// Something for a thread to do: a part of what `abreast` does, or something of its own.
+enum Task {
+    /// `run(job, i)`: the job is the caller's, who waits until all its parts are done
+    Part { run: unsafe fn(*const (), usize), job: *const (), i: usize },
+    Own(Box<dyn FnOnce() + Send>),
+}
+
+// SAFETY: a part's job is shared by the threads that do its parts: its work is `Sync`, its results `Send`
+// (see `abreast`), and it's there until the last part is done.
+unsafe impl Send for Task {}
+
+impl Task {
+    fn work(self) {
+        match self {
+            // SAFETY: `run` is the one made for this job's type, and the job waits for its parts
+            Task::Part { run, job, i } => unsafe { run(job, i) },
+            Task::Own(work) => work(),
+        }
+    }
+}
+
+/// The threads that wait for something to do: starting one for each thing takes longer than many of the things.
+struct Pool {
+    tasks: VecDeque<Task>,
+    /// how many threads wait
+    waiting: usize,
+}
+static POOL: Mutex<Pool> = Mutex::new(Pool { tasks: VecDeque::new(), waiting: 0 });
+static MORE: Condvar = Condvar::new();
+
+/// Give `tasks` to threads, one each: those that wait, and new ones if they're too few (so that what waits for
+/// a task never waits for a thread that itself waits).
+fn give(tasks: impl Iterator<Item = Task>) {
+    let mut pool = POOL.lock().unwrap();
+    let before = pool.tasks.len();
+    pool.tasks.extend(tasks);
+    let given = pool.tasks.len() - before;
+    let new = pool.tasks.len().saturating_sub(pool.waiting);
+    drop(pool);
+    (0..given.saturating_sub(new)).for_each(|_| MORE.notify_one());
+    for _ in 0..new {
+        // (with room for code nested deeply)
+        let made = std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+            let mut pool = POOL.lock().unwrap();
+            loop {
+                match pool.tasks.pop_front() {
+                    Some(task) => {
+                        drop(pool);
+                        task.work();
+                        pool = POOL.lock().unwrap();
+                    }
+                    None => {
+                        pool.waiting += 1;
+                        pool = MORE.wait(pool).unwrap();
+                        pool.waiting -= 1;
+                    }
+                }
+            }
         });
-        std::iter::once(first).chain(rest).collect()
-    })
+        // (no room for another in the system: one of the tasks is done here)
+        if made.is_err()
+            && let Some(task) = take_back(|_| true)
+        {
+            task.work();
+        }
+    }
+}
+
+/// Take back a task no thread has begun, if there's one `is` holds for.
+fn take_back(is: impl Fn(&Task) -> bool) -> Option<Task> {
+    let mut pool = POOL.lock().unwrap();
+    let at = pool.tasks.iter().position(is)?;
+    pool.tasks.remove(at)
+}
+
+/// What `abreast` has its threads do.
+struct Job<'w, R, W> {
+    work: &'w W,
+    results: Vec<Mutex<Option<std::thread::Result<R>>>>,
+    left: AtomicUsize,
+    caller: std::thread::Thread,
+}
+
+impl<R: Send, W: Fn(usize) -> R + Sync> Job<'_, R, W> {
+    fn part(&self, i: usize) {
+        let was = SHARE.replace(1);
+        let result = catch_unwind(AssertUnwindSafe(|| (self.work)(i)));
+        SHARE.set(was);
+        *self.results[i].lock().unwrap() = Some(result);
+        // (the job is gone once the caller sees the last part done)
+        let caller = self.caller.clone();
+        if self.left.fetch_sub(1, Ordering::Release) == 1 {
+            caller.unpark();
+        }
+    }
+
+    /// `part` of the job at `job`.
+    ///
+    /// # Safety
+    /// `job` is a job of this type, there until its parts are done.
+    unsafe fn run(job: *const (), i: usize) {
+        unsafe { &*job.cast::<Self>() }.part(i);
+    }
+}
+
+/// `work(0)` to `work(n - 1)`, each on a thread of its own (the first here), their results in order. One
+/// no thread has begun by the time the first is done is done here too.
+pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    if n < 2 {
+        let was = SHARE.replace(1);
+        let result = catch_unwind(AssertUnwindSafe(|| (0..n).map(&work).collect()));
+        SHARE.set(was);
+        return result.unwrap_or_else(|e| resume_unwind(e));
+    }
+    let job = Job { work: &work, results: (0..n).map(|_| Mutex::new(None)).collect(), left: AtomicUsize::new(n), caller: std::thread::current() };
+    fn runner<R: Send, W: Fn(usize) -> R + Sync>(_: &Job<R, W>) -> unsafe fn(*const (), usize) {
+        Job::<R, W>::run
+    }
+    let (run, at) = (runner(&job), (&raw const job).cast::<()>());
+    give((1..n).map(|i| Task::Part { run, job: at, i }));
+    job.part(0);
+    while let Some(task) = take_back(|task| matches!(task, Task::Part { job, .. } if *job == at)) {
+        task.work();
+    }
+    while job.left.load(Ordering::Acquire) > 0 {
+        std::thread::park();
+    }
+    job.results.into_iter().map(|r| r.into_inner().unwrap().expect("every part is done").unwrap_or_else(|e| resume_unwind(e))).collect()
 }
 
 /// Let go of `value`, which has about `items` parts, while other things are done.
 pub fn aside<T: Send + 'static>(value: T, items: usize) {
     if threads(items, FEW) > 1 {
-        // (it goes with the thread that isn't started, if there's no room for one)
-        let _ = std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
-            take_left();
-            drop(value);
-            leave();
-        });
+        give(std::iter::once(Task::Own(Box::new(move || drop(value)))));
     }
 }
 
-/// Something begun ahead of its need (see `begin`): done already, or being done on a thread of its own.
-pub enum Begun<R> {
-    Done(R),
-    Thread(std::thread::JoinHandle<R>),
+/// Where what's done on another thread puts what it gives.
+struct Given<R> {
+    result: Mutex<Option<std::thread::Result<R>>>,
+    done: Condvar,
 }
 
-impl<R> Begun<R> {
-    /// What it gives, once it's done.
-    pub fn get(self) -> R {
-        match self {
-            Begun::Done(r) => r,
-            Begun::Thread(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
-        }
-    }
-}
-
-/// `work` begun now, on a thread of its own if there are any for it, for what needs it later.
-pub fn begin<R: Send + 'static>(work: impl Fn() -> R + Clone + Send + 'static) -> Begun<R> {
-    if threads(usize::MAX, 1) > 1 {
-        let begun = work.clone();
-        let made = std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
-            take_left();
-            let result = begun();
-            leave();
-            result
-        });
-        if let Ok(thread) = made {
-            return Begun::Thread(thread);
-        }
-    }
-    Begun::Done(work())
-}
-
-/// Something done while other things are: on a thread of its own, or already (see `Together::start`).
-pub enum Later<'s, R> {
-    Done(R),
-    Thread(std::thread::ScopedJoinHandle<'s, R>),
+/// Something done while other things are: on a thread of its own, or already (see `begin`, `Together::start`).
+pub struct Later<'s, R> {
+    given: Arc<Given<R>>,
+    scope: PhantomData<Cell<&'s ()>>,
 }
 
 impl<R> Later<'_, R> {
     /// What it gives, once it's done.
     pub fn get(self) -> R {
-        match self {
-            Later::Done(r) => r,
-            Later::Thread(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+        let mut result = self.given.result.lock().unwrap();
+        loop {
+            match result.take() {
+                Some(result) => return result.unwrap_or_else(|e| resume_unwind(e)),
+                None => result = self.given.done.wait(result).unwrap(),
+            }
         }
     }
 }
 
+/// `work` as a task with `share` of the threads, and where what it gives will be.
+fn later<'s, R: Send + 's>(share: usize, work: impl FnOnce() -> R + Send + 's) -> (Box<dyn FnOnce() + Send + 's>, Later<'s, R>) {
+    let given = Arc::new(Given { result: Mutex::new(None), done: Condvar::new() });
+    let to = given.clone();
+    let task = Box::new(move || {
+        let was = SHARE.replace(share);
+        let result = catch_unwind(AssertUnwindSafe(work));
+        SHARE.set(was);
+        *to.result.lock().unwrap() = Some(result);
+        to.done.notify_all();
+    });
+    (task, Later { given, scope: PhantomData })
+}
+
+/// `work` begun now, on a thread of its own if there are any for it, for what needs it later.
+pub fn begin<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> Later<'static, R> {
+    let (task, later) = later(0, work);
+    if threads(usize::MAX, 1) > 1 { give(std::iter::once(Task::Own(task))) } else { task() }
+    later
+}
+
 /// Things done at once, none of which waits for another (see `together`).
 pub struct Together<'s, 'e> {
-    scope: &'s std::thread::Scope<'s, 'e>,
     share: usize,
+    /// how many of them aren't done
+    left: Arc<(Mutex<usize>, Condvar)>,
+    scope: PhantomData<Cell<&'s &'e ()>>,
 }
 
 impl<'s> Together<'s, '_> {
     /// Start `work`, which may itself be done in parts, on its share of the threads.
     pub fn start<R: Send + 's>(&self, work: impl FnOnce() -> R + Send + 's) -> Later<'s, R> {
+        let (task, later) = later(self.share, work);
         if self.share == 0 {
-            return Later::Done(work());
+            task();
+            return later;
         }
-        let share = self.share;
-        let made = std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(self.scope, move || {
-            take_left();
-            SHARE.set(share);
-            let result = work();
-            leave();
-            result
-        });
-        Later::Thread(made.expect("the system has room for a thread"))
+        // SAFETY: `together` waits for every task started before what they borrow is gone
+        let task = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 's>, Box<dyn FnOnce() + Send + 'static>>(task) };
+        *self.left.0.lock().unwrap() += 1;
+        let left = self.left.clone();
+        give(std::iter::once(Task::Own(Box::new(move || {
+            task();
+            *left.0.lock().unwrap() -= 1;
+            left.1.notify_all();
+        }))));
+        later
     }
 }
 
@@ -362,7 +443,14 @@ impl<'s> Together<'s, '_> {
 pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&Together<'s, 'e>) -> R) -> R {
     let threads = threads(items, FEW);
     let share = if threads < 2 { 0 } else { (2 * threads).div_ceil(count.max(1)).max(1) };
-    std::thread::scope(|scope| work(&Together { scope, share }))
+    let at_once = Together { share, left: Arc::new((Mutex::new(0), Condvar::new())), scope: PhantomData };
+    let result = catch_unwind(AssertUnwindSafe(|| work(&at_once)));
+    let mut left = at_once.left.0.lock().unwrap();
+    while *left > 0 {
+        left = at_once.left.1.wait(left).unwrap();
+    }
+    drop(left);
+    result.unwrap_or_else(|e| resume_unwind(e))
 }
 
 /// `pieces` one after another in one list with room for `more`, copied on several threads if they're many.
@@ -526,6 +614,31 @@ pub fn parts_of<'t, T: Sync, R: Send>(items: &'t [T], least: usize, work: impl F
     made.into_iter().map(|(_, r)| r).collect()
 }
 
+/// What `work` gives for the places `0..len`, looked at in runs of them on several threads: each run's, in order.
+pub fn runs<R: Send>(len: usize, work: impl Fn(std::ops::Range<usize>) -> R + Sync) -> Vec<R> {
+    const LEAST: usize = 50_000;
+    let threads = threads(len, LEAST);
+    if threads < 2 {
+        return vec![work(0..len)];
+    }
+    let each = len.div_ceil(threads);
+    abreast(threads, |i| work((i * each).min(len)..((i + 1) * each).min(len)))
+}
+
+/// Whether `is` holds for any of the places `0..len` (of a big program's tokens).
+pub fn any_at(len: usize, is: impl Fn(usize) -> bool + Sync) -> bool {
+    let found = AtomicBool::new(false);
+    runs(len, |mut run| {
+        // (looked at now and then: another may have found it)
+        while !run.is_empty() && !found.load(Ordering::Relaxed) {
+            if run.by_ref().take(4096).any(&is) {
+                found.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    found.into_inner()
+}
+
 /// `parts` for a `work` that changes the items.
 pub fn parts_mut<T: Send, R: Send>(items: &mut [T], work: impl Fn(&mut [T]) -> R + Sync) -> Vec<R> {
     if threads(items.len(), FEW) < 2 {
@@ -568,6 +681,23 @@ pub fn any<T: Sync>(items: &[T], is: impl Fn(&T) -> bool + Sync) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Things done at once that themselves have things done at once, more of them than there are threads, and
+    /// one that fails.
+    #[test]
+    fn threads_are_never_waited_for_by_each_other() {
+        let sums: Vec<usize> = super::abreast(40, |i| {
+            super::SHARE.set(4);
+            super::together(100_000, 3, |at_once| {
+                let started: Vec<_> = (0..3).map(|k| at_once.start(move || super::abreast(5, |j| i * 100 + k * 10 + j).into_iter().sum::<usize>())).collect();
+                started.into_iter().map(|s| s.get()).sum()
+            })
+        });
+        assert_eq!(sums, (0..40).map(|i| 15 * i * 100 + 5 * 30 + 3 * 10).collect::<Vec<_>>());
+        let failed = std::panic::catch_unwind(|| super::abreast(8, |i| assert!(i != 5, "the sixth")));
+        assert!(failed.is_err());
+        assert_eq!(super::begin(|| 7).get(), 7);
+    }
+
     #[test]
     fn parts_in_order() {
         let mut items: Vec<usize> = (0..100_000).collect();

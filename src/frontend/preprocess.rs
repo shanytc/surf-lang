@@ -3110,6 +3110,9 @@ impl TokenStream {
 /// function of this file only; `const int *first(...)`, whose result points to read-only values)
 /// are left out: every function is the program's own. Before a variable they stay.
 fn drop_c_static(tokens: &mut Vec<Tok>) {
+    if !crate::fast::any_at(tokens.len(), |i| matches!(&tokens[i].0, Token::Identifier(w) if matches!(w.as_str(), "static" | "inline" | "const"))) {
+        return;
+    }
     let word = |tokens: &[Tok], i: usize| matches!(tokens.get(i), Some((Token::Identifier(_), _)));
     let is = |tokens: &[Tok], i: usize, w: &str| matches!(tokens.get(i), Some((Token::Identifier(k), _)) if k == w);
     let (mut braces, mut parens) = (0usize, 0usize);
@@ -3351,9 +3354,14 @@ impl Found {
 /// The kinds of spellings `tokens` may have (see `Found`). A pass that looks for another word needs
 /// it here too.
 fn kinds_in(tokens: &[Tok]) -> u32 {
+    crate::fast::runs(tokens.len(), |run| kinds_of_run(tokens, run)).into_iter().fold(0, |all, kinds| all | kinds)
+}
+
+/// The kinds `tokens[run]` may have.
+fn kinds_of_run(tokens: &[Tok], run: std::ops::Range<usize>) -> u32 {
     let mut kinds = 0;
-    let mut before = &Token::EOF;
-    for (token, _) in tokens {
+    let mut before = run.start.checked_sub(1).map_or(&Token::EOF, |last| &tokens[last].0);
+    for (token, _) in &tokens[run] {
         match token {
             Token::Identifier(w) => kinds |= kinds_of(w),
             Token::NumberLiteral(text) => {
@@ -3424,10 +3432,15 @@ fn kinds_of(w: &str) -> u32 {
 fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
     const METHODS: [&str; 16] = ["contains", "includes", "index", "indexOf", "count", "first", "last", "reverse", "fill", "swap", "rotate_left", "rotate_right", "sort", "sort_by_key", "any", "all"];
     const LISTING: [&str; 12] = ["slice", "to_vec", "iter", "into_iter", "map", "filter", "some", "every", "forEach", "windows", "chunks", "join"];
-    let named = |names: &[&str]| tokens.windows(3).any(|w| w[0].0 == Token::Dot && matches!(&w[1].0, Token::Identifier(m) if names.contains(&m.as_str())) && w[2].0 == Token::LParen);
+    // (whether any `n` tokens after one another are what `is` says)
+    fn any(tokens: &[Tok], n: usize, is: impl Fn(&[Tok]) -> bool + Sync) -> bool {
+        crate::fast::any_at((tokens.len() + 1).saturating_sub(n), |i| is(&tokens[i..i + n]))
+    }
+    let named = |names: &[&str]| any(tokens, 3, |w| w[0].0 == Token::Dot && matches!(&w[1].0, Token::Identifier(m) if names.contains(&m.as_str())) && w[2].0 == Token::LParen);
     let (method, listing) = (named(&METHODS), named(&LISTING));
     // (a part of one: `a[1:3]`, `a[1..3]`, an index followed by `:` or `..` in its brackets)
-    let part = tokens.windows(2).enumerate().any(|(i, w)| {
+    let part = crate::fast::any_at(tokens.len().saturating_sub(1), |i| {
+        let w = &tokens[i..i + 2];
         matches!(w[0].0, Token::Identifier(_) | Token::RBracket | Token::RParen) && w[1].0 == Token::LBracket && {
             let mut depth = 0i32;
             let mut found = false;
@@ -3453,7 +3466,7 @@ fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
     });
     // (and Python's functions of one: `reversed(a)`, `list(a)`; and those sorting by a key,
     // which sort as an array's `sort_by_key` does, see `python_keywords`)
-    let function = tokens.windows(2).any(|w| {
+    let function = any(tokens, 2, |w| {
         matches!(&w[0].0, Token::Identifier(f) if matches!(f.as_str(), "reversed" | "list" | "sorted_by" | "sorted_by_desc" | "sort_by_key_desc")) && w[1].0 == Token::LParen
     });
     // (a `for` loop's `in` comes after `for` and the names it gives: `for (x, y) in`, `for i, x in`)
@@ -3472,20 +3485,25 @@ fn may_use_arrays(tokens: &[Tok]) -> (bool, bool) {
     // (and two arrays put together, `a + b`: names declared as arrays, `a: [int; 3]`, `a = [1, 2]`,
     // C's `int a[3]`, on both sides of a `+`)
     const C_TYPES: [&str; 20] = ["int", "char", "float", "double", "long", "short", "unsigned", "bool", "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "size_t", "string", "String"];
-    let mut arrays: HashSet<&str> = HashSet::default();
-    for (k, w) in tokens.windows(3).enumerate() {
-        if let Token::Identifier(name) = &w[0].0 {
-            let declared = matches!((&w[1].0, &w[2].0), (Token::Colon | Token::Assign, Token::LBracket))
-                || (w[1].0 == Token::LBracket && k > 0 && matches!(&tokens[k - 1].0, Token::Identifier(t) if C_TYPES.contains(&t.as_str())));
-            if declared {
-                arrays.insert(name.as_str());
+    let arrays = crate::fast::runs(tokens.len().saturating_sub(2), |run| {
+        let mut arrays: Vec<&str> = Vec::new();
+        for k in run {
+            let w = &tokens[k..k + 3];
+            if let Token::Identifier(name) = &w[0].0 {
+                let declared = matches!((&w[1].0, &w[2].0), (Token::Colon | Token::Assign, Token::LBracket))
+                    || (w[1].0 == Token::LBracket && k > 0 && matches!(&tokens[k - 1].0, Token::Identifier(t) if C_TYPES.contains(&t.as_str())));
+                if declared {
+                    arrays.push(name.as_str());
+                }
             }
         }
-    }
+        arrays
+    });
+    let arrays: HashSet<&str> = arrays.into_iter().flatten().collect();
     let joined = !arrays.is_empty()
-        && tokens.windows(3).any(|w| w[1].0 == Token::Plus && matches!((&w[0].0, &w[2].0), (Token::Identifier(a), Token::Identifier(b)) if arrays.contains(a.as_str()) && arrays.contains(b.as_str())));
+        && any(tokens, 3, |w| w[1].0 == Token::Plus && matches!((&w[0].0, &w[2].0), (Token::Identifier(a), Token::Identifier(b)) if arrays.contains(a.as_str()) && arrays.contains(b.as_str())));
     let lists = listing || part || function || joined;
-    (lists || method || tokens.iter().enumerate().any(|(i, (t, _))| is_word(t, "in") && !looping(i)), lists)
+    (lists || method || crate::fast::any_at(tokens.len(), |i| is_word(&tokens[i].0, "in") && !looping(i)), lists)
 }
 
 /// Go's `maps` and `slices` packages, made what Surf's maps and lists do (unless the program names

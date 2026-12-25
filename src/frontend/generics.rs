@@ -281,6 +281,9 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
     // (a big program's functions, on several threads: nothing written of a list goes on after a `}`
     // that ends one, outside every other)
     let threads = crate::fast::threads(tokens.len(), 50_000);
+    if threads > 1 && !crate::fast::any_at(tokens.len(), |i| may_be_list(&tokens, i)) {
+        return (tokens, false);
+    }
     if threads < 2 {
         let (tokens, any) = lists_written(tokens);
         return if any { (new_lists(tokens), true) } else { (tokens, false) };
@@ -339,6 +342,29 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
     }
     let more = made.iter().map(|(_, own, _)| own.len()).sum::<usize>() / 8;
     (crate::fast::joined(made.into_iter().map(|(_, own, _)| own).collect(), more, |_, _| {}), any)
+}
+
+/// Whether there's something at `tokens[i]` that `lists_written` may change, or see a sign of a list in.
+fn may_be_list(tokens: &[Tok], i: usize) -> bool {
+    let next = tokens.get(i + 1).map(|(t, _)| t);
+    match &tokens[i].0 {
+        Token::Identifier(w) => {
+            matches!(w.as_str(), "List" | "Arrays" | "std" | "vec" | "Vec" | "vector" | "list" | "ArrayList" | "LinkedList") || (next == Some(&Token::LParen) && takes_lists(w))
+        }
+        Token::LBracket => next == Some(&Token::RBracket) || comprehension(tokens, i).is_some(),
+        Token::Dot => word(tokens.get(i + 1)).is_some_and(lists_method),
+        _ => false,
+    }
+}
+
+/// Whether `f` is one of Python's functions of lists, which take an array's values as a list too.
+fn takes_lists(f: &str) -> bool {
+    matches!(f, "sum" | "sorted" | "zip" | "sorted_by" | "sorted_desc" | "sorted_by_desc" | "min_by" | "max_by" | "min_or" | "max_or" | "min_by_or" | "max_by_or" | "enumerate")
+}
+
+/// Whether `method` is one of a list's (or gives one).
+fn lists_method(method: &str) -> bool {
+    matches!(method, "push" | "append" | "push_back" | "add" | "insert" | "pop" | "pop_at" | "remove" | "clear" | "extend" | "reserve" | "sort" | "split" | "split_whitespace" | "splitlines" | "lines" | "join")
 }
 
 /// The first half of `list_spellings`: the types made `List<...>` and the values `[...]`, and whether
@@ -531,14 +557,9 @@ fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
         let after_in = word(out.last()) == Some("in");
         any |= !after_dot
             && next(1) == Some(&Token::LParen)
-            && (matches!(name, Some("sum" | "sorted" | "zip" | "sorted_by" | "sorted_desc" | "sorted_by_desc" | "min_by" | "max_by" | "min_or" | "max_or" | "min_by_or" | "max_by_or"))
-                || (name == Some("enumerate") && !after_in));
-        any |= name == Some("List")
-            || (*token == Token::Dot
-                && matches!(
-                    word(tokens.get(i + 1)),
-                    Some("push" | "append" | "push_back" | "add" | "insert" | "pop" | "pop_at" | "remove" | "clear" | "extend" | "reserve" | "sort" | "split" | "split_whitespace" | "splitlines" | "lines" | "join")
-                ));
+            && name.is_some_and(takes_lists)
+            && !(name == Some("enumerate") && after_in);
+        any |= name == Some("List") || (*token == Token::Dot && word(tokens.get(i + 1)).is_some_and(lists_method));
         // (what's behind is looked at no more, but for whether it's a dot)
         out.push(taken(&mut tokens[i]));
         i += 1;
@@ -979,7 +1000,8 @@ impl Generics {
 /// description), and what's kept of the generics if it has any. `input` is the program's text.
 pub fn expand(mut tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) {
     // (most programs have none: nothing to do)
-    let maybe = tokens.windows(3).any(|w| {
+    let maybe = crate::fast::any_at(tokens.len().saturating_sub(2), |i| {
+        let w = &tokens[i..i + 3];
         // (`<T> T max(...)`: a `<` where a definition starts)
         (matches!(w[0].0, Token::SemiColon | Token::RBrace) && w[1].0 == Token::Less && word(Some(&w[2])).is_some())
             || tokens.first().is_some_and(|(t, _)| *t == Token::Less)
