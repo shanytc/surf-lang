@@ -1808,26 +1808,34 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             },
             // (Rust's `|x| *x > 1`: a lambda's value that isn't a pointer, the value itself)
             Expr::Unary { op: Token::Star, expr } if self.lent_value(expr) => self.of(expr),
-            // (a matrix's row `m[i]`, a vector's value `v[i]`, and a loop's: see `matrices`)
-            Expr::Unary { op: Token::Star, expr } if self.matrix_subscript(expr).is_some() => self.matrix_subscript(expr).unwrap_or(Ty::Unknown),
-            Expr::Unary { op: Token::Star, expr } => self.deref_of(&self.of(expr)),
-            Expr::Unary { op: Token::Minus | Token::Tilde, expr } if self.newtype_base(&self.of(expr)).is_some() => self.of(expr),
-            Expr::Unary { op: Token::Minus, expr } if self.of(expr).is_float() => self.of(expr),
+            // (each part's type is asked for once: what's in it is worked out anew each time, and so
+            // on inwards)
+            Expr::Unary { op: Token::Star, expr } => match self.of(expr) {
+                Ty::Ptr(inner) => *inner,
+                // (a matrix's row `m[i]`, a vector's value `v[i]`, and a loop's: see `matrices`)
+                whole => self.matrix_subscript(expr).unwrap_or_else(|| self.deref_of(&whole)),
+            },
             Expr::Unary { op: Token::Bang, .. } if self.written => Ty::Bool,
             // `-2147483648` is an int, though 2147483648 isn't
             Expr::Unary { op: Token::Minus, .. } if int_literal(e).is_some_and(|n| Ty::Int.holds(n)) => Ty::Int,
             // a `u32` negated is an `i64` and a `u64` an `i128`: every such value fits there
-            // (an error: taken as giving the struct, so what follows has no more errors)
-            Expr::Unary { op: Token::Minus, expr } if matches!(self.of(expr), Ty::Struct(_)) => self.of(expr),
-            Expr::Unary { op: Token::Minus, expr } => match self.of(expr).promoted() {
-                Ty::U32 | Ty::I64 => Ty::I64,
-                Ty::U64 | Ty::I128 => Ty::I128,
-                Ty::U128 => Ty::U128,
-                _ => Ty::Int,
+            // (a new type stays that; any other struct is an error: taken as giving the struct, so
+            // what follows has no more errors)
+            Expr::Unary { op: Token::Minus, expr } => match self.of(expr) {
+                t if t.is_float() || matches!(t, Ty::Struct(_)) => t,
+                t => match t.promoted() {
+                    Ty::U32 | Ty::I64 => Ty::I64,
+                    Ty::U64 | Ty::I128 => Ty::I128,
+                    Ty::U128 => Ty::U128,
+                    _ => Ty::Int,
+                },
             },
-            Expr::Unary { op: Token::Tilde, expr } => match self.of(expr).promoted() {
-                Ty::Unknown => Ty::Int,
-                t => t,
+            Expr::Unary { op: Token::Tilde, expr } => match self.of(expr) {
+                t if self.newtype_base(&t).is_some() => t,
+                t => match t.promoted() {
+                    Ty::Unknown => Ty::Int,
+                    t => t,
+                },
             },
             Expr::Unary { .. } => Ty::Int,
             // `base ** power`: a float if either is one, and for a whole number to a negative power
@@ -1911,12 +1919,6 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     _ => Ty::arith(&l, &r),
                 }
             }
-            // bits of a new type made from an int stay that type
-            Expr::Binary { left, op: Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret, right }
-                if self.newtype_side(&self.of(left), &self.of(right)).is_some() =>
-            {
-                self.newtype_side(&self.of(left), &self.of(right)).unwrap()
-            }
             // comparisons and logic give a bool; so do `&`, `|` and `^` of two bools
             Expr::Binary { op, .. }
                 if self.written
@@ -1927,23 +1929,32 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             {
                 Ty::Bool
             }
-            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, right } if self.of(left) == Ty::Bool && self.of(right) == Ty::Bool => Ty::Bool,
-            // sets' union, intersection and symmetric difference: sets (see `sets.sf`)
-            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
-            Expr::Binary { left, op: Token::Minus, .. } if self.set_element(&self.by_value(left)).is_some() => self.by_value(left),
-            // `Counter`s added and taken from each other (Python's `a + b`, `a - b`): a map
-            Expr::Binary { left, op: Token::Plus | Token::Minus, right } if self.map_types(&self.by_value(left)).is_some() && self.by_value(left) == self.by_value(right) => self.by_value(left),
-            // maps' merge (Python's `a | b`): a map (see `maps.sf`)
-            Expr::Binary { left, op: Token::Pipe, .. } if self.map_types(&self.by_value(left)).is_some() => self.by_value(left),
             Expr::Chain { .. } if self.written => Ty::Bool,
-            // a shift's type is that of what's shifted; `&`, `|` and `^` are as arithmetic
-            Expr::Binary { left, op: Token::Shl | Token::Shr, .. } => match self.of(left).promoted() {
-                Ty::Unknown => Ty::Int,
-                t => t,
-            },
-            Expr::Binary { left, op: Token::Ampersand | Token::Pipe | Token::Caret, right } => {
-                let (l, r) = self.sides(left, right);
-                match Ty::arith(&l, &r) {
+            Expr::Binary { left, op: op @ (Token::Shl | Token::Shr | Token::Ampersand | Token::Pipe | Token::Caret), right } => {
+                let (l, r) = (self.of(left), self.of(right));
+                // bits of a new type made from an int stay that type
+                if let Some(newtype) = self.newtype_side(&l, &r) {
+                    return newtype;
+                }
+                // a shift's type is that of what's shifted; `&`, `|` and `^` are as arithmetic
+                if matches!(op, Token::Shl | Token::Shr) {
+                    return match l.promoted() {
+                        Ty::Unknown => Ty::Int,
+                        t => t,
+                    };
+                }
+                if l == Ty::Bool && r == Ty::Bool {
+                    return Ty::Bool;
+                }
+                // sets' union, intersection and symmetric difference: sets (see `sets.sf`); maps' merge
+                // (Python's `a | b`): a map (see `maps.sf`)
+                if matches!(l, Ty::Cell(_) | Ty::Ptr(_)) {
+                    let value = self.by_value(left);
+                    if self.set_element(&value).is_some() || (*op == Token::Pipe && self.map_types(&value).is_some()) {
+                        return value;
+                    }
+                }
+                match Ty::arith(&beside(left, &l, &r), &beside(right, &r, &l)) {
                     t if t.is_float() => Ty::Int,
                     t => t,
                 }
