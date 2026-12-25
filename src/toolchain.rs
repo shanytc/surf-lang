@@ -653,15 +653,17 @@ struct CoffInfo {
 /// What linking needs to know about COFF objects linked together: what they import that none of
 /// them defines (the program's object uses its runtime's functions, the runtime's its data).
 fn read_coffs(objs: &[PathBuf]) -> Result<CoffInfo, String> {
-    let infos = objs.iter().map(|o| read_coff(o)).collect::<Result<Vec<CoffInfo>, String>>()?;
-    let defined: Vec<String> = infos.iter().flat_map(|i| i.defined.iter().cloned()).collect();
+    let threads = if objs.len() > 2 { crate::fast::threads(objs.len(), 1) } else { 1 };
+    let read = crate::fast::abreast(threads, |i| objs.iter().skip(i).step_by(threads).map(|o| read_coff(o)).collect::<Vec<_>>());
+    let mut read: Vec<_> = read.into_iter().map(Vec::into_iter).collect();
+    let infos = (0..objs.len()).filter_map(|i| read[i % threads].next()).collect::<Result<Vec<CoffInfo>, String>>()?;
     let mut imports: Vec<String> = Vec::new();
-    for name in infos.iter().flat_map(|i| i.imports.iter()) {
-        if !defined.contains(name) && !imports.contains(name) {
-            imports.push(name.clone());
-        }
+    {
+        let mut known: HashSet<&String> = infos.iter().flat_map(|i| &i.defined).collect();
+        imports.extend(infos.iter().flat_map(|i| &i.imports).filter(|name| known.insert(name)).cloned());
     }
-    Ok(CoffInfo { imports, safeseh: infos.iter().all(|i| i.safeseh), defined })
+    let safeseh = infos.iter().all(|i| i.safeseh);
+    Ok(CoffInfo { imports, safeseh, defined: infos.into_iter().flat_map(|i| i.defined).collect() })
 }
 
 /// Read the symbol table of an x86 or x64 COFF object.
@@ -681,6 +683,7 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
     let strings = symbols + count * 18;
 
     let mut info = CoffInfo { imports: Vec::new(), safeseh: false, defined: Vec::new() };
+    let mut imported: HashSet<String> = HashSet::default();
     let mut i = 0;
     while i < count {
         let at = symbols + i * 18;
@@ -709,7 +712,7 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
             let plain = if decorated { name.strip_prefix('_').unwrap_or(&name).to_string() } else { name.clone() };
             // (called through the table of addresses: see `dialect::called`)
             let plain = plain.strip_prefix("__imp_").map(str::to_string).unwrap_or(plain);
-            if !info.imports.contains(&plain) {
+            if imported.insert(plain.clone()) {
                 info.imports.push(plain);
             }
         }
