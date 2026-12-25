@@ -3849,76 +3849,76 @@ Code bytes (Windows AMD64, gcc (GCC) 11.4.0 and MinGW-w64: gcc.exe (Rev5, Built 
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Snake | 4,160† | 2,208† | 2,400 | 1,648† | 3,808 | 3,028 | 3,092 | 2,706 | 2,770 | **1,620** ✅ | **1,421** ✅ | ✅ 14% smaller |
-| Blocks | 3,984† | 1,952 | 5,264 | 1,472† | 3,062 | 9,754 | 9,754 | 8,884 | 8,884 | 1,475 | **1,385** ✅ | ✅ 6% smaller |
-| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 2,862 | 2,441 | 2,441 | 2,362 | 2,362 | **1,271** ✅ | **1,213** ✅ | ✅ 6% smaller |
-| Words | 5,328† | 3,552 | 5,152 | 2,112† | 6,273 | 4,467 | 4,275 | 4,077 | 3,821 | 2,422 | **2,096** ✅ | ✅ 1% smaller |
-| Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,185 | 2,555 | 2,555 | 2,491 | 2,491 | 1,054 | **1,001** ✅ | ✅ 2% smaller |
-| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 5,639 | 19,196 | 19,132 | 24,793 | 24,729 | **2,533** ✅ | **2,409** ✅ | ✅ 15% smaller |
-| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 22,454 | 15,101 | 15,101 | 15,112 | 15,048 | 6,379 | **5,695** ✅ | ✅ 9% smaller |
-| Threads | 688 | 432 | 528† | 368 | 831 | 1,314 | 1,314 | 1,250 | 1,314 | **300** ✅ | **295** ✅ | ✅ 20% smaller |
-| Bignum | 3,696 | 3,072 | 4,080 | 1,936 | **1,749** ✅ | 44,239 | 44,239 | 43,355 | 43,355 | **1,375** ✅ | **1,360** ✅ | ✅ 30% smaller |
-| Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **4,028** ✅ | **7,332** ✅ | **7,332** ✅ | **7,394** ✅ | **7,394** ✅ | **2,597** ✅ | **2,582** ✅ | ✅ 67% smaller |
-| Fractions | 10,992† | 10,016 | 11,760 | 6,176 | **2,528** ✅ | 35,015 | 35,015 | 34,629 | 34,629 | **1,964** ✅ | **1,926** ✅ | ✅ 69% smaller |
-| Maps | 4,992 | 4,048 | 4,448 | 2,448† | **2,439** ✅ | 17,164 | 17,164 | 16,140 | 16,140 | **1,512** ✅ | **1,475** ✅ | ✅ 40% smaller |
-| Sets | 6,352 | 5,616 | 7,200† | 3,472 | **3,398** ✅ | 30,336 | 30,336 | 29,218 | 29,218 | **1,847** ✅ | **1,806** ✅ | ✅ 48% smaller |
-| Keys | 6,240 | 5,088† | 6,608 | 3,072 | 5,092 | 26,915 | 26,915 | 29,087 | 29,087 | **2,875** ✅ | **2,787** ✅ | ✅ 9% smaller |
-| Arrays | 3,968† | 2,592 | 7,040† | 1,680 | 1,899 | 2,786 | 2,914 | 2,722 | 2,850 | **1,146** ✅ | **1,141** ✅ | ✅ 32% smaller |
-| Numpy | 6,400† | 3,328 | 5,376 | 2,592† | 4,690 | 5,591 | 5,588 | 5,446 | 5,443 | **2,035** ✅ | **2,141** ✅ | ✅ 21% smaller |
-| Math | 5,344† | 4,320† | 5,680† | 2,672 | 12,445 | 7,292 | 7,068 | 7,009 | 6,768 | 2,782 | **2,655** ✅ | ✅ 1% smaller |
+| Snake | 4,160† | 2,208† | 2,400 | 1,648† | 3,028 | 3,028 | 3,092 | 2,706 | 2,770 | **1,616** ✅ | **1,420** ✅ | ✅ 14% smaller |
+| Blocks | 3,984† | 1,952 | 5,264 | 1,472† | 9,754 | 9,754 | 9,754 | 8,868 | 8,868 | 1,474 | **1,384** ✅ | ✅ 6% smaller |
+| Mines | 3,344 | 1,584 | 2,032 | 1,296 | 2,441 | 2,441 | 2,441 | 2,362 | 2,362 | **1,268** ✅ | **1,210** ✅ | ✅ 7% smaller |
+| Words | 5,328† | 3,552 | 5,152 | 2,112† | 4,659 | 4,659 | 4,275 | 4,205 | 3,821 | 2,428 | **2,103** ✅ | ✅ 0% smaller |
+| Crunch | 2,208† | 1,408 | 3,200 | 1,024 | 2,107 | 2,107 | 2,107 | 1,979 | 1,979 | 1,054 | **995** ✅ | ✅ 3% smaller |
+| Sorts | 6,080 | 4,400 | 25,136† | 2,848 | 19,008 | 19,008 | 18,688 | 24,452 | 24,132 | **2,518** ✅ | **2,396** ✅ | ✅ 16% smaller |
+| Matrix | 14,672† | 9,632 | 13,712 | 6,240† | 14,104 | 14,104 | 14,165 | 14,248 | 14,309 | 6,375 | **5,686** ✅ | ✅ 9% smaller |
+| Threads | 688 | 432 | 528† | 368 | 930 | 930 | 930 | 930 | 930 | **300** ✅ | **295** ✅ | ✅ 20% smaller |
+| Bignum | 3,696 | 3,072 | 4,080 | 1,936 | 32,249 | 32,249 | 32,249 | 30,583 | 30,583 | **1,348** ✅ | **1,336** ✅ | ✅ 31% smaller |
+| Decimals | 13,568† | 10,800 | 19,488 | 7,936† | **5,476** ✅ | **5,476** ✅ | **5,476** ✅ | **5,410** ✅ | **5,410** ✅ | **2,638** ✅ | **2,623** ✅ | ✅ 67% smaller |
+| Fractions | 10,992† | 10,016 | 11,760 | 6,176 | 31,860 | 31,860 | 31,860 | 30,963 | 30,963 | **1,992** ✅ | **1,958** ✅ | ✅ 68% smaller |
+| Maps | 4,992 | 4,048 | 4,448 | 2,448† | 8,524 | 8,524 | 8,524 | 8,460 | 8,460 | **1,509** ✅ | **1,492** ✅ | ✅ 39% smaller |
+| Sets | 6,352 | 5,616 | 7,200† | 3,472 | 21,407 | 21,407 | 21,407 | 21,568 | 21,568 | **1,805** ✅ | **1,772** ✅ | ✅ 49% smaller |
+| Keys | 6,240 | 5,088† | 6,608 | 3,072 | 12,468 | 12,468 | 12,468 | 12,795 | 12,795 | **2,788** ✅ | **2,719** ✅ | ✅ 11% smaller |
+| Arrays | 3,968† | 2,592 | 7,040† | 1,680 | 2,658 | 2,658 | 2,786 | 2,594 | 2,722 | **1,143** ✅ | **1,138** ✅ | ✅ 32% smaller |
+| Numpy | 6,400† | 3,328 | 5,376 | 2,592† | 4,302 | 4,302 | 4,299 | 4,220 | 4,217 | **2,080** ✅ | **2,186** ✅ | ✅ 20% smaller |
+| Math | 5,344† | 4,320† | 5,680† | 2,672 | 6,534 | 6,534 | 6,292 | 6,309 | 6,046 | 2,738 | **2,611** ✅ | ✅ 2% smaller |
 
 Bytes of each executable file (gcc's without its symbols, `-s`):
 
 | Program | gcc `-O2` | gcc `-O3` | gcc `-Os` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Snake | 11,776 | 11,776 | 11,264 | **6,656** ✅ | **8,192** ✅ | **9,216** ✅ | **4,608** ✅ | **5,120** ✅ | **6,656** ✅ | **3,072** ✅ | ✅ 73% smaller |
-| Blocks | 11,264 | 14,336 | 10,752 | **6,144** ✅ | 17,920 | 18,944 | 10,752 | 11,264 | **6,144** ✅ | **3,072** ✅ | ✅ 71% smaller |
-| Mines | 10,752 | 11,264 | 10,752 | **5,632** ✅ | **7,168** ✅ | **7,680** ✅ | **4,096** ✅ | **4,608** ✅ | **5,120** ✅ | **3,072** ✅ | ✅ 71% smaller |
-| Words | 12,800 | 14,336 | 11,264 | **10,240** ✅ | **10,752** ✅ | **10,752** ✅ | **6,144** ✅ | **6,144** ✅ | **8,192** ✅ | **4,096** ✅ | ✅ 64% smaller |
-| Crunch | 10,752 | 12,288 | 10,240 | **4,608** ✅ | **6,144** ✅ | **7,168** ✅ | **4,096** ✅ | **4,608** ✅ | **4,608** ✅ | **3,072** ✅ | ✅ 70% smaller |
-| Sorts | 13,824 | 43,520† | 12,288 | 12,800 | 25,088 | 25,600 | 28,672 | 28,672 | **8,192** ✅ | **6,656** ✅ | ✅ 46% smaller |
-| Matrix | 19,456 | 24,064 | 15,872 | 33,280 | 26,112 | 26,112 | 20,992 | 21,504 | **14,848** ✅ | **10,752** ✅ | ✅ 32% smaller |
-| Threads | 9,728 | 9,728 | 9,728 | **7,168** ✅ | **8,192** ✅ | **8,704** ✅ | **7,680** ✅ | **8,192** ✅ | **5,632** ✅ | **5,120** ✅ | ✅ 47% smaller |
-| Bignum | 12,288 | 13,312 | 11,264 | 16,384 | 79,872 | 80,384 | 71,680 | 72,192 | 12,288 | **9,728** ✅ | ✅ 14% smaller |
-| Decimals | 19,968 | 29,184 | 17,408 | 26,112 | 37,376 | 38,400 | 32,256 | 32,768 | 18,432 | **13,824** ✅ | ✅ 21% smaller |
-| Fractions | 19,456 | 20,992 | 15,360 | 22,016 | 152,576 | 153,600 | 142,848 | 142,848 | 16,896 | **13,824** ✅ | ✅ 10% smaller |
-| Maps | 13,312 | 13,824 | 11,776 | 19,456 | 32,768 | 33,280 | 29,184 | 29,696 | 12,800 | **11,264** ✅ | ✅ 4% smaller |
-| Sets | 15,360 | 17,408 | 13,312 | 17,920 | 40,448 | 40,960 | 37,376 | 37,376 | **11,776** ✅ | **10,240** ✅ | ✅ 23% smaller |
-| Keys | 15,360 | 16,384 | 12,800 | 24,064 | 40,960 | 41,984 | 39,936 | 40,448 | 14,336 | **11,776** ✅ | ✅ 8% smaller |
-| Arrays | 11,776 | 25,088† | 10,752 | 10,752 | **9,728** ✅ | **10,240** ✅ | **7,168** ✅ | **8,192** ✅ | **8,192** ✅ | **5,632** ✅ | ✅ 48% smaller |
-| Numpy | 12,288 | 15,360 | 11,776 | 32,256 | 31,232 | 31,744 | 18,944 | 19,968 | 16,384 | **11,264** ✅ | ✅ 4% smaller |
-| Math | 17,408 | 18,432 | 13,312 | 20,992 | **11,264** ✅ | **11,776** ✅ | **9,216** ✅ | **10,752** ✅ | **6,656** ✅ | **5,120** ✅ | ✅ 62% smaller |
+| Snake | 11,776 | 11,776 | 11,264 | **7,168** ✅ | **7,168** ✅ | **8,192** ✅ | **4,608** ✅ | **5,120** ✅ | **5,632** ✅ | **3,072** ✅ | ✅ 73% smaller |
+| Blocks | 11,264 | 14,336 | 10,752 | 16,896 | 16,896 | 17,920 | 10,752 | 11,264 | **5,120** ✅ | **3,072** ✅ | ✅ 71% smaller |
+| Mines | 10,752 | 11,264 | 10,752 | **6,144** ✅ | **6,144** ✅ | **6,656** ✅ | **4,096** ✅ | **4,608** ✅ | **4,096** ✅ | **3,072** ✅ | ✅ 71% smaller |
+| Words | 12,800 | 14,336 | 11,264 | **9,728** ✅ | **9,728** ✅ | **9,728** ✅ | **6,144** ✅ | **6,144** ✅ | **7,168** ✅ | **4,096** ✅ | ✅ 64% smaller |
+| Crunch | 10,752 | 12,288 | 10,240 | **5,120** ✅ | **5,120** ✅ | **5,632** ✅ | **3,584** ✅ | **4,096** ✅ | **3,584** ✅ | **2,560** ✅ | ✅ 75% smaller |
+| Sorts | 13,824 | 43,520† | 12,288 | 24,576 | 24,576 | 24,576 | 27,648 | 27,648 | **7,680** ✅ | **5,632** ✅ | ✅ 54% smaller |
+| Matrix | 19,456 | 24,064 | 15,872 | 23,552 | 23,552 | 24,064 | 19,968 | 20,480 | **14,336** ✅ | **10,240** ✅ | ✅ 35% smaller |
+| Threads | 9,728 | 9,728 | 9,728 | **6,656** ✅ | **6,656** ✅ | **7,168** ✅ | **6,144** ✅ | **6,144** ✅ | **5,120** ✅ | **4,608** ✅ | ✅ 53% smaller |
+| Bignum | 12,288 | 13,312 | 11,264 | 54,784 | 54,784 | 55,296 | 47,616 | 48,128 | 11,264 | **8,704** ✅ | ✅ 23% smaller |
+| Decimals | 19,968 | 29,184 | 17,408 | 35,328 | 35,328 | 35,840 | 30,720 | 30,720 | 17,408 | **13,312** ✅ | ✅ 24% smaller |
+| Fractions | 19,456 | 20,992 | 15,360 | 121,344 | 121,344 | 122,368 | 112,640 | 113,152 | 16,896 | **13,824** ✅ | ✅ 10% smaller |
+| Maps | 13,312 | 13,824 | 11,776 | 22,016 | 22,016 | 23,040 | 20,480 | 20,992 | 12,288 | **11,264** ✅ | ✅ 4% smaller |
+| Sets | 15,360 | 17,408 | 13,312 | 30,720 | 30,720 | 31,232 | 28,672 | 29,184 | **11,264** ✅ | **10,240** ✅ | ✅ 23% smaller |
+| Keys | 15,360 | 16,384 | 12,800 | 26,624 | 26,624 | 26,624 | 23,552 | 24,064 | 13,312 | **11,776** ✅ | ✅ 8% smaller |
+| Arrays | 11,776 | 25,088† | 10,752 | 11,264 | 11,264 | 11,776 | **8,192** ✅ | **9,216** ✅ | **7,168** ✅ | **5,632** ✅ | ✅ 48% smaller |
+| Numpy | 12,288 | 15,360 | 11,776 | 28,672 | 28,672 | 29,184 | 17,408 | 18,432 | 16,384 | **10,752** ✅ | ✅ 9% smaller |
+| Math | 17,408 | 18,432 | 13,312 | **10,240** ✅ | **10,240** ✅ | **10,240** ✅ | **9,216** ✅ | **9,728** ✅ | **6,144** ✅ | **5,120** ✅ | ✅ 62% smaller |
 
 Run time of each demo, many times over (millions of the processor's cycles a run takes, the least of 7, the
 builds of a program run in turns):
 
 | Program | gcc `-O0` | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Blocks | 3,507 | 633† | 536† | 2,554 | 560 | 556 | **521** ✅ | **517** ✅ | 1,051 | 1,027 | ✅ 4% faster |
-| Mines | 1,736† | 662 | 400† | 1,135 | **394** ✅ | **396** ✅ | **378** ✅ | **378** ✅ | 608 | 594 | ✅ 6% faster |
-| Words | 1,509† | 525† | 510† | 1,214 | 530 | 546 | **504** ✅ | **504** ✅ | 870 | 672 | ✅ 1% faster |
-| Crunch | 1,054† | 407† | 371† | 1,160 | **245** ✅ | **244** ✅ | **243** ✅ | **243** ✅ | 482 | 511 | ✅ 35% faster |
-| Sorts | 1,292† | 530† | 317† | 989 | **269** ✅ | **252** ✅ | **258** ✅ | **244** ✅ | 616 | 461 | ✅ 23% faster |
-| Matrix | 532† | 125† | 110† | 694 | **107** ✅ | **106** ✅ | **105** ✅ | **105** ✅ | 134 | 131 | ✅ 5% faster |
-| Threads | 1,525 | 1,507 | 1,508 | 1,648 | **1,292** ✅ | **1,468** ✅ | **1,351** ✅ | **1,463** ✅ | 1,660 | **1,501** ✅ | ✅ 14% faster |
-| Bignum | 3,373† | 634† | 630† | **623** ✅ | **427** ✅ | **419** ✅ | **469** ✅ | **424** ✅ | **519** ✅ | **467** ✅ | ✅ 33% faster |
-| Decimals | 849† | 408† | 361† | 859 | **333** ✅ | **333** ✅ | **337** ✅ | **336** ✅ | 440 | 433 | ✅ 8% faster |
-| Fractions | 316† | 214† | 199† | **145** ✅ | **71** ✅ | **71** ✅ | **72** ✅ | **72** ✅ | **86** ✅ | **87** ✅ | ✅ 64% faster |
-| Maps | 351† | 183† | 185† | 459 | **149** ✅ | **150** ✅ | **146** ✅ | **146** ✅ | 265 | 263 | ✅ 20% faster |
-| Sets | 656† | 351† | 346† | 658 | **271** ✅ | **273** ✅ | **282** ✅ | **281** ✅ | 450 | 431 | ✅ 22% faster |
-| Keys | 744† | 331† | 340† | 966 | **269** ✅ | **269** ✅ | **273** ✅ | **272** ✅ | 414 | 405 | ✅ 19% faster |
-| Arrays | 325† | 221† | 207† | 263 | **157** ✅ | **156** ✅ | **149** ✅ | **150** ✅ | **178** ✅ | **173** ✅ | ✅ 28% faster |
-| Numpy | 81† | 26† | 26† | 49 | 26 | **25** ✅ | **24** ✅ | **24** ✅ | 37 | 36 | ✅ 8% faster |
-| Math | 211† | 166† | 167† | 269 | **150** ✅ | **149** ✅ | **151** ✅ | **150** ✅ | 168 | 167 | ✅ 10% faster |
+| Blocks | 3,497 | 664† | 539† | 562 | 566 | 562 | **528** ✅ | **520** ✅ | 1,051 | 1,004 | ✅ 4% faster |
+| Mines | 1,764 | 688 | 404† | **401** ✅ | **402** ✅ | 404 | **386** ✅ | **387** ✅ | 608 | 584 | ✅ 4% faster |
+| Words | 1,527† | 531† | 519† | 564 | 565 | 554 | **516** ✅ | **506** ✅ | 746 | 615 | ✅ 3% faster |
+| Crunch | 1,068 | 410† | 371† | **249** ✅ | **245** ✅ | **246** ✅ | **250** ✅ | **245** ✅ | 484 | 470 | ✅ 34% faster |
+| Sorts | 1,306† | 532† | 320† | **268** ✅ | **263** ✅ | **249** ✅ | **260** ✅ | **249** ✅ | 629 | 454 | ✅ 22% faster |
+| Matrix | 539† | 128† | 111† | **106** ✅ | **105** ✅ | **105** ✅ | **105** ✅ | **106** ✅ | 138 | 133 | ✅ 5% faster |
+| Threads | 1,746 | 1,578† | 1,683 | **1,465** ✅ | **1,465** ✅ | **1,317** ✅ | **1,474** ✅ | **1,465** ✅ | 1,751 | 1,857 | ✅ 17% faster |
+| Bignum | 3,453† | 643† | 639† | **427** ✅ | **421** ✅ | **424** ✅ | **473** ✅ | **425** ✅ | **496** ✅ | **451** ✅ | ✅ 34% faster |
+| Decimals | 862† | 413† | 371† | **340** ✅ | **336** ✅ | **338** ✅ | **336** ✅ | **336** ✅ | 445 | 467 | ✅ 9% faster |
+| Fractions | 311† | 218† | 203† | **70** ✅ | **69** ✅ | **69** ✅ | **68** ✅ | **69** ✅ | **77** ✅ | **79** ✅ | ✅ 67% faster |
+| Maps | 357† | 186† | 186† | **145** ✅ | **144** ✅ | **143** ✅ | **142** ✅ | **145** ✅ | 280 | 280 | ✅ 24% faster |
+| Sets | 674† | 356† | 357† | **268** ✅ | **269** ✅ | **268** ✅ | **267** ✅ | **267** ✅ | 466 | 464 | ✅ 25% faster |
+| Keys | 758† | 338† | 349† | **263** ✅ | **263** ✅ | **263** ✅ | **260** ✅ | **261** ✅ | 411 | 417 | ✅ 23% faster |
+| Arrays | 330† | 225† | 209† | **96** ✅ | **96** ✅ | **96** ✅ | **91** ✅ | **92** ✅ | **116** ✅ | **113** ✅ | ✅ 56% faster |
+| Numpy | 83† | 27† | 27† | 27 | 27 | **26** ✅ | **25** ✅ | **25** ✅ | 40 | 38 | ✅ 7% faster |
+| Math | 214† | 170† | 169† | **154** ✅ | **152** ✅ | **152** ✅ | **152** ✅ | **153** ✅ | **167** ✅ | **167** ✅ | ✅ 10% faster |
 
 Math above is built with `--shared-runtime`: its math functions are in a library beside it,
 as C's are in a DLL for gcc's (not counted for either). By default they're in the program:
 
 |  | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Math: bytes of the program with the functions in it | 140,800 | 145,920 | 137,728 | 141,824 | 133,632 | 41,984 | 39,936 |
-| Math: bytes of the library beside it | 247,894 | 247,894 | 122,966 | 247,894 | 122,966 | 247,894 | 247,894 |
-| Math: run time with the functions in it | 290 | 189 | 160 | 194 | 159 | 914 | 909 |
+| Math: bytes of the program with the functions in it | 147,968 | 147,968 | 134,656 | 146,432 | 133,632 | 40,448 | 39,424 |
+| Math: bytes of the library beside it | 247,382 | 247,382 | 122,966 | 247,382 | 122,966 | 247,382 | 247,382 |
+| Math: run time with the functions in it | 153 | 154 | 166 | 156 | 171 | 939 | 918 |
 
 Each of Sorts' twelve sorts by itself: the moves it makes sorting 2,000 numbers, and the time
 of sorting them that many times (millions of the processor's cycles a run takes, the least of 7, in turns; starting
@@ -3926,18 +3926,18 @@ the program is some of each):
 
 | Sort | Moves | Times sorted | gcc `-O2` | gcc `-O3` | Surf `-O2` | Surf `-O3` sse2 | Surf `-O3` avx2 | Surf `-O3 --no-checks` sse2 | Surf `-O3 --no-checks` avx2 | Surf `-Os` | Surf `-Os --no-checks` | Surf's best vs gcc's best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bubble | 984,437 | 40 | 151† | 173† | 626 | 152 | **134** ✅ | **149** ✅ | **133** ✅ | 346 | 317 | ✅ 12% faster |
-| insertion | 986,430 | 60 | 79† | 65† | 502 | 67 | **63** ✅ | **62** ✅ | **63** ✅ | 275 | 103 | ✅ 5% faster |
-| selection | 1,994 | 60 | 595† | 204† | 295 | **120** ✅ | **120** ✅ | **120** ✅ | **121** ✅ | 206 | 204 | ✅ 41% faster |
-| quick | 11,559 | 1,500 | 150† | 150† | 333 | **132** ✅ | **131** ✅ | **130** ✅ | **129** ✅ | 327 | 214 | ✅ 14% faster |
-| merge | 21,952 | 1,500 | 188† | 192† | 688 | **183** ✅ | **177** ✅ | 212 | **174** ✅ | 606 | 360 | ✅ 7% faster |
-| heap | 20,167 | 1,500 | 372† | 313† | 810 | **276** ✅ | **274** ✅ | **276** ✅ | **276** ✅ | 515 | 484 | ✅ 12% faster |
-| counting | 2,000 | 6,000 | 175† | 179† | 315 | **156** ✅ | **155** ✅ | **158** ✅ | **155** ✅ | 242 | 176 | ✅ 11% faster |
-| radix | 6,000 | 4,000 | 316† | 319† | 627 | **315** ✅ | **303** ✅ | **312** ✅ | **306** ✅ | 459 | 356 | ✅ 4% faster |
-| bucket | 130,077 | 400 | 121† | 120† | 480 | **108** ✅ | **114** ✅ | **96** ✅ | **97** ✅ | 272 | 123 | ✅ 20% faster |
-| shell | 29,874 | 1,500 | 359† | 361† | 744 | **285** ✅ | **291** ✅ | **275** ✅ | **275** ✅ | 576 | **350** ✅ | ✅ 23% faster |
-| comb | 9,363 | 2,000 | 427† | 461† | 865 | 443 | **413** ✅ | **406** ✅ | **411** ✅ | 563 | 549 | ✅ 5% faster |
-| intro | 13,072 | 1,500 | 161† | 150† | 351 | **133** ✅ | **132** ✅ | **133** ✅ | **133** ✅ | 324 | 220 | ✅ 12% faster |
+| bubble | 984,437 | 40 | 154† | 177† | **153** ✅ | **153** ✅ | **136** ✅ | **153** ✅ | **135** ✅ | 383 | 379 | ✅ 12% faster |
+| insertion | 986,430 | 60 | 81† | 69† | **65** ✅ | **64** ✅ | **63** ✅ | **65** ✅ | **64** ✅ | 323 | 106 | ✅ 9% faster |
+| selection | 1,994 | 60 | 607† | 205† | **121** ✅ | **119** ✅ | **125** ✅ | **122** ✅ | **125** ✅ | 208 | 208 | ✅ 42% faster |
+| quick | 11,559 | 1,500 | 153† | 150† | **133** ✅ | **132** ✅ | **132** ✅ | **131** ✅ | **131** ✅ | 351 | 217 | ✅ 13% faster |
+| merge | 21,952 | 1,500 | 195† | 200† | **186** ✅ | **186** ✅ | **184** ✅ | 240 | 228 | 630 | 421 | ✅ 6% faster |
+| heap | 20,167 | 1,500 | 378† | 317† | **278** ✅ | **278** ✅ | **278** ✅ | **279** ✅ | **278** ✅ | 506 | 493 | ✅ 12% faster |
+| counting | 2,000 | 6,000 | 175† | 181† | **159** ✅ | **157** ✅ | **156** ✅ | **156** ✅ | **155** ✅ | 230 | 184 | ✅ 11% faster |
+| radix | 6,000 | 4,000 | 320† | 320† | **316** ✅ | **317** ✅ | **309** ✅ | **316** ✅ | **309** ✅ | 478 | 376 | ✅ 3% faster |
+| bucket | 130,077 | 400 | 121† | 121† | **98** ✅ | **100** ✅ | **99** ✅ | **95** ✅ | **96** ✅ | 310 | **116** ✅ | ✅ 21% faster |
+| shell | 29,874 | 1,500 | 361† | 361† | **289** ✅ | **282** ✅ | **282** ✅ | **271** ✅ | **271** ✅ | 577 | **352** ✅ | ✅ 25% faster |
+| comb | 9,363 | 2,000 | 437† | 462† | **408** ✅ | **410** ✅ | **409** ✅ | **405** ✅ | **411** ✅ | 558 | 548 | ✅ 7% faster |
+| intro | 13,072 | 1,500 | 162† | 152† | **134** ✅ | **134** ✅ | **134** ✅ | **134** ✅ | **134** ✅ | 347 | 221 | ✅ 12% faster |
 <!-- compare:end -->
 
 ## Optimizing
@@ -3951,37 +3951,42 @@ on every target, assembler and linker, and compare what each prints with C.
 | `-O0` | the quickest to build: on 64-bit targets every value gets a register for as long as it's needed, and what's cheap to find is left out (numbers worked out, copies, what nothing reads), but no function is put where it's called and no loop is changed; on 32-bit targets each operation becomes the same few instructions every time and every variable lives in memory |
 | `-O1` | on 64-bit targets, all of `-O2` but what does several rounds of a loop at once: loops run a round at a time, as they're written; on 32-bit targets, numbers and variables go straight into instructions (`add eax, 5`, `cmp ebx, 10`), conditions jump without working out a 0 or 1 first, `x += 1` changes `x` where it is, arguments go straight into their registers (on 64-bit Windows a function's frame keeps the 32 bytes each call needs, rather than every call making room for them), and a pass over the assembly drops what isn't needed (a `push` and a `pop` in a row, a jump to the next line, code after a `jmp`, a `test` of what an `and`, `or` or `xor` has just made) |
 | `-O2` (also `-O`), the default, and `-O3` | on 64-bit targets the two make the same code: makes each function the way optimizing C compilers do: every value, variables and what's worked out on the way alike, gets a register for as long as it's needed, chosen with the whole function in view; ints are 32-bit values (`add esi, edx`, with no sign extension after each step); there's no frame pointer (the frame is made once and addressed from `rsp`); a small function, or one called from a single place, is put where it's called (in a loop, a somewhat bigger one too, and an argument the function never uses isn't worked out); a loop of up to 16 rounds with a small body is written out once for each round (the 3 x 3 squares around a square, say), and a small function called in it is put in place there too, and what a loop works out the same in every round is worked out once before it, checks included (and arithmetic from anywhere in the loop, which can't fail); a value a loop reads and changes in memory lives in a register while the loop runs, read before it and, if the loop changes it, written back after (a global int whose address is never taken, in a loop that calls nothing; a variable or field in the frame no pointer can reach; and a variable kept in the frame only because registers run short elsewhere in the function); in a loop over `i`, a value worked out as `i * k + rest` (`a[y * WIDTH + x]` in a loop over `y`) is kept and moved by `k` each round instead of multiplied (strength reduction); `if (a[i] == 0) full = 0` and `if (a[i] == 0) holes++` are done without a jump; arrays are cleared and copied 16 bytes at a time; a loop that counts through arrays doing the same to each element (`a[i] = b[i] * 3 + k`), or adding them up, counting them or keeping the greatest or the least of them, is done as many elements at a time as a vector register holds (16 bytes, or 32 or 64 with `--cpu`, below), the loop itself doing what's left, so it stops at a wrong index or a null pointer just where it always would; a division by a number is a multiplication and shifts, as C compilers do (by a power of two, shifts alone), not `idiv`, and of what's known to be 0 to 2^25 - 1 (a hash kept below a prime, times 31, plus a byte) one multiplication by a number below 2^31 and one shift, nothing added or taken back after (`imul rax, rax, 1125896530` / `shr rax, 50` for 1000003), and of any int by a number whose 32-bit multiplier would need the dividend added back after it (1000003 or 7) one 64-bit multiplication by a number of up to 33 bits and one shift, the dividend's sign taken away to round toward 0 (`mov r11, 2251793059` / `imul rax, r11` / `sar rax, 51` for 1000003: two steps fewer to wait for than C compilers' `imul`, `shr`, `add`, `sar`, `sub`); `if (x >> n) & 1` is `bt x, n`, and `x % 8 == 0` or `x & 7 != 0` a `test` of those bits; `c >= 'a' && c <= 'z'` is one unsigned comparison (`c - 97` below 26), and `c == ' ' || c == '\n' || c == '\t'` (three numbers or more, less than 64 apart) a range test and a `bt` of their bits; `if (a[i] == x) found = 1`, where `found` only ever holds 0 or 1, is `found |= a[i] == x`, without a jump; a loop tested first is tested once before it and then after each round; `x * 31` is `(x << 5) - x`; a sum and a number, or a multiplication by 2, 3, 5 or 9 and a number, are one `lea` (`lea eax, [rcx+rcx*2+1]` for `3 * n + 1`, `lea eax, [rcx+rcx+1]` for `2 * n + 1`); the numbers in an index, in sums and in products by a number alike (`(y - 1) * 16 + (x + 1)`, a grid's neighbour), are part of the address (`[rbx+r10+241]` for `y * 16 + x` in r10), where no step of the index can go past an int, so the neighbours are read from one register; `a[i + gap]` in a loop over `i`, `gap` a variable the loop leaves alone and neither it, `i` nor their sum past an int, is `[r + i*4]`, `r` being `a + gap*4`, worked out once before the loop; what's worked out twice (an index, an address, a value read from memory that nothing can have changed since) is worked out once, also after an `if` where both ways knew it; an address on the stack is never checked for null; a value read from memory for one instruction is read by that instruction (`cmp dword [rbx+8], 5`, `inc dword [rbx+4]`); a division gives its quotient and its remainder at once; an index that a counting loop keeps in range isn't checked (`a[i]` in `for i in 0..10` on an array of 10); and a place in the frame whose address a function was given is used directly once that function's code is where the call was. What a loop's test says of its counter holds after the loop as well (`top` is 0 to 20 after `while top < 20 && ...: top += 1`), so an index made from it needs no sign extension, and a counter whose range may be negative gets a 64-bit copy for indexing; a counter used only in its own test is replaced by the index it's used to work out (`i * 10 + col < 200 + col`); `n / 2` where `n % 2 == 0` is one shift, and after `n = 3 * n + 1` of an odd `n` the tests its being even decides are skipped; `count += x == 0` is `cmp x, 1` / `adc`; `if (a[i] < b[j]) { *out = a[i]; i++ } else { *out = b[j]; j++ }` is `cmov`s, without a jump, unless the values compared are read through what the choice moves (a merge, `*r < *l`: each round's reads would wait on the last round's choice), where a jump the processor guesses right is faster, and the loop is laid out as gcc lays it out, one way, the test of whether a side is done, the comparison, the other way, so that either way round takes one jump; an array of the function's own that a loop then fills all through isn't cleared first (nor one each round of a loop fills all through before anything reads it, and only prints after: a line of text made and printed), and no pointer can reach it, so copies into it aren't checked for overlap; a loop done 16 bytes at a time does its last few bytes as one more round over the last 16, and one from a number to a limit a whole number of rounds on (`for i in 0..2000`, four ints at a time) has nothing left, so neither that round nor the loop itself is there; each loop starts at a multiple of 16 bytes, and one that fits in the 64 bytes the processor caches instructions by starts where all of it does (with NASM); a loop mostly cut short by `continue` is laid out from its step; a loop that runs once is its body (`for round in 0..ROUNDS` with `ROUNDS` 1); a variable a loop only sets to `e % m`, starting from 0 to m - 1, where `e` can't be negative, is known to stay there, so its remainders need no rounding toward 0; `a < b` of floats is `ucomisd` and a jump; a float number is read from the program's data; a string written in the code isn't counted when it's kept or let go (nothing holds it), nor is one in a variable or a global array that only ever holds such strings (a global array of strings written in the code is data the program starts with), and a global that holds one from the start, and only ever such strings, is never null, so its text is itself; a float printed with a C format has its text made by the runtime told what to do in one number; `x / 10 / 24` is one division, by 240, and `(i * 12288) / 64` is `i * 192` where the product can't overflow; `x < 16 && y < 16` as unsigned numbers (`x >= 0` among them) is `(x | y) < 16`, and `x == 0 && y == 0` is `(x | y) == 0`; a variable the body of a counting loop moves by a number once in a round (`n += 2`) is known to stay between where it starts and where the rounds take it, and one a loop keeps in a range (`h = (h * 31 + c) % m`) is known to stay there after the loop too, so an index made from it needs no sign extension and its remainder by a power of two is an `and`; what's known before a loop that the loop doesn't change is known in it, and after it (a length read before the loop isn't read again after); an int variable whose every value stays in one range is known to be in it everywhere (`gap` given 2000, then `max(gap * 10 div 13, 1)`, is 0 to 2000), and a loop's counter is below its limit's range too, so `a[i + gap]` with `i < n - gap` needs no sign extension; a loop whose body calls functions whose code goes in their place is done several elements at a time once that code is written out (`put(a, k, v)`: `a[k] = v` and `moves += 1`, the count, a global no pointer reaches, added up in the vector registers and written back after); a struct's fields read through `self` (a register that only holds the struct's address, or a copy of one) are the struct's own places, which a loop keeps in registers; `if`s that each return a number when an int is one of four or more numbers no more than 256 apart (`if (c == 'a' || c == 'h') return LEFT; ... return NONE;`) are a table's bytes, read after one unsigned comparison, as gcc makes them; a `printf` of text alone is `putchar` (one character) or `puts` (a line); the length of text written in the code, counted by `while (p[n] != 0) n++`, is a number; the less or the greater of two values read from memory, the very two compared (`a[i] < a[j] ? a[i] : a[j]`), is a `cmov`; an array written in order at a counter that then goes up by one, and read only below that counter (`order[chosen] = best; chosen++`), isn't cleared first, as nothing can see it cleared; a register a parameter or an argument arrives in is left to it where another value could take another; C's `sqrt` is one `sqrtsd`, the same correctly rounded root; a loop that calls C's math functions (`s += exp(x)`) does two rounds at once: each operation on floats is done for both by one instruction (`mulpd`), where the second round's doesn't wait for the first's, and sums are still added one after the other, so the result is the same to the last bit; a round that needs a function's slower way is left to the loop as it was, and so is the last of an odd number; a variable only ever given remainders by `m` of itself, from 0 (`h = (h * 31 + c) % 1000003`), is known to stay 0 to m - 1, so its remainders need no rounding toward 0; a loop that gives a variable a number if any element is something (`if (a[k] == e) taken = 1`) is done several elements at a time, the comparisons' masks put together; a loop whose rounds choose between two elements (`if child + 1 < end && a[child] < a[child + 1] { child += 1 }`, heap sort's child choice) has two versions, picked as it starts: where the bound (`end`) is above 256, the choice goes either way as by chance, and is made without a jump (`setl`, added); where it's not, it may be the same over and over (intro sort's small heaps, sorted from the same numbers), and a jump the processor learns is faster; with `--cpu avx2` or `avx512`, a pass of bubble sort's (`for i in 0..end: if a[i] > a[i + 1]: swap(a, i, i + 1); moves += 1; swapped = true`, over ints a pointer points to) is made with the vector registers' maxima and minima (`vpmaxsd`, `vpminsd`) and no jumps the processor would guess wrong: the greater of each two neighbours goes on to the next round in a register, the lesser is written where the first was, and the swaps are counted (`vpcmpgtd`), each variable a swap adds to or sets given that after the rounds (either way round, `<` sorting the other way, and the swap written out or the code of a call put in its place, as long as all it does is swap the two, add numbers to variables and set variables to numbers); a function's code put in place of a call reads a parameter given a variable, or a variable and a number, as that (`swap(a, i, i + 1)` reads `a[i + 1]`, an address the caller may have read already); a block that jumps to a small block laid out elsewhere takes a copy of it, and goes on as it would; two small loops, one in the other, that skip a round when another variable plus a counter is out of a range (a grid's 3 x 3 neighbours: `if (nx < 0 || nx >= SIZE || ny < 0 || ny >= SIZE) continue`) have a second version without that test, for where the other variables keep every round in range (`x` and `y` 1 to SIZE - 2, each one unsigned comparison), which reads `x + dx` for `nx` there, and knows the index is in range; a loop that halves an even number and steps an odd one by `a * n + b` (both odd numbers, which leaves it even), counting its rounds, until it's an odd number (Collatz's `while (n != 1) { if (n % 2 == 0) n = n div 2; else n = 3 * n + 1; steps++; }`) does each run of halvings at once, the number's 0 bits at its end counted (`tzcnt`) and shifted out and the counter given as many, so no branch the processor can't foresee is taken for each halving; a loop `while (j > 0 && ...) { ...; j--; }` tests `j != 0` after a round, where `j` can't be negative, which the flags of the `dec` say (no `test`), and `j > 0` on the way in, the rest of the test shared; a pointer in a struct of the function's own (`spare.at`) is read once for a loop that leaves the struct alone, checked not to be null before the rounds, and the loop done several elements at a time, when no pointer can reach the struct: one whose address only goes to functions that read and write through it without keeping it (its constructor and destructor; worked out for every function, those it hands a pointer on to included); a check of what's the same in every round goes before the loop even after stores in the round (a check that fails stops the program, and nothing sees what was stored), and is looked for again once places in memory are seen to be values in registers; a loop of doubles that adds, takes away and multiplies elements of arrays and values the same all through, and stores what it works out (a rotation of two columns of a matrix, `u[i * N + p] = c * up - s * uq`), is done two elements at a time in vector registers, from elements side by side or a row apart (`movsd` and `movhpd`), each element worked out as the loop works it out, so the doubles are the same, if the rounds' indexes are all in range (checked before the rounds, unless what's known of the counter and the rest of the index says so: `k * 60 + p` with `k` and `p` 0 to 59) and nothing written is within an element of another array's lanes; a loop that works out a sum in an inner loop for each of its rounds and stores it (`c[i][j] = sum of a[i][k] * b[k][j]`) does four rounds at once, a sum for each kept apart and added in its own order, so it's the same (four sums at a time, where one can only wait for the one before it), the rounds' elements read at one index, a number of bytes apart (`[rbx+rdx*4+12]`), when nothing it stores is anywhere it reads, checked once before; a struct a function builds and returns is built where its result goes; a value stored and read right back is the value; a store nothing reads goes (one written again before anything reads memory, or before a call, to a place in the frame no pointer can reach; one to a place in the frame nothing reads, by name or through its address: the struct a constructor made, copied to its variable); a store of 0 to bytes known to be 0 goes (a struct cleared, then given 0s field by field), and so does a loop that only stores 0s there; a sum with a multiplication by 2, 4 or 8 is one `lea` (`lea eax, [rdx+rcx*4]`); an int passed to a C function that takes a 32-bit int (`putchar`, `abs`, `memset`'s value) isn't made 64 bits first; an int that can't be negative (a byte read without its sign, a remainder of one by a number above 0, a comparison's 0 or 1, an index checked) is made 64 bits by writing its lower half (`mov eax, ecx`, or nothing where it's there already), not `movsxd`; two numbers stored side by side are one store; an address worked out only for the instruction after it is part of that instruction (`mov dword [rsp+60], 7`, not `lea rcx, [rax+4]` / `mov dword [rcx], 7`), and the address of a place in the frame that registers ran short for is the place itself in each instruction that uses it that way (`mov [rsp+296], rbx`); and a call the function returns right after is a jump to the function called (a tail call; not in `main`, nor where a pointer may point into the frame). A loop that goes through a list and can't change it reads once, before it, where the list's values are and how many it has; and where it counts up to a limit, one test before it tells whether every index it makes is in range: if so, it runs without a check of each (so in the vector registers where an array's would), else with them, and stops just where the program as written does. A loop that only adds up (or counts, or finds the greatest) in the vector registers keeps up to four sums, each adding a register's worth without waiting for the others, put together after it; 64-bit whole numbers are added so too (`paddq`). A loop through a list by steps (`while j <= n { prime[j] = false; j += i; }`) does four rounds to a test. `if a[i] > least { total += i }`, whose test reads data the processor can't foresee, adds `i` or 0, chosen by a `cmov`. On 32-bit targets both do what `-O1` does there, and work out what it can while compiling: `24 * 12` is `288`, a variable that always holds the same number is that number, an `if` on a number is just the branch it takes, an index that's a number in range isn't checked; a struct a function returns is written straight into the variable it's for; an index held in a register addresses its element directly (`[rsi+rbx*4]`); a function that calls nothing keeps its variables in the registers its arguments arrive in and has no frame; and each other function's most used variables live in registers, saved with `push` and `pop` (rbx, rsi, rdi and r12 to r15 on 64-bit Windows, rbx and r12 to r15 on Linux and macOS, esi and edi on 32-bit targets) |
-| `-Os` | as `-O3`, but the shorter code where `-O3` chooses the faster: a division by a number that isn't a power of two is an `idiv` (3 instructions where the multiplication takes 8 to 12), and so is one by a power of two of what may be negative (`cdq` and `idiv` take 3 bytes where rounding toward 0 with shifts takes 13 to 24); clearing or copying more than 32 bytes is `rep stos` or `rep movs`; `c ? a : b` choosing between two values that can't fail is a `cmov`; a print with floats puts its values in a block for the runtime's printf, which makes the floats' texts (where that's shorter than making each text first, and the program's prints save more by it than it takes); a number that's only stored as a byte is moved as a byte (`mov al, 46`: 2 bytes where `mov eax, 46` takes 5), -1 is `or r, -1` and a 0 or -1 stored (or passed on the stack) is `and [m], 0` or `or [m], -1`, and a number already in a register is used from there, and a small one given a register is `push 5` / `pop rbx` (3 bytes where `mov ebx, 5` takes 5); the same store at the end of every way into a block (`line[col] = ' '` in one branch, `'#'` in the other) is made once, there, from a register each way sets, and so are the same instructions at the end of every way into a block (`c = getchar()` before a loop and at the end of its body); no loop is written out once for each round or done several elements at a time, a value kept in the frame is kept in a register through a loop only where the loop reads it more than once and doesn't change it, there's no strength reduction, blocks that do the same and go on to the same place are one, and a function is put where it's called only if that's shorter: called from a single place, small enough that a copy at each call takes no more than the function and its calls, or small, calling nothing, and called by a function that then calls nothing (which then saves no registers for the calls) |
+| `-Os` | as `-O3`, but the shorter code where `-O3` chooses the faster: a division by a number that isn't a power of two is an `idiv` (3 instructions where the multiplication takes 8 to 12), and so is one by a power of two of what may be negative (`cdq` and `idiv` take 3 bytes where rounding toward 0 with shifts takes 13 to 24); clearing or copying more than 32 bytes is `rep stos` or `rep movs`, and so is a loop that gives a run of elements one value whose bytes are all the same (`for i in 0..4096 { heads[i] = -1; }`); `c ? a : b` choosing between two values that can't fail is a `cmov`; a print with floats puts its values in a block for the runtime's printf, which makes the floats' texts (where that's shorter than making each text first, and the program's prints save more by it than it takes); a number that's only stored as a byte is moved as a byte (`mov al, 46`: 2 bytes where `mov eax, 46` takes 5), -1 is `or r, -1` and a 0 or -1 stored (or passed on the stack) is `and [m], 0` or `or [m], -1`, and a number already in a register is used from there, and a small one given a register is `push 5` / `pop rbx` (3 bytes where `mov ebx, 5` takes 5); the same store at the end of every way into a block (`line[col] = ' '` in one branch, `'#'` in the other) is made once, there, from a register each way sets, and so are the same instructions at the end of every way into a block (`c = getchar()` before a loop and at the end of its body); no loop is written out once for each round, or done several elements at a time but where that leaves nothing of the loop itself (its rounds, known and many, a whole number of the vector registers'), a value kept in the frame is kept in a register through a loop only where the loop reads it more than once and doesn't change it, there's no strength reduction, blocks that do the same and go on to the same place are one, and a function is put where it's called only if that's shorter: called from a single place, small enough that a copy at each call takes no more than the function and its calls, or small, calling nothing, and called by a function that then calls nothing (which then saves no registers for the calls) |
 
-A loop that adds up squares, and what one round of it runs, unoptimized (33 instructions) and at
-`-O2` (9), on 64-bit Windows:
+A loop that adds up squares, and its code on 64-bit Windows (at every level but `-Os`, which puts
+the test after the round and jumps to it first, for a shorter one):
 ```text
-fn sum(n: int) -> int {          label_3:
-    let total = 0;                   cmp esi, 0          ; rounds left
-    for i in 0..n {                  jle label_5
-        total += i * i;              movsxd rax, ebx     ; i
-    }                                imul eax, ebx
-    return total;                    movsxd rax, eax
-}                                    add edi, eax        ; total += i * i
-                                     sub esi, 1
-                                     add ebx, 1
-                                     jmp label_3
+fn sum(n: int) -> int {          sf_sum:
+    let total = 0;                   xor eax, eax        ; total
+    for i in 0..n {                  xor edx, edx        ; i
+        total += i * i;              cmp edx, ecx
+    }                                jge label_14
+    return total;                label_15:
+}                                    mov r8d, edx
+                                     imul r8d, edx
+                                     add eax, r8d        ; total += i * i
+                                     inc edx
+                                     cmp edx, ecx
+                                     jl label_15
+                                 label_14:
+                                     ret
 ```
-And a function that calls itself, at `-O2` (26 instructions) and at `-O3` (13):
+And a function that calls itself, at `-O2` and `-O3`:
 ```text
 fn fact(n: int) -> int {         sf_fact:
     if n <= 1 {                      push rbx            ; kept for the caller
         return 1;                    sub rsp, 32
     }                                mov ebx, ecx        ; n
     return n * fact(n - 1);          cmp ebx, 1
-}                                    jg label_0
+}                                    jg label_13
                                      mov eax, 1
-                                     jmp label_1
-                                 label_0:
+                                     add rsp, 32
+                                     pop rbx
+                                     ret
+                                 label_13:
                                      lea ecx, [rbx-1]    ; n - 1, straight into the argument
                                      call sf_fact
                                      imul eax, ebx
-                                 label_1:
                                      add rsp, 32
                                      pop rbx
                                      ret
@@ -4004,27 +4009,23 @@ On 64-bit Windows and Linux, a check that fails is a trap: a `ud2` (2 bytes)
 after the function's code, or right after the check at `-Os`, instead of code that hands the
 runtime what to report; the program sets up what catches it as it starts (Windows' vectored
 exception handler, Linux's `SIGILL`), and a table in its data says what each trap reports, so the
-message is the same, and the code is 5% to 17% smaller (Words at `-Os`: 2,931 bytes, 2,422 with
+message is the same, and the code is 5% to 17% smaller (Words at `-Os`: 2,931 bytes, 2,428 with
 traps). `--no-checks` leaves those checks out, as C does: the code is smaller and faster still,
 and a mistake goes unnoticed.
 
 Snake's executables at each level (bytes):
 
-| Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` | `-O3` | `-O3 --no-checks` |
-|---|---|---|---|---|---|---|
-| `windows-x64` | `masm` | 20,480 | 8,704 | 7,168 | 6,656 | 5,120 |
-| `windows-x64` | `nasm` | 19,456 | 8,704 | 7,168 | 6,656 | 5,120 |
-| `windows-x64` | `fasm` | 19,456 | 7,680 | 6,144 | 5,632 | 4,096 |
-| `windows-x86` | `masm` | 14,848 | 8,192 | 6,656 | as `-O2` | as `-O2` |
-| `windows-x86` | `nasm` | 14,848 | 8,192 | 6,656 | as `-O2` | as `-O2` |
-| `windows-x86` | `fasm` | 14,336 | 7,680 | 6,144 | as `-O2` | as `-O2` |
+| Target | Backend | `-O0` | `-O2` | `-O2 --no-checks` | `-O3` | `-O3 --no-checks` | `-Os` | `-Os --no-checks` |
+|---|---|---|---|---|---|---|---|---|
+| `windows-x64` | `masm` | 7,680 | 7,680 | 5,120 | 7,680 | 5,120 | 5,632 | 4,096 |
+| `windows-x64` | `nasm` | 8,192 | 8,192 | 5,632 | 8,192 | 5,632 | 5,632 | 4,096 |
+| `windows-x64` | `fasm` | 7,680 | 7,168 | 5,632 | 7,168 | 5,632 | 5,632 | 4,608 |
+| `windows-x86` | `masm` | 15,872 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x86` | `nasm` | 15,872 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
+| `windows-x86` | `fasm` | 15,872 | 8,192 | 6,656 | 8,192 | 6,656 | 8,192 | 6,656 |
 
 [`plain.sf`](examples/snake/plain.sf), the same game written as `snake.c` is, compares the two
-compilers on one program (64-bit Windows): its executable is 5,632 bytes at `-O3` (3,584 with
-`--no-checks`; both with `-b fasm`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
+compilers on one program (64-bit Windows): its executable is 6,656 bytes at `-Os` (3,072 with
+`--no-checks`), where gcc's of `snake.c` is 11,776 (Cygwin, which needs its DLL) or 19,968
 (MinGW), most of it C's start-up code. The code alone, for it and four more programs, is compared
 in [Programs written twice](#programs-written-twice-surf-and-gcc-compared).
-
-And a program that keeps the processor busy (recursion, a sieve of primes, arithmetic in nested
-loops) takes 1.08 s at `-O0`, 0.47 s at `-O2` and 0.40 s at `-O3` on 64-bit Windows; gcc's takes
-0.59 s at `-O0` and 0.36 s at `-O2`.
