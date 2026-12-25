@@ -18,7 +18,7 @@
 //! the types, until no new name appears. What a copy does with its types is checked as any code
 //! is, in the copy.
 
-use crate::fast::HashMap;
+use crate::fast::{HashMap, HashSet};
 
 use super::token::Token;
 use crate::diagnostics::{Diagnostic, Span};
@@ -43,7 +43,7 @@ struct Template {
     /// whether it's a function (a use of it is followed by `(`)
     function: bool,
     /// the `impl` blocks written for it: each one's own names for the parameters, and its tokens
-    impls: Vec<(Vec<String>, Vec<Tok>)>,
+    impls: Vec<(Vec<String>, Vec<Tok>, Vec<Body>)>,
 }
 
 /// What the functions of `threads.sf` that stand for some types' methods start with: a
@@ -724,15 +724,130 @@ pub struct Generics {
     pub errors: Vec<Diagnostic>,
     /// a reading that found no array to make a list has been done: no need for another
     grown: bool,
+    /// the names a method of a library's struct may be called by, if they've been looked for: the copies' other
+    /// methods have no body (see `UNWRITTEN`)
+    kept: Option<HashSet<String>>,
+}
+
+/// The body of a method of a library's struct written out with none, as nothing seen may call it: a call of this, with
+/// the methods its own calls are of after it, each after a space (`.` before those of its own struct). A
+/// program that turns out to come to one is compiled again, with all of them (see `optimize::drop_unreached`).
+pub const UNWRITTEN: &str = "__sf_unwritten";
+
+/// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
+const FORESEEN: &[&str] = &[
+    "new", "drop", "from", "len", "push", "append", "filled", "value_at", "from_list", "deref", "try_send", "__index__", "__setitem__", "__getitem__", "__made__", "__hole__", "__key_eq__",
+    "__added_at__", "__at__", "__add__", "__coerce__", "__ends__", "__key_hash__", "__str__", "add", "discard", "remove_out", "count_of",
+    "key_at", "get_some", "get_ok", "__entry__", "__slot__", "__kept__", "__add_new__", "__delitem__",
+];
+
+/// The names in `tokens` that could be a method's: those of the program (what isn't in `library`), those the
+/// libraries' functions of such names use in turn, and so on.
+fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> HashSet<String> {
+    // (each function of the libraries, generic or a method or neither: the names in it, up to the next one)
+    let mut inside: HashMap<&'t str, Vec<&'t str>> = HashMap::default();
+    let mut todo: Vec<&'t str> = FORESEEN.to_vec();
+    for tokens in lists {
+        let mut current: Option<&'t str> = None;
+        for (k, tok) in tokens.iter().enumerate() {
+            let Some(w) = word(Some(tok)) else { continue };
+            if !library(tok.1.start) {
+                todo.push(w);
+            } else if w == "fn" && word(tokens.get(k + 1)).is_some() {
+                current = word(tokens.get(k + 1));
+            } else if let Some(name) = current {
+                inside.entry(name).or_default().push(w);
+            } else {
+                todo.push(w);
+            }
+        }
+    }
+    // (`xs.sort()` is `list_sort(xs)`: a function is called by what follows a prefix as well)
+    let mut called: HashMap<&str, Vec<&str>> = HashMap::default();
+    for name in inside.keys() {
+        called.entry(name).or_default().push(name);
+        let short = name.strip_suffix("_py").or_else(|| name.strip_suffix("_void")).unwrap_or(name);
+        for prefix in ["list_", "map_", "set_", "matrix_", "text_", ""].iter().chain(&LIBRARY_PREFIXES) {
+            if let Some(rest) = short.strip_prefix(prefix)
+                && rest != *name
+            {
+                called.entry(rest).or_default().push(name);
+            }
+        }
+    }
+    let mut found: HashSet<String> = HashSet::default();
+    while let Some(name) = todo.pop() {
+        if !found.contains(name) {
+            found.insert(name.to_string());
+            for function in called.get(name).into_iter().flatten() {
+                todo.extend(&inside[function]);
+            }
+        }
+    }
+    found
+}
+
+/// A function in an `impl`: its name, where its body's `{` and `}` are, and what stands for the body if it's left out.
+type Body = (String, usize, usize, String);
+
+/// The functions in `item` (an `impl`) that have bodies.
+fn bodies(item: &[Tok]) -> Vec<Body> {
+    // (the methods called between two places, as `UNWRITTEN` has them)
+    let stub = |open: usize, close: usize| {
+        let mut stub = UNWRITTEN.to_string();
+        for k in open + 1..close {
+            if item[k].0 == Token::Dot
+                && let Some(name) = word(item.get(k + 1))
+                && item.get(k + 2).is_some_and(|(t, _)| *t == Token::LParen)
+            {
+                stub.push(' ');
+                if word(item.get(k - 1)) == Some("self") {
+                    stub.push('.');
+                }
+                stub.push_str(name);
+            }
+        }
+        stub
+    };
+    let mut found = Vec::new();
+    let (mut depth, mut current) = (0, None);
+    for (k, (token, _)) in item.iter().enumerate() {
+        match token {
+            Token::Identifier(w) if w == "fn" && depth == 1 => current = word(item.get(k + 1)).map(|name| (name.to_string(), 0)),
+            Token::LBrace => {
+                depth += 1;
+                if let Some((_, open @ 0)) = &mut current
+                    && depth == 2
+                {
+                    *open = k;
+                }
+            }
+            Token::RBrace => {
+                depth -= 1;
+                if depth == 1
+                    && let Some((name, open)) = current.take()
+                {
+                    found.push((name, open, k, stub(open, k)));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 impl Generics {
+    /// Whether methods may have been left without their bodies.
+    pub fn abridged(&self) -> bool {
+        self.kept.is_some()
+    }
+
     /// What to add to an error at `at` in the text, if that's inside a generic: which copies of
     /// it there are, since the error is in one of them.
     pub fn note_for(&self, at: usize) -> Option<String> {
         let (name, _) = self.templates.iter().find(|(_, t)| {
             let inside = |item: &[Tok]| matches!((item.first(), item.last()), (Some((_, first)), Some((_, last))) if first.start <= at && at < last.end.max(last.start + 1));
-            inside(&t.item) || t.impls.iter().any(|(_, item)| inside(item))
+            inside(&t.item) || t.impls.iter().any(|(_, item, _)| inside(item))
         })?;
         let copies: Vec<&String> = self.made.iter().filter(|copy| types_of(copy).0 == name).collect();
         match &copies[..] {
@@ -988,7 +1103,7 @@ impl Generics {
         while self.done < self.made.len() {
             let name = self.made[self.done].clone();
             self.done += 1;
-            let copy = uses(instance(&name, &self.templates), &self.templates, &mut self.made, &mut self.errors);
+            let copy = uses(instance(&name, &self.templates, self.kept.as_ref()), &self.templates, &mut self.made, &mut self.errors);
             let first = tokens.len();
             tokens.extend(copy);
             self.copies.push((name, first, tokens.len()));
@@ -998,7 +1113,9 @@ impl Generics {
 
 /// The program's tokens with its generics written out, a copy for each use (see the module's
 /// description), and what's kept of the generics if it has any. `input` is the program's text.
-pub fn expand(mut tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generics>) {
+/// The methods of Surf's libraries' structs whose names, and so whose bodies (see `Generics::kept`), aren't seen to be
+/// needed are written without one unless `whole`; `library` says which places in the text are the libraries'.
+pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
     // (most programs have none: nothing to do)
     let maybe = crate::fast::any_at(tokens.len().saturating_sub(2), |i| {
         let w = &tokens[i..i + 3];
@@ -1165,7 +1282,10 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generic
     }
     for (name, own, item) in pending_impls {
         match templates.get_mut(&name) {
-            Some(template) => template.impls.push((own, item)),
+            Some(template) => {
+                let bodies = if item.first().is_some_and(|(_, span)| library(span.start)) { bodies(&item) } else { Vec::new() };
+                template.impls.push((own, item, bodies))
+            }
             None => {
                 let at = rest.len().saturating_sub(1);
                 rest.splice(at..at, item);
@@ -1175,10 +1295,20 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char]) -> (Vec<Tok>, Option<Generic
     // each use becomes a name, and each new name a copy of its template (whose own uses are
     // looked at in turn)
     let eof = rest.pop();
+    // (a big program's own names take longer to look through than a few methods more to compile)
+    const FEW: usize = 50_000;
+    let kept = (!whole && rest.len() < FEW && templates.values().any(|t| t.impls.iter().any(|(.., bodies)| !bodies.is_empty()))).then(|| {
+        let mut lists: Vec<&[Tok]> = vec![&rest];
+        for template in templates.values() {
+            lists.push(&template.item);
+            lists.extend(template.impls.iter().map(|(_, item, _)| &item[..]));
+        }
+        names_needed(&lists, library)
+    });
     let mut made: Vec<String> = Vec::new();
     let mut errors = Vec::new();
     let mut out = uses(rest, &templates, &mut made, &mut errors);
-    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false };
+    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false, kept };
     generics.write_out(&mut out);
     out.extend(eof);
     (out, Some(generics))
@@ -1312,10 +1442,10 @@ fn types_of(name: &str) -> (&str, Vec<String>) {
 /// The copy named `name` (`Pair<int>`) of its template: the template's tokens with each
 /// parameter replaced by its type, the generic's own name by the copy's, and its `impl` blocks
 /// after it.
-fn instance(name: &str, templates: &HashMap<String, Template>) -> Vec<Tok> {
+fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&HashSet<String>>) -> Vec<Tok> {
     let (base, types) = types_of(name);
     let Some(template) = templates.get(base) else { return Vec::new() };
-    numpy_types(written(template, base, name, &types))
+    numpy_types(written(template, base, name, &types, kept))
 }
 
 /// A number type's place among numpy's kinds (`bool` < whole numbers < floats < `complex`) and
@@ -1456,8 +1586,9 @@ fn numpy_types_once(tokens: Vec<Tok>) -> Vec<Tok> {
     out
 }
 
-/// `template` (the generic named `base`) written out as `name`, with `types` for its parameters.
-fn written(template: &Template, base: &str, name: &str, types: &[String]) -> Vec<Tok> {
+/// `template` (the generic named `base`) written out as `name`, with `types` for its parameters; a library's methods
+/// whose names aren't in `kept` without their bodies.
+fn written(template: &Template, base: &str, name: &str, types: &[String], kept: Option<&HashSet<String>>) -> Vec<Tok> {
     let lexed = |text: &str| -> Vec<Token> {
         let mut lexer = super::lexer::Lexer::new(text);
         let mut out = Vec::new();
@@ -1487,8 +1618,16 @@ fn written(template: &Template, base: &str, name: &str, types: &[String]) -> Vec
     };
     let own: Vec<String> = template.params.iter().map(|p| p.name.clone()).collect();
     let mut out = write(&template.item, &own, Some(template.name_at));
-    for (names, item) in &template.impls {
-        out.extend(write(item, names, None));
+    for (names, item, bodies) in &template.impls {
+        let mut from = 0;
+        for (method, open, close, stub) in bodies {
+            if kept.is_some_and(|kept| !kept.contains(method)) {
+                out.extend(write(&item[from..=*open], names, None));
+                out.push((Token::Identifier(stub.clone()), item[*open].1));
+                from = *close;
+            }
+        }
+        out.extend(write(&item[from..], names, None));
     }
     out
 }

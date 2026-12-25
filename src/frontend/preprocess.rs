@@ -3036,11 +3036,14 @@ pub struct Options {
     pub defines: Vec<(String, String)>,
     pub target: Target,
     pub dir: PathBuf,
+    /// whether the libraries' methods all have their bodies, even those no name in the program seems to call: a
+    /// program read without may have to be read again (see `generics::UNWRITTEN`)
+    pub whole: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { defines: Vec::new(), target: Target::host(), dir: PathBuf::from(".") }
+        Options { defines: Vec::new(), target: Target::host(), dir: PathBuf::from("."), whole: true }
     }
 }
 
@@ -3283,7 +3286,8 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     crate::fast::done("tokens: maps, sets, tuples, lists");
     p.out.push((Token::EOF, Span::at(eof)));
     // (generics are written out here, a copy for each use: see `generics`)
-    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text);
+    let library: Vec<bool> = p.sources.files.iter().map(|f| LIBRARIES.contains(&f.name.as_str())).collect();
+    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, &|at| library.get(p.sources.file_at(at)) == Some(&true));
     if let Some(generics) = generics.as_mut() {
         p.errors.append(&mut generics.errors);
     }

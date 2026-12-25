@@ -440,3 +440,23 @@ pub fn nodes_want_math(nodes: &[super::IRNode]) -> bool {
 
 /// Stops the program: a number turned into an enum's value isn't one of its values' numbers.
 pub const ENUM_NO_VALUE: &str = "__sf_enum_no_value";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program isn't told of the runtime's errors, nor are they looked for as it's compiled: here they are. And
+    /// what's read of it is the same either way.
+    #[test]
+    fn the_runtime_has_no_errors() {
+        for source in [SOURCE, SOURCE_WITHOUT_MATH] {
+            // (it stops at one, telling what it is)
+            let (nodes, functions, vectors) = super::super::parser::Parser::runtime(source, false);
+            let (again, same, too) = super::super::parser::Parser::runtime(source, true);
+            assert_eq!(format!("{nodes:?}"), format!("{again:?}"));
+            assert_eq!(functions.len(), same.len());
+            assert!(functions.iter().all(|(name, signature)| same.get(name) == Some(signature)));
+            assert_eq!(vectors, too);
+        }
+    }
+}

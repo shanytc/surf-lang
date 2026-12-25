@@ -408,6 +408,8 @@ pub struct Parser {
     file: String,
     /// this is the runtime itself (see `runtime`), whose names start with `__sf_`
     is_runtime: bool,
+    /// the runtime again, which a test of the compiler's has found to have no errors: not looked for
+    trusted: bool,
     errors: Vec<Diagnostic>,
     /// an unclosed `{` was reported; the blocks around it shouldn't report it again
     unclosed_reported: bool,
@@ -603,6 +605,11 @@ impl Parser {
         Parser::from_stream(preprocess::preprocess(name, text, path, options))
     }
 
+    /// Whether methods of the libraries' may have been left without their bodies (see `generics::UNWRITTEN`).
+    pub fn abridged(&self) -> bool {
+        self.lexer.generics.as_ref().is_some_and(|g| g.abridged())
+    }
+
     /// The text of the program's files.
     pub fn sources(&self) -> &Sources {
         &self.lexer.sources
@@ -643,6 +650,7 @@ impl Parser {
             foreign_calls: HashMap::default(),
             file: "input.sf".to_string(),
             is_runtime: false,
+            trusted: false,
             errors: Vec::new(),
             unclosed_reported: false,
             misaligned: None,
@@ -758,7 +766,7 @@ impl Parser {
             let sources = self.lexer.sources.clone();
             crate::fast::begin(move || {
                 let math = runtime::text_wants_math(&sources.text);
-                (math, Parser::runtime(if math { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH }))
+                (math, Parser::runtime(if math { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH }, true))
             })
         });
         if !self.probing && !self.first_pass {
@@ -857,6 +865,10 @@ impl Parser {
         }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
         crate::fast::done("parsed");
+        if self.trusted {
+            self.defs.vectors = Some(super::vectors::used(&nodes, &self.defs));
+            return Ok(nodes);
+        }
         self.rewrite_atomics(&mut nodes);
         self.check_undeclared();
         self.check_calls();
@@ -864,7 +876,7 @@ impl Parser {
         let type_errors = self.type_errors(&nodes);
         self.errors.extend(type_errors);
         let runtime = runtime.map(|begun| match begun.get() {
-            (false, _) if runtime::nodes_want_math(&nodes) => Parser::runtime(runtime::SOURCE),
+            (false, _) if runtime::nodes_want_math(&nodes) => Parser::runtime(runtime::SOURCE, true),
             (_, runtime) => runtime,
         });
         // (done with, and no longer the other holders of the program's expressions: see `ast::Part`)
@@ -918,10 +930,15 @@ impl Parser {
     }
 
     /// The runtime's functions (its text: `source`), which the code generators emit only if they're used, and
-    /// what they take and give; and whether it has vectors.
-    fn runtime(source: &str) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>, bool) {
+    /// what they take and give; and whether it has vectors. Its errors are looked for only if it isn't `trusted`: it's
+    /// the same in every program (see the test `the_runtime_has_no_errors`).
+    pub(crate) fn runtime(source: &str, trusted: bool) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>, bool) {
         let mut runtime = Parser::from_source(runtime::FILE, source, None, &preprocess::Options::default()).named(runtime::FILE);
         runtime.is_runtime = true;
+        runtime.trusted = trusted;
+        if trusted {
+            (runtime.checks, runtime.flows, runtime.lifted_flows) = (Pieces::none(), Pieces::none(), Pieces::none());
+        }
         let functions = runtime.parse_program().unwrap_or_else(|errors| {
             panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(source, errors).render("runtime.sf"))
         });
@@ -2331,7 +2348,17 @@ impl Parser {
         }
         // the body's top level shares the parameters' scope: `let x` can't hide parameter `x`
         let mut body = inits;
-        body.extend(self.parse_block_in_scope(open)?);
+        if let Token::Identifier(w) = &self.cur_token
+            && w.starts_with(super::generics::UNWRITTEN)
+        {
+            // (a library's method, left without its body)
+            let name = w.clone();
+            self.advance();
+            self.expect(Token::RBrace, "`}`")?;
+            body.push(IRNode::Call { name, args: Vec::new() });
+        } else {
+            body.extend(self.parse_block_in_scope(open)?);
+        }
         self.pop_scope(self.prev_end);
         // a `return` with a value may have made it return something
         let return_type = self.return_type.clone();

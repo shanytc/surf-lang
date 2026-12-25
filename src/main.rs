@@ -514,8 +514,23 @@ fn parts_gone(made: &[PathBuf], parts: usize) {
 #[allow(clippy::too_many_arguments)]
 fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<(String, String, Vec<String>), BuildError> {
     surf_lang::fast::done("started");
-    let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
-    let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
+    let options = |whole| preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from("."), whole };
+    // (without the bodies of the libraries' methods nothing in it seems to call; if one turns out to be called,
+    // or the program has errors, which may be told by what's in them, it's read again with all)
+    let mut parser = Parser::from_source(file, source, Some(path), &options(dump)).named(file);
+    if parser.abridged() {
+        match compile_read(parser, file, target, backend, format, opt, cpu, checks, math, need_main, dump) {
+            Ok(Some(made)) => return Ok(made),
+            _ => surf_lang::fast::done("to be read again, whole"),
+        }
+        parser = Parser::from_source(file, source, Some(path), &options(true)).named(file);
+    }
+    compile_read(parser, file, target, backend, format, opt, cpu, checks, math, need_main, dump).map(|made| made.expect("a program read whole"))
+}
+
+/// `compile`, for the program `parser` is to read; None if it has to be read whole (see `Parser::abridged`).
+#[allow(clippy::too_many_arguments)]
+fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<Option<(String, String, Vec<String>)>, BuildError> {
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
     surf_lang::fast::done("the runtime read");
     if need_main && !parser.functions.contains_key("main") {
@@ -551,7 +566,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         Ok(Ok(built)) => Ok(built),
         Err(payload) => Err(payload),
     };
-    let (asm, libs) = result.map_err(|payload| {
+    let made = result.map_err(|payload| {
         let message = payload
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
@@ -562,7 +577,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
     })?;
     // (what's left of the program goes when the compiler ends, all at once, not piece by piece)
     std::mem::forget(parser);
-    Ok((shown, asm, libs))
+    Ok(made.map(|(asm, libs)| (shown, asm, libs)))
 }
 
 /// Run the built program with the console attached; exit with its exit code.

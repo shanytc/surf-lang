@@ -31,7 +31,7 @@ pub fn try_compile_at(src: &str, backend: Backend, target: Target, format: Forma
 /// Like `try_compile_at`, for a CPU with the instruction sets of `cpu` (`--cpu`).
 pub fn try_compile_with(src: &str, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), CompileError> {
     let options = frontend::preprocess::Options { target, ..frontend::preprocess::Options::default() };
-    compile_parser(Parser::from_source("input.sf", src, None, &options), backend, target, format, opt, cpu)
+    compile_reading(&|options| Parser::from_source("input.sf", src, None, options), options, backend, target, format, opt, cpu)
 }
 
 /// Like `try_compile_for`, for the program in file `path` (and the files it uses), with the
@@ -45,7 +45,7 @@ pub fn try_compile_file_with(path: &std::path::Path, defines: &[(String, String)
     let src = std::fs::read_to_string(path).map_err(|e| CompileError::new("", vec![Diagnostic::error(format!("cannot read {}: {e}", path.display()))]))?;
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().to_string());
     let options = frontend::preprocess::Options { defines: defines.to_vec(), target, ..frontend::preprocess::Options::default() };
-    compile_parser(Parser::from_source(&name, &src, Some(path), &options), backend, target, format, opt, cpu)
+    compile_reading(&|options| Parser::from_source(&name, &src, Some(path), options), options, backend, target, format, opt, cpu)
 }
 
 /// Like `try_compile_file`, for the program file `name` with text `src`, at `path` (if it's one:
@@ -62,10 +62,26 @@ pub fn try_compile_source(
     opt: Opt,
 ) -> Result<(String, Vec<String>), CompileError> {
     let options = frontend::preprocess::Options { defines: defines.to_vec(), target, ..frontend::preprocess::Options::default() };
-    compile_parser(Parser::from_source(name, src, path, &options), backend, target, format, opt, Cpu::default())
+    compile_reading(&|options| Parser::from_source(name, src, path, options), options, backend, target, format, opt, Cpu::default())
 }
 
-fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), CompileError> {
+/// The program `read` gives a parser of, compiled: read first without the bodies of the libraries' methods nothing in
+/// it seems to call, and again with all if one turns out to be called or there are errors.
+#[allow(clippy::too_many_arguments)]
+fn compile_reading(read: &dyn Fn(&frontend::preprocess::Options) -> Parser, options: frontend::preprocess::Options, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), CompileError> {
+    let options = frontend::preprocess::Options { whole: false, ..options };
+    let parser = read(&options);
+    if !parser.abridged() {
+        return compile_parser(parser, backend, target, format, opt, cpu).map(|made| made.expect("a program read whole"));
+    }
+    if let Ok(Some(made)) = compile_parser(parser, backend, target, format, opt, cpu) {
+        return Ok(made);
+    }
+    let options = frontend::preprocess::Options { whole: true, ..options };
+    compile_parser(read(&options), backend, target, format, opt, cpu).map(|made| made.expect("a program read whole"))
+}
+
+fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<Option<(String, Vec<String>)>, CompileError> {
     let ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
     let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os);
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
@@ -74,7 +90,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
         return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&unknown)));
     }
     frontend::optimize::own_math(&mut ir, target, frontend::runtime::MathFrom::Own);
-    Ok(IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu))
+    Ok(IR::translate_all(ir, &functions, backend, target, format, opt, cpu))
 }
 
 /// Like `try_compile_for`, but panics with the rendered errors if the source has any.

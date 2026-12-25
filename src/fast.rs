@@ -517,17 +517,26 @@ pub struct Pieces<T> {
     last: Vec<T>,
     /// how many come before that
     before: usize,
+    /// what's added isn't kept
+    off: bool,
 }
 
 impl<T> Default for Pieces<T> {
     fn default() -> Self {
-        Pieces { done: Vec::new(), last: Vec::new(), before: 0 }
+        Pieces { done: Vec::new(), last: Vec::new(), before: 0, off: false }
     }
 }
 
 impl<T> Pieces<T> {
     pub fn push(&mut self, value: T) {
-        self.last.push(value);
+        if !self.off {
+            self.last.push(value);
+        }
+    }
+
+    /// One that keeps nothing.
+    pub fn none() -> Self {
+        Pieces { off: true, ..Pieces::default() }
     }
 
     pub fn len(&self) -> usize {
@@ -581,7 +590,7 @@ impl<T> Pieces<T> {
         let whole = std::mem::take(self);
         for mut piece in whole.done.into_iter().map(|(_, piece)| piece).chain(std::iter::once(whole.last)) {
             piece.retain(&keep);
-            self.append(Pieces { done: Vec::new(), last: piece, before: 0 });
+            self.append(Pieces { last: piece, ..Pieces::default() });
         }
     }
 

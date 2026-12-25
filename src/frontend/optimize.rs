@@ -433,8 +433,26 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
 /// for the CPU at hand are chosen among later: see `by_cpu`).
 /// Gives the functions left that those of the runtime left out call, with the names of those that do: where a
 /// function's code goes is chosen by how many places call it in Surf's libraries, not by which of them the
-/// program at hand comes to use (see `x64::lir::inlined`).
-pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target) -> HashMap<String, Vec<String>> {
+/// program at hand comes to use (see `x64::lir::inlined`). None if one that's left has no body (see
+/// `generics::UNWRITTEN`): the program is to be read again, with all of them.
+pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target) -> Option<HashMap<String, Vec<String>>> {
+    // (what stands for a body left out: see `generics::UNWRITTEN`)
+    fn stub(body: &[IRNode]) -> Option<&str> {
+        body.iter().find_map(|s| match s {
+            IRNode::Call { name, .. } | IRNode::Eval(Expr::Call { name, .. }) => name.strip_prefix(super::generics::UNWRITTEN),
+            _ => None,
+        })
+    }
+    let unwritten = |n: &IRNode| match n {
+        IRNode::Function { name, body, .. } => {
+            let without = stub(body).is_some();
+            if without {
+                crate::fast::done(&format!("not foreseen: {name}"));
+            }
+            without
+        }
+        _ => false,
+    };
     use super::runtime;
     // (C's names of the runtime's functions, `abs`: see `runtime::stand_in`)
     let also = |name: &str, mention: &mut dyn FnMut(&str)| {
@@ -448,14 +466,34 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     };
     let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).collect();
     let mut others: HashMap<String, Vec<String>> = HashMap::default();
-    let Some(mut found) = reached(program, &from, &also) else { return others };
+    let Some(mut found) = reached(program, &from, &also) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {
         let math = program.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).filter(|name| runtime::math(name));
         let from: Vec<&str> = from.into_iter().chain(math).collect();
         found = reached(program, &from, &also).expect("there's a `main`");
     }
+    // (the methods that are left, by name: a body left out says what it calls by that alone)
+    let mut methods: HashMap<&str, Vec<&String>> = HashMap::default();
+    for name in &found {
+        if let Some((_, method)) = super::structs::method_parts(name) {
+            methods.entry(method).or_default().push(name);
+        }
+    }
     for node in program.iter() {
         let IRNode::Function { name, body, .. } = node else { continue };
+        if !found.contains(name)
+            && let Some(calls) = stub(body)
+        {
+            for call in calls.split_whitespace() {
+                let own = call.strip_prefix('.');
+                for called in methods.get(own.unwrap_or(call)).into_iter().flatten() {
+                    if own.is_none() || super::structs::method_parts(called).map(|p| p.0) == super::structs::method_parts(name).map(|p| p.0) {
+                        others.entry(called.to_string()).or_default().push(name.clone());
+                    }
+                }
+            }
+            continue;
+        }
         if found.contains(name) || !runtime::is_runtime(name) || library_method(name) {
             continue;
         }
@@ -473,7 +511,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
         }
     }
     program.retain(|n| !matches!(n, IRNode::Function { name, .. } if !found.contains(name)));
-    others
+    (!program.iter().any(unwritten)).then_some(others)
 }
 
 /// The functions of `program` that those named `from` can reach, themselves among them: through calls, or their

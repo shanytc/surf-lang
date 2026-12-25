@@ -241,10 +241,11 @@ impl IRTranslator {
         format: Format,
         opt: Opt,
         cpu: Cpu) -> (String, Vec<String>) {
-        Self::translate_all(nodes.to_vec(), functions, backend, target, format, opt, cpu)
+        Self::translate_all(nodes.to_vec(), functions, backend, target, format, opt, cpu).expect("a program read whole")
     }
 
-    /// Like `translate_cpu`, for a program that's of no more use after.
+    /// Like `translate_cpu`, for a program that's of no more use after. None if it comes to a library's method left
+    /// without its body: it's to be read again, whole (see `preprocess::Options`).
     pub fn translate_all(
         nodes: Vec<IRNode>,
         functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
@@ -252,9 +253,9 @@ impl IRTranslator {
         target: Target,
         format: Format,
         opt: Opt,
-        cpu: Cpu) -> (String, Vec<String>) {
+        cpu: Cpu) -> Option<(String, Vec<String>)> {
         let mut nodes = nodes;
-        let others = crate::frontend::optimize::drop_unreached(&mut nodes, target);
+        let others = crate::frontend::optimize::drop_unreached(&mut nodes, target)?;
         // (the libraries' choices between speed and size made: see `optimize::speed`)
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
         // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
@@ -302,7 +303,7 @@ impl IRTranslator {
         let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };
         if !target.is_64_bit() {
             let (asm, libs) = x86::generate(nodes, functions, dialect, opt, cpu, &types);
-            return (peephole(asm), libs);
+            return Some((peephole(asm), libs));
         }
         // (-Os: the program made with each weight of a call against a function's code in its
         // place, and the one with the fewest instructions kept; see `x64::lir::CALLS`)
@@ -317,7 +318,7 @@ impl IRTranslator {
         // (the program isn't waited for)
         let count = chosen.len();
         crate::fast::aside(chosen, count);
-        (asm, libs)
+        Some((asm, libs))
     }
 }
 
