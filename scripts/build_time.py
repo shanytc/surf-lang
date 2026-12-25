@@ -160,6 +160,7 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 4, 16), help="C files compiled at a time")
     parser.add_argument("--levels", default="O0,O3,Os")
+    parser.add_argument("--without", default="", help="compilers to leave out (`rust`: it takes half an hour at -O3)")
     args = parser.parse_args()
     surf = str(Path(args.surf).resolve()) if args.surf else None
     if not surf:
@@ -169,6 +170,8 @@ def main():
     for level in args.levels.split(","):
         said = {}
         for name, exe, clean, again in builders(surf, level, args.files, args.jobs):
+            if name.split()[0].lower() in args.without.lower().split(","):
+                continue
             took, after = [], []
             with tempfile.TemporaryDirectory() as tmp:
                 where = Path(tmp)
