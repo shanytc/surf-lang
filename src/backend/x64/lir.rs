@@ -20150,6 +20150,26 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
 
     let mut f = Lower::new(cg, name, params, return_type, body).finish(body);
     f.clean();
+    // (`-O0`: made fast, what's cheap to find left out)
+    if cg.opt < Opt::O1 {
+        constants(&mut f, &cg.tables);
+        f.clean();
+        narrowed_twice(&mut f);
+        merge_copies(&mut f);
+        direct_places(&mut f);
+        reuse(&mut f);
+        fuse(&mut f);
+        bit_tests(&mut f);
+        leas(&mut f);
+        loop {
+            let live = faint(&f);
+            if !remove_dead(&mut f, &live) {
+                break;
+            }
+        }
+        let reg = allocate(&mut f, os).unwrap_or_else(|_| panic!("internal error: a function made without pairs of doubles has some"));
+        return emitted(cg, f, reg, name, windows);
+    }
     if fields_not_null(&mut f) {
         f.clean();
     }
@@ -20219,15 +20239,22 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (with each value read once, tests of the same register are seen to be the same)
     known_tests(&mut f);
     byte_tests(&mut f);
+    // (`-O1`: a loop is made as it's written, a round at a time)
+    let together = cg.opt >= Opt::O2;
     // (four rounds of a loop that waits for a sum multiplied in each)
-    sums::four_rounds(&mut f);
+    if together {
+        sums::four_rounds(&mut f);
+    }
     // (two rounds of a loop at once, if the registers they need are there)
     let alone = f.clone();
     let mut without: HashSet<B> = HashSet::default();
     let reg = loop {
-        abreast::abreast(&mut f, &without);
-        let paired = two_rounds(&mut f, &without);
-        twos::in_twos(&mut f, &without, &paired);
+        let mut paired = Default::default();
+        if together {
+            abreast::abreast(&mut f, &without);
+            paired = two_rounds(&mut f, &without);
+            twos::in_twos(&mut f, &without, &paired);
+        }
         soon_rounded(&mut f, &paired, cg.cpu >= Cpu::Avx2);
         if !f.small && runtime::math(name) {
             sooner_sums(&mut f, &paired);
@@ -20266,6 +20293,12 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         }
     };
 
+    emitted(cg, f, reg, name, windows);
+}
+
+/// Write function `name`'s code `f`, its values in registers `reg`.
+fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: bool) {
+    let os = cg.d.target.os;
     // the frame, from rsp up: the room its calls need (the arguments they pass on the stack,
     // above the 32 bytes a Windows callee may use), then what's kept in memory
     // (a function that never returns gives no register back)

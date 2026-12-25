@@ -26,7 +26,7 @@ that can run on the machine:
 | macOS | `macos-x64` with `nasm` |
 
 Each is built at every level that makes its code another way: unoptimized (`-O0`), at the
-default level (`-O2`) and, on 64-bit targets, at `-O3` (see
+default level (`-O2`) and, on 64-bit targets, at `-O1`, `-O3` and `-Os` (see
 [Optimizing](../README.md#optimizing)), so optimizing can't change what a program does: the
 cases, the fuzzer's programs, the README's examples and Snake all run at each level, and so do
 the programs that must stop with an error (an index out of range, a division by zero); every

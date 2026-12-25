@@ -135,50 +135,8 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
     assert!(failures.is_empty(), "{} builds failed:\n\n{}\n", failures.len(), failures.join("\n\n"));
 }
 
-/// What only other systems run is checked here for a mistake that would crash it: a function
-/// without a frame (at `-O2`, one that calls nothing) must leave rsp where it found it, whatever
-/// the target's calling convention gives its parameters. So in every 64-bit target's code, a
-/// function either sets up a frame (`push rbp`) or doesn't move rsp before its `ret`. (Surf's
-/// math is made at `-O2` as `-O3` makes it, without a frame pointer: the next check's.)
-#[test]
-fn frame_free_functions_leave_the_stack_pointer_alone() {
-    let dir = cases_dir();
-    let mut failures = Vec::new();
-    let mut frame_free = 0;
-    for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
-        let format = toolchain::default_linker(Backend::NASM, target).input_format();
-        for name in case_names(&dir) {
-            let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, &name), &[], Backend::NASM, target, format, Opt::default()) else {
-                continue; // (a case that doesn't compile fails `surf_matches_c_reference`)
-            };
-            // each function: from its name to its `ret`
-            let mut function: Option<(&str, Vec<&str>)> = None;
-            for line in asm.lines() {
-                if let Some(label) = line.strip_suffix(':').filter(|l| !l.starts_with(' ') && !l.starts_with("label_") && !l.starts_with("lit") && !l.starts_with("__sf_trap_")) {
-                    let made_as_at_o3 = label.trim_start_matches('_').strip_prefix("sf_").is_some_and(surf_lang::frontend::runtime::math);
-                    function = (!made_as_at_o3).then(|| (label, Vec::new()));
-                } else if let Some((label, code)) = &mut function {
-                    let instruction = line.trim();
-                    if instruction == "ret" {
-                        if !code.contains(&"push rbp") {
-                            frame_free += 1;
-                            if let Some(moved) = code.iter().find(|i| i.starts_with("sub rsp") || i.starts_with("add rsp") || i.starts_with("lea rsp")) {
-                                failures.push(format!("[{name}] {target}: `{label}` has no frame but does `{moved}`"));
-                            }
-                        }
-                        function = None;
-                    } else {
-                        code.push(instruction);
-                    }
-                }
-            }
-        }
-    }
-    assert!(frame_free > 0, "no frame-free function found: the check checks nothing");
-    assert!(failures.is_empty(), "{} functions would crash:\n\n{}\n", failures.len(), failures.join("\n"));
-}
-
-/// The same kind of check for `-O3` and `-Os`, whose functions have no frame pointer: each one pushes the
+/// What only other systems run is checked here for a mistake that would crash it, at each level that
+/// makes the code another way. 64-bit functions have no frame pointer: each one pushes the
 /// registers it must give back, makes its frame once (`sub rsp`), and undoes exactly that before
 /// every `ret`; and where it calls something, rsp is a multiple of 16 there (it's 8 short of one
 /// on entry), with the 32 bytes a Windows callee may use. A mistake here crashes the program, and
@@ -190,7 +148,7 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
     let mut checked = 0;
     for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
         let format = toolchain::default_linker(Backend::NASM, target).input_format();
-        for (name, opt) in case_names(&dir).into_iter().flat_map(|n| [(n.clone(), Opt::O3), (n, Opt::Os)]) {
+        for (name, opt) in case_names(&dir).into_iter().flat_map(|n| [Opt::O0, Opt::O1, Opt::O3, Opt::Os].map(|opt| (n.clone(), opt))) {
             let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, &name), &[], Backend::NASM, target, format, opt) else {
                 continue; // (a case that doesn't compile fails `surf_matches_c_reference`)
             };

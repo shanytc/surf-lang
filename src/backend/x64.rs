@@ -12,13 +12,14 @@
 //! position, then the stack after a 32-byte shadow area), System V AMD64 on Linux and macOS
 //! (rdi, rsi, rdx, rcx, r8, r9 for ints, xmm0-7 for doubles, al = number of vector registers for
 //! variadic calls). Floats come back in xmm0. The stack is 16-byte aligned at every call.
-//! Temporaries use rax, r11, rcx, rdx and xmm0-2. At `-O2` a function's most used int and pointer
+//! Temporaries use rax, r11, rcx, rdx and xmm0-2. From `-O2` a function's most used int and pointer
 //! variables live in callee-saved registers instead of their slots (see `Frame::registers`); it
 //! keeps their caller's values in its frame while it runs.
 //!
-//! At `-O3` a function without floats is made another way altogether, the way optimizing C
-//! compilers do it (see `lir`): every value gets a register for as long as it's needed, ints are
-//! 32-bit values, and there's no frame pointer. The two kinds of functions call each other.
+//! That's how the few functions too big for the other way are made. All the rest are made the way
+//! optimizing C compilers do it (see `lir`), at every level: every value gets a register for as long
+//! as it's needed, ints are 32-bit values, and there's no frame pointer. The two kinds of functions
+//! call each other.
 
 use crate::backend::common::{self, Functions, Shown, VarKind};
 use crate::backend::dialect::Dialect;
@@ -379,39 +380,36 @@ pub fn generate<'a>(
         lane_numbers: false,
     };
 
-    // (at -O1 and -O2, Surf's math is made this way all the same: see `runtime::math`)
-    let every = opt >= Opt::O3;
-    if every || opt >= Opt::O1 {
-        cg.results_read = Arc::new(lir::results_read(&cg, nodes));
-        let kinds: HashMap<&str, common::VarKind> = cg.globals.iter().map(|g| (g.name.as_str(), g.kind)).collect();
-        let supported = cg.parts(nodes, |cg, part| {
-            let supported = part.iter().filter_map(|n| match n {
-                IRNode::Function { name, params, body, .. } if (every || runtime::math(name)) && lir::supported(cg, &kinds, name, params, body) => Some(name.clone()),
-                _ => None,
-            });
-            supported.collect::<Vec<_>>()
+    // (what `lir` makes the functions with: all but a very big one, see `lir::supported`)
+    cg.results_read = Arc::new(lir::results_read(&cg, nodes));
+    let kinds: HashMap<&str, common::VarKind> = cg.globals.iter().map(|g| (g.name.as_str(), g.kind)).collect();
+    let supported = cg.parts(nodes, |cg, part| {
+        let supported = part.iter().filter_map(|n| match n {
+            IRNode::Function { name, params, body, .. } if lir::supported(cg, &kinds, name, params, body) => Some(name.clone()),
+            _ => None,
         });
-        cg.lir = Arc::new(supported.into_iter().flatten().collect());
-        cg.unused_params = Arc::new(lir::unused_params(nodes));
-        cg.unkept = Arc::new(lir::unkept_params(nodes));
-        cg.static_texts = Arc::new(lir::static_texts(nodes));
-        // (floats' texts are made in the shared library if the program has it for its math)
-        cg.shared_text = functions.contains_key("main") && common::uses_shared(nodes);
-        cg.runtime_printf = cg.shared_text || common::runtime_printf_pays(nodes, types);
-        let (inline, leaves) = lir::inlined(&cg, nodes);
-        cg.inline = Arc::new(inline);
-        cg.leaf_inline = Arc::new(leaves);
-        cg.recursive = Arc::new(lir::recursive(nodes));
-        cg.private_globals = Arc::new(lir::private_globals(&cg, nodes));
-        cg.touched_globals = Arc::new(lir::touched_globals(&cg, nodes));
-        cg.tables = Arc::new(lir::read_only_tables(&cg, nodes));
-        // (traps where the system lets a program catch them: see `traps_table`)
-        cg.trapping = every && matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
-        if cg.trapping {
-            // (the catcher can go on in any of the three)
-            for f in [OUT_OF_RANGE_AT, runtime::NULL_USED, runtime::DIVISION_BY_ZERO] {
-                cg.runtime.insert(f.to_string());
-            }
+        supported.collect::<Vec<_>>()
+    });
+    cg.lir = Arc::new(supported.into_iter().flatten().collect());
+    cg.unused_params = Arc::new(lir::unused_params(nodes));
+    cg.unkept = Arc::new(lir::unkept_params(nodes));
+    cg.static_texts = Arc::new(lir::static_texts(nodes));
+    // (floats' texts are made in the shared library if the program has it for its math)
+    cg.shared_text = functions.contains_key("main") && common::uses_shared(nodes);
+    cg.runtime_printf = cg.shared_text || common::runtime_printf_pays(nodes, types);
+    let (inline, leaves) = if opt < Opt::O1 { Default::default() } else { lir::inlined(&cg, nodes) };
+    cg.inline = Arc::new(inline);
+    cg.leaf_inline = Arc::new(leaves);
+    cg.recursive = Arc::new(lir::recursive(nodes));
+    cg.private_globals = Arc::new(lir::private_globals(&cg, nodes));
+    cg.touched_globals = Arc::new(lir::touched_globals(&cg, nodes));
+    cg.tables = Arc::new(lir::read_only_tables(&cg, nodes));
+    // (traps where the system lets a program catch them: see `traps_table`)
+    cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
+    if cg.trapping {
+        // (the catcher can go on in any of the three)
+        for f in [OUT_OF_RANGE_AT, runtime::NULL_USED, runtime::DIVISION_BY_ZERO] {
+            cg.runtime.insert(f.to_string());
         }
     }
 
@@ -424,9 +422,9 @@ pub fn generate<'a>(
     }
     // the program's functions, then the runtime functions they use, which may use others
     let mut emitted: Vec<&IRNode> = Vec::new();
-    // (`-O3`: from `main`, only the functions the code made so far calls; one whose calls were all
-    // replaced by its code isn't made)
-    let on_demand = opt >= Opt::O3 && functions.contains_key("main");
+    // (from `main`, only the functions the code made so far calls; one whose calls were all replaced by
+    // its code isn't made)
+    let on_demand = functions.contains_key("main");
     cg.called.insert("main".to_string());
     // (a program built for more than SSE2 checks the CPU as it starts: see common::CPU_CHECK)
     let check_cpu = cpu > Cpu::Sse2 && functions.contains_key("main");

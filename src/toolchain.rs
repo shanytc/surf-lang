@@ -547,6 +547,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
         }
         Linker::GoLink => {
             let info = read_coffs(&objs)?;
+            objs.iter().try_for_each(|obj| static_labels(obj))?;
             if !x64 {
                 cmd.arg("/mix");
             }
@@ -719,6 +720,32 @@ fn read_coff(obj: &Path) -> Result<CoffInfo, String> {
         i += 1 + entry[17] as usize; // skip auxiliary records
     }
     Ok(info)
+}
+
+/// Make the labels in COFF object `obj`'s functions static symbols. MASM gives them a class of their own
+/// (IMAGE_SYM_CLASS_LABEL), whose addresses in the data GoLink leaves as they are in the object, without a word:
+/// a failed check's `ud2` wouldn't be found where the traps' table says.
+fn static_labels(obj: &Path) -> Result<(), String> {
+    const LABEL: u8 = 6;
+    const STATIC: u8 = 3;
+    let mut data = std::fs::read(obj).map_err(|e| format!("cannot read {}: {e}", obj.display()))?;
+    let u32_at = |at: usize| data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let (symbols, count) = (u32_at(8), u32_at(12));
+    let mut changed = false;
+    let mut i = 0;
+    while i < count
+        && let Some(entry) = data.get_mut(symbols + i * 18..symbols + i * 18 + 18)
+    {
+        if entry[16] == LABEL {
+            entry[16] = STATIC;
+            changed = true;
+        }
+        i += 1 + entry[17] as usize;
+    }
+    if changed {
+        std::fs::write(obj, data).map_err(|e| format!("cannot write {}: {e}", obj.display()))?;
+    }
+    Ok(())
 }
 
 /// Imported functions grouped by DLL: `[("msvcrt.dll", ["printf", "free"])]`.

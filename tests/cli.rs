@@ -504,7 +504,7 @@ fn failed_checks_are_traps_where_they_can_be_caught() {
                 let label = format!("{} {} {opt} checks={checks}", target.name(), backend.name());
                 assert_eq!(r.code, 0, "{label}: {}", r.stderr);
                 let asm = std::fs::read_to_string(dir.join("prog.asm")).unwrap();
-                let traps = checks && opt != "-O0" && target.is_64_bit() && matches!(target.os, Os::Windows | Os::Linux);
+                let traps = checks && target.is_64_bit() && matches!(target.os, Os::Windows | Os::Linux);
                 assert_eq!(asm.contains("    ud2"), traps, "{label}: a `ud2` in the program's code");
                 assert_eq!(asm.contains("__sf_traps"), traps, "{label}: the traps' table");
             }

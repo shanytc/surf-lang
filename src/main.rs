@@ -39,9 +39,9 @@ build options:
       --linker-path <path>  use this linker executable instead of looking for one
   -D NAME[=value]           define NAME (as 1, or as value) for the program's `#ifdef`s and
                             macros; also -DNAME
-  -O0, -O1, -O2, -O3, -Os   how much to optimize (default: -O2; -O0 keeps the code as
-                            generated, easiest to read; -O3 gives the fastest 64-bit
-                            code, -Os the smallest); -O alone is -O2
+  -O0, -O1, -O2, -O3, -Os   how much to optimize (default: -O2; -O0 is the quickest
+                            to build, -O2 and -O3 give the fastest code, -Os the
+                            smallest); -O alone is -O2
       --no-checks           don't check indexes, divisors and null pointers while the
                             program runs (as C doesn't): smaller and faster, but a
                             mistake goes unnoticed
