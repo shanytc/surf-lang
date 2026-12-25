@@ -37,6 +37,8 @@ use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 mod lir;
 /// The weights `-Os` tries for a call against a function's code in its place (see `lir::CALLS`).
@@ -330,16 +332,16 @@ pub fn generate<'a>(
     let mut cg = CodeGen {
         opt,
         cpu,
-        lir: HashSet::default(),
-        results_read: HashSet::default(),
-        inline: HashMap::default(),
-        leaf_inline: HashMap::default(),
-        recursive: HashSet::default(),
-        unused_params: HashMap::default(),
-        unkept: HashMap::default(),
-        private_globals: HashSet::default(),
-        touched_globals: (HashMap::default(), HashSet::default()),
-        tables: HashMap::default(),
+        lir: Default::default(),
+        results_read: Default::default(),
+        inline: Default::default(),
+        leaf_inline: Default::default(),
+        recursive: Default::default(),
+        unused_params: Default::default(),
+        unkept: Default::default(),
+        private_globals: Default::default(),
+        touched_globals: Default::default(),
+        tables: Default::default(),
         inline_call,
         once_limit,
         static_texts: Default::default(),
@@ -380,27 +382,27 @@ pub fn generate<'a>(
     // (at -O1 and -O2, Surf's math is made this way all the same: see `runtime::math`)
     let every = opt >= Opt::O3;
     if every || opt >= Opt::O1 {
-        cg.results_read = lir::results_read(&cg, nodes);
-        cg.lir = nodes
+        cg.results_read = Arc::new(lir::results_read(&cg, nodes));
+        cg.lir = Arc::new(nodes
             .iter()
             .filter_map(|n| match n {
                 IRNode::Function { name, params, return_type, body } if (every || runtime::math(name)) && lir::supported(&cg, name, params, return_type, body) => Some(name.clone()),
                 _ => None,
             })
-            .collect();
-        cg.unused_params = lir::unused_params(nodes);
-        cg.unkept = lir::unkept_params(nodes);
-        cg.static_texts = lir::static_texts(nodes);
+            .collect());
+        cg.unused_params = Arc::new(lir::unused_params(nodes));
+        cg.unkept = Arc::new(lir::unkept_params(nodes));
+        cg.static_texts = Arc::new(lir::static_texts(nodes));
         // (floats' texts are made in the shared library if the program has it for its math)
         cg.shared_text = functions.contains_key("main") && common::uses_shared(nodes);
         cg.runtime_printf = cg.shared_text || common::runtime_printf_pays(nodes, types);
         let (inline, leaves) = lir::inlined(&cg, nodes);
-        cg.inline = inline;
-        cg.leaf_inline = leaves;
-        cg.recursive = lir::recursive(nodes);
-        cg.private_globals = lir::private_globals(&cg, nodes);
-        cg.touched_globals = lir::touched_globals(&cg, nodes);
-        cg.tables = lir::read_only_tables(&cg, nodes);
+        cg.inline = Arc::new(inline);
+        cg.leaf_inline = Arc::new(leaves);
+        cg.recursive = Arc::new(lir::recursive(nodes));
+        cg.private_globals = Arc::new(lir::private_globals(&cg, nodes));
+        cg.touched_globals = Arc::new(lir::touched_globals(&cg, nodes));
+        cg.tables = Arc::new(lir::read_only_tables(&cg, nodes));
         // (traps where the system lets a program catch them: see `traps_table`)
         cg.trapping = every && matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
         if cg.trapping {
@@ -428,6 +430,7 @@ pub fn generate<'a>(
     if check_cpu {
         cg.runtime.insert(runtime::CPU_MISSING.to_string());
     }
+    let mut ahead = if dialect.shared.is_none() { cg.ahead(nodes) } else { HashMap::default() };
     let mut done = BTreeSet::new();
     // (the runtime's functions go in an object of their own, linked with the program's as C's
     // library is with a C program: see `toolchain::RUNTIME_PART`; not in an executable FASM writes)
@@ -444,7 +447,10 @@ pub fn generate<'a>(
                 && done.insert(name.clone())
             {
                 let start = cg.out.len();
-                cg.function(name, params, return_type, body);
+                match ahead.remove(name.as_str()) {
+                    Some(made) => cg.join(made),
+                    None => cg.function(name, params, return_type, body),
+                }
                 emitted.push(n);
                 // (one of Surf's libraries' functions goes with the runtime's, as C's library is
                 // outside a C program: see `preprocess::library_function`)
@@ -591,6 +597,24 @@ impl Pushed {
     }
 }
 
+/// What a trap's label starts with (see `CodeGen::trap_label`).
+const TRAP: &str = "__sf_trap_";
+
+/// One function's code, made apart from the others' (see `CodeGen::ahead`), and what it needs.
+struct Made {
+    out: String,
+    labels: usize,
+    literals: Vec<String>,
+    tables: Vec<common::Global>,
+    traps: Vec<(String, u8, u8, String)>,
+    runtime: BTreeSet<String>,
+    called: BTreeSet<String>,
+    inlined: BTreeSet<String>,
+    c_functions: Vec<String>,
+    lane_numbers: bool,
+}
+
+#[derive(Clone)]
 struct CodeGen<'a> {
     /// how much to optimize
     opt: Opt,
@@ -598,32 +622,32 @@ struct CodeGen<'a> {
     cpu: Cpu,
     /// the functions made the second way (`-O3`, see `lir`): ints go to them and come back from
     /// them as 32-bit values, with anything in the upper half of their registers
-    lir: HashSet<String>,
+    lir: Arc<HashSet<String>>,
     /// the functions whose result some call reads (`-O3`, see `lir::results_read`)
-    results_read: HashSet<String>,
+    results_read: Arc<HashSet<String>>,
     /// the functions whose code may be put in place of their calls (`-O3`, see `lir::inlined`),
     /// and whether in place of every call (or only of those in a loop)
-    inline: HashMap<String, (&'a IRNode, bool)>,
+    inline: Arc<HashMap<String, (&'a IRNode, bool)>>,
     /// at `-Os`, small functions put in place of their calls in a function that calls nothing else
     /// (by that function and the function), see `lir::inlined`
-    leaf_inline: HashMap<(String, String), &'a IRNode>,
+    leaf_inline: Arc<HashMap<(String, String), &'a IRNode>>,
     /// The functions that call themselves (see `lir::recursive`).
-    recursive: HashSet<String>,
+    recursive: Arc<HashSet<String>>,
     /// the parameters of each of the program's functions that its code never uses (`-O3`): a
     /// harmless argument for one isn't worked out (see `lir::harmless`)
-    unused_params: HashMap<String, Vec<bool>>,
+    unused_params: Arc<HashMap<String, Vec<bool>>>,
     /// how each of the program's functions keeps each of its parameters (`-O3`, see
     /// `lir::unkept_params`)
-    unkept: HashMap<String, Vec<u8>>,
+    unkept: Arc<HashMap<String, Vec<u8>>>,
     /// the symbols of the program's int globals whose address is never taken (`-O3`, see
     /// `lir::private_globals`)
-    private_globals: HashSet<String>,
+    private_globals: Arc<HashSet<String>>,
     /// The private globals each function may read or change, and anything else called (see
     /// `lir::touched_globals`)
-    touched_globals: (HashMap<String, HashSet<String>>, HashSet<String>),
+    touched_globals: Arc<(HashMap<String, HashSet<String>>, HashSet<String>)>,
     /// the program's tables no code changes: each global's symbol, the bytes it starts with and
     /// its size (`-O3`, see `lir::read_only_tables`)
-    tables: HashMap<String, (Vec<u8>, i64)>,
+    tables: Arc<HashMap<String, (Vec<u8>, i64)>>,
     /// what a call takes, in `lir::size`'s units, when `-Os` weighs putting a function in place of
     /// its calls (see `lir::CALLS`)
     inline_call: usize,
@@ -632,7 +656,7 @@ struct CodeGen<'a> {
     once_limit: usize,
     /// the variables and the global arrays that only ever hold strings written in the code (see
     /// `lir::static_texts`)
-    static_texts: (HashSet<String>, HashSet<String>, HashSet<String>),
+    static_texts: Arc<(HashSet<String>, HashSet<String>, HashSet<String>)>,
     /// whether prints of floats may use the runtime's printf, made for size: where the program's
     /// prints save more bytes by it than it takes (see `common::runtime_printf_pays`)
     runtime_printf: bool,
@@ -758,7 +782,7 @@ impl CodeGen<'_> {
     }
 
     fn trap_label(&mut self) -> String {
-        let label = format!("__sf_trap_{}", self.labels);
+        let label = format!("{TRAP}{}", self.labels);
         self.labels += 1;
         label
     }
@@ -1142,6 +1166,127 @@ impl CodeGen<'_> {
             Type::I16 => self.emit("movsx rax, ax"),
             _ => {}
         }
+    }
+
+    /// The code of a big program's own functions, made on several threads: each function's apart, numbered from
+    /// nothing, to be put with the rest where it belongs (see `join`).
+    fn ahead<'n>(&self, nodes: &'n [IRNode]) -> HashMap<&'n str, Made> {
+        let functions: Vec<&IRNode> = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::is_runtime(name))).collect();
+        let threads = crate::fast::threads(functions.len(), 100);
+        if threads < 2 {
+            return HashMap::default();
+        }
+        let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
+        struct Lent<'t>(CodeGen<'t>);
+        // SAFETY: all that keeps it on one thread is its types, which keep what they find as they go: each has
+        // `types` of its own here, which only the thread that takes it uses.
+        unsafe impl Send for Lent<'_> {}
+        let own: Vec<Mutex<Option<Lent>>> = types.iter().map(|types| Mutex::new(Some(Lent(CodeGen { types, ..self.clone() })))).collect();
+        let next = AtomicUsize::new(0);
+        let made = crate::fast::abreast(threads, |i| {
+            const FEW: usize = 8;
+            let Lent(mut cg) = own[i].lock().unwrap().take().expect("one each");
+            let globals = cg.globals.len();
+            let mut made: Vec<(&str, Made)> = Vec::new();
+            loop {
+                let from = next.fetch_add(FEW, Ordering::Relaxed);
+                if from >= functions.len() {
+                    return made;
+                }
+                for n in &functions[from..functions.len().min(from + FEW)] {
+                    let IRNode::Function { name, params, return_type, body } = n else { unreachable!("a function") };
+                    cg.function(name, params, return_type, body);
+                    let part = Made {
+                        out: std::mem::take(&mut cg.out),
+                        labels: std::mem::take(&mut cg.labels),
+                        literals: std::mem::take(&mut cg.literals),
+                        tables: cg.globals.split_off(globals),
+                        traps: std::mem::take(&mut cg.traps),
+                        runtime: std::mem::take(&mut cg.runtime),
+                        called: std::mem::take(&mut cg.called),
+                        inlined: std::mem::take(&mut cg.inlined),
+                        c_functions: std::mem::take(&mut cg.c_functions),
+                        lane_numbers: std::mem::take(&mut cg.lane_numbers),
+                    };
+                    cg.literal_ids.clear();
+                    made.push((name, part));
+                }
+            }
+        });
+        made.into_iter().flatten().collect()
+    }
+
+    /// Put `made`'s code next: its labels, literals and tables numbered on from those so far.
+    fn join(&mut self, made: Made) {
+        let literals: Vec<String> = made.literals.iter().map(|text| self.literal(text)).collect();
+        let tables: HashMap<String, String> = made
+            .tables
+            .into_iter()
+            .map(|t| {
+                let Some(crate::frontend::Data::Bytes(bytes)) = &t.data else { unreachable!("a table's bytes") };
+                (t.symbol, self.table(bytes.clone()))
+            })
+            .collect();
+        let first = self.labels;
+        self.labels += made.labels;
+        let named = |word: &str| -> Option<String> {
+            let number = |prefix: &str| word.strip_prefix(prefix).filter(|n| !n.is_empty()).and_then(|n| n.parse::<usize>().ok());
+            if let Some(n) = number("label_") {
+                return Some(format!("label_{}", first + n));
+            }
+            if let Some(n) = number(TRAP) {
+                return Some(format!("{TRAP}{}", first + n));
+            }
+            number("lit").and_then(|n| literals.get(n).cloned()).or_else(|| tables.get(word).cloned())
+        };
+        let renamed = |text: &str, out: &mut String| {
+            let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+            let (bytes, mut from, mut i) = (text.as_bytes(), 0, 0);
+            while i < bytes.len() {
+                if !part(bytes[i]) {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < bytes.len() && part(bytes[i]) {
+                    i += 1;
+                }
+                if matches!(bytes[start], b'l' | b'_' | b's') && bytes[i - 1].is_ascii_digit() && let Some(new) = named(&text[start..i]) {
+                    out.push_str(&text[from..start]);
+                    out.push_str(&new);
+                    from = i;
+                }
+            }
+            out.push_str(&text[from..]);
+        };
+        renamed(&made.out, &mut self.out);
+        for (label, kind, reg, site) in made.traps {
+            let (mut l, mut s) = (String::new(), String::new());
+            renamed(&label, &mut l);
+            renamed(&site, &mut s);
+            self.traps.push((l, kind, reg, s));
+        }
+        self.runtime.extend(made.runtime);
+        self.called.extend(made.called);
+        self.inlined.extend(made.inlined);
+        for f in made.c_functions {
+            if !self.c_functions.contains(&f) {
+                self.c_functions.push(f);
+            }
+        }
+        self.lane_numbers |= made.lane_numbers;
+    }
+
+    /// The symbol of the program's table of these bytes (the same bytes are made once).
+    fn table(&mut self, bytes: Vec<u8>) -> String {
+        let same = |g: &&common::Global| g.name.starts_with("__sf_table") && matches!(&g.data, Some(crate::frontend::Data::Bytes(b)) if *b == bytes);
+        if let Some(g) = self.globals.iter().find(same) {
+            return g.symbol.clone();
+        }
+        let name = format!("__sf_table{}", self.globals.len());
+        let symbol = self.d.function_symbol(&name);
+        self.globals.push(common::Global { name, symbol: symbol.clone(), kind: common::VarKind::Int, bytes: bytes.len() as i64, data: Some(crate::frontend::Data::Bytes(bytes)) });
+        symbol
     }
 
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) {

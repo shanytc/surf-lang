@@ -1069,19 +1069,62 @@ pub(crate) fn visit(nodes: &[IRNode], on_node: &mut dyn FnMut(&IRNode), on_expr:
     }
 }
 
+/// The expressions directly inside one (see `children`): up to six are held right here.
+pub struct Children<'a> {
+    few: [&'a Expr; 6],
+    n: usize,
+    many: Vec<&'a Expr>,
+}
+
+static NO_EXPR: Expr = Expr::Literal(Literal::Int(0));
+
+impl<'a> FromIterator<&'a Expr> for Children<'a> {
+    fn from_iter<I: IntoIterator<Item = &'a Expr>>(items: I) -> Self {
+        let mut c = Children { few: [&NO_EXPR; 6], n: 0, many: Vec::new() };
+        for e in items {
+            if c.many.is_empty() && c.n < c.few.len() {
+                c.few[c.n] = e;
+                c.n += 1;
+            } else {
+                if c.many.is_empty() {
+                    c.many.extend(c.few);
+                }
+                c.many.push(e);
+            }
+        }
+        c
+    }
+}
+
+impl<'a> std::ops::Deref for Children<'a> {
+    type Target = [&'a Expr];
+    fn deref(&self) -> &[&'a Expr] {
+        if self.many.is_empty() { &self.few[..self.n] } else { &self.many }
+    }
+}
+
+impl<'a> IntoIterator for Children<'a> {
+    type Item = &'a Expr;
+    type IntoIter = std::iter::Chain<std::iter::Take<std::array::IntoIter<&'a Expr, 6>>, std::vec::IntoIter<&'a Expr>>;
+    fn into_iter(self) -> Self::IntoIter {
+        let n = if self.many.is_empty() { self.n } else { 0 };
+        self.few.into_iter().take(n).chain(self.many)
+    }
+}
+
 /// The expressions directly inside `e`.
-pub fn children(e: &Expr) -> Vec<&Expr> {
+pub fn children(e: &Expr) -> Children<'_> {
     match e {
-        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => Vec::new(),
-        Expr::Binary { left, right, .. } => vec![left, right],
-        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => vec![expr],
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => std::iter::empty().collect(),
+        Expr::Binary { left, right, .. } => [&**left, right].into_iter().collect(),
+        Expr::Unary { expr, .. } | Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Field { base: expr, .. } | Expr::Bounds { index: expr, .. } => std::iter::once(&**expr).collect(),
         Expr::Call { args, .. } => args.iter().collect(),
         Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
         Expr::StructLit { fields, .. } => fields.iter().map(|(_, e)| e).collect(),
         Expr::ArrayLit { elems, .. } => elems.iter().collect(),
-        Expr::Ternary { cond, then, otherwise } => vec![cond, then, otherwise],
+        Expr::Ternary { cond, then, otherwise } => [&**cond, then, otherwise].into_iter().collect(),
         Expr::Chain { operands, .. } => operands.iter().collect(),
-        Expr::Bind { value, body, .. } => vec![value, body],
+        Expr::Bind { value, body, .. } => [&**value, body].into_iter().collect(),
         Expr::Variant { args, .. } => args.iter().map(|(_, e)| e).collect(),
     }
 }

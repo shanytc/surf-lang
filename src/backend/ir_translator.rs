@@ -254,8 +254,11 @@ impl IRTranslator {
         // (its loops through lists made quick: see `list_loops`)
         let chosen = if opt >= Opt::O3 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // the types of the program as written: the optimizer and the code generators use the same
-        let written = chosen;
-        let types = Types::infer(&written);
+        crate::fast::done("chosen by processor and speed");
+        let written = &chosen;
+        let mut types = Types::infer(written);
+        types.share();
+        crate::fast::done("types");
         // (and the texts of floats it makes: the runtime's code for others left out)
         let chosen = crate::frontend::optimize::floats(&written, crate::backend::common::float_kinds(&written, &types));
         let nodes = &chosen[..];
@@ -266,6 +269,7 @@ impl IRTranslator {
         } else {
             nodes
         };
+        crate::fast::done("optimized");
         if backend == Backend::JavaScript {
             todo!("the JavaScript backend is not implemented");
         }
@@ -287,20 +291,21 @@ impl IRTranslator {
         let weights: &[usize] = if opt == Opt::Os { &x64::CALLS } else { &x64::CALLS[1..2] };
         let limits: &[usize] = if opt == Opt::Os { &x64::ONCE_LIMITS } else { &x64::ONCE_LIMITS[..1] };
         let ways: Vec<(usize, usize)> = weights.iter().flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit))).collect();
-        let make = |(weight, limit): (usize, usize), types: &Types| {
+        let make = &|(weight, limit): (usize, usize), types: &Types| {
             let (asm, libs) = x64::generate(nodes, functions, dialect, opt, cpu, types, weight, limit);
+            crate::fast::done("code made");
             let asm = peephole(asm);
             (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, asm, libs)
         };
-        // (each way on a thread of its own, with room for code nested deeply; the
-        // types keep what they find as they go, so each thread has its own)
+        // (each way on a thread of its own, with types of its own, which keep what they find as they go)
         let made: Vec<(usize, String, Vec<String>)> = if ways.len() == 1 {
             vec![make(ways[0], &types)]
         } else {
-            std::thread::scope(|s| {
-                let threads: Vec<_> = ways.iter().map(|way| std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(s, || make(*way, &Types::infer(&written))).expect("a thread")).collect();
-                threads.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-            })
+            // (not all at once for a big program in the memory a 32-bit compiler has)
+            let room = !cfg!(target_pointer_width = "32") || nodes.len() < 3000;
+            let own: Vec<std::sync::Mutex<Option<Types>>> = ways.iter().map(|_| std::sync::Mutex::new(Some(types.another()))).collect();
+            let one = |way: usize| make(ways[way], &own[way].lock().unwrap().take().expect("one each"));
+            if room { crate::fast::abreast(ways.len(), one) } else { (0..ways.len()).map(one).collect() }
         };
         let (_, asm, libs) = made.into_iter().min_by_key(|(bytes, _, _)| *bytes).expect("a weight to try");
         (asm, libs)

@@ -195,7 +195,7 @@ pub struct Defs {
     /// the optional types the program uses (`Option<int>`: an enum of `None` and `Some(int)`),
     /// each made the first time it's named or a `Some(...)` of it is typed
     /// (shared by every copy of these definitions: the type checker's and `lower`'s see the same)
-    pub optionals: std::rc::Rc<std::cell::RefCell<Vec<&'static EnumDef>>>,
+    pub optionals: std::sync::Arc<std::sync::RwLock<Vec<&'static EnumDef>>>,
     /// (struct, method name) -> the method; a constructor is named `constructor`
     pub methods: HashMap<(String, String), Method>,
     /// (struct, trait, where it's said): `impl Shape for Circle`, `class Circle implements Shape`
@@ -232,7 +232,7 @@ impl Defs {
     }
 
     pub fn enum_def(&self, name: &str) -> Option<&EnumDef> {
-        self.enums.iter().find(|e| e.name == name).or_else(|| self.optionals.borrow().iter().copied().find(|e| e.name == name))
+        self.enums.iter().find(|e| e.name == name).or_else(|| self.optionals.read().unwrap().iter().copied().find(|e| e.name == name))
     }
 
     /// The name of the optional type of `inner` (`Option<int>`): the enum of `None` and
@@ -245,7 +245,7 @@ impl Defs {
             let holds = Field { name: "0".to_string(), ty: inner.clone(), span, access: Access::Public };
             let variant = |name: &str, value: i64, fields: Vec<Field>| Variant { name: name.to_string(), value, text: None, fields, named: false, span };
             let def = EnumDef { name: name.clone(), variants: vec![variant(NONE, 0, Vec::new()), variant(SOME, 1, vec![holds])], span };
-            self.optionals.borrow_mut().push(Box::leak(Box::new(def)));
+            self.optionals.write().unwrap().push(Box::leak(Box::new(def)));
         }
         name
     }
@@ -255,7 +255,7 @@ impl Defs {
         if !name.starts_with("Option<") {
             return None;
         }
-        self.optionals.borrow().iter().find(|e| e.name == name).and_then(|e| e.variant(SOME)).and_then(|v| v.fields.first()).map(|f| f.ty.clone())
+        self.optionals.read().unwrap().iter().find(|e| e.name == name).and_then(|e| e.variant(SOME)).and_then(|v| v.fields.first()).map(|f| f.ty.clone())
     }
 
     /// The type of field `field` of variant `variant` of enum `name` (see `variant_field`).

@@ -153,6 +153,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
     let nodes = super::threads::channel_loops(nodes, defs);
+    crate::fast::done("lowering: channels");
     // (a matrix's `m[i, j]` and a vector's `v[i]` calls of their methods, see `matrices`)
     let (nodes, matrices) = super::matrices::brackets(nodes, defs);
     // (a map's `m[k]` a call of its method, see `maps`)
@@ -161,17 +162,21 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     let nodes = loop_views(nodes, &matrices.shared);
     // (an array of numbers or tuples written in the code that's only read: the program's data)
     let nodes = constant_arrays(nodes, defs);
+    crate::fast::done("lowering: brackets, views, constant arrays");
     // (a string variable a loop's rounds each start empty kept from round to round, see `strings`)
     let nodes = super::strings::reused(nodes, defs);
     // (a loop through a text's words, lines or parts makes each as it's come to, see `strings`)
     let nodes = super::strings::part_loops(nodes);
+    crate::fast::done("lowering: strings");
     let nodes = super::operators::expand(nodes, defs);
     let (nodes, functions, mut defs) = super::vectors::expand(nodes, functions, defs);
+    crate::fast::done("lowering: operators, vectors");
     // (a loop's rows of a matrix are new vectors, its own: see `matrices::Brackets::rows`)
     defs.borrowed.retain(|v| !matrices.rows.contains(v));
     let (functions, defs) = (&functions, &defs);
     // (a variable shared by a function and its lambdas lives in a cell from here on)
     let nodes = super::cells::share(nodes, defs);
+    crate::fast::done("lowering: cells");
     let types = Types::infer_with(&nodes, HashMap::default(), defs);
     // (how the program's sets are made, see `sets.sf`'s `made`)
     let mut set_ways = [true, false, false, false];
@@ -201,6 +206,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     });
     let collections = makes_collections(&nodes) || made_collection;
     let small_blocks = new_in_blocks(&nodes, &types, defs);
+    crate::fast::done("lowering: types");
     let mut l = Lowering {
         defs,
         set_ways,

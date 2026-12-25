@@ -153,8 +153,33 @@ pub fn method_type(v: &Ty, method: &str, args: &[Expr], of: &dyn Fn(&Expr) -> Ty
 
 /// Whether the program `nodes` (with structs `defs`) has vectors: one is declared, or made.
 pub fn used(nodes: &[IRNode], defs: &Defs) -> bool {
-    let has = |text: &str| text.contains("Vector(") || text.contains("\"simd\"") || text.split('"').any(|part| made(part).is_some());
-    has(&format!("{nodes:?}")) || defs.structs.iter().any(|s| s.fields.iter().any(|f| matches!(f.ty, Type::Vector(..))))
+    let typed = |ty: &Type| match ty {
+        Type::Int | Type::Float | Type::F32 | Type::String | Type::Char | Type::I8 | Type::U8 | Type::Bool | Type::Void | Type::Infer => false,
+        ty => format!("{ty:?}").contains("Vector("),
+    };
+    let named = |name: &str| name == "simd" || name.contains("Vector(") || made(name).is_some();
+    let found = std::cell::Cell::new(false);
+    let add = |it: bool| found.set(found.get() || it);
+    for n in nodes {
+        super::optimize::visit(
+            std::slice::from_ref(n),
+            &mut |n| match n {
+                IRNode::Function { params, return_type, .. } => add(typed(return_type) || params.iter().any(|(_, t)| typed(t))),
+                IRNode::VarDecl(locals) => add(locals.iter().any(|l| typed(&l.ty))),
+                IRNode::Call { name, .. } => add(named(name)),
+                _ => {}
+            },
+            &mut |e| match e {
+                Expr::Call { name, .. } | Expr::Method { method: name, .. } | Expr::Literal(Literal::String(name)) => add(named(name)),
+                Expr::Cast { ty, .. } | Expr::Sizeof(ty) | Expr::ArrayLit { elem: Some(ty), .. } => add(typed(ty)),
+                _ => {}
+            },
+        );
+        if found.get() {
+            return true;
+        }
+    }
+    defs.structs.iter().any(|s| s.fields.iter().any(|f| matches!(f.ty, Type::Vector(..))))
 }
 
 /// The vector `a.simd(i)` gives for an array or pointer `a` of type `t`: 16 bytes of its lanes.

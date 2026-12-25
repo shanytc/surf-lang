@@ -23,9 +23,19 @@
 
 /// `asm` with its peephole clean-ups done.
 pub fn optimize(asm: &str) -> String {
-    let mut lines: Vec<String> = asm.lines().map(str::to_string).collect();
     // (64-bit code names rsp; an address is made of 64-bit registers there)
-    let wide = lines.iter().any(|l| l.contains("rsp"));
+    let wide = asm.contains("rsp");
+    // each function on its own (an empty line ends one), a big program's on several threads
+    let functions: Vec<&str> = asm.split_inclusive("\n\n").collect();
+    let threads = crate::fast::threads(asm.len(), 1 << 18);
+    let each = functions.len().div_ceil(threads).max(1);
+    let made = crate::fast::abreast(threads, |i| functions.iter().skip(i * each).take(each).map(|f| one(f, wide)).collect::<String>());
+    made.concat()
+}
+
+/// `optimize` for the code of one function.
+fn one(asm: &str, wide: bool) -> String {
+    let mut lines: Vec<String> = asm.lines().map(str::to_string).collect();
     // each pass can make room for another (a dead `jmp` gone puts two lines side by side)
     for _ in 0..16 {
         let before = lines.clone();

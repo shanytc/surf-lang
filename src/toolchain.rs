@@ -21,6 +21,7 @@
 
 use crate::backend::{library_for, Arch, Backend, Format, Os, Target};
 use crate::frontend::runtime::is_shared_library;
+use crate::fast::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -330,6 +331,134 @@ pub fn assemble_text(backend: Backend, target: Target, tool: &Path, asm: &str, a
         made.push(obj);
     }
     Ok(made)
+}
+
+/// How much of a program's assembly is worth an object of its own (see `code_parts`).
+const PART: usize = 1 << 20;
+
+/// A big program's own assembly in parts, each to be assembled into an object of its own, all at once: the
+/// data and the first functions, then the other functions in the order they're in. (How many there are
+/// depends on the program alone, so the executable is the same on every machine.) A small one's, or
+/// another assembler's than MASM's or NASM's 64-bit ones, is one part.
+pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
+    let whole = || vec![own.to_string()];
+    let masm = backend == Backend::MASM32;
+    let n = (own.len() / PART).min(16);
+    if n < 2 || !target.is_64_bit() || !(masm || backend == Backend::NASM) || target.os == Os::MacOs {
+        return whole();
+    }
+    let section = if masm { "\n.code\n" } else { "\nsection .text\n" };
+    let Some(start) = own.find(section).map(|at| at + section.len()) else { return whole() };
+    let end = if masm { own.rfind("\nend\n").map(|at| at + 1) } else { own.rfind("\nsection .note").or(Some(own.len())) };
+    let Some(end) = end.filter(|end| *end > start) else { return whole() };
+    let (header, code, footer) = (&own[..start], &own[start..end], &own[end..]);
+
+    // what the header says of each symbol: MASM's kinds of those other objects have, and which
+    // are for other objects to see
+    let mut known: HashMap<&str, &str> = HashMap::default();
+    let mut seen: HashSet<&str> = HashSet::default();
+    let mut in_table: HashSet<&str> = HashSet::default();
+    for line in header.lines() {
+        if let Some(name) = line.strip_prefix("extrn ").or_else(|| line.strip_prefix("extern ")) {
+            let (name, kind) = name.split_once(':').unwrap_or((name, ""));
+            known.insert(name, kind);
+        } else if let Some(name) = line.strip_prefix("public ").or_else(|| line.strip_prefix("global ")) {
+            known.insert(name, "byte");
+            seen.insert(name);
+        } else if line.contains("dq ") {
+            in_table.extend(symbols(line));
+        }
+    }
+    let function = |line: &str| if masm { line.strip_suffix(" proc").is_some() } else { line.strip_suffix(':').is_some_and(|name| seen.contains(name)) };
+
+    // cut where a function starts
+    let mut cuts = vec![0];
+    for i in 1..n {
+        let mut at = code.len() / n * i;
+        while !code.is_char_boundary(at) {
+            at += 1;
+        }
+        let found = code[at..].match_indices("\n\n").map(|(k, _)| at + k + 2).find(|k| code[*k..].lines().next().is_some_and(function));
+        if let Some(found) = found.filter(|f| f > cuts.last().unwrap()) {
+            cuts.push(found);
+        }
+    }
+    cuts.push(code.len());
+    let pieces: Vec<&str> = cuts.windows(2).map(|w| &code[w[0]..w[1]]).collect();
+    // what each defines that another may name: its functions, and its traps, which the data names
+    let looked: Vec<(Vec<&str>, HashSet<&str>)> = crate::fast::abreast(pieces.len(), |i| {
+        let mut defined = Vec::new();
+        for line in pieces[i].lines().filter(|l| !l.starts_with(' ')) {
+            if function(line) {
+                defined.push(line.trim_end_matches(" proc").trim_end_matches(':'));
+            } else if let Some(name) = line.strip_suffix(':').map(|l| l.trim_end_matches(':')).filter(|l| in_table.contains(l)) {
+                defined.push(name);
+            }
+        }
+        (defined, symbols(pieces[i]).collect())
+    });
+    known.extend(looked.iter().flat_map(|(defined, _)| defined.iter().map(|name| (*name, "proc"))));
+    let names = |i: usize, used: &mut dyn Iterator<Item = &str>, declared: &dyn Fn(&str) -> bool| -> String {
+        let own: HashSet<&str> = looked[i].0.iter().copied().collect();
+        let mut wanted: Vec<&str> = used.filter(|name| known.contains_key(name) && !own.contains(name) && !declared(name)).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted.iter().map(|name| if masm { format!("extrn {name}:{}\n", known[name]) } else { format!("extern {name}\n") }).collect()
+    };
+    let word = if masm { "public" } else { "global" };
+    let elsewhere: HashSet<&str> = looked[1..].iter().flat_map(|(defined, _)| defined.iter().copied()).collect();
+    let mut kept: HashSet<&str> = HashSet::default();
+    let mut first = String::with_capacity(header.len());
+    let mut top = 0;
+    for line in header.split_inclusive('\n') {
+        let name = ["public ", "global ", "extrn ", "extern "].iter().find_map(|w| line.strip_prefix(w)).map(|l| l.trim_end().split(':').next().unwrap_or(""));
+        if name.is_some() && top == 0 {
+            top = first.len();
+        }
+        if name.is_some_and(|name| elsewhere.contains(name)) {
+            continue;
+        }
+        kept.extend(name);
+        first.push_str(line);
+    }
+    let start_line = if masm { "option casemap:none\n\n" } else { &header[..header.find("\n\n").map_or(0, |at| at + 2)] };
+    first.insert_str(top, &names(0, &mut looked[0].1.iter().copied().chain(in_table.iter().copied()), &|name| kept.contains(name)));
+    first.push_str(pieces[0]);
+    first.push_str(footer);
+    let mut parts = vec![first];
+    parts.extend((1..pieces.len()).map(|i| {
+        let mut part = String::with_capacity(pieces[i].len() + (1 << 16));
+        part.push_str(start_line);
+        part.push_str(&names(i, &mut looked[i].1.iter().copied(), &|_| false));
+        looked[i].0.iter().for_each(|name| part.push_str(&format!("{word} {name}\n")));
+        part.push_str(&section[1..]);
+        part.push_str(pieces[i]);
+        part.push_str(footer);
+        part
+    }));
+    parts
+}
+
+/// The names in assembly `text` (and its instructions, registers and numbers).
+fn symbols(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '@' | '?' | '.'))).filter(|w| w.len() > 1 && !w.as_bytes()[0].is_ascii_digit())
+}
+
+/// Assemble each of `texts` (see `code_parts`) and the runtime's, all at once; the objects, the first at
+/// `product`, the others beside it (`prog.part2.obj`).
+pub fn assemble_parts(backend: Backend, target: Target, tool: &Path, texts: &[String], runtime: Option<&str>, asm_path: &Path, product: &Path) -> Result<Vec<PathBuf>, String> {
+    let part = |path: &Path, i: usize| if i == 0 { path.to_path_buf() } else { path.with_extension(format!("part{}.{}", i + 1, path.extension().unwrap_or_default().to_string_lossy())) };
+    let count = texts.len() + usize::from(runtime.is_some());
+    let made = crate::fast::abreast(count, |i| {
+        let (text, asm, obj) = match (texts.get(i), runtime) {
+            (Some(text), _) => (text.as_str(), part(asm_path, i), part(product, i)),
+            (None, text) => (text.unwrap_or_default(), runtime_object(asm_path), runtime_object(product)),
+        };
+        std::fs::write(&asm, text).map_err(|e| format!("cannot write {}: {e}", asm.display()))?;
+        assemble(backend, target, tool, &asm, &obj)?;
+        Ok(obj)
+    });
+    made.into_iter().collect()
 }
 
 /// Link object files (in one folder) into an executable, as `link` does one.

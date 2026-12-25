@@ -764,6 +764,7 @@ impl Parser {
                 self.file = file;
             }
         }
+        crate::fast::done("tokens made, generics found");
         self.prescan();
         if !self.first_pass && !self.struct_names.is_empty() {
             self.find_class_members();
@@ -842,6 +843,7 @@ impl Parser {
             return Err(Vec::new());
         }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
+        crate::fast::done("parsed");
         self.rewrite_atomics(&mut nodes);
         self.check_undeclared();
         self.check_calls();
@@ -852,6 +854,7 @@ impl Parser {
         let races = self.races(&nodes);
         self.errors.extend(races);
 
+        crate::fast::done("checked");
         let mut errors = std::mem::take(&mut self.lexer.errors);
         errors.append(&mut self.errors);
         // (an error inside a generic is in one of its copies: which ones there are)

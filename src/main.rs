@@ -396,10 +396,14 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     // (the program's own part, and its runtime's in a file beside it: `prog.runtime.asm`)
     let (own, runtime) = toolchain::split_runtime(&asm);
     let runtime_asm = runtime.map(|_| toolchain::runtime_object(&asm_path));
-    std::fs::write(&asm_path, own).map_err(|e| format!("cannot write {}: {e}", asm_path.display()))?;
-    if let (Some(path), Some(text)) = (&runtime_asm, runtime) {
-        std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()));
+    if o.emit == Emit::Asm || format == Format::Executable {
+        write(&asm_path, own)?;
+        if let (Some(path), Some(text)) = (&runtime_asm, runtime) {
+            write(path, text)?;
+        }
     }
+    surf_lang::fast::done("written");
     if o.emit == Emit::Asm {
         match &runtime_asm {
             Some(path) => eprintln!("wrote {} and {} ({} assembly for {target}: the program and its runtime)", asm_path.display(), path.display(), backend.name()),
@@ -436,13 +440,11 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         return Ok(Some(output));
     }
 
-    // (the program's own part and its runtime's at the same time)
+    // (a big program's code in parts, unless its object is what's wanted: see `toolchain::code_parts`)
+    let parts = if o.emit == Emit::Exe { toolchain::code_parts(backend, target, own) } else { vec![own.to_string()] };
+    let made = toolchain::assemble_parts(backend, target, &assembler, &parts, runtime, &asm_path, &obj_path)?;
     let runtime_obj = toolchain::runtime_object(&obj_path);
-    std::thread::scope(|s| {
-        let runtime = runtime_asm.as_ref().map(|path| s.spawn(|| toolchain::assemble(backend, target, &assembler, path, &runtime_obj)));
-        let own = toolchain::assemble(backend, target, &assembler, &asm_path, &obj_path);
-        own.and(runtime.map_or(Ok(()), |r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
-    })?;
+    surf_lang::fast::done("assembled");
     if o.emit == Emit::Obj {
         match &runtime_asm {
             Some(_) => eprintln!("wrote {} and {} ({} objects for {target}: the program and its runtime, linked together)", obj_path.display(), runtime_obj.display(), backend.name()),
@@ -458,11 +460,16 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if o.verbose {
         eprintln!("linker: {} ({})", linker.name(), tools.linker.display());
     }
-    let objects: Vec<&Path> = if runtime_asm.is_some() { vec![&obj_path, &runtime_obj] } else { vec![&obj_path] };
+    let objects: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
     match shared(Some(&tools))? {
         Some(library) => toolchain::link_with(linker, target, &tools, &objects, &libs, &library, &output)?,
         None => toolchain::link_all(linker, target, &tools, &objects, &libs, &output)?,
     }
+    // (the parts' files go: the first's and the runtime's are what a small program leaves)
+    for obj in made.iter().take(parts.len()).skip(1) {
+        let _ = (std::fs::remove_file(obj), std::fs::remove_file(obj.with_extension("asm")));
+    }
+    surf_lang::fast::done("linked");
     eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
     Ok(Some(output))
 }
@@ -471,9 +478,11 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 /// Errors in the program come back rendered with their source lines (`file` names the source).
 #[allow(clippy::too_many_arguments)]
 fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<(String, String, Vec<String>), BuildError> {
+    surf_lang::fast::done("started");
     let options = preprocess::Options { defines: defines.to_vec(), target, dir: PathBuf::from(".") };
     let mut parser = Parser::from_source(file, source, Some(path), &options).named(file);
     let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
+    surf_lang::fast::done("the runtime read");
     if need_main && !parser.functions.contains_key("main") {
         let error = Diagnostic::error(format!("`main` function not found in `{file}`")).help("add `fn main() { ... }`: the program starts there");
         return Err(BuildError::Compile(CompileError::in_sources(parser.sources().clone(), vec![error]).render(file)));
@@ -487,6 +496,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os);
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
+        surf_lang::fast::done("lowered");
         let unknown = surf_lang::frontend::clib::unknown(&ir, &functions);
         if !unknown.is_empty() {
             return Err(parser.unknown_calls(&unknown));
@@ -496,6 +506,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         }
         surf_lang::frontend::optimize::own_math(&mut ir, target, math);
         let made = IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu);
+        surf_lang::fast::done("generated");
         std::mem::forget((ir, functions));
         Ok(made)
     }));

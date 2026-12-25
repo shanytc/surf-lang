@@ -5072,16 +5072,7 @@ impl<'c, 'a> Lower<'c, 'a> {
     fn looked_up(&mut self, x: &str, first: i64, table: Vec<i64>, otherwise: i64) {
         let bytes: Vec<u8> = table.iter().map(|v| *v as i8 as u8).collect();
         let signed = table.iter().any(|v| *v < 0);
-        let found = self.cg.globals.iter().find(|g| g.name.starts_with("__sf_table") && matches!(&g.data, Some(crate::frontend::Data::Bytes(b)) if *b == bytes)).map(|g| g.symbol.clone());
-        let symbol = match found {
-            Some(symbol) => symbol,
-            None => {
-                let name = format!("__sf_table{}", self.cg.globals.len());
-                let symbol = self.cg.d.function_symbol(&name);
-                self.cg.globals.push(common::Global { name, symbol: symbol.clone(), kind: VarKind::Int, bytes: bytes.len() as i64, data: Some(crate::frontend::Data::Bytes(bytes.clone())) });
-                symbol
-            }
-        };
+        let symbol = self.cg.table(bytes.clone());
         let value = self.read(x);
         let value = self.reg(value, false);
         let at = self.v(false);

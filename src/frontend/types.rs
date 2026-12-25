@@ -15,6 +15,8 @@ use super::structs::{self, Defs, Method, MethodSig, TraitDef};
 use super::{Expr, Heap, IRNode, Literal, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 /// C library functions that give a double, and what they take: `d` a double (an int passed to
 /// one becomes a double, as C's prototypes make it), `p` a pointer. `sqrt` takes `"d"`, `pow`
@@ -557,11 +559,14 @@ pub struct Types {
     made: std::cell::RefCell<HashMap<String, Ty>>,
     /// variables whose whole type is written: inference leaves them alone
     fixed: HashSet<String>,
-    returns: HashMap<String, Ty>,
+    returns: Arc<HashMap<String, Ty>>,
     /// functions whose whole return type is written
-    fixed_returns: HashSet<String>,
+    fixed_returns: Arc<HashSet<String>>,
     /// IR names of each function's parameters, in order
-    params: HashMap<String, Vec<String>>,
+    params: Arc<HashMap<String, Vec<String>>>,
+    /// where functions are looked at on several threads (see `apart`): what `vars` and `fixed` say of the
+    /// parameters and globals, which each thread sees and none changes
+    outer: Option<Arc<Outer>>,
     /// `auto` variables and their initial values
     autos: HashMap<String, Expr>,
     changed: bool,
@@ -573,7 +578,7 @@ pub struct Types {
     /// `current` has something for which `hints` makes a difference
     hintable: std::cell::Cell<bool>,
     /// the program's structs and traits
-    defs: Defs,
+    defs: Arc<Defs>,
     /// the types of fields made by assigning to them (Python's `self.x = x`, see `Field`), as
     /// worked out so far: (struct, field) -> type
     fields: HashMap<(String, String), Ty>,
@@ -623,6 +628,13 @@ struct Visits {
     hintable: bool,
 }
 
+/// See `Types::outer`.
+#[derive(Debug, Default)]
+struct Outer {
+    vars: HashMap<String, Ty>,
+    fixed: HashSet<String>,
+}
+
 impl Types {
     pub fn infer(nodes: &[IRNode]) -> Types {
         Types::build(nodes, HashMap::default(), &Defs::default(), false)
@@ -642,7 +654,7 @@ impl Types {
     }
 
     fn build(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs, written: bool) -> Types {
-        let mut t = Types { autos, defs: defs.clone(), written, vectors: super::vectors::used(nodes, defs) || super::operators::used(defs), ..Types::default() };
+        let mut t = Types { autos, defs: Arc::new(defs.clone()), written, vectors: super::vectors::used(nodes, defs) || super::operators::used(defs), ..Types::default() };
         // (a field is the class's that declares it: one made from it has the same)
         for s in &defs.structs {
             for f in s.fields.iter().filter(|f| f.ty.has_holes()) {
@@ -650,24 +662,35 @@ impl Types {
                 t.fields.insert((owner, f.name.clone()), Ty::Unknown);
             }
         }
+        let (mut params_of, mut returns, mut fixed_returns) = (HashMap::default(), HashMap::default(), HashSet::default());
         for n in nodes {
-            if let IRNode::Function { name, params, return_type, body } = n {
+            if let IRNode::Function { name, params, return_type, .. } = n {
                 let scoped: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect();
                 for ((_, declared), var) in params.iter().zip(&scoped) {
                     t.declare(var, declared);
                 }
-                t.params.insert(name.clone(), scoped);
-                t.returns.insert(name.clone(), Ty::from_declared(return_type));
+                params_of.insert(name.clone(), scoped);
+                returns.insert(name.clone(), Ty::from_declared(return_type));
                 if !return_type.has_holes() {
-                    t.fixed_returns.insert(name.clone());
+                    fixed_returns.insert(name.clone());
                 }
-                t.declare_locals(body);
             }
             // global variables
             if let IRNode::VarDecl(locals) = n {
                 for local in locals {
                     t.declare(&local.name, &local.ty);
                 }
+            }
+        }
+
+        (t.params, t.returns, t.fixed_returns) = (Arc::new(params_of), Arc::new(returns), Arc::new(fixed_returns));
+        if t.apart(nodes) {
+            t.finish_fields();
+            return t;
+        }
+        for n in nodes {
+            if let IRNode::Function { body, .. } = n {
+                t.declare_locals(body);
             }
         }
 
@@ -711,7 +734,108 @@ impl Types {
                 }
             }
         }
-        // the fields' types, as worked out
+        t.finish_fields();
+        t
+    }
+
+    /// The program's functions each looked at on their own, on several threads: right if none finds out anything
+    /// others can see, which is so where parameters, results and globals have their types written. If one
+    /// does, nothing is kept, and it's all to be done in order. Whether it was done.
+    fn apart(&mut self, nodes: &[IRNode]) -> bool {
+        let functions: Vec<(&String, &Vec<IRNode>)> = nodes.iter().filter_map(|n| match n { IRNode::Function { name, body, .. } => Some((name, body)), _ => None }).collect();
+        let threads = crate::fast::threads(functions.len(), 200);
+        if threads < 2 || !self.autos.is_empty() || functions.iter().any(|(name, _)| name.starts_with("__sf_lambda")) {
+            return false;
+        }
+        let optionals = self.defs.optionals.read().unwrap().len();
+        let outer = Arc::new(Outer { vars: std::mem::take(&mut self.vars), fixed: std::mem::take(&mut self.fixed) });
+        let start = |t: &Types| Types {
+            outer: Some(outer.clone()),
+            defs: t.defs.clone(),
+            returns: t.returns.clone(),
+            fixed_returns: t.fixed_returns.clone(),
+            params: t.params.clone(),
+            fields: t.fields.clone(),
+            written: t.written,
+            vectors: t.vectors,
+            ..Types::default()
+        };
+        let mut globals = start(self);
+        for hints in [false, true] {
+            globals.hints = hints;
+            nodes.iter().filter(|n| matches!(n, IRNode::VarDecl(_))).for_each(|n| globals.stmt("", n));
+        }
+        // (each thread takes the next few functions as it's done with some)
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let shared = std::sync::atomic::AtomicBool::new(globals.found_shared > 0);
+        let starts: Vec<Mutex<Option<Types>>> = (0..threads).map(|_| Mutex::new(Some(start(self)))).collect();
+        let found = crate::fast::abreast(threads, |i| {
+            const FEW: usize = 16;
+            let mut t = starts[i].lock().unwrap().take().expect("one each");
+            loop {
+                let from = next.fetch_add(FEW, Ordering::Relaxed);
+                if from >= functions.len() || shared.load(Ordering::Relaxed) {
+                    return t;
+                }
+                for (name, body) in &functions[from..functions.len().min(from + FEW)] {
+                    t.declare_locals(body);
+                    t.current = Some((*name).clone());
+                    for hints in [false, true] {
+                        t.hints = hints;
+                        if hints && !t.hintable.get() {
+                            break;
+                        }
+                        for _ in 0..64 {
+                            t.changed = false;
+                            t.hintable.set(false);
+                            body.iter().for_each(|stmt| t.stmt(name, stmt));
+                            if !t.changed {
+                                break;
+                            }
+                        }
+                    }
+                    t.hintable.set(false);
+                }
+                if t.found_shared > 0 || !t.wanted_maps.borrow().is_empty() {
+                    shared.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        let mut kept = !shared.into_inner();
+        let mut made = self.defs.optionals.write().unwrap();
+        if made.len() > optionals {
+            made.truncate(optionals);
+            kept = false;
+        }
+        drop(made);
+        drop(globals);
+        drop(starts);
+        if kept {
+            let mut found = found;
+            for t in &mut found {
+                t.outer = None;
+            }
+            let Outer { vars, fixed } = Arc::try_unwrap(outer).expect("no thread left");
+            (self.vars, self.fixed) = (vars, fixed);
+            for t in found {
+                self.vars.extend(t.vars);
+                self.fixed.extend(t.fixed);
+                self.hinted.extend(t.hinted);
+                self.new_maps.extend(t.new_maps);
+                self.new_sets.extend(t.new_sets);
+            }
+            self.hints = true;
+        } else {
+            drop(found);
+            let Outer { vars, fixed } = Arc::try_unwrap(outer).expect("no thread left");
+            (self.vars, self.fixed) = (vars, fixed);
+        }
+        kept
+    }
+
+    /// The fields' types, as worked out.
+    fn finish_fields(&mut self) {
+        let t = self;
         let owners: Vec<(usize, usize, String)> = t
             .defs
             .structs
@@ -723,10 +847,10 @@ impl Types {
             let (strukt, field) = (t.defs.structs[i].name.clone(), t.defs.structs[i].fields[j].name.clone());
             let owner = t.defs.field_owner(&strukt, &field).unwrap_or_else(|| strukt.clone());
             if let Some(ty) = t.fields.get(&(owner, field)) {
-                t.defs.structs[i].fields[j].ty = ty.resolved().declared();
+                let ty = ty.resolved().declared();
+                Arc::make_mut(&mut t.defs).structs[i].fields[j].ty = ty;
             }
         }
-        t
     }
 
     /// Field `field` of struct `strukt` (whose type is worked out) can hold a `t`.
@@ -1339,7 +1463,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// Type of a variable (IR name).
     pub fn var(&self, name: &str) -> Ty {
-        self.vars.get(name).cloned().or_else(|| self.made.borrow().get(name).cloned()).unwrap_or(Ty::Unknown)
+        self.vars.get(name).or_else(|| self.outer.as_ref()?.vars.get(name)).cloned().or_else(|| self.made.borrow().get(name).cloned()).unwrap_or(Ty::Unknown)
     }
 
     /// A variable of type `ty` that a code generator makes for code it writes itself (the sums of
@@ -1974,7 +2098,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             var.strip_prefix(current).is_some_and(|rest| rest.starts_with('_')) && !var.match_indices('_').any(|(i, _)| i > current.len() && self.params.contains_key(&var[..i]))
         };
         match (&self.current, var) {
-            (Some(current), Some(var)) if own(current, var) => self.found_here = true,
+            (Some(current), Some(var)) if own(current, var) && !self.outer.as_ref().is_some_and(|_| self.params.get(current).is_some_and(|p| p.iter().any(|p| p == var))) => self.found_here = true,
             _ => {
                 self.found_here = true;
                 self.found_shared += 1;
@@ -1982,8 +2106,43 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         }
     }
 
+    /// Whether variable `var`'s whole type is written.
+    fn is_fixed(&self, var: &str) -> bool {
+        self.fixed.contains(var) || self.outer.as_ref().is_some_and(|o| o.fixed.contains(var))
+    }
+
+    /// The types, once they're worked out, for several threads to have at little cost (see `another`).
+    pub fn share(&mut self) {
+        if self.outer.is_none() {
+            self.outer = Some(Arc::new(Outer { vars: std::mem::take(&mut self.vars), fixed: std::mem::take(&mut self.fixed) }));
+        }
+    }
+
+    /// These types for another thread.
+    pub fn another(&self) -> Types {
+        Types {
+            vars: self.vars.clone(),
+            fixed: self.fixed.clone(),
+            made: self.made.clone(),
+            returns: self.returns.clone(),
+            fixed_returns: self.fixed_returns.clone(),
+            params: self.params.clone(),
+            outer: self.outer.clone(),
+            autos: self.autos.clone(),
+            defs: self.defs.clone(),
+            fields: self.fields.clone(),
+            written: self.written,
+            hints: self.hints,
+            hinted: self.hinted.clone(),
+            vectors: self.vectors,
+            new_maps: self.new_maps.clone(),
+            new_sets: self.new_sets.clone(),
+            ..Types::default()
+        }
+    }
+
     fn set(&mut self, var: &str, t: Ty) {
-        if self.fixed.contains(var) {
+        if self.is_fixed(var) {
             // a variable or parameter declared as a class, given a value of a class made from it,
             // is a view of the values it's given (`let b: Base = cpu;`)
             if let (Ty::Struct(base), Ty::Struct(class) | Ty::View(class)) = (self.var(var), &t)
@@ -2010,7 +2169,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         let old = self.returns.get(func).cloned().unwrap_or(Ty::Unknown);
         let new = old.join(&t);
         if new != old {
-            self.returns.insert(func.to_string(), new);
+            Arc::make_mut(&mut self.returns).insert(func.to_string(), new);
             self.found(None);
         }
     }
@@ -2346,7 +2505,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 // or of what's put in it first (see `new_map`)
                 if let Expr::Call { name: literal, args } = super::maps::unmarked(value)
                     && literal == super::maps::LITERAL
-                    && !self.fixed.contains(name)
+                    && !self.is_fixed(name)
                     && self.var(name) == Ty::Unknown
                 {
                     self.found_here |= self.new_maps.insert(name.clone());
@@ -2363,7 +2522,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 if let Expr::Call { name: literal, args } = super::maps::unmarked(value)
                     && super::maps::set_literal(literal).is_some()
                     && args.is_empty()
-                    && !self.fixed.contains(name)
+                    && !self.is_fixed(name)
                     && self.var(name) == Ty::Unknown
                 {
                     self.found_here |= self.new_sets.insert(name.clone());
