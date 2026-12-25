@@ -4792,7 +4792,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // (a call of a function put in place of its calls, each of whose `return`s gives a value
             // in a range known of itself: `next()`, whose is `(seed >> 8) & 0xFFFFFF`)
             Expr::Call { name, .. } if !matches!(callee(self.cg, name), "max" | "min" | "__sf_max_int" | "__sf_min_int") => {
-                let Some(IRNode::Function { body, .. }) = self.cg.inline.get(name.as_str()).map(|(node, _)| *node) else { return None };
+                let Some(IRNode::Function { body, .. }) = self.cg.put_in_place(name).map(|(node, _)| node) else { return None };
                 fn returned<'b>(nodes: &'b [IRNode], out: &mut Vec<Option<&'b Expr>>) {
                     for node in nodes {
                         match node {
@@ -7667,10 +7667,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::FSqrt { dst, a });
             return Op::R(dst);
         }
-        let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).map(|node| (*node, true));
+        let leaf = self.cg.put_in_place_in(&self.function, name).map(|node| (node, true));
         // (in a function of the runtime's that seldom runs, only what's no bigger than a call, or
         // called from there only: see `runtime::cold`)
-        if let Some((node, always)) = self.cg.inline.get(name).copied().or(leaf)
+        if let Some((node, always)) = self.cg.put_in_place(name).or(leaf)
             && (always || (!self.cg.cold(&self.function) && (self.depth > 0 || self.written_out > 0 || self.library || self.cg.recursive.contains(&self.function))))
             && self.f.wide.len() < BUDGET
             && self.inlining.len() < 12
@@ -8409,8 +8409,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                 continue;
             };
             let name = callee(self.cg, name);
-            let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).copied();
-            let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.inline.get(name).map(|(node, _)| *node).or(leaf) else {
+            let leaf = self.cg.put_in_place_in(&self.function, name);
+            let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.put_in_place(name).map(|(node, _)| node).or(leaf) else {
                 out.push(node.clone());
                 continue;
             };
@@ -9016,8 +9016,8 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 IRNode::Call { name, args } if depth < 4 => {
                     let name = callee(self.cg, name);
-                    let leaf = self.cg.leaf_inline.get(&(self.function.clone(), name.to_string())).copied();
-                    let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.inline.get(name).map(|(node, _)| *node).or(leaf) else {
+                    let leaf = self.cg.put_in_place_in(&self.function, name);
+                    let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.put_in_place(name).map(|(node, _)| node).or(leaf) else {
                         return None;
                     };
                     // (arguments that can't be seen worked out: `harmless` ones, and addresses
@@ -11266,7 +11266,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                         let mut found = false;
                         common::walk_expr(v, &mut |e| {
                             if let Expr::Call { name, .. } = e {
-                                found |= self.cg.inline.contains_key(name.as_str()) || self.cg.leaf_inline.contains_key(&(self.function.clone(), name.clone()));
+                                found |= self.cg.put_in_place(name).is_some() || self.cg.put_in_place_in(&self.function, name).is_some();
                             }
                         });
                         found

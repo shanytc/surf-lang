@@ -317,19 +317,21 @@ impl Frame {
     }
 }
 
-/// Generate a complete 64-bit assembly file in `dialect`; returns (source, libraries to link).
+/// Generate a complete 64-bit assembly file in `dialect` (the source, and the libraries to link) for each of
+/// `ways`, a weight of `lir::CALLS` and a limit of `lir::ONCE_LIMITS`, and give what `then` makes of each. (Of
+/// ways that choose the same, only the first is made.)
 /// `types` are the program's as written, worked out before it was optimized (optimizing changes
 /// no type, even when it leaves out the statement that gave a variable its type).
-pub fn generate<'a>(
+pub fn generate<'a, R: Send>(
     nodes:     &'a [IRNode],
     functions: &'a Functions,
     dialect:   Dialect,
     opt:       Opt,
     cpu:       Cpu,
     types:     &'a Types,
-    inline_call: usize,
-    once_limit: usize,
-) -> (String, Vec<String>) {
+    ways:      &[(usize, usize)],
+    then:      &(impl Fn(String, Vec<String>) -> R + Sync),
+) -> Vec<R> {
     let mut cg = CodeGen {
         opt,
         cpu,
@@ -343,8 +345,9 @@ pub fn generate<'a>(
         private_globals: Default::default(),
         touched_globals: Default::default(),
         tables: Default::default(),
-        inline_call,
-        once_limit,
+        inline_call: ways[0].0,
+        once_limit: ways[0].1,
+        asked: (ways.len() > 1).then(Default::default),
         static_texts: Default::default(),
         runtime_printf: false,
         shared_text: false,
@@ -446,9 +449,6 @@ pub fn generate<'a>(
         cg.tables = Arc::new(tables.get());
     });
     cg.runtime_printf = cg.shared_text || common::runtime_printf_pays(nodes, types);
-    let (inline, leaves) = if optimized { lir::inlined(&cg, nodes) } else { Default::default() };
-    cg.inline = Arc::new(inline);
-    cg.leaf_inline = Arc::new(leaves);
     // (traps where the system lets a program catch them: see `traps_table`)
     cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
     if cg.trapping {
@@ -465,19 +465,71 @@ pub fn generate<'a>(
         // (those for floats' texts where its program names them: see `shared_runtime::parts`)
         cg.runtime.extend(runtime::SHARED_TEXT.iter().filter(|(name, _)| functions.contains_key(&runtime::shared_symbol(name, dialect.target, cpu))).map(|(_, own)| own.to_string()));
     }
-    // the program's functions, then the runtime functions they use, which may use others
-    let mut emitted: Vec<&IRNode> = Vec::new();
     // (from `main`, only the functions the code made so far calls; one whose calls were all replaced by
     // its code isn't made)
     let on_demand = functions.contains_key("main");
     cg.called.insert("main".to_string());
     // (a program built for more than SSE2 checks the CPU as it starts: see common::CPU_CHECK)
-    let check_cpu = cpu > Cpu::Sse2 && functions.contains_key("main");
-    if check_cpu {
+    if cpu > Cpu::Sse2 && functions.contains_key("main") {
         cg.runtime.insert(runtime::CPU_MISSING.to_string());
     }
-    let mut ahead = if dialect.shared.is_none() { cg.ahead(nodes, on_demand.then_some("main")) } else { HashMap::default() };
+    // (a big program's functions are made on all the threads, one way after another: most are the same in
+    // the next)
+    let mut kept = Kept::default();
+    let mut made: Vec<(CodeGen, HashMap<&str, Arc<Made>>)> = Vec::new();
+    for (inline_call, once_limit) in ways {
+        let mut cg = CodeGen { inline_call: *inline_call, once_limit: *once_limit, ..cg.clone() };
+        let (inline, leaves) = if optimized { lir::inlined(&cg, nodes) } else { Default::default() };
+        if made.iter().any(|(other, _)| same_choices(&other.inline, &inline) && other.leaf_inline.len() == leaves.len() && leaves.keys().all(|k| other.leaf_inline.contains_key(k))) {
+            continue;
+        }
+        cg.inline = Arc::new(inline);
+        cg.leaf_inline = Arc::new(leaves);
+        let ahead = if dialect.shared.is_none() { cg.ahead(nodes, on_demand.then_some("main"), &mut kept) } else { HashMap::default() };
+        made.push((cg, ahead));
+    }
+    drop(kept);
     crate::fast::done("code: functions ahead");
+    if made.len() == 1 {
+        let (cg, ahead) = made.pop().expect("one");
+        let (asm, libraries) = whole(cg, nodes, ahead);
+        crate::fast::done("code made");
+        return vec![then(asm, libraries)];
+    }
+    // (each with types of its own, which keep what they find as they go)
+    let owned: Vec<Types> = made.iter().map(|_| types.another()).collect();
+    struct Way<'t, 'n>(CodeGen<'t>, HashMap<&'n str, Arc<Made>>);
+    // SAFETY: as in `ahead`.
+    unsafe impl Send for Way<'_, '_> {}
+    let made: Vec<Way> = made.into_iter().zip(&owned).map(|((cg, ahead), types)| Way(CodeGen { types, ..cg }, ahead)).collect();
+    let finish = |way: Way| {
+        let Way(cg, ahead) = way;
+        let (asm, libraries) = whole(cg, nodes, ahead);
+        then(asm, libraries)
+    };
+    if crate::fast::threads(nodes.len(), 200) > 1 {
+        let finish = &finish;
+        return crate::fast::together(nodes.len(), made.len(), |at_once| {
+            let begun: Vec<_> = made.into_iter().map(|way| at_once.start(move || finish(way))).collect();
+            begun.into_iter().map(|way| way.get()).collect()
+        });
+    }
+    let made: Vec<Mutex<Option<Way>>> = made.into_iter().map(|way| Mutex::new(Some(way))).collect();
+    crate::fast::abreast(made.len(), |i| finish(made[i].lock().unwrap().take().expect("one each")))
+}
+
+/// Whether two ways put the code of the same functions in place of the same calls (see `lir::inlined`).
+fn same_choices(a: &HashMap<String, (&IRNode, bool)>, b: &HashMap<String, (&IRNode, bool)>) -> bool {
+    a.len() == b.len() && a.iter().all(|(name, (_, always))| b.get(name).is_some_and(|(_, other)| other == always))
+}
+
+/// The whole program's assembly, and the libraries it needs, with the code of the functions made `ahead`.
+fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, Arc<Made>>) -> (String, Vec<String>) {
+    let (dialect, functions, cpu) = (cg.d, cg.functions, cg.cpu);
+    let on_demand = functions.contains_key("main");
+    let check_cpu = cpu > Cpu::Sse2 && on_demand;
+    // the program's functions, then the runtime functions they use, which may use others
+    let mut emitted: Vec<&IRNode> = Vec::new();
     let mut done = BTreeSet::new();
     // (the runtime's functions go in an object of their own, linked with the program's as C's
     // library is with a C program: see `toolchain::RUNTIME_PART`; not in an executable FASM writes)
@@ -660,6 +712,17 @@ impl Pushed {
 /// What a trap's label starts with (see `CodeGen::trap_label`).
 const TRAP: &str = "__sf_trap_";
 
+/// What a function's code depends on that isn't the same each way a program is made: the functions whose code
+/// may go in place of calls in it, and whether it does.
+#[derive(Clone, Default)]
+struct Asked {
+    functions: HashMap<String, Option<bool>>,
+    places: HashMap<(String, String), bool>,
+}
+
+/// The functions' code made so far, for the next way the program is made.
+type Kept<'n> = HashMap<&'n str, Vec<(Asked, Arc<Made>)>>;
+
 /// The code of one function.
 enum Code {
     Now(String),
@@ -669,7 +732,7 @@ enum Code {
 /// A function's code made ahead, and what its labels (numbered on from `first`), literals and tables are called
 /// in the program.
 struct Renamed {
-    text: String,
+    made: Arc<Made>,
     first: usize,
     literals: Vec<String>,
     tables: HashMap<String, String>,
@@ -714,11 +777,11 @@ impl Renamed {
 /// The code of functions one after another.
 fn put_together(pieces: Vec<Code>) -> String {
     let texts = crate::fast::parts(&pieces, |part| {
-        let mut out = String::with_capacity(part.iter().map(|code| match code { Code::Now(text) | Code::Ahead(Renamed { text, .. }) => text.len() + text.len() / 16 }).sum());
+        let mut out = String::with_capacity(part.iter().map(|code| match code { Code::Now(text) => text.len(), Code::Ahead(code) => code.made.out.len() + code.made.out.len() / 16 }).sum());
         for code in part {
             match code {
                 Code::Now(text) => out.push_str(text),
-                Code::Ahead(code) => code.write(&code.text, &mut out),
+                Code::Ahead(code) => code.write(&code.made.out, &mut out),
             }
         }
         out
@@ -780,6 +843,8 @@ struct CodeGen<'a> {
     /// at `-Os`, the biggest function called from one place put in place of its call (see
     /// `lir::ONCE_LIMITS`)
     once_limit: usize,
+    /// what `put_in_place` and `put_in_place_in` were asked for the function being made, where it matters (see `Kept`)
+    asked: Option<std::cell::RefCell<Asked>>,
     /// the variables and the global arrays that only ever hold strings written in the code (see
     /// `lir::static_texts`)
     static_texts: Arc<(HashSet<String>, HashSet<String>, HashSet<String>)>,
@@ -846,6 +911,27 @@ struct CodeGen<'a> {
     globals: Vec<common::Global>,
     /// whether a loop done several elements at a time counts in its lanes (see `lir::LANE_NUMBERS`)
     lane_numbers: bool,
+}
+
+impl<'a> CodeGen<'a> {
+    /// Function `name`, if its code goes in place of calls (always, or in loops only: see `lir::inlined`).
+    fn put_in_place(&self, name: &str) -> Option<(&'a IRNode, bool)> {
+        let found = self.inline.get(name).copied();
+        if let Some(asked) = &self.asked {
+            asked.borrow_mut().functions.insert(name.to_string(), found.map(|(_, always)| always));
+        }
+        found
+    }
+
+    /// Function `name`, if its code goes in place of its calls in `function` (see `lir::inlined`).
+    fn put_in_place_in(&self, function: &str, name: &str) -> Option<&'a IRNode> {
+        let place = (function.to_string(), name.to_string());
+        let found = self.leaf_inline.get(&place).copied();
+        if let Some(asked) = &self.asked {
+            asked.borrow_mut().places.insert(place, found.is_some());
+        }
+        found
+    }
 }
 
 impl CodeGen<'_> {
@@ -1297,7 +1383,8 @@ impl CodeGen<'_> {
     /// The code of the functions the program needs, made on several threads: each function's apart, numbered
     /// from nothing, to be put with the rest where it belongs (see `join`). `wanted` first (or all but the
     /// runtime's), then what their code calls: whichever is known to be needed is made by the thread that's free.
-    fn ahead<'n>(&self, nodes: &'n [IRNode], wanted: Option<&str>) -> HashMap<&'n str, Made> {
+    /// What's `kept` of the other ways' is used where it's the same in this one, and what's made kept.
+    fn ahead<'n>(&self, nodes: &'n [IRNode], wanted: Option<&str>, kept: &mut Kept<'n>) -> HashMap<&'n str, Arc<Made>> {
         let functions: HashMap<&str, &IRNode> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some((name.as_str(), n)) } else { None }).collect();
         let own = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::is_runtime(name)));
         let threads = crate::fast::threads(own.clone().count(), 10);
@@ -1337,10 +1424,12 @@ impl CodeGen<'_> {
                 self.1.notify_all();
             }
         }
+        let known = &*kept;
         let made = crate::fast::abreast(threads, |i| {
             let Lent(mut cg) = own[i].lock().unwrap().take().expect("one each");
             let globals = cg.globals.len();
-            let mut made: Vec<(&str, Made)> = Vec::new();
+            let mut made: Vec<(&str, Arc<Made>)> = Vec::new();
+            let mut new: Vec<(&str, Asked, Arc<Made>)> = Vec::new();
             loop {
                 let mut now = work.lock().unwrap();
                 while now.left.is_empty() && now.busy > 0 {
@@ -1349,7 +1438,7 @@ impl CodeGen<'_> {
                 // (a few at once where there are many)
                 let few = (now.left.len() / (threads * 4)).clamp(1, 8).min(now.left.len());
                 if few == 0 {
-                    return made;
+                    return (made, new);
                 }
                 let at = now.left.len() - few;
                 let next = now.left.split_off(at);
@@ -1359,8 +1448,12 @@ impl CodeGen<'_> {
                 let from = made.len();
                 for n in next {
                     let IRNode::Function { name, params, return_type, body } = n else { unreachable!("a function") };
+                    if let Some((_, part)) = known.get(name.as_str()).and_then(|ways| ways.iter().find(|(asked, _)| cg.answers(asked))) {
+                        made.push((name, part.clone()));
+                        continue;
+                    }
                     cg.function(name, params, return_type, body);
-                    let part = Made {
+                    let part = Arc::new(Made {
                         out: std::mem::take(&mut cg.out),
                         labels: std::mem::take(&mut cg.labels),
                         literals: std::mem::take(&mut cg.literals),
@@ -1371,8 +1464,11 @@ impl CodeGen<'_> {
                         inlined: std::mem::take(&mut cg.inlined),
                         c_functions: std::mem::take(&mut cg.c_functions),
                         lane_numbers: std::mem::take(&mut cg.lane_numbers),
-                    };
+                    });
                     cg.literal_ids.clear();
+                    if let Some(asked) = &cg.asked {
+                        new.push((name, asked.take(), part.clone()));
+                    }
                     made.push((name, part));
                 }
                 let mut now = work.lock().unwrap();
@@ -1387,7 +1483,19 @@ impl CodeGen<'_> {
                 drop(busy);
             }
         });
-        made.into_iter().flatten().collect()
+        let mut all = HashMap::default();
+        for (made, new) in made {
+            all.extend(made);
+            for (name, asked, part) in new {
+                kept.entry(name).or_default().push((asked, part));
+            }
+        }
+        all
+    }
+
+    /// Whether what was `asked` has the same answers here.
+    fn answers(&self, asked: &Asked) -> bool {
+        asked.functions.iter().all(|(name, always)| self.inline.get(name).map(|(_, always)| *always) == *always) && asked.places.iter().all(|(place, found)| self.leaf_inline.contains_key(place) == *found)
     }
 
     /// What `work` gives for `nodes`, looked at in parts on several threads (see `fast::parts`), each with
@@ -1426,30 +1534,30 @@ impl CodeGen<'_> {
     }
 
     /// Have `made`'s code next: its labels, literals and tables are numbered on from those so far.
-    fn join(&mut self, made: Made) -> Renamed {
+    fn join(&mut self, made: Arc<Made>) -> Renamed {
         let literals: Vec<String> = made.literals.iter().map(|text| self.literal(text)).collect();
         let tables: HashMap<String, String> = made
             .tables
-            .into_iter()
+            .iter()
             .map(|t| {
                 let Some(crate::frontend::Data::Bytes(bytes)) = &t.data else { unreachable!("a table's bytes") };
-                (t.symbol, self.table(bytes.clone()))
+                (t.symbol.clone(), self.table(bytes.clone()))
             })
             .collect();
-        let code = Renamed { text: made.out, first: self.labels, literals, tables };
+        let code = Renamed { made: made.clone(), first: self.labels, literals, tables };
         self.labels += made.labels;
-        for (label, kind, reg, site) in made.traps {
+        for (label, kind, reg, site) in &made.traps {
             let (mut l, mut s) = (String::new(), String::new());
-            code.write(&label, &mut l);
-            code.write(&site, &mut s);
-            self.traps.push((l, kind, reg, s));
+            code.write(label, &mut l);
+            code.write(site, &mut s);
+            self.traps.push((l, *kind, *reg, s));
         }
-        self.runtime.extend(made.runtime);
-        self.called.extend(made.called);
-        self.inlined.extend(made.inlined);
-        for f in made.c_functions {
-            if !self.c_functions.contains(&f) {
-                self.c_functions.push(f);
+        self.runtime.extend(made.runtime.iter().cloned());
+        self.called.extend(made.called.iter().cloned());
+        self.inlined.extend(made.inlined.iter().cloned());
+        for f in &made.c_functions {
+            if !self.c_functions.contains(f) {
+                self.c_functions.push(f.clone());
             }
         }
         self.lane_numbers |= made.lane_numbers;

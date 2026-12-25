@@ -307,22 +307,10 @@ impl IRTranslator {
         let weights: &[usize] = if opt == Opt::Os { &x64::CALLS } else { &x64::CALLS[1..2] };
         let limits: &[usize] = if opt == Opt::Os { &x64::ONCE_LIMITS } else { &x64::ONCE_LIMITS[..1] };
         let ways: Vec<(usize, usize)> = weights.iter().flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit))).collect();
-        let make = &|(weight, limit): (usize, usize), types: &Types| {
-            let (asm, libs) = x64::generate(nodes, functions, dialect, opt, cpu, types, weight, limit);
-            crate::fast::done("code made");
+        let made: Vec<(usize, String, Vec<String>)> = x64::generate(nodes, functions, dialect, opt, cpu, &types, &ways, &|asm, libs| {
             let asm = peephole(asm);
             (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, asm, libs)
-        };
-        // (each way on a thread of its own, with types of its own, which keep what they find as they go)
-        let made: Vec<(usize, String, Vec<String>)> = if ways.len() == 1 {
-            vec![make(ways[0], &types)]
-        } else {
-            // (not all at once for a big program in the memory a 32-bit compiler has)
-            let room = !cfg!(target_pointer_width = "32") || nodes.len() < 3000;
-            let own: Vec<std::sync::Mutex<Option<Types>>> = ways.iter().map(|_| std::sync::Mutex::new(Some(types.another()))).collect();
-            let one = |way: usize| make(ways[way], &own[way].lock().unwrap().take().expect("one each"));
-            if room { crate::fast::abreast(ways.len(), one) } else { (0..ways.len()).map(one).collect() }
-        };
+        });
         let (_, asm, libs) = made.into_iter().min_by_key(|(bytes, _, _)| *bytes).expect("a weight to try");
         // (the program isn't waited for)
         let count = chosen.len();
