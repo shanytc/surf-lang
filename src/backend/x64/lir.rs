@@ -16839,6 +16839,36 @@ impl VectorCode {
         }
     }
 
+    /// In the lines from `start`, what's read into a register for one instruction, its last operand there,
+    /// is read by that instruction (AVX's may read at any address; SSE2's only at a multiple of 16).
+    fn read_in_place(&mut self, start: usize) {
+        if self.cpu == Cpu::Sse2 {
+            return;
+        }
+        let mut i = start;
+        while i < self.lines.len() {
+            let read = self.lines[i].strip_prefix("vmovdqu").and_then(|rest| rest.split_once(' ')).and_then(|(_, operands)| operands.split_once(", "));
+            let Some((register, place)) = read.filter(|(_, place)| place.ends_with(']')).map(|(r, p)| (r.to_string(), p.to_string())) else {
+                i += 1;
+                continue;
+            };
+            // (a register by its number: `ymm1` and `xmm1` are one, `ymm12` another)
+            let number = &register[3..];
+            let names = |line: &str| line.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.get(1..3) == Some("mm") && w[3..] == *number).count();
+            let users: Vec<usize> = (start..self.lines.len()).filter(|j| *j != i && names(&self.lines[*j]) > 0).collect();
+            let last = format!(", {register}");
+            match users[..] {
+                [j] if j > i && names(&self.lines[j]) == 1 && self.lines[j].starts_with("vp") && self.lines[j].matches(", ").count() == 2 && self.lines[j].ends_with(&last) => {
+                    let line = &mut self.lines[j];
+                    line.truncate(line.len() - register.len());
+                    line.push_str(&place);
+                    self.lines.remove(i);
+                }
+                _ => i += 1,
+            }
+        }
+    }
+
     /// `d` = a copy of `a` (SSE2, before an instruction that changes its first operand).
     fn copy(&mut self, d: usize, a: usize) {
         if d != a {
@@ -17474,6 +17504,7 @@ impl Emit<'_, '_, '_> {
         let (top, done) = (self.cg.new_label(), self.cg.new_label());
         // one round's work, `turn` rounds on from the counter, folded into that turn's registers
         let folding = |emit: &Self, code: &mut VectorCode, turn: usize| {
+            let start = code.lines.len();
             for i in 0..k.values.len() {
                 if rounds[i] && k.values[i] != Lanes::Counter {
                     value(emit, code, i);
@@ -17494,6 +17525,7 @@ impl Emit<'_, '_, '_> {
                 }
                 code.bin(op, lane, width, acc, acc, fold.value);
             }
+            code.read_in_place(start);
         };
         // a loop that only folds: several rounds in one turn, each with registers of its own to
         // fold into (one round's fold needn't wait for the one before it), while that many are

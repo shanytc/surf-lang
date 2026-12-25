@@ -144,14 +144,18 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
 #[test]
 fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
     let dir = cases_dir();
-    let mut failures = Vec::new();
-    let mut checked = 0;
-    for target in Target::ALL.into_iter().filter(|t| t.is_64_bit()) {
-        let format = toolchain::default_linker(Backend::NASM, target).input_format();
-        for (name, opt) in case_names(&dir).into_iter().flat_map(|n| [Opt::O0, Opt::O1, Opt::O3, Opt::Os].map(|opt| (n.clone(), opt))) {
-            let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, &name), &[], Backend::NASM, target, format, opt) else {
-                continue; // (a case that doesn't compile fails `surf_matches_c_reference`)
-            };
+    let names = case_names(&dir);
+    let builds: Vec<(Target, &String, Opt)> = Target::ALL
+        .into_iter()
+        .filter(|t| t.is_64_bit())
+        .flat_map(|target| names.iter().flat_map(move |name| [Opt::O0, Opt::O1, Opt::O3, Opt::Os].map(|opt| (target, name, opt))))
+        .collect();
+    let looked_at = common::parallel_map(&builds, |(target, name, opt)| {
+        let format = toolchain::default_linker(Backend::NASM, *target).input_format();
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        // (a case that doesn't compile fails `surf_matches_c_reference`)
+        if let Ok((asm, _)) = common::compile_surf_file(&surf_file(&dir, name), &[], Backend::NASM, *target, format, *opt) {
             // each function: the instructions from its name to the next function's
             let mut functions: Vec<(&str, Vec<&str>)> = Vec::new();
             for line in asm.lines() {
@@ -199,7 +203,7 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 };
                 let pages = if target.os == surf_lang::backend::Os::Windows { frame / 4096 } else { 0 };
                 if probes as u64 != pages || (looped.is_some() && pages <= 4) {
-                    failures.push(format!("[{name}] {target}: `{label}` makes a frame of {frame} bytes after touching {probes} of its pages, not {pages}"));
+                    failures.push(format!("[{name}] {target} {}: `{label}` makes a frame of {frame} bytes after touching {probes} of its pages, not {pages}", opt.name()));
                 }
                 let mut undo: Vec<String> = saved.iter().map(|r| format!("pop {r}")).collect();
                 undo.extend(match frame {
@@ -219,7 +223,7 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                     }
                     before.reverse();
                     if before != undo {
-                        failures.push(format!("[{name}] {target}: `{label}` sets up {saved:?} and {frame} bytes but ends with {before:?}"));
+                        failures.push(format!("[{name}] {target} {}: `{label}` sets up {saved:?} and {frame} bytes but ends with {before:?}", opt.name()));
                         break;
                     }
                 }
@@ -227,11 +231,14 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 let calls = code.iter().enumerate().any(|(at, i)| i.starts_with("call ") && !code[at.saturating_sub(2)..at].contains(&"and rsp, -16"));
                 let below = 8 + 8 * saved.len() as u64 + frame;
                 if calls && (below % 16 != 0 || (target.os == surf_lang::backend::Os::Windows && frame < 32)) {
-                    failures.push(format!("[{name}] {target}: `{label}` calls with rsp {below} bytes below where it started ({frame} of them its frame)"));
+                    failures.push(format!("[{name}] {target} {}: `{label}` calls with rsp {below} bytes below where it started ({frame} of them its frame)", opt.name()));
                 }
             }
         }
-    }
+        (checked, failures)
+    });
+    let checked: usize = looked_at.iter().map(|(checked, _)| checked).sum();
+    let failures: Vec<String> = looked_at.into_iter().flat_map(|(_, failures)| failures).collect();
     assert!(checked > 100, "only {checked} functions without a frame pointer: the check checks nothing");
     assert!(failures.is_empty(), "{} functions would crash:
 

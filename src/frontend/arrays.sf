@@ -152,7 +152,7 @@ fn array_rotate_right<T>(a: *T, n: int, k: int) {
 // halves for more: values that are equal keep their order).
 fn array_sort<T>(a: *T, n: int) {
     if __sf_speed() == 0 && __sf_whole(&a[0]) != 0 {
-        __sf_sort_digits<T>(a, n);
+        __sf_sort_small<T>(a, n);
         return;
     }
     // (a few values are sorted where they are, with one value's room on the stack)
@@ -167,6 +167,22 @@ fn array_sort<T>(a: *T, n: int) {
         array_sort_part<T>(a, 0, n, spare);
     }
     free(spare);
+}
+
+// (whole numbers, as the kind they are: only that one's copy is in the program)
+fn __sf_sort_small<T>(a: *T, n: int) {
+    if __sf_whole(&a[0]) == 1 {
+        __sf_sort_digits<u32>(a as *u32, n);
+    }
+    if __sf_whole(&a[0]) == 2 {
+        __sf_sort_digits<int>(a as *int, n);
+    }
+    if __sf_whole(&a[0]) == 3 {
+        __sf_sort_digits<u64>(a as *u64, n);
+    }
+    if __sf_whole(&a[0]) == 4 {
+        __sf_sort_digits<i64>(a as *i64, n);
+    }
 }
 
 // The same for whole numbers where the program is made small, with little code: by their digits of

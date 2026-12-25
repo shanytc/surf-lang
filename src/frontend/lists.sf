@@ -301,7 +301,7 @@ impl<T> List<T> {
 // Smallest first (an insertion sort for a few values, a merge of two sorted halves for more).
 fn list_sort<T>(xs: List<T>) {
     if __sf_speed() == 0 && __sf_whole(&xs.items[0]) != 0 {
-        __sf_sort_digits<T>(xs.items, xs.count);
+        __sf_sort_small<T>(xs.items, xs.count);
         return;
     }
     let spare: *T = malloc((xs.count + 1) * sizeof(T));
