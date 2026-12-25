@@ -3,8 +3,14 @@ use std::sync::Arc;
 
 /// A part of an expression: a copy of it is the same one, counted, until either is changed (which then becomes
 /// one of its own). What's checked of a program, and what's made of it, keeps many copies.
-#[derive(Debug)]
 pub struct Part<T>(Arc<T>);
+
+// (shown as what it is: the code generators compare expressions by what they're shown as)
+impl<T: std::fmt::Debug> std::fmt::Debug for Part<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 impl<T: Clone> Part<T> {
     pub fn new(whole: T) -> Self {
@@ -266,5 +272,16 @@ impl Type {
             Type::Pointer(inner) => inner.has_holes(),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_is_shown_as_what_it_is() {
+        let x = || Expr::Variable("x".to_string());
+        assert_eq!(format!("{:?}", Part::new(x())), format!("{:?}", x()));
     }
 }
