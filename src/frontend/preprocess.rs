@@ -4257,6 +4257,10 @@ struct Pre {
     modules: HashSet<String>,
     /// the main file's folder: other files are named from it
     root: PathBuf,
+    /// the same, as the system names it (asked once)
+    whole_root: std::cell::OnceCell<PathBuf>,
+    /// files found when reading ahead: how the system names each
+    found: HashMap<PathBuf, PathBuf>,
     /// files soon to be imported, their tokens made ahead (see `read_ahead`)
     ahead: HashMap<PathBuf, Ahead>,
     /// files' tokens that go in `out` as they are: before which of its tokens, how far their places in the
@@ -4275,6 +4279,9 @@ struct Pre {
 /// A file read ahead of its import: its text, and its tokens as if the program were this file alone.
 struct Ahead {
     text: String,
+    /// the same as characters, a line ending after it, and where the line endings are
+    chars: Vec<char>,
+    ends: Vec<usize>,
     tokens: Vec<Tok>,
     errors: Vec<Diagnostic>,
     hit_unterminated_string: bool,
@@ -4355,9 +4362,12 @@ fn is_word(token: &Token, word: &str) -> bool {
 impl Pre {
     /// Read file `name` (its `text`; `path` if it's a file), in folder `dir`; returns its number.
     fn file(&mut self, name: &str, text: &str, dir: &Path, path: Option<PathBuf>) -> usize {
-        let index = self.sources.add(name, text);
-        let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
         let ahead = path.as_ref().and_then(|p| self.ahead.remove(p)).filter(|ahead| ahead.errors.is_empty() && ahead.text == text);
+        let index = match &ahead {
+            Some(ahead) => self.sources.add_read(name, &ahead.chars, &ahead.ends),
+            None => self.sources.add(name, text),
+        };
+        let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
         let known = |name: &String| self.macros.contains_key(name) || self.modules.contains(name) || self.rules.contains_key(name);
         let (mut tokens, errors, unterminated) = match ahead {
             Some(ahead) if ahead.names.as_ref().is_some_and(|names| !names.iter().any(known)) => {
@@ -4427,20 +4437,27 @@ impl Pre {
         }
         let found = crate::fast::parts_of(&named, 4, |part| {
             let read = part.iter().filter_map(|path| {
+                let named = path.clone();
                 let path = path.is_file().then(|| path.canonicalize().ok()).flatten()?;
                 let text = std::fs::read_to_string(&path).ok()?;
                 let mut chars: Vec<char> = text.chars().collect();
                 chars.push('\n');
                 let (tokens, errors, hit_unterminated_string) = lexed(&chars, 0);
                 let names = names_of_plain(&tokens);
-                Some((path, Ahead { text, tokens, errors, hit_unterminated_string, names }))
+                let ends = crate::diagnostics::line_ends(&chars);
+                Some((named, path, Ahead { text, chars, ends, tokens, errors, hit_unterminated_string, names }))
             });
             read.collect::<Vec<_>>()
         });
         // (room for them all at once)
-        let chars: usize = found.iter().flatten().map(|(_, ahead)| ahead.text.len() + 1).sum();
+        let chars: usize = found.iter().flatten().map(|(.., ahead)| ahead.chars.len()).sum();
         self.sources.reserve(chars + chars / 32);
-        self.ahead.extend(found.into_iter().flatten().filter(|(path, _)| !self.imported.contains(path)));
+        for (named, path, ahead) in found.into_iter().flatten() {
+            self.found.insert(named, path.clone());
+            if !self.imported.contains(&path) {
+                self.ahead.insert(path, ahead);
+            }
+        }
     }
 
     /// Whether the text between offsets `a` and `b` has no line ending (but one after `\`).
@@ -4812,9 +4829,8 @@ impl Pre {
 
     /// The name a file is shown by: its path from the main file's folder.
     fn shown_name(&self, path: &Path) -> String {
-        let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let shown = path.strip_prefix(&root).map(Path::to_path_buf).unwrap_or(path);
+        let root = self.whole_root.get_or_init(|| self.root.canonicalize().unwrap_or_else(|_| self.root.clone()));
+        let shown = path.strip_prefix(root).unwrap_or(path);
         shown.to_string_lossy().replace('\\', "/")
     }
 
@@ -4843,11 +4859,14 @@ impl Pre {
 
     /// File `found` used by an import (at `at`, `written` as the program writes it): read once.
     fn import_file(&mut self, candidates: &[PathBuf], written: &str, at: Span) -> bool {
-        let Some(found) = candidates.iter().find(|p| p.is_file()) else {
+        let Some(found) = candidates.iter().find(|p| self.found.contains_key(*p) || p.is_file()) else {
             self.errors.push(Diagnostic::error(format!("cannot find `{written}`")).label(at, "looked for next to this file"));
             return false;
         };
-        let canonical = found.canonicalize().unwrap_or_else(|_| found.clone());
+        let canonical = match self.found.get(found) {
+            Some(path) => path.clone(),
+            None => found.canonicalize().unwrap_or_else(|_| found.clone()),
+        };
         if !self.imported.insert(canonical.clone()) || self.reading.contains(&canonical) {
             return true; // read already (or being read)
         }

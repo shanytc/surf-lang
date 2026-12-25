@@ -270,6 +270,11 @@ pub struct Sources {
     pub main: usize,
 }
 
+/// Where the line endings are in `text`.
+pub fn line_ends(text: &[char]) -> Vec<usize> {
+    text.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i).collect()
+}
+
 impl Sources {
     /// A program of one file.
     pub fn single(name: &str, text: &str) -> Sources {
@@ -285,11 +290,17 @@ impl Sources {
 
     /// Add file `name` with `text` (and a line ending after it); returns its number.
     pub fn add(&mut self, name: &str, text: &str) -> usize {
+        let mut chars: Vec<char> = Vec::with_capacity(text.len() + 1);
+        chars.extend(text.chars());
+        chars.push('\n');
+        self.add_read(name, &chars, &line_ends(&chars))
+    }
+
+    /// `add`, with the text as characters, the line ending after it among them, and where its line endings are.
+    pub fn add_read(&mut self, name: &str, chars: &[char], ends: &[usize]) -> usize {
         let start = self.text.len();
-        let all = Arc::make_mut(&mut self.text);
-        all.extend(text.chars());
-        all.push('\n');
-        self.lines.extend(self.text[start..].iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| start + i));
+        Arc::make_mut(&mut self.text).extend_from_slice(chars);
+        self.lines.extend(ends.iter().map(|at| start + at));
         self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len() });
         self.files.len() - 1
     }
