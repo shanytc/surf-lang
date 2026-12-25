@@ -482,7 +482,8 @@ pub fn generate<'a>(
     // (the runtime's functions go in an object of their own, linked with the program's as C's
     // library is with a C program: see `toolchain::RUNTIME_PART`; not in an executable FASM writes)
     let split = dialect.format == crate::Format::Object;
-    let mut runtime_code = String::new();
+    // (the functions' code, that made ahead with its labels still to be numbered on)
+    let (mut pieces, mut runtime_pieces): (Vec<Code>, Vec<Code>) = (Vec::new(), Vec::new());
     let (mut own, mut runtime_symbols): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     loop {
         let before = emitted.len();
@@ -493,19 +494,21 @@ pub fn generate<'a>(
                 && (!on_demand || cg.called.contains(name))
                 && done.insert(name.clone())
             {
-                let start = cg.out.len();
-                match ahead.remove(name.as_str()) {
-                    Some(made) => cg.join(made),
-                    None => cg.function(name, params, return_type, body),
-                }
+                let code = match ahead.remove(name.as_str()) {
+                    Some(made) => Code::Ahead(cg.join(made)),
+                    None => cg.function_code(name, params, return_type, body),
+                };
                 emitted.push(n);
                 // (one of Surf's libraries' functions goes with the runtime's, as C's library is
                 // outside a C program: see `preprocess::library_function`)
                 if split && crate::frontend::preprocess::library_function(name) {
-                    runtime_code.push_str(&cg.out.split_off(start));
+                    runtime_pieces.push(code);
                     runtime_symbols.push(dialect.function_symbol(name));
-                } else if name != "main" {
-                    own.push(dialect.function_symbol(name));
+                } else {
+                    pieces.push(code);
+                    if name != "main" {
+                        own.push(dialect.function_symbol(name));
+                    }
                 }
             }
         }
@@ -513,14 +516,15 @@ pub fn generate<'a>(
             done.insert(wanted.clone());
             let node = common::function_named(nodes, &wanted);
             if let IRNode::Function { name, params, return_type, body } = node {
-                let start = cg.out.len();
-                match ahead.remove(name.as_str()) {
-                    Some(made) => cg.join(made),
-                    None => cg.function(name, params, return_type, body),
-                }
+                let code = match ahead.remove(name.as_str()) {
+                    Some(made) => Code::Ahead(cg.join(made)),
+                    None => cg.function_code(name, params, return_type, body),
+                };
                 if split {
-                    runtime_code.push_str(&cg.out.split_off(start));
+                    runtime_pieces.push(code);
                     runtime_symbols.push(dialect.function_symbol(name));
+                } else {
+                    pieces.push(code);
                 }
             }
             emitted.push(node);
@@ -530,6 +534,9 @@ pub fn generate<'a>(
             break;
         }
     }
+    let (text, mut runtime_code) = (put_together(pieces), put_together(runtime_pieces));
+    cg.out.push_str(&text);
+    drop(text);
     crate::fast::done("code: put together");
     if cg.trapping {
         let start = cg.out.len();
@@ -652,6 +659,72 @@ impl Pushed {
 
 /// What a trap's label starts with (see `CodeGen::trap_label`).
 const TRAP: &str = "__sf_trap_";
+
+/// The code of one function.
+enum Code {
+    Now(String),
+    Ahead(Renamed),
+}
+
+/// A function's code made ahead, and what its labels (numbered on from `first`), literals and tables are called
+/// in the program.
+struct Renamed {
+    text: String,
+    first: usize,
+    literals: Vec<String>,
+    tables: HashMap<String, String>,
+}
+
+impl Renamed {
+    /// What `word` of the code is called in the program, if that's something else.
+    fn named(&self, word: &str) -> Option<String> {
+        let number = |prefix: &str| word.strip_prefix(prefix).filter(|n| !n.is_empty()).and_then(|n| n.parse::<usize>().ok());
+        if let Some(n) = number("label_") {
+            return Some(format!("label_{}", self.first + n));
+        }
+        if let Some(n) = number(TRAP) {
+            return Some(format!("{TRAP}{}", self.first + n));
+        }
+        number("lit").and_then(|n| self.literals.get(n).cloned()).or_else(|| self.tables.get(word).cloned())
+    }
+
+    /// Write `text`, code of the function's, to `out` with the program's names.
+    fn write(&self, text: &str, out: &mut String) {
+        let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        let (bytes, mut from, mut i) = (text.as_bytes(), 0, 0);
+        while i < bytes.len() {
+            if !part(bytes[i]) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < bytes.len() && part(bytes[i]) {
+                i += 1;
+            }
+            if matches!(bytes[start], b'l' | b'_' | b's') && bytes[i - 1].is_ascii_digit() && let Some(new) = self.named(&text[start..i]) {
+                out.push_str(&text[from..start]);
+                out.push_str(&new);
+                from = i;
+            }
+        }
+        out.push_str(&text[from..]);
+    }
+}
+
+/// The code of functions one after another.
+fn put_together(pieces: Vec<Code>) -> String {
+    let texts = crate::fast::parts(&pieces, |part| {
+        let mut out = String::with_capacity(part.iter().map(|code| match code { Code::Now(text) | Code::Ahead(Renamed { text, .. }) => text.len() + text.len() / 16 }).sum());
+        for code in part {
+            match code {
+                Code::Now(text) => out.push_str(text),
+                Code::Ahead(code) => code.write(&code.text, &mut out),
+            }
+        }
+        out
+    });
+    texts.concat()
+}
 
 /// One function's code, made apart from the others' (see `CodeGen::ahead`), and what it needs.
 struct Made {
@@ -1345,8 +1418,15 @@ impl CodeGen<'_> {
         made.into_iter().map(|(_, r)| r).collect()
     }
 
-    /// Put `made`'s code next: its labels, literals and tables numbered on from those so far.
-    fn join(&mut self, made: Made) {
+    /// The code of a function made now.
+    fn function_code(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> Code {
+        let start = self.out.len();
+        self.function(name, params, return_type, body);
+        Code::Now(self.out.split_off(start))
+    }
+
+    /// Have `made`'s code next: its labels, literals and tables are numbered on from those so far.
+    fn join(&mut self, made: Made) -> Renamed {
         let literals: Vec<String> = made.literals.iter().map(|text| self.literal(text)).collect();
         let tables: HashMap<String, String> = made
             .tables
@@ -1356,43 +1436,12 @@ impl CodeGen<'_> {
                 (t.symbol, self.table(bytes.clone()))
             })
             .collect();
-        let first = self.labels;
+        let code = Renamed { text: made.out, first: self.labels, literals, tables };
         self.labels += made.labels;
-        let named = |word: &str| -> Option<String> {
-            let number = |prefix: &str| word.strip_prefix(prefix).filter(|n| !n.is_empty()).and_then(|n| n.parse::<usize>().ok());
-            if let Some(n) = number("label_") {
-                return Some(format!("label_{}", first + n));
-            }
-            if let Some(n) = number(TRAP) {
-                return Some(format!("{TRAP}{}", first + n));
-            }
-            number("lit").and_then(|n| literals.get(n).cloned()).or_else(|| tables.get(word).cloned())
-        };
-        let renamed = |text: &str, out: &mut String| {
-            let part = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-            let (bytes, mut from, mut i) = (text.as_bytes(), 0, 0);
-            while i < bytes.len() {
-                if !part(bytes[i]) {
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                while i < bytes.len() && part(bytes[i]) {
-                    i += 1;
-                }
-                if matches!(bytes[start], b'l' | b'_' | b's') && bytes[i - 1].is_ascii_digit() && let Some(new) = named(&text[start..i]) {
-                    out.push_str(&text[from..start]);
-                    out.push_str(&new);
-                    from = i;
-                }
-            }
-            out.push_str(&text[from..]);
-        };
-        renamed(&made.out, &mut self.out);
         for (label, kind, reg, site) in made.traps {
             let (mut l, mut s) = (String::new(), String::new());
-            renamed(&label, &mut l);
-            renamed(&site, &mut s);
+            code.write(&label, &mut l);
+            code.write(&site, &mut s);
             self.traps.push((l, kind, reg, s));
         }
         self.runtime.extend(made.runtime);
@@ -1404,6 +1453,7 @@ impl CodeGen<'_> {
             }
         }
         self.lane_numbers |= made.lane_numbers;
+        code
     }
 
     /// The symbol of the program's table of these bytes (the same bytes are made once).
