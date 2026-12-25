@@ -372,6 +372,17 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                 {
                     body.insert(0, IRNode::Call { name: GLOBALS_FUNCTION.to_string(), args: Vec::new() });
                 }
+                // (and before that, as a global may read them, the program's arguments are kept)
+                if name == "main"
+                    && functions.contains_key(KEEP_ARGUMENTS)
+                    && let IRNode::Function { params, body, .. } = &mut function
+                    && params.is_empty()
+                {
+                    let given = [("__sf_count", Type::Int), ("__sf_texts", Type::Pointer(Box::new(bytes())))];
+                    let args = given.iter().map(|(param, _)| Expr::Variable(param_var("main", param))).collect();
+                    params.extend(given.map(|(param, ty)| (param.to_string(), ty)));
+                    body.insert(0, IRNode::Call { name: KEEP_ARGUMENTS.to_string(), args });
+                }
                 out.push(function);
             }
             // global variables: their storage (`GLOBALS_FUNCTION` sets them)
@@ -836,6 +847,9 @@ fn assigned_times(nodes: &[IRNode], var: &str) -> usize {
 /// Stand-ins for `Lowerer::returned_in_place`: a `return` with no value, and a call.
 static ZERO_LITERAL: Expr = Expr::Literal(Literal::Int(0));
 static CALL_MARK: Expr = Expr::Literal(Literal::Int(1));
+
+/// What keeps the arguments the system gives `main` (all but Windows: see `args.sf`), in a program that reads them.
+const KEEP_ARGUMENTS: &str = "__sf_keep_arguments";
 
 fn param_var(func: &str, param: &str) -> String {
     format!("{func}_{param}{VAR_NAME_EXTENSION}")

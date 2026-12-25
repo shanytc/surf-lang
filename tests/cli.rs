@@ -849,3 +849,43 @@ fn visual_studio_masm_works_with_every_linker() {
         eprintln!("skipped: Visual Studio's C++ tools are not installed");
     }
 }
+
+/// A program's arguments, in every language's way of reading them: the same on every target, at every level.
+#[test]
+fn programs_read_their_arguments() {
+    let given = ["a b", "say \"hi\"", "été 😀", "", "c:\\d\\", "\\\\\"q", "-x"];
+    let all = given.map(|a| format!("{a}\n")).concat();
+    let programs = [
+        ("c", "int main(int argc, char** argv) { for (int i = 1; i < argc; i++) printf(\"%s\\n\", argv[i]); return argc; }", 8),
+        ("pointers", "fn main(argc: int, argv: **u8) -> int { let i = 1; while argv[i] != null { print(str(argv[i])); i += 1; } return i - argc; }", 0),
+        ("python", "import sys\ndef main():\n    for a in sys.argv[1:]:\n        print(a)\n    sys.exit(len(sys.argv))\n", 8),
+        ("rust", "use std::env;\nfn main() { let args: Vec<String> = env::args().collect(); for a in std::env::args().skip(1) { print(a); } std::process::exit(args.len()); }", 8),
+        // (a global reads them before `main`'s first line)
+        ("go", "import \"os\"\nlet args = os.Args[1:];\nfn main() { for _, a := range args { print(a); } os.Exit(len(os.Args)); }", 8),
+        ("javascript", "fn main() { const args = process.argv.slice(2); for (const a of args) { print(a); } process.exit(process.argv.length); }", 9),
+        ("java", "class Program { public static void main(String[] args) { for (String a : args) { print(a); } } }", 0),
+        ("csharp", "class Program { static int Main(string[] args) { foreach (string a in args) { print(a); } return args.Length; } }", 7),
+    ];
+    let mut jobs = Vec::new();
+    for target in Target::ALL.into_iter().filter(|t| common::target_usable(*t)) {
+        for level in ["-O0", "-O1", "-O2", "-O3", "-Os"] {
+            jobs.extend(programs.iter().map(|p| (target, level, p)));
+        }
+    }
+    let failures: Vec<String> = common::parallel_map(&jobs, |(target, level, (name, source, code))| {
+        let dir = workspace(&format!("arguments-{target}{level}-{name}"), source);
+        let exe = exe_name(*target);
+        let built = surf(&["prog.sf", "-t", target.name(), level, "-o", &exe], &dir);
+        if built.code != 0 {
+            return Some(format!("{target} {level} {name}: {}", built.stderr));
+        }
+        let ran = Command::new(dir.join(&exe)).args(given).output().expect("run the program");
+        let (stdout, exit) = (common::normalise(&ran.stdout), ran.status.code());
+        (stdout != all || exit != Some(*code)).then(|| format!("{target} {level} {name}: exit {exit:?}, printed {stdout:?}"))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(!jobs.is_empty());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

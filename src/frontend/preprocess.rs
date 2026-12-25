@@ -57,9 +57,10 @@ const BIGNUM: &str = include_str!("bignum.sf");
 const DECIMAL: &str = include_str!("decimal.sf");
 /// Fractions, written in Surf (added to a program that uses them, with `bignum.sf`).
 const FRACTION: &str = include_str!("fraction.sf");
+const ARGS: &str = include_str!("args.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 11] = ["threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
+const BUILT_IN_MODULES: [&str; 12] = ["sys", "threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
 
 /// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
 /// lists and maps: `java.util.HashMap`, `java.util.*`).
@@ -69,7 +70,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 11] = ["lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 12] = ["args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -3196,6 +3197,11 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     let (numpy, numpy_names) = (p.numpy.clone(), p.numpy_names.clone());
     numpy_spellings(&mut p.out, &numpy, &numpy_names, &mut p.errors);
     crate::fast::done("tokens: numpy");
+    // a program that reads its arguments gets the file they're read in (see `args.sf`)
+    let arguments = argument_spellings(&mut p.out);
+    if arguments {
+        p.file("args.sf", ARGS, &dir, None);
+    }
     found.stale = true;
     let matrices = found.has(&p.out, MATRICES);
     let own_matrix = matrices && p.out.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if declares(k)) && is_word(&w[1].0, "Matrix"));
@@ -3428,6 +3434,223 @@ fn kinds_of(w: &str) -> u32 {
         _ if ["atomic", "Atomic", "pthread_", "thrd_", "mtx_"].iter().any(|p| w.starts_with(p)) => THREADING,
         _ => 0,
     }
+}
+
+/// The program's arguments as each language reads them, made calls of `args.sf`'s functions: Python's `sys.argv`, Go's
+/// `os.Args`, JavaScript's `process.argv`, Rust's `std::env::args()` (with `.skip(1)` and `.collect()`), and the
+/// parameters of C's `main(int argc, char **argv)` and Java's `main(String[] args)`, made variables of it. (And how each
+/// ends the program, `sys.exit(1)`: `exit(1)`.) Returns whether the program reads any.
+fn argument_spellings(tokens: &mut Vec<Tok>) -> bool {
+    let word = |tokens: &[Tok], i: usize, w: &str| tokens.get(i).is_some_and(|(t, _)| is_word(t, w));
+    let is = |tokens: &[Tok], i: usize, t: Token| tokens.get(i).is_some_and(|(u, _)| *u == t);
+    let maybe = crate::fast::any_at(tokens.len().saturating_sub(2), |i| match &tokens[i].0 {
+        Token::Identifier(w) => match w.as_str() {
+            "sys" | "os" => tokens[i + 1].0 == Token::Dot,
+            "env" | "process" => matches!(tokens[i + 1].0, Token::ColonColon | Token::Dot),
+            "main" => tokens[i + 1].0 == Token::LParen && tokens[i + 2].0 != Token::RParen,
+            "Main" => tokens[i + 1].0 == Token::LParen,
+            "std" => tokens[i + 1].0 == Token::ColonColon && is_word(&tokens[i + 2].0, "process"),
+            _ => false,
+        },
+        _ => false,
+    });
+    let in_class = main_in_class(tokens);
+    if !maybe && in_class.is_none() {
+        return false;
+    }
+    let mut reads = false;
+    // `.skip(1)` (Rust), `.slice(2)` (JavaScript) at `end`: the number, for `[1:]`, and where what follows is
+    let part = |tokens: &[Tok], end: usize, method: &str| -> Option<(Vec<Tok>, usize)> {
+        let (number @ Token::NumberLiteral(_), at) = tokens.get(end + 3).cloned()? else { return None };
+        (is(tokens, end, Token::Dot) && word(tokens, end + 1, method) && is(tokens, end + 2, Token::LParen) && is(tokens, end + 4, Token::RParen))
+            .then(|| (vec![(Token::LBracket, at), (number, at), (Token::Colon, at), (Token::RBracket, at)], end + 5))
+    };
+    // (C#'s `Main`, where the program has no `main`)
+    let sharp = !tokens.windows(2).any(|w| is_word(&w[0].0, "main") && w[1].0 == Token::LParen);
+    let call = |name: &str, at: Span| vec![(Token::Identifier(name.to_string()), at), (Token::LParen, at), (Token::RParen, at)];
+    // (a program's own variable, struct or module named so)
+    let own = |tokens: &[Tok], name: &str| tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "let" | "var" | "const" | "struct" | "class" | "fn" | "mut" | "mod")) && is_word(&w[1].0, name));
+    let free: Vec<&str> = ["sys", "os", "process", "env"].into_iter().filter(|name| !own(tokens, name)).collect();
+    let mut i = 0;
+    while i + 2 < tokens.len() {
+        let before = i.checked_sub(1).map(|k| tokens[k].0.clone());
+        let Token::Identifier(mut name) = tokens[i].0.clone() else {
+            i += 1;
+            continue;
+        };
+        if name == "Main" && sharp && tokens[i + 1].0 == Token::LParen && matches!(&before, Some(Token::Identifier(w)) if w == "void" || w == "int") {
+            name = "main".to_string();
+            tokens[i].0 = Token::Identifier(name.clone());
+        }
+        if matches!(before, Some(Token::Dot | Token::ColonColon)) || name != "std" && name != "main" && !free.contains(&name.as_str()) {
+            i += 1;
+            continue;
+        }
+        let at = tokens[i].1;
+        if tokens[i + 1].0 == Token::Dot {
+            let read = match (name.as_str(), &tokens[i + 2].0) {
+                ("sys", Token::Identifier(w)) if w == "argv" => Some("__sf_argv"),
+                ("os", Token::Identifier(w)) if w == "Args" => Some("__sf_argv"),
+                ("process", Token::Identifier(w)) if w == "argv" => Some("__sf_argv_js"),
+                ("sys" | "process", Token::Identifier(w)) if w == "exit" && is(tokens, i + 3, Token::LParen) => {
+                    tokens.drain(i..i + 2);
+                    None
+                }
+                ("os", Token::Identifier(w)) if w == "Exit" && is(tokens, i + 3, Token::LParen) => {
+                    tokens.splice(i..i + 3, [(Token::Identifier("exit".to_string()), at)]);
+                    None
+                }
+                _ => None,
+            };
+            if let Some(read) = read {
+                let span = Span::new(at.start, tokens[i + 2].1.end);
+                let mut read = call(read, span);
+                let mut end = i + 3;
+                if let Some((more, after)) = part(tokens, end, "slice") {
+                    read.extend(more);
+                    end = after;
+                }
+                tokens.splice(i..end, read);
+                reads = true;
+            }
+        } else if tokens[i + 1].0 == Token::ColonColon {
+            // `std::process::exit(1)`, `process::exit(1)`; `std::env::args()`, `env::args()`
+            let k = if name == "std" { i + 2 } else { i };
+            if word(tokens, k, "process") && is(tokens, k + 1, Token::ColonColon) && word(tokens, k + 2, "exit") && is(tokens, k + 3, Token::LParen) {
+                tokens.drain(i..k + 2);
+            } else if word(tokens, k, "env") && is(tokens, k + 1, Token::ColonColon) && word(tokens, k + 2, "args") && is(tokens, k + 3, Token::LParen) && is(tokens, k + 4, Token::RParen) {
+                let span = Span::new(at.start, tokens[k + 4].1.end);
+                let mut read = call("__sf_argv", span);
+                let mut end = k + 5;
+                if let Some((more, after)) = part(tokens, end, "skip") {
+                    read.extend(more);
+                    end = after;
+                }
+                // (`.collect()`, `.collect::<Vec<String>>()`: it's a list already)
+                if is(tokens, end, Token::Dot) && word(tokens, end + 1, "collect") {
+                    let mut close = end + 2;
+                    if is(tokens, close, Token::ColonColon) {
+                        while close < tokens.len() && !matches!(tokens[close].0, Token::LParen | Token::SemiColon) {
+                            close += 1;
+                        }
+                    }
+                    if is(tokens, close, Token::LParen) && is(tokens, close + 1, Token::RParen) {
+                        end = close + 2;
+                    }
+                }
+                tokens.splice(i..end, read);
+                reads = true;
+            }
+        } else if name == "main" && tokens[i + 1].0 == Token::LParen {
+            reads |= main_parameters(tokens, i);
+        }
+        i += 1;
+    }
+    // (Java's and C#'s, in a class: the program's calls it)
+    if let Some((class, returns, at)) = in_class {
+        let word = |w: &str| (Token::Identifier(w.to_string()), at);
+        let mark = |t: Token| (t, at);
+        tokens.extend([word("fn"), word("main"), mark(Token::LParen), mark(Token::RParen)]);
+        if returns {
+            tokens.extend([mark(Token::Arrow), word("int")]);
+        }
+        tokens.push(mark(Token::LBrace));
+        if returns {
+            tokens.push(word("return"));
+        }
+        tokens.extend([word(&class), mark(Token::Dot), word("main"), mark(Token::LParen), mark(Token::RParen), mark(Token::SemiColon), mark(Token::RBrace)]);
+    }
+    reads
+}
+
+/// The class that has the program's `static void main(...)` (Java; C#'s `Main`), if no function outside one is called
+/// that: its name, whether its `main` returns a number, and where that's written.
+fn main_in_class(tokens: &[Tok]) -> Option<(String, bool, Span)> {
+    let is_main = |k: usize| (is_word(&tokens[k].0, "main") || is_word(&tokens[k].0, "Main")) && tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::LParen);
+    let named = crate::fast::any_at(tokens.len(), |k| k > 1 && is_main(k) && (is_word(&tokens[k - 2].0, "static") || is_word(&tokens[k - 2].0, "async")));
+    if !named {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut class = None;
+    let mut found = None;
+    for k in 0..tokens.len() {
+        match &tokens[k].0 {
+            Token::LBrace => depth += 1,
+            Token::RBrace => depth -= 1,
+            Token::Identifier(w) if w == "class" && depth == 0 => {
+                class = match tokens.get(k + 1) {
+                    Some((Token::Identifier(name), _)) => Some(name.clone()),
+                    _ => None,
+                }
+            }
+            Token::Identifier(_) if k > 1 && is_main(k) => match (depth, &class) {
+                (0, _) => return None,
+                (1, Some(class)) if found.is_none() && is_word(&tokens[k - 2].0, "static") => found = Some((class.clone(), is_word(&tokens[k - 1].0, "int"), tokens[k].1)),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The parameters of the `main` at `i`, if it's defined there with some, made variables its body starts with: a
+/// program's `main` is given none on Windows. Returns whether its body uses any.
+fn main_parameters(tokens: &mut Vec<Tok>, i: usize) -> bool {
+    let mut depth = 0i32;
+    let Some(close) = (i + 1..tokens.len()).find(|&k| {
+        match tokens[k].0 {
+            Token::LParen | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    }) else {
+        return false;
+    };
+    let given: Vec<Tok> = tokens[i + 2..close].to_vec();
+    if given.is_empty() || given.len() == 1 && is_word(&given[0].0, "void") {
+        return false;
+    }
+    // (its body: after `-> int`, or nothing)
+    let Some(open) = (close + 1..tokens.len().min(close + 8)).find(|&k| matches!(tokens[k].0, Token::LBrace | Token::SemiColon)).filter(|&k| tokens[k].0 == Token::LBrace) else { return false };
+    let named = |part: &[Tok]| -> Option<Tok> {
+        let colon = part.iter().position(|(t, _)| *t == Token::Colon);
+        let end = colon.or_else(|| part.iter().position(|(t, _)| *t == Token::LBracket && part.last().is_some_and(|(t, _)| *t == Token::RBracket))).unwrap_or(part.len());
+        part[..end].iter().rev().find(|(t, _)| matches!(t, Token::Identifier(_))).cloned()
+    };
+    let parts: Vec<&[Tok]> = given.split(|(t, _)| *t == Token::Comma).collect();
+    let pointers = |part: &[Tok]| part.iter().any(|(t, _)| *t == Token::Colon) && part.iter().any(|(t, _)| matches!(t, Token::Star));
+    let made: Vec<(Option<Tok>, &str)> = match &parts[..] {
+        [all] => vec![(named(all), if pointers(all) { "__sf_argv_c" } else { "__sf_argv_rest" })],
+        [count, texts] => vec![(named(count), "__sf_argc"), (named(texts), if pointers(texts) { "__sf_argv_c" } else { "__sf_argv" })],
+        _ => return false,
+    };
+    let mut depth = 0i32;
+    let end = (open..tokens.len())
+        .find(|&k| {
+            match tokens[k].0 {
+                Token::LBrace => depth += 1,
+                Token::RBrace => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .unwrap_or(tokens.len());
+    let mut first = Vec::new();
+    for (name, function) in made {
+        let Some((Token::Identifier(name), at)) = name else { continue };
+        // (one the body has no use for isn't worked out)
+        if tokens[open..end].iter().any(|(t, _)| is_word(t, &name)) {
+            let text = |w: &str| (Token::Identifier(w.to_string()), at);
+            first.extend([text("let"), text(&name), (Token::Assign, at), text(function), (Token::LParen, at), (Token::RParen, at), (Token::SemiColon, at)]);
+        }
+    }
+    let reads = !first.is_empty();
+    tokens.splice(open + 1..open + 1, first);
+    tokens.drain(i + 2..close);
+    reads
 }
 
 /// Whether a program may call one of an array's functions (see `arrays.sf`): a method by one of
@@ -5074,9 +5297,9 @@ impl Pre {
                 self.import_file(&[base.with_extension("sf"), base.join("mod.sf")], &format!("{}.sf", names.join("/")), span);
                 end
             }
-            // Go's `import "math/big"`: Surf's own (see `bignum.sf`)
-            _ if matches!(tokens.get(i + 1), Some((Token::StringLiteral(path), _)) if path == "math/big") => {
-                self.go_big = true;
+            // Go's `import "math/big"`: Surf's own (see `bignum.sf`); and `import "os"` (see `args.sf`)
+            _ if matches!(tokens.get(i + 1), Some((Token::StringLiteral(path), _)) if path == "math/big" || path == "os") => {
+                self.go_big |= matches!(tokens.get(i + 1), Some((Token::StringLiteral(path), _)) if path == "math/big");
                 let next = i + 2;
                 if tokens.get(next).is_some_and(|(t, _)| *t == Token::SemiColon) { next + 1 } else { next }
             }

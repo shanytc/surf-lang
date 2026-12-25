@@ -3645,6 +3645,32 @@ int main(void) {
 A condition that only starts with parentheses still works before a block:
 `if (a + b) % 2 == 0 { ... }`.
 
+### A program's arguments
+
+What's written after the program's name when it's started, `greet Ada Bob`, read in any language's way:
+
+```rust
+import sys
+
+def main():
+    for name in sys.argv[1:]:
+        print(f"Hello {name}")
+```
+
+| Language | Written | Gives |
+|---|---|---|
+| Python | `sys.argv` | the program's name, then its arguments |
+| Rust | `std::env::args()`, `env::args().skip(1)`, `.collect()` | the same |
+| Go | `os.Args` | the same |
+| C, C++ | `int main(int argc, char** argv)` | how many, and the same as strings |
+| C, in Surf's types | `fn main(argc: int, argv: **u8)` | how many, and C's own pointers, a `null` after the last |
+| JavaScript | `process.argv`, `process.argv.slice(2)` | the program's name twice (Node's own, then the script's), then its arguments |
+| Java, C# | `static void main(String[] args)`, `static void Main(string[] args)` in a class | the arguments alone |
+
+They're a list of strings, in UTF-8 on every system. Windows gives a program its arguments as one line of text: Surf takes it apart
+by the rules Microsoft's C library has for quotes and backslashes. `sys.exit(1)`, `std::process::exit(1)`, `os.Exit(1)` and
+`process.exit(1)` end the program, as `exit(1)` does.
+
 ## Programs of several files
 A program can be split into files, each used the way its language does: C's `#include` pastes a
 file in where it's written (`#pragma once` keeps it to once, as do C's include guards), Python's

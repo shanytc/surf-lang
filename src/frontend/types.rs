@@ -1371,6 +1371,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if self.set_element(ty).is_some() {
             return matches!(field, "size" | "Count").then_some(("len", true));
         }
+        // a list's (JavaScript's and Java's `xs.length`, C#'s `xs.Count` and `args.Length`)
+        if self.list_element(ty).is_some() {
+            return matches!(field, "length" | "Length" | "Count").then_some(("len", true));
+        }
         if matches!(ty.record(), Some(Ty::Struct(s)) if s.starts_with("MapEntry<")) {
             return match field {
                 "Key" => Some(("first", false)),
@@ -1570,7 +1574,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             None if matches!(func, "__sf_block") || super::clib::gives_pointer(func) => Ty::ptr_to(Ty::Unknown),
             None if super::clib::gives_text(func) => Ty::ptr_to(Ty::U8),
             // (a thread's handle, and which thread this is: as big as an address, see `threads.sf`)
-            None if matches!(func, "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
+            None if matches!(func, "GetCommandLineW" | "CreateThread" | "pthread_self" | "__sf_atomic_load_ptr" | "__sf_atomic_cas_ptr") => Ty::ptr_to(Ty::U8),
             // a string made of pieces (`f"..."`, `format!`), and a line the user types
             // (and a value of any type shown, in the library's messages: see `Lowering::call`)
             None if func == super::strings::FORMAT || func == "__sf_shown" || super::strings::reads_a_line(func) => Ty::Str,

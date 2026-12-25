@@ -50,6 +50,7 @@ static RUNTIME_LOOKUP: &[(&str, &str)] = &[
     ("InitializeConditionVariable", "kernel32.lib"),
     ("GetLastError", "kernel32.lib"),
     ("ExitProcess", "kernel32.lib"),
+    ("GetCommandLineW", "kernel32.lib"),
 ];
 
 /// The function called `name` among `nodes` (the program and the runtime).

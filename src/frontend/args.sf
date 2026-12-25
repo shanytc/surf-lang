@@ -1,0 +1,168 @@
+// The program's arguments, as each language's programs read them: C's `main(int argc, char **argv)`, Python's `sys.argv`,
+// Rust's `std::env::args()`, Go's `os.Args`, JavaScript's `process.argv`, Java's and C#'s `main(String[] args)` (see
+// `preprocess::argument_spellings`).
+
+// (nothing until they're asked for, which a program's global may do before this one is set)
+let __sf_arguments: List<string>? = null;
+
+// The program's name and what follows it on its command line: one list, whoever asks.
+fn __sf_argv() -> List<string> {
+    if __sf_arguments != null { return __sf_arguments; }
+    let read: List<string> = [];
+    __sf_read_arguments(read);
+    __sf_arguments = read;
+    return read;
+}
+
+fn __sf_argc() -> int {
+    return __sf_argv().len();
+}
+
+// (Java, C#: without the program's name)
+fn __sf_argv_rest() -> List<string> {
+    let all = __sf_argv();
+    let rest: List<string> = [];
+    for i in 1..all.len() { rest.push(all[i]); }
+    return rest;
+}
+
+// (JavaScript's start with two names, node's and the script's: here both are the program's)
+fn __sf_argv_js() -> List<string> {
+    let all = __sf_argv();
+    let more: List<string> = [];
+    if all.len() > 0 { more.push(all[0]); }
+    for a in all { more.push(a); }
+    return more;
+}
+
+// (C's own: pointers to texts, a null one after them)
+fn __sf_argv_c() -> **u8 {
+    let all = __sf_argv();
+    let texts: **u8 = malloc((all.len() + 1) * sizeof(*u8));
+    for i in 0..all.len() {
+        let text = all[i];
+        let n = strlen(text) as int;
+        let at: *u8 = malloc(n + 1);
+        memcpy(at, text, n + 1);
+        texts[i] = at;
+    }
+    texts[all.len()] = null;
+    return texts;
+}
+
+#ifdef _WIN32
+
+// Windows gives a program its command line as one text, in UTF-16: taken apart here as Microsoft's C library does.
+fn __sf_read_arguments(into: List<string>) {
+    let line: *u16 = GetCommandLineW() as *u16;
+    let size = 0;
+    while line[size] != 0 { size += 1; }
+    // (a UTF-16 unit takes 3 bytes in UTF-8 at most)
+    let text: *u8 = malloc(size * 3 + 1);
+    let i = 0;
+    let n = 0;
+    // the program's name: quotes only hold its spaces
+    let quoted = false;
+    while line[i] != 0 && (quoted || (line[i] != 32 && line[i] != 9)) {
+        if line[i] == 34 {
+            quoted = !quoted;
+            i += 1;
+        } else {
+            i = __sf_utf16(line, i, text, &n);
+        }
+    }
+    text[n] = 0;
+    into.push(str(text));
+    loop {
+        while line[i] == 32 || line[i] == 9 { i += 1; }
+        if line[i] == 0 { break; }
+        n = 0;
+        quoted = false;
+        while line[i] != 0 && (quoted || (line[i] != 32 && line[i] != 9)) {
+            // (backslashes are themselves, but before a quote each two are one, and one left over makes the quote text)
+            let slashes = 0;
+            while line[i] == 92 {
+                slashes += 1;
+                i += 1;
+            }
+            let quote = line[i] == 34;
+            for _ in 0..(quote ? slashes >> 1 : slashes) {
+                text[n] = 92;
+                n += 1;
+            }
+            if quote {
+                if (slashes & 1) != 0 {
+                    text[n] = 34;
+                    n += 1;
+                } else if quoted && line[i + 1] == 34 {
+                    // (two quotes inside quotes are one, as text)
+                    text[n] = 34;
+                    n += 1;
+                    i += 1;
+                } else {
+                    quoted = !quoted;
+                }
+                i += 1;
+            } else if line[i] != 0 && (quoted || (line[i] != 32 && line[i] != 9)) {
+                i = __sf_utf16(line, i, text, &n);
+            }
+        }
+        text[n] = 0;
+        into.push(str(text));
+    }
+    free(text);
+}
+
+// The character at `i` of UTF-16 `line` put at `*n` in `text`, in UTF-8. Returns where the next one is.
+fn __sf_utf16(line: *u16, i: int, text: *u8, n: *int) -> int {
+    let c = line[i] as int;
+    let next = i + 1;
+    if c >= 0xD800 && c < 0xE000 {
+        let low = line[next] as int;
+        if c < 0xDC00 && low >= 0xDC00 && low < 0xE000 {
+            c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+            next += 1;
+        } else {
+            c = 0xFFFD;
+        }
+    }
+    let at = text + *n;
+    if c < 0x80 {
+        at[0] = c as u8;
+        *n += 1;
+    } else if c < 0x800 {
+        at[0] = (0xC0 | c >> 6) as u8;
+        at[1] = (0x80 | c & 63) as u8;
+        *n += 2;
+    } else if c < 0x10000 {
+        at[0] = (0xE0 | c >> 12) as u8;
+        at[1] = (0x80 | c >> 6 & 63) as u8;
+        at[2] = (0x80 | c & 63) as u8;
+        *n += 3;
+    } else {
+        at[0] = (0xF0 | c >> 18) as u8;
+        at[1] = (0x80 | c >> 12 & 63) as u8;
+        at[2] = (0x80 | c >> 6 & 63) as u8;
+        at[3] = (0x80 | c & 63) as u8;
+        *n += 4;
+    }
+    return next;
+}
+
+#else
+
+// What the system gave `main`, kept as the program starts (see `lower::KEEP_ARGUMENTS`).
+// (not set here: the globals are set after it)
+let __sf_argc_given: int;
+let __sf_argv_given: **u8;
+
+fn __sf_keep_arguments(count: int, texts: **u8) {
+    __sf_argc_given = count;
+    __sf_argv_given = texts;
+}
+
+fn __sf_read_arguments(into: List<string>) {
+    for i in 0..__sf_argc_given { into.push(str(__sf_argv_given[i])); }
+}
+
+#endif
