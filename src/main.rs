@@ -412,12 +412,10 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
         return Ok(None);
     }
 
-    let assembler = match &o.assembler {
-        Some(path) => path.clone(),
-        None => toolchain::find_assembler(backend, target)?,
-    };
+    toolchain::can_assemble(backend, target)?;
+    let assembler = o.assembler.as_deref();
     if o.verbose {
-        eprintln!("assembler: {}", assembler.display());
+        eprintln!("assembler: {}", toolchain::assembler_name(backend, target, assembler));
     }
 
     // the shared runtime, if the program uses it, in the program's folder
@@ -426,7 +424,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             return Ok(None);
         }
         let dir = output.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let (path, made) = shared_runtime::provide(dir, target, o.cpu, &shared_runtime::Tools { backend, assembler: &assembler, linker, linker_tools })?;
+        let (path, made) = shared_runtime::provide(dir, target, o.cpu, &shared_runtime::Tools { backend, assembler, linker, linker_tools })?;
         if made {
             eprintln!("built {} (Surf's runtime: {} needs it beside it)", path.display(), output.display());
         }
@@ -435,14 +433,18 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     if format == Format::Executable {
         shared(None)?;
         // FASM writes the program itself
-        toolchain::assemble(backend, target, &assembler, &asm_path, &output)?;
+        let tool = match assembler {
+            Some(path) => path.to_path_buf(),
+            None => toolchain::find_assembler(backend, target)?,
+        };
+        toolchain::assemble(backend, target, &tool, &asm_path, &output)?;
         eprintln!("built {} ({target}, {} backend, direct: no linker)", output.display(), backend.name());
         return Ok(Some(output));
     }
 
     // (a big program's code in parts, unless its object is what's wanted: see `toolchain::code_parts`)
     let parts = if o.emit == Emit::Exe { toolchain::code_parts(backend, target, own) } else { vec![own.to_string()] };
-    let made = toolchain::assemble_parts(backend, target, &assembler, &parts, runtime, &asm_path, &obj_path)?;
+    let made = toolchain::assemble_parts(backend, target, assembler, &parts, runtime, &asm_path, &obj_path)?;
     let runtime_obj = toolchain::runtime_object(&obj_path);
     surf_lang::fast::done("assembled");
     if o.emit == Emit::Obj {

@@ -126,7 +126,7 @@ fn every_case_assembles_for_the_targets_this_machine_cannot_run() {
         let out = common::scratch_dir(&format!("cross/{name}/{target}-{}-{}-{}", backend.name(), &opt.name()[1..], cpu.name()));
         let asm_path = out.join("prog.asm");
         let product = out.join(if format == Format::Executable { "prog.exe" } else { "prog.obj" });
-        toolchain::assemble_text(*backend, *target, tool, &asm, &asm_path, &product).map(|_| ()).map_err(|e| format!("[{name}] {target}/{} {} {}: {e}", backend.name(), opt.name(), cpu.name()))
+        toolchain::assemble_text(*backend, *target, Some(tool), &asm, &asm_path, &product).map(|_| ()).map_err(|e| format!("[{name}] {target}/{} {} {}: {e}", backend.name(), opt.name(), cpu.name()))
     })
     .into_iter()
     .filter_map(Result::err)

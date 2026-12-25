@@ -3,7 +3,8 @@
 //!
 //! Assemblers (looked for in this order):
 //!   masm   32-bit: $SURF_ML, <MASM32>\bin\ml.exe, Visual Studio's x86 ml.exe
-//!          64-bit: $SURF_ML64, Visual Studio's x64 ml64.exe            (Windows only)
+//!          64-bit: built in (see `crate::assembler`); $SURF_ML64, or for what that doesn't know
+//!                  Visual Studio's x64 ml64.exe                       (Windows only)
 //!   nasm   $SURF_NASM, <tools>/nasm, then Windows: %LOCALAPPDATA%\bin\NASM (winget),
 //!          C:\Program Files\NASM; elsewhere: `nasm` on PATH, /usr/local/bin, /opt/homebrew/bin
 //!   fasm   $SURF_FASM, <tools>/fasm, then C:\fasm\FASM.EXE or `fasm` on PATH
@@ -316,18 +317,52 @@ pub fn runtime_object(obj: &Path) -> PathBuf {
     obj.with_extension(format!("runtime.{ext}"))
 }
 
-/// Write generated assembly to `asm_path` and assemble it into `product`: the program's own part
+/// Whether the built-in assembler is used if no other is asked for (see `crate::assembler`).
+fn built_in(backend: Backend, target: Target) -> bool {
+    backend == Backend::MASM32 && target == Target::WINDOWS_X64 && std::env::var_os("SURF_ML64").is_none()
+}
+
+/// The assembler for `backend`, if there's one or none is needed: the message says how to get one.
+pub fn can_assemble(backend: Backend, target: Target) -> Result<(), String> {
+    if built_in(backend, target) { Ok(()) } else { find_assembler(backend, target).map(|_| ()) }
+}
+
+/// What assembles for `backend`, for `-v` to say: `tool`, the one built in, or the one found.
+pub fn assembler_name(backend: Backend, target: Target, tool: Option<&Path>) -> String {
+    match tool {
+        Some(path) => path.display().to_string(),
+        None if built_in(backend, target) => "built in".to_string(),
+        None => find_assembler(backend, target).map_or_else(|e| e, |path| path.display().to_string()),
+    }
+}
+
+/// Assembly `text` made into object `out` by `tool`; with none, by the assembler built in, if `text` is for
+/// that and it knows all of it, or else by the one for `backend`. The text is written to `asm` if it's to be
+/// kept (`keep`), or for the assembler to read.
+fn assemble_to(backend: Backend, target: Target, tool: Option<&Path>, text: &str, asm: &Path, out: &Path, keep: bool) -> Result<(), String> {
+    let write = |path: &Path, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()));
+    let made = if tool.is_none() && built_in(backend, target) { crate::assembler::assemble(text).ok() } else { None };
+    if keep || made.is_none() {
+        write(asm, text.as_bytes())?;
+    }
+    match (made, tool) {
+        (Some(object), _) => write(out, &object),
+        (None, Some(tool)) => assemble(backend, target, tool, asm, out),
+        (None, None) => assemble(backend, target, &find_assembler(backend, target)?, asm, out),
+    }
+}
+
+/// Write generated assembly to `asm_path` and assemble it into `product` (with `tool`, or if none is given as
+/// `assemble_to` does): the program's own part
 /// there, and its runtime's (if it has one) beside them (see `runtime_object`). The objects made,
 /// the program's first.
-pub fn assemble_text(backend: Backend, target: Target, tool: &Path, asm: &str, asm_path: &Path, product: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn assemble_text(backend: Backend, target: Target, tool: Option<&Path>, asm: &str, asm_path: &Path, product: &Path) -> Result<Vec<PathBuf>, String> {
     let (own, runtime) = split_runtime(asm);
-    std::fs::write(asm_path, own).map_err(|e| format!("cannot write {}: {e}", asm_path.display()))?;
-    assemble(backend, target, tool, asm_path, product)?;
+    assemble_to(backend, target, tool, own, asm_path, product, true)?;
     let mut made = vec![product.to_path_buf()];
     if let Some(text) = runtime {
         let (path, obj) = (runtime_object(asm_path), runtime_object(product));
-        std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        assemble(backend, target, tool, &path, &obj)?;
+        assemble_to(backend, target, tool, text, &path, &obj, true)?;
         made.push(obj);
     }
     Ok(made)
@@ -446,7 +481,7 @@ fn symbols(text: &str) -> impl Iterator<Item = &str> {
 
 /// Assemble each of `texts` (see `code_parts`) and the runtime's, all at once; the objects, the first at
 /// `product`, the others beside it (`prog.part2.obj`).
-pub fn assemble_parts(backend: Backend, target: Target, tool: &Path, texts: &[String], runtime: Option<&str>, asm_path: &Path, product: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn assemble_parts(backend: Backend, target: Target, tool: Option<&Path>, texts: &[String], runtime: Option<&str>, asm_path: &Path, product: &Path) -> Result<Vec<PathBuf>, String> {
     let part = |path: &Path, i: usize| if i == 0 { path.to_path_buf() } else { path.with_extension(format!("part{}.{}", i + 1, path.extension().unwrap_or_default().to_string_lossy())) };
     let count = texts.len() + usize::from(runtime.is_some());
     let made = crate::fast::abreast(count, |i| {
@@ -454,8 +489,8 @@ pub fn assemble_parts(backend: Backend, target: Target, tool: &Path, texts: &[St
             (Some(text), _) => (text.as_str(), part(asm_path, i), part(product, i)),
             (None, text) => (text.unwrap_or_default(), runtime_object(asm_path), runtime_object(product)),
         };
-        std::fs::write(&asm, text).map_err(|e| format!("cannot write {}: {e}", asm.display()))?;
-        assemble(backend, target, tool, &asm, &obj)?;
+        // (the parts' files aren't kept: see `main`)
+        assemble_to(backend, target, tool, text, &asm, &obj, i == 0 || i == texts.len())?;
         Ok(obj)
     });
     made.into_iter().collect()

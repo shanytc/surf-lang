@@ -184,7 +184,8 @@ fn look(path: &Path, stamp: &[u8]) -> Result<Found, String> {
 /// The tools a library is made with: the program's.
 pub struct Tools<'a> {
     pub backend: Backend,
-    pub assembler: &'a Path,
+    /// (none: see `toolchain::assemble_text`)
+    pub assembler: Option<&'a Path>,
     pub linker: Linker,
     /// (none with the direct linker: FASM writes the library itself)
     pub linker_tools: Option<&'a LinkerTools>,

@@ -229,18 +229,19 @@ pub fn build_surf(name: &str, src: &str, config: &Config) -> Result<PathBuf, Str
 /// executable); returns the executable's path.
 pub fn build_asm_with(name: &str, asm: &str, libs: &[String], target: Target, backend: Backend, linker: Linker) -> Result<PathBuf, String> {
     // a missing tool stops the whole test with one clear message instead of failing every case
-    let assembler = toolchain::find_assembler(backend, target).unwrap_or_else(|e| panic!("{e}"));
+    // (the one a build uses: for MASM's 64-bit code the one built in, which `tests/assembler.rs` compares with `ml64`)
+    toolchain::can_assemble(backend, target).unwrap_or_else(|e| panic!("{e}"));
 
     let dir = scratch_dir(&format!("{name}/{target}-{}-{}", backend.name(), linker.name()));
     let asm_path = dir.join("prog.asm");
     let exe = dir.join(format!("prog{}", target.exe_suffix()));
 
     if linker == Linker::Direct {
-        toolchain::assemble_text(backend, target, &assembler, asm, &asm_path, &exe)?;
+        toolchain::assemble_text(backend, target, None, asm, &asm_path, &exe)?;
     } else {
         // (the program's object and its runtime's, linked together)
         let obj = dir.join(format!("prog.{}", target.obj_extension()));
-        let objs = toolchain::assemble_text(backend, target, &assembler, asm, &asm_path, &obj)?;
+        let objs = toolchain::assemble_text(backend, target, None, asm, &asm_path, &obj)?;
         let objs: Vec<&Path> = objs.iter().map(PathBuf::as_path).collect();
         let tools = toolchain::find_linker(linker, target).unwrap_or_else(|e| panic!("{e}"));
         toolchain::link_all(linker, target, &tools, &objs, libs, &exe)?;
