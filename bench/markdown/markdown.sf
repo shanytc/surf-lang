@@ -1,0 +1,1685 @@
+// Markdown made HTML, as CommonMark 0.31 says (https://spec.commonmark.org): the file the environment's MARKDOWN names.
+//
+// Two passes, as the specification's own appendix has them. The first reads lines into a tree of blocks: quotes, lists,
+// headings, code. The second reads each paragraph's and heading's text for links, emphasis and the rest, and writes HTML.
+#include "tables.sf"
+
+#define DOCUMENT 0
+#define QUOTE 1
+#define LIST 2
+#define ITEM 3
+#define PARAGRAPH 4
+#define HEADING 5
+#define CODE 6
+#define RULE 7
+#define HTML 8
+
+#define NONE -1
+
+// ---------------------------------------------------------------- bytes
+
+// Bytes that grow as more are added.
+struct Bytes {
+    at: *u8,
+    n: int,
+    room: int,
+
+    fn need(&mut self, more: int) {
+        if self.n + more > self.room {
+            self.room = max(self.room * 2, self.n + more + 256);
+            self.at = realloc(self.at, self.room);
+        }
+    }
+    fn byte(&mut self, b: u8) {
+        self.need(1);
+        self.at[self.n] = b;
+        self.n += 1;
+    }
+    fn bytes(&mut self, from: *u8, n: int) {
+        if n <= 0 { return; }
+        self.need(n);
+        memcpy(self.at + self.n, from, n);
+        self.n += n;
+    }
+    fn text(&mut self, s: string) {
+        for b in s.bytes() { self.byte(b); }
+    }
+    // a character, in UTF-8
+    fn character(&mut self, code: int) {
+        let c = code;
+        if c == 0 || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { c = 0xFFFD; }
+        if c < 0x80 {
+            self.byte(c as u8);
+        } else if c < 0x800 {
+            self.byte((0xC0 | c >> 6) as u8);
+            self.byte((0x80 | c & 63) as u8);
+        } else if c < 0x10000 {
+            self.byte((0xE0 | c >> 12) as u8);
+            self.byte((0x80 | c >> 6 & 63) as u8);
+            self.byte((0x80 | c & 63) as u8);
+        } else {
+            self.byte((0xF0 | c >> 18) as u8);
+            self.byte((0x80 | c >> 12 & 63) as u8);
+            self.byte((0x80 | c >> 6 & 63) as u8);
+            self.byte((0x80 | c & 63) as u8);
+        }
+    }
+}
+
+// What each byte is, a bit for each kind.
+#define SPACE 1
+#define PUNCT 2
+#define LETTER 4
+#define DIGIT 8
+#define SPECIAL 16
+#define ESCAPED 32
+#define IN_URL 64
+let KINDS: [u8; 256];
+
+fn fill_kinds() {
+    for c in 0..256 {
+        let k = 0;
+        if c == 32 || (c >= 9 && c <= 13) { k |= SPACE; }
+        if (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126) { k |= PUNCT; }
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { k |= LETTER | IN_URL; }
+        if c >= 48 && c <= 57 { k |= DIGIT | IN_URL; }
+        KINDS[c] = k as u8;
+    }
+    for b in "\n\\`*_[]!<&".bytes() { KINDS[b] |= SPECIAL; }
+    for b in "&<>\"".bytes() { KINDS[b] |= ESCAPED; }
+    KINDS[0] |= ESCAPED;
+    for b in "-_.+!*'(),%#@?=;:/&$~".bytes() { KINDS[b] |= IN_URL; }
+}
+
+fn is(b: u8, kind: int) -> bool {
+    return (KINDS[b] as int & kind) != 0;
+}
+
+fn blank(b: u8) -> bool {
+    return b == b' ' || b == b'\t';
+}
+
+fn small(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' { return b + 32; }
+    return b;
+}
+
+// ---------------------------------------------------------------- the tree
+
+struct Block {
+    kind: int,
+    parent: int,
+    first: int,
+    last: int,
+    next: int,
+    open: bool,
+    // its lines in the document
+    line: int,
+    end_line: int,
+    // its text in `Converter.text`
+    from: int,
+    to: int,
+    // a heading's level, or which of the seven kinds of HTML
+    level: int,
+    // code between fences: the fence, how far in it is, and what's after it
+    fence: u8,
+    fence_size: int,
+    fence_in: int,
+    info_from: int,
+    info_to: int,
+    // lists and their items
+    ordered: bool,
+    marker: u8,
+    start: int,
+    tight: bool,
+    marker_in: int,
+    padding: int,
+}
+
+struct Reference { url_from: int, url_to: int, title_from: int, title_to: int }
+
+// ---------------------------------------------------------------- inlines
+
+// A piece of a paragraph, in a row of them: text, or where something starts or ends.
+#define T_TEXT 0
+#define T_MADE 1
+#define T_CODE 2
+#define T_SOFT 3
+#define T_HARD 4
+#define T_RAW 5
+#define T_EM 6
+#define T_EM_END 7
+#define T_STRONG 8
+#define T_STRONG_END 9
+#define T_LINK 10
+#define T_LINK_END 11
+#define T_IMAGE 12
+#define T_IMAGE_END 13
+struct Piece { kind: int, from: int, to: int, title_from: int, title_to: int, next: int, before: int }
+
+// A run of `*` or `_`.
+struct Run { mark: u8, left: int, count: int, piece: int, before: int, next: int, opens: bool, closes: bool }
+
+// A `[` or `![` that may start a link or an image.
+struct Bracket { piece: int, run: int, at: int, image: bool, active: bool, followed: bool }
+
+struct Converter {
+    src: *u8,
+    size: int,
+    blocks: list[Block],
+    tip: int,
+    // the leaves' texts, one after the other
+    text: Bytes,
+    // text made: characters spelled out, addresses
+    made: Bytes,
+    out: Bytes,
+    refs: Map<string, int>,
+    found: list[Reference],
+
+    // the line being read
+    at: int,
+    end: int,
+    column: int,
+    in_tab: bool,
+    next_at: int,
+    next_column: int,
+    indent: int,
+    is_blank: bool,
+    line: int,
+    last_matched: int,
+    old_tip: int,
+    all_closed: bool,
+
+    // the paragraph being read
+    pieces: list[Piece],
+    last_piece: int,
+    runs: list[Run],
+    last_run: int,
+    brackets: list[Bracket],
+    s: *u8,
+    pos: int,
+    start: int,
+    stop: int,
+    ticks: list[int],
+    ticks_seen: bool,
+    entities: Map<string, string>,
+}
+
+// ---------------------------------------------------------------- scanning
+
+// Where the entity at `i` (an `&`) ends, or -1.
+fn entity_end(p: *u8, i: int, n: int) -> int {
+    let k = i + 1;
+    if k < n && p[k] == b'#' {
+        k += 1;
+        let from = k;
+        if k < n && small(p[k]) == b'x' {
+            k += 1;
+            from = k;
+            while k < n && (is(p[k], DIGIT) || (small(p[k]) >= b'a' && small(p[k]) <= b'f')) { k += 1; }
+            if k - from > 6 { return NONE; }
+        } else {
+            while k < n && is(p[k], DIGIT) { k += 1; }
+            if k - from > 7 { return NONE; }
+        }
+        if k == from || k >= n || p[k] != b';' { return NONE; }
+        return k + 1;
+    }
+    let from = k;
+    while k < n && k - from < 32 && is(p[k], LETTER | DIGIT) { k += 1; }
+    if k == from || k >= n || p[k] != b';' { return NONE; }
+    return k + 1;
+}
+
+fn skip_white(p: *u8, i: int, n: int) -> int {
+    let k = i;
+    while k < n && is(p[k], SPACE) { k += 1; }
+    return k;
+}
+
+fn starts(p: *u8, i: int, n: int, word: string) -> bool {
+    let k = i;
+    for b in word.bytes() {
+        if k >= n || p[k] != b { return false; }
+        k += 1;
+    }
+    return true;
+}
+
+fn starts_any_case(p: *u8, i: int, n: int, word: string) -> bool {
+    let k = i;
+    for b in word.bytes() {
+        if k >= n || small(p[k]) != b { return false; }
+        k += 1;
+    }
+    return true;
+}
+
+// Where `word` first is from `i` on, or -1.
+fn find(p: *u8, i: int, n: int, word: string, any_case: bool) -> int {
+    for k in i..n {
+        if any_case ? starts_any_case(p, k, n, word) : starts(p, k, n, word) { return k; }
+    }
+    return NONE;
+}
+
+// Where the opening or closing tag at `i` (a `<`) ends, or -1.
+fn tag_end(p: *u8, i: int, n: int) -> int {
+    let k = i + 1;
+    let closing = k < n && p[k] == b'/';
+    if closing { k += 1; }
+    if k >= n || !is(p[k], LETTER) { return NONE; }
+    while k < n && (is(p[k], LETTER | DIGIT) || p[k] == b'-') { k += 1; }
+    if closing {
+        k = skip_white(p, k, n);
+        return k < n && p[k] == b'>' ? k + 1 : NONE;
+    }
+    loop {
+        let after = skip_white(p, k, n);
+        if after >= n { return NONE; }
+        if p[after] == b'>' { return after + 1; }
+        if p[after] == b'/' { return after + 1 < n && p[after + 1] == b'>' ? after + 2 : NONE; }
+        if after == k || !(is(p[after], LETTER) || p[after] == b'_' || p[after] == b':') { return NONE; }
+        k = after;
+        while k < n && (is(p[k], LETTER | DIGIT) || p[k] == b'_' || p[k] == b':' || p[k] == b'.' || p[k] == b'-') { k += 1; }
+        let equals = skip_white(p, k, n);
+        if equals < n && p[equals] == b'=' {
+            k = skip_white(p, equals + 1, n);
+            if k >= n { return NONE; }
+            if p[k] == b'"' || p[k] == b'\'' {
+                let quote = p[k];
+                k += 1;
+                while k < n && p[k] != quote { k += 1; }
+                if k >= n { return NONE; }
+                k += 1;
+            } else {
+                let from = k;
+                while k < n && !is(p[k], SPACE) && p[k] != b'"' && p[k] != b'\'' && p[k] != b'=' && p[k] != b'<' && p[k] != b'>' && p[k] != b'`' { k += 1; }
+                if k == from { return NONE; }
+            }
+        }
+    }
+}
+
+// Where the HTML at `i` (a `<`) ends: a tag, a comment, an instruction, a declaration or CDATA; or -1.
+fn html_end(p: *u8, i: int, n: int) -> int {
+    if i + 1 >= n { return NONE; }
+    let c = p[i + 1];
+    if c == b'?' {
+        let e = find(p, i + 2, n, "?>", false);
+        return e < 0 ? NONE : e + 2;
+    }
+    if c != b'!' { return tag_end(p, i, n); }
+    if starts(p, i, n, "<!-->") { return i + 5; }
+    if starts(p, i, n, "<!--->") { return i + 6; }
+    if starts(p, i, n, "<!--") {
+        let e = find(p, i + 4, n, "-->", false);
+        return e < 0 ? NONE : e + 3;
+    }
+    if starts(p, i, n, "<![CDATA[") {
+        let e = find(p, i + 9, n, "]]>", false);
+        return e < 0 ? NONE : e + 3;
+    }
+    if i + 2 < n && is(p[i + 2], LETTER) {
+        let e = find(p, i + 2, n, ">", false);
+        return e < 0 ? NONE : e + 1;
+    }
+    return NONE;
+}
+
+// Where the link's address at `i` ends, or -1.
+fn address_end(p: *u8, i: int, n: int) -> int {
+    let k = i;
+    if k < n && p[k] == b'<' {
+        k += 1;
+        while k < n && p[k] != b'>' {
+            if p[k] == b'\n' || p[k] == b'<' { return NONE; }
+            if p[k] == b'\\' && k + 1 < n && p[k + 1] != b'\n' { k += 1; }
+            k += 1;
+        }
+        return k < n ? k + 1 : NONE;
+    }
+    let deep = 0;
+    while k < n && p[k] > 32 && p[k] != 127 {
+        if p[k] == b'\\' && k + 1 < n && is(p[k + 1], PUNCT) {
+            k += 1;
+        } else if p[k] == b'(' {
+            deep += 1;
+        } else if p[k] == b')' {
+            if deep == 0 { break; }
+            deep -= 1;
+        }
+        k += 1;
+    }
+    if deep != 0 || (k == i && !(k < n && p[k] == b')')) { return NONE; }
+    return k;
+}
+
+// Where the link's title at `i` ends, or -1.
+fn title_end(p: *u8, i: int, n: int) -> int {
+    if i >= n { return NONE; }
+    let quote = p[i];
+    if quote == b'(' { quote = b')'; } else if quote != b'"' && quote != b'\'' { return NONE; }
+    let k = i + 1;
+    while k < n {
+        if p[k] == quote { return k + 1; }
+        if quote == b')' && p[k] == b'(' { return NONE; }
+        if p[k] == b'\\' { k += 1; }
+        k += 1;
+    }
+    return NONE;
+}
+
+// Where the label at `i` (a `[`) ends, or -1.
+fn label_end(p: *u8, i: int, n: int) -> int {
+    let k = i + 1;
+    while k < n && k - i < 1001 {
+        if p[k] == b']' { return k + 1; }
+        if p[k] == b'[' { return NONE; }
+        if p[k] == b'\\' { k += 1; }
+        k += 1;
+    }
+    return NONE;
+}
+
+// A label's text as references are found by: any case, any white space between its words.
+fn label_of(p: *u8, from: int, to: int) -> string {
+    let b = Bytes { at: null, n: 0, room: 0 };
+    let k = skip_white(p, from, to);
+    let plain = true;
+    while k < to {
+        if is(p[k], SPACE) {
+            k = skip_white(p, k, to);
+            if k < to { b.byte(b' '); }
+        } else {
+            if p[k] >= 128 { plain = false; }
+            b.byte(small(p[k]));
+            k += 1;
+        }
+    }
+    b.byte(0);
+    let label = str(b.at);
+    free(b.at);
+    if !plain { label = label.replace("ẞ", "ss").lower().replace("ß", "ss").upper().lower(); }
+    return label;
+}
+
+// The character that starts at `i`, or the one that ends before it.
+fn character_at(p: *u8, i: int) -> int {
+    let c = p[i] as int;
+    if c < 0x80 { return c; }
+    if c < 0xE0 { return (c & 31) << 6 | (p[i + 1] as int & 63); }
+    if c < 0xF0 { return (c & 15) << 12 | (p[i + 1] as int & 63) << 6 | (p[i + 2] as int & 63); }
+    return (c & 7) << 18 | (p[i + 1] as int & 63) << 12 | (p[i + 2] as int & 63) << 6 | (p[i + 3] as int & 63);
+}
+
+fn character_before(p: *u8, i: int, from: int) -> int {
+    let k = i - 1;
+    while k > from && (p[k] as int & 0xC0) == 0x80 { k -= 1; }
+    return character_at(p, k);
+}
+
+fn white(c: int) -> bool {
+    if c < 128 { return is(c as u8, SPACE); }
+    return c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+fn punctuation(c: int) -> bool {
+    if c < 128 { return is(c as u8, PUNCT); }
+    let low = 0;
+    let high = PUNCTUATION_RUNS;
+    while low < high {
+        let middle = low + high >> 1;
+        if PUNCTUATION[2 * middle + 1] < c { low = middle + 1; } else { high = middle; }
+    }
+    return low < PUNCTUATION_RUNS && PUNCTUATION[2 * low] <= c;
+}
+
+fn is_block_tag(name: string) -> bool {
+    let names = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul ";
+    return names.contains(" " + name + " ");
+}
+
+// ---------------------------------------------------------------- blocks
+
+impl Converter {
+    fn new_block(&mut self, kind: int, parent: int) -> int {
+        self.blocks.push(Block { kind: kind, parent: parent, first: NONE, last: NONE, next: NONE, open: true, line: self.line, end_line: self.line, from: self.text.n, to: self.text.n, info_from: 0, info_to: 0, tight: true });
+        return len(self.blocks) - 1;
+    }
+
+    // ------------------------------------------------ where in the line
+
+    fn look(&mut self) {
+        let i = self.at;
+        let column = self.column;
+        let p = self.src;
+        while i < self.end {
+            if p[i] == b' ' {
+                i += 1;
+                column += 1;
+            } else if p[i] == b'\t' {
+                i += 1;
+                column += 4 - column % 4;
+            } else {
+                break;
+            }
+        }
+        self.is_blank = i >= self.end;
+        self.next_at = i;
+        self.next_column = column;
+        self.indent = column - self.column;
+    }
+
+    fn go(&mut self, count: int, columns: bool) {
+        let left = count;
+        while left > 0 && self.at < self.end {
+            if self.src[self.at] == b'\t' {
+                let to_tab = 4 - self.column % 4;
+                if columns {
+                    self.in_tab = to_tab > left;
+                    let step = min(left, to_tab);
+                    self.column += step;
+                    if !self.in_tab { self.at += 1; }
+                    left -= step;
+                } else {
+                    self.in_tab = false;
+                    self.column += to_tab;
+                    self.at += 1;
+                    left -= 1;
+                }
+            } else {
+                self.in_tab = false;
+                self.at += 1;
+                self.column += 1;
+                left -= 1;
+            }
+        }
+    }
+
+    fn go_to_text(&mut self) {
+        self.at = self.next_at;
+        self.column = self.next_column;
+        self.in_tab = false;
+    }
+
+    // ------------------------------------------------ the tree
+
+    fn add_line(&mut self) {
+        if self.in_tab {
+            self.at += 1;
+            for _ in 0..4 - self.column % 4 { self.text.byte(b' '); }
+        }
+        self.text.bytes(self.src + self.at, self.end - self.at);
+        self.text.byte(b'\n');
+        self.blocks[self.tip].to = self.text.n;
+    }
+
+    fn add_child(&mut self, kind: int) -> int {
+        loop {
+            let holder = self.blocks[self.tip].kind;
+            if holder == LIST ? kind == ITEM : (holder <= ITEM && kind != ITEM) { break; }
+            self.finish(self.tip, self.line - 1);
+        }
+        let b = self.new_block(kind, self.tip);
+        let last = self.blocks[self.tip].last;
+        if last == NONE { self.blocks[self.tip].first = b; } else { self.blocks[last].next = b; }
+        self.blocks[self.tip].last = b;
+        self.tip = b;
+        return b;
+    }
+
+    fn close_unmatched(&mut self) {
+        if !self.all_closed {
+            while self.old_tip != self.last_matched {
+                let parent = self.blocks[self.old_tip].parent;
+                self.finish(self.old_tip, self.line - 1);
+                self.old_tip = parent;
+            }
+            self.all_closed = true;
+        }
+    }
+
+    fn unlink(&mut self, b: int) {
+        let parent = self.blocks[b].parent;
+        let k = self.blocks[parent].first;
+        if k == b {
+            self.blocks[parent].first = self.blocks[b].next;
+            if self.blocks[parent].last == b { self.blocks[parent].last = NONE; }
+            return;
+        }
+        while self.blocks[k].next != b { k = self.blocks[k].next; }
+        self.blocks[k].next = self.blocks[b].next;
+        if self.blocks[parent].last == b { self.blocks[parent].last = k; }
+    }
+
+    // Whether there are blank lines after `b`, before what follows it.
+    fn gap_after(&self, b: int) -> bool {
+        let next = self.blocks[b].next;
+        return next != NONE && self.blocks[b].end_line != self.blocks[next].line - 1;
+    }
+
+    fn finish(&mut self, b: int, line: int) {
+        self.blocks[b].open = false;
+        self.blocks[b].end_line = line;
+        let kind = self.blocks[b].kind;
+        let p = self.text.at;
+        if kind == PARAGRAPH {
+            self.take_references(b);
+            p = self.text.at;
+            if skip_white(p, self.blocks[b].from, self.blocks[b].to) >= self.blocks[b].to { self.unlink(b); }
+        } else if kind == CODE && self.blocks[b].fence == 0 || kind == HTML {
+            // (the blank lines at its end aren't its own)
+            let to = self.blocks[b].to;
+            let gone = 0;
+            while to > self.blocks[b].from {
+                let start = to - 1;
+                while start > self.blocks[b].from && p[start - 1] != b'\n' { start -= 1; }
+                if skip_white(p, start, to) < to { break; }
+                to = start;
+                gone += 1;
+            }
+            self.blocks[b].to = to;
+            if kind == CODE { self.blocks[b].end_line -= max(0, self.blocks[b].end_line - self.blocks[b].line + 1 - self.lines_in(b)); }
+        } else if kind == ITEM {
+            let last = self.blocks[b].last;
+            self.blocks[b].end_line = last == NONE ? self.blocks[b].line : self.blocks[last].end_line;
+        } else if kind == LIST {
+            let item = self.blocks[b].first;
+            while item != NONE && self.blocks[b].tight {
+                if self.gap_after(item) { self.blocks[b].tight = false; }
+                let inside = self.blocks[item].first;
+                while inside != NONE {
+                    if self.gap_after(inside) { self.blocks[b].tight = false; }
+                    inside = self.blocks[inside].next;
+                }
+                item = self.blocks[item].next;
+            }
+            self.blocks[b].end_line = self.blocks[self.blocks[b].last].end_line;
+        }
+        self.tip = self.blocks[b].parent;
+    }
+
+    fn lines_in(&self, b: int) -> int {
+        let n = 0;
+        for k in self.blocks[b].from..self.blocks[b].to {
+            if self.text.at[k] == b'\n' { n += 1; }
+        }
+        return n;
+    }
+
+    // The references a paragraph starts with (`[name]: address "title"`), kept, and left out of it.
+    fn take_references(&mut self, b: int) {
+        loop {
+            let p = self.text.at;
+            let from = self.blocks[b].from;
+            let to = self.blocks[b].to;
+            if from >= to || p[from] != b'[' { return; }
+            let label = label_end(p, from, to);
+            if label < 0 || label >= to || p[label] != b':' { return; }
+            if skip_white(p, from + 1, label - 1) >= label - 1 { return; }
+            let url = skip_white(p, label + 1, to);
+            let url_to = address_end(p, url, to);
+            if url_to < 0 || url_to == url { return; }
+            // (a title, and nothing else on its line; if not, the address has to end its own)
+            let title = skip_white(p, url_to, to);
+            let title_to = title > url_to ? title_end(p, title, to) : NONE;
+            let after = title_to < 0 ? url_to : title_to;
+            while after < to && blank(p[after]) { after += 1; }
+            if after < to && p[after] != b'\n' {
+                if title_to < 0 { return; }
+                title_to = NONE;
+                after = url_to;
+                while after < to && blank(p[after]) { after += 1; }
+                if after < to && p[after] != b'\n' { return; }
+            }
+            let name = label_of(p, from + 1, label - 1);
+            if !(name in self.refs) {
+                let r = Reference { url_from: self.made.n };
+                self.make_address(p, url, url_to);
+                r.url_to = self.made.n;
+                r.title_from = self.made.n;
+                if title_to >= 0 { self.make_text(p, title + 1, title_to - 1); }
+                r.title_to = self.made.n;
+                self.refs[name] = len(self.found);
+                self.found.push(r);
+            }
+            self.blocks[b].from = min(after + 1, to);
+        }
+    }
+
+    // ------------------------------------------------ what a line starts
+
+    // Whether open block `b` goes on in this line: 0 it does, 1 it doesn't, 2 the line ends it and is done.
+    fn goes_on(&mut self, b: int) -> int {
+        let kind = self.blocks[b].kind;
+        if kind == LIST { return 0; }
+        if kind == QUOTE {
+            if self.indent < 4 && !self.is_blank && self.src[self.next_at] == b'>' {
+                self.go_to_text();
+                self.go(1, false);
+                if self.at < self.end && blank(self.src[self.at]) { self.go(1, true); }
+                return 0;
+            }
+            return 1;
+        }
+        if kind == ITEM {
+            if self.is_blank {
+                if self.blocks[b].first == NONE { return 1; }
+                self.go_to_text();
+                return 0;
+            }
+            let inside = self.blocks[b].marker_in + self.blocks[b].padding;
+            if self.indent < inside { return 1; }
+            self.go(inside, true);
+            return 0;
+        }
+        if kind == CODE {
+            let fence = self.blocks[b].fence;
+            if fence != 0 {
+                if self.indent < 4 && !self.is_blank && self.src[self.next_at] == fence {
+                    let k = self.next_at;
+                    while k < self.end && self.src[k] == fence { k += 1; }
+                    if k - self.next_at >= self.blocks[b].fence_size {
+                        while k < self.end && blank(self.src[k]) { k += 1; }
+                        if k >= self.end {
+                            self.finish(b, self.line);
+                            return 2;
+                        }
+                    }
+                }
+                let inside = self.blocks[b].fence_in;
+                while inside > 0 && self.at < self.end && blank(self.src[self.at]) {
+                    self.go(1, true);
+                    inside -= 1;
+                }
+                return 0;
+            }
+            if self.indent >= 4 {
+                self.go(4, true);
+                return 0;
+            }
+            if self.is_blank {
+                self.go_to_text();
+                return 0;
+            }
+            return 1;
+        }
+        if kind == HTML { return self.is_blank && self.blocks[b].level >= 6 ? 1 : 0; }
+        if kind == PARAGRAPH { return self.is_blank ? 1 : 0; }
+        return 1;
+    }
+
+    // Which of the seven kinds of HTML block starts here, or 0.
+    fn html_kind(&self, container: int) -> int {
+        let p = self.src;
+        let i = self.next_at;
+        let n = self.end;
+        if starts_any_case(p, i, n, "<script") || starts_any_case(p, i, n, "<pre") || starts_any_case(p, i, n, "<style") || starts_any_case(p, i, n, "<textarea") {
+            let k = i + 1;
+            while k < n && is(p[k], LETTER) { k += 1; }
+            let size = k - i - 1;
+            if (size == 6 || size == 3 || size == 5 || size == 8) && (k >= n || is(p[k], SPACE) || p[k] == b'>') { return 1; }
+        }
+        if starts(p, i, n, "<!--") { return 2; }
+        if starts(p, i, n, "<?") { return 3; }
+        if starts(p, i, n, "<![CDATA[") { return 5; }
+        if starts(p, i, n, "<!") && i + 2 < n && is(p[i + 2], LETTER) { return 4; }
+        let k = i + 1;
+        if k < n && p[k] == b'/' { k += 1; }
+        let name = "";
+        while k < n && is(p[k], LETTER | DIGIT) && len(name) < 12 {
+            name += small(p[k]) as char;
+            k += 1;
+        }
+        if len(name) > 0 && (k >= n || is(p[k], SPACE) || p[k] == b'>' || (p[k] == b'/' && k + 1 < n && p[k + 1] == b'>')) && is_block_tag(name) { return 6; }
+        let lazy = !self.all_closed && !self.is_blank && self.blocks[self.tip].kind == PARAGRAPH;
+        if self.blocks[container].kind != PARAGRAPH && !lazy {
+            let e = tag_end(p, i, n);
+            if e > 0 {
+                while e < n && blank(p[e]) { e += 1; }
+                if e >= n { return 7; }
+            }
+        }
+        return 0;
+    }
+
+    // Whether the line, from `self.at`, ends an HTML block of kind `level`.
+    fn html_ends(&self, level: int) -> bool {
+        let p = self.src;
+        let i = self.at;
+        let n = self.end;
+        if level == 1 { return find(p, i, n, "</script>", true) >= 0 || find(p, i, n, "</pre>", true) >= 0 || find(p, i, n, "</style>", true) >= 0 || find(p, i, n, "</textarea>", true) >= 0; }
+        if level == 2 { return find(p, i, n, "-->", false) >= 0; }
+        if level == 3 { return find(p, i, n, "?>", false) >= 0; }
+        if level == 4 { return find(p, i, n, ">", false) >= 0; }
+        return find(p, i, n, "]]>", false) >= 0;
+    }
+
+    fn at_rule(&self) -> bool {
+        let mark = self.src[self.next_at];
+        if mark != b'*' && mark != b'-' && mark != b'_' { return false; }
+        let n = 0;
+        for k in self.next_at..self.end {
+            if self.src[k] == mark { n += 1; } else if !blank(self.src[k]) { return false; }
+        }
+        return n >= 3;
+    }
+
+    // A list's item, if one starts here. Returns whether it does.
+    fn at_item(&mut self, container: int) -> bool {
+        if self.indent >= 4 { return false; }
+        let p = self.src;
+        let i = self.next_at;
+        let k = i;
+        let ordered = false;
+        let start = 0;
+        let mark = p[i];
+        if mark == b'*' || mark == b'+' || mark == b'-' {
+            k += 1;
+        } else if is(mark, DIGIT) {
+            while k < self.end && k - i < 9 && is(p[k], DIGIT) {
+                start = start * 10 + (p[k] - b'0') as int;
+                k += 1;
+            }
+            if k >= self.end || (p[k] != b'.' && p[k] != b')') { return false; }
+            mark = p[k];
+            k += 1;
+            ordered = true;
+        } else {
+            return false;
+        }
+        if k < self.end && !blank(p[k]) { return false; }
+        if self.blocks[container].kind == PARAGRAPH {
+            // (what interrupts a paragraph has something in it, and starts at 1)
+            if ordered && start != 1 { return false; }
+            let rest = k;
+            while rest < self.end && blank(p[rest]) { rest += 1; }
+            if rest >= self.end { return false; }
+        }
+        let marker_in = self.indent;
+        let size = k - i;
+        self.go_to_text();
+        self.go(size, true);
+        let column = self.column;
+        let at = self.at;
+        let in_tab = self.in_tab;
+        loop {
+            self.go(1, true);
+            if self.column - column >= 5 || self.at >= self.end || !blank(p[self.at]) { break; }
+        }
+        let empty = self.at >= self.end;
+        let spaces = self.column - column;
+        let padding = size + spaces;
+        if spaces >= 5 || spaces < 1 || empty {
+            padding = size + 1;
+            self.column = column;
+            self.at = at;
+            self.in_tab = in_tab;
+            if self.at < self.end && blank(p[self.at]) { self.go(1, true); }
+        }
+        self.close_unmatched();
+        let tip = self.tip;
+        if self.blocks[tip].kind != LIST || self.blocks[tip].ordered != ordered || self.blocks[tip].marker != mark {
+            let l = self.add_child(LIST);
+            self.blocks[l].ordered = ordered;
+            self.blocks[l].marker = mark;
+            self.blocks[l].start = start;
+        }
+        let item = self.add_child(ITEM);
+        self.blocks[item].marker_in = marker_in;
+        self.blocks[item].padding = padding;
+        return true;
+    }
+
+    // A block that starts here: 0 none does, 1 one that holds others, 2 one that holds text, 3 one that's all there.
+    fn block_start(&mut self, container: int) -> int {
+        let p = self.src;
+        let i = self.next_at;
+        let n = self.end;
+        if self.indent >= 4 {
+            if self.blocks[self.tip].kind != PARAGRAPH && !self.is_blank {
+                self.go(4, true);
+                self.close_unmatched();
+                self.add_child(CODE);
+                return 2;
+            }
+            return 0;
+        }
+        if self.is_blank { return 0; }
+        let c = p[i];
+        if c == b'>' {
+            self.go_to_text();
+            self.go(1, false);
+            if self.at < n && blank(p[self.at]) { self.go(1, true); }
+            self.close_unmatched();
+            self.add_child(QUOTE);
+            return 1;
+        }
+        if c == b'#' {
+            let k = i;
+            while k < n && p[k] == b'#' { k += 1; }
+            let level = k - i;
+            if level <= 6 && (k >= n || blank(p[k])) {
+                while k < n && blank(p[k]) { k += 1; }
+                let e = n;
+                while e > k && blank(p[e - 1]) { e -= 1; }
+                let hashes = e;
+                while hashes > k && p[hashes - 1] == b'#' { hashes -= 1; }
+                if hashes == k || blank(p[hashes - 1]) { e = hashes; }
+                self.close_unmatched();
+                let h = self.add_child(HEADING);
+                self.blocks[h].level = level;
+                self.text.bytes(p + k, e - k);
+                self.blocks[h].to = self.text.n;
+                return 3;
+            }
+        }
+        if c == b'`' || c == b'~' {
+            let k = i;
+            while k < n && p[k] == c { k += 1; }
+            let size = k - i;
+            let fine = size >= 3;
+            if fine && c == b'`' {
+                for j in k..n {
+                    if p[j] == b'`' { fine = false; }
+                }
+            }
+            if fine {
+                self.close_unmatched();
+                let b = self.add_child(CODE);
+                self.blocks[b].fence = c;
+                self.blocks[b].fence_size = size;
+                self.blocks[b].fence_in = self.indent;
+                self.blocks[b].info_from = self.made.n;
+                k = skip_white(p, k, n);
+                let e = n;
+                while e > k && is(p[e - 1], SPACE) { e -= 1; }
+                self.make_text(p, k, e);
+                self.blocks[b].info_to = self.made.n;
+                return 3;
+            }
+        }
+        if c == b'<' {
+            let level = self.html_kind(container);
+            if level != 0 {
+                self.close_unmatched();
+                let b = self.add_child(HTML);
+                self.blocks[b].level = level;
+                return 2;
+            }
+        }
+        if (c == b'=' || c == b'-') && self.blocks[container].kind == PARAGRAPH {
+            let k = i;
+            while k < n && p[k] == c { k += 1; }
+            while k < n && blank(p[k]) { k += 1; }
+            if k >= n {
+                self.close_unmatched();
+                self.take_references(container);
+                if skip_white(self.text.at, self.blocks[container].from, self.blocks[container].to) < self.blocks[container].to {
+                    self.blocks[container].kind = HEADING;
+                    self.blocks[container].level = c == b'=' ? 1 : 2;
+                    return 3;
+                }
+            }
+        }
+        if self.at_rule() {
+            self.close_unmatched();
+            self.add_child(RULE);
+            return 3;
+        }
+        if self.at_item(container) { return 1; }
+        return 0;
+    }
+
+    fn take_line(&mut self, from: int, to: int) {
+        self.at = from;
+        self.end = to;
+        self.column = 0;
+        self.in_tab = false;
+        self.line += 1;
+        self.old_tip = self.tip;
+        // the open blocks that go on
+        let container = 0;
+        let matched = true;
+        loop {
+            let last = self.blocks[container].last;
+            if last == NONE || !self.blocks[last].open { break; }
+            self.look();
+            let how = self.goes_on(last);
+            if how == 2 { return; }
+            if how == 1 {
+                matched = false;
+                break;
+            }
+            container = last;
+        }
+        self.all_closed = container == self.old_tip;
+        self.last_matched = container;
+        // the ones that start
+        let kind = self.blocks[container].kind;
+        if kind != CODE && kind != HTML {
+            loop {
+                self.look();
+                let how = self.block_start(container);
+                if how == 3 { return; }
+                if how == 0 {
+                    self.go_to_text();
+                    break;
+                }
+                container = self.tip;
+                if how == 2 { break; }
+            }
+        }
+        // the rest is text
+        if !self.all_closed && !self.is_blank && self.blocks[self.tip].kind == PARAGRAPH {
+            self.add_line();
+            return;
+        }
+        self.close_unmatched();
+        kind = self.blocks[container].kind;
+        if kind == PARAGRAPH || kind == CODE || kind == HTML {
+            self.add_line();
+            if kind == HTML && self.blocks[container].level < 6 && self.html_ends(self.blocks[container].level) { self.finish(container, self.line); }
+        } else if self.at < self.end && !self.is_blank {
+            self.add_child(PARAGRAPH);
+            self.go_to_text();
+            self.add_line();
+        }
+    }
+
+    fn read_blocks(&mut self) {
+        self.new_block(DOCUMENT, NONE);
+        let p = self.src;
+        let i = 0;
+        while i < self.size {
+            let e = i;
+            while e < self.size && p[e] != b'\n' && p[e] != b'\r' { e += 1; }
+            self.take_line(i, e);
+            if e + 1 < self.size && p[e] == b'\r' && p[e + 1] == b'\n' { e += 1; }
+            i = e + 1;
+        }
+        while self.tip != NONE { self.finish(self.tip, self.line); }
+    }
+
+    // ------------------------------------------------ text made of text
+
+    // The character the entity from `i` to `e` stands for, added to `made`. Whether there's one.
+    fn make_entity(&mut self, p: *u8, i: int, e: int) -> bool {
+        if p[i + 1] == b'#' {
+            let code = 0;
+            if small(p[i + 2]) == b'x' {
+                for k in i + 3..e - 1 {
+                    let d = small(p[k]) as int;
+                    code = code * 16 + (d >= 97 ? d - 87 : d - 48);
+                }
+            } else {
+                for k in i + 2..e - 1 { code = code * 10 + (p[k] - b'0') as int; }
+            }
+            self.made.character(code);
+            return true;
+        }
+        if len(self.entities) == 0 { self.read_entities(); }
+        let name = "";
+        for k in i + 1..e - 1 { name += p[k] as char; }
+        if !(name in self.entities) { return false; }
+        self.made.text(self.entities[name]);
+        return true;
+    }
+
+    fn read_entities(&mut self) {
+        let name = "";
+        let value = "";
+        let named = false;
+        for c in entity_table() {
+            if !named {
+                if c == ' ' { named = true; } else { name += c; }
+            } else if c == ';' && len(value) > 0 {
+                self.entities[name] = value;
+                name = "";
+                value = "";
+                named = false;
+            } else {
+                value += c;
+            }
+        }
+    }
+
+    // `p[from..to]` with its escapes and entities made what they stand for, added to `made`.
+    fn make_text(&mut self, p: *u8, from: int, to: int) {
+        let k = from;
+        while k < to {
+            if p[k] == b'\\' && k + 1 < to && is(p[k + 1], PUNCT) {
+                self.made.byte(p[k + 1]);
+                k += 2;
+                continue;
+            }
+            if p[k] == b'&' {
+                let e = entity_end(p, k, to);
+                if e > 0 && self.make_entity(p, k, e) {
+                    k = e;
+                    continue;
+                }
+            }
+            self.made.byte(p[k]);
+            k += 1;
+        }
+    }
+
+    // A link's address, from `from` to `to` in `p`, as HTML has it, added to `made`.
+    fn make_address(&mut self, p: *u8, from: int, to: int) {
+        let a = from;
+        let b = to;
+        if a < b && p[a] == b'<' {
+            a += 1;
+            b -= 1;
+        }
+        let start = self.made.n;
+        self.make_text(p, a, b);
+        self.encode(start);
+    }
+
+    // What's in `made` from `start` on, with what an address can't have as `%20`.
+    fn encode(&mut self, start: int) {
+        let fine = true;
+        for k in start..self.made.n {
+            if !is(self.made.at[k], IN_URL) { fine = false; }
+        }
+        if fine { return; }
+        let size = self.made.n - start;
+        let old: *u8 = malloc(size);
+        memcpy(old, self.made.at + start, size);
+        self.made.n = start;
+        for k in 0..size {
+            if is(old[k], IN_URL) {
+                self.made.byte(old[k]);
+            } else {
+                let d = "0123456789ABCDEF";
+                self.made.byte(b'%');
+                self.made.byte(d.bytes[old[k] as int >> 4]);
+                self.made.byte(d.bytes[old[k] as int & 15]);
+            }
+        }
+        free(old);
+    }
+
+    // ------------------------------------------------ a paragraph's text
+
+    fn add_piece(&mut self, kind: int, from: int, to: int) -> int {
+        let k = len(self.pieces);
+        self.pieces.push(Piece { kind: kind, from: from, to: to, next: NONE, before: self.last_piece });
+        if self.last_piece != NONE { self.pieces[self.last_piece].next = k; }
+        self.last_piece = k;
+        return k;
+    }
+
+    // A piece after `at`.
+    fn insert_piece(&mut self, kind: int, at: int) {
+        let k = len(self.pieces);
+        let next = self.pieces[at].next;
+        self.pieces.push(Piece { kind: kind, next: next, before: at });
+        self.pieces[at].next = k;
+        if next == NONE { self.last_piece = k; } else { self.pieces[next].before = k; }
+    }
+
+    fn read_ticks(&mut self) {
+        let from = self.pos;
+        let k = from;
+        while k < self.stop && self.s[k] == b'`' { k += 1; }
+        let size = k - from;
+        self.pos = k;
+        // (runs of each size that aren't there: looked for once)
+        if !(self.ticks_seen && size < 80 && self.ticks[size] <= k) {
+            let i = k;
+            while i < self.stop {
+                if self.s[i] != b'`' {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < self.stop && self.s[i] == b'`' { i += 1; }
+                if i - start == size {
+                    // (a space at each end isn't part of it, unless it's all spaces)
+                    let a = k;
+                    let b = start;
+                    let edge = |c: u8| c == b' ' || c == b'\n';
+                    if b - a > 1 && edge(self.s[a]) && edge(self.s[b - 1]) {
+                        let j = a;
+                        while j < b && edge(self.s[j]) { j += 1; }
+                        if j < b {
+                            a += 1;
+                            b -= 1;
+                        }
+                    }
+                    self.add_piece(T_CODE, a, b);
+                    self.pos = i;
+                    return;
+                }
+                if i - start < 80 { self.ticks[i - start] = start; }
+            }
+            self.ticks_seen = true;
+        }
+        self.add_piece(T_TEXT, from, k);
+    }
+
+    fn read_run(&mut self) {
+        let p = self.s;
+        let from = self.pos;
+        let mark = p[from];
+        let k = from;
+        while k < self.stop && p[k] == mark { k += 1; }
+        let start = self.start;
+        let before = from > start ? character_before(p, from, start) : 10;
+        let after = k < self.stop ? character_at(p, k) : 10;
+        let left = !white(after) && (!punctuation(after) || white(before) || punctuation(before));
+        let right = !white(before) && (!punctuation(before) || white(after) || punctuation(after));
+        let opens = left;
+        let closes = right;
+        if mark == b'_' {
+            opens = left && (!right || punctuation(before));
+            closes = right && (!left || punctuation(after));
+        }
+        self.pos = k;
+        let piece = self.add_piece(T_TEXT, from, k);
+        if opens || closes {
+            let r = len(self.runs);
+            self.runs.push(Run { mark: mark, left: k - from, count: k - from, piece: piece, before: self.last_run, next: NONE, opens: opens, closes: closes });
+            if self.last_run != NONE { self.runs[self.last_run].next = r; }
+            self.last_run = r;
+        }
+    }
+
+    fn remove_run(&mut self, r: int) {
+        let before = self.runs[r].before;
+        let next = self.runs[r].next;
+        if before != NONE { self.runs[before].next = next; }
+        if next == NONE { self.last_run = before; } else { self.runs[next].before = before; }
+    }
+
+    // The runs after `bottom` matched with each other, as emphasis.
+    fn match_runs(&mut self, bottom: int) {
+        // (below these there's no opener for a closer of a kind: looked for once)
+        let bottoms: [int; 12];
+        for k in 0..12 { bottoms[k] = bottom; }
+        let closer = self.last_run;
+        while closer != NONE && self.runs[closer].before > bottom { closer = self.runs[closer].before; }
+        if closer <= bottom { return; }
+        while closer != NONE {
+            let c = self.runs[closer];
+            if !c.closes {
+                closer = c.next;
+                continue;
+            }
+            let which = (c.mark == b'_' ? 6 : 0) + (c.opens ? 3 : 0) + c.count % 3;
+            let opener = c.before;
+            let matched = false;
+            while opener > bottom && opener > bottoms[which] {
+                let o = self.runs[opener];
+                if o.mark == c.mark && o.opens && !((c.opens || o.closes) && c.count % 3 != 0 && (o.count + c.count) % 3 == 0) {
+                    matched = true;
+                    break;
+                }
+                opener = o.before;
+            }
+            if !matched {
+                bottoms[which] = c.before;
+                if !c.opens { self.remove_run(closer); }
+                closer = c.next;
+                continue;
+            }
+            let used = c.left >= 2 && self.runs[opener].left >= 2 ? 2 : 1;
+            self.runs[opener].left -= used;
+            self.runs[closer].left -= used;
+            let a = self.runs[opener].piece;
+            let b = c.piece;
+            self.pieces[a].to -= used;
+            self.pieces[b].from += used;
+            self.insert_piece(used == 2 ? T_STRONG : T_EM, a);
+            self.insert_piece(used == 2 ? T_STRONG_END : T_EM_END, self.pieces[b].before);
+            // (what's between them matched nothing)
+            self.runs[opener].next = closer;
+            self.runs[closer].before = opener;
+            if self.runs[opener].left == 0 { self.remove_run(opener); }
+            if self.runs[closer].left == 0 {
+                let next = self.runs[closer].next;
+                self.remove_run(closer);
+                closer = next;
+            }
+        }
+        while self.last_run > bottom { self.remove_run(self.last_run); }
+    }
+
+    // A `]`: a link's or an image's end, or itself.
+    fn read_close(&mut self) {
+        let p = self.s;
+        let at = self.pos;
+        self.pos += 1;
+        if len(self.brackets) == 0 {
+            self.add_piece(T_TEXT, at, at + 1);
+            return;
+        }
+        let b = self.brackets[-1];
+        if !b.active {
+            self.brackets.pop();
+            self.add_piece(T_TEXT, at, at + 1);
+            return;
+        }
+        let r = Reference { url_from: 0 };
+        let matched = false;
+        let k = at + 1;
+        if k < self.stop && p[k] == b'(' {
+            let url = skip_white(p, k + 1, self.stop);
+            let url_to = address_end(p, url, self.stop);
+            if url_to >= 0 {
+                let title = skip_white(p, url_to, self.stop);
+                let title_to = title > url_to ? title_end(p, title, self.stop) : NONE;
+                let close = skip_white(p, title_to < 0 ? url_to : title_to, self.stop);
+                if close < self.stop && p[close] == b')' {
+                    r.url_from = self.made.n;
+                    self.make_address(p, url, url_to);
+                    r.url_to = self.made.n;
+                    r.title_from = self.made.n;
+                    if title_to >= 0 { self.make_text(p, title + 1, title_to - 1); }
+                    r.title_to = self.made.n;
+                    self.pos = close + 1;
+                    matched = true;
+                }
+            }
+        }
+        if !matched && len(self.found) > 0 {
+            let from = NONE;
+            let to = NONE;
+            let e = k < self.stop && p[k] == b'[' ? label_end(p, k, self.stop) : NONE;
+            if e > k + 2 {
+                from = k + 1;
+                to = e - 1;
+            } else if !b.followed {
+                from = b.at;
+                to = at;
+            }
+            if from != NONE && to - from < 1000 {
+                let name = label_of(p, from, to);
+                if name in self.refs {
+                    r = self.found[self.refs[name]];
+                    self.pos = e > 0 ? e : at + 1;
+                    matched = true;
+                }
+            }
+        }
+        self.brackets.pop();
+        if !matched {
+            self.add_piece(T_TEXT, at, at + 1);
+            return;
+        }
+        let open = &self.pieces[b.piece];
+        open.kind = b.image ? T_IMAGE : T_LINK;
+        open.from = r.url_from;
+        open.to = r.url_to;
+        open.title_from = r.title_from;
+        open.title_to = r.title_to;
+        self.match_runs(b.run);
+        self.add_piece(b.image ? T_IMAGE_END : T_LINK_END, 0, 0);
+        if !b.image {
+            // (no link is in another)
+            let i = len(self.brackets) - 1;
+            while i >= 0 {
+                if !self.brackets[i].image {
+                    if !self.brackets[i].active { break; }
+                    self.brackets[i].active = false;
+                }
+                i -= 1;
+            }
+        }
+    }
+
+    // `<https://...>`, `<name@host>`, or a tag.
+    fn read_less(&mut self) {
+        let p = self.s;
+        let i = self.pos;
+        let n = self.stop;
+        let k = i + 1;
+        let mail = false;
+        let link = false;
+        if k < n && is(p[k], LETTER) {
+            while k < n && k - i <= 33 && (is(p[k], LETTER | DIGIT) || p[k] == b'+' || p[k] == b'.' || p[k] == b'-') { k += 1; }
+            if k < n && p[k] == b':' && k - i > 2 && k - i <= 33 {
+                while k < n && p[k] > 32 && p[k] != b'<' && p[k] != b'>' { k += 1; }
+                link = k < n && p[k] == b'>';
+            }
+        }
+        if !link {
+            k = i + 1;
+            while k < n && (is(p[k], LETTER | DIGIT) || (is(p[k], PUNCT) && ".!#$%&'*+/=?^_`{|}~-".contains(p[k] as char))) { k += 1; }
+            if k > i + 1 && k < n && p[k] == b'@' {
+                k += 1;
+                mail = true;
+                loop {
+                    let from = k;
+                    while k < n && (is(p[k], LETTER | DIGIT) || p[k] == b'-') { k += 1; }
+                    if k == from || k - from > 63 || p[from] == b'-' || p[k - 1] == b'-' { mail = false; }
+                    if !mail || k >= n || p[k] != b'.' { break; }
+                    k += 1;
+                }
+                if k >= n || p[k] != b'>' { mail = false; }
+            }
+        }
+        if link || mail {
+            let start = self.made.n;
+            if mail { self.made.text("mailto:"); }
+            self.made.bytes(p + i + 1, k - i - 1);
+            self.encode(start);
+            self.add_piece(T_LINK, start, self.made.n);
+            self.add_piece(T_TEXT, i + 1, k);
+            self.add_piece(T_LINK_END, 0, 0);
+            self.pos = k + 1;
+            return;
+        }
+        let e = html_end(p, i, n);
+        if e > 0 {
+            self.add_piece(T_RAW, i, e);
+            self.pos = e;
+            return;
+        }
+        self.add_piece(T_TEXT, i, i + 1);
+        self.pos = i + 1;
+    }
+
+    fn write_inlines(&mut self, block_from: int, block_to: int) {
+        let p = self.text.at;
+        self.s = p;
+        self.start = skip_white(p, block_from, block_to);
+        self.stop = block_to;
+        while self.stop > self.start && is(p[self.stop - 1], SPACE) { self.stop -= 1; }
+        self.pos = self.start;
+        self.last_piece = NONE;
+        self.last_run = NONE;
+        self.ticks_seen = false;
+        self.pieces.clear();
+        self.runs.clear();
+        self.brackets.clear();
+        while self.pos < self.stop {
+            let i = self.pos;
+            let c = p[i];
+            if !is(c, SPECIAL) {
+                let k = i + 1;
+                while k < self.stop && !is(p[k], SPECIAL) { k += 1; }
+                self.pos = k;
+                if k < self.stop && p[k] == b'\n' {
+                    // (a line's end: two spaces before it break the line)
+                    let e = k;
+                    while e > i && p[e - 1] == b' ' { e -= 1; }
+                    self.add_piece(T_TEXT, i, e);
+                    self.add_piece(k - e >= 2 ? T_HARD : T_SOFT, 0, 0);
+                    k += 1;
+                    while k < self.stop && p[k] == b' ' { k += 1; }
+                    self.pos = k;
+                } else {
+                    self.add_piece(T_TEXT, i, k);
+                }
+                continue;
+            }
+            if c == b'\n' {
+                self.add_piece(T_SOFT, 0, 0);
+                self.pos += 1;
+                while self.pos < self.stop && p[self.pos] == b' ' { self.pos += 1; }
+            } else if c == b'\\' {
+                if i + 1 < self.stop && p[i + 1] == b'\n' {
+                    self.add_piece(T_HARD, 0, 0);
+                    self.pos += 2;
+                } else if i + 1 < self.stop && is(p[i + 1], PUNCT) {
+                    self.add_piece(T_TEXT, i + 1, i + 2);
+                    self.pos += 2;
+                } else {
+                    self.add_piece(T_TEXT, i, i + 1);
+                    self.pos += 1;
+                }
+            } else if c == b'`' {
+                self.read_ticks();
+            } else if c == b'*' || c == b'_' {
+                self.read_run();
+            } else if c == b'[' || (c == b'!' && i + 1 < self.stop && p[i + 1] == b'[') {
+                let size = c == b'!' ? 2 : 1;
+                self.pos += size;
+                let piece = self.add_piece(T_TEXT, i, i + size);
+                if len(self.brackets) > 0 { self.brackets[-1].followed = true; }
+                self.brackets.push(Bracket { piece: piece, run: self.last_run, at: i + size, image: size == 2, active: true });
+            } else if c == b']' {
+                self.read_close();
+            } else if c == b'<' {
+                self.read_less();
+            } else if c == b'&' {
+                let e = entity_end(p, i, self.stop);
+                let start = self.made.n;
+                if e > 0 && self.make_entity(p, i, e) {
+                    self.add_piece(T_MADE, start, self.made.n);
+                    self.pos = e;
+                } else {
+                    self.add_piece(T_TEXT, i, i + 1);
+                    self.pos += 1;
+                }
+            } else {
+                self.add_piece(T_TEXT, i, i + 1);
+                self.pos += 1;
+            }
+        }
+        self.match_runs(NONE);
+        self.write_pieces();
+    }
+
+    // ------------------------------------------------ HTML
+
+    fn escaped(&mut self, p: *u8, from: int, to: int) {
+        let start = from;
+        let k = from;
+        while k < to {
+            if is(p[k], ESCAPED) {
+                self.out.bytes(p + start, k - start);
+                let c = p[k];
+                if c == b'&' {
+                    self.out.text("&amp;");
+                } else if c == b'<' {
+                    self.out.text("&lt;");
+                } else if c == b'>' {
+                    self.out.text("&gt;");
+                } else if c == b'"' {
+                    self.out.text("&quot;");
+                } else {
+                    self.out.character(0xFFFD);
+                }
+                start = k + 1;
+            }
+            k += 1;
+        }
+        self.out.bytes(p + start, to - start);
+    }
+
+    fn write_pieces(&mut self) {
+        let k = len(self.pieces) > 0 ? 0 : NONE;
+        // (inside an image only the text is written: what's shown in its place)
+        let images: list[int] = [];
+        while k != NONE {
+            let t = self.pieces[k];
+            let plain = len(images) > 0;
+            if t.kind == T_TEXT {
+                if t.to > t.from { self.escaped(self.s, t.from, t.to); }
+            } else if t.kind == T_MADE {
+                self.escaped(self.made.at, t.from, t.to);
+            } else if t.kind == T_CODE {
+                if !plain { self.out.text("<code>"); }
+                let from = t.from;
+                for j in t.from..t.to {
+                    if self.s[j] == b'\n' {
+                        self.escaped(self.s, from, j);
+                        self.out.byte(b' ');
+                        from = j + 1;
+                    }
+                }
+                self.escaped(self.s, from, t.to);
+                if !plain { self.out.text("</code>"); }
+            } else if t.kind == T_SOFT {
+                self.out.byte(b'\n');
+            } else if t.kind == T_IMAGE {
+                if !plain {
+                    self.out.text("<img src=\"");
+                    self.escaped(self.made.at, t.from, t.to);
+                    self.out.text("\" alt=\"");
+                }
+                images.push(k);
+            } else if t.kind == T_IMAGE_END {
+                let i = self.pieces[images.pop()];
+                if len(images) == 0 {
+                    self.out.byte(b'"');
+                    self.write_title(i.title_from, i.title_to);
+                    self.out.text(" />");
+                }
+            } else if plain {
+                if t.kind == T_HARD { self.out.byte(b'\n'); }
+            } else if t.kind == T_HARD {
+                self.out.text("<br />\n");
+            } else if t.kind == T_RAW {
+                self.out.bytes(self.s + t.from, t.to - t.from);
+            } else if t.kind == T_EM {
+                self.out.text("<em>");
+            } else if t.kind == T_EM_END {
+                self.out.text("</em>");
+            } else if t.kind == T_STRONG {
+                self.out.text("<strong>");
+            } else if t.kind == T_STRONG_END {
+                self.out.text("</strong>");
+            } else if t.kind == T_LINK {
+                self.out.text("<a href=\"");
+                self.escaped(self.made.at, t.from, t.to);
+                self.out.byte(b'"');
+                self.write_title(t.title_from, t.title_to);
+                self.out.byte(b'>');
+            } else {
+                self.out.text("</a>");
+            }
+            k = t.next;
+        }
+    }
+
+    fn write_title(&mut self, from: int, to: int) {
+        if to > from {
+            self.out.text(" title=\"");
+            self.escaped(self.made.at, from, to);
+            self.out.byte(b'"');
+        }
+    }
+
+    fn new_line(&mut self) {
+        if self.out.n > 0 && self.out.at[self.out.n - 1] != b'\n' { self.out.byte(b'\n'); }
+    }
+
+    fn write_block(&mut self, k: int, tight: bool) {
+        let b = self.blocks[k];
+        if b.kind == PARAGRAPH {
+            if tight {
+                self.write_inlines(b.from, b.to);
+                return;
+            }
+            self.new_line();
+            self.out.text("<p>");
+            self.write_inlines(b.from, b.to);
+            self.out.text("</p>\n");
+            return;
+        }
+        if b.kind == ITEM {
+            self.out.text("<li>");
+            self.write_inside(b.first, tight);
+            self.out.text("</li>\n");
+            return;
+        }
+        if b.kind != DOCUMENT { self.new_line(); }
+        if b.kind == HEADING {
+            let level = (48 + b.level) as u8;
+            self.out.text("<h");
+            self.out.byte(level);
+            self.out.byte(b'>');
+            self.write_inlines(b.from, b.to);
+            self.out.text("</h");
+            self.out.byte(level);
+            self.out.text(">\n");
+        } else if b.kind == QUOTE {
+            self.out.text("<blockquote>\n");
+            self.write_inside(b.first, false);
+            self.new_line();
+            self.out.text("</blockquote>\n");
+        } else if b.kind == LIST {
+            if b.ordered {
+                self.out.text("<ol");
+                if b.start != 1 {
+                    self.out.text(f" start=\"{b.start}\"");
+                }
+                self.out.text(">\n");
+            } else {
+                self.out.text("<ul>\n");
+            }
+            self.write_inside(b.first, b.tight);
+            self.out.text(b.ordered ? "</ol>\n" : "</ul>\n");
+        } else if b.kind == CODE {
+            self.out.text("<pre><code");
+            if b.info_to > b.info_from {
+                let e = b.info_from;
+                while e < b.info_to && !is(self.made.at[e], SPACE) { e += 1; }
+                self.out.text(" class=\"language-");
+                self.escaped(self.made.at, b.info_from, e);
+                self.out.byte(b'"');
+            }
+            self.out.byte(b'>');
+            self.escaped(self.text.at, b.from, b.to);
+            self.out.text("</code></pre>\n");
+        } else if b.kind == RULE {
+            self.out.text("<hr />\n");
+        } else if b.kind == HTML {
+            self.out.bytes(self.text.at + b.from, b.to - b.from);
+            self.new_line();
+        } else {
+            self.write_inside(b.first, false);
+        }
+    }
+
+    fn write_inside(&mut self, first: int, tight: bool) {
+        let k = first;
+        while k != NONE {
+            self.write_block(k, tight);
+            k = self.blocks[k].next;
+        }
+    }
+}
+
+// The HTML of Markdown text `src`, `size` bytes: `at` and `n` of what's returned.
+fn convert(src: *u8, size: int) -> Bytes {
+    let c = Converter { src: src, size: size, ticks: vec![0; 80] };
+    c.read_blocks();
+    c.write_block(0, false);
+    free(c.text.at);
+    free(c.made.at);
+    return c.out;
+}
+
+fn main() {
+    fill_kinds();
+    let path = getenv("MARKDOWN");
+    if path == null {
+        print("the environment's MARKDOWN names the file to read");
+        exit(1);
+    }
+    let file: *void = fopen(path, "rb");
+    if file == null {
+        print("can't read it");
+        exit(1);
+    }
+    let input = Bytes { at: null, n: 0, room: 0 };
+    loop {
+        input.need(1 << 20);
+        let got = fread(input.at + input.n, 1, 1 << 20, file) as int;
+        if got <= 0 { break; }
+        input.n += got;
+    }
+    fclose(file);
+    let html = convert(input.at, input.n);
+    let to: *void = fopen(getenv("HTML"), "wb");
+    fwrite(html.at, 1, html.n, to);
+    fclose(to);
+}
