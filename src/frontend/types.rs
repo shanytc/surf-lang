@@ -662,19 +662,37 @@ impl Types {
                 t.fields.insert((owner, f.name.clone()), Ty::Unknown);
             }
         }
+        crate::fast::done("T vectors asked");
         let (mut params_of, mut returns, mut fixed_returns) = (HashMap::default(), HashMap::default(), HashSet::default());
-        for n in nodes {
-            if let IRNode::Function { name, params, return_type, .. } = n {
-                let scoped: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect();
-                for ((_, declared), var) in params.iter().zip(&scoped) {
-                    t.declare(var, declared);
+        // (a big program's names put together on several threads)
+        let signatures = crate::fast::parts(nodes, |part| {
+            let functions = part.iter().filter_map(|n| match n {
+                IRNode::Function { name, params, return_type, .. } => {
+                    let scoped: Vec<(String, Ty, bool)> = params.iter().map(|(p, ty)| ([name, "_", p, VAR_NAME_EXTENSION].concat(), Ty::from_declared(ty), !ty.has_holes())).collect();
+                    Some((name.clone(), scoped.iter().map(|(p, ..)| p.clone()).collect::<Vec<String>>(), scoped, name.clone(), Ty::from_declared(return_type), (!return_type.has_holes()).then(|| name.clone())))
                 }
-                params_of.insert(name.clone(), scoped);
-                returns.insert(name.clone(), Ty::from_declared(return_type));
-                if !return_type.has_holes() {
-                    fixed_returns.insert(name.clone());
+                _ => None,
+            });
+            functions.collect::<Vec<_>>()
+        });
+        let count = signatures.iter().map(Vec::len).sum();
+        params_of.reserve(count);
+        returns.reserve(count);
+        fixed_returns.reserve(count);
+        for (name, params, scoped, again, gives, fixed) in signatures.into_iter().flatten() {
+            for (var, ty, whole) in scoped {
+                if whole {
+                    t.fixed.insert(var.clone());
+                }
+                if ty != Ty::Unknown {
+                    t.vars.insert(var, ty);
                 }
             }
+            params_of.insert(name, params);
+            returns.insert(again, gives);
+            fixed_returns.extend(fixed);
+        }
+        for n in nodes {
             // global variables
             if let IRNode::VarDecl(locals) = n {
                 for local in locals {
@@ -684,7 +702,9 @@ impl Types {
         }
 
         (t.params, t.returns, t.fixed_returns) = (Arc::new(params_of), Arc::new(returns), Arc::new(fixed_returns));
+        crate::fast::done("T signatures");
         if t.apart(nodes) {
+            crate::fast::done("T end of apart");
             t.finish_fields();
             return t;
         }
@@ -768,6 +788,7 @@ impl Types {
         // (each thread takes the next few functions as it's done with some)
         let next = std::sync::atomic::AtomicUsize::new(0);
         let shared = std::sync::atomic::AtomicBool::new(globals.found_shared > 0);
+        crate::fast::done("T globals");
         let starts: Vec<Mutex<Option<Types>>> = (0..threads).map(|_| Mutex::new(Some(start(self)))).collect();
         let found = crate::fast::abreast(threads, |i| {
             const FEW: usize = 16;
@@ -801,6 +822,7 @@ impl Types {
                 }
             }
         });
+        crate::fast::done("T threads");
         let mut kept = !shared.into_inner();
         let mut made = self.defs.optionals.write().unwrap();
         if made.len() > optionals {
@@ -826,6 +848,7 @@ impl Types {
                 self.new_maps.extend(t.new_maps);
                 self.new_sets.extend(t.new_sets);
             }
+            crate::fast::done("T merged");
             self.hints = true;
         } else {
             drop(found);

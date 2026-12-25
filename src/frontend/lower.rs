@@ -95,19 +95,20 @@ fn new_in_blocks(nodes: &[IRNode], types: &Types, defs: &Defs) -> bool {
     if defs.c_heap {
         return false;
     }
-    // (most programs neither free anything nor cast to a struct's pointer: nothing to work types out for)
-    let asked = crate::fast::any(nodes, |node| {
+    // (few functions free anything or cast to a pointer: the others have nothing to work types out for)
+    let asks = |node: &&IRNode| {
+        // (the runtime's own functions; a method's name starts as theirs do)
+        if matches!(node, IRNode::Function { name, .. } if super::runtime::is_runtime(name) && super::structs::method_parts(name).is_none()) {
+            return false;
+        }
         let asked = std::cell::Cell::new(false);
         super::optimize::visit(
-            std::slice::from_ref(node),
+            std::slice::from_ref(*node),
             &mut |n| asked.set(asked.get() || matches!(n, IRNode::Call { name, .. } if name == DELETE)),
             &mut |e| asked.set(asked.get() || matches!(e, Expr::Cast { ty: Type::Pointer(_), .. })),
         );
         asked.get()
-    });
-    if !asked {
-        return true;
-    }
+    };
     let pointed = |ty: &Ty| match ty {
         Ty::Ptr(inner) => match &**inner {
             Ty::Struct(s) => Some(s.clone()),
@@ -116,11 +117,7 @@ fn new_in_blocks(nodes: &[IRNode], types: &Types, defs: &Defs) -> bool {
         _ => None,
     };
     let mut fine = true;
-    for node in nodes {
-        // (the runtime's own functions; a method's name starts as theirs do)
-        if matches!(node, IRNode::Function { name, .. } if super::runtime::is_runtime(name) && super::structs::method_parts(name).is_none()) {
-            continue;
-        }
+    for node in crate::fast::parts(nodes, |part| part.iter().filter(asks).collect::<Vec<_>>()).into_iter().flatten() {
         let one = std::slice::from_ref(node);
         super::operators::each_expr(one, &mut |e| {
             if let Expr::Cast { ty, expr } = e
@@ -192,6 +189,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     crate::fast::done("lowering: cells");
     let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
     types.share();
+    crate::fast::done("L inferred");
     // (how the program's sets are made, see `sets.sf`'s `made`)
     let mut set_ways = [true, false, false, false];
     let mut made_collection = false;
@@ -223,6 +221,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (whether the program makes Python's `collections`, which print as Python's: see `maps.sf`)
     // (or a `defaultdict` or an `OrderedDict`, made by `#map(#made, n)`: see `maps::MADE`)
     let collections = makes_collections(&nodes) || made_collection;
+    crate::fast::done("L ways");
     let small_blocks = new_in_blocks(&nodes, &types, defs);
     crate::fast::done("lowering: types");
     let mut l = Lowering {

@@ -153,10 +153,13 @@ pub fn method_type(v: &Ty, method: &str, args: &[Expr], of: &dyn Fn(&Expr) -> Ty
 
 /// Whether the program `nodes` (with structs `defs`) has vectors: one is declared, or made.
 pub fn used(nodes: &[IRNode], defs: &Defs) -> bool {
-    let typed = |ty: &Type| match ty {
-        Type::Int | Type::Float | Type::F32 | Type::String | Type::Char | Type::I8 | Type::U8 | Type::Bool | Type::Void | Type::Infer => false,
-        ty => format!("{ty:?}").contains("Vector("),
-    };
+    fn typed(ty: &Type) -> bool {
+        match ty {
+            Type::Int | Type::Float | Type::F32 | Type::String | Type::Char | Type::I8 | Type::U8 | Type::Bool | Type::Void | Type::Infer => false,
+            Type::Pointer(inner) | Type::Array(inner, _) => typed(inner),
+            ty => format!("{ty:?}").contains("Vector("),
+        }
+    }
     let named = |name: &str| name == "simd" || name.contains("Vector(") || made(name).is_some();
     let found = crate::fast::any(nodes, |n| {
         let found = std::cell::Cell::new(false);
