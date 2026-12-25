@@ -2076,34 +2076,24 @@ impl Check<'_, '_> {
         {
             return self.expr(address);
         }
-        // a float: what `fexpr` makes
-        if self.cg.types.of(e).resolved().is_float() {
-            let fine = match e {
-                Expr::Literal(_) | Expr::Variable(_) | Expr::Ternary { .. } | Expr::Cast { .. } | Expr::At { .. } => true,
-                Expr::Unary { op, .. } => matches!(op, Token::Minus | Token::Star),
-                Expr::Binary { op, .. } => matches!(op, Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent),
-                Expr::Call { name, .. } => self.call(name),
-                _ => false,
-            };
-            return fine && children(e).into_iter().all(|c| self.expr(c));
-        }
+        // (whether it's a float is asked only where it makes a difference: that looks at all of `e`)
+        let float = || self.cg.types.of(e).resolved().is_float();
         let fine = match e {
             Expr::Literal(_) | Expr::Sizeof(_) => true,
-            Expr::Variable(name) => self.var(name),
-            Expr::Binary { op, .. } => {
-                is_comparison(op)
-                    || matches!(
-                        op,
-                        Token::Plus | Token::Minus | Token::Star | Token::IntDiv | Token::Percent | Token::Ampersand | Token::Pipe | Token::Caret | Token::Shl | Token::Shr | Token::AndAnd | Token::OrOr
-                    )
-            }
+            Expr::Variable(name) => self.var(name) || float(),
+            Expr::Binary { op, .. } => match op {
+                Token::Plus | Token::Minus | Token::Star | Token::Percent | Token::AndAnd | Token::OrOr => true,
+                Token::Slash => float(),
+                Token::IntDiv | Token::Ampersand | Token::Pipe | Token::Caret | Token::Shl | Token::Shr => !float(),
+                _ => is_comparison(op),
+            },
             Expr::Unary { op: Token::Ampersand, expr } => match &**expr {
                 Expr::Variable(name) => self.var(name),
                 Expr::Unary { op: Token::Star, .. } => true,
                 _ => false,
             },
-            Expr::Unary { op: Token::Star, .. } => true,
-            Expr::Unary { op, .. } => matches!(op, Token::Minus | Token::Bang | Token::Tilde),
+            Expr::Unary { op: Token::Star | Token::Minus, .. } => true,
+            Expr::Unary { op, .. } => matches!(op, Token::Bang | Token::Tilde) && !float(),
             Expr::Call { name, .. } => self.call(name),
             Expr::Chain { operands, ops } => ops.iter().all(is_comparison) && !operands.iter().any(|o| self.cg.types.of(o).resolved().is_float()),
             Expr::At { .. } | Expr::Cast { .. } | Expr::Ternary { .. } => true,
