@@ -126,11 +126,15 @@ fn renamed(body: &mut [IRNode], fused: bool, to: &dyn Fn(&str) -> Option<String>
 /// Program `nodes`, whose functions are `functions`, with each math function it uses made for both
 /// kinds of CPU (see the top of this file); `None` if it uses none.
 pub fn math_by_cpu(nodes: &[IRNode], functions: &Functions) -> Option<(Vec<IRNode>, Functions)> {
+    let chosen = |f: &str| runtime::shared_math(f).is_some_and(|c| c != "sincos");
+    if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if chosen(name))) {
+        return None;
+    }
     let bodies: HashMap<&str, &[IRNode]> = nodes.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n { Some((name.as_str(), &body[..])) } else { None }).collect();
     if !bodies.contains_key("main") {
         return None;
     }
-    let mut chosen: Vec<String> = reached(&bodies, "main", |_| true).into_iter().filter(|f| runtime::shared_math(f).is_some_and(|c| c != "sincos")).collect();
+    let mut chosen: Vec<String> = reached(&bodies, "main", |_| true).into_iter().filter(|f| chosen(f)).collect();
     chosen.sort();
     if chosen.is_empty() {
         return None;

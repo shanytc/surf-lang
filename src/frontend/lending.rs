@@ -37,10 +37,14 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
         .collect();
     // functions called with what other code was given, as it was: function values (and
     // lambdas), traits' default methods
-    let mut forwarded = HashSet::default();
-    for (_, body) in functions.values() {
-        values(body, &mut forwarded);
-    }
+    let mut forwarded: HashSet<String> = crate::fast::parts(nodes, |part| {
+        let mut found = HashSet::default();
+        values(part, &mut found);
+        found
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     for t in &defs.traits {
         forwarded.extend(t.methods.iter().filter_map(|m| m.default.clone()));
     }

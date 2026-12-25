@@ -402,14 +402,21 @@ pub const SOURCE_WITHOUT_MATH: &str = concat!(include_str!("runtime.sf"), includ
 pub fn wants_math(text: &[char], nodes: &[super::IRNode]) -> bool {
     let named = |name: &str| own_shared(name).is_some() || (name.starts_with(PREFIX) && math(name));
     let part = |c: char| c.is_alphanumeric() || c == '_';
-    if text.windows(2).any(|w| w == ['*', '*']) || text.chunk_by(|a, b| part(*a) && part(*b)).any(|word| part(word[0]) && named(&word.iter().collect::<String>())) {
+    if text.windows(2).any(|w| w == ['*', '*']) {
         return true;
     }
-    let mut called = false;
-    super::operators::each_expr(nodes, &mut |e| {
-        called |= matches!(e, super::Expr::Call { name, .. } | super::Expr::Method { method: name, .. } if named(name)) || matches!(e, super::Expr::Binary { op: super::Token::Power, .. });
-    });
-    called
+    // (each different word once)
+    let mut seen: crate::fast::HashSet<&[char]> = Default::default();
+    if text.chunk_by(|a, b| part(*a) && part(*b)).any(|word| part(word[0]) && seen.insert(word) && named(&word.iter().collect::<String>())) {
+        return true;
+    }
+    crate::fast::any(nodes, |n| {
+        let mut called = false;
+        super::operators::each_expr(std::slice::from_ref(n), &mut |e| {
+            called |= matches!(e, super::Expr::Call { name, .. } | super::Expr::Method { method: name, .. } if named(name)) || matches!(e, super::Expr::Binary { op: super::Token::Power, .. });
+        });
+        called
+    })
 }
 
 /// Stops the program: a number turned into an enum's value isn't one of its values' numbers.

@@ -34,7 +34,7 @@ use super::{Expr, IRNode, Literal, PrintArg, Token};
 /// 0: see `lower::makes_collections`.)
 /// (And each call of `__sf_fma()` 1 where the code may multiply and add in one step, `fused`, else 0;
 /// of `__sf_shared()` 1 in the shared runtime, whose functions are only ever called, `shared`, else 0.)
-pub fn speed(nodes: &[IRNode], fast: bool, fused: bool, shared: bool) -> Vec<IRNode> {
+pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool) {
     fn expr(e: &mut Expr, fast: bool, fused: bool, shared: bool, collections: bool) {
         if let Expr::Call { name, args } = e
             && args.is_empty()
@@ -56,19 +56,19 @@ pub fn speed(nodes: &[IRNode], fast: bool, fused: bool, shared: bool) -> Vec<IRN
         }
     }
     let collections = super::lower::makes_collections(nodes);
-    let mut out = nodes.to_vec();
-    for node in &mut out {
-        if let IRNode::Function { body, .. } = node {
-            super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections));
+    crate::fast::parts_mut(nodes, |part| {
+        for node in part {
+            if let IRNode::Function { body, .. } = node {
+                super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections));
+            }
         }
-    }
-    out
+    });
 }
 
 /// Program `nodes` with each call of `__sf_floats()` (see `runtime.sf`) the number `kinds`: the
 /// texts of floats the program makes (see `common::float_kinds`), so the runtime's code for the
 /// others is left out (with the functions only it calls).
-pub fn floats(nodes: &[IRNode], kinds: i64) -> Vec<IRNode> {
+pub fn floats(nodes: &mut [IRNode], kinds: i64) {
     fn expr(e: &mut Expr, kinds: i64) {
         if let Expr::Call { name, args } = e
             && args.is_empty()
@@ -81,19 +81,18 @@ pub fn floats(nodes: &[IRNode], kinds: i64) -> Vec<IRNode> {
             expr(c, kinds);
         }
     }
-    let mut out = nodes.to_vec();
-    for node in &mut out {
-        if let IRNode::Function { body, .. } = node {
-            super::cells::exprs_mut(body, &mut |e| expr(e, kinds));
+    crate::fast::parts_mut(nodes, |part| {
+        for node in part {
+            if let IRNode::Function { body, .. } = node {
+                super::cells::exprs_mut(body, &mut |e| expr(e, kinds));
+            }
         }
-    }
-    out
+    });
 }
 
 /// `nodes` (a lowered program) optimized; `types` are its types, which code generation goes on
 /// using.
-pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
-    let mut program = nodes.to_vec();
+pub fn optimize(mut program: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
     // each round can make more: a variable replaced by its number makes `x + 1` a number, which
     // can make another variable's value one
     for _ in 0..6 {
@@ -106,28 +105,58 @@ pub fn optimize(nodes: &[IRNode], types: &Types) -> Vec<IRNode> {
             })
             .collect();
         let inline = inlinable(&program, types);
-        let mut o = Optimizer { types, constants: HashMap::default(), results, inline, changed: false, places: HashSet::default() };
-        for node in &mut program {
-            if let IRNode::Function { body, .. } = node {
-                o.merge_inits(body);
+        let none = HashMap::default();
+        let merged = on_threads(&mut program, types, |types, part| {
+            let mut o = Optimizer { types, constants: &none, results: &results, inline: &inline, changed: false, places: HashSet::default() };
+            for node in part {
+                if let IRNode::Function { body, .. } = node {
+                    o.merge_inits(body);
+                }
             }
-        }
-        o.constants = constants(&program, types);
-        for node in &mut program {
-            if let IRNode::Function { body, .. } = node {
-                o.places = result_places(body);
-                *body = o.block(std::mem::take(body));
-                let used = used_names(body);
-                o.drop_unused(body, &used);
+            o.changed
+        });
+        let constants = constants(&program, types);
+        let changed = on_threads(&mut program, types, |types, part| {
+            let mut o = Optimizer { types, constants: &constants, results: &results, inline: &inline, changed: false, places: HashSet::default() };
+            for node in part {
+                if let IRNode::Function { body, .. } = node {
+                    o.places = result_places(body);
+                    *body = o.block(std::mem::take(body));
+                    let used = used_names(body);
+                    o.drop_unused(body, &used);
+                }
             }
-        }
-        if !o.changed {
+            o.changed
+        });
+        if !merged && !changed {
             break;
         }
     }
     drop_empty_calls(&mut program);
     drop_unused_functions(&mut program);
     program
+}
+
+/// `work` on the parts of `program` (see `fast::parts_mut`), each with types of its own that say what `types` do;
+/// whether any of them said yes.
+fn on_threads(program: &mut [IRNode], types: &Types, work: impl Fn(&Types, &mut [IRNode]) -> bool + Sync) -> bool {
+    let threads = crate::fast::threads(program.len(), 500);
+    if threads < 2 {
+        return work(types, program);
+    }
+    let own: Vec<std::sync::Mutex<Option<Types>>> = (0..threads).map(|_| std::sync::Mutex::new(Some(types.another()))).collect();
+    let each = program.len().div_ceil(threads * 4);
+    let parts: Vec<std::sync::Mutex<&mut [IRNode]>> = program.chunks_mut(each).map(std::sync::Mutex::new).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made = crate::fast::abreast(threads, |i| {
+        let types = own[i].lock().unwrap().take().expect("one each");
+        let mut any = false;
+        while let Some(part) = parts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            any |= work(&types, &mut part.lock().unwrap());
+        }
+        any
+    });
+    made.contains(&true)
 }
 
 /// The variables of function body `body` given its own result place (`__sf_ret`) and nothing
@@ -257,7 +286,7 @@ pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, from: su
             *name = if mine.contains(&function) { super::runtime::own_math(name).unwrap_or_default().to_string() } else { function };
         }
     };
-    fn expr(e: &mut Expr, own: &dyn Fn(&mut String)) {
+    fn expr(e: &mut Expr, own: &impl Fn(&mut String)) {
         for inner in children_mut(e) {
             expr(inner, own);
         }
@@ -265,7 +294,7 @@ pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, from: su
             own(name);
         }
     }
-    fn nodes(list: &mut [IRNode], own: &dyn Fn(&mut String)) {
+    fn nodes(list: &mut [IRNode], own: &impl Fn(&mut String)) {
         for node in list {
             match node {
                 IRNode::Function { body, .. } => nodes(body, own),
@@ -303,7 +332,7 @@ pub fn own_math(program: &mut [IRNode], target: crate::backend::Target, from: su
             }
         }
     }
-    nodes(program, &own);
+    crate::fast::parts_mut(program, |part| nodes(part, &own));
 }
 
 /// `program` without its run-time checks (`--no-checks`): an index is used as it is, in range or
@@ -396,37 +425,47 @@ fn drop_unused_functions(program: &mut Vec<IRNode>) {
     if !bodies.contains_key("main") {
         return;
     }
-    let mut reached: HashSet<String> = HashSet::from_iter(["main".to_string()]);
-    let mut todo = vec!["main".to_string()];
-    while let Some(name) = todo.pop() {
-        let Some(body) = bodies.get(name.as_str()) else { continue };
-        let mut mentioned: Vec<String> = Vec::new();
-        let mut called: Vec<String> = Vec::new();
-        visit(
-            body,
-            &mut |node| {
-                if let IRNode::Call { name, .. } = node {
-                    called.push(name.clone());
+    // the functions each names
+    let named = crate::fast::parts(program, |part| {
+        let mut named: Vec<(&str, Vec<&str>)> = Vec::new();
+        for n in part {
+            let IRNode::Function { name, body, .. } = n else { continue };
+            let found = std::cell::RefCell::new(HashSet::default());
+            let mention = |name: &str| {
+                if let Some((name, _)) = bodies.get_key_value(name) {
+                    found.borrow_mut().insert(*name);
                 }
-            },
-            &mut |e| match e {
-                // (a function whose address is taken)
-                Expr::Call { name, args } if name == super::lower::FN_ADDRESS => {
-                    if let Some(Expr::Literal(Literal::String(function))) = args.first() {
-                        mentioned.push(function.clone());
+            };
+            visit(
+                body,
+                &mut |node| {
+                    if let IRNode::Call { name, .. } = node {
+                        mention(name);
                     }
-                }
-                Expr::Call { name, .. } | Expr::Variable(name) => mentioned.push(name.clone()),
-                _ => {}
-            },
-        );
-        for name in mentioned.into_iter().chain(called) {
-            if bodies.contains_key(name.as_str()) && reached.insert(name.clone()) {
-                todo.push(name);
-            }
+                },
+                &mut |e| match e {
+                    // (a function whose address is taken)
+                    Expr::Call { name, args } if name == super::lower::FN_ADDRESS => {
+                        if let Some(Expr::Literal(Literal::String(function))) = args.first() {
+                            mention(function);
+                        }
+                    }
+                    Expr::Call { name, .. } | Expr::Variable(name) => mention(name),
+                    _ => {}
+                },
+            );
+            named.push((name, found.into_inner().into_iter().collect()));
         }
+        named
+    });
+    let named: HashMap<&str, Vec<&str>> = named.into_iter().flatten().collect();
+    let mut reached: HashSet<&str> = HashSet::from_iter(["main"]);
+    let mut todo = vec!["main"];
+    while let Some(name) = todo.pop() {
+        todo.extend(named.get(name).into_iter().flatten().filter(|name| reached.insert(name)));
     }
-    drop(bodies);
+    let reached: HashSet<String> = reached.into_iter().map(str::to_string).collect();
+    drop((bodies, named));
     // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
     // gets one, see `__sf_block`)
     if !reached.contains("__sf_block") {
@@ -447,12 +486,12 @@ struct Optimizer<'a> {
     /// the types of the program as written
     types: &'a Types,
     /// variables that always hold one number, and the number
-    constants: HashMap<String, Literal>,
+    constants: &'a HashMap<String, Literal>,
     /// the functions that return a struct, written where their last argument points
-    results: HashSet<String>,
+    results: &'a HashSet<String>,
     /// the functions small enough to put in place of their calls (see `inlinable`): their
     /// parameters' variables and the expression they return
-    inline: HashMap<String, (Vec<String>, Expr)>,
+    inline: &'a HashMap<String, (Vec<String>, Expr)>,
     /// whether this round changed anything
     changed: bool,
     /// the variables of the function being optimized that hold where its caller wants the struct
@@ -940,42 +979,61 @@ fn binary(a: i32, op: &Token, b: i32) -> Option<i32> {
 /// The variables of `program` that always hold the number they're declared with: declared once,
 /// with a number of their type, and never given another value or their address taken.
 fn constants(program: &[IRNode], types: &Types) -> HashMap<String, Literal> {
-    let mut declared: HashMap<String, (usize, Option<Literal>)> = HashMap::default();
-    let mut written: HashSet<String> = HashSet::default();
-    let mut pointed: HashSet<String> = HashSet::default();
-    visit(
-        program,
-        &mut |node| match node {
-            IRNode::VarDecl(locals) => {
-                for l in locals {
-                    let entry = declared.entry(l.name.clone()).or_insert((0, None));
-                    entry.0 += 1;
-                    entry.1.clone_from(&l.init);
+    let found = crate::fast::parts(program, |program| {
+        let mut declared: HashMap<String, (usize, Option<Literal>)> = HashMap::default();
+        let mut written: HashSet<String> = HashSet::default();
+        let mut pointed: HashSet<String> = HashSet::default();
+        visit(
+            program,
+            &mut |node| match node {
+                IRNode::VarDecl(locals) => {
+                    for l in locals {
+                        let entry = declared.entry(l.name.clone()).or_insert((0, None));
+                        entry.0 += 1;
+                        entry.1.clone_from(&l.init);
+                    }
+                }
+                IRNode::Assign { name, .. } => {
+                    written.insert(name.clone());
+                }
+                _ => {}
+            },
+            &mut |e| match e {
+                // `&x`: it can be changed through the pointer
+                Expr::Unary { op: Token::Ampersand, expr } => variables_in(expr, &mut pointed),
+                // a method or field of it: (it's a struct, but to be sure)
+                Expr::Method { receiver: inner, .. } | Expr::Field { base: inner, .. } => variables_in(inner, &mut pointed),
+                _ => {}
+            },
+        );
+        written.extend(pointed);
+        (declared, written)
+    });
+    // (a variable can be more than one function's: a lambda has those it uses of the function around it
+    // under their names)
+    let threads = crate::fast::threads(found.len(), 2);
+    let declared = crate::fast::abreast(threads, |thread| {
+        let mut left = Vec::new();
+        for (i, (declared, _)) in found.iter().enumerate().skip(thread).step_by(threads) {
+            for (name, (count, init)) in declared {
+                let elsewhere = || found.iter().enumerate().any(|(j, (other, written))| written.contains(name) || (j != i && other.contains_key(name)));
+                if *count == 1 && init.is_some() && !elsewhere() {
+                    left.push((name.clone(), (*count, init.clone())));
                 }
             }
-            IRNode::Assign { name, .. } => {
-                written.insert(name.clone());
-            }
-            _ => {}
-        },
-        &mut |e| match e {
-            // `&x`: it can be changed through the pointer
-            Expr::Unary { op: Token::Ampersand, expr } => variables_in(expr, &mut pointed),
-            // a method or field of it: (it's a struct, but to be sure)
-            Expr::Method { receiver: inner, .. } | Expr::Field { base: inner, .. } => variables_in(inner, &mut pointed),
-            _ => {}
-        },
-    );
-    written.extend(pointed);
+        }
+        left
+    });
     declared
         .into_iter()
+        .flatten()
         .filter_map(|(name, (count, init))| {
             let init = init?;
             let value = match init {
                 Literal::Int(i) => Literal::Int(i64::from(i as i32)),
                 other => other,
             };
-            (count == 1 && !written.contains(&name) && fits(&types.var(&name), &value)).then_some((name, value))
+            (count == 1 && fits(&types.var(&name), &value)).then_some((name, value))
         })
         .collect()
 }

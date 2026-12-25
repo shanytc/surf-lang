@@ -103,9 +103,12 @@ fn in_expr(e: &mut Expr) {
 /// channel is closed and empty; and Go's `for i := range xs` through anything else giving the
 /// index (see `parser::GO_RANGE`).
 pub fn channel_loops(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
-    let mut marked = false;
-    super::optimize::visit(&nodes, &mut |_| {}, &mut |e| {
-        marked |= matches!(e, Expr::Call { name, .. } if name == super::parser::GO_RANGE || name == super::parser::CPP_EACH || name == super::parser::CPP_PLACE)
+    let marked = crate::fast::any(&nodes, |n| {
+        let mut marked = false;
+        super::optimize::visit(std::slice::from_ref(n), &mut |_| {}, &mut |e| {
+            marked |= matches!(e, Expr::Call { name, .. } if name == super::parser::GO_RANGE || name == super::parser::CPP_EACH || name == super::parser::CPP_PLACE)
+        });
+        marked
     });
     if !marked && !defs.structs.iter().any(|s| s.name.starts_with("Channel<")) {
         return nodes;

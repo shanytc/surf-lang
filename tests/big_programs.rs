@@ -10,7 +10,19 @@ const FUNCTIONS: i64 = 4000;
 fn program() -> String {
     let mut s = String::from("let calls: int = 0;\n");
     for n in 0..FUNCTIONS {
-        writeln!(s, "fn step{n}(x: int, at: int) -> int {{\n    let held = [{n}, 2, 3, x];\n    calls += 1;\n    for i in 0..3 {{ held[i] += x ^ i; }}\n    if x == -1 {{ print(\"step {n}\"); }}\n    return held[at] + held[3];\n}}").unwrap();
+        let loops = "for i in 0..3 { held[i] += x ^ i; }";
+        match n % 50 {
+            // (a lambda that changes a variable of the function's, read on another thread than it)
+            7 => writeln!(s, "fn step{n}(x: int, at: int) -> int {{\n    let held = [{n}, 2, 3, x];\n    calls += 1;\n    {loops}\n    let more = 10;\n    let add = |k: int| {{ more += k; }};\n    add(x);\n    held[0] += more - 10 - x;\n    return held[at] + held[3];\n}}"),
+            // (an indented function, which goes on after the braces in it)
+            8 => writeln!(s, "def step{n}(x: int, at: int) -> int:\n    let held = [{n}, 2, 3, x]\n    calls += 1\n    {loops}\n    return held[at] + held[3]"),
+            _ => writeln!(s, "fn step{n}(x: int, at: int) -> int {{\n    let held = [{n}, 2, 3, x];\n    calls += 1;\n    {loops}\n    if x == -1 {{ print(\"step {n}\"); }}\n    return held[at] + held[3];\n}}"),
+        }
+        .unwrap();
+        // (and something else than functions between them)
+        if n % 1000 == 8 {
+            writeln!(s, "let after{n}: int = {n};").unwrap();
+        }
     }
     s.push_str("fn main() {\n    let total: i64 = 0;\n");
     for n in 0..FUNCTIONS {

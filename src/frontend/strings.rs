@@ -185,16 +185,17 @@ pub const RESET: &str = "__sf_str_reset";
 ///
 /// As the parser writes such a loop: `all = s.list_split(mark); while at < len(all) { part =
 /// *(all + at); ... } at += 1`, with `all` named nowhere else.
-pub fn part_loops(nodes: Vec<super::ir::IRNode>) -> Vec<super::ir::IRNode> {
-    nodes
-        .into_iter()
-        .map(|node| match node {
-            super::ir::IRNode::Function { name, params, return_type, body } if !super::runtime::is_runtime(&name) => {
-                super::ir::IRNode::Function { name, params, return_type, body: parts_in(body) }
+pub fn part_loops(mut nodes: Vec<super::ir::IRNode>) -> Vec<super::ir::IRNode> {
+    crate::fast::parts_mut(&mut nodes, |part| {
+        for node in part {
+            if let super::ir::IRNode::Function { name, body, .. } = node
+                && !super::runtime::is_runtime(name)
+            {
+                *body = parts_in(std::mem::take(body));
             }
-            other => other,
-        })
-        .collect()
+        }
+    });
+    nodes
 }
 
 fn parts_in(stmts: Vec<super::ir::IRNode>) -> Vec<super::ir::IRNode> {
@@ -326,7 +327,7 @@ pub fn reused(nodes: Vec<super::ir::IRNode>, defs: &super::structs::Defs) -> Vec
         found
     }
     let wanted = |name: &str, body: &[IRNode]| !super::runtime::is_runtime(name) && empties(body) && !closures(body);
-    if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, body, .. } if wanted(name, body))) {
+    if !crate::fast::any(&nodes, |n| matches!(n, IRNode::Function { name, body, .. } if wanted(name, body))) {
         return nodes;
     }
     let types = super::types::Types::infer_with(&nodes, crate::fast::HashMap::default(), defs);

@@ -28,6 +28,7 @@ use super::{
     structs::{self, Defs},
 };
 
+mod ahead;
 mod channels;
 pub use channels::{GO_RANGE, GO_VALUE};
 
@@ -560,6 +561,9 @@ pub struct Parser {
     /// each variable of a function around a lambda that the lambda gives a value (the lambda,
     /// the variable, where): checked for threads changing what others use (see `races`)
     lambda_writes: Vec<(String, String, Span)>,
+    /// where this parser reads functions ahead of their turn (see `ahead.rs`): the program's functions by
+    /// where they start, and where the part it reads does
+    before: Option<(std::sync::Arc<HashMap<String, usize>>, usize)>,
 }
 
 /// A value being piped (`value |> ...`): what `_` is replaced by (the value itself, or the hidden
@@ -705,6 +709,7 @@ impl Parser {
             map_wanted: false,
             set_wanted: None,
             lambda_writes: Vec::new(),
+            before: None,
         }
     }
 
@@ -713,7 +718,7 @@ impl Parser {
     pub fn named(mut self, file: &str) -> Self {
         self.file = file.to_string();
         let main = self.lexer.sources.main;
-        if let Some(f) = self.lexer.sources.files.get_mut(main) {
+        if let Some(f) = std::sync::Arc::make_mut(&mut self.lexer.sources).files.get_mut(main) {
             f.name = file.to_string();
         }
         self
@@ -900,32 +905,53 @@ impl Parser {
     /// Every function, struct, trait and global of the file, as IR.
     fn parse_items(&mut self) -> Vec<IRNode> {
         let mut nodes = Vec::new();
+        let mut runs = self.runs();
         while self.cur_token != Token::EOF {
-            self.skip_visibility(); // Rust's `pub fn`, TypeScript's `export function`
-            let item = if self.at_keyword("fn") {
-                self.parse_function().map(|f| vec![f])
-            } else if self.at_enum_item() {
-                self.parse_enum()
-            } else if self.at_c_function() && !self.at_construction() {
-                self.parse_c_function().map(|f| vec![f])
-            } else if self.at_type_item() {
-                self.parse_type_item()
-            } else if self.at_declaration_start() || self.at_keyword("_Atomic") {
-                self.parse_global()
-            } else {
-                Err(self.top_level_error())
-            };
-            self.finish_function();
-            self.self_type = None;
-            match item {
-                Ok(item) => nodes.extend(item),
-                Err(error) => {
-                    self.report(error);
-                    self.skip_to_next_function();
+            // (a big program's functions, on several threads)
+            let parts = if runs.is_empty() { VecDeque::new() } else { self.read_ahead(&mut runs) };
+            if parts.is_empty() {
+                self.parse_item(&mut nodes);
+                continue;
+            }
+            let known = self.items_read();
+            for mut part in parts {
+                // (what was read ahead counts while nothing else than functions is)
+                if self.items_read() != known || !self.at_part(&part) {
+                    break;
+                }
+                if !self.take_part(&mut part, &mut nodes) {
+                    self.read_part(&part, &mut nodes);
                 }
             }
         }
         nodes
+    }
+
+    /// The next item of the file, as IR added to `nodes`.
+    fn parse_item(&mut self, nodes: &mut Vec<IRNode>) {
+        self.skip_visibility(); // Rust's `pub fn`, TypeScript's `export function`
+        let item = if self.at_keyword("fn") {
+            self.parse_function().map(|f| vec![f])
+        } else if self.at_enum_item() {
+            self.parse_enum()
+        } else if self.at_c_function() && !self.at_construction() {
+            self.parse_c_function().map(|f| vec![f])
+        } else if self.at_type_item() {
+            self.parse_type_item()
+        } else if self.at_declaration_start() || self.at_keyword("_Atomic") {
+            self.parse_global()
+        } else {
+            Err(self.top_level_error())
+        };
+        self.finish_function();
+        self.self_type = None;
+        match item {
+            Ok(item) => nodes.extend(item),
+            Err(error) => {
+                self.report(error);
+                self.skip_to_next_function();
+            }
+        }
     }
 
     /// An error if `name` (written at `span`) is one of the runtime's (see `runtime`).
@@ -2097,6 +2123,7 @@ impl Parser {
         self.scopes = vec![Scope::default()]; // parameters and the body's top level
         self.name_counts.clear();
         self.hidden_count = 0;
+        (self.pipe_temps, self.part_count) = (0, 0);
         self.loops.clear();
         self.unclosed_reported = false;
         self.misaligned = None;
@@ -3701,7 +3728,7 @@ impl Parser {
                     Expr::Call { name, args }
                         if name == "printf"
                             && self.lookup("printf").is_none()
-                            && !self.functions.contains_key("printf")
+                            && !self.defined("printf")
                             && matches!(args.first(), Some(Expr::Literal(Literal::String(f))) if float_format(f)) =>
                     {
                         if let Some(call) = self.calls.last_mut() {
@@ -6466,7 +6493,7 @@ impl Parser {
                 if id == "set"
                     && *self.peek() == Token::LParen
                     && self.lookup("set").is_none()
-                    && !self.functions.contains_key("set")
+                    && !self.defined("set")
                     && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Set")) =>
             {
                 self.python_set()?
@@ -6477,7 +6504,7 @@ impl Parser {
                     && *self.peek() == Token::LParen
                     && (id != "dict" || *self.peek_nth(1) == Token::RParen)
                     && self.lookup(id.as_str()).is_none()
-                    && !self.functions.contains_key(id.as_str())
+                    && !self.defined(id.as_str())
                     && self.lexer.generics.as_ref().is_some_and(|g| g.is_template("Map")) =>
             {
                 self.python_dict()?
@@ -7075,7 +7102,7 @@ impl Parser {
         }
         // Python's `round(x, digits)`: the method of `x` for it, a decimal's or a fraction's
         // (`__round_places__`; a float has none)
-        if name == "round" && args.len() == 2 && !self.functions.contains_key("round") {
+        if name == "round" && args.len() == 2 && !self.defined("round") {
             let call = Span::new(name_span.start, self.prev_end);
             // (where each argument is written: as the checks of `round`'s arguments have it)
             let at = |k: usize| {
@@ -7118,7 +7145,7 @@ impl Parser {
                 let start = self.cur_span.start;
                 // (values in braces given to a function that isn't the program's, `sorted({3, 1})`:
                 // a set's; the program's own take what their parameters say)
-                if self.cur_token == Token::LBrace && !self.functions.contains_key(func) {
+                if self.cur_token == Token::LBrace && !self.defined(func) {
                     self.set_wanted = Some(false);
                 }
                 let arg = self.nested(Self::parse_logic);

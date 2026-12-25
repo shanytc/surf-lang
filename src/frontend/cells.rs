@@ -28,11 +28,14 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     let mut nodes = bind(nodes, defs);
     // each captured variable: how many lambdas capture it
     let mut captured: HashMap<String, usize> = HashMap::default();
-    visit(&nodes, &mut |_| {}, &mut |e| {
-        for v in captures(e) {
-            *captured.entry(v.clone()).or_default() += 1;
-        }
+    let found = crate::fast::parts(&nodes, |part| {
+        let mut found: Vec<String> = Vec::new();
+        visit(part, &mut |_| {}, &mut |e| found.extend(captures(e).cloned()));
+        found
     });
+    for v in found.into_iter().flatten() {
+        *captured.entry(v).or_default() += 1;
+    }
     if captured.is_empty() {
         return nodes;
     }
@@ -71,11 +74,11 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
 /// field would be) made a lambda that calls it: `|a| counter.add(a)`, which captures `counter`
 /// (and so shares it, as any lambda that calls a method of a captured struct does).
 fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
-    let mut any = false;
-    visit(&nodes, &mut |_| {}, &mut |e| {
-        if let Expr::Field { field, .. } = e {
-            any |= defs.methods.keys().any(|(_, method)| method == field);
-        }
+    let methods: HashSet<&String> = defs.methods.keys().map(|(_, method)| method).collect();
+    let any = crate::fast::any(&nodes, |n| {
+        let mut any = false;
+        visit(std::slice::from_ref(n), &mut |_| {}, &mut |e| any |= matches!(e, Expr::Field { field, .. } if methods.contains(field)));
+        any
     });
     if !any {
         return nodes;

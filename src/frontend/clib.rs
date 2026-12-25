@@ -143,9 +143,16 @@ pub fn unknown(nodes: &[IRNode], functions: &HashMap<String, (Vec<(String, super
             IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Break(_) | IRNode::Continue(_) => {}
         }
     }
-    let mut found = Vec::new();
-    for n in nodes {
-        stmt(n, functions, &mut found);
+    let parts = crate::fast::parts(nodes, |part| {
+        let mut found = Vec::new();
+        part.iter().for_each(|n| stmt(n, functions, &mut found));
+        found
+    });
+    let mut found: Vec<String> = Vec::new();
+    for name in parts.into_iter().flatten() {
+        if !found.contains(&name) {
+            found.push(name);
+        }
     }
     found
 }

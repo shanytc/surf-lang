@@ -505,9 +505,9 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
             surf_lang::frontend::optimize::remove_checks(&mut ir);
         }
         surf_lang::frontend::optimize::own_math(&mut ir, target, math);
-        let made = IR::translate_cpu(&ir, &functions, backend, target, format, opt, cpu);
+        let made = IR::translate_all(ir, &functions, backend, target, format, opt, cpu);
         surf_lang::fast::done("generated");
-        std::mem::forget((ir, functions));
+        std::mem::forget(functions);
         Ok(made)
     }));
     std::panic::set_hook(previous_hook);

@@ -60,14 +60,16 @@ fn adds(node: &IRNode) -> Option<&String> {
 
 /// The program's functions in lowered program `nodes` with their loops that build texts made so.
 pub fn builders(nodes: &mut [IRNode]) {
-    for node in nodes {
-        if let IRNode::Function { name, body, .. } = node
-            && !super::runtime::is_runtime(name)
-        {
-            let mut made = 0;
-            *body = loops(std::mem::take(body), name, &HashSet::default(), &mut made);
+    crate::fast::parts_mut(nodes, |part| {
+        for node in part {
+            if let IRNode::Function { name, body, .. } = node
+                && !super::runtime::is_runtime(name)
+            {
+                let mut made = 0;
+                *body = loops(std::mem::take(body), name, &HashSet::default(), &mut made);
+            }
         }
-    }
+    });
 }
 
 /// `stmts` with each loop that builds texts made so, but for those in `done` (whose loop around has

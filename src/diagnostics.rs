@@ -289,7 +289,8 @@ impl Sources {
 
     /// The number of the file holding offset `pos`.
     pub fn file_at(&self, pos: usize) -> usize {
-        self.files.iter().rposition(|f| f.start <= pos).unwrap_or(0)
+        // (each file starts after the one before it)
+        self.files.partition_point(|f| f.start <= pos).saturating_sub(1)
     }
 
     /// The text of file `f`.

@@ -383,13 +383,15 @@ pub fn generate<'a>(
     let every = opt >= Opt::O3;
     if every || opt >= Opt::O1 {
         cg.results_read = Arc::new(lir::results_read(&cg, nodes));
-        cg.lir = Arc::new(nodes
-            .iter()
-            .filter_map(|n| match n {
-                IRNode::Function { name, params, return_type, body } if (every || runtime::math(name)) && lir::supported(&cg, name, params, return_type, body) => Some(name.clone()),
+        let kinds: HashMap<&str, common::VarKind> = cg.globals.iter().map(|g| (g.name.as_str(), g.kind)).collect();
+        let supported = cg.parts(nodes, |cg, part| {
+            let supported = part.iter().filter_map(|n| match n {
+                IRNode::Function { name, params, body, .. } if (every || runtime::math(name)) && lir::supported(cg, &kinds, name, params, body) => Some(name.clone()),
                 _ => None,
-            })
-            .collect());
+            });
+            supported.collect::<Vec<_>>()
+        });
+        cg.lir = Arc::new(supported.into_iter().flatten().collect());
         cg.unused_params = Arc::new(lir::unused_params(nodes));
         cg.unkept = Arc::new(lir::unkept_params(nodes));
         cg.static_texts = Arc::new(lir::static_texts(nodes));
@@ -413,6 +415,7 @@ pub fn generate<'a>(
         }
     }
 
+    crate::fast::done("code: facts");
     // (the shared runtime is the runtime's functions themselves: its program's only name them)
     if dialect.shared.is_some() {
         cg.runtime.extend(runtime::SHARED.iter().filter_map(|(name, _)| runtime::own_shared(name)).map(str::to_string));
@@ -431,6 +434,7 @@ pub fn generate<'a>(
         cg.runtime.insert(runtime::CPU_MISSING.to_string());
     }
     let mut ahead = if dialect.shared.is_none() { cg.ahead(nodes) } else { HashMap::default() };
+    crate::fast::done("code: functions ahead");
     let mut done = BTreeSet::new();
     // (the runtime's functions go in an object of their own, linked with the program's as C's
     // library is with a C program: see `toolchain::RUNTIME_PART`; not in an executable FASM writes)
@@ -480,6 +484,7 @@ pub fn generate<'a>(
             break;
         }
     }
+    crate::fast::done("code: put together");
     if cg.trapping {
         let start = cg.out.len();
         cg.trap_handler();
@@ -525,7 +530,9 @@ pub fn generate<'a>(
         let symbol = dialect.function_symbol(lir::LANE_NUMBERS);
         cg.globals.push(common::Global { name: lir::LANE_NUMBERS.to_string(), symbol, kind: common::VarKind::Int, bytes: 64, data: Some(crate::frontend::Data::Bytes(data)) });
     }
+    crate::fast::done("code: externs");
     common::drop_unread_data(&mut cg.globals, &[&cg.out, &runtime_code]);
+    crate::fast::done("code: unread data");
     // (each object names what the other defines: the runtime's functions, the program's functions
     // and data)
     let mut data: Vec<String> = cg.globals.iter().map(|g| g.symbol.clone()).chain(globals.iter().cloned()).chain((0..cg.literals.len()).map(|i| format!("lit{i}"))).collect();
@@ -1214,6 +1221,34 @@ impl CodeGen<'_> {
             }
         });
         made.into_iter().flatten().collect()
+    }
+
+    /// What `work` gives for `nodes`, looked at in parts on several threads (see `fast::parts`), each with
+    /// a generator of its own that knows what this one does.
+    fn parts<'n, R: Send>(&self, nodes: &'n [IRNode], work: impl Fn(&CodeGen, &'n [IRNode]) -> R + Sync) -> Vec<R> {
+        let threads = crate::fast::threads(nodes.len(), 500);
+        if threads < 2 {
+            return vec![work(self, nodes)];
+        }
+        let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
+        struct Lent<'t>(CodeGen<'t>);
+        // SAFETY: as in `ahead`.
+        unsafe impl Send for Lent<'_> {}
+        let own: Vec<Mutex<Option<Lent>>> = types.iter().map(|types| Mutex::new(Some(Lent(CodeGen { types, ..self.clone() })))).collect();
+        let parts: Vec<&[IRNode]> = nodes.chunks(nodes.len().div_ceil(threads * 4)).collect();
+        let next = AtomicUsize::new(0);
+        let made = crate::fast::abreast(threads, |i| {
+            let Lent(cg) = own[i].lock().unwrap().take().expect("one each");
+            let mut made = Vec::new();
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(part) = parts.get(at) else { return made };
+                made.push((at, work(&cg, part)));
+            }
+        });
+        let mut made: Vec<(usize, R)> = made.into_iter().flatten().collect();
+        made.sort_by_key(|(at, _)| *at);
+        made.into_iter().map(|(_, r)| r).collect()
     }
 
     /// Put `made`'s code next: its labels, literals and tables numbered on from those so far.

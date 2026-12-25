@@ -6,6 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Fast>>;
@@ -216,8 +217,91 @@ pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
     })
 }
 
+/// Fewer functions (or what else a program has many of) than twice this are gone through on one thread:
+/// starting another takes as long.
+const FEW: usize = 500;
+
+/// What `work` gives for `items`, looked at in parts on as many threads as they're worth: each
+/// part's, in order. (One part for a few.)
+pub fn parts<'t, T: Sync, R: Send>(items: &'t [T], work: impl Fn(&'t [T]) -> R + Sync) -> Vec<R> {
+    parts_of(items, FEW, work)
+}
+
+/// `parts` for items `least` of which are worth a thread.
+pub fn parts_of<'t, T: Sync, R: Send>(items: &'t [T], least: usize, work: impl Fn(&'t [T]) -> R + Sync) -> Vec<R> {
+    let threads = threads(items.len(), least);
+    if threads < 2 {
+        return vec![work(items)];
+    }
+    // (more parts than threads: some take longer than others)
+    let parts: Vec<&[T]> = items.chunks(items.len().div_ceil(threads * 4)).collect();
+    let next = AtomicUsize::new(0);
+    let mut made: Vec<(usize, R)> = abreast(threads, |_| {
+        let mut made = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(part) = parts.get(i) else { return made };
+            made.push((i, work(part)));
+        }
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    made.sort_by_key(|(i, _)| *i);
+    made.into_iter().map(|(_, r)| r).collect()
+}
+
+/// `parts` for a `work` that changes the items.
+pub fn parts_mut<T: Send, R: Send>(items: &mut [T], work: impl Fn(&mut [T]) -> R + Sync) -> Vec<R> {
+    if threads(items.len(), FEW) < 2 {
+        return vec![work(items)];
+    }
+    let each = items.len().div_ceil(threads(items.len(), FEW) * 4);
+    let parts: Vec<Mutex<&mut [T]>> = items.chunks_mut(each).map(Mutex::new).collect();
+    let count = parts.len();
+    let next = AtomicUsize::new(0);
+    let mut made: Vec<(usize, R)> = abreast(threads(count, 4), |_| {
+        let mut made = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(part) = parts.get(i) else { return made };
+            made.push((i, work(&mut part.lock().unwrap())));
+        }
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    made.sort_by_key(|(i, _)| *i);
+    made.into_iter().map(|(_, r)| r).collect()
+}
+
+/// Whether `is` holds for any of `items`.
+pub fn any<T: Sync>(items: &[T], is: impl Fn(&T) -> bool + Sync) -> bool {
+    let found = AtomicBool::new(false);
+    parts(items, |part| {
+        for item in part {
+            if found.load(Ordering::Relaxed) {
+                return;
+            }
+            if is(item) {
+                found.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    found.into_inner()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parts_in_order() {
+        let mut items: Vec<usize> = (0..100_000).collect();
+        super::parts_mut(&mut items, |part| part.iter_mut().for_each(|n| *n *= 2));
+        let all: Vec<usize> = super::parts(&items, |part| part.to_vec()).into_iter().flatten().collect();
+        assert_eq!(all, (0..100_000).map(|n| n * 2).collect::<Vec<_>>());
+        assert!(super::any(&items, |n| *n == 199_998) && !super::any(&items, |n| *n == 7));
+    }
+
     use super::*;
 
     #[test]

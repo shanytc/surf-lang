@@ -240,35 +240,50 @@ impl IRTranslator {
         format: Format,
         opt: Opt,
         cpu: Cpu) -> (String, Vec<String>) {
+        Self::translate_all(nodes.to_vec(), functions, backend, target, format, opt, cpu)
+    }
+
+    /// Like `translate_cpu`, for a program that's of no more use after.
+    pub fn translate_all(
+        nodes: Vec<IRNode>,
+        functions: &HashMap<String, (Vec<(String, Type)>, Type)>,
+        backend: Backend,
+        target: Target,
+        format: Format,
+        opt: Opt,
+        cpu: Cpu) -> (String, Vec<String>) {
         // (the libraries' choices between speed and size made: see `optimize::speed`)
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
         // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
         // see `by_cpu`)
         let twice = if target.is_64_bit() && cpu == Cpu::Sse2 && opt >= Opt::O1 && opt != Opt::Os && shared.is_none() {
-            crate::frontend::by_cpu::math_by_cpu(nodes, functions)
+            crate::frontend::by_cpu::math_by_cpu(&nodes, functions)
         } else {
             None
         };
-        let (nodes, functions) = twice.as_ref().map_or((nodes, functions), |(nodes, functions)| (&nodes[..], functions));
-        let chosen = crate::frontend::optimize::speed(nodes, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some());
+        let made;
+        let (mut chosen, functions) = match twice {
+            Some((twice, functions)) => {
+                made = functions;
+                (twice, &made)
+            }
+            None => (nodes, functions),
+        };
+        crate::frontend::optimize::speed(&mut chosen, opt != Opt::Os, target.is_64_bit() && cpu >= Cpu::Avx2, shared.is_some());
         // (its loops through lists made quick: see `list_loops`)
-        let chosen = if opt >= Opt::O3 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
+        let mut chosen = if opt >= Opt::O3 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // the types of the program as written: the optimizer and the code generators use the same
         crate::fast::done("chosen by processor and speed");
-        let written = &chosen;
-        let mut types = Types::infer(written);
+        let mut types = Types::infer(&chosen);
         types.share();
         crate::fast::done("types");
         // (and the texts of floats it makes: the runtime's code for others left out)
-        let chosen = crate::frontend::optimize::floats(&written, crate::backend::common::float_kinds(&written, &types));
+        let kinds = crate::backend::common::float_kinds(&chosen, &types);
+        crate::frontend::optimize::floats(&mut chosen, kinds);
+        if opt >= Opt::O2 {
+            chosen = crate::frontend::optimize::optimize(chosen, &types);
+        }
         let nodes = &chosen[..];
-        let optimized;
-        let nodes = if opt >= Opt::O2 {
-            optimized = crate::frontend::optimize::optimize(nodes, &types);
-            &optimized[..]
-        } else {
-            nodes
-        };
         crate::fast::done("optimized");
         if backend == Backend::JavaScript {
             todo!("the JavaScript backend is not implemented");

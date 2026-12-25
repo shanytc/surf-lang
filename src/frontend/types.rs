@@ -817,6 +817,8 @@ impl Types {
             }
             let Outer { vars, fixed } = Arc::try_unwrap(outer).expect("no thread left");
             (self.vars, self.fixed) = (vars, fixed);
+            self.vars.reserve(found.iter().map(|t| t.vars.len()).sum());
+            self.fixed.reserve(found.iter().map(|t| t.fixed.len()).sum());
             for t in found {
                 self.vars.extend(t.vars);
                 self.fixed.extend(t.fixed);

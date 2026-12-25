@@ -16,6 +16,7 @@
 //! file it's in; a macro's tokens get the span of where the macro is used.
 
 use crate::fast::{HashMap, HashSet};
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 
 use super::lexer::Lexer;
@@ -3047,27 +3048,31 @@ impl Default for Options {
 #[derive(Debug, Clone)]
 pub struct TokenStream {
     /// the text of every file (see `Sources`)
-    pub(crate) input: Vec<char>,
-    tokens: Vec<Tok>,
-    next: usize,
+    pub(crate) input: Arc<Vec<char>>,
+    tokens: Arc<Vec<Tok>>,
+    /// the token read next, and the one that ends what's read (the last, or where a part of the program's
+    /// functions does: see `parser::ahead`)
+    pub(crate) next: usize,
+    pub(crate) end: usize,
     pub(crate) errors: Vec<Diagnostic>,
     pub(crate) hit_unterminated_string: bool,
-    pub sources: Sources,
+    pub sources: Arc<Sources>,
     /// the names files are used by (`board` for `board.sf`): in `board.draw()`, `board.` can be
     /// left out (the parser does, unless a variable has that name)
-    pub modules: HashSet<String>,
+    pub modules: Arc<HashSet<String>>,
     /// the program's generics, if it has any (see `generics`)
-    pub(crate) generics: Option<super::generics::Generics>,
+    pub(crate) generics: Option<Arc<super::generics::Generics>>,
 }
 
 impl TokenStream {
     /// The next token and where it is; at the end, `Token::EOF` (repeatedly).
     pub fn next_token(&mut self) -> Tok {
-        let token = self.tokens.get(self.next).cloned().unwrap_or_else(|| (Token::EOF, Span::at(0)));
-        if self.next < self.tokens.len() - 1 {
-            self.next += 1;
+        let Some((token, at)) = self.tokens.get(self.next) else { return (Token::EOF, Span::at(0)) };
+        if self.next >= self.end {
+            return (Token::EOF, *at);
         }
-        token
+        self.next += 1;
+        (token.clone(), *at)
     }
 
     /// Every token, the last being `Token::EOF`.
@@ -3082,16 +3087,18 @@ impl TokenStream {
         if !generics.open_calls(&self.tokens) && !generics.may_grow(&self.tokens) {
             return None;
         }
-        Some(TokenStream { tokens: generics.probe(&self.tokens), next: 0, errors: Vec::new(), ..self.clone() })
+        let tokens = generics.probe(&self.tokens);
+        Some(TokenStream { end: tokens.len().saturating_sub(1), tokens: Arc::new(tokens), next: 0, errors: Vec::new(), ..self.clone() })
     }
 
     /// The calls in `found` made calls of the copies for their types (see `Generics::resolve`),
     /// to be read again from the start. Whether anything changed.
     pub(crate) fn resolve(&mut self, found: &[(String, usize, String, Vec<String>)], copies: &[String]) -> bool {
         let Some(generics) = self.generics.as_mut() else { return false };
-        let changed = generics.resolve(&mut self.tokens, found, copies);
+        let changed = Arc::make_mut(generics).resolve(Arc::make_mut(&mut self.tokens), found, copies);
         if changed {
             self.next = 0;
+            self.end = self.tokens.len().saturating_sub(1);
         }
         changed
     }
@@ -3140,8 +3147,13 @@ fn drop_c_static(tokens: &mut Vec<Tok>) {
         }
         i += 1;
     }
-    for i in dropped.into_iter().rev() {
-        tokens.remove(i);
+    if !dropped.is_empty() {
+        let mut dropped = dropped.into_iter().peekable();
+        let mut i = 0;
+        tokens.retain(|_| {
+            i += 1;
+            dropped.next_if_eq(&(i - 1)).is_none()
+        });
     }
 }
 
@@ -3273,14 +3285,15 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
         p.errors.append(&mut generics.errors);
     }
     TokenStream {
-        generics,
-        input: p.sources.text.clone(),
-        tokens,
+        generics: generics.map(Arc::new),
+        input: Arc::new(p.sources.text.clone()),
+        end: tokens.len().saturating_sub(1),
+        tokens: Arc::new(tokens),
         next: 0,
         errors: p.errors,
         hit_unterminated_string: p.hit_unterminated_string,
-        sources: p.sources,
-        modules: p.modules,
+        sources: Arc::new(p.sources),
+        modules: Arc::new(p.modules),
     }
 }
 
@@ -4244,6 +4257,8 @@ struct Pre {
     modules: HashSet<String>,
     /// the main file's folder: other files are named from it
     root: PathBuf,
+    /// files soon to be imported, their tokens made ahead (see `read_ahead`)
+    ahead: HashMap<PathBuf, Ahead>,
     /// Go's `import "math/big"` was read (see `bignum_spellings`)
     go_big: bool,
     /// whether the program imports Python's `collections` (its `Counter`, see `map_spellings`)
@@ -4252,6 +4267,27 @@ struct Pre {
     /// from it alone (`from numpy import zeros`): see `numpy_spellings`
     numpy: Vec<String>,
     numpy_names: Vec<String>,
+}
+
+/// A file read ahead of its import: its text, and its tokens as if the program were this file alone.
+struct Ahead {
+    text: String,
+    tokens: Vec<Tok>,
+    errors: Vec<Diagnostic>,
+    hit_unterminated_string: bool,
+}
+
+/// The tokens of `text` from `start` on, and the errors in it.
+fn lexed(text: &[char], start: usize) -> (Vec<Tok>, Vec<Diagnostic>, bool) {
+    let mut lexer = Lexer::over(text, start);
+    let mut tokens = Vec::new();
+    loop {
+        let (token, span) = lexer.next_token();
+        if token == Token::EOF {
+            return (tokens, lexer.errors, lexer.hit_unterminated_string);
+        }
+        tokens.push((token, span));
+    }
 }
 
 /// Whether `token` opens a group: `(`, `[` or `{`.
@@ -4296,16 +4332,15 @@ impl Pre {
     fn file(&mut self, name: &str, text: &str, dir: &Path, path: Option<PathBuf>) -> usize {
         let index = self.sources.add(name, text);
         let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
-        let mut lexer = Lexer::over(&self.sources.text[..end], start);
-        let mut tokens = Vec::new();
-        loop {
-            let (token, span) = lexer.next_token();
-            if token == Token::EOF {
-                break;
+        let ahead = path.as_ref().and_then(|p| self.ahead.remove(p)).filter(|ahead| ahead.errors.is_empty() && ahead.text == text);
+        let (mut tokens, errors, unterminated) = match ahead {
+            Some(mut ahead) => {
+                ahead.tokens.iter_mut().for_each(|(_, at)| *at = Span::new(at.start + start, at.end + start));
+                (ahead.tokens, ahead.errors, ahead.hit_unterminated_string)
             }
-            tokens.push((token, span));
-        }
-        let (errors, unterminated) = (lexer.errors, lexer.hit_unterminated_string);
+            None => lexed(&self.sources.text[..end], start),
+        };
+        self.read_ahead(&tokens, dir);
         if let Some(p) = &path {
             self.reading.push(p.clone());
         }
@@ -4318,6 +4353,32 @@ impl Pre {
         self.errors.extend(errors.into_iter().filter(|e| !e.span().is_some_and(|s| left_out(s.start))));
         self.hit_unterminated_string |= unterminated;
         index
+    }
+
+    /// Make the tokens of the files a file with `tokens`, in folder `dir`, imports, on several threads: those
+    /// it names the usual ways (`import "board.sf"`, `import board`, `from board import draw`).
+    fn read_ahead(&mut self, tokens: &[Tok], dir: &Path) {
+        let named = tokens.windows(2).filter(|w| is_word(&w[0].0, "import") || is_word(&w[0].0, "from")).filter_map(|w| match &w[1].0 {
+            Token::StringLiteral(file) => Some(dir.join(file)),
+            Token::Identifier(module) => Some(dir.join(format!("{module}.sf"))),
+            _ => None,
+        });
+        let named: Vec<PathBuf> = named.collect();
+        if crate::fast::threads(named.len(), 4) < 2 {
+            return;
+        }
+        let found = crate::fast::parts_of(&named, 4, |part| {
+            let read = part.iter().filter_map(|path| {
+                let path = path.is_file().then(|| path.canonicalize().ok()).flatten()?;
+                let text = std::fs::read_to_string(&path).ok()?;
+                let mut chars: Vec<char> = text.chars().collect();
+                chars.push('\n');
+                let (tokens, errors, hit_unterminated_string) = lexed(&chars, 0);
+                Some((path, Ahead { text, tokens, errors, hit_unterminated_string }))
+            });
+            read.collect::<Vec<_>>()
+        });
+        self.ahead.extend(found.into_iter().flatten().filter(|(path, _)| !self.imported.contains(path)));
     }
 
     /// Whether the text between offsets `a` and `b` has no line ending (but one after `\`).
@@ -4728,7 +4789,13 @@ impl Pre {
         if !self.imported.insert(canonical.clone()) || self.reading.contains(&canonical) {
             return true; // read already (or being read)
         }
-        let Ok(text) = std::fs::read_to_string(&canonical) else { return false };
+        let text = match self.ahead.get(&canonical) {
+            Some(ahead) => ahead.text.clone(),
+            None => match std::fs::read_to_string(&canonical) {
+                Ok(text) => text,
+                Err(_) => return false,
+            },
+        };
         let name = self.shown_name(&canonical);
         let dir = canonical.parent().map(Path::to_path_buf).unwrap_or_default();
         self.file(&name, &text, &dir, Some(canonical));

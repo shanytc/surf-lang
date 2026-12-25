@@ -158,9 +158,9 @@ pub fn used(nodes: &[IRNode], defs: &Defs) -> bool {
         ty => format!("{ty:?}").contains("Vector("),
     };
     let named = |name: &str| name == "simd" || name.contains("Vector(") || made(name).is_some();
-    let found = std::cell::Cell::new(false);
-    let add = |it: bool| found.set(found.get() || it);
-    for n in nodes {
+    let found = crate::fast::any(nodes, |n| {
+        let found = std::cell::Cell::new(false);
+        let add = |it: bool| found.set(found.get() || it);
         super::optimize::visit(
             std::slice::from_ref(n),
             &mut |n| match n {
@@ -175,11 +175,9 @@ pub fn used(nodes: &[IRNode], defs: &Defs) -> bool {
                 _ => {}
             },
         );
-        if found.get() {
-            return true;
-        }
-    }
-    defs.structs.iter().any(|s| s.fields.iter().any(|f| matches!(f.ty, Type::Vector(..))))
+        found.get()
+    });
+    found || defs.structs.iter().any(|s| s.fields.iter().any(|f| matches!(f.ty, Type::Vector(..))))
 }
 
 /// The vector `a.simd(i)` gives for an array or pointer `a` of type `t`: 16 bytes of its lanes.

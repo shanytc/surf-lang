@@ -193,17 +193,37 @@ pub struct Global {
 /// constants). They're left out
 /// as the functions never called are.
 pub fn drop_unread_data(globals: &mut Vec<Global>, code: &[&str]) {
-    let mut used: HashSet<String> = HashSet::default();
+    let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || g.name.ends_with("__sf_cpu_fused") || (runtime::is_runtime(&g.name) && (g.data.is_some() || runtime::cold(&g.name)));
+    let asked: HashSet<&str> = globals.iter().filter(|g| droppable(g)).flat_map(|g| [g.symbol.as_str(), g.name.as_str()]).collect();
+    if asked.is_empty() {
+        return;
+    }
+    let mut used: HashSet<&str> = HashSet::default();
     for c in code {
-        used.extend(c.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).map(str::to_string));
+        // (a megabyte or so on each thread, up to the end of a line)
+        let mut pieces: Vec<&str> = Vec::new();
+        let mut rest = *c;
+        while !rest.is_empty() {
+            let end = rest.as_bytes().iter().skip(1 << 20).position(|b| *b == b'\n').map_or(rest.len(), |at| at + (1 << 20) + 1);
+            let (piece, more) = rest.split_at(end);
+            pieces.push(piece);
+            rest = more;
+        }
+        let threads = crate::fast::threads(pieces.len(), 1);
+        let found = crate::fast::abreast(threads, |thread| {
+            let mine = pieces.iter().skip(thread).step_by(threads);
+            mine.flat_map(|piece| piece.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter_map(|word| asked.get(word).copied()).collect::<HashSet<&str>>()
+        });
+        used.extend(found.into_iter().flatten());
     }
     for g in globals.iter() {
         if let Some(Data::Addresses(parts)) = &g.data {
-            used.extend(parts.iter().map(|(name, _)| name.clone()));
+            used.extend(parts.iter().filter_map(|(name, _)| asked.get(name.as_str()).copied()));
         }
     }
-    let droppable = |g: &Global| g.name.starts_with("__sf_short") || g.name.starts_with("__sf_text") || g.name.ends_with("__sf_cpu_fused") || (runtime::is_runtime(&g.name) && (g.data.is_some() || runtime::cold(&g.name)));
-    globals.retain(|g| !droppable(g) || used.contains(&g.symbol) || used.contains(&g.name));
+    let kept: Vec<bool> = globals.iter().map(|g| !droppable(g) || used.contains(g.symbol.as_str()) || used.contains(g.name.as_str())).collect();
+    let mut kept = kept.into_iter();
+    globals.retain(|_| kept.next() == Some(true));
 }
 
 /// The program's global variables (`IRNode::VarDecl`s outside functions), for `dialect`: each
@@ -1255,28 +1275,20 @@ pub fn prints_unicode(nodes: &[IRNode]) -> bool {
             _ => false,
         }
     }
-    let mut seen: HashSet<&str> = HashSet::default();
-    let mut todo: Vec<&str> = vec!["main"];
     // (global variables' first values too)
-    let mut found = nodes.iter().any(|n| match n {
+    let in_globals = nodes.iter().any(|n| match n {
         IRNode::VarDecl(locals) => locals.iter().any(|l| ty_is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127)),
         _ => false,
     });
-    while let Some(name) = todo.pop() {
-        if found {
-            break;
-        }
-        if !seen.insert(name) {
-            continue;
-        }
-        let Some(IRNode::Function { params, return_type, body, .. }) = functions.get(name) else {
-            found |= READ_TEXT.contains(&name);
-            continue;
-        };
+    if in_globals {
+        return true;
+    }
+    // each function: whether it may itself, and the functions it names
+    let look = |params: &[(String, Type)], return_type: &Type, body: &[IRNode]| -> Option<Vec<&str>> {
         if ty_is_char(return_type) || params.iter().any(|(_, t)| ty_is_char(t)) {
-            found = true;
-            break;
+            return None;
         }
+        let mut found = false;
         let mut names: Vec<String> = Vec::new();
         let mut check = |e: &Expr| {
             walk_expr(e, &mut |e| match e {
@@ -1293,18 +1305,34 @@ pub fn prints_unicode(nodes: &[IRNode]) -> bool {
             IRNode::VarDecl(locals) => locals.iter().any(|l| ty_is_char(&l.ty) || matches!(&l.init, Some(Literal::String(s)) if !s.is_ascii()) || matches!(l.init, Some(Literal::Char(c)) if c > 127)).then(|| "\u{0}char".to_string()),
             _ => None,
         });
-        if names.iter().any(|n| n == "\u{0}char") {
-            found = true;
-        }
+        let mut reached: HashSet<&str> = HashSet::default();
         for n in names {
             if let Some((key, _)) = functions.get_key_value(n.as_str()) {
-                todo.push(*key);
-            } else if READ_TEXT.contains(&n.as_str()) {
+                reached.insert(*key);
+            } else if n == "\u{0}char" || READ_TEXT.contains(&n.as_str()) {
                 found = true;
             }
         }
+        (!found).then(|| reached.into_iter().collect())
+    };
+    let facts = crate::fast::parts(nodes, |part| {
+        let functions = part.iter().filter_map(|n| match n {
+            IRNode::Function { name, params, return_type, body } => Some((name.as_str(), look(params, return_type, body))),
+            _ => None,
+        });
+        functions.collect::<Vec<_>>()
+    });
+    let facts: HashMap<&str, Option<Vec<&str>>> = facts.into_iter().flatten().collect();
+    let mut seen: HashSet<&str> = HashSet::from_iter(["main"]);
+    let mut todo: Vec<&str> = vec!["main"];
+    while let Some(name) = todo.pop() {
+        match facts.get(name) {
+            Some(Some(names)) => todo.extend(names.iter().filter(|name| seen.insert(name))),
+            Some(None) => return true,
+            None => {}
+        }
     }
-    found
+    false
 }
 
 /// Calls `expr` with each expression of `nodes` (each part of each, at any depth), and `node`
@@ -1385,7 +1413,7 @@ pub fn has_checks(nodes: &[IRNode]) -> bool {
             _ => false,
         })
     }
-    statements(nodes)
+    crate::fast::any(nodes, |n| statements(std::slice::from_ref(n)))
 }
 
 /// The Windows functions `main` calls for [`UTF8_CODE_PAGE`]. They're imported by their plain
@@ -1410,12 +1438,24 @@ pub fn externs_and_libraries(nodes: &[&IRNode], functions: &Functions, dialect: 
             externs.insert(f.to_string());
         }
     }
-    for n in nodes {
-        if let IRNode::Function { body, .. } = n {
-            for stmt in body {
-                collect_libs(stmt, functions, target, &mut libraries, &mut externs);
+    let found = crate::fast::parts(nodes, |part| {
+        let (mut libraries, mut externs) = (Vec::new(), HashSet::default());
+        for n in part {
+            if let IRNode::Function { body, .. } = n {
+                for stmt in body {
+                    collect_libs(stmt, functions, target, &mut libraries, &mut externs);
+                }
             }
         }
+        (libraries, externs)
+    });
+    for (more, named) in found {
+        for library in more {
+            if !libraries.contains(&library) {
+                libraries.push(library);
+            }
+        }
+        externs.extend(named);
     }
     let mut externs: Vec<String> = externs.into_iter().map(|e| c_function(&e, target).to_string()).collect();
     externs.sort();
@@ -1712,17 +1752,71 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
     if !bodies.contains_key("main") {
         return ALL;
     }
+    // what each function has: the texts it's seen to make, whether it prints anything, and the
+    // functions it names (a float function's address, whose calls can't be seen: every text)
+    struct Facts<'n> {
+        kinds: i64,
+        prints: bool,
+        names: Vec<&'n str>,
+    }
+    let facts = crate::fast::parts(nodes, |part| {
+        let mut facts: Vec<(&str, Facts)> = Vec::new();
+        for n in part {
+            let IRNode::Function { name, body, .. } = n else { continue };
+            let kinds = std::cell::Cell::new(0);
+            let prints = std::cell::Cell::new(false);
+            let names = std::cell::RefCell::new(HashSet::default());
+            let mention = |name: &str| {
+                if told(name, &[]).is_some() {
+                    kinds.set(ALL);
+                }
+                if let Some((name, _)) = bodies.get_key_value(name) {
+                    names.borrow_mut().insert(*name);
+                }
+            };
+            let call = |name: &str, args: &[Expr]| match told(name, args) {
+                Some(k) => kinds.set(kinds.get() | k),
+                None => mention(name),
+            };
+            crate::frontend::optimize::visit(
+                body,
+                &mut |node| match node {
+                    IRNode::Print { .. } => prints.set(true),
+                    IRNode::Call { name, args } => call(name, args),
+                    _ => {}
+                },
+                &mut |e| match e {
+                    // (a function whose address is taken)
+                    Expr::Call { name, args } if name == crate::frontend::lower::FN_ADDRESS => {
+                        if let Some(Expr::Literal(Literal::String(function))) = args.first() {
+                            mention(function);
+                        }
+                    }
+                    Expr::Call { name, args } => call(name, args),
+                    Expr::Variable(name) => mention(name),
+                    _ => {}
+                },
+            );
+            facts.push((name, Facts { kinds: kinds.get(), prints: prints.get(), names: names.into_inner().into_iter().collect() }));
+        }
+        facts
+    });
+    let facts: HashMap<&str, Facts> = facts.into_iter().flatten().collect();
     let mut kinds = 0;
-    let mut reached: HashSet<String> = HashSet::from_iter(["main".to_string()]);
-    let mut todo = vec!["main".to_string()];
+    let mut reached: HashSet<&str> = HashSet::from_iter(["main"]);
+    let mut todo = vec!["main"];
     while let Some(name) = todo.pop() {
-        let Some(body) = bodies.get(name.as_str()) else { continue };
-        let (mut printed_kinds, mut called_kinds) = (0, 0);
-        let (mut called, mut mentioned): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        let Some(facts) = facts.get(name) else { continue };
+        kinds |= facts.kinds;
+        todo.extend(facts.names.iter().filter(|name| reached.insert(name)));
+        if !facts.prints {
+            continue;
+        }
+        let mut printed_kinds = 0;
         crate::frontend::optimize::visit(
-            body,
-            &mut |node| match node {
-                IRNode::Print { args, newline } => {
+            bodies[name],
+            &mut |node| {
+                if let IRNode::Print { args, newline } = node {
                     let template = match args.first() {
                         Some(PrintArg::Literal(Literal::String(t))) => Some(t.as_str()),
                         _ => None,
@@ -1746,59 +1840,34 @@ pub fn float_kinds(nodes: &[IRNode], types: &crate::frontend::types::Types) -> i
                         None => printed_kinds = ALL,
                     }
                 }
-                IRNode::Call { name, args } => match told(name, args) {
-                    Some(k) => printed_kinds |= k,
-                    None => called.push(name.clone()),
-                },
-                _ => {}
             },
-            &mut |e| match e {
-                // (a function whose address is taken)
-                Expr::Call { name, args } if name == crate::frontend::lower::FN_ADDRESS => {
-                    if let Some(Expr::Literal(Literal::String(function))) = args.first() {
-                        mentioned.push(function.clone());
-                    }
-                }
-                Expr::Call { name, args } => match told(name, args) {
-                    Some(k) => called_kinds |= k,
-                    None => mentioned.push(name.clone()),
-                },
-                Expr::Variable(name) => mentioned.push(name.clone()),
-                _ => {}
-            },
+            &mut |_| {},
         );
-        kinds |= printed_kinds | called_kinds;
-        for name in mentioned.into_iter().chain(called) {
-            // (a float function's address: its calls can't be seen)
-            if told(&name, &[]).is_some() {
-                return ALL;
-            }
-            if bodies.contains_key(name.as_str()) && reached.insert(name.clone()) {
-                todo.push(name);
-            }
-        }
+        kinds |= printed_kinds;
     }
     kinds
 }
 
 /// Whether program `nodes` calls the shared library's functions (`--shared-runtime`).
 pub fn uses_shared(nodes: &[IRNode]) -> bool {
-    let uses = std::cell::Cell::new(false);
-    let look = |name: &str| uses.set(uses.get() || runtime::shared_function(name).is_some());
-    crate::frontend::optimize::visit(
-        nodes,
-        &mut |node| {
-            if let IRNode::Call { name, .. } = node {
-                look(name);
-            }
-        },
-        &mut |e| {
-            if let Expr::Call { name, .. } = e {
-                look(name);
-            }
-        },
-    );
-    uses.get()
+    crate::fast::any(nodes, |node| {
+        let uses = std::cell::Cell::new(false);
+        let look = |name: &str| uses.set(uses.get() || runtime::shared_function(name).is_some());
+        crate::frontend::optimize::visit(
+            std::slice::from_ref(node),
+            &mut |node| {
+                if let IRNode::Call { name, .. } = node {
+                    look(name);
+                }
+            },
+            &mut |e| {
+                if let Expr::Call { name, .. } = e {
+                    look(name);
+                }
+            },
+        );
+        uses.get()
+    })
 }
 
 /// About how many bytes the runtime's printf (`runtime::PRINTF`) takes, made for size.
@@ -1811,8 +1880,18 @@ const RUNTIME_PRINTF_BYTES: usize = 260;
 /// those prints save more than it takes.
 pub fn runtime_printf_pays(nodes: &[IRNode], types: &crate::frontend::types::Types) -> bool {
     let mut saved = 0usize;
-    crate::frontend::optimize::visit(
-        nodes,
+    fn prints(nodes: &[IRNode]) -> bool {
+        nodes.iter().any(|n| match n {
+            IRNode::Print { .. } => true,
+            IRNode::Loop { body, step, .. } => prints(body) || prints(step),
+            IRNode::If { then_branch, else_branch, .. } => prints(then_branch) || else_branch.as_deref().is_some_and(prints),
+            IRNode::Function { body, .. } => prints(body),
+            _ => false,
+        })
+    }
+    let printing = crate::fast::parts(nodes, |part| part.iter().filter(|n| prints(std::slice::from_ref(n))).collect::<Vec<_>>());
+    printing.into_iter().flatten().for_each(|node| crate::frontend::optimize::visit(
+        std::slice::from_ref(node),
         &mut |node| {
             let IRNode::Print { args, newline } = node else { return };
             let template = match args.first() {
@@ -1838,7 +1917,7 @@ pub fn runtime_printf_pays(nodes: &[IRNode], types: &crate::frontend::types::Typ
             }
         },
         &mut |_| {},
-    );
+    ));
     saved > RUNTIME_PRINTF_BYTES
 }
 

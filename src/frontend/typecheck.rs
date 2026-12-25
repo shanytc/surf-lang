@@ -191,40 +191,95 @@ pub(crate) fn check(
             _ => None,
         })
         .collect();
-    let types = Types::infer_with(nodes, autos, defs);
+    let mut types = Types::infer_with(nodes, autos, defs);
     // fields made by assigning to them now have the types worked out for them (an int if nothing
     // says otherwise, as for variables)
     let mut errors = Vec::new();
     *defs = types.defs().clone();
+    types.share();
     let defs: &Defs = defs;
     // struct literals in braces alone get their type from where they go
-    let anonymous = checks
+    let anonymous: HashMap<usize, (Vec<LitField>, Span)> = checks
         .iter()
         .filter_map(|c| match c {
             Check::StructLit { name: None, fields, span, .. } => Some((span.start, (fields.clone(), *span))),
             _ => None,
         })
         .collect();
-    let checker = Checker {
+    let literal_from: HashMap<usize, String> = checks
+        .iter()
+        .filter_map(|c| match c {
+            Check::StructLit { span, from, .. } => Some((span.start, from.clone())),
+            _ => None,
+        })
+        .collect();
+    let base = Checker {
         types: &types,
         vars,
         functions,
         function_info,
         defs,
         source,
-        anonymous,
-        literal_from: checks
-            .iter()
-            .filter_map(|c| match c {
-                Check::StructLit { span, from, .. } => Some((span.start, from.clone())),
-                _ => None,
-            })
-            .collect(),
+        anonymous: &anonymous,
+        literal_from: &literal_from,
         resolved: RefCell::new(HashSet::default()),
         more: RefCell::new(Vec::new()),
     };
-    errors.extend(checks.iter().filter_map(|c| checker.check(c)));
-    errors.extend(checker.moves(flows));
+    // (a big program's on several threads: each function's moves are its own, each check is but for the
+    // struct literals whose struct others say)
+    let threads = if anonymous.is_empty() { crate::fast::threads(checks.len(), 4000) } else { 1 };
+    let mut found: Vec<(Vec<Diagnostic>, Vec<Diagnostic>)> = Vec::new();
+    let mut moves: Vec<Diagnostic> = Vec::new();
+    if threads > 1 {
+        let base_of = base.program();
+        let own: Vec<std::sync::Mutex<Option<Types>>> = (0..threads).map(|_| std::sync::Mutex::new(Some(types.another()))).collect();
+        let parts: Vec<&[Check]> = checks.chunks(checks.len().div_ceil(threads * 4)).collect();
+        let mut runs: Vec<&[Flow]> = Vec::new();
+        let mut rest = flows;
+        let each = flows.len().div_ceil(threads * 4).max(1);
+        while !rest.is_empty() {
+            let end = rest.iter().skip(each).position(|f| matches!(f, Flow::Function)).map_or(rest.len(), |at| at + each);
+            let (run, more) = rest.split_at(end);
+            runs.push(run);
+            rest = more;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let made = crate::fast::abreast(threads, |i| {
+            let types = own[i].lock().unwrap().take().expect("one each");
+            let checker = base_of.on(&types);
+            let mut made = Vec::new();
+            loop {
+                let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let found = match (parts.get(at), runs.get(at.wrapping_sub(parts.len()))) {
+                    (Some(part), _) => part.iter().filter_map(|c| checker.check(c)).collect(),
+                    (_, Some(run)) => checker.moves(run),
+                    _ => return made,
+                };
+                made.push((at, found, checker.more.take()));
+            }
+        });
+        let mut made: Vec<_> = made.into_iter().flatten().collect();
+        made.sort_by_key(|(at, ..)| *at);
+        for (at, errors, more) in made {
+            if at < parts.len() {
+                found.push((errors, more));
+            } else {
+                moves.extend(errors);
+                found.push((Vec::new(), more));
+            }
+        }
+    }
+    let checker = base;
+    if threads > 1 {
+        for (first, more) in found {
+            errors.extend(first);
+            checker.more.borrow_mut().extend(more);
+        }
+        errors.append(&mut moves);
+    } else {
+        errors.extend(checks.iter().filter_map(|c| checker.check(c)));
+        errors.extend(checker.moves(flows));
+    }
     errors.extend(checker.implementations());
     errors.extend(checker.more.take());
     let resolved = checker.resolved.borrow();
@@ -251,9 +306,9 @@ struct Checker<'a> {
     defs: &'a Defs,
     source: &'a [char],
     /// struct literals in braces alone, by where they start
-    anonymous: HashMap<usize, (Vec<LitField>, Span)>,
+    anonymous: &'a HashMap<usize, (Vec<LitField>, Span)>,
     /// the function each struct literal is in, by where it starts
-    literal_from: HashMap<usize, String>,
+    literal_from: &'a HashMap<usize, String>,
     /// those whose struct is known from where they go
     resolved: RefCell<HashSet<usize>>,
     /// errors found besides the one each check returns
@@ -265,6 +320,33 @@ struct Expected {
     ty: Ty,
     span: Span,
     label: String,
+}
+
+/// What a checker is given, for those of other threads.
+#[derive(Clone, Copy)]
+struct Program<'a> {
+    vars: &'a HashMap<String, VarInfo>,
+    functions: &'a HashMap<String, (Vec<(String, Type)>, Type)>,
+    function_info: &'a HashMap<String, FuncInfo>,
+    defs: &'a Defs,
+    source: &'a [char],
+    anonymous: &'a HashMap<usize, (Vec<LitField>, Span)>,
+    literal_from: &'a HashMap<usize, String>,
+}
+
+impl Program<'_> {
+    /// A checker of the program with `types` of its own.
+    fn on<'t>(&'t self, types: &'t Types) -> Checker<'t> {
+        let Program { vars, functions, function_info, defs, source, anonymous, literal_from } = *self;
+        Checker { types, vars, functions, function_info, defs, source, anonymous, literal_from, resolved: RefCell::new(HashSet::default()), more: RefCell::new(Vec::new()) }
+    }
+}
+
+impl<'a> Checker<'a> {
+    fn program(&self) -> Program<'a> {
+        let Checker { vars, functions, function_info, defs, source, anonymous, literal_from, .. } = *self;
+        Program { vars, functions, function_info, defs, source, anonymous, literal_from }
+    }
 }
 
 impl Checker<'_> {

@@ -95,6 +95,19 @@ fn new_in_blocks(nodes: &[IRNode], types: &Types, defs: &Defs) -> bool {
     if defs.c_heap {
         return false;
     }
+    // (most programs neither free anything nor cast to a struct's pointer: nothing to work types out for)
+    let asked = crate::fast::any(nodes, |node| {
+        let asked = std::cell::Cell::new(false);
+        super::optimize::visit(
+            std::slice::from_ref(node),
+            &mut |n| asked.set(asked.get() || matches!(n, IRNode::Call { name, .. } if name == DELETE)),
+            &mut |e| asked.set(asked.get() || matches!(e, Expr::Cast { ty: Type::Pointer(_), .. })),
+        );
+        asked.get()
+    });
+    if !asked {
+        return true;
+    }
     let pointed = |ty: &Ty| match ty {
         Ty::Ptr(inner) => match &**inner {
             Ty::Struct(s) => Some(s.clone()),
@@ -177,33 +190,38 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (a variable shared by a function and its lambdas lives in a cell from here on)
     let nodes = super::cells::share(nodes, defs);
     crate::fast::done("lowering: cells");
-    let types = Types::infer_with(&nodes, HashMap::default(), defs);
+    let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
+    types.share();
     // (how the program's sets are made, see `sets.sf`'s `made`)
     let mut set_ways = [true, false, false, false];
-    super::operators::each_expr(&nodes, &mut |e| {
-        let how = match e {
-            Expr::Method { method, args, .. } if method == "__made__" => args.first(),
-            // (Java's `new HashSet<Integer>()`: `Set<int>::made_new(2)`)
-            Expr::Call { name, args } if name.ends_with("made_new") || name.ends_with("made_from") => args.first(),
-            _ => None,
-        };
-        if let Some(Expr::Literal(Literal::Int(how))) = how
-            && (1..4).contains(how)
-        {
-            set_ways[*how as usize] = true;
-        }
+    let mut made_collection = false;
+    let ways = crate::fast::parts(&nodes, |part| {
+        let mut set_ways = [false; 4];
+        let mut made_collection = false;
+        super::operators::each_expr(part, &mut |e| {
+            let how = match e {
+                Expr::Method { method, args, .. } if method == "__made__" => args.first(),
+                // (Java's `new HashSet<Integer>()`: `Set<int>::made_new(2)`)
+                Expr::Call { name, args } if name.ends_with("made_new") || name.ends_with("made_from") => args.first(),
+                _ => None,
+            };
+            if let Some(Expr::Literal(Literal::Int(how))) = how
+                && (1..4).contains(how)
+            {
+                set_ways[*how as usize] = true;
+            }
+            if matches!(e, Expr::Method { method, .. } if method == "__made__") && matches!(how, Some(Expr::Literal(Literal::Int(5 | 6)))) {
+                made_collection = true;
+            }
+        });
+        (set_ways, made_collection)
     });
+    for (ways, collection) in ways {
+        (0..4).for_each(|way| set_ways[way] |= ways[way]);
+        made_collection |= collection;
+    }
     // (whether the program makes Python's `collections`, which print as Python's: see `maps.sf`)
     // (or a `defaultdict` or an `OrderedDict`, made by `#map(#made, n)`: see `maps::MADE`)
-    let mut made_collection = false;
-    super::operators::each_expr(&nodes, &mut |e| {
-        if let Expr::Method { method, args, .. } = e
-            && method == "__made__"
-            && matches!(args.first(), Some(Expr::Literal(Literal::Int(5 | 6))))
-        {
-            made_collection = true;
-        }
-    });
     let collections = makes_collections(&nodes) || made_collection;
     let small_blocks = new_in_blocks(&nodes, &types, defs);
     crate::fast::done("lowering: types");
@@ -290,8 +308,11 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             }
         }
     }
-    let mut out = Vec::new();
-    for n in &nodes {
+    crate::fast::done("lowering: what's lent, constants");
+    let mut ahead = l.ahead(&nodes, |name| name == GLOBALS_FUNCTION || (name == "main" && !made_new.is_empty()));
+    crate::fast::done("lowering: functions ahead");
+    let mut out = Vec::with_capacity(nodes.len());
+    for (i, n) in nodes.iter().enumerate() {
         match n {
             IRNode::Function { name, params, return_type, body } => {
                 let kept: Vec<IRNode>;
@@ -304,7 +325,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
                 } else {
                     body
                 };
-                let mut function = l.function(name, params, return_type, body);
+                let mut function = ahead.get_mut(i).and_then(Option::take).unwrap_or_else(|| l.function(name, params, return_type, body));
                 // the globals are set where the program starts
                 if name == "main"
                     && functions.contains_key(GLOBALS_FUNCTION)
@@ -344,6 +365,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             _ => {}
         }
     }
+    crate::fast::done("lowering: functions");
     // a function used as a value: the function that's called through the value. It takes the
     // value itself first (which a function written in the program has no use for), then what
     // the function takes, and gives what it gives.
@@ -386,7 +408,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     out.append(&mut l.generated);
     // text written in the code that's used as a string: data, with a string's header before it
     out.extend(std::mem::take(&mut l.text_data).into_iter().map(|local| IRNode::VarDecl(vec![local])));
-    stored_types(&mut out);
+    crate::fast::parts_mut(&mut out, stored_types);
     // (a loop that only adds to a text keeps where the next piece goes: strings of 64-bit programs, but
     // for the shorter code)
     if pointer == 8 && !small {
@@ -437,6 +459,7 @@ enum Seg {
     Set { set: Expr, owner: String, elem: Ty, frozen: bool },
 }
 
+#[derive(Clone)]
 struct Lowering<'a> {
     defs: &'a Defs,
     /// which ways of making sets the program has, for `print` (see `set_shown`): Python's, Rust's,
@@ -549,6 +572,7 @@ struct Lowering<'a> {
 }
 
 /// A scope's variables to clean up, newest last.
+#[derive(Clone)]
 struct DropScope {
     owned: Vec<(String, Ty)>,
     /// a loop's body (where `break` and `continue` leave)
@@ -715,17 +739,20 @@ fn statement(e: Expr) -> IRNode {
 /// Each function made of a lambda in `nodes` (the program as written), with the variables the
 /// lambda captured: what `#closure(...)` lists after the function's name.
 fn closures(nodes: &[IRNode]) -> HashMap<String, Vec<String>> {
-    let mut found = HashMap::default();
-    super::optimize::visit(nodes, &mut |_| {}, &mut |e| {
-        if let Expr::Call { name, args } = e
-            && name == structs::CLOSURE
-            && let Some(Expr::Literal(Literal::String(function))) = args.first()
-        {
-            let captured = args[1..].iter().filter_map(|a| if let Expr::Variable(v) = a { Some(v.clone()) } else { None }).collect();
-            found.insert(function.clone(), captured);
-        }
+    let found = crate::fast::parts(nodes, |part| {
+        let mut found = Vec::new();
+        super::optimize::visit(part, &mut |_| {}, &mut |e| {
+            if let Expr::Call { name, args } = e
+                && name == structs::CLOSURE
+                && let Some(Expr::Literal(Literal::String(function))) = args.first()
+            {
+                let captured = args[1..].iter().filter_map(|a| if let Expr::Variable(v) = a { Some(v.clone()) } else { None }).collect();
+                found.push((function.clone(), captured));
+            }
+        });
+        found
     });
-    found
+    found.into_iter().flatten().collect()
 }
 
 /// The struct of a list of type `ty` (`List<int>`), if it's one (see `lists.sf`).
@@ -1815,6 +1842,83 @@ impl Lowering<'_> {
     /// Function `name` lowered. One that makes strings along the way (`f(a + b)`) keeps them in
     /// hidden places, let go of wherever it returns: how many is known once it's been lowered, so
     /// it's then lowered again knowing it.
+    /// Whether anything's made for the whole program so far: its functions, texts and names.
+    fn made_any(&self) -> bool {
+        !(self.generated.is_empty()
+            && self.made.is_empty()
+            && self.literals.is_empty()
+            && self.array_functions.is_empty()
+            && self.by_value.is_empty()
+            && self.texts.is_empty()
+            && self.shorts.is_empty()
+            && self.text_data.is_empty()
+            && self.function_values.is_empty()
+            && self.c_lambdas.is_empty()
+            && self.deferred.is_empty())
+    }
+
+    /// Nothing made for the whole program so far.
+    fn forget_made(&mut self) {
+        self.generated.clear();
+        self.made.clear();
+        self.literals.clear();
+        self.array_functions.clear();
+        self.by_value.clear();
+        self.texts.clear();
+        self.shorts.clear();
+        self.text_data.clear();
+        self.function_values.clear();
+        self.c_lambdas.clear();
+        self.deferred.clear();
+    }
+
+    /// The functions among `nodes` lowered on several threads, each where it is there; none for one
+    /// that's `later` or makes something for the whole program (a text, a function that makes a
+    /// struct): those are numbered in order, so it's lowered in its turn. So it's as if all were.
+    fn ahead(&self, nodes: &[IRNode], later: impl Fn(&str) -> bool + Sync) -> Vec<Option<IRNode>> {
+        let threads = crate::fast::threads(nodes.len(), 200);
+        if threads < 2 {
+            return Vec::new();
+        }
+        let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
+        struct Lent<'t>(Lowering<'t>);
+        // SAFETY: all that keeps it on one thread is its types, which keep what they find as they go: each has
+        // `types` of its own here, which only the thread that takes it uses.
+        unsafe impl Send for Lent<'_> {}
+        let own: Vec<std::sync::Mutex<Option<Lent>>> = types.iter().map(|types| std::sync::Mutex::new(Some(Lent(Lowering { types, ..self.clone() })))).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let made = crate::fast::abreast(threads, |i| {
+            const FEW: usize = 16;
+            let Lent(mut l) = own[i].lock().unwrap().take().expect("one each");
+            l.forget_made();
+            let mut done = Vec::new();
+            loop {
+                let from = next.fetch_add(FEW, std::sync::atomic::Ordering::Relaxed);
+                if from >= nodes.len() {
+                    return done;
+                }
+                for (at, n) in nodes.iter().enumerate().skip(from).take(FEW) {
+                    let IRNode::Function { name, params, return_type, body } = n else { continue };
+                    if later(name) {
+                        continue;
+                    }
+                    let function = l.function(name, params, return_type, body);
+                    if l.made_any() {
+                        l.forget_made();
+                    } else {
+                        done.push((at, function));
+                    }
+                }
+            }
+        });
+        let mut out = Vec::new();
+        out.resize_with(nodes.len(), || None);
+        for (at, function) in made.into_iter().flatten() {
+            out[at] = Some(function);
+        }
+        out
+    }
+
     fn function(&mut self, name: &str, params: &[(String, Type)], return_type: &Type, body: &[IRNode]) -> IRNode {
         self.hold_count = 0;
         let lowered = self.function_once(name, params, return_type, body);
@@ -6850,22 +6954,29 @@ fn writes(stmts: &[IRNode], var: &str) -> bool {
 /// A matrix or a vector (a variable in `shared`, see `matrices::Brackets::shared`) given another
 /// variable or a function is that same matrix: what can change it while the loop runs is only a
 /// write to the variable itself, so only its address taken, or a lambda's use of it, stops that.
-fn loop_views(nodes: Vec<IRNode>, shared: &HashSet<String>) -> Vec<IRNode> {
-    nodes
-        .into_iter()
-        .map(|node| match node {
-            IRNode::Function { name, params, return_type, mut body } if name != GLOBALS_FUNCTION => {
+fn loop_views(mut nodes: Vec<IRNode>, shared: &HashSet<String>) -> Vec<IRNode> {
+    // (whether a function has a loop's copy at all)
+    let copies = |body: &[IRNode]| {
+        let mut found = false;
+        each_statement(body, &mut |n| found |= matches!(n, IRNode::Assign { name, value } if name.contains("_.items") && matches!(unmarked(value), Expr::Variable(_))));
+        found
+    };
+    crate::fast::parts_mut(&mut nodes, |part| {
+        for node in part {
+            if let IRNode::Function { name, body, .. } = node
+                && name != GLOBALS_FUNCTION
+                && copies(body)
+            {
                 let whole = body.clone();
                 let mut renames = Vec::new();
-                views_in(&mut body, &whole, &mut renames, shared);
+                views_in(body, &whole, &mut renames, shared);
                 for (from, to) in &renames {
-                    rename_var(&mut body, from, to);
+                    rename_var(body, from, to);
                 }
-                IRNode::Function { name, params, return_type, body }
             }
-            other => other,
-        })
-        .collect()
+        }
+    });
+    nodes
 }
 
 /// `loop_views` in statements `stmts` (and those in them), of a function whose statements are
@@ -6991,7 +7102,7 @@ fn escapes(stmts: &[IRNode], var: &str) -> bool {
 /// Program `nodes` with each array of numbers or tuples of numbers written in the code that a
 /// function only reads (`let moves = [(1, 0), (0, 1)];`) a global of its own instead, which
 /// `constant_globals` makes the program's data: nothing to make it each time the function runs.
-fn constant_arrays(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
+fn constant_arrays(mut out: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     let _ = defs;
     // (a number that fits an int, or a struct written out of them, its fields named or not)
     fn number(e: &Expr) -> bool {
@@ -7003,11 +7114,12 @@ fn constant_arrays(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
             e => number(e),
         }
     }
-    let mut hoisted: Vec<(String, Expr)> = Vec::new();
-    let mut out: Vec<IRNode> = nodes
-        .into_iter()
-        .map(|node| match node {
-            IRNode::Function { name, params, return_type, mut body } if name != GLOBALS_FUNCTION => {
+    let hoisted = crate::fast::parts_mut(&mut out, |part| {
+        let mut hoisted: Vec<(String, Expr)> = Vec::new();
+        for node in part {
+            if let IRNode::Function { name, body, .. } = node
+                && name != GLOBALS_FUNCTION
+            {
                 let mut renames: Vec<(String, String)> = Vec::new();
                 let mut i = 0;
                 while i + 1 < body.len() {
@@ -7031,13 +7143,13 @@ fn constant_arrays(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
                     i += 1;
                 }
                 for (from, to) in &renames {
-                    rename_var(&mut body, from, to);
+                    rename_var(body, from, to);
                 }
-                IRNode::Function { name, params, return_type, body }
             }
-            other => other,
-        })
-        .collect();
+        }
+        hoisted
+    });
+    let hoisted: Vec<(String, Expr)> = hoisted.into_iter().flatten().collect();
     if hoisted.is_empty() {
         return out;
     }
