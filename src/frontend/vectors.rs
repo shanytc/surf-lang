@@ -153,6 +153,9 @@ pub fn method_type(v: &Ty, method: &str, args: &[Expr], of: &dyn Fn(&Expr) -> Ty
 
 /// Whether the program `nodes` (with structs `defs`) has vectors: one is declared, or made.
 pub fn used(nodes: &[IRNode], defs: &Defs) -> bool {
+    if let Some(known) = defs.vectors {
+        return known;
+    }
     fn typed(ty: &Type) -> bool {
         match ty {
             Type::Int | Type::Float | Type::F32 | Type::String | Type::Char | Type::I8 | Type::U8 | Type::Bool | Type::Void | Type::Infer => false,
@@ -352,7 +355,7 @@ pub fn expand(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs) -> (Vec<IR
     }
     let mut out: Vec<IRNode> = nodes.iter().map(|n| x.node(n)).collect();
     out.append(&mut x.made);
-    let mut defs = defs.clone();
+    let mut defs = Defs { vectors: None, ..defs.clone() };
     for s in &mut defs.structs {
         for f in &mut s.fields {
             f.ty = arrays(&f.ty);

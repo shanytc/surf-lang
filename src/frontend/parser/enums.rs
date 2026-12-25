@@ -35,7 +35,7 @@ impl EnumInfo {
 
 impl Parser {
     /// Find every enum declared at the top of the file: its name and its values' names.
-    pub(super) fn prescan_enums(&mut self, tokens: &[Token]) {
+    pub(super) fn prescan_enums(&mut self, tokens: super::items::Tokens) {
         let word = |i: usize| match tokens.get(i) {
             Some(Token::Identifier(w)) => Some(w.as_str()),
             _ => None,
@@ -141,7 +141,7 @@ impl Parser {
     }
 
     /// The values of the enum whose `{` is `tokens[open]`, and where its `}` is.
-    fn prescan_variants(tokens: &[Token], open: usize) -> (EnumInfo, usize) {
+    fn prescan_variants(tokens: super::items::Tokens, open: usize) -> (EnumInfo, usize) {
         let mut info = EnumInfo::default();
         let mut i = open + 1;
         // skip to the token that closes what `tokens[from]` opens

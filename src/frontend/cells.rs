@@ -26,6 +26,10 @@ use super::{Expr, IRNode, Local, Part, PrintArg, Token, Type};
 /// `nodes` (the program as written) with each shared variable made a cell.
 pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     let mut nodes = bind(nodes, defs);
+    // (a lambda is a function of its own, see `Parser::lifted`)
+    if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name.starts_with("__sf_lambda"))) {
+        return nodes;
+    }
     // each captured variable: how many lambdas capture it
     let mut captured: HashMap<String, usize> = HashMap::default();
     let found = crate::fast::parts(&nodes, |part| {
@@ -75,6 +79,9 @@ pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
 /// (and so shares it, as any lambda that calls a method of a captured struct does).
 fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     let methods: HashSet<&String> = defs.methods.keys().map(|(_, method)| method).collect();
+    if methods.is_empty() {
+        return nodes;
+    }
     let any = crate::fast::any(&nodes, |n| {
         let mut any = false;
         visit(std::slice::from_ref(n), &mut |_| {}, &mut |e| any |= matches!(e, Expr::Field { field, .. } if methods.contains(field)));

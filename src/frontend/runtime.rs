@@ -394,26 +394,32 @@ pub const FILE: &str = "runtime.sf";
 pub const SOURCE: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"), include_str!("limbs.sf"), include_str!("math.sf"));
 
 /// `SOURCE` without the math, more than half of it, which nothing before it calls: for a program that
-/// can't come to call it either (see `wants_math`).
+/// can't come to call it either (see `text_wants_math`).
 pub const SOURCE_WITHOUT_MATH: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"), include_str!("limbs.sf"));
 
-/// Whether a program of `nodes`, read from `text` (its libraries' included), may call a math function: it names
-/// one, or a power, or its spelling became a call of one (`x.ln()`).
-pub fn wants_math(text: &[char], nodes: &[super::IRNode]) -> bool {
-    let named = |name: &str| own_shared(name).is_some() || (name.starts_with(PREFIX) && math(name));
+/// Whether `name` is a math function's.
+fn names_math(name: &str) -> bool {
+    own_shared(name).is_some() || (name.starts_with(PREFIX) && math(name))
+}
+
+/// Whether a program of this text (its libraries' included) may call a math function: it names one, or a power.
+/// If it doesn't, a spelling in it may still have become a call of one (`x.ln()`): see `nodes_want_math`.
+pub fn text_wants_math(text: &[char]) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_';
     if text.windows(2).any(|w| w == ['*', '*']) {
         return true;
     }
     // (each different word once)
     let mut seen: crate::fast::HashSet<&[char]> = Default::default();
-    if text.chunk_by(|a, b| part(*a) && part(*b)).any(|word| part(word[0]) && seen.insert(word) && named(&word.iter().collect::<String>())) {
-        return true;
-    }
+    text.chunk_by(|a, b| part(*a) && part(*b)).any(|word| part(word[0]) && seen.insert(word) && names_math(&word.iter().collect::<String>()))
+}
+
+/// Whether a program calls a math function, or has a power.
+pub fn nodes_want_math(nodes: &[super::IRNode]) -> bool {
     crate::fast::any(nodes, |n| {
         let mut called = false;
         super::operators::each_expr(std::slice::from_ref(n), &mut |e| {
-            called |= matches!(e, super::Expr::Call { name, .. } | super::Expr::Method { method: name, .. } if named(name)) || matches!(e, super::Expr::Binary { op: super::Token::Power, .. });
+            called |= matches!(e, super::Expr::Call { name, .. } | super::Expr::Method { method: name, .. } if names_math(name)) || matches!(e, super::Expr::Binary { op: super::Token::Power, .. });
         });
         called
     })

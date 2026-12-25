@@ -294,6 +294,74 @@ impl Parser {
         items
     }
 
+    /// Add what all of `parts` have to what's read, each table on a thread of its own, if all were read ahead and
+    /// no function in them has a name used before; go on after the last.
+    pub(super) fn take_parts(&mut self, parts: &mut VecDeque<Part>, nodes: &mut Vec<IRNode>) -> bool {
+        let mut names: HashSet<&String> = HashSet::default();
+        let own = |part: &Part| part.read.as_ref().is_some_and(|read| read.optionals.is_empty() && read.probed_copies.is_empty());
+        if !parts.front().is_some_and(|part| self.at_part(part)) || !parts.iter().all(own) {
+            return false;
+        }
+        let mut spans = parts.iter().filter_map(|part| part.read.as_ref()).flat_map(|read| read.function_spans.keys());
+        if spans.any(|name| self.function_spans.contains_key(name) || !names.insert(name)) {
+            return false;
+        }
+        let functions = names.len();
+        let to = parts.back().expect("one at least").to;
+        let reads: Vec<Read> = parts.drain(..).filter_map(|part| part.read.map(|read| *read)).collect();
+        let mut checks = self.checks.len();
+        let (mut signatures, mut infos, mut vars, mut decls) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for read in reads {
+            let first = checks;
+            checks += read.checks.len();
+            nodes.extend(read.nodes);
+            signatures.push(read.functions);
+            infos.push(read.function_info);
+            vars.push(read.vars);
+            decls.push(read.func_decls);
+            self.function_spans.extend(read.function_spans);
+            self.checks.append(read.checks);
+            self.loop_vars.extend(read.loop_vars);
+            self.const_pointees.extend(read.const_pointees);
+            self.undeclared.extend(read.undeclared);
+            self.calls.extend(read.calls.into_iter().map(|call| CallSite { checks: call.checks + first, ..call }));
+            self.method_sites.extend(read.method_sites.into_iter().map(|(func, at)| (func, at + first)));
+            self.global_uses.extend(read.global_uses);
+            self.constants.extend(read.constants);
+            self.flows.append(read.flows);
+            for (bits, text) in read.float_texts {
+                self.defs.float_texts.entry(bits).and_modify(|t| if *t != text { *t = None }).or_insert(text);
+            }
+            self.defs.c_heap |= read.c_heap;
+        }
+        crate::fast::together(functions, 4, |at_once| {
+            let all = &mut self.vars;
+            at_once.start(move || {
+                all.reserve(vars.iter().map(|v| v.len()).sum());
+                vars.into_iter().for_each(|v| all.extend(v));
+            });
+            let all = &mut self.function_info;
+            at_once.start(move || {
+                all.reserve(functions);
+                infos.into_iter().for_each(|i| all.extend(i));
+            });
+            let all = &mut self.func_decls;
+            at_once.start(move || decls.into_iter().flatten().for_each(|(func, d)| all.entry(func).or_default().extend(d)));
+            self.functions.reserve(functions);
+            signatures.into_iter().for_each(|s| self.functions.extend(s));
+        });
+        self.go_on_after(to);
+        true
+    }
+
+    /// Go on after token `to - 1`.
+    fn go_on_after(&mut self, to: usize) {
+        self.lexer.next = to;
+        self.peeked.clear();
+        self.prev_end = self.lexer.tokens()[to - 1].1.end;
+        (self.cur_token, self.cur_span) = self.lexer.next_token();
+    }
+
     /// Add what `part` has to what's read, if it was read ahead and nothing in it was read before; go on after it.
     pub(super) fn take_part(&mut self, part: &mut Part, nodes: &mut Vec<IRNode>) -> bool {
         let to = part.to;
@@ -335,10 +403,7 @@ impl Parser {
             self.defs.float_texts.entry(bits).and_modify(|t| if *t != text { *t = None }).or_insert(text);
         }
         self.defs.c_heap |= read.c_heap;
-        self.lexer.next = to;
-        self.peeked.clear();
-        self.prev_end = self.lexer.tokens()[to - 1].1.end;
-        (self.cur_token, self.cur_span) = self.lexer.next_token();
+        self.go_on_after(to);
         true
     }
 

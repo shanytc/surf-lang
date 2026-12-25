@@ -753,6 +753,14 @@ impl Parser {
         // once with each such function standing for all its copies, the types of each call's
         // values say which copy it calls, and the program is read again with those calls named
         // (and once more for the calls in the copies that makes, until none is left)
+        // (the runtime is read meanwhile: with the math in it, if the program's text says it may be used)
+        let runtime = (!self.is_runtime && !self.probing).then(|| {
+            let sources = self.lexer.sources.clone();
+            crate::fast::begin(move || {
+                let math = runtime::text_wants_math(&sources.text);
+                (math, Parser::runtime(if math { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH }))
+            })
+        });
         if !self.probing && !self.first_pass {
             for _ in 0..8 {
                 let Some(stream) = self.lexer.probe() else { break };
@@ -853,16 +861,12 @@ impl Parser {
         self.check_undeclared();
         self.check_calls();
         self.make_void_lambdas(&mut nodes);
-        // (the runtime is read meanwhile)
-        let (sources, whole) = (self.lexer.sources.clone(), &nodes);
-        let (type_errors, runtime) = crate::fast::together(usize::MAX, 2, |at_once| {
-            let runtime = (!self.is_runtime).then(|| {
-                at_once.start(move || Parser::runtime(if runtime::wants_math(&sources.text, whole) { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH }))
-            });
-            let type_errors = self.type_errors(&nodes);
-            (type_errors, runtime.map(|r| r.get()))
-        });
+        let type_errors = self.type_errors(&nodes);
         self.errors.extend(type_errors);
+        let runtime = runtime.map(|begun| match begun.get() {
+            (false, _) if runtime::nodes_want_math(&nodes) => Parser::runtime(runtime::SOURCE),
+            (_, runtime) => runtime,
+        });
         // (done with, and no longer the other holders of the program's expressions: see `ast::Part`)
         let (checks, flows) = (std::mem::take(&mut self.checks), std::mem::take(&mut self.flows));
         checks.free();
@@ -887,7 +891,7 @@ impl Parser {
         if !errors.is_empty() {
             return Err(errors);
         }
-        if let Some((mut functions, signatures)) = runtime {
+        if let Some((mut functions, signatures, vectors)) = runtime {
             // (one function sets the globals: the runtime's first, then the program's)
             let is_globals = |n: &IRNode| matches!(n, IRNode::Function { name, .. } if name == GLOBALS_FUNCTION);
             if let Some(i) = functions.iter().position(is_globals) {
@@ -900,6 +904,8 @@ impl Parser {
                     _ => nodes.push(IRNode::Function { name: GLOBALS_FUNCTION.to_string(), params: Vec::new(), return_type: Type::Void, body: runtime_body }),
                 }
             }
+            // (the runtime's may have what the program hasn't)
+            self.defs.vectors = self.defs.vectors.map(|known| known || vectors);
             nodes.extend(functions);
             self.functions.extend(signatures);
         }
@@ -912,14 +918,14 @@ impl Parser {
     }
 
     /// The runtime's functions (its text: `source`), which the code generators emit only if they're used, and
-    /// what they take and give.
-    fn runtime(source: &str) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>) {
+    /// what they take and give; and whether it has vectors.
+    fn runtime(source: &str) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>, bool) {
         let mut runtime = Parser::from_source(runtime::FILE, source, None, &preprocess::Options::default()).named(runtime::FILE);
         runtime.is_runtime = true;
         let functions = runtime.parse_program().unwrap_or_else(|errors| {
             panic!("the runtime doesn't compile:\n{}", crate::diagnostics::CompileError::new(source, errors).render("runtime.sf"))
         });
-        (functions, runtime.functions)
+        (functions, runtime.functions, runtime.defs.vectors.unwrap_or(true))
     }
 
     /// Every function, struct, trait and global of the file, as IR.
@@ -931,6 +937,10 @@ impl Parser {
             let parts = if runs.is_empty() { VecDeque::new() } else { self.read_ahead(&mut runs) };
             if parts.is_empty() {
                 self.parse_item(&mut nodes);
+                continue;
+            }
+            let mut parts = parts;
+            if self.take_parts(&mut parts, &mut nodes) {
                 continue;
             }
             let known = self.items_read();

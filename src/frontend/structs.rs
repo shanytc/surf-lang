@@ -216,6 +216,8 @@ pub struct Defs {
     /// whether the program itself (not Surf's libraries) names C's `malloc`, `free` and the like
     /// (see `lower::new_in_blocks`)
     pub c_heap: bool,
+    /// whether the program has vectors, once that's been looked for (see `vectors::used`)
+    pub vectors: Option<bool>,
 }
 
 /// The method `Point(...)` and `new Point(...)` run when a struct has one (TypeScript's

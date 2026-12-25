@@ -284,6 +284,39 @@ pub fn aside<T: Send + 'static>(value: T, items: usize) {
     }
 }
 
+/// Something begun ahead of its need (see `begin`): done already, or being done on a thread of its own.
+pub enum Begun<R> {
+    Done(R),
+    Thread(std::thread::JoinHandle<R>),
+}
+
+impl<R> Begun<R> {
+    /// What it gives, once it's done.
+    pub fn get(self) -> R {
+        match self {
+            Begun::Done(r) => r,
+            Begun::Thread(t) => t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+        }
+    }
+}
+
+/// `work` begun now, on a thread of its own if there are any for it, for what needs it later.
+pub fn begin<R: Send + 'static>(work: impl Fn() -> R + Clone + Send + 'static) -> Begun<R> {
+    if threads(usize::MAX, 1) > 1 {
+        let begun = work.clone();
+        let made = std::thread::Builder::new().stack_size(16 << 20).spawn(move || {
+            take_left();
+            let result = begun();
+            leave();
+            result
+        });
+        if let Ok(thread) = made {
+            return Begun::Thread(thread);
+        }
+    }
+    Begun::Done(work())
+}
+
 /// Something done while other things are: on a thread of its own, or already (see `Together::start`).
 pub enum Later<'s, R> {
     Done(R),

@@ -86,11 +86,35 @@ struct Members {
     nodes: Vec<IRNode>,
 }
 
+/// The program's tokens, without where they are: what's looked for before reading it goes by them alone.
+#[derive(Clone, Copy)]
+pub(super) struct Tokens<'t>(&'t [(Token, Span)]);
+
+impl<'t> Tokens<'t> {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn get(&self, i: usize) -> Option<&'t Token> {
+        self.0.get(i).map(|(token, _)| token)
+    }
+}
+
+impl std::ops::Index<usize> for Tokens<'_> {
+    type Output = Token;
+    fn index(&self, i: usize) -> &Token {
+        &self.0[i].0
+    }
+}
+
 impl Parser {
     /// Find the names of the program's structs, traits and methods before reading it, so that a
     /// struct can be used above its declaration (`Point p;` in `main`, `struct Point` below).
     pub(super) fn prescan(&mut self) {
-        let tokens: Vec<Token> = self.lexer.tokens().iter().map(|(t, _)| t.clone()).filter(|t| *t != Token::EOF).collect();
+        let stream = self.lexer.clone();
+        let tokens = stream.tokens();
+        // (the last says the program ends)
+        let tokens = Tokens(&tokens[..tokens.iter().rposition(|(t, _)| *t != Token::EOF).map_or(0, |last| last + 1)]);
         let word = |i: usize| match tokens.get(i) {
             Some(Token::Identifier(w)) => Some(w.as_str()),
             _ => None,
@@ -98,7 +122,7 @@ impl Parser {
         // aliases, with the tokens of their types
         let mut raw_aliases: Vec<(String, Vec<Token>)> = Vec::new();
         let until_semicolon = |from: usize| -> Vec<Token> {
-            tokens[from.min(tokens.len())..].iter().take_while(|t| !matches!(t, Token::SemiColon | Token::LBrace | Token::RBrace)).cloned().collect()
+            (from..tokens.len()).map(|i| &tokens[i]).take_while(|t| !matches!(t, Token::SemiColon | Token::LBrace | Token::RBrace)).cloned().collect()
         };
         let mut depth = 0usize;
         // the item whose body is open at depth 1 (`struct`, `impl`, ...)
@@ -225,8 +249,8 @@ impl Parser {
             }
             i += 1;
         }
-        self.prescan_globals(&tokens);
-        self.prescan_enums(&tokens);
+        self.prescan_globals(tokens);
+        self.prescan_enums(tokens);
         // aliases' types, which can name structs, traits and other aliases
         // (a name declared twice is reported where it's declared again; the first one counts)
         let mut raw: HashMap<String, Vec<Token>> = HashMap::default();
@@ -244,7 +268,7 @@ impl Parser {
 
     /// The names of global variables declared anywhere: after `let`, `const`, `static`, ... at the
     /// top level, or after a type there (`int count = 0;`).
-    fn prescan_globals(&mut self, tokens: &[Token]) {
+    fn prescan_globals(&mut self, tokens: Tokens) {
         let (mut braces, mut parens) = (0usize, 0usize);
         // the first word of the current top-level item
         let mut first: Option<String> = None;

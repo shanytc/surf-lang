@@ -654,7 +654,12 @@ impl Types {
     }
 
     fn build(nodes: &[IRNode], autos: HashMap<String, Expr>, defs: &Defs, written: bool) -> Types {
-        let mut t = Types { autos, defs: Arc::new(defs.clone()), written, vectors: super::vectors::used(nodes, defs) || super::operators::used(defs), ..Types::default() };
+        // (what's been lowered has no vectors, nor operators of structs)
+        let vectors = written && super::vectors::used(nodes, defs);
+        let mut t = Types { autos, defs: Arc::new(defs.clone()), written, vectors: vectors || super::operators::used(defs), ..Types::default() };
+        if written {
+            Arc::make_mut(&mut t.defs).vectors = Some(vectors);
+        }
         // (a field is the class's that declares it: one made from it has the same)
         for s in &defs.structs {
             for f in s.fields.iter().filter(|f| f.ty.has_holes()) {
@@ -674,23 +679,29 @@ impl Types {
             });
             functions.collect::<Vec<_>>()
         });
-        let count = signatures.iter().map(Vec::len).sum();
-        params_of.reserve(count);
-        returns.reserve(count);
-        fixed_returns.reserve(count);
-        for (name, params, scoped, again, gives, fixed) in signatures.into_iter().flatten() {
-            for (var, ty, whole) in scoped {
-                if whole {
-                    t.fixed.insert(var.clone());
-                }
-                if ty != Ty::Unknown {
-                    t.vars.insert(var, ty);
-                }
-            }
-            params_of.insert(name, params);
-            returns.insert(again, gives);
-            fixed_returns.extend(fixed);
+        let count: usize = signatures.iter().map(Vec::len).sum();
+        let (mut names, mut typed, mut whole, mut gives) = (Vec::with_capacity(count), Vec::with_capacity(2 * count), Vec::with_capacity(2 * count), Vec::with_capacity(count));
+        for (name, params, scoped, again, result, fixed) in signatures.into_iter().flatten() {
+            whole.extend(scoped.iter().filter(|(.., whole)| *whole).map(|(var, ..)| var.clone()));
+            typed.extend(scoped.into_iter().filter(|(_, ty, _)| *ty != Ty::Unknown).map(|(var, ty, _)| (var, ty)));
+            names.push((name, params));
+            gives.push((again, result, fixed));
         }
+        // (each a table of its own)
+        crate::fast::together(count, 4, |at_once| {
+            let vars = &mut t.vars;
+            at_once.start(move || vars.extend(typed));
+            let fixed = &mut t.fixed;
+            at_once.start(move || fixed.extend(whole));
+            let params_of = &mut params_of;
+            at_once.start(move || params_of.extend(names));
+            returns.reserve(count);
+            fixed_returns.reserve(count);
+            for (name, result, fixed) in gives {
+                returns.insert(name, result);
+                fixed_returns.extend(fixed);
+            }
+        });
         for n in nodes {
             // global variables
             if let IRNode::VarDecl(locals) = n {
@@ -834,15 +845,23 @@ impl Types {
             }
             let Outer { vars, fixed } = Arc::try_unwrap(outer).expect("no thread left");
             (self.vars, self.fixed) = (vars, fixed);
-            self.vars.reserve(found.iter().map(|t| t.vars.len()).sum());
-            self.fixed.reserve(found.iter().map(|t| t.fixed.len()).sum());
+            let (mut vars, mut fixed) = (Vec::with_capacity(found.len()), Vec::with_capacity(found.len()));
             for t in found {
-                self.vars.extend(t.vars);
-                self.fixed.extend(t.fixed);
+                vars.push(t.vars);
+                fixed.push(t.fixed);
                 self.hinted.extend(t.hinted);
                 self.new_maps.extend(t.new_maps);
                 self.new_sets.extend(t.new_sets);
             }
+            crate::fast::together(functions.len(), 2, |at_once| {
+                let all = &mut self.fixed;
+                at_once.start(move || {
+                    all.reserve(fixed.iter().map(|f| f.len()).sum());
+                    fixed.into_iter().for_each(|f| all.extend(f));
+                });
+                self.vars.reserve(vars.iter().map(|v| v.len()).sum());
+                vars.into_iter().for_each(|v| self.vars.extend(v));
+            });
             self.hints = true;
         } else {
             drop(found);
