@@ -9130,6 +9130,20 @@ impl<'c, 'a> Lower<'c, 'a> {
             && (limit - start) % lanes == 0
     }
 
+    /// Whether the loop `plan` describes, inside another, only adds up elements with nothing to check: its rounds are
+    /// a few short instructions, and it runs again and again, so the shorter code (`-Os`) has them before it too.
+    fn summed(&self, plan: &Plan) -> bool {
+        self.cg.opt == Opt::Os
+            && self.depth > 0
+            && !plan.float
+            && plan.nulls.is_empty()
+            && plan.stores.is_empty()
+            && plan.temps.is_empty()
+            && matches!(plan.values[..], [LanesOf::Load(_)])
+            && matches!(plan.folds[..], [(_, Fold::Sum, _)])
+            && matches!(plan.refs[..], [ArrayRef { len: None, by: 0, plus: None, .. }])
+    }
+
     /// The loop `plan` describes, if it does nothing but give a run of elements known now a value whose bytes are
     /// all the same (`for i in 0..n { heads[i] = -1; }`): for the shorter code (`-Os`), one instruction in its
     /// place. Whether it was one.
@@ -10220,7 +10234,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     self.once = false;
                     return kept_after;
                 }
-                if let Some(plan) = plan.filter(|plan| !self.f.small || self.whole_rounds(plan, &starts)) {
+                if let Some(plan) = plan.filter(|plan| !self.f.small || self.whole_rounds(plan, &starts) || self.summed(plan)) {
                     let lanes = if plan.float { 2 } else { vector_bytes(self.cg.cpu) / i64::from(plan.size) };
                     // (or, from where it starts, to a limit known to be that near: `if n <= 16 {
                     // for i in 0..n ... }`)
