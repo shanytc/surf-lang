@@ -12278,10 +12278,10 @@ fn at_most(v: V, ways: &HashMap<V, Vec<Option<Ins>>>, seen: &mut Vec<V>) -> Opti
     Some(most)
 }
 
-/// An index that can't be past the end, by how it's worked out, isn't checked: `table[hash >> 52]` of 4096 values.
+/// An index that can't be past the end, by how it's worked out, isn't checked: `table[hash >> 52]` of 4096 values. And one that's
+/// from 0 up has no sign to extend: it's the same number as 64 bits.
 fn never_past(f: &mut Func) {
-    let checks = |f: &Func| f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Range { checked: true, .. })));
-    if !checks(f) {
+    if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Range { checked: true, .. } | Ins::Ext { .. }))) {
         return;
     }
     let mut ways: HashMap<V, Vec<Option<Ins>>> = HashMap::default();
@@ -12299,6 +12299,18 @@ fn never_past(f: &mut Func) {
                 && at_most(*src, &ways, &mut Vec::new()).is_some_and(|most| most < *len)
             {
                 *checked = false;
+            } else if let Ins::Ext { dst, src } = *ins
+                && at_most(src, &ways, &mut Vec::new()).is_some_and(|most| most <= i64::from(i32::MAX))
+            {
+                // (the low half of a 64-bit number that's no more than that: the number itself)
+                let whole = match ways.get(&src).map(|w| &w[..]) {
+                    Some([Some(Ins::Mov { src: Op::R(a), .. })]) if f.wide[*a] && ways.get(a).is_some_and(|w| w.len() == 1) && at_most(*a, &ways, &mut Vec::new()).is_some_and(|most| most <= i64::from(i32::MAX)) => Some(*a),
+                    _ => None,
+                };
+                *ins = match whole {
+                    Some(a) => Ins::Mov { dst, src: Op::R(a) },
+                    None => Ins::Range { dst, src, len: 1 << 31, at: String::new(), checked: false },
+                };
             }
         }
     }
@@ -13794,6 +13806,71 @@ fn bit_tests(f: &mut Func) {
     }
 }
 
+/// One small step done only if a bool holds that says something of the data (`let minus = *p == 45; if minus { p += 1; }`): done
+/// without a jump, which the processor would guess wrong as often as the data changes its mind. The step is a number added to a
+/// variable, or an int negated.
+fn steps_by_bools(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let mut loaded: HashSet<V> = HashSet::default();
+    let mut bools: HashMap<V, V> = HashMap::default();
+    for ins in f.order.iter().flat_map(|b| &f.blocks[*b].ins) {
+        match ins {
+            Ins::Load { dst, .. } if writes[*dst] == 1 => {
+                loaded.insert(*dst);
+            }
+            Ins::Set { dst, cmp: Cmp::Regs(a, Op::I(_)), .. } if writes[*dst] == 1 => {
+                bools.insert(*dst, *a);
+            }
+            _ => {}
+        }
+    }
+    bools.retain(|_, of| loaded.contains(of));
+    if bools.is_empty() {
+        return;
+    }
+    let mut ways = vec![0; f.blocks.len()];
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            ways[to] += 1;
+        }
+    }
+    for b in f.order.clone() {
+        let Term::Br { cc: Cc::Ne, wide: false, cmp: Cmp::Regs(flag, Op::I(0)), yes, no } = f.blocks[b].term else { continue };
+        if !bools.contains_key(&flag) || yes == no || ways[yes] != 1 || !matches!(f.blocks[yes].term, Term::Jmp(to) if to == no) {
+            continue;
+        }
+        let step = match &f.blocks[yes].ins[..] {
+            [ins @ (Ins::Bin { op: BinOp::Add, b: Op::I(_), .. } | Ins::Un { neg: true, .. })] => ins.clone(),
+            _ => continue,
+        };
+        match step {
+            Ins::Bin { wide, dst, a, b: Op::I(1), .. } if dst == a && dst != flag => {
+                let by = if wide {
+                    let by = f.fresh(true, false);
+                    f.blocks[b].ins.push(Ins::Range { dst: by, src: flag, len: 2, at: String::new(), checked: false });
+                    by
+                } else {
+                    flag
+                };
+                f.blocks[b].ins.push(Ins::Bin { op: BinOp::Add, wide, dst, a, b: Op::R(by) });
+            }
+            Ins::Bin { dst, a, .. } | Ins::Un { dst, a, .. } if dst == a && dst != flag => {
+                let wide = f.wide[dst];
+                let to = f.fresh(wide, false);
+                let made = match step {
+                    Ins::Bin { op, wide, b, .. } => Ins::Bin { op, wide, dst: to, a, b },
+                    _ => Ins::Un { neg: true, dst: to, a },
+                };
+                f.blocks[b].ins.push(made);
+                f.blocks[b].ins.push(Ins::Cmov { cc: Cc::Ne, wide: false, cmp: Cmp::Regs(flag, Op::I(0)), dst, yes: to, no: dst, long: wide });
+            }
+            _ => continue,
+        }
+        f.blocks[b].term = Term::Jmp(no);
+    }
+    f.clean();
+}
+
 /// The 32 bits of a `u32` as 64, made with an extension and two shifts (see `Lower::zeros_above`): one `mov eax, ecx`, which
 /// clears the upper half, or nothing where that's clear already.
 fn zeros_by_itself(f: &mut Func) {
@@ -13810,16 +13887,24 @@ fn zeros_by_itself(f: &mut Func) {
             let from = made(ins, up, i).and_then(|k| match ins[k] {
                 Ins::Shift { left: true, wide: true, a, count: Op::I(32), .. } => made(ins, a, k).and_then(|j| match ins[j] {
                     Ins::Ext { src, .. } if !ins[j + 1..i].iter().any(|between| between.defs().contains(&src)) => Some((j, k, src)),
+                    // (read from memory: read as 64 bits with zeros above, nothing more to do)
+                    Ins::Load { size: 4, signed: true, .. } => Some((j, k, a)),
                     _ => None,
                 }),
                 _ => None,
             });
             match from {
                 Some((j, k, src)) => {
-                    ins[i] = Ins::Range { dst, src, len: 1 << 32, at: String::new(), checked: false };
-                    ins.remove(k);
-                    ins.remove(j);
-                    i -= 1;
+                    if let Ins::Load { signed, .. } = &mut ins[j] {
+                        *signed = false;
+                        ins[i] = Ins::Mov { dst, src: Op::R(src) };
+                        ins.remove(k);
+                    } else {
+                        ins[i] = Ins::Range { dst, src, len: 1 << 32, at: String::new(), checked: false };
+                        ins.remove(k);
+                        ins.remove(j);
+                        i -= 1;
+                    }
                 }
                 None => i += 1,
             }
@@ -15623,6 +15708,8 @@ enum Known {
     Bin(BinOp, bool, V, Op),
     /// a shift: left or right, on 64 bits or not, of what, by what
     Shift(bool, bool, V, Op),
+    /// a shift right of 64 bits, zeros coming in
+    ShiftZeros(V, Op),
     /// an address worked out from registers
     Lea(Addr),
     /// arithmetic on floats, in a function that calls Surf's math (what it's called with, twice)
@@ -15653,7 +15740,7 @@ fn known_reads(k: &Known) -> Vec<V> {
             addr.uses(&mut used);
             used
         }
-        Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) => match b {
+        Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) | Known::ShiftZeros(a, b) => match b {
             Op::R(b) => vec![*a, *b],
             Op::I(_) => vec![*a],
         },
@@ -15856,6 +15943,7 @@ fn reuse(f: &mut Func) {
                 Ins::Bin { op, wide, a, b: by, .. } => Some(Known::Bin(*op, *wide, *a, *by)),
                 Ins::FLoad { addr, single, .. } => Some(Known::FLoad(addr.clone(), *single)),
                 Ins::Shift { left, wide, a, count, .. } => Some(Known::Shift(*left, *wide, *a, *count)),
+                Ins::ShiftZeros { a, count, .. } => Some(Known::ShiftZeros(*a, *count)),
                 Ins::Lea { addr, .. } => Some(Known::Lea(addr.clone())),
                 Ins::Mov { dst, src: Op::I(c) } if small && *c != 0 => Some(Known::Number(*c, wide[*dst])),
                 Ins::FBin { op: FOp::Div, a, b: by, single, .. } if float_numbers.get(by).is_some_and(|bits| divided.contains_key(&(*a, *bits, *single))) => Some(Known::FDivBy(*single, *a, float_numbers[by])),
@@ -16235,6 +16323,7 @@ impl PartialEq for Known {
             (Known::Range(a, n), Known::Range(b, m)) => a == b && n == m,
             (Known::Load(a, size, signed, wide), Known::Load(b, size2, signed2, wide2)) => a == b && size == size2 && signed == signed2 && wide == wide2,
             (Known::Bin(op, wide, a, b), Known::Bin(op2, wide2, a2, b2)) => op == op2 && wide == wide2 && a == a2 && b == b2,
+            (Known::ShiftZeros(a, b), Known::ShiftZeros(a2, b2)) => a == a2 && b == b2,
             (Known::Shift(left, wide, a, b), Known::Shift(left2, wide2, a2, b2)) => left == left2 && wide == wide2 && a == a2 && b == b2,
             (Known::Lea(a), Known::Lea(b)) => a == b,
             (Known::FLoad(a, single), Known::FLoad(b, single2)) => a == b && single == single2,
@@ -20541,6 +20630,7 @@ fn finish(f: &mut Func) {
     if !f.small {
         read_before(f);
         sums_of_products(f);
+        steps_by_bools(f);
     }
     fuse(f);
     bit_tests(f);

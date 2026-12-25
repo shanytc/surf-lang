@@ -1079,7 +1079,18 @@ fn check_root(pointer: &mut Expr, v: &str, at: &Expr) -> bool {
         Expr::Call { name, args } if name == NONNULL && matches!(&args[..], [Expr::Variable(name), _] if name == v) => true,
         Expr::At { expr, .. } | Expr::Cast { expr, .. } => check_root(expr, v, at),
         Expr::Binary { left, op: Token::Plus | Token::Minus, .. } => check_root(left, v, at),
-        _ => false,
+        _ => far_root(pointer).is_some_and(|from| check_root(from, v, at)),
+    }
+}
+
+/// The pointer that `pointer` (lowered) is a 64-bit number away from, if it's made so (see `Lowerer::moved_far`).
+fn far_root(pointer: &mut Expr) -> Option<&mut Expr> {
+    let Expr::Unary { op: Token::Star, expr } = pointer else { return None };
+    let Expr::Cast { expr, .. } = &mut **expr else { return None };
+    let Expr::Call { name, args } = &mut **expr else { return None };
+    match args.first_mut()? {
+        Expr::Call { name: from, args } if from == "__sf_wide_from_pointer" && matches!(name.as_str(), "__sf_wide_add" | "__sf_wide_sub") => args.get_mut(1),
+        _ => None,
     }
 }
 
@@ -1089,6 +1100,7 @@ fn root_checked(pointer: &Expr) -> bool {
         Expr::Call { name, .. } => name == NONNULL,
         Expr::At { expr, .. } | Expr::Cast { expr, .. } => root_checked(expr),
         Expr::Binary { left, op: Token::Plus | Token::Minus, .. } => root_checked(left),
+        Expr::Unary { .. } => far_root(&mut pointer.clone()).is_some_and(|from| root_checked(from)),
         _ => false,
     }
 }
@@ -1409,10 +1421,14 @@ impl Lowering<'_> {
     /// The same for an index into something with a length, written at `at`: one an int can't hold stops the program.
     fn near_index(&mut self, e: &Expr, at: &str) -> Expr {
         let ty = self.types.of(e);
-        if !ty.is_wide() {
-            return self.expr(e);
-        }
         let mut value = self.expr(e);
+        if ty == Ty::U32 {
+            // (one past an int's would count from the end)
+            return call("__sf_near_unsigned", vec![value, int(1), Expr::Literal(Literal::String(at.to_string()))]);
+        }
+        if !ty.is_wide() {
+            return value;
+        }
         // (worked out once, then read again where it was put: a place of its own, as the code generators take what's in a
         // `wide_temp` to be read only by what it's made for)
         let again = match wide_place(&mut value) {
@@ -1435,7 +1451,8 @@ impl Lowering<'_> {
         call(if ty.is_unsigned() { "__sf_near_unsigned" } else { "__sf_near" }, vec![low(value), same, Expr::Literal(Literal::String(at.to_string()))])
     }
 
-    /// Pointer `base` (lowered, of type `ty`) moved by the 64-bit (or wider) number `by`: all of it, where a pointer has 64 bits.
+    /// Pointer `base` (lowered, of type `ty`) moved by `by`, a `u32` or a 64-bit (or wider) number: all of it, where a pointer has
+    /// 64 bits.
     fn moved_far(&mut self, base: Expr, ty: &Ty, op: &Token, by: &Expr) -> Expr {
         if self.pointer != 8 {
             let by = self.convert(by, &Ty::Int);
@@ -1445,7 +1462,7 @@ impl Lowering<'_> {
         let size = if pointee.in_memory() { self.size(&pointee) } else { self.size_align(&pointee.declared()).0 };
         let number = self.types.of(by);
         let mut by = self.expr(by);
-        if number.parts() > 2 {
+        if number.parts() > 2 || !number.is_wide() {
             by = self.converted(by, &number, &Ty::I64);
         }
         if size != 1 {
@@ -1627,14 +1644,10 @@ impl Lowering<'_> {
             }
             return match op {
                 Token::Plus | Token::Minus if l.is_ptr() && special(&r) => {
-                    if r.is_wide() {
-                        let base = self.expr(left);
-                        return Some(self.moved_far(base, &l, op, right));
-                    }
-                    let (a, b) = (self.expr(left), self.convert(right, &Ty::Int));
-                    Some(bin(a, op.clone(), b))
+                    let base = self.expr(left);
+                    Some(self.moved_far(base, &l, op, right))
                 }
-                Token::Plus if r.is_ptr() && l.is_wide() && self.calls_nothing(left) && self.calls_nothing(right) => {
+                Token::Plus if r.is_ptr() && special(&l) && self.calls_nothing(left) && self.calls_nothing(right) => {
                     let base = self.expr(right);
                     Some(self.moved_far(base, &r, op, left))
                 }
@@ -3229,7 +3242,7 @@ impl Lowering<'_> {
                 let pointer = self.types.of(left);
                 let base = if pointer.is_ptr() { self.used_pointer(left, base, place) } else { base };
                 match &**right {
-                    Expr::Bounds { index, .. } if pointer.is_ptr() && self.types.of(index).is_wide() => self.moved_far(base, &pointer, op, index),
+                    Expr::Bounds { index, .. } if pointer.is_ptr() && self.types.of(index).beyond_int() => self.moved_far(base, &pointer, op, index),
                     _ => bin(base, op.clone(), self.checked(right, None)),
                 }
             }

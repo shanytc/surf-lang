@@ -1,0 +1,45 @@
+// a small step done only if a bool of the data holds: made without a jump, the same as with one
+fn read(p: *u8, sums: *i64) -> int {
+    let many = 0;
+    while *p != 0 {
+        let minus = *p == 45;
+        if minus { p += 1; }
+        let double = *p == 43;
+        if double { p += 1; many -= 3; }
+        let n = 0;
+        let far: i64 = 5000000000;
+        while *p != 32 { n = n * 10 + (*p - 48); p += 1; }
+        let last = p[-1] == 55;
+        if last { far += 7; }
+        if last { n += 1000000; }
+        p += 1;
+        if minus { n = -n; }
+        if !double { many += 1; }
+        sums[0] += n;
+        sums[1] += far;
+    }
+    return many;
+}
+
+fn table(p: *u8, counts: *u32, out: *u64, many: int) {
+    for i in 0..many { counts[p[i]] += 1; }
+    for i in 0..many { out[counts[p[i]]] += i; counts[p[i]] += 1; }
+}
+
+fn main() {
+    let text: [u8; 64];
+    let from = "12 -7 +30 -+47 0 -0 999999 -2147483647 -1 7 ";
+    let i = 0;
+    for c in from { text[i] = c as u8; i += 1; }
+    text[i] = 0;
+    let sums: [i64; 2] = [0, 0];
+    print(read(&text[0], &sums[0]), " ", sums[0], " ", sums[1]);
+    let counts: [u32; 256];
+    let out: [u64; 128];
+    for k in 0..256 { counts[k] = 0; }
+    for k in 0..128 { out[k] = 0; }
+    table(&text[0], &counts[0], &out[0], i);
+    let all: u64 = 0;
+    for k in 0..128 { all = all * 31 + out[k]; }
+    print(all);
+}

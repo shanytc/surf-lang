@@ -31,13 +31,18 @@ fn main() {
     print((&p[far] as i64) - (p as i64), " ", ((p - far) as i64) - (p as i64));
     let ints = p as *int;
     print((back(ints, far) as i64) - (p as i64), " ", ((far + ints) as i64) - (p as i64));
+    let big: u32 = 3000000000;
+    print((&p[big] as i64) - (p as i64), " ", ((ints + big) as i64) - (p as i64), " ", ((p - big) as i64) - (p as i64));
     let moved = p; moved += far; moved -= far; print(moved == p);
 #else
-    print("5000000000\n5000000000 -5000000000\n-20000000000 20000000000\ntrue");
+    print("5000000000\n5000000000 -5000000000\n-20000000000 20000000000\n3000000000 12000000000 -3000000000\ntrue");
 #endif
     let ints2 = p as *int;
     for i in 0..8 { ints2[i] = i * i; }
     print(ints2[n], ints2[u], *(ints2 + n * 3), ints2[q.n + 4]);
+    let k: u32 = 3;
+    ints2[k] += 5; ints2[u] += 1; ints2[(u << 1) as u32] *= 2;
+    print(ints2[k], ints2[u], ints2[4], *(ints2 + k), v[k - 1], s[k]);
     let byte: u8 = 200; let half: u16 = 65535; let small: u32 = 4294967295;
     print(u ^ byte, " ", u * byte + half, " ", small + byte, " ", small ^ half, " ", byte < u, " ", (u * u) > half);
     print(hash("abc;" as *u8), " ", u * 0x9E3779B97F4A7C15, " ", u * 11400714819323198485);

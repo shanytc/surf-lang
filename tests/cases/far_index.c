@@ -24,10 +24,12 @@ int main(void) {
     for (int64_t i = 0; i < 3; i++) total += v[i] * a[i];
     printf("%d\n", total);
     int64_t far = 5000000000;
-    printf("%lld\n%lld %lld\n%lld %lld\ntrue\n", (long long)far, (long long)far, (long long)-far, (long long)-far * 4, (long long)far * 4);
+    printf("%lld\n%lld %lld\n%lld %lld\n3000000000 12000000000 -3000000000\ntrue\n", (long long)far, (long long)far, (long long)-far, (long long)-far * 4, (long long)far * 4);
     int squares[8];
     for (int i = 0; i < 8; i++) squares[i] = i * i;
     printf("%d%d%d%d\n", squares[n], squares[u], *(squares + n * 3), squares[qn + 4]);
+    squares[3] += 5; squares[2] += 1; squares[4] *= 2;
+    printf("%d%d%d%d%d%c\n", squares[3], squares[2], squares[4], squares[3], v[2], s[3]);
     uint8_t byte = 200;
     uint16_t half = 65535;
     uint32_t small = 4294967295u;
