@@ -919,8 +919,8 @@ impl Parser {
                 if self.items_read() != known || !self.at_part(&part) {
                     break;
                 }
-                if !self.take_part(&mut part, &mut nodes) {
-                    self.read_part(&part, &mut nodes);
+                if !self.take_part(&mut part, &mut nodes) && !self.read_part(&part, &mut nodes) {
+                    break;
                 }
             }
         }

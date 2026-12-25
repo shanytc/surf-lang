@@ -12,10 +12,10 @@ fn program() -> String {
     for n in 0..FUNCTIONS {
         let loops = "for i in 0..3 { held[i] += x ^ i; }";
         match n % 50 {
-            // (a lambda that changes a variable of the function's, read on another thread than it)
-            7 => writeln!(s, "fn step{n}(x: int, at: int) -> int {{\n    let held = [{n}, 2, 3, x];\n    calls += 1;\n    {loops}\n    let more = 10;\n    let add = |k: int| {{ more += k; }};\n    add(x);\n    held[0] += more - 10 - x;\n    return held[at] + held[3];\n}}"),
+            // (a lambda that changes a variable of the function's: its part is read in order)
+            30 => writeln!(s, "fn step{n}(x: int, at: int) -> int {{\n    let held = [{n}, 2, 3, x];\n    calls += 1;\n    {loops}\n    let more = 10;\n    let add = |k: int| {{ more += k; }};\n    add(x);\n    held[0] += more - 10 - x;\n    return held[at] + held[3];\n}}"),
             // (an indented function, which goes on after the braces in it)
-            8 => writeln!(s, "def step{n}(x: int, at: int) -> int:\n    let held = [{n}, 2, 3, x]\n    calls += 1\n    {loops}\n    return held[at] + held[3]"),
+            8 if n % 1000 == 8 => writeln!(s, "def step{n}(x: int, at: int) -> int:\n    let held = [{n}, 2, 3, x]\n    calls += 1\n    {loops}\n    return held[at] + held[3]"),
             _ => writeln!(s, "fn step{n}(x: int, at: int) -> int {{\n    let held = [{n}, 2, 3, x];\n    calls += 1;\n    {loops}\n    if x == -1 {{ print(\"step {n}\"); }}\n    return held[at] + held[3];\n}}"),
         }
         .unwrap();

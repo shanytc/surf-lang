@@ -21,6 +21,7 @@ pub(super) struct Run {
 pub(super) struct Part {
     from: usize,
     to: usize,
+    functions: usize,
     read: Option<Box<Read>>,
 }
 
@@ -87,29 +88,25 @@ impl Parser {
             {
                 run.starts.push(i);
                 run.names.push(name.to_string());
-                // (to the end of its body)
+                // (it goes on to what starts a line outside brackets, whether its body is in braces or
+                // indented, Python's way; a body's `{` can start one too)
                 let mut open = 0usize;
                 while let Some((token, _)) = tokens.get(i) {
-                    i += 1;
                     match token {
-                        Token::LBrace => open += 1,
-                        Token::RBrace if open <= 1 => break,
-                        Token::RBrace => open -= 1,
+                        Token::LBrace | Token::LParen | Token::LBracket => open += 1,
+                        Token::RBrace | Token::RParen | Token::RBracket => open = open.saturating_sub(1),
+                        Token::EOF => break,
                         _ => {}
+                    }
+                    i += 1;
+                    if open == 0 && line_start(i) && tokens[i].0 != Token::LBrace {
+                        break;
                     }
                 }
             }
             if let Some(first) = run.starts.first().copied() {
-                // (an indented function, Python's way, goes on after the braces in it: that it ended there
-                // is known by what's next being at the start of a line)
-                let end = if line_start(i) || matches!(tokens.get(i), Some((Token::EOF, _))) {
-                    i
-                } else {
-                    run.names.pop();
-                    run.starts.pop().expect("it has one")
-                };
-                if crate::fast::threads(end - first, TOKENS) > 1 && run.starts.len() > 1 {
-                    run.starts.push(end);
+                if crate::fast::threads(i - first, TOKENS) > 1 && run.starts.len() > 1 && i < tokens.len() {
+                    run.starts.push(i);
                     runs.push_back(run);
                 }
                 continue;
@@ -162,7 +159,7 @@ impl Parser {
             let mut reader = self.reader(&before);
             let mut read = Vec::new();
             while let Some((from, to, functions)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
-                read.push(Part { from: *from, to: *to, read: reader.part(self, *from, *to, *functions).map(Box::new) });
+                read.push(Part { from: *from, to: *to, functions: *functions, read: reader.part(self, *from, *to, *functions).map(Box::new) });
             }
             read
         });
@@ -345,11 +342,13 @@ impl Parser {
         true
     }
 
-    /// Read in order what `part` was to be.
-    pub(super) fn read_part(&mut self, part: &Part, nodes: &mut Vec<IRNode>) {
+    /// Read in order what `part` was to be; whether it has the functions it was said to.
+    pub(super) fn read_part(&mut self, part: &Part, nodes: &mut Vec<IRNode>) -> bool {
+        let known = self.function_spans.len();
         while self.cur_token != Token::EOF && self.token_index() < part.to {
             self.parse_item(nodes);
         }
+        self.function_spans.len() == known + part.functions
     }
 
     /// Whether the current token is where `part` starts.
