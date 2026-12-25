@@ -209,7 +209,10 @@ thread_local! {
 }
 
 /// The most threads used at once.
-const MOST: usize = 32;
+const MOST: usize = if cfg!(target_pointer_width = "32") { 8 } else { 32 };
+
+/// The most there are in all, whatever is done at once: a 32-bit compiler has 2 GB for their stacks and all else.
+const MOST_KEPT: usize = if cfg!(target_pointer_width = "32") { 32 } else { 512 };
 
 /// How many threads are worth starting for `items` things to do, `least` of them worth one.
 pub fn threads(items: usize, least: usize) -> usize {
@@ -230,7 +233,8 @@ pub fn threads(items: usize, least: usize) -> usize {
 enum Task {
     /// `run(job, i)`: the job is the caller's, who waits until all its parts are done
     Part { run: unsafe fn(*const (), usize), job: *const (), i: usize },
-    Own(Box<dyn FnOnce() + Send>),
+    /// (`id`: which it is, for who waits for it)
+    Own { id: usize, work: Box<dyn FnOnce() + Send> },
 }
 
 // SAFETY: a part's job is shared by the threads that do its parts: its work is `Sync`, its results `Send`
@@ -242,7 +246,7 @@ impl Task {
         match self {
             // SAFETY: `run` is the one made for this job's type, and the job waits for its parts
             Task::Part { run, job, i } => unsafe { run(job, i) },
-            Task::Own(work) => work(),
+            Task::Own { work, .. } => work(),
         }
     }
 }
@@ -252,18 +256,21 @@ struct Pool {
     tasks: VecDeque<Task>,
     /// how many threads wait
     waiting: usize,
+    /// how many there are
+    made: usize,
 }
-static POOL: Mutex<Pool> = Mutex::new(Pool { tasks: VecDeque::new(), waiting: 0 });
+static POOL: Mutex<Pool> = Mutex::new(Pool { tasks: VecDeque::new(), waiting: 0, made: 0 });
 static MORE: Condvar = Condvar::new();
 
-/// Give `tasks` to threads, one each: those that wait, and new ones if they're too few (so that what waits for
-/// a task never waits for a thread that itself waits).
+/// Give `tasks` to threads, one each: those that wait, and new ones if they're too few. (There may be no more of
+/// them: what waits for a task no thread has begun does it itself.)
 fn give(tasks: impl Iterator<Item = Task>) {
     let mut pool = POOL.lock().unwrap();
     let before = pool.tasks.len();
     pool.tasks.extend(tasks);
     let given = pool.tasks.len() - before;
-    let new = pool.tasks.len().saturating_sub(pool.waiting);
+    let new = pool.tasks.len().saturating_sub(pool.waiting).min(MOST_KEPT - pool.made);
+    pool.made += new;
     drop(pool);
     (0..given.saturating_sub(new)).for_each(|_| MORE.notify_one());
     for _ in 0..new {
@@ -285,11 +292,8 @@ fn give(tasks: impl Iterator<Item = Task>) {
                 }
             }
         });
-        // (no room for another in the system: one of the tasks is done here)
-        if made.is_err()
-            && let Some(task) = take_back(|_| true)
-        {
-            task.work();
+        if made.is_err() {
+            POOL.lock().unwrap().made -= 1;
         }
     }
 }
@@ -359,7 +363,7 @@ pub fn abreast<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync) -> Vec<R> {
 /// Let go of `value`, which has about `items` parts, while other things are done.
 pub fn aside<T: Send + 'static>(value: T, items: usize) {
     if threads(items, FEW) > 1 {
-        give(std::iter::once(Task::Own(Box::new(move || drop(value)))));
+        give(std::iter::once(Task::Own { id: 0, work: Box::new(move || drop(value)) }));
     }
 }
 
@@ -376,8 +380,16 @@ pub struct Later<'s, R> {
 }
 
 impl<R> Later<'_, R> {
+    /// Which task's it is.
+    fn id(&self) -> usize {
+        Arc::as_ptr(&self.given) as usize
+    }
+
     /// What it gives, once it's done.
     pub fn get(self) -> R {
+        if let Some(task) = take_back(|task| matches!(task, Task::Own { id, .. } if *id == self.id())) {
+            task.work();
+        }
         let mut result = self.given.result.lock().unwrap();
         loop {
             match result.take() {
@@ -405,7 +417,7 @@ fn later<'s, R: Send + 's>(share: usize, work: impl FnOnce() -> R + Send + 's) -
 /// `work` begun now, on a thread of its own if there are any for it, for what needs it later.
 pub fn begin<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> Later<'static, R> {
     let (task, later) = later(0, work);
-    if threads(usize::MAX, 1) > 1 { give(std::iter::once(Task::Own(task))) } else { task() }
+    if threads(usize::MAX, 1) > 1 { give(std::iter::once(Task::Own { id: later.id(), work: task })) } else { task() }
     later
 }
 
@@ -414,6 +426,8 @@ pub struct Together<'s, 'e> {
     share: usize,
     /// how many of them aren't done
     left: Arc<(Mutex<usize>, Condvar)>,
+    /// which tasks they are
+    ids: Mutex<Vec<usize>>,
     scope: PhantomData<Cell<&'s &'e ()>>,
 }
 
@@ -428,12 +442,14 @@ impl<'s> Together<'s, '_> {
         // SAFETY: `together` waits for every task started before what they borrow is gone
         let task = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 's>, Box<dyn FnOnce() + Send + 'static>>(task) };
         *self.left.0.lock().unwrap() += 1;
+        self.ids.lock().unwrap().push(later.id());
         let left = self.left.clone();
-        give(std::iter::once(Task::Own(Box::new(move || {
+        let work = Box::new(move || {
             task();
             *left.0.lock().unwrap() -= 1;
             left.1.notify_all();
-        }))));
+        });
+        give(std::iter::once(Task::Own { id: later.id(), work }));
         later
     }
 }
@@ -443,8 +459,12 @@ impl<'s> Together<'s, '_> {
 pub fn together<'e, R>(items: usize, count: usize, work: impl for<'s> FnOnce(&Together<'s, 'e>) -> R) -> R {
     let threads = threads(items, FEW);
     let share = if threads < 2 { 0 } else { (2 * threads).div_ceil(count.max(1)).max(1) };
-    let at_once = Together { share, left: Arc::new((Mutex::new(0), Condvar::new())), scope: PhantomData };
+    let at_once = Together { share, left: Arc::new((Mutex::new(0), Condvar::new())), ids: Mutex::new(Vec::new()), scope: PhantomData };
     let result = catch_unwind(AssertUnwindSafe(|| work(&at_once)));
+    let ids = std::mem::take(&mut *at_once.ids.lock().unwrap());
+    while let Some(task) = take_back(|task| matches!(task, Task::Own { id, .. } if ids.contains(id))) {
+        task.work();
+    }
     let mut left = at_once.left.0.lock().unwrap();
     while *left > 0 {
         left = at_once.left.1.wait(left).unwrap();
