@@ -93,7 +93,7 @@ fn bound(binds: Vec<(String, Expr)>) -> Vec<IRNode> {
 
 /// `e` with a pattern's names standing for their values in it.
 fn binding(binds: &[(String, Expr)], e: Expr) -> Expr {
-    binds.iter().rev().fold(e, |body, (var, value)| Expr::Bind { name: var.clone(), value: Box::new(value.clone()), body: Box::new(body) })
+    binds.iter().rev().fold(e, |body, (var, value)| Expr::Bind { name: var.clone(), value: Part::new(value.clone()), body: Part::new(body) })
 }
 
 /// One case of a `match` used as a value: when it's taken, its names, its own condition, the
@@ -123,8 +123,8 @@ impl Parser {
         {
             let span = self.cur_span;
             self.advance();
-            let mut pat = Pat::when(Expr::Field { base: Box::new(subject.clone()), field: structs::variant_test(structs::SOME) });
-            pat.binds = self.bind(&name, span, Expr::Field { base: Box::new(subject.clone()), field: structs::VALUE.to_string() });
+            let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::SOME) });
+            pat.binds = self.bind(&name, span, Expr::Field { base: Part::new(subject.clone()), field: structs::VALUE.to_string() });
             return Ok(pat);
         }
         self.patterns(subject, Style::Rust)
@@ -390,13 +390,13 @@ impl Parser {
                     (cond, None) => cond,
                 };
                 chain = Some(match (cond, chain) {
-                    (Some(cond), Some(rest)) => Expr::Ternary { cond: Box::new(cond), then: Box::new(value), otherwise: Box::new(rest) },
+                    (Some(cond), Some(rest)) => Expr::Ternary { cond: Part::new(cond), then: Part::new(value), otherwise: Part::new(rest) },
                     _ => value,
                 });
             }
             let chain = chain.unwrap();
             return Ok(match kept {
-                Some((kept, value)) => Expr::Bind { name: kept, value: Box::new(value), body: Box::new(chain) },
+                Some((kept, value)) => Expr::Bind { name: kept, value: Part::new(value), body: Part::new(chain) },
                 None => chain,
             });
         }
@@ -933,7 +933,7 @@ impl Parser {
                         rest = true;
                         break;
                     }
-                    let item = Expr::Unary { op: Token::Star, expr: Box::new(bin(subject.clone(), Token::Plus, int(i))) };
+                    let item = Expr::Unary { op: Token::Star, expr: Part::new(bin(subject.clone(), Token::Plus, int(i))) };
                     pat = pat.and(self.pattern(&item, style)?);
                     i += 1;
                     if self.cur_token != Token::Comma {
@@ -958,10 +958,10 @@ impl Parser {
                 self.advance();
                 let open = self.cur_span;
                 self.advance();
-                let holds = Expr::Field { base: Box::new(subject.clone()), field: structs::VALUE.to_string() };
+                let holds = Expr::Field { base: Part::new(subject.clone()), field: structs::VALUE.to_string() };
                 let inner = self.patterns(&holds, style)?;
                 self.expect_closing(Token::RParen, open, "`)`")?;
-                let mut pat = Pat::when(Expr::Field { base: Box::new(subject.clone()), field: structs::variant_test(structs::SOME) });
+                let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::SOME) });
                 if inner.cond.is_none() {
                     pat.covers.push(structs::SOME.to_string());
                 }
@@ -969,7 +969,7 @@ impl Parser {
             }
             Token::Identifier(name) if matches!(name.as_str(), "None" | "null" | "nil" | "nullptr") && style.binds() && self.bare_variant(&name).is_none() && self.lookup(&name).is_none() => {
                 self.advance();
-                let mut pat = Pat::when(Expr::Field { base: Box::new(subject.clone()), field: structs::variant_test(structs::NONE) });
+                let mut pat = Pat::when(Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(structs::NONE) });
                 pat.covers.push(structs::NONE.to_string());
                 Ok(pat)
             }
@@ -1099,13 +1099,13 @@ impl Parser {
             });
         };
         let is = if info.has_data() {
-            Expr::Field { base: Box::new(subject.clone()), field: structs::variant_test(&variant) }
+            Expr::Field { base: Part::new(subject.clone()), field: structs::variant_test(&variant) }
         } else {
             bin(subject.clone(), Token::EqualEqual, Expr::Variant { enum_name: owner.clone(), variant: variant.clone(), args: Vec::new() })
         };
         self.checks.push(Check::VariantPattern { subject: subject.clone(), enum_name: owner.clone(), span });
         let mut pat = Pat::when(is);
-        let field = |name: &str| Expr::Field { base: Box::new(subject.clone()), field: structs::variant_field(&variant, name) };
+        let field = |name: &str| Expr::Field { base: Part::new(subject.clone()), field: structs::variant_field(&variant, name) };
         let mut parts = Pat::default();
         let mut taken: Vec<(String, Span)> = Vec::new();
         let mut rest = false;
@@ -1179,7 +1179,7 @@ impl Parser {
                 break;
             }
             let (name, span) = self.identifier("a field's name")?;
-            let field = Expr::Field { base: Box::new(subject.clone()), field: name.clone() };
+            let field = Expr::Field { base: Part::new(subject.clone()), field: name.clone() };
             self.checks.push(Check::Field { base: subject.clone(), field: name.clone(), span, base_span: span });
             if self.cur_token == sets {
                 self.advance();

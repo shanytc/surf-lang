@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use crate::fast::{HashMap, HashSet};
 
-use super::ast::{Expr, Literal};
+use super::ast::{Expr, Literal, Part};
 use super::ir::IRNode;
 use super::optimize::children_mut;
 use super::structs::Defs;
@@ -158,7 +158,7 @@ fn stmt(node: IRNode, ctx: &Ctx) -> IRNode {
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Method { receiver: Box::new(receiver), method: name.to_string(), args }
+    Expr::Method { receiver: Part::new(receiver), method: name.to_string(), args }
 }
 
 fn int(n: i64) -> Expr {

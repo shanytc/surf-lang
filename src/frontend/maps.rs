@@ -17,7 +17,7 @@
 
 use crate::fast::HashMap;
 
-use super::ast::{Expr, Literal, Type};
+use super::ast::{Expr, Literal, Part, Type};
 use super::ir::IRNode;
 use super::optimize::children_mut;
 use super::structs::Defs;
@@ -113,13 +113,13 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             let (first, second) = (first.clone(), second.clone());
             let tuple = unique();
             ctx.types.made_var(&tuple, element);
-            let mut value = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all.clone()), op: Token::Plus, right: Box::new(at.clone()) }) };
+            let mut value = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(all.clone()), op: Token::Plus, right: Part::new(at.clone()) }) };
             expr(&mut value, ctx);
             out.append(&mut ctx.before);
             out.push(IRNode::VarDecl(vec![Local { name: tuple.clone(), ty: Type::Infer, init: None, data: None }]));
             out.push(IRNode::Assign { name: tuple.clone(), value });
             for (k, name) in [first, second].into_iter().enumerate() {
-                let field = Expr::Field { base: Box::new(Expr::Variable(tuple.clone())), field: format!("_{k}") };
+                let field = Expr::Field { base: Part::new(Expr::Variable(tuple.clone())), field: format!("_{k}") };
                 out.push(IRNode::Assign { name, value: field });
             }
             nodes.next();
@@ -152,11 +152,11 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                 let mut right = (**right).clone();
                 expr(&mut right, ctx);
                 let place = unique();
-                let at = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Variable(place.clone())) };
+                let at = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Variable(place.clone())) };
                 out.append(&mut ctx.before);
                 out.push(IRNode::VarDecl(vec![Local { name: place.clone(), ty: Type::Infer, init: None, data: None }]));
                 out.push(IRNode::Assign { name: place, value: slot });
-                out.push(IRNode::Store { dst: at.clone(), value: Expr::Binary { left: Box::new(at), op: op.clone(), right: Box::new(right) } });
+                out.push(IRNode::Store { dst: at.clone(), value: Expr::Binary { left: Part::new(at), op: op.clone(), right: Part::new(right) } });
                 continue;
             }
         }
@@ -185,7 +185,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                     IRNode::Assign { name: read, value: method((**map).clone(), "value_at", vec![Expr::Variable(entry.clone())]) },
                     IRNode::Return(Some(value)),
                 ]);
-                let cond = Expr::Binary { left: Box::new(Expr::Variable(entry)), op: Token::GreaterEqual, right: Box::new(Expr::Literal(Literal::Int(0))) };
+                let cond = Expr::Binary { left: Part::new(Expr::Variable(entry)), op: Token::GreaterEqual, right: Part::new(Expr::Literal(Literal::Int(0))) };
                 let else_branch = else_branch.clone().map(|b| stmts(b, ctx));
                 out.push(IRNode::If { cond, then_branch, else_branch });
                 continue;
@@ -374,12 +374,12 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
                 let all = all.clone();
                 // (`hole != null && hole[at] != 0`, see `__sf_gone`)
                 let hole = method(all.clone(), "__hole__", Vec::new());
-                let zero = || Box::new(Expr::Literal(Literal::Int(0)));
-                let at_hole = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(hole.clone()), op: Token::Plus, right: Box::new(Expr::Variable(at.clone())) }) };
+                let zero = || Part::new(Expr::Literal(Literal::Int(0)));
+                let at_hole = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(hole.clone()), op: Token::Plus, right: Part::new(Expr::Variable(at.clone())) }) };
                 let gone = Expr::Binary {
-                    left: Box::new(Expr::Binary { left: Box::new(hole), op: Token::BangEqual, right: zero() }),
+                    left: Part::new(Expr::Binary { left: Part::new(hole), op: Token::BangEqual, right: zero() }),
                     op: Token::AndAnd,
-                    right: Box::new(Expr::Binary { left: Box::new(at_hole), op: Token::BangEqual, right: zero() }),
+                    right: Part::new(Expr::Binary { left: Part::new(at_hole), op: Token::BangEqual, right: zero() }),
                 };
                 body.insert(0, IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None });
                 **right = method(all, "__ends__", Vec::new());
@@ -626,7 +626,7 @@ fn added_test(cond: &Expr, first: &IRNode, types: &Types) -> Option<Expr> {
     match unmarked(cond) {
         Expr::Binary { left, op: Token::AndAnd, right } => {
             let right = added_test(right, first, types)?;
-            Some(Expr::Binary { left: left.clone(), op: Token::AndAnd, right: Box::new(right) })
+            Some(Expr::Binary { left: left.clone(), op: Token::AndAnd, right: Part::new(right) })
         }
         Expr::Unary { op: Token::Bang, expr } => {
             let Expr::Method { receiver, method: tested, args } = unmarked(expr) else { return None };
@@ -665,7 +665,7 @@ pub fn tuple_index(e: &Expr, n: usize) -> Option<usize> {
 }
 
 fn method(receiver: Expr, name: &str, args: Vec<Expr>) -> Expr {
-    Expr::Method { receiver: Box::new(receiver), method: name.to_string(), args }
+    Expr::Method { receiver: Part::new(receiver), method: name.to_string(), args }
 }
 
 /// `*(m.__at__(k))`: where `m[k]`'s value is, to be changed there.
@@ -673,7 +673,7 @@ fn at(map: &Expr, mut key: Expr, ctx: &mut Ctx) -> Expr {
     let mut map = map.clone();
     expr(&mut map, ctx);
     expr(&mut key, ctx);
-    Expr::Unary { op: Token::Star, expr: Box::new(method(map, "__at__", vec![key])) }
+    Expr::Unary { op: Token::Star, expr: Part::new(method(map, "__at__", vec![key])) }
 }
 
 /// Place `e` written to (a field of `m[k]`, say): a map's value in it is where the value is.
@@ -811,9 +811,9 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         *e = if is_map {
             method(all, if k == 0 { "key_at" } else { "value_at" }, vec![at])
         } else {
-            let mut value = Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all), op: Token::Plus, right: Box::new(at) }) };
+            let mut value = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(all), op: Token::Plus, right: Part::new(at) }) };
             expr(&mut value, ctx);
-            Expr::Field { base: Box::new(value), field: format!("_{k}") }
+            Expr::Field { base: Part::new(value), field: format!("_{k}") }
         };
         return;
     }
@@ -835,7 +835,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
     {
         let mut base = (**left).clone();
         expr(&mut base, ctx);
-        *e = Expr::Field { base: Box::new(base), field: format!("_{k}") };
+        *e = Expr::Field { base: Part::new(base), field: format!("_{k}") };
         return;
     }
     // `__sf_kept(x)` (a map's key, a set's value, as it's put in): a list, set or map as a copy
@@ -876,7 +876,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         expr(&mut left, ctx);
         given(&mut right, &wanted, ctx);
         let call = method(left, name, vec![right]);
-        *e = if opposite { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+        *e = if opposite { Expr::Unary { op: Token::Bang, expr: Part::new(call) } } else { call };
         return;
     }
     // (an array compared with a list: the list first, `xs == [1, 2]`'s way round)
@@ -910,7 +910,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         expr(&mut left, ctx);
         given(&mut right, &left_type, ctx);
         let call = method(left, name, vec![right]);
-        *e = if opposite { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+        *e = if opposite { Expr::Unary { op: Token::Bang, expr: Part::new(call) } } else { call };
         return;
     }
     // two arrays of one type of value put together (Python's `a + b`): the list of `a`'s values,
@@ -980,7 +980,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         && let Some((name, call)) = ctx.types.map_property(&ctx.types.of(base), field)
     {
         let base = std::mem::replace(&mut **base, Expr::Variable(String::new()));
-        *e = if call { method(base, name, Vec::new()) } else { Expr::Field { base: Box::new(base), field: name.to_string() } };
+        *e = if call { method(base, name, Vec::new()) } else { Expr::Field { base: Part::new(base), field: name.to_string() } };
     }
     if let Some((map, key)) = lookup(e, ctx.types) {
         let mut map = map.clone();

@@ -3,7 +3,7 @@
 //!
 //! Their names start with `__sf_`, which programs can't use.
 
-use super::{Expr, Literal, Token};
+use super::{Expr, Literal, Part, Token};
 use crate::backend::{Cpu, Os, Target};
 
 /// The prefix of the runtime's names.
@@ -301,12 +301,12 @@ pub fn rust_method(name: &str) -> Option<(&'static str, usize)> {
 pub fn float_method(receiver: Expr, method: &str, mut args: Vec<Expr>) -> Expr {
     let (function, _) = rust_method(method).expect("one of Rust's float methods");
     let call = |name: &str, args: Vec<Expr>| Expr::Call { name: name.to_string(), args };
-    let times = |x: Expr, k: f64| Expr::Binary { left: Box::new(x), op: Token::Star, right: Box::new(Expr::Literal(Literal::Float(k))) };
+    let times = |x: Expr, k: f64| Expr::Binary { left: Part::new(x), op: Token::Star, right: Part::new(Expr::Literal(Literal::Float(k))) };
     match function {
         "to_degrees" => times(receiver, 180.0 / std::f64::consts::PI),
         "to_radians" => times(receiver, std::f64::consts::PI / 180.0),
         // x.log(base)
-        "log_base" => Expr::Binary { left: Box::new(call("log", vec![receiver])), op: Token::Slash, right: Box::new(call("log", args)) },
+        "log_base" => Expr::Binary { left: Part::new(call("log", vec![receiver])), op: Token::Slash, right: Part::new(call("log", args)) },
         _ => {
             args.insert(0, receiver);
             call(function, args)

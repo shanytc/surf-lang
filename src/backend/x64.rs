@@ -34,7 +34,7 @@ const TRAP_ZERO: u8 = 2;
 use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
-use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
+use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 use std::collections::BTreeSet;
@@ -3279,7 +3279,7 @@ impl CodeGen<'_> {
             }
             _ => unreachable!("not a float operator: {op:?}"),
         }
-        if self.types.of(&Expr::Binary { left: Box::new(left.clone()), op: op.clone(), right: Box::new(right.clone()) }) == Ty::F32 {
+        if self.types.of(&Expr::Binary { left: Part::new(left.clone()), op: op.clone(), right: Part::new(right.clone()) }) == Ty::F32 {
             self.round_single();
         }
     }

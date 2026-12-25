@@ -1223,7 +1223,7 @@ impl Parser {
             return None;
         }
         self.checks.push(Check::Field { base: base.clone(), field: name.to_string(), span, base_span: span });
-        Some(Expr::Field { base: Box::new(base), field: name.to_string() })
+        Some(Expr::Field { base: Part::new(base), field: name.to_string() })
     }
 
     /// `self`, if a member named `name` can be used alone here: in a method (not a trait's), with
@@ -1276,7 +1276,7 @@ impl Parser {
     /// it runs that class's version (`super.area()`, `Base::area()`).
     pub(super) fn self_as(&self, class: &str) -> Option<Expr> {
         let me = self.self_var.clone()?;
-        Some(Expr::Cast { expr: Box::new(Expr::Variable(me)), ty: Type::Struct(class.to_string()) })
+        Some(Expr::Cast { expr: Part::new(Expr::Variable(me)), ty: Type::Struct(class.to_string()) })
     }
 
     /// `super` in a method (the current token): the class it's made from, as `super.area()`,
@@ -1935,7 +1935,7 @@ impl Parser {
         self.advance(); // `out`
         if matches!(self.peek(), Token::Comma | Token::RParen) {
             let value = self.parse_factor()?;
-            return Ok(Expr::Unary { op: Token::Ampersand, expr: Box::new(value) });
+            return Ok(Expr::Unary { op: Token::Ampersand, expr: Part::new(value) });
         }
         let (written, _) = self.identifier("a type, or `var`")?;
         let ty = if written == "var" { Type::Infer } else { self.type_named(&written).unwrap_or(Type::Infer) };
@@ -1943,7 +1943,7 @@ impl Parser {
         let var = self.declare(&name, span);
         self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
         self.hoisted.push(IRNode::VarDecl(vec![Local { name: var.clone(), ty, init: None, data: None }]));
-        Ok(Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(var)) })
+        Ok(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(var)) })
     }
 
     /// One field of a struct literal's braces (see `braces`).
@@ -2043,11 +2043,11 @@ impl Parser {
         if self.cur_token != Token::LParen && name == "T" && self.struct_names.iter().any(|s| s.starts_with("Matrix<")) {
             self.checks.push(Check::Method { receiver: base.clone(), method: "transpose".to_string(), args: Vec::new(), span, call: span, receiver_span: base_span });
             self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-            return Ok(Expr::Method { receiver: Box::new(base), method: "transpose".to_string(), args: Vec::new() });
+            return Ok(Expr::Method { receiver: Part::new(base), method: "transpose".to_string(), args: Vec::new() });
         }
         if self.cur_token != Token::LParen {
             self.checks.push(Check::Field { base: base.clone(), field: name.clone(), span, base_span });
-            return Ok(Expr::Field { base: Box::new(base), field: name });
+            return Ok(Expr::Field { base: Part::new(base), field: name });
         }
         self.method_call(base, name, span, base_span)
     }
@@ -2090,7 +2090,7 @@ impl Parser {
         // Java's `opt.isPresent()`, `opt.orElse(d)`, `opt.orElseThrow()`, C++'s `opt.has_value()`,
         // `opt.value_or(d)`
         if !self.method_names.contains(&name) {
-            let test = |variant: &str, base: Expr| Expr::Field { base: Box::new(base), field: structs::variant_test(variant) };
+            let test = |variant: &str, base: Expr| Expr::Field { base: Part::new(base), field: structs::variant_test(variant) };
             match (name.as_str(), args.len()) {
                 ("unwrap" | "orElseThrow", 0) => return Ok(self.forced(base, span.start, None)),
                 ("expect", 1) => {
@@ -2100,9 +2100,9 @@ impl Parser {
                 ("unwrap_or" | "orElse" | "value_or", 1) => {
                     let otherwise = args.remove(0).0;
                     return Ok(self.kept(base, |a| Expr::Ternary {
-                        cond: Box::new(test(structs::SOME, a.clone())),
-                        then: Box::new(Expr::Field { base: Box::new(a), field: structs::VALUE.to_string() }),
-                        otherwise: Box::new(otherwise),
+                        cond: Part::new(test(structs::SOME, a.clone())),
+                        then: Part::new(Expr::Field { base: Part::new(a), field: structs::VALUE.to_string() }),
+                        otherwise: Part::new(otherwise),
                     }));
                 }
                 // (and Rust's `Result`'s, for what's an optional here: `rx.recv().is_ok()`)
@@ -2119,12 +2119,12 @@ impl Parser {
         self.moving(&base, base_span, Into::Receiver { receiver: base.clone(), method: name.clone() });
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
         self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-        let method = Expr::Method { receiver: Box::new(base), method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
+        let method = Expr::Method { receiver: Part::new(base), method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
         // a string's method that stops the program if it fails (`s.parse()`) keeps where it's
         // written, and so do a vector's that read or write an array (`a.simd(i)`, `v.store(a, i)`)
         let vector = matches!(name.as_str(), "simd" | "store");
         Ok(if (vector || super::super::strings::string_method(&name).is_some_and(|m| m.at)) && !self.method_names.contains(&name) {
-            Expr::At { expr: Box::new(method), at: self.location(span.start) }
+            Expr::At { expr: Part::new(method), at: self.location(span.start) }
         } else {
             method
         })

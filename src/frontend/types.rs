@@ -12,7 +12,7 @@
 //! compares values with the types written for them.
 
 use super::structs::{self, Defs, Method, MethodSig, TraitDef};
-use super::{Expr, Heap, IRNode, Literal, PrintArg, Token, Type};
+use super::{Expr, Heap, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -1358,9 +1358,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         }
         if let Some((name, call)) = self.map_property(&self.of(base), field) {
             return Some(if call {
-                self.of(&Expr::Method { receiver: Box::new(base.clone()), method: name.to_string(), args: Vec::new() })
+                self.of(&Expr::Method { receiver: Part::new(base.clone()), method: name.to_string(), args: Vec::new() })
             } else {
-                self.of(&Expr::Field { base: Box::new(base.clone()), field: name.to_string() })
+                self.of(&Expr::Field { base: Part::new(base.clone()), field: name.to_string() })
             });
         }
         // what an optional holds, and whether it holds something: of any value (one that isn't
@@ -2005,13 +2005,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 let all = self.of(&args[0]);
                 match self.map_types(&all) {
                     Some((_, value)) => value,
-                    None => self.of(&Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(args[0].clone()), op: Token::Plus, right: Box::new(args[1].clone()) }) }),
+                    None => self.of(&Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(args[0].clone()), op: Token::Plus, right: Part::new(args[1].clone()) }) }),
                 }
             }
             // C++'s `for (auto x : xs)`: a map's pair (`x.first`, `x.second`), or an array's value
             Expr::Call { name, args } if name == super::parser::CPP_EACH && args.len() == 2 => match self.map_entry(&self.of(&args[0])) {
                 Some(entry) => entry,
-                None => self.of(&Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(args[0].clone()), op: Token::Plus, right: Box::new(args[1].clone()) }) }),
+                None => self.of(&Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(args[0].clone()), op: Token::Plus, right: Part::new(args[1].clone()) }) }),
             },
             // a lambda: what the function made of it takes (after the lambda's own value) and gives
             Expr::Call { name, args } if name == structs::CLOSURE => match args.first() {

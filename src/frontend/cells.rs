@@ -21,7 +21,7 @@ use crate::fast::{HashMap, HashSet};
 use super::optimize::{children, children_mut, visit};
 use super::structs::{self, Defs};
 use super::types::{Ty, Types};
-use super::{Expr, IRNode, Local, PrintArg, Token, Type};
+use super::{Expr, IRNode, Local, Part, PrintArg, Token, Type};
 
 /// `nodes` (the program as written) with each shared variable made a cell.
 pub fn share(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
@@ -194,8 +194,8 @@ fn new_cell(ty: &Type) -> Expr {
 
 /// Shared variable `var` (of type `ty`) where it's read or written: what its cell holds.
 fn place(var: &str, ty: &Type) -> Expr {
-    let address = Expr::Cast { expr: Box::new(Expr::Variable(cell(var))), ty: Type::Pointer(Box::new(ty.clone())) };
-    Expr::Unary { op: Token::Star, expr: Box::new(address) }
+    let address = Expr::Cast { expr: Part::new(Expr::Variable(cell(var))), ty: Type::Pointer(Box::new(ty.clone())) };
+    Expr::Unary { op: Token::Star, expr: Part::new(address) }
 }
 
 /// The variable a place is part of: `p` for `p`, `p.x`, `p.x[2]`, `*p`.

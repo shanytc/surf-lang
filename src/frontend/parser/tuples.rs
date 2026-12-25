@@ -70,7 +70,7 @@ impl Parser {
                 nodes.push(IRNode::VarDecl(vec![local(&kept, None)]));
                 nodes.push(assign(&kept, value));
                 self.checks.push(Check::Unpacked { value: Expr::Variable(kept.clone()), names: names.len(), span: value_span });
-                (0..names.len()).map(|i| Expr::Field { base: Box::new(Expr::Variable(kept.clone())), field: format!("_{i}") }).collect()
+                (0..names.len()).map(|i| Expr::Field { base: Part::new(Expr::Variable(kept.clone())), field: format!("_{i}") }).collect()
             }
         };
         for ((name, span), part) in names.into_iter().zip(parts) {

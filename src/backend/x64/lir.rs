@@ -42,7 +42,7 @@ use crate::frontend::lower::{COPY, DROP_PREFIX, INDEX, NONNULL, ZERO};
 use crate::frontend::optimize::children;
 use crate::frontend::runtime;
 use crate::frontend::types::{c_double_function, Ty, Types};
-use crate::frontend::{Expr, IRNode, Literal, PrintArg, Token, Type};
+use crate::frontend::{Expr, IRNode, Literal, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 
@@ -1750,7 +1750,7 @@ fn first_and_rest(cond: &Expr) -> (Expr, Option<Expr>) {
     }
     let mut parts = Vec::new();
     chain(cond, &mut parts);
-    let rest = parts[1..].iter().map(|e| (*e).clone()).reduce(|a, b| Expr::Binary { left: Box::new(a), op: Token::AndAnd, right: Box::new(b) });
+    let rest = parts[1..].iter().map(|e| (*e).clone()).reduce(|a, b| Expr::Binary { left: Part::new(a), op: Token::AndAnd, right: Part::new(b) });
     (parts[0].clone(), rest)
 }
 
@@ -1824,7 +1824,7 @@ impl Affine {
                             .into_iter()
                             .map(|t| {
                                 let factor = match t.factor {
-                                    Some(f) => Expr::Binary { left: Box::new(f), op: Token::Star, right: fixed.clone() },
+                                    Some(f) => Expr::Binary { left: Part::new(f), op: Token::Star, right: fixed.clone() },
                                     None => (**fixed).clone(),
                                 };
                                 IndexTerm { factor: Some(factor), ..t }
@@ -1851,10 +1851,10 @@ impl Affine {
         self.terms.iter().filter(|t| t.counter == counter).map(|t| {
             let by = Expr::Literal(Literal::Int(t.by));
             match &t.factor {
-                Some(f) => Expr::Binary { left: Box::new(by), op: Token::Star, right: Box::new(f.clone()) },
+                Some(f) => Expr::Binary { left: Part::new(by), op: Token::Star, right: Part::new(f.clone()) },
                 None => by,
             }
-        }).reduce(|a, b| Expr::Binary { left: Box::new(a), op: Token::Plus, right: Box::new(b) })
+        }).reduce(|a, b| Expr::Binary { left: Part::new(a), op: Token::Plus, right: Part::new(b) })
     }
 }
 
@@ -4619,7 +4619,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 match (l, r) {
                     (Some(l), None) => (Some(l), k),
                     (None, Some(r)) if *op == Token::Plus => (Some(r), k),
-                    (Some(l), Some(r)) => (Some(Expr::Binary { left: Box::new(l), op: op.clone(), right: Box::new(r) }), k),
+                    (Some(l), Some(r)) => (Some(Expr::Binary { left: Part::new(l), op: op.clone(), right: Part::new(r) }), k),
                     _ => whole(),
                 }
             }
@@ -4632,7 +4632,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 };
                 let (rest, k) = self.number_part(factor);
                 match (rest, k.checked_mul(m)) {
-                    (Some(rest), Some(km)) if k != 0 => (Some(Expr::Binary { left: Box::new(rest), op: Token::Star, right: Box::new(Expr::Literal(Literal::Int(m))) }), km),
+                    (Some(rest), Some(km)) if k != 0 => (Some(Expr::Binary { left: Part::new(rest), op: Token::Star, right: Part::new(Expr::Literal(Literal::Int(m))) }), km),
                     _ => whole(),
                 }
             }
@@ -5300,11 +5300,11 @@ impl<'c, 'a> Lower<'c, 'a> {
             known.push((other.to_string(), range));
             for (op, bound) in [(Token::GreaterEqual, *low), (Token::LessEqual, *high)] {
                 if let Some(bound) = bound {
-                    parts.push(Expr::Binary { left: Box::new(Expr::Variable(other.to_string())), op, right: Box::new(Expr::Literal(Literal::Int(bound))) });
+                    parts.push(Expr::Binary { left: Part::new(Expr::Variable(other.to_string())), op, right: Part::new(Expr::Literal(Literal::Int(bound))) });
                 }
             }
         }
-        let guard = parts.into_iter().reduce(|a, b| Expr::Binary { left: Box::new(a), op: Token::AndAnd, right: Box::new(b) })?;
+        let guard = parts.into_iter().reduce(|a, b| Expr::Binary { left: Part::new(a), op: Token::AndAnd, right: Part::new(b) })?;
         // the loops without the test; and where they read a sum, `other + counter` (an address
         // like `(y + dy) * SIZE + x + dx` is the row's, worked out once, and a number, and in
         // range where the others are) if nothing else gives it a value or takes its address
@@ -5318,7 +5318,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             if assigns(&rest, sum) || addressed.contains(*sum) || assigns(outer_body, other) {
                 continue;
             }
-            let value = Expr::Binary { left: Box::new(Expr::Variable(other.to_string())), op: Token::Plus, right: Box::new(Expr::Variable(counter.to_string())) };
+            let value = Expr::Binary { left: Part::new(Expr::Variable(other.to_string())), op: Token::Plus, right: Part::new(Expr::Variable(counter.to_string())) };
             fn replaced(e: &mut Expr, name: &str, value: &Expr) {
                 if matches!(e, Expr::Variable(v) if v == name) {
                     *e = value.clone();
@@ -5513,7 +5513,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         // (the limit less JAM - 1, which mustn't go past the least int: see `jam`)
         let jam_limit = match CodeGen::constant(limit) {
             Some(l) => Expr::Literal(Literal::Int(l - (JAM - 1))),
-            None => Expr::Binary { left: limit.clone(), op: Token::Minus, right: Box::new(Expr::Literal(Literal::Int(JAM - 1))) },
+            None => Expr::Binary { left: limit.clone(), op: Token::Minus, right: Part::new(Expr::Literal(Literal::Int(JAM - 1))) },
         };
         let real: Vec<&IRNode> = body.iter().filter(|n| !marker(n)).collect();
         // the sum and the inner counter, declared (and given a value) before the inner loop
@@ -5790,16 +5790,16 @@ impl<'c, 'a> Lower<'c, 'a> {
                             // `[b + r*4 + 12]`; the index is in an int's range in every round, as
                             // `jam` makes sure, so that's the same element)
                             {
-                                let (pointer_side, index_side): (&mut Box<Expr>, &mut Box<Expr>) = if at_left { (left, right) } else { (right, left) };
+                                let (pointer_side, index_side): (&mut Part<Expr>, &mut Part<Expr>) = if at_left { (left, right) } else { (right, left) };
                                 let checked = matches!(&**index_side, Expr::Call { name, .. } if name == INDEX);
                                 let by = Affine::of(index_side, j, k, &|e| !names_in(e, j) && !names_in(e, k)).and_then(|a| a.number_by(1));
                                 if !checked && let Some(by) = by.filter(|b| *b != 0) {
-                                    let old = std::mem::replace(pointer_side, Box::new(Expr::Literal(Literal::Int(0))));
-                                    *pointer_side = Box::new(Expr::Binary { left: old, op: Token::Plus, right: Box::new(Expr::Literal(Literal::Int(n * by))) });
+                                    let old = std::mem::replace(pointer_side, Part::new(Expr::Literal(Literal::Int(0))));
+                                    *pointer_side = Part::new(Expr::Binary { left: old, op: Token::Plus, right: Part::new(Expr::Literal(Literal::Int(n * by))) });
                                     return;
                                 }
                             }
-                            let index: &mut Box<Expr> = if at_left { right } else { left };
+                            let index: &mut Part<Expr> = if at_left { right } else { left };
                             let index: &mut Expr = match &mut **index {
                                 Expr::Call { name, args } if name == INDEX && !args.is_empty() => &mut args[0],
                                 other => other,
@@ -5812,11 +5812,11 @@ impl<'c, 'a> Lower<'c, 'a> {
                             let offset = match affine.as_ref().map(|a| (a.number_by(1), a.by_expr(1))) {
                                 Some((Some(0), _)) | Some((None, None)) | None => None,
                                 Some((Some(by), _)) => Some(Expr::Literal(Literal::Int(n * by))),
-                                Some((None, Some(by))) => Some(Expr::Binary { left: Box::new(Expr::Literal(Literal::Int(n))), op: Token::Star, right: Box::new(by) }),
+                                Some((None, Some(by))) => Some(Expr::Binary { left: Part::new(Expr::Literal(Literal::Int(n))), op: Token::Star, right: Part::new(by) }),
                             };
                             if let Some(offset) = offset {
                                 let old_index = std::mem::replace(index, Expr::Literal(Literal::Int(0)));
-                                *index = Expr::Binary { left: Box::new(old_index), op: Token::Plus, right: Box::new(offset) };
+                                *index = Expr::Binary { left: Part::new(old_index), op: Token::Plus, right: Part::new(offset) };
                             }
                         }
                     }
@@ -5868,9 +5868,9 @@ impl<'c, 'a> Lower<'c, 'a> {
         new_body.extend(inner_loop);
         new_body.extend(checks_after);
         let jammed = IRNode::Loop {
-            cond: Some(Expr::Binary { left: Box::new(Expr::Variable(jam.j.clone())), op: Token::Less, right: Box::new(jam.jam_limit.clone()) }),
+            cond: Some(Expr::Binary { left: Part::new(Expr::Variable(jam.j.clone())), op: Token::Less, right: Part::new(jam.jam_limit.clone()) }),
             body: new_body,
-            step: vec![IRNode::Assign { name: jam.j.clone(), value: Expr::Binary { left: Box::new(Expr::Variable(jam.j.clone())), op: Token::Plus, right: Box::new(Expr::Literal(Literal::Int(JAM))) } }],
+            step: vec![IRNode::Assign { name: jam.j.clone(), value: Expr::Binary { left: Part::new(Expr::Variable(jam.j.clone())), op: Token::Plus, right: Part::new(Expr::Literal(Literal::Int(JAM))) } }],
         };
         self.unjammed += 1;
         self.stmts(std::slice::from_ref(&jammed));
@@ -7123,7 +7123,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     };
                     self.vars.insert(copy.clone(), (Place::Slot(slot), Ty::ptr_to(Ty::U8)));
                     self.emit(Ins::Store { addr: Addr::slot(slot), src: Op::R(home), size: 8 });
-                    *arg = Expr::Cast { expr: Box::new(Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(copy)) }), ty: Type::Pointer(Box::new(Type::Int)) };
+                    *arg = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(copy)) }), ty: Type::Pointer(Box::new(Type::Int)) };
                 }
             }
             return self.call(name, &args, used);
@@ -9996,7 +9996,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             Expr::Binary { left, op: Token::AndAnd, right } => match self.unknown_part(left) {
                 None => self.unknown_part(right),
                 Some(rest) if known(&rest) => self.unknown_part(right),
-                Some(rest) => Some(Expr::Binary { left: Box::new(rest), op: Token::AndAnd, right: right.clone() }),
+                Some(rest) => Some(Expr::Binary { left: Part::new(rest), op: Token::AndAnd, right: right.clone() }),
             },
             _ if known(cond) => None,
             _ => Some(cond.clone()),
@@ -10373,9 +10373,9 @@ impl<'c, 'a> Lower<'c, 'a> {
             let step_by = match CodeGen::constant(k) {
                 Some(k) => Expr::Literal(Literal::Int(k.wrapping_mul(by))),
                 None if by == 1 => k.clone(),
-                None => Expr::Binary { left: Box::new(k.clone()), op: Token::Star, right: Box::new(Expr::Literal(Literal::Int(by))) },
+                None => Expr::Binary { left: Part::new(k.clone()), op: Token::Star, right: Part::new(Expr::Literal(Literal::Int(by))) },
             };
-            moves.push((i.clone(), IRNode::Assign { name: name.clone(), value: Expr::Binary { left: Box::new(Expr::Variable(name.clone())), op: Token::Plus, right: Box::new(step_by) } }));
+            moves.push((i.clone(), IRNode::Assign { name: name.clone(), value: Expr::Binary { left: Part::new(Expr::Variable(name.clone())), op: Token::Plus, right: Part::new(step_by) } }));
             // (in the body, where the counter is in its range, so is this)
             // (and in the loop's test, after its first part, where that part says what it does)
             for test in [false, true] {
@@ -10489,7 +10489,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                             Expr::Variable(limit_name)
                         }
                     };
-                    new_cond = Some(Expr::Binary { left: Box::new(Expr::Variable(name)), op: op.clone(), right: Box::new(limit) });
+                    new_cond = Some(Expr::Binary { left: Part::new(Expr::Variable(name)), op: op.clone(), right: Part::new(limit) });
                 }
             }
         }

@@ -12,7 +12,7 @@ use crate::fast::HashMap;
 use super::optimize::children_mut;
 use super::structs::Defs;
 use super::types::Types;
-use super::{Expr, IRNode, Local, Token, Type};
+use super::{Expr, IRNode, Local, Part, Token, Type};
 
 /// The function of `threads.sf` that starts a thread: a program that has it starts threads.
 pub const START: &str = "__sf_thread_start";
@@ -137,26 +137,26 @@ fn cpp_loops(nodes: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
         Expr::Call { name: marker, args } if marker == name && args.len() >= 2 => Some((args[0].clone(), args[1].clone(), types.map_types(&types.of(&args[0])).is_some(), args.get(2).cloned())),
         _ => None,
     };
-    let element = |all: Expr, at: Expr| Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all), op: Token::Plus, right: Box::new(at) }) };
+    let element = |all: Expr, at: Expr| Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(all), op: Token::Plus, right: Part::new(at) }) };
     nodes
         .into_iter()
         .map(|node| match node {
             IRNode::Assign { name, value } => match marker(&value, super::parser::CPP_EACH) {
-                Some((all, at, true, _)) => IRNode::Assign { name, value: Expr::Method { receiver: Box::new(all), method: "entry_at".to_string(), args: vec![at] } },
+                Some((all, at, true, _)) => IRNode::Assign { name, value: Expr::Method { receiver: Part::new(all), method: "entry_at".to_string(), args: vec![at] } },
                 Some((all, at, false, _)) => IRNode::Assign { name, value: element(all, at) },
                 None => IRNode::Assign { name, value },
             },
             IRNode::Store { dst, value } => match marker(&dst, super::parser::CPP_PLACE) {
                 Some((all, at, true, _)) => IRNode::Store {
-                    dst: Expr::Unary { op: Token::Star, expr: Box::new(Expr::Method { receiver: Box::new(all), method: "__value_at__".to_string(), args: vec![at] }) },
-                    value: Expr::Field { base: Box::new(value), field: "second".to_string() },
+                    dst: Expr::Unary { op: Token::Star, expr: Part::new(Expr::Method { receiver: Part::new(all), method: "__value_at__".to_string(), args: vec![at] }) },
+                    value: Expr::Field { base: Part::new(value), field: "second".to_string() },
                 },
                 Some((all, at, false, location)) => {
                     let location = match location {
                         Some(Expr::Literal(super::Literal::String(text))) => text,
                         _ => String::new(),
                     };
-                    let index = Expr::Bounds { index: Box::new(at), at: location };
+                    let index = Expr::Bounds { index: Part::new(at), at: location };
                     IRNode::Store { dst: element(all, index), value }
                 }
                 None => IRNode::Store { dst, value },
@@ -176,7 +176,7 @@ fn channel_len(e: &mut Expr, types: &Types) {
         && types.channel_element(&types.of(&args[0])).is_some()
     {
         let channel = args.remove(0);
-        *e = Expr::Method { receiver: Box::new(channel), method: "len".to_string(), args: Vec::new() };
+        *e = Expr::Method { receiver: Part::new(channel), method: "len".to_string(), args: Vec::new() };
     }
     for child in children_mut(e) {
         channel_len(child, types);
@@ -216,12 +216,12 @@ fn through(stmts: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
                         }
                         let ok = format!("{all}.got");
                         out.push(IRNode::VarDecl(vec![Local { name: ok.clone(), ty: Type::Infer, init: None, data: None }]));
-                        out.push(IRNode::Assign { name: ok.clone(), value: Expr::Cast { expr: Box::new(Expr::Literal(super::Literal::Int(0))), ty: Type::Bool } });
-                        let address = Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(ok.clone())) };
-                        let received = Expr::Method { receiver: Box::new(Expr::Variable(all)), method: "receive_ok".to_string(), args: vec![address] };
+                        out.push(IRNode::Assign { name: ok.clone(), value: Expr::Cast { expr: Part::new(Expr::Literal(super::Literal::Int(0))), ty: Type::Bool } });
+                        let address = Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(ok.clone())) };
+                        let received = Expr::Method { receiver: Part::new(Expr::Variable(all)), method: "receive_ok".to_string(), args: vec![address] };
                         let mut each = vec![
                             IRNode::Assign { name: value.clone(), value: received },
-                            IRNode::If { cond: Expr::Unary { op: Token::Bang, expr: Box::new(Expr::Variable(ok)) }, then_branch: vec![IRNode::Break(0)], else_branch: None },
+                            IRNode::If { cond: Expr::Unary { op: Token::Bang, expr: Part::new(Expr::Variable(ok)) }, then_branch: vec![IRNode::Break(0)], else_branch: None },
                         ];
                         each.extend(rest.iter().cloned());
                         out.push(IRNode::Loop { cond: None, body: each, step });
@@ -238,9 +238,9 @@ fn through(stmts: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
                                     let map = types.map_types(&types.of(&all)).is_some();
                                     let value = match (marker == super::parser::GO_RANGE, map) {
                                         (true, false) => at,
-                                        (true, true) => Expr::Method { receiver: Box::new(all), method: "key_at".to_string(), args: vec![at] },
-                                        (false, true) => Expr::Method { receiver: Box::new(all), method: "value_at".to_string(), args: vec![at] },
-                                        (false, false) => Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left: Box::new(all), op: Token::Plus, right: Box::new(at) }) },
+                                        (true, true) => Expr::Method { receiver: Part::new(all), method: "key_at".to_string(), args: vec![at] },
+                                        (false, true) => Expr::Method { receiver: Part::new(all), method: "value_at".to_string(), args: vec![at] },
+                                        (false, false) => Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(all), op: Token::Plus, right: Part::new(at) }) },
                                     };
                                     IRNode::Assign { name, value }
                                 }

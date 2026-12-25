@@ -31,7 +31,7 @@ use super::structs::{self, Defs, EnumDef, CONSTRUCTOR, DESTRUCTOR, ENUM_TAG};
 use super::parser::GLOBALS_FUNCTION;
 use super::typecheck::fit_problems;
 use super::types::{big_literal, bits_literal, c_double_function, int_literal, MethodTarget, Ty, Types};
-use super::{Data, Expr, Heap, IRNode, Literal, Local, PrintArg, Token, Type};
+use super::{Data, Expr, Heap, IRNode, Literal, Local, Part, PrintArg, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
 /// Function name -> (parameters, return type).
@@ -581,8 +581,8 @@ struct DropScope {
 
 /// `true` or `false`, for the bool `value` (1 or 0): how `print` shows one.
 fn bool_text(value: Expr) -> Expr {
-    let text = |word: &str| Box::new(Expr::Literal(Literal::String(word.to_string())));
-    Expr::Ternary { cond: Box::new(value), then: text("true"), otherwise: text("false") }
+    let text = |word: &str| Part::new(Expr::Literal(Literal::String(word.to_string())));
+    Expr::Ternary { cond: Part::new(value), then: text("true"), otherwise: text("false") }
 }
 
 /// `from`, where a value of type `t` is copied from: a 64-bit number's address says 8 bytes that
@@ -704,19 +704,19 @@ fn call(name: &str, args: Vec<Expr>) -> Expr {
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
-    Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+    Expr::Binary { left: Part::new(left), op, right: Part::new(right) }
 }
 
 fn deref(e: Expr) -> Expr {
-    Expr::Unary { op: Token::Star, expr: Box::new(e) }
+    Expr::Unary { op: Token::Star, expr: Part::new(e) }
 }
 
 fn address_of(e: Expr) -> Expr {
-    Expr::Unary { op: Token::Ampersand, expr: Box::new(e) }
+    Expr::Unary { op: Token::Ampersand, expr: Part::new(e) }
 }
 
 fn cast(e: Expr, ty: Type) -> Expr {
-    Expr::Cast { expr: Box::new(e), ty }
+    Expr::Cast { expr: Part::new(e), ty }
 }
 
 fn pointer_to(ty: Type) -> Type {
@@ -828,10 +828,10 @@ fn enum_strings(e: &Expr, name: &str) -> Option<Expr> {
             if a.is_none() && b.is_none() {
                 return None;
             }
-            Some(Expr::Ternary { cond: cond.clone(), then: Box::new(a.unwrap_or((**then).clone())), otherwise: Box::new(b.unwrap_or((**otherwise).clone())) })
+            Some(Expr::Ternary { cond: cond.clone(), then: Part::new(a.unwrap_or((**then).clone())), otherwise: Part::new(b.unwrap_or((**otherwise).clone())) })
         }
         Expr::Bind { name: kept, value, body } => {
-            enum_strings(body, name).map(|body| Expr::Bind { name: kept.clone(), value: value.clone(), body: Box::new(body) })
+            enum_strings(body, name).map(|body| Expr::Bind { name: kept.clone(), value: value.clone(), body: Part::new(body) })
         }
         _ => None,
     }
@@ -1428,15 +1428,15 @@ impl Lowering<'_> {
                 }
                 let cond = self.condition(cond);
                 let (then, otherwise) = (self.convert(then, ty), self.convert(otherwise, ty));
-                Some(Expr::Ternary { cond: Box::new(cond), then: Box::new(then), otherwise: Box::new(otherwise) })
+                Some(Expr::Ternary { cond: Part::new(cond), then: Part::new(then), otherwise: Part::new(otherwise) })
             }
             // `a < b <= c`: each comparison, and all of them
             Expr::Chain { operands, ops } if operands.iter().any(|o| special(&self.types.of(o))) => {
                 let mut all: Option<Expr> = None;
                 for (i, op) in ops.iter().enumerate() {
-                    let one = Expr::Binary { left: Box::new(operands[i].clone()), op: op.clone(), right: Box::new(operands[i + 1].clone()) };
+                    let one = Expr::Binary { left: Part::new(operands[i].clone()), op: op.clone(), right: Part::new(operands[i + 1].clone()) };
                     all = Some(match all {
-                        Some(before) => Expr::Binary { left: Box::new(before), op: Token::AndAnd, right: Box::new(one) },
+                        Some(before) => Expr::Binary { left: Part::new(before), op: Token::AndAnd, right: Part::new(one) },
                         None => one,
                     });
                 }
@@ -1525,7 +1525,7 @@ impl Lowering<'_> {
         }
         let message = Expr::Literal(Literal::String(format!("error: division by zero at {}\\n", at.map_or("", String::as_str))));
         let located = |e: Expr| match at {
-            Some(at) => Expr::At { expr: Box::new(e), at: at.clone() },
+            Some(at) => Expr::At { expr: Part::new(e), at: at.clone() },
             None => e,
         };
         let common = Ty::arith(&l, &r);
@@ -2994,7 +2994,7 @@ impl Lowering<'_> {
             && self.types.of(e).in_memory()
         {
             return match self.expr(inner) {
-                lowered @ Expr::Binary { .. } => Expr::At { expr: Box::new(lowered), at: at.clone() },
+                lowered @ Expr::Binary { .. } => Expr::At { expr: Part::new(lowered), at: at.clone() },
                 lowered => lowered,
             };
         }
@@ -3203,7 +3203,7 @@ impl Lowering<'_> {
                 let at = self.expr(expr);
                 deref(self.used_pointer(expr, at, None))
             }
-            Expr::Unary { op, expr } => Expr::Unary { op: op.clone(), expr: Box::new(self.expr(expr)) },
+            Expr::Unary { op, expr } => Expr::Unary { op: op.clone(), expr: Part::new(self.expr(expr)) },
             // `self` seen as the class it's made from (`super.area()`): the same address
             Expr::Cast { expr, ty: Type::Struct(_) } if self.types.of(expr).in_memory() => self.expr(expr),
             // `true`, `x as bool`, `bool(x)`
@@ -3216,19 +3216,19 @@ impl Lowering<'_> {
             // not in the functions written in the runtime's source, which divide by nothing that
             // can be 0)
             Expr::At { expr, at } => match self.expr(expr) {
-                lowered @ Expr::Binary { .. } if !super::runtime::written(&self.func) => Expr::At { expr: Box::new(lowered), at: at.clone() },
+                lowered @ Expr::Binary { .. } if !super::runtime::written(&self.func) => Expr::At { expr: Part::new(lowered), at: at.clone() },
                 lowered => lowered,
             },
             // (one of two values that's an optional: each side as one)
             Expr::Ternary { cond, then, otherwise } if self.types.optional_inner(&ty).is_some() => Expr::Ternary {
-                cond: Box::new(self.condition(cond)),
-                then: Box::new(self.value_into_place(then, &ty)),
-                otherwise: Box::new(self.value_into_place(otherwise, &ty)),
+                cond: Part::new(self.condition(cond)),
+                then: Part::new(self.value_into_place(then, &ty)),
+                otherwise: Part::new(self.value_into_place(otherwise, &ty)),
             },
             Expr::Ternary { cond, then, otherwise } => Expr::Ternary {
-                cond: Box::new(self.condition(cond)),
-                then: Box::new(self.expr(then)),
-                otherwise: Box::new(self.expr(otherwise)),
+                cond: Part::new(self.condition(cond)),
+                then: Part::new(self.expr(then)),
+                otherwise: Part::new(self.expr(otherwise)),
             },
             Expr::Chain { operands, ops } => Expr::Chain { operands: operands.iter().map(|o| self.expr(o)).collect(), ops: ops.clone() },
             Expr::Sizeof(t) => Expr::Sizeof(self.lower_type(t)),
@@ -3265,7 +3265,7 @@ impl Lowering<'_> {
                 } else {
                     // (a shape not known here: looked at, then worked out)
                     let null = cast(call("__sf_null_used", vec![said]), pointer_to(Type::Infer));
-                    Expr::Ternary { cond: Box::new(Expr::Variable(v)), then: Box::new(checked), otherwise: Box::new(null) }
+                    Expr::Ternary { cond: Part::new(Expr::Variable(v)), then: Part::new(checked), otherwise: Part::new(null) }
                 }
             }
             // (counted from a pointer checked where it was lowered: `p.items[i]` is `*(p.items + i)`)
@@ -3399,7 +3399,7 @@ impl Lowering<'_> {
                 self.before.push(IRNode::Assign { name: at.clone(), value });
                 let mut place = int(0);
                 for (i, v) in def.variants.iter().enumerate().rev() {
-                    place = Expr::Ternary { cond: Box::new(bin(Expr::Variable(at.clone()), Token::EqualEqual, int(v.value))), then: Box::new(int(i as i64)), otherwise: Box::new(place) };
+                    place = Expr::Ternary { cond: Part::new(bin(Expr::Variable(at.clone()), Token::EqualEqual, int(v.value))), then: Part::new(int(i as i64)), otherwise: Part::new(place) };
                 }
                 place
             }
@@ -3621,7 +3621,7 @@ impl Lowering<'_> {
             return None;
         }
         let mut sum = place;
-        let mut add = |right: Expr| sum = Expr::Binary { left: Box::new(sum.clone()), op: Token::Plus, right: Box::new(right) };
+        let mut add = |right: Expr| sum = Expr::Binary { left: Part::new(sum.clone()), op: Token::Plus, right: Part::new(right) };
         for part in parts {
             if !matches!(self.types.of(part), Ty::Str | Ty::Char) || super::lending::mentions(part, name) {
                 return None;
@@ -3646,7 +3646,7 @@ impl Lowering<'_> {
                         let ty = self.types.of(value);
                         match ty {
                             Ty::Str | Ty::Char => add(value.clone()),
-                            Ty::Int | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I64 | Ty::U64 => add(Expr::Cast { expr: Box::new(value.clone()), ty: Type::String }),
+                            Ty::Int | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I64 | Ty::U64 => add(Expr::Cast { expr: Part::new(value.clone()), ty: Type::String }),
                             _ => return None,
                         }
                     }
@@ -3696,7 +3696,7 @@ impl Lowering<'_> {
         if self.types.of(added[0]) != Ty::Str {
             return None;
         }
-        let all = added[1..].iter().fold(added[0].clone(), |sum, a| Expr::Binary { left: Box::new(sum), op: Token::Plus, right: Box::new((*a).clone()) });
+        let all = added[1..].iter().fold(added[0].clone(), |sum, a| Expr::Binary { left: Part::new(sum), op: Token::Plus, right: Part::new((*a).clone()) });
         let before = self.string(place);
         let before = call("__sf_str_retain", vec![before]);
         let b = self.string(&all);
@@ -3936,7 +3936,7 @@ impl Lowering<'_> {
             },
             Expr::Ternary { cond, then, otherwise } => {
                 let cond = self.condition(cond);
-                Expr::Ternary { cond: Box::new(cond), then: Box::new(self.string_owned(then)), otherwise: Box::new(self.string_owned(otherwise)) }
+                Expr::Ternary { cond: Part::new(cond), then: Part::new(self.string_owned(then)), otherwise: Part::new(self.string_owned(otherwise)) }
             }
             Expr::Bind { name, value, body } => self.bind(name, value, body),
             Expr::Call { name, args } if name == strings::FORMAT => self.format(args),
@@ -4451,7 +4451,7 @@ impl Lowering<'_> {
             t if t.in_memory() => cast(int(0), pointer_to(self.area(&t))),
             t => cast(int(0), self.lower_type(&t.declared())),
         };
-        Expr::Ternary { cond: Box::new(kept), then: Box::new(then), otherwise: Box::new(otherwise) }
+        Expr::Ternary { cond: Part::new(kept), then: Part::new(then), otherwise: Part::new(otherwise) }
     }
 
     /// `e` (of type `ty`) lowered, if it's arithmetic, a comparison or a conversion with a new type.
@@ -4491,14 +4491,14 @@ impl Lowering<'_> {
             Expr::At { expr, at } => match &**expr {
                 Expr::Binary { left, op, right } => {
                     let (l, r) = (self.unwrap(left), self.unwrap(right));
-                    let divided = Expr::At { expr: Box::new(bin(l, op.clone(), r)), at: at.clone() };
+                    let divided = Expr::At { expr: Part::new(bin(l, op.clone(), r)), at: at.clone() };
                     self.wrap(&name(ty), divided)
                 }
                 _ => return None,
             },
             Expr::Unary { op: op @ (Token::Minus | Token::Tilde), expr } => {
                 let value = self.unwrap(expr);
-                self.wrap(&name(ty), Expr::Unary { op: op.clone(), expr: Box::new(value) })
+                self.wrap(&name(ty), Expr::Unary { op: op.clone(), expr: Part::new(value) })
             }
             // `Meters(x)` written as a conversion: `x as Meters`, `(Meters)x`
             Expr::Cast { expr, ty: _ } => {
@@ -5040,7 +5040,7 @@ impl Lowering<'_> {
             }
             // a field that holds a function, called
             MethodTarget::Field(..) => {
-                let field = Expr::Field { base: Box::new(receiver.clone()), field: method.to_string() };
+                let field = Expr::Field { base: Part::new(receiver.clone()), field: method.to_string() };
                 return self.call_value(&field, args);
             }
             // `super()` for a class made from one without a constructor: nothing to run
@@ -5898,12 +5898,12 @@ impl Lowering<'_> {
             Ty::Float => {
                 let value = deref(cast(at, pointer_to(Type::Float)));
                 let bits = call("__sf_hash_pair", vec![word(0), word(1)]);
-                Expr::Ternary { cond: Box::new(bin(value, Token::EqualEqual, Expr::Literal(Literal::Float(0.0)))), then: Box::new(cast(int(0), Type::U32)), otherwise: Box::new(bits) }
+                Expr::Ternary { cond: Part::new(bin(value, Token::EqualEqual, Expr::Literal(Literal::Float(0.0)))), then: Part::new(cast(int(0), Type::U32)), otherwise: Part::new(bits) }
             }
             Ty::F32 => {
                 let value = deref(cast(at, pointer_to(Type::F32)));
                 let bits = call("__sf_hash_word", vec![word(0)]);
-                Expr::Ternary { cond: Box::new(bin(value, Token::EqualEqual, Expr::Literal(Literal::Float(0.0)))), then: Box::new(cast(int(0), Type::U32)), otherwise: Box::new(bits) }
+                Expr::Ternary { cond: Part::new(bin(value, Token::EqualEqual, Expr::Literal(Literal::Float(0.0)))), then: Part::new(cast(int(0), Type::U32)), otherwise: Part::new(bits) }
             }
             t if t.is_wide() && t.parts() == 2 => call("__sf_hash_wide", vec![at]),
             t if t.is_wide() => {
@@ -6582,9 +6582,9 @@ impl Lowering<'_> {
         let open = self.expand(open, false);
         let separator = self.expand(vec![Seg::Text(between.to_string())], false);
         let gone = Expr::Binary {
-            left: Box::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
+            left: Part::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
             op: Token::AndAnd,
-            right: Box::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at_k.clone())), Token::BangEqual, int(0))),
+            right: Part::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at_k.clone())), Token::BangEqual, int(0))),
         };
         let mut body = vec![
             IRNode::If { cond: gone, then_branch: vec![IRNode::Continue(0)], else_branch: None },
@@ -6654,9 +6654,9 @@ impl Lowering<'_> {
                 let place = |at: &Expr, part: &str| bin(bin(entries.clone(), Token::Plus, bin(at.clone(), Token::Star, int(entry_layout.size))), Token::Plus, int(entry_layout.offsets[part]));
                 // (the holes passed over: keys taken out, see `maps.sf`)
                 let gone = |at: &Expr| Expr::Binary {
-                    left: Box::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
+                    left: Part::new(bin(field("hole", bytes()), Token::BangEqual, int(0))),
                     op: Token::AndAnd,
-                    right: Box::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at.clone())), Token::BangEqual, int(0))),
+                    right: Part::new(bin(deref(bin(field("hole", bytes()), Token::Plus, at.clone())), Token::BangEqual, int(0))),
                 };
                 let k = self.temp(Type::Int);
                 let at_k = Expr::Variable(k.clone());
@@ -6720,9 +6720,9 @@ impl Lowering<'_> {
                             let mark = |at: &Expr| deref(bin(Expr::Variable(marks.clone()), Token::Plus, at.clone()));
                             let count_at = |at: &Expr| deref(cast(place(at, "second"), pointer_to(Type::Int)));
                             let better = Expr::Binary {
-                                left: Box::new(Expr::Binary { left: Box::new(Expr::Unary { op: Token::Bang, expr: Box::new(gone(&at_e)) }), op: Token::AndAnd, right: Box::new(bin(mark(&at_e), Token::EqualEqual, int(0))) }),
+                                left: Part::new(Expr::Binary { left: Part::new(Expr::Unary { op: Token::Bang, expr: Part::new(gone(&at_e)) }), op: Token::AndAnd, right: Part::new(bin(mark(&at_e), Token::EqualEqual, int(0))) }),
                                 op: Token::AndAnd,
-                                right: Box::new(Expr::Binary { left: Box::new(bin(at_best.clone(), Token::Less, int(0))), op: Token::OrOr, right: Box::new(bin(count_at(&at_e), Token::Greater, count_at(&at_best))) }),
+                                right: Part::new(Expr::Binary { left: Part::new(bin(at_best.clone(), Token::Less, int(0))), op: Token::OrOr, right: Part::new(bin(count_at(&at_e), Token::Greater, count_at(&at_best))) }),
                             };
                             let mut round = vec![
                                 IRNode::Assign { name: best.clone(), value: int(-1) },
@@ -6758,7 +6758,7 @@ impl Lowering<'_> {
                         let plain = open(self, "{".to_string());
                         let close = open(self, "})".to_string());
                         let close_plain = open(self, "}".to_string());
-                        let python = Expr::Binary { left: Box::new(bin(made.clone(), Token::GreaterEqual, int(4))), op: Token::AndAnd, right: Box::new(bin(made.clone(), Token::LessEqual, int(6))) };
+                        let python = Expr::Binary { left: Part::new(bin(made.clone(), Token::GreaterEqual, int(4))), op: Token::AndAnd, right: Part::new(bin(made.clone(), Token::LessEqual, int(6))) };
                         let mut whole = vec![IRNode::If {
                             cond: is(4),
                             then_branch: counter,
@@ -6769,7 +6769,7 @@ impl Lowering<'_> {
                         // (an empty `Counter` or `OrderedDict`: `Counter()`, `OrderedDict()`)
                         let empty_counter = open(self, "Counter()".to_string());
                         let empty_odict = open(self, "OrderedDict()".to_string());
-                        let empty = Expr::Binary { left: Box::new(bin(live.clone(), Token::EqualEqual, int(0))), op: Token::AndAnd, right: Box::new(Expr::Binary { left: Box::new(is(4)), op: Token::OrOr, right: Box::new(is(6)) }) };
+                        let empty = Expr::Binary { left: Part::new(bin(live.clone(), Token::EqualEqual, int(0))), op: Token::AndAnd, right: Part::new(Expr::Binary { left: Part::new(is(4)), op: Token::OrOr, right: Part::new(is(6)) }) };
                         vec![IRNode::If {
                             cond: empty,
                             then_branch: vec![IRNode::If { cond: is(4), then_branch: empty_counter, else_branch: Some(empty_odict) }],

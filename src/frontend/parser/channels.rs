@@ -35,7 +35,7 @@ impl Parser {
     pub(super) fn channel_call(&mut self, receiver: Expr, receiver_span: Span, method: &str, args: Vec<(Expr, Span)>, span: Span) -> Expr {
         self.checks.push(Check::Method { receiver: receiver.clone(), method: method.to_string(), args: args.clone(), span, call: span, receiver_span });
         self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-        Expr::Method { receiver: Box::new(receiver), method: method.to_string(), args: args.into_iter().map(|(a, _)| a).collect() }
+        Expr::Method { receiver: Part::new(receiver), method: method.to_string(), args: args.into_iter().map(|(a, _)| a).collect() }
     }
 
     /// Whether Go's `x := value` (or `v, ok := <-ch`) starts here.
@@ -102,13 +102,13 @@ impl Parser {
                 };
                 let ok_var = self.declare(&ok, ok_span);
                 self.vars.insert(ok_var.clone(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });
-                let address = Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(ok_var.clone())) };
+                let address = Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(ok_var.clone())) };
                 let got = self.channel_call(map, value_span, "get_ok", vec![(key, value_span), (address, value_span)], Span::new(span.start, self.prev_end));
                 let var = self.declare(&name, span);
                 self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
                 return Ok(vec![
                     IRNode::VarDecl(vec![local(&ok_var, None)]),
-                    assign(&ok_var, Expr::Cast { expr: Box::new(int(0)), ty: Type::Bool }),
+                    assign(&ok_var, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }),
                     IRNode::VarDecl(vec![local(&var, None)]),
                     assign(&var, got),
                 ]);
@@ -119,13 +119,13 @@ impl Parser {
             let channel_span = Span::new(start, self.prev_end);
             let ok_var = self.declare(&ok, ok_span);
             self.vars.insert(ok_var.clone(), VarInfo { source: ok, declared: Declared::No, readonly: None, span: ok_span });
-            let address = Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(ok_var.clone())) };
+            let address = Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(ok_var.clone())) };
             let received = self.channel_call(channel, channel_span, "receive_ok", vec![(address, channel_span)], Span::new(span.start, self.prev_end));
             let var = self.declare(&name, span);
             self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: None, span });
             return Ok(vec![
                 IRNode::VarDecl(vec![local(&ok_var, None)]),
-                assign(&ok_var, Expr::Cast { expr: Box::new(int(0)), ty: Type::Bool }),
+                assign(&ok_var, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }),
                 IRNode::VarDecl(vec![local(&var, None)]),
                 assign(&var, received),
             ]);
@@ -201,10 +201,10 @@ impl Parser {
         let chosen = self.hidden("chosen");
         let (ready, ok, seen) = (self.hidden("ready"), self.hidden("ok"), self.hidden("seen"));
         nodes.push(IRNode::VarDecl(vec![local(&chosen, Some(-1)), local(&ready, None), local(&ok, None), local(&seen, Some(0))]));
-        nodes.push(assign(&ready, Expr::Cast { expr: Box::new(int(0)), ty: Type::Bool }));
-        nodes.push(assign(&ok, Expr::Cast { expr: Box::new(int(0)), ty: Type::Bool }));
-        let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(v.to_string())) };
-        let method = |receiver: &str, name: &str, args: Vec<Expr>| Expr::Method { receiver: Box::new(Expr::Variable(receiver.to_string())), method: name.to_string(), args };
+        nodes.push(assign(&ready, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }));
+        nodes.push(assign(&ok, Expr::Cast { expr: Part::new(int(0)), ty: Type::Bool }));
+        let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.to_string())) };
+        let method = |receiver: &str, name: &str, args: Vec<Expr>| Expr::Method { receiver: Part::new(Expr::Variable(receiver.to_string())), method: name.to_string(), args };
         let choose = |i: usize| vec![assign(&chosen, int(i as i64))];
         // what tries each case (but the default): it's chosen if it can go on (a nil channel never can)
         let mut tries: Vec<Vec<IRNode>> = Vec::new();

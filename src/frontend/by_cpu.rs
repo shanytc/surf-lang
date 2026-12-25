@@ -10,7 +10,7 @@
 
 use super::optimize::{children_mut, visit};
 use super::runtime::{self, ANY, FUSED};
-use super::{Expr, IRNode, Literal, Token, Type};
+use super::{Expr, IRNode, Literal, Part, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::{HashMap, HashSet};
 
@@ -174,7 +174,7 @@ pub fn math_by_cpu(nodes: &[IRNode], functions: &Functions) -> Option<(Vec<IRNod
             add(&to, false, &|_| None);
             let args: Vec<Expr> = params.iter().map(|(p, _)| Expr::Variable(format!("{name}_{p}{VAR_NAME_EXTENSION}"))).collect();
             let choice = |of: String| IRNode::Return(Some(Expr::Call { name: of, args: args.clone() }));
-            let has = Expr::Binary { left: Box::new(Expr::Variable(flag.clone())), op: Token::BangEqual, right: Box::new(Expr::Literal(Literal::Int(0))) };
+            let has = Expr::Binary { left: Part::new(Expr::Variable(flag.clone())), op: Token::BangEqual, right: Part::new(Expr::Literal(Literal::Int(0))) };
             let body = vec![IRNode::If { cond: has, then_branch: vec![choice(format!("{name}{FUSED}"))], else_branch: Some(vec![choice(to)]) }];
             out.push(IRNode::Function { name: name.clone(), params: params.clone(), return_type: return_type.clone(), body });
             continue;

@@ -217,7 +217,7 @@ fn parts_in(stmts: Vec<super::ir::IRNode>) -> Vec<super::ir::IRNode> {
 
 /// The loop `out` ends in, if it's through a text's parts (see `part_loops`), made so.
 fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
-    use super::ast::{Expr, Literal, Type};
+    use super::ast::{Expr, Literal, Part, Type};
     use super::ir::{IRNode, Local};
     use super::token::Token;
     fn bare(e: &Expr) -> &Expr {
@@ -295,7 +295,7 @@ fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
     body[given] = part;
     body.insert(given, assign(&to, end));
     step.push(assign(&from, next));
-    let cond = Expr::Binary { left: Box::new(var(&from)), op: cond, right: Box::new(var(&many)) };
+    let cond = Expr::Binary { left: Part::new(var(&from)), op: cond, right: Part::new(var(&many)) };
     out.push(IRNode::Loop { cond: Some(cond), body, step });
     out.splice(made..=made, before);
     Some(())

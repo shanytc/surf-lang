@@ -20,7 +20,7 @@ use super::{
     token::Token,
     lexer::Lexer,
     preprocess::{self, TokenStream},
-    ast::{Expr, Heap, PrintArg, Literal, Type},
+    ast::{Expr, Heap, Literal, Part, PrintArg, Type},
     ir::{IRNode, Local},
     typecheck::{self, Check, Declared, Flow, FuncInfo, Into, VarInfo},
     runtime,
@@ -734,7 +734,7 @@ impl Parser {
     fn binary(&self, left: Expr, op: Token, right: Expr, op_span: Span) -> Expr {
         let divides = matches!(op, Token::Slash | Token::IntDiv | Token::Percent);
         let expr = bin(left, op, right);
-        if divides { Expr::At { expr: Box::new(expr), at: self.location(op_span.start) } } else { expr }
+        if divides { Expr::At { expr: Part::new(expr), at: self.location(op_span.start) } } else { expr }
     }
 
     /// The operator at the current token, if it's one of `ops`: `div` (a word) is integer
@@ -2240,7 +2240,7 @@ impl Parser {
                 self.expect_closing(close, open, "`)`")?;
                 let base = Expr::Variable(me.clone());
                 self.checks.push(Check::Field { base: base.clone(), field: field.clone(), span: field_span, base_span: field_span });
-                let target = Expr::Field { base: Box::new(base), field };
+                let target = Expr::Field { base: Part::new(base), field };
                 inits.push(self.assignment(target, field_span, None, value, value_span));
                 if self.cur_token != Token::Comma {
                     break;
@@ -3238,7 +3238,7 @@ impl Parser {
     /// Where the statement starting at `start` is written, as a statement of its own before it:
     /// `lower` reads it (and leaves it out), to say where a null pointer was used.
     fn place_marker(&self, start: Span) -> IRNode {
-        IRNode::Eval(Expr::At { expr: Box::new(int(0)), at: self.location(start.start) })
+        IRNode::Eval(Expr::At { expr: Part::new(int(0)), at: self.location(start.start) })
     }
 
     fn statement(&mut self) -> PResult<Vec<IRNode>> {
@@ -3506,7 +3506,7 @@ impl Parser {
                 let Some(Expr::Literal(Literal::String(function))) = named.into_iter().next() else { unreachable!("checked above") };
                 Expr::Call { name: function, args }
             }
-            other => Expr::Method { receiver: Box::new(other), method: structs::CALL_VALUE.to_string(), args },
+            other => Expr::Method { receiver: Part::new(other), method: structs::CALL_VALUE.to_string(), args },
         }
     }
 
@@ -3528,7 +3528,7 @@ impl Parser {
         let open = self.block_start("`with`")?;
         let held = self.hidden("with");
         let mut nodes = vec![IRNode::VarDecl(vec![local(&held, None)]), assign(&held, value)];
-        let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(held.clone())), method: name.to_string(), args: Vec::new() };
+        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(held.clone())), method: name.to_string(), args: Vec::new() };
         self.push_scope();
         let mut inner = Vec::new();
         match named {
@@ -3673,7 +3673,7 @@ impl Parser {
                 if let Expr::Variable(v) = &*base {
                     self.narrowed.retain(|n| n != v);
                 }
-                *base
+                base.take()
             }
             other => other,
         };
@@ -3845,19 +3845,19 @@ impl Parser {
             (Some(_), Expr::Unary { op: Token::Star, expr })
                 if matches!(&*expr, Expr::Binary { left, op: Token::Plus, right } if !makes_calls(left) && matches!(&**right, Expr::Bounds { index, .. } if makes_calls(index))) =>
             {
-                let Expr::Binary { left, right, .. } = *expr else { unreachable!("matched above") };
-                let Expr::Bounds { index, at } = *right else { unreachable!("matched above") };
+                let Expr::Binary { left, right, .. } = expr.take() else { unreachable!("matched above") };
+                let Expr::Bounds { index, at } = right.take() else { unreachable!("matched above") };
                 let kept = self.hidden("key");
                 self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
-                self.hoisted.push(assign(&kept, *index));
-                let right = Box::new(Expr::Bounds { index: Box::new(Expr::Variable(kept)), at });
-                Expr::Unary { op: Token::Star, expr: Box::new(Expr::Binary { left, op: Token::Plus, right }) }
+                self.hoisted.push(assign(&kept, index.take()));
+                let right = Part::new(Expr::Bounds { index: Part::new(Expr::Variable(kept)), at });
+                Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left, op: Token::Plus, right }) }
             }
             (Some(_), Expr::Unary { op: Token::Star, expr }) if makes_calls(&expr) => {
                 let kept = self.hidden("place");
                 self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
-                self.hoisted.push(assign(&kept, *expr));
-                Expr::Unary { op: Token::Star, expr: Box::new(Expr::Variable(kept)) }
+                self.hoisted.push(assign(&kept, expr.take()));
+                Expr::Unary { op: Token::Star, expr: Part::new(Expr::Variable(kept)) }
             }
             (_, target) => target,
         };
@@ -4794,7 +4794,7 @@ impl Parser {
                     if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entries")) {
                         self.checks.remove(at);
                     }
-                    *receiver
+                    receiver.take()
                 }
                 items => items,
             };
@@ -5117,7 +5117,7 @@ impl Parser {
                 if let Some(at) = self.checks.iter().rposition(|c| matches!(c, Check::Method { method, .. } if method == "entrySet")) {
                     self.checks.remove(at);
                 }
-                *receiver
+                receiver.take()
             }
             items => items,
         };
@@ -5153,26 +5153,26 @@ impl Parser {
         let iterated = |parser: &mut Self, e: Expr| match e {
             Expr::Method { receiver, method, args } if matches!(method.as_str(), "iter" | "into_iter") && args.is_empty() => {
                 forget(parser, &method);
-                *receiver
+                receiver.take()
             }
-            Expr::Unary { op: Token::Ampersand, expr } => *expr,
+            Expr::Unary { op: Token::Ampersand, expr } => expr.take(),
             other => other,
         };
         // (Rust's `for x in &xs` and `&mut xs`: through `xs` itself)
         let items = match items {
-            Expr::Unary { op: Token::Ampersand, expr } if second.is_none() && !enumerate => *expr,
+            Expr::Unary { op: Token::Ampersand, expr } if second.is_none() && !enumerate => expr.take(),
             items => items,
         };
         let (items, pairs) = match (items, &second) {
             (items, Some(_)) if cpp.is_some_and(|c| c.pairs) => (items, true),
             (Expr::Method { receiver, method, args }, Some(_)) if !enumerate && method == "items" && args.is_empty() => {
                 forget(self, "items");
-                (*receiver, true)
+                (receiver.take(), true)
             }
             (Expr::Method { receiver, method, args }, Some(_)) if !enumerate && method == "enumerate" && args.is_empty() => {
                 forget(self, "enumerate");
                 enumerate = true;
-                (iterated(self, *receiver), false)
+                (iterated(self, receiver.take()), false)
             }
             (items, _) => (items, false),
         };
@@ -5205,7 +5205,7 @@ impl Parser {
         };
         // `for b in s.bytes()` (Rust): each byte of string `s`
         let (items, bytes) = match items {
-            Expr::Method { receiver, method, args } if matches!(method.as_str(), "bytes" | "as_bytes") && args.is_empty() => (*receiver, true),
+            Expr::Method { receiver, method, args } if matches!(method.as_str(), "bytes" | "as_bytes") && args.is_empty() => (receiver.take(), true),
             items => (items, false),
         };
         if !bytes {
@@ -5240,7 +5240,7 @@ impl Parser {
             }
         }
         let body = self.loop_body("the `for` header", label)?;
-        let method = |name: &str| Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
+        let method = |name: &str| Expr::Method { receiver: Part::new(Expr::Variable(all.clone())), method: name.to_string(), args: Vec::new() };
         // (a string's bytes: where they are and how many worked out once, before the loop: it holds
         // the string, whose text then stays as it is)
         let count = if bytes { method("byte_len") } else { Expr::Call { name: "len".to_string(), args: vec![Expr::Variable(all.clone())] } };
@@ -5266,7 +5266,7 @@ impl Parser {
             // (C++'s `for (auto x : xs)`: an array's value, or a map's key and value, see `CPP_EACH`)
             go_marker(CPP_EACH)
         } else {
-            Expr::Unary { op: Token::Star, expr: Box::new(bin(from.clone(), Token::Plus, Expr::Variable(at.clone()))) }
+            Expr::Unary { op: Token::Star, expr: Part::new(bin(from.clone(), Token::Plus, Expr::Variable(at.clone()))) }
         };
         let mut each = vec![assign(vars.last().unwrap(), element)];
         if by_type {
@@ -5278,8 +5278,8 @@ impl Parser {
             let all = Expr::Variable(all.clone());
             let at = Expr::Variable(at.clone());
             each = vec![
-                assign(&vars[0], Expr::Method { receiver: Box::new(all.clone()), method: "key_at".to_string(), args: vec![at.clone()] }),
-                assign(&vars[1], Expr::Method { receiver: Box::new(all), method: "value_at".to_string(), args: vec![at] }),
+                assign(&vars[0], Expr::Method { receiver: Part::new(all.clone()), method: "key_at".to_string(), args: vec![at.clone()] }),
+                assign(&vars[1], Expr::Method { receiver: Part::new(all), method: "value_at".to_string(), args: vec![at] }),
             ];
         } else if index.is_some() && go_range {
             // (a map's key, or the index)
@@ -5301,7 +5301,7 @@ impl Parser {
             (true, true) => {
                 let place = Expr::Unary {
                     op: Token::Star,
-                    expr: Box::new(Expr::Method { receiver: Box::new(Expr::Variable(all.clone())), method: "__value_at__".to_string(), args: vec![Expr::Variable(at.clone())] }),
+                    expr: Part::new(Expr::Method { receiver: Part::new(Expr::Variable(all.clone())), method: "__value_at__".to_string(), args: vec![Expr::Variable(at.clone())] }),
                 };
                 cpp_write_back(body, &vars[1], &|value| IRNode::Store { dst: place.clone(), value })
             }
@@ -5719,7 +5719,7 @@ impl Parser {
             for v in self.narrows(&test, true) {
                 narrow(&mut then, &v);
             }
-            return Ok(Expr::Ternary { cond: Box::new(test), then: Box::new(then), otherwise: Box::new(otherwise?) });
+            return Ok(Expr::Ternary { cond: Part::new(test), then: Part::new(then), otherwise: Part::new(otherwise?) });
         }
         if self.cur_token != Token::Question {
             return Ok(cond);
@@ -5729,7 +5729,7 @@ impl Parser {
             self.advance();
             self.advance();
             let otherwise = self.parse_logic()?;
-            return Ok(self.kept(cond, |a| Expr::Ternary { cond: Box::new(is_some(a.clone())), then: Box::new(held(a)), otherwise: Box::new(otherwise) }));
+            return Ok(self.kept(cond, |a| Expr::Ternary { cond: Part::new(is_some(a.clone())), then: Part::new(held(a)), otherwise: Part::new(otherwise) }));
         }
         self.checks.push(Check::Truth { value: cond.clone(), span: Span::new(start, self.prev_end), op: None });
         let question = self.cur_span;
@@ -5749,7 +5749,7 @@ impl Parser {
         self.narrowed.extend(said);
         let otherwise = self.parse_logic();
         self.narrowed.truncate(known);
-        Ok(Expr::Ternary { cond: Box::new(cond), then: Box::new(then), otherwise: Box::new(otherwise?) })
+        Ok(Expr::Ternary { cond: Part::new(cond), then: Part::new(then), otherwise: Part::new(otherwise?) })
     }
 
     fn parse_or(&mut self) -> PResult<Expr> {
@@ -5791,7 +5791,7 @@ impl Parser {
             let start = self.cur_span.start;
             let inner = self.parse_not()?;
             self.checks.push(Check::Truth { value: inner.clone(), span: Span::new(start, self.prev_end), op: Some(Token::Bang) });
-            return Ok(Expr::Unary { op: Token::Bang, expr: Box::new(inner) });
+            return Ok(Expr::Unary { op: Token::Bang, expr: Part::new(inner) });
         }
         Ok(self.parse_bits(0)?.expr)
     }
@@ -5898,12 +5898,12 @@ impl Parser {
                     });
                 }
                 let any = any.unwrap_or_else(|| int(0));
-                let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Box::new(any) } } else { any };
+                let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Part::new(any) } } else { any };
                 return Ok(Operand { expr, span, comparison: None });
             }
             self.checks.push(Check::Method { receiver: whole.clone(), method: "contains".to_string(), args: vec![(first.clone(), first_span)], span, call: span, receiver_span: whole_span });
-            let found = Expr::Method { receiver: Box::new(whole), method: "contains".to_string(), args: vec![first] };
-            let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Box::new(found) } } else { found };
+            let found = Expr::Method { receiver: Part::new(whole), method: "contains".to_string(), args: vec![first] };
+            let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Part::new(found) } } else { found };
             return Ok(Operand { expr, span, comparison: None });
         }
         if !is_comparison(&self.cur_token) {
@@ -5991,7 +5991,7 @@ impl Parser {
             let whole = Span::new(span.start, self.prev_end);
             self.checks.push(Check::Called { callee: callee.clone(), callee_span, args: 1, span: whole, piped: Some(span) });
             self.checks.push(Check::ValueArg { callee: callee.clone(), index: 0, value: value.clone(), span });
-            return Ok(Expr::Method { receiver: Box::new(callee), method: structs::CALL_VALUE.to_string(), args: vec![value] });
+            return Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.to_string(), args: vec![value] });
         }
         match self.cur_token.clone() {
             Token::Dot if matches!(self.peek(), Token::Identifier(_)) => {
@@ -6094,7 +6094,7 @@ impl Parser {
         if piped.uses > 1 {
             self.checks.push(Check::Piped { value: value.clone(), span });
         }
-        Ok(Expr::Bind { name, value: Box::new(value), body: Box::new(target) })
+        Ok(Expr::Bind { name, value: Part::new(value), body: Part::new(target) })
     }
 
     /// What the tokens from the current one (a name) are, for a pipe: a name alone, a call
@@ -6261,8 +6261,8 @@ impl Parser {
             Expr::Binary { op, .. } => !matches!(op, Token::Plus | Token::Star),
             _ => false,
         };
-        let expr = if number && !plain { Expr::At { expr: Box::new(expr), at: self.location(span.start) } } else { expr };
-        Expr::Cast { expr: Box::new(expr), ty }
+        let expr = if number && !plain { Expr::At { expr: Part::new(expr), at: self.location(span.start) } } else { expr };
+        Expr::Cast { expr: Part::new(expr), ty }
     }
 
     /// `body` of `value`, which it may read more than once: a value that calls something is
@@ -6272,7 +6272,7 @@ impl Parser {
             return body(value);
         }
         let name = self.hidden("kept");
-        Expr::Bind { name: name.clone(), value: Box::new(value), body: Box::new(body(Expr::Variable(name))) }
+        Expr::Bind { name: name.clone(), value: Part::new(value), body: Part::new(body(Expr::Variable(name))) }
     }
 
     /// What optional `value` holds; if it's nothing the program stops, saying where (`at`) and
@@ -6280,8 +6280,8 @@ impl Parser {
     pub(crate) fn forced(&mut self, value: Expr, at: usize, why: Option<Expr>) -> Expr {
         let said = vec![why.unwrap_or(nothing()), Expr::Literal(Literal::String(self.location(at)))];
         // (what stops the program has no type of its own: the whole is what the optional holds)
-        let stop = Expr::Cast { expr: Box::new(Expr::Call { name: "__sf_none_used".to_string(), args: said }), ty: Type::Infer };
-        self.kept(value, |a| Expr::Ternary { cond: Box::new(is_some(a.clone())), then: Box::new(held(a)), otherwise: Box::new(stop) })
+        let stop = Expr::Cast { expr: Part::new(Expr::Call { name: "__sf_none_used".to_string(), args: said }), ty: Type::Infer };
+        self.kept(value, |a| Expr::Ternary { cond: Part::new(is_some(a.clone())), then: Part::new(held(a)), otherwise: Part::new(stop) })
     }
 
     /// A string put together from pieces, after `Token::Format` or `format!`; the current token
@@ -6416,7 +6416,7 @@ impl Parser {
                         .label(Span::new(start, self.prev_end), "a value, not a place in memory")
                         .help("`&` works on variables (`&x`), elements (`&a[i]`), fields (`&p.x`) and dereferences (`&*p`)"));
                 }
-                Expr::Unary { op: Token::Ampersand, expr: Box::new(inner) }
+                Expr::Unary { op: Token::Ampersand, expr: Part::new(inner) }
             }
             Token::Star => {
                 self.advance(); // `*`
@@ -6429,7 +6429,7 @@ impl Parser {
                     return Ok(inner);
                 }
                 self.checks.push(Check::Deref { pointer: inner.clone(), span: Span::new(start, self.prev_end), index: false });
-                Expr::Unary { op: Token::Star, expr: Box::new(inner) }
+                Expr::Unary { op: Token::Star, expr: Part::new(inner) }
             }
             // Go's `<-ch`: a value received from channel `ch` (see `channels.rs`)
             Token::ChanArrow => {
@@ -6446,7 +6446,7 @@ impl Parser {
                 let start = self.cur_span.start;
                 let inner = self.parse_factor()?;
                 self.checks.push(Check::Truth { value: inner.clone(), span: Span::new(start, self.prev_end), op: Some(op.clone()) });
-                Expr::Unary { op, expr: Box::new(inner) }
+                Expr::Unary { op, expr: Part::new(inner) }
             }
             Token::NumberLiteral(text) => {
                 let span = self.cur_span;
@@ -6477,7 +6477,7 @@ impl Parser {
             // b'a' (Rust): a byte
             Token::ByteLiteral(b) => {
                 self.advance();
-                Expr::Cast { expr: Box::new(int(i64::from(b))), ty: Type::U8 }
+                Expr::Cast { expr: Part::new(int(i64::from(b))), ty: Type::U8 }
             }
             // a map Rust's way: `HashMap::default()` (see `rust_map`)
             Token::Identifier(id)
@@ -6708,7 +6708,7 @@ impl Parser {
             Token::LParen if self.at_compound_literal() => self.compound_literal()?,
             Token::Identifier(id) if matches!(id.as_str(), "true" | "false" | "True" | "False") => {
                 self.advance();
-                Expr::Cast { expr: Box::new(int(i64::from(id.eq_ignore_ascii_case("true")))), ty: Type::Bool }
+                Expr::Cast { expr: Part::new(int(i64::from(id.eq_ignore_ascii_case("true")))), ty: Type::Bool }
             }
             Token::Identifier(id) if KEYWORDS.contains(&id.as_str()) => {
                 let error = self.unexpected("an expression");
@@ -6864,8 +6864,8 @@ impl Parser {
                 let name = self.hidden("kept");
                 let kept = Expr::Variable(name.clone());
                 let reached = self.member_access(held(kept.clone()), base_span)?;
-                let chained = Expr::Ternary { cond: Box::new(is_some(kept)), then: Box::new(something(reached)), otherwise: Box::new(nothing()) };
-                expr = Expr::Bind { name, value: Box::new(expr), body: Box::new(chained) };
+                let chained = Expr::Ternary { cond: Part::new(is_some(kept)), then: Part::new(something(reached)), otherwise: Part::new(nothing()) };
+                expr = Expr::Bind { name, value: Part::new(expr), body: Part::new(chained) };
                 continue;
             }
             // Rust's `opt?`: what it holds; if it's nothing, the function returns nothing here
@@ -6873,7 +6873,7 @@ impl Parser {
                 let at = self.cur_span;
                 self.advance();
                 let kept = self.hidden("tried");
-                let nothing_here = Expr::Field { base: Box::new(Expr::Variable(kept.clone())), field: structs::variant_test(structs::NONE) };
+                let nothing_here = Expr::Field { base: Part::new(Expr::Variable(kept.clone())), field: structs::variant_test(structs::NONE) };
                 let func = self.current_func.clone().unwrap_or_default();
                 self.checks.push(Check::Tried { func, span: at });
                 self.hoisted.push(IRNode::VarDecl(vec![local(&kept, None)]));
@@ -6898,7 +6898,7 @@ impl Parser {
                 let base_span = Span::new(factor_start, span.start.saturating_sub(1));
                 for part in n.split('.') {
                     self.checks.push(Check::Field { base: expr.clone(), field: part.to_string(), span, base_span });
-                    expr = Expr::Field { base: Box::new(expr), field: part.to_string() };
+                    expr = Expr::Field { base: Part::new(expr), field: part.to_string() };
                 }
                 continue;
             }
@@ -6935,15 +6935,15 @@ impl Parser {
                 self.expect_closing(Token::RBracket, open, "`]`")?;
                 let call = Span::new(open.start, self.prev_end);
                 self.checks.push(Check::Method { receiver: expr.clone(), method: "slice".to_string(), args: args.clone(), span: call, call, receiver_span: base_span });
-                expr = Expr::Method { receiver: Box::new(expr), method: "slice".to_string(), args: args.into_iter().map(|(a, _)| a).collect() };
+                expr = Expr::Method { receiver: Part::new(expr), method: "slice".to_string(), args: args.into_iter().map(|(a, _)| a).collect() };
                 continue;
             }
             self.checks.push(Check::Deref { pointer: expr.clone(), span: base_span, index: true });
             let index = first.expect("an index");
             self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end), base: expr.clone() });
             self.expect_closing(Token::RBracket, open, "`]`")?;
-            let index = Expr::Bounds { index: Box::new(index), at: self.location(open.start) };
-            expr = Expr::Unary { op: Token::Star, expr: Box::new(bin(expr, Token::Plus, index)) };
+            let index = Expr::Bounds { index: Part::new(index), at: self.location(open.start) };
+            expr = Expr::Unary { op: Token::Star, expr: Part::new(bin(expr, Token::Plus, index)) };
         }
         // `base ** power` (Python, JavaScript): two `*` in a row. It binds tighter than a `-`
         // before it (`-2 ** 2` is -4) and goes right to left (`2 ** 3 ** 2` is `2 ** 9`): the
@@ -6963,7 +6963,7 @@ impl Parser {
             let power_span = Span::new(power_start, self.prev_end);
             self.checks.push(Check::Operator { op: Token::Power, left: (expr.clone(), base_span), right: (power.clone(), power_span) });
             // (where it's written: a whole number to a negative power stops the program)
-            expr = Expr::At { expr: Box::new(bin(expr, Token::Power, power)), at: self.location(at) };
+            expr = Expr::At { expr: Part::new(bin(expr, Token::Power, power)), at: self.location(at) };
         }
         Ok(expr)
     }
@@ -7046,7 +7046,7 @@ impl Parser {
             self.advance();
         }
         self.expect_closing(Token::RBracket, open, "`]`")?;
-        Ok(Expr::Method { receiver: Box::new(base), method: super::matrices::INDEX.to_string(), args: parts })
+        Ok(Expr::Method { receiver: Part::new(base), method: super::matrices::INDEX.to_string(), args: parts })
     }
 
     /// The operand of a `*` or `&` written before it: a `**` after it isn't part of it.
@@ -7086,7 +7086,7 @@ impl Parser {
         for (index, (value, at)) in args.iter().zip(spans).enumerate() {
             self.checks.push(Check::ValueArg { callee: callee.clone(), index, value: value.clone(), span: at });
         }
-        Ok(Expr::Method { receiver: Box::new(callee), method: structs::CALL_VALUE.to_string(), args })
+        Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.to_string(), args })
     }
 
     fn parse_call(&mut self, name: String, name_span: Span) -> PResult<Expr> {
@@ -7117,7 +7117,7 @@ impl Parser {
             let places = args.next().unwrap();
             let method = "__round_places__".to_string();
             self.checks.push(Check::Method { receiver: value.clone(), method: method.clone(), args: vec![(places.clone(), places_span)], span: name_span, call, receiver_span });
-            return Ok(Expr::Method { receiver: Box::new(value), method, args: vec![places] });
+            return Ok(Expr::Method { receiver: Part::new(value), method, args: vec![places] });
         }
         let from = self.current_func.clone().unwrap_or_default();
         self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len() });
@@ -7210,7 +7210,7 @@ impl Parser {
         }
         let call = Expr::Call { name: function.clone(), args };
         // (what reads an array keeps where it's written: for the error when the lanes go past its end)
-        Ok(if function.ends_with("::load") { Expr::At { expr: Box::new(call), at: self.location(start) } } else { call })
+        Ok(if function.ends_with("::load") { Expr::At { expr: Part::new(call), at: self.location(start) } } else { call })
     }
 
     /// Python's `math` module: `math.sqrt(x)`, `math.floor(x)` (an int, as in Python),
@@ -7268,10 +7268,10 @@ impl Parser {
                 bin(call("log", args), Token::Slash, call("log", vec![base]))
             }
             // Python's floor, ceil and trunc give ints
-            "floor" | "ceil" | "trunc" => Expr::Cast { expr: Box::new(call(&member, args)), ty: Type::Int },
+            "floor" | "ceil" | "trunc" => Expr::Cast { expr: Part::new(call(&member, args)), ty: Type::Int },
             // (bools, as in Python)
-            "isnan" => Expr::Cast { expr: Box::new(call("__sf_is_nan_float", args)), ty: Type::Bool },
-            "isinf" => Expr::Cast { expr: Box::new(call("__sf_is_inf", args)), ty: Type::Bool },
+            "isnan" => Expr::Cast { expr: Part::new(call("__sf_is_nan_float", args)), ty: Type::Bool },
+            "isinf" => Expr::Cast { expr: Part::new(call("__sf_is_inf", args)), ty: Type::Bool },
             "degrees" => bin(one(&mut args), Token::Star, Expr::Literal(Literal::Float(180.0 / std::f64::consts::PI))),
             "radians" => bin(one(&mut args), Token::Star, Expr::Literal(Literal::Float(std::f64::consts::PI / 180.0))),
             _ => call(&member, args),
@@ -7337,7 +7337,7 @@ impl Parser {
         }
         let (digits, suffix) = super::lexer::split_suffix(text);
         // 128 bits: the number's text, turned into its type (see `types::big_literal`)
-        let big = |n: u128, ty: Type| Expr::Cast { expr: Box::new(Expr::Literal(Literal::String(n.to_string()))), ty };
+        let big = |n: u128, ty: Type| Expr::Cast { expr: Part::new(Expr::Literal(Literal::String(n.to_string()))), ty };
         let wanted = suffix.map(suffix_type);
         if let Some(ty @ (Type::I128 | Type::U128)) = &wanted {
             return match super::lexer::big_number(digits) {
@@ -7358,7 +7358,7 @@ impl Parser {
         };
         let int = |n: i64| Expr::Literal(Literal::Int(n));
         // (a number of 64 bits is kept as those bits)
-        let typed = |ty: Type| Expr::Cast { expr: Box::new(int(n as i64)), ty };
+        let typed = |ty: Type| Expr::Cast { expr: Part::new(int(n as i64)), ty };
         if let Some(suffix) = suffix {
             let ty = suffix_type(suffix);
             // (in another base a number is its bits: `0xFFu8`, `0xFFFFFFFFi32`)
@@ -7413,7 +7413,7 @@ fn builtin_conversion(name: &str) -> Option<(Type, &'static str)> {
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
-    Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+    Expr::Binary { left: Part::new(left), op, right: Part::new(right) }
 }
 
 /// `e` with optional variable `var` read as what it holds, wherever it's read as itself.
@@ -7442,11 +7442,11 @@ fn something(value: Expr) -> Expr {
 
 /// Whether optional `e` holds something, and what it holds (see `structs::VALUE`).
 fn is_some(e: Expr) -> Expr {
-    Expr::Field { base: Box::new(e), field: structs::variant_test(structs::SOME) }
+    Expr::Field { base: Part::new(e), field: structs::variant_test(structs::SOME) }
 }
 
 fn held(e: Expr) -> Expr {
-    Expr::Field { base: Box::new(e), field: structs::VALUE.to_string() }
+    Expr::Field { base: Part::new(e), field: structs::VALUE.to_string() }
 }
 
 /// Whether working `e` out again gives the same value and does nothing else: no call in it, and
@@ -7468,7 +7468,7 @@ fn repeatable(e: &Expr) -> bool {
 /// A variable without a written type, set to the constant `init` (or 0).
 /// `stmts` with each use of a variable in `atomic` one atomic step (see `Parser::rewrite_atomics`).
 fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<String>) {
-    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(v.to_string())) };
+    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.to_string())) };
     let called = |name: &str, args: Vec<Expr>| IRNode::Call { name: name.to_string(), args };
     for stmt in stmts.iter_mut() {
         if let IRNode::Assign { name, value } = stmt
@@ -7483,7 +7483,7 @@ fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<String>) {
                     atomic_expr(&mut right, atomic);
                     match op {
                         Token::Plus => called("__sf_atomic_add", vec![at, right]),
-                        Token::Minus => called("__sf_atomic_add", vec![at, Expr::Unary { op: Token::Minus, expr: Box::new(right) }]),
+                        Token::Minus => called("__sf_atomic_add", vec![at, Expr::Unary { op: Token::Minus, expr: Part::new(right) }]),
                         Token::Ampersand => called("atomic_fetch_and", vec![at, right]),
                         Token::Pipe => called("atomic_fetch_or", vec![at, right]),
                         _ => called("atomic_fetch_xor", vec![at, right]),
@@ -7535,7 +7535,7 @@ fn atomic_stmts(stmts: &mut [IRNode], atomic: &HashSet<String>) {
 /// `e` with each use of a variable in `atomic` one atomic step: its value read atomically (not
 /// where its address is taken, nor where a lambda captures it), C++'s methods C11's functions.
 fn atomic_expr(e: &mut Expr, atomic: &HashSet<String>) {
-    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Box::new(Expr::Variable(v.to_string())) };
+    let address = |v: &str| Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(v.to_string())) };
     match e {
         Expr::Variable(v) if atomic.contains(v) => {
             *e = Expr::Call { name: "__sf_atomic_load".to_string(), args: vec![address(v)] };
@@ -7562,7 +7562,7 @@ fn atomic_expr(e: &mut Expr, atomic: &HashSet<String>) {
                 "fetch_or" => Some(call("atomic_fetch_or", vec![at, first])),
                 "fetch_xor" => Some(call("atomic_fetch_xor", vec![at, first])),
                 "compare_exchange_strong" | "compare_exchange_weak" if args.len() >= 2 => {
-                    let expected = Expr::Unary { op: Token::Ampersand, expr: Box::new(first) };
+                    let expected = Expr::Unary { op: Token::Ampersand, expr: Part::new(first) };
                     Some(call("atomic_compare_exchange_strong", vec![at, expected, args[1].clone()]))
                 }
                 _ => None,

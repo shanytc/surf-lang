@@ -11,7 +11,7 @@
 use crate::fast::{HashMap, HashSet};
 
 use super::optimize::visit;
-use super::{Expr, IRNode, Literal, Local, PrintArg, Token, Type};
+use super::{Expr, IRNode, Literal, Local, Part, PrintArg, Token, Type};
 
 /// The ways of adding to a string variable (`s = way(s, piece)`, see `lower`).
 const ADDS: [&str; 4] = ["__sf_str_append_char", "__sf_str_append_int", "__sf_str_append_wide", "__sf_str_append"];
@@ -33,11 +33,11 @@ fn call(name: &str, args: Vec<Expr>) -> Expr {
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
-    Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+    Expr::Binary { left: Part::new(left), op, right: Part::new(right) }
 }
 
 fn cast(e: Expr, ty: Type) -> Expr {
-    Expr::Cast { expr: Box::new(e), ty }
+    Expr::Cast { expr: Part::new(e), ty }
 }
 
 fn nothing() -> Expr {

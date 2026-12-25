@@ -13,7 +13,7 @@ use crate::fast::{HashMap, HashSet};
 use super::cells::exprs_mut;
 use super::operators::each_expr;
 use super::optimize::children_mut;
-use super::{Expr, IRNode, Literal, Local, Token, Type};
+use super::{Expr, IRNode, Literal, Local, Part, Token, Type};
 use crate::shared::VAR_NAME_EXTENSION;
 
 /// How big a loop (its expressions) is made twice at most: with the checks and without.
@@ -365,11 +365,11 @@ fn var(name: &str) -> Expr {
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
-    Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+    Expr::Binary { left: Part::new(left), op, right: Part::new(right) }
 }
 
 fn load(at: Expr, ty: Type) -> Expr {
-    Expr::Unary { op: Token::Star, expr: Box::new(Expr::Cast { expr: Box::new(at), ty: Type::Pointer(Box::new(ty)) }) }
+    Expr::Unary { op: Token::Star, expr: Part::new(Expr::Cast { expr: Part::new(at), ty: Type::Pointer(Box::new(ty)) }) }
 }
 
 /// The counter of a loop: the variable, what's added to it each round, and its limit (the last
@@ -496,7 +496,7 @@ impl Loops<'_> {
                 let count = self.fresh("count", Type::Int);
                 // (a variable not given a list yet: a loop that doesn't run reads nothing of it)
                 let bytes = Type::Pointer(Box::new(Type::U8));
-                out.push(IRNode::Assign { name: items.clone(), value: Expr::Cast { expr: Box::new(int(0)), ty: bytes.clone() } });
+                out.push(IRNode::Assign { name: items.clone(), value: Expr::Cast { expr: Part::new(int(0)), ty: bytes.clone() } });
                 out.push(IRNode::Assign { name: count.clone(), value: int(0) });
                 let there = vec![
                     IRNode::Assign { name: items.clone(), value: load(var(&v), bytes) },
@@ -622,7 +622,7 @@ impl Loops<'_> {
             return None;
         }
         let bytes = Type::Pointer(Box::new(Type::U8));
-        let cast = |e: Expr, ty: &Type| Expr::Cast { expr: Box::new(e), ty: ty.clone() };
+        let cast = |e: Expr, ty: &Type| Expr::Cast { expr: Part::new(e), ty: ty.clone() };
         let mut then = Vec::new();
         let mut rounds = body.clone();
         for k in 1..4 {
@@ -944,7 +944,7 @@ fn beside(e: &Expr, counter: &str, changed: &[String]) -> Option<Beside> {
 /// The place of the value of type `to` that `args` (`__sf_list_at`'s) say, in a list whose `count`
 /// values are at `items`.
 fn checked(items: Expr, count: Expr, to: &Type, args: &[Expr]) -> Expr {
-    let values = Expr::Cast { expr: Box::new(items), ty: Type::Pointer(Box::new(to.clone())) };
+    let values = Expr::Cast { expr: Part::new(items), ty: Type::Pointer(Box::new(to.clone())) };
     bin(values, Token::Plus, Expr::Call { name: INDEX_OF.to_string(), args: vec![args[1].clone(), count, args[3].clone()] })
 }
 
@@ -984,7 +984,7 @@ fn replace(e: &mut Expr, held: &Held, sure: Option<(&String, &Vec<String>)>) {
         && beside(&args[1], counter, changed).is_some()
         && same(&args[2], &int(plain_size(to)))
     {
-        let values = Expr::Cast { expr: Box::new(var(items)), ty: Type::Pointer(to.clone()) };
+        let values = Expr::Cast { expr: Part::new(var(items)), ty: Type::Pointer(to.clone()) };
         *e = bin(values, Token::Plus, args[1].clone());
         return;
     }
@@ -1016,9 +1016,9 @@ fn replace(e: &mut Expr, held: &Held, sure: Option<(&String, &Vec<String>)>) {
     let (index, size) = (args[1].clone(), args[2].clone());
     // (a value of 1, 2, 4 or 8 bytes: as an array's element is)
     if let Some(ty) = sized(&size) {
-        let bytes = |e| Expr::Cast { expr: Box::new(e), ty: Type::Pointer(Box::new(Type::U8)) };
+        let bytes = |e| Expr::Cast { expr: Part::new(e), ty: Type::Pointer(Box::new(Type::U8)) };
         *e = bytes(match sure {
-            Some((counter, changed)) if beside(&index, counter, changed).is_some() => bin(Expr::Cast { expr: Box::new(var(items)), ty: Type::Pointer(Box::new(ty)) }, Token::Plus, index),
+            Some((counter, changed)) if beside(&index, counter, changed).is_some() => bin(Expr::Cast { expr: Part::new(var(items)), ty: Type::Pointer(Box::new(ty)) }, Token::Plus, index),
             _ => checked(var(items), var(count), &ty, args),
         });
         return;

@@ -10,7 +10,7 @@
 
 use super::structs::Defs;
 use super::types::{Ty, Types};
-use super::{Expr, IRNode, PrintArg, Token};
+use super::{Expr, IRNode, Part, PrintArg, Token};
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::HashMap;
 
@@ -166,8 +166,8 @@ pub fn decimal_literal(text: &str, negative: bool) -> Option<Expr> {
         let sign = if negative { "-" } else { "" };
         return Some(Expr::Call { name: "decimal_parse".to_string(), args: vec![Expr::Literal(Literal::String(format!("{sign}{text}")))] });
     }
-    let part = |k: u32| Expr::Cast { expr: Box::new(Expr::Literal(Literal::Int(i64::from((c >> (32 * k)) as u32)))), ty: Type::U32 };
-    let sign = Expr::Cast { expr: Box::new(Expr::Literal(Literal::Int(i64::from(negative)))), ty: Type::Bool };
+    let part = |k: u32| Expr::Cast { expr: Part::new(Expr::Literal(Literal::Int(i64::from((c >> (32 * k)) as u32)))), ty: Type::U32 };
+    let sign = Expr::Cast { expr: Part::new(Expr::Literal(Literal::Int(i64::from(negative)))), ty: Type::Bool };
     Some(Expr::Call { name: "decimal_make".to_string(), args: vec![part(0), part(1), part(2), Expr::Literal(Literal::Int(e)), sign] })
 }
 
@@ -389,12 +389,12 @@ impl Expand<'_> {
         if !wants_pointer {
             return value;
         }
-        let address = |e: Expr| Expr::Unary { op: Token::Ampersand, expr: Box::new(e) };
+        let address = |e: Expr| Expr::Unary { op: Token::Ampersand, expr: Part::new(e) };
         if matches!(value, Expr::Variable(_) | Expr::Field { .. }) {
             return address(value);
         }
         let kept = self.hidden();
-        Expr::Bind { name: kept.clone(), value: Box::new(value), body: Box::new(address(Expr::Variable(kept))) }
+        Expr::Bind { name: kept.clone(), value: Part::new(value), body: Part::new(address(Expr::Variable(kept))) }
     }
 
     fn nodes(&mut self, nodes: &[IRNode]) -> Vec<IRNode> {
@@ -446,13 +446,13 @@ impl Expand<'_> {
         let display = self.display_of(e);
         let value = self.expr(e);
         match display {
-            Some(m) => Expr::Method { receiver: Box::new(value), method: m, args: Vec::new() },
+            Some(m) => Expr::Method { receiver: Part::new(value), method: m, args: Vec::new() },
             None => value,
         }
     }
 
     fn expr(&mut self, e: &Expr) -> Expr {
-        let method = |receiver: Expr, method: String, args: Vec<Expr>| Expr::Method { receiver: Box::new(receiver), method, args };
+        let method = |receiver: Expr, method: String, args: Vec<Expr>| Expr::Method { receiver: Part::new(receiver), method, args };
         match e {
             // `str(z)`, `f"{z}"`: by the struct's `__str__`
             Expr::Cast { ty, expr } if Ty::from_declared(ty) == Ty::Str && self.display_of(expr).is_some() => return self.shown(expr),
@@ -481,12 +481,12 @@ impl Expand<'_> {
                     && let Some(make) = coerce_from(self.defs, s, &from)
                 {
                     let wanted = self.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
-                    return Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] };
+                    return Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Part::new(value) }] };
                 }
                 // (a class seen as the one it's made from, whose constructor or method is meant:
                 // `C(int k) : B(k)`)
                 return match &from {
-                    Ty::Struct(_) => Expr::Cast { ty: ty.clone(), expr: Box::new(value) },
+                    Ty::Struct(_) => Expr::Cast { ty: ty.clone(), expr: Part::new(value) },
                     _ => value,
                 };
             }
@@ -497,7 +497,7 @@ impl Expand<'_> {
                 let name = if to.is_float() { "__float__" } else { "__int__" };
                 if self.defs.method(&s, name).is_some() {
                     let value = self.expr(expr);
-                    return Expr::Cast { ty: ty.clone(), expr: Box::new(method(value, name.to_string(), Vec::new())) };
+                    return Expr::Cast { ty: ty.clone(), expr: Part::new(method(value, name.to_string(), Vec::new())) };
                 }
             }
             // `__sf_shown(x)` (see `Lowering::call`): by the struct's `__str__`
@@ -538,7 +538,7 @@ impl Expand<'_> {
                     let made = |x: &mut Self, value: Expr, number: &Ty, coerce: &Option<String>| match coerce {
                         Some(f) => {
                             let wanted = x.types.param_types(f).and_then(|p| p.first().cloned()).unwrap_or_else(|| number.clone());
-                            Expr::Call { name: f.clone(), args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] }
+                            Expr::Call { name: f.clone(), args: vec![Expr::Cast { ty: wanted.declared(), expr: Part::new(value) }] }
                         }
                         None => value,
                     };
@@ -559,7 +559,7 @@ impl Expand<'_> {
                         Ty::Struct(s) if !matches!(number, Ty::Struct(_)) && takes_struct => match coerce_from(x.defs, s, number) {
                             Some(make) => {
                                 let wanted = x.types.param_types(&make).and_then(|p| p.first().cloned()).unwrap_or(Ty::Float);
-                                Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Box::new(value) }] }
+                                Expr::Call { name: make, args: vec![Expr::Cast { ty: wanted.declared(), expr: Part::new(value) }] }
                             }
                             None => value,
                         },
@@ -567,7 +567,7 @@ impl Expand<'_> {
                     };
                     // (`!=` with only `==`: its opposite)
                     let wanted_ne = *op == Token::BangEqual && !matches!(name.as_str(), "__ne__" | "ne");
-                    let ne = |call: Expr| if wanted_ne { Expr::Unary { op: Token::Bang, expr: Box::new(call) } } else { call };
+                    let ne = |call: Expr| if wanted_ne { Expr::Unary { op: Token::Bang, expr: Part::new(call) } } else { call };
                     // a 32-bit whole number with a struct that has a method for it (`__mul_int__`):
                     // that, with no struct made of the number (one on the left only where the
                     // order can't matter: `+`, `*`, `==` and `!=` of a number that's a name or
@@ -617,19 +617,19 @@ impl Expand<'_> {
                     // the right side's reflected method: the left side worked out first, and kept
                     let kept = self.hidden();
                     let l_arg = self.argument(&function, &lt, Expr::Variable(kept.clone()));
-                    return Expr::Bind { name: kept, value: Box::new(l), body: Box::new(method(r, name, vec![l_arg])) };
+                    return Expr::Bind { name: kept, value: Part::new(l), body: Part::new(method(r, name, vec![l_arg])) };
                 }
             }
             // `*g` of a struct with a `deref` method (Rust's `Deref`: a `MutexGuard`): what its
             // `deref` gives the address of
             Expr::Unary { op: Token::Star, expr } if matches!(self.types.of(expr), Ty::Struct(s) if self.defs.method(&s, "deref").is_some()) => {
                 let value = self.expr(expr);
-                return Expr::Unary { op: Token::Star, expr: Box::new(method(value, "deref".to_string(), Vec::new())) };
+                return Expr::Unary { op: Token::Star, expr: Part::new(method(value, "deref".to_string(), Vec::new())) };
             }
             // `g.push(x)` of a struct with a `deref` method and no `push`: `(*g.deref()).push(x)`
             Expr::Method { receiver, method: name, args } if self.types.auto_deref(&self.types.of(receiver), name).is_some() => {
                 let value = self.expr(receiver);
-                let inner = Expr::Unary { op: Token::Star, expr: Box::new(method(value, "deref".to_string(), Vec::new())) };
+                let inner = Expr::Unary { op: Token::Star, expr: Part::new(method(value, "deref".to_string(), Vec::new())) };
                 let args = args.iter().map(|a| self.expr(a)).collect();
                 return method(inner, name.clone(), args);
             }

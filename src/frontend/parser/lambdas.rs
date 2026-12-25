@@ -477,7 +477,7 @@ impl Parser {
         let call = match call {
             Expr::Call { name, args } => Expr::Call { name, args: args.into_iter().map(|a| now(self, a)).collect() },
             Expr::Method { receiver, method, args } => {
-                let receiver = if method == structs::CALL_VALUE { Box::new(now(self, *receiver)) } else { receiver };
+                let receiver = if method == structs::CALL_VALUE { Part::new(now(self, receiver.take())) } else { receiver };
                 Expr::Method { receiver, method, args: args.into_iter().map(|a| now(self, a)).collect() }
             }
             other => other,
@@ -521,7 +521,7 @@ impl Parser {
                 let named = self.declare(part, *span);
                 self.vars.insert(named.clone(), VarInfo { source: part.clone(), declared: Declared::No, readonly: None, span: *span });
                 unpacked.push(IRNode::VarDecl(vec![super::local(&named, None)]));
-                unpacked.push(super::assign(&named, Expr::Field { base: Box::new(Expr::Variable(var.clone())), field: format!("_{k}") }));
+                unpacked.push(super::assign(&named, Expr::Field { base: Part::new(Expr::Variable(var.clone())), field: format!("_{k}") }));
             }
             vars.push(var);
             all.push((p.name, p.ty.map_or(Type::Infer, |(ty, _)| ty)));

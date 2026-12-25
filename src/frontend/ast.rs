@@ -1,4 +1,40 @@
 use super::token::Token;
+use std::sync::Arc;
+
+/// A part of an expression: a copy of it is the same one, counted, until either is changed (which then becomes
+/// one of its own). What's checked of a program, and what's made of it, keeps many copies.
+#[derive(Debug)]
+pub struct Part<T>(Arc<T>);
+
+impl<T: Clone> Part<T> {
+    pub fn new(whole: T) -> Self {
+        Part(Arc::new(whole))
+    }
+
+    /// The part itself, taken out.
+    pub fn take(self) -> T {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
+impl<T> Clone for Part<T> {
+    fn clone(&self) -> Self {
+        Part(self.0.clone())
+    }
+}
+
+impl<T> std::ops::Deref for Part<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Part<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.0)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Literal {
@@ -26,13 +62,13 @@ pub enum Expr {
     Literal(Literal),           //  5 or 3.14 or "abc"
     Variable(String),           //  x
     Binary {                    //  x + 4 or 7 + y or a + b
-        left: Box<Expr>,
+        left: Part<Expr>,
         op: Token,              // Token::Plus, Token::Minus, etc.
-        right: Box<Expr>,
+        right: Part<Expr>,
     },
     Unary {
         op: Token,              // Token::Star (pointers)
-        expr: Box<Expr>,        // the expression to apply the unary operator to
+        expr: Part<Expr>,        // the expression to apply the unary operator to
     },
     Call {
         name: String,           // function name
@@ -42,23 +78,23 @@ pub enum Expr {
     /// A division (`/`, `div`, `~/`, `%`) and where it's written (`prog.sf:12:9`), for the error
     /// when it divides by zero while the program runs.
     At {
-        expr: Box<Expr>,
+        expr: Part<Expr>,
         at: String,
     },
     /// `x as u8` (Rust), `(char)x` (C), `char(x)` (Go, Python), `chr(x)`, `ord(c)` (Python):
     /// the value as type `ty`
     Cast {
-        expr: Box<Expr>,
+        expr: Part<Expr>,
         ty: Type,
     },
     /// `p.x`, `p->x` (C), `pp.x` (through a pointer, as Rust and Go do)
     Field {
-        base: Box<Expr>,
+        base: Part<Expr>,
         field: String,
     },
     /// `p.area(args)`: a struct's method, or a trait's (found while the program runs)
     Method {
-        receiver: Box<Expr>,
+        receiver: Part<Expr>,
         method: String,
         args: Vec<Expr>,
     },
@@ -87,14 +123,14 @@ pub enum Expr {
     /// An index (`i` in `a[i]`) and where the `[` is (`prog.sf:5:7`): checked to be in range while
     /// the program runs when `a` is an array (see `lower`).
     Bounds {
-        index: Box<Expr>,
+        index: Part<Expr>,
         at: String,
     },
     /// `cond ? then : otherwise` (C)
     Ternary {
-        cond: Box<Expr>,
-        then: Box<Expr>,
-        otherwise: Box<Expr>,
+        cond: Part<Expr>,
+        then: Part<Expr>,
+        otherwise: Part<Expr>,
     },
     /// `a < b <= c` (Python): true if every comparison holds. Each operand is evaluated once, left
     /// to right, stopping at the first comparison that fails.
@@ -108,8 +144,8 @@ pub enum Expr {
     /// code generators know.
     Bind {
         name: String,
-        value: Box<Expr>,
-        body: Box<Expr>,
+        value: Part<Expr>,
+        body: Part<Expr>,
     },
     /// a value of an enum: `Color::Red`, `Color.Red` or `Red`; with the data it carries, if its
     /// variant has any (`Shape::Circle(2.5)`, `Rect { w: 3, h: 4 }`: each with its field's name

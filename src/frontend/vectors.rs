@@ -23,7 +23,7 @@ use super::types::{Ty, Types};
 use super::PrintArg;
 use crate::shared::VAR_NAME_EXTENSION;
 use crate::fast::HashMap;
-use super::{Expr, IRNode, Literal, Token, Type};
+use super::{Expr, IRNode, Literal, Part, Token, Type};
 use crate::diagnostics::{Diagnostic, Span};
 
 /// The type of the lanes of a vector named `<lane>x<count>`, by the lane's name.
@@ -299,11 +299,11 @@ fn var(name: &str) -> Expr {
 }
 
 fn bin(left: Expr, op: Token, right: Expr) -> Expr {
-    Expr::Binary { left: Box::new(left), op, right: Box::new(right) }
+    Expr::Binary { left: Part::new(left), op, right: Part::new(right) }
 }
 
 fn cast(e: Expr, ty: &Type) -> Expr {
-    Expr::Cast { expr: Box::new(e), ty: ty.clone() }
+    Expr::Cast { expr: Part::new(e), ty: ty.clone() }
 }
 
 fn call(name: &str, args: Vec<Expr>) -> Expr {
@@ -312,7 +312,7 @@ fn call(name: &str, args: Vec<Expr>) -> Expr {
 
 /// Element `k` of array (or pointer) `a`, unchecked: `*(a + k)`.
 fn element(a: Expr, k: Expr) -> Expr {
-    Expr::Unary { op: Token::Star, expr: Box::new(bin(a, Token::Plus, k)) }
+    Expr::Unary { op: Token::Star, expr: Part::new(bin(a, Token::Plus, k)) }
 }
 
 /// The lanes of a vector type (`Ty` or `Type`) as a `Type`, and how many.
@@ -455,7 +455,7 @@ impl Expand<'_> {
                 let (lane, n) = parts(&v);
                 let name = format!("__sf_v{}_{}", if *op == Token::Minus { "neg" } else { "not" }, v.name());
                 let op = op.clone();
-                self.lanewise(&name, &[("a", &v)], &lane, n, &|k| Expr::Unary { op: op.clone(), expr: Box::new(element(var("a"), k)) });
+                self.lanewise(&name, &[("a", &v)], &lane, n, &|k| Expr::Unary { op: op.clone(), expr: Part::new(element(var("a"), k)) });
                 let value = self.expr(expr);
                 Some(call(&name, vec![value]))
             }
@@ -591,15 +591,15 @@ impl Expand<'_> {
         if comparison(&op) {
             let mask = mask_lane(&lane);
             self.lanewise(&name, &[("a", &v), ("b", &v)], &mask, n, &|k| Expr::Ternary {
-                cond: Box::new(bin(element(var("a"), k.clone()), op.clone(), element(var("b"), k))),
-                then: Box::new(int(-1)),
-                otherwise: Box::new(int(0)),
+                cond: Part::new(bin(element(var("a"), k.clone()), op.clone(), element(var("b"), k))),
+                then: Part::new(int(-1)),
+                otherwise: Part::new(int(0)),
             });
         } else {
             self.lanewise(&name, &[("a", &v), ("b", &v)], &lane, n, &|k| {
                 let value = bin(element(var("a"), k.clone()), op.clone(), element(var("b"), k));
                 match &at {
-                    Some(at) => Expr::At { expr: Box::new(value), at: at.clone() },
+                    Some(at) => Expr::At { expr: Part::new(value), at: at.clone() },
                     None => value,
                 }
             });
@@ -615,7 +615,7 @@ impl Expand<'_> {
         let to_type = Type::Vector(Box::new(to_lane), n);
         self.function(&name, &[("a", from.declared())], to_type.clone(), &|scoped| {
             let (r, a) = (scoped("r"), scoped("a"));
-            let address = |v: &str| cast(Expr::Unary { op: Token::Ampersand, expr: Box::new(var(v)) }, &Type::Pointer(Box::new(Type::U8)));
+            let address = |v: &str| cast(Expr::Unary { op: Token::Ampersand, expr: Part::new(var(v)) }, &Type::Pointer(Box::new(Type::U8)));
             vec![
                 IRNode::VarDecl(vec![local(&r, arrays(&to_type))]),
                 IRNode::Eval(call(super::lower::COPY, vec![address(&r), address(&a), int(bytes as i64)])),
@@ -643,7 +643,7 @@ impl Expand<'_> {
             let index = bin(var(&i), Token::Plus, var(&k));
             let place = match len {
                 Some(len) => element(var(&p), call(super::lower::INDEX, vec![index, int(len as i64), Expr::Literal(Literal::String(at.clone()))])),
-                None => Expr::Unary { op: Token::Star, expr: Box::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Box::new(index), at: at.clone() })) },
+                None => Expr::Unary { op: Token::Star, expr: Part::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Part::new(index), at: at.clone() })) },
             };
             let mut body = vec![IRNode::VarDecl(vec![local(&r, Type::Array(Box::new(lane.clone()), n)), local_int(&k)])];
             // (a pointer: checked not to be null, as `p[i]` is)
@@ -676,7 +676,7 @@ impl Expand<'_> {
             let index = bin(var(&i), Token::Plus, var(&k));
             let place = match len {
                 Some(len) => element(var(&p), call(super::lower::INDEX, vec![index, int(len as i64), Expr::Literal(Literal::String(at.clone()))])),
-                None => Expr::Unary { op: Token::Star, expr: Box::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Box::new(index), at: at.clone() })) },
+                None => Expr::Unary { op: Token::Star, expr: Part::new(bin(var(&p), Token::Plus, Expr::Bounds { index: Part::new(index), at: at.clone() })) },
             };
             let mut body = vec![IRNode::VarDecl(vec![local_int(&k)])];
             if len.is_none() {
@@ -752,7 +752,7 @@ impl Expand<'_> {
                 let op = if method == "max" { Token::Greater } else { Token::Less };
                 self.lanewise(&fname, &[("a", &v), ("b", &v)], &lane, n, &|k| {
                     let (a, b) = (element(var("a"), k.clone()), element(var("b"), k));
-                    Expr::Ternary { cond: Box::new(bin(b.clone(), op.clone(), a.clone())), then: Box::new(b), otherwise: Box::new(a) }
+                    Expr::Ternary { cond: Part::new(bin(b.clone(), op.clone(), a.clone())), then: Part::new(b), otherwise: Part::new(a) }
                 });
                 let other = self.expr(&args[0]);
                 call(&fname, vec![value, other])
@@ -768,9 +768,9 @@ impl Expand<'_> {
                         a
                     } else {
                         Expr::Ternary {
-                            cond: Box::new(bin(a.clone(), Token::Less, int(0))),
-                            then: Box::new(Expr::Unary { op: Token::Minus, expr: Box::new(a.clone()) }),
-                            otherwise: Box::new(a),
+                            cond: Part::new(bin(a.clone(), Token::Less, int(0))),
+                            then: Part::new(Expr::Unary { op: Token::Minus, expr: Part::new(a.clone()) }),
+                            otherwise: Part::new(a),
                         }
                     }
                 });
@@ -820,9 +820,9 @@ impl Expand<'_> {
                 let (from_lane, _) = parts(&from);
                 let fname = format!("__sf_vselect_{}_{}", v.name(), from.name());
                 self.lanewise(&fname, &[("m", &v), ("a", &from), ("b", &from)], &from_lane, n, &|k| Expr::Ternary {
-                    cond: Box::new(bin(element(var("m"), k.clone()), Token::BangEqual, int(0))),
-                    then: Box::new(element(var("a"), k.clone())),
-                    otherwise: Box::new(element(var("b"), k)),
+                    cond: Part::new(bin(element(var("m"), k.clone()), Token::BangEqual, int(0))),
+                    then: Part::new(element(var("a"), k.clone())),
+                    otherwise: Part::new(element(var("b"), k)),
                 });
                 let (a, b) = (self.expr(&args[0]), self.expr(&args[1]));
                 call(&fname, vec![value, a, b])
