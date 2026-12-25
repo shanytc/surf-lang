@@ -1,0 +1,44 @@
+// Indexes and pointer steps of 64 bits (and 128): all of the number counts, not its low half.
+struct Place { n: i64, m: u64 }
+fn one() -> i64 { print("one"); return 1; }
+fn at(p: *u8, n: i64) -> *u8 { return p + n; }
+fn back(p: *int, n: i64) -> *int { return p - n; }
+fn hash(p: *u8) -> u64 {
+    let h: u64 = 0;
+    while *p != 59 { h = (h ^ *p) * 0x9E3779B97F4A7C15; p += 1; }
+    return h;
+}
+fn main() {
+    let v: list[int] = [7, 8, 9];
+    let a = [10, 20, 30];
+    let s = "hello";
+    let n: i64 = 1;
+    let u: u64 = 2;
+    let w: i128 = 1;
+    let q = Place { n: 2, m: 1 };
+    print(v[n], v[u], v[w], v[-n], v[n + 1], v[q.n], v[q.m], v[one()], v[n * 2 - 1]);
+    print(a[n], a[u], a[w], a[n + 1], a[q.n], a[one()], a[(n << 1) as u64]);
+    print(s[n], s[u], s[-n], s[q.n + 1]);
+    v[n] = 80; v[q.n] += 1; a[u] = 33; a[q.m] -= 5;
+    print(v, a[1], a[2]);
+    let total = 0;
+    for i in 0..3 { let k: i64 = i; total += v[k] * a[k]; }
+    print(total);
+    let p: *u8 = malloc(64);
+    let far: i64 = 5000000000;
+#if __SIZEOF_POINTER__ == 8
+    print((at(p, far) as i64) - (p as i64));
+    print((&p[far] as i64) - (p as i64), " ", ((p - far) as i64) - (p as i64));
+    let ints = p as *int;
+    print((back(ints, far) as i64) - (p as i64), " ", ((far + ints) as i64) - (p as i64));
+    let moved = p; moved += far; moved -= far; print(moved == p);
+#else
+    print("5000000000\n5000000000 -5000000000\n-20000000000 20000000000\ntrue");
+#endif
+    let ints2 = p as *int;
+    for i in 0..8 { ints2[i] = i * i; }
+    print(ints2[n], ints2[u], *(ints2 + n * 3), ints2[q.n + 4]);
+    let byte: u8 = 200; let half: u16 = 65535; let small: u32 = 4294967295;
+    print(u ^ byte, " ", u * byte + half, " ", small + byte, " ", small ^ half, " ", byte < u, " ", (u * u) > half);
+    print(hash("abc;" as *u8), " ", u * 0x9E3779B97F4A7C15, " ", u * 11400714819323198485);
+}

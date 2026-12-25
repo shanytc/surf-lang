@@ -1,0 +1,261 @@
+// The common tasks, in Surf: `tasks ints MANY PASSES`, `tasks sort MANY PASSES`, `tasks csv MANY PASSES`, of text and numbers
+// made here. Each does its work
+// once untimed, then PASSES times: prints a checksum of what came out, and the milliseconds a pass took.
+#ifdef _WIN32
+fn now() -> f64 {
+    let t: i64 = 0;
+    let f: i64 = 0;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return (t as f64) * 1000.0 / (f as f64);
+}
+#else
+fn now() -> f64 {
+    let t = [0 as i64; 2];
+    clock_gettime(1, &t[0]);
+    return (t[0] as f64) * 1000.0 + (t[1] as f64) / 1000000.0;
+}
+#endif
+
+let x: u64 = 88172645463325252;
+fn next() -> u64 {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    return x;
+}
+
+fn put_number(p: *u8, n: u32) -> *u8 {
+    let digits: [u8; 10];
+    let many = 0;
+    loop {
+        digits[many] = 48 + n % 10;
+        many += 1;
+        n = n div 10;
+        if n == 0 { break; }
+    }
+    while many > 0 {
+        many -= 1;
+        *p = digits[many];
+        p += 1;
+    }
+    return p;
+}
+
+// whole numbers below a billion, one a line
+fn made_ints(many: int, size: *i64) -> *u8 {
+    let text: *u8 = malloc((many as i64) * 10 + 64);
+    let p = text;
+    for i in 0..many {
+        p = put_number(p, (next() % 1000000000) as u32);
+        *p = 10;
+        p += 1;
+    }
+    *size = p - text;
+    return text;
+}
+
+// lines `Station;-12.3` of 154 stations
+let names: [u8; 4928];
+let lengths: [int; 154];
+fn made_csv(many: int, size: *i64) -> *u8 {
+    let parts = ["Ka", "Lo", "Mir", "Sten", "Va", "Ohr", "Be", "Tun", "Are", "Qui", "Nor", "Ely"];
+    for i in 0..154 {
+        let p = &names[i * 32];
+        for k in 0..(next() % 4) as int + 1 {
+            for c in parts[(next() % 12) as int] { *p = c as u8; p += 1; }
+        }
+        *p = 32;
+        p = put_number(p + 1, i as u32);
+        lengths[i] = (p - &names[i * 32]) as int;
+    }
+    let text: *u8 = malloc((many as i64) * 32 + 64);
+    let p = text;
+    for i in 0..many {
+        let s = (next() % 154) as int;
+        for k in 0..lengths[s] { *p = names[s * 32 + k]; p += 1; }
+        *p = 59;
+        p += 1;
+        let t = (next() % 2001) as int - 1000;
+        if t < 0 {
+            *p = 45;
+            p += 1;
+            t = -t;
+        }
+        p = put_number(p, (t div 10) as u32);
+        p[0] = 46;
+        p[1] = 48 + t % 10;
+        p[2] = 10;
+        p += 3;
+    }
+    *size = p - text;
+    return text;
+}
+
+fn ints(p: *u8, size: i64) -> u64 {
+    let end = p + size;
+    let sum: u64 = 0;
+    while p < end {
+        let n: u64 = 0;
+        let c = (*p as u32) - 48;
+        p += 1;
+        while c < 10 {
+            n = n * 10 + c;
+            c = (*p as u32) - 48;
+            p += 1;
+        }
+        sum += n;
+    }
+    return sum;
+}
+
+// 16 bits at a time, from the lowest: 4 passes over the numbers
+fn radix_sort(v: *u64, spare: *u64, many: int, counts: *u32) {
+    let shift = 0;
+    while shift < 64 {
+        memset(counts, 0, 65536 * 4);
+        for i in 0..many { counts[(v[i] >> shift) & 65535] += 1; }
+        let at: u32 = 0;
+        for d in 0..65536 {
+            let n = counts[d];
+            counts[d] = at;
+            at += n;
+        }
+        for i in 0..many {
+            let x = v[i];
+            let d = ((x >> shift) & 65535) as int;
+            spare[counts[d]] = x;
+            counts[d] += 1;
+        }
+        let t = v;
+        v = spare;
+        spare = t;
+        shift += 16;
+    }
+}
+
+struct Station {
+    name: *u8,
+    hash: u64,
+    sum: i64,
+    length: int,
+    count: int,
+    low: int,
+    high: int,
+}
+let table: [Station; 4096];
+
+fn same(a: *u8, b: *u8, n: int) -> bool {
+    let i = 0;
+    while i + 8 <= n {
+        if *((a + i) as *u64) != *((b + i) as *u64) { return false; }
+        i += 8;
+    }
+    while i < n {
+        if a[i] != b[i] { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn csv(p: *u8, size: i64) -> int {
+    let end = p + size;
+    let stations = 0;
+    memset(&table[0], 0, sizeof(Station) * 4096);
+    while p < end {
+        let name = p;
+        let hash: u64 = 0;
+        while *p != 59 {
+            hash = (hash ^ *p) * 0x9E3779B97F4A7C15;
+            p += 1;
+        }
+        let length = (p - name) as int;
+        p += 1;
+        let minus = *p == 45;
+        if minus { p += 1; }
+        let t = 0;
+        while *p != 46 {
+            t = t * 10 + (*p - 48);
+            p += 1;
+        }
+        t = t * 10 + (p[1] - 48);
+        p += 3;
+        if minus { t = -t; }
+        let at = (hash >> 52) as int;
+        let s = &table[at];
+        while s.count != 0 && !(s.hash == hash && s.length == length && same(s.name, name, length)) {
+            at = (at + 1) & 4095;
+            s = &table[at];
+        }
+        if s.count == 0 {
+            s.name = name;
+            s.hash = hash;
+            s.length = length;
+            s.low = t;
+            s.high = t;
+            stations += 1;
+        }
+        s.count += 1;
+        s.sum += t;
+        if t < s.low { s.low = t; }
+        if t > s.high { s.high = t; }
+    }
+    return stations;
+}
+
+fn main(argc: int, argv: **u8) -> int {
+    if argc != 4 { return 2; }
+    let passes = atoi(argv[3]);
+    let from = 0.0;
+    let spent = 0.0;
+    let size: i64 = 0;
+    if strcmp(argv[1], "ints") == 0 {
+        let text = made_ints(atoi(argv[2]), &size);
+        let sum: u64 = 0;
+        for i in 0..passes + 1 {
+            if i == 1 { from = now(); }
+            sum += ints(text, size);
+        }
+        spent = now() - from;
+        print("sum=", sum);
+    } else if strcmp(argv[1], "sort") == 0 {
+        let many = atoi(argv[2]);
+        let v: *u64 = malloc((many as i64) * 8);
+        let spare: *u64 = malloc((many as i64) * 8);
+        let counts: *u32 = malloc(65536 * 4);
+        let check: u64 = 0;
+        for i in 0..passes + 1 {
+            for k in 0..many {
+                v[k] = next();
+            }
+            from = now();
+            radix_sort(v, spare, many, counts);
+            if i > 0 { spent += now() - from; }
+            for k in 0..many { check = check * 31 + v[k]; }
+        }
+        print("check=", check);
+    } else if strcmp(argv[1], "csv") == 0 {
+        let text = made_csv(atoi(argv[2]), &size);
+        let stations = 0;
+        for i in 0..passes + 1 {
+            if i == 1 { from = now(); }
+            stations = csv(text, size);
+        }
+        spent = now() - from;
+        let count: i64 = 0;
+        let sum: i64 = 0;
+        let low: i64 = 0;
+        let high: i64 = 0;
+        for s in table {
+            count += s.count;
+            sum += s.sum;
+            low += s.low;
+            high += s.high;
+        }
+        print("stations=", stations, " count=", count, " sum=", sum, " low=", low, " high=", high);
+    } else {
+        return 2;
+    }
+    printf("%.3f ms\n", spent / passes);
+    return 0;
+}

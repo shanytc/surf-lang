@@ -901,6 +901,31 @@ fn __sf_index(i: int, n: int, at: *u8) -> int {
     return i;
 }
 
+// An index of 64 bits (or 128) as an int, `i`, its low half: `same` says whether that's all of it. Nothing has values past an
+// int's, so the program stops here if it isn't.
+fn __sf_near(i: int, same: int, at: *u8) -> int {
+    if __sf_checks() != 0 && same == 0 {
+        __sf_far(at);
+    }
+    return i;
+}
+
+// (an unsigned one: an int below 0 is a big one's low half)
+fn __sf_near_unsigned(i: int, same: int, at: *u8) -> int {
+    if __sf_checks() != 0 && (same == 0 || i < 0) {
+        __sf_far(at);
+    }
+    return i;
+}
+
+fn __sf_far(at: *u8) {
+    fflush(0);
+    let text: *u8 = malloc(300);
+    sprintf(text, "error: index is out of range (past what 32 bits hold) at %s\n", at);
+    __sf_say(text);
+    exit(1);
+}
+
 // The same error for a check made in place (when optimizing): `site` holds the array's length (4
 // bytes), then where the index is written.
 fn __sf_out_of_range_at(i: int, site: *u8) {

@@ -390,7 +390,8 @@ impl Ty {
     /// The type of arithmetic on two numbers: a `float` if either is one, else an `f32` if either
     /// is one, else a whole number: an int for anything smaller (bytes and characters count as
     /// ints, as in C), and for a signed and an unsigned number the signed type that holds both
-    /// (an `int` and a `u32` make an `i64`, an `i64` and a `u64` an `i128`). A signed number and
+    /// (an `int` and a `u32` make an `i64`, an `i64` and a `u64` an `i128`; a `u8`, a `u16` or a
+    /// `bool` fits in any unsigned one). A signed number and
     /// a `u128` have no such type: the type checker asks for a conversion (here, a `u128`).
     pub fn arith(a: &Ty, b: &Ty) -> Ty {
         if *a == Ty::Float || *b == Ty::Float {
@@ -398,6 +399,13 @@ impl Ty {
         }
         if *a == Ty::F32 || *b == Ty::F32 {
             return Ty::F32;
+        }
+        // (a byte, never below 0, next to an unsigned number: `hash ^ byte` is a `u64`, as in C)
+        let small = |t: &Ty| matches!(t, Ty::Bool | Ty::U8 | Ty::U16);
+        match (a, b) {
+            (a, b) if a.is_unsigned() && small(b) => return a.clone(),
+            (a, b) if b.is_unsigned() && small(a) => return b.clone(),
+            _ => {}
         }
         match (a.promoted(), b.promoted()) {
             (Ty::Unknown, Ty::Unknown) => Ty::Int,
@@ -544,6 +552,8 @@ fn beside(e: &Expr, own: &Ty, other: &Ty) -> Ty {
         // (a number of 128 bits: a `u128` next to one, as a smaller one is)
         _ => match (big_literal(e), other) {
             (Some(_), Ty::U128) => Ty::U128,
+            // (`x * 0x9E3779B97F4A7C15`: a `u64`'s, as in C and Rust)
+            (Some(n), Ty::U64) if n <= u128::from(u64::MAX) => Ty::U64,
             (Some(n), Ty::I128) if n < 1 << 127 => Ty::I128,
             _ => own.clone(),
         },
