@@ -12250,6 +12250,259 @@ fn fields_not_null(f: &mut Func) -> bool {
     changed
 }
 
+/// Whether every value register `v` is given is a whole number from 0 up to one known: the most it can be. (`hash >> 52`,
+/// `at & 4095`, a byte; copies of those. `ways` are what gives each register its values.)
+fn at_most(v: V, ways: &HashMap<V, Vec<Option<Ins>>>, seen: &mut Vec<V>) -> Option<i64> {
+    if seen.contains(&v) {
+        // (a copy of itself, round a loop: what the others give)
+        return Some(0);
+    }
+    if seen.len() > 8 {
+        return None;
+    }
+    seen.push(v);
+    let mut most = 0;
+    for way in ways.get(&v)? {
+        most = most.max(match way.as_ref()? {
+            Ins::Bin { op: BinOp::And, b: Op::I(c @ 0..=0x7FFF_FFFF), .. } => *c,
+            Ins::ShiftZeros { count: Op::I(k @ 33..=63), .. } => (1 << (64 - k)) - 1,
+            Ins::Load { size: 1, signed: false, .. } | Ins::Narrow { size: 1, signed: false, .. } => 255,
+            Ins::Load { size: 2, signed: false, .. } | Ins::Narrow { size: 2, signed: false, .. } => 65535,
+            Ins::Set { .. } => 1,
+            Ins::Range { len, .. } => len - 1,
+            Ins::Mov { src: Op::I(c @ 0..=0x7FFF_FFFF), .. } => *c,
+            Ins::Mov { src: Op::R(from), .. } | Ins::Ext { src: from, .. } => at_most(*from, ways, seen)?,
+            _ => return None,
+        });
+    }
+    Some(most)
+}
+
+/// An index that can't be past the end, by how it's worked out, isn't checked: `table[hash >> 52]` of 4096 values.
+fn never_past(f: &mut Func) {
+    let checks = |f: &Func| f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Range { checked: true, .. })));
+    if !checks(f) {
+        return;
+    }
+    let mut ways: HashMap<V, Vec<Option<Ins>>> = HashMap::default();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            let defs = ins.defs();
+            for d in &defs {
+                ways.entry(*d).or_default().push((defs.len() == 1).then(|| ins.clone()));
+            }
+        }
+    }
+    for b in f.order.clone() {
+        for ins in &mut f.blocks[b].ins {
+            if let Ins::Range { src, len, checked: checked @ true, .. } = ins
+                && at_most(*src, &ways, &mut Vec::new()).is_some_and(|most| most < *len)
+            {
+                *checked = false;
+            }
+        }
+    }
+}
+
+/// A pointer found not to be null on every way to where it's checked isn't checked again; nor is one a known way past such a
+/// pointer (`p += 1`, `&table[i]`), as nothing in a program is at the last addresses there are. `while *p != 0 { p += 1; }`
+/// checks `p` once.
+fn never_null_again(f: &mut Func) {
+    if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Null { .. }))) {
+        return;
+    }
+    let (_, writes) = counts(f);
+    // (numbers from 0 up that can't be big: a checked index, times a value's size)
+    let mut up: HashSet<V> = HashSet::default();
+    // the registers that matter: those checked, and those they're made from
+    let mut place: HashMap<V, usize> = HashMap::default();
+    loop {
+        let before = (up.len(), place.len());
+        for &b in &f.order {
+            for ins in &f.blocks[b].ins {
+                match ins {
+                    Ins::Null { src, .. } => {
+                        let next = place.len();
+                        place.entry(*src).or_insert(next);
+                    }
+                    Ins::Range { dst, .. } if writes[*dst] == 1 => {
+                        up.insert(*dst);
+                    }
+                    Ins::Bin { op: BinOp::Mul, wide: true, dst, a, b: Op::I(1..=65536) } | Ins::Shift { left: true, wide: true, dst, a, count: Op::I(0..=16) } if writes[*dst] == 1 && up.contains(a) => {
+                        up.insert(*dst);
+                    }
+                    _ => {}
+                }
+                let (dst, from) = match ins {
+                    Ins::Mov { dst, src: Op::R(a) } | Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::I(_) } | Ins::Lea { dst, addr: Addr { base: Base::Reg(a), .. } } => (*dst, [Some(*a), None]),
+                    Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::R(b) } => (*dst, [Some(*a), Some(*b)]),
+                    _ => continue,
+                };
+                if place.contains_key(&dst) {
+                    for a in from.into_iter().flatten() {
+                        let next = place.len();
+                        place.entry(a).or_insert(next);
+                    }
+                }
+            }
+        }
+        if before == (up.len(), place.len()) {
+            break;
+        }
+    }
+    let words = place.len().div_ceil(64);
+    let is = |known: &[u64], v: V| place.get(&v).is_some_and(|k| known[k / 64] >> (k % 64) & 1 != 0);
+    let set = |known: &mut [u64], v: V, yes: bool| {
+        if let Some(k) = place.get(&v) {
+            known[k / 64] = known[k / 64] & !(1 << (k % 64)) | u64::from(yes) << (k % 64);
+        }
+    };
+    let step = |known: &mut [u64], ins: &Ins| {
+        let made = match ins {
+            Ins::Null { src, .. } => {
+                set(known, *src, true);
+                return;
+            }
+            Ins::Mov { src: Op::R(a), .. } => is(known, *a),
+            Ins::Bin { op: BinOp::Add, wide: true, a, b: Op::I(0..=0x7FFF_FFFF), .. } => is(known, *a),
+            Ins::Bin { op: BinOp::Add, wide: true, a, b: Op::R(b), .. } => is(known, *a) && up.contains(b) || is(known, *b) && up.contains(a),
+            Ins::Lea { addr: Addr { base, index, disp: 0.. }, .. } => {
+                (match base {
+                    Base::Reg(a) => is(known, *a),
+                    _ => true,
+                }) && index.is_none_or(|(i, _)| up.contains(&i))
+            }
+            _ => false,
+        };
+        for d in ins.defs() {
+            set(known, d, made);
+        }
+    };
+    // what a jump from block `p` to `b` says besides: `if p != null`
+    let told = |f: &Func, p: B, b: B| match f.blocks[p].term {
+        Term::Br { cc: cc @ (Cc::E | Cc::Ne), wide: true, cmp: Cmp::Regs(v, Op::I(0)), yes, no } if yes != no && b == if cc == Cc::Ne { yes } else { no } => Some(v),
+        _ => None,
+    };
+    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            preds.entry(to).or_default().push(b);
+        }
+    }
+    let mut after: HashMap<B, Vec<u64>> = HashMap::default();
+    let at_start = |f: &Func, after: &HashMap<B, Vec<u64>>, b: B| {
+        let mut known = vec![if b == f.order[0] { 0 } else { u64::MAX }; words];
+        for &p in preds.get(&b).into_iter().flatten() {
+            // (one not come to yet says nothing against it)
+            let Some(from) = after.get(&p) else { continue };
+            let mut from = from.clone();
+            if let Some(v) = told(f, p, b) {
+                set(&mut from, v, true);
+            }
+            known.iter_mut().zip(from).for_each(|(k, o)| *k &= o);
+        }
+        known
+    };
+    loop {
+        let mut more = false;
+        for &b in &f.order {
+            let mut known = at_start(f, &after, b);
+            f.blocks[b].ins.iter().for_each(|ins| step(&mut known, ins));
+            if after.get(&b) != Some(&known) {
+                after.insert(b, known);
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    for b in f.order.clone() {
+        let mut known = at_start(f, &after, b);
+        let ins = std::mem::take(&mut f.blocks[b].ins);
+        f.blocks[b].ins = ins
+            .into_iter()
+            .filter(|ins| {
+                let again = matches!(ins, Ins::Null { src, .. } if is(&known, *src));
+                step(&mut known, ins);
+                !again
+            })
+            .collect();
+    }
+}
+
+/// A value read from memory where every way to there has just read it: theirs. (`while *p != 59 { hash ^= *p; p += 1; }` reads
+/// each byte once, for the loop's test, and goes on with it.)
+fn read_before(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            preds.entry(to).or_default().push(b);
+        }
+    }
+    let quiet = |ins: &Ins| ins.pure() || matches!(ins, Ins::Load { .. } | Ins::Null { .. });
+    for b in f.order.clone() {
+        if b == f.order[0] {
+            continue;
+        }
+        let Some(ways) = preds.get(&b).cloned() else { continue };
+        if ways.contains(&b) && ways.len() == 1 {
+            continue;
+        }
+        let mut i = 0;
+        let mut set: Vec<V> = Vec::new();
+        while i < f.blocks[b].ins.len() && quiet(&f.blocks[b].ins[i]) {
+            let ins = f.blocks[b].ins[i].clone();
+            let found = match &ins {
+                Ins::Load { dst, addr, size, signed } if writes[*dst] == 1 && !f.float[*dst] => {
+                    let mut registers = Vec::new();
+                    addr.uses(&mut registers);
+                    if registers.contains(dst) || registers.iter().any(|r| set.contains(r)) {
+                        None
+                    } else {
+                        // the register each way has it in, unchanged since
+                        ways.iter()
+                            .map(|&p| {
+                                let mut changed: Vec<V> = Vec::new();
+                                for before in f.blocks[p].ins.iter().rev() {
+                                    if let Ins::Load { dst: d, addr: a, size: s, signed: g } = before
+                                        && a == addr
+                                        && s == size
+                                        && g == signed
+                                        && f.wide[*d] == f.wide[*dst]
+                                        && !changed.contains(d)
+                                        && !registers.contains(d)
+                                    {
+                                        return Some((p, *d));
+                                    }
+                                    let defs = before.defs();
+                                    if !quiet(before) || defs.iter().any(|d| registers.contains(d)) {
+                                        return None;
+                                    }
+                                    changed.extend(defs);
+                                }
+                                None
+                            })
+                            .collect::<Option<Vec<_>>>()
+                            .map(|from| (*dst, from))
+                    }
+                }
+                _ => None,
+            };
+            if let Some((dst, from)) = found {
+                for (p, d) in from {
+                    f.blocks[p].ins.push(Ins::Mov { dst, src: Op::R(d) });
+                }
+                f.blocks[b].ins.remove(i);
+                continue;
+            }
+            set.extend(ins.defs());
+            i += 1;
+        }
+    }
+}
+
 /// An index checked against a list's length twice, neither changed between the two and the first
 /// check on the only way to the second: the second's is the first's. (`if a[i] <= v { break; } a[j] =
 /// a[i]`.) A check is `d = i`, a jump if `i` isn't below the length (as unsigned numbers) to a
@@ -13536,6 +13789,79 @@ fn bit_tests(f: &mut Func) {
             block.ins.truncate(n - copied - 1);
             if let Term::Br { cmp, .. } = &mut block.term {
                 *cmp = Cmp::Test(x, mask);
+            }
+        }
+    }
+}
+
+/// The 32 bits of a `u32` as 64, made with an extension and two shifts (see `Lower::zeros_above`): one `mov eax, ecx`, which
+/// clears the upper half, or nothing where that's clear already.
+fn zeros_by_itself(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        let mut i = 2;
+        while i < ins.len() {
+            let Ins::ShiftZeros { dst, a: up, count: Op::I(32) } = ins[i] else {
+                i += 1;
+                continue;
+            };
+            let made = |ins: &[Ins], v: V, before: usize| (reads[v] == 1 && writes[v] == 1).then(|| (before.saturating_sub(6)..before).rev().find(|k| ins[*k].defs().contains(&v))).flatten();
+            let from = made(ins, up, i).and_then(|k| match ins[k] {
+                Ins::Shift { left: true, wide: true, a, count: Op::I(32), .. } => made(ins, a, k).and_then(|j| match ins[j] {
+                    Ins::Ext { src, .. } if !ins[j + 1..i].iter().any(|between| between.defs().contains(&src)) => Some((j, k, src)),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            match from {
+                Some((j, k, src)) => {
+                    ins[i] = Ins::Range { dst, src, len: 1 << 32, at: String::new(), checked: false };
+                    ins.remove(k);
+                    ins.remove(j);
+                    i -= 1;
+                }
+                None => i += 1,
+            }
+        }
+    }
+}
+
+/// `x * 10 + c - 48` in two address steps, not a multiplication: `lea t, [x+x*4]` / `lea y, [c+t*2-48]`; the same for 3, 5
+/// or 9 times 2, 4 or 8, where only that sum reads the product.
+fn sums_of_products(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        for i in 0..ins.len() {
+            let Ins::Bin { op: BinOp::Mul, wide, dst: t, a: x, b: Op::I(m) } = ins[i] else { continue };
+            let Some((q, k)) = [3, 5, 9].into_iter().flat_map(|q| [2, 4, 8].map(|k| (q, k))).find(|(q, k)| q * k == m) else { continue };
+            if reads[t] != 1 || writes[t] != 1 || f.wide[t] != wide || f.wide[x] != wide {
+                continue;
+            }
+            let Some(j) = (i + 1..ins.len()).find(|j| ins[*j].uses().contains(&t)) else { continue };
+            let Ins::Bin { op: BinOp::Add, wide: w, dst, a, b: Op::R(y) } = ins[j] else { continue };
+            if w != wide || f.wide[dst] != wide || a == y {
+                continue;
+            }
+            let other = if a == t { y } else { a };
+            // (a number added to, or taken from, the other side for this alone)
+            let near = (i.min(j).saturating_sub(8)..j).rev().find(|n| ins[*n].defs().contains(&other)).and_then(|n| match ins[n] {
+                Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub), wide: w, dst: o, a: from, b: Op::I(c) }
+                    if w == wide && o == other && from != other && reads[o] == 1 && writes[o] == 1 && f.wide[from] == wide && !ins[n + 1..j].iter().any(|between| between.defs().contains(&from)) =>
+                {
+                    Some((n, from, if op == BinOp::Add { c } else { -c }))
+                }
+                _ => None,
+            });
+            ins[i] = Ins::Lea { dst: t, addr: Addr { base: Base::Reg(x), index: Some((x, q - 1)), disp: 0 } };
+            match near.filter(|(_, _, c)| fits(*c)) {
+                Some((n, from, c)) => {
+                    ins[j] = Ins::Lea { dst, addr: Addr { base: Base::Reg(from), index: Some((t, k)), disp: c } };
+                    // (nothing reads it now)
+                    ins[n] = Ins::Mov { dst: other, src: Op::I(0) };
+                }
+                None => ins[j] = Ins::Lea { dst, addr: Addr { base: Base::Reg(other), index: Some((t, k)), disp: 0 } },
             }
         }
     }
@@ -20210,6 +20536,12 @@ fn has_live(f: &Func, b: B) -> Vec<bool> {
 
 /// The last changes to `f`'s code before its registers are chosen.
 fn finish(f: &mut Func) {
+    never_past(f);
+    never_null_again(f);
+    if !f.small {
+        read_before(f);
+        sums_of_products(f);
+    }
     fuse(f);
     bit_tests(f);
     forward_stores(f);
@@ -20245,6 +20577,7 @@ fn finish(f: &mut Func) {
     same_blocks(f);
     divisions(f);
     float_divisions(f);
+    zeros_by_itself(f);
 }
 
 /// Make function `name`'s code (see the top of this file). It must be `supported`.
