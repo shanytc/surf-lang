@@ -167,6 +167,7 @@ fn main() -> ExitCode {
 }
 
 fn started() -> ExitCode {
+    surf_lang::fast::done("started");
     match parse_args(std::env::args().skip(1)) {
         Ok(Action::Help) => {
             println!("{USAGE}");
@@ -181,7 +182,8 @@ fn started() -> ExitCode {
         },
         Ok(Action::Build(options)) => match build(&options) {
             Ok(Some(exe)) if options.run => run(&exe),
-            Ok(_) => ExitCode::SUCCESS,
+            // (the memory isn't taken apart: it goes with the process)
+            Ok(_) => std::process::exit(0),
             Err(BuildError::Message(e)) => {
                 eprintln!("error: {e}");
                 ExitCode::FAILURE

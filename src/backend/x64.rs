@@ -360,6 +360,7 @@ pub fn generate<'a, R: Send>(
         tables: Default::default(),
         inline_call: ways[0].0,
         once_limit: ways[0].1,
+        looked: Default::default(),
         asked: (ways.len() > 1).then(Default::default),
         static_texts: Default::default(),
         runtime_printf: false,
@@ -551,20 +552,28 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     // (the functions' code, that made ahead with its labels still to be numbered on)
     let (mut pieces, mut runtime_pieces): (Vec<Code>, Vec<Code>) = (Vec::new(), Vec::new());
     let (mut own, mut runtime_symbols): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut looks: Vec<(String, BTreeSet<String>)> = Vec::new();
     loop {
         let before = emitted.len();
         for n in nodes {
             if let IRNode::Function { name, params, return_type, body } = n
                 && !runtime::is_runtime(name)
-                && !crate::incremental::is_stub(name)
+                && !crate::incremental::has_code(name)
                 && dialect.shared.is_none()
                 && (!on_demand || cg.called.contains(name))
                 && done.insert(name.clone())
             {
                 let code = match ahead.remove(name.as_str()) {
-                    Some(made) => Code::Ahead(cg.join(made)),
+                    Some(made) => {
+                        cg.looked.replace(made.looked.clone());
+                        Code::Ahead(cg.join(made))
+                    }
                     None => cg.function_code(name, params, return_type, body),
                 };
+                let looked = cg.looked.take();
+                if !looked.is_empty() || !on_demand || crate::incremental::is_given() {
+                    looks.push((name.clone(), looked));
+                }
                 emitted.push(n);
                 // (one of Surf's libraries' functions goes with the runtime's, as C's library is
                 // outside a C program: see `preprocess::library_function`)
@@ -581,12 +590,22 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         }
         while let Some(wanted) = cg.runtime.iter().find(|f| !done.contains(*f)).cloned() {
             done.insert(wanted.clone());
+            if crate::incremental::has_code(&wanted) {
+                continue;
+            }
             let node = common::function_named(nodes, &wanted);
             if let IRNode::Function { name, params, return_type, body } = node {
                 let code = match ahead.remove(name.as_str()) {
-                    Some(made) => Code::Ahead(cg.join(made)),
+                    Some(made) => {
+                        cg.looked.replace(made.looked.clone());
+                        Code::Ahead(cg.join(made))
+                    }
                     None => cg.function_code(name, params, return_type, body),
                 };
+                let looked = cg.looked.take();
+                if !looked.is_empty() || !on_demand || crate::incremental::is_given() {
+                    looks.push((name.clone(), looked));
+                }
                 if split {
                     runtime_pieces.push(code);
                     runtime_symbols.push(dialect.function_symbol(name));
@@ -601,6 +620,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
             break;
         }
     }
+    crate::incremental::looks((cg.inline_call, cg.once_limit), looks);
     let (text, mut runtime_code) = (put_together(pieces), put_together(runtime_pieces));
     cg.out.push_str(&text);
     drop(text);
@@ -815,6 +835,7 @@ struct Made {
     runtime: BTreeSet<String>,
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,
+    looked: BTreeSet<String>,
     c_functions: Vec<String>,
     lane_numbers: bool,
 }
@@ -862,6 +883,8 @@ struct CodeGen<'a> {
     /// the runtime's functions left out of the program that call one that's in it, by that one (see
     /// `optimize::drop_unreached`)
     others: &'a HashMap<String, Vec<String>>,
+    /// the functions whose bodies the code of the one being made comes from too (see `incremental::looks`)
+    looked: std::cell::RefCell<BTreeSet<String>>,
     /// what `put_in_place` and `put_in_place_in` were asked for the function being made, where it matters (see `Kept`)
     asked: Option<std::cell::RefCell<Asked>>,
     /// the variables and the global arrays that only ever hold strings written in the code (see
@@ -1403,6 +1426,7 @@ impl CodeGen<'_> {
             let IRNode::Function { name, .. } = n else { unreachable!("a function") };
             work.asked.insert(name);
         }
+        work.left.retain(|n| !matches!(n, IRNode::Function { name, .. } if crate::incremental::has_code(name)));
         let work = Mutex::new(work);
         let more = std::sync::Condvar::new();
         let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
@@ -1457,6 +1481,7 @@ impl CodeGen<'_> {
                         runtime: std::mem::take(&mut cg.runtime),
                         called: std::mem::take(&mut cg.called),
                         inlined: std::mem::take(&mut cg.inlined),
+                        looked: cg.looked.take(),
                         c_functions: std::mem::take(&mut cg.c_functions),
                         lane_numbers: std::mem::take(&mut cg.lane_numbers),
                     });
@@ -1470,6 +1495,7 @@ impl CodeGen<'_> {
                 for name in made[from..].iter().flat_map(|(_, part)| part.called.iter().chain(&part.runtime)) {
                     if let Some((name, n)) = functions.get_key_value(name.as_str())
                         && now.asked.insert(name)
+                        && !crate::incremental::has_code(name)
                     {
                         now.left.push(n);
                     }

@@ -293,6 +293,7 @@ impl IRTranslator {
             chosen = crate::frontend::optimize::optimize(chosen, &types);
         }
         let nodes = &chosen[..];
+        crate::incremental::left(nodes);
         crate::fast::done("optimized");
         if backend == Backend::JavaScript {
             todo!("the JavaScript backend is not implemented");
@@ -324,7 +325,7 @@ impl IRTranslator {
             (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, way, asm, libs)
         });
         let (_, way, asm, libs) = made.into_iter().min_by_key(|(bytes, ..)| *bytes).expect("a weight to try");
-        crate::incremental::made_in_way(ways.iter().position(|w| *w == way).unwrap_or(0));
+        crate::incremental::made_in_way(crate::incremental::way().unwrap_or_else(|| ways.iter().position(|w| *w == way).unwrap_or(0)), way);
         // (the program isn't waited for)
         let count = chosen.len();
         crate::fast::aside(chosen, count);

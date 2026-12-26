@@ -4047,6 +4047,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         }
         self.inlining.push(name.to_string());
         self.cg.inlined.insert(name.to_string());
+        self.cg.looked.borrow_mut().insert(name.to_string());
         let steady = self.steady_ranges(body);
         self.stmts(body);
         for (var, _) in steady {
@@ -4891,6 +4892,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // in a range known of itself: `next()`, whose is `(seed >> 8) & 0xFFFFFF`)
             Expr::Call { name, .. } if !matches!(callee(self.cg, name), "max" | "min" | "__sf_max_int" | "__sf_min_int") => {
                 let Some(IRNode::Function { body, .. }) = self.cg.put_in_place(name).map(|(node, _)| node) else { return None };
+                self.cg.looked.borrow_mut().insert(callee(self.cg, name).to_string());
                 fn returned<'b>(nodes: &'b [IRNode], out: &mut Vec<Option<&'b Expr>>) {
                     for node in nodes {
                         match node {
@@ -8685,6 +8687,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 out.push(node.clone());
                 continue;
             };
+            self.cg.looked.borrow_mut().insert(name.to_string());
             if self.inlining.iter().any(|f| f == name) || args.len() != params.len() || !simple(body) {
                 return None;
             }
@@ -9291,6 +9294,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     let Some(IRNode::Function { params, return_type: Type::Void, body, .. }) = self.cg.put_in_place(name).map(|(node, _)| node).or(leaf) else {
                         return None;
                     };
+                    self.cg.looked.borrow_mut().insert(name.to_string());
                     // (arguments that can't be seen worked out: `harmless` ones, and addresses
                     // with indexes that aren't checked, `&bars[0]`)
                     fn unseen(e: &Expr) -> bool {

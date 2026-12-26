@@ -540,7 +540,10 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
     let obj = objs[0].clone();
     if linker == Linker::Surf {
         let name = file_name(&exe).to_string();
-        let objects = objs.iter().map(|o| std::fs::read(o).map_err(|e| format!("cannot read {}: {e}", o.display()))).collect::<Result<Vec<_>, String>>()?;
+        let threads = crate::fast::threads(objs.len(), 4);
+        let read = crate::fast::abreast(threads, |thread| objs.iter().enumerate().skip(thread).step_by(threads).map(|(i, o)| (i, std::fs::read(o).map_err(|e| format!("cannot read {}: {e}", o.display())))).collect::<Vec<_>>());
+        let read: std::collections::BTreeMap<usize, Result<Vec<u8>, String>> = read.into_iter().flatten().collect();
+        let objects = read.into_values().collect::<Result<Vec<_>, String>>()?;
         let program = crate::linker::link(&objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e))).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
         return std::fs::write(&exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()));
     }

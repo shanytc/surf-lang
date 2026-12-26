@@ -138,6 +138,7 @@ pub fn math_by_cpu(nodes: &[IRNode], functions: &Functions) -> Option<(Vec<IRNod
     for again in crate::incremental::roots() {
         chosen.extend(reached(&bodies, &again, |_| true).into_iter().filter(|f| runtime::shared_math(f).is_some_and(|c| c != "sincos")));
     }
+    chosen.retain(|f| !crate::incremental::is_stub(f));
     chosen.sort();
     chosen.dedup();
     if !crate::incremental::settle_flag("by cpu", !chosen.is_empty()) {

@@ -464,6 +464,16 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
         _ => false,
     };
     use super::runtime;
+    // (a program built again has the code of the runtime's already: see `incremental`)
+    if !crate::incremental::roots().is_empty() {
+        for node in program.iter_mut() {
+            if let IRNode::Function { name, body, .. } = node
+                && crate::incremental::is_saved(name)
+            {
+                body.clear();
+            }
+        }
+    }
     // (C's names of the runtime's functions, `abs`: see `runtime::stand_in`)
     let also = |name: &str, mention: &mut dyn FnMut(&str)| {
         if let Some(other) = runtime::stand_in(name, target) {
