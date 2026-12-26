@@ -68,7 +68,7 @@ pub(super) fn walks(f: &mut Func) {
             .filter_map(|(v, at)| {
                 let [(b, k)] = at[..] else { return None };
                 match f.blocks[b].ins[k] {
-                    Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub), wide: false, dst, a, b: Op::I(c) } if dst == a && !elsewhere.contains(v) => Some((*v, b, k, if op == BinOp::Add { c } else { -c })),
+                    Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst, a, b: Op::I(c), .. } if dst == a && !elsewhere.contains(v) => Some((*v, b, k, if op == BinOp::Add { c } else { -c })),
                     _ => None,
                 }
             })
@@ -80,12 +80,15 @@ pub(super) fn walks(f: &mut Func) {
             let mut made: Vec<(B, usize, V)> = Vec::new();
             let mut longer = by.abs() > 8;
             let mut fine = true;
+            // (64 bits already: it's read itself, not what's made from it)
+            let whole = f.wide[v];
             for &b in &body {
                 for (k, ins) in f.blocks[b].ins.iter().enumerate() {
                     if !ins.uses().contains(&v) || (b, k) == (update, at) {
                         continue;
                     }
                     match ins {
+                        _ if whole => {}
                         Ins::Ext { dst, .. } | Ins::Range { dst, checked: false, .. } if writes[*dst] == 1 && f.wide[*dst] && !elsewhere.contains(dst) => {
                             longer |= matches!(ins, Ins::Ext { .. });
                             made.push((b, k, *dst));
@@ -95,15 +98,18 @@ pub(super) fn walks(f: &mut Func) {
                 }
                 fine &= !f.blocks[b].term.uses().contains(&v);
             }
+            if whole {
+                made.push((update, 0, v));
+            }
             if !fine || !longer || made.is_empty() {
                 continue;
             }
             // (nothing made before the move read after it)
             let last = |b: B| f.blocks[b].term.targets().iter().all(|to| *to == head || !body.contains(to));
             let reads = |ins: &[Ins]| ins.iter().any(|ins| ins.uses().iter().any(|u| made.iter().any(|(_, _, d)| d == u)));
-            if reads(&f.blocks[update].ins[at..])
+            if !whole && (reads(&f.blocks[update].ins[at..])
                 || !f.blocks[update].term.targets().iter().all(|to| *to == head || !body.contains(to) || last(*to) && !reads(&f.blocks[*to].ins) && f.blocks[*to].term.uses().iter().all(|u| made.iter().all(|(_, _, d)| d != u)))
-                || made.iter().any(|(b, k, d)| f.blocks[*b].ins[..*k].iter().any(|ins| ins.uses().contains(d)))
+                || made.iter().any(|(b, k, d)| f.blocks[*b].ins[..*k].iter().any(|ins| ins.uses().contains(d))))
             {
                 continue;
             }
@@ -111,7 +117,10 @@ pub(super) fn walks(f: &mut Func) {
             let mut base: Option<V> = None;
             let mut one = true;
             for &b in &body {
-                for ins in &mut f.blocks[b].ins {
+                for (k, ins) in f.blocks[b].ins.iter_mut().enumerate() {
+                    if (b, k) == (update, at) {
+                        continue;
+                    }
                     let uses = ins.uses().iter().filter(|u| made.iter().any(|(_, _, d)| d == *u)).count();
                     if uses == 0 {
                         continue;
@@ -132,6 +141,9 @@ pub(super) fn walks(f: &mut Func) {
                 }
                 one &= !f.blocks[b].term.uses().iter().any(|u| made.iter().any(|(_, _, d)| d == u));
             }
+            if whole && (!one || base.is_none()) {
+                continue;
+            }
             let moving = f.fresh(true, false);
             // (from a number, mostly 0, it's that far from the address)
             let first = if writes[v] == 2 {
@@ -147,7 +159,7 @@ pub(super) fn walks(f: &mut Func) {
                 (Some(base), Some(0)) => before.push(Ins::Mov { dst: moving, src: Op::R(base) }),
                 (Some(base), Some(c)) => before.push(Ins::Lea { dst: moving, addr: Addr::at(Base::Reg(base), c) }),
                 (Some(base), None) => {
-                    before.push(Ins::Ext { dst: moving, src: v });
+                    before.push(if whole { Ins::Mov { dst: moving, src: Op::R(v) } } else { Ins::Ext { dst: moving, src: v } });
                     before.push(Ins::Bin { op: BinOp::Add, wide: true, dst: moving, a: moving, b: Op::R(base) });
                 }
                 (None, _) => before.push(Ins::Ext { dst: moving, src: v }),

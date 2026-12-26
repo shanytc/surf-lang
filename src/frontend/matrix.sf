@@ -526,9 +526,9 @@ fn matrix_raw<T>(n: int) -> List<T> {
     let list = List<T>::new();
     if n > 0 {
         if __sf_speed() != 0 {
-            list.items = __sf_list_block(n * sizeof(T)) as *T;
+            list.items = __sf_list_block((n * sizeof(T)) as *u8) as *T;
         } else {
-            list.items = __sf_block(n * sizeof(T)) as *T;
+            list.items = __sf_block((n * sizeof(T)) as *u8) as *T;
         }
         list.room = n;
         list.count = n;

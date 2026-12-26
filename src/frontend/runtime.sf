@@ -828,7 +828,7 @@ fn __sf_new(n: int) -> *u8 {
 // speed and gives back all it makes with `new` by `delete`; and one of `n` bytes given back.
 fn __sf_new_small(n: int) -> *u8 {
     if __sf_speed() != 0 {
-        return __sf_block(n);
+        return __sf_block(n as *u8);
     }
     return malloc(n);
 }
@@ -836,7 +836,7 @@ fn __sf_new_small(n: int) -> *u8 {
 fn __sf_delete_small(p: *u8, n: int) {
     if __sf_speed() != 0 {
         if p != 0 {
-            __sf_block_free(p, n);
+            __sf_block_free(p, n as *u8);
         }
         return;
     }

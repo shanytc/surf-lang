@@ -32,12 +32,13 @@ let __sf_runs: *u8;         // the last run made: each starts with the one befor
 // would give the pages of one freed back to the system, to be had again (zeroed) for the next.
 // A block is had again by one of the same size; kept while there's room.
 let __sf_bigs: [*u8; 32];
-let __sf_big_sizes: [int; 32];
+let __sf_big_sizes: [*u8; 32];
 
-// A block of at least `size` bytes; it holds `__sf_block_size(size)`.
-fn __sf_block(size: int) -> *u8 {
-    if size <= 128 && __sf_blocks_off == 0 {
-        let class = (size + 15) >> 4;
+// A block of at least `size` bytes; it holds `__sf_block_size(size)`. (A size is as wide as an address
+// here, as C's `size_t` is: a list may take more bytes than an int counts.)
+fn __sf_block(size: *u8) -> *u8 {
+    if size <= 128 as *u8 && __sf_blocks_off == 0 {
+        let class = ((size as int) + 15) >> 4;
         // (a class of 0 to 8: nothing to check)
         let kept = (&__sf_blocks as **u8) + class;
         let block = *kept;
@@ -95,15 +96,15 @@ fn __sf_floats() -> int {
 // speed (see `__sf_speed`): block `old` of `size` bytes (none if it's null) given back, and one of
 // `room` bytes (none if it's 0) had, from those kept or the system's heap, with the first `size`
 // bytes of `old` copied to it if `copy`.
-fn __sf_big(old: *u8, size: int, room: int, copy: bool) -> *u8 {
+fn __sf_big(old: *u8, size: *u8, room: *u8, copy: bool) -> *u8 {
     let made: *u8 = null;
-    if room > 0 {
+    if room != null {
         if __sf_blocks_off == 0 {
             for at in 0..32 {
                 if __sf_big_sizes[at] == room {
                     made = __sf_bigs[at];
                     __sf_bigs[at] = null;
-                    __sf_big_sizes[at] = 0;
+                    __sf_big_sizes[at] = null;
                     break;
                 }
             }
@@ -117,7 +118,7 @@ fn __sf_big(old: *u8, size: int, room: int, copy: bool) -> *u8 {
     }
     if old != null {
         let kept = false;
-        if size >= 4096 && __sf_blocks_off == 0 {
+        if size >= 4096 as *u8 && __sf_blocks_off == 0 {
             for at in 0..32 {
                 if __sf_bigs[at] == null {
                     __sf_bigs[at] = old;
@@ -138,17 +139,17 @@ fn __sf_big(old: *u8, size: int, room: int, copy: bool) -> *u8 {
 // big block (4 KB and more) from those kept (see `__sf_big`), as a set's or map's are, so a list
 // made again and again (a matrix made by each step of a loop) has its block back, not new pages
 // from the system; a small one from `__sf_block`.
-fn __sf_list_block(size: int) -> *u8 {
-    if size >= 4096 {
-        return __sf_big(null, 0, size, false);
+fn __sf_list_block(size: *u8) -> *u8 {
+    if size >= 4096 as *u8 {
+        return __sf_big(null, null, size, false);
     }
     return __sf_block(size);
 }
 
 // A list's block of `size` bytes given back (see `__sf_list_block`).
-fn __sf_list_block_free(block: *u8, size: int) {
-    if size >= 4096 {
-        __sf_big(block, size, 0, false);
+fn __sf_list_block_free(block: *u8, size: *u8) {
+    if size >= 4096 as *u8 {
+        __sf_big(block, size, null, false);
         return;
     }
     __sf_block_free(block, size);
@@ -189,16 +190,16 @@ fn __sf_block_size(size: int) -> int {
 }
 
 // Block `block`, made for `size` bytes (or as many as it holds), given back.
-fn __sf_block_free(block: *u8, size: int) {
-    if size <= 128 && __sf_blocks_off == 0 {
-        let class = (size + 15) >> 4;
+fn __sf_block_free(block: *u8, size: *u8) {
+    if size <= 128 as *u8 && __sf_blocks_off == 0 {
+        let class = ((size as int) + 15) >> 4;
         let kept = (&__sf_blocks as **u8) + class;
         *(block as **u8) = *kept;
         *kept = block;
         return;
     }
     // (once threads start: one cut from a run stays in it, freed with it)
-    if size <= 128 && __sf_in_run(block) {
+    if size <= 128 as *u8 && __sf_in_run(block) {
         return;
     }
     free(block);
@@ -217,7 +218,7 @@ fn __sf_blocks_free() {
     for i in 0..32 {
         free(__sf_bigs[i]);
         __sf_bigs[i] = 0;
-        __sf_big_sizes[i] = 0;
+        __sf_big_sizes[i] = null;
     }
     let run = __sf_runs;
     while run != 0 {
@@ -230,7 +231,7 @@ fn __sf_blocks_free() {
 
 fn __sf_str_new(size: int) -> *u8 {
     let held = __sf_block_size(size + 25);
-    let block: *u8 = __sf_block(size + 25);
+    let block: *u8 = __sf_block((size + 25) as *u8);
     let head = block as *int;
     head[0] = 1;
     head[1] = size;
@@ -381,7 +382,7 @@ fn __sf_str_fit(s: *u8) -> *u8 {
         return s;
     }
     let short = __sf_short_in(s, size);
-    __sf_block_free(s - 24, head[-1] + 25);
+    __sf_block_free(s - 24, (head[-1] + 25) as *u8);
     return short;
 }
 
@@ -549,10 +550,10 @@ fn __sf_str_release_mt_slow(s: *u8) {
             if *slot != 0 {
                 __sf_call(sizeof(int), s - 16);
             }
-            __sf_block_free(s - 24, head[-2]);
+            __sf_block_free(s - 24, head[-2] as *u8);
             return;
         }
-        __sf_block_free(s - 24, head[-1] + 25);
+        __sf_block_free(s - 24, (head[-1] + 25) as *u8);
     }
 }
 
@@ -589,7 +590,7 @@ fn __sf_fn_static(f: *u8, code: *u8) -> *u8 {
 // lambda's code. Its header is a string's, but says -1 for its bytes, and has where `drop` is
 // (the function that lets go of what the object holds, or 0) 16 bytes before the object.
 fn __sf_fn_new(size: int, code: *u8, drop: *u8) -> *u8 {
-    let start: *u8 = __sf_block(24 + size);
+    let start: *u8 = __sf_block((24 + size) as *u8);
     let head = start as *int;
     head[0] = 1;
     head[1] = -1;
@@ -656,7 +657,7 @@ fn __sf_list_outside_slow(i: int, count: int, at: *u8) {
 
 // A shared variable's place: `size` bytes, zeroed, held once, with a lambda's object's header.
 fn __sf_cell_new(size: int, drop: *u8) -> *u8 {
-    let start: *u8 = __sf_block(24 + size);
+    let start: *u8 = __sf_block((24 + size) as *u8);
     memset(start, 0, 24 + size);
     let head = start as *int;
     head[0] = 1;
@@ -693,10 +694,10 @@ fn __sf_str_release_slow(s: *u8) {
             if *slot != 0 {
                 __sf_call(sizeof(int), s - 16);
             }
-            __sf_block_free(s - 24, head[-2]);
+            __sf_block_free(s - 24, head[-2] as *u8);
             return;
         }
-        __sf_block_free(s - 24, head[-1] + 25);
+        __sf_block_free(s - 24, (head[-1] + 25) as *u8);
     }
 }
 
@@ -1415,7 +1416,7 @@ fn __sf_str_appended_slow(a: *u8, b: *u8) -> *u8 {
         return a;
     }
     let room = __sf_block_size((need * 2 > 7 ? need * 2 : 7) + 25) - 25;
-    let block: *u8 = __sf_block(room + 25);
+    let block: *u8 = __sf_block((room + 25) as *u8);
     let made = block as *int;
     made[0] = 1;
     made[1] = need;
@@ -2247,7 +2248,7 @@ fn __sf_nonnull(p: *u8, at: *u8) -> *u8 {
 // bytes), each piece is added by a function that gives the room back (it moves when it grows),
 // and `__sf_fmt_done` makes the string.
 fn __sf_fmt_new() -> *u8 {
-    let b = __sf_block(8 + 120);
+    let b = __sf_block(128 as *u8);
     let head = b as *int;
     head[0] = 120;
     head[1] = 0;
@@ -2271,7 +2272,7 @@ fn __sf_fmt_room(b: *u8, more: int) -> *u8 {
 // (the first one is a small block, any bigger one the heap's)
 fn __sf_fmt_free(b: *u8) {
     if *(b as *int) == 120 {
-        __sf_block_free(b, 8 + 120);
+        __sf_block_free(b, 128 as *u8);
     } else {
         free(b);
     }

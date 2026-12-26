@@ -109,7 +109,7 @@ impl<T> Set<T> {
         let slots = self.slots;
         if __sf_speed() != 0 {
             if slots == null || size != self.mask + 1 {
-                slots = __sf_big(slots as *u8, (self.mask + 1) * sizeof(int), size * sizeof(int), false) as *int;
+                slots = __sf_big(slots as *u8, ((self.mask + 1) * sizeof(int)) as *u8, (size * sizeof(int)) as *u8, false) as *int;
             }
         } else if slots == null || size > self.mask + 1 {
             free(slots);
@@ -137,7 +137,7 @@ impl<T> Set<T> {
         // (for speed, one given back may be had again: see `__sf_big`)
         let items: *T = null;
         if __sf_speed() != 0 {
-            items = __sf_big(self.items as *u8, self.room * sizeof(T), room * sizeof(T), true) as *T;
+            items = __sf_big(self.items as *u8, (self.room * sizeof(T)) as *u8, (room * sizeof(T)) as *u8, true) as *T;
         } else {
             items = realloc(self.items, room * sizeof(T));
         }
@@ -724,8 +724,8 @@ impl<T> Drop for Set<T> {
             }
         }
         if __sf_speed() != 0 {
-            __sf_big(self.items as *u8, self.room * sizeof(T), 0, false);
-            __sf_big(self.slots as *u8, (self.mask + 1) * sizeof(int), 0, false);
+            __sf_big(self.items as *u8, (self.room * sizeof(T)) as *u8, null, false);
+            __sf_big(self.slots as *u8, ((self.mask + 1) * sizeof(int)) as *u8, null, false);
         } else {
             free(self.items);
             free(self.slots);

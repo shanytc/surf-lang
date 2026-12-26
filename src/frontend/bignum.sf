@@ -701,7 +701,7 @@ fn bigint_room(n: int) -> List<u32> {
 fn bigint_raw(n: int) -> List<u32> {
     let d = List<u32>::new();
     if n > 0 {
-        d.items = __sf_block(n * 4);
+        d.items = __sf_block((n * 4) as *u8);
         d.room = n;
         d.count = n;
     }

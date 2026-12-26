@@ -3586,6 +3586,9 @@ struct Lower<'c, 'a> {
     unshared: HashSet<String>,
     /// counters of the loops around, each as 64 bits too (see `IRNode::Loop` in `stmt`)
     shadows: HashMap<String, V>,
+    /// the places in lists `reduced` keeps as 64 bits (in `shadows`), and what each moves by where
+    /// its int does
+    moved_far: HashMap<String, (V, i64)>,
     /// the registers of the variables never below 0 (see `list_loops::NATURAL`)
     natural: HashSet<V>,
     /// parameters of the code put in place of calls that hold a string written in the code
@@ -3687,6 +3690,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             written_out: 0,
             unshared: HashSet::default(),
             shadows: HashMap::default(),
+            moved_far: HashMap::default(),
             natural: HashSet::default(),
             text_params: HashSet::default(),
             by_call: false, param_texts: HashMap::default(),
@@ -4669,9 +4673,61 @@ impl<'c, 'a> Lower<'c, 'a> {
         {
             return Op::R(*wide);
         }
+        // (a struct's place in a list of more than 2 GB is further than an int says; a sum, a
+        // grid's `y * 64 + x`, is an int, made longer once)
+        if matches!(e, Expr::Binary { op: Token::Star | Token::Shl, .. }) && self.far_product(e) {
+            return self.far(e);
+        }
         let value = self.expr(e);
         let value = self.unsigned(e, value);
         self.wide(value)
+    }
+
+    /// Whether int `e` is a product, or a sum of one, that may be more than an int holds.
+    fn far_product(&self, e: &Expr) -> bool {
+        let number = |e: &Expr| if let Expr::Sizeof(t) = e { Some(common::type_size(t, 8)) } else { CodeGen::constant(e) };
+        match e {
+            Expr::Binary { left, op: op @ (Token::Star | Token::Shl | Token::Plus | Token::Minus), right } => {
+                self.interval(e).is_none()
+                    && self.cg.types.of(e).resolved() == Ty::Int
+                    && !self.is_ptr(left)
+                    && !self.is_ptr(right)
+                    && match op {
+                        // (or by how big a list's values are: `strings.sf`'s `__sf_list_at`, a map's holes squeezed out)
+                        Token::Star => number(left).or(number(right)).is_some_and(|k| k > 0) || matches!(&**right, Expr::Variable(v) if (v.starts_with("__sf_list_") || v.starts_with("__sf_squeeze_")) && v.ends_with("_size_var")),
+                        // (a product by a power of two)
+                        Token::Shl => CodeGen::constant(right).is_some_and(|k| (1..=20).contains(&k)),
+                        _ => self.far_product(left) || self.far_product(right),
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// A number of bytes, `n * sizeof(T)`, as 64 bits, the product made in them: right for more
+    /// than an int counts.
+    fn far(&mut self, e: &Expr) -> Op {
+        match e {
+            Expr::Binary { left, op: Token::Shl, right } if self.far_product(e) => {
+                let l = self.far(left);
+                let k = CodeGen::constant(right).expect("checked");
+                self.arith(BinOp::Mul, true, l, Op::I(1 << k))
+            }
+            Expr::Binary { left, op, right } if self.far_product(e) => {
+                let (l, r) = (self.far(left), self.far(right));
+                let op = match op {
+                    Token::Star => BinOp::Mul,
+                    Token::Plus => BinOp::Add,
+                    _ => BinOp::Sub,
+                };
+                match (l, r) {
+                    // (the number on the right, as elsewhere)
+                    (Op::I(_), Op::R(_)) if op != BinOp::Sub => self.arith(op, true, r, l),
+                    _ => self.arith(op, true, l, r),
+                }
+            }
+            _ => self.index(e),
+        }
     }
 
     /// `value`, which `e` gave, as 64 bits if `e` can't be negative (see `interval`): it needs no
@@ -6404,7 +6460,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             Expr::Sizeof(t) => Op::I(common::type_size(t, 8)),
             Expr::Cast { expr, ty } => {
                 let from_pointer = self.is_ptr(expr);
-                let value = self.expr(expr);
+                let value = if matches!(ty, Type::Pointer(_)) && self.far_product(expr) { self.far(expr) } else { self.expr(expr) };
                 match ty {
                     Type::U8 => self.narrow(value, false, 1),
                     Type::I8 => self.narrow(value, true, 1),
@@ -6624,7 +6680,14 @@ impl<'c, 'a> Lower<'c, 'a> {
             let (l, r) = (self.expr(&a), self.expr(&b));
             return self.compare(cc, false, l, r);
         }
-        let (l, r) = (self.expr(left), self.expr(right));
+        // (a pointer moved by a product: see `far`)
+        let moved = matches!(op, Token::Plus | Token::Minus) && lt.is_ptr() != rt.is_ptr();
+        let mut side = |e: &Expr| match e {
+            Expr::Binary { op: Token::Star | Token::Shl, .. } if moved && self.far_product(e) => self.far(e),
+            Expr::Variable(name) if moved && self.moved_far.contains_key(name) => self.index(e),
+            _ => self.expr(e),
+        };
+        let (l, r) = (side(left), side(right));
         match op {
             // pointer ± int: by elements
             Token::Plus | Token::Minus if lt.is_ptr() && !rt.is_ptr() => {
@@ -7911,7 +7974,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                 passed[i] = (Op::R(self.fexpr(arg)), true);
                 continue;
             }
-            let value = self.expr(arg);
+            // (C's sizes are 64 bits: `malloc(n * sizeof(Order))`)
+            let sized = !surf && matches!(name, "malloc" | "realloc" | "memcpy" | "memmove" | "memset") && self.far_product(arg);
+            let value = if sized { self.far(arg) } else { self.expr(arg) };
             let pointer = self.is_ptr(arg) || params.as_ref().is_some_and(|p| p.get(i).is_some_and(Ty::is_ptr));
             // (a C function known to take a 32-bit int there reads just that: not widened)
             let int_param = !surf && crate::frontend::types::c_int_params(name).is_some_and(|sig| sig.as_bytes().get(i) == Some(&b'i'));
@@ -10622,6 +10687,17 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.vars.insert(name.clone(), (Place::Reg(v), Ty::Int));
             before.push(IRNode::Assign { name: name.clone(), value: e.clone() });
             let by = counters.iter().find(|(c, _)| c == i).unwrap().1;
+            // (a place in a list: as 64 bits too, which what's read there is read by, see `index`)
+            if let Expr::Binary { op: Token::Star, .. } = e
+                && self.far_product(e)
+                && let Some(k) = CodeGen::constant(k)
+            {
+                let start = self.far(e);
+                let wide = self.v(true);
+                self.emit(Ins::Mov { dst: wide, src: start });
+                self.shadows.insert(name.clone(), wide);
+                self.moved_far.insert(name.clone(), (wide, k.wrapping_mul(by)));
+            }
             let step_by = match CodeGen::constant(k) {
                 Some(k) => Expr::Literal(Literal::Int(k.wrapping_mul(by))),
                 None if by == 1 => k.clone(),
@@ -11136,6 +11212,13 @@ impl<'c, 'a> Lower<'c, 'a> {
     }
 
     fn stmt(&mut self, stmt: &IRNode) {
+        // (the variable `reduced` made moves, and so do its 64 bits)
+        if let IRNode::Assign { name, value: Expr::Binary { left, .. } } = stmt
+            && let Some((wide, by)) = self.moved_far.get(name).copied()
+            && matches!(&**left, Expr::Variable(v) if v == name)
+        {
+            self.emit(Ins::Bin { op: BinOp::Add, wide: true, dst: wide, a: wide, b: Op::I(by) });
+        }
         match stmt {
             IRNode::Function { .. } => {}
             IRNode::If { cond, then_branch, else_branch: Some(else_branch) } if self.select(cond, then_branch, else_branch) => {}

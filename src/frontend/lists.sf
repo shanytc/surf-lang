@@ -20,7 +20,8 @@ impl<T> List<T> {
 
     // Makes room for `more` values after the ones it has.
     fn reserve(&mut self, more: int) {
-        if self.count + more > self.room {
+        // (not `count + more`, which may be more than an int holds)
+        if more > self.room - self.count {
             self.grow_slow(more);
         }
     }
@@ -32,13 +33,28 @@ impl<T> List<T> {
         if room < self.count + more {
             room = self.count + more;
         }
+        // (a list's length is an int: past 1,073,741,823 values, room for as many as it can hold)
+        if self.room >= 1073741824 {
+            room = 2147483647;
+        }
+        if self.count + more < 0 {
+            fflush(0);
+            __sf_say("error: a list holds 2147483647 values at most\n");
+            exit(1);
+        }
+        // (where addresses are 32 bits, no more bytes than they count; `| 1`: a struct of nothing takes none)
+        if sizeof(*u8) == 4 && room > 2147483647 div (sizeof(T) | 1) {
+            fflush(0);
+            __sf_say("error: out of memory\n");
+            exit(1);
+        }
         // (a small block may be one given back before: see `__sf_block` in `strings.sf`; and a
         // big one, where the program is made for speed, see `__sf_list_block`)
         let bigger: *T = null;
         if __sf_speed() != 0 {
-            bigger = __sf_list_block(room * sizeof(T)) as *T;
+            bigger = __sf_list_block((room * sizeof(T)) as *u8) as *T;
         } else {
-            bigger = __sf_block(room * sizeof(T));
+            bigger = __sf_block((room * sizeof(T)) as *u8) as *T;
         }
         // (a value written where another was lets go of that one: a place not used yet holds none)
         if __sf_held(&bigger[0]) != 0 {
@@ -48,12 +64,12 @@ impl<T> List<T> {
             memcpy(bigger, self.items, self.count * sizeof(T));
             // (one of 1 MB or more, too small now, isn't kept for later: all those a list outgrows are
             // as big as the last, memory the program would be seen to use)
-            if self.room * sizeof(T) >= 1048576 {
+            if (self.room * sizeof(T)) as *u8 >= 1048576 as *u8 {
                 free(self.items);
             } else if __sf_speed() != 0 {
-                __sf_list_block_free(self.items, self.room * sizeof(T));
+                __sf_list_block_free(self.items, (self.room * sizeof(T)) as *u8);
             } else {
-                __sf_block_free(self.items, self.room * sizeof(T));
+                __sf_block_free(self.items, (self.room * sizeof(T)) as *u8);
             }
         }
         self.items = bigger;
@@ -86,9 +102,9 @@ impl<T> Drop for List<T> {
         }
         if self.items != null {
             if __sf_speed() != 0 {
-                __sf_list_block_free(self.items, self.room * sizeof(T));
+                __sf_list_block_free(self.items, (self.room * sizeof(T)) as *u8);
             } else {
-                __sf_block_free(self.items, self.room * sizeof(T));
+                __sf_block_free(self.items, (self.room * sizeof(T)) as *u8);
             }
         }
     }
