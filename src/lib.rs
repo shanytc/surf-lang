@@ -82,7 +82,11 @@ fn compile_reading(read: &dyn Fn(&frontend::preprocess::Options) -> Parser, opti
 }
 
 fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<Option<(String, Vec<String>)>, CompileError> {
-    let ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
+    let mut ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
+    // (lists of structs in two parts, where that's quicker: see `layout`)
+    if opt >= Opt::O2 && opt != Opt::Os {
+        frontend::layout::split(&mut ir, &mut p.functions, &mut p.defs);
+    }
     let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os);
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
     let unknown = frontend::clib::unknown(&ir, &functions);

@@ -1,0 +1,68 @@
+// Lists of structs whose loops read a few of the fields: the compiler keeps those apart (see
+// `layout`), and nothing may show it.
+struct Order { id: i64, price: float, customer: int, quantity: int, created: i64, region: u8, open: bool, weight: float, note: i64 }
+
+let calls = 0;
+fn next(k: int) -> int {
+    calls = calls * 3 % 1000003 + k;
+    return calls;
+}
+
+fn sums(n: int) {
+    let orders: list[Order] = [];
+    for k in 0..n {
+        // (values worked out in the order written, one of them left out)
+        orders.append(Order { note: next(1) as i64, price: next(2) % 100 * 0.25, id: k as i64, customer: next(3) % 50, quantity: k % 7, created: next(4) as i64, region: (k % 5) as u8, open: k % 3 == 0 });
+    }
+    let total = 0.0;
+    let many = 0;
+    for r in 0..4 {
+        for i in 0..len(orders) {
+            if orders[i].open { total += orders[i].price * orders[i].quantity; }
+        }
+        for o in orders { many += o.quantity; }
+        for i in 1..len(orders) {
+            if orders[i].quantity == orders[i - 1].quantity { many += 100; }
+            if i > 90 { break; }
+        }
+    }
+    print(n, " ", (total * 100.0) as int, " ", many, " ", calls);
+    // (every field, by any index, read and written)
+    let check: i64 = 0;
+    for o in orders { check = (check * 31 + o.id + o.customer + o.created + o.region + o.note + o.quantity) % 1000000007; }
+    if n > 3 {
+        orders[2].quantity += 5;
+        orders[-1].note = 77;
+        orders[1].price = orders[2].price + orders[-1].note as float;
+        orders[0].region = 250;
+        orders[0].region += 10;
+        let some = orders[1];
+        some.price += 1.0;
+        print(orders[2].quantity, " ", orders[n - 1].note, " ", (orders[1].price * 100.0) as int, " ", (some.price * 100.0) as int, " ", orders[0].region, " ", (orders[3].weight * 100.0) as int, " ", orders[3].open as int);
+    }
+    print(check, " ", len(orders));
+    orders.clear();
+    print(len(orders));
+    orders.append(Order { id: 9, price: 2.5, quantity: 4 });
+    for r in 0..2 { for o in orders { total += o.price; } }
+    print(len(orders), " ", orders[0].id, " ", orders[0].note, " ", (total * 100.0) as int);
+}
+
+// (whole structs handed on, a field's address, a list given away: left as they are)
+fn worth(o: Order) -> float { return o.price * o.quantity; }
+fn count(list: list[Order]) -> int { return len(list); }
+fn whole(n: int) {
+    let orders: list[Order] = [];
+    for k in 0..n { orders.append(Order { id: k as i64, price: k * 0.5, quantity: k }); }
+    let total = 0.0;
+    for r in 0..3 { for i in 0..n { total += orders[i].price + worth(orders[i]); } }
+    let p = &orders[1].price;
+    *p = 1000.0;
+    for r in 0..3 { for i in 0..n { total += orders[i].price; } }
+    print((total * 100.0) as int, " ", count(orders));
+}
+
+fn main() {
+    for n in [0, 1, 3, 4, 50, 1000] { sums(n); }
+    whole(20);
+}

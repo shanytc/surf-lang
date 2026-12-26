@@ -542,7 +542,7 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
 /// `compile`, for the program `parser` is to read; None if it has to be read whole (see `Parser::abridged`).
 #[allow(clippy::too_many_arguments)]
 fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend, format: Format, opt: Opt, cpu: Cpu, checks: bool, math: MathFrom, need_main: bool, dump: bool) -> Result<Option<(String, String, Vec<String>)>, BuildError> {
-    let ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
+    let mut ir = parser.parse_program().map_err(|errors| BuildError::Compile(CompileError::in_sources(parser.sources().clone(), errors).render(file)))?;
     surf_lang::fast::done("the runtime read");
     if need_main && !parser.functions.contains_key("main") {
         let error = Diagnostic::error(format!("`main` function not found in `{file}`")).help("add `fn main() { ... }`: the program starts there");
@@ -555,6 +555,10 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // (lists of structs in two parts, where that's quicker: see `layout`)
+        if opt >= Opt::O2 && opt != Opt::Os {
+            surf_lang::frontend::layout::split(&mut ir, &mut parser.functions, &mut parser.defs);
+        }
         let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os);
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         surf_lang::fast::done("lowered");

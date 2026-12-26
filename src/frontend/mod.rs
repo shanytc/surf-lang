@@ -20,6 +20,7 @@ mod lending;
 pub mod preprocess;
 pub mod optimize;
 pub mod list_loops;
+pub mod layout;
 pub mod byte_loops;
 pub mod vectors;
 pub mod operators;
