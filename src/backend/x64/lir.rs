@@ -11045,9 +11045,21 @@ impl<'c, 'a> Lower<'c, 'a> {
         let long = total.is_some();
         let x = if long { self.wide_value(added) } else { self.expr(added) };
         let x = self.reg(x, long);
-        let none = self.reg(Op::I(0), long);
         let part = self.v(long);
-        self.emit(Ins::Cmov { cc: Cc::of(&op), wide: false, cmp: Cmp::Regs(l, r), dst: part, yes: x, no: none, long });
+        if right.is_none() && matches!(self.cg.types.of(left).resolved(), Ty::Bool | Ty::U8) {
+            // (a bool, which is kept as a byte of 0 or 1: `x` times it, two instructions fewer; what's no bool
+            // is compared with 0 by now, see `lower`'s `truth`)
+            let times = if long {
+                self.natural.insert(l);
+                self.wide(Op::R(l))
+            } else {
+                Op::R(l)
+            };
+            self.emit(Ins::Bin { op: BinOp::Mul, wide: long, dst: part, a: x, b: times });
+        } else {
+            let none = self.reg(Op::I(0), long);
+            self.emit(Ins::Cmov { cc: Cc::of(&op), wide: false, cmp: Cmp::Regs(l, r), dst: part, yes: x, no: none, long });
+        }
         let sum = self.v(long);
         match (total, wide) {
             (Some(to), _) => {
@@ -16914,6 +16926,8 @@ fn fuse(f: &mut Func) {
                             }
                         }
                         Ins::Set { cc, wide, cmp, .. } => fuse_compare(*cc, *wide, cmp, value, &addr, size, signed, &short),
+                        // (`if prime[i] { total += i }` made without a jump)
+                        Ins::Cmov { cc, wide, cmp, yes, no, .. } if *yes != value && *no != value => fuse_compare(*cc, *wide, cmp, value, &addr, size, signed, &short),
                         // an int from memory sign-extended: read that way
                         Ins::Ext { dst, src } if *src == value && size == 4 && !wide[value] => {
                             *ins = Ins::Load { dst: *dst, addr: addr.clone(), size: 4, signed: true };
