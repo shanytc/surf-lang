@@ -1715,9 +1715,9 @@ pub fn defined(text: &str) -> (Vec<String>, Vec<(String, String)>) {
 
 // ---------------------------------------------------------------- building
 
-/// Keep the record of a program just built from `main`, with `key`: `texts` are its parts' assembly and
-/// `objects` their objects (which go to the record's folder), then the runtime's. Whether there is one now.
-pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &[String], runtime: &str, objects: &[PathBuf]) -> Option<()> {
+/// The record of the program `exe` being built from `main`, with `key`: `texts` are its parts' assembly, then
+/// `runtime` its runtime's. It's kept once `Record::keep` has their objects.
+pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &[String], runtime: &str) -> Option<Record> {
     let (mut facts, read, found) = kept()?;
     let folder = folder(exe);
     std::fs::create_dir_all(&folder).ok()?;
@@ -1748,7 +1748,6 @@ pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &
         let which = (i < count).then_some(i);
         let text = which.map_or(runtime, |i| &texts[i]);
         std::fs::write(part(&folder, which, "asm"), text).ok()?;
-        std::fs::copy(objects.get(i)?, part(&folder, which, "obj")).ok()?;
         Some(defined(text))
     });
     let mut parts = Vec::with_capacity(count);
@@ -1770,8 +1769,29 @@ pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &
     let runtime = parts.pop()?;
     std::fs::write(folder.join("facts"), Saved::bytes(&facts)).ok()?;
     let record = Record { key: key.to_string(), libraries: libraries.to_vec(), again: 0, files, facts: Saved::default(), since: Facts::new(), parts, runtime };
-    record.write(&folder).ok()?;
-    built(&folder, exe)
+    Some(record)
+}
+
+/// Keep `record` in the folder of the program `exe`, with the parts' `objects`, then the runtime's; `built` once the
+/// program is.
+pub fn keep_record(exe: &Path, record: &Record, objects: &[Vec<u8>]) -> Option<()> {
+    let (folder, count) = (folder(exe), record.parts.len());
+    if objects.len() != count + 1 {
+        return None;
+    }
+    let written = crate::fast::abreast(objects.len(), |i| std::fs::write(part(&folder, (i < count).then_some(i), "obj"), &objects[i]).is_ok());
+    if written.contains(&false) {
+        return None;
+    }
+    record.write(&folder).ok()
+}
+
+/// Whether the record of the program `exe`, just built, is right: if not `kept`, there's none.
+pub fn recorded(exe: &Path, kept: bool) {
+    let folder = folder(exe);
+    if !kept || built(&folder, exe).is_none() {
+        let _ = std::fs::remove_file(folder.join("record"));
+    }
 }
 
 /// Note the program `exe` as the one the record in `folder` is of.

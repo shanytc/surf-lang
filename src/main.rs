@@ -499,6 +499,32 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 
     // (a big program's code in parts, unless its object is what's wanted: see `toolchain::code_parts`)
     let parts = if o.emit == Emit::Exe { toolchain::code_parts(backend, target, own) } else { vec![own.to_string()] };
+    // (all of it here, if it's a big program for this machine's tools: nothing goes through files but the record)
+    if recorded && (parts.len() > 1 || std::env::var_os("SURF_RECORD").is_some()) {
+        let text = runtime.unwrap_or_default();
+        let (objects, record) = std::thread::scope(|at_once| {
+            let record = at_once.spawn(|| incremental::record(&output, &o.input, &key, &libs, &parts, text));
+            (toolchain::objects_of(&parts, runtime), record.join().ok().flatten())
+        });
+        surf_lang::fast::done("assembled");
+        if let Some(objects) = objects {
+            let (linked, kept) = std::thread::scope(|at_once| {
+                let kept = at_once.spawn(|| record.as_ref().and_then(|record| incremental::keep_record(&output, record, &objects)));
+                let linked = toolchain::find_linker(linker, target).and_then(|tools| {
+                    shared(linker, Some(&tools))?;
+                    toolchain::link_objects(&objects, &output)
+                });
+                (linked, kept.join().ok().flatten())
+            });
+            incremental::recorded(&output, linked.is_ok() && kept.is_some());
+            surf_lang::fast::done("linked and recorded");
+            if linked.is_ok() {
+                std::mem::forget((objects, record));
+                eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
+                return Ok(Some(output));
+            }
+        }
+    }
     let made = toolchain::assemble_parts(backend, target, assembler, &parts, runtime, &asm_path, &obj_path)?;
     let runtime_obj = toolchain::runtime_object(&obj_path);
     surf_lang::fast::done("assembled");
@@ -525,10 +551,6 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             linker = toolchain::outside_linker(backend, target);
         } else {
             surf_lang::fast::done("linked");
-            if recorded && (parts.len() > 1 || std::env::var_os("SURF_RECORD").is_some()) {
-                incremental::record(&output, &o.input, &key, &libs, &parts, runtime.unwrap_or_default(), &made);
-                surf_lang::fast::done("recorded");
-            }
             parts_gone(&made, parts.len());
             eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
             return Ok(Some(output));

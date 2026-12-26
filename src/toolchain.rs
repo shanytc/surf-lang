@@ -508,6 +508,24 @@ pub fn assemble_parts(backend: Backend, target: Target, tool: Option<&Path>, tex
     made.into_iter().collect()
 }
 
+/// The objects of `texts` and the runtime's, as `assemble_parts` makes them, by the assembler built into the
+/// compiler, in memory. None if there's something in them it doesn't know.
+pub fn objects_of(texts: &[String], runtime: Option<&str>) -> Option<Vec<Vec<u8>>> {
+    let all: Vec<&str> = texts.iter().map(String::as_str).chain(runtime).collect();
+    crate::fast::abreast(all.len(), |i| crate::assembler::assemble(all[i]).ok()).into_iter().collect()
+}
+
+/// Link `objects` into the program `exe` with the linker built into the compiler.
+pub fn link_objects(objects: &[Vec<u8>], exe: &Path) -> Result<(), String> {
+    link_here(objects, None, exe)
+}
+
+fn link_here(objects: &[Vec<u8>], exports: Option<&[String]>, exe: &Path) -> Result<(), String> {
+    let name = file_name(exe).to_string();
+    let program = crate::linker::link(objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e))).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
+    std::fs::write(exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()))
+}
+
 /// Link object files (in one folder) into an executable, as `link` does one.
 pub fn link_all(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Path], libs: &[String], exe: &Path) -> Result<(), String> {
     link_product(linker, target, tools, objs, libs, &Product::Program, exe)
@@ -539,13 +557,11 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
     let exe = absolute(exe)?;
     let obj = objs[0].clone();
     if linker == Linker::Surf {
-        let name = file_name(&exe).to_string();
         let threads = crate::fast::threads(objs.len(), 4);
         let read = crate::fast::abreast(threads, |thread| objs.iter().enumerate().skip(thread).step_by(threads).map(|(i, o)| (i, std::fs::read(o).map_err(|e| format!("cannot read {}: {e}", o.display())))).collect::<Vec<_>>());
         let read: std::collections::BTreeMap<usize, Result<Vec<u8>, String>> = read.into_iter().flatten().collect();
         let objects = read.into_values().collect::<Result<Vec<_>, String>>()?;
-        let program = crate::linker::link(&objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e))).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
-        return std::fs::write(&exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()));
+        return link_here(&objects, exports, &exe);
     }
     let mut names: Vec<std::ffi::OsString> = objs.iter().map(|o| std::ffi::OsString::from(file_name(o))).collect();
     let mut cmd = Command::new(&tools.linker);
