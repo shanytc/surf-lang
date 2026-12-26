@@ -898,7 +898,37 @@ fn source(folder: &Path, i: usize) -> PathBuf {
     folder.join(format!("source{}", i + 1))
 }
 
+/// All the pieces of one kind, read at once.
+struct Pieces {
+    /// the part of `whole` they're in, and where that starts
+    bytes: Vec<u8>,
+    start: u64,
+    places: Vec<Option<(u64, u64)>>,
+    /// those with files of their own
+    own: HashMap<usize, Vec<u8>>,
+}
+
+impl Pieces {
+    fn get(&self, i: usize) -> Option<&[u8]> {
+        match self.places.get(i)? {
+            Some((at, size)) => self.bytes.get((at - self.start) as usize..)?.get(..*size as usize),
+            None => self.own.get(&i).map(Vec::as_slice),
+        }
+    }
+}
+
 impl Record {
+    /// The pieces of kind `kind`.
+    fn pieces(&self, folder: &Path, kind: usize) -> Option<Pieces> {
+        let places = self.places[kind].clone();
+        let there = || places.iter().flatten();
+        let start = there().map(|(at, _)| *at).min().unwrap_or(0);
+        let end = there().map(|(at, size)| at + size).max().unwrap_or(0);
+        let bytes = if end > start { Whole::piece(folder, (start, end - start)).ok()? } else { Vec::new() };
+        let own = (0..places.len()).filter(|i| places[*i].is_none()).map(|i| Some((i, std::fs::read(self.own(folder, kind, i)).ok()?))).collect::<Option<_>>()?;
+        Some(Pieces { bytes, start, places, own })
+    }
+
     /// Piece `i` of kind `kind`.
     fn piece(&self, folder: &Path, kind: usize, i: usize) -> Option<Vec<u8>> {
         match self.places[kind].get(i)? {
@@ -1229,12 +1259,10 @@ impl Record {
             return Next::Same;
         }
         // (the others are as the record had them)
-        let others: Vec<usize> = (0..self.files.len()).filter(|i| self.files[*i].text.is_empty()).collect();
-        let threads = crate::fast::threads(others.len(), 8);
-        let texts = crate::fast::abreast(threads, |thread| others.iter().skip(thread).step_by(threads).map(|i| (*i, std::fs::read_to_string(&self.files[*i].path))).collect::<Vec<_>>());
-        for (i, text) in texts.into_iter().flatten() {
-            let Ok(text) = text else { return Next::All };
-            self.files[i].text = text;
+        let Some(texts) = self.pieces(folder, SOURCE) else { return Next::All };
+        for i in (0..self.files.len()).filter(|i| self.files[*i].text.is_empty()).collect::<Vec<_>>() {
+            let Some(text) = texts.get(i).and_then(|text| std::str::from_utf8(text).ok()) else { return Next::All };
+            self.files[i].text = text.to_string();
         }
         self.small(changed).map_or(Next::All, Next::Again)
     }
@@ -1893,7 +1921,7 @@ fn built(folder: &Path, exe: &Path) -> Option<()> {
 
 /// Make the program `exe` again after a change, if it has a record with `key` and the change is one that can be:
 /// `compile` compiles the small program. How many functions were made again; None if it's all to be built.
-pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[Vec<u8>]) -> Option<()>) -> Option<usize> {
+pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[&[u8]]) -> Option<()>) -> Option<usize> {
     let folder = folder(exe);
     let mut record = Record::read(&folder, key)?;
     crate::fast::done("again: record read");
@@ -1945,13 +1973,8 @@ pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String
         let text = std::mem::take(&mut record.files[i].text);
         record.put_piece(&folder, SOURCE, i, text.as_bytes()).ok()?;
     }
-    let count_of = record.parts.len() + 1;
-    let objects = crate::fast::abreast(crate::fast::threads(count_of, 4), |thread| {
-        let threads = crate::fast::threads(count_of, 4);
-        (0..count_of).skip(thread).step_by(threads).map(|i| Some((i, record.piece(&folder, OBJECT, i)?))).collect::<Option<Vec<_>>>()
-    });
-    let objects: BTreeMap<usize, Vec<u8>> = objects.into_iter().collect::<Option<Vec<_>>>()?.into_iter().flatten().collect();
-    let objects: Vec<Vec<u8>> = objects.into_values().collect();
+    let pieces = record.pieces(&folder, OBJECT)?;
+    let objects: Vec<&[u8]> = (0..=record.parts.len()).map(|i| pieces.get(i)).collect::<Option<_>>()?;
     crate::fast::done("again: parts written");
     let written = std::thread::scope(|at_once| {
         let written = at_once.spawn(|| record.write(&folder));
@@ -1961,7 +1984,7 @@ pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String
     });
     crate::fast::done("again: linked, record written");
     // (nothing is taken apart: the compiler ends here)
-    std::mem::forget((record, texts, made, objects));
+    std::mem::forget((record, texts, made, pieces));
     if written.is_none() {
         let _ = std::fs::remove_file(folder.join("record"));
     }

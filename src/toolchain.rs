@@ -516,11 +516,11 @@ pub fn objects_of(texts: &[String], runtime: Option<&str>) -> Option<Vec<Vec<u8>
 }
 
 /// Link `objects` into the program `exe` with the linker built into the compiler.
-pub fn link_objects(objects: &[Vec<u8>], exe: &Path) -> Result<(), String> {
+pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], exe: &Path) -> Result<(), String> {
     link_here(objects, None, exe)
 }
 
-fn link_here(objects: &[Vec<u8>], exports: Option<&[String]>, exe: &Path) -> Result<(), String> {
+fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], exports: Option<&[String]>, exe: &Path) -> Result<(), String> {
     let name = file_name(exe).to_string();
     let program = crate::linker::link(objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e))).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
     std::fs::write(exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()))

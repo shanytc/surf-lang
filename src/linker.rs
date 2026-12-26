@@ -121,10 +121,10 @@ enum Place {
 
 /// The program made of `objects`, which starts at its function `main`; or, with `exports`, the DLL of that name
 /// that has those functions for programs. `library` says which DLL a function that none of them has is from.
-pub fn link(objects: &[Vec<u8>], library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>) -> Done<Vec<u8>> {
+pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>) -> Done<Vec<u8>> {
     let mut read: Vec<Object> = crate::fast::abreast(crate::fast::threads(objects.len(), 2).min(objects.len()).max(1), |i| {
         let threads = crate::fast::threads(objects.len(), 2).min(objects.len()).max(1);
-        objects.iter().enumerate().skip(i).step_by(threads).map(|(n, o)| (n, read(o))).collect::<Vec<_>>()
+        objects.iter().enumerate().skip(i).step_by(threads).map(|(n, o)| (n, read(o.as_ref()))).collect::<Vec<_>>()
     })
     .into_iter()
     .flatten()
