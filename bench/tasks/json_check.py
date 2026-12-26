@@ -27,7 +27,7 @@ import json,random,subprocess
 OUT.mkdir(parents=True, exist_ok=True)
 source = (HERE / "json.sf").read_text(encoding="utf-8").replace("fn main(argc", "fn main_was(argc") + MAIN
 (OUT / "check.sf").write_text(source, encoding="utf-8")
-subprocess.run([sys.argv[1], *sys.argv[2:], "-o", str(OUT / "check.exe"), str(OUT / "check.sf")], check=True)
+subprocess.run([str(Path(sys.argv[1]).resolve()), *sys.argv[2:], "-o", str(OUT / "check.exe"), str(OUT / "check.sf")], check=True)
 random.seed(5)
 def val(d):
     r=random.random()

@@ -124,8 +124,9 @@ fn radix_sort(v: *u64, spare: *u64, many: int, counts: *u32) {
         for i in 0..many {
             let x = v[i];
             let d = ((x >> shift) & 65535) as int;
-            spare[counts[d]] = x;
-            counts[d] += 1;
+            let to = counts[d];
+            counts[d] = to + 1;
+            spare[to] = x;
         }
         let t = v;
         v = spare;
