@@ -819,20 +819,18 @@ fn __sf_keep_address(at: **u8, value: *u8) -> int {
     return 1;
 }
 
-// Set `n` bytes at `dst` to 0 (a new struct); returns `dst`.
-// A copy of the `n` bytes at `src` on the heap (`new Point(...)` where a pointer is needed).
-fn __sf_new(n: int, src: *u8) -> *u8 {
-    let p: *u8 = malloc(n);
-    return __sf_copy(p, src, n);
+// Room for a struct of `n` bytes on the heap (`new Point(...)`), which is made right there.
+fn __sf_new(n: int) -> *u8 {
+    return malloc(n);
 }
 
 // The same in a small block (see `__sf_block` in `strings.sf`), where the program is made for
 // speed and gives back all it makes with `new` by `delete`; and one of `n` bytes given back.
-fn __sf_new_small(n: int, src: *u8) -> *u8 {
+fn __sf_new_small(n: int) -> *u8 {
     if __sf_speed() != 0 {
-        return __sf_copy(__sf_block(n), src, n);
+        return __sf_block(n);
     }
-    return __sf_new(n, src);
+    return malloc(n);
 }
 
 fn __sf_delete_small(p: *u8, n: int) {

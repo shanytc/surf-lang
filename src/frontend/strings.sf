@@ -47,7 +47,7 @@ fn __sf_block(size: int) -> *u8 {
         }
         let held = class << 4;
         if __sf_run + held > __sf_run_end {
-            __sf_run_more();
+            __sf_run_more_slow();
         }
         let made = __sf_run;
         __sf_run = made + held;
@@ -155,7 +155,7 @@ fn __sf_list_block_free(block: *u8, size: int) {
 }
 
 // A new run to cut blocks from, twice as big as the last (64 KB first, 16 MB at most).
-fn __sf_run_more() {
+fn __sf_run_more_slow() {
     let size = 65536;
     if __sf_runs != 0 {
         size = *((__sf_runs + 8) as *int) * 2;

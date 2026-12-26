@@ -59,7 +59,7 @@ pub const NONNULL: &str = "__sf_nonnull";
 pub const CALL: &str = "__sf_call";
 /// `__sf_fn_address("name")`: the address of function `name`'s code. Made by the code generators.
 pub const FN_ADDRESS: &str = "__sf_fn_address";
-/// `__sf_new(size, value)`: a copy of `value` on the heap (`new`)
+/// `__sf_new(size)`: room for a struct on the heap (`new`)
 const NEW: &str = "__sf_new";
 /// `delete p` as the parser writes it: a call of this
 pub const DELETE: &str = "__sf_delete";
@@ -5381,15 +5381,18 @@ impl Lowering<'_> {
         }
     }
 
-    /// Struct `strukt` made by `new` from `fields`, on the heap: a pointer to it.
+    /// Struct `strukt` made by `new` from `fields`, on the heap, right where it stays: a pointer to it.
     fn heap(&mut self, strukt: &str, fields: &[(Option<String>, Expr)], call_form: bool) -> Expr {
-        let value = self.literal(strukt, fields, call_form);
         let size = self.size(&Ty::Struct(strukt.to_string()));
+        let area = pointer_to(self.area(&Ty::Struct(strukt.to_string())));
         let ty = self.lower_type(&Type::Pointer(Box::new(Type::Struct(strukt.to_string()))));
         // (a class others are made from, or made from one, is given back through a pointer that
         // may not say how big it is)
         let small = self.small_blocks && !self.defs.is_polymorphic(strukt);
-        cast(call(if small { "__sf_new_small" } else { NEW }, vec![int(size), value]), ty)
+        let room = cast(call(if small { "__sf_new_small" } else { NEW }, vec![int(size)]), area);
+        let made = self.literal_in(room, strukt, fields, call_form);
+        self.last_temp = None;
+        cast(made, ty)
     }
 
     /// Struct `strukt` made from `fields` (see `Expr::StructLit`), in a temporary area.
