@@ -14173,6 +14173,29 @@ fn bit_tests(f: &mut Func) {
     let (reads, _) = counts(f);
     for b in f.order.clone() {
         let block = &mut f.blocks[b];
+        // (`(x & 15) > 3`: whether a bit above those two is set, `x & 12 != 0`)
+        if let Term::Br { cc, wide: false, cmp: Cmp::Regs(low, Op::I(than @ 0..=0x3fff_ffff)), .. } = block.term
+            && let Some((over, from)) = match cc {
+                Cc::G => Some((true, than + 1)),
+                Cc::Ge => Some((true, than)),
+                Cc::Le => Some((false, than + 1)),
+                Cc::L => Some((false, than)),
+                _ => None,
+            }
+            && from.count_ones() == 1
+            && let Some(Ins::Bin { op: BinOp::And, wide: false, dst, a, b: Op::I(mask @ 0..=0x7fff_ffff) }) = block.ins.last()
+            && *dst == low
+            && reads[low] == 1
+            && *mask & !(from - 1) != 0
+        {
+            let (x, bits) = (*a, *mask & !(from - 1));
+            block.ins.pop();
+            if let Term::Br { cc: test, cmp, .. } = &mut block.term {
+                *test = if over { Cc::Ne } else { Cc::E };
+                *cmp = Cmp::Test(x, bits);
+            }
+            continue;
+        }
         let Term::Br { cc: cc @ (Cc::E | Cc::Ne), wide: false, cmp: Cmp::Regs(bit, Op::I(0)), .. } = block.term else { continue };
         let n = block.ins.len();
         // (through a copy read only here: a function's result, its code put in place of the call)
