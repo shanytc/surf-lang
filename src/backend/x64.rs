@@ -31,6 +31,17 @@ use crate::backend::dialect::Syntax;
 const TRAP_RANGE: u8 = 0;
 const TRAP_NULL: u8 = 1;
 const TRAP_ZERO: u8 = 2;
+
+/// A failed check that's a trap: the label of its `ud2`, what failed (`TRAP_RANGE` and so on), the register the index is in,
+/// the array's length, and where the check is written.
+#[derive(Clone)]
+struct Trap {
+    label: String,
+    kind: u8,
+    reg: u8,
+    len: i64,
+    at: String,
+}
 use crate::frontend::lower::{CALL, COPY, FN_ADDRESS, INDEX, NONNULL, ZERO};
 use crate::frontend::runtime::{self, OUT_OF_RANGE_AT};
 use crate::frontend::types::{c_double_function, Ty, Types};
@@ -454,10 +465,7 @@ pub fn generate<'a, R: Send>(
     // (traps where the system lets a program catch them: see `traps_table`)
     cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
     if cg.trapping {
-        // (the catcher can go on in any of the three)
-        for f in [OUT_OF_RANGE_AT, runtime::NULL_USED, runtime::DIVISION_BY_ZERO] {
-            cg.runtime.insert(f.to_string());
-        }
+        cg.runtime.insert(runtime::TRAP_REPORT.to_string());
     }
 
     crate::fast::done("code: facts");
@@ -642,6 +650,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     crate::fast::done("code: unread data");
     // (each object names what the other defines: the runtime's functions, the program's functions
     // and data)
+    let traps = cg.trapping.then(|| cg.traps_table());
     let mut data: Vec<String> = cg.globals.iter().map(|g| g.symbol.clone()).chain(globals.iter().cloned()).chain((0..cg.literals.len()).map(|i| format!("lit{i}"))).collect();
     if cg.trapping {
         data.push(dialect.function_symbol(common::TRAPS));
@@ -654,12 +663,12 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         asm.push_str(&dialect.exports(&data));
     }
     let mut section = common::data_section(dialect, &cg.literals, &globals, &cg.globals);
-    if cg.trapping {
+    if let Some(traps) = traps {
         // (the traps' table, in the data: after its values, or in a data section of its own)
         if !section.contains(dialect.data_section()) {
             section.push_str(dialect.data_section());
         }
-        section.push_str(&cg.traps_table());
+        section.push_str(&traps);
     }
     asm.push_str(&section);
     asm.push_str(dialect.code_section());
@@ -797,7 +806,7 @@ struct Made {
     labels: usize,
     literals: Vec<String>,
     tables: Vec<common::Global>,
-    traps: Vec<(String, u8, u8, String)>,
+    traps: Vec<Trap>,
     runtime: BTreeSet<String>,
     called: BTreeSet<String>,
     inlined: BTreeSet<String>,
@@ -892,9 +901,8 @@ struct CodeGen<'a> {
     /// checks anything; and whether the function being made does that
     trapping: bool,
     trap_now: bool,
-    /// the traps so far: the label of each `ud2`, what failed (`TRAP_RANGE`, `TRAP_NULL`,
-    /// `TRAP_ZERO`), the register the index is in, and what's reported (the literal's label)
-    traps: Vec<(String, u8, u8, String)>,
+    /// the traps so far
+    traps: Vec<Trap>,
     /// the traps of the function being made that go after its code
     trap_stubs: Vec<String>,
     literals: Vec<String>,
@@ -983,32 +991,17 @@ impl CodeGen<'_> {
         self.out.push_str(if self.d.syntax == Syntax::Masm { "::\n" } else { ":\n" });
     }
 
-    /// A trap's `ud2` at `label` for a check that failed: `kind` (`TRAP_RANGE` and so on), the
-    /// register its index is in, what's reported (a literal's label). The runtime's function
-    /// that reports it is made too.
-    fn trap(&mut self, label: String, kind: u8, reg: u8, site: String) {
-        self.runtime.insert(
-            match kind {
-                TRAP_RANGE => OUT_OF_RANGE_AT,
-                TRAP_NULL => runtime::NULL_USED,
-                _ => runtime::DIVISION_BY_ZERO,
-            }
-            .to_string(),
-        );
-        self.traps.push((label, kind, reg, site));
-    }
-
     fn trap_label(&mut self) -> String {
         let label = format!("{TRAP}{}", self.labels);
         self.labels += 1;
         label
     }
 
-    /// The table of the traps (`common::TRAPS`, in the data): for each, the address of its `ud2`,
-    /// that of what's reported, and what failed with, above its 8 bits, where the system keeps
-    /// the index's register when the trap stops the program (Windows' `CONTEXT`, Linux's
-    /// `ucontext_t`); then 0.
-    fn traps_table(&self) -> String {
+    /// The table of the traps (`common::TRAPS`, in the data), as `__sf_trap_report` reads it: for each, the address of its
+    /// `ud2`; that of the name of the file it's in, kept once; and the rest of what's reported in 8 bytes: what failed, where
+    /// the system keeps the index's register when the trap stops the program (Windows' `CONTEXT`, Linux's `ucontext_t`; 8
+    /// bytes each), the column, the line, the array's length. Then 0.
+    fn traps_table(&mut self) -> String {
         let windows = self.d.target.os == Os::Windows;
         // (Linux's registers in `gregs`: r8 to r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp)
         const GREG: [i64; 16] = [13, 14, 12, 11, 15, 10, 9, 8, 0, 1, 2, 3, 4, 5, 6, 7];
@@ -1017,32 +1010,35 @@ impl CodeGen<'_> {
             Syntax::Nasm => "align 8, db 0\n".to_string(),
             _ => "align 8\n".to_string(),
         };
-        let mut first = true;
-        for (label, kind, reg, site) in &self.traps {
-            let at = if windows { 120 + 8 * i64::from(*reg) } else { 40 + 8 * GREG[*reg as usize] };
-            let start = match (first, self.d.syntax) {
-                (true, Syntax::Nasm) => format!("{symbol}: "),
-                (true, _) => format!("{symbol} "),
-                _ => "    ".to_string(),
+        s.push_str(&symbol);
+        s.push_str(if self.d.syntax == Syntax::Nasm { ": " } else { " " });
+        for trap in std::mem::take(&mut self.traps) {
+            // (a place whose numbers don't fit is all in the name)
+            let mut parts = trap.at.rsplitn(3, ':');
+            let (column, line) = (parts.next().and_then(|n| n.parse::<i64>().ok()), parts.next().and_then(|n| n.parse::<i64>().ok()));
+            let (file, line, column) = match (parts.next(), line, column) {
+                (Some(file), Some(line @ 1..=0xFFFF), Some(column @ 0..=511)) => (file, line, column),
+                _ => (&trap.at[..], 0, 0),
             };
-            first = false;
-            s.push_str(&format!("{start}dq {label}, {site}, {}\n", i64::from(*kind) | at << 8));
+            let file = self.string_literal(file);
+            let kept = if windows { 15 + i64::from(trap.reg) } else { 5 + GREG[trap.reg as usize] };
+            let rest = i64::from(trap.kind) | kept << 2 | column << 7 | line << 16 | trap.len << 32;
+            s.push_str(&format!("dq {}, {file}, {rest}\n    ", trap.label));
         }
-        s.push_str(&format!("{}dq 0\n", if first { if self.d.syntax == Syntax::Nasm { format!("{symbol}: ") } else { format!("{symbol} ") } } else { "    ".to_string() }));
+        s.push_str("dq 0\n");
         s
     }
 
     /// What catches the traps (see `traps_table`), and the function `main` calls first to set it
     /// up. Windows: a vectored exception handler, which for an illegal instruction at a trap's
-    /// address makes the thread go on in the runtime's function that reports it, with what it
-    /// reports (and the index) as its arguments, on a stack aligned as at a call; anything else
+    /// address makes the thread go on in the runtime's function that reports it, with its entry
+    /// in the table (and the index) as its arguments, on a stack aligned as at a call; anything else
     /// it leaves. Linux: the same for `SIGILL`; one not at a trap's address puts back what the
     /// signal does by default, so the instruction stops the program as it would have.
     fn trap_handler(&mut self) {
         let windows = self.d.target.os == Os::Windows;
         let table = self.d.function_symbol(common::TRAPS);
-        let report = |f: &str| self.d.function_symbol(f);
-        let (range, null, zero) = (report(OUT_OF_RANGE_AT), report(runtime::NULL_USED), report(runtime::DIVISION_BY_ZERO));
+        let report = self.d.function_symbol(runtime::TRAP_REPORT);
         // the catcher
         let symbol = self.d.function_symbol(common::TRAPPED);
         self.out.push_str(&self.d.function_start(&symbol));
@@ -1080,26 +1076,14 @@ impl CodeGen<'_> {
             self.emit(&format!("jmp {}", self.d.extern_symbol("signal")));
         }
         self.place_label("__sf_trap_found");
-        self.emit(&format!("mov r10, {}", mem(self, "r9+8")));
-        self.emit(&format!("mov r11, {}", mem(self, "r9+16")));
-        self.emit("movzx eax, r11b");
-        self.emit("shr r11, 8");
-        self.emit("test eax, eax");
-        self.emit("jnz __sf_trap_other_kind");
-        // (an index: as an int, from where its register is kept)
-        let index = self.dword("[rdx+r11]");
-        self.emit(&format!("movsxd rax, {index}"));
-        self.emit(&format!("mov {}, rax", mem(self, &format!("rdx+{first}"))));
-        self.emit(&format!("mov {}, r10", mem(self, &format!("rdx+{second}"))));
-        self.emit(&format!("lea rax, [{range}]"));
-        self.emit("jmp __sf_trap_go");
-        self.place_label("__sf_trap_other_kind");
-        self.emit(&format!("mov {}, r10", mem(self, &format!("rdx+{first}"))));
-        self.emit(&format!("cmp eax, {TRAP_NULL}"));
-        self.emit(&format!("lea rax, [{null}]"));
-        self.emit("je __sf_trap_go");
-        self.emit(&format!("lea rax, [{zero}]"));
-        self.place_label("__sf_trap_go");
+        // (the index, if that's what failed, from where its register is kept)
+        let how = self.dword("[r9+16]");
+        self.emit(&format!("mov eax, {how}"));
+        self.emit("and eax, 124");
+        self.emit(&format!("mov rax, {}", mem(self, "rdx+rax*2")));
+        self.emit(&format!("mov {}, rax", mem(self, &format!("rdx+{second}"))));
+        self.emit(&format!("mov {}, r9", mem(self, &format!("rdx+{first}"))));
+        self.emit(&format!("lea rax, [{report}]"));
         self.emit(&format!("mov {}, rax", mem(self, &format!("rdx+{rip}"))));
         self.emit(&format!("mov rax, {}", mem(self, &format!("rdx+{rsp}"))));
         self.emit("and rax, -16");
@@ -1551,11 +1535,10 @@ impl CodeGen<'_> {
             .collect();
         let code = Renamed { made: made.clone(), first: self.labels, literals, tables };
         self.labels += made.labels;
-        for (label, kind, reg, site) in &made.traps {
-            let (mut l, mut s) = (String::new(), String::new());
-            code.write(label, &mut l);
-            code.write(site, &mut s);
-            self.traps.push((l, *kind, *reg, s));
+        for trap in &made.traps {
+            let mut label = String::new();
+            code.write(&trap.label, &mut label);
+            self.traps.push(Trap { label, at: trap.at.clone(), ..*trap });
         }
         self.runtime.extend(made.runtime.iter().cloned());
         self.called.extend(made.called.iter().cloned());

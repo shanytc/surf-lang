@@ -1,0 +1,51 @@
+// `for` loops through a string's characters: short and long strings, characters of every size, what the loop's body may do.
+fn made(n: int) -> string {
+    let s = "";
+    for i in 0..n { s += i % 3 == 0 ? "é" : i % 3 == 1 ? "z" : "😀"; }
+    return s;
+}
+
+fn count(s: string, wanted: char) -> int {
+    let n = 0;
+    for c in s { if c == wanted { n += 1; } }
+    return n;
+}
+
+fn first_digit(s: string) -> int {
+    for i, c in enumerate(s) { if c >= '0' && c <= '9' { return i; } }
+    return -1;
+}
+
+fn main() -> int {
+    let texts = ["", "a", "Tun", "é", "aé", "é1", "€uro 5", "😀", "x😀y", "seven b", "a longer text, of plain letters 7", "ünï çödé — 日本語 9 😀!"];
+    for t in texts {
+        let sum = 0;
+        for c in t { sum = sum * 31 + (c as int); }
+        printf("%d %d %d\n", len(t), sum, first_digit(t));
+    }
+
+    // (the variable itself changed in the loop: it goes through what it was)
+    let s = "abc";
+    let out = "";
+    for c in s { s += c; out += c; out += '-'; }
+    print(s, out);
+    for c in made(7) { out += c; }
+    print(out);
+    printf("%d %d %d\n", count(made(1000), 'é'), count(made(1000), '😀'), count(made(1000), 'q'));
+
+    // one in another, `continue` and `break`, an index
+    let word = "añb€c";
+    for a in word {
+        if a == 'b' { continue; }
+        for i, b in enumerate(word) {
+            if b == a { printf("%d ", i); break; }
+        }
+    }
+    printf("\n");
+    for i, c in enumerate(word) {
+        if i % 2 == 1 { continue; }
+        printf("%d:%d ", i, c as int);
+    }
+    printf("\n");
+    return 0;
+}

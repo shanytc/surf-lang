@@ -615,7 +615,7 @@ pub fn hand_code(name: &str, d: Dialect) -> Vec<String> {
         let wide = d.target.is_64_bit();
         let (level, _, bx) = cpu_registers(wide);
         let done = "__sf_cpu_known";
-        let mut lines: Vec<String> = cpu_level(wide, done).lines().map(|l| l.trim_start().to_string()).collect();
+        let mut lines: Vec<String> = cpu_level(wide, done, 2).lines().map(|l| l.trim_start().to_string()).collect();
         lines.extend(["xor eax, eax".to_string(), format!("test {level}, {level}"), "setne al".to_string()]);
         if !wide {
             lines.extend(["pop edi", "pop esi"].map(str::to_string));
@@ -1144,8 +1144,8 @@ pub const CPU_CHECK: &str = "__sf_cpu_check";
 
 /// Code that finds which instruction sets the CPU has (and the system saves the registers of) and
 /// puts the level (see `Cpu::level`) in `level`, using `saved` too: `bx`, which `cpuid` changes, is
-/// pushed, and the code ends at label `done`.
-fn cpu_level(wide: bool, done: &str) -> String {
+/// pushed, and the code ends at label `done`. (It looks for no level above `most`.)
+fn cpu_level(wide: bool, done: &str, most: u32) -> String {
     // (`cpuid` and `xgetbv` as bytes: MASM32's assembler knows neither)
     let (cpuid, xgetbv) = ("db 15, 162", "db 15, 1, 208");
     let (level, saved, bx) = cpu_registers(wide);
@@ -1181,13 +1181,15 @@ fn cpu_level(wide: bool, done: &str) -> String {
     ins("test ebx, 32");
     ins(&format!("jz {done}"));
     ins(&format!("mov {level}, 1"));
-    ins("and ebx, 3221422080");
-    ins("cmp ebx, 3221422080");
-    ins(&format!("jne {done}"));
-    ins(&format!("and {saved}, 230"));
-    ins(&format!("cmp {saved}, 230"));
-    ins(&format!("jne {done}"));
-    ins(&format!("mov {level}, 2"));
+    if most > 1 {
+        ins("and ebx, 3221422080");
+        ins("cmp ebx, 3221422080");
+        ins(&format!("jne {done}"));
+        ins(&format!("and {saved}, 230"));
+        ins(&format!("cmp {saved}, 230"));
+        ins(&format!("jne {done}"));
+        ins(&format!("mov {level}, 2"));
+    }
     lines.push(format!("{done}:\n"));
     lines.concat()
 }
@@ -1225,7 +1227,7 @@ pub fn cpu_choice(d: Dialect, functions: &[(String, String, String)]) -> String 
     }
     // (using no register that has one of a math function's values)
     s.push_str(&d.function_start(&found));
-    s.push_str(&cpu_level(true, "surf_cpu_done"));
+    s.push_str(&cpu_level(true, "surf_cpu_done", 2));
     s.push_str(&format!("    pop {bx}\n    inc {level}\n    cmp {level}, 1\n    lea rax, [{plain}]\n    lea rcx, [{fused}]\n    cmovne rax, rcx\n    lea rcx, [{table}]\n    mov edx, {}\n", functions.len()));
     let saved = saved.trim_end_matches('d');
     s.push_str(&format!("surf_cpu_next:\n    mov {saved}, {}\n    mov {}, {saved}\n    dec edx\n    jnz surf_cpu_next\n    ret\n", d.qword("[rax+rdx*8-8]"), d.qword("[rcx+rdx*8-8]")));
@@ -1241,7 +1243,7 @@ pub fn cpu_check(d: Dialect, need: u32) -> String {
     let missing = d.function_symbol(runtime::CPU_MISSING);
     let (level, _, bx) = cpu_registers(wide);
     let (done, fail) = ("__sf_cpu_done", "__sf_cpu_fail");
-    let mut lines: Vec<String> = vec![cpu_level(wide, done)];
+    let mut lines: Vec<String> = vec![cpu_level(wide, done, need)];
     let mut ins = |s: &str| lines.push(format!("    {s}\n"));
     ins(&format!("cmp {level}, {need}"));
     if !wide {

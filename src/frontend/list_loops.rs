@@ -297,7 +297,7 @@ fn harmless(nodes: &[IRNode], quiet: &HashSet<String>) -> bool {
         } else if name.starts_with("__sf_wide_") && !matches!(name, "__sf_wide_cmp" | "__sf_wide_truth" | "__sf_wide_float") {
             // (those that make one of an int, or of two, write to the first)
             let to = if matches!(name, "__sf_wide_set" | "__sf_wide_from_int" | "__sf_wide_from_pointer" | "__sf_wide_from_u32") { args.first() } else { args.last() };
-            fine &= to.is_some_and(plain_place) || name == "__sf_wide_text";
+            fine &= to.is_some_and(plain_place) || matches!(name, "__sf_wide_text" | "__sf_wide_plain");
         }
     };
     each_expr(nodes, &mut |e| {

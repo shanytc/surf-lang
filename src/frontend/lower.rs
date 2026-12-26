@@ -1837,6 +1837,9 @@ impl Lowering<'_> {
         let buffer = self.temp(Type::Array(Box::new(Type::U8), width.max(130) + 2));
         let out = cast(address_of(Expr::Variable(buffer)), bytes());
         let signed = int(i64::from(with_sign));
+        if matches!(ty, Ty::I64 | Ty::U64) && base == 10 && width == 0 && flags & 4 == 0 {
+            return call("__sf_wide_plain", vec![value, signed, out]);
+        }
         let args = vec![value, signed, int(base), int(upper), int(width as i64), int(flags), out];
         if *ty == Ty::U32 { call("__sf_u32_text", args) } else { self.wide("text", ty, args) }
     }
@@ -2477,6 +2480,70 @@ impl Lowering<'_> {
         name
     }
 
+    /// The string whose characters a `for` loop goes through (see `Parser::for_each`), if it's one: `at < len(text)`, whose body
+    /// starts with `c = *(text + at)`.
+    fn string_gone_through<'e>(&self, cond: &'e Expr, body: &[IRNode]) -> Option<&'e String> {
+        if let Expr::Binary { left, op: Token::Less, right } = unmarked(cond)
+            && let Expr::Variable(at) = unmarked(left)
+            && at.contains("_.at")
+            && let Expr::Call { name, args } = unmarked(right)
+            && name == "len"
+            && let [text] = &args[..]
+            && let Expr::Variable(text) = unmarked(text)
+            && self.types.var(text) == Ty::Str
+            && let Some(IRNode::Assign { name: c, value }) = body.first()
+            && self.types.var(c) == Ty::Char
+            && let Expr::Unary { op: Token::Star, expr } = unmarked(value)
+            && let Expr::Binary { left, op: Token::Plus, right } = unmarked(expr)
+            && matches!(unmarked(left), Expr::Variable(v) if v == text)
+            && matches!(unmarked(right), Expr::Variable(v) if v == at)
+        {
+            return Some(text);
+        }
+        None
+    }
+
+    /// A `for` loop through the characters of the string in variable `text`, which stays as it is: from one character's bytes to
+    /// the next's, where they are and how many worked out once. (`text[at]` would look for each from the string's start.)
+    fn characters(&mut self, text: &str, body_written: &[IRNode], step_written: &[IRNode], out: &mut Vec<IRNode>) {
+        let (first, many, place, c) = (self.temp(bytes()), self.temp(Type::Int), self.temp(Type::Int), self.temp(Type::Int));
+        let var = |name: &String| Expr::Variable(name.clone());
+        let set = |name: &String, value: Expr| IRNode::Assign { name: name.clone(), value };
+        let held = self.expr(&Expr::Variable(text.to_string()));
+        let start = self.c_bytes(held.clone());
+        out.push(set(&first, start));
+        out.push(set(&many, call("__sf_str_size", vec![held])));
+        out.push(set(&place, int(0)));
+        let at = bin(var(&first), Token::Plus, var(&place));
+        let next = set(&place, bin(var(&place), Token::Plus, int(1)));
+        let starts = bin(bin(deref(at.clone()), Token::Ampersand, int(0xC0)), Token::BangEqual, int(0x80));
+        let more = bin(var(&place), Token::Less, var(&many));
+        let Some(IRNode::Assign { name: character, .. }) = body_written.first() else { unreachable!("see `string_gone_through`") };
+        let mut top = vec![
+            set(&c, deref(at.clone())),
+            next.clone(),
+            // (one of more bytes: those after its first go with it)
+            IRNode::If {
+                cond: bin(var(&c), Token::GreaterEqual, int(0x80)),
+                then_branch: vec![
+                    set(&c, call("__sf_str_decode_slow", vec![bin(at, Token::Minus, int(1))])),
+                    IRNode::Loop { cond: Some(more.clone()), body: vec![IRNode::If { cond: starts, then_branch: vec![IRNode::Break(0)], else_branch: None }, next], step: Vec::new() },
+                ],
+                else_branch: None,
+            },
+            set(character, cast(var(&c), Type::Char)),
+        ];
+        self.nonnull.retain(|v| !assigns(body_written, v) && !assigns(step_written, v));
+        let known = self.nonnull.clone();
+        let written_at = self.here.clone();
+        top.extend(self.scoped(&body_written[1..], true));
+        self.nonnull = known.clone();
+        self.here = written_at;
+        let step = self.scoped(step_written, false);
+        self.nonnull = known;
+        out.push(IRNode::Loop { cond: Some(more), body: top, step });
+    }
+
     /// The address of a new temporary struct (or view) of type `t`.
     fn temp_record(&mut self, t: &Ty) -> Expr {
         let area = self.area(t);
@@ -3065,6 +3132,10 @@ impl Lowering<'_> {
                 self.nonnull.retain(|v| !assigns(then_written, v) && !else_written.as_ref().is_some_and(|b| assigns(b, v)));
                 out.push(IRNode::If { cond, then_branch, else_branch });
             }
+            IRNode::Loop { cond: Some(cond), body, step } if self.string_gone_through(cond, body).is_some() => {
+                let text = self.string_gone_through(cond, body).expect("checked").clone();
+                self.characters(&text, body, step, out);
+            }
             IRNode::Loop { cond: written, body: body_written, step: step_written } => {
                 // (a variable given a value in the loop isn't known the next time around)
                 self.nonnull.retain(|v| !assigns(body_written, v) && !assigns(step_written, v));
@@ -3168,6 +3239,7 @@ impl Lowering<'_> {
         // over or a temporary as that is)
         if let Expr::At { expr: inner, at } = e
             && self.types.of(e).in_memory()
+            && !self.types.of(e).is_wide()
         {
             return match self.expr(inner) {
                 lowered @ Expr::Binary { .. } => Expr::At { expr: Part::new(lowered), at: at.clone() },

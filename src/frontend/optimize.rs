@@ -34,8 +34,13 @@ use super::{Expr, IRNode, Literal, PrintArg, Token};
 /// 0: see `lower::makes_collections`.)
 /// (And each call of `__sf_fma()` 1 where the code may multiply and add in one step, `fused`, else 0;
 /// of `__sf_shared()` 1 in the shared runtime, whose functions are only ever called, `shared`, else 0.)
-pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool) {
-    fn expr(e: &mut Expr, fast: bool, fused: bool, shared: bool, collections: bool) {
+/// (And each size of a pointer, `pointer` bytes: what the libraries do for the other processors is left out too.)
+pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, pointer: i64) {
+    fn expr(e: &mut Expr, fast: bool, fused: bool, shared: bool, collections: bool, pointer: i64) {
+        if matches!(e, Expr::Sizeof(super::Type::Pointer(_))) {
+            *e = Expr::Literal(Literal::Int(pointer));
+            return;
+        }
         if let Expr::Call { name, args } = e
             && args.is_empty()
             && matches!(name.as_str(), "__sf_speed" | "__sf_fma" | "__sf_shared" | "__sf_collections" | "__sf_checks")
@@ -51,15 +56,17 @@ pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool) {
             *e = Expr::Literal(Literal::Int(i64::from(on)));
             return;
         }
-        for c in children_mut(e) {
-            expr(c, fast, fused, shared, collections);
+        // (a function called through a value says what it gives as `sizeof` that type: see `lower::CALL`)
+        let typed = usize::from(matches!(e, Expr::Call { name, .. } if name == super::lower::CALL));
+        for c in children_mut(e).into_iter().skip(typed) {
+            expr(c, fast, fused, shared, collections, pointer);
         }
     }
     let collections = super::lower::makes_collections(nodes);
     crate::fast::parts_mut(nodes, |part| {
         for node in part {
             if let IRNode::Function { body, .. } = node {
-                super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections));
+                super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections, pointer));
             }
         }
     });

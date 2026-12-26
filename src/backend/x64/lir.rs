@@ -3356,7 +3356,7 @@ fn wide_marked(e: &Expr) -> bool {
 /// only reads the numbers from.
 fn wide_reads(name: &str) -> usize {
     match name {
-        "__sf_wide_text" | "__sf_wide_float" | "__sf_wide_abs" | "__sf_wide_pow" => 1,
+        "__sf_wide_text" | "__sf_wide_plain" | "__sf_wide_float" | "__sf_wide_abs" | "__sf_wide_pow" => 1,
         "__sf_wide_min" | "__sf_wide_max" | "__sf_wide_cmp" => 2,
         // (its second is; its first is no number's address)
         "__sf_fmt_wide" => 2,
@@ -18004,7 +18004,7 @@ impl Emit<'_, '_, '_> {
     /// A trap for the check just compared (see `CodeGen::trapping`): `j<fails>` to a `ud2` after
     /// the function's code; for the shorter code, `j<holds>` over a `ud2` right there (4 bytes, not
     /// a jump that may take 6).
-    fn trap(&mut self, fails: &str, holds: &str, kind: u8, reg: u8, site: String) {
+    fn trap(&mut self, fails: &str, holds: &str, kind: u8, (reg, len): (u8, i64), at: &str) {
         let label = self.cg.trap_label();
         if self.f.small {
             let over = self.cg.new_label();
@@ -18016,7 +18016,7 @@ impl Emit<'_, '_, '_> {
             self.emit(&format!("j{fails} {label}"));
             self.cg.trap_stubs.push(label.clone());
         }
-        self.cg.trap(label, kind, reg, site);
+        self.cg.traps.push(super::Trap { label, kind, reg, len, at: at.to_string() });
     }
 
     /// Virtual register `v`'s machine register, as `size` bytes.
@@ -19094,11 +19094,7 @@ impl Emit<'_, '_, '_> {
                 }
                 self.emit(&format!("cmp {index}, {len}"));
                 if self.cg.trap_now {
-                    // (a trap: what's reported is the array's length and where the index is written,
-                    // as one piece of data, as `range_errors` has it)
-                    let length: Vec<String> = (*len as i32).to_le_bytes().iter().map(u8::to_string).collect();
-                    let site = self.cg.literal(&format!("{}, {}", length.join(", "), common::encode_string(at)));
-                    self.trap("ae", "b", super::TRAP_RANGE, self.reg[*dst], site);
+                    self.trap("ae", "b", super::TRAP_RANGE, (self.reg[*dst], i64::from(*len as i32)), at);
                     return;
                 }
                 let fail = self.cg.new_label();
@@ -19123,8 +19119,7 @@ impl Emit<'_, '_, '_> {
             Ins::Zero { src, at } => {
                 self.emit(&format!("test {0}, {0}", self.r(*src, 4)));
                 if self.cg.trap_now {
-                    let message = self.cg.string_literal(&format!("error: division by zero at {at}\\n"));
-                    self.trap("z", "nz", super::TRAP_ZERO, 0, message);
+                    self.trap("z", "nz", super::TRAP_ZERO, (0, 0), at);
                     return;
                 }
                 let fail = self.cg.new_label();
@@ -19580,6 +19575,11 @@ impl Emit<'_, '_, '_> {
                 self.emit(&format!("xorpd {XMM_SCRATCH}, {XMM_SCRATCH}"));
                 self.emit(&format!("ucomisd {}, {XMM_SCRATCH}", self.r(*src, 8)));
                 self.emit(&format!("jp {fine}"));
+                if self.cg.trap_now {
+                    self.trap("e", "ne", super::TRAP_ZERO, (0, 0), at);
+                    self.cg.place_label(&fine);
+                    return;
+                }
                 self.emit(&format!("je {fail}"));
                 self.cg.place_label(&fine);
                 self.cg.zero_fails.push((fail, at.clone()));
@@ -19588,8 +19588,7 @@ impl Emit<'_, '_, '_> {
             Ins::Null { src, at } => {
                 self.emit(&format!("test {0}, {0}", self.r(*src, 8)));
                 if self.cg.trap_now {
-                    let site = self.cg.string_literal(at);
-                    self.trap("z", "nz", super::TRAP_NULL, 0, site);
+                    self.trap("z", "nz", super::TRAP_NULL, (0, 0), at);
                     return;
                 }
                 let fail = self.cg.new_label();

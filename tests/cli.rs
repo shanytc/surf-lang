@@ -235,6 +235,9 @@ fn division_by_zero_stops_the_program_with_its_location() {
         ("int", "fn half(a, b) -> int {\n    return a div b;\n}\n\nfn main() {\n    print(\"before\");\n    print(half(1, 0));\n}\n", "prog.sf:2:14"),
         ("float", "fn main() {\n    let zero = 0.0;\n    print(\"before\");\n    print(1.5 / zero);\n}\n", "prog.sf:4:15"),
         ("remainder", "fn main() {\n    let n = 0;\n    print(\"before\");\n    print(7 % n);\n}\n", "prog.sf:4:13"),
+        ("i64", "fn main() {\n    let n: i64 = 0;\n    print(\"before\");\n    let r: i64 = 7 div n;\n    print(r);\n}\n", "prog.sf:4:20"),
+        ("i128", "fn main() {\n    let n: i128 = 0;\n    print(\"before\");\n    print(7 % n);\n}\n", "prog.sf:4:13"),
+        ("u32", "fn main() {\n    let n: u32 = 0;\n    print(\"before\");\n    print(7 div n);\n}\n", "prog.sf:4:13"),
         // a vector's lane
         ("vector", "fn main() {\n    let a = i32x4(8, 6, 4, 2);\n    let b = i32x4(2, 1, 0, 1);\n    print(\"before\");\n    print(a / b);\n}\n", "prog.sf:5:13"),
         // a divisor that's a loop's counter, from 0

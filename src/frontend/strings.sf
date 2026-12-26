@@ -38,9 +38,11 @@ let __sf_big_sizes: [int; 32];
 fn __sf_block(size: int) -> *u8 {
     if size <= 128 && __sf_blocks_off == 0 {
         let class = (size + 15) >> 4;
-        let block = __sf_blocks[class];
+        // (a class of 0 to 8: nothing to check)
+        let kept = (&__sf_blocks as **u8) + class;
+        let block = *kept;
         if block != 0 {
-            __sf_blocks[class] = *(block as **u8);
+            *kept = *(block as **u8);
             return block;
         }
         let held = class << 4;
@@ -190,8 +192,9 @@ fn __sf_block_size(size: int) -> int {
 fn __sf_block_free(block: *u8, size: int) {
     if size <= 128 && __sf_blocks_off == 0 {
         let class = (size + 15) >> 4;
-        *(block as **u8) = __sf_blocks[class];
-        __sf_blocks[class] = block;
+        let kept = (&__sf_blocks as **u8) + class;
+        *(block as **u8) = *kept;
+        *kept = block;
         return;
     }
     // (once threads start: one cut from a run stays in it, freed with it)
@@ -620,7 +623,7 @@ fn __sf_list_last(list: *u8, back: int, size: int, at: *u8) -> *u8 {
 // (code generation knows it doesn't return: see `never_returns` in `backend::x64::lir`)
 fn __sf_list_outside_slow(i: int, count: int, at: *u8) {
     fflush(0);
-    let text: *u8 = malloc(300);
+    let text: *u8 = malloc(300 + strlen(at));
     sprintf(text, "error: index %d is out of range for a list of length %d at %s\n", i, count, at);
     __sf_say(text);
     exit(1);
@@ -713,7 +716,7 @@ fn __sf_str_release_all(at: **u8, n: int) {
 // exit code 1; what was printed before comes first.
 fn __sf_str_out_of_range(i: int, n: int, at: *u8) {
     fflush(0);
-    let text: *u8 = malloc(300);
+    let text: *u8 = malloc(300 + strlen(at));
     sprintf(text, "error: index %d is out of range for a string of length %d at %s\n", i, n, at);
     __sf_say(text);
     exit(1);
@@ -759,6 +762,11 @@ fn __sf_str_decode(p: *u8) -> int {
         return ((b & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
     }
     return ((b & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+}
+
+// The same for one of more bytes, called (a loop through a string's characters: see `characters` in `lower.rs`).
+fn __sf_str_decode_slow(p: *u8) -> int {
+    return __sf_str_decode(p);
 }
 
 // Character `c` written at `out` as UTF-8: how many bytes that took.
@@ -2181,7 +2189,7 @@ fn __sf_enum_no_value(n: int, name: *u8, at: *u8) {
 // comes first.
 fn __sf_null_used(at: *u8) -> *u8 {
     fflush(0);
-    let text: *u8 = malloc(300);
+    let text: *u8 = malloc(300 + strlen(at));
     sprintf(text, "error: null pointer used at %s\n", at);
     __sf_say(text);
     exit(1);
@@ -2363,6 +2371,15 @@ fn __sf_low_zeros(v: u64) -> int {
         n += 1;
     }
     return n;
+}
+
+// The text of the 64-bit number at `a` as it is, in base ten, written to `out` (24 bytes or more), which is returned.
+fn __sf_wide_plain(a: *int, with_sign: int, out: *u8) -> *u8 {
+    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+        out[__sf_digits(*(a as *u64), with_sign, out)] = 0;
+        return out;
+    }
+    return __sf_wide_text(a, with_sign, 10, 0, 0, 0, out);
 }
 
 // The 64-bit number at `a`.

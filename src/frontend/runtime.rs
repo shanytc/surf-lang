@@ -18,6 +18,9 @@ pub const OUT_OF_RANGE: &str = "__sf_out_of_range";
 /// The same for a check made in place: `(index, site)`, where `site` holds the array's length (4
 /// bytes) and then where the index is written.
 pub const OUT_OF_RANGE_AT: &str = "__sf_out_of_range_at";
+/// `__sf_trap_report(site, index)`: the same for a check that's a trap, `site` its entry in the table of them (see
+/// `backend::x64`'s `traps_table`).
+pub const TRAP_REPORT: &str = "__sf_trap_report";
 
 /// `__sf_cpu_missing(level)`: stops the program with `error: this program needs a CPU with AVX2 ...`
 /// (see `common::CPU_CHECK`).
@@ -52,7 +55,7 @@ pub const PRINTF: &str = "__sf_printf";
 /// back becomes, bytes cleared and copied, and a list's index looked at where a loop's are found in range.
 /// A code generator that comes to call another has to add it here: it stops where a function isn't there.
 pub const ASKED: &[&str] = &[
-    DIVISION_BY_ZERO, NULL_USED, OUT_OF_RANGE, OUT_OF_RANGE_AT, CPU_MISSING, CPU_FUSED, FLOAT_TEXT, FLOAT_SPEC, PRINTF, super::lower::COPY, super::lower::ZERO,
+    DIVISION_BY_ZERO, NULL_USED, OUT_OF_RANGE, OUT_OF_RANGE_AT, TRAP_REPORT, CPU_MISSING, CPU_FUSED, FLOAT_TEXT, FLOAT_SPEC, PRINTF, super::lower::COPY, super::lower::ZERO,
     super::lower::INDEX, super::lower::NONNULL, super::list_loops::INDEX_OF, "__sf_list_in",
 ];
 
@@ -329,17 +332,19 @@ pub fn is_runtime(name: &str) -> bool {
 
 /// Whether `name` is one of the runtime's functions that seldom run: the engine of Surf's math
 /// (`math.sf`'s `__sf_e_...` and its fixed-point numbers' `__sf_fx_...`), which a result needs
-/// once in hundreds of thousands, and the second stages that one result in a hundred or fewer comes to.
+/// once in hundreds of thousands, and the second stages that one result in a hundred or fewer comes to;
+/// what says why a program stops, and what takes its command line apart, once.
 /// Each is made for the shortest code at every level, with nothing put in place of its calls but
 /// what's no bigger than a call, and isn't put in place of calls of it: its speed doesn't show, its
 /// size would.
 pub fn cold(name: &str) -> bool {
     engine(name)
+        || matches!(name, DIVISION_BY_ZERO | NULL_USED | OUT_OF_RANGE | OUT_OF_RANGE_AT | TRAP_REPORT | CPU_MISSING)
         || matches!(
             name,
             "__sf_pow_slower" | "__sf_pow_exact" | "__sf_hypot_slower" | "__sf_cbrt_slower" | "__sf_hyperbolic" | "__sf_exp_parts" | "__sf_expm1_parts"
                 | "__sf_exp_slower" | "__sf_exp2_slower" | "__sf_expm1_slower" | "__sf_log_quick" | "__sf_log1p_quick" | "__sf_log_any" | "__sf_asinh_slower"
-                | "__sf_acosh_slower" | "__sf_atan2_slower" | "__sf_atan_tiny" | "__sf_trig" | "__sf_trig_quick" | "__sf_trig_near" | "__sf_sincos_part"
+                | "__sf_command_line" | "__sf_acosh_slower" | "__sf_atan2_slower" | "__sf_atan_tiny" | "__sf_trig" | "__sf_trig_quick" | "__sf_trig_near" | "__sf_sincos_part"
         )
 }
 

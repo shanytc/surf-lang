@@ -35,11 +35,8 @@ fn __sf_fail(message: *u8) {
 fn __sf_cpu_missing(level: int) {
     fflush(0);
     let text: *u8 = malloc(300);
-    if level == 2 {
-        sprintf(text, "error: this program needs a CPU with AVX-512 (it was built with --cpu avx512)\n");
-    } else {
-        sprintf(text, "error: this program needs a CPU with AVX2 (it was built with --cpu avx2)\n");
-    }
+    let which = level == 2 ? 512 : 2;
+    sprintf(text, "error: this program needs a CPU with AVX%d (it was built with --cpu avx%d)\n", level == 2 ? 0 - 512 : 2, which);
     __sf_say(text);
     exit(1);
 }
@@ -920,7 +917,7 @@ fn __sf_near_unsigned(i: int, same: int, at: *u8) -> int {
 
 fn __sf_far(at: *u8) {
     fflush(0);
-    let text: *u8 = malloc(300);
+    let text: *u8 = malloc(300 + strlen(at));
     sprintf(text, "error: index is out of range (past what 32 bits hold) at %s\n", at);
     __sf_say(text);
     exit(1);
@@ -932,11 +929,38 @@ fn __sf_out_of_range_at(i: int, site: *u8) {
     __sf_out_of_range(i, *(site as *int), site + 4);
 }
 
+// A failed check that's a trap (see `traps_table` in `backend/x64.rs`), where the program goes on once it's caught. `site` is
+// its entry of the table: its address (8 bytes); the file it's written in (8); what failed (2 bits: 0 an index, 1 a null
+// pointer, 2 a division), the index's register (5), the column (9) and the line (16; 0 where the file's name says both); and
+// the array's length.
+fn __sf_trap_report(site: *int, index: int) {
+    fflush(0);
+    let file = *((site + 2) as **u8);
+    let what = site[4] & 3;
+    let line = (site[4] >> 16) & 0xFFFF;
+    let text: *u8 = malloc(300 + strlen(file));
+    let n = 0;
+    if what == 0 {
+        n = sprintf(text, "error: index %d is out of range for an array of %d", index, site[5]);
+    } else if what == 1 {
+        n = sprintf(text, "error: null pointer used");
+    } else {
+        n = sprintf(text, "error: division by zero");
+    }
+    n += sprintf(text + n, " at %s", file);
+    if line != 0 {
+        n += sprintf(text + n, ":%d:%d", line, (site[4] >> 7) & 511);
+    }
+    sprintf(text + n, "\n");
+    __sf_say(text);
+    exit(1);
+}
+
 // `error: index 10 is out of range for an array of 10 at prog.sf:5:7` on stderr, then exit code
 // 1; what was printed before comes first.
 fn __sf_out_of_range(i: int, n: int, at: *u8) {
     fflush(0);
-    let text: *u8 = malloc(300);
+    let text: *u8 = malloc(300 + strlen(at));
     sprintf(text, "error: index %d is out of range for an array of %d at %s\n", i, n, at);
     __sf_say(text);
     exit(1);
