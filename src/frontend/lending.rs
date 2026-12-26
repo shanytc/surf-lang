@@ -65,6 +65,8 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
     // the methods that only read `self` (each is assumed to, until it's seen not to)
     let mut readers: HashSet<String> =
         functions.iter().filter(|(_, (params, _))| params.first().is_some_and(|(p, _)| p == "self")).map(|(name, _)| name.to_string()).collect();
+    // (one without its body here: as it's known to be)
+    readers.retain(|f| crate::incremental::stub_is("self readers", f) != Some(false));
     loop {
         let check = Check { types, defs, readers: &readers };
         let changing: Vec<String> = readers.iter().filter(|f| !check.stmts(functions[f.as_str()].1, &param_var(f, "self"))).cloned().collect();

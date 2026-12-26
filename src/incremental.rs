@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use crate::fast::{HashMap, HashSet};
+use crate::frontend::types::{Ty, Types};
+use crate::frontend::{Expr, IRNode, Token, Type};
 
 // ---------------------------------------------------------------- what's known of the whole program
 
@@ -71,7 +73,9 @@ pub fn parsed<'n>(sources: &crate::diagnostics::Sources, written: &[(String, usi
         // (the program's own first)
         found.swap(0, sources.main);
         for (_, functions) in found {
-            functions.sort_by_key(|(_, at, ..)| *at);
+            functions.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+            // (a function may be read twice)
+            functions.dedup();
         }
         facts.insert("globals".to_string(), globals.filter_map(|g| g.strip_prefix("__sf_g_")).map(|g| (g.to_string(), String::new())).collect());
     }
@@ -228,6 +232,31 @@ pub fn settle_leaves<V>(now: &mut HashMap<(String, String), V>) {
     }
 }
 
+/// Whether the record says `what` of function `name`, which has no body here.
+pub fn stub_is(what: &str, name: &str) -> Option<bool> {
+    match &*MODE.read().unwrap() {
+        Mode::Given(given, _) if given.stubs.contains(name) => Some(given.facts.get(what).is_some_and(|said| said.contains_key(name))),
+        _ => None,
+    }
+}
+
+/// The program's structs and their fields: a changed method may give its struct another field.
+pub fn settle_shapes(now: impl Iterator<Item = (String, String)>) {
+    match &mut *MODE.write().unwrap() {
+        Mode::Off => {}
+        Mode::Kept(facts, ..) => drop(facts.insert("shapes".to_string(), now.collect())),
+        Mode::Given(given, otherwise) => {
+            let before = given.facts.get("shapes");
+            for (name, shape) in now {
+                if before.and_then(|b| b.get(&name)).is_some_and(|b| *b != shape) {
+                    crate::fast::done(&format!("otherwise: the fields of {name}"));
+                    *otherwise = true;
+                }
+            }
+        }
+    }
+}
+
 /// What's known of the program's variables, `what`, by their names or symbols (`now` has more: the functions'
 /// own): of those the whole program has, what the record says.
 pub fn settle_globals<V>(what: &str, mut now: HashMap<String, V>) -> HashMap<String, V> {
@@ -298,11 +327,30 @@ pub fn made_in_way(way: usize) {
     }
 }
 
-/// The program's functions, by name.
-pub fn functions<'n>(names: impl Iterator<Item = &'n String>) {
-    if let Mode::Kept(facts, ..) = &mut *MODE.write().unwrap() {
-        facts.insert("functions".to_string(), names.map(|name| (name.clone(), String::new())).collect());
+/// The program's functions, by name, and which of them call each.
+pub fn functions(nodes: &[IRNode]) {
+    let Mode::Kept(facts, ..) = &mut *MODE.write().unwrap() else { return };
+    let own = |name: &str| !crate::frontend::runtime::is_runtime(name) || crate::frontend::structs::method_parts(name).is_some();
+    let names = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name) } else { None });
+    let mut callers: BTreeMap<String, String> = names.clone().map(|name| (name.clone(), String::new())).collect();
+    facts.insert("functions".to_string(), callers.clone());
+    callers.retain(|name, _| own(name));
+    for node in nodes {
+        let IRNode::Function { name, body, .. } = node else { continue };
+        let called = std::cell::RefCell::new(HashSet::default());
+        crate::frontend::optimize::visit(
+            body,
+            &mut |n| if let IRNode::Call { name, .. } = n { called.borrow_mut().insert(name.clone()); },
+            &mut |e| if let Expr::Call { name, .. } = e { called.borrow_mut().insert(name.clone()); },
+        );
+        for other in called.into_inner() {
+            if let Some(all) = callers.get_mut(&other) {
+                all.push_str(name);
+                all.push(' ');
+            }
+        }
     }
+    facts.insert("callers".to_string(), callers);
 }
 
 /// A file of the program read, shown as `name` in errors.
@@ -325,12 +373,207 @@ pub fn read(path: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+// ---------------------------------------------------------------- types that aren't written
+
+/// Type `ty` in letters `read_type` reads; None for the few a signature that isn't written seldom has.
+fn write_type(ty: &Type) -> Option<String> {
+    Some(match ty {
+        Type::Infer | Type::Auto | Type::Function(..) | Type::Cell(_) | Type::Trait(_) | Type::Vector(..) => return None,
+        Type::Pointer(to) => format!("*{}", write_type(to)?),
+        Type::Struct(name) => format!("struct {name}"),
+        Type::Enum(name) => format!("enum {name}"),
+        Type::Array(of, n) => format!("[{n}]{}", write_type(of)?),
+        plain => plain.name(),
+    })
+}
+
+fn read_type(text: &str) -> Option<Type> {
+    if let Some(to) = text.strip_prefix('*') {
+        return Some(Type::Pointer(Box::new(read_type(to)?)));
+    }
+    if let Some((n, of)) = text.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        return Some(Type::Array(Box::new(read_type(of)?), n.parse().ok()?));
+    }
+    if let Some(name) = text.strip_prefix("struct ") {
+        return Some(Type::Struct(name.to_string()));
+    }
+    if let Some(name) = text.strip_prefix("enum ") {
+        return Some(Type::Enum(name.to_string()));
+    }
+    use Type::*;
+    [Int, Float, F32, String, Char, I8, U8, Bool, I16, U16, U32, I64, U64, I128, U128, Void].into_iter().find(|ty| ty.name() == text)
+}
+
+/// The type of parameter `at` (or of the result) of function `name`, where it isn't written: as it was worked out
+/// for the whole program, whose calls and code the small one hasn't.
+pub fn signature(name: &str, at: Option<usize>) -> Option<Type> {
+    let Mode::Given(given, _) = &*MODE.read().unwrap() else { return None };
+    let mut types = given.facts.get("signatures")?.get(name)?.split(';');
+    let result = types.next()?;
+    read_type(match at {
+        Some(at) => types.nth(at)?,
+        None => result,
+    })
+}
+
+/// What's worked out of the types that aren't written: each such function's signature, and what each function says of
+/// others' (what it calls them with, and gives the variables and fields that all see). The code of a function made
+/// again has to say the same.
+pub fn settle_types(nodes: &[IRNode], types: &Types) {
+    if is_off() {
+        return;
+    }
+    let name_of = |ty: Ty| format!("{:?}", ty.resolved());
+    let own = |name: &str| !crate::frontend::runtime::is_runtime(name) || crate::frontend::structs::method_parts(name).is_some();
+    let kept = matches!(*MODE.read().unwrap(), Mode::Kept(..));
+    let mut signatures: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for node in nodes {
+        match node {
+            IRNode::Function { name, params, return_type, .. } if own(name) && (return_type.has_holes() || params.iter().any(|(_, ty)| ty.has_holes())) => {
+                let each = types.param_types(name).unwrap_or_default().into_iter();
+                let all: Vec<String> = std::iter::once(types.returns(name).resolved()).chain(each).map(|ty| write_type(&ty.declared()).unwrap_or("?".to_string())).collect();
+                signatures.insert(name.clone(), all.join(";"));
+            }
+            IRNode::VarDecl(locals) => {
+                for local in locals {
+                    seen.insert(local.name.clone(), name_of(types.var(&local.name)));
+                }
+            }
+            _ => {}
+        }
+    }
+    for ((strukt, field), ty) in types.made_fields() {
+        seen.insert(format!(".{strukt}.{field}"), name_of(ty.clone()));
+    }
+    if !kept {
+        let Mode::Given(given, _) = &*MODE.read().unwrap() else { return };
+        signatures = given.facts.get("signatures").cloned().unwrap_or_default();
+    }
+    // what a function's code says of them
+    let short: HashSet<&str> = signatures.keys().filter_map(|name| crate::frontend::structs::method_parts(name)).map(|(_, method)| method).collect();
+    let open: HashSet<String> = signatures.keys().flat_map(|name| types.params_of(name).to_vec()).collect();
+    let fields: HashSet<&str> = seen.keys().filter_map(|name| name.strip_prefix('.')).filter_map(|name| name.rsplit_once('.')).map(|(_, field)| field).collect();
+    let made = made_again();
+    let mut says: BTreeMap<String, String> = BTreeMap::new();
+    for node in nodes {
+        let IRNode::Function { name, body, .. } = node else { continue };
+        if !own(name) || !(kept || made.contains(name)) {
+            continue;
+        }
+        let said: std::cell::RefCell<BTreeSet<String>> = Default::default();
+        let note = |what: String| drop(said.borrow_mut().replace(what));
+        let of = |e: &Expr| name_of(types.of(e));
+        let all = |args: &[Expr]| args.iter().map(&of).collect::<Vec<_>>().join(",");
+        let global = |v: &String| open.contains(v) || seen.contains_key(v);
+        let names = |e: &Expr| {
+            let mut found: Vec<String> = Vec::new();
+            each(e, &mut |e| match e {
+                Expr::Variable(v) if global(v) => found.push(v.clone()),
+                Expr::Field { field, .. } if fields.contains(field.as_str()) => found.push(format!(".{field}")),
+                _ => {}
+            });
+            found.join(" ")
+        };
+        let called = |name: &String, args: &[Expr]| {
+            if signatures.contains_key(name) {
+                note(format!("{name}({})", all(args)));
+            }
+            for a in args {
+                if let Expr::Literal(crate::frontend::Literal::String(f)) = a
+                    && (signatures.contains_key(f) || f.starts_with("__sf_lambda"))
+                    && name.starts_with('#')
+                {
+                    note(format!("{name} {f}"));
+                }
+            }
+        };
+        let gives = signatures.get(name).is_some();
+        crate::frontend::optimize::visit(
+            body,
+            &mut |n| match n {
+                IRNode::Call { name, args } => called(name, args),
+                IRNode::Assign { name, value } if global(name) => note(format!("{name} = {}", of(value))),
+                IRNode::Store { dst, value } => {
+                    let into = names(dst);
+                    if !into.is_empty() {
+                        note(format!("{into} := {}", of(value)));
+                    }
+                }
+                IRNode::Return(Some(value)) if gives => note(format!("return {}", of(value))),
+                _ => {}
+            },
+            &mut |e| match e {
+                Expr::Call { name, args } => called(name, args),
+                Expr::Method { receiver, method, args } => {
+                    let on = names(receiver);
+                    if short.contains(method.as_str()) || !on.is_empty() {
+                        note(format!("{on}.{method}({})", all(args)));
+                    }
+                }
+                Expr::Unary { op: Token::Ampersand, expr } => {
+                    let of = names(expr);
+                    if !of.is_empty() {
+                        note(format!("&{of}"));
+                    }
+                }
+                _ => {}
+            },
+        );
+        says.insert(name.clone(), said.into_inner().into_iter().collect::<Vec<_>>().join("\n"));
+    }
+    match &mut *MODE.write().unwrap() {
+        Mode::Off => {}
+        Mode::Kept(facts, ..) => {
+            facts.insert("signatures".to_string(), signatures);
+            facts.insert("types".to_string(), seen);
+            says.retain(|_, said| !said.is_empty());
+            facts.insert("said of types".to_string(), says);
+        }
+        Mode::Given(given, otherwise) => {
+            let none = BTreeMap::new();
+            let (before, known) = (given.facts.get("said of types").unwrap_or(&none), given.facts.get("types").unwrap_or(&none));
+            let more = given.changed.iter().find(|name| {
+                let now = says.get(*name).map_or("", String::as_str);
+                now != before.get(*name).map_or("", String::as_str) || (!signatures.is_empty() && now.contains("__sf_lambda"))
+            });
+            if let Some(name) = more {
+                crate::fast::done(&format!("otherwise: what's said of types in {name}"));
+                *otherwise = true;
+            }
+            // (a variable or field all see, of another type than in the whole program)
+            if let Some((name, _)) = seen.iter().find(|(name, ty)| known.get(*name).is_some_and(|before| before != *ty)) {
+                crate::fast::done(&format!("otherwise: the type of {name}"));
+                *otherwise = true;
+            }
+        }
+    }
+}
+
+fn made_again() -> HashSet<String> {
+    match &*MODE.read().unwrap() {
+        Mode::Given(given, _) => given.changed.clone(),
+        _ => HashSet::default(),
+    }
+}
+
+/// `f` with `e` and each expression in it.
+fn each(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    for inner in crate::frontend::optimize::children(e) {
+        each(inner, f);
+    }
+}
+
 // ---------------------------------------------------------------- the record
 
-/// Where a function is written in its file: its item's start, the `{` of its body, and past its `}`.
+/// Where a function is written in its file: its item's start (a method's: its name), the `{` of its body
+/// (or the `:` before it, where it's told by its indentation), and past its end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Written {
     pub name: String,
+    /// its name as it's written, if it's a method
+    pub method: Option<String>,
     pub start: usize,
     pub open: usize,
     pub end: usize,
@@ -358,6 +601,8 @@ pub struct Record {
     pub parts: Vec<Vec<String>>,
     /// what the runtime's object defines
     pub runtime: Vec<String>,
+    /// the code of those with a number in their name (see `numbered`), as `alike` has it
+    pub code: Vec<(String, u64)>,
     /// the names the program's data has
     pub data: Vec<(String, String)>,
 }
@@ -431,6 +676,7 @@ impl Record {
             out.number(f.functions.len() as u64);
             for w in &f.functions {
                 out.text(&w.name);
+                out.text(w.method.as_deref().unwrap_or_default());
                 [w.start, w.open, w.end].iter().for_each(|n| out.number(*n as u64));
             }
         }
@@ -446,6 +692,11 @@ impl Record {
         out.number(self.parts.len() as u64);
         self.parts.iter().for_each(|p| out.texts(p));
         out.texts(&self.runtime);
+        out.number(self.code.len() as u64);
+        for (name, code) in &self.code {
+            out.text(name);
+            out.number(*code);
+        }
         out.number(self.data.len() as u64);
         for (name, has) in &self.data {
             out.text(name);
@@ -468,7 +719,7 @@ impl Record {
         let files = (0..from.count()?)
             .map(|_| {
                 let (path, size, time, text) = (PathBuf::from(from.text()?), from.number()?, u128::from(from.number()?), from.text()?);
-                let functions = (0..from.count()?).map(|_| Some(Written { name: from.text()?, start: from.number()? as usize, open: from.number()? as usize, end: from.number()? as usize })).collect::<Option<_>>()?;
+                let functions = (0..from.count()?).map(|_| Some(Written { name: from.text()?, method: Some(from.text()?).filter(|m| !m.is_empty()), start: from.number()? as usize, open: from.number()? as usize, end: from.number()? as usize })).collect::<Option<_>>()?;
                 Some(SourceFile { path, size, time, text, functions })
             })
             .collect::<Option<_>>()?;
@@ -480,7 +731,7 @@ impl Record {
             })
             .collect::<Option<_>>()?;
         let parts = (0..from.count()?).map(|_| from.texts()).collect::<Option<_>>()?;
-        Some(Record { key: key.to_string(), libraries, again, files, facts, parts, runtime: from.texts()?, data: (0..from.count()?).map(|_| Some((from.text()?, from.text()?))).collect::<Option<_>>()? })
+        Some(Record { key: key.to_string(), libraries, again, files, facts, parts, runtime: from.texts()?, code: (0..from.count()?).map(|_| Some((from.text()?, from.number()?))).collect::<Option<_>>()?, data: (0..from.count()?).map(|_| Some((from.text()?, from.text()?))).collect::<Option<_>>()? })
     }
 }
 
@@ -514,7 +765,12 @@ fn item_start(text: &str, name: usize) -> Option<usize> {
     let mut above = text[..start].lines().rev().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("//"));
     match above.next() {
         None => Some(start),
-        Some(line) => (line.ends_with(['}', ';'])).then_some(start),
+        // (the end of another item, the lines of another's body, or one that's whole by itself)
+        Some(line) => {
+            let whole = line.ends_with(['}', ';']) || line.ends_with("*/") || (line.starts_with("#") && !line.starts_with("#[") && !line.ends_with('\\'));
+            let indented = text[..start].lines().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with([' ', '\t']));
+            (whole || indented || ["import ", "from ", "use "].iter().any(|w| line.starts_with(w))).then_some(start)
+        }
     }
 }
 
@@ -526,17 +782,62 @@ pub fn written(text: &str, found: &[(String, usize, usize, usize)]) -> Vec<Writt
     let places: Vec<usize> = if ascii { Vec::new() } else { text.char_indices().map(|(at, _)| at).chain([text.len()]).collect() };
     let byte = |at: usize| if ascii { Some(at) } else { places.get(at).copied() };
     let mut out: Vec<Written> = Vec::new();
-    for (name, at, open, end) in found {
-        let (Some(at), Some(open), Some(end)) = (byte(*at), byte(*open), byte(*end)) else { continue };
-        // (as it's written there, and not one made of a macro or inside another)
-        if end > text.len() || !text[at..].starts_with(name.as_str()) || !text[open..].starts_with('{') || !text[..end].ends_with('}') || out.last().is_some_and(|last| last.end > at) {
+    for (i, (name, at, open, end)) in found.iter().enumerate() {
+        // (the copies of a template are written in one place)
+        if i > 0 && found[i - 1].1 == *at || found.get(i + 1).is_some_and(|next| next.1 == *at) {
             continue;
         }
-        if let Some(start) = item_start(text, at) {
-            out.push(Written { name: name.clone(), start, open, end });
+        let of_struct = crate::frontend::structs::method_parts(name).is_some();
+        let (Some(at), Some(open), Some(end)) = (byte(*at), byte(*open), byte(*end)) else { continue };
+        // (as it's written there, and not one made of a macro or inside another)
+        if end > text.len() || (!of_struct && !text[at..].starts_with(name.as_str())) || !(text[open..].starts_with('{') && text[..end].ends_with('}') || text[open..].starts_with(':')) || out.last().is_some_and(|last| last.end > at) {
+            continue;
+        }
+        // (one told by its indentation: up to the next line that's no further in than it)
+        let end = if text[open..].starts_with(':') {
+            match lines_end(text, at, open) {
+                Some(found) if found >= end => found,
+                _ => continue,
+            }
+        } else {
+            end
+        };
+        if of_struct {
+            let word: String = text[at..open].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if !word.is_empty() {
+                out.push(Written { name: name.clone(), method: Some(word), start: at, open, end });
+            }
+        } else if let Some(start) = item_start(text, at) {
+            out.push(Written { name: name.clone(), method: None, start, open, end });
         }
     }
     out
+}
+
+/// Past the last line of the body that starts after the `:` at `open` of the function whose name is at `at`: the
+/// lines further in than that one's.
+fn lines_end(text: &str, at: usize, open: usize) -> Option<usize> {
+    let line = &text[text[..at].rfind('\n').map_or(0, |n| n + 1)..at];
+    let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let own = indent(line);
+    let mut end = None;
+    let mut from = open + text[open..].find('\n')? + 1;
+    for line in text[from..].split_inclusive('\n') {
+        if !line.trim().is_empty() {
+            if indent(line) <= own {
+                break;
+            }
+            end = Some(from + line.trim_end().len());
+        }
+        from += line.len();
+    }
+    end
+}
+
+/// Whether `line` is one for the preprocessor (and no comment of Python's).
+fn directive(line: &str) -> bool {
+    let word = line.trim_start().strip_prefix('#').map(str::trim_start);
+    word.is_some_and(|w| ["define", "undef", "if", "el", "end", "include", "pragma", "line", "error", "import"].iter().any(|d| w.starts_with(d)))
 }
 
 /// Past the `}` that ends the block that `text` starts with (at its `{`).
@@ -571,18 +872,20 @@ fn compared(old: &SourceFile, text: &str) -> Option<(Vec<Written>, Vec<usize>)> 
         }
         let (start, open) = (at + f.start - from, at + same.len());
         let body = &old.text[f.open..f.end];
-        let end = if text[open..].starts_with(body) {
+        let lines = body.starts_with(':');
+        let whole = |end: usize| if lines { lines_end(text, start, open) == Some(end) } else { true };
+        let end = if text[open..].starts_with(body) && whole(open + body.len()) {
             open + body.len()
         } else {
-            let end = open + block_end(&text[open..])?;
+            let end = if lines { lines_end(text, start, open)? } else { open + block_end(&text[open..])? };
             // (a line for the preprocessor may change what's after it)
-            if text[open..end].lines().chain(body.lines()).any(|line| line.trim_start().starts_with('#')) {
+            if text[open..end].lines().chain(body.lines()).any(directive) {
                 return None;
             }
             changed.push(i);
             end
         };
-        functions.push(Written { name: f.name.clone(), start, open, end });
+        functions.push(Written { name: f.name.clone(), method: f.method.clone(), start, open, end });
         (at, from) = (end, f.end);
     }
     (text.get(at..)? == &old.text[from..]).then_some((functions, changed))
@@ -631,7 +934,10 @@ impl Record {
             }
             let Ok(text) = std::fs::read_to_string(&self.files[i].path) else { return Next::All };
             if text != self.files[i].text {
-                let Some((functions, others)) = compared(&self.files[i], &text) else { return Next::All };
+                let Some((functions, others)) = compared(&self.files[i], &text) else {
+                    crate::fast::done("otherwise: outside functions");
+                    return Next::All;
+                };
                 let globals = globals.get_or_insert_with(|| self.facts.get("globals").map(|g| g.keys().cloned().collect()).unwrap_or_default());
                 let globals: HashSet<&str> = globals.iter().map(String::as_str).collect();
                 let old = &self.files[i];
@@ -657,34 +963,33 @@ impl Record {
     /// The program of the functions `changed` and what they call: the others left out, their lines empty, so
     /// that the places in it are the same.
     pub fn small(&self, changed: HashSet<String>) -> Option<Small> {
+        // (by their names, and by the words they're called with)
         let mut places: HashMap<&str, (usize, usize)> = HashMap::default();
+        let mut called: HashMap<&str, Vec<(usize, usize)>> = HashMap::default();
         for (i, f) in self.files.iter().enumerate() {
             for (k, w) in f.functions.iter().enumerate() {
                 if places.insert(&w.name, (i, k)).is_some() {
                     return None;
                 }
+                called.entry(w.method.as_deref().unwrap_or(&w.name)).or_default().push((i, k));
             }
         }
         let mut wanted: HashSet<(usize, usize)> = HashSet::default();
-        let made: HashSet<&str> = self.parts.iter().flatten().map(String::as_str).collect();
+        let made: HashSet<&str> = self.parts.iter().flatten().chain(&self.runtime).map(String::as_str).collect();
         // where one that's put in place of its calls changed, so did the functions that call it
         let inline: HashSet<&str> = ["ir inline", "empty", "inline", "leaves"].iter().filter_map(|what| self.facts.get(*what)).flat_map(|said| said.keys().map(String::as_str)).collect();
         let mut again: HashSet<String> = changed.clone();
         let mut spread: Vec<String> = changed.iter().filter(|name| inline.contains(name.as_str())).cloned().collect();
+        let callers = self.facts.get("callers");
         while let Some(name) = spread.pop() {
-            for f in &self.files {
-                let text = f.text.as_str();
-                for (at, _) in text.match_indices(name.as_str()) {
-                    if at > 0 && in_name(text.as_bytes()[at - 1]) || text.as_bytes().get(at + name.len()).is_some_and(|c| in_name(*c)) {
-                        continue;
-                    }
-                    let i = f.functions.partition_point(|w| w.end <= at);
-                    if let Some(w) = f.functions.get(i).filter(|w| w.start <= at && w.name != name)
-                        && again.insert(w.name.clone())
-                        && inline.contains(w.name.as_str())
-                    {
-                        spread.push(w.name.clone());
-                    }
+            for caller in callers.and_then(|c| c.get(&name)).into_iter().flat_map(|all| all.split_whitespace()) {
+                // (called where the program's variables get their values, in a lambda, or in a function not told apart)
+                if !places.contains_key(caller) {
+                    crate::fast::done(&format!("otherwise: {name} is in {caller}"));
+                    return None;
+                }
+                if again.insert(caller.to_string()) && inline.contains(caller) {
+                    spread.push(caller.to_string());
                 }
             }
         }
@@ -699,14 +1004,21 @@ impl Record {
             }
             left.push(&f.text[at..]);
         }
+        // (a struct's methods are all there, those that may be called without a word of it too)
+        for (i, f) in self.files.iter().enumerate() {
+            for (k, w) in f.functions.iter().enumerate().filter(|(_, w)| w.method.is_some()) {
+                wanted.insert((i, k));
+                left.push(&f.text[w.start..if whole(w) { w.end } else { w.open }]);
+            }
+        }
         left.extend(again.iter().map(String::as_str));
         while let Some(text) = left.pop() {
             for word in words(text) {
-                if let Some(place @ (i, k)) = places.get(word)
-                    && wanted.insert(*place)
-                {
-                    let w = &self.files[*i].functions[*k];
-                    left.push(&self.files[*i].text[w.start..if whole(w) { w.end } else { w.open }]);
+                for (i, k) in called.get(word).into_iter().flatten() {
+                    if wanted.insert((*i, *k)) {
+                        let w = &self.files[*i].functions[*k];
+                        left.push(&self.files[*i].text[w.start..if whole(w) { w.end } else { w.open }]);
+                    }
                 }
             }
         }
@@ -730,9 +1042,10 @@ impl Record {
                 // (what a function called needs to be is its signature)
                 let from = if called { w.open } else { w.start };
                 text.push_str(&f.text[at..from]);
-                text.push_str(if called { "{" } else { "" });
+                let lines = f.text[w.open..].starts_with(':');
+                text.push_str(if !called { "" } else if lines { ": pass" } else { "{" });
                 text.extend(f.text[from..w.end].bytes().filter(|c| *c == b'\n').map(char::from));
-                text.push_str(if called { "}" } else { "" });
+                text.push_str(if called && !lines { "}" } else { "" });
                 at = w.end;
             }
             text.push_str(&f.text[at..]);
@@ -833,13 +1146,28 @@ impl<'t> Taken<'t> {
     }
 }
 
-/// Whether a name of the compiler's own has a number that counts what the program has: another in the small one.
-fn counted(name: &str) -> bool {
-    let plain = name.trim_start_matches("sf_");
-    ["lit", "__sf_text", "__sf_short", "__sf_table", "g___sf_text", "g___sf_short", "g___sf_table", "__sf_a", "__sf_lambda", "_text", "_short", "_table", "_a", "_lambda"]
-        .iter()
-        .any(|start| plain.strip_prefix(start).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit())))
-        || name.contains("lambda")
+/// Whether function `name` may be one the compiler makes and numbers (`sf___sf_l5Point_1`, a lambda), whose number
+/// is another function's in another program.
+fn numbered(name: &str) -> bool {
+    name.starts_with("sf___sf_") && name.bytes().any(|c| c.is_ascii_digit())
+}
+
+/// The code of a function, the same for two that do the same: its labels numbered as they come, and what's in the
+/// texts it names (as `has` tells) rather than their names.
+fn alike(text: &str, has: &dyn Fn(&str) -> Option<String>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let labels = std::cell::RefCell::new(HashMap::default());
+    let same = renamed(text, &|name| {
+        if name.starts_with("label_") || name.starts_with(TRAP) {
+            let mut labels = labels.borrow_mut();
+            let next = labels.len();
+            return Some(format!("label{}", labels.entry(name.to_string()).or_insert(next)));
+        }
+        if name.starts_with("lit") { has(name) } else { None }
+    });
+    let mut hash = std::hash::DefaultHasher::new();
+    same.trim().hash(&mut hash);
+    hash.finish()
 }
 
 /// `text` with each of its names that `named` has another for.
@@ -862,17 +1190,23 @@ impl Record {
     /// Puts the code of the functions `changed` (as assembly names them), made in the small program `asm`, in the
     /// place of the old in the parts of `folder`: which parts are other than before, with their text. None if it
     /// needs something the program doesn't have and that can't be added.
-    pub fn put(&mut self, folder: &Path, asm: &str, changed: &[String]) -> Option<Vec<(usize, String)>> {
+    pub fn put(&mut self, folder: &Path, asm: &str, changed: &[String], stubs: &[String]) -> Option<Vec<(usize, String)>> {
         let (own, runtime) = crate::toolchain::split_runtime(asm);
-        let (own, runtime) = (Taken::of(own)?, runtime.and_then(Taken::of).unwrap_or_default());
-        let owner: HashMap<&str, usize> = self.parts.iter().enumerate().flat_map(|(i, names)| names.iter().map(move |name| (name.as_str(), i))).collect();
-        let known: HashSet<&str> = self.runtime.iter().map(String::as_str).chain(owner.keys().copied()).collect();
+        let (mut own, mut runtime) = (Taken::of(own)?, runtime.and_then(Taken::of).unwrap_or_default());
+        // (those without their bodies have no code of their own)
+        for name in stubs {
+            own.functions.remove(name.as_str());
+            runtime.functions.remove(name.as_str());
+        }
+        let owner: HashMap<&str, usize> = self.parts.iter().chain([&self.runtime]).enumerate().flat_map(|(i, names)| names.iter().map(move |name| (name.as_str(), i))).collect();
+        let known: HashSet<&str> = owner.keys().copied().collect();
         // (data is the program's if it has the same bytes; a number of the compiler's own, as in `lit5`, may be another's)
         let data: HashMap<&str, &str> = self.data.iter().map(|(name, has)| (name.as_str(), has.as_str())).collect();
         let same: HashMap<&str, &str> = self.data.iter().filter(|(name, _)| name.starts_with("lit")).map(|(name, has)| (has.as_str(), name.as_str())).collect();
         let none = BTreeMap::new();
         let globals = self.facts.get("globals").unwrap_or(&none);
         let has = |name: &str| own.data.get(name).map(|text| contents(text));
+        let code_of: HashMap<&str, u64> = self.code.iter().map(|(name, code)| (name.as_str(), *code)).collect();
         // the name the program has data `name` by, if it has it
         let shared = |name: &str| -> Option<String> {
             let global = name.strip_prefix("sf___sf_g_").is_some_and(|g| globals.contains_key(g));
@@ -891,9 +1225,28 @@ impl Record {
             let Some(part) = owner.get(name.as_str()) else { continue };
             parts.entry(*part).or_default().push(name);
         }
+        // the numbered functions that are the program's too: the same code, and so in all they call and name
+        let code_here = |name: &str| own.functions.get(name).or_else(|| runtime.functions.get(name)).copied();
+        let mut same_code: HashSet<&str> = own.functions.iter().chain(&runtime.functions).filter(|(name, _)| numbered(name) && !changed.iter().any(|c| c == *name)).filter(|(name, text)| code_of.get(*name) == Some(&alike(text, &has))).map(|(name, _)| *name).collect();
+        loop {
+            let other: Vec<&str> = same_code
+                .iter()
+                .copied()
+                .filter(|name| {
+                    let text = code_here(name).unwrap_or_default();
+                    symbols(text).any(|s| if own.data.contains_key(s) { shared(s).is_none() } else { numbered(s) && code_here(s).is_some() && !changed.iter().any(|c| c == s) && !same_code.contains(s) })
+                })
+                .collect();
+            if other.is_empty() {
+                break;
+            }
+            same_code.retain(|name| !other.contains(name));
+        }
         self.again += 1;
         let again = self.again;
-        let read = |i: usize| std::fs::read_to_string(part(folder, Some(i), "asm")).ok();
+        // (the runtime's after them)
+        let count = self.parts.len();
+        let read = |i: usize| std::fs::read_to_string(part(folder, (i < count).then_some(i), "asm")).ok();
         let mut texts: BTreeMap<usize, String> = BTreeMap::new();
         // the places where a check failed stops the program: a row for each in the first part's table
         let traps: HashMap<&str, &str> = own.data.get(TRAPS).map(|t| rows(t).collect()).unwrap_or_default();
@@ -907,7 +1260,19 @@ impl Record {
                 let mut imports: BTreeSet<(String, String)> = BTreeSet::new();
                 let mut left = vec![name];
                 let mut done: HashSet<&str> = HashSet::from_iter([name]);
-                let apart = |other: &str| other != name && if own.data.contains_key(other) { shared(other).is_none() } else { counted(other) || !known.contains(other) };
+                let apart = |other: &str| {
+                    if other == name {
+                        false
+                    } else if own.data.contains_key(other) {
+                        shared(other).is_none()
+                    } else if !known.contains(other) {
+                        true
+                    } else if changed.iter().any(|c| c == other) || !numbered(other) {
+                        false
+                    } else {
+                        code_here(other).is_some() && !same_code.contains(other)
+                    }
+                };
                 let new_name = |other: &str| -> Option<String> {
                     if other.starts_with("label_") || other.starts_with(TRAP) {
                         return Some(format!("{other}_{again}_{name}"));
@@ -1123,7 +1488,9 @@ pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &
     let mut add = |path: PathBuf, functions: &[(String, usize, usize, usize)]| {
         let (size, time) = state(&path)?;
         let text = std::fs::read_to_string(&path).ok()?;
-        let functions = written(&text, functions);
+        let mut functions = written(&text, functions);
+        // (but those whose types weren't written and can't be told)
+        functions.retain(|w| facts.get("signatures").and_then(|s| s.get(&w.name)).is_none_or(|types| !types.contains('?')));
         files.push(SourceFile { path, size, time, text, functions });
         Some(())
     };
@@ -1152,8 +1519,14 @@ pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &
         parts.push(functions);
         data.extend(more);
     }
+    let names: HashMap<&str, &str> = data.iter().map(|(name, has)| (name.as_str(), has.as_str())).collect();
+    let code = crate::fast::abreast(count + 1, |i| {
+        let taken = Taken::of(texts.get(i).map_or(runtime, String::as_str)).unwrap_or_default();
+        taken.functions.iter().filter(|(name, _)| numbered(name)).map(|(name, text)| (name.to_string(), alike(text, &|lit| names.get(lit).map(|has| has.to_string())))).collect::<Vec<_>>()
+    });
+    let code = code.into_iter().flatten().collect();
     let runtime = parts.pop()?;
-    let record = Record { key: key.to_string(), libraries: libraries.to_vec(), again: 0, files, facts, parts, runtime, data };
+    let record = Record { key: key.to_string(), libraries: libraries.to_vec(), again: 0, files, facts, parts, runtime, code, data };
     record.write(&folder).ok()?;
     built(&folder, exe)
 }
@@ -1185,9 +1558,10 @@ pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String
         Next::Again(small) => {
             count = small.changed.len();
             let changed: Vec<String> = small.made.iter().map(|name| symbol(name)).collect();
+            let stubs: Vec<String> = small.stubs.iter().map(|name| symbol(name)).collect();
             let (asm, libraries) = record.compile(small, compile)?;
             crate::fast::done("again: compiled");
-            texts = record.put(&folder, &asm, &changed)?;
+            texts = record.put(&folder, &asm, &changed, &stubs)?;
             for library in libraries {
                 if !record.libraries.contains(&library) {
                     record.libraries.push(library);
@@ -1202,9 +1576,14 @@ pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String
     crate::fast::done("again: assembled");
     let _ = std::fs::remove_file(folder.join("record"));
     for ((i, text), object) in texts.iter().zip(&made) {
-        std::fs::write(part(&folder, Some(*i), "asm"), text).ok()?;
-        std::fs::write(part(&folder, Some(*i), "obj"), object).ok()?;
-        record.parts[*i] = defined(text).0;
+        let which = (*i < record.parts.len()).then_some(*i);
+        std::fs::write(part(&folder, which, "asm"), text).ok()?;
+        std::fs::write(part(&folder, which, "obj"), object).ok()?;
+        let names = defined(text).0;
+        match which {
+            Some(i) => record.parts[i] = names,
+            None => record.runtime = names,
+        }
     }
     let objects: Vec<PathBuf> = (0..record.parts.len()).map(Some).chain([None]).map(|i| part(&folder, i, "obj")).collect();
     crate::fast::done("again: parts written");

@@ -595,6 +595,7 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
 
     let globals = ir.iter().filter_map(|n| if let surf_lang::frontend::IRNode::VarDecl(locals) = n { Some(locals.iter().map(|l| &l.name)) } else { None }).flatten();
     incremental::parsed(parser.sources(), &parser.written, globals);
+    incremental::settle_shapes(parser.defs.structs.iter().map(|s| (s.name.clone(), format!("{:?}", s.fields.iter().map(|f| (&f.name, &f.ty)).collect::<Vec<_>>()))));
 
     let shown = if dump { format!("{ir:?}") } else { String::new() };
 

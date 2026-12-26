@@ -277,7 +277,7 @@ impl IRTranslator {
         // (its loops through lists made quick: see `list_loops`)
         let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // the types of the program as written: the optimizer and the code generators use the same
-        crate::incremental::functions(chosen.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name) } else { None }));
+        crate::incremental::functions(&chosen);
         crate::fast::done("chosen by processor and speed");
         let mut types = Types::infer(&chosen);
         types.share();

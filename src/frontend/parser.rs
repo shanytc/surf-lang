@@ -359,8 +359,8 @@ pub struct Parser {
     pub functions: HashMap<String, (Vec<(String, Type)>, Type)>, // function name -> (params, return type)
     /// where each function's name is written in its definition
     function_spans: HashMap<String, Span>,
-    /// each function written with `{ }` that's no method: its name, and where that, its `{` and the end of its
-    /// `}` are (see `incremental`)
+    /// each function and method: its IR name, and where that, its `{` (or `:`) and the end of its body
+    /// are (see `incremental`)
     pub written: Vec<(String, usize, usize, usize)>,
     function_info: HashMap<String, FuncInfo>,
     /// every variable (by IR name): its name as written and how its type is given
@@ -2216,6 +2216,8 @@ impl Parser {
                     receiver = true;
                 } else {
                     let (param, span, ty, ty_span, how) = self.parameter()?;
+                    // (in a program built again, as it was worked out)
+                    let ty = if ty == Type::Infer { crate::incremental::signature(&name, Some(params.len())).unwrap_or(ty) } else { ty };
                     if let Some(i) = params.iter().position(|(p, _)| *p == param) {
                         self.report(
                             Diagnostic::error(format!("`{shown}` has two parameters named `{param}`"))
@@ -2327,6 +2329,9 @@ impl Parser {
         };
         // `auto f()` (C++): worked out from the `return`s, like `-> _`
         let return_type = if return_type == Type::Auto { Type::Infer } else { return_type };
+        let known = if return_type.has_holes() || (returns_span.is_none() && return_type == Type::Void) { crate::incremental::signature(&name, None) } else { None };
+        let unwritten = known.is_none();
+        let return_type = known.unwrap_or(return_type);
         // the parameters after the struct, as a trait's signature lists them
         let others: Vec<(String, Type)> = params.iter().skip(usize::from(receiver)).cloned().collect();
 
@@ -2342,10 +2347,13 @@ impl Parser {
             self.function_info.insert(name.clone(), FuncInfo { params: param_vars, returns_span });
         }
         self.return_type = return_type.clone();
-        self.return_unwritten = returns_span.is_none() && return_type == Type::Void && !arrow && name != "main";
+        self.return_unwritten = unwritten && returns_span.is_none() && return_type == Type::Void && !arrow && name != "main";
 
         let open = self.cur_span;
-        let braces = self.cur_token == Token::LBrace && first.is_none();
+        // (a constructor may make its struct's fields)
+        let apart = method.is_none_or(|m| !m.in_trait && m.method != super::structs::CONSTRUCTOR && !m.owner.contains('<'));
+        let braces = (self.cur_token == Token::LBrace || (self.cur_token == Token::Colon && self.colon_ends_line())) && first.is_none() && apart;
+        let fields = self.assigned_fields.len();
         if self.cur_token == Token::Colon {
             self.indented_start(); // Python: `def area(self):` and the lines indented under it
         } else if self.cur_token != Token::LBrace {
@@ -2368,9 +2376,7 @@ impl Parser {
             body.extend(self.parse_block_in_scope(open)?);
         }
         self.pop_scope(self.prev_end);
-        // (one whose types are all written means the same whoever calls it, whatever its body)
-        let typed = params.iter().all(|(_, ty)| !format!("{ty:?}").contains("Infer")) && (self.return_type == return_type || name == "main") && !format!("{return_type:?}").contains("Infer");
-        if braces && typed {
+        if braces && self.assigned_fields.len() == fields {
             self.written.push((name.clone(), name_span.start, open.start, self.prev_end));
         }
         // a `return` with a value may have made it return something

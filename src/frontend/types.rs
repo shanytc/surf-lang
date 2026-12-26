@@ -1505,6 +1505,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     }
 
     /// The IR names of a Surf function's parameters, in order.
+    /// The fields made by assigning to them, by struct, with their types.
+    pub fn made_fields(&self) -> impl Iterator<Item = (&(String, String), &Ty)> {
+        self.fields.iter()
+    }
+
     pub fn params_of(&self, func: &str) -> &[String] {
         self.params.get(func).map_or(&[], Vec::as_slice)
     }
