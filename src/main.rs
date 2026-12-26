@@ -559,6 +559,10 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
         if opt >= Opt::O2 && opt != Opt::Os {
             surf_lang::frontend::layout::split(&mut ir, &mut parser.functions, &mut parser.defs);
         }
+        // (only the fields used of a struct read from a list)
+        if opt != Opt::O0 {
+            surf_lang::frontend::fields::read(&mut ir, &parser.defs);
+        }
         let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os);
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         surf_lang::fast::done("lowered");

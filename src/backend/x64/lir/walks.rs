@@ -1,0 +1,237 @@
+//! A place in a list of structs worked out in each round, `[items + i * 72 + 8]`, as a pointer
+//! that moves with the loop (see `walks`).
+
+use super::*;
+
+/// The blocks of the loop entered through `head`, and those outside it that go there.
+fn loop_at(f: &Func, head: B) -> (HashSet<B>, Vec<B>) {
+    let mut preds: HashMap<B, Vec<B>> = HashMap::default();
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            let from = preds.entry(to).or_default();
+            if !from.contains(&b) {
+                from.push(b);
+            }
+        }
+    }
+    // (what the code gets to without going through `head`)
+    let mut around = HashSet::from_iter([head]);
+    let mut todo = vec![f.order[0]];
+    while let Some(b) = todo.pop() {
+        if around.insert(b) {
+            todo.extend(f.blocks[b].term.targets());
+        }
+    }
+    let mut body = HashSet::from_iter([head]);
+    let into = preds.get(&head).cloned().unwrap_or_default();
+    let mut todo: Vec<B> = into.iter().copied().filter(|p| !around.contains(p)).collect();
+    while let Some(b) = todo.pop() {
+        if body.insert(b) {
+            todo.extend(preds.get(&b).into_iter().flatten().copied());
+        }
+    }
+    (body, into.into_iter().filter(|p| around.contains(p) && *p != head).collect())
+}
+
+/// An int moved by a number in each round, and only read as 64 bits to say where something is, is
+/// kept as those 64 bits: no round waits for the int to be made longer. Where all it's added to is
+/// one address the loop doesn't change (a list's values), it's that address moved instead: one
+/// register, not two.
+///
+/// (An int that went past the greatest one would have gone on from the least; as part of an address
+/// that's 4 GB back, where nothing of the list is.)
+pub(super) fn walks(f: &mut Func) {
+    for head in f.heads.clone().into_iter().rev() {
+        if !f.order.contains(&head) || head == f.order[0] {
+            continue;
+        }
+        let (body, outside) = loop_at(f, head);
+        if outside.is_empty() {
+            continue;
+        }
+        let (_, writes) = counts(f);
+        // what the loop changes, and where; and what's read outside it
+        let mut defs: HashMap<V, Vec<(B, usize)>> = HashMap::default();
+        let mut elsewhere: HashSet<V> = HashSet::default();
+        for &b in &f.order {
+            if !body.contains(&b) {
+                f.blocks[b].ins.iter().for_each(|ins| elsewhere.extend(ins.uses()));
+                elsewhere.extend(f.blocks[b].term.uses());
+                continue;
+            }
+            for (k, ins) in f.blocks[b].ins.iter().enumerate() {
+                ins.defs().into_iter().for_each(|d| defs.entry(d).or_default().push((b, k)));
+            }
+        }
+        let mut found: Vec<(V, B, usize, i64)> = defs
+            .iter()
+            .filter_map(|(v, at)| {
+                let [(b, k)] = at[..] else { return None };
+                match f.blocks[b].ins[k] {
+                    Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub), wide: false, dst, a, b: Op::I(c) } if dst == a && !elsewhere.contains(v) => Some((*v, b, k, if op == BinOp::Add { c } else { -c })),
+                    _ => None,
+                }
+            })
+            .collect();
+        found.sort();
+        let mut before: Vec<Ins> = Vec::new();
+        for (v, update, at, by) in found {
+            // every use of it, and of what's made from it
+            let mut made: Vec<(B, usize, V)> = Vec::new();
+            let mut longer = by.abs() > 8;
+            let mut fine = true;
+            for &b in &body {
+                for (k, ins) in f.blocks[b].ins.iter().enumerate() {
+                    if !ins.uses().contains(&v) || (b, k) == (update, at) {
+                        continue;
+                    }
+                    match ins {
+                        Ins::Ext { dst, .. } | Ins::Range { dst, checked: false, .. } if writes[*dst] == 1 && f.wide[*dst] && !elsewhere.contains(dst) => {
+                            longer |= matches!(ins, Ins::Ext { .. });
+                            made.push((b, k, *dst));
+                        }
+                        _ => fine = false,
+                    }
+                }
+                fine &= !f.blocks[b].term.uses().contains(&v);
+            }
+            if !fine || !longer || made.is_empty() {
+                continue;
+            }
+            // (nothing made before the move read after it)
+            let last = |b: B| f.blocks[b].term.targets().iter().all(|to| *to == head || !body.contains(to));
+            let reads = |ins: &[Ins]| ins.iter().any(|ins| ins.uses().iter().any(|u| made.iter().any(|(_, _, d)| d == u)));
+            if reads(&f.blocks[update].ins[at..])
+                || !f.blocks[update].term.targets().iter().all(|to| *to == head || !body.contains(to) || last(*to) && !reads(&f.blocks[*to].ins) && f.blocks[*to].term.uses().iter().all(|u| made.iter().all(|(_, _, d)| d != u)))
+                || made.iter().any(|(b, k, d)| f.blocks[*b].ins[..*k].iter().any(|ins| ins.uses().contains(d)))
+            {
+                continue;
+            }
+            // what it's added to, if that's one address all through the loop
+            let mut base: Option<V> = None;
+            let mut one = true;
+            for &b in &body {
+                for ins in &mut f.blocks[b].ins {
+                    let uses = ins.uses().iter().filter(|u| made.iter().any(|(_, _, d)| d == *u)).count();
+                    if uses == 0 {
+                        continue;
+                    }
+                    let mut seen = 0;
+                    for a in ins.addrs_mut() {
+                        if let Some((i, 1)) = a.index
+                            && made.iter().any(|(_, _, d)| *d == i)
+                            && let Base::Reg(r) = a.base
+                            && base.is_none_or(|b| b == r)
+                            && !defs.contains_key(&r)
+                        {
+                            base = Some(r);
+                            seen += 1;
+                        }
+                    }
+                    one &= seen == uses;
+                }
+                one &= !f.blocks[b].term.uses().iter().any(|u| made.iter().any(|(_, _, d)| d == u));
+            }
+            let moving = f.fresh(true, false);
+            before.push(Ins::Ext { dst: moving, src: v });
+            match base.filter(|_| one) {
+                Some(base) => {
+                    before.push(Ins::Bin { op: BinOp::Add, wide: true, dst: moving, a: moving, b: Op::R(base) });
+                    for &b in &body {
+                        for ins in &mut f.blocks[b].ins {
+                            for a in ins.addrs_mut() {
+                                if a.index.is_some_and(|(i, _)| made.iter().any(|(_, _, d)| *d == i)) {
+                                    *a = Addr::at(Base::Reg(moving), a.disp);
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {
+                    for (b, k, dst) in &made {
+                        f.blocks[*b].ins[*k] = Ins::Mov { dst: *dst, src: Op::R(moving) };
+                    }
+                }
+            }
+            f.blocks[update].ins[at] = Ins::Bin { op: BinOp::Add, wide: true, dst: moving, a: moving, b: Op::I(by) };
+        }
+        if before.is_empty() {
+            continue;
+        }
+        // before the loop: the one block that goes there, or one made for it
+        if let [from] = outside[..]
+            && matches!(f.blocks[from].term, Term::Jmp(_))
+        {
+            f.blocks[from].ins.extend(before);
+            continue;
+        }
+        let weight = outside.iter().map(|b| f.blocks[*b].weight).max().unwrap_or(1);
+        f.blocks.push(Block { ins: before, term: Term::Jmp(head), weight });
+        let new = f.blocks.len() - 1;
+        for b in outside {
+            retarget(&mut f.blocks[b].term, head, new);
+        }
+        let place = f.order.iter().position(|b| *b == head).expect("a block that's reached");
+        f.order.insert(place, new);
+    }
+}
+
+/// The most operations worth doing for nothing where the test says no.
+const FEW: usize = 4;
+
+/// `if status == wanted { sum += price * count; }` in a loop: what's added worked out in every
+/// round, and 0 added where the test says no. What's in a list is as good as random to the
+/// processor, and a jump guessed wrong costs some fifteen cycles; this costs one or two, always.
+pub(super) fn sums_without_jumps(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    let mut inside: HashSet<B> = HashSet::default();
+    for head in f.heads.clone() {
+        if f.order.contains(&head) && head != f.order[0] {
+            let (body, outside) = loop_at(f, head);
+            if !outside.is_empty() && body.iter().any(|b| f.blocks[*b].term.targets().contains(&head)) {
+                inside.extend(body);
+            }
+        }
+    }
+    let mut into: HashMap<B, usize> = HashMap::default();
+    for &b in &f.order {
+        for to in f.blocks[b].term.targets() {
+            *into.entry(to).or_default() += 1;
+        }
+    }
+    let mut changed = false;
+    for b in f.order.clone() {
+        let Term::Br { cc, wide, cmp: Cmp::Regs(l, r), yes, no } = f.blocks[b].term.clone() else { continue };
+        if !inside.contains(&b) || yes == no {
+            continue;
+        }
+        // (the way that adds, and whether that's where the test holds)
+        let Some((then, on, holds)) = [(yes, no, true), (no, yes, false)].into_iter().find(|(then, on, _)| *then != b && into[then] == 1 && matches!(f.blocks[*then].term, Term::Jmp(to) if to == *on)) else { continue };
+        let ins = &f.blocks[then].ins;
+        let Some((Ins::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor), wide: long, dst: sum, a, b: Op::R(x) }, first)) = ins.split_last() else { continue };
+        let (op, long, sum, x) = (*op, *long, *sum, *x);
+        let of_its_own = |v: V| writes[v] == 1 && first.iter().any(|ins| ins.defs().contains(&v)) && reads[v] as usize == ins.iter().map(|ins| ins.uses().iter().filter(|u| **u == v).count()).sum::<usize>();
+        let fine = *a == sum
+            && x != sum
+            && f.wide[x] == long
+            && first.len() <= FEW
+            && first.iter().all(|ins| matches!(ins, Ins::Mov { .. } | Ins::Bin { .. } | Ins::Shift { .. } | Ins::Ext { .. } | Ins::Lea { .. } | Ins::Range { checked: false, .. }) && ins.pure() && ins.defs().iter().all(|d| of_its_own(*d) && !f.float[*d]) && !ins.uses().contains(&sum));
+        if !fine {
+            continue;
+        }
+        let mut moved = first.to_vec();
+        let (none, added) = (f.fresh(long, false), f.fresh(long, false));
+        moved.push(Ins::Mov { dst: none, src: Op::I(0) });
+        let (yes, no) = if holds { (x, none) } else { (none, x) };
+        moved.push(Ins::Cmov { cc, wide, cmp: Cmp::Regs(l, r), dst: added, yes, no, long });
+        moved.push(Ins::Bin { op, wide: long, dst: sum, a: sum, b: Op::R(added) });
+        f.blocks[b].ins.extend(moved);
+        f.blocks[b].term = Term::Jmp(on);
+        f.blocks[then].ins.clear();
+        *into.get_mut(&on).expect("a block gone to") -= 1;
+        changed = true;
+    }
+    if changed {
+        f.clean();
+    }
+}

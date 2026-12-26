@@ -30,6 +30,7 @@
 
 mod abreast;
 mod sums;
+mod walks;
 mod twos;
 
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
@@ -21367,6 +21368,10 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         if !f.small {
             exponents(&mut f);
         }
+        if together && !f.small {
+            walks::sums_without_jumps(&mut f);
+        }
+        walks::walks(&mut f);
         let before = (windows && !f.small).then(|| f.clone());
         finish(&mut f);
         match allocate(&mut f, os) {

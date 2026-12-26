@@ -1,0 +1,86 @@
+// A struct read from a list for some of its fields: only those are read (see `fields`), a sum is
+// added to without a jump, and a place in the list moves with the loop (see `walks`): nothing may
+// show any of it.
+struct Item { id: i64, price: i64, count: int, kind: u8, on: bool, share: float, name: string, last: i16 }
+
+let items: list[Item] = [];
+let seen = 0;
+
+fn look(k: int) -> int {
+    seen += 1;
+    // (changes the list while a value of it is looked at)
+    items[k].price += 1000;
+    return k;
+}
+
+fn fill(n: int) {
+    for k in 0..n {
+        items.append(Item { id: k as i64 * 3, price: (k * 7 % 50) as i64, count: k % 5 - 2, kind: (k * 37 % 256) as u8, on: k % 2 == 0, share: k * 0.5, name: "n" + str(k), last: (0 - k) as i16 });
+    }
+}
+
+fn sums() {
+    let total: i64 = 0; let less: i64 = 0; let bits = 0; let n = 0; let part = 0.0;
+    for o in items {
+        if o.kind > 100 { total += o.price * o.count; }
+        if o.count < 0 { less -= o.id + o.price; }
+        if o.on { bits += o.kind; } else { n += o.last; }
+        if o.count == 2 { part += o.share; }
+        if o.on && o.kind < 90 { n += 1; }
+    }
+    print(total, " ", less, " ", bits, " ", n, " ", (part * 100.0) as int);
+}
+
+// (what's read stays as it was when the list changes after)
+fn changing() {
+    let k = 0; let total: i64 = 0;
+    for o in items {
+        let before = o.price;
+        look(k);
+        total += o.price * 2 - before;
+        items[k].count = 9;
+        total += o.count;
+        if o.on { items[k].price = 1; total += o.price; }
+        k += 1;
+    }
+    print(total, " ", seen, " ", items[3].price, " ", items[2].price, " ", items[4].count);
+}
+
+// (the copy written to, handed on, printed, its text used: a copy after all)
+fn worth(o: Item) -> i64 { return o.price + o.count; }
+fn copies() {
+    let total: i64 = 0; let text = "";
+    for o in items { o.price += 5; total += o.price; }
+    for o in items { total += worth(o); if o.id < 9 { text += o.name; } }
+    for i in 0..3 {
+        let o = items[i];
+        items[i].id = 100;
+        print(o.id, " ", o.last, " ", items[i].id);
+    }
+    print(total, " ", text);
+}
+
+// (by steps, backwards, with others in between, and stopped early)
+fn walks(n: int) {
+    let total: i64 = 0;
+    let i = 0;
+    while i < n { total += items[i].price; i += 3; }
+    let j = n - 1;
+    while j >= 0 { total = total * 3 % 1000003 + items[j].id; j -= 1; }
+    for a in 0..n { for b in 0..n { if items[a].count == items[b].count { total += items[b].kind; } } if total % 7 == 0 { break; } }
+    for a in items { for b in items { if a.kind < b.kind { total += b.count; } } }
+    print(total);
+}
+
+fn main() {
+    sums();
+    fill(40);
+    sums();
+    changing();
+    sums();
+    copies();
+    walks(len(items));
+    let none = 0;
+    for o in items { if o.price < 0 { none += o.count; } }
+    print(none);
+}

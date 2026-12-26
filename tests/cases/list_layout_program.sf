@@ -1,0 +1,64 @@
+// As list_layout.sf, for lists of structs kept in globals and passed to functions.
+struct Order { id: i64, price: i64, customer: int, quantity: int, created: i64, region: u8, open: bool, weight: i64, note: i64 }
+
+let orders: list[Order] = [];
+
+fn fill(list: list[Order], n: int, first: int) {
+    for k in 0..n {
+        list.append(Order { id: (first + k) as i64, price: (k % 90) as i64 * 25, customer: k % 13, quantity: k % 7, created: 5, region: (k % 5) as u8, open: k % 3 == 0 });
+    }
+}
+
+// (called in loops: the loops around the calls count)
+fn worth(list: list[Order]) -> i64 {
+    let total: i64 = 0;
+    for o in list { total += o.price * o.quantity; }
+    return total;
+}
+
+fn global_worth(least: int) -> i64 {
+    let total: i64 = 0;
+    for i in 0..len(orders) {
+        if orders[i].quantity >= least { total += orders[i].price; }
+    }
+    return total;
+}
+
+fn change(list: list[Order], at: int, by: int) {
+    list[at].quantity += by;
+    list[at].note = list[at].id * 2;
+    if by > 0 { change(list, at + 1, by - 1); }
+}
+
+fn show(name: string, list: list[Order], at: int) {
+    print(name, " ", list[at].id, " ", list[at].price, " ", list[at].customer, " ", list[at].quantity, " ", list[at].created, " ", list[at].region, " ", list[at].open as int, " ", list[at].weight, " ", list[at].note);
+}
+
+// (a list of the function's own that's another's too)
+fn both(list: list[Order]) -> int {
+    let same = list;
+    same.append(Order { id: 1000, quantity: 3 });
+    return len(list) - len(orders);
+}
+
+fn main() {
+    let mine: list[Order] = [];
+    print(worth(orders), " ", global_worth(0), " ", len(orders));
+    fill(orders, 100, 1);
+    fill(mine, 50, 500);
+    let total: i64 = 0;
+    for r in 0..10 {
+        total += worth(orders) + worth(mine) * 2 + global_worth(r % 7);
+    }
+    print(total);
+    change(orders, 3, 4);
+    change(mine, 0, 2);
+    show("orders", orders, 4);
+    show("mine", mine, 2);
+    show("last", mine, -1);
+    print(both(mine), " ", both(orders), " ", len(mine), " ", len(orders));
+    show("added", orders, -1);
+    print(worth(mine), " ", worth(orders));
+    orders.clear();
+    print(worth(orders), " ", len(orders), " ", len(mine));
+}

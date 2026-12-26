@@ -87,6 +87,10 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     if opt >= Opt::O2 && opt != Opt::Os {
         frontend::layout::split(&mut ir, &mut p.functions, &mut p.defs);
     }
+    // (only the fields used of a struct read from a list)
+    if opt != Opt::O0 {
+        frontend::fields::read(&mut ir, &p.defs);
+    }
     let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os);
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
     let unknown = frontend::clib::unknown(&ir, &functions);

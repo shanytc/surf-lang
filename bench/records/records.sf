@@ -1,0 +1,56 @@
+// A list of 2 million orders, 12 fields each, gone through 20 times by functions that read three of
+// the fields; then 200,000 orders anywhere in it read whole. VARIANT: 100,000 orders, 400 times.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+#if VARIANT
+#define N 100000
+#define ROUNDS 400
+#else
+#define N 2000000
+#define ROUNDS 20
+#endif
+
+struct Order {
+    id: i64, price: i64, customer: int, quantity: int, created: i64, shipped: i64,
+    discount: i64, weight: i64, region: int, status: int, warehouse: int, flags: int,
+}
+
+fn worth(orders: list[Order], status: int) -> i64 {
+    let total: i64 = 0;
+    for o in orders {
+        if o.status == status { total += o.price * o.quantity; }
+    }
+    return total;
+}
+
+fn pieces(orders: list[Order]) -> i64 {
+    let count: i64 = 0;
+    for o in orders { count += o.quantity; }
+    return count;
+}
+
+fn main() {
+    let x: u64 = 88172645463325252;
+    let orders: list[Order] = [];
+    for k in 0..N {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        orders.append(Order {
+            id: k as i64, price: (x % 10000) as i64, customer: ((x >> 20) & 65535) as int, quantity: ((x >> 40) & 15) as int,
+            created: k as i64 * 7, shipped: k as i64 * 9, discount: 5, weight: 15, region: ((x >> 50) & 7) as int,
+            status: ((x >> 55) & 3) as int, warehouse: k & 63, flags: 0,
+        });
+    }
+    let total: i64 = 0;
+    for round in 0..ROUNDS {
+        total += worth(orders, round & 3) + pieces(orders);
+    }
+    let sum: i64 = 0;
+    for round in 0..200000 {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        let k = (x % N) as int;
+        sum += orders[k].id + orders[k].price + orders[k].customer + orders[k].quantity + orders[k].created + orders[k].shipped
+            + orders[k].discount + orders[k].weight + orders[k].region + orders[k].status + orders[k].warehouse + orders[k].flags;
+    }
+    print(total, " ", sum);
+}
