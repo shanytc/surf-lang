@@ -283,17 +283,30 @@ fn __sf_short_of(text: *u8, n: int) -> *u8 {
         return 0 as *u8;
     }
     if sizeof(*u8) == 8 {
-        // (the eight bytes that end where it does, those before it shifted out; or, where it starts
-        // in the first eight of a page of memory, the eight from there on: neither leaves the page
-        // it's in, and there's no loop whose end the processor would guess wrong)
-        let others = (0 - n * 8) & 63;
+        // (put together as one number, the last byte first: no writes of one byte for the reader of
+        // all eight to wait for)
         let whole: u64 = 0;
-        if (text as int & 4095) >= 8 {
-            whole = *((text + n - 8) as *u64);
-        } else {
-            whole = *(text as *u64) << others;
+        let i = n;
+        while i > 0 {
+            i -= 1;
+            whole = (whole << 8) | text[i] as u64;
         }
-        whole = whole >> others;
+        return ((whole << 8) | ((n << 1) | 1) as u64) as *u8;
+    }
+    return 0 as *u8;
+}
+
+// The same of bytes in a string: the few before them can be read too, as a string's sizes are
+// before its text (and what's before a short one, or before digits, in a variable of the
+// function that reads it, is the stack's). Not so a block of the program's own, which `__sf_short_of` takes.
+fn __sf_short_in(text: *u8, n: int) -> *u8 {
+    if n == 0 {
+        return 0 as *u8;
+    }
+    if sizeof(*u8) == 8 {
+        // (the eight bytes that end where it does, those before it shifted out: no loop, whose end
+        // the processor would guess wrong)
+        let whole = *((text + n - 8) as *u64) >> ((0 - n * 8) & 63);
         return ((whole << 8) | ((n << 1) | 1) as u64) as *u8;
     }
     return 0 as *u8;
@@ -332,7 +345,7 @@ fn __sf_short_copy(s: *u8) -> *u8 {
     if __sf_short_or_empty(s) {
         return s;
     }
-    return __sf_short_of(s, __sf_str_size(s));
+    return __sf_short_in(s, __sf_str_size(s));
 }
 
 // Whether `s` is a short string or the empty one: no block holds it.
@@ -367,7 +380,7 @@ fn __sf_str_fit(s: *u8) -> *u8 {
     if size > __sf_short_most() or head[-6] != 1 {
         return s;
     }
-    let short = __sf_short_of(s, size);
+    let short = __sf_short_in(s, size);
     __sf_block_free(s - 24, head[-1] + 25);
     return short;
 }
@@ -436,6 +449,15 @@ fn __sf_str_len(s: *u8) -> int {
 
 fn __sf_str_empty(s: *u8) -> int {
     return __sf_str_size(s) == 0;
+}
+
+// A string of the `size` bytes at `text`, a part of another string, or in a variable of the
+// function that asks (see `__sf_short_in`).
+fn __sf_str_part(text: *u8, size: int) -> *u8 {
+    if size <= __sf_short_most() {
+        return __sf_short_in(text, size);
+    }
+    return __sf_str_from(text, size);
 }
 
 // A string of the `size` bytes at `text`.
@@ -891,7 +913,7 @@ fn __sf_str_slice(s: *u8, from_char: int, to_char: int) -> *u8 {
     }
     let a = __sf_str_offset(s, first);
     let b = __sf_str_offset(s, last);
-    return __sf_str_from(__sf_str_bytes(&s) + a, b - a);
+    return __sf_str_part(__sf_str_bytes(&s) + a, b - a);
 }
 
 // JavaScript's `substring(a, b)`: a negative position is 0, and the two may be either way round.
@@ -1078,7 +1100,7 @@ fn __sf_str_append_wide(a: *u8, value: u64, with_sign: int) -> *u8 {
     }
     let digits: [u8; 24];
     let n = __sf_digits(value, with_sign, &digits[0]);
-    let b = __sf_str_from(&digits[0], n);
+    let b = __sf_str_part(&digits[0], n);
     let s = __sf_str_append(a, b);
     __sf_str_release(b);
     return s;
@@ -1090,7 +1112,7 @@ fn __sf_str_append_wide_mt(a: *u8, value: u64, with_sign: int) -> *u8 {
     }
     let digits: [u8; 24];
     let n = __sf_digits(value, with_sign, &digits[0]);
-    let b = __sf_str_from(&digits[0], n);
+    let b = __sf_str_part(&digits[0], n);
     let s = __sf_str_append_mt(a, b);
     __sf_str_release_mt(b);
     return s;
@@ -1985,7 +2007,7 @@ fn __sf_str_of_int(value: int) -> *u8 {
         let text = &digits[0];
         let n = __sf_digits(value as i64, 1, text);
         if n <= __sf_short_most() {
-            return __sf_short_of(text, n);
+            return __sf_short_in(text, n);
         }
         let s = __sf_str_new(n);
         for i in 0..n {

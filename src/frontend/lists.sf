@@ -701,7 +701,7 @@ fn list_split(s: string, separator: string) -> List<string> {
 // The string of the `n` bytes at `text` put after the list's others.
 fn list_push_text(out: List<string>, text: *u8, n: int) {
     out.reserve(1);
-    *((out.items + out.count) as **u8) = __sf_str_from(text, n);
+    *((out.items + out.count) as **u8) = __sf_str_part(text, n);
     out.count += 1;
 }
 
@@ -834,7 +834,7 @@ fn text_between(s: string, from: int, to: int) -> string {
         *(&part as *u64) = value;
         return part;
     }
-    *(&part as **u8) = __sf_str_from(text, n);
+    *(&part as **u8) = __sf_str_part(text, n);
     return part;
 }
 
