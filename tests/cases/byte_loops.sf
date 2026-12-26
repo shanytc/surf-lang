@@ -1,146 +1,67 @@
-// Bytes counted and added up in a loop: many at a time in vector registers at -O3, whatever number
-// of them there is, with the same answers as one at a time.
-let a: [u8; 1000];
-let b: [u8; 1000];
-let c: [i8; 1000];
-let f: [bool; 1000];
-
-fn count0(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] == k { t += 1; }
+// Runs of bytes compared: the compiler does eight at a time (see `byte_loops`), and must find the
+// same byte as the loop written.
+fn same(a: *u8, b: *u8, n: int) -> bool {
+    let i = 0;
+    while i < n {
+        if a[i] != b[i] { return false; }
+        i += 1;
     }
-    return t;
+    return true;
 }
-fn count1(n: int, k: u8, m: int) -> int {
-    let t = 0;
+fn prefix(a: *u8, b: *u8, from: int, n: int) -> int {
+    let i = from;
+    while i < n && a[i] == b[i] { i += 1; }
+    return i;
+}
+fn found(a: *i8, b: *i8, n: int) -> int {
+    let at = -1;
     for i in 0..n {
-        if a[i] != k { t += 1; }
+        if a[i] != b[i] {
+            at = i * 2;
+            break;
+        }
     }
-    return t;
+    return at;
 }
-fn count2(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] < k { t += 1; }
+// (a loop of eights before it, and one that a difference ends)
+fn eights(a: *u8, b: *u8, n: int, leave: bool) -> int {
+    let i = 0;
+    while i + 8 <= n {
+        if *((a + i) as *u64) != *((b + i) as *u64) {
+            if leave { break; }
+            return -1;
+        }
+        i += 8;
     }
-    return t;
-}
-fn count3(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] <= k { t += 1; }
+    while i < n {
+        if a[i] != b[i] { return i; }
+        i += 1;
     }
-    return t;
-}
-fn count4(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] > k { t += 1; }
-    }
-    return t;
-}
-fn count5(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] >= k { t += 1; }
-    }
-    return t;
-}
-fn count6(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if k < a[i] { t += 1; }
-    }
-    return t;
-}
-fn count7(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] < b[i] { t += 1; }
-    }
-    return t;
-}
-fn count8(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] >= b[i] && a[i] != 7 { t += 1; }
-    }
-    return t;
-}
-fn count9(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] == 1 || b[i] > 200 { t += 1; }
-    }
-    return t;
-}
-fn count10(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if f[i] { t += 1; }
-    }
-    return t;
-}
-fn count11(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if !f[i] { t += 1; }
-    }
-    return t;
-}
-fn count12(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] != 0 { t += 1; }
-    }
-    return t;
-}
-fn count13(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if c[i] < 0 { t += 1; }
-    }
-    return t;
-}
-fn count14(n: int, k: u8, m: int) -> int {
-    let t = 0;
-    for i in 0..n {
-        if a[i] == m { t += 1; }
-    }
-    return t;
-}
-fn sums(n: int) -> int {
-    let s = 5;
-    let t = 0;
-    let u = 2147483000;
-    for i in 0..n {
-        s += a[i];
-        t += (a[i] > 99) as int;
-        u += b[i];
-    }
-    return s * 3 + t * 5 + u;
-}
-fn signed_sum(n: int) -> int {
-    let s = 0;
-    for i in 0..n { s += c[i]; }
-    return s;
+    return 1000 + i;
 }
 
 fn main() {
-    let x: u32 = 12345u;
-    for i in 0..1000 {
-        x = x * 1103515245u + 12345u;
-        a[i] = i % 3 == 0 ? (x >> 30) as u8 : (x >> 16) as u8;
-        b[i] = (x >> 9) as u8;
-        c[i] = (x >> 11) as i8;
-        f[i] = (x & 65536u) != 0u;
-    }
-    let sizes = [0, 1, 7, 15, 16, 17, 31, 32, 33, 64, 100, 999, 1000];
-    for n in sizes {
-        for k in [0, 1, 2, 127, 128, 255] {
-            print(n, " ", k, " ", count0(n, k as u8, k - 1), " ", count1(n, k as u8, k - 1), " ", count2(n, k as u8, k - 1), " ", count3(n, k as u8, k - 1), " ", count4(n, k as u8, k - 1), " ", count5(n, k as u8, k - 1), " ", count6(n, k as u8, k - 1), " ", count7(n, k as u8, k - 1), " ", count8(n, k as u8, k - 1), " ", count9(n, k as u8, k - 1), " ", count10(n, k as u8, k - 1), " ", count11(n, k as u8, k - 1), " ", count12(n, k as u8, k - 1), " ", count13(n, k as u8, k - 1), " ", count14(n, k as u8, k - 1));
+    let x: [u8; 80];
+    let y: [u8; 80];
+    let sum = 0;
+    for skip in 0..9 {
+        for bad in 0..41 {
+            for m in 0..80 { x[m] = (m * 7) as u8; y[m] = 0; }
+            for m in 0..60 { y[m + skip] = x[m]; }
+            y[bad + skip] = (x[bad] ^ 128) as u8;
+            y[bad + skip + 5] = 3;
+            let p = &x[0] as *u8;
+            let q = &y[0] as *u8 + skip;
+            for n in 0..48 {
+                sum = (sum * 31 + (same(p, q, n) ? 1 : 0)) & 0xFFFFFF;
+                sum = (sum * 31 + prefix(p, q, 0, n)) & 0xFFFFFF;
+                sum = (sum * 31 + prefix(p, q, n div 3, n)) & 0xFFFFFF;
+                sum = (sum * 31 + found(p as *i8, q as *i8, n) + 1) & 0xFFFFFF;
+                sum = (sum * 31 + eights(p, q, n, false) + 1) & 0xFFFFFF;
+                sum = (sum * 31 + eights(p, q, n, true) + 1) & 0xFFFFFF;
+            }
+            print(skip, " ", bad, " ", sum);
         }
-        print(sums(n), " ", signed_sum(n));
     }
+    print(prefix(&x[0] as *u8, &y[0] as *u8, 5, -2147483647));
 }

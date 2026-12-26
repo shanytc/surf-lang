@@ -281,6 +281,10 @@ impl IRTranslator {
         let mut types = Types::infer(&chosen);
         types.share();
         crate::fast::done("types");
+        // (bytes compared eight at a time: see `byte_loops`)
+        if opt >= Opt::O2 && opt != Opt::Os && target.is_64_bit() {
+            crate::frontend::byte_loops::byte_loops(&mut chosen, &types);
+        }
         // (and the texts of floats it makes: the runtime's code for others left out)
         let kinds = crate::backend::common::float_kinds(&chosen, &types);
         crate::frontend::optimize::floats(&mut chosen, kinds);
