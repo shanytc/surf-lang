@@ -57,6 +57,20 @@ fn __sf_block(size: *u8) -> *u8 {
     return malloc(size);
 }
 
+// A block of the system's heap (not one cut from a run) of 4 KB or more, `old`, with room for `room`
+// bytes, 1 MB or more; its first `used` bytes stay, and the rest are 0 if `clear`. The C library's
+// `realloc` may do that without a copy (Linux moves a big block's pages, not its bytes); and pages
+// `calloc` gives are 0 already, so those not written yet take no memory.
+fn __sf_grown(old: *u8, used: *u8, room: *u8, clear: bool) -> *u8 {
+    if !clear {
+        return realloc(old, room);
+    }
+    let made: *u8 = calloc(1, room);
+    memcpy(made, old, used);
+    free(old);
+    return made;
+}
+
 // 1 where the program is made for speed, 0 where it's made for size (`-Os`): code generation puts
 // the number in place of each call (see `optimize::speed`), and the code a choice leaves out isn't
 // made; this is for a backend that doesn't (it's the fast way).
@@ -97,6 +111,9 @@ fn __sf_floats() -> int {
 // `room` bytes (none if it's 0) had, from those kept or the system's heap, with the first `size`
 // bytes of `old` copied to it if `copy`.
 fn __sf_big(old: *u8, size: *u8, room: *u8, copy: bool) -> *u8 {
+    if copy && size >= 4096 as *u8 && room >= 1048576 as *u8 {
+        return __sf_grown(old, size, room, false);
+    }
     let made: *u8 = null;
     if room != null {
         if __sf_blocks_off == 0 {
@@ -1014,10 +1031,10 @@ fn __sf_str_append_rest(a: *u8, b: *u8) -> *u8 {
 
 // `a` with room for `b` after it, where only `a`'s variable holds its block and the block is one of
 // the system's: made bigger where it is if there's place after it (`a`'s bytes are copied if not, by
-// the system), rather than a new one beside it. Twice as big; four times from 256 KB to 32 MB, whose
-// pages take no memory until they're written: fewer copies, each of which writes new ones.
+// the system), rather than a new one beside it. Twice as big; four times from 256 KB to 32 MB where
+// that may copy it (see `__sf_grown`): fewer copies, each of which writes new pages.
 fn __sf_str_roomy(a: *u8, b: *u8) -> *u8 {
-    if __sf_speed() == 0 or a == 0 or a == b or __sf_short(a) {
+    if a == 0 or a == b or __sf_short(a) {
         return a;
     }
     let head = a as *int;
@@ -1228,7 +1245,7 @@ fn __sf_str_put_short(a: *u8, b: *u8) -> bool {
 
 // The same for the digits of `value`, written where they go.
 fn __sf_str_put_int(a: *u8, value: int) -> bool {
-    if __sf_speed() == 0 or sizeof(*u8) != 8 or a == 0 or __sf_short(a) {
+    if sizeof(*u8) != 8 or a == 0 or __sf_short(a) {
         return false;
     }
     let head = a as *int;

@@ -48,13 +48,21 @@ impl<T> List<T> {
             __sf_say("error: out of memory\n");
             exit(1);
         }
+        // (one of 1 MB or more: see `__sf_grown`)
+        let had = (self.room * sizeof(T)) as *u8;
+        let wanted = (room * sizeof(T)) as *u8;
+        if had >= 4096 as *u8 && wanted >= 1048576 as *u8 {
+            self.items = __sf_grown(self.items as *u8, (self.count * sizeof(T)) as *u8, wanted, __sf_held(&self.items[0]) != 0) as *T;
+            self.room = room;
+            return;
+        }
         // (a small block may be one given back before: see `__sf_block` in `strings.sf`; and a
         // big one, where the program is made for speed, see `__sf_list_block`)
         let bigger: *T = null;
         if __sf_speed() != 0 {
-            bigger = __sf_list_block((room * sizeof(T)) as *u8) as *T;
+            bigger = __sf_list_block(wanted) as *T;
         } else {
-            bigger = __sf_block((room * sizeof(T)) as *u8) as *T;
+            bigger = __sf_block(wanted) as *T;
         }
         // (a value written where another was lets go of that one: a place not used yet holds none)
         if __sf_held(&bigger[0]) != 0 {
@@ -62,14 +70,10 @@ impl<T> List<T> {
         }
         if self.items != null {
             memcpy(bigger, self.items, self.count * sizeof(T));
-            // (one of 1 MB or more, too small now, isn't kept for later: all those a list outgrows are
-            // as big as the last, memory the program would be seen to use)
-            if (self.room * sizeof(T)) as *u8 >= 1048576 as *u8 {
-                free(self.items);
-            } else if __sf_speed() != 0 {
-                __sf_list_block_free(self.items, (self.room * sizeof(T)) as *u8);
+            if __sf_speed() != 0 {
+                __sf_list_block_free(self.items, had);
             } else {
-                __sf_block_free(self.items, (self.room * sizeof(T)) as *u8);
+                __sf_block_free(self.items, had);
             }
         }
         self.items = bigger;
