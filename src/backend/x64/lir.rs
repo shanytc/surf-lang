@@ -12711,6 +12711,41 @@ fn read_before(f: &mut Func) {
     }
 }
 
+/// A shift's count masked first (`x << (n & 63)`, a rotation's `x >> (-n & 63)`): the processor
+/// looks at no more of it than those bits (5 of a 32-bit shift's, 6 of a 64-bit one's), so it's
+/// shifted by the number as it was.
+fn counts_unmasked(f: &mut Func) {
+    let (_, writes) = counts(f);
+    let mut masked: HashMap<V, (V, i64)> = HashMap::default();
+    for &b in &f.order {
+        for ins in &f.blocks[b].ins {
+            if let Ins::Bin { op: BinOp::And, dst, a, b: Op::I(mask), .. } = ins
+                && writes[*dst] == 1
+                && writes[*a] == 1
+            {
+                masked.insert(*dst, (*a, *mask));
+            }
+        }
+    }
+    if masked.is_empty() {
+        return;
+    }
+    for b in f.order.clone() {
+        for ins in &mut f.blocks[b].ins {
+            let (count, bits) = match ins {
+                Ins::Shift { wide, count: Op::R(count), .. } => (count, if *wide { 63 } else { 31 }),
+                Ins::ShiftZeros { count: Op::R(count), .. } => (count, 63),
+                _ => continue,
+            };
+            if let Some((whole, mask)) = masked.get(count)
+                && mask & bits == bits
+            {
+                *count = *whole;
+            }
+        }
+    }
+}
+
 /// An index checked against a list's length twice, neither changed between the two and the first
 /// check on the only way to the second: the second's is the first's. (`if a[i] <= v { break; } a[j] =
 /// a[i]`.) A check is `d = i`, a jump if `i` isn't below the length (as unsigned numbers) to a
@@ -21228,6 +21263,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         f.clean();
     }
     addresses_not_null(&mut f);
+    counts_unmasked(&mut f);
     hoist(&mut f);
     folded_addresses(&mut f);
     // (each value kept in a register through a loop is read before it and written after it: not

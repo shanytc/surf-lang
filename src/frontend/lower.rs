@@ -912,6 +912,19 @@ fn assigns(stmts: &[IRNode], var: &str) -> bool {
         {
             return args.iter().any(|a| !address(a) && takes_address(a, var));
         }
+        // (nor does `*(&s as **u8)`, what a string variable holds, or `__sf_str_bytes(&s)`, where its
+        // bytes are)
+        fn uncast(e: &Expr) -> &Expr {
+            match e {
+                Expr::Cast { expr, .. } => uncast(expr),
+                _ => e,
+            }
+        }
+        match e {
+            Expr::Unary { op: Token::Star, expr } if address(uncast(expr)) => return false,
+            Expr::Call { name, args } if name == "__sf_str_bytes" && matches!(&args[..], [at] if address(uncast(at))) => return false,
+            _ => {}
+        }
         address(e) || super::optimize::children(e).into_iter().any(|c| takes_address(c, var))
     }
     stmts.iter().any(|s| match s {

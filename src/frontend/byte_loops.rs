@@ -145,6 +145,15 @@ fn same(cond: &Expr, body: &[IRNode], step: &[IRNode], types: &Types) -> Option<
         (bytes && matches!(index, Expr::Variable(v) if v == counter)).then(|| pointer.clone())
     };
     let (a, b) = (byte(compared.0)?, byte(compared.1)?);
+    // (where the two that differ are looked at again, `return a[i] < b[i];`, it's which comes first
+    // that's asked, as when sorting: most differ in the first byte or two)
+    if let Some(IRNode::If { then_branch, .. }) = nodes.first() {
+        let mut again = false;
+        super::operators::each_expr(then_branch, &mut |e| again |= matches!(e, Expr::Unary { op: Token::Star, .. }));
+        if again {
+            return None;
+        }
+    }
     let known = |check: &Expr| matches!(check, Expr::Call { args, .. } if matches!(args.first(), Some(Expr::Variable(v)) if [&a, &b].iter().any(|p| matches!(p, Expr::Variable(p) if p == v))));
     if !checks.iter().all(known) {
         return None;

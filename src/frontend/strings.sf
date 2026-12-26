@@ -283,14 +283,17 @@ fn __sf_short_of(text: *u8, n: int) -> *u8 {
         return 0 as *u8;
     }
     if sizeof(*u8) == 8 {
-        // (put together as one number, the last byte first: no writes of one byte for the reader of
-        // all eight to wait for)
+        // (the eight bytes that end where it does, those before it shifted out; or, where it starts
+        // in the first eight of a page of memory, the eight from there on: neither leaves the page
+        // it's in, and there's no loop whose end the processor would guess wrong)
+        let others = (0 - n * 8) & 63;
         let whole: u64 = 0;
-        let i = n;
-        while i > 0 {
-            i -= 1;
-            whole = (whole << 8) | text[i] as u64;
+        if (text as int & 4095) >= 8 {
+            whole = *((text + n - 8) as *u64);
+        } else {
+            whole = *(text as *u64) << others;
         }
+        whole = whole >> others;
         return ((whole << 8) | ((n << 1) | 1) as u64) as *u8;
     }
     return 0 as *u8;
