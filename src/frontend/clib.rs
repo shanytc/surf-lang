@@ -78,7 +78,7 @@ const SYSTEM: &[&str] = &[
     "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_destroy", "pthread_once", "pthread_key_create", "pthread_getspecific",
     "pthread_setspecific",
     // Windows' C library (`<conio.h>`, ...)
-    "_getch", "_kbhit", "getch", "kbhit", "_write", "_read", "_fileno", "_setmode", "_isatty",
+    "_vsnprintf", "_vscprintf", "_getch", "_kbhit", "getch", "kbhit", "_write", "_read", "_fileno", "_setmode", "_isatty",
     // Windows (kernel32)
     "GetStdHandle", "WriteFile", "ReadFile", "CreateFileA", "CloseHandle", "GetConsoleOutputCP", "SetConsoleOutputCP", "GetConsoleMode",
     "SetConsoleMode", "AddVectoredExceptionHandler", "Sleep", "GetTickCount", "GetTickCount64", "QueryPerformanceCounter",
@@ -103,17 +103,39 @@ pub fn known(name: &str) -> bool {
         || [name.strip_suffix('f'), name.strip_suffix('l')].into_iter().flatten().any(|n| MATH.contains(&n))
 }
 
+/// Whether Windows' C library (`msvcrt.dll`) lacks C's or POSIX's function `name`, by that name and by any other (see
+/// `common::c_function`), and Surf has none of its own: what only the systems with a C99 library, or with POSIX, have.
+pub fn missing_on_windows(name: &str) -> bool {
+    const C: &[&str] = &[
+        "vscanf", "vfscanf", "vsscanf", "aligned_alloc", "at_quick_exit", "quick_exit", "strtof", "strtold", "lldiv", "strndup", "isblank", "timespec_get",
+        "fwide", "wmemcpy", "wmemmove", "wmemset", "wmemcmp", "wmemchr", "iswblank", "call_once", "ilogb", "lround", "llround", "lrint", "llrint", "remquo",
+        "scalbn", "scalbln", "nan", "nexttoward", "erf", "erfc", "tgamma", "lgamma",
+    ];
+    const POSIX: &[&str] = &[
+        "usleep", "sleep", "nanosleep", "sysconf", "tcgetattr", "tcsetattr", "fcntl", "select", "poll", "ioctl", "gettimeofday", "clock_gettime",
+        "sigaction", "sigemptyset", "sched_yield",
+    ];
+    C.contains(&name) || POSIX.contains(&name) || ["thrd_", "mtx_", "cnd_", "tss_", "pthread_"].iter().any(|p| name.starts_with(p))
+}
+
+/// The functions program `nodes` (lowered) calls that Windows' C library lacks (see `missing_on_windows`).
+pub fn missing(nodes: &[IRNode], functions: &HashMap<String, (Vec<(String, super::Type)>, super::Type)>) -> Vec<String> {
+    called(nodes, &|name| !name.starts_with("__sf_") && !functions.contains_key(name) && missing_on_windows(name))
+}
+
 /// The functions lowered program `nodes` calls that are neither among `functions` (its own and
 /// Surf's) nor the C library's (see `known`), each once, in the order they're first called.
 pub fn unknown(nodes: &[IRNode], functions: &HashMap<String, (Vec<(String, super::Type)>, super::Type)>) -> Vec<String> {
-    fn expr(e: &Expr, functions: &HashMap<String, (Vec<(String, super::Type)>, super::Type)>, found: &mut Vec<String>) {
+    called(nodes, &|name| {
+        name != CALL && name != FN_ADDRESS && !name.starts_with("__sf_") && !functions.contains_key(name) && !super::runtime::typed_builtin(name) && !known(name)
+    })
+}
+
+/// The functions program `nodes` calls whose name `wanted` holds of, each once, in the order they're first called.
+fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<String> {
+    fn expr(e: &Expr, functions: &dyn Fn(&str) -> bool, found: &mut Vec<String>) {
         if let Expr::Call { name, .. } = e
-            && name != CALL
-            && name != FN_ADDRESS
-            && !name.starts_with("__sf_")
-            && !functions.contains_key(name)
-            && !super::runtime::typed_builtin(name)
-            && !known(name)
+            && functions(name)
             && !found.contains(name)
         {
             found.push(name.clone());
@@ -122,7 +144,7 @@ pub fn unknown(nodes: &[IRNode], functions: &HashMap<String, (Vec<(String, super
             expr(c, functions, found);
         }
     }
-    fn stmt(n: &IRNode, functions: &HashMap<String, (Vec<(String, super::Type)>, super::Type)>, found: &mut Vec<String>) {
+    fn stmt(n: &IRNode, functions: &dyn Fn(&str) -> bool, found: &mut Vec<String>) {
         match n {
             IRNode::Assign { value, .. } | IRNode::Return(Some(value)) | IRNode::Eval(value) => expr(value, functions, found),
             IRNode::Print { args, .. } => {
@@ -161,7 +183,7 @@ pub fn unknown(nodes: &[IRNode], functions: &HashMap<String, (Vec<(String, super
     }
     let parts = crate::fast::parts(nodes, |part| {
         let mut found = Vec::new();
-        part.iter().for_each(|n| stmt(n, functions, &mut found));
+        part.iter().for_each(|n| stmt(n, wanted, &mut found));
         found
     });
     let mut found: Vec<String> = Vec::new();

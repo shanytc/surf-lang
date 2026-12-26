@@ -1,0 +1,41 @@
+// C's functions that give 64-bit whole numbers, for a program that calls them: the same on every system (Windows' C library has them
+// by other names, and a 32-bit system gives them back in two registers).
+
+// The digits at `s` in base `base` (0: as they're written, `0x1F`, `017`, `31`), after spaces and a sign: the number, no more than
+// `most` with its sign (`least` for one below 0), and where it ended in `*end`, if that's not null.
+fn __sf_c_long(s: *u8, end: **u8, base: int, most: u64, least: u64) -> u64 {
+    let p = s;
+    while *p == 32 || *p >= 9 && *p <= 13 { p += 1; }
+    let minus = *p == 45;
+    if minus || *p == 43 { p += 1; }
+    let digit = |c: int| -> int {
+        if c >= 48 && c <= 57 { return c - 48; }
+        c = c | 32;
+        return c >= 97 && c <= 122 ? c - 87 : 99;
+    };
+    if (base == 0 || base == 16) && *p == 48 && (p[1] | 32) == 120 && digit(p[2]) < 16 {
+        p += 2;
+        base = 16;
+    } else if base == 0 {
+        base = *p == 48 ? 8 : 10;
+    }
+    let limit = minus ? least : most;
+    let n: u64 = 0;
+    let any = false;
+    let over = false;
+    loop {
+        let d = digit(*p);
+        if d >= base { break; }
+        any = true;
+        if n > (limit - (d as u64)) div (base as u64) { over = true; } else { n = n * (base as u64) + (d as u64); }
+        p += 1;
+    }
+    if end != null { *end = any ? p : s; }
+    if over { return minus && least != most ? 0 - least : limit; }
+    return minus ? 0 - n : n;
+}
+
+fn strtoll(s: *u8, end: **u8, base: int) -> i64 { return __sf_c_long(s, end, base, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000) as i64; }
+fn strtoull(s: *u8, end: **u8, base: int) -> u64 { return __sf_c_long(s, end, base, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF); }
+fn atoll(s: *u8) -> i64 { return __sf_c_long(s, null, 10, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000) as i64; }
+fn llabs(n: i64) -> i64 { return n < 0 ? 0 - n : n; }

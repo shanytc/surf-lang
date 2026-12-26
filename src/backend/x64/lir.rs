@@ -13917,7 +13917,8 @@ fn zeros_by_itself(f: &mut Func) {
 /// `while c < 10 { n = n * 10 + c; p += 1; c = *p - 48; }`: each round waits for the last one's product. Four rounds written out,
 /// what they add to `n` worked out by itself from 0 (`t = c`, `t = t * 10 + c`, ...) and `n = n * 10000 + t` after the fourth, wait
 /// for one product in four; the loop left after the first, second or third puts `n` right on the way out. The same number, whatever
-/// overflows: all of it is modulo 2^32 or 2^64.
+/// overflows: all of it is modulo 2^32 or 2^64. (Not where a product is two quick address steps, as 10's is: each round goes on
+/// with `n` then.) And the pointer moves once in the four rounds, each reading further on from it.
 fn products_apart(f: &mut Func) {
     for b in f.order.clone() {
         let (reads, writes) = counts(f);
@@ -13991,7 +13992,25 @@ fn products_apart(f: &mut Func) {
             *inside.entry(v).or_default() += 1;
         }
         let own: Vec<V> = made.iter().copied().filter(|v| *v != n && !early.contains(v) && writes[*v] == 1 && inside.get(v).copied().unwrap_or(0) == reads[*v]).collect();
-        let t = f.fresh(wide, false);
+        // (`p += 1`, `p` read through and nothing else)
+        let moved = ins.iter().enumerate().find_map(|(i, one)| match one {
+            Ins::Bin { op: BinOp::Add, wide: true, dst, a, b: Op::I(by @ 1..=64) }
+                if dst == a
+                    && ins.iter().filter(|x| x.defs().contains(dst)).count() == 1
+                    && !f.blocks[b].term.uses().contains(dst)
+                    && ins.iter().enumerate().all(|(k, x)| {
+                        k == i || !x.uses().contains(dst) || matches!(x, Ins::Load { addr: Addr { base: Base::Reg(p), index, .. }, .. } if p == dst && index.is_none_or(|(v, _)| v != *dst))
+                    }) =>
+            {
+                Some((i, *dst, *by))
+            }
+            _ => None,
+        });
+        let apart = !matches!(k, 3 | 5 | 9) && ![3, 5, 9].iter().any(|q| [2, 4, 8].iter().any(|by| q * by == k));
+        if !apart && moved.is_none() {
+            continue;
+        }
+        let t = if apart { f.fresh(wide, false) } else { n };
         let first = f.blocks.len();
         let (rounds, leaves) = ([b, first, first + 1, first + 2], [first + 3, first + 4, first + 5]);
         let body = f.blocks[b].clone();
@@ -14003,7 +14022,17 @@ fn products_apart(f: &mut Func) {
             let mut block = body.clone();
             let names: HashMap<V, V> = if round == 0 { HashMap::default() } else { own.iter().map(|v| (*v, f.fresh(f.wide[*v], f.unspillable[*v]))).collect() };
             for (i, ins) in block.ins.iter_mut().enumerate() {
-                if i == at && round == 0 {
+                if let Some((step, pointer, by)) = moved {
+                    if i == step {
+                        // (once, after the fourth round)
+                        *ins = if round == 3 { Ins::Bin { op: BinOp::Add, wide: true, dst: pointer, a: pointer, b: Op::I(by * 4) } } else { Ins::Mov { dst: pointer, src: Op::R(pointer) } };
+                    } else if let Ins::Load { addr, .. } = ins
+                        && matches!(addr.base, Base::Reg(p) if p == pointer)
+                    {
+                        addr.disp += by * if i > step && round == 3 { 0 } else { round as i64 + i64::from(i > step) };
+                    }
+                }
+                if i == at && round == 0 && apart {
                     *ins = Ins::Mov { dst: ins.defs()[0], src: Op::I(0) };
                 }
                 for v in ins.uses_mut() {
@@ -14016,7 +14045,8 @@ fn products_apart(f: &mut Func) {
             for v in block.term.uses_mut() {
                 *v = *names.get(v).unwrap_or(v);
             }
-            if round == 3 {
+            block.ins.retain(|i| !matches!(i, Ins::Mov { dst, src: Op::R(from) } if dst == from));
+            if round == 3 && apart {
                 block.ins.extend(joined(f, k.pow(4)));
             }
             let Term::Br { yes, no, .. } = &mut block.term else { unreachable!() };
@@ -14036,7 +14066,10 @@ fn products_apart(f: &mut Func) {
             }
         }
         for round in 1..4 {
-            let ins = joined(f, k.pow(round)).to_vec();
+            let mut ins = if apart { joined(f, k.pow(round)).to_vec() } else { Vec::new() };
+            if let Some((_, pointer, by)) = moved {
+                ins.push(Ins::Bin { op: BinOp::Add, wide: true, dst: pointer, a: pointer, b: Op::I(by * i64::from(round)) });
+            }
             f.blocks.push(Block { ins, term: Term::Jmp(out), weight: (body.weight / 8).max(1) });
         }
         let place = f.order.iter().position(|x| *x == b).unwrap_or(0) + 1;

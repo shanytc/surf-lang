@@ -1890,3 +1890,16 @@ fn __sf_big_max(a: *int, b: *int, out: *int, with_sign: int, n: int) -> *int {
     }
     return __sf_big_copy(out, a, n);
 }
+
+// C99's `snprintf` on Windows, whose own ends no text that doesn't fit, and doesn't say how long it would have been. `list` is
+// where the values are, as C passes them.
+fn __sf_snprintf(to: *u8, room: int, format: *u8, list: *u8) -> int {
+    let n: int = _vsnprintf(to, room, format, list);
+    if n >= 0 && n < room {
+        return n;
+    }
+    if room > 0 {
+        to[room - 1] = 0;
+    }
+    return n < 0 ? _vscprintf(format, list) : n;
+}

@@ -58,6 +58,8 @@ const DECIMAL: &str = include_str!("decimal.sf");
 /// Fractions, written in Surf (added to a program that uses them, with `bignum.sf`).
 const FRACTION: &str = include_str!("fraction.sf");
 const ARGS: &str = include_str!("args.sf");
+/// C's functions that give 64-bit whole numbers (added to a program that calls one).
+const CLONGS: &str = include_str!("clongs.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
 const BUILT_IN_MODULES: [&str; 12] = ["sys", "threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
@@ -70,7 +72,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 12] = ["args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 13] = ["args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -3201,6 +3203,12 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     let arguments = argument_spellings(&mut p.out);
     if arguments {
         p.file("args.sf", ARGS, &dir, None);
+    }
+    // (C's `strtoll` and its kin, unless the program has its own)
+    let c_long = |t: &Token| matches!(t, Token::Identifier(w) if matches!(w.as_str(), "strtoll" | "strtoull" | "atoll" | "llabs"));
+    let calls = |w: &[(Token, Span)]| c_long(&w[1].0) && w[2].0 == Token::LParen;
+    if p.out.windows(3).any(|w| calls(w) && w[0].0 != Token::Dot) && !p.out.windows(3).any(|w| calls(w) && matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "fn" | "def" | "func" | "function" | "int" | "long"))) {
+        p.file("clongs.sf", CLONGS, &dir, None);
     }
     found.stale = true;
     let matrices = found.has(&p.out, MATRICES);

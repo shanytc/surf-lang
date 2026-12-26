@@ -1365,9 +1365,31 @@ impl Lowering<'_> {
                 return Expr::Literal(Literal::Float(float));
             }
         }
+        if to.is_wide()
+            && self.pointer == 8
+            && let Some(apart) = self.far_apart(e)
+        {
+            return self.convert(&apart, to);
+        }
         let from = self.types.of(e);
         let value = self.expr(e);
         self.converted(value, &from, to)
+    }
+
+    /// `p - q` of two pointers as a 64-bit number (alone, it's an int: how many values are between them): the addresses' distance,
+    /// in values.
+    fn far_apart(&mut self, e: &Expr) -> Option<Expr> {
+        let Expr::Binary { left, op: Token::Minus, right } = unmarked(e) else { return None };
+        let (l, r) = (self.types.of(left), self.types.of(right));
+        if !l.is_ptr() || !r.is_ptr() {
+            return None;
+        }
+        let whole = |p: &Expr| Expr::Cast { expr: Part::new(p.clone()), ty: Type::I64 };
+        let apart = bin(whole(left), Token::Minus, whole(right));
+        match self.size(&l.pointee()) {
+            0 | 1 => Some(apart),
+            size => Some(bin(apart, Token::IntDiv, int(size))),
+        }
     }
 
     /// The lowered `value`, a number of type `from`, as one of type `to`.
@@ -3203,6 +3225,7 @@ impl Lowering<'_> {
         match e {
             Expr::Variable(v) if ty.in_memory() => self.var_address(v),
             Expr::Variable(v) if ty == Ty::Int && self.defs.numbers.contains_key(v) => int(self.defs.numbers[v]),
+            Expr::Variable(v) if matches!(ty, Ty::I64 | Ty::U64) && self.defs.wide_numbers.contains_key(v) => self.wide_constant(i128::from(self.defs.wide_numbers[v]), &ty),
             // `xs[i]`, written `*(xs + i)`: where a list's value number `i` is (counted from
             // the end if it's negative), or the program stops, saying where
             Expr::Binary { left, op: Token::Plus, right } if self.types.list_element(&self.types.of(left)).is_some() => {
@@ -5111,6 +5134,46 @@ impl Lowering<'_> {
             };
         }
         let params = self.types.param_types(name);
+        // (Windows' C library has no `snprintf`: its values in memory, as its `_vsnprintf` takes them)
+        if name == "snprintf"
+            && params.is_none()
+            && self.defs.windows
+            && let [to, room, format, values @ ..] = args
+        {
+            let list = self.temp(Type::Array(Box::new(Type::Int), values.len() * 2 + 2));
+            let list = cast(address_of(Expr::Variable(list)), bytes());
+            let mut given = Vec::new();
+            for a in [to, format] {
+                self.c_argument(name, a, &mut given);
+            }
+            let room = self.convert(room, &Ty::Int);
+            let mut at = 0;
+            for a in values {
+                let ty = self.types.of(a);
+                let (held, size) = match &ty {
+                    Ty::Float | Ty::F32 => (Type::Float, 8),
+                    t if t.is_wide() => (bytes(), 8),
+                    Ty::Str | Ty::Ptr(_) | Ty::Fn(..) => (bytes(), self.pointer),
+                    Ty::U32 if self.pointer == 8 => (bytes(), 8),
+                    _ => (Type::Int, self.pointer),
+                };
+                let mut parts = Vec::new();
+                if held == Type::Float {
+                    parts.push(self.convert(a, &Ty::Float));
+                } else {
+                    self.c_argument(name, a, &mut parts);
+                }
+                // (a 64-bit number is two ints on a 32-bit system)
+                let (held, size) = if parts.len() > 1 { (Type::Int, 4) } else { (held, size) };
+                for value in parts {
+                    let place = deref(cast(bin(list.clone(), Token::Plus, int(at)), pointer_to(held.clone())));
+                    self.before.push(IRNode::Store { dst: place, value });
+                    at += size;
+                }
+            }
+            let format = given.remove(1);
+            return call("__sf_snprintf", vec![given.remove(0), room, format, list]);
+        }
         let mut lowered = match &params {
             Some(p) => {
                 let lent = self.lends.get(name).cloned().unwrap_or_default();

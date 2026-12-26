@@ -1,0 +1,82 @@
+// numbers made digit by digit (`n = n * K + c`): the loop left after any round, for many K, widths and steps
+fn a3(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 3 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b3(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 3 + *p - 48; p += 1; } *end = p; return n; }
+fn c3(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 3 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a5(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 5 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b5(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 5 + *p - 48; p += 1; } *end = p; return n; }
+fn c5(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 5 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a7(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 7 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b7(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 7 + *p - 48; p += 1; } *end = p; return n; }
+fn c7(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 7 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a9(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 9 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b9(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 9 + *p - 48; p += 1; } *end = p; return n; }
+fn c9(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 9 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a10(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 10 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b10(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 10 + *p - 48; p += 1; } *end = p; return n; }
+fn c10(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 10 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a12(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 12 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b12(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 12 + *p - 48; p += 1; } *end = p; return n; }
+fn c12(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 12 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a13(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 13 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b13(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 13 + *p - 48; p += 1; } *end = p; return n; }
+fn c13(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 13 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a16(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 16 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b16(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 16 + *p - 48; p += 1; } *end = p; return n; }
+fn c16(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 16 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a20(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 20 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b20(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 20 + *p - 48; p += 1; } *end = p; return n; }
+fn c20(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 20 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a31(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 31 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b31(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 31 + *p - 48; p += 1; } *end = p; return n; }
+fn c31(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 31 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a33(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 33 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b33(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 33 + *p - 48; p += 1; } *end = p; return n; }
+fn c33(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 33 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a36(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 36 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b36(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 36 + *p - 48; p += 1; } *end = p; return n; }
+fn c36(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 36 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a40(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 40 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b40(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 40 + *p - 48; p += 1; } *end = p; return n; }
+fn c40(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 40 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a72(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 72 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b72(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 72 + *p - 48; p += 1; } *end = p; return n; }
+fn c72(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 72 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a100(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 100 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b100(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 100 + *p - 48; p += 1; } *end = p; return n; }
+fn c100(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 100 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a131(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 131 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b131(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 131 + *p - 48; p += 1; } *end = p; return n; }
+fn c131(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 131 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a215(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 215 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b215(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 215 + *p - 48; p += 1; } *end = p; return n; }
+fn c215(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 215 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn a216(p: *u8) -> u64 { let n: u64 = 3; while *p >= 48 { n = n * 216 + (*p - 48); p += 1; } return n * 256 + *p; }
+fn b216(p: *u8, end: **u8) -> int { let n = 1; while *p != 0 { n = n * 216 + *p - 48; p += 1; } *end = p; return n; }
+fn c216(p: *int, last: *int) -> u32 { let n: u32 = 0; let c = *p; while c < 1000 { n = n * 216 + c as u32; p += 1; c = *p; } *last = c; return n; }
+fn main() {
+    let text: [u8; 40]; let ints: [int; 40]; let end: *u8 = null; let last = 0;
+    for many in 0..14 {
+        for i in 0..many { text[i] = 48 + (i * 7 + many) % 10; ints[i] = (i * 377 + many) % 1000; }
+        text[many] = 0; ints[many] = 1000 + many;
+        let all: u64 = 0;
+        all = all * 1000003 + a3(&text[0]); all = all * 1000003 + (b3(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c3(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a5(&text[0]); all = all * 1000003 + (b5(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c5(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a7(&text[0]); all = all * 1000003 + (b7(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c7(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a9(&text[0]); all = all * 1000003 + (b9(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c9(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a10(&text[0]); all = all * 1000003 + (b10(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c10(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a12(&text[0]); all = all * 1000003 + (b12(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c12(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a13(&text[0]); all = all * 1000003 + (b13(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c13(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a16(&text[0]); all = all * 1000003 + (b16(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c16(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a20(&text[0]); all = all * 1000003 + (b20(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c20(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a31(&text[0]); all = all * 1000003 + (b31(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c31(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a33(&text[0]); all = all * 1000003 + (b33(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c33(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a36(&text[0]); all = all * 1000003 + (b36(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c36(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a40(&text[0]); all = all * 1000003 + (b40(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c40(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a72(&text[0]); all = all * 1000003 + (b72(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c72(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a100(&text[0]); all = all * 1000003 + (b100(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c100(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a131(&text[0]); all = all * 1000003 + (b131(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c131(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a215(&text[0]); all = all * 1000003 + (b215(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c215(&ints[0], &last); all += last as u64;
+        all = all * 1000003 + a216(&text[0]); all = all * 1000003 + (b216(&text[0], &end) as u32); all += (end - &text[0]) as u64; all = all * 1000003 + c216(&ints[0], &last); all += last as u64;
+        print(many, " ", all);
+    }
+}

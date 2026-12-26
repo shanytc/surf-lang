@@ -89,6 +89,12 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     if !unknown.is_empty() {
         return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&unknown)));
     }
+    if target.os == backend::Os::Windows {
+        let missing = p.called_here(frontend::clib::missing(&ir, &functions));
+        if !missing.is_empty() {
+            return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&missing)));
+        }
+    }
     frontend::optimize::own_math(&mut ir, target, frontend::runtime::MathFrom::Own);
     Ok(IR::translate_all(ir, &functions, backend, target, format, opt, cpu))
 }

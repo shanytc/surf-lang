@@ -602,7 +602,9 @@ impl Parser {
     /// A parser for program file `name` (its `text`, at `path` if it's a file: the files it uses
     /// are looked for next to it), preprocessed with `options`.
     pub fn from_source(name: &str, text: &str, path: Option<&std::path::Path>, options: &preprocess::Options) -> Self {
-        Parser::from_stream(preprocess::preprocess(name, text, path, options))
+        let mut parser = Parser::from_stream(preprocess::preprocess(name, text, path, options));
+        parser.defs.windows = options.target.os == crate::backend::Os::Windows;
+        parser
     }
 
     /// Whether methods of the libraries' may have been left without their bodies (see `generics::UNWRITTEN`).
@@ -4387,6 +4389,9 @@ impl Parser {
             if matches!(&written, None | Some((Type::Int, _))) && i32::try_from(*n).is_ok() {
                 self.defs.numbers.insert(name.clone(), *n);
             }
+            if matches!(&written, Some((Type::I64, _))) || matches!(&written, Some((Type::U64, _))) && *n >= 0 {
+                self.defs.wide_numbers.insert(name.clone(), *n);
+            }
         }
         if let Some((value, at)) = &checked {
             self.moving(value, *at, Into::Var(name.clone()));
@@ -7707,6 +7712,11 @@ fn count(n: usize, what: &str) -> String {
 
 /// The candidate closest to `name` (a likely typo), if any is close enough.
 impl Parser {
+    /// Those of the functions `names` that the program's own code calls.
+    pub fn called_here(&self, names: Vec<String>) -> Vec<String> {
+        names.into_iter().filter(|n| self.foreign_calls.contains_key(n)).collect()
+    }
+
     /// The errors for the functions `names` the lowered program calls that are neither its own,
     /// Surf's, nor the C library's (see `clib::unknown`), each where it's first called.
     pub fn unknown_calls(&self, names: &[String]) -> Vec<Diagnostic> {
@@ -7722,6 +7732,14 @@ impl Parser {
                         Some(span) => error.label(*span, format!("Surf's `{name}` doesn't take them")),
                         None => error,
                     };
+                }
+                if self.defs.windows && super::clib::missing_on_windows(name) {
+                    let error = Diagnostic::error(format!("Windows has no `{name}`"));
+                    let error = match self.foreign_calls.get(name) {
+                        Some(span) => error.label(*span, "not in Windows' C library"),
+                        None => error,
+                    };
+                    return error.note("the program would build and not start; the other systems have it: `#ifndef _WIN32` keeps it for them");
                 }
                 let error = Diagnostic::error(format!("cannot find function `{name}` in this scope"));
                 let error = match self.foreign_calls.get(name) {

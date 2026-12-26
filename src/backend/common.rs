@@ -61,10 +61,31 @@ pub fn function_named<'a>(nodes: &'a [IRNode], name: &str) -> &'a IRNode {
         .unwrap_or_else(|| panic!("the runtime has no function `{name}`"))
 }
 
-/// The name of C function `name` on `target`: POSIX's `write` is `_write` in Windows' C runtime.
+/// The name of C function `name` on `target`: POSIX's `write` is `_write` in Windows' C runtime, and `strtoll`
+/// `_strtoi64`. (`msvcrt.dll`, which every Windows has: a program that imports a name it hasn't got doesn't start.)
 pub fn c_function(name: &str, target: Target) -> &str {
+    if target.os != Os::Windows {
+        return name;
+    }
     match name {
-        "write" if target.os == Os::Windows => "_write",
+        "write" => "_write",
+        "read" => "_read",
+        "open" => "_open",
+        "close" => "_close",
+        "lseek" => "_lseek",
+        "isatty" => "_isatty",
+        "fileno" => "_fileno",
+        "getpid" => "_getpid",
+        "getch" => "_getch",
+        "kbhit" => "_kbhit",
+        "strdup" => "_strdup",
+        "strtoll" => "_strtoi64",
+        "strtoull" => "_strtoui64",
+        "atoll" => "_atoi64",
+        "llabs" => "_abs64",
+        "_Exit" => "_exit",
+        "logb" => "_logb",
+        "nextafter" => "_nextafter",
         _ => name,
     }
 }

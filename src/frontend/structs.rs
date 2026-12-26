@@ -189,8 +189,12 @@ pub struct Method {
 /// Every struct and trait of a program.
 #[derive(Debug, Clone, Default)]
 pub struct Defs {
+    /// whether the program is for Windows (whose C library lacks some of C99, see `clib::missing`)
+    pub windows: bool,
     /// the ints that never change (`const PLAIN: int = 4;`), by their IR names: each reads as its number
     pub numbers: crate::fast::HashMap<String, i64>,
+    /// the same for those declared `i64` or `u64` (its bits)
+    pub wide_numbers: crate::fast::HashMap<String, i64>,
     pub structs: Vec<StructDef>,
     pub traits: Vec<TraitDef>,
     pub enums: Vec<EnumDef>,

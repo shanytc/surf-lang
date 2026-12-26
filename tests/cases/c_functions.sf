@@ -1,0 +1,45 @@
+// C functions Windows' own C library lacks or has by other names, and 64-bit results and pointer distances whole
+fn say(s: *u8, base: int) {
+    let end: *u8 = null;
+    let a: i64 = strtoll(s, &end, base);
+    let left = strlen(end);
+    let b: u64 = strtoull(s, &end, base);
+    print(a, " ", b, " ", atoll(s), " ", llabs(a), " ", left, " ", strlen(end));
+}
+
+fn texts() {
+    let t: [u8; 40];
+    for room in [40, 12, 5, 1, 0] {
+        for i in 0..40 { t[i] = 35; }
+        let n = snprintf(&t[0], room, "%d %s %.2f %lld %u|%c", -7, "ab", 2.5, 5000000000 as i64, 4000000000 as u32, 'x');
+        t[39] = 0;
+        printf("%d [%s]\n", n, &t[0]);
+    }
+    let k = 0;
+    if snprintf(null, 0, "%*d", 12, 5) == 12 { k = 1; }
+    let end: *u8 = null;
+    let big: i64 = strtoll("-9000000000 z", &end, 10);
+    printf("%d %lld %s\n", k, big, end);
+}
+
+fn longs() {
+    let tests = ["0", " -9000000000 z", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809", "18446744073709551615", "18446744073709551616", "-1", "0x1fG", "017", "zz", "", "+5", "-", "99999999999999999999999"];
+    for t in tests { let b: [u8; 64]; let i = 0; for c in t { b[i] = c as u8; i += 1; } b[i] = 0; say(&b[0], 10); say(&b[0], 0); say(&b[0], 16); say(&b[0], 36); }
+    print(strtoll("77", null, 8));
+}
+
+fn main() {
+    texts();
+    longs();
+    if sizeof(*u8) == 8 {
+        let t: [int; 8];
+        let p = &t[0];
+        let far: i64 = 3000000000;
+        let q = p + far;
+        let d: i64 = q - p;
+        let back: i64 = p - q;
+        print(d, " ", back, " ", q - p > far - 1, " ", &t[1] - p);
+    } else {
+        print("3000000000 -3000000000 true 1");
+    }
+}
