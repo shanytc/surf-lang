@@ -128,7 +128,7 @@ def draw(slide, t, data):
         bars(d, build, "s", {}, 310, 74, g, 56)
         d.text((120, 648), "Size of the program", font=font("m", 34), fill=INK, anchor="lm")
         bars(d, size, "b", {}, 680, 74, g, 56)
-        d.text((120, 1032), "C: gcc's program uses a C library outside it, as Surf's does; clang's, Rust's and Blood's hold theirs. Lower is better.", font=font("r", 25), fill=FAINT, anchor="lm")
+        d.text((120, 1032), "All four use a C library outside the program; Rust's and Blood's also hold their own standard library. Lower is better.", font=font("r", 25), fill=FAINT, anchor="lm")
         return im
     head(d, "The result", "who came first, by test", a)
     lines = [(title, rows_of({n: v["median"] for n, v in data["times"][key].items()}), "faster", "ms") for key, title, _, _ in TESTS] + [("Build time", build, "faster", "s"), ("Program size", size, "smaller", "b")]
