@@ -314,12 +314,17 @@ impl IRTranslator {
         // place, and the one with the fewest instructions kept; see `x64::lir::CALLS`)
         let weights: &[usize] = if opt == Opt::Os { &x64::CALLS } else { &x64::CALLS[1..2] };
         let limits: &[usize] = if opt == Opt::Os { &x64::ONCE_LIMITS } else { &x64::ONCE_LIMITS[..1] };
-        let ways: Vec<(usize, usize)> = weights.iter().flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit))).collect();
-        let made: Vec<(usize, String, Vec<String>)> = x64::generate(nodes, functions, &others, dialect, opt, cpu, &types, &ways, &|asm, libs| {
+        let mut ways: Vec<(usize, usize)> = weights.iter().flat_map(|weight| limits.iter().map(move |limit| (*weight, *limit))).collect();
+        // (a program built again: the way it was made in)
+        if let Some(way) = crate::incremental::way().and_then(|way| ways.get(way)).copied() {
+            ways = vec![way];
+        }
+        let made: Vec<(usize, (usize, usize), String, Vec<String>)> = x64::generate(nodes, functions, &others, dialect, opt, cpu, &types, &ways, &|way, asm, libs| {
             let asm = peephole(asm);
-            (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, asm, libs)
+            (if ways.len() > 1 { code_bytes(&asm) } else { 0 }, way, asm, libs)
         });
-        let (_, asm, libs) = made.into_iter().min_by_key(|(bytes, _, _)| *bytes).expect("a weight to try");
+        let (_, way, asm, libs) = made.into_iter().min_by_key(|(bytes, ..)| *bytes).expect("a weight to try");
+        crate::incremental::made_in_way(ways.iter().position(|w| *w == way).unwrap_or(0));
         // (the program isn't waited for)
         let count = chosen.len();
         crate::fast::aside(chosen, count);

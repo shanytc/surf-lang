@@ -68,6 +68,7 @@ pub fn split(nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs
         found.into_iter().for_each(|f| if !structs.contains(&f) { structs.push(f) });
     }
     if structs.is_empty() {
+        crate::incremental::settle_whole("lists in two parts", false);
         return;
     }
     let depths = depths(nodes, &own);
@@ -79,6 +80,7 @@ pub fn split(nodes: &mut Vec<IRNode>, functions: &mut Functions, defs: &mut Defs
             }
         }
     }
+    crate::incremental::settle_whole("lists in two parts", !made.is_empty());
 }
 
 /// Whether `node` is the program's own: not Surf's runtime's, nor its libraries'.

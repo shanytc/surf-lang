@@ -342,7 +342,7 @@ pub fn generate<'a, R: Send>(
     cpu:       Cpu,
     types:     &'a Types,
     ways:      &[(usize, usize)],
-    then:      &(impl Fn(String, Vec<String>) -> R + Sync),
+    then:      &(impl Fn((usize, usize), String, Vec<String>) -> R + Sync),
 ) -> Vec<R> {
     let mut cg = CodeGen {
         opt,
@@ -436,7 +436,7 @@ pub fn generate<'a, R: Send>(
             at_once.start(move || {
                 let mut lent = for_globals;
                 let cg = &mut lent.0;
-                cg.private_globals = Arc::new(lir::private_globals(cg, nodes));
+                cg.private_globals = Arc::new(crate::incremental::settle_global_names("private", lir::private_globals(cg, nodes)));
                 (cg.private_globals.clone(), lir::touched_globals(cg, nodes))
             })
         });
@@ -449,7 +449,8 @@ pub fn generate<'a, R: Send>(
         cg.lir = Arc::new(crate::incremental::settle_functions("made by lir", supported.get()));
         cg.unused_params = Arc::new(crate::incremental::settle_flags("unused", unused_params.get()));
         cg.unkept = Arc::new(crate::incremental::settle_params("unkept", unkept.get()));
-        cg.static_texts = Arc::new(static_texts.get());
+        let (texts, arrays, held) = static_texts.get();
+        cg.static_texts = Arc::new((crate::incremental::settle_global_names("texts", texts), crate::incremental::settle_global_names("text arrays", arrays), crate::incremental::settle_global_names("texts held", held)));
         cg.shared_text = crate::incremental::settle_flag("shared text", shared_text.get());
         if let Some(globals) = globals {
             let (private, touched) = globals.get();
@@ -459,7 +460,7 @@ pub fn generate<'a, R: Send>(
         if let Some(recursive) = recursive {
             cg.recursive = Arc::new(recursive.get());
         }
-        cg.tables = Arc::new(tables.get());
+        cg.tables = Arc::new(crate::incremental::settle_globals("tables", tables.get()));
     });
     cg.runtime_printf = crate::incremental::settle_flag("printf", cg.shared_text || common::runtime_printf_pays(nodes, types));
     // (traps where the system lets a program catch them: see `traps_table`)
@@ -503,9 +504,10 @@ pub fn generate<'a, R: Send>(
     crate::fast::done("code: functions ahead");
     if made.len() == 1 {
         let (cg, ahead) = made.pop().expect("one");
+        let way = (cg.inline_call, cg.once_limit);
         let (asm, libraries) = whole(cg, nodes, ahead);
         crate::fast::done("code made");
-        return vec![then(asm, libraries)];
+        return vec![then(way, asm, libraries)];
     }
     // (each with types of its own, which keep what they find as they go)
     let owned: Vec<Types> = made.iter().map(|_| types.another()).collect();
@@ -515,8 +517,9 @@ pub fn generate<'a, R: Send>(
     let made: Vec<Way> = made.into_iter().zip(&owned).map(|((cg, ahead), types)| Way(CodeGen { types, ..cg }, ahead)).collect();
     let finish = |way: Way| {
         let Way(cg, ahead) = way;
+        let way = (cg.inline_call, cg.once_limit);
         let (asm, libraries) = whole(cg, nodes, ahead);
-        then(asm, libraries)
+        then(way, asm, libraries)
     };
     if crate::fast::threads(nodes.len(), 200) > 1 {
         let finish = &finish;
@@ -553,6 +556,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         for n in nodes {
             if let IRNode::Function { name, params, return_type, body } = n
                 && !runtime::is_runtime(name)
+                && !crate::incremental::is_stub(name)
                 && dialect.shared.is_none()
                 && (!on_demand || cg.called.contains(name))
                 && done.insert(name.clone())

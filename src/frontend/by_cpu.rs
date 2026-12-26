@@ -127,7 +127,7 @@ fn renamed(body: &mut [IRNode], fused: bool, to: &dyn Fn(&str) -> Option<String>
 /// kinds of CPU (see the top of this file); `None` if it uses none.
 pub fn math_by_cpu(nodes: &[IRNode], functions: &Functions) -> Option<(Vec<IRNode>, Functions)> {
     let chosen = |f: &str| runtime::shared_math(f).is_some_and(|c| c != "sincos");
-    if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if chosen(name))) {
+    if !nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if chosen(name))) && !crate::incremental::settle_flag("by cpu", false) {
         return None;
     }
     let bodies: HashMap<&str, &[IRNode]> = nodes.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n { Some((name.as_str(), &body[..])) } else { None }).collect();
@@ -135,8 +135,12 @@ pub fn math_by_cpu(nodes: &[IRNode], functions: &Functions) -> Option<(Vec<IRNod
         return None;
     }
     let mut chosen: Vec<String> = reached(&bodies, "main", |_| true).into_iter().filter(|f| chosen(f)).collect();
+    for again in crate::incremental::roots() {
+        chosen.extend(reached(&bodies, &again, |_| true).into_iter().filter(|f| runtime::shared_math(f).is_some_and(|c| c != "sincos")));
+    }
     chosen.sort();
-    if chosen.is_empty() {
+    chosen.dedup();
+    if !crate::incremental::settle_flag("by cpu", !chosen.is_empty()) {
         return None;
     }
     let globals: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::VarDecl(locals) = n { Some(locals.iter().map(|l| l.name.as_str())) } else { None }).flatten().collect();

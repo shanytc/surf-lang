@@ -111,7 +111,7 @@ pub fn optimize(mut program: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
                 _ => None,
             })
             .collect();
-        let inline = inlinable(&program, types);
+        let inline = crate::incremental::settle_inline("ir inline", inlinable(&program, types));
         let none = HashMap::default();
         let merged = on_threads(&mut program, types, |types, part| {
             let mut o = Optimizer { types, constants: &none, results: &results, inline: &inline, changed: false, places: HashSet::default() };
@@ -122,7 +122,7 @@ pub fn optimize(mut program: Vec<IRNode>, types: &Types) -> Vec<IRNode> {
             }
             o.changed
         });
-        let constants = constants(&program, types);
+        let constants = crate::incremental::settle_globals("constants", constants(&program, types));
         let changed = on_threads(&mut program, types, |types, part| {
             let mut o = Optimizer { types, constants: &constants, results: &results, inline: &inline, changed: false, places: HashSet::default() };
             for node in part {
@@ -186,13 +186,14 @@ fn result_places(body: &[IRNode]) -> HashSet<String> {
 /// Calls, as statements and without arguments, of functions that do nothing (their body is
 /// empty: the function that sets the globals, when they're all constants) left out.
 fn drop_empty_calls(program: &mut [IRNode]) {
-    let empty: HashSet<String> = program
+    let empty: HashMap<String, ()> = program
         .iter()
         .filter_map(|n| match n {
-            IRNode::Function { name, params, body, .. } if params.is_empty() && body.is_empty() => Some(name.clone()),
+            IRNode::Function { name, params, body, .. } if params.is_empty() && body.is_empty() => Some((name.clone(), ())),
             _ => None,
         })
         .collect();
+    let empty: HashSet<String> = crate::incremental::settle_inline("empty", empty).into_keys().collect();
     if !empty.is_empty() {
         drop_calls(program, &empty);
     }
@@ -422,10 +423,12 @@ pub fn remove_checks(program: &mut [IRNode]) {
 /// needs them (but not the methods of Surf's libraries' structs, `BigInt`'s say: a call is
 /// written for each use of one).
 fn drop_unused_functions(program: &mut Vec<IRNode>) {
-    let Some(reached) = reached(program, &["main"], &|_, _| {}) else { return };
+    let again = crate::incremental::roots();
+    let from: Vec<&str> = std::iter::once("main").chain(again.iter().map(String::as_str)).collect();
+    let Some(reached) = reached(program, &from, &|_, _| {}) else { return };
     // (the small blocks kept for reuse are freed where `main` ends: not by a program that never
     // gets one, see `__sf_block`)
-    if !reached.contains("__sf_block") {
+    if !crate::incremental::settle_flag("blocks", reached.contains("__sf_block")) {
         drop_calls(program, &HashSet::from_iter(["__sf_blocks_free".to_string()]));
     }
     program.retain(|n| match n {

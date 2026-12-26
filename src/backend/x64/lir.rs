@@ -2740,13 +2740,14 @@ pub(super) fn unkept_params(nodes: &[IRNode]) -> HashMap<String, Vec<u8>> {
     let functions: Vec<(&String, Vec<String>, &[IRNode])> = nodes
         .iter()
         .filter_map(|node| match node {
-            IRNode::Function { name, params, body, .. } => Some((name, params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect(), &body[..])),
+            IRNode::Function { name, params, body, .. } if !crate::incremental::is_stub(name) => Some((name, params.iter().map(|(p, _)| format!("{name}_{p}{VAR_NAME_EXTENSION}")).collect(), &body[..])),
             _ => None,
         })
         .collect();
     let mut keeps: HashMap<String, Vec<u8>> = nodes
         .iter()
         .filter_map(|node| match node {
+            IRNode::Function { name, .. } if crate::incremental::is_stub(name) => Some((name.clone(), crate::incremental::params_of_stub("unkept", name)?)),
             IRNode::Function { name, params, .. } => Some((name.clone(), params.iter().map(|(_, ty)| if matches!(ty, Type::Pointer(_)) { 0 } else { 2 }).collect())),
             _ => None,
         })
@@ -3240,7 +3241,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
         });
         inline.collect::<Vec<_>>()
     });
-    let inline: HashMap<String, (&'n IRNode, bool)> = inline.into_iter().flatten().collect();
+    let inline: HashMap<String, (&'n IRNode, bool)> = crate::incremental::settle_inline("inline", inline.into_iter().flatten().collect());
     let mut leaves = HashMap::default();
     if cg.opt == Opt::Os {
         let unused = |name: &str, i: usize| cg.unused_params.get(callee(cg, name)).is_some_and(|u| u.get(i) == Some(&true));
@@ -3277,6 +3278,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             }
         }
     }
+    crate::incremental::settle_leaves(&mut leaves);
     (inline, leaves)
 }
 
@@ -13730,7 +13732,8 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
             // (a function named but not called: its address is kept)
             taken.extend(named.iter().filter(|n| functions.contains(n.as_str())).cloned());
             let other = calls.iter().any(|c| !functions.contains(c.as_str()));
-            let globals: HashSet<String> = named.iter().filter_map(|n| symbols.get(n.as_str()).map(|s| s.to_string())).collect();
+            let mut globals: HashSet<String> = named.iter().filter_map(|n| symbols.get(n.as_str()).map(|s| s.to_string())).collect();
+            globals.extend(crate::incremental::of_stub("touched", name).iter().flat_map(|all| all.split_whitespace()).map(str::to_string));
             own.push((name.as_str(), globals, calls, other));
         }
         (own, taken)
@@ -13768,7 +13771,9 @@ pub(super) fn touched_globals(cg: &CodeGen, nodes: &[IRNode]) -> (HashMap<String
             break;
         }
     }
-    let by_symbol = touched.into_iter().map(|(name, globals)| (cg.d.function_symbol(name), globals)).collect();
+    let touched = crate::incremental::settle_touched(touched.into_iter().map(|(name, globals)| (name.to_string(), globals)).collect());
+    let elsewhere = crate::incremental::settle_touched_elsewhere(elsewhere);
+    let by_symbol = touched.into_iter().map(|(name, globals)| (cg.d.function_symbol(&name), globals)).collect();
     (by_symbol, elsewhere)
 }
 

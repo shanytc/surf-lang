@@ -417,7 +417,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 
     let file = o.input.display().to_string();
     // (a big program built before: only what changed is made again, see `incremental`)
-    let recorded = o.emit == Emit::Exe && linker == Linker::Surf && o.linker.is_none() && o.assembler.is_none() && !o.verbose && o.math == Math::Own && o.opt == Opt::O0;
+    let recorded = o.emit == Emit::Exe && linker == Linker::Surf && o.linker.is_none() && o.assembler.is_none() && !o.verbose && o.math == Math::Own;
     let recorded = recorded && backend == Backend::MASM32 && target == Target::WINDOWS_X64;
     let key = if recorded { build_key(o) } else { String::new() };
     if recorded && !o.clean {
@@ -523,7 +523,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             linker = toolchain::outside_linker(backend, target);
         } else {
             surf_lang::fast::done("linked");
-            if recorded && parts.len() > 1 {
+            if recorded && (parts.len() > 1 || std::env::var_os("SURF_RECORD").is_some()) {
                 incremental::record(&output, &o.input, &key, &libs, &parts, runtime.unwrap_or_default(), &made);
                 surf_lang::fast::done("recorded");
             }

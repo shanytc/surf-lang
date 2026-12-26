@@ -23,8 +23,12 @@ pub type Facts = BTreeMap<String, BTreeMap<String, String>>;
 #[derive(Default)]
 struct Given {
     facts: Facts,
-    /// the functions made again
+    /// the functions whose code changed
     changed: HashSet<String>,
+    /// those and the ones they're put in place of a call in: made again
+    made: HashSet<String>,
+    /// those only called, without their bodies
+    stubs: HashSet<String>,
     /// files by their full paths, as the small program has them
     files: HashMap<PathBuf, String>,
 }
@@ -84,7 +88,7 @@ pub fn kept() -> Option<(Facts, Vec<(String, PathBuf)>, Vec<Found>)> {
 /// The functions that are made though nothing in the small program calls them.
 pub fn roots() -> Vec<String> {
     match &*MODE.read().unwrap() {
-        Mode::Given(given, _) => given.changed.iter().cloned().collect(),
+        Mode::Given(given, _) => given.made.iter().cloned().collect(),
         _ => Vec::new(),
     }
 }
@@ -179,6 +183,121 @@ pub fn settle_flag(what: &str, now: bool) -> bool {
     settle_bits(what, now.into()) != 0
 }
 
+/// Whether function `name` is in a small program without its body.
+pub fn is_stub(name: &str) -> bool {
+    matches!(&*MODE.read().unwrap(), Mode::Given(given, _) if given.stubs.contains(name))
+}
+
+/// What the record says, as `what`, of function `name`, which has no body here.
+pub fn of_stub(what: &str, name: &str) -> Option<String> {
+    match &*MODE.read().unwrap() {
+        Mode::Given(given, _) if given.stubs.contains(name) => Some(given.facts.get(what).and_then(|said| said.get(name)).cloned().unwrap_or_default()),
+        _ => None,
+    }
+}
+
+/// See `of_stub`: a number for each parameter.
+pub fn params_of_stub(what: &str, name: &str) -> Option<Vec<u8>> {
+    of_stub(what, name).map(|each| each.bytes().map(|n| n - b'0').collect())
+}
+
+/// The functions put in place of their calls: those the record says are, of the functions the whole program has. A
+/// changed one that wasn't stays a function, as its callers aren't made again.
+pub fn settle_inline<V>(what: &str, mut now: HashMap<String, V>) -> HashMap<String, V> {
+    match &mut *MODE.write().unwrap() {
+        Mode::Off => {}
+        Mode::Kept(facts, ..) => facts.entry(what.to_string()).or_default().extend(now.keys().map(|name| (name.clone(), String::new()))),
+        Mode::Given(given, _) => {
+            let none = BTreeMap::new();
+            let (known, before) = (given.facts.get("functions").unwrap_or(&none), given.facts.get(what).unwrap_or(&none));
+            now.retain(|name, _| !given.stubs.contains(name) && (!known.contains_key(name) || before.contains_key(name)));
+        }
+    }
+    now
+}
+
+/// As `settle_inline`, those put in place of their calls in one function, by (that, the function).
+pub fn settle_leaves<V>(now: &mut HashMap<(String, String), V>) {
+    match &mut *MODE.write().unwrap() {
+        Mode::Off => {}
+        Mode::Kept(facts, ..) => facts.entry("leaves".to_string()).or_default().extend(now.keys().map(|(_, name)| (name.clone(), String::new()))),
+        Mode::Given(given, _) => {
+            let before = given.facts.get("leaves");
+            now.retain(|(_, name), _| !given.stubs.contains(name) && before.is_some_and(|b| b.contains_key(name)));
+        }
+    }
+}
+
+/// What's known of the program's variables, `what`, by their names or symbols (`now` has more: the functions'
+/// own): of those the whole program has, what the record says.
+pub fn settle_globals<V>(what: &str, mut now: HashMap<String, V>) -> HashMap<String, V> {
+    let plain = |name: &str| name.split_once("__sf_g_").map(|(_, rest)| rest.to_string());
+    match &mut *MODE.write().unwrap() {
+        Mode::Off => {}
+        Mode::Kept(facts, ..) => {
+            let globals = facts.get("globals").cloned().unwrap_or_default();
+            facts.insert(what.to_string(), now.keys().filter_map(|name| plain(name)).filter(|name| globals.contains_key(name)).map(|name| (name, String::new())).collect());
+        }
+        Mode::Given(given, _) => {
+            let none = BTreeMap::new();
+            let (globals, before) = (given.facts.get("globals").unwrap_or(&none), given.facts.get(what).unwrap_or(&none));
+            now.retain(|name, _| plain(name).is_none_or(|name| !globals.contains_key(&name) || before.contains_key(&name)));
+        }
+    }
+    now
+}
+
+/// See `settle_globals`.
+pub fn settle_global_names(what: &str, now: HashSet<String>) -> HashSet<String> {
+    if is_off() {
+        return now;
+    }
+    settle_globals(what, now.into_iter().map(|name| (name, ())).collect()).into_keys().collect()
+}
+
+/// The program's variables a call of each function may touch (see `x64::lir::touched_globals`).
+pub fn settle_touched(now: HashMap<String, HashSet<String>>) -> HashMap<String, HashSet<String>> {
+    if is_off() {
+        return now;
+    }
+    let written = now.into_iter().map(|(name, all)| (name, BTreeSet::from_iter(all).into_iter().collect::<Vec<_>>().join(" "))).collect();
+    settle_all("touched", written, false).into_iter().map(|(name, all)| (name, all.split_whitespace().map(str::to_string).collect())).collect()
+}
+
+/// Those a call of what's not the program's may touch.
+pub fn settle_touched_elsewhere(mut now: HashSet<String>) -> HashSet<String> {
+    match &mut *MODE.write().unwrap() {
+        Mode::Off => {}
+        Mode::Kept(facts, ..) => drop(facts.insert("elsewhere".to_string(), now.iter().map(|name| (name.clone(), String::new())).collect())),
+        Mode::Given(given, _) => now.extend(given.facts.get("elsewhere").into_iter().flat_map(|all| all.keys().cloned())),
+    }
+    now
+}
+
+/// Something that can't be made again apart, if it's so of the program (`now`).
+pub fn settle_whole(what: &str, now: bool) {
+    if settle_flag(what, now)
+        && let Mode::Given(_, otherwise) = &mut *MODE.write().unwrap()
+    {
+        crate::fast::done(&format!("otherwise: {what}"));
+        *otherwise = true;
+    }
+}
+
+/// Which of several ways the program was made in: the record's.
+pub fn way() -> Option<usize> {
+    match &*MODE.read().unwrap() {
+        Mode::Given(given, _) => given.facts.get("program").and_then(|p| p.get("way")).and_then(|n| n.parse().ok()),
+        _ => None,
+    }
+}
+
+pub fn made_in_way(way: usize) {
+    if let Mode::Kept(facts, ..) = &mut *MODE.write().unwrap() {
+        facts.entry("program".to_string()).or_default().insert("way".to_string(), way.to_string());
+    }
+}
+
 /// The program's functions, by name.
 pub fn functions<'n>(names: impl Iterator<Item = &'n String>) {
     if let Mode::Kept(facts, ..) = &mut *MODE.write().unwrap() {
@@ -240,7 +359,7 @@ pub struct Record {
     /// what the runtime's object defines
     pub runtime: Vec<String>,
     /// the names the program's data has
-    pub data: Vec<String>,
+    pub data: Vec<(String, String)>,
 }
 
 /// Numbers and texts one after another: a text after how many bytes it has.
@@ -327,7 +446,11 @@ impl Record {
         out.number(self.parts.len() as u64);
         self.parts.iter().for_each(|p| out.texts(p));
         out.texts(&self.runtime);
-        out.texts(&self.data);
+        out.number(self.data.len() as u64);
+        for (name, has) in &self.data {
+            out.text(name);
+            out.text(has);
+        }
         // (whole or not at all: written beside and then named)
         let (new, path) = (folder.join("record.new"), folder.join("record"));
         std::fs::write(&new, out.0)?;
@@ -357,7 +480,7 @@ impl Record {
             })
             .collect::<Option<_>>()?;
         let parts = (0..from.count()?).map(|_| from.texts()).collect::<Option<_>>()?;
-        Some(Record { key: key.to_string(), libraries, again, files, facts, parts, runtime: from.texts()?, data: from.texts()? })
+        Some(Record { key: key.to_string(), libraries, again, files, facts, parts, runtime: from.texts()?, data: (0..from.count()?).map(|_| Some((from.text()?, from.text()?))).collect::<Option<_>>()? })
     }
 }
 
@@ -492,6 +615,8 @@ pub struct Small {
     pub main: String,
     files: HashMap<PathBuf, String>,
     pub changed: HashSet<String>,
+    pub made: HashSet<String>,
+    stubs: HashSet<String>,
 }
 
 impl Record {
@@ -542,8 +667,29 @@ impl Record {
         }
         let mut wanted: HashSet<(usize, usize)> = HashSet::default();
         let made: HashSet<&str> = self.parts.iter().flatten().map(String::as_str).collect();
-        // (one that had no code, as nothing called it, is made if it's called now)
-        let whole = |w: &Written| changed.contains(&w.name) || !made.contains(symbol(&w.name).as_str());
+        // where one that's put in place of its calls changed, so did the functions that call it
+        let inline: HashSet<&str> = ["ir inline", "empty", "inline", "leaves"].iter().filter_map(|what| self.facts.get(*what)).flat_map(|said| said.keys().map(String::as_str)).collect();
+        let mut again: HashSet<String> = changed.clone();
+        let mut spread: Vec<String> = changed.iter().filter(|name| inline.contains(name.as_str())).cloned().collect();
+        while let Some(name) = spread.pop() {
+            for f in &self.files {
+                let text = f.text.as_str();
+                for (at, _) in text.match_indices(name.as_str()) {
+                    if at > 0 && in_name(text.as_bytes()[at - 1]) || text.as_bytes().get(at + name.len()).is_some_and(|c| in_name(*c)) {
+                        continue;
+                    }
+                    let i = f.functions.partition_point(|w| w.end <= at);
+                    if let Some(w) = f.functions.get(i).filter(|w| w.start <= at && w.name != name)
+                        && again.insert(w.name.clone())
+                        && inline.contains(w.name.as_str())
+                    {
+                        spread.push(w.name.clone());
+                    }
+                }
+            }
+        }
+        // (one that had no code, as nothing called it or it's in place of all its calls, is made if it's called now)
+        let whole = |w: &Written| again.contains(&w.name) || inline.contains(w.name.as_str()) || !made.contains(symbol(&w.name).as_str());
         let mut left: Vec<&str> = Vec::new();
         for f in &self.files {
             let mut at = 0;
@@ -553,7 +699,7 @@ impl Record {
             }
             left.push(&f.text[at..]);
         }
-        left.extend(changed.iter().map(String::as_str));
+        left.extend(again.iter().map(String::as_str));
         while let Some(text) = left.pop() {
             for word in words(text) {
                 if let Some(place @ (i, k)) = places.get(word)
@@ -564,6 +710,13 @@ impl Record {
                 }
             }
         }
+        // (most of the program: no less work than all of it)
+        let bodies = wanted.iter().filter(|(i, k)| whole(&self.files[*i].functions[*k])).count();
+        if bodies > 20 && bodies > places.len() / 2 {
+            crate::fast::done("otherwise: half of the program");
+            return None;
+        }
+        let stubs = wanted.iter().map(|(i, k)| &self.files[*i].functions[*k]).filter(|w| !whole(w)).map(|w| w.name.clone()).collect();
         let mut files = HashMap::default();
         let mut main = String::new();
         for (i, f) in self.files.iter().enumerate() {
@@ -596,13 +749,13 @@ impl Record {
             let _ = std::fs::write(Path::new(&folder).join("small.sf"), &main);
             files.iter().for_each(|(path, text)| drop(std::fs::write(Path::new(&folder).join(path.file_name().unwrap_or_default()), text)));
         }
-        Some(Small { main, files, changed })
+        Some(Small { main, files, changed, made: again, stubs })
     }
 
     /// Compile the program `small` with `compile`, which gives its assembly and libraries. None if it can't be, or
     /// says something else of the whole program than the record.
     pub fn compile(&self, small: Small, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>) -> Option<(String, Vec<String>)> {
-        *MODE.write().unwrap() = Mode::Given(Box::new(Given { facts: self.facts.clone(), changed: small.changed, files: small.files }), false);
+        *MODE.write().unwrap() = Mode::Given(Box::new(Given { facts: self.facts.clone(), changed: small.changed, made: small.made, stubs: small.stubs, files: small.files }), false);
         let made = compile(&small.main);
         match std::mem::take(&mut *MODE.write().unwrap()) {
             Mode::Given(_, false) => made,
@@ -627,9 +780,13 @@ struct Taken<'t> {
 }
 
 impl<'t> Taken<'t> {
-    fn of(text: &'t str) -> Option<Taken<'t>> {
+    fn data(text: &'t str) -> HashMap<&'t str, String> {
+        let top = text.find("\nsurf_text segment").map_or(text, |cut| &text[..cut + 1]);
+        Taken::top(top).unwrap_or_default().data
+    }
+
+    fn top(top: &'t str) -> Option<Taken<'t>> {
         let mut out = Taken::default();
-        let (top, code) = text.split_once("\nsurf_text segment")?;
         let mut align = "";
         let mut last: Option<&str> = None;
         for line in top.lines() {
@@ -650,6 +807,12 @@ impl<'t> Taken<'t> {
                 out.data.get_mut(name)?.push_str(&format!("{line}\n"));
             }
         }
+        Some(out)
+    }
+
+    fn of(text: &'t str) -> Option<Taken<'t>> {
+        let (top, code) = text.split_once("\nsurf_text segment")?;
+        let mut out = Taken::top(top)?;
         let mut from: Option<(&str, usize)> = None;
         let mut at = 0;
         for line in code.split_inclusive('\n') {
@@ -703,7 +866,25 @@ impl Record {
         let (own, runtime) = crate::toolchain::split_runtime(asm);
         let (own, runtime) = (Taken::of(own)?, runtime.and_then(Taken::of).unwrap_or_default());
         let owner: HashMap<&str, usize> = self.parts.iter().enumerate().flat_map(|(i, names)| names.iter().map(move |name| (name.as_str(), i))).collect();
-        let known: HashSet<&str> = self.runtime.iter().chain(&self.data).map(String::as_str).chain(owner.keys().copied()).collect();
+        let known: HashSet<&str> = self.runtime.iter().map(String::as_str).chain(owner.keys().copied()).collect();
+        // (data is the program's if it has the same bytes; a number of the compiler's own, as in `lit5`, may be another's)
+        let data: HashMap<&str, &str> = self.data.iter().map(|(name, has)| (name.as_str(), has.as_str())).collect();
+        let same: HashMap<&str, &str> = self.data.iter().filter(|(name, _)| name.starts_with("lit")).map(|(name, has)| (has.as_str(), name.as_str())).collect();
+        let none = BTreeMap::new();
+        let globals = self.facts.get("globals").unwrap_or(&none);
+        let has = |name: &str| own.data.get(name).map(|text| contents(text));
+        // the name the program has data `name` by, if it has it
+        let shared = |name: &str| -> Option<String> {
+            let global = name.strip_prefix("sf___sf_g_").is_some_and(|g| globals.contains_key(g));
+            if global && data.contains_key(name) {
+                return Some(name.to_string());
+            }
+            let has = has(name)?;
+            if data.get(name) == Some(&has.as_str()) {
+                return Some(name.to_string());
+            }
+            same.get(has.as_str()).filter(|_| name.starts_with("lit")).map(|other| other.to_string())
+        };
         let mut parts: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
         for name in changed {
             // (one the program never calls has no code)
@@ -712,10 +893,13 @@ impl Record {
         }
         self.again += 1;
         let again = self.again;
-        let mut out = Vec::new();
+        let read = |i: usize| std::fs::read_to_string(part(folder, Some(i), "asm")).ok();
+        let mut texts: BTreeMap<usize, String> = BTreeMap::new();
+        // the places where a check failed stops the program: a row for each in the first part's table
+        let traps: HashMap<&str, &str> = own.data.get(TRAPS).map(|t| rows(t).collect()).unwrap_or_default();
+        let (mut gone, mut come) = (HashSet::default(), Vec::new());
         for (i, names) in parts {
-            let path = part(folder, Some(i), "asm");
-            let mut text = std::fs::read_to_string(path).ok()?;
+            let mut text = read(i)?;
             for name in names {
                 // what goes with it: what has a number of the small program's, and what the program hasn't had
                 let mut code = String::new();
@@ -723,12 +907,17 @@ impl Record {
                 let mut imports: BTreeSet<(String, String)> = BTreeSet::new();
                 let mut left = vec![name];
                 let mut done: HashSet<&str> = HashSet::from_iter([name]);
-                let apart = |other: &str| other != name && !changed.iter().any(|c| c == other) && (counted(other) || !known.contains(other));
+                let apart = |other: &str| other != name && if own.data.contains_key(other) { shared(other).is_none() } else { counted(other) || !known.contains(other) };
                 let new_name = |other: &str| -> Option<String> {
-                    if other.starts_with("label_") {
-                        return Some(format!("{other}_{again}"));
+                    if other.starts_with("label_") || other.starts_with(TRAP) {
+                        return Some(format!("{other}_{again}_{name}"));
                     }
                     let here = own.functions.contains_key(other) || runtime.functions.contains_key(other) || own.data.contains_key(other);
+                    if own.data.contains_key(other)
+                        && let Some(theirs) = shared(other)
+                    {
+                        return (theirs != other).then_some(theirs);
+                    }
                     (here && apart(other)).then(|| format!("{other}_{again}_{name}"))
                 };
                 while let Some(next) = left.pop() {
@@ -741,38 +930,121 @@ impl Record {
                         None => {
                             let written = own.data.get(next)?;
                             // (one of the program's variables not known: something's amiss)
-                            if !counted(next) {
+                            if next.strip_prefix("sf___sf_g_").is_some_and(|g| globals.contains_key(g)) {
                                 return None;
                             }
                             data.push_str(&renamed(written, &new_name));
                             written
                         }
                     };
-                    for other in symbols(written).filter(|other| !other.starts_with("label_")) {
+                    let trapped: Vec<&str> = written.lines().filter_map(|line| line.strip_suffix("::")).filter(|label| label.starts_with(TRAP)).collect();
+                    for label in &trapped {
+                        let row = traps.get(label)?;
+                        come.push((i, renamed(label, &new_name), renamed(row, &new_name)));
+                    }
+                    let trap_names = trapped.iter().flat_map(|label| symbols(traps[label]));
+                    for other in symbols(written).chain(trap_names).filter(|other| !other.starts_with("label_") && !other.starts_with(TRAP)) {
                         let here = own.functions.contains_key(other) || runtime.functions.contains_key(other) || own.data.contains_key(other);
                         if here && apart(other) {
                             if done.insert(other) {
                                 left.push(other);
                             }
                         } else if here {
-                            let kind = if own.data.contains_key(other) { "byte" } else { "proc" };
-                            imports.insert((other.to_string(), kind.to_string()));
+                            match shared(other) {
+                                Some(theirs) => imports.insert((theirs, "byte".to_string())),
+                                None => imports.insert((other.to_string(), "proc".to_string())),
+                            };
                         } else if let Some(kind) = own.elsewhere.get(other).or_else(|| runtime.elsewhere.get(other)) {
                             imports.insert((other.to_string(), kind.to_string()));
+                        } else if known.contains(other) {
+                            // (one that's here without its code)
+                            imports.insert((other.to_string(), "proc".to_string()));
                         }
                     }
                 }
-                text = replaced(&text, name, &code, &data, &imports)?;
+                text = replaced(&text, name, &code, &data, &imports, &mut gone)?;
             }
-            out.push((i, text));
+            texts.insert(i, text);
         }
-        Some(out)
+        if !gone.is_empty() || !come.is_empty() {
+            if let std::collections::btree_map::Entry::Vacant(first) = texts.entry(0) {
+                first.insert(read(0)?);
+            }
+            for (i, text) in &mut texts {
+                *text = with_traps(text, *i, &gone, &come)?;
+            }
+        }
+        Some(texts.into_iter().collect())
     }
 }
 
+/// The table of the places a failed check stops the program at (see `CodeGen::traps_table`), and what those places'
+/// names start with.
+const TRAPS: &str = "sf___sf_traps";
+const TRAP: &str = "__sf_trap_";
+
+/// The rows of that table: each's place, and the row.
+fn rows(table: &str) -> impl Iterator<Item = (&str, &str)> {
+    table.lines().filter_map(|line| line.split_once("dq ")).filter_map(|(_, row)| Some((row.split_once(',')?.0, row)))
+}
+
+/// Part `i`'s `text` with the trap places `gone` no longer in its table and declarations, and `come` (the part each's
+/// in, its name and its row) in them.
+fn with_traps(text: &str, i: usize, gone: &HashSet<String>, come: &[(usize, String, String)]) -> Option<String> {
+    let cut = text.find("\nsurf_text segment")? + 1;
+    let mut new = String::with_capacity(text.len() + come.len() * 128);
+    let declared = |new: &mut String| {
+        for (at, label, _) in come {
+            if *at == i {
+                new.push_str(&format!("public {label}\n"));
+            } else if i == 0 {
+                new.push_str(&format!("extrn {label}:proc\n"));
+            }
+        }
+    };
+    let mut table = false;
+    let mut head = true;
+    for line in text[..cut].split_inclusive('\n') {
+        let plain = line.trim_end();
+        let name = plain.strip_prefix("public ").or_else(|| plain.strip_prefix("extrn ")).map(|l| l.trim_end_matches(":proc"));
+        if name.is_some_and(|name| gone.contains(name)) {
+            continue;
+        }
+        if let Some(rest) = plain.strip_prefix(TRAPS).and_then(|rest| rest.strip_prefix(" dq ")) {
+            // (the new rows first)
+            table = true;
+            new.push_str(TRAPS);
+            new.push(' ');
+            come.iter().for_each(|(_, _, row)| new.push_str(&format!("dq {row}\n    ")));
+            if rest.split_once(',').is_some_and(|(label, _)| gone.contains(label)) {
+                new.push('\n');
+            } else {
+                new.push_str(&format!("dq {rest}\n"));
+            }
+            continue;
+        }
+        if table {
+            if let Some((_, row)) = line.split_once("dq ") {
+                if row.split_once(',').is_some_and(|(label, _)| gone.contains(label)) {
+                    continue;
+                }
+            } else if !plain.is_empty() {
+                table = false;
+            }
+        }
+        new.push_str(line);
+        if head && plain.is_empty() {
+            declared(&mut new);
+            head = false;
+        }
+    }
+    new.push_str(&text[cut..]);
+    Some(new)
+}
+
 /// A part's `text` with `code` in the place of function `name`'s (and of what went with that), `data` in the place
-/// of its data, and `imports` declared that aren't yet.
-fn replaced(text: &str, name: &str, code: &str, data: &str, imports: &BTreeSet<(String, String)>) -> Option<String> {
+/// of its data, and `imports` declared that aren't yet; `gone` gets the trap places that were in the old code.
+fn replaced(text: &str, name: &str, code: &str, data: &str, imports: &BTreeSet<(String, String)>, gone: &mut HashSet<String>) -> Option<String> {
     const SECTION: &str = "\nsurf_text segment";
     let cut = text.find(SECTION)?;
     let (mut top, body) = (text[..cut + 1].to_string(), &text[cut + 1..]);
@@ -795,6 +1067,7 @@ fn replaced(text: &str, name: &str, code: &str, data: &str, imports: &BTreeSet<(
         let skipped = body.len() - more.len();
         end = skipped + more.find(&after)? + after.len();
     }
+    gone.extend(body[start..end].lines().filter_map(|line| line.strip_suffix("::")).filter(|label| label.starts_with(TRAP)).map(str::to_string));
     // (its own code comes first)
     let own_end = code.find(&last)? + last.len();
     let (own, with) = code.split_at(own_end);
@@ -815,20 +1088,22 @@ fn replaced(text: &str, name: &str, code: &str, data: &str, imports: &BTreeSet<(
     Some(new)
 }
 
-/// The names of the functions part `text` defines, and of its data.
-pub fn defined(text: &str) -> (Vec<String>, Vec<String>) {
+/// What data `text` is, without its name: how it's aligned and its bytes.
+fn contents(text: &str) -> String {
+    let (align, rest) = text.split_once('\n').unwrap_or(("", text));
+    format!("{align} {}", rest.split_once(' ').map_or(rest, |(_, has)| has))
+}
+
+/// The names of the functions part `text` defines, and its data (see `contents`).
+pub fn defined(text: &str) -> (Vec<String>, Vec<(String, String)>) {
     let mut functions = Vec::new();
-    let mut data = Vec::new();
+    let data = Taken::data(text).into_iter().map(|(name, has)| (name.to_string(), contents(&has))).collect();
     for line in text.lines() {
         if line.starts_with(' ') {
             continue;
         }
         if let Some(name) = line.strip_suffix(" proc") {
             functions.push(name.to_string());
-        } else if let Some((name, rest)) = line.split_once(' ')
-            && matches!(rest.get(..3), Some("db " | "dw " | "dd " | "dq "))
-        {
-            data.push(name.to_string());
         }
     }
     (functions, data)
@@ -909,7 +1184,7 @@ pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String
         }
         Next::Again(small) => {
             count = small.changed.len();
-            let changed: Vec<String> = small.changed.iter().map(|name| symbol(name)).collect();
+            let changed: Vec<String> = small.made.iter().map(|name| symbol(name)).collect();
             let (asm, libraries) = record.compile(small, compile)?;
             crate::fast::done("again: compiled");
             texts = record.put(&folder, &asm, &changed)?;
