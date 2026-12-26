@@ -256,6 +256,7 @@ impl IRTranslator {
         cpu: Cpu) -> Option<(String, Vec<String>)> {
         let mut nodes = nodes;
         let others = crate::frontend::optimize::drop_unreached(&mut nodes, target)?;
+        crate::fast::done("what's used found");
         // (the libraries' choices between speed and size made: see `optimize::speed`)
         let shared = crate::frontend::runtime::SHARED_LIBRARIES.iter().map(|(start, _)| *start).find(|start| functions.contains_key(&format!("{start}exp")));
         // (its math functions for CPUs with AVX2 and FMA too, unless the program is made to be small:
@@ -277,8 +278,9 @@ impl IRTranslator {
         // (its loops through lists made quick: see `list_loops`)
         let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // the types of the program as written: the optimizer and the code generators use the same
-        crate::incremental::functions(&chosen);
         crate::fast::done("chosen by processor and speed");
+        crate::incremental::functions(&chosen);
+        crate::fast::done("who calls whom kept");
         let mut types = Types::infer(&chosen);
         types.share();
         crate::fast::done("types");

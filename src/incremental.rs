@@ -512,8 +512,12 @@ pub fn functions(nodes: &[IRNode]) {
             let mut callers: BTreeMap<String, String> = functions.clone().map(|(name, _)| (name.clone(), String::new())).collect();
             facts.insert("functions".to_string(), callers.clone());
             callers.retain(|name, _| own(name));
-            for (name, body) in functions {
-                for other in calls(body) {
+            let called = crate::fast::parts(nodes, |part| {
+                let functions = part.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n { Some((name, calls(body))) } else { None });
+                functions.collect::<Vec<_>>()
+            });
+            for (name, called) in called.into_iter().flatten() {
+                for other in called {
                     if let Some(all) = callers.get_mut(&other) {
                         all.push_str(name);
                         all.push(' ');
@@ -631,8 +635,14 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
     let open: HashSet<String> = signatures.keys().flat_map(|name| types.params_of(name).to_vec()).collect();
     let fields: HashSet<&str> = seen.keys().filter_map(|name| name.strip_prefix('.')).filter_map(|name| name.rsplit_once('.')).map(|(_, field)| field).collect();
     let made = made_again();
-    let mut says: BTreeMap<String, String> = BTreeMap::new();
-    for node in nodes {
+    // (each thread with types of its own, which keep what they find as they go)
+    let threads = crate::fast::threads(nodes.len(), 300);
+    let types: Vec<std::sync::Mutex<Option<Types>>> = (0..threads).map(|_| std::sync::Mutex::new(Some(types.another()))).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let looked = crate::fast::abreast(threads, |thread| {
+        let types = types[thread].lock().unwrap().take().expect("one each");
+        let mut says: Vec<(String, String)> = Vec::new();
+        while let Some(node) = nodes.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
         let IRNode::Function { name, body, .. } = node else { continue };
         if !own(name) || !(kept || made.contains(name)) {
             continue;
@@ -696,8 +706,11 @@ pub fn settle_types(nodes: &[IRNode], types: &Types) {
                 _ => {}
             },
         );
-        says.insert(name.clone(), said.into_inner().into_iter().collect::<Vec<_>>().join("\n"));
-    }
+        says.push((name.clone(), said.into_inner().into_iter().collect::<Vec<_>>().join("\n")));
+        }
+        says
+    });
+    let mut says: BTreeMap<String, String> = looked.into_iter().flatten().collect();
     match &mut *MODE.write().unwrap() {
         Mode::Off => {}
         Mode::Kept(facts, ..) => {

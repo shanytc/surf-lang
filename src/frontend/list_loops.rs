@@ -60,48 +60,49 @@ pub const NATURAL: &str = "__sf_natural";
 /// Lowered program `nodes`, for a target whose pointers take `pointer` bytes, with its loops
 /// through lists made quick: for the shorter code (`small`), no loop is made twice, and nothing
 /// outside loops is touched.
-pub fn list_loops(nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNode> {
-    let mut lists = false;
-    each_expr(&nodes, &mut |e| lists |= matches!(e, Expr::Call { name, .. } if name == AT));
-    if !lists {
+pub fn list_loops(mut nodes: Vec<IRNode>, pointer: i64, small: bool) -> Vec<IRNode> {
+    let lists = crate::fast::parts(&nodes, |part| {
+        let mut lists = false;
+        each_expr(part, &mut |e| lists |= matches!(e, Expr::Call { name, .. } if name == AT));
+        lists
+    });
+    if !lists.contains(&true) {
         return nodes;
     }
     let quiet = quiet_functions(&nodes);
-    nodes
-        .into_iter()
-        .map(|node| match node {
-            IRNode::Function { name, params, return_type, body } => {
+    crate::fast::parts_mut(&mut nodes, |part| {
+        for node in part {
+            if let IRNode::Function { name, params, body, .. } = node {
                 let mut taken = HashSet::default();
-                each_expr(&body, &mut |e| {
+                each_expr(body, &mut |e| {
                     if let Expr::Unary { op: Token::Ampersand, expr } = e
                         && let Expr::Variable(v) = &**expr
                     {
                         taken.insert(v.clone());
                     }
                 });
-                let mut own: HashSet<String> = params.iter().map(|(p, _)| param(&name, p)).collect();
-                declared(&body, &mut own);
+                let mut own: HashSet<String> = params.iter().map(|(p, _)| param(name, p)).collect();
+                declared(body, &mut own);
                 let mut declared_plain = HashSet::default();
-                plainly_declared(&body, &mut declared_plain);
-                let mentioned = all_mentions(&body);
+                plainly_declared(body, &mut declared_plain);
+                let mentioned = all_mentions(body);
                 let mut given = Vec::new();
-                values_given(&body, &mut given);
+                values_given(body, &mut given);
                 let mut ones = HashSet::default();
-                always_one(&body, &mut ones);
+                always_one(body, &mut ones);
                 ones.retain(|v| !given.contains(v) && !taken.contains(v));
                 let mut loops = Loops { ones, declared_plain, mentioned, taken, own, quiet: &quiet, function: name.clone(), pointer, small, depth: 0, made: 0, declared: Vec::new() };
-                let mut body = loops.nodes(body, &Held::default());
+                *body = loops.nodes(std::mem::take(body), &Held::default());
                 if !small && !name.starts_with("__sf_") {
-                    exprs_mut(&mut body, &mut |e| others(e, pointer));
+                    exprs_mut(body, &mut |e| others(e, pointer));
                 }
                 if !loops.declared.is_empty() {
                     body.insert(0, IRNode::VarDecl(loops.declared));
                 }
-                IRNode::Function { name, params, return_type, body }
             }
-            other => other,
-        })
-        .collect()
+        }
+    });
+    nodes
 }
 
 /// The IR name of parameter `param` of function `func`.

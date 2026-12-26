@@ -225,7 +225,11 @@ pub fn threads(items: usize, least: usize) -> usize {
     if share == 1 {
         return 1;
     }
-    let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let cores = *CORES.get_or_init(|| {
+        // (`SURF_THREADS=1`: on this many, to see what its work comes to)
+        let wanted = std::env::var("SURF_THREADS").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+        wanted.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+    });
     (items / least.max(1)).clamp(1, cores.min(share))
 }
 

@@ -878,10 +878,13 @@ impl Parser {
         }
         self.rewrite_atomics(&mut nodes);
         self.check_undeclared();
+        crate::fast::done("names checked");
         self.check_calls();
+        crate::fast::done("calls checked");
         self.make_void_lambdas(&mut nodes);
         let type_errors = self.type_errors(&nodes);
         self.errors.extend(type_errors);
+        crate::fast::done("types checked");
         let runtime = runtime.map(|begun| match begun.get() {
             (false, _) if runtime::nodes_want_math(&nodes) => Parser::runtime(runtime::SOURCE, true),
             (_, runtime) => runtime,
@@ -1966,7 +1969,14 @@ impl Parser {
 
     fn check_calls(&mut self) {
         let lambda_values: HashMap<usize, String> = std::mem::take(&mut self.lambda_values).into_iter().collect();
-        for (index, call) in std::mem::take(&mut self.calls).into_iter().enumerate() {
+        let calls = std::mem::take(&mut self.calls);
+        // (nearly all are of the program's functions with as many values as they take: nothing to say of them)
+        let fine: Vec<bool> = crate::fast::parts_of(&calls[..], 4000, |part| {
+            let fine = part.iter().map(|call| structs::method_parts(&call.name).is_none() && self.functions.get(&call.name).is_some_and(|(params, returns)| params.len() == call.args && !(call.used && *returns == Type::Void)));
+            fine.collect::<Vec<_>>()
+        })
+        .concat();
+        for (index, call) in calls.into_iter().enumerate().filter(|(index, _)| !fine[*index]) {
             // a generic function whose types this call doesn't say, and its values don't either
             if self.lexer.generics.as_ref().is_some_and(|g| g.is_function(&call.name)) && !self.functions.contains_key(&call.name) {
                 let name = &call.name;

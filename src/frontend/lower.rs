@@ -221,7 +221,9 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     crate::fast::done("lowering: cells");
     let mut types = Types::infer_with(&nodes, HashMap::default(), defs);
     types.share();
+    crate::fast::done("lowering: types found");
     crate::incremental::settle_types(&nodes, &types);
+    crate::fast::done("lowering: types kept");
     // (how the program's sets are made, see `sets.sf`'s `made`)
     let mut set_ways = [true, false, false, false];
     let mut made_collection = false;

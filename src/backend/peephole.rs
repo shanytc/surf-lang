@@ -27,45 +27,98 @@ pub fn optimize(asm: &str) -> String {
     let wide = asm.contains("rsp");
     // each function on its own (an empty line ends one), a big program's on several threads
     let functions: Vec<&str> = asm.split_inclusive("\n\n").collect();
-    let threads = crate::fast::threads(asm.len(), 1 << 18);
-    let each = functions.len().div_ceil(threads).max(1);
-    let made = crate::fast::abreast(threads, |i| functions.iter().skip(i * each).take(each).map(|f| one(f, wide)).collect::<String>());
+    let made = crate::fast::parts(&functions, |part| {
+        let mut out = String::with_capacity(part.iter().map(|f| f.len()).sum());
+        part.iter().for_each(|f| one(f, wide, &mut out));
+        out
+    });
     made.concat()
 }
 
-/// `optimize` for the code of one function.
-fn one(asm: &str, wide: bool) -> String {
-    let mut lines: Vec<String> = asm.lines().map(str::to_string).collect();
+/// A line of code: as it came, or another in its place.
+type Line<'a> = std::borrow::Cow<'a, str>;
+
+/// `optimize` for the code of one function, at the end of `out`.
+fn one(asm: &str, wide: bool, out: &mut String) {
+    let mut lines: Vec<Line> = asm.lines().map(Line::from).collect();
+    // (a pass is made where there's an instruction it's about)
+    let has = |lines: &[Line], start: &str| lines.iter().any(|l| l.trim_start().starts_with(start));
     // each pass can make room for another (a dead `jmp` gone puts two lines side by side)
     for _ in 0..16 {
         let before = lines.clone();
         lines = pairs(lines, wide);
-        lines = sign_extensions(lines);
-        lines = swaps(lines);
+        if has(&lines, "movsxd rax, ") {
+            lines = sign_extensions(lines);
+        }
+        if has(&lines, "xchg") {
+            lines = swaps(lines);
+        }
         lines = dead_code(lines);
-        lines = jumps(lines);
-        lines = set_branches(lines);
-        lines = jumps_over(lines);
-        lines = repeated_compares(lines);
-        lines = logic_tests(lines);
-        lines = addresses_into_arguments(lines);
+        if has(&lines, "j") {
+            lines = jumps(lines);
+        }
+        if has(&lines, "set") {
+            lines = set_branches(lines);
+        }
+        if has(&lines, "j") {
+            lines = jumps_over(lines);
+        }
+        if has(&lines, "cmp") || has(&lines, "test") {
+            lines = repeated_compares(lines);
+        }
+        if has(&lines, "test") {
+            lines = logic_tests(lines);
+        }
+        if has(&lines, "lea") {
+            lines = addresses_into_arguments(lines);
+        }
         lines = moved_back(lines);
-        lines = multiplies_by_one(lines);
+        if has(&lines, "imul") {
+            lines = multiplies_by_one(lines);
+        }
         if lines == before {
             break;
         }
     }
-    let mut out = lines.join("\n");
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
     out.push('\n');
-    out
 }
 
 /// The instruction on `line`, if it's one (indented by four spaces, and not data).
 fn instr(line: &str) -> Option<&str> {
-    const DATA: &[&str] = &["db", "dw", "dd", "dq", "rb", "rw", "rd", "rq", "times", "align", "dup"];
-    let text = line.strip_prefix("    ").map(str::trim).filter(|s| !s.is_empty())?;
-    let first = text.split(' ').next().unwrap_or_default();
-    (!DATA.contains(&first) && !text.split(' ').nth(1).is_some_and(|second| DATA.contains(&second))).then_some(text)
+    fn data(word: &[u8]) -> bool {
+        matches!(word, b"db" | b"dw" | b"dd" | b"dq" | b"rb" | b"rw" | b"rd" | b"rq" | b"times" | b"align" | b"dup")
+    }
+    let text = line.strip_prefix("    ")?;
+    // (nearly every line is one with nothing around it)
+    let text = if text.as_bytes().first().is_some_and(|c| *c > b' ') && text.as_bytes().last().is_some_and(|c| (b'!'..0x80).contains(c)) { text } else { text.trim() };
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let first = bytes.iter().position(|c| *c == b' ').unwrap_or(bytes.len());
+    if data(&bytes[..first]) {
+        return None;
+    }
+    if let Some(rest) = bytes.get(first + 1..) {
+        // (none of those is longer)
+        let second = rest.iter().take(6).position(|c| *c == b' ').unwrap_or(rest.len());
+        if data(&rest[..second]) {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+/// Where each `what` in `line` starts.
+fn places<'t>(line: &'t str, what: &'t str) -> impl Iterator<Item = usize> + 't {
+    let (bytes, what) = (line.as_bytes(), what.as_bytes());
+    (0..(bytes.len() + 1).saturating_sub(what.len())).filter(move |i| bytes[*i] == what[0] && bytes[*i..].starts_with(what))
 }
 
 /// The label `line` places, if it's a label alone (`label_3:`).
@@ -90,22 +143,50 @@ fn register32(operand: &str) -> bool {
 }
 
 /// `mnemonic` and its operands (`mov`, [`rax`, `qword [rbp-8]`]).
-fn parts(instruction: &str) -> (&str, Vec<&str>) {
+fn parts(instruction: &str) -> (&str, Operands<'_>) {
+    let mut operands = Operands { count: 0, all: [""; 8] };
     match instruction.split_once(' ') {
-        Some((mnemonic, rest)) => (mnemonic, rest.split(", ").map(str::trim).collect()),
-        None => (instruction, Vec::new()),
+        Some((mnemonic, rest)) => {
+            // (none has more; what's beyond is left out)
+            let mut from = 0;
+            for to in places(rest, ", ").chain([rest.len()]).take(8) {
+                // (`, , `)
+                if to < from {
+                    continue;
+                }
+                operands.all[operands.count] = rest[from..to].trim();
+                operands.count += 1;
+                from = to + 2;
+            }
+            (mnemonic, operands)
+        }
+        None => (instruction, operands),
+    }
+}
+
+/// An instruction's operands, as a list.
+#[derive(Clone, Copy)]
+struct Operands<'a> {
+    count: usize,
+    all: [&'a str; 8],
+}
+
+impl<'a> std::ops::Deref for Operands<'a> {
+    type Target = [&'a str];
+    fn deref(&self) -> &[&'a str] {
+        &self.all[..self.count]
     }
 }
 
 /// `imul a, b, 1` (left by code put in place of a call, a step of 1): `mov a, b`, where nothing
 /// reads the flags it sets.
-fn multiplies_by_one(lines: Vec<String>) -> Vec<String> {
+fn multiplies_by_one<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     let mut out = lines;
     for i in 0..out.len() {
         let Some(text) = instr(&out[i]) else { continue };
         let (m, o) = parts(text);
         if m == "imul" && o.len() == 3 && o[2] == "1" && register(o[0]) && register(o[1]) && flags_dead(&out, i + 1) {
-            out[i] = format!("    mov {}, {}", o[0], o[1]);
+            out[i] = format!("    mov {}, {}", o[0], o[1]).into();
         }
     }
     out
@@ -114,7 +195,7 @@ fn multiplies_by_one(lines: Vec<String>) -> Vec<String> {
 /// `mov rbx, rcx` then `mov rcx, rbx`, with only moves and addresses made in other registers
 /// between (an argument kept, then given on): the first alone, as the two hold the same. Of 32 bits
 /// (`mov esi, edx`, `mov edx, esi`), where a call follows: what it's given has no upper half.
-fn moved_back(lines: Vec<String>) -> Vec<String> {
+fn moved_back<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     let mut out = lines;
     let mut i = 0;
     while i < out.len() {
@@ -147,7 +228,7 @@ fn moved_back(lines: Vec<String>) -> Vec<String> {
 /// The first is rax, r10 or r11, which no call is given a value in (a C function with a variable
 /// count of values is told how many are floats in al by an instruction of its own, right before
 /// the call), so nothing reads it after the move; an instruction between may name neither.
-fn addresses_into_arguments(lines: Vec<String>) -> Vec<String> {
+fn addresses_into_arguments<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     let mut out = lines;
     let mut i = 0;
     while i + 2 < out.len() {
@@ -188,7 +269,7 @@ fn addresses_into_arguments(lines: Vec<String>) -> Vec<String> {
             }
         }
         if let Some((j, target)) = found {
-            out[i] = format!("    lea {target}, {address}");
+            out[i] = format!("    lea {target}, {address}").into();
             out.remove(j);
         }
         i += 1;
@@ -198,8 +279,8 @@ fn addresses_into_arguments(lines: Vec<String>) -> Vec<String> {
 
 /// `test R, R` right after `and`, `or` or `xor` into R: the flags are already set that way (the
 /// carry and the overflow 0, the rest by what's in R), so the `test` goes.
-fn logic_tests(lines: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+fn logic_tests<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     for line in lines {
         if let Some((name, o)) = instr(&line).map(parts)
             && name == "test"
@@ -219,8 +300,8 @@ fn logic_tests(lines: Vec<String>) -> Vec<String> {
 }
 
 /// Two instructions side by side, simplified.
-fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+fn pairs<'a>(lines: Vec<Line<'a>>, wide: bool) -> Vec<Line<'a>> {
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
         let here = instr(&lines[i]);
@@ -230,7 +311,7 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
             // push A / pop B
             if ma == "push" && mb == "pop" && oa.len() == 1 && ob.len() == 1 && register(oa[0]) && register(ob[0]) {
                 if oa[0] != ob[0] {
-                    out.push(format!("    mov {}, {}", ob[0], oa[0]));
+                    out.push(format!("    mov {}, {}", ob[0], oa[0]).into());
                 }
                 i += 2;
                 continue;
@@ -241,7 +322,7 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                 && let Some(moved) = offset(oa[1], if mb == "add" { n } else { -n })
                 && flags_dead(&lines, i + 2)
             {
-                out.push(format!("    lea {}, {moved}", oa[0]));
+                out.push(format!("    lea {}, {moved}", oa[0]).into());
                 i += 2;
                 continue;
             }
@@ -254,7 +335,7 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                 && ob[1].parse::<i64>() == Ok((1i64 << (32 - k)) - 1)
                 && flags_dead(&lines, i + 2)
             {
-                out.push(format!("    shr {}, {k}", oa[0]));
+                out.push(format!("    shr {}, {k}", oa[0]).into());
                 i += 2;
                 continue;
             }
@@ -264,7 +345,7 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                 && let Some(size) = ob[1].strip_suffix(&format!("[{}]", oa[0]))
                 && oa[1].starts_with('[')
             {
-                out.push(format!("    {mb} {}, {size}{}", ob[0], oa[1]));
+                out.push(format!("    {mb} {}, {size}{}", ob[0], oa[1]).into());
                 i += 2;
                 continue;
             }
@@ -275,7 +356,7 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                 // an int's 4 bytes stored and read back sign-extended: extended from eax
                 if oa[1] == "eax" && ob[0] == "rax" && mb == "movsxd" && stored.is_some() && stored == loaded {
                     out.push(lines[i].clone());
-                    out.push("    movsxd rax, eax".to_string());
+                    out.push("    movsxd rax, eax".to_string().into());
                     i += 2;
                     continue;
                 }
@@ -311,14 +392,14 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                     _ => None,
                 };
                 if let Some(replaced) = replaced {
-                    out.push(replaced);
+                    out.push(replaced.into());
                     i += 1;
                     continue;
                 }
             }
             // cmp R, 0: test R, R (shorter; the same flags)
             if m == "cmp" && o.len() == 2 && o[1] == "0" && register(o[0]) {
-                out.push(format!("    test {0}, {0}", o[0]));
+                out.push(format!("    test {0}, {0}", o[0]).into());
                 i += 1;
                 continue;
             }
@@ -327,7 +408,7 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                 && let Some(low) = low_half(o[0])
                 && flags_dead(&lines, i + 1)
             {
-                out.push(format!("    xor {low}, {low}"));
+                out.push(format!("    xor {low}, {low}").into());
                 i += 1;
                 continue;
             }
@@ -337,7 +418,7 @@ fn pairs(lines: Vec<String>, wide: bool) -> Vec<String> {
                 && o[1].parse::<i64>().is_ok_and(|n| (0..=i64::from(i32::MAX)).contains(&n))
                 && let Some(low) = low_half(o[0])
             {
-                out.push(format!("    mov {low}, {}", o[1]));
+                out.push(format!("    mov {low}, {}", o[1]).into());
                 i += 1;
                 continue;
             }
@@ -389,7 +470,7 @@ fn families(operand: &str) -> Vec<String> {
 /// A comparison made again, nothing between changing the flags or what it compares (`cmp a, b` /
 /// `setl r8b` / `cmp a, b` / `cmovl ...`): it goes. Moves, `lea`, `set` and `cmov` leave the flags,
 /// and so does a conditional jump for what follows it (`cmp a, b` / `je` / `cmp a, b` / `setg`).
-fn repeated_compares(lines: Vec<String>) -> Vec<String> {
+fn repeated_compares<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     let mut out = Vec::with_capacity(lines.len());
     // the last comparison, the registers it reads, and whether it reads memory
     let mut last: Option<(String, Vec<String>, bool)> = None;
@@ -424,7 +505,7 @@ fn repeated_compares(lines: Vec<String>) -> Vec<String> {
 /// Whether the flags are no longer needed at line `from` of `lines`: an instruction that sets them
 /// (or a call or `ret`) comes before any that reads them. A label, a jump or an instruction not
 /// known here counts as reading them.
-fn flags_dead(lines: &[String], from: usize) -> bool {
+fn flags_dead(lines: &[Line], from: usize) -> bool {
     const SET: &[&str] = &["cmp", "test", "xor", "and", "or", "add", "sub", "neg", "imul", "idiv", "sahf", "comisd", "ucomisd", "comiss", "ucomiss"];
     const KEEP: &[&str] = &["mov", "movsxd", "movzx", "movsx", "lea", "push", "pop", "xchg", "cdq", "cqo", "movq", "movsd", "movss", "shl", "sar", "shr", "nop"];
     for line in lines.iter().skip(from) {
@@ -453,9 +534,9 @@ fn opposite(cc: &str) -> Option<&'static str> {
 
 /// A conditional jump over a `jmp`, `jl A` / `jmp B` / `A:`, is the opposite conditional jump:
 /// `jge B` / `A:` (labels in between, that nothing jumps to, go).
-fn jumps_over(lines: Vec<String>) -> Vec<String> {
+fn jumps_over<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     let referenced: crate::fast::HashSet<&str> = lines.iter().filter_map(|l| instr(l)).filter_map(|i| i.split_once(' ').map(|(_, o)| o.trim())).collect();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
         let conditional = instr(&lines[i]).map(parts).filter(|(m, o)| m.starts_with('j') && *m != "jmp" && o.len() == 1);
@@ -471,7 +552,7 @@ fn jumps_over(lines: Vec<String>) -> Vec<String> {
             let over = lines.get(k).and_then(|l| instr(l)).and_then(|l| l.strip_prefix("jmp "));
             let lands = lines[(k + 1).min(lines.len())..].iter().take_while(|l| label(l).is_some()).any(|l| label(l) == Some(a));
             if let (Some(b), true) = (over, lands) {
-                out.push(format!("    j{cc} {b}"));
+                out.push(format!("    j{cc} {b}").into());
                 i = k + 1;
                 continue;
             }
@@ -485,7 +566,7 @@ fn jumps_over(lines: Vec<String>) -> Vec<String> {
 /// A condition kept as a 0 or 1 and tested right away, `cmp eax, 102` / `sete bl` / `test ebx,
 /// ebx` / `je L`, jumps on the comparison itself: `setcc` leaves the flags as they were, so `jne L`
 /// does what `test` / `je` did (the 0 or 1 is still made, for what else reads it).
-fn set_branches(lines: Vec<String>) -> Vec<String> {
+fn set_branches<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     fn same(cc: &str) -> Option<&'static str> {
         opposite(cc).and_then(opposite)
     }
@@ -505,7 +586,7 @@ fn set_branches(lines: Vec<String>) -> Vec<String> {
             continue;
         };
         let (mnemonic, operands) = parts(set);
-        let (Some(cc), [byte]) = (mnemonic.strip_prefix("set"), operands.as_slice()) else {
+        let (Some(cc), [byte]) = (mnemonic.strip_prefix("set"), &*operands) else {
             i += 1;
             continue;
         };
@@ -526,7 +607,7 @@ fn set_branches(lines: Vec<String>) -> Vec<String> {
         {
             let letters = if j == "je" { cc_not } else { cc_same };
             let indent = &out[at + 1][..out[at + 1].len() - out[at + 1].trim_start().len()];
-            out[at + 1] = format!("{indent}j{letters} {}", target[0]);
+            out[at + 1] = format!("{indent}j{letters} {}", target[0]).into();
             out.remove(at);
         }
         i += 1;
@@ -561,10 +642,10 @@ fn offset(operand: &str, by: i64) -> Option<String> {
 /// `add eax, 74` needs no sign extension in between. Instructions that only read eax, or don't
 /// touch rax at all, may come between; a label, a jump, a call or any use of rax as 64 bits keeps
 /// the `movsxd`.
-fn sign_extensions(lines: Vec<String>) -> Vec<String> {
+fn sign_extensions<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     let mut keep = vec![true; lines.len()];
     // (a load that's sign-extended for nothing is a plain 32-bit load: `mov eax, ...`)
-    let mut plain: Vec<Option<String>> = vec![None; lines.len()];
+    let mut plain: Vec<Option<Line>> = vec![None; lines.len()];
     for i in 0..lines.len() {
         let Some(source) = instr(&lines[i]).and_then(|l| l.strip_prefix("movsxd rax, ")) else { continue };
         if source.contains("rax") {
@@ -582,7 +663,7 @@ fn sign_extensions(lines: Vec<String>) -> Vec<String> {
                 if source == "eax" {
                     keep[i] = false;
                 } else {
-                    plain[i] = Some(format!("    mov eax, {source}"));
+                    plain[i] = Some(format!("    mov eax, {source}").into());
                 }
                 break;
             }
@@ -606,8 +687,8 @@ fn memory(operand: &str) -> Option<&str> {
 }
 
 /// `xchg rax, r11` / a load into rax / `xchg rax, r11`: the load into r11 (32-bit: `eax`, `ebx`).
-fn swaps(lines: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+fn swaps<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
         let three = (instr(&lines[i]), lines.get(i + 1).and_then(|l| instr(l)), lines.get(i + 2).and_then(|l| instr(l)));
@@ -619,7 +700,7 @@ fn swaps(lines: Vec<String>) -> Vec<String> {
                 _ => None,
             }
         {
-            out.push(format!("    {moved}"));
+            out.push(format!("    {moved}").into());
             i += 3;
             continue;
         }
@@ -647,14 +728,26 @@ fn into(load: &str, renames: &[(&str, &str)], swapped: &[&str]) -> Option<String
 
 /// Instructions after a `jmp` or `ret`, up to the next label something names (or anything else): never
 /// run.
-fn dead_code(lines: Vec<String>) -> Vec<String> {
-    let mut named: crate::fast::HashSet<String> = crate::fast::HashSet::default();
-    for line in lines.iter().filter(|l| label(l).is_none()) {
-        for (at, _) in line.match_indices("label_") {
-            named.insert(line[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect());
+fn dead_code<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
+    // (looked for once there's a label to ask it of)
+    let names = |lines: &[Line]| {
+        let mut named: crate::fast::HashSet<String> = crate::fast::HashSet::default();
+        for line in lines.iter().filter(|l| label(l).is_none()) {
+            for at in places(line, "label_") {
+                named.insert(line[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect());
+            }
         }
-    }
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+        named
+    };
+    let mut after = false;
+    let asked = lines.iter().any(|line| {
+        let here = after && label(line).is_some_and(|l| l.starts_with("label_"));
+        // (what's after what's left out, too)
+        after = instr(line).map_or(here, |i| after || i == "ret" || i.starts_with("jmp "));
+        here
+    });
+    let named = if asked { names(&lines) } else { crate::fast::HashSet::default() };
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     let mut dead = false;
     for line in lines {
         if dead && label(&line).is_some_and(|l| l.starts_with("label_") && !named.contains(l)) {
@@ -676,7 +769,7 @@ fn dead_code(lines: Vec<String>) -> Vec<String> {
 }
 
 /// Jumps to the next line left out, and jumps to a jump sent to where that one goes.
-fn jumps(lines: Vec<String>) -> Vec<String> {
+fn jumps<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     // where each label's code jumps straight on to, if it starts with a `jmp`
     let mut on: crate::fast::HashMap<String, String> = crate::fast::HashMap::default();
     for (i, line) in lines.iter().enumerate() {
@@ -697,7 +790,7 @@ fn jumps(lines: Vec<String>) -> Vec<String> {
         }
         at
     };
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     for (i, line) in lines.iter().enumerate() {
         if let Some(target) = instr(line).and_then(|i| i.strip_prefix("jmp ")) {
             // `jmp L` with only labels before `L:`
@@ -705,7 +798,7 @@ fn jumps(lines: Vec<String>) -> Vec<String> {
             if next_labels.clone().any(|l| label(l) == Some(target)) {
                 continue;
             }
-            out.push(format!("    jmp {}", follow(target)));
+            out.push(format!("    jmp {}", follow(target)).into());
             continue;
         }
         if let Some(i) = instr(line)
@@ -714,7 +807,7 @@ fn jumps(lines: Vec<String>) -> Vec<String> {
             && o.len() == 1
             && on.contains_key(o[0])
         {
-            out.push(format!("    {m} {}", follow(o[0])));
+            out.push(format!("    {m} {}", follow(o[0])).into());
             continue;
         }
         out.push(line.clone());
