@@ -1,0 +1,36 @@
+// strings of numbers, characters and text written in the code, of every size
+struct P { n: int, w: i64 }
+
+fn name(depth: int) -> string {
+    return depth == 0 ? "." : f"{depth}{name(depth - 1).length}";
+}
+
+fn main() {
+    let least: i64 = -9223372036854775807 - 1;
+    let most: u64 = 18446744073709551615;
+    print(f"{least}{most}{least}{most}");
+    print(f"{-2147483647 - 1}", " ", f"{0}{-1}", " ", f"{99999999}{100000000}");
+    let c = 'x';
+    let far = 'é';
+    print(f"{c}", f"{far}{c}", f"{far}", len(f"{far}{far}{far}{far}{far}{c}"), f"é{7}", len(f"é{12345678}"));
+    let p = P { n: 42, w: 1234567890123 };
+    print(f"{p.n}:{p.w}", f" {p.n + 1}%", f" \"{p.n}\"");
+    let all: list[string] = [];
+    let w: i64 = 1;
+    for i in 0..19 {
+        all.push(f"id{w}");
+        all.push(f"seven b{w}eighteen or more bytes of text here{i}");
+        w *= 10;
+    }
+    let bytes = 0;
+    for s in all { print(s, " ", len(s)); bytes += len(s); }
+    print(bytes);
+    // (one inside another; a function that makes one while this one is made)
+    print(f"{len(f"{p.n}{p.n}")}-{len(name(3))}-{name(2).length}");
+    let again = "";
+    for i in 0..5 { again += f"{i},"; again += str(p.w); }
+    print(again, " ", all[3] == f"seven b{10 as i64}eighteen or more bytes of text here{1}", " ", f"id{1 as i64}" == all[0]);
+    let e: u8 = 200;
+    let b: i8 = -100;
+    print(f"{e}{b}{e as u16 as int * 300}", f" {p.n:5}|{p.w:14}|");
+}

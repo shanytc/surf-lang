@@ -4435,9 +4435,13 @@ impl Lowering<'_> {
             Some(Expr::Literal(Literal::String(template))) => template.clone(),
             _ => String::new(),
         };
+        let pieces = format::parse_braces(&template);
+        if let Some(most) = self.most_formatted(&pieces, &args[args.len().min(1)..]) {
+            return self.format_in_place(&pieces, &args[1..], most);
+        }
         let mut built = call("__sf_fmt_new", Vec::new());
         let mut values = args.iter().skip(1);
-        for piece in format::parse_braces(&template) {
+        for piece in pieces {
             built = match piece {
                 Piece::Text(text) => {
                     let size = crate::backend::common::string_bytes(&text).len();
@@ -4450,6 +4454,86 @@ impl Lowering<'_> {
             };
         }
         call("__sf_fmt_done", vec![built])
+    }
+
+    /// The most bytes `pieces` can take with `values` in their placeholders, if that's known and few:
+    /// text, whole numbers as they are and characters.
+    fn most_formatted(&self, pieces: &[Piece], values: &[Expr]) -> Option<usize> {
+        if self.pointer != 8 || values.is_empty() {
+            return None;
+        }
+        let mut most = 0;
+        let mut values = values.iter();
+        for piece in pieces {
+            most += match piece {
+                Piece::Text(text) => crate::backend::common::string_bytes(text).len(),
+                Piece::Hole(hole) => {
+                    let plain = hole.flags.is_empty() && hole.width.unwrap_or(0) == 0 && hole.precision.is_none() && matches!(hole.conversion, None | Some('d'));
+                    let ty = self.types.of(values.next()?);
+                    if !plain || self.newtype(&ty).is_some() {
+                        return None;
+                    }
+                    match ty.resolved() {
+                        Ty::Int | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 => 11,
+                        Ty::I64 | Ty::U64 => 20,
+                        Ty::Char if hole.conversion.is_none() => 4,
+                        _ => return None,
+                    }
+                }
+            };
+        }
+        (most <= 200).then_some(most)
+    }
+
+    /// The string of `pieces` that take `most` bytes at most: written one after another in a place of
+    /// the function's own, each piece's function giving where the next goes, then copied into a string
+    /// of its size.
+    fn format_in_place(&mut self, pieces: &[Piece], values: &[Expr], most: usize) -> Expr {
+        // (8 bytes before them, which a short string is read with, and room after them for numbers
+        // written 8 bytes at a time)
+        let place = self.temp(Type::Array(Box::new(Type::U64), most.div_ceil(8) + 3));
+        let start = bin(cast(address_of(Expr::Variable(place)), bytes()), Token::Plus, int(8));
+        let mut end = start.clone();
+        let mut ascii = true;
+        let mut values = values.iter();
+        for piece in pieces {
+            end = match piece {
+                Piece::Text(text) => {
+                    let text_bytes = crate::backend::common::string_bytes(text);
+                    ascii &= text_bytes.is_ascii();
+                    if text_bytes.len() <= 32 {
+                        // (as numbers of 4 bytes)
+                        for part in text_bytes.chunks(8) {
+                            let mut whole = [0; 8];
+                            whole[..part.len()].copy_from_slice(part);
+                            let half = |at: usize| int(i64::from(i32::from_le_bytes([whole[at], whole[at + 1], whole[at + 2], whole[at + 3]])));
+                            end = if part.len() <= 4 {
+                                call("__sf_piece_half", vec![end, half(0), int(part.len() as i64)])
+                            } else {
+                                call("__sf_piece_word", vec![end, half(0), half(4), int(part.len() as i64)])
+                            };
+                        }
+                        end
+                    } else {
+                        call("__sf_piece_text", vec![end, Expr::Literal(Literal::String(text.clone())), int(text_bytes.len() as i64)])
+                    }
+                }
+                Piece::Hole(_) => {
+                    let Some(value) = values.next() else { continue };
+                    let ty = self.types.of(value).resolved();
+                    let lowered = self.expr(value);
+                    match ty {
+                        Ty::Char => {
+                            ascii = false;
+                            call("__sf_piece_char", vec![end, lowered])
+                        }
+                        Ty::I64 | Ty::U64 => call("__sf_piece_wide", vec![end, lowered, int(i64::from(!ty.is_unsigned()))]),
+                        _ => call("__sf_piece_int", vec![end, lowered]),
+                    }
+                }
+            };
+        }
+        call(if ascii { "__sf_pieces_ascii" } else { "__sf_pieces" }, vec![end, start])
     }
 
     /// `value` shown in placeholder `hole`, added to the pieces `built` so far.

@@ -161,15 +161,20 @@ def compare(surf, programs, level, cpu, times_run):
     """The tables for one level and kind of CPU."""
     print(f"{level}, {cpu}", file=sys.stderr, flush=True)
     made = builds(surf, level, cpu)
-    times, memories, sizes = [], [], []
+    times, memories, sizes, build_times = [], [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         for p in programs:
             for v in (0, 1):
-                exes, results = {}, {}
+                exes, results, took = {}, {}, {}
                 for name, command in made:
                     out = str(Path(tmp) / f"{p}{v}-{name.replace(' ', '-').replace('/', '')}{EXE}")
                     line, env, *folder = command(p, v, out)
-                    done = subprocess.run(line, cwd=folder[0] if folder else ROOT / "bench" / p, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                    # (built three times, the quickest counted: the first reads the compiler from the disk;
+                    # Blood, which keeps what it made, once)
+                    for _ in range(1 if folder else 3):
+                        start = time.perf_counter()
+                        done = subprocess.run(line, cwd=folder[0] if folder else ROOT / "bench" / p, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                        took[name] = min(took.get(name, 1e9), time.perf_counter() - start)
                     if done.returncode == 0:
                         exes[name] = out
                     else:
@@ -187,21 +192,21 @@ def compare(surf, programs, level, cpu, times_run):
                 said = {name: r[0][2] for name, r in runs.items() if r}
                 right = statistics.mode(said.values())
                 label = p + (" (variation)" if v else "")
-                rows = [[label], [label], [label]]
+                rows = [[label], [label], [label], [label]]
                 for name, _ in made:
                     if name not in results and said[name] != right:
                         results[name] = "wrong"
                     if name in results:
-                        cells = [results[name]] * 3
+                        cells = [results[name]] * 4
                     else:
-                        cells = [f"{statistics.median(r[0] for r in runs[name]):,.0f}", f"{max(r[1] for r in runs[name]):,.0f}", f"{Path(exes[name]).stat().st_size / 1000:,.0f}"]
+                        cells = [f"{statistics.median(r[0] for r in runs[name]):,.0f}", f"{max(r[1] for r in runs[name]):,.0f}", f"{Path(exes[name]).stat().st_size / 1000:,.0f}", f"{took[name] * 1000:,.0f}"]
                     for row, cell in zip(rows, cells):
                         row.append(cell)
-                for table, row in zip((times, memories, sizes), rows):
+                for table, row in zip((times, memories, sizes, build_times), rows):
                     table.append(row)
                 print(" | ".join(rows[0]), file=sys.stderr, flush=True)
     heading = "| Program | " + " | ".join(name for name, _ in made) + " |\n|---|" + "---:|" * len(made)
-    for title, table in (("Milliseconds", times), ("Most memory held, MB", memories), ("Executable file, KB", sizes)):
+    for title, table in (("Milliseconds", times), ("Most memory held, MB", memories), ("Executable file, KB", sizes), ("Milliseconds to build", build_times)):
         print(f"{title}, {level}, {cpu}:\n\n{heading}")
         print("\n".join("| " + " | ".join(row) + " |" for row in table) + "\n")
 

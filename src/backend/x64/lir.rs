@@ -3379,7 +3379,7 @@ fn wide_reads(name: &str) -> usize {
         "__sf_wide_text" | "__sf_wide_plain" | "__sf_wide_float" | "__sf_wide_abs" | "__sf_wide_pow" => 1,
         "__sf_wide_min" | "__sf_wide_max" | "__sf_wide_cmp" => 2,
         // (its second is; its first is no number's address)
-        "__sf_fmt_wide" => 2,
+        "__sf_fmt_wide" | "__sf_piece_wide" => 2,
         _ => 0,
     }
 }

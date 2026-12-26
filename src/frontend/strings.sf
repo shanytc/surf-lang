@@ -2385,6 +2385,57 @@ fn __sf_fmt_int(b: *u8, value: int, width: int) -> *u8 {
     return to;
 }
 
+// The same where the most bytes the pieces can take is known (numbers, characters and text written in
+// the code, in a 64-bit program): each written at `at`, in a place of the function's own with room for
+// all and 8 bytes more on each side, giving where the next goes (see `lower`'s `format_in_place`).
+fn __sf_piece_half(at: *u8, low: int, n: int) -> *u8 {
+    *(at as *int) = low;
+    return at + n;
+}
+
+fn __sf_piece_word(at: *u8, low: int, high: int, n: int) -> *u8 {
+    *(at as *int) = low;
+    *((at + 4) as *int) = high;
+    return at + n;
+}
+
+fn __sf_piece_text(at: *u8, text: *u8, n: int) -> *u8 {
+    memcpy(at, text, n);
+    return at + n;
+}
+
+fn __sf_piece_int(at: *u8, value: int) -> *u8 {
+    return at + __sf_digits(value as i64, 1, at);
+}
+
+fn __sf_piece_wide(at: *u8, a: *int, with_sign: int) -> *u8 {
+    return at + __sf_digits(*(a as *u64), with_sign, at);
+}
+
+fn __sf_piece_char(at: *u8, c: int) -> *u8 {
+    return at + __sf_str_encode(c, at);
+}
+
+fn __sf_pieces(end: *u8, start: *u8) -> *u8 {
+    return __sf_str_part(start, (end - start) as int);
+}
+
+// (one byte a character; copied 8 bytes at a time, as a string's block has room for)
+fn __sf_pieces_ascii(end: *u8, start: *u8) -> *u8 {
+    let n = (end - start) as int;
+    if n <= __sf_short_most() {
+        return __sf_short_in(start, n);
+    }
+    let s = __sf_str_new(n);
+    let i = 0;
+    while i <= n {
+        *((s + i) as *u64) = *((start + i) as *u64);
+        i += 8;
+    }
+    s[n] = 0;
+    return s;
+}
+
 // The digits of `value` (a u64's bits, or an i64's `with_sign`) written at `out`, where there's room for
 // 24 bytes; how many. (No loop and nothing to foresee for a number of up to eight digits.)
 fn __sf_digits(value: u64, with_sign: int, out: *u8) -> int {
