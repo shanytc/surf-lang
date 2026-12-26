@@ -3160,7 +3160,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // where it's put, with more around it; but see `lone`)
             // (a list's index checked is a comparison and a jump in place, the call aside; and a u32's
             // division is made by `unsigned_division`, wherever it's called)
-            if name == crate::frontend::list_loops::INDEX_OF || matches!(name.as_str(), U32_DIV | U32_REM) {
+            if name == crate::frontend::list_loops::INDEX_OF || name == "__sf_list_at" || matches!(name.as_str(), U32_DIV | U32_REM) {
                 return Some((name.clone(), (node, true)));
             }
             // (what makes a struct of its fields' values, made in one place: giving it the values takes
@@ -3224,7 +3224,12 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             if cg.opt == Opt::Os {
                 let k = callers.len();
                 let shorter = once || (k > 1 && (k - 1) * size <= k * cg.inline_call);
-                return shorter.then(|| (name.clone(), (node, true)));
+                // (one of the program's own with a loop in it, called in a loop from the only two places
+                // that call it, a heap's sifting down: one copy more, for every register it needs saved and given back
+                // in every round)
+                let loops = |body: &[IRNode]| body.iter().any(|n| matches!(n, IRNode::Loop { .. }));
+                let twice = k == 2 && size <= HOT && loops(body) && !crate::frontend::preprocess::library_code(name) && !crate::frontend::runtime::is_runtime(name);
+                return (shorter || twice).then(|| (name.clone(), (node, shorter)));
             }
             // (a first stage of Surf's math goes in place of a call in a loop up to a bigger size: saving
             // registers for the call would take a good part of its time; what's behind it doesn't)
@@ -16032,6 +16037,29 @@ fn latches(f: &mut Func) {
     }
 }
 
+/// For the shorter code, a loop that starts with its test (`loop { let child = ...; if child >= end { break; } ... }`)
+/// and ends with a jump back to it: the test laid out last, where it goes round again itself or on out of
+/// the loop. A round takes a jump less, and no more bytes: the way in jumps to the test instead.
+fn tests_last(f: &mut Func) {
+    if !f.small {
+        return;
+    }
+    for test in f.order[1..].to_vec() {
+        let Term::Br { yes, no, .. } = f.blocks[test].term else { continue };
+        let at = f.order.iter().position(|b| *b == test).unwrap();
+        let Some(&body) = f.order.get(at + 1) else { continue };
+        let out = match (yes == body, no == body) {
+            (true, false) => no,
+            (false, true) => yes,
+            _ => continue,
+        };
+        let Some(end) = f.order.iter().position(|b| *b == out).filter(|end| *end > at + 2) else { continue };
+        if matches!(f.blocks[f.order[end - 1]].term, Term::Jmp(to) if to == test) {
+            f.order[at..end].rotate_left(1);
+        }
+    }
+}
+
 /// A loop whose test block goes one of two ways, each way then going on to one small block that
 /// tests one end (a merge: which value goes next, then whether either side is done), the loop's
 /// last block testing the other: the small block is copied into each way, and the blocks are
@@ -17789,6 +17817,70 @@ fn slots_named(f: &Func) -> Vec<bool> {
     named
 }
 
+/// What's read from its place in the frame (one of `places`, see `spill`) while a register still
+/// holds it, just written there or just read: from the register instead, which is shorter, and at once.
+/// Done once each value has its register `reg`: nothing is kept in one any longer than it was.
+fn held_already(f: &mut Func, reg: &[u8], places: &HashSet<usize>) {
+    if places.is_empty() {
+        return;
+    }
+    let (reads, writes) = counts(f);
+    let place = |addr: &Addr| match addr {
+        Addr { base: Base::Slot(slot), index: None, disp: 0 } if places.contains(slot) => Some(*slot),
+        _ => None,
+    };
+    for &b in &f.order {
+        // (the place, the bytes, what holds it)
+        let mut held: Vec<(usize, u8, V)> = Vec::new();
+        let ins = &mut f.blocks[b].ins;
+        let mut i = 0;
+        while i < ins.len() {
+            let mut now = None;
+            match &ins[i] {
+                Ins::Load { dst, addr, size, .. } if place(addr).is_some() => {
+                    let (dst, size, slot) = (*dst, *size, place(addr).expect("a place in the frame"));
+                    now = Some((slot, size, dst));
+                    if let Some(&(.., from)) = held.iter().find(|(s, n, _)| (*s, *n) == (slot, size)) {
+                        // (an address read only for the next instruction: that one reads it there)
+                        let once = f.wide[dst] && reads[dst] == 1 && writes[dst] == 1;
+                        let next = ins.get_mut(i + 1).filter(|_| once).and_then(|next| match next {
+                            Ins::Load { addr, .. } | Ins::Store { addr, .. } if addr.base == Base::Reg(dst) => Some(addr),
+                            _ => None,
+                        });
+                        if reg[from] == reg[dst] {
+                            ins.remove(i);
+                            held.retain(|(.., v)| reg[*v] != reg[dst]);
+                            held.push((slot, size, dst));
+                            continue;
+                        }
+                        if let Some(addr) = next {
+                            addr.base = Base::Reg(from);
+                            ins.remove(i);
+                            continue;
+                        }
+                        ins[i] = Ins::Mov { dst, src: Op::R(from) };
+                    }
+                }
+                Ins::Store { addr, src, size } if place(addr).is_some() => {
+                    let slot = place(addr).expect("a place in the frame");
+                    held.retain(|(s, ..)| *s != slot);
+                    if let Op::R(v) = src {
+                        held.push((slot, *size, *v));
+                    }
+                }
+                Ins::Mov { .. } | Ins::Load { .. } | Ins::Store { .. } | Ins::Lea { .. } | Ins::Bin { .. } | Ins::Ext { .. } | Ins::FLoad { .. } | Ins::FStore { .. } | Ins::FMov { .. } | Ins::FBin { .. } => {}
+                _ => held.clear(),
+            }
+            // (a register given another value holds it no more)
+            for d in ins[i].defs() {
+                held.retain(|(.., v)| f.float[d] || reg[*v] != reg[d]);
+            }
+            held.extend(now);
+            i += 1;
+        }
+    }
+}
+
 /// A machine register for each virtual register of `f` (which changes: what's never read goes,
 /// and what gets no register is kept in the frame).
 fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
@@ -17797,6 +17889,8 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
     }
     // (the registers `promote` made: one kept in the frame after all stays there)
     let mut made: HashSet<V> = HashSet::default();
+    // (the places in the frame values are kept in: nothing else is there, and no pointer is to one)
+    let mut places: HashSet<usize> = HashSet::default();
     while remove_dead(f, &faint(f)) {}
     for _ in 0..64 {
         let live = liveness(f);
@@ -17804,13 +17898,17 @@ fn allocate(f: &mut Func, os: Os) -> Result<Vec<u8>, HashSet<B>> {
             continue;
         }
         match Graph::build(f, &live, os).color(f, os) {
-            Ok(reg) => return Ok(reg),
+            Ok(reg) => {
+                held_already(f, &reg, &places);
+                return Ok(reg);
+            }
             // (two doubles don't fit in a place in the frame: the caller makes those loops without them)
             Err(spilled) if spilled.iter().any(|v| f.pairs.contains_key(v)) => return Err(spilled.iter().filter_map(|v| f.pairs.get(v).copied()).collect()),
             // (one that only calls hardly ever made keep from a register is written before them)
             Err(spilled) if !f.small && around_slow_calls(f, Some(&spilled)) => {}
             Err(spilled) => {
                 let kept_at = spill(f, &spilled);
+                places.extend(kept_at.iter().map(|(slot, _)| *slot));
                 // (a value kept in the frame for want of registers somewhere in the function is
                 // still kept in a register in each loop that uses it, read before the loop and
                 // written back after: it's in the frame only where registers run short)
@@ -21343,6 +21441,7 @@ fn finish(f: &mut Func) {
     shared_tails(f);
     sink_stores(f);
     same_blocks(f);
+    tests_last(f);
     divisions(f);
     float_divisions(f);
     zeros_by_itself(f);
