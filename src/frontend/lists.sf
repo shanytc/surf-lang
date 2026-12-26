@@ -821,6 +821,45 @@ fn text_word_end(s: string, from: int) -> int {
     return n;
 }
 
+// What the loop calls, `n` the text's size: a word with its end in the eight bytes from its start on
+// (most are), and the next one a byte after that end, are found without a call or a loop, whatever
+// the word's length. (Eight bytes there: the text is no short one, so its value is where they are.)
+fn text_word_stop(s: string, n: int, from: int) -> int {
+    if __sf_speed() != 0 && sizeof(*u8) == 8 && from + 8 <= n {
+        let text = *(&s as **u8);
+        let eight = *((text + from) as *u64);
+        let others = ((eight - 0x2121212121212121u64) | eight) & 0x8080808080808080u64;
+        if others != 0 {
+            let to = from + (__sf_low_zeros(others) >> 3);
+            let b = text[to] as int;
+            if b == 32 || (b >= 9 && b <= 13) {
+                return to;
+            }
+        }
+    }
+    return text_word_end(s, from);
+}
+
+fn text_word_next(s: string, n: int, end: int) -> int {
+    if __sf_speed() != 0 && sizeof(*u8) == 8 && end + 8 <= n {
+        // (a blank is at `end`; if it's of more than one byte, the next is 128 or more)
+        let b = *(*(&s as **u8) + end + 1) as int;
+        if b > 32 && b < 128 {
+            return end + 1;
+        }
+    }
+    return text_word(s, end);
+}
+
+fn text_word_taken(s: string, n: int, from: int, to: int) -> string {
+    if __sf_speed() != 0 && sizeof(*u8) == 8 && to - from <= 7 && from + 8 <= n {
+        let part = "";
+        *(&part as *u64) = ((*((*(&s as **u8) + from) as *u64) << 8) & (0xFFFFFFFFFFFFFFFFu64 >> (56 - 8 * (to - from)))) | (2 * (to - from) + 1) as u64;
+        return part;
+    }
+    return text_between(s, from, to);
+}
+
 // Where the part of `s` that starts at `from` ends: the next `separator`, or `s`'s end (an empty one
 // is nowhere).
 fn text_part_end(s: string, separator: string, from: int) -> int {

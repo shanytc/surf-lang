@@ -275,23 +275,28 @@ fn parts_loop(out: &mut Vec<super::ir::IRNode>) -> Option<()> {
     let whole = Local { name: String::new(), ty: Type::Int, init: Some(Literal::Int(0)), data: None };
     let assign = |name: &str, value: Expr| IRNode::Assign { name: name.to_string(), value };
     let mut before = vec![assign(&all, text), IRNode::VarDecl(vec![Local { name: from.clone(), ..whole.clone() }, Local { name: to.clone(), ..whole }])];
-    let (cond, end, next) = match mark {
+    let many = format!("{all}_size");
+    let (cond, end, taken, next) = match mark {
         Some(mark) => {
             before.push(IRNode::VarDecl(vec![Local { name: separator.clone(), ty: Type::String, init: None, data: None }]));
             before.push(assign(&separator, mark));
-            (Token::LessEqual, call("text_part_end", vec![var(&all), var(&separator), var(&from)]), call("text_part_after", vec![var(&separator), var(&to)]))
+            (Token::LessEqual, call("text_part_end", vec![var(&all), var(&separator), var(&from)]), call("text_between", vec![var(&all), var(&from), var(&to)]), call("text_part_after", vec![var(&separator), var(&to)]))
         }
         None => {
             before.push(assign(&from, call("text_word", vec![var(&all), Expr::Literal(Literal::Int(0))])));
-            (Token::Less, call("text_word_end", vec![var(&all), var(&from)]), call("text_word", vec![var(&all), var(&to)]))
+            (
+                Token::Less,
+                call("text_word_stop", vec![var(&all), var(&many), var(&from)]),
+                call("text_word_taken", vec![var(&all), var(&many), var(&from), var(&to)]),
+                call("text_word_next", vec![var(&all), var(&many), var(&to)]),
+            )
         }
     };
-    let many = format!("{all}_size");
     before.push(IRNode::VarDecl(vec![Local { name: many.clone(), ty: Type::Int, init: None, data: None }]));
     before.push(assign(&many, call("text_size", vec![var(&all)])));
     let Some(IRNode::Loop { mut body, mut step, .. }) = out.pop() else { return None };
     let IRNode::Assign { name: part, .. } = &body[given] else { return None };
-    let part = assign(part, call("text_between", vec![var(&all), var(&from), var(&to)]));
+    let part = assign(part, taken);
     body[given] = part;
     body.insert(given, assign(&to, end));
     step.push(assign(&from, next));

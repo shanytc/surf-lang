@@ -1,0 +1,49 @@
+// `for word in text.split()`: words of every length (one of up to seven bytes is made from the eight
+// bytes read where it starts) between blanks of every kind, wherever the text ends.
+fn blank(k: int) -> string {
+    if k == 0 { return " "; }
+    if k == 1 { return "\t"; }
+    if k == 2 { return "\n"; }
+    if k == 3 { return "\r\n"; }
+    if k == 4 { return "  "; }
+    if k == 5 { return "\u{a0}"; }
+    if k == 6 { return "\u{3000}"; }
+    if k == 7 { return " \u{2003}\n"; }
+    return "   \t ";
+}
+
+fn shown(text: string) -> u32 {
+    let sum = 7u32;
+    let words = 0;
+    for word in text.split() {
+        sum = sum * 31 + len(word) as u32;
+        for c in word { sum = sum * 33 + c as u32; }
+        words += 1;
+    }
+    print(words, " ", sum);
+    return sum;
+}
+
+fn main() {
+    let all = 0u32;
+    for size in 0..21 {
+        for kind in 0..9 {
+            // (the same word, then ones a letter longer, with a blank at the start or at the end or neither)
+            for ends in 0..3 {
+                let text = ends == 1 ? blank(kind) : "";
+                for i in 0..4 {
+                    if i > 0 { text += blank((kind + i) % 9); }
+                    for k in 0..size + i {
+                        if (k + size) % 13 == 5 { text += "é"; } else { text += f"{(k + i) % 10}"; }
+                    }
+                }
+                if ends == 2 { text += blank(kind); }
+                all = all * 3 + shown(text);
+            }
+        }
+    }
+    print(all);
+    for word in "\x01a \x1f! ~\x7f a\u{85}b end".split() { print("[", word, "]"); }
+    for word in "one".split() { print(word); }
+    for word in "        ".split() { print("none ", word); }
+}

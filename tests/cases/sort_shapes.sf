@@ -1,0 +1,62 @@
+// `sort` of whole numbers of every shape, for each size where it goes another way (see `array_radix`):
+// in order, each as often as before, and the time each takes if TIMES is defined.
+fn check<T>(v: list[T], sum: T, mix: T) -> bool {
+    let s = sum ^ sum; let m = s;
+    for i in 0..len(v) {
+        s += v[i]; m ^= v[i] * v[i];
+        if i > 0 && v[i] < v[i - 1] { return false; }
+    }
+    return s == sum && m == mix;
+}
+
+fn made(kind: int, x: u64, i: int, N: int) -> u64 {
+    if kind == 0 { return x; }
+    if kind == 1 { return x % 100; }
+    if kind == 2 { return x % 1000000; }
+    if kind == 3 { return (x % 200) << 56 | (x >> 20) % 65536; }
+    if kind == 4 { return (x % 2500000) << 40 | x >> 60; }
+    if kind == 5 { return i as u64; }
+    if kind == 6 { return (N - i) as u64; }
+    if kind == 7 { return i % 1000 == 7 ? x : i as u64; }
+    if kind == 8 { return x % 5 == 0 ? x : 42u64; }
+    if kind == 9 { return x >> 32; }
+    if kind == 10 { return i == 5 ? x | 1u64 << 63 : x % 1000000; }
+    if kind == 11 { return (x % 8) << 61 | (x % 300); }
+    if kind == 12 { return x & 0xFFFF0000FFFFu64; }
+    if kind == 13 { return (i div 4) as u64 << 34 | (3 - i % 4) as u64 << 2; }
+    return 0u64;
+}
+
+fn one<T>(kind: int, n: int, zero: T, name: string) {
+    let x: u64 = 88172645463325252;
+    let v: list[T] = [];
+    let sum = zero; let mix = zero;
+    for i in 0..n {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        let y = made(kind, x, i, n) as T;
+        v.append(y); sum += y; mix ^= y * y;
+    }
+#ifdef TIMES
+    let t = clock();
+    v.sort();
+    print(name, " ", kind, " ", n, " ", (clock() - t) / 1000.0, check<T>(v, sum, mix) ? "" : " WRONG");
+#else
+    v.sort();
+    if !check<T>(v, sum, mix) { print("WRONG ", name, " ", kind, " ", n); }
+#endif
+}
+
+fn main() {
+#ifdef TIMES
+    for kind in 0..14 { one<u64>(kind, 5000000, 0u64, "u64"); one<int>(kind, 5000000, 0, "int"); }
+#else
+    let sizes = [2, 39, 40, 41, 399, 400, 401, 1023, 1024, 1025, 5000, 65535, 65536, 65537, 90001];
+    for kind in 0..14 {
+        for k in 0..15 {
+            let n = sizes[k];
+            one<u64>(kind, n, 0u64, "u64"); one<i64>(kind, n, 0i64, "i64"); one<u32>(kind, n, 0u32, "u32"); one<int>(kind, n, 0, "int");
+        }
+    }
+    print("done");
+#endif
+}
