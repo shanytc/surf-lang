@@ -12729,8 +12729,10 @@ fn checked_again(f: &mut Func) {
         if let Term::Br { cc: Cc::Ae, wide: false, cmp: Cmp::Regs(x, length), yes, no } = f.blocks[b].term
             && into[&yes].len() == 1
             && matches!(f.blocks[yes].term, Term::Jmp(to) if to == no)
-            && let [Ins::Call { symbol, args, ret: Some(d), .. }] = &f.blocks[yes].ins[..]
+            && let [before @ .., Ins::Call { symbol, args, ret: Some(d), .. }] = &f.blocks[yes].ins[..]
             && symbol.ends_with("__sf_list_back_slow")
+            // (where the index is written, made there: see `made_where_rare`)
+            && before.iter().all(|ins| remade(ins) && !ins.defs().iter().any(|v| *v == x || length == Op::R(*v) || v == d))
             && matches!(args[..], [(Op::R(i), false), (l, false), _] if i == x && l == length)
             && writes[*d] == 2
             && let Some(Ins::Mov { dst, src: Op::R(from) }) = f.blocks[b].ins.last()
@@ -13109,8 +13111,9 @@ fn carried_loads(f: &mut Func) {
     }
 }
 
-/// A number or an address (where a list's index is written) that only a call hardly ever made reads is made there, not before the
-/// test that decides it: it takes no register, and no time, on the way that's usual.
+/// A number or an address (where a list's index is written) that only a call hardly ever made
+/// reads is made there, not before the test that decides it: it takes no register, and no time, on
+/// the way that's usual.
 fn made_where_rare(f: &mut Func) {
     let blocks: Vec<B> = f.order.iter().copied().filter(|b| rare(&f.blocks[*b])).collect();
     if blocks.is_empty() {
