@@ -13109,7 +13109,51 @@ fn carried_loads(f: &mut Func) {
     }
 }
 
+/// A number or an address (where a list's index is written) that only a call hardly ever made reads is made there, not before the
+/// test that decides it: it takes no register, and no time, on the way that's usual.
+fn made_where_rare(f: &mut Func) {
+    let blocks: Vec<B> = f.order.iter().copied().filter(|b| rare(&f.blocks[*b])).collect();
+    if blocks.is_empty() {
+        return;
+    }
+    let (_, writes) = counts(f);
+    // (the one block that reads each value; none where more do)
+    let mut reader: HashMap<V, Option<B>> = HashMap::default();
+    for &b in &f.order {
+        for v in f.blocks[b].ins.iter().flat_map(Ins::uses).chain(f.blocks[b].term.uses()) {
+            reader.entry(v).and_modify(|r| *r = r.filter(|x| *x == b)).or_insert(Some(b));
+        }
+    }
+    for b in f.order.clone() {
+        if blocks.contains(&b) {
+            continue;
+        }
+        // (from the last: a copy goes, then what it's a copy of)
+        for i in (0..f.blocks[b].ins.len()).rev() {
+            let ins = &f.blocks[b].ins[i];
+            let copied = match ins {
+                Ins::Mov { src: Op::R(from), .. } if writes[*from] == 1 => Some(*from),
+                ins if remade(ins) => None,
+                _ => continue,
+            };
+            let Some(&dst) = ins.defs().first() else { continue };
+            let Some(Some(to)) = reader.get(&dst).copied() else { continue };
+            if writes[dst] != 1 || !blocks.contains(&to) {
+                continue;
+            }
+            let ins = f.blocks[b].ins.remove(i);
+            f.blocks[to].ins.insert(0, ins);
+            if let Some(from) = copied
+                && !f.order.iter().any(|x| *x != to && (f.blocks[*x].ins.iter().any(|ins| ins.uses().contains(&from)) || f.blocks[*x].term.uses().contains(&from)))
+            {
+                reader.insert(from, Some(to));
+            }
+        }
+    }
+}
+
 fn hoist(f: &mut Func) {
+    made_where_rare(f);
     let (_, writes) = counts(f);
     // (a table's address is worth a register through a loop: made each time round, it's one of the few
     // instructions a cycle can start; where registers run out, it's made again: see `spill`)
