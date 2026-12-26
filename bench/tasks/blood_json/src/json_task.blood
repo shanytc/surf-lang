@@ -1,0 +1,103 @@
+namespace json_task
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+fn push_parts(mut out: std.bytes.Bytes, mut x: u64, many: u64) {
+    let parts = ["Ka", "Lo", "Mir", "Sten", "Va", "Ohr", "Be", "Tun", "Are", "Qui", "Nor", "Ely"]
+    let n = next(mut x) % many + 2
+    for k in 0..n { out.push_str(parts[next(mut x) % 12]) }
+}
+
+fn push_part(mut out: std.bytes.Bytes, mut x: u64) {
+    let parts = ["Ka", "Lo", "Mir", "Sten", "Va", "Ohr", "Be", "Tun", "Are", "Qui", "Nor", "Ely"]
+    out.push_str(parts[next(mut x) % 12])
+}
+
+fn push_float(mut out: std.bytes.Bytes, mut x: u64) {
+    let a = next(mut x) % 100000
+    let b = next(mut x) % 10
+    let c = next(mut x) % 9 + 1
+    out.push_u64(a)
+    out.push_byte(46)
+    out.push_u64(b)
+    out.push_u64(c)
+}
+
+// the same document as json.sf's, json.c's and json.rs's
+fn made(many: u64) -> std.bytes.Bytes {
+    let x: u64 = 88172645463325252
+    let t = std.bytes.Bytes.with_capacity(many * 512)
+    t.push_byte(91)
+    for i in 0..many {
+        if i > 0 { t.push_byte(44) }
+        t.push_str("{\"id\":")
+        t.push_u64(i)
+        t.push_str(",\"name\":\"")
+        push_parts(mut t, mut x, 3)
+        t.push_byte(32)
+        push_parts(mut t, mut x, 4)
+        t.push_str("\",\"email\":\"user")
+        t.push_u64(i)
+        t.push_str("@example.com\",\"active\":")
+        if next(mut x) % 2 == 1 { t.push_str("true") } else { t.push_str("false") }
+        t.push_str(",\"score\":")
+        push_float(mut t, mut x)
+        t.push_str(",\"tags\":[")
+        let tags = next(mut x) % 5
+        for k in 0..tags {
+            if k > 0 { t.push_byte(44) }
+            t.push_byte(34)
+            push_part(mut t, mut x)
+            t.push_byte(34)
+        }
+        t.push_str("],\"address\":{\"street\":\"")
+        t.push_u64(next(mut x) % 1000)
+        if next(mut x) % 8 == 0 { t.push_str(" \\\"Old\\\" Road\\n") } else { t.push_str(" Main Street") }
+        t.push_str("\",\"city\":\"")
+        push_part(mut t, mut x)
+        if next(mut x) % 4 == 0 {
+            t.push_byte(195)
+            t.push_byte(171)
+        }
+        t.push_str("\",\"zip\":")
+        t.push_u64(next(mut x) % 100000)
+        t.push_str("},\"balance\":-")
+        push_float(mut t, mut x)
+        t.push_str(",\"note\":null}")
+    }
+    t.push_byte(93)
+    t
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let many = std.num.parse_u64(a[0])?
+        let passes = std.num.parse_u64(a[1])?
+        let text = made(many)
+        let reading: u64 = 0
+        let writing: u64 = 0
+        let same = false
+        for i in 0..passes + 1 {
+            let from = std.perf.now_ns()
+            let doc = std.json.Doc.parse_bytes(text.view_of())?
+            let read = std.perf.now_ns()
+            let out = std.bytes.Bytes.with_capacity(text.len() + 64)
+            doc.encode_into(mut out)
+            let done = std.perf.now_ns()
+            if i > 0 {
+                reading += read - from
+                writing += done - read
+            }
+            same = std.slice.eq(out.view_of(), text.view_of())
+        }
+        let r = reading / passes / 1000
+        let w = writing / passes / 1000
+        std.sys.Stdio.write_out("bytes=${text.len()} same=${same}\n${r + w} us (${r} read, ${w} written)\n")?
+    }
+}
