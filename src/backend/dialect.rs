@@ -328,9 +328,13 @@ impl Dialect {
 
     pub fn code_section(self) -> &'static str {
         match self.syntax {
+            // (`.code`, but aligned by 64: a loop can start a line the processor caches instructions by)
+            Syntax::Masm if self.x64() => "\nsurf_text segment align(64) alias(\".text$mn\") 'CODE'\n",
             Syntax::Masm => "\n.code\n",
             Syntax::Nasm => "\nsection .text\n",
-            // (an object's section is only 4-aligned unless it says so: loops are 16-aligned)
+            // (an object's section is only 4-aligned unless it says so: loops are aligned by up to 64)
+            Syntax::Fasm if self.x64() && self.target.os == Os::Windows && self.format != Format::Executable => "\nsection '.text' code readable executable align 64\n",
+            Syntax::Fasm if self.x64() && self.target.os != Os::Windows => "\nsection '.text' executable align 64\n",
             Syntax::Fasm if self.target.os == Os::Windows && self.format != Format::Executable => "\nsection '.text' code readable executable align 16\n",
             Syntax::Fasm if self.target.os == Os::Windows => "\nsection '.text' code readable executable\n",
             Syntax::Fasm => "\nsection '.text' executable align 16\n",
@@ -406,7 +410,7 @@ impl Dialect {
     /// function (`_printf: jmp dword [__imp__printf]`) and the import section, grouped by DLL.
     pub fn file_footer(self, externs: &[String]) -> String {
         match self.syntax {
-            Syntax::Masm if self.x64() => "end\n".to_string(),
+            Syntax::Masm if self.x64() => "surf_text ends\nend\n".to_string(),
             Syntax::Masm if self.library => "end\n".to_string(),
             Syntax::Masm => "end main\n".to_string(),
             Syntax::Fasm if self.direct() => self.pe_imports(externs),

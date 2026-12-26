@@ -394,9 +394,9 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
     if n < 2 || !target.is_64_bit() || !(masm || backend == Backend::NASM) || target.os == Os::MacOs {
         return whole();
     }
-    let section = if masm { "\n.code\n" } else { "\nsection .text\n" };
+    let section = if masm { "\nsurf_text segment align(64) alias(\".text$mn\") 'CODE'\n" } else { "\nsection .text\n" };
     let Some(start) = own.find(section).map(|at| at + section.len()) else { return whole() };
-    let end = if masm { own.rfind("\nend\n").map(|at| at + 1) } else { own.rfind("\nsection .note").or(Some(own.len())) };
+    let end = if masm { own.rfind("\nsurf_text ends\nend\n").map(|at| at + 1) } else { own.rfind("\nsection .note").or(Some(own.len())) };
     let Some(end) = end.filter(|end| *end > start) else { return whole() };
     let (header, code, footer) = (&own[..start], &own[start..end], &own[end..]);
 

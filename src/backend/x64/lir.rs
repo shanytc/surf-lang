@@ -18787,7 +18787,7 @@ impl Emit<'_, '_, '_> {
             for line in std::mem::take(&mut code.lines) {
                 self.emit(&line);
             }
-            self.emit("align 16");
+            self.emit("align 64");
             self.cg.place_label(&big);
             // (the lines this turn's will be 512 bytes on: the processor fetches ahead on its own, but
             // these rounds catch up with it. Measured: a tenth faster where the numbers are in the
@@ -18839,7 +18839,7 @@ impl Emit<'_, '_, '_> {
         // (the shorter code too: across two of the lines instructions are read by, the loop takes
         // two cycles a round, not one: a sum twice the time)
         if self.f.small {
-            self.emit("align 16");
+            self.emit("align 32");
         }
         self.cg.place_label(&top);
         if k.stores.is_empty() {
@@ -20325,11 +20325,10 @@ impl Emit<'_, '_, '_> {
             // (a loop that fits in 64 bytes, the line the processor caches instructions by, starts
             // where all of it does: one that crosses into the next line runs slower, by a fifth
             // in Sorts' bubble sort; so even one gone on into from a loop around it, whose rounds
-            // then run the `nop`s once each. NASM raises the section's alignment to match; the
-            // others' sections are aligned by 16)
+            // then run the `nop`s once each. One of 32 bytes or fewer needs half of that)
             // (nothing inside a loop made to start a line, whose blocks then follow without gaps)
             let inside = aligned_to.is_some_and(|end| i <= end);
-            let whole = heads[b] && !inside && !into && self.cg.d.syntax == crate::backend::dialect::Syntax::Nasm && {
+            let whole = if !(heads[b] && !inside && !into) { None } else {
                 let mut end = loop_end[i];
                 let mut p = i;
                 while p <= end {
@@ -20349,11 +20348,16 @@ impl Emit<'_, '_, '_> {
                         _ => 7,
                     }
                 };
-                let bytes: usize = (i..=end.min(f.order.len() - 1)).map(|p| 4 * f.blocks[f.order[p]].ins.iter().filter(|ins| made(ins)).count() + jumps(p)).sum();
-                (bytes <= 64).then(|| aligned_to = Some(end)).is_some()
+                // (a loop done in vector registers is one instruction here, and far more bytes)
+                let size = |ins: &Ins| match ins {
+                    Ins::Vector(_) => 100,
+                    _ => 4,
+                };
+                let bytes: usize = (i..=end.min(f.order.len() - 1)).map(|p| f.blocks[f.order[p]].ins.iter().filter(|ins| made(ins)).map(size).sum::<usize>() + jumps(p)).sum();
+                (bytes <= 64).then(|| aligned_to = Some(end)).map(|()| if bytes <= 32 { 32 } else { 64 })
             };
-            if whole {
-                self.emit("align 64");
+            if let Some(whole) = whole {
+                self.emit(&format!("align {whole}"));
             } else if heads[b] && !into && !inside {
                 self.emit("align 16");
             }

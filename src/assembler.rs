@@ -551,7 +551,8 @@ impl<'t> Assembler<'t> {
         }
         match (word, rest) {
             ("option", "casemap:none") | ("end", "") => return Ok(()),
-            (".code", "") => self.section = Some(Section::Code),
+            (".code", "") | ("surf_text", "segment align(64) alias(\".text$mn\") 'CODE'") => self.section = Some(Section::Code),
+            ("surf_text", "ends") => self.section = None,
             (".data", "") => self.section = Some(Section::Data),
             (".data?", "") => self.section = Some(Section::Zeros),
             ("extrn", _) => {
@@ -562,7 +563,7 @@ impl<'t> Assembler<'t> {
                 let id = self.symbol(name);
                 self.symbols[id as usize].public = true;
             }
-            ("align", n) => return self.align(n.parse().ok().filter(|n: &u32| n.is_power_of_two() && *n <= 16).ok_or(UNKNOWN)?),
+            ("align", n) => return self.align(n.parse().ok().filter(|n: &u32| n.is_power_of_two() && *n <= 64).ok_or(UNKNOWN)?),
             ("db" | "dw" | "dd" | "dq", values) => return self.values(word, values),
             _ if self.section == Some(Section::Code) => {
                 return match rest {
@@ -1169,9 +1170,9 @@ impl<'t> Assembler<'t> {
         for i in 0..self.points.len() {
             let What::Jump(cond, symbol, true) = self.points[i].what else { continue };
             let Where::Point(target) = to[symbol as usize] else { continue };
-            // (about as far as it'd be: aligned code takes in up to 15 bytes)
+            // (about as far as it'd be: aligned code takes in up to 63 bytes)
             let far = i64::from(places[target as usize]) - i64::from(places[i]);
-            if !(-128 - 16..=127 + 24).contains(&far) {
+            if !(-128 - 64..=127 + 72).contains(&far) {
                 continue;
             }
             if tries == 0 {
@@ -1224,7 +1225,10 @@ impl<'t> Assembler<'t> {
                 What::Label => {}
                 What::Align(n) => {
                     let room = code.len().next_multiple_of(n as usize) - code.len();
-                    code.extend(PADDING[room]);
+                    for _ in 0..room / 15 {
+                        code.extend(PADDING[15]);
+                    }
+                    code.extend(PADDING[room % 15]);
                 }
                 What::Jump(cond, symbol, long) => {
                     let end = code.len() as u32 + jump_size(cond, long);
@@ -1295,7 +1299,7 @@ impl<'t> Assembler<'t> {
         }
 
         let sections: [(&[u8; 8], &[u8], u32, &[(u32, u32, u16)], u32); 3] = [
-            (b".text$mn", &code, code.len() as u32, &relocations, 0x6050_0020),
+            (b".text$mn", &code, code.len() as u32, &relocations, 0x6070_0020),
             (b".data\0\0\0", &self.data, self.data.len() as u32, &addresses, 0xC050_0040),
             (b".bss\0\0\0\0", &[], self.zeros, &[], 0xC050_0080),
         ];
