@@ -17,7 +17,7 @@ TESTS = [
     ("ints", "Read 5 million numbers", "decimal text in memory, added up", {}),
     ("json", "JSON: read it, write it back", "30,000 objects, 6.6 MB, into a document and out again", {"C": "yyjson", "Rust": "sonic-rs", "Surf": "our own code", "Blood": "std.json"}),
     ("sort", "Sort 5 million numbers", "random 64-bit, the same radix sort in all four", {}),
-    ("csv", "Add up 10 million CSV rows", "count, sum, least and most of 153 stations", {}),
+    ("csv", "Add up 10 million CSV rows", "count, sum, least and most of 154 stations", {}),
 ]
 LENGTHS = [5.0, 7.5, 7.5, 7.5, 7.5, 7.5, 8.5]
 
