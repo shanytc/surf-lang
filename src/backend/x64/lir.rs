@@ -3145,8 +3145,9 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // place of each call of it, take more than the call; and so does any of the
             // runtime's that calls another, `__sf_u32_rem`'s `__sf_u32_div`: the call is made
             // where it's put, with more around it; but see `lone`)
-            // (a list's index checked is a comparison and a jump in place, the call aside)
-            if name == crate::frontend::list_loops::INDEX_OF {
+            // (a list's index checked is a comparison and a jump in place, the call aside; and a u32's
+            // division is made by `unsigned_division`, wherever it's called)
+            if name == crate::frontend::list_loops::INDEX_OF || matches!(name.as_str(), U32_DIV | U32_REM) {
                 return Some((name.clone(), (node, true)));
             }
             if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone {
@@ -3317,6 +3318,10 @@ enum Place {
     Slot(usize),
     Global(String),
 }
+
+/// The runtime's division and remainder of `u32`s: made here (see `unsigned_division`).
+const U32_DIV: &str = "__sf_u32_div";
+const U32_REM: &str = "__sf_u32_rem";
 
 /// Whether address `e` is a call that gives a 64-bit number (see `wide_result`).
 fn wide_name(e: &Expr) -> bool {
@@ -4775,6 +4780,12 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             // (a list's index, checked: see `strings.sf`)
             Expr::Call { name, .. } if name == crate::frontend::list_loops::INDEX_OF => Some((0, i64::from(i32::MAX))),
+            // (a u32's division by a number written there: no more than the greatest u32 gives)
+            Expr::Call { name, args } if matches!(name.as_str(), U32_DIV | U32_REM) => {
+                let d = CodeGen::constant(args.get(1)?).map(|d| i64::from(d as u32)).filter(|d| *d > 0)?;
+                let most = if name == U32_REM { d - 1 } else { i64::from(u32::MAX) / d };
+                (most <= i64::from(i32::MAX)).then_some((0, most))
+            }
             // (`x - y` where `x >= y` is known and `y` isn't negative: from 0 up to what `x` can be)
             Expr::Binary { left, op: Token::Minus, right }
                 if matches!((&**left, &**right), (Expr::Variable(x), Expr::Variable(y)) if self.at_least.iter().any(|(a, b)| a == x && b == y))
@@ -6087,6 +6098,15 @@ impl<'c, 'a> Lower<'c, 'a> {
         if rounds > ROUNDS || (rounds > 1 && rounds as usize * size(body, &|_, _| false) > most) || assigns(body, counter) {
             return None;
         }
+        // (nor many rounds of a call of the runtime, which takes more than the counting does: an array's strings let go)
+        const CALLS: i64 = 4;
+        if rounds > CALLS {
+            let mut calls = false;
+            each_call(body, &mut |name| calls |= crate::frontend::runtime::is_runtime(name) && !matches!(name, INDEX | NONNULL | ZERO | COPY) && !name.starts_with("__sf_wide_") && !matches!(name, U32_DIV | U32_REM));
+            if calls {
+                return None;
+            }
+        }
         // (the statements of the body: in a `while`, the last is the step, see `stmts`)
         Some((counter.clone(), first, by, rounds, body.len()))
     }
@@ -7099,7 +7119,80 @@ impl<'c, 'a> Lower<'c, 'a> {
         Op::R(dst)
     }
 
+    /// The low 32 of 64 bits, as an int.
+    fn int_of(&mut self, op: Op) -> Op {
+        match op {
+            Op::I(c) => Op::I(i64::from(c as i32)),
+            Op::R(src) => {
+                let dst = self.v(false);
+                self.emit(Ins::Mov { dst, src: Op::R(src) });
+                Op::R(dst)
+            }
+        }
+    }
+
+    /// `a / b` or (`rem`) `a % b` of u32s, each 64 bits with zeros on top: no sign to see to.
+    fn unsigned_division(&mut self, a: &Expr, b: &Expr, rem: bool, message: &Expr) -> Op {
+        let (a, b) = (self.expr(a), self.expr(b));
+        let known = match b {
+            Op::I(c) => Some(i64::from(c as u32)),
+            Op::R(_) => None,
+        };
+        let a = self.zeros_above(a);
+        let a = self.reg(a, true);
+        if let Some(d) = known
+            && d > 1
+            && !self.f.small
+            && !(d as u64).is_power_of_two()
+        {
+            // (2^k / d rounded up, below 2^32, and exact for every u32: see `small_magic`; the product fits)
+            let way = (32..64).find_map(|k| {
+                let m = (1u128 << k).div_ceil(d as u128);
+                (m < 1 << 32 && m * d as u128 - (1u128 << k) <= 1u128 << (k - 32)).then_some((m as i64, k))
+            });
+            let quotient = match way {
+                Some((m, k)) => {
+                    let m = self.reg(Op::I(m), true);
+                    let product = self.wide_arith(BinOp::Mul, Op::R(a), Op::R(m));
+                    let (product, dst) = (self.reg(product, true), self.v(true));
+                    self.emit(Ins::ShiftZeros { dst, a: product, count: Op::I(k) });
+                    dst
+                }
+                // (else 2^64 / d rounded up, always exact for a u32: the product's high half)
+                None => {
+                    let m = self.reg(Op::I((1u128 << 64).div_ceil(d as u128) as u64 as i64), true);
+                    let dst = self.v(true);
+                    self.emit(Ins::MulHigh { signed: false, dst, a: m, b: a });
+                    dst
+                }
+            };
+            if !rem {
+                return self.int_of(Op::R(quotient));
+            }
+            let times = self.wide_arith(BinOp::Mul, Op::R(quotient), Op::I(d));
+            let rest = self.wide_arith(BinOp::Sub, Op::R(a), times);
+            return self.int_of(rest);
+        }
+        let b = self.zeros_above(b);
+        let (b, dst) = (self.reg(b, true), self.v(true));
+        if known.is_none_or(|d| d == 0) {
+            let (fails, goes_on) = (self.block(), self.block());
+            self.end(Term::Br { cc: Cc::E, wide: true, cmp: Cmp::Regs(b, Op::I(0)), yes: fails, no: goes_on });
+            self.start(fails);
+            self.call(runtime::DIVISION_BY_ZERO, std::slice::from_ref(message), false);
+            self.jump(goes_on);
+            self.start(goes_on);
+        }
+        self.emit(Ins::DivWide { rem, signed: false, dst, a, b });
+        self.int_of(Op::R(dst))
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], used: bool) -> Op {
+        if matches!(name, U32_DIV | U32_REM)
+            && let [a, b, message] = args
+        {
+            return self.unsigned_division(a, b, name == U32_REM, message);
+        }
         // (a 64-bit number's operation, its result put where the call says)
         if let Some((value, out)) = self.wide_result(name, args) {
             return match self.wide_store(out, value) {
@@ -15874,8 +15967,10 @@ enum Known {
     Load(Addr, u8, bool, bool),
     /// a float at an address (and whether it's 4 bytes)
     FLoad(Addr, bool),
-    /// arithmetic: `a op b` (and whether on 64 bits)
+    /// arithmetic: `a op b` (and whether on 64 bits); `b` in a register that holds a number is that number
     Bin(BinOp, bool, V, Op),
+    /// the high half of a product: signed or not, of what (or which number), by what
+    High(bool, Op, V),
     /// a shift: left or right, on 64 bits or not, of what, by what
     Shift(bool, bool, V, Op),
     /// a shift right of 64 bits, zeros coming in
@@ -15895,6 +15990,15 @@ enum Known {
     Number(i64, bool),
 }
 
+/// The number `op` is, if it's a register that holds one all along (`numbers`): two divisions by one number each load their
+/// multiplier.
+fn number_in(numbers: &HashMap<V, i64>, op: Op) -> Op {
+    match op {
+        Op::R(v) => numbers.get(&v).map_or(op, |c| Op::I(*c)),
+        Op::I(_) => op,
+    }
+}
+
 /// The registers what's known is made of.
 fn known_reads(k: &Known) -> Vec<V> {
     match k {
@@ -15910,7 +16014,7 @@ fn known_reads(k: &Known) -> Vec<V> {
             addr.uses(&mut used);
             used
         }
-        Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) | Known::ShiftZeros(a, b) => match b {
+        Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) | Known::ShiftZeros(a, b) | Known::High(_, b, a) => match b {
             Op::R(b) => vec![*a, *b],
             Op::I(_) => vec![*a],
         },
@@ -16110,7 +16214,8 @@ fn reuse(f: &mut Func) {
                 // (bytes that fill the register are the same signed or not)
                 Ins::Load { dst, addr, size, signed } => Some(Known::Load(addr.clone(), *size, *signed || *size == if wide[*dst] { 8 } else { 4 }, wide[*dst])),
                 Ins::Div { rem, a, b: by, .. } => Some(Known::Div(*a, numbers.get(by).map_or(Divisor::Reg(*by), |c| Divisor::Number(*c)), *rem, (b, kept.len()))),
-                Ins::Bin { op, wide, a, b: by, .. } => Some(Known::Bin(*op, *wide, *a, *by)),
+                Ins::Bin { op, wide, a, b: by, .. } => Some(Known::Bin(*op, *wide, *a, number_in(&numbers, *by))),
+                Ins::MulHigh { signed, a, b: by, .. } => Some(Known::High(*signed, number_in(&numbers, Op::R(*a)), *by)),
                 Ins::FLoad { addr, single, .. } => Some(Known::FLoad(addr.clone(), *single)),
                 Ins::Shift { left, wide, a, count, .. } => Some(Known::Shift(*left, *wide, *a, *count)),
                 Ins::ShiftZeros { a, count, .. } => Some(Known::ShiftZeros(*a, *count)),
@@ -16493,6 +16598,7 @@ impl PartialEq for Known {
             (Known::Range(a, n), Known::Range(b, m)) => a == b && n == m,
             (Known::Load(a, size, signed, wide), Known::Load(b, size2, signed2, wide2)) => a == b && size == size2 && signed == signed2 && wide == wide2,
             (Known::Bin(op, wide, a, b), Known::Bin(op2, wide2, a2, b2)) => op == op2 && wide == wide2 && a == a2 && b == b2,
+            (Known::High(signed, a, b), Known::High(signed2, a2, b2)) => signed == signed2 && a == a2 && b == b2,
             (Known::ShiftZeros(a, b), Known::ShiftZeros(a2, b2)) => a == a2 && b == b2,
             (Known::Shift(left, wide, a, b), Known::Shift(left2, wide2, a2, b2)) => left == left2 && wide == wide2 && a == a2 && b == b2,
             (Known::Lea(a), Known::Lea(b)) => a == b,

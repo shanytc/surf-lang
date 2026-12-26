@@ -1,0 +1,72 @@
+// u32s divided: by numbers written here (each its own way of doing it) and by ones that vary
+
+let seed: u64 = 88172645463325252;
+fn next() -> u32 {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return (seed >> 11) as u32;
+}
+
+fn mix(h: u32, x: u32) -> u32 { return (h ^ x) * 16777619; }
+
+fn by_numbers(x: u32) -> u32 {
+    let h: u32 = 2166136261;
+    h = mix(h, x div 1); h = mix(h, x % 1);
+    h = mix(h, x div 2); h = mix(h, x % 2);
+    h = mix(h, x div 3); h = mix(h, x % 3);
+    h = mix(h, x div 5); h = mix(h, x % 5);
+    h = mix(h, x div 6); h = mix(h, x % 6);
+    h = mix(h, x div 7); h = mix(h, x % 7);
+    h = mix(h, x div 10); h = mix(h, x % 10);
+    h = mix(h, x div 11); h = mix(h, x % 11);
+    h = mix(h, x div 19); h = mix(h, x % 19);
+    h = mix(h, x div 100); h = mix(h, x % 100);
+    h = mix(h, x div 641); h = mix(h, x % 641);
+    h = mix(h, x div 1000); h = mix(h, x % 1000);
+    h = mix(h, x div 65535); h = mix(h, x % 65535);
+    h = mix(h, x div 65537); h = mix(h, x % 65537);
+    h = mix(h, x div 1000000007); h = mix(h, x % 1000000007);
+    h = mix(h, x div 2147483647); h = mix(h, x % 2147483647);
+    h = mix(h, x div 2147483648); h = mix(h, x % 2147483648);
+    h = mix(h, x div 2147483649); h = mix(h, x % 2147483649);
+    h = mix(h, x div 4294967291); h = mix(h, x % 4294967291);
+    h = mix(h, x div 4294967295); h = mix(h, x % 4294967295);
+    return h;
+}
+
+fn digits(n: u32) -> int {
+    let many = 0;
+    let sum = 0;
+    loop {
+        sum = sum * 3 + (n % 10) as int;
+        n = n div 10;
+        many += 1;
+        if n == 0 { break; }
+    }
+    return sum * 16 + many;
+}
+
+fn main() {
+    let edges: [u32; 14] = [0, 1, 2, 9, 10, 11, 65535, 65536, 2147483646, 2147483647, 2147483648, 2147483649, 4294967294, 4294967295];
+    for x in edges {
+        printf("%u %u %d", x, by_numbers(x), digits(x));
+        for d in edges {
+            if d != 0 { printf(" %u,%u", x div d, x % d); }
+        }
+        printf("\n");
+    }
+    let h: u32 = 1;
+    let table: [int; 7];
+    for i in 0..200000 {
+        let x = next();
+        let d = next() >> (next() & 31);
+        h = mix(h, by_numbers(x));
+        h = mix(h, digits(x) as u32);
+        if d != 0 { h = mix(h, x div d); h = mix(h, x % d); }
+        table[x % 7] += 1;
+    }
+    printf("%u\n", h);
+    for t in table { printf("%d ", t); }
+    printf("\n");
+}
