@@ -18621,6 +18621,11 @@ impl Emit<'_, '_, '_> {
         for line in lines {
             self.emit(&line);
         }
+        // (the shorter code too: across two of the lines instructions are read by, the loop takes
+        // two cycles a round, not one: a sum twice the time)
+        if self.f.small {
+            self.emit("align 16");
+        }
         self.cg.place_label(&top);
         if k.stores.is_empty() {
             folding(self, &mut code, 0);
