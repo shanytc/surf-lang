@@ -1685,6 +1685,18 @@ impl Lowering<'_> {
                 let (a, b) = (self.convert(left, &Ty::I128), self.convert(right, &Ty::U128));
                 return Some(bin(call("__sf_big_cmp_mixed", vec![a, b, int(4)]), op.clone(), int(0)));
             }
+            // (a `u64` and a signed number of 64 bits or fewer: the same, not both made 128 bits)
+            if common == Ty::I128 && l != Ty::I128 && r != Ty::I128 {
+                if signed(&r) {
+                    if self.calls_nothing(left) && self.calls_nothing(right) {
+                        let (a, b) = (self.convert(right, &Ty::I64), self.convert(left, &Ty::U64));
+                        return Some(bin(int(0), op.clone(), call("__sf_wide_cmp_mixed", vec![a, b])));
+                    }
+                } else if signed(&l) {
+                    let (a, b) = (self.convert(left, &Ty::I64), self.convert(right, &Ty::U64));
+                    return Some(bin(call("__sf_wide_cmp_mixed", vec![a, b]), op.clone(), int(0)));
+                }
+            }
             let (a, b) = (self.convert(left, &common), self.convert(right, &common));
             return Some(if common == Ty::U32 {
                 if matches!(op, Token::EqualEqual | Token::BangEqual) {
@@ -3190,6 +3202,7 @@ impl Lowering<'_> {
         }
         match e {
             Expr::Variable(v) if ty.in_memory() => self.var_address(v),
+            Expr::Variable(v) if ty == Ty::Int && self.defs.numbers.contains_key(v) => int(self.defs.numbers[v]),
             // `xs[i]`, written `*(xs + i)`: where a list's value number `i` is (counted from
             // the end if it's negative), or the program stops, saying where
             Expr::Binary { left, op: Token::Plus, right } if self.types.list_element(&self.types.of(left)).is_some() => {

@@ -4384,6 +4384,9 @@ impl Parser {
             && let Some(Literal::Int(n)) = &value
         {
             self.constants.insert(name.clone(), *n);
+            if matches!(&written, None | Some((Type::Int, _))) && i32::try_from(*n).is_ok() {
+                self.defs.numbers.insert(name.clone(), *n);
+            }
         }
         if let Some((value, at)) = &checked {
             self.moving(value, *at, Into::Var(name.clone()));

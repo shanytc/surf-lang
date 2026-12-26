@@ -1914,6 +1914,8 @@ struct Func {
     heads: Vec<B>,
     /// whether the shorter code is chosen where the faster is longer (`-Os`)
     small: bool,
+    /// whether a loop may be made much longer to be faster (`-O3`)
+    long: bool,
     /// the registers a `Set` makes whose bits above the low byte may be anything (see `low_bytes`)
     low: HashSet<V>,
     /// the registers that hold two doubles (see `two_rounds`), which are never kept in the frame,
@@ -3650,7 +3652,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os || cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0 };
+        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os || cg.cold(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0 };
         let mut lower = Lower {
             cg,
             f,
@@ -13912,6 +13914,136 @@ fn zeros_by_itself(f: &mut Func) {
     }
 }
 
+/// `while c < 10 { n = n * 10 + c; p += 1; c = *p - 48; }`: each round waits for the last one's product. Four rounds written out,
+/// what they add to `n` worked out by itself from 0 (`t = c`, `t = t * 10 + c`, ...) and `n = n * 10000 + t` after the fourth, wait
+/// for one product in four; the loop left after the first, second or third puts `n` right on the way out. The same number, whatever
+/// overflows: all of it is modulo 2^32 or 2^64.
+fn products_apart(f: &mut Func) {
+    for b in f.order.clone() {
+        let (reads, writes) = counts(f);
+        let Term::Br { yes, no, .. } = f.blocks[b].term else { continue };
+        if (yes == b) == (no == b) {
+            continue;
+        }
+        let out = if yes == b { no } else { yes };
+        let ins = &f.blocks[b].ins;
+        if ins.len() > 16 || !ins.iter().all(|i| (i.pure() || matches!(i, Ins::Load { .. })) && i.defs().iter().chain(&i.uses()).all(|v| !f.float[*v])) {
+            continue;
+        }
+        // the product, and what's made of it by adding alone, to the variable it's of
+        let Some((at, wide, n, k)) = ins.iter().enumerate().find_map(|(i, ins)| match ins {
+            Ins::Bin { op: BinOp::Mul, wide, dst, a, b: Op::I(k @ 3..=215) } if dst != a && reads[*a] > 0 => Some((i, *wide, *a, *k)),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let mut carried: Vec<V> = Vec::new();
+        let mut ended = false;
+        let mut fine = f.wide[n] == wide && !f.blocks[b].term.uses().contains(&n);
+        for (i, ins) in ins.iter().enumerate() {
+            let uses = ins.uses();
+            let through = uses.iter().filter(|v| carried.contains(v)).count();
+            if i == at {
+                fine &= uses == [n];
+            } else if uses.contains(&n) || through > 1 {
+                fine = false;
+            } else if through == 1 {
+                fine &= match ins {
+                    Ins::Mov { src: Op::R(_), .. } => true,
+                    Ins::Bin { op: BinOp::Add, wide: w, .. } => *w == wide,
+                    Ins::Bin { op: BinOp::Sub, wide: w, a, .. } => *w == wide && carried.contains(a),
+                    _ => false,
+                };
+            }
+            if i == at || through == 1 {
+                let Some(&d) = ins.defs().first() else {
+                    fine = false;
+                    break;
+                };
+                fine &= f.wide[d] == wide && !ended;
+                if d == n {
+                    ended = true;
+                } else {
+                    fine &= reads[d] == 1 && writes[d] == 1;
+                    carried.push(d);
+                }
+            } else if ins.defs().contains(&n) {
+                fine = false;
+            }
+        }
+        if !fine || !ended || f.blocks[b].term.uses().iter().any(|v| carried.contains(v)) {
+            continue;
+        }
+        // what's made in a round for that round alone: a register of its own in each
+        let mut inside: HashMap<V, u32> = HashMap::default();
+        let mut early: HashSet<V> = HashSet::default();
+        let mut made: HashSet<V> = HashSet::default();
+        for i in ins {
+            for v in i.uses() {
+                *inside.entry(v).or_default() += 1;
+                if !made.contains(&v) {
+                    early.insert(v);
+                }
+            }
+            made.extend(i.defs());
+        }
+        for v in f.blocks[b].term.uses() {
+            *inside.entry(v).or_default() += 1;
+        }
+        let own: Vec<V> = made.iter().copied().filter(|v| *v != n && !early.contains(v) && writes[*v] == 1 && inside.get(v).copied().unwrap_or(0) == reads[*v]).collect();
+        let t = f.fresh(wide, false);
+        let first = f.blocks.len();
+        let (rounds, leaves) = ([b, first, first + 1, first + 2], [first + 3, first + 4, first + 5]);
+        let body = f.blocks[b].clone();
+        let joined = |f: &mut Func, times: i64| {
+            let product = f.fresh(wide, false);
+            [Ins::Bin { op: BinOp::Mul, wide, dst: product, a: n, b: Op::I(times) }, Ins::Bin { op: BinOp::Add, wide, dst: n, a: product, b: Op::R(t) }]
+        };
+        for round in 0..4 {
+            let mut block = body.clone();
+            let names: HashMap<V, V> = if round == 0 { HashMap::default() } else { own.iter().map(|v| (*v, f.fresh(f.wide[*v], f.unspillable[*v]))).collect() };
+            for (i, ins) in block.ins.iter_mut().enumerate() {
+                if i == at && round == 0 {
+                    *ins = Ins::Mov { dst: ins.defs()[0], src: Op::I(0) };
+                }
+                for v in ins.uses_mut() {
+                    *v = if *v == n { t } else { *names.get(v).unwrap_or(v) };
+                }
+                for v in ins.defs_mut() {
+                    *v = if *v == n { t } else { *names.get(v).unwrap_or(v) };
+                }
+            }
+            for v in block.term.uses_mut() {
+                *v = *names.get(v).unwrap_or(v);
+            }
+            if round == 3 {
+                block.ins.extend(joined(f, k.pow(4)));
+            }
+            let Term::Br { yes, no, .. } = &mut block.term else { unreachable!() };
+            for to in [yes, no] {
+                *to = if *to == b {
+                    rounds[(round + 1) % 4]
+                } else if round < 3 {
+                    leaves[round]
+                } else {
+                    out
+                };
+            }
+            if round == 0 {
+                f.blocks[b] = block;
+            } else {
+                f.blocks.push(block);
+            }
+        }
+        for round in 1..4 {
+            let ins = joined(f, k.pow(round)).to_vec();
+            f.blocks.push(Block { ins, term: Term::Jmp(out), weight: (body.weight / 8).max(1) });
+        }
+        let place = f.order.iter().position(|x| *x == b).unwrap_or(0) + 1;
+        f.order.splice(place..place, rounds[1..].iter().chain(&leaves).copied());
+    }
+}
+
 /// `x * 10 + c - 48` in two address steps, not a multiplication: `lea t, [x+x*4]` / `lea y, [c+t*2-48]`; the same for 3, 5
 /// or 9 times 2, 4 or 8, where only that sum reads the product.
 fn sums_of_products(f: &mut Func) {
@@ -20629,6 +20761,9 @@ fn finish(f: &mut Func) {
     never_null_again(f);
     if !f.small {
         read_before(f);
+        if f.long {
+            products_apart(f);
+        }
         sums_of_products(f);
         steps_by_bools(f);
     }

@@ -522,12 +522,13 @@ pub fn bits_literal(e: &Expr) -> Option<i64> {
 
 /// The int `e` works out to if it's made of whole numbers written in the code alone (`2 * 1024`,
 /// a constant's too), each step within an int's range: no other type would give anything else.
-fn int_constant(e: &Expr) -> Option<i64> {
+fn int_constant(e: &Expr, numbers: &HashMap<String, i64>) -> Option<i64> {
     let n = match e {
-        Expr::At { expr, .. } => int_constant(expr),
-        Expr::Unary { op: Token::Minus, expr } => int_constant(expr)?.checked_neg(),
+        Expr::At { expr, .. } => int_constant(expr, numbers),
+        Expr::Unary { op: Token::Minus, expr } => int_constant(expr, numbers)?.checked_neg(),
+        Expr::Variable(v) => numbers.get(v).copied(),
         Expr::Binary { left, op, right } => {
-            let (a, b) = (int_constant(left)?, int_constant(right)?);
+            let (a, b) = (int_constant(left, numbers)?, int_constant(right, numbers)?);
             match op {
                 Token::Plus => a.checked_add(b),
                 Token::Minus => a.checked_sub(b),
@@ -546,8 +547,8 @@ fn int_constant(e: &Expr) -> Option<i64> {
 /// a whole number written in the code is of the other side's type if that's a `u32`, an `i64` or
 /// a `u64` that holds it (`u + 1` is a `u32`; `u > -1` compares an int with a `u32`), and so is
 /// one worked out from such numbers alone (`u % (2 * 1024)`).
-fn beside(e: &Expr, own: &Ty, other: &Ty) -> Ty {
-    match (int_literal(e).or_else(|| int_constant(e)), other.promoted()) {
+fn beside(e: &Expr, own: &Ty, other: &Ty, numbers: &HashMap<String, i64>) -> Ty {
+    match (int_literal(e).or_else(|| int_constant(e, numbers)), other.promoted()) {
         (Some(n), t) if t.beyond_int() && t.holds(n) => t,
         // (a number of 128 bits: a `u128` next to one, as a smaller one is)
         _ => match (big_literal(e), other) {
@@ -2005,7 +2006,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                         return value;
                     }
                 }
-                match Ty::arith(&beside(left, &l, &r), &beside(right, &r, &l)) {
+                match Ty::arith(&beside(left, &l, &r, &self.defs.numbers), &beside(right, &r, &l, &self.defs.numbers)) {
                     t if t.is_float() => Ty::Int,
                     t => t,
                 }
@@ -2260,7 +2261,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// The types of the two sides of an operation, each seen beside the other (see `beside`).
     pub fn sides(&self, left: &Expr, right: &Expr) -> (Ty, Ty) {
         let (l, r) = (self.of(left), self.of(right));
-        (beside(left, &l, &r), beside(right, &r, &l))
+        (beside(left, &l, &r, &self.defs.numbers), beside(right, &r, &l, &self.defs.numbers))
     }
 
     /// The type `value` gives the variable (or parameter, field or result) it goes to, which is

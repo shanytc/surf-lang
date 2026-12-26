@@ -1,0 +1,19 @@
+// a u64 beside a constant, and compared with a signed number: right for every pair, and 64 bits wide
+const FOUR: int = 4;
+const BELOW: int = -4;
+const BIG = 3000000000;
+fn say(x: u64, n: int, m: i64) {
+    print((x < n) as int, (x <= n) as int, (x > n) as int, (x >= n) as int, (x == n) as int, (x != n) as int, " ",
+          (n < x) as int, (n <= x) as int, (n > x) as int, (n >= x) as int, (n == x) as int, (n != x) as int, " ",
+          (x < m) as int, (x == m) as int, (m > x) as int, (m <= x) as int, " ",
+          (x == FOUR) as int, ((x & 7) == FOUR) as int, (x > BELOW) as int, (BELOW < x) as int, (x == BELOW) as int, (x < BIG) as int);
+}
+fn main() {
+    let xs: [u64; 6] = [0, 4, 5, 9223372036854775807, 9223372036854775808, 18446744073709551615];
+    for x in xs { for n in [0, 4, -4, -1, 2147483647] { say(x, n, (n as i64) * 4294967296 - 1); } }
+    let k: u64 = xs[1];
+    print(k + FOUR, " ", k * FOUR, " ", k - FOUR, " ", FOUR - 5, " ", FOUR * 2 + BELOW);
+    let t = FOUR; t += 1; print(t);
+    let u: u8 = FOUR; print(u);
+    let p = &t; print(*p + FOUR);
+}
