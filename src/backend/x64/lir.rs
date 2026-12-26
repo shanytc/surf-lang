@@ -558,9 +558,10 @@ enum Ins {
     /// C's `sqrt` gives
     FSqrt { dst: V, a: V },
     /// `dst` (a float) = the int `src`
-    FFromInt { dst: V, src: V },
+    /// (`wide`: of 64 bits)
+    FFromInt { wide: bool, dst: V, src: V },
     /// `dst` (an int) = the float `src` without its fraction
-    FToInt { dst: V, src: V },
+    FToInt { wide: bool, dst: V, src: V },
     /// `dst` (an int) = the high 32 bits of the double `src` (`high`) or its low 32: `movq` and a
     /// shift, or `movd`, in registers (a double stored and read back as an int waits on the store)
     FBits { dst: V, src: V, high: bool },
@@ -3327,7 +3328,7 @@ const U32_REM: &str = "__sf_u32_rem";
 fn wide_name(e: &Expr) -> bool {
     match e {
         Expr::Cast { expr, ty: Type::Pointer(_) } => wide_name(expr),
-        Expr::Call { name, .. } => matches!(name.strip_prefix("__sf_wide_"), Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "set" | "from_int" | "from_pointer" | "from_u32" | "neg" | "not" | "shl" | "shr" | "div")),
+        Expr::Call { name, .. } => matches!(name.strip_prefix("__sf_wide_"), Some("add" | "sub" | "mul" | "and" | "or" | "xor" | "set" | "from_int" | "from_float" | "from_pointer" | "from_u32" | "neg" | "not" | "shl" | "shr" | "div")),
         _ => false,
     }
 }
@@ -3435,7 +3436,7 @@ fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<String, usize>, HashMap<S
         /// an operation's numbers, and where it puts its result (`whole`: that address isn't wanted)
         fn operation(&mut self, name: &str, args: &[Expr], whole: bool) {
             let out = match name.strip_prefix("__sf_wide_") {
-                Some("set" | "from_int" | "from_pointer" | "from_u32") => 0,
+                Some("set" | "from_int" | "from_pointer" | "from_u32" | "from_float") => 0,
                 Some("neg" | "not") => 1,
                 _ => 2,
             };
@@ -3577,6 +3578,8 @@ struct Lower<'c, 'a> {
     /// the parameters of the code put in place of calls that are given text written in the code
     /// (`grep(t, "the")`, then `contains(line, n, pattern)`), with its bytes up to its 0
     param_texts: HashMap<String, Vec<u8>>,
+    /// whether the runtime's `__sf_wide_from_float` is called as it is (see `wide_from_float`)
+    by_call: bool,
     /// above 0 while loops as written are made, after a version without their bounds' tests
     /// (see `versioned`)
     unversioned: u32,
@@ -3671,7 +3674,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             shadows: HashMap::default(),
             natural: HashSet::default(),
             text_params: HashSet::default(),
-            param_texts: HashMap::default(),
+            by_call: false, param_texts: HashMap::default(),
             unversioned: 0,
             raw: Vec::new(),
             low_halves: Vec::new(),
@@ -4359,7 +4362,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             let value = self.expr(e);
             let src = self.reg(value, false);
             let dst = self.fv();
-            self.emit(Ins::FFromInt { dst, src });
+            self.emit(Ins::FFromInt { wide: false, dst, src });
             return dst;
         }
         match e {
@@ -4415,7 +4418,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 other => {
                     let src = self.reg(other, false);
                     let dst = self.fv();
-                    self.emit(Ins::FFromInt { dst, src });
+                    self.emit(Ins::FFromInt { wide: false, dst, src });
                     dst
                 }
             },
@@ -6365,7 +6368,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if self.is_float(e) {
             let src = self.fexpr(e);
             let dst = self.v(false);
-            self.emit(Ins::FToInt { dst, src });
+            self.emit(Ins::FToInt { wide: false, dst, src });
             return Op::R(dst);
         }
         match e {
@@ -6835,6 +6838,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 let value = self.expr(value);
                 (self.zeros_above(value), out)
             }
+            ("from_float", [out, x]) if !self.by_call => {
+                let x = self.fexpr(x);
+                (self.wide_from_float(x), out)
+            }
             ("neg", [a, out]) => {
                 let a = self.wide_value(a);
                 (self.wide_arith(BinOp::Sub, Op::I(0), a), out)
@@ -6861,6 +6868,64 @@ impl<'c, 'a> Lower<'c, 'a> {
             }
             _ => return None,
         })
+    }
+
+    /// The float `x` as a 64-bit number. The processor's instruction is right for any that a signed one can
+    /// be, and gives the least of those for any other: then the runtime's function works it out.
+    fn wide_from_float(&mut self, x: V) -> Op {
+        let dst = self.variable(true);
+        let (far, end) = (self.block(), self.block());
+        if !self.f.small {
+            self.emit(Ins::FToInt { wide: true, dst, src: x });
+            let least = self.reg(Op::I(i64::MIN), true);
+            self.end(Term::Br { cc: Cc::E, wide: true, cmp: Cmp::Regs(dst, Op::R(least)), yes: far, no: end });
+            self.start(far);
+        }
+        let (from, to) = ("from_float.x".to_string(), "from_float.to".to_string());
+        let slot = match self.vars.get(&to) {
+            Some((Place::Slot(slot), _)) => *slot,
+            _ => self.slot(8),
+        };
+        self.cg.types.made_var(&from, Ty::Float);
+        self.vars.insert(from.clone(), (Place::Reg(x), Ty::Float));
+        self.vars.insert(to.clone(), (Place::Slot(slot), Ty::ptr_to(Ty::U8)));
+        let to = Expr::Cast { expr: Part::new(Expr::Unary { op: Token::Ampersand, expr: Part::new(Expr::Variable(to)) }), ty: Type::Pointer(Box::new(Type::Int)) };
+        self.by_call = true;
+        self.call("__sf_wide_from_float", &[to, Expr::Variable(from)], false);
+        self.by_call = false;
+        self.emit(Ins::Load { dst, addr: Addr::slot(slot), size: 8, signed: false });
+        if !self.f.small {
+            self.jump(end);
+            self.start(end);
+        }
+        Op::R(dst)
+    }
+
+    /// The 64-bit number `a` as a float: the processor's instruction takes it as a signed one. One past those
+    /// is halved first (what the half leaves out kept in its last bit, so that it's rounded the same way).
+    fn wide_float(&mut self, a: Op, signed: bool) -> V {
+        let a = self.reg(a, true);
+        let dst = self.fv();
+        if signed {
+            self.emit(Ins::FFromInt { wide: true, dst, src: a });
+            return dst;
+        }
+        let (big, plain, end) = (self.block(), self.block(), self.block());
+        self.end(Term::Br { cc: Cc::L, wide: true, cmp: Cmp::Regs(a, Op::I(0)), yes: big, no: plain });
+        self.start(plain);
+        self.emit(Ins::FFromInt { wide: true, dst, src: a });
+        self.jump(end);
+        self.start(big);
+        let half = self.v(true);
+        self.emit(Ins::ShiftZeros { dst: half, a, count: Op::I(1) });
+        let last = self.wide_arith(BinOp::And, Op::R(a), Op::I(1));
+        let odd = self.wide_arith(BinOp::Or, Op::R(half), last);
+        let (odd, x) = (self.reg(odd, true), self.fv());
+        self.emit(Ins::FFromInt { wide: true, dst: x, src: odd });
+        self.emit(Ins::FBin { op: FOp::Add, dst, a: x, b: x, single: false });
+        self.jump(end);
+        self.start(end);
+        dst
     }
 
     /// `a op b`, 64 bits (a number that an instruction can't hold in a register first).
@@ -7199,6 +7264,22 @@ impl<'c, 'a> Lower<'c, 'a> {
                 Some((base, disp)) if used => Op::R(self.address(base, disp)),
                 _ => Op::I(0),
             };
+        }
+        // (a 64-bit number as a float; a `u32` is one that's never below 0)
+        if name == "__sf_wide_float"
+            && let [a, sign] = args
+            && let Some(sign) = CodeGen::constant(sign)
+            && (sign != 0 || !self.f.small)
+        {
+            let a = self.wide_value(a);
+            return Op::R(self.wide_float(a, sign != 0));
+        }
+        if name == "__sf_u32_float"
+            && let [a] = args
+        {
+            let a = self.expr(a);
+            let a = self.zeros_above(a);
+            return Op::R(self.wide_float(a, true));
         }
         // (a function that only reads a number in a register is given the address of a copy)
         if args.iter().take(wide_reads(name)).any(|a| self.wide_home(a).is_some()) {
@@ -11841,7 +11922,7 @@ fn constants(f: &mut Func, tables: &HashMap<String, (Vec<u8>, i64)>) -> bool {
                 changed = true;
             }
             // (a whole number made a float)
-            if let Ins::FFromInt { dst, src } = ins
+            if let Ins::FFromInt { wide: false, dst, src } = ins
                 && let Some(c) = known.get(src)
             {
                 *ins = Ins::FConst { dst: *dst, bits: f64::from(*c as i32).to_bits() };
@@ -12417,6 +12498,17 @@ fn never_past(f: &mut Func) {
 fn never_null_again(f: &mut Func) {
     if !f.order.iter().any(|b| f.blocks[*b].ins.iter().any(|ins| matches!(ins, Ins::Null { .. }))) {
         return;
+    }
+    // (a pointer checked just after it's copied: before that, so that the copy is known too. `let name = p; while *p != 59 ..`)
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        for k in 1..ins.len() {
+            let Ins::Null { src, .. } = ins[k] else { continue };
+            let first = (0..k).rev().take_while(|j| ins[*j].pure() && !ins[*j].defs().contains(&src)).filter(|j| matches!(ins[*j], Ins::Mov { src: Op::R(from), .. } if from == src)).last();
+            if let Some(j) = first {
+                ins[j..=k].rotate_right(1);
+            }
+        }
     }
     let (_, writes) = counts(f);
     // (numbers from 0 up that can't be big: a checked index, times a value's size)
@@ -15488,9 +15580,9 @@ fn float_divisions(f: &mut Func) {
                     // (before the loop, where it's entered from one place only; else at its start)
                     let outside: Vec<B> = into[head].iter().copied().filter(|p| !body.contains(p)).collect();
                     match outside[..] {
-                        [p] if matches!(f.blocks[p].term, Term::Jmp(_)) => f.blocks[p].ins.push(Ins::FFromInt { dst: fa, src: a }),
+                        [p] if matches!(f.blocks[p].term, Term::Jmp(_)) => f.blocks[p].ins.push(Ins::FFromInt { wide: false, dst: fa, src: a }),
                         _ => {
-                            f.blocks[head].ins.insert(0, Ins::FFromInt { dst: fa, src: a });
+                            f.blocks[head].ins.insert(0, Ins::FFromInt { wide: false, dst: fa, src: a });
                             if head == b {
                                 i += 1;
                             }
@@ -15502,9 +15594,9 @@ fn float_divisions(f: &mut Func) {
             };
             let (fd, fq, q) = (f.fresh_float(false), f.fresh_float(false), f.fresh(false, false));
             let mut made = vec![
-                Ins::FFromInt { dst: fd, src: d },
+                Ins::FFromInt { wide: false, dst: fd, src: d },
                 Ins::FBin { op: FOp::Div, dst: fq, a: fa, b: fd, single: false },
-                Ins::FToInt { dst: q, src: fq },
+                Ins::FToInt { wide: false, dst: q, src: fq },
             ];
             if rem {
                 let times = f.fresh(false, false);
@@ -17517,6 +17609,17 @@ fn not_negative(f: &Func) -> Vec<bool> {
 /// is no instruction). Every instruction that writes an int's register clears that half.
 fn unclean(f: &Func) -> Vec<bool> {
     let mut unclean = vec![false; f.wide.len()];
+    // (64-bit numbers below 2^32 by how they're made: `hash >> 52`)
+    let (_, writes) = counts(f);
+    let low: HashSet<V> = f
+        .order
+        .iter()
+        .flat_map(|b| &f.blocks[*b].ins)
+        .filter_map(|ins| match ins {
+            Ins::ShiftZeros { dst, count: Op::I(32..=63), .. } | Ins::Bin { op: BinOp::And, dst, b: Op::I(0..=0x7FFF_FFFF), .. } if writes[*dst] == 1 => Some(*dst),
+            _ => None,
+        })
+        .collect();
     loop {
         let mut changed = false;
         let mut mark = |v: V, unclean: &mut Vec<bool>| {
@@ -17532,7 +17635,7 @@ fn unclean(f: &Func) -> Vec<bool> {
                     // (a list's index from its end: a sum of ints, made by this generator's code)
                     Ins::Call { symbol, .. } if symbol.ends_with("__sf_list_back_slow") => {}
                     Ins::Call { ret: Some(ret), .. } => mark(*ret, &mut unclean),
-                    Ins::Mov { dst, src: Op::R(src) } | Ins::Bin { op: BinOp::Add | BinOp::Sub, dst, a: src, b: Op::I(0), .. } if f.wide[*src] || unclean[*src] => mark(*dst, &mut unclean),
+                    Ins::Mov { dst, src: Op::R(src) } | Ins::Bin { op: BinOp::Add | BinOp::Sub, dst, a: src, b: Op::I(0), .. } if f.wide[*src] && !low.contains(src) || unclean[*src] => mark(*dst, &mut unclean),
                     _ => {}
                 }
             }
@@ -19120,13 +19223,13 @@ impl Emit<'_, '_, '_> {
                 }
                 self.emit(&format!("sqrtsd {d}, {d}"));
             }
-            Ins::FFromInt { dst, src } => {
+            Ins::FFromInt { wide, dst, src } => {
                 let d = self.r(*dst, 8);
                 // (cleared first: cvtsi2sd keeps the register's upper bytes, and would wait for them)
                 self.emit(&format!("xorpd {d}, {d}"));
-                self.emit(&format!("cvtsi2sd {d}, {}", self.r(*src, 4)));
+                self.emit(&format!("cvtsi2sd {d}, {}", self.r(*src, if *wide { 8 } else { 4 })));
             }
-            Ins::FToInt { dst, src } => self.emit(&format!("cvttsd2si {}, {}", self.r(*dst, 4), self.r(*src, 8))),
+            Ins::FToInt { wide, dst, src } => self.emit(&format!("cvttsd2si {}, {}", self.r(*dst, if *wide { 8 } else { 4 }), self.r(*src, 8))),
             Ins::FBits { dst, src, high } => {
                 if *high {
                     let d = self.r(*dst, 8);
@@ -20899,10 +21002,33 @@ fn has_live(f: &Func, b: B) -> Vec<bool> {
     (0..f.wide.len()).map(|v| has(&live[b], v)).collect()
 }
 
+/// A number that a block's last comparison has on its left, in a register: on its right, written in the instruction. (`while i + 8
+/// <= n`, tested before its first round, `i` 0.)
+fn numbers_on_the_right(f: &mut Func) {
+    for b in f.order.clone() {
+        let block = &mut f.blocks[b];
+        if let Term::Br { cc, wide, cmp: Cmp::Regs(a, Op::R(other)), .. } = &mut block.term
+            && a != other
+            && !matches!(cc, Cc::P)
+            && let Some(Ins::Mov { src: Op::I(n), .. }) = block.ins.iter().rev().find(|ins| ins.defs().contains(a))
+            && fits(*n)
+            && f.wide[*a] == *wide
+            && f.wide[*other] == *wide
+        {
+            let n = *n;
+            (*a, *cc) = (*other, cc.swapped());
+            if let Term::Br { cmp: Cmp::Regs(_, right), .. } = &mut block.term {
+                *right = Op::I(n);
+            }
+        }
+    }
+}
+
 /// The last changes to `f`'s code before its registers are chosen.
 fn finish(f: &mut Func) {
     never_past(f);
     never_null_again(f);
+    numbers_on_the_right(f);
     if !f.small {
         read_before(f);
         if f.long {

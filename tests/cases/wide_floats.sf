@@ -1,0 +1,64 @@
+// 64-bit and u32 numbers as floats and back: every size, both signs, and what lies past the 64 bits.
+
+let seed: u64 = 88172645463325252;
+
+fn next() -> u64 {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+}
+
+fn mix(h: u64, x: u64) -> u64 { return (h ^ x) * 1099511628211; }
+
+fn bits(x: float) -> u64 { return *(&x as *u64); }
+
+fn from_u64(x: u64) -> float { return x as float; }
+fn from_i64(x: i64) -> float { return x as float; }
+fn from_u32(x: u32) -> float { return x as float; }
+fn to_u64(x: float) -> u64 { return x as u64; }
+fn to_i64(x: float) -> i64 { return x as i64; }
+
+fn show(x: float) {
+    let u = to_u64(x);
+    let i = to_i64(x);
+    printf("%llu %lld", u, i);
+    printf(" %llx %llx\n", bits(from_u64(u)), bits(from_i64(i)));
+}
+
+fn main() -> int {
+    let h: u64 = 14695981039346656037;
+    for round in 0..200000 {
+        let x: u64 = next() >> (round & 63) as u64;
+        let s: i64 = x as i64;
+        if (round & 64) != 0 { s = 0 - s; }
+        h = mix(h, bits(from_u64(x)));
+        h = mix(h, bits(from_i64(s)));
+        h = mix(h, bits(from_u32(x as u32)));
+        h = mix(h, bits((x as f32) as float));
+        // (there and back)
+        let y = from_i64(s);
+        h = mix(h, to_i64(y * 0.4375) as u64);
+        let z = from_u64(x) * 0.8125;
+        h = mix(h, to_u64(z));
+    }
+    printf("%llu\n", h);
+
+    let edges: [float; 14] = [0.0, 0.99, 1.5, 4294967295.5, 4294967296.0, 9007199254740993.0, 9223372036854774784.0,
+        9223372036854775808.0, 9223372036854777856.0, 18446744073709549568.0, 18446744073709551616.0, 1.0e25, 1.0e40, 1.0e300];
+    for i in 0..14 {
+        show(edges[i]);
+        show(0.0 - edges[i]);
+    }
+
+    // (sums of them in a loop, in registers all along)
+    let total: i64 = 0;
+    let sum = 0.0;
+    for i in 0..1000 {
+        let part = (i as i64) * 12345678901;
+        sum += part as float;
+        total += (part as float * 0.5) as i64;
+    }
+    printf("%lld %.1f\n", total, sum);
+    return 0;
+}

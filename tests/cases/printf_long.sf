@@ -1,0 +1,19 @@
+// C's printf with 64-bit numbers beside floats, and formats only C's own printf knows.
+fn main() -> int {
+    let a: i64 = 3083333305524500;
+    let b: i64 = -42;
+    let u: u64 = 18446744073709551615;
+    let v: u32 = 4000000000;
+    let i = -7;
+    let x = 1.5;
+    printf("%lld %.1f\n", a, x);
+    printf("%.1f %lld\n", x, b);
+    printf("%5lld|%-20lld|%llx|%.2f|%020lld|%+lld\n", b, a, a, x, b, a);
+    printf("%llu %lld %llX %llo %g\n", u, u, u, u, x);
+    printf("%f %llx %llu%%\n", x, b, b);
+    printf("%lf %5.1lf %d %u\n", x, x, i, v);
+    printf("%*d|%.1f|%-*d|\n", 6, i, x, 6, i);
+    printf("%.12lld %#llx %.1f\n", a, a, x);
+    printf("%lld and %lld\n", a, b);
+    return 0;
+}

@@ -117,6 +117,7 @@ fn c_vector(written: &[Token]) -> Option<(String, Vec<Token>)> {
 /// Whether C format `text` shows a float (`%f`, `%e`, `%g`, `%a`) and is written with `%`s only.
 fn float_format(text: &str) -> bool {
     !text.contains('{')
+        && format::all_known(text)
         && format::parse(text).iter().any(|p| matches!(p, format::Piece::Hole(h) if h.percent && matches!(h.conversion, Some('f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A'))))
 }
 

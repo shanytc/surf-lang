@@ -28,6 +28,17 @@ pub struct Hole {
     /// C's conversion letter (`d`, `s`, `f`, ...); for `{}`, `f` if written (`{:.2f}`), or `?`
     /// for Rust's `{:?}`
     pub conversion: Option<char>,
+    /// C's `ll`, `l`, `z`, `j` or `t` before the letter: a number that may be a 64-bit one (`%lld`, `%zu`)
+    pub long: bool,
+}
+
+impl Hole {
+    /// As C's `printf` is told it, but for a long number's size.
+    pub fn spelled(&self) -> String {
+        let width = self.width.map(|w| w.to_string()).unwrap_or_default();
+        let precision = self.precision.map(|p| format!(".{p}")).unwrap_or_default();
+        format!("%{}{width}{precision}{}", self.flags, self.conversion.unwrap_or('d'))
+    }
 }
 
 /// The pieces of `template` (the text of a string literal, escapes still as written).
@@ -91,7 +102,7 @@ fn brace_hole(chars: &[char], at: usize) -> Option<(Hole, usize)> {
     }
     let close = (at + 1..chars.len()).find(|&i| chars[i] == '}')?;
     let inside: String = chars[at + 1..close].iter().collect();
-    let mut hole = Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None };
+    let mut hole = Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None, long: false };
     if inside == ":?" {
         hole.conversion = Some('?');
     } else if !inside.is_empty() {
@@ -136,8 +147,32 @@ fn percent_hole(chars: &[char], at: usize) -> Option<(Hole, usize)> {
         i += 1;
         precision = Some(digits(&mut i).unwrap_or(0));
     }
-    let conversion = *chars.get(i).filter(|c| "diuxXocsfFeEgG".contains(**c))?;
-    Some((Hole { percent: true, flags, width, precision, conversion: Some(conversion) }, i + 1))
+    let long = ["ll", "l", "z", "j", "t"].into_iter().find(|size| size.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c)));
+    i += long.map_or(0, str::len);
+    let long = long.is_some();
+    let conversion = *chars.get(i).filter(|c| if long { "diuxXofFeEgG" } else { "diuxXocsfFeEgG" }.contains(**c))?;
+    // (C's printf does these itself: the least digits of a long number, and `0x` before it)
+    if long && "diuxXo".contains(conversion) && (precision.is_some() || flags.contains('#')) {
+        return None;
+    }
+    Some((Hole { percent: true, flags, width, precision, conversion: Some(conversion), long }, i + 1))
+}
+
+/// Whether every `%` of C format `template` is one read here (or `%%`).
+pub fn all_known(template: &str) -> bool {
+    let chars: Vec<char> = template.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        i = match chars[i] {
+            '%' if chars.get(i + 1) == Some(&'%') => i + 2,
+            '%' => match percent_hole(&chars, i) {
+                Some((_, next)) => next,
+                None => return false,
+            },
+            _ => i + 1,
+        };
+    }
+    true
 }
 
 /// A width or precision: empty (none) or digits.
@@ -154,7 +189,7 @@ mod tests {
     use super::*;
 
     fn hole(percent: bool, width: Option<usize>, precision: Option<usize>, conversion: Option<char>) -> Piece {
-        Piece::Hole(Hole { percent, flags: String::new(), width, precision, conversion })
+        Piece::Hole(Hole { percent, flags: String::new(), width, precision, conversion, long: false })
     }
 
     #[test]
@@ -183,6 +218,10 @@ mod tests {
         let Piece::Hole(h) = &parse("%-08.3f")[0] else { panic!() };
         assert_eq!((h.flags.as_str(), h.width, h.precision, h.conversion), ("-0", Some(8), Some(3), Some('f')));
         assert_eq!(holes("100% sure"), 0);
+        let Piece::Hole(h) = &parse("%-20lld")[0] else { panic!() };
+        assert_eq!((h.long, h.spelled().as_str()), (true, "%-20d"));
+        assert_eq!(holes("%zu %lx %lf %ls %.3lld"), 3);
+        assert!(all_known("%lld%% %.1f") && !all_known("%*d %f") && !all_known("%p") && !all_known("5%"));
         assert_eq!(holes("%s is %5.1f%%"), 2);
     }
 }

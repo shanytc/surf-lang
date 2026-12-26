@@ -2539,7 +2539,7 @@ impl Checker<'_> {
             return Some(self.function_shown(&ty, span));
         }
         let hole = hole?;
-        if ty.is_wide() && hole.percent {
+        if ty.is_wide() && hole.percent && !(hole.long && hole.conversion.is_some_and(|c| "diuxXo".contains(c))) {
             return Some(
                 Diagnostic::error(format!("C's `%` placeholders show ints: this is `{}`", ty.name()))
                     .label(span, "a bigger number")

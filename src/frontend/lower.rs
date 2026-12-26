@@ -1823,8 +1823,10 @@ impl Lowering<'_> {
             return self.converted(value, ty, &Ty::Float);
         }
         let width = hole.and_then(|h| h.width).unwrap_or(0);
+        // (C's conversion says whether the number has a sign: `%lld`, `%llu`)
+        let with_sign = hole.filter(|h| h.percent).map_or(!ty.is_unsigned(), |h| matches!(h.conversion, Some('d' | 'i')));
         let flag = |c: char, bit: i64| if hole.is_some_and(|h| h.flags.contains(c)) { bit } else { 0 };
-        let flags = flag('0', 1) | flag('-', 2) | flag('+', 4);
+        let flags = flag('0', 1) | flag('-', 2) | if with_sign { flag('+', 4) } else { 0 };
         let (base, upper) = match hole.and_then(|h| h.conversion) {
             Some('x') => (16, 0),
             Some('X') => (16, 1),
@@ -1834,7 +1836,7 @@ impl Lowering<'_> {
         };
         let buffer = self.temp(Type::Array(Box::new(Type::U8), width.max(130) + 2));
         let out = cast(address_of(Expr::Variable(buffer)), bytes());
-        let signed = int(i64::from(!ty.is_unsigned()));
+        let signed = int(i64::from(with_sign));
         let args = vec![value, signed, int(base), int(upper), int(width as i64), int(flags), out];
         if *ty == Ty::U32 { call("__sf_u32_text", args) } else { self.wide("text", ty, args) }
     }
@@ -4325,7 +4327,7 @@ impl Lowering<'_> {
             }
             Ty::Enum(name) => self.enum_field(e, &name, "name"),
             _ => {
-                let plain = Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None };
+                let plain = Hole { percent: false, flags: String::new(), width: None, precision: None, conversion: None, long: false };
                 let pieces = self.format_value(call("__sf_fmt_new", Vec::new()), e, &plain);
                 call("__sf_fmt_done", vec![pieces])
             }
@@ -6533,7 +6535,21 @@ impl Lowering<'_> {
                 Piece::Text(_) => None,
             });
             let first = usize::from(template.is_some());
-            let lowered = args
+            // (a long number is given as its text: `%lld` becomes `%s`)
+            let mut each = types.iter();
+            let mut long = false;
+            let mut spelled = String::new();
+            for piece in &pieces {
+                match piece {
+                    Piece::Text(text) => spelled.push_str(&text.replace('%', "%%")),
+                    Piece::Hole(hole) => {
+                        let wide = each.next().is_some_and(Ty::is_wide) && hole.percent;
+                        long |= wide;
+                        spelled.push_str(&if wide { "%s".to_string() } else { hole.spelled() });
+                    }
+                }
+            }
+            let mut lowered: Vec<PrintArg> = args
                 .iter()
                 .enumerate()
                 .map(|(i, a)| {
@@ -6570,6 +6586,9 @@ impl Lowering<'_> {
                     }
                 })
                 .collect();
+            if long {
+                lowered[0] = PrintArg::Literal(Literal::String(spelled));
+            }
             out.push(IRNode::Print { args: lowered, newline });
             return;
         }
