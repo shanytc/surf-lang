@@ -62,6 +62,8 @@ impl Hasher for Fast {
 pub struct Blocks;
 
 const BLOCK: usize = 1 << 20;
+/// How much was asked of the system so far.
+static TAKEN: AtomicUsize = AtomicUsize::new(0);
 const LARGEST: usize = 1 << 15;
 const SIZES: usize = 64 + 5;
 
@@ -107,6 +109,7 @@ unsafe fn alloc_large(size: usize) -> *mut u8 {
     let at = *first as *mut u8;
     if at.is_null() {
         drop(first);
+        TAKEN.fetch_add(bytes, Ordering::Relaxed);
         return unsafe { System.alloc(Layout::from_size_align_unchecked(bytes, 16)) };
     }
     *first = unsafe { *at.cast::<usize>() };
@@ -144,6 +147,7 @@ unsafe impl GlobalAlloc for Blocks {
                 if block.is_null() {
                     return block;
                 }
+                TAKEN.fetch_add(BLOCK, Ordering::Relaxed);
                 own.next.set(block);
                 own.left.set(BLOCK);
             }
@@ -191,13 +195,13 @@ unsafe impl GlobalAlloc for Blocks {
 }
 
 /// Where the compiler's time goes: with `SURF_TIMES` set, each part of its work done is told with the
-/// milliseconds since the last one.
+/// milliseconds since the last one, and the memory taken so far.
 pub fn done(what: &str) {
     static LAST: OnceLock<Option<Mutex<std::time::Instant>>> = OnceLock::new();
     if let Some(last) = LAST.get_or_init(|| std::env::var_os("SURF_TIMES").map(|_| Mutex::new(std::time::Instant::now()))) {
         let mut last = last.lock().unwrap();
         let now = std::time::Instant::now();
-        eprintln!("{:8.1} ms {what}", (now - *last).as_secs_f64() * 1000.0);
+        eprintln!("{:8.1} ms {what} ({} MB)", (now - *last).as_secs_f64() * 1000.0, TAKEN.load(Ordering::Relaxed) >> 20);
         *last = now;
     }
 }

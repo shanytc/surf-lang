@@ -424,11 +424,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     let key = if recorded { build_key(o) } else { String::new() };
     if recorded && !o.clean {
         let compiled = |source: &str| compile(source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), true, false).ok().map(|(_, asm, libs)| (asm, libs));
-        let linked = |objects: &[PathBuf], libs: &[String]| {
-            let objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
-            let tools = toolchain::find_linker(linker, target).ok()?;
-            toolchain::link_all(linker, target, &tools, &objects, libs, &output).ok()
-        };
+        let linked = |objects: &[Vec<u8>]| toolchain::link_objects(objects, &output).ok();
         if let Some(count) = incremental::again(&output, &key, compiled, linked) {
             let what = match count {
                 0 => "nothing changed".to_string(),
@@ -502,27 +498,38 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     // (all of it here, if it's a big program for this machine's tools: nothing goes through files but the record)
     if recorded && (parts.len() > 1 || std::env::var_os("SURF_RECORD").is_some()) {
         let text = runtime.unwrap_or_default();
-        let (objects, record) = std::thread::scope(|at_once| {
-            let record = at_once.spawn(|| incremental::record(&output, &o.input, &key, &libs, &parts, text));
-            (toolchain::objects_of(&parts, runtime), record.join().ok().flatten())
-        });
-        surf_lang::fast::done("assembled");
-        if let Some(objects) = objects {
-            let (linked, kept) = std::thread::scope(|at_once| {
-                let kept = at_once.spawn(|| record.as_ref().and_then(|record| incremental::keep_record(&output, record, &objects)));
-                let linked = toolchain::find_linker(linker, target).and_then(|tools| {
-                    shared(linker, Some(&tools))?;
-                    toolchain::link_objects(&objects, &output)
-                });
-                (linked, kept.join().ok().flatten())
+        // (the record is made and written while the objects are made and linked: they wait for nothing of it)
+        let objects: std::sync::OnceLock<Option<Vec<Vec<u8>>>> = std::sync::OnceLock::new();
+        let (ready, made) = std::sync::mpsc::channel();
+        let (output, key, libs, parts) = (&output, &key, &libs, &parts);
+        let linked = std::thread::scope(|at_once| {
+            let kept = at_once.spawn(move || {
+                let record = std::panic::catch_unwind(|| incremental::record(output, &o.input, key, libs, parts, text)).ok().flatten();
+                surf_lang::fast::done("(record made)");
+                let objects: Option<&Vec<Vec<u8>>> = made.recv().ok()?;
+                let kept = incremental::keep_record(output, record?, objects?);
+                surf_lang::fast::done("(record kept)");
+                kept
             });
-            incremental::recorded(&output, linked.is_ok() && kept.is_some());
-            surf_lang::fast::done("linked and recorded");
-            if linked.is_ok() {
-                std::mem::forget((objects, record));
-                eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
-                return Ok(Some(output));
-            }
+            let made = objects.get_or_init(|| toolchain::objects_of(parts, runtime)).as_ref();
+            surf_lang::fast::done("assembled");
+            let _ = ready.send(made);
+            let linked = made.map(|objects| {
+                let tools = toolchain::find_linker(linker, target)?;
+                shared(linker, Some(&tools))?;
+                toolchain::link_objects(objects, output)
+            });
+            surf_lang::fast::done("linked");
+            let kept = kept.join().ok().flatten().is_some();
+            incremental::recorded(output, matches!(linked, Some(Ok(()))) && kept);
+            linked
+        });
+        drop(ready);
+        std::mem::forget(objects);
+        surf_lang::fast::done("recorded");
+        if let Some(Ok(())) = linked {
+            eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
+            return Ok(Some(output.clone()));
         }
     }
     let made = toolchain::assemble_parts(backend, target, assembler, &parts, runtime, &asm_path, &obj_path)?;

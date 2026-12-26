@@ -1059,7 +1059,7 @@ impl Parser {
             _ => (false, false),
         };
         if !ranged {
-            self.checks.push(Check::Operator { op: Token::EqualEqual, left: (subject.clone(), low_span), right: (low.clone(), low_span) });
+            self.checks.push(Check::Operator { op: Token::EqualEqual, left: (Part::new(subject.clone()), low_span), right: (Part::new(low.clone()), low_span) });
             // (an enum's value written as an expression is covered whole; so is one written as its string)
             let covers = match &low {
                 Expr::Variant { variant, args, .. } if args.is_empty() => vec![variant.clone()],
@@ -1081,8 +1081,8 @@ impl Parser {
         let high = high?;
         let high_span = Span::new(at, self.prev_end);
         let below = if inclusive { Token::LessEqual } else { Token::Less };
-        self.checks.push(Check::Operator { op: Token::GreaterEqual, left: (subject.clone(), low_span), right: (low.clone(), low_span) });
-        self.checks.push(Check::Operator { op: below.clone(), left: (subject.clone(), high_span), right: (high.clone(), high_span) });
+        self.checks.push(Check::Operator { op: Token::GreaterEqual, left: (Part::new(subject.clone()), low_span), right: (Part::new(low.clone()), low_span) });
+        self.checks.push(Check::Operator { op: below.clone(), left: (Part::new(subject.clone()), high_span), right: (Part::new(high.clone()), high_span) });
         Ok(Pat::when(bin(bin(subject.clone(), Token::GreaterEqual, low), Token::AndAnd, bin(subject.clone(), below, high))))
     }
 
@@ -1180,7 +1180,7 @@ impl Parser {
             }
             let (name, span) = self.identifier("a field's name")?;
             let field = Expr::Field { base: Part::new(subject.clone()), field: name.clone() };
-            self.checks.push(Check::Field { base: subject.clone(), field: name.clone(), span, base_span: span });
+            self.checks.push(Check::Field { base: Part::new(subject.clone()), field: name.clone(), span, base_span: span });
             if self.cur_token == sets {
                 self.advance();
                 pat = pat.and(self.patterns(&field, style)?);

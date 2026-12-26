@@ -14,7 +14,7 @@ use super::parser::closest;
 use super::strings::Takes;
 use super::structs::{self, Access, Defs, CONSTRUCTOR};
 use super::types::{MethodTarget, Ty, Types};
-use super::{Expr, Heap, IRNode, Literal, Token, Type};
+use super::{Part, Expr, Heap, IRNode, Literal, Token, Type};
 use crate::diagnostics::{Diagnostic, Span};
 
 /// How a variable's type is given.
@@ -53,28 +53,28 @@ pub(crate) enum Check {
     /// `value` (written at `span`) goes into variable `var` (an IR name)
     IntoVar { var: String, value: Expr, span: Span },
     /// `value` goes where `place` (`*p`, `a[i]`) points
-    IntoPlace { place: Expr, value: Expr, span: Span },
+    IntoPlace { place: Expr, value: Part<Expr>, span: Span },
     /// argument `index` of a call to `func`
     Arg { func: String, index: usize, value: Expr, span: Span },
     /// `callee(...)` with `args` arguments, where `callee` (at `callee_span`) is a value: it
     /// must be a function that takes as many
     /// (`piped`: the value before a `|>` at that place is its one argument)
-    Called { callee: Expr, callee_span: Span, args: usize, span: Span, piped: Option<Span> },
+    Called { callee: Part<Expr>, callee_span: Span, args: usize, span: Span, piped: Option<Span> },
     /// argument `index` of a call of the value `callee`
-    ValueArg { callee: Expr, index: usize, value: Expr, span: Span },
+    ValueArg { callee: Part<Expr>, index: usize, value: Expr, span: Span },
     /// `return value` in `func`
     Return { func: String, value: Expr, span: Span },
     /// `*pointer`, or `pointer[i]` if `index`; `span` is the pointer's
     Deref { pointer: Expr, span: Span, index: bool },
     /// `left op right`, each with where it's written
-    Operator { op: Token, left: (Expr, Span), right: (Expr, Span) },
+    Operator { op: Token, left: (Part<Expr>, Span), right: (Part<Expr>, Span) },
     /// a number's function (`max(a, b)`, `a.max(b)`) given these: lane by lane if the first is a
     /// vector, the others then of its type or numbers (see `vectors::lanewise_function`)
     Lanes { func: String, args: Vec<(Expr, Span)> },
     /// `value as ty` (and the other ways to write it); `span` is the value's
     Cast { value: Expr, ty: Type, span: Span },
     /// `base[index]`: the index must be an int, and in range for an array if it's a constant
-    Index { index: Expr, span: Span, base: Expr },
+    Index { index: Expr, span: Span, base: Part<Expr> },
     /// an array literal's values (and where each is), and their type if written (Go)
     ArrayLit { elems: Vec<(Expr, Span)>, elem: Option<Type>, span: Span },
     /// what `for x in ...` goes through: an array
@@ -82,15 +82,15 @@ pub(crate) enum Check {
     /// a loop's two names, each value of `items` given out to them (see `tuples::EACH_PART`)
     EachUnpacked { items: Expr, span: Span },
     /// `base.field` (or `base->field`): `span` is the field's name, `base_span` the base's
-    Field { base: Expr, field: String, span: Span, base_span: Span },
+    Field { base: Part<Expr>, field: String, span: Span, base_span: Span },
     /// `receiver.method(args)`: `span` is the method's name, `call` the name and arguments
-    Method { receiver: Expr, method: String, args: Vec<(Expr, Span)>, span: Span, call: Span, receiver_span: Span },
+    Method { receiver: Part<Expr>, method: String, args: Vec<(Expr, Span)>, span: Span, call: Span, receiver_span: Span },
     /// a struct literal (see `Expr::StructLit`): each field's name (and where, if written) and
     /// value (and where); one without a name is checked where its value goes
     StructLit { name: Option<String>, fields: Vec<(Option<(String, Span)>, Expr, Span)>, call: bool, span: Span, from: String },
     /// `base.name` or `base.name(...)` (`name` written at `span`) in function `from`: a `private`
     /// or `protected` member must be used where it may be
-    Member { base: Expr, name: String, span: Span, from: String },
+    Member { base: Part<Expr>, name: String, span: Span, from: String },
     /// `delete value` (`value` written at `span`): a pointer
     Delete { value: Expr, span: Span },
     /// Rust's `[value; n]`: copies of `value`, which mustn't have a destructor
@@ -140,7 +140,7 @@ pub(crate) enum Flow {
     /// `value` (written at `span`) goes into a place that holds it from now on: a variable, a
     /// parameter, a field, a returned value, ... A variable whose value has a destructor is moved
     /// (see `lower`); taking such a value out of a field or array is an error
-    Move { value: Expr, span: Span, into: Into },
+    Move(Box<Moved>),
     /// a variable is given a new value
     Assign(String),
     /// an `if`'s branches: `If`, the first, `Else`, the other (maybe none), `EndIf`
@@ -152,6 +152,13 @@ pub(crate) enum Flow {
     EndLoop,
     /// `return` or `break` (what follows isn't run), or `continue` (`next_round`)
     Exit { next_round: bool },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Moved {
+    pub value: Expr,
+    pub span: Span,
+    pub into: Into,
 }
 
 /// Where a moved value goes (see `Flow::Move`).
@@ -403,9 +410,11 @@ impl Checker<'_> {
                     .help("only a matrix's or a vector's part can be assigned (`v[1:3] = 0`); change a list's values one by one"),
             ),
             // `*pp = { ... }` through a pointer without a written type: what it's known to point to
-            Check::IntoPlace { place, value: Expr::StructLit { name: None, at, .. }, span }
-                if !matches!(place, Expr::Unary { op: Token::Star, expr } if self.written_pointer(expr).is_some()) =>
+            Check::IntoPlace { place, value, span }
+                if matches!(&**value, Expr::StructLit { name: None, .. })
+                    && !matches!(place, Expr::Unary { op: Token::Star, expr } if self.written_pointer(expr).is_some()) =>
             {
+                let Expr::StructLit { at, .. } = &**value else { return None };
                 self.anonymous(&self.types.of(place), *at, *span)
             }
             // `s[i] = c`: a string never changes
@@ -1112,7 +1121,7 @@ impl Checker<'_> {
     }
 
     /// Pointers can be added to and subtracted from (`p + 1`, `q - p`), not multiplied, ...
-    fn operator(&self, op: &Token, (left, left_span): &(Expr, Span), (right, right_span): &(Expr, Span)) -> Option<Diagnostic> {
+    fn operator(&self, op: &Token, (left, left_span): &(Part<Expr>, Span), (right, right_span): &(Part<Expr>, Span)) -> Option<Diagnostic> {
         // (Rust's `&a + &b`: the numbers themselves, see `Types::by_value`)
         let (lt, rt) = (self.types.by_value(left), self.types.by_value(right));
         let named = |span: Span, ty: &Ty| (span, format!("`{}`", ty.name()));
@@ -2214,7 +2223,8 @@ impl Checker<'_> {
                     }
                 }
                 Flow::Use { .. } => {}
-                Flow::Move { value, span, into } if !gone => {
+                Flow::Move(moving) if !gone => {
+                    let Moved { value, span, into } = &**moving;
                     // (what a `move` lambda takes: a shared value, nothing else, from a variable of
                     // the function's own)
                     if matches!(into, Into::Lambda) {
@@ -2259,7 +2269,7 @@ impl Checker<'_> {
                     };
                     errors.extend(error);
                 }
-                Flow::Move { .. } => {}
+                Flow::Move(_) => {}
                 Flow::Assign(var) => {
                     if !gone {
                         moved.remove(var);

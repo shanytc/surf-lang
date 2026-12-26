@@ -22,7 +22,7 @@ use super::{
     preprocess::{self, TokenStream},
     ast::{Expr, Heap, Literal, Part, PrintArg, Type},
     ir::{IRNode, Local},
-    typecheck::{self, Check, Declared, Flow, FuncInfo, Into, VarInfo},
+    typecheck::{self, Check, Declared, Flow, FuncInfo, Into, Moved, VarInfo},
     runtime,
     format,
     structs::{self, Defs},
@@ -746,7 +746,7 @@ impl Parser {
 
     /// `left op right`; a division (`/`, `div`, `~/`, `%`) keeps where its operator is (at
     /// `op_span`), for the error when it divides by zero while the program runs.
-    fn binary(&self, left: Expr, op: Token, right: Expr, op_span: Span) -> Expr {
+    fn binary(&self, left: impl std::convert::Into<Part<Expr>>, op: Token, right: impl std::convert::Into<Part<Expr>>, op_span: Span) -> Expr {
         let divides = matches!(op, Token::Slash | Token::IntDiv | Token::Percent);
         let expr = bin(left, op, right);
         if divides { Expr::At { expr: Part::new(expr), at: self.location(op_span.start) } } else { expr }
@@ -1898,7 +1898,7 @@ impl Parser {
         }
         self.checks.iter().find_map(|check| match check {
             Check::Method { receiver, method, args, .. }
-                if matches!(method.as_str(), "send" | "put" | "put_nowait" | "try_send") && matches!(receiver, Expr::Variable(v) if senders.contains(v)) =>
+                if matches!(method.as_str(), "send" | "put" | "put_nowait" | "try_send") && matches!(&**receiver, Expr::Variable(v) if senders.contains(v)) =>
             {
                 let ty = types.of(&args.first()?.0);
                 (ty != super::types::Ty::Unknown).then(|| ty.name())
@@ -1938,7 +1938,7 @@ impl Parser {
             }
         }
         // (the methods aren't an int's: they're C11's functions now)
-        self.checks.retain(|c| !matches!(c, Check::Method { receiver: Expr::Variable(v), .. } if atomic.contains(v)));
+        self.checks.retain(|c| !matches!(c, Check::Method { receiver, .. } if matches!(&**receiver, Expr::Variable(v) if atomic.contains(v))));
         self.atomic_vars = atomic;
     }
 
@@ -2305,7 +2305,7 @@ impl Parser {
                 let value_span = Span::new(start, self.prev_end);
                 self.expect_closing(close, open, "`)`")?;
                 let base = Expr::Variable(me.clone());
-                self.checks.push(Check::Field { base: base.clone(), field: field.clone(), span: field_span, base_span: field_span });
+                self.checks.push(Check::Field { base: Part::new(base.clone()), field: field.clone(), span: field_span, base_span: field_span });
                 let target = Expr::Field { base: Part::new(base), field };
                 inits.push(self.assignment(target, field_span, None, value, value_span));
                 if self.cur_token != Token::Comma {
@@ -2383,7 +2383,12 @@ impl Parser {
             self.expect(Token::RBrace, "`}`")?;
             body.push(IRNode::Call { name, args: Vec::new() });
         } else {
-            body.extend(self.parse_block_in_scope(open)?);
+            let block = self.parse_block_in_scope(open)?;
+            if body.is_empty() {
+                body = block;
+            } else {
+                body.extend(block);
+            }
         }
         self.pop_scope(self.prev_end);
         if braces && self.assigned_fields.len() == fields {
@@ -3187,11 +3192,15 @@ impl Parser {
     fn parse_block_in_scope(&mut self, open: Span) -> PResult<Vec<IRNode>> {
         let indent = self.pending_indent.take();
         self.layout.push(indent.is_some());
-        let block = match indent {
+        let mut block = match indent {
             Some(indent) => self.indented_block(indent),
             None => self.braced_block(open),
         };
         self.layout.pop();
+        // (what was added one by one left room for as many more)
+        if let Ok(block) = &mut block {
+            block.shrink_to_fit();
+        }
         block
     }
 
@@ -3882,7 +3891,7 @@ impl Parser {
     /// `value` (written at `span`) goes into a place that holds it from now on (see `Flow::Move`).
     fn moving(&mut self, value: &Expr, span: Span, into: Into) {
         if matches!(value, Expr::Variable(_) | Expr::Field { .. } | Expr::Unary { op: Token::Star, .. }) {
-            self.flows.push(Flow::Move { value: value.clone(), span, into });
+            self.flows.push(Flow::Move(Box::new(Moved { value: value.clone(), span, into })));
         }
     }
 
@@ -3950,7 +3959,7 @@ impl Parser {
         let value = match operator {
             None => value,
             Some((op, op_span)) => {
-                self.checks.push(Check::Operator { op: op.clone(), left: (target.clone(), target_span), right: (value.clone(), value_span) });
+                self.checks.push(Check::Operator { op: op.clone(), left: (Part::new(target.clone()), target_span), right: (Part::new(value.clone()), value_span) });
                 self.binary(target.clone(), op, value, op_span)
             }
         };
@@ -3960,7 +3969,7 @@ impl Parser {
                 IRNode::Assign { name, value }
             }
             _ => {
-                self.checks.push(Check::IntoPlace { place: target.clone(), value: value.clone(), span: value_span });
+                self.checks.push(Check::IntoPlace { place: target.clone(), value: Part::new(value.clone()), span: value_span });
                 IRNode::Store { dst: target, value }
             }
         }
@@ -5904,9 +5913,10 @@ impl Parser {
             if left.comparison.is_some() || right.comparison.is_some() {
                 return Err(self.mixed_bits_and_comparison(&left, &op, &right));
             }
-            self.checks.push(Check::Operator { op: op.clone(), left: (left.expr.clone(), left.span), right: (right.expr.clone(), right.span) });
+            let (a, b) = (Part::new(left.expr), Part::new(right.expr));
+            self.checks.push(Check::Operator { op: op.clone(), left: (a.clone(), left.span), right: (b.clone(), right.span) });
             let span = Span::new(left.span.start, right.span.end);
-            left = Operand { expr: bin(left.expr, op.clone(), right.expr), span, comparison: None };
+            left = Operand { expr: bin(a, op.clone(), b), span, comparison: None };
         }
         Ok(left)
     }
@@ -5953,7 +5963,7 @@ impl Parser {
                 self.advance(); // `None`
                 let op = if negated { Token::BangEqual } else { Token::EqualEqual };
                 let span = Span::new(start, self.prev_end);
-                self.checks.push(Check::Operator { op: op.clone(), left: (first.clone(), first_span), right: (nothing(), at) });
+                self.checks.push(Check::Operator { op: op.clone(), left: (Part::new(first.clone()), first_span), right: (Part::new(nothing()), at) });
                 return Ok(Operand { expr: bin(first, op, nothing()), span, comparison: None });
             }
         }
@@ -5982,7 +5992,7 @@ impl Parser {
             {
                 let mut any: Option<Expr> = None;
                 for value in args {
-                    self.checks.push(Check::Operator { op: Token::EqualEqual, left: (first.clone(), first_span), right: (value.clone(), whole_span) });
+                    self.checks.push(Check::Operator { op: Token::EqualEqual, left: (Part::new(first.clone()), first_span), right: (Part::new(value.clone()), whole_span) });
                     let one = bin(first.clone(), Token::EqualEqual, value.clone());
                     any = Some(match any {
                         Some(before) => bin(before, Token::OrOr, one),
@@ -5993,7 +6003,7 @@ impl Parser {
                 let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Part::new(any) } } else { any };
                 return Ok(Operand { expr, span, comparison: None });
             }
-            self.checks.push(Check::Method { receiver: whole.clone(), method: "contains".to_string(), args: vec![(first.clone(), first_span)], span, call: span, receiver_span: whole_span });
+            self.checks.push(Check::Method { receiver: Part::new(whole.clone()), method: "contains".to_string(), args: vec![(first.clone(), first_span)], span, call: span, receiver_span: whole_span });
             let found = Expr::Method { receiver: Part::new(whole), method: "contains".to_string(), args: vec![first] };
             let expr = if not_in { Expr::Unary { op: Token::Bang, expr: Part::new(found) } } else { found };
             return Ok(Operand { expr, span, comparison: None });
@@ -6021,8 +6031,8 @@ impl Parser {
             spans.push(last);
         }
         let expr = if ops.len() == 1 {
-            let right = operands.pop().unwrap();
-            let left = operands.pop().unwrap();
+            let right = Part::new(operands.pop().unwrap());
+            let left = Part::new(operands.pop().unwrap());
             let op = ops.pop().unwrap();
             self.checks.push(Check::Operator { op: op.clone(), left: (left.clone(), first_span), right: (right.clone(), last) });
             bin(left, op, right)
@@ -6081,8 +6091,8 @@ impl Parser {
             };
             let callee_span = Span::new(start, self.prev_end);
             let whole = Span::new(span.start, self.prev_end);
-            self.checks.push(Check::Called { callee: callee.clone(), callee_span, args: 1, span: whole, piped: Some(span) });
-            self.checks.push(Check::ValueArg { callee: callee.clone(), index: 0, value: value.clone(), span });
+            self.checks.push(Check::Called { callee: Part::new(callee.clone()), callee_span, args: 1, span: whole, piped: Some(span) });
+            self.checks.push(Check::ValueArg { callee: Part::new(callee.clone()), index: 0, value: value.clone(), span });
             return Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.to_string(), args: vec![value] });
         }
         match self.cur_token.clone() {
@@ -6445,8 +6455,9 @@ impl Parser {
                 continue;
             }
             let right_span = Span::new(right_start, self.prev_end);
-            self.checks.push(Check::Operator { op: op.clone(), left: (expr.clone(), left_span), right: (rhs.clone(), right_span) });
-            expr = self.binary(expr, op, rhs, op_span);
+            let (left, rhs) = (Part::new(expr), Part::new(rhs));
+            self.checks.push(Check::Operator { op: op.clone(), left: (left.clone(), left_span), right: (rhs.clone(), right_span) });
+            expr = self.binary(left, op, rhs, op_span);
         }
         Ok(expr)
     }
@@ -6780,7 +6791,7 @@ impl Parser {
                 let span = Span::new(factor_start, self.prev_end);
                 if let Expr::Call { args, .. } = &lambda {
                     for captured in args.iter().skip(1) {
-                        self.flows.push(Flow::Move { value: captured.clone(), span, into: Into::Lambda });
+                        self.flows.push(Flow::Move(Box::new(Moved { value: captured.clone(), span, into: Into::Lambda })));
                     }
                 }
                 self.defs.moving.insert(name);
@@ -6994,8 +7005,9 @@ impl Parser {
                 self.advance(); // the number
                 let base_span = Span::new(factor_start, span.start.saturating_sub(1));
                 for part in n.split('.') {
-                    self.checks.push(Check::Field { base: expr.clone(), field: part.to_string(), span, base_span });
-                    expr = Expr::Field { base: Part::new(expr), field: part.to_string() };
+                    let base = Part::new(expr);
+                    self.checks.push(Check::Field { base: base.clone(), field: part.to_string(), span, base_span });
+                    expr = Expr::Field { base, field: part.to_string() };
                 }
                 continue;
             }
@@ -7031,16 +7043,17 @@ impl Parser {
                 }
                 self.expect_closing(Token::RBracket, open, "`]`")?;
                 let call = Span::new(open.start, self.prev_end);
-                self.checks.push(Check::Method { receiver: expr.clone(), method: "slice".to_string(), args: args.clone(), span: call, call, receiver_span: base_span });
+                self.checks.push(Check::Method { receiver: Part::new(expr.clone()), method: "slice".to_string(), args: args.clone(), span: call, call, receiver_span: base_span });
                 expr = Expr::Method { receiver: Part::new(expr), method: "slice".to_string(), args: args.into_iter().map(|(a, _)| a).collect() };
                 continue;
             }
-            self.checks.push(Check::Deref { pointer: expr.clone(), span: base_span, index: true });
+            let base = Part::new(expr);
+            self.checks.push(Check::Deref { pointer: (*base).clone(), span: base_span, index: true });
             let index = first.expect("an index");
-            self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end), base: expr.clone() });
+            self.checks.push(Check::Index { index: index.clone(), span: Span::new(index_start, self.prev_end), base: base.clone() });
             self.expect_closing(Token::RBracket, open, "`]`")?;
             let index = Expr::Bounds { index: Part::new(index), at: self.location(open.start) };
-            expr = Expr::Unary { op: Token::Star, expr: Part::new(bin(expr, Token::Plus, index)) };
+            expr = Expr::Unary { op: Token::Star, expr: Part::new(bin(base, Token::Plus, index)) };
         }
         // `base ** power` (Python, JavaScript): two `*` in a row. It binds tighter than a `-`
         // before it (`-2 ** 2` is -4) and goes right to left (`2 ** 3 ** 2` is `2 ** 9`): the
@@ -7058,7 +7071,7 @@ impl Parser {
             let power_start = self.cur_span.start;
             let power = self.parse_factor()?;
             let power_span = Span::new(power_start, self.prev_end);
-            self.checks.push(Check::Operator { op: Token::Power, left: (expr.clone(), base_span), right: (power.clone(), power_span) });
+            self.checks.push(Check::Operator { op: Token::Power, left: (Part::new(expr.clone()), base_span), right: (Part::new(power.clone()), power_span) });
             // (where it's written: a whole number to a negative power stops the program)
             expr = Expr::At { expr: Part::new(bin(expr, Token::Power, power)), at: self.location(at) };
         }
@@ -7179,9 +7192,9 @@ impl Parser {
         }
         self.expect_closing(Token::RParen, open, "`,` or `)`")?;
         let span = Span::new(callee_span.start, self.prev_end);
-        self.checks.push(Check::Called { callee: callee.clone(), callee_span, args: args.len(), span, piped: None });
+        self.checks.push(Check::Called { callee: Part::new(callee.clone()), callee_span, args: args.len(), span, piped: None });
         for (index, (value, at)) in args.iter().zip(spans).enumerate() {
-            self.checks.push(Check::ValueArg { callee: callee.clone(), index, value: value.clone(), span: at });
+            self.checks.push(Check::ValueArg { callee: Part::new(callee.clone()), index, value: value.clone(), span: at });
         }
         Ok(Expr::Method { receiver: Part::new(callee), method: structs::CALL_VALUE.to_string(), args })
     }
@@ -7213,7 +7226,7 @@ impl Parser {
             let value = args.next().unwrap();
             let places = args.next().unwrap();
             let method = "__round_places__".to_string();
-            self.checks.push(Check::Method { receiver: value.clone(), method: method.clone(), args: vec![(places.clone(), places_span)], span: name_span, call, receiver_span });
+            self.checks.push(Check::Method { receiver: Part::new(value.clone()), method: method.clone(), args: vec![(places.clone(), places_span)], span: name_span, call, receiver_span });
             return Ok(Expr::Method { receiver: Part::new(value), method, args: vec![places] });
         }
         let from = self.current_func.clone().unwrap_or_default();
@@ -7509,8 +7522,8 @@ fn builtin_conversion(name: &str) -> Option<(Type, &'static str)> {
     }
 }
 
-fn bin(left: Expr, op: Token, right: Expr) -> Expr {
-    Expr::Binary { left: Part::new(left), op, right: Part::new(right) }
+fn bin(left: impl std::convert::Into<Part<Expr>>, op: Token, right: impl std::convert::Into<Part<Expr>>) -> Expr {
+    Expr::Binary { left: left.into(), op, right: right.into() }
 }
 
 /// `e` with optional variable `var` read as what it holds, wherever it's read as itself.

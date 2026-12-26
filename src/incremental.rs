@@ -796,6 +796,47 @@ pub struct Record {
     pub parts: Vec<Vec<String>>,
     /// what the runtime's object defines
     pub runtime: Vec<String>,
+    /// where in `whole` the pieces are (see `Whole`), by their kinds: none for one written since, in a file of its own
+    places: [Vec<Option<(u64, u64)>>; 3],
+}
+
+/// The kinds of pieces: a source as it was built, a part's assembly, its object (the runtime's after the parts').
+const SOURCE: usize = 0;
+const CODE: usize = 1;
+const OBJECT: usize = 2;
+
+/// All the pieces of a program built from the start, one after another in one file: many small ones take longer.
+struct Whole {
+    file: std::fs::File,
+    size: u64,
+}
+
+impl Whole {
+    fn new(folder: &Path) -> std::io::Result<Whole> {
+        Ok(Whole { file: std::fs::File::create(folder.join("whole"))?, size: 0 })
+    }
+
+    /// `pieces` added, and where each is.
+    fn add<'p>(&mut self, pieces: impl Iterator<Item = &'p [u8]>) -> std::io::Result<Vec<Option<(u64, u64)>>> {
+        use std::io::Write;
+        let mut places = Vec::new();
+        for piece in pieces {
+            self.file.write_all(piece)?;
+            places.push(Some((self.size, piece.len() as u64)));
+            self.size += piece.len() as u64;
+        }
+        Ok(places)
+    }
+
+    /// The piece at `place` of the one in `folder`.
+    fn piece(folder: &Path, (at, size): (u64, u64)) -> std::io::Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        let mut file = std::fs::File::open(folder.join("whole"))?;
+        file.seek(std::io::SeekFrom::Start(at))?;
+        let mut bytes = vec![0; size as usize];
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
 }
 
 /// Numbers and texts one after another: a text after how many bytes it has.
@@ -858,6 +899,30 @@ fn source(folder: &Path, i: usize) -> PathBuf {
 }
 
 impl Record {
+    /// Piece `i` of kind `kind`.
+    fn piece(&self, folder: &Path, kind: usize, i: usize) -> Option<Vec<u8>> {
+        match self.places[kind].get(i)? {
+            Some(place) => Whole::piece(folder, *place).ok(),
+            None => std::fs::read(self.own(folder, kind, i)).ok(),
+        }
+    }
+
+    /// The file of a piece written since the program was built from the start.
+    fn own(&self, folder: &Path, kind: usize, i: usize) -> PathBuf {
+        let part = |extension| part(folder, (i < self.parts.len()).then_some(i), extension);
+        match kind {
+            SOURCE => source(folder, i),
+            CODE => part("asm"),
+            _ => part("obj"),
+        }
+    }
+
+    /// Piece `i` of kind `kind` as it is now.
+    fn put_piece(&mut self, folder: &Path, kind: usize, i: usize, bytes: &[u8]) -> std::io::Result<()> {
+        self.places[kind][i] = None;
+        std::fs::write(self.own(folder, kind, i), bytes)
+    }
+
     pub fn write(&self, folder: &Path) -> std::io::Result<()> {
         let mut out = Out::default();
         out.text(&self.key);
@@ -884,8 +949,12 @@ impl Record {
             out.number(said.len() as u64);
             said.iter().for_each(|(name, value)| (out.text(name), out.text(value)).0);
         }
-        for (i, f) in self.files.iter().enumerate().filter(|(_, f)| f.changed) {
-            std::fs::write(source(folder, i), &f.text)?;
+        for places in &self.places {
+            out.number(places.len() as u64);
+            for (at, size) in places.iter().map(|place| place.unwrap_or((u64::MAX, 0))) {
+                out.number(at);
+                out.number(size);
+            }
         }
         // (whole or not at all: written beside and then named)
         let (new, path) = (folder.join("record.new"), folder.join("record"));
@@ -916,7 +985,11 @@ impl Record {
         let facts = Saved::read(facts?)?;
         let runtime = from.texts()?;
         let since = (0..from.count()?).map(|_| Some((from.text()?, (0..from.count()?).map(|_| Some((from.text()?, from.text()?))).collect::<Option<_>>()?))).collect::<Option<_>>()?;
-        Some(Record { key: key.to_string(), libraries, again, files, facts, since, parts, runtime })
+        let mut places = [Vec::new(), Vec::new(), Vec::new()];
+        for kind in &mut places {
+            *kind = (0..from.count()?).map(|_| Some((from.number()?, from.number()?)).map(|place| Some(place).filter(|(at, _)| *at != u64::MAX))).collect::<Option<_>>()?;
+        }
+        Some(Record { key: key.to_string(), libraries, again, files, facts, since, parts, runtime, places })
     }
 }
 
@@ -1128,7 +1201,7 @@ impl Record {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&self.files[i].path) else { return Next::All };
-            let Ok(before) = std::fs::read_to_string(source(folder, i)) else { return Next::All };
+            let Some(before) = self.piece(folder, SOURCE, i).and_then(|text| String::from_utf8(text).ok()) else { return Next::All };
             self.files[i].text = before;
             if text != self.files[i].text {
                 let Some((functions, others)) = compared(&self.files[i], &text) else {
@@ -1476,9 +1549,7 @@ impl Record {
         }
         self.again += 1;
         let again = self.again;
-        // (the runtime's after them)
-        let count = self.parts.len();
-        let read = |i: usize| std::fs::read_to_string(part(folder, (i < count).then_some(i), "asm")).ok();
+        let read = |i: usize| self.piece(folder, CODE, i).and_then(|text| String::from_utf8(text).ok());
         let mut texts: BTreeMap<usize, String> = BTreeMap::new();
         // the places where a check failed stops the program: a row for each in the first part's table
         let traps: HashMap<&str, &str> = own.data.get(TRAPS).map(|t| rows(t).collect()).unwrap_or_default();
@@ -1730,23 +1801,13 @@ pub fn defined(text: &str) -> (Vec<String>, Vec<(String, String)>) {
 
 /// The record of the program `exe` being built from `main`, with `key`: `texts` are its parts' assembly, then
 /// `runtime` its runtime's. It's kept once `Record::keep` has their objects.
-pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &[String], runtime: &str) -> Option<Record> {
+pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &[String], runtime: &str) -> Option<Begun> {
     let (mut facts, read, found) = kept()?;
     let folder = folder(exe);
     std::fs::create_dir_all(&folder).ok()?;
     let _ = std::fs::remove_file(folder.join("record"));
     let (first, others) = found.split_first()?;
-    let mut files = Vec::with_capacity(found.len());
-    let mut add = |path: PathBuf, functions: &[(String, usize, usize, usize)]| {
-        let (size, time) = state(&path)?;
-        let text = std::fs::read_to_string(&path).ok()?;
-        let mut functions = written(&text, functions);
-        // (but those whose types weren't written and can't be told)
-        functions.retain(|w| facts.get("signatures").and_then(|s| s.get(&w.name)).is_none_or(|types| !types.contains('?')));
-        files.push(SourceFile { path, size, time, changed: true, text, functions });
-        Some(())
-    };
-    add(main.canonicalize().ok()?, &first.1)?;
+    let mut wanted = vec![(main.canonicalize().ok()?, &first.1)];
     for (name, path) in read {
         // (the files Surf's own libraries are have no paths; one read twice under a name can't be told)
         let mut same = others.iter().filter(|(shown, _)| *shown == name);
@@ -1754,19 +1815,31 @@ pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &
         if same.next().is_some() {
             return None;
         }
-        add(path, functions)?;
+        wanted.push((path, functions));
     }
+    let files = crate::fast::parts_of(&wanted, 4, |part| {
+        let files = part.iter().map(|(path, functions)| {
+            let (size, time) = state(path)?;
+            let text = std::fs::read_to_string(path).ok()?;
+            let mut functions = written(&text, functions);
+            // (but those whose types weren't written and can't be told)
+            functions.retain(|w| facts.get("signatures").and_then(|s| s.get(&w.name)).is_none_or(|types| !types.contains('?')));
+            Some(SourceFile { path: path.clone(), size, time, changed: false, text, functions })
+        });
+        files.collect::<Option<Vec<_>>>()
+    });
+    let files: Vec<SourceFile> = files.into_iter().collect::<Option<Vec<_>>>()?.into_iter().flatten().collect();
     let count = texts.len();
+    let all = || texts.iter().map(String::as_str).chain([runtime]);
+    let mut whole = Whole::new(&folder).ok()?;
+    let places = [whole.add(files.iter().map(|f| f.text.as_bytes())).ok()?, whole.add(all().map(str::as_bytes)).ok()?, Vec::new()];
     let made = crate::fast::abreast(count + 1, |i| {
-        let which = (i < count).then_some(i);
-        let text = which.map_or(runtime, |i| &texts[i]);
-        std::fs::write(part(&folder, which, "asm"), text).ok()?;
-        Some(defined(text))
+        let text = texts.get(i).map_or(runtime, String::as_str);
+        defined(text)
     });
     let mut parts = Vec::with_capacity(count);
     let mut data = Vec::new();
-    for names in made {
-        let (functions, more) = names?;
+    for (functions, more) in made {
         parts.push(functions);
         data.extend(more);
     }
@@ -1781,22 +1854,27 @@ pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &
     facts.insert("data".to_string(), data.into_iter().collect());
     let runtime = parts.pop()?;
     std::fs::write(folder.join("facts"), Saved::bytes(&facts)).ok()?;
-    let record = Record { key: key.to_string(), libraries: libraries.to_vec(), again: 0, files, facts: Saved::default(), since: Facts::new(), parts, runtime };
-    Some(record)
+    let record = Record { key: key.to_string(), libraries: libraries.to_vec(), again: 0, files, facts: Saved::default(), since: Facts::new(), parts, runtime, places };
+    Some(Begun { record, whole })
+}
+
+/// A record that lacks the program's objects still.
+pub struct Begun {
+    record: Record,
+    whole: Whole,
 }
 
 /// Keep `record` in the folder of the program `exe`, with the parts' `objects`, then the runtime's; `built` once the
 /// program is.
-pub fn keep_record(exe: &Path, record: &Record, objects: &[Vec<u8>]) -> Option<()> {
-    let (folder, count) = (folder(exe), record.parts.len());
-    if objects.len() != count + 1 {
+pub fn keep_record(exe: &Path, begun: Begun, objects: &[Vec<u8>]) -> Option<()> {
+    let Begun { mut record, mut whole } = begun;
+    if objects.len() != record.parts.len() + 1 {
         return None;
     }
-    let written = crate::fast::abreast(objects.len(), |i| std::fs::write(part(&folder, (i < count).then_some(i), "obj"), &objects[i]).is_ok());
-    if written.contains(&false) {
-        return None;
-    }
-    record.write(&folder).ok()
+    record.places[OBJECT] = whole.add(objects.iter().map(Vec::as_slice)).ok()?;
+    let kept = record.write(&folder(exe)).ok();
+    std::mem::forget(record);
+    kept
 }
 
 /// Whether the record of the program `exe`, just built, is right: if not `kept`, there's none.
@@ -1815,7 +1893,7 @@ fn built(folder: &Path, exe: &Path) -> Option<()> {
 
 /// Make the program `exe` again after a change, if it has a record with `key` and the change is one that can be:
 /// `compile` compiles the small program. How many functions were made again; None if it's all to be built.
-pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[PathBuf], &[String]) -> Option<()>) -> Option<usize> {
+pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[Vec<u8>]) -> Option<()>) -> Option<usize> {
     let folder = folder(exe);
     let mut record = Record::read(&folder, key)?;
     crate::fast::done("again: record read");
@@ -1855,25 +1933,35 @@ pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String
     let _ = std::fs::remove_file(folder.join("record"));
     for ((i, text), object) in texts.iter().zip(&made) {
         let which = (*i < record.parts.len()).then_some(*i);
-        std::fs::write(part(&folder, which, "asm"), text).ok()?;
-        std::fs::write(part(&folder, which, "obj"), object).ok()?;
+        record.put_piece(&folder, CODE, *i, text.as_bytes()).ok()?;
+        record.put_piece(&folder, OBJECT, *i, object).ok()?;
         let names = defined(text).0;
         match which {
             Some(i) => record.parts[i] = names,
             None => record.runtime = names,
         }
     }
-    let objects: Vec<PathBuf> = (0..record.parts.len()).map(Some).chain([None]).map(|i| part(&folder, i, "obj")).collect();
+    for i in (0..record.files.len()).filter(|i| record.files[*i].changed).collect::<Vec<_>>() {
+        let text = std::mem::take(&mut record.files[i].text);
+        record.put_piece(&folder, SOURCE, i, text.as_bytes()).ok()?;
+    }
+    let count_of = record.parts.len() + 1;
+    let objects = crate::fast::abreast(crate::fast::threads(count_of, 4), |thread| {
+        let threads = crate::fast::threads(count_of, 4);
+        (0..count_of).skip(thread).step_by(threads).map(|i| Some((i, record.piece(&folder, OBJECT, i)?))).collect::<Option<Vec<_>>>()
+    });
+    let objects: BTreeMap<usize, Vec<u8>> = objects.into_iter().collect::<Option<Vec<_>>>()?.into_iter().flatten().collect();
+    let objects: Vec<Vec<u8>> = objects.into_values().collect();
     crate::fast::done("again: parts written");
     let written = std::thread::scope(|at_once| {
         let written = at_once.spawn(|| record.write(&folder));
-        let linked = link(&objects, &record.libraries);
+        let linked = link(&objects);
         let written = written.join().is_ok_and(|w| w.is_ok());
         (linked.is_some() && written).then_some(())
     });
     crate::fast::done("again: linked, record written");
     // (nothing is taken apart: the compiler ends here)
-    std::mem::forget((record, texts, made));
+    std::mem::forget((record, texts, made, objects));
     if written.is_none() {
         let _ = std::fs::remove_file(folder.join("record"));
     }

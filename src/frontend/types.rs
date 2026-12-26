@@ -561,6 +561,13 @@ fn beside(e: &Expr, own: &Ty, other: &Ty, numbers: &HashMap<String, i64>) -> Ty 
     }
 }
 
+fn hash(name: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = crate::fast::Fast::default();
+    hasher.write(name.as_bytes());
+    hasher.finish()
+}
+
 /// Inferred types of every variable (by IR name) and every function's result.
 #[derive(Debug, Default)]
 pub struct Types {
@@ -586,6 +593,11 @@ pub struct Types {
     /// something only `current` can see was found out, and something others may see
     found_here: bool,
     found_shared: u32,
+    /// the look at `current` found out something that what it saw before may depend on: another look
+    /// may find more. Without that a look at it, nothing others can see found, is the last (see `apart`)
+    unsure: bool,
+    /// the variables it asked the type of before they had one, by their names' hashes
+    asked: std::cell::RefCell<HashSet<u64>>,
     /// `current` has something for which `hints` makes a difference
     hintable: std::cell::Cell<bool>,
     /// the program's structs and traits
@@ -826,9 +838,23 @@ impl Types {
                         }
                         for _ in 0..64 {
                             t.changed = false;
+                            t.unsure = false;
+                            t.asked.borrow_mut().clear();
                             t.hintable.set(false);
                             body.iter().for_each(|stmt| t.stmt(name, stmt));
                             if !t.changed {
+                                break;
+                            }
+                            // (what it says of each variable was found before any other asked)
+                            if !t.unsure {
+                                #[cfg(debug_assertions)]
+                                if t.found_shared == 0 {
+                                    t.changed = false;
+                                    let hintable = t.hintable.get();
+                                    body.iter().for_each(|stmt| t.stmt(name, stmt));
+                                    assert!(!t.changed, "internal error: another look at `{name}` finds more");
+                                    t.hintable.set(hintable);
+                                }
                                 break;
                             }
                         }
@@ -1521,6 +1547,15 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
 
     /// Type of a variable (IR name).
     pub fn var(&self, name: &str) -> Ty {
+        let ty = self.var_now(name);
+        if ty == Ty::Unknown && self.current.is_some() {
+            self.asked.borrow_mut().insert(hash(name));
+        }
+        ty
+    }
+
+    /// `var`, for what gives `name` its type.
+    fn var_now(&self, name: &str) -> Ty {
         self.vars.get(name).or_else(|| self.outer.as_ref()?.vars.get(name)).cloned().or_else(|| self.made.borrow().get(name).cloned()).unwrap_or(Ty::Unknown)
     }
 
@@ -2220,14 +2255,16 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 && base != *class
                 && self.defs.is_made_from(class, &base)
             {
+                self.unsure = true;
                 self.vars.insert(var.to_string(), Ty::View(base));
                 self.found(Some(var));
             }
             return;
         }
-        let old = self.var(var);
+        let old = self.var_now(var);
         let new = old.join(&t);
         if new != old {
+            self.unsure |= old != Ty::Unknown || self.asked.borrow().contains(&hash(var));
             self.vars.insert(var.to_string(), new);
             self.found(Some(var));
         }
@@ -2355,7 +2392,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             self.hintable.set(true);
             return;
         }
-        self.found_here |= self.hinted.insert(name);
+        let first = self.hinted.insert(name);
+        self.found_here |= first;
+        self.unsure |= first;
         self.points_to(expr, pointee);
     }
 
@@ -2560,7 +2599,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                         Some(Literal::Float(_)) => Ty::Float,
                         Some(Literal::Char(_)) => Ty::Char,
                         // (a whole number: see `given`)
-                        Some(literal @ Literal::Int(_)) => match self.given(&self.var(&local.name), &Expr::Literal(literal.clone())) {
+                        Some(literal @ Literal::Int(_)) => match self.given(&self.var_now(&local.name), &Expr::Literal(literal.clone())) {
                             Some(t) => t,
                             None => continue,
                         },
@@ -2580,6 +2619,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     && self.var(name) == Ty::Unknown
                 {
                     self.found_here |= self.new_maps.insert(name.clone());
+                    self.unsure = true;
                     if let [key, value, ..] = &args[..]
                         && let (key, value) = (self.of(key), self.of(value))
                         && key != Ty::Unknown
@@ -2597,11 +2637,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     && self.var(name) == Ty::Unknown
                 {
                     self.found_here |= self.new_sets.insert(name.clone());
+                    self.unsure = true;
                 }
-                let held = self.var(name);
+                // (a lambda's types, which `expect` finds, are others' to see too)
+                let held = self.var_now(name);
                 self.expect(value, &held);
                 if !self.autos.contains_key(name)
-                    && let Some(t) = self.given(&self.var(name), value)
+                    && let Some(t) = self.given(&self.var_now(name), value)
                 {
                     self.set(name, t);
                 }

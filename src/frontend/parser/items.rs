@@ -1246,7 +1246,7 @@ impl Parser {
         if !self.class_members.get(&self.method.as_ref()?.owner)?.fields.contains(name) {
             return None;
         }
-        self.checks.push(Check::Field { base: base.clone(), field: name.to_string(), span, base_span: span });
+        self.checks.push(Check::Field { base: Part::new(base.clone()), field: name.to_string(), span, base_span: span });
         Some(Expr::Field { base: Part::new(base), field: name.to_string() })
     }
 
@@ -2062,18 +2062,19 @@ impl Parser {
         let from = self.current_func.clone().unwrap_or_default();
         // Python's `super().__init__(...)`
         let name = if name == "__init__" && self.cur_token == Token::LParen { CONSTRUCTOR.to_string() } else { name };
+        let base = Part::new(base);
         self.checks.push(Check::Member { base: base.clone(), name: name.clone(), span, from });
         // numpy's `m.T`: a matrix turned around (`m.transpose()`), in a program with matrices
         if self.cur_token != Token::LParen && name == "T" && self.struct_names.iter().any(|s| s.starts_with("Matrix<")) {
             self.checks.push(Check::Method { receiver: base.clone(), method: "transpose".to_string(), args: Vec::new(), span, call: span, receiver_span: base_span });
             self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-            return Ok(Expr::Method { receiver: Part::new(base), method: "transpose".to_string(), args: Vec::new() });
+            return Ok(Expr::Method { receiver: base, method: "transpose".to_string(), args: Vec::new() });
         }
         if self.cur_token != Token::LParen {
             self.checks.push(Check::Field { base: base.clone(), field: name.clone(), span, base_span });
-            return Ok(Expr::Field { base: Part::new(base), field: name });
+            return Ok(Expr::Field { base, field: name });
         }
-        self.method_call(base, name, span, base_span)
+        self.method_call(base.take(), name, span, base_span)
     }
 
     /// `base.name(args)` after the name (at `span`); the current token is `(`.
@@ -2141,9 +2142,10 @@ impl Parser {
             return self.format_of(template.clone(), base_span, args, call);
         }
         self.moving(&base, base_span, Into::Receiver { receiver: base.clone(), method: name.clone() });
+        let base = Part::new(base);
         self.checks.push(Check::Method { receiver: base.clone(), method: name.clone(), args: args.clone(), span, call, receiver_span: base_span });
         self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
-        let method = Expr::Method { receiver: Part::new(base), method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
+        let method = Expr::Method { receiver: base, method: name.clone(), args: args.into_iter().map(|(a, _)| a).collect() };
         // a string's method that stops the program if it fails (`s.parse()`) keeps where it's
         // written, and so do a vector's that read or write an array (`a.simd(i)`, `v.store(a, i)`)
         let vector = matches!(name.as_str(), "simd" | "store");

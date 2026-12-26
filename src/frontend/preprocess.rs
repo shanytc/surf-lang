@@ -4573,7 +4573,8 @@ pub fn braces(text: &str) -> Option<Vec<(bool, usize)>> {
 
 fn lexed(text: &[char], start: usize) -> (Vec<Tok>, Vec<Diagnostic>, bool) {
     let mut lexer = Lexer::over(text, start);
-    let mut tokens = Vec::new();
+    // (about as many as there are: a list that grows takes twice the room, and what it took before)
+    let mut tokens = Vec::with_capacity((text.len() - start.min(text.len())) * 2 / 5 + 16);
     loop {
         let (token, span) = lexer.next_token();
         if token == Token::EOF {
@@ -4676,7 +4677,8 @@ impl Pre {
         moved.push(0);
         pieces.reverse();
         moved.reverse();
-        let more = pieces.iter().map(Vec::len).sum::<usize>() / 32;
+        // (room for the token that ends them, too: one more would make a list twice as long)
+        let more = pieces.iter().map(Vec::len).sum::<usize>() / 32 + 16;
         self.out = crate::fast::joined(pieces, more, |i, piece| {
             if moved[i] > 0 {
                 piece.iter_mut().for_each(|(_, at)| *at = Span::new(at.start + moved[i], at.end + moved[i]));

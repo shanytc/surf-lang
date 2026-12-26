@@ -33,7 +33,7 @@ enum Case {
 impl Parser {
     /// `receiver.method(args)`, checked as such a call written out is (`ch <- v` is `ch.send(v)`).
     pub(super) fn channel_call(&mut self, receiver: Expr, receiver_span: Span, method: &str, args: Vec<(Expr, Span)>, span: Span) -> Expr {
-        self.checks.push(Check::Method { receiver: receiver.clone(), method: method.to_string(), args: args.clone(), span, call: span, receiver_span });
+        self.checks.push(Check::Method { receiver: Part::new(receiver.clone()), method: method.to_string(), args: args.clone(), span, call: span, receiver_span });
         self.method_sites.push((self.current_func.clone().unwrap_or_default(), self.checks.len() - 1));
         Expr::Method { receiver: Part::new(receiver), method: method.to_string(), args: args.into_iter().map(|(a, _)| a).collect() }
     }

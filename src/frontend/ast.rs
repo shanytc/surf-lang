@@ -23,6 +23,12 @@ impl<T: Clone> Part<T> {
     }
 }
 
+impl<T: Clone> From<T> for Part<T> {
+    fn from(whole: T) -> Self {
+        Part::new(whole)
+    }
+}
+
 impl<T> Clone for Part<T> {
     fn clone(&self) -> Self {
         Part(self.0.clone())
