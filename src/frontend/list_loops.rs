@@ -1,4 +1,4 @@
-//! Loops through lists made as quick as loops through arrays (`-O3`).
+//! Loops through lists made as quick as loops through arrays (`-O1` and up).
 //!
 //! Each `xs[i]` of a list (`__sf_list_at`, see `strings.sf`) reads where the list's values are and
 //! how many it has from the list, then checks `i`. In a loop that can't change the list (nothing
