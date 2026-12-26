@@ -1,0 +1,48 @@
+// A place in a list that goes on from one round of the outer loop to the next: the inner loop
+// moves it, and nothing but the inner loop reads it.
+struct P { x: int, y: i64, z: int, w: i64 }
+
+let moves = 0;
+
+fn put(a: *int, i: int, v: int) {
+    a[i] = v;
+    moves += 1;
+}
+
+fn counting(a: *int, n: int) {
+    let counts: [int; 50];
+    for (let v = 0; v < 50; v++) { counts[v] = 0; }
+    for (let i = 0; i < n; i++) { counts[a[i]] += 1; }
+    let at = 0;
+    for (let v = 0; v < 50; v++) {
+        for (let k = 0; k < counts[v]; k++) { put(a, at, v); at++; }
+    }
+}
+
+fn spread(ps: *P, n: int, by: int) -> i64 {
+    let at = 0;
+    for r in 0..n div by {
+        for k in 0..by { ps[at].y = r * 10 + k; ps[at].z = k; at += 1; }
+    }
+    let t: i64 = 0;
+    for i in 0..n { t = t * 3 + ps[i].y + ps[i].z; t = t % 1000003; }
+    return t;
+}
+
+fn main() {
+    let a: [int; 200];
+    for i in 0..200 { a[i] = (i * 37 + i * i) % 50; }
+    counting(&a[0], 200);
+    let sum = 0;
+    for i in 0..200 { sum = (sum * 7 + a[i]) % 1000003; }
+    print(sum, " ", moves);
+    let ps: [P; 60];
+    print(spread(&ps[0], 60, 5), " ", spread(&ps[0], 60, 7), " ", spread(&ps[0], 60, 1));
+    let l: list[P] = [];
+    for i in 0..60 { l.append(P { x: i }); }
+    let at = 0;
+    for r in 0..6 { for k in 0..r { l[at].y = r * 100 + k; at += 1; } }
+    let s: i64 = 0;
+    for p in l { s = (s * 3 + p.y + p.x) % 1000003; }
+    print(s, " ", at);
+}

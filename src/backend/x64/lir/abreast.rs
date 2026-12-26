@@ -140,7 +140,7 @@ fn paired(ins: &Ins) -> bool {
 }
 
 /// The registers read from block `b` on.
-fn live_in(f: &Func, live_out: &[Bits], b: B) -> Bits {
+pub(super) fn live_in(f: &Func, live_out: &[Bits], b: B) -> Bits {
     let mut live = live_out[b].clone();
     f.blocks[b].term.uses().into_iter().for_each(|v| put(&mut live, v));
     for ins in f.blocks[b].ins.iter().rev() {

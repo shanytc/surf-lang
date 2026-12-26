@@ -73,6 +73,14 @@ pub(super) fn walks(f: &mut Func) {
                 }
             })
             .collect();
+        // (nor needed after the loop with nothing there reading it: an outer loop that comes back here
+        // with it, `at` in `for v { for k in 0..counts[v] { a[at] = v; at += 1; } }`)
+        if !found.is_empty() {
+            let live_out = liveness(f);
+            let after: HashSet<B> = body.iter().flat_map(|b| f.blocks[*b].term.targets()).filter(|to| !body.contains(to)).collect();
+            let after: Vec<Bits> = after.into_iter().map(|b| abreast::live_in(f, &live_out, b)).collect();
+            found.retain(|(v, ..)| !after.iter().any(|live| has(live, *v)));
+        }
         found.sort();
         let mut before: Vec<Ins> = Vec::new();
         for (v, update, at, by) in found {
