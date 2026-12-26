@@ -85,6 +85,7 @@ const SYSTEM: &[&str] = &[
     "QueryPerformanceFrequency", "CreateThread", "WaitForSingleObject", "ExitThread", "GetCurrentThreadId", "TryAcquireSRWLockExclusive",
     "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "InitializeSRWLock", "SleepConditionVariableSRW", "WakeConditionVariable",
     "WakeAllConditionVariable", "InitializeConditionVariable", "GetActiveProcessorCount", "GetLastError", "ExitProcess", "GetCommandLineW",
+    "WideCharToMultiByte",
 ];
 
 /// Python's built-in functions, which Surf has for the values it says (`sorted` of a list, ...):

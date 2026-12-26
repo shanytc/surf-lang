@@ -8,14 +8,11 @@ let __sf_arguments: List<string>? = null;
 // The program's name and what follows it on its command line: one list, whoever asks.
 fn __sf_argv() -> List<string> {
     if __sf_arguments != null { return __sf_arguments; }
+    let count = __sf_argc();
     let read: List<string> = [];
-    __sf_read_arguments(read);
+    for i in 0..count { read.push(str(__sf_argv_given[i])); }
     __sf_arguments = read;
     return read;
-}
-
-fn __sf_argc() -> int {
-    return __sf_argv().len();
 }
 
 // (Java, C#: without the program's name)
@@ -35,134 +32,90 @@ fn __sf_argv_js() -> List<string> {
     return more;
 }
 
-// (C's own: pointers to texts, a null one after them)
+// What C's `main` is given: how many, and pointers to their texts, a null one after them. (Not set here: the globals are
+// set after the system's are kept. The list above is made from these, by a program that wants one.)
+let __sf_argc_given: int;
+let __sf_argv_given: **u8;
+
 fn __sf_argv_c() -> **u8 {
-    let all = __sf_argv();
-    let texts: **u8 = malloc((all.len() + 1) * sizeof(*u8));
-    for i in 0..all.len() {
-        let text = all[i];
-        let n = strlen(text) as int;
-        let at: *u8 = malloc(n + 1);
-        memcpy(at, text, n + 1);
-        texts[i] = at;
-    }
-    texts[all.len()] = null;
-    return texts;
+    __sf_argc();
+    return __sf_argv_given;
 }
 
 #ifdef _WIN32
 
-// Windows gives a program its command line as one text, in UTF-16: taken apart here as Microsoft's C library does.
-fn __sf_read_arguments(into: List<string>) {
-    let line: *u16 = GetCommandLineW() as *u16;
-    let size = 0;
-    while line[size] != 0 { size += 1; }
-    // (a UTF-16 unit takes 3 bytes in UTF-8 at most)
-    let text: *u8 = malloc(size * 3 + 1);
-    let i = 0;
-    let n = 0;
-    // the program's name: quotes only hold its spaces
-    let quoted = false;
-    while line[i] != 0 && (quoted || (line[i] != 32 && line[i] != 9)) {
-        if line[i] == 34 {
-            quoted = !quoted;
-            i += 1;
-        } else {
-            i = __sf_utf16(line, i, text, &n);
-        }
-    }
-    text[n] = 0;
-    into.push(str(text));
+fn __sf_argc() -> int {
+    if __sf_argv_given == null { __sf_command_line(); }
+    return __sf_argc_given;
+}
+
+// Windows gives a program its command line as one text, in UTF-16: made UTF-8, and taken apart where it is, as Microsoft's C
+// library does.
+fn __sf_command_line() {
+    let line = GetCommandLineW();
+    let size = WideCharToMultiByte(65001, 0, line, -1, null, 0, null, null);
+    // (an argument takes two bytes at least, the space before it counted: the pointers, then the text)
+    let most = (size >> 1) + 2;
+    let texts: **u8 = malloc(most * sizeof(*u8) + size);
+    let to = (texts + most) as *u8;
+    WideCharToMultiByte(65001, 0, line, -1, to, size, null, null);
+    let p = to;
+    let count = 0;
     loop {
-        while line[i] == 32 || line[i] == 9 { i += 1; }
-        if line[i] == 0 { break; }
-        n = 0;
-        quoted = false;
-        while line[i] != 0 && (quoted || (line[i] != 32 && line[i] != 9)) {
-            // (backslashes are themselves, but before a quote each two are one, and one left over makes the quote text)
+        texts[count] = to;
+        count += 1;
+        let quoted = false;
+        while *p != 0 && (quoted || (*p != 32 && *p != 9)) {
+            // (backslashes are themselves, but before a quote each two are one, and one left over makes the quote text; in the
+            // first, the program's name, they're themselves there too, and quotes only hold its spaces)
             let slashes = 0;
-            while line[i] == 92 {
+            while *p == 92 && count > 1 {
                 slashes += 1;
-                i += 1;
+                p += 1;
             }
-            let quote = line[i] == 34;
+            let quote = *p == 34;
             for _ in 0..(quote ? slashes >> 1 : slashes) {
-                text[n] = 92;
-                n += 1;
+                *to = 92;
+                to += 1;
             }
-            if quote {
-                if (slashes & 1) != 0 {
-                    text[n] = 34;
-                    n += 1;
-                } else if quoted && line[i + 1] == 34 {
+            if quote && (slashes & 1) == 0 {
+                if quoted && count > 1 && p[1] == 34 {
                     // (two quotes inside quotes are one, as text)
-                    text[n] = 34;
-                    n += 1;
-                    i += 1;
+                    *to = 34;
+                    to += 1;
+                    p += 1;
                 } else {
                     quoted = !quoted;
                 }
-                i += 1;
-            } else if line[i] != 0 && (quoted || (line[i] != 32 && line[i] != 9)) {
-                i = __sf_utf16(line, i, text, &n);
+                p += 1;
+            } else if quote || slashes == 0 {
+                *to = *p;
+                to += 1;
+                p += 1;
             }
         }
-        text[n] = 0;
-        into.push(str(text));
+        while *p == 32 || *p == 9 { p += 1; }
+        // (past the spaces already: the end may be written over the first of them)
+        let last = *p == 0;
+        *to = 0;
+        to += 1;
+        if last { break; }
     }
-    free(text);
-}
-
-// The character at `i` of UTF-16 `line` put at `*n` in `text`, in UTF-8. Returns where the next one is.
-fn __sf_utf16(line: *u16, i: int, text: *u8, n: *int) -> int {
-    let c = line[i] as int;
-    let next = i + 1;
-    if c >= 0xD800 && c < 0xE000 {
-        let low = line[next] as int;
-        if c < 0xDC00 && low >= 0xDC00 && low < 0xE000 {
-            c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
-            next += 1;
-        } else {
-            c = 0xFFFD;
-        }
-    }
-    let at = text + *n;
-    if c < 0x80 {
-        at[0] = c as u8;
-        *n += 1;
-    } else if c < 0x800 {
-        at[0] = (0xC0 | c >> 6) as u8;
-        at[1] = (0x80 | c & 63) as u8;
-        *n += 2;
-    } else if c < 0x10000 {
-        at[0] = (0xE0 | c >> 12) as u8;
-        at[1] = (0x80 | c >> 6 & 63) as u8;
-        at[2] = (0x80 | c & 63) as u8;
-        *n += 3;
-    } else {
-        at[0] = (0xF0 | c >> 18) as u8;
-        at[1] = (0x80 | c >> 12 & 63) as u8;
-        at[2] = (0x80 | c >> 6 & 63) as u8;
-        at[3] = (0x80 | c & 63) as u8;
-        *n += 4;
-    }
-    return next;
-}
-
-#else
-
-// What the system gave `main`, kept as the program starts (see `lower::KEEP_ARGUMENTS`).
-// (not set here: the globals are set after it)
-let __sf_argc_given: int;
-let __sf_argv_given: **u8;
-
-fn __sf_keep_arguments(count: int, texts: **u8) {
+    texts[count] = null;
     __sf_argc_given = count;
     __sf_argv_given = texts;
 }
 
-fn __sf_read_arguments(into: List<string>) {
-    for i in 0..__sf_argc_given { into.push(str(__sf_argv_given[i])); }
+#else
+
+fn __sf_argc() -> int {
+    return __sf_argc_given;
+}
+
+// What the system gave `main`, kept as the program starts (see `lower::KEEP_ARGUMENTS`).
+fn __sf_keep_arguments(count: int, texts: **u8) {
+    __sf_argc_given = count;
+    __sf_argv_given = texts;
 }
 
 #endif
