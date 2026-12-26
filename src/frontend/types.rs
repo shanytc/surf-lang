@@ -2158,9 +2158,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// Something new is known: of variable `var`, or of what every function can see.
     fn found(&mut self, var: Option<&str>) {
         self.changed = true;
-        // (a variable is named after its function: not of another whose name starts as this one's does)
+        // (a variable is named after its function: not of another whose name starts as this one's does,
+        // which `f_kept` isn't for the variable `kept` of `f`)
         let own = |current: &str, var: &str| {
-            var.strip_prefix(current).is_some_and(|rest| rest.starts_with('_')) && !var.match_indices('_').any(|(i, _)| i > current.len() && self.params.contains_key(&var[..i]))
+            var.strip_prefix(current).is_some_and(|rest| rest.starts_with('_')) && !var.match_indices('_').any(|(i, _)| i > current.len() && var[i..] != *VAR_NAME_EXTENSION && self.params.contains_key(&var[..i]))
         };
         match (&self.current, var) {
             (Some(current), Some(var)) if own(current, var) && !self.outer.as_ref().is_some_and(|_| self.params.get(current).is_some_and(|p| p.iter().any(|p| p == var))) => self.found_here = true,
