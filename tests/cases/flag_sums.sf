@@ -30,6 +30,14 @@ fn below(l: list[bool], n: int, by: i64) -> i64 {
     return t;
 }
 
+// (what's compared was just written through a pointer: the write must stay)
+fn through(a: int, b: int, k: int) -> int {
+    let x = k;
+    let px = &x;
+    *px = k + 5;
+    return x == 9 ? a : b;
+}
+
 fn main() {
     let l: list[bool] = [];
     let b: list[u8] = [];
@@ -37,4 +45,5 @@ fn main() {
     print(bools(l, 1000), " ", bools_int(l, 1000), " ", not_bools(l, 1000));
     print(bytes(b, 1000), " ", bytes_bare(b, 1000));
     print(below(l, 1000, -5000000000), " ", below(l, 0, 3));
+    print(through(1, 2, 4), " ", through(1, 2, 5));
 }

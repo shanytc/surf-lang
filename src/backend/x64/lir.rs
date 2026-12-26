@@ -1060,7 +1060,7 @@ impl Ins {
     fn addrs_mut(&mut self) -> Vec<&mut Addr> {
         match self {
             Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::PairStore { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => vec![addr],
-            Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
+            Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Cmov { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
             Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
             Ins::PairLoad { first, second, .. } => vec![first, second],
             Ins::FBinMem { b: FMem::At(addr), .. } | Ins::FMulSubMem { c: FMem::At(addr), .. } | Ins::FMulMemSub { b: FMem::At(addr), .. } => vec![addr],
@@ -1072,7 +1072,7 @@ impl Ins {
     fn numbers_mut(&mut self) -> Vec<&mut Op> {
         match self {
             Ins::Mov { src, .. } | Ins::Store { src, .. } | Ins::MemBin { src, .. } => vec![src],
-            Ins::Bin { b, .. } | Ins::Set { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } | Ins::Cmov { cmp: Cmp::Regs(_, b), .. } => vec![b],
+            Ins::Bin { b, .. } | Ins::Set { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } | Ins::Cmov { cmp: Cmp::Regs(_, b) | Cmp::Left(_, _, b), .. } => vec![b],
             Ins::Shift { count, .. } | Ins::ShiftZeros { count, .. } => vec![count],
             Ins::Call { args, .. } => args.iter_mut().map(|(arg, _)| arg).collect(),
             _ => Vec::new(),
@@ -17779,7 +17779,6 @@ fn slots_named(f: &Func) -> Vec<bool> {
                 Ins::Vector(_) => return vec![true; f.slots.len()],
                 Ins::Call { kept, .. } => kept.iter().flatten().for_each(|(slot, ..)| named[*slot] = true),
                 Ins::Utf8 { slot, .. } => named[*slot] = true,
-                Ins::Cmov { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => note(&mut named, addr),
                 _ => ins.clone().addrs_mut().into_iter().for_each(|addr| note(&mut named, addr)),
             }
         }

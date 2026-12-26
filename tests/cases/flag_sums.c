@@ -8,6 +8,6 @@ int main(void) {
         if (l[i]) { on += i; n++; } else off += i;
         if (b[i]) bytes += i;
     }
-    printf("%lld %lld %lld\n%lld %lld\n%lld 0\n", on, on, off, bytes, bytes, n * -5000000000LL);
+    printf("%lld %lld %lld\n%lld %lld\n%lld 0\n1 2\n", on, on, off, bytes, bytes, n * -5000000000LL);
     return 0;
 }
