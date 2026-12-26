@@ -3021,7 +3021,10 @@ impl Lowering<'_> {
                 out.push(statement(e));
             }
             IRNode::Eval(e) => {
-                let e = self.expr(e);
+                let e = match self.made_in_list(e) {
+                    Some(made) => made,
+                    None => self.expr(e),
+                };
                 out.push(statement(e));
             }
             // the value is worked out, then what the function holds is cleaned up, then it returns
@@ -5416,6 +5419,38 @@ impl Lowering<'_> {
         value
     }
 
+    /// `orders.append(Order { ... })`: the struct made right in its place in the list, not made
+    /// elsewhere and copied there; where its values are the same with the list one longer (they
+    /// read no memory and call nothing).
+    fn made_in_list(&mut self, e: &Expr) -> Option<Expr> {
+        let Expr::Method { receiver, method, args } = e else { return None };
+        let [Expr::StructLit { name: Some(strukt), fields, call: false, heap: Heap::No, .. }] = &args[..] else { return None };
+        if !matches!(&**receiver, Expr::Variable(_)) || !matches!(method.as_str(), "append" | "push" | "push_back" | "add") {
+            return None;
+        }
+        let ty = self.types.of(receiver);
+        let list = list_name(&ty)?;
+        let element = self.types.list_element(&ty)?;
+        let def = self.defs.strukt(strukt)?;
+        if element != Ty::Struct(strukt.clone()) || def.newtype.is_some() || self.defs.method(&list, "__next__sf").is_none() {
+            return None;
+        }
+        fn same(e: &Expr) -> bool {
+            match e {
+                Expr::Literal(_) | Expr::Variable(_) => true,
+                Expr::Unary { op: Token::Star | Token::Ampersand, .. } => false,
+                Expr::Binary { .. } | Expr::Unary { .. } | Expr::Cast { .. } | Expr::At { .. } => super::optimize::children(e).into_iter().all(same),
+                _ => false,
+            }
+        }
+        if !fields.iter().all(|(_, value)| same(value) && !self.types.of(value).is_record()) {
+            return None;
+        }
+        let area = pointer_to(self.area(&element));
+        let place = self.expr(&Expr::Method { receiver: receiver.clone(), method: "__next__sf".to_string(), args: Vec::new() });
+        Some(self.literal_in(cast(place, area), strukt, fields, false))
+    }
+
     /// What a field of type `ty` is where a struct's literal leaves it out, if that's more than zeros.
     fn empty_value(&self, ty: &Ty) -> Option<Expr> {
         if list_name(ty).is_some() {
@@ -5558,7 +5593,7 @@ impl Lowering<'_> {
             // (every byte written by the fields: nothing to zero first)
             let plain = indices.len() == def.fields.len() && !l.defs.is_polymorphic(&def.name) && def.fields.iter().all(|f| {
                 let ty = Ty::from_declared(&f.ty);
-                !ty.in_memory() && !ty.counted()
+                (!ty.in_memory() || matches!(ty, Ty::I64 | Ty::U64)) && !ty.counted()
             });
             let mut covered = vec![false; size as usize];
             if plain {

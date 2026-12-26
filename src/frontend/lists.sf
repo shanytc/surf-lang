@@ -66,6 +66,14 @@ impl<T> List<T> {
         self.count += 1;
     }
 
+    // The place of one more value at the end, which the compiler then makes there (see `lower`'s
+    // `made_in_list`).
+    fn __next__sf(&mut self) -> *T {
+        self.reserve(1);
+        self.count += 1;
+        return &self.items[self.count - 1];
+    }
+
     fn len(&self) -> int {
         return self.count;
     }

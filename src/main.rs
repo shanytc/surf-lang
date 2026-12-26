@@ -556,7 +556,7 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
     std::panic::set_hook(Box::new(|_| {})); // report the message ourselves, without a backtrace hint
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // (lists of structs in two parts, where that's quicker: see `layout`)
-        if opt >= Opt::O2 && opt != Opt::Os {
+        if opt >= Opt::O2 {
             surf_lang::frontend::layout::split(&mut ir, &mut parser.functions, &mut parser.defs);
         }
         // (only the fields used of a struct read from a list)

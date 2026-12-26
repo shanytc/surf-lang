@@ -738,7 +738,7 @@ pub const UNWRITTEN: &str = "__sf_unwritten";
 const FORESEEN: &[&str] = &[
     "new", "drop", "from", "len", "push", "append", "filled", "value_at", "from_list", "deref", "try_send", "__index__", "__setitem__", "__getitem__", "__made__", "__hole__", "__key_eq__",
     "__added_at__", "__at__", "__add__", "__coerce__", "__ends__", "__key_hash__", "__str__", "add", "discard", "remove_out", "count_of",
-    "key_at", "get_some", "get_ok", "__entry__", "__slot__", "__kept__", "__add_new__", "__delitem__",
+    "key_at", "get_some", "get_ok", "__entry__", "__slot__", "__kept__", "__add_new__", "__delitem__", "__next__sf",
 ];
 
 /// The names in `tokens` that could be a method's: those of the program (what isn't in `library`), those the

@@ -3163,7 +3163,10 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             if name == crate::frontend::list_loops::INDEX_OF || matches!(name.as_str(), U32_DIV | U32_REM) {
                 return Some((name.clone(), (node, true)));
             }
-            if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone {
+            // (what makes a struct of its fields' values, made in one place: giving it the values takes
+            // more than storing them)
+            let made_once = callers.len() == 1 && name.strip_prefix("__sf_l").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+            if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone && !made_once {
                 let mut calls = false;
                 each_call(body, &mut |called| calls |= !matches!(called, INDEX | NONNULL | ZERO | COPY) && !few_instructions(called));
                 if calls {
@@ -3192,7 +3195,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             // (and for the shortest code, nor is the runtime's, as a C program's calls of its own
             // library are calls: formatting a string, freeing what's kept for reuse)
             let own_calls = callers.iter().any(|c| !crate::frontend::preprocess::library_code(c) && !crate::frontend::runtime::is_runtime(c));
-            if cg.opt == Opt::Os && size > SMALL && own_calls && crate::frontend::runtime::is_runtime(name) {
+            if cg.opt == Opt::Os && size > SMALL && own_calls && !made_once && crate::frontend::runtime::is_runtime(name) {
                 return None;
             }
             // (at -O3, a big function called once stays a function: its caller's code would grow
@@ -10445,7 +10448,6 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 // (an int a loop works out from its counter as `i * k + rest`: moved with it)
                 if self.unroll.is_none()
-                    && !self.f.small
                     && let Some((before, reduced)) = self.reduced(cond, (whole_body, whole_step), (body, step), &start_ranges)
                 {
                     for statement in &before {
@@ -10600,6 +10602,11 @@ impl<'c, 'a> Lower<'c, 'a> {
         top_exprs(body, &mut |e| find(self, e, &counters, &changed, &mut found));
         if let Some(cond) = cond {
             find(self, cond, &counters, &changed, &mut found);
+        }
+        // (for the shorter code, only a place in a list of structs, `i * 72`: a multiplication, a
+        // sign extension and a register more than a pointer moved, see `walks`)
+        if self.f.small {
+            found.retain(|(_, e, _, k)| matches!(e, Expr::Binary { op: Token::Star, .. }) && CodeGen::constant(k).is_some_and(|k| k > 9));
         }
         found.truncate(3);
         if found.is_empty() {
@@ -21368,9 +21375,7 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         if !f.small {
             exponents(&mut f);
         }
-        if together && !f.small {
-            walks::sums_without_jumps(&mut f);
-        }
+        walks::sums_without_jumps(&mut f);
         walks::walks(&mut f);
         let before = (windows && !f.small).then(|| f.clone());
         finish(&mut f);

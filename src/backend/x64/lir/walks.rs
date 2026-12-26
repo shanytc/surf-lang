@@ -133,10 +133,27 @@ pub(super) fn walks(f: &mut Func) {
                 one &= !f.blocks[b].term.uses().iter().any(|u| made.iter().any(|(_, _, d)| d == u));
             }
             let moving = f.fresh(true, false);
-            before.push(Ins::Ext { dst: moving, src: v });
-            match base.filter(|_| one) {
-                Some(base) => {
+            // (from a number, mostly 0, it's that far from the address)
+            let first = if writes[v] == 2 {
+                f.order.iter().filter(|b| !body.contains(b)).flat_map(|b| &f.blocks[*b].ins).find_map(|ins| match ins {
+                    Ins::Mov { dst, src: Op::I(c) } if *dst == v && fits(*c) => Some(*c),
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            let base = base.filter(|_| one);
+            match (base, first) {
+                (Some(base), Some(0)) => before.push(Ins::Mov { dst: moving, src: Op::R(base) }),
+                (Some(base), Some(c)) => before.push(Ins::Lea { dst: moving, addr: Addr::at(Base::Reg(base), c) }),
+                (Some(base), None) => {
+                    before.push(Ins::Ext { dst: moving, src: v });
                     before.push(Ins::Bin { op: BinOp::Add, wide: true, dst: moving, a: moving, b: Op::R(base) });
+                }
+                (None, _) => before.push(Ins::Ext { dst: moving, src: v }),
+            }
+            match base {
+                Some(_) => {
                     for &b in &body {
                         for ins in &mut f.blocks[b].ins {
                             for a in ins.addrs_mut() {
