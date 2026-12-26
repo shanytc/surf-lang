@@ -1176,7 +1176,7 @@ fn __sf_str_put_char(a: *u8, c: int) -> bool {
         return false;
     }
     let head = a as *int;
-    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+    if sizeof(*u8) == 8 {
         // (how many bytes and characters it has, side by side, as one number; the character and
         // the 0 after it as one too)
         let sizes = (head - 5) as *u64;

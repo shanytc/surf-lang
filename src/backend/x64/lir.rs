@@ -3043,6 +3043,16 @@ const ONCE: usize = 200;
 /// As `ONCE`, for a function that takes roots in a loop in a loop.
 const ROOTED: usize = 600;
 
+/// Whether what's written as a call of the runtime's `name` is an instruction or two: a 64-bit
+/// number's sums, shifts and comparisons, a u32's, whether a string is a short one.
+fn few_instructions(name: &str) -> bool {
+    matches!(
+        name,
+        "__sf_short" | "__sf_u32_less" | "__sf_u32_shr" | "__sf_wide_add" | "__sf_wide_sub" | "__sf_wide_mul" | "__sf_wide_and" | "__sf_wide_or" | "__sf_wide_xor"
+            | "__sf_wide_shl" | "__sf_wide_shr" | "__sf_wide_cmp" | "__sf_wide_set" | "__sf_wide_from_int" | "__sf_wide_from_pointer"
+    )
+}
+
 /// Whether a loop in a loop of `nodes` takes a root.
 fn nested_roots(nodes: &[IRNode], depth: usize) -> bool {
     nodes.iter().any(|node| {
@@ -3100,8 +3110,9 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
     for (name, more) in found.into_iter().flatten() {
         callers.entry(name).or_default().extend(more);
     }
-    // (and in the runtime's functions the program has no use for)
-    for (name, more) in cg.others {
+    // (and in the runtime's functions the program has no use for; not for the shorter code, where one
+    // called from a single place that's there goes in it: `__sf_str_put_char` in `__sf_str_append_char`)
+    for (name, more) in cg.others.iter().filter(|_| cg.opt != Opt::Os) {
         callers.entry(callee_of(functions, target, name).to_string()).or_default().extend(more.iter().map(String::as_str));
     }
     let program_callers = &callers;
@@ -3153,7 +3164,7 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
             }
             if cg.opt == Opt::Os && crate::frontend::runtime::is_runtime(name) && !lone {
                 let mut calls = false;
-                each_call(body, &mut |called| calls |= !matches!(called, INDEX | NONNULL | ZERO | COPY));
+                each_call(body, &mut |called| calls |= !matches!(called, INDEX | NONNULL | ZERO | COPY) && !few_instructions(called));
                 if calls {
                     return None;
                 }
@@ -9804,13 +9815,15 @@ impl<'c, 'a> Lower<'c, 'a> {
             // chance where `bound` is large, and may go a way the processor learns where it's
             // small: a version where `a[j] < a[k]` goes without a jump, for a bound above
             // `UNFORESEEN`, and the loop as written for the rest; heap sort's child choice, on a
-            // heap of thousands, and on intro sort's small heaps)
+            // heap of thousands, and on intro sort's small heaps; for the shorter code one version,
+            // without a jump, which is no longer)
             if self.unchosen == 0
-                && !self.f.small
+                && (!self.f.small || self.cg.opt == Opt::Os)
                 && let Some(bound) = self.coin_flips(node)
             {
                 // (a bound known now: the one version)
                 let known = CodeGen::constant(&bound).or_else(|| if let Expr::Variable(b) = bare(&bound) { self.fixed.get(b).copied() } else { None });
+                let known = if self.f.small { known.or(Some(i64::MAX)) } else { known };
                 if let Some(bound) = known {
                     self.unchosen += 1;
                     self.free_choices = bound > UNFORESEEN;
