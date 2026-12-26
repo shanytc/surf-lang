@@ -12464,12 +12464,17 @@ fn read_before(f: &mut Func) {
         if ways.contains(&b) && ways.len() == 1 {
             continue;
         }
+        // (not after a loop what each round of it reads: a register all through the loop, for one read)
+        if ways.iter().any(|w| f.blocks[*w].weight > f.blocks[b].weight) {
+            continue;
+        }
         let mut i = 0;
         let mut set: Vec<V> = Vec::new();
         while i < f.blocks[b].ins.len() && quiet(&f.blocks[b].ins[i]) {
             let ins = f.blocks[b].ins[i].clone();
             let found = match &ins {
-                Ins::Load { dst, addr, size, signed } if writes[*dst] == 1 && !f.float[*dst] => {
+                // (a byte or two, which take an instruction to read: an int is read where it's compared or added, for nothing)
+                Ins::Load { dst, addr, size: size @ (1 | 2), signed } if writes[*dst] == 1 && !f.float[*dst] => {
                     let mut registers = Vec::new();
                     addr.uses(&mut registers);
                     if registers.contains(dst) || registers.iter().any(|r| set.contains(r)) {
