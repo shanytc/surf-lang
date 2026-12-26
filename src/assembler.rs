@@ -494,6 +494,8 @@ struct Assembler<'t> {
     data: Vec<u8>,
     data_fixups: Vec<Fixup>,
     zeros: u32,
+    /// whether the code's section is aligned by 64, not by 16
+    lines: bool,
 }
 
 const UNKNOWN: &str = "the built-in assembler doesn't know this";
@@ -551,7 +553,12 @@ impl<'t> Assembler<'t> {
         }
         match (word, rest) {
             ("option", "casemap:none") | ("end", "") => return Ok(()),
-            (".code", "") | ("surf_text", "segment align(64) alias(\".text$mn\") 'CODE'") => self.section = Some(Section::Code),
+            (".code", "") => self.section = Some(Section::Code),
+            // (the same section, a loop in it at the start of a line the processor caches instructions by)
+            ("surf_text", "segment align(64) alias(\".text$mn\") 'CODE'") => {
+                self.section = Some(Section::Code);
+                self.lines = true;
+            }
             ("surf_text", "ends") => self.section = None,
             (".data", "") => self.section = Some(Section::Data),
             (".data?", "") => self.section = Some(Section::Zeros),
@@ -563,7 +570,7 @@ impl<'t> Assembler<'t> {
                 let id = self.symbol(name);
                 self.symbols[id as usize].public = true;
             }
-            ("align", n) => return self.align(n.parse().ok().filter(|n: &u32| n.is_power_of_two() && *n <= 64).ok_or(UNKNOWN)?),
+            ("align", n) => return self.align(n.parse().ok().filter(|n: &u32| n.is_power_of_two() && *n <= if self.lines { 64 } else { 16 }).ok_or(UNKNOWN)?),
             ("db" | "dw" | "dd" | "dq", values) => return self.values(word, values),
             _ if self.section == Some(Section::Code) => {
                 return match rest {
@@ -1299,7 +1306,7 @@ impl<'t> Assembler<'t> {
         }
 
         let sections: [(&[u8; 8], &[u8], u32, &[(u32, u32, u16)], u32); 3] = [
-            (b".text$mn", &code, code.len() as u32, &relocations, 0x6070_0020),
+            (b".text$mn", &code, code.len() as u32, &relocations, if self.lines { 0x6070_0020 } else { 0x6050_0020 }),
             (b".data\0\0\0", &self.data, self.data.len() as u32, &addresses, 0xC050_0040),
             (b".bss\0\0\0\0", &[], self.zeros, &[], 0xC050_0080),
         ];

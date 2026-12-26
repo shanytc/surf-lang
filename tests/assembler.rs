@@ -142,3 +142,19 @@ fn listings_given() {
         compare(Path::new(&dir), false);
     }
 }
+
+/// The section programs' code is in, aligned by 64: `ml64` makes it beside an empty one of its own, so its
+/// code is compared, what fills the room before each loop with it.
+#[test]
+fn aligned_loops() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("assembler").join("lines").join("loops.asm");
+    let tool = toolchain::find_assembler(Backend::MASM32, Target::WINDOWS_X64).expect("ml64.exe");
+    let made = std::env::temp_dir().join(format!("surf-assembler-{}-loops.obj", std::process::id()));
+    toolchain::assemble(Backend::MASM32, Target::WINDOWS_X64, &tool, &path, &made).unwrap();
+    let theirs = read(&std::fs::read(&made).unwrap());
+    let _ = std::fs::remove_file(made);
+    let theirs = theirs.sections.iter().filter(|s| s.0 == ".text$mn").max_by_key(|s| s.2).unwrap();
+    let ours = read(&assemble_like(&std::fs::read_to_string(&path).unwrap(), Some(&theirs.3)).unwrap());
+    let ours = ours.sections.iter().find(|s| s.0 == ".text$mn").unwrap();
+    assert_eq!((ours.1, ours.2, &ours.3), (theirs.1, theirs.2, &theirs.3));
+}
