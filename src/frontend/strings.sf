@@ -265,18 +265,40 @@ fn __sf_blocks_free() {
     __sf_runs = 0;
 }
 
+// A string's block: 16 bytes before its text say how many hold it, its bytes, its characters and the
+// bytes there's room for; then its bytes and a 0. One with room for 64 or more has 8 bytes more at its
+// end: a character's number and where it starts, the last one looked up (see `__sf_str_offset`). (A
+// list's, lambda's or shared variable's has 24 bytes before it: the function that lets go of what it
+// holds, then how many hold it, -1 and the block's size: see `__sf_fn_new`.)
+// How many bytes the block of a string with room for `room` takes.
+fn __sf_str_held(room: int) -> int {
+    return room + (room >= 64 ? 25 : 17);
+}
+
+// The room a string gets that needs room for `n` bytes: all there is in its block.
+fn __sf_str_room(n: int) -> int {
+    let held = __sf_str_held(n);
+    return n + __sf_block_size(held) - held;
+}
+
+// The last character looked up of string `s`, with room for `room`: none yet.
+fn __sf_str_unplaced(s: *u8, room: int) {
+    if room >= 64 {
+        *((s + room + 1) as *u64) = 0;
+    }
+}
+
 fn __sf_str_new(size: int) -> *u8 {
-    let held = __sf_block_size(size + 25);
-    let block: *u8 = __sf_block((size + 25) as *u8);
+    let room = __sf_str_room(size);
+    let block: *u8 = __sf_block(__sf_str_held(size) as *u8);
     let head = block as *int;
     head[0] = 1;
     head[1] = size;
     head[2] = size;
-    head[3] = 0;
-    head[4] = 0;
-    head[5] = held - 25;
-    let s = block + 24;
+    head[3] = room;
+    let s = block + 16;
     s[size] = 0;
+    __sf_str_unplaced(s, room);
     return s;
 }
 
@@ -413,12 +435,12 @@ fn __sf_str_fit(s: *u8) -> *u8 {
         return s;
     }
     let head = s as *int;
-    let size = head[-5];
-    if size > __sf_short_most() or head[-6] != 1 {
+    let size = head[-3];
+    if size > __sf_short_most() or head[-4] != 1 {
         return s;
     }
     let short = __sf_short_in(s, size);
-    __sf_block_free(s - 24, (head[-1] + 25) as *u8);
+    __sf_block_free(s - 16, __sf_str_held(head[-1]) as *u8);
     return short;
 }
 
@@ -441,8 +463,8 @@ fn __sf_str_done(s: *u8, used: int) -> *u8 {
         }
         i += 1;
     }
-    head[-5] = used;
-    head[-4] = chars;
+    head[-3] = used;
+    head[-2] = chars;
     s[used] = 0;
     return __sf_str_fit(s);
 }
@@ -460,7 +482,7 @@ fn __sf_str_block_size(s: *u8) -> int {
         return 0;
     }
     let head = s as *int;
-    return head[-5];
+    return head[-3];
 }
 
 fn __sf_str_len(s: *u8) -> int {
@@ -481,7 +503,7 @@ fn __sf_str_len(s: *u8) -> int {
         return chars;
     }
     let head = s as *int;
-    return head[-4];
+    return head[-2];
 }
 
 fn __sf_str_empty(s: *u8) -> int {
@@ -545,8 +567,8 @@ fn __sf_str_retain(s: *u8) -> *u8 {
 
 fn __sf_str_retain_slow(s: *u8) {
     let head = s as *int;
-    if head[-6] >= 0 {
-        head[-6] = head[-6] + 1;
+    if head[-4] >= 0 {
+        head[-4] = head[-4] + 1;
     }
 }
 
@@ -564,8 +586,8 @@ fn __sf_str_retain_mt(s: *u8) -> *u8 {
 
 fn __sf_str_retain_mt_slow(s: *u8) {
     let head = s as *int;
-    if head[-6] >= 0 {
-        __sf_atomic_add(&head[-6], 1);
+    if head[-4] >= 0 {
+        __sf_atomic_add(&head[-4], 1);
     }
 }
 
@@ -577,19 +599,19 @@ fn __sf_str_release_mt(s: *u8) {
 
 fn __sf_str_release_mt_slow(s: *u8) {
     let head = s as *int;
-    if head[-6] < 0 {
+    if head[-4] < 0 {
         return;
     }
-    if __sf_atomic_add(&head[-6], -1) == 1 {
-        if head[-5] == -1 {
-            let slot = (s - 16) as **u8;
+    if __sf_atomic_add(&head[-4], -1) == 1 {
+        if head[-3] == -1 {
+            let slot = (s - 24) as **u8;
             if *slot != 0 {
-                __sf_call(sizeof(int), s - 16);
+                __sf_call(sizeof(int), s - 24);
             }
             __sf_block_free(s - 24, head[-2] as *u8);
             return;
         }
-        __sf_block_free(s - 24, (head[-1] + 25) as *u8);
+        __sf_block_free(s - 16, __sf_str_held(head[-1]) as *u8);
     }
 }
 
@@ -623,15 +645,16 @@ fn __sf_fn_static(f: *u8, code: *u8) -> *u8 {
 }
 
 // A lambda's value: a new object of `size` bytes, held once, that starts with the address of the
-// lambda's code. Its header is a string's, but says -1 for its bytes, and has where `drop` is
-// (the function that lets go of what the object holds, or 0) 16 bytes before the object.
+// lambda's code. Its header is a string's, but says -1 for its bytes and the block's size for its
+// characters, and before it is where `drop` is (the function that lets go of what the object holds,
+// or 0), 24 bytes before the object.
 fn __sf_fn_new(size: int, code: *u8, drop: *u8) -> *u8 {
     let start: *u8 = __sf_block((24 + size) as *u8);
     let head = start as *int;
-    head[0] = 1;
-    head[1] = -1;
+    head[2] = 1;
+    head[3] = -1;
     head[4] = 24 + size;
-    let slot = (start + 8) as **u8;
+    let slot = start as **u8;
     *slot = drop;
     let f = start + 24;
     let at = f as **u8;
@@ -696,10 +719,10 @@ fn __sf_cell_new(size: int, drop: *u8) -> *u8 {
     let start: *u8 = __sf_block((24 + size) as *u8);
     memset(start, 0, 24 + size);
     let head = start as *int;
-    head[0] = 1;
-    head[1] = -1;
+    head[2] = 1;
+    head[3] = -1;
     head[4] = 24 + size;
-    let slot = (start + 8) as **u8;
+    let slot = start as **u8;
     *slot = drop;
     return start + 24;
 }
@@ -717,23 +740,23 @@ fn __sf_str_release(s: *u8) {
 
 fn __sf_str_release_slow(s: *u8) {
     let head = s as *int;
-    let left = head[-6] - 1;
+    let left = head[-4] - 1;
     if left < -1 {
         return;
     }
-    head[-6] = left;
+    head[-4] = left;
     if left == 0 {
         // (a lambda's or a shared variable's place: the block's size kept 8 bytes before it; a
         // string's: its bytes and their room)
-        if head[-5] == -1 {
-            let slot = (s - 16) as **u8;
+        if head[-3] == -1 {
+            let slot = (s - 24) as **u8;
             if *slot != 0 {
-                __sf_call(sizeof(int), s - 16);
+                __sf_call(sizeof(int), s - 24);
             }
             __sf_block_free(s - 24, head[-2] as *u8);
             return;
         }
-        __sf_block_free(s - 24, (head[-1] + 25) as *u8);
+        __sf_block_free(s - 16, __sf_str_held(head[-1]) as *u8);
     }
 }
 
@@ -867,14 +890,16 @@ fn __sf_str_offset(s: *u8, i: int) -> int {
         return __sf_str_offset_mt(s, i);
     }
     let head = s as *int;
-    if head[-4] == head[-5] {
+    if head[-2] == head[-3] {
         return i;
     }
     let k = 0;
     let at = 0;
-    if i >= head[-3] {
-        k = head[-3];
-        at = head[-2];
+    let last = (s + head[-1] + 1) as *int;
+    let kept = head[-1] >= 64;
+    if kept && i >= last[0] {
+        k = last[0];
+        at = last[1];
     }
     while k < i {
         at += 1;
@@ -883,8 +908,11 @@ fn __sf_str_offset(s: *u8, i: int) -> int {
         }
         k += 1;
     }
-    head[-3] = i;
-    head[-2] = at;
+    // (not the end, where more may be added)
+    if kept && i < head[-2] {
+        last[0] = i;
+        last[1] = at;
+    }
     return at;
 }
 
@@ -978,7 +1006,7 @@ fn __sf_str_add(a: *u8, b: *u8) -> *u8 {
         memcpy(s + na, __sf_str_bytes(&b), nb);
     }
     let head = s as *int;
-    head[-4] = __sf_str_len(a) + __sf_str_len(b);
+    head[-2] = __sf_str_len(a) + __sf_str_len(b);
     return s;
 }
 
@@ -998,12 +1026,11 @@ fn __sf_str_reset(s: *u8) -> *u8 {
 
 fn __sf_str_reset_slow(s: *u8) -> *u8 {
     let head = s as *int;
-    if head[-6] == 1 && head[-1] > 0 {
-        head[-5] = 0;
-        head[-4] = 0;
+    if head[-4] == 1 && head[-1] > 0 {
         head[-3] = 0;
         head[-2] = 0;
         s[0] = 0;
+        __sf_str_unplaced(s, head[-1]);
         return s;
     }
     __sf_str_release(s);
@@ -1015,12 +1042,11 @@ fn __sf_str_reset_mt(s: *u8) -> *u8 {
         return 0 as *u8;
     }
     let head = s as *int;
-    if head[-6] == 1 && head[-1] > 0 {
-        head[-5] = 0;
-        head[-4] = 0;
+    if head[-4] == 1 && head[-1] > 0 {
         head[-3] = 0;
         head[-2] = 0;
         s[0] = 0;
+        __sf_str_unplaced(s, head[-1]);
         return s;
     }
     __sf_str_release_mt(s);
@@ -1057,15 +1083,16 @@ fn __sf_str_roomy(a: *u8, b: *u8) -> *u8 {
         return a;
     }
     let head = a as *int;
-    let need = head[-5] + __sf_str_size(b);
-    if head[-6] != 1 or need <= head[-1] or head[-1] + 25 < 4096 {
+    let need = head[-3] + __sf_str_size(b);
+    if head[-4] != 1 or need <= head[-1] or head[-1] + 25 < 4096 {
         return a;
     }
     let room = need >= 262144 && need <= 33554432 ? need * 4 : need < 1000000000 ? need * 2 : need;
-    let block: *u8 = realloc(a - 24, room + 25);
+    let block: *u8 = realloc(a - 16, __sf_str_held(room));
     let made = block as *int;
-    made[5] = room;
-    return block + 24;
+    made[3] = room;
+    __sf_str_unplaced(block + 16, room);
+    return block + 16;
 }
 
 fn __sf_str_append_mt(a: *u8, b: *u8) -> *u8 {
@@ -1216,28 +1243,24 @@ fn __sf_str_put_char(a: *u8, c: int) -> bool {
     if sizeof(*u8) == 8 {
         // (how many bytes and characters it has, side by side, as one number; the character and
         // the 0 after it as one too)
-        let sizes = (head - 5) as *u64;
+        let sizes = (head - 3) as *u64;
         let both = *sizes;
         let at = both as int;
-        if head[-6] != 1 or at >= head[-1] {
+        if head[-4] != 1 or at >= head[-1] {
             return false;
         }
         *((a + at) as *u16) = c as u16;
         *sizes = both + 0x100000001u64;
-        head[-3] = 0;
-        head[-2] = 0;
         return true;
     }
-    let n = head[-5];
-    if head[-6] != 1 or n >= head[-1] {
+    let n = head[-3];
+    if head[-4] != 1 or n >= head[-1] {
         return false;
     }
     a[n] = c as u8;
     a[n + 1] = 0;
-    head[-5] = n + 1;
-    head[-4] += 1;
-    head[-3] = 0;
-    head[-2] = 0;
+    head[-3] = n + 1;
+    head[-2] += 1;
     return true;
 }
 
@@ -1248,17 +1271,15 @@ fn __sf_str_put_short(a: *u8, b: *u8) -> bool {
         return false;
     }
     let head = a as *int;
-    let sizes = (head - 5) as *u64;
+    let sizes = (head - 3) as *u64;
     let both = *sizes;
     let at = both as int;
     let text = b as u64;
-    if head[-6] != 1 or at + 7 > head[-1] or (text & 0x8080808080808000u64) != 0 {
+    if head[-4] != 1 or at + 7 > head[-1] or (text & 0x8080808080808000u64) != 0 {
         return false;
     }
     *((a + at) as *u64) = text >> 8;
     *sizes = both + ((text & 255) >> 1) * 0x100000001u64;
-    head[-3] = 0;
-    head[-2] = 0;
     return true;
 }
 
@@ -1270,17 +1291,15 @@ fn __sf_str_put_int(a: *u8, value: int) -> bool {
     let head = a as *int;
     // (both sizes as one number, read and written: one written as two and then read as one would
     // have the processor wait for the writes)
-    let sizes = (head - 5) as *u64;
+    let sizes = (head - 3) as *u64;
     let both = *sizes;
     let at = both as int;
-    if head[-6] != 1 or at + 12 > head[-1] {
+    if head[-4] != 1 or at + 12 > head[-1] {
         return false;
     }
     let n = value >= 0 && value < 100000000 ? __sf_digits_few(value as u64, a + at) : __sf_digits(value as i64, 1, a + at);
     a[at + n] = 0;
     *sizes = both + n as u64 * 0x100000001u64;
-    head[-3] = 0;
-    head[-2] = 0;
     return true;
 }
 
@@ -1289,17 +1308,15 @@ fn __sf_str_put_wide(a: *u8, value: u64, with_sign: int) -> bool {
         return false;
     }
     let head = a as *int;
-    let sizes = (head - 5) as *u64;
+    let sizes = (head - 3) as *u64;
     let both = *sizes;
     let at = both as int;
-    if head[-6] != 1 or at + 24 > head[-1] {
+    if head[-4] != 1 or at + 24 > head[-1] {
         return false;
     }
     let n = value < 100000000 ? __sf_digits_few(value, a + at) : __sf_digits(value, with_sign, a + at);
     a[at + n] = 0;
     *sizes = both + n as u64 * 0x100000001u64;
-    head[-3] = 0;
-    head[-2] = 0;
     return true;
 }
 
@@ -1312,10 +1329,10 @@ fn __sf_str_open(s: *u8) -> *u8 {
         return 0 as *u8;
     }
     let head = s as *int;
-    if head[-6] != 1 {
+    if head[-4] != 1 {
         return 0 as *u8;
     }
-    return s + head[-5];
+    return s + head[-3];
 }
 
 fn __sf_str_open_end(s: *u8, at: *u8) -> *u8 {
@@ -1332,13 +1349,11 @@ fn __sf_str_close(s: *u8, at: *u8) {
         return;
     }
     let head = s as *int;
-    let sizes = (head - 5) as *u64;
+    let sizes = (head - 3) as *u64;
     let both = *sizes;
     let more = ((at - s) as int - both as int) as u64;
     *at = 0;
     *sizes = both + more * 0x100000001u64;
-    head[-3] = 0;
-    head[-2] = 0;
 }
 
 fn __sf_str_fits_char(at: *u8, end: *u8, c: int) -> bool {
@@ -1380,8 +1395,8 @@ fn __sf_str_write_block(at: *u8, end: *u8, b: *u8) -> *u8 {
         return at;
     }
     let head = b as *int;
-    let n = head[-5];
-    if at + n > end or head[-4] != n {
+    let n = head[-3];
+    if at + n > end or head[-2] != n {
         return 0 as *u8;
     }
     memcpy(at, b, n);
@@ -1409,7 +1424,7 @@ fn __sf_str_appended_block(a: *u8, b: *u8) -> *u8 {
     // call of `memcpy` takes longer)
     if a != 0 and a != b and not __sf_short(a) and nb <= 16 {
         let head = a as *int;
-        if head[-6] == 1 and na + nb <= head[-1] {
+        if head[-4] == 1 and na + nb <= head[-1] {
             let from = __sf_str_bytes(&b);
             let to = a + na;
             let chars = 0;
@@ -1419,10 +1434,8 @@ fn __sf_str_appended_block(a: *u8, b: *u8) -> *u8 {
                 chars += (c & 0xC0) != 0x80 ? 1 : 0;
             }
             to[nb] = 0;
-            head[-5] = na + nb;
-            head[-4] = head[-4] + chars;
-            head[-3] = 0;
-            head[-2] = 0;
+            head[-3] = na + nb;
+            head[-2] = head[-2] + chars;
             return a;
         }
     }
@@ -1442,25 +1455,22 @@ fn __sf_str_appended_slow(a: *u8, b: *u8) -> *u8 {
         return __sf_short_join(__sf_short_copy(a), __sf_short_copy(b));
     }
     let head = a as *int;
-    if a != 0 && a != b && not __sf_short(a) && head[-6] == 1 && need <= head[-1] {
+    if a != 0 && a != b && not __sf_short(a) && head[-4] == 1 && need <= head[-1] {
         memcpy(a + na, __sf_str_bytes(&b), nb);
         a[need] = 0;
-        head[-5] = need;
-        head[-4] = head[-4] + __sf_str_len(b);
-        head[-3] = 0;
-        head[-2] = 0;
+        head[-3] = need;
+        head[-2] = head[-2] + __sf_str_len(b);
         return a;
     }
-    let room = __sf_block_size((need * 2 > 7 ? need * 2 : 7) + 25) - 25;
-    let block: *u8 = __sf_block((room + 25) as *u8);
+    let room = __sf_str_room(need * 2 > 7 ? need * 2 : 7);
+    let block: *u8 = __sf_block(__sf_str_held(room) as *u8);
     let made = block as *int;
     made[0] = 1;
     made[1] = need;
     made[2] = __sf_str_len(a) + __sf_str_len(b);
-    made[3] = 0;
-    made[4] = 0;
-    made[5] = room;
-    let s = block + 24;
+    made[3] = room;
+    let s = block + 16;
+    __sf_str_unplaced(s, room);
     if na > 0 {
         memcpy(s, __sf_str_bytes(&a), na);
     }
@@ -1473,7 +1483,7 @@ fn __sf_str_of_char(c: int) -> *u8 {
     let s = __sf_str_new(__sf_str_char_size(c));
     __sf_str_encode(c, s);
     let head = s as *int;
-    head[-4] = 1;
+    head[-2] = 1;
     return __sf_str_fit(s);
 }
 
@@ -1485,7 +1495,7 @@ fn __sf_str_add_char(a: *u8, c: int) -> *u8 {
     }
     __sf_str_encode(c, s + na);
     let head = s as *int;
-    head[-4] = __sf_str_len(a) + 1;
+    head[-2] = __sf_str_len(a) + 1;
     return __sf_str_fit(s);
 }
 
@@ -1498,7 +1508,7 @@ fn __sf_str_char_add(c: int, b: *u8) -> *u8 {
         memcpy(s + nc, __sf_str_bytes(&b), nb);
     }
     let head = s as *int;
-    head[-4] = __sf_str_len(b) + 1;
+    head[-2] = __sf_str_len(b) + 1;
     return __sf_str_fit(s);
 }
 
@@ -1516,7 +1526,7 @@ fn __sf_str_repeat(a: *u8, n: int) -> *u8 {
         i += 1;
     }
     let head = s as *int;
-    head[-4] = __sf_str_len(a) * n;
+    head[-2] = __sf_str_len(a) * n;
     return __sf_str_fit(s);
 }
 
@@ -1972,7 +1982,7 @@ fn __sf_str_reverse(s: *u8) -> *u8 {
         i += n;
     }
     let head = out as *int;
-    head[-4] = __sf_str_len(s);
+    head[-2] = __sf_str_len(s);
     return __sf_str_fit(out);
 }
 
@@ -2008,7 +2018,7 @@ fn __sf_str_pad(s: *u8, width: int, fill: int, side: int) -> *u8 {
         i += 1;
     }
     let head = out as *int;
-    head[-4] = width;
+    head[-2] = width;
     return __sf_str_fit(out);
 }
 

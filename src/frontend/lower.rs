@@ -84,7 +84,9 @@ const STR_TEXT: &str = "__sf_str_c";
 /// How many bytes a short string holds, on a 64-bit target (see `strings.sf`).
 const SHORT: usize = 7;
 /// The bytes before a string's own: who holds it, its sizes (see `strings.sf`)
-const STR_HEADER: usize = 24;
+const STR_HEADER: usize = 16;
+/// The same before a list, a lambda's object or a shared variable (see `__sf_fn_new` in `strings.sf`).
+const OBJECT_HEADER: usize = 24;
 
 /// Whether the program's `new` can have its memory from the small blocks strings and lists are kept
 /// in (see `__sf_block` in `strings.sf`): all of it given back with `delete`, through a pointer to
@@ -4093,11 +4095,14 @@ impl Lowering<'_> {
                 let text_bytes = crate::backend::common::string_bytes(text);
                 let chars = text_bytes.iter().filter(|b| **b & 0xC0 != 0x80).count();
                 let mut data = Vec::new();
-                for part in [-1, text_bytes.len() as i32, chars as i32, 0, 0, 0] {
+                // (long text with characters of more than one byte has a place at its end for the last
+                // one looked up, as a string of its size made by the program: see `strings.sf`)
+                let placed = chars < text_bytes.len() && text_bytes.len() >= 64;
+                for part in [-1, text_bytes.len() as i32, chars as i32, if placed { text_bytes.len() as i32 } else { 0 }] {
                     data.extend(part.to_le_bytes());
                 }
                 data.extend(&text_bytes);
-                data.push(0);
+                data.extend(vec![0; if placed { 9 } else { 1 }]);
                 self.text_data.push(Local { name: name.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
                 self.texts.insert(text.to_string(), name.clone());
                 name
@@ -4156,7 +4161,7 @@ impl Lowering<'_> {
                         let made = name.clone();
                         // (it's given where its own address is kept, 16 bytes before the place)
                         self.generate(&name, vec![("slot".to_string(), bytes())], Type::Void, move |_| {
-                            let place = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(16));
+                            let place = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(OBJECT_HEADER as i64));
                             vec![statement(call(&function, vec![place]))]
                         });
                         call(FN_ADDRESS, vec![Expr::Literal(Literal::String(name))])
@@ -4240,13 +4245,13 @@ impl Lowering<'_> {
             self.function_values.push(name.to_string());
             // (the header says nothing holds it; the code's address is written when it's first used)
             let mut data = Vec::new();
-            for part in [-1i32, 0, 0, 0, 0, 0] {
+            for part in [0i32, 0, -1, 0, 0, 0] {
                 data.extend(part.to_le_bytes());
             }
             data.extend(vec![0; self.pointer as usize]);
             self.text_data.push(Local { name: object.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
         }
-        let at = bin(cast(address_of(Expr::Variable(object)), bytes()), Token::Plus, int(STR_HEADER as i64));
+        let at = bin(cast(address_of(Expr::Variable(object)), bytes()), Token::Plus, int(OBJECT_HEADER as i64));
         let code = call(FN_ADDRESS, vec![Expr::Literal(Literal::String(function_wrapper(name)))]);
         call("__sf_fn_static", vec![at, code])
     }
@@ -4320,7 +4325,7 @@ impl Lowering<'_> {
             let (made, slots) = (dropper.clone(), slots.clone());
             // (it's given where its own address is kept, 16 bytes before the object: see `__sf_str_release`)
             self.generate(&dropper, vec![("slot".to_string(), bytes())], Type::Void, move |l| {
-                let object = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(16));
+                let object = bin(Expr::Variable(param_var(&made, "slot")), Token::Plus, int(OBJECT_HEADER as i64));
                 let mut body = Vec::new();
                 for (_, ty, offset) in &slots {
                     if !l.types.needs_drop(ty) {

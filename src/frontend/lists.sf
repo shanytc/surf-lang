@@ -913,7 +913,7 @@ fn list_join(words: List<string>, separator: string) -> string {
         }
     }
     let head = made as *int;
-    head[-4] = chars;
+    head[-2] = chars;
     *(&out as **u8) = __sf_str_fit(made);
     return out;
 }

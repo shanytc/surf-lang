@@ -2573,7 +2573,7 @@ fn may_be_text(e: &Expr) -> bool {
 }
 
 /// Whether `e` is a string written in the code: the address of its text after its header in the
-/// program's data, `(u8*)&__sf_textN + 24`, or a short string's value, read from `__sf_shortN`
+/// program's data, `(u8*)&__sf_textN + 16`, or a short string's value, read from `__sf_shortN`
 /// (see `frontend::lower`'s `string_literal`).
 fn text_literal(e: &Expr) -> bool {
     match e {
@@ -2586,7 +2586,7 @@ fn text_literal(e: &Expr) -> bool {
                 other => other,
             };
             matches!(start, Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v.starts_with("__sf_text")))
-                && matches!(**right, Expr::Literal(Literal::Int(24)))
+                && matches!(**right, Expr::Literal(Literal::Int(16)))
         }
         _ => false,
     }
