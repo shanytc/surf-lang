@@ -277,6 +277,7 @@ impl IRTranslator {
         // (its loops through lists made quick: see `list_loops`)
         let mut chosen = if opt >= Opt::O1 && target.is_64_bit() { crate::frontend::list_loops::list_loops(chosen, 8, opt == Opt::Os) } else { chosen };
         // the types of the program as written: the optimizer and the code generators use the same
+        crate::incremental::functions(chosen.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name) } else { None }));
         crate::fast::done("chosen by processor and speed");
         let mut types = Types::infer(&chosen);
         types.share();
@@ -286,7 +287,7 @@ impl IRTranslator {
             crate::frontend::byte_loops::byte_loops(&mut chosen, &types);
         }
         // (and the texts of floats it makes: the runtime's code for others left out)
-        let kinds = crate::backend::common::float_kinds(&chosen, &types);
+        let kinds = crate::incremental::settle_bits("floats", crate::backend::common::float_kinds(&chosen, &types) as u64) as i64;
         crate::frontend::optimize::floats(&mut chosen, kinds);
         if opt >= if target.is_64_bit() { Opt::O1 } else { Opt::O2 } {
             chosen = crate::frontend::optimize::optimize(chosen, &types);
@@ -301,7 +302,7 @@ impl IRTranslator {
             "the {} backend can't produce {format:?} for {target}", backend.name()
         );
         let mut dialect = Dialect::new(backend.syntax(), target, format);
-        dialect.unicode = crate::backend::common::prints_unicode(nodes);
+        dialect.unicode = crate::incremental::settle_flag("unicode", crate::backend::common::prints_unicode(nodes));
         dialect.library = !functions.contains_key("main");
         dialect.shared = if dialect.library { shared } else { None };
         let peephole = |asm: String| if opt >= Opt::O1 { crate::backend::peephole::optimize(&asm) } else { asm };

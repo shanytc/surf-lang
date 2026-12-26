@@ -471,7 +471,8 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
             mention(runtime::typed_builtin_for(name, false));
         }
     };
-    let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).collect();
+    let again = crate::incremental::roots();
+    let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).chain(again.iter().map(String::as_str)).collect();
     let mut others: HashMap<String, Vec<String>> = HashMap::default();
     let Some(mut found) = reached(program, &from, &also) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {

@@ -30,6 +30,7 @@ struct Read {
     nodes: Vec<IRNode>,
     functions: HashMap<String, (Vec<(String, Type)>, Type)>,
     function_spans: HashMap<String, Span>,
+    written: Vec<(String, usize, usize, usize)>,
     function_info: HashMap<String, FuncInfo>,
     vars: HashMap<String, VarInfo>,
     checks: Pieces<Check>,
@@ -253,6 +254,7 @@ impl Parser {
             nodes,
             functions: std::mem::take(&mut self.functions),
             function_spans: std::mem::take(&mut self.function_spans),
+            written: std::mem::take(&mut self.written),
             function_info: std::mem::take(&mut self.function_info),
             vars: std::mem::take(&mut self.vars),
             checks: std::mem::take(&mut self.checks),
@@ -320,6 +322,7 @@ impl Parser {
             vars.push(read.vars);
             decls.push(read.func_decls);
             self.function_spans.extend(read.function_spans);
+            self.written.extend(read.written);
             self.checks.append(read.checks);
             self.loop_vars.extend(read.loop_vars);
             self.const_pointees.extend(read.const_pointees);
@@ -374,6 +377,7 @@ impl Parser {
         nodes.extend(read.nodes);
         self.functions.extend(read.functions);
         self.function_spans.extend(read.function_spans);
+        self.written.extend(read.written);
         self.function_info.extend(read.function_info);
         self.vars.extend(read.vars);
         self.checks.append(read.checks);

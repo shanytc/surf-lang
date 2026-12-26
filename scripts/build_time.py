@@ -3,15 +3,15 @@
 
 It makes the same project in Surf, C and Rust: FILES files of FUNCTIONS / FILES functions each (loops, ifs,
 arithmetic, an array, calls of earlier functions), every one of them reached from `main`, so none can be left
-out. For each compiler and level it measures a clean build, a build after one function's body has changed, and
-the executable file; all of the programs must print the same.
+out. For each compiler and level it measures a clean build, with nothing kept from an earlier one, and the
+executable file; all of the programs must print the same. `--again` also measures Surf's own build after one
+function's body has changed (what it saves its user; not a thing to compare).
 
     python3 scripts/build_time.py                       # 10,000 functions in 100 files
     python3 scripts/build_time.py --functions 1000 --files 10
     python3 scripts/build_time.py --surf path/to/surf.exe --levels O0,O3
 
-C is built as a project is, a file at a time on every core (`--jobs`), and only the changed file again after a
-change; Rust as one crate, its incremental builds on for the build after a change. Times are the median of
+C is built as a project is, a file at a time on every core (`--jobs`); Rust as one crate. Times are the median of
 RUNS, in milliseconds. Only the standard library of Python 3.8 or later.
 """
 import argparse
@@ -117,22 +117,19 @@ def command(line, where, env=None):
 
 
 def builders(surf, level, files, jobs):
-    """(heading, clean build, build after `part{middle}` changed), each a function of the folder."""
+    """(heading, the program, clean build, build after `part{middle}` changed or None), the builds functions of the folder."""
     surf_level, gcc_level, cl_level, rust_level = LEVELS[level]
     names = [f"part{f}" for f in range(files)] + ["main"]
-    middle = [f"part{files // 2}"]
     made = []
-    one = lambda where: command([surf, surf_level, "-o", f"surf{EXE}", "main.sf"], where)
-    made.append((f"Surf {surf_level}", f"surf{EXE}", one, one))
+    surf_build = lambda *how: lambda where: command([surf, surf_level, *how, "-o", f"surf{EXE}", "main.sf"], where)
+    made.append((f"Surf {surf_level}", f"surf{EXE}", surf_build("--clean"), surf_build()))
 
     def c_build(cc, compile_line, link_line, env):
-        def build(which):
-            def go(where):
-                with ThreadPoolExecutor(jobs) as pool:
-                    list(pool.map(lambda n: command(compile_line(n), where, env), which))
-                command(link_line([n for n in names]), where, env)
-            return go
-        return build(names), build(middle)
+        def go(where):
+            with ThreadPoolExecutor(jobs) as pool:
+                list(pool.map(lambda n: command(compile_line(n), where, env), names))
+            command(link_line(names), where, env)
+        return go, None
 
     gcc = os.environ.get("MINGW_CC") or (next((c for c in (r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe") if Path(c).exists()), None) if WINDOWS else None) or shutil.which("gcc")
     if gcc:
@@ -144,11 +141,7 @@ def builders(surf, level, files, jobs):
     if shutil.which("rustc"):
         target = ["+stable-x86_64-pc-windows-msvc", "--target", "x86_64-pc-windows-msvc"] if WINDOWS else []
         line = ["rustc", *target, "-Awarnings", f"-Copt-level={rust_level}", "-Cstrip=symbols", "main.rs", "-o", f"rust{EXE}"]
-
-        def clean(where):
-            shutil.rmtree(where / "incremental", ignore_errors=True)
-            command([*line, "-Cincremental=incremental"], where)
-        made.append((f"Rust {rust_level}", f"rust{EXE}", clean, lambda where: command([*line, "-Cincremental=incremental"], where)))
+        made.append((f"Rust {rust_level}", f"rust{EXE}", lambda where: command(line, where), None))
     return made
 
 
@@ -161,6 +154,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 4, 16), help="C files compiled at a time")
     parser.add_argument("--levels", default="O0,O3,Os")
     parser.add_argument("--without", default="", help="compilers to leave out (`rust`: it takes half an hour at -O3)")
+    parser.add_argument("--again", action="store_true", help="also Surf's build after a change")
     args = parser.parse_args()
     surf = str(Path(args.surf).resolve()) if args.surf else None
     if not surf:
@@ -182,13 +176,16 @@ def main():
                         clean(where)
                         took.append((time.perf_counter() - start) * 1000)
                         first = subprocess.run([str(where / exe)], capture_output=True, text=True).stdout.strip()
+                        second = first
+                        if not again or not args.again:
+                            continue
                         write(where, args.functions, args.files, changed=True)
                         start = time.perf_counter()
                         again(where)
                         after.append((time.perf_counter() - start) * 1000)
                         second = subprocess.run([str(where / exe)], capture_output=True, text=True).stdout.strip()
                     said[name] = (first, second)
-                    row = [name, f"{statistics.median(took):,.0f}", f"{statistics.median(after):,.0f}", f"{(where / exe).stat().st_size / 1000:,.0f}"]
+                    row = [name, f"{statistics.median(took):,.0f}", f"{statistics.median(after):,.0f}" if after else "", f"{(where / exe).stat().st_size / 1000:,.0f}"]
                 except RuntimeError as e:
                     print(e, file=sys.stderr)
                     row = [name, "doesn't build", "", ""]

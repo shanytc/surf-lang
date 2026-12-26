@@ -4563,6 +4563,14 @@ fn names_of_plain(tokens: &[Tok]) -> Option<HashSet<String>> {
 }
 
 /// The tokens of `text` from `start` on, and the errors in it.
+/// The braces of `text`, Surf's: whether each opens, and past which character it is. None if there's something in
+/// it that's no token.
+pub fn braces(text: &str) -> Option<Vec<(bool, usize)>> {
+    let chars: Vec<char> = text.chars().collect();
+    let (tokens, _, _) = lexed(&chars, 0);
+    Some(tokens.iter().filter(|(t, _)| matches!(t, Token::LBrace | Token::RBrace)).map(|(t, at)| (*t == Token::LBrace, at.end)).collect())
+}
+
 fn lexed(text: &[char], start: usize) -> (Vec<Tok>, Vec<Diagnostic>, bool) {
     let mut lexer = Lexer::over(text, start);
     let mut tokens = Vec::new();
@@ -4692,7 +4700,7 @@ impl Pre {
             let read = part.iter().filter_map(|path| {
                 let named = path.clone();
                 let path = path.is_file().then(|| path.canonicalize().ok()).flatten()?;
-                let text = std::fs::read_to_string(&path).ok()?;
+                let text = crate::incremental::read(&path).ok()?;
                 let mut chars: Vec<char> = text.chars().collect();
                 chars.push('\n');
                 let (tokens, errors, hit_unterminated_string) = lexed(&chars, 0);
@@ -5090,7 +5098,7 @@ impl Pre {
     /// `#include "file"` (written `written`, at `at`): its text pasted here, unless it has
     /// `#pragma once` and was read already.
     fn include(&mut self, found: &Path, written: &str, at: Span) {
-        let Ok(text) = std::fs::read_to_string(found) else {
+        let Ok(text) = crate::incremental::read(found) else {
             let _ = found;
             self.errors.push(Diagnostic::error(format!("cannot find `{written}`")).label(at, "looked for next to this file"));
             return;
@@ -5106,6 +5114,7 @@ impl Pre {
         // (an import of it later finds it read)
         self.imported.insert(canonical.clone());
         let name = self.shown_name(&canonical);
+        crate::incremental::file(&name, &canonical);
         let dir = canonical.parent().map(Path::to_path_buf).unwrap_or_default();
         self.file(&name, &text, &dir, Some(canonical));
     }
@@ -5125,12 +5134,13 @@ impl Pre {
         }
         let text = match self.ahead.get(&canonical) {
             Some(ahead) => ahead.text.clone(),
-            None => match std::fs::read_to_string(&canonical) {
+            None => match crate::incremental::read(&canonical) {
                 Ok(text) => text,
                 Err(_) => return false,
             },
         };
         let name = self.shown_name(&canonical);
+        crate::incremental::file(&name, &canonical);
         let dir = canonical.parent().map(Path::to_path_buf).unwrap_or_default();
         self.file(&name, &text, &dir, Some(canonical));
         true

@@ -1,0 +1,947 @@
+//! A big program built again after a change: only the functions that changed are made again.
+//!
+//! A program whose code is assembled in parts (see `toolchain::code_parts`) leaves a record of its build in a
+//! folder beside it (`prog.surf-cache`): what it was built with and from, where each function is written, each
+//! part's assembly and object, and what the code of its functions took for granted about the others
+//! (`settle`). The next build compares the files with those. Where only bodies of functions changed, it
+//! compiles a small program of those functions and all that they call, puts their code in the place of the
+//! old in the part they're in, assembles that part and links the parts. Anything else (a new function,
+//! another signature, a fact about the whole program that no longer holds) is built from the start, as
+//! `--clean` does. A program made again has the same code in each function as one built from the start.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+use crate::fast::{HashMap, HashSet};
+
+// ---------------------------------------------------------------- what's known of the whole program
+
+/// What the code of the functions takes for granted of the whole program: names, and what's said of each.
+pub type Facts = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Default)]
+struct Given {
+    facts: Facts,
+    /// the functions made again
+    changed: HashSet<String>,
+    /// files by their full paths, as the small program has them
+    files: HashMap<PathBuf, String>,
+}
+
+#[derive(Default)]
+enum Mode {
+    /// neither kept nor given (a small program, the tests)
+    #[default]
+    Off,
+    /// kept for the next build; and the files read: the name shown, and the full path
+    Kept(Facts, Vec<(String, PathBuf)>, Vec<Found>),
+    /// as the record says; and whether something in the small program is otherwise
+    Given(Box<Given>, bool),
+}
+
+static MODE: RwLock<Mode> = RwLock::new(Mode::Off);
+
+fn is_off() -> bool {
+    matches!(*MODE.read().unwrap(), Mode::Off)
+}
+
+/// Start to keep the facts and files of a build.
+pub fn keep() {
+    *MODE.write().unwrap() = Mode::Kept(Facts::default(), Vec::new(), Vec::new());
+}
+
+/// A file as the parser had it: the name shown, and its functions (see `written`).
+pub type Found = (String, Vec<(String, usize, usize, usize)>);
+
+/// What the parser found: where each function is written, and the program's variables.
+pub fn parsed<'n>(sources: &crate::diagnostics::Sources, written: &[(String, usize, usize, usize)], globals: impl Iterator<Item = &'n String>) {
+    if let Mode::Kept(facts, _, found) = &mut *MODE.write().unwrap() {
+        *found = sources.files.iter().map(|f| (f.name.clone(), Vec::new())).collect();
+        for (name, at, open, end) in written {
+            if let Some(i) = sources.files.iter().position(|f| (f.start..f.end).contains(at)) {
+                let start = sources.files[i].start;
+                found[i].1.push((name.clone(), at - start, open - start, end - start));
+            }
+        }
+        // (the program's own first)
+        found.swap(0, sources.main);
+        for (_, functions) in found {
+            functions.sort_by_key(|(_, at, ..)| *at);
+        }
+        facts.insert("globals".to_string(), globals.filter_map(|g| g.strip_prefix("__sf_g_")).map(|g| (g.to_string(), String::new())).collect());
+    }
+}
+
+/// What was kept since `keep`.
+pub fn kept() -> Option<(Facts, Vec<(String, PathBuf)>, Vec<Found>)> {
+    match std::mem::take(&mut *MODE.write().unwrap()) {
+        Mode::Kept(facts, files, found) => Some((facts, files, found)),
+        _ => None,
+    }
+}
+
+/// The functions that are made though nothing in the small program calls them.
+pub fn roots() -> Vec<String> {
+    match &*MODE.read().unwrap() {
+        Mode::Given(given, _) => given.changed.iter().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A fact about functions, `what`: what's said of each named in `now`. It's kept, or made what the record says:
+/// of a function made again it must be the same (others' code was made knowing it); of the others, the small
+/// program may not show it all. `more`: the small program may only say what the record does.
+fn settle_all(what: &str, now: BTreeMap<String, String>, more: bool) -> BTreeMap<String, String> {
+    let mut mode = MODE.write().unwrap();
+    match &mut *mode {
+        Mode::Off => now,
+        Mode::Kept(facts, ..) => {
+            facts.insert(what.to_string(), now.clone());
+            now
+        }
+        Mode::Given(given, otherwise) => {
+            let none = BTreeMap::new();
+            let (known, before) = (given.facts.get("functions").unwrap_or(&none), given.facts.get(what).unwrap_or(&none));
+            if more {
+                // (a call that reads the result of a function that was made to give none)
+                if let Some((name, _)) = now.iter().find(|(name, _)| known.contains_key(*name) && !before.contains_key(*name)) {
+                    crate::fast::done(&format!("otherwise: {what} {name}"));
+                    *otherwise = true;
+                }
+            } else if let Some(name) = given.changed.iter().find(|name| now.get(*name) != before.get(*name)) {
+                crate::fast::done(&format!("otherwise: {what} {name}"));
+                *otherwise = true;
+            }
+            let mut settled = before.clone();
+            settled.extend(now.into_iter().filter(|(name, _)| !known.contains_key(name)));
+            settled
+        }
+    }
+}
+
+/// See `settle_all`: names something is said of in the whole program (the functions whose results are read).
+pub fn settle_names(what: &str, now: HashSet<String>) -> HashSet<String> {
+    if is_off() {
+        return now;
+    }
+    settle_all(what, now.into_iter().map(|name| (name, String::new())).collect(), true).into_keys().collect()
+}
+
+/// See `settle_all`: functions for which something holds, by their own code.
+pub fn settle_functions(what: &str, now: HashSet<String>) -> HashSet<String> {
+    if is_off() {
+        return now;
+    }
+    settle_all(what, now.into_iter().map(|name| (name, String::new())).collect(), false).into_keys().collect()
+}
+
+/// See `settle_all`: a number for each parameter of a function, by its own code.
+pub fn settle_params(what: &str, now: HashMap<String, Vec<u8>>) -> HashMap<String, Vec<u8>> {
+    if is_off() {
+        return now;
+    }
+    let written = now.into_iter().map(|(name, each)| (name, each.iter().map(|n| char::from(b'0' + n)).collect())).collect();
+    settle_all(what, written, false).into_iter().map(|(name, each)| (name, each.bytes().map(|n| n - b'0').collect())).collect()
+}
+
+/// See `settle_params`.
+pub fn settle_flags(what: &str, now: HashMap<String, Vec<bool>>) -> HashMap<String, Vec<bool>> {
+    if is_off() {
+        return now;
+    }
+    let numbers = now.into_iter().map(|(name, each)| (name, each.into_iter().map(u8::from).collect())).collect();
+    settle_params(what, numbers).into_iter().map(|(name, each)| (name, each.into_iter().map(|n| n != 0).collect())).collect()
+}
+
+/// A fact about the whole program as bits, each something that is so somewhere in it: the small program may
+/// have no other.
+pub fn settle_bits(what: &str, now: u64) -> u64 {
+    let mut mode = MODE.write().unwrap();
+    match &mut *mode {
+        Mode::Off => now,
+        Mode::Kept(facts, ..) => {
+            facts.entry("program".to_string()).or_default().insert(what.to_string(), now.to_string());
+            now
+        }
+        Mode::Given(given, otherwise) => {
+            let before = given.facts.get("program").and_then(|p| p.get(what)).and_then(|n| n.parse().ok()).unwrap_or(0);
+            if now & !before != 0 {
+                crate::fast::done(&format!("otherwise: {what}"));
+                *otherwise = true;
+            }
+            before
+        }
+    }
+}
+
+pub fn settle_flag(what: &str, now: bool) -> bool {
+    settle_bits(what, now.into()) != 0
+}
+
+/// The program's functions, by name.
+pub fn functions<'n>(names: impl Iterator<Item = &'n String>) {
+    if let Mode::Kept(facts, ..) = &mut *MODE.write().unwrap() {
+        facts.insert("functions".to_string(), names.map(|name| (name.clone(), String::new())).collect());
+    }
+}
+
+/// A file of the program read, shown as `name` in errors.
+pub fn file(name: &str, path: &Path) {
+    // (a program may be read twice: see `Parser::abridged`)
+    if let Mode::Kept(_, files, _) = &mut *MODE.write().unwrap()
+        && !files.iter().any(|(_, read)| read == path)
+    {
+        files.push((name.to_string(), path.to_path_buf()));
+    }
+}
+
+/// The text of a file: as it is, or as the small program has it.
+pub fn read(path: &Path) -> std::io::Result<String> {
+    if let Mode::Given(given, _) = &*MODE.read().unwrap()
+        && let Some(text) = path.canonicalize().ok().and_then(|path| given.files.get(&path))
+    {
+        return Ok(text.clone());
+    }
+    std::fs::read_to_string(path)
+}
+
+// ---------------------------------------------------------------- the record
+
+/// Where a function is written in its file: its item's start, the `{` of its body, and past its `}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    pub name: String,
+    pub start: usize,
+    pub open: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SourceFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub time: u128,
+    pub text: String,
+    pub functions: Vec<Written>,
+}
+
+pub struct Record {
+    /// what the program was built with: the compiler and its options
+    pub key: String,
+    pub libraries: Vec<String>,
+    /// how many times it was made again since it was built from the start
+    pub again: usize,
+    /// (the first is the program's own)
+    pub files: Vec<SourceFile>,
+    pub facts: Facts,
+    /// the functions each part defines
+    pub parts: Vec<Vec<String>>,
+    /// what the runtime's object defines
+    pub runtime: Vec<String>,
+    /// the names the program's data has
+    pub data: Vec<String>,
+}
+
+/// Numbers and texts one after another: a text after how many bytes it has.
+#[derive(Default)]
+struct Out(Vec<u8>);
+
+impl Out {
+    fn number(&mut self, n: u64) {
+        self.0.extend(n.to_le_bytes());
+    }
+    fn text(&mut self, text: &str) {
+        self.number(text.len() as u64);
+        self.0.extend(text.as_bytes());
+    }
+    fn texts(&mut self, texts: &[String]) {
+        self.number(texts.len() as u64);
+        texts.iter().for_each(|t| self.text(t));
+    }
+}
+
+struct In<'b>(&'b [u8]);
+
+impl<'b> In<'b> {
+    fn number(&mut self) -> Option<u64> {
+        let (n, rest) = self.0.split_first_chunk::<8>()?;
+        self.0 = rest;
+        Some(u64::from_le_bytes(*n))
+    }
+    fn count(&mut self) -> Option<usize> {
+        // (no more things than bytes left)
+        self.number().map(|n| n as usize).filter(|n| *n <= self.0.len())
+    }
+    fn text(&mut self) -> Option<String> {
+        let size = self.count()?;
+        let (text, rest) = self.0.split_at(size);
+        self.0 = rest;
+        String::from_utf8(text.to_vec()).ok()
+    }
+    fn texts(&mut self) -> Option<Vec<String>> {
+        (0..self.count()?).map(|_| self.text()).collect()
+    }
+}
+
+/// The folder of the record of the program `exe`.
+pub fn folder(exe: &Path) -> PathBuf {
+    exe.with_extension("surf-cache")
+}
+
+/// The file of a part's assembly or object (part 0 is the first; the runtime's: `None`).
+pub fn part(folder: &Path, i: Option<usize>, extension: &str) -> PathBuf {
+    match i {
+        Some(i) => folder.join(format!("part{}.{extension}", i + 1)),
+        None => folder.join(format!("runtime.{extension}")),
+    }
+}
+
+impl Record {
+    pub fn write(&self, folder: &Path) -> std::io::Result<()> {
+        let mut out = Out::default();
+        out.text(&self.key);
+        out.texts(&self.libraries);
+        out.number(self.again as u64);
+        out.number(self.files.len() as u64);
+        for f in &self.files {
+            out.text(&f.path.to_string_lossy());
+            out.number(f.size);
+            out.number(f.time as u64);
+            out.text(&f.text);
+            out.number(f.functions.len() as u64);
+            for w in &f.functions {
+                out.text(&w.name);
+                [w.start, w.open, w.end].iter().for_each(|n| out.number(*n as u64));
+            }
+        }
+        out.number(self.facts.len() as u64);
+        for (what, said) in &self.facts {
+            out.text(what);
+            out.number(said.len() as u64);
+            for (name, value) in said {
+                out.text(name);
+                out.text(value);
+            }
+        }
+        out.number(self.parts.len() as u64);
+        self.parts.iter().for_each(|p| out.texts(p));
+        out.texts(&self.runtime);
+        out.texts(&self.data);
+        // (whole or not at all: written beside and then named)
+        let (new, path) = (folder.join("record.new"), folder.join("record"));
+        std::fs::write(&new, out.0)?;
+        std::fs::rename(new, path)
+    }
+
+    /// The record in `folder`, if it's there, whole, and of a program built with `key`.
+    pub fn read(folder: &Path, key: &str) -> Option<Record> {
+        let bytes = std::fs::read(folder.join("record")).ok()?;
+        let mut from = In(&bytes);
+        if from.text()? != key {
+            return None;
+        }
+        let (libraries, again) = (from.texts()?, from.number()? as usize);
+        let files = (0..from.count()?)
+            .map(|_| {
+                let (path, size, time, text) = (PathBuf::from(from.text()?), from.number()?, u128::from(from.number()?), from.text()?);
+                let functions = (0..from.count()?).map(|_| Some(Written { name: from.text()?, start: from.number()? as usize, open: from.number()? as usize, end: from.number()? as usize })).collect::<Option<_>>()?;
+                Some(SourceFile { path, size, time, text, functions })
+            })
+            .collect::<Option<_>>()?;
+        let facts = (0..from.count()?)
+            .map(|_| {
+                let what = from.text()?;
+                let said = (0..from.count()?).map(|_| Some((from.text()?, from.text()?))).collect::<Option<_>>()?;
+                Some((what, said))
+            })
+            .collect::<Option<_>>()?;
+        let parts = (0..from.count()?).map(|_| from.texts()).collect::<Option<_>>()?;
+        Some(Record { key: key.to_string(), libraries, again, files, facts, parts, runtime: from.texts()?, data: from.texts()? })
+    }
+}
+
+/// How big file `path` is and when it was last written.
+pub fn state(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let time = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some((meta.len(), time & u128::from(u64::MAX)))
+}
+
+// ---------------------------------------------------------------- what changed
+
+fn in_name(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
+}
+
+/// The names (and words, and numbers) in `text`, wherever they are: in a string or a comment too, which costs a
+/// function more in the small program at worst.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_ascii() && !in_name(c as u8)).filter(|w| !w.is_empty() && !w.as_bytes()[0].is_ascii_digit())
+}
+
+/// Where the item of the function whose name is at byte `name` of `text` starts, if all of it can be told: its
+/// line starts it, and what's before it has ended (no attribute, decorator or `template` belongs to it).
+fn item_start(text: &str, name: usize) -> Option<usize> {
+    let start = text[..name].rfind('\n').map_or(0, |at| at + 1);
+    let before = &text[start..name];
+    if before.starts_with(char::is_whitespace) || !before.bytes().all(|c| in_name(c) || matches!(c, b' ' | b'*' | b'<' | b'>' | b',' | b'[' | b']')) {
+        return None;
+    }
+    let mut above = text[..start].lines().rev().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("//"));
+    match above.next() {
+        None => Some(start),
+        Some(line) => (line.ends_with(['}', ';'])).then_some(start),
+    }
+}
+
+/// The functions of file `text` that can be told apart from the rest of it, from what the parser found: each's
+/// name, and the places (in characters) of its name, its `{` and past its `}`.
+pub fn written(text: &str, found: &[(String, usize, usize, usize)]) -> Vec<Written> {
+    // (characters to bytes)
+    let ascii = text.is_ascii();
+    let places: Vec<usize> = if ascii { Vec::new() } else { text.char_indices().map(|(at, _)| at).chain([text.len()]).collect() };
+    let byte = |at: usize| if ascii { Some(at) } else { places.get(at).copied() };
+    let mut out: Vec<Written> = Vec::new();
+    for (name, at, open, end) in found {
+        let (Some(at), Some(open), Some(end)) = (byte(*at), byte(*open), byte(*end)) else { continue };
+        // (as it's written there, and not one made of a macro or inside another)
+        if end > text.len() || !text[at..].starts_with(name.as_str()) || !text[open..].starts_with('{') || !text[..end].ends_with('}') || out.last().is_some_and(|last| last.end > at) {
+            continue;
+        }
+        if let Some(start) = item_start(text, at) {
+            out.push(Written { name: name.clone(), start, open, end });
+        }
+    }
+    out
+}
+
+/// Past the `}` that ends the block that `text` starts with (at its `{`).
+fn block_end(text: &str) -> Option<usize> {
+    let (mut depth, mut chars) = (0usize, 0usize);
+    for (open, end) in crate::frontend::preprocess::braces(text)? {
+        if open {
+            depth += 1;
+        } else {
+            depth = depth.checked_sub(1)?;
+        }
+        if depth == 0 {
+            chars = end;
+            break;
+        }
+    }
+    if chars == 0 {
+        return None;
+    }
+    Some(if text.is_ascii() { chars } else { text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at) })
+}
+
+/// Where the functions of `old` are in `text`, and which have another body: None if anything else changed.
+fn compared(old: &SourceFile, text: &str) -> Option<(Vec<Written>, Vec<usize>)> {
+    let (mut at, mut from) = (0, 0);
+    let (mut functions, mut changed) = (Vec::with_capacity(old.functions.len()), Vec::new());
+    for (i, f) in old.functions.iter().enumerate() {
+        // what's before its body is the same
+        let same = &old.text[from..f.open];
+        if !text.get(at..)?.starts_with(same) {
+            return None;
+        }
+        let (start, open) = (at + f.start - from, at + same.len());
+        let body = &old.text[f.open..f.end];
+        let end = if text[open..].starts_with(body) {
+            open + body.len()
+        } else {
+            let end = open + block_end(&text[open..])?;
+            // (a line for the preprocessor may change what's after it)
+            if text[open..end].lines().chain(body.lines()).any(|line| line.trim_start().starts_with('#')) {
+                return None;
+            }
+            changed.push(i);
+            end
+        };
+        functions.push(Written { name: f.name.clone(), start, open, end });
+        (at, from) = (end, f.end);
+    }
+    (text.get(at..)? == &old.text[from..]).then_some((functions, changed))
+}
+
+/// How a function uses the program's variables: each time one is named, with what's around it.
+fn uses<'t>(text: &'t str, globals: &HashSet<&str>) -> Vec<(&'t str, String)> {
+    let mut out = Vec::new();
+    for name in words(text).filter(|w| globals.contains(w)) {
+        let at = name.as_ptr() as usize - text.as_ptr() as usize;
+        let before: String = text[..at].chars().rev().filter(|c| !c.is_whitespace()).take(2).collect();
+        let after: String = text[at + name.len()..].chars().filter(|c| !c.is_whitespace()).take(2).collect();
+        out.push((name, before + " " + &after));
+    }
+    out
+}
+
+/// What's to be done for a program that was built before.
+pub enum Next {
+    /// nothing in it changed
+    Same,
+    /// `Small`: these functions are to be made again
+    Again(Small),
+    /// all of it is to be made
+    All,
+}
+
+/// The program that makes the changed functions.
+pub struct Small {
+    pub main: String,
+    files: HashMap<PathBuf, String>,
+    pub changed: HashSet<String>,
+}
+
+impl Record {
+    /// Compares the files with the record's, which then has them as they are now.
+    pub fn compare(&mut self) -> Next {
+        let mut changed: HashSet<String> = HashSet::default();
+        let mut globals: Option<HashSet<String>> = None;
+        for i in 0..self.files.len() {
+            let Some((size, time)) = state(&self.files[i].path) else { return Next::All };
+            if (size, time) == (self.files[i].size, self.files[i].time) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&self.files[i].path) else { return Next::All };
+            if text != self.files[i].text {
+                let Some((functions, others)) = compared(&self.files[i], &text) else { return Next::All };
+                let globals = globals.get_or_insert_with(|| self.facts.get("globals").map(|g| g.keys().cloned().collect()).unwrap_or_default());
+                let globals: HashSet<&str> = globals.iter().map(String::as_str).collect();
+                let old = &self.files[i];
+                for k in others {
+                    // (what's known of the program's variables is so while they're used in the same way)
+                    if uses(&old.text[old.functions[k].open..old.functions[k].end], &globals) != uses(&text[functions[k].open..functions[k].end], &globals) {
+                        crate::fast::done("otherwise: a variable of the program");
+                        return Next::All;
+                    }
+                    changed.insert(functions[k].name.clone());
+                }
+                self.files[i].functions = functions;
+                self.files[i].text = text;
+            }
+            (self.files[i].size, self.files[i].time) = (size, time);
+        }
+        if changed.is_empty() {
+            return Next::Same;
+        }
+        self.small(changed).map_or(Next::All, Next::Again)
+    }
+
+    /// The program of the functions `changed` and what they call: the others left out, their lines empty, so
+    /// that the places in it are the same.
+    pub fn small(&self, changed: HashSet<String>) -> Option<Small> {
+        let mut places: HashMap<&str, (usize, usize)> = HashMap::default();
+        for (i, f) in self.files.iter().enumerate() {
+            for (k, w) in f.functions.iter().enumerate() {
+                if places.insert(&w.name, (i, k)).is_some() {
+                    return None;
+                }
+            }
+        }
+        let mut wanted: HashSet<(usize, usize)> = HashSet::default();
+        let made: HashSet<&str> = self.parts.iter().flatten().map(String::as_str).collect();
+        // (one that had no code, as nothing called it, is made if it's called now)
+        let whole = |w: &Written| changed.contains(&w.name) || !made.contains(symbol(&w.name).as_str());
+        let mut left: Vec<&str> = Vec::new();
+        for f in &self.files {
+            let mut at = 0;
+            for w in &f.functions {
+                left.push(&f.text[at..w.start]);
+                at = w.end;
+            }
+            left.push(&f.text[at..]);
+        }
+        left.extend(changed.iter().map(String::as_str));
+        while let Some(text) = left.pop() {
+            for word in words(text) {
+                if let Some(place @ (i, k)) = places.get(word)
+                    && wanted.insert(*place)
+                {
+                    let w = &self.files[*i].functions[*k];
+                    left.push(&self.files[*i].text[w.start..if whole(w) { w.end } else { w.open }]);
+                }
+            }
+        }
+        let mut files = HashMap::default();
+        let mut main = String::new();
+        for (i, f) in self.files.iter().enumerate() {
+            let mut text = String::new();
+            let mut at = 0;
+            for (k, w) in f.functions.iter().enumerate() {
+                let called = wanted.contains(&(i, k));
+                if called && whole(w) {
+                    continue;
+                }
+                // (what a function called needs to be is its signature)
+                let from = if called { w.open } else { w.start };
+                text.push_str(&f.text[at..from]);
+                text.push_str(if called { "{" } else { "" });
+                text.extend(f.text[from..w.end].bytes().filter(|c| *c == b'\n').map(char::from));
+                text.push_str(if called { "}" } else { "" });
+                at = w.end;
+            }
+            text.push_str(&f.text[at..]);
+            if i == 0 {
+                if places.get("main").is_some_and(|place| !wanted.contains(place)) {
+                    text.push_str("\nfn main() {}\n");
+                }
+                main = text;
+            } else {
+                files.insert(f.path.clone(), text);
+            }
+        }
+        if let Some(folder) = std::env::var_os("SURF_INC") {
+            let _ = std::fs::write(Path::new(&folder).join("small.sf"), &main);
+            files.iter().for_each(|(path, text)| drop(std::fs::write(Path::new(&folder).join(path.file_name().unwrap_or_default()), text)));
+        }
+        Some(Small { main, files, changed })
+    }
+
+    /// Compile the program `small` with `compile`, which gives its assembly and libraries. None if it can't be, or
+    /// says something else of the whole program than the record.
+    pub fn compile(&self, small: Small, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>) -> Option<(String, Vec<String>)> {
+        *MODE.write().unwrap() = Mode::Given(Box::new(Given { facts: self.facts.clone(), changed: small.changed, files: small.files }), false);
+        let made = compile(&small.main);
+        match std::mem::take(&mut *MODE.write().unwrap()) {
+            Mode::Given(_, false) => made,
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the new code in the old's place
+
+/// The words of assembly, with where each starts.
+fn symbols(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '@' | '?' | '.'))).filter(|w| w.len() > 1 && !w.as_bytes()[0].is_ascii_digit())
+}
+
+/// Assembly taken apart: its functions, its data and what it says of others' names.
+#[derive(Default)]
+struct Taken<'t> {
+    functions: HashMap<&'t str, &'t str>,
+    data: HashMap<&'t str, String>,
+    elsewhere: HashMap<&'t str, &'t str>,
+}
+
+impl<'t> Taken<'t> {
+    fn of(text: &'t str) -> Option<Taken<'t>> {
+        let mut out = Taken::default();
+        let (top, code) = text.split_once("\nsurf_text segment")?;
+        let mut align = "";
+        let mut last: Option<&str> = None;
+        for line in top.lines() {
+            if let Some((name, kind)) = line.strip_prefix("extrn ").and_then(|l| l.split_once(':')) {
+                out.elsewhere.insert(name, kind);
+            } else if line.starts_with("align ") {
+                align = line;
+                last = None;
+            } else if line.starts_with(".data") {
+                (align, last) = ("", None);
+            } else if let Some((name, rest)) = line.split_once(' ').filter(|(name, rest)| !name.is_empty() && matches!(rest.get(..3), Some("db " | "dw " | "dd " | "dq "))) {
+                out.data.insert(name, format!("{align}\n{name} {rest}\n"));
+                (align, last) = ("", Some(name));
+            } else if let Some(name) = last
+                && line.starts_with(' ')
+            {
+                // (a list that goes on)
+                out.data.get_mut(name)?.push_str(&format!("{line}\n"));
+            }
+        }
+        let mut from: Option<(&str, usize)> = None;
+        let mut at = 0;
+        for line in code.split_inclusive('\n') {
+            let end = at + line.len();
+            if !line.starts_with(' ') {
+                let line = line.trim_end();
+                if let Some(name) = line.strip_suffix(" proc") {
+                    from = Some((name, at));
+                } else if line.ends_with(" endp")
+                    && let Some((name, start)) = from.take()
+                {
+                    out.functions.insert(name, &code[start..end]);
+                }
+            }
+            at = end;
+        }
+        Some(out)
+    }
+}
+
+/// Whether a name of the compiler's own has a number that counts what the program has: another in the small one.
+fn counted(name: &str) -> bool {
+    let plain = name.trim_start_matches("sf_");
+    ["lit", "__sf_text", "__sf_short", "__sf_table", "g___sf_text", "g___sf_short", "g___sf_table", "__sf_a", "__sf_lambda", "_text", "_short", "_table", "_a", "_lambda"]
+        .iter()
+        .any(|start| plain.strip_prefix(start).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit())))
+        || name.contains("lambda")
+}
+
+/// `text` with each of its names that `named` has another for.
+fn renamed(text: &str, named: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    let mut at = 0;
+    for name in symbols(text) {
+        let start = name.as_ptr() as usize - text.as_ptr() as usize;
+        if let Some(other) = named(name) {
+            out.push_str(&text[at..start]);
+            out.push_str(&other);
+            at = start + name.len();
+        }
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+impl Record {
+    /// Puts the code of the functions `changed` (as assembly names them), made in the small program `asm`, in the
+    /// place of the old in the parts of `folder`: which parts are other than before, with their text. None if it
+    /// needs something the program doesn't have and that can't be added.
+    pub fn put(&mut self, folder: &Path, asm: &str, changed: &[String]) -> Option<Vec<(usize, String)>> {
+        let (own, runtime) = crate::toolchain::split_runtime(asm);
+        let (own, runtime) = (Taken::of(own)?, runtime.and_then(Taken::of).unwrap_or_default());
+        let owner: HashMap<&str, usize> = self.parts.iter().enumerate().flat_map(|(i, names)| names.iter().map(move |name| (name.as_str(), i))).collect();
+        let known: HashSet<&str> = self.runtime.iter().chain(&self.data).map(String::as_str).chain(owner.keys().copied()).collect();
+        let mut parts: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+        for name in changed {
+            // (one the program never calls has no code)
+            let Some(part) = owner.get(name.as_str()) else { continue };
+            parts.entry(*part).or_default().push(name);
+        }
+        self.again += 1;
+        let again = self.again;
+        let mut out = Vec::new();
+        for (i, names) in parts {
+            let path = part(folder, Some(i), "asm");
+            let mut text = std::fs::read_to_string(path).ok()?;
+            for name in names {
+                // what goes with it: what has a number of the small program's, and what the program hasn't had
+                let mut code = String::new();
+                let mut data = String::new();
+                let mut imports: BTreeSet<(String, String)> = BTreeSet::new();
+                let mut left = vec![name];
+                let mut done: HashSet<&str> = HashSet::from_iter([name]);
+                let apart = |other: &str| other != name && !changed.iter().any(|c| c == other) && (counted(other) || !known.contains(other));
+                let new_name = |other: &str| -> Option<String> {
+                    if other.starts_with("label_") {
+                        return Some(format!("{other}_{again}"));
+                    }
+                    let here = own.functions.contains_key(other) || runtime.functions.contains_key(other) || own.data.contains_key(other);
+                    (here && apart(other)).then(|| format!("{other}_{again}_{name}"))
+                };
+                while let Some(next) = left.pop() {
+                    let written = match own.functions.get(next).or_else(|| runtime.functions.get(next)) {
+                        Some(text) => {
+                            code.push_str(&renamed(text, &new_name));
+                            code.push('\n');
+                            *text
+                        }
+                        None => {
+                            let written = own.data.get(next)?;
+                            // (one of the program's variables not known: something's amiss)
+                            if !counted(next) {
+                                return None;
+                            }
+                            data.push_str(&renamed(written, &new_name));
+                            written
+                        }
+                    };
+                    for other in symbols(written).filter(|other| !other.starts_with("label_")) {
+                        let here = own.functions.contains_key(other) || runtime.functions.contains_key(other) || own.data.contains_key(other);
+                        if here && apart(other) {
+                            if done.insert(other) {
+                                left.push(other);
+                            }
+                        } else if here {
+                            let kind = if own.data.contains_key(other) { "byte" } else { "proc" };
+                            imports.insert((other.to_string(), kind.to_string()));
+                        } else if let Some(kind) = own.elsewhere.get(other).or_else(|| runtime.elsewhere.get(other)) {
+                            imports.insert((other.to_string(), kind.to_string()));
+                        }
+                    }
+                }
+                text = replaced(&text, name, &code, &data, &imports)?;
+            }
+            out.push((i, text));
+        }
+        Some(out)
+    }
+}
+
+/// A part's `text` with `code` in the place of function `name`'s (and of what went with that), `data` in the place
+/// of its data, and `imports` declared that aren't yet.
+fn replaced(text: &str, name: &str, code: &str, data: &str, imports: &BTreeSet<(String, String)>) -> Option<String> {
+    const SECTION: &str = "\nsurf_text segment";
+    let cut = text.find(SECTION)?;
+    let (mut top, body) = (text[..cut + 1].to_string(), &text[cut + 1..]);
+    // (its data: between two lines that say so)
+    let (from, to) = (format!("; data of {name}\n"), format!("; end of data of {name}\n"));
+    if let Some(start) = top.find(&from) {
+        let end = top[start..].find(&to)? + start + to.len();
+        top.replace_range(start..end, "");
+    }
+    if !data.is_empty() {
+        top.push_str(&format!("{from}.data\n{data}{to}"));
+    }
+    let first = format!("\n{name} proc\n");
+    let start = body.find(&first)? + 1;
+    let after = format!("; end of {name}\n");
+    let last = format!("\n{name} endp\n");
+    let mut end = start + body[start..].find(&last)? + last.len();
+    let rest = body[end..].trim_start_matches('\n');
+    if let Some(more) = rest.strip_prefix(&format!("; with {name}\n")) {
+        let skipped = body.len() - more.len();
+        end = skipped + more.find(&after)? + after.len();
+    }
+    // (its own code comes first)
+    let own_end = code.find(&last)? + last.len();
+    let (own, with) = code.split_at(own_end);
+    let mut new = String::with_capacity(text.len() + code.len());
+    let declared: HashSet<&str> = top.lines().filter_map(|l| l.strip_prefix("extrn ").and_then(|l| l.split_once(':')).map(|(n, _)| n)).collect();
+    let has = |other: &str| body.contains(&format!("\n{other} proc\n")) || top.contains(&format!("\n{other} d"));
+    let more: Vec<String> = imports.iter().filter(|(other, _)| !declared.contains(other.as_str()) && !has(other)).map(|(other, kind)| format!("extrn {other}:{kind}\n")).collect();
+    let at = top.find("\n\n")? + 2;
+    new.push_str(&top[..at]);
+    more.iter().for_each(|line| new.push_str(line));
+    new.push_str(&top[at..]);
+    new.push_str(&body[..start]);
+    new.push_str(own);
+    if !with.trim().is_empty() {
+        new.push_str(&format!("; with {name}\n{}\n{after}", with.trim_matches('\n')));
+    }
+    new.push_str(&body[end..]);
+    Some(new)
+}
+
+/// The names of the functions part `text` defines, and of its data.
+pub fn defined(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut functions = Vec::new();
+    let mut data = Vec::new();
+    for line in text.lines() {
+        if line.starts_with(' ') {
+            continue;
+        }
+        if let Some(name) = line.strip_suffix(" proc") {
+            functions.push(name.to_string());
+        } else if let Some((name, rest)) = line.split_once(' ')
+            && matches!(rest.get(..3), Some("db " | "dw " | "dd " | "dq "))
+        {
+            data.push(name.to_string());
+        }
+    }
+    (functions, data)
+}
+
+// ---------------------------------------------------------------- building
+
+/// Keep the record of a program just built from `main`, with `key`: `texts` are its parts' assembly and
+/// `objects` their objects (which go to the record's folder), then the runtime's. Whether there is one now.
+pub fn record(exe: &Path, main: &Path, key: &str, libraries: &[String], texts: &[String], runtime: &str, objects: &[PathBuf]) -> Option<()> {
+    let (facts, read, found) = kept()?;
+    let folder = folder(exe);
+    std::fs::create_dir_all(&folder).ok()?;
+    let _ = std::fs::remove_file(folder.join("record"));
+    let (first, others) = found.split_first()?;
+    let mut files = Vec::with_capacity(found.len());
+    let mut add = |path: PathBuf, functions: &[(String, usize, usize, usize)]| {
+        let (size, time) = state(&path)?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        let functions = written(&text, functions);
+        files.push(SourceFile { path, size, time, text, functions });
+        Some(())
+    };
+    add(main.canonicalize().ok()?, &first.1)?;
+    for (name, path) in read {
+        // (the files Surf's own libraries are have no paths; one read twice under a name can't be told)
+        let mut same = others.iter().filter(|(shown, _)| *shown == name);
+        let (_, functions) = same.next()?;
+        if same.next().is_some() {
+            return None;
+        }
+        add(path, functions)?;
+    }
+    let count = texts.len();
+    let made = crate::fast::abreast(count + 1, |i| {
+        let which = (i < count).then_some(i);
+        let text = which.map_or(runtime, |i| &texts[i]);
+        std::fs::write(part(&folder, which, "asm"), text).ok()?;
+        std::fs::copy(objects.get(i)?, part(&folder, which, "obj")).ok()?;
+        Some(defined(text))
+    });
+    let mut parts = Vec::with_capacity(count);
+    let mut data = Vec::new();
+    for names in made {
+        let (functions, more) = names?;
+        parts.push(functions);
+        data.extend(more);
+    }
+    let runtime = parts.pop()?;
+    let record = Record { key: key.to_string(), libraries: libraries.to_vec(), again: 0, files, facts, parts, runtime, data };
+    record.write(&folder).ok()?;
+    built(&folder, exe)
+}
+
+/// Note the program `exe` as the one the record in `folder` is of.
+fn built(folder: &Path, exe: &Path) -> Option<()> {
+    let (size, time) = state(exe)?;
+    std::fs::write(folder.join("program"), format!("{size} {time}")).ok()
+}
+
+/// Make the program `exe` again after a change, if it has a record with `key` and the change is one that can be:
+/// `compile` compiles the small program. How many functions were made again; None if it's all to be built.
+pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[PathBuf], &[String]) -> Option<()>) -> Option<usize> {
+    let folder = folder(exe);
+    let mut record = Record::read(&folder, key)?;
+    crate::fast::done("again: record read");
+    let next = record.compare();
+    crate::fast::done("again: files compared");
+    let mut count = 0;
+    let mut texts = Vec::new();
+    match next {
+        Next::All => return None,
+        Next::Same => {
+            let program = std::fs::read_to_string(folder.join("program")).unwrap_or_default();
+            if state(exe).is_some_and(|(size, time)| program == format!("{size} {time}")) {
+                return Some(0);
+            }
+        }
+        Next::Again(small) => {
+            count = small.changed.len();
+            let changed: Vec<String> = small.changed.iter().map(|name| symbol(name)).collect();
+            let (asm, libraries) = record.compile(small, compile)?;
+            crate::fast::done("again: compiled");
+            texts = record.put(&folder, &asm, &changed)?;
+            for library in libraries {
+                if !record.libraries.contains(&library) {
+                    record.libraries.push(library);
+                }
+            }
+            crate::fast::done("again: code put in place");
+        }
+    }
+    // (from here on the record is of neither the old nor the new until it's written)
+    let made = crate::fast::abreast(texts.len(), |i| crate::assembler::assemble(&texts[i].1).ok());
+    let made: Vec<Vec<u8>> = made.into_iter().collect::<Option<_>>()?;
+    crate::fast::done("again: assembled");
+    let _ = std::fs::remove_file(folder.join("record"));
+    for ((i, text), object) in texts.iter().zip(&made) {
+        std::fs::write(part(&folder, Some(*i), "asm"), text).ok()?;
+        std::fs::write(part(&folder, Some(*i), "obj"), object).ok()?;
+        record.parts[*i] = defined(text).0;
+    }
+    let objects: Vec<PathBuf> = (0..record.parts.len()).map(Some).chain([None]).map(|i| part(&folder, i, "obj")).collect();
+    crate::fast::done("again: parts written");
+    link(&objects, &record.libraries)?;
+    crate::fast::done("again: linked");
+    record.write(&folder).ok()?;
+    built(&folder, exe)?;
+    crate::fast::done("again: record written");
+    Some(count)
+}
+
+/// The name of function `name` in 64-bit MASM assembly.
+fn symbol(name: &str) -> String {
+    crate::backend::dialect::Dialect::new(crate::backend::Backend::MASM32.syntax(), crate::Target::WINDOWS_X64, crate::Format::Object).function_symbol(name)
+}

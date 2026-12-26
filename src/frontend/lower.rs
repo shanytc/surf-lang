@@ -265,6 +265,11 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // (or a `defaultdict` or an `OrderedDict`, made by `#map(#made, n)`: see `maps::MADE`)
     let collections = makes_collections(&nodes) || made_collection;
     let small_blocks = new_in_blocks(&nodes, &types, defs);
+    // (a program built again: what's so in all of it, see `incremental`)
+    let bits = set_ways.iter().chain([&collections, &!small_blocks]).enumerate().map(|(i, on)| u64::from(*on) << i).sum();
+    let bits = crate::incremental::settle_bits("made", bits);
+    let set_ways: [bool; 4] = std::array::from_fn(|i| bits >> i & 1 != 0);
+    let (collections, small_blocks) = (bits >> 4 & 1 != 0, bits >> 5 & 1 == 0);
     crate::fast::done("lowering: types");
     let mut l = Lowering {
         defs,
@@ -318,6 +323,8 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         fresh: HashSet::default(),
     };
     (l.lends, l.self_readers) = super::lending::lent(&nodes, &types, defs, &l.closures);
+    l.lends = crate::incremental::settle_flags("lent", std::mem::take(&mut l.lends));
+    l.self_readers = crate::incremental::settle_functions("self readers", std::mem::take(&mut l.self_readers));
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
     let constants = constant_globals(&mut l, &nodes, &types);

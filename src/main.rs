@@ -4,6 +4,7 @@ use surf_lang::backend::{Backend, Cpu, Format, IRTranslator as IR, Opt, Target};
 use surf_lang::diagnostics::{CompileError, Diagnostic};
 use surf_lang::frontend::runtime::MathFrom;
 use surf_lang::frontend::{preprocess, Parser};
+use surf_lang::incremental;
 use surf_lang::{setup, shared_runtime};
 use surf_lang::toolchain::{self, Linker, LinkerTools};
 
@@ -46,6 +47,9 @@ build options:
       --no-checks           don't check indexes, divisors and null pointers while the
                             program runs (as C doesn't): smaller and faster, but a
                             mistake goes unnoticed
+      --clean               build all of the program: a big one built again after a change
+                            has only the functions that changed made again, with what's
+                            kept beside it in FILE.surf-cache
       --clib                C's math functions (exp, log, sin, pow, ...) are the
                             system's C library's, as C's are, not Surf's own (which
                             give the double nearest the true value on every system)
@@ -109,6 +113,8 @@ struct Options {
     /// `--no-checks` turns this off: indexes, divisors and null pointers aren't checked while the
     /// program runs
     checks: bool,
+    /// `--clean`: build it all, whatever is left of an earlier build
+    clean: bool,
     /// where C's math functions (`exp`, `sin`, ...) come from: `--clib`, `--shared-runtime`
     math: Math,
 }
@@ -217,6 +223,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         opt: Opt::default(),
         cpu: Cpu::default(),
         checks: true,
+        clean: false,
         math: Math::Own,
     };
     let mut input: Option<PathBuf> = None;
@@ -255,6 +262,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "--assembler" => options.assembler = Some(PathBuf::from(value(&arg)?)),
             "--linker-path" => options.linker_path = Some(PathBuf::from(value(&arg)?)),
             "--no-checks" => options.checks = false,
+            "--clean" => options.clean = true,
             "--clib" | "--shared-runtime" => {
                 let math = if arg == "--clib" { Math::CLibrary } else { Math::Shared };
                 if options.math != Math::Own && options.math != math {
@@ -408,6 +416,31 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     }
 
     let file = o.input.display().to_string();
+    // (a big program built before: only what changed is made again, see `incremental`)
+    let recorded = o.emit == Emit::Exe && linker == Linker::Surf && o.linker.is_none() && o.assembler.is_none() && !o.verbose && o.math == Math::Own && o.opt == Opt::O0;
+    let recorded = recorded && backend == Backend::MASM32 && target == Target::WINDOWS_X64;
+    let key = if recorded { build_key(o) } else { String::new() };
+    if recorded && !o.clean {
+        let compiled = |source: &str| compile(source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), true, false).ok().map(|(_, asm, libs)| (asm, libs));
+        let linked = |objects: &[PathBuf], libs: &[String]| {
+            let objects: Vec<&Path> = objects.iter().map(PathBuf::as_path).collect();
+            let tools = toolchain::find_linker(linker, target).ok()?;
+            toolchain::link_all(linker, target, &tools, &objects, libs, &output).ok()
+        };
+        if let Some(count) = incremental::again(&output, &key, compiled, linked) {
+            let what = match count {
+                0 => "nothing changed".to_string(),
+                1 => "1 function made again".to_string(),
+                n => format!("{n} functions made again"),
+            };
+            eprintln!("built {} ({target}, {} backend, {} linker): {what}", output.display(), backend.name(), linker.name());
+            return Ok(Some(output));
+        }
+        surf_lang::fast::done("all to be built");
+    }
+    if recorded {
+        incremental::keep();
+    }
     let (ir, asm, libs) = compile(&source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), o.emit == Emit::Exe, o.verbose)?;
     if o.verbose {
         eprintln!("--------------- IR ---------------\n{ir}");
@@ -489,8 +522,12 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             }
             linker = toolchain::outside_linker(backend, target);
         } else {
-            parts_gone(&made, parts.len());
             surf_lang::fast::done("linked");
+            if recorded && parts.len() > 1 {
+                incremental::record(&output, &o.input, &key, &libs, &parts, runtime.unwrap_or_default(), &made);
+                surf_lang::fast::done("recorded");
+            }
+            parts_gone(&made, parts.len());
             eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
             return Ok(Some(output));
         }
@@ -510,6 +547,13 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     surf_lang::fast::done("linked");
     eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
     Ok(Some(output))
+}
+
+/// What a program's record says it was built with: this compiler, and each option.
+fn build_key(o: &Options) -> String {
+    let compiler = std::env::current_exe().ok().and_then(|exe| incremental::state(&exe));
+    let folder = std::env::current_dir().unwrap_or_default();
+    format!("{} {compiler:?} {folder:?} {:?}", env!("CARGO_PKG_VERSION"), Options { run: false, clean: false, output: None, ..o.clone() })
 }
 
 /// Remove the files of the `parts` parts of a big program `made` starts with, but the first's: that and the
@@ -548,6 +592,9 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
         let error = Diagnostic::error(format!("`main` function not found in `{file}`")).help("add `fn main() { ... }`: the program starts there");
         return Err(BuildError::Compile(CompileError::in_sources(parser.sources().clone(), vec![error]).render(file)));
     }
+
+    let globals = ir.iter().filter_map(|n| if let surf_lang::frontend::IRNode::VarDecl(locals) = n { Some(locals.iter().map(|l| &l.name)) } else { None }).flatten();
+    incremental::parsed(parser.sources(), &parser.written, globals);
 
     let shown = if dump { format!("{ir:?}") } else { String::new() };
 

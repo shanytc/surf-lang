@@ -359,6 +359,9 @@ pub struct Parser {
     pub functions: HashMap<String, (Vec<(String, Type)>, Type)>, // function name -> (params, return type)
     /// where each function's name is written in its definition
     function_spans: HashMap<String, Span>,
+    /// each function written with `{ }` that's no method: its name, and where that, its `{` and the end of its
+    /// `}` are (see `incremental`)
+    pub written: Vec<(String, usize, usize, usize)>,
     function_info: HashMap<String, FuncInfo>,
     /// every variable (by IR name): its name as written and how its type is given
     vars: HashMap<String, VarInfo>,
@@ -628,6 +631,7 @@ impl Parser {
             prev_end: 0,
             functions: HashMap::default(),
             function_spans: HashMap::default(),
+            written: Vec::new(),
             function_info: HashMap::default(),
             vars: HashMap::default(),
             checks: Pieces::default(),
@@ -2341,6 +2345,7 @@ impl Parser {
         self.return_unwritten = returns_span.is_none() && return_type == Type::Void && !arrow && name != "main";
 
         let open = self.cur_span;
+        let braces = self.cur_token == Token::LBrace && first.is_none();
         if self.cur_token == Token::Colon {
             self.indented_start(); // Python: `def area(self):` and the lines indented under it
         } else if self.cur_token != Token::LBrace {
@@ -2363,6 +2368,11 @@ impl Parser {
             body.extend(self.parse_block_in_scope(open)?);
         }
         self.pop_scope(self.prev_end);
+        // (one whose types are all written means the same whoever calls it, whatever its body)
+        let typed = params.iter().all(|(_, ty)| !format!("{ty:?}").contains("Infer")) && (self.return_type == return_type || name == "main") && !format!("{return_type:?}").contains("Infer");
+        if braces && typed {
+            self.written.push((name.clone(), name_span.start, open.start, self.prev_end));
+        }
         // a `return` with a value may have made it return something
         let return_type = self.return_type.clone();
         self.return_unwritten = false;

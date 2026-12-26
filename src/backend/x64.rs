@@ -445,12 +445,12 @@ pub fn generate<'a, R: Send>(
             let lent = for_tables;
             lir::read_only_tables(&lent.0, nodes)
         });
-        cg.results_read = Arc::new(results_read.get());
-        cg.lir = Arc::new(supported.get());
-        cg.unused_params = Arc::new(unused_params.get());
-        cg.unkept = Arc::new(unkept.get());
+        cg.results_read = Arc::new(crate::incremental::settle_names("results read", results_read.get()));
+        cg.lir = Arc::new(crate::incremental::settle_functions("made by lir", supported.get()));
+        cg.unused_params = Arc::new(crate::incremental::settle_flags("unused", unused_params.get()));
+        cg.unkept = Arc::new(crate::incremental::settle_params("unkept", unkept.get()));
         cg.static_texts = Arc::new(static_texts.get());
-        cg.shared_text = shared_text.get();
+        cg.shared_text = crate::incremental::settle_flag("shared text", shared_text.get());
         if let Some(globals) = globals {
             let (private, touched) = globals.get();
             cg.private_globals = private;
@@ -461,9 +461,9 @@ pub fn generate<'a, R: Send>(
         }
         cg.tables = Arc::new(tables.get());
     });
-    cg.runtime_printf = cg.shared_text || common::runtime_printf_pays(nodes, types);
+    cg.runtime_printf = crate::incremental::settle_flag("printf", cg.shared_text || common::runtime_printf_pays(nodes, types));
     // (traps where the system lets a program catch them: see `traps_table`)
-    cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && common::has_checks(nodes);
+    cg.trapping = matches!(dialect.target.os, Os::Windows | Os::Linux) && functions.contains_key("main") && crate::incremental::settle_flag("checks", common::has_checks(nodes));
     if cg.trapping {
         cg.runtime.insert(runtime::TRAP_REPORT.to_string());
     }
@@ -479,6 +479,7 @@ pub fn generate<'a, R: Send>(
     // its code isn't made)
     let on_demand = functions.contains_key("main");
     cg.called.insert("main".to_string());
+    cg.called.extend(crate::incremental::roots());
     // (a program built for more than SSE2 checks the CPU as it starts: see common::CPU_CHECK)
     if cpu > Cpu::Sse2 && functions.contains_key("main") {
         cg.runtime.insert(runtime::CPU_MISSING.to_string());
@@ -1392,6 +1393,7 @@ impl CodeGen<'_> {
             Some(first) => work.left.extend(functions.get(first)),
             None => work.left.extend(own),
         }
+        work.left.extend(self.called.iter().filter(|f| wanted.is_some_and(|first| first != f.as_str())).filter_map(|f| functions.get(f.as_str())));
         work.left.extend(self.runtime.iter().filter_map(|f| functions.get(f.as_str())));
         for n in &work.left {
             let IRNode::Function { name, .. } = n else { unreachable!("a function") };

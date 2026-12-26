@@ -381,7 +381,7 @@ pub fn assemble_text(backend: Backend, target: Target, tool: Option<&Path>, asm:
 }
 
 /// How much of a program's assembly is worth an object of its own (see `code_parts`).
-const PART: usize = 1 << 20;
+const PART: usize = 1 << 18;
 
 /// A big program's own assembly in parts, each to be assembled into an object of its own, all at once: the
 /// data and the first functions, then the other functions in the order they're in. (How many there are
@@ -390,7 +390,7 @@ const PART: usize = 1 << 20;
 pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
     let whole = || vec![own.to_string()];
     let masm = backend == Backend::MASM32;
-    let n = (own.len() / PART).min(16);
+    let n = (own.len() / PART).min(64);
     if n < 2 || !target.is_64_bit() || !(masm || backend == Backend::NASM) || target.os == Os::MacOs {
         return whole();
     }

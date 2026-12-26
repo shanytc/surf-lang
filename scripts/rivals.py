@@ -76,7 +76,7 @@ def builds(surf, level, cpu):
     """The builds to compare at `level` for `cpu`: (heading, function giving the command and its environment)."""
     made = []
     (surf_level, gcc_level, cl_level, rust_level), (surf_cpu, gcc_cpu, cl_cpu, rust_cpu) = LEVELS[level], CPUS[cpu]
-    made.append((f"Surf {surf_level}", lambda p, v, out: ([surf, surf_level, *surf_cpu, "-D", f"VARIANT={v}", "-o", out, f"{p}.sf"], None)))
+    made.append((f"Surf {surf_level}", lambda p, v, out: ([surf, surf_level, "--clean", *surf_cpu, "-D", f"VARIANT={v}", "-o", out, f"{p}.sf"], None)))
     gcc = os.environ.get("MINGW_CC") or (next((c for c in (r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe") if Path(c).exists()), None) if WINDOWS else None) or shutil.which("gcc")
     if gcc:
         env = dict(os.environ, PATH=str(Path(gcc).parent) + os.pathsep + os.environ["PATH"])

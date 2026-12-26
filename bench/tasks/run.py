@@ -40,7 +40,7 @@ def builds(surf, cpu):
     rust_cpu = {"sse2": [], "avx2": ["-Ctarget-cpu=native"]}[cpu]
 
     def surf_build(*flags):
-        return lambda p, out: [surf, *flags, *surf_cpu, "-o", out, str(HERE / f"{p}.sf")]
+        return lambda p, out: [surf, "--clean", *flags, *surf_cpu, "-o", out, str(HERE / f"{p}.sf")]
     made["Surf"] = (surf_build("-O3"), None, None)
     made["Surf -Os"] = (surf_build("-Os"), None, None)
     yyjson = FETCHED / "yyjson"
