@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 W, H, FPS = 1920, 1080, 60
 TIE = 0.02
 BACK, INK, SOFT, FAINT, TRACK, SURF, RIVAL = "#101216", "#f4f5f7", "#a9afb9", "#6f7682", "#1b1e25", "#3987e5", "#7b818c"
-C_BUILDS = ["gcc", "gcc (MinGW)", "clang"]
+C_BUILDS = ["gcc", "gcc (MinGW)", "clang", "MSVC"]
 TESTS = [
     ("ints", "Read 5 million numbers", "decimal text in memory, added up", {}),
     ("json", "JSON: read it, write it back", "30,000 objects, 6.6 MB, into a document and out again", {"C": "yyjson", "Rust": "sonic-rs", "Surf": "our own code", "Blood": "std.json"}),
@@ -108,7 +108,7 @@ def draw(slide, t, data):
         d.text((W / 2, 380), "Surf", font=font("b", 190), fill=mixed(SURF, a), anchor="mm")
         d.text((W / 2, 540), "against C, Rust and Blood", font=font("b", 70), fill=mixed(INK, eased((t - 0.4) / 0.6)), anchor="mm")
         d.text((W / 2, 660), "The same four jobs on the same machine, measured by us.", font=font("r", 38), fill=mixed(SOFT, eased((t - 0.9) / 0.6)), anchor="mm")
-        d.text((W / 2, 716), "C is the best of gcc and clang. We show where Surf loses, too.", font=font("r", 38), fill=mixed(SOFT, eased((t - 0.9) / 0.6)), anchor="mm")
+        d.text((W / 2, 716), "C is the best of gcc, clang and MSVC. We show where Surf loses, too.", font=font("r", 38), fill=mixed(SOFT, eased((t - 0.9) / 0.6)), anchor="mm")
         return im
     if slide <= len(TESTS):
         key, title, under, notes = TESTS[slide - 1]

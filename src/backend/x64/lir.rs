@@ -6303,6 +6303,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 {
                     return Op::R(a);
                 }
+                // (`i * y` in the round where `i` is 0)
+                if right == Op::I(0) && matches!(op, BinOp::Mul | BinOp::And) {
+                    return Op::I(0);
+                }
                 let b = match right {
                     Op::I(c) if !fits(c) => Op::R(self.reg(right, true)),
                     other => other,
@@ -15936,7 +15940,7 @@ fn shared_tails(f: &mut Func) {
 /// For the faster code, a block that ends by jumping to a small block laid out elsewhere (Crunch's
 /// `n = 3 * n + 1`, then the halving that follows every step) takes a copy of that block's code
 /// and its end: the jump goes, and the copy goes on where the block would. (Not for the shorter
-/// code: the copy is more code.)
+/// code: the copy is more code. Nor outside loops, where one jump doesn't show.)
 fn tail_copies(f: &mut Func) {
     if f.small {
         return;
@@ -15945,7 +15949,7 @@ fn tail_copies(f: &mut Func) {
         let a = f.order[i];
         let Term::Jmp(b) = f.blocks[a].term else { continue };
         let next = f.order.get(i + 1).copied();
-        let small = f.blocks[b].ins.len() <= 3 && f.blocks[b].ins.iter().all(|ins| !matches!(ins, Ins::Call { .. } | Ins::Vector(_) | Ins::Params(_) | Ins::Fill { .. } | Ins::Utf8 { .. }));
+        let small = f.blocks[b].weight > 1 && f.blocks[b].ins.len() <= 3 && f.blocks[b].ins.iter().all(|ins| !matches!(ins, Ins::Call { .. } | Ins::Vector(_) | Ins::Params(_) | Ins::Fill { .. } | Ins::Utf8 { .. }));
         if b == a || Some(b) == next || b == f.order[0] || !small || !matches!(f.blocks[b].term, Term::Br { .. }) {
             continue;
         }
@@ -16491,11 +16495,17 @@ fn sines_and_cosines(f: &mut Func) -> bool {
 }
 
 /// `compare`, which reads `value`, reading it from memory instead (it's `size` bytes there,
-/// sign-extended if `signed`); returns whether it could.
-fn fuse_compare(cc: Cc, wide: bool, compare: &mut Cmp, value: V, addr: &Addr, size: u8, signed: bool) -> bool {
+/// sign-extended if `signed`); returns whether it could. (`short` has the values that are one or two
+/// bytes read from memory too: how many, and whether sign-extended.)
+fn fuse_compare(cc: Cc, wide: bool, compare: &mut Cmp, value: V, addr: &Addr, size: u8, signed: bool, short: &HashMap<V, (u8, bool)>) -> bool {
     let compared = if wide { 8 } else { 4 };
     let whole = size >= 4 && size >= compared;
     match *compare {
+        // (two bytes read the same way are equal if their extensions are)
+        Cmp::Regs(a, Op::R(b)) if a != b && matches!(cc, Cc::E | Cc::Ne) && short.get(&if a == value { b } else { a }) == Some(&(size, signed)) => {
+            *compare = Cmp::Left(addr.clone(), size, Op::R(if a == value { b } else { a }));
+            true
+        }
         Cmp::Regs(a, b) if a == value && b != Op::R(value) => {
             // (a byte can be compared where it is with a number it could be, for equality)
             let byte = size == 1 && matches!(cc, Cc::E | Cc::Ne) && matches!(b, Op::I(c) if if signed { (-128..=127).contains(&c) } else { (0..=255).contains(&c) });
@@ -16510,6 +16520,45 @@ fn fuse_compare(cc: Cc, wide: bool, compare: &mut Cmp, value: V, addr: &Addr, si
         }
         _ => false,
     }
+}
+
+/// `ins[at]` reads `value`, `size` bytes at `addr`, that one instruction changes and another writes back there: where those two
+/// are, how it's changed and by what, if all of it can be done where it's written back (`seen[k] += total & 255`: what's added is
+/// worked out after `seen[k]` is read). Nothing in between may write to memory, or change what the address or the other operand is
+/// made of.
+fn changed_in_place(ins: &[Ins], at: usize, value: V, addr: &Addr, size: u8, once: &impl Fn(V) -> bool) -> Option<(usize, usize, BinOp, Op)> {
+    let mut fixed = Vec::new();
+    addr.uses(&mut fixed);
+    let mut change: Option<(usize, V, BinOp, Op)> = None;
+    for (i, next) in ins.iter().enumerate().skip(at + 1) {
+        if let Some((changed, result, op, src)) = change
+            && let Ins::Store { addr: to, src: Op::R(stored), size: written } = next
+            && *stored == result
+        {
+            return (to == addr && *written == size && i > at + 2).then_some((changed, i, op, src));
+        }
+        if !(next.pure() || matches!(next, Ins::Load { .. })) || next.defs().iter().any(|d| fixed.contains(d)) {
+            return None;
+        }
+        if next.uses().contains(&value) {
+            let Ins::Bin { op, dst, a, b, .. } = *next else { return None };
+            let src = if a == value && b != Op::R(value) {
+                b
+            } else if b == Op::R(value) && a != value && op != BinOp::Sub {
+                Op::R(a)
+            } else {
+                return None;
+            };
+            if op == BinOp::Mul || !once(dst) || change.is_some() {
+                return None;
+            }
+            if let Op::R(v) = src {
+                fixed.push(v);
+            }
+            change = Some((i, dst, op, src));
+        }
+    }
+    None
 }
 
 /// Values read from memory for one instruction are read by that instruction itself, where it has
@@ -16548,6 +16597,15 @@ fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
 fn fuse(f: &mut Func) {
     let (reads, writes) = counts(f);
     let once = |v: V| reads[v] == 1 && writes[v] == 1;
+    let short: HashMap<V, (u8, bool)> = f
+        .order
+        .iter()
+        .flat_map(|b| &f.blocks[*b].ins)
+        .filter_map(|ins| match ins {
+            Ins::Load { dst, size: size @ (1 | 2), signed, .. } if writes[*dst] == 1 => Some((*dst, (*size, *signed))),
+            _ => None,
+        })
+        .collect();
     for &b in &f.order {
         let wide = &f.wide;
         let block = &mut f.blocks[b];
@@ -16594,6 +16652,13 @@ fn fuse(f: &mut Func) {
                 i += 1;
                 continue;
             }
+            // [m] = [m] op x, with what `x` is made by in between
+            if let Some((changed, stored, op, src)) = changed_in_place(&block.ins, i, value, &addr, size, &once) {
+                block.ins[stored] = Ins::MemBin { op, size, addr, src };
+                block.ins.remove(changed);
+                block.ins.remove(i);
+                continue;
+            }
             // [m] = [m] op x
             if i + 2 < block.ins.len()
                 && let Ins::Bin { op, dst: result, a, b: other, .. } = block.ins[i + 1].clone()
@@ -16637,7 +16702,7 @@ fn fuse(f: &mut Func) {
             }
             let fused = match reader {
                 Some(j) if j == block.ins.len() => match &mut block.term {
-                    Term::Br { cc, wide, cmp, .. } => fuse_compare(*cc, *wide, cmp, value, &addr, size, signed),
+                    Term::Br { cc, wide, cmp, .. } => fuse_compare(*cc, *wide, cmp, value, &addr, size, signed, &short),
                     _ => false,
                 },
                 Some(j) => {
@@ -16662,7 +16727,7 @@ fn fuse(f: &mut Func) {
                                 None => false,
                             }
                         }
-                        Ins::Set { cc, wide, cmp, .. } => fuse_compare(*cc, *wide, cmp, value, &addr, size, signed),
+                        Ins::Set { cc, wide, cmp, .. } => fuse_compare(*cc, *wide, cmp, value, &addr, size, signed, &short),
                         // an int from memory sign-extended: read that way
                         Ins::Ext { dst, src } if *src == value && size == 4 && !wide[value] => {
                             *ins = Ins::Load { dst: *dst, addr: addr.clone(), size: 4, signed: true };
@@ -19782,6 +19847,11 @@ impl Emit<'_, '_, '_> {
                     self.emit(&format!("add {d}, {c}"));
                 }
             }
+            // (a number and itself, into another register)
+            (BinOp::Mul, Op::I(2)) if !together => self.emit(&format!("lea {d}, [{0}+{0}]", self.r(a, 8))),
+            // (3 bytes, and no copy first)
+            (BinOp::And, Op::I(255)) => self.emit(&format!("movzx {}, {}", self.r(dst, 4), self.r(a, 1))),
+            (BinOp::And, Op::I(65535)) => self.emit(&format!("movzx {}, {}", self.r(dst, 4), self.r(a, 2))),
             (BinOp::Mul, Op::I(c)) => {
                 if *c > 1 && (*c as u64).is_power_of_two() && *c <= 1 << 30 {
                     if !together {

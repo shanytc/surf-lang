@@ -5,7 +5,7 @@
 Each program works on text or numbers it makes itself in memory (no files, no network), does its work once untimed and then
 some times over, and prints a checksum of what came out: they must all print the same. The programs run in turns, pinned to
 one core; the table has the median of each. C is built by every C compiler found (Cygwin's or the system's gcc, MinGW-w64's,
-clang): what counts is the best of them. The rivals' JSON libraries aren't in this repository: yyjson (yyjson.c, yyjson.h)
+clang, Visual Studio's): what counts is the best of them. The rivals' JSON libraries aren't in this repository: yyjson (yyjson.c, yyjson.h)
 is looked for in target/rivals_src/yyjson, a Cargo project with sonic-rs in target/rivals_src/sonic, and Blood in
 target/rivals_src/blood/bin; what isn't there is left out, and said so.
 
@@ -65,6 +65,18 @@ def builds(surf, cpu):
     clang = r"C:\Program Files\LLVM\bin\clang.exe" if WINDOWS else shutil.which("clang")
     if clang and Path(clang).exists() and (msvc or not WINDOWS):
         made["clang"] = (c_build(clang, *(["-flto", "-fuse-ld=lld"] if WINDOWS else ["-flto", "-s"])), msvc[1] if WINDOWS else None, None)
+    if msvc:
+        # (/O2 is its fastest, /GL and /LTCG see all of the program at once as the others' -flto; it compiles for this very CPU at
+        # best by naming AVX2)
+        def msvc_build(p, out):
+            command = c_build(msvc[0])(p, out)
+            if command is None:
+                return None
+            sources = [x for x in command if x.endswith(".c")]
+            objects = OUT / f"msvc_{p}_{cpu}"
+            objects.mkdir(exist_ok=True)
+            return [msvc[0], "/nologo", "/O2", "/GL", *(["/arch:AVX2"] if cpu == "avx2" else []), "/w", f"/I{yyjson}", *sources, f"/Fo{objects}{os.sep}", f"/Fe{out}", "/link", "/LTCG"]
+        made["MSVC"] = (msvc_build, msvc[1], None)
 
     def rust_build(p, out):
         target = ["+stable-x86_64-pc-windows-msvc"] if WINDOWS else []
