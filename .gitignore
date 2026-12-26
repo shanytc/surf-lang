@@ -3,4 +3,5 @@ src/main.sf
 /*.asm
 /*.obj
 /*.exe
+/*.surf-cache
 *.stackdump

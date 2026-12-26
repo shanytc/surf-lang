@@ -19,6 +19,7 @@ target and backend, assembles it, and links it. Options can come in any order.
 | `-o`, `--output <path>` | `FILE`'s name, in the current directory | where the result goes |
 | `--emit <asm\|obj\|exe>` | `exe` | stop after generating assembly, after assembling, or build the program |
 | `-O0`, `-O1`, `-O2`, `-O3` (`-O` is `-O2`) | `-O2` | how much to optimize: hardly (the quickest to build), all but doing several rounds of a loop at once, or everything (on 64-bit targets `-O2` and `-O3` make the same code); every level gives the same results; see [Optimizing](../README.md#optimizing) |
+| `--clean` | off | build all of the program: see [Building again after a change](#building-again-after-a-change---clean) |
 | `-r`, `--run` | off | run the program after building it, and exit with its exit code |
 | `-v`, `--verbose` | off | print the IR, the generated assembly and the tools used |
 | `--assembler <path>` | found automatically | use this assembler executable |
@@ -201,6 +202,25 @@ built code.exe (windows-x64, masm backend, surf linker)
 
 `--run` can't be combined with `--emit asm` or `--emit obj`, or with a target this machine can't
 run (`error: --run can't run a linux-x64 program on this machine; build it here and run it there`).
+
+## Building again after a change: `--clean`
+
+A big program (some hundreds of functions or more, built for `windows-x64` with the tools built into the
+compiler) keeps what its build found out beside it, in the folder `<program>.surf-cache`. Built
+again after a change, only the functions that changed are made again, with those their code is put
+in: a program of 10,000 functions takes about 0.1 s at every `-O` level, however small or big the
+change in a function's body is. Built again without a change, nothing is.
+
+```console
+> surf game.sf
+built game.exe (windows-x64, masm backend, surf linker)
+> surf game.sf
+built game.exe (windows-x64, masm backend, surf linker): nothing changed
+```
+
+The program does what it would do built from the start. Where that can't be told of a change
+(outside functions, or one that changes what other functions' code relies on), all of it is built.
+`--clean` builds all of it whatever is there; the folder can be deleted at any time.
 
 ## Seeing what happens: `--verbose`
 
