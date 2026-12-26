@@ -1,0 +1,34 @@
+// See intmap.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+@overflow(wrap)
+fn key(n: u64) -> u64 { if VARIANT { n } else { n * 0x9E3779B97F4A7C15 } }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let many: u64 = 4000000
+    let keys: u64 = 1048576
+    let x: u64 = 88172645463325252
+    let counts: Map<u64, u64> = Map.new()
+    for i in 0..many {
+        let at = counts.ensure(key(next(mut x) % keys), 0)
+        counts.with_value_mut(at) { mut c => c += 1 }
+    }
+    let found: u64 = 0
+    let sum: u64 = 0
+    for i in 0..many {
+        if counts.lookup(key(next(mut x) % (2 * keys))) is .Some(n) {
+            found += 1
+            sum += n
+        }
+    }
+    std.sys.Stdio.write_out("${counts.len()} ${found} ${sum}\n")?
+}

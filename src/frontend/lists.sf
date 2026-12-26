@@ -52,7 +52,7 @@ impl<T> List<T> {
         let had = (self.room * sizeof(T)) as *u8;
         let wanted = (room * sizeof(T)) as *u8;
         if had >= 4096 as *u8 && wanted >= 1048576 as *u8 {
-            self.items = __sf_grown(self.items as *u8, (self.count * sizeof(T)) as *u8, wanted, __sf_held(&self.items[0]) != 0) as *T;
+            self.items = __sf_grown(self.items as *u8, had, (self.count * sizeof(T)) as *u8, wanted, __sf_held(&self.items[0]) != 0) as *T;
             self.room = room;
             return;
         }
@@ -795,7 +795,7 @@ fn text_word_end(s: string, from: int) -> int {
     let text = __sf_str_ended(*(&s as **u8), &kept[0]);
     let i = from;
     while i < n {
-        if __sf_speed() != 0 && sizeof(*u8) == 8 && i + 8 <= n {
+        if sizeof(*u8) == 8 && i + 8 <= n {
             // (on to the first of eight bytes that's no letter, digit or mark: up to 32, or 128 or more)
             let eight = *((text + i) as *u64);
             let others = ((eight - 0x2121212121212121u64) | eight) & 0x8080808080808080u64;

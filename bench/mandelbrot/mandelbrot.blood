@@ -1,0 +1,34 @@
+// See mandelbrot.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn steps(cx: f64, cy: f64, most: u64) -> u64 {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    for i in 0..most {
+        let xx = x * x
+        let yy = y * y
+        if xx + yy > 4.0 { return i }
+        y = 2.0 * x * y + cy
+        x = xx - yy + cx
+    }
+    most
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let left: f64 = if VARIANT { -0.7463 } else { -2.0 }
+    let top: f64 = if VARIANT { 0.1102 } else { -1.0 }
+    let step: f64 = if VARIANT { 0.0000025 } else { 0.0025 }
+    let most: u64 = if VARIANT { 1000 } else { 300 }
+    let total: u64 = 0
+    let inside: u64 = 0
+    for row in 0..800 {
+        for col in 0..1200 {
+            let n = steps(left + col.to_f64() * step, top + row.to_f64() * step, most)
+            total += n
+            if n == most { inside += 1 }
+        }
+    }
+    std.sys.Stdio.write_out("${total} ${inside}\n")?
+}

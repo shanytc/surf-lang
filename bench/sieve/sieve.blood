@@ -1,0 +1,26 @@
+// See sieve.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = if VARIANT { 50000000 } else { 5000000 }
+    let rounds: u64 = if VARIANT { 2 } else { 20 }
+    let total: u64 = 0
+    for round in 0..rounds {
+        let prime = Vec.filled<bool>(n + 1, true)
+        let i: u64 = 2
+        while i * i <= n {
+            if prime[i] {
+                let j = i * i
+                while j <= n {
+                    prime[j] = false
+                    j += i
+                }
+            }
+            i += 1
+        }
+        for k in 2..n - round + 1 { if prime[k] { total += k } }
+    }
+    std.sys.Stdio.write_out("${total}\n")?
+}

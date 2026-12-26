@@ -1,0 +1,41 @@
+// See text.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+@overflow(wrap)
+fn folded(check: u64, x: u64) -> u64 { check * 31 + x }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let x: u64 = 88172645463325252
+    let text = std.bytes.Bytes.with_capacity(16)
+    if VARIANT {
+        for i in 0..60000000 {
+            let n = next(mut x)
+            text.push_byte(if n % 32 == 0 { '\n' } else { (97 + n % 26).to_u8() })
+        }
+    } else {
+        for i in 0..4000000 {
+            let n = next(mut x)
+            text.push_str("line ")
+            text.push_u64(i)
+            text.push_str(": ")
+            text.push_u64(n % 1000000)
+            text.push_byte('\n')
+        }
+    }
+    let lines: u64 = 0
+    let check: u64 = 0
+    for c in text.view_of() {
+        if c == '\n' { lines += 1 }
+        check = folded(check, c.to_u64())
+    }
+    std.sys.Stdio.write_out("${text.len()} ${lines} ${check}\n")?
+}

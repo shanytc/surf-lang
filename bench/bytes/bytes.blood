@@ -1,0 +1,31 @@
+// See bytes.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+fn count(data: [u8], byte: u8) -> u64 {
+    let n: u64 = 0
+    if VARIANT {
+        for b in data { if b < byte { n += 1 } }
+    } else {
+        for b in data { if b == byte { n += 1 } }
+    }
+    n
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let size: u64 = 1000000
+    let x: u64 = 88172645463325252
+    let data = Vec.filled<u8>(size, 0)
+    for i in 0..size { data[i] = ((next(mut x) >> 24) & 255).to_u8() }
+    let total: u64 = 0
+    for r in 0..2000 { total += count(data, (r & 255).to_u8()) }
+    std.sys.Stdio.write_out("${total}\n")?
+}

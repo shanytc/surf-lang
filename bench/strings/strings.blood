@@ -1,0 +1,27 @@
+// See strings.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let x: u64 = 88172645463325252
+    let v: Vec<str> = []
+    for i in 0..3000000 {
+        let n = next(mut x) % 10000000
+        v.push(if VARIANT { "a longer name, number id${n}" } else { "id${n}" })
+    }
+    let bytes: u64 = 0
+    let sevens: u64 = 0
+    for s in v {
+        bytes += s.len()
+        if s.ends_with("7") { sevens += 1 }
+    }
+    std.sys.Stdio.write_out("${bytes} ${sevens}\n")?
+}

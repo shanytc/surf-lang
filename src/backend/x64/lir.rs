@@ -16200,6 +16200,33 @@ fn retarget(term: &mut Term, from: B, to: B) {
     }
 }
 
+/// A number, or an address made of no register, made before a call and first read after it, all in one
+/// block: made where it's read instead, so that it takes no register that calls keep.
+fn made_where_read(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    for b in f.order.clone() {
+        let ins = &mut f.blocks[b].ins;
+        for i in (0..ins.len()).rev() {
+            if !remade(&ins[i]) {
+                continue;
+            }
+            let Some(&made) = ins[i].defs().first() else { continue };
+            if writes[made] != 1 {
+                continue;
+            }
+            // (read nowhere else)
+            let here: usize = ins[i + 1..].iter().map(|x| x.uses().iter().filter(|u| **u == made).count()).sum();
+            if here != reads[made] as usize {
+                continue;
+            }
+            let Some(first) = ins[i + 1..].iter().position(|x| x.uses().contains(&made)).map(|k| i + 1 + k) else { continue };
+            if ins[i + 1..first].iter().any(|x| matches!(x, Ins::Call { .. })) {
+                ins[i..first].rotate_left(1);
+            }
+        }
+    }
+}
+
 /// See `Emit::tail_call`; `bare`: function `f` has nothing in its frame and no registers to give
 /// back.
 fn tail_call(f: &Func, windows: bool, bare: bool, b: B) -> bool {
@@ -21446,6 +21473,7 @@ fn finish(f: &mut Func) {
     sink_stores(f);
     same_blocks(f);
     tests_last(f);
+    made_where_read(f);
     divisions(f);
     float_divisions(f);
     zeros_by_itself(f);

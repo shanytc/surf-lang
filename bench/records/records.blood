@@ -1,0 +1,50 @@
+// See records.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+@derive(Copy)
+struct Order { id: i64, price: i64, customer: i32, quantity: i32, created: i64, shipped: i64, discount: i64, weight: i64, r#region: i32, status: i32, warehouse: i32, flags: i32 }
+
+fn worth(orders: [Order], status: i32) -> i64 {
+    let total: i64 = 0
+    for o in orders { if o.status == status { total += o.price * o.quantity.to_i64() } }
+    total
+}
+
+fn pieces(orders: [Order]) -> i64 {
+    let count: i64 = 0
+    for o in orders { count += o.quantity.to_i64() }
+    count
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = if VARIANT { 100000 } else { 2000000 }
+    let rounds: u64 = if VARIANT { 400 } else { 20 }
+    let x: u64 = 88172645463325252
+    let orders: Vec<Order> = []
+    for k in 0..n {
+        next(mut x)
+        orders.push(Order {
+            id: k.to_i64(), price: (x % 10000).to_i64(), customer: ((x >> 20) & 65535).to_i32(), quantity: ((x >> 40) & 15).to_i32(),
+            created: k.to_i64() * 7, shipped: k.to_i64() * 9, discount: 5, weight: 15, r#region: ((x >> 50) & 7).to_i32(),
+            status: ((x >> 55) & 3).to_i32(), warehouse: (k & 63).to_i32(), flags: 0
+        })
+    }
+    let total: i64 = 0
+    let sum: i64 = 0
+    for round in 0..rounds { total += worth(orders, (round & 3).to_i32()) + pieces(orders) }
+    for round in 0..200000 {
+        next(mut x)
+        let o = orders[x % n]
+        sum += o.id + o.price + o.customer.to_i64() + o.quantity.to_i64() + o.created + o.shipped + o.discount + o.weight + o.r#region.to_i64() + o.status.to_i64() + o.warehouse.to_i64() + o.flags.to_i64()
+    }
+    std.sys.Stdio.write_out("${total} ${sum}\n")?
+}

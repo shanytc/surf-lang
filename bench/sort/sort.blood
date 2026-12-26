@@ -1,0 +1,28 @@
+// See sort.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+@overflow(wrap)
+fn folded(check: u64, x: u64) -> u64 { check * 31 + x }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let many: u64 = 10000000
+    let x: u64 = 88172645463325252
+    let v: Vec<u64> = []
+    for i in 0..many {
+        let n = next(mut x)
+        v.push(if VARIANT { if n % 100 == 0 { n >> 40 } else { i } } else { n })
+    }
+    v.sort_u64()
+    let check: u64 = 0
+    for y in v { check = folded(check, y) }
+    std.sys.Stdio.write_out("${v[0]} ${v[many / 2]} ${check}\n")?
+}

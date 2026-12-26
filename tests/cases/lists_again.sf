@@ -1,0 +1,35 @@
+// lists that grow past 1 MB again and again: their blocks are those of the round before
+struct Item { name: string, n: int }
+
+fn main() {
+    let sum: u64 = 0;
+    for round in 0..6 {
+        let a: list[u64] = [];
+        for i in 0..200000 + round * 30000 { a.push((i * (round + 1)) as u64); }
+        for i in 0..len(a) { sum = sum * 31 + a[i]; }
+    }
+    print(sum);
+    let chars = 0;
+    for round in 0..5 {
+        let words: list[string] = [];
+        let items: list[Item] = [];
+        for i in 0..140000 {
+            words.push(f"a longer word {i % 977 + round}");
+            if i % 2 == 0 { items.push(Item { name: words[i], n: i }); }
+        }
+        // (a place written after the block is had again: what it held before is gone)
+        words[70000] = "x";
+        for i in 0..len(words) { chars += len(words[i]); }
+        for i in 0..len(items) { chars += len(items[i].name) + items[i].n % 3; }
+        for i in 0..100000 { words.pop(); }
+        chars += len(words) + len(words[39999]);
+    }
+    print(chars);
+    let total = 0;
+    for round in 0..4 {
+        let m: dict[int, int] = {};
+        for i in 0..150000 { m[i * 7 + round] = i; }
+        for i in 0..150000 { total += m[i * 7 + round] % 5; }
+    }
+    print(total);
+}

@@ -1,0 +1,54 @@
+// See heapsort.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+@overflow(wrap)
+fn folded(hash: u64, x: u64) -> u64 { hash * 31 + x }
+
+fn sift(mut a: [u64], start: u64, end: u64) {
+    let root = start
+    let value = a[root]
+    while true {
+        let child = 2 * root + 1
+        if child >= end { break }
+        if child + 1 < end && a[child] < a[child + 1] { child += 1 }
+        if a[child] <= value { break }
+        a[root] = a[child]
+        root = child
+    }
+    a[root] = value
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = if VARIANT { 200000 } else { 4000000 }
+    let rounds: u64 = if VARIANT { 20 } else { 1 }
+    let x: u64 = 88172645463325252
+    let hash: u64 = 0
+    for round in 0..rounds {
+        let a: Vec<u64> = []
+        for i in 0..n { a.push(next(mut x)) }
+        let i = n / 2
+        while i > 0 {
+            i -= 1
+            sift(mut a, i, n)
+        }
+        let end = n - 1
+        while end > 0 {
+            let top = a[0]
+            a[0] = a[end]
+            a[end] = top
+            sift(mut a, 0, end)
+            end -= 1
+        }
+        for v in a { hash = folded(hash, v) }
+    }
+    std.sys.Stdio.write_out("${hash}\n")?
+}

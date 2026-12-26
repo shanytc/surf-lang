@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Compare Surf with its rivals, Rust, gcc and MSVC, on the programs in bench/: each written in
-Surf, C and Rust as programs in that language are, all printing the same.
+"""Compare Surf with its rivals, Rust, gcc, MSVC and Blood, on the programs in bench/: each written in
+Surf, C, Rust and Blood as programs in that language are, all printing the same.
 
 For each program, and a variation of it (VARIANT=1: other data, so that a win isn't one lucky
 case), it measures the time a run takes (milliseconds, the median of RUNS, pinned to one core, the
 builds run in turns), the most memory it holds, and the size of the executable file, for each
 compiler at the same level and for the same kind of CPU: a table for each pair of those. Rust's
 second build is "adjusted": what a Rust programmer would change for speed, as each .rs file says. A build that prints something else
-than the others, fails or takes longer than LIMIT seconds is shown as such.
+than the others, fails or takes longer than LIMIT seconds is shown as such. Blood (looked for in
+target/rivals_src/blood/bin) has two levels, --dev and --release, and always builds for CPUs with AVX2:
+it's the same program in every table but -O0's.
 
     python3 scripts/rivals.py                    # every program
     python3 scripts/rivals.py --only intmap,sort # some of them
@@ -86,6 +88,20 @@ def builds(surf, level, cpu):
         target = ["+stable-x86_64-pc-windows-msvc", "--target", "x86_64-pc-windows-msvc"] if WINDOWS else []
         r = lambda *flags: lambda p, v, out: (["rustc", *target, "-Awarnings", f"-Copt-level={rust_level}", "-Cstrip=symbols", *rust_cpu, *flags, *(["--cfg", "variant"] if v else []), f"{p}.rs", "-o", out], None)
         made += [(f"Rust {rust_level}", r()), (f"Rust {rust_level} adjusted", r("--cfg", "adjusted"))]
+    blood = ROOT / "target" / "rivals_src" / "blood" / "bin" / f"blood{EXE}"
+    if blood.exists() and (cl or not WINDOWS):
+        blood_level = "--dev" if level == "O0" else "--release"
+
+        def blood_build(p, v, out):
+            # (a package of its own for each program: Blood has no settings from outside, so the variation's is
+            # written in; and a database of its own, made anew)
+            package = Path(out + ".package")
+            (package / "src").mkdir(parents=True, exist_ok=True)
+            (package / "package.blood").write_text('Package { name: "bench" }\n')
+            text = (ROOT / "bench" / p / f"{p}.blood").read_text(encoding="utf-8")
+            (package / "src" / "main.blood").write_text(text.replace("const VARIANT: bool = false", f"const VARIANT: bool = {'true' if v else 'false'}"), encoding="utf-8")
+            return [str(blood), "build", "bench.main", blood_level, "--db", str(package / "db"), "-o", out], cl[1] if WINDOWS else None, package
+        made.append((f"Blood {blood_level}", blood_build))
     return made
 
 
@@ -152,8 +168,8 @@ def compare(surf, programs, level, cpu, times_run):
                 exes, results = {}, {}
                 for name, command in made:
                     out = str(Path(tmp) / f"{p}{v}-{name.replace(' ', '-').replace('/', '')}{EXE}")
-                    line, env = command(p, v, out)
-                    done = subprocess.run(line, cwd=ROOT / "bench" / p, env=env, capture_output=True, text=True)
+                    line, env, *folder = command(p, v, out)
+                    done = subprocess.run(line, cwd=folder[0] if folder else ROOT / "bench" / p, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
                     if done.returncode == 0:
                         exes[name] = out
                     else:

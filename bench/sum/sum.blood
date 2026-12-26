@@ -1,0 +1,59 @@
+// See sum.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+@overflow(wrap)
+fn sum64(a: [u64]) -> u64 {
+    let s: u64 = 0
+    for x in a { s += x }
+    s
+}
+
+@overflow(wrap)
+fn sum32(a: [u32]) -> u32 {
+    let s: u32 = 0
+    for x in a { s += x }
+    s
+}
+
+@overflow(wrap)
+fn rounds64(mut a: [u64]) -> u64 {
+    let total: u64 = 0
+    for round in 0..100000 {
+        a[round % a.len()] = round
+        total = total * 3 + sum64(a)
+    }
+    total
+}
+
+@overflow(wrap)
+fn rounds32(mut a: [u32]) -> u32 {
+    let total: u32 = 0
+    for round in 0..100000 {
+        a[round % a.len()] = round.to_u32()
+        total = total * 3 + sum32(a)
+    }
+    total
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n: u64 = 100000
+    let x: u64 = 88172645463325252
+    if VARIANT {
+        let a: Vec<u64> = []
+        for i in 0..n { a.push(next(mut x)) }
+        std.sys.Stdio.write_out("${rounds64(mut a)}\n")?
+    } else {
+        let a: Vec<u32> = []
+        for i in 0..n { a.push((next(mut x) & 4294967295).to_u32()) }
+        std.sys.Stdio.write_out("${rounds32(mut a)}\n")?
+    }
+}

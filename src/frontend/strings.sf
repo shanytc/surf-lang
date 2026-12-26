@@ -57,11 +57,24 @@ fn __sf_block(size: *u8) -> *u8 {
     return malloc(size);
 }
 
-// A block of the system's heap (not one cut from a run) of 4 KB or more, `old`, with room for `room`
-// bytes, 1 MB or more; its first `used` bytes stay, and the rest are 0 if `clear`. The C library's
+// A block of the system's heap (not one cut from a run) of 4 KB or more, `old`, of `size` bytes, with
+// room for `room` bytes, 1 MB or more; its first `used` bytes stay, and the rest are 0 if `clear`. Where
+// the program is made for speed, one of those kept if there is one of that size (a list made again in
+// each round of a loop has the blocks of the round before). The C library's
 // `realloc` may do that without a copy (Linux moves a big block's pages, not its bytes); and pages
 // `calloc` gives are 0 already, so those not written yet take no memory.
-fn __sf_grown(old: *u8, used: *u8, room: *u8, clear: bool) -> *u8 {
+fn __sf_grown(old: *u8, size: *u8, used: *u8, room: *u8, clear: bool) -> *u8 {
+    if __sf_speed() != 0 {
+        let kept = __sf_big_kept(room);
+        if kept != null {
+            memcpy(kept, old, used);
+            if clear {
+                memset(kept + (used as i64), 0, room - used);
+            }
+            __sf_big(old, size, null, false);
+            return kept;
+        }
+    }
     if !clear {
         return realloc(old, room);
     }
@@ -106,26 +119,32 @@ fn __sf_floats() -> int {
     return 31;
 }
 
+// A block of `room` bytes of those kept (see `__sf_bigs`), or null.
+fn __sf_big_kept(room: *u8) -> *u8 {
+    if __sf_blocks_off == 0 {
+        for at in 0..32 {
+            if __sf_big_sizes[at] == room {
+                let made = __sf_bigs[at];
+                __sf_bigs[at] = null;
+                __sf_big_sizes[at] = null;
+                return made;
+            }
+        }
+    }
+    return null;
+}
+
 // A set's or map's values or slots made room for (see `__sf_bigs`), where the program is made for
 // speed (see `__sf_speed`): block `old` of `size` bytes (none if it's null) given back, and one of
 // `room` bytes (none if it's 0) had, from those kept or the system's heap, with the first `size`
 // bytes of `old` copied to it if `copy`.
 fn __sf_big(old: *u8, size: *u8, room: *u8, copy: bool) -> *u8 {
     if copy && size >= 4096 as *u8 && room >= 1048576 as *u8 {
-        return __sf_grown(old, size, room, false);
+        return __sf_grown(old, size, size, room, false);
     }
     let made: *u8 = null;
     if room != null {
-        if __sf_blocks_off == 0 {
-            for at in 0..32 {
-                if __sf_big_sizes[at] == room {
-                    made = __sf_bigs[at];
-                    __sf_bigs[at] = null;
-                    __sf_big_sizes[at] = null;
-                    break;
-                }
-            }
-        }
+        made = __sf_big_kept(room);
         if made == null {
             made = malloc(room);
         }
@@ -1266,7 +1285,7 @@ fn __sf_str_put_int(a: *u8, value: int) -> bool {
 }
 
 fn __sf_str_put_wide(a: *u8, value: u64, with_sign: int) -> bool {
-    if __sf_speed() == 0 or sizeof(*u8) != 8 or a == 0 or __sf_short(a) {
+    if sizeof(*u8) != 8 or a == 0 or __sf_short(a) {
         return false;
     }
     let head = a as *int;

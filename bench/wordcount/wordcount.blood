@@ -1,0 +1,55 @@
+// See wordcount.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let words: u64 = if VARIANT { 1000000 } else { 5000 }
+    let x: u64 = 88172645463325252
+    let made = std.bytes.Bytes.with_capacity(1024)
+    for i in 0..8000000 {
+        made.push_byte('w')
+        made.push_u64(next(mut x) % words)
+        made.push_byte(if i % 12 == 11 { '\n' } else { ' ' })
+    }
+    let text = made.view_of()
+    // (keys as bytes, looked for where they are in the text: only a new word is copied, as Blood's own
+    // example does)
+    let counts: Map<Vec<u8>, u64> = Map.new()
+    let i: u64 = 0
+    while i < text.len() {
+        while i < text.len() && (text[i] == ' ' || text[i] == '\n') { i += 1 }
+        let start = i
+        i = std.bytes.find_byte2(text, start, text.len(), ' ', '\n')
+        if i == start { break }
+        let word = text[start..i]
+        if counts.index_of_slice_opt(word) is .Some(at) {
+            counts.with_value_mut(at) { mut c => c += 1 }
+        } else {
+            counts.insert(word.to_vec(), 1)
+        }
+    }
+    let keys = counts.keys_view()
+    let values = counts.values_view()
+    let best: u64 = 0
+    for k in 1..values.len() {
+        if values[k] > values[best] || (values[k] == values[best] && keys[k].cmp(keys[best]) is .Less) { best = k }
+    }
+    let line = std.bytes.Bytes.with_capacity(64)
+    line.push_u64(text.len())
+    line.push_byte(' ')
+    line.push_u64(counts.len())
+    line.push_byte(' ')
+    line.push_bytes(keys[best])
+    line.push_byte(' ')
+    line.push_u64(values[best])
+    line.push_byte('\n')
+    std.sys.Stdio.write_out(line.to_str()?)?
+}
