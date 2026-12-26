@@ -1,0 +1,190 @@
+namespace tasks
+
+@derive(Copy)
+pub struct Station { from: u64, hash: u64, sum: i64, length: u64, count: i64, low: i64, high: i64 }
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+fn made_ints(many: u64, mut x: u64) -> std.bytes.Bytes {
+    let text = std.bytes.Bytes.with_capacity(many * 10 + 64)
+    for i in 0..many {
+        text.push_u64(next(mut x) % 1000000000)
+        text.push_byte(10)
+    }
+    text
+}
+
+fn made_csv(many: u64, mut x: u64) -> std.bytes.Bytes {
+    let parts = ["Ka", "Lo", "Mir", "Sten", "Va", "Ohr", "Be", "Tun", "Are", "Qui", "Nor", "Ely"]
+    let names: Vec<str> = []
+    for i in 0..154 {
+        let n = next(mut x) % 4 + 1
+        let name = ""
+        for k in 0..n {
+            name.push(parts[next(mut x) % 12])
+        }
+        name.push(" ${i}")
+        names.push(name)
+    }
+    let text = std.bytes.Bytes.with_capacity(many * 32 + 64)
+    for i in 0..many {
+        let s = next(mut x) % 154
+        text.push_str(names[s])
+        text.push_byte(59)
+        let t = (next(mut x) % 2001).to_i64() - 1000
+        if t < 0 {
+            text.push_byte(45)
+            t = -t
+        }
+        text.push_i64(t / 10)
+        text.push_byte(46)
+        text.push_i64(t % 10)
+        text.push_byte(10)
+    }
+    text
+}
+
+fn ints(text: [u8]) -> u64 {
+    let sum: u64 = 0
+    let n: u64 = 0
+    for b in text {
+        if b >= 48 && b <= 57 {
+            n = n * 10 + (b - 48).to_u64()
+        } else {
+            sum += n
+            n = 0
+        }
+    }
+    sum
+}
+
+fn pass(v: [u64], mut out: [u64], mut counts: [u32], shift: u64) {
+    for i in 0..counts.len() { counts[i] = 0 }
+    for x in v {
+        let d = (x >> shift) & 65535
+        counts[d] += 1
+    }
+    let at: u32 = 0
+    for i in 0..counts.len() {
+        let c = counts[i]
+        counts[i] = at
+        at += c
+    }
+    for x in v {
+        let d = (x >> shift) & 65535
+        let to = counts[d]
+        out[to.to_u64()] = x
+        counts[d] = to + 1
+    }
+}
+
+@overflow(wrap)
+fn mixed(hash: u64, b: u8) -> u64 { (hash ^ b.to_u64()) * 11400714819323198485 }
+
+fn same(text: [u8], a: u64, b: u64, n: u64) -> bool { std.slice.eq(text[a..a + n], text[b..b + n]) }
+
+fn csv(text: [u8], mut table: [Station]) -> u64 {
+    for i in 0..table.len() { table[i] = Station { from: 0, hash: 0, sum: 0, length: 0, count: 0, low: 0, high: 0 } }
+    let stations: u64 = 0
+    let p: u64 = 0
+    let end = text.len()
+    while p < end {
+        let from = p
+        let hash: u64 = 0
+        while text[p] != 59 {
+            hash = mixed(hash, text[p])
+            p += 1
+        }
+        let length = p - from
+        p += 1
+        let minus = text[p] == 45
+        if minus { p += 1 }
+        let t: i64 = 0
+        while text[p] != 46 {
+            t = t * 10 + text[p].to_i64() - 48
+            p += 1
+        }
+        t = t * 10 + text[p + 1].to_i64() - 48
+        p += 3
+        if minus { t = -t }
+        let at = hash >> 52
+        while table[at].count != 0 && !(table[at].hash == hash && table[at].length == length && same(text, table[at].from, from, length)) {
+            at = (at + 1) & 4095
+        }
+        if table[at].count == 0 {
+            table[at] = Station { from: from, hash: hash, sum: 0, length: length, count: 0, low: t, high: t }
+            stations += 1
+        }
+        table[at].count += 1
+        table[at].sum += t
+        if t < table[at].low { table[at].low = t }
+        if t > table[at].high { table[at].high = t }
+    }
+    stations
+}
+
+@overflow(wrap)
+fn folded(check: u64, x: u64) -> u64 { check * 31 + x }
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let many = std.num.parse_u64(a[1])?
+        let passes = std.num.parse_u64(a[2])?
+        let x: u64 = 88172645463325252
+        let spent: u64 = 0
+        if a[0].eq("ints") {
+            let text = made_ints(many, mut x)
+            let sum: u64 = 0
+            for i in 0..passes + 1 {
+                let from = std.perf.now_ns()
+                sum += ints(text.view_of())
+                if i > 0 { spent += std.perf.now_ns() - from }
+            }
+            std.sys.Stdio.write_out("sum=${sum}\n")?
+        } else if a[0].eq("sort") {
+            let v = Vec.filled<u64>(many, 0)
+            let spare = Vec.filled<u64>(many, 0)
+            let counts = Vec.filled<u32>(65536, 0)
+            let check: u64 = 0
+            for i in 0..passes + 1 {
+                for k in 0..many { v[k] = next(mut x) }
+                let from = std.perf.now_ns()
+                pass(v, mut spare, mut counts, 0)
+                pass(spare, mut v, mut counts, 16)
+                pass(v, mut spare, mut counts, 32)
+                pass(spare, mut v, mut counts, 48)
+                if i > 0 { spent += std.perf.now_ns() - from }
+                for y in v { check = folded(check, y) }
+            }
+            std.sys.Stdio.write_out("check=${check}\n")?
+        } else {
+            let text = made_csv(many, mut x)
+            let table = Vec.filled<Station>(4096, Station { from: 0, hash: 0, sum: 0, length: 0, count: 0, low: 0, high: 0 })
+            let stations: u64 = 0
+            for i in 0..passes + 1 {
+                let from = std.perf.now_ns()
+                stations = csv(text.view_of(), mut table)
+                if i > 0 { spent += std.perf.now_ns() - from }
+            }
+            let count: i64 = 0
+            let sum: i64 = 0
+            let low: i64 = 0
+            let high: i64 = 0
+            for s in table {
+                count += s.count
+                sum += s.sum
+                low += s.low
+                high += s.high
+            }
+            std.sys.Stdio.write_out("stations=${stations} count=${count} sum=${sum} low=${low} high=${high}\n")?
+        }
+        let us = spent / passes / 1000
+        std.sys.Stdio.write_out("${us} us\n")?
+    }
+}
