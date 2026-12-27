@@ -351,11 +351,12 @@ fn run_exe(exe: &Path, dir: &Path) -> Result<String, String> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() > RUN_TIMEOUT => {
+                let doing = what_it_does(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 let partial = normalise(&reader.join().unwrap_or_default());
                 return Err(format!(
-                    "program timed out after {}s (infinite loop?); last output:\n{}",
+                    "program timed out after {}s (infinite loop?); {doing}last output:\n{}",
                     RUN_TIMEOUT.as_secs(),
                     last_lines(&partial)
                 ));
@@ -370,6 +371,22 @@ fn run_exe(exe: &Path, dir: &Path) -> Result<String, String> {
         return Err(format!("program {}; last output:\n{}", describe_exit(status), last_lines(&output)));
     }
     Ok(output)
+}
+
+/// What a program that didn't end in time is doing: the processor time it has used (seconds: it goes round and
+/// round; none: it waits, or never began) and what each of its threads waits for.
+fn what_it_does(id: u32) -> String {
+    if !cfg!(windows) {
+        return String::new();
+    }
+    let ask = format!(
+        "$p = Get-Process -Id {id}; 'processor time ' + $p.TotalProcessorTime.TotalSeconds + ' s, started ' + ((Get-Date) - $p.StartTime).TotalSeconds + ' s ago, libraries: ' + (($p.Modules | % ModuleName) -join ' '); \
+         $p.Threads | % {{ 'thread ' + $_.Id + ': ' + $_.ThreadState + ' ' + $_.WaitReason + ', ' + $_.TotalProcessorTime.TotalSeconds + ' s, from ' + $_.StartAddress.ToString('x') }}"
+    );
+    match Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).output() {
+        Ok(out) => format!("{}\n", String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n").trim()),
+        Err(e) => format!("(can't ask what it does: {e})\n"),
+    }
 }
 
 /// Unify line endings. Surf currently prints `\n` as `\r\r\n`; C on Windows prints `\r\n`.
