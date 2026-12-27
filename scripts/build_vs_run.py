@@ -107,7 +107,7 @@ def compare(surf, programs, level, cpu, runs):
         """The geometric mean of a compiler's ratios to gcc's."""
         return math.exp(sum(math.log(max(table[p][i], 0.1) / max(table[p][base], 0.1)) for p in over) / len(over))
     ran = [p for p in programs if p != "hello"]
-    print(f"### {level}, {cpu}\n")
+    print(f"### -{level}, every program made for {cpu.upper()}\n")
     print("| | Build, processor time | Build, by the clock | Run |\n|---|---:|---:|---:|")
     for i, name in enumerate(names):
         print(f"| {name} | {middle(builds, i, programs):.2f}x | {middle(clocks, i, programs):.2f}x | {middle(times, i, ran):.2f}x |" if ran else f"| {name} | {middle(builds, i, programs):.2f}x | {middle(clocks, i, programs):.2f}x | |")

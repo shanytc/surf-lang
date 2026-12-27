@@ -80,6 +80,72 @@ fn lengths(b: *Body) -> float {
     return last;
 }
 
+// Two elements that are never the same one (`apart`), and those that may be.
+fn pairs_apart(b: *Body, n: int, dt: float) {
+    for i in 0..n { for j in i + 1..n {
+        let dx = b[i].x - b[j].x; let dy = b[i].y - b[j].y; let dz = b[i].z - b[j].z;
+        let mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+    } }
+}
+
+fn pairs_same(b: *Body, n: int, dt: float) {
+    for i in 0..n { for j in i..n {
+        let dx = b[i].x - b[j].x; let dy = b[i].y - b[j].y; let dz = b[i].z - b[j].z;
+        let mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+    } }
+}
+
+fn pairs_all(b: *Body, n: int, dt: float) {
+    for i in 0..n { for j in 0..n {
+        let dx = b[i].x - b[j].x; let dy = b[i].y - b[j].y; let dz = b[i].z - b[j].z;
+        let mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+    } }
+}
+
+fn pairs_down(b: *Body, n: int, dt: float) {
+    for i in 0..n { let j = i + 1; while j > 0 { if j >= n { j -= 1; continue; }
+        let dx = b[i].x - b[j].x; let dy = b[i].y - b[j].y; let dz = b[i].z - b[j].z;
+        let mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+        j -= 1;
+    } }
+}
+
+fn pairs_moved(b: *Body, n: int, dt: float) {
+    for k in 0..n { let i = k; let j = i + 1; while j < n {
+        let dx = b[i].x - b[j].x; let dy = b[i].y - b[j].y; let dz = b[i].z - b[j].z;
+        let mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+        if i < 2 { i += 1; }
+        j += 1;
+    } }
+}
+
+fn pairs_hops(b: *Body, n: int, dt: float) {
+    for i in 0..n { let j = i + 1; while j < n {
+        let dx = b[i].x - b[j].x; let dy = b[i].y - b[j].y; let dz = b[i].z - b[j].z;
+        let mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+        j += 1;
+        if j == n - 1 && i > 0 { j = i; dt = dt * 0.5; if dt < 0.001 { j = n; } }
+    } }
+}
+
 fn show(b: *Body) {
     for i in 0..5 {
         printf("%.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", b[i].x, b[i].y, b[i].z, b[i].vx, b[i].vy, b[i].vz, b[i].mass);
@@ -105,5 +171,17 @@ fn main() {
     }
     show(b);
     printf("%.17g %.17g\n", total, lengths(b));
+    show(b);
+    pairs_apart(b, 5, 0.03);
+    show(b);
+    pairs_same(b, 5, 0.03);
+    show(b);
+    pairs_all(b, 5, 0.03);
+    show(b);
+    pairs_down(b, 5, 0.03);
+    show(b);
+    pairs_moved(b, 5, 0.03);
+    show(b);
+    pairs_hops(b, 5, 0.03);
     show(b);
 }

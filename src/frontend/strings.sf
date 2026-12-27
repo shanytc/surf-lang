@@ -1077,7 +1077,8 @@ fn __sf_str_append_rest(a: *u8, b: *u8) -> *u8 {
 // `a` with room for `b` after it, where only `a`'s variable holds its block and the block is one of
 // the system's: made bigger where it is if there's place after it (`a`'s bytes are copied if not, by
 // the system), rather than a new one beside it. Twice as big; four times from 256 KB to 32 MB where
-// that may copy it (see `__sf_grown`): fewer copies, each of which writes new pages.
+// that may copy it (see `__sf_grown`): fewer copies, each of which writes new pages; and eight times
+// from 8 MB, where addresses are 64 bits: what isn't written yet takes no memory, the copy's does.
 fn __sf_str_roomy(a: *u8, b: *u8) -> *u8 {
     if a == 0 or a == b or __sf_short(a) {
         return a;
@@ -1087,7 +1088,7 @@ fn __sf_str_roomy(a: *u8, b: *u8) -> *u8 {
     if head[-4] != 1 or need <= head[-1] or head[-1] + 25 < 4096 {
         return a;
     }
-    let room = need >= 262144 && need <= 33554432 ? need * 4 : need < 1000000000 ? need * 2 : need;
+    let room = sizeof(*u8) == 8 && need >= 8388608 && need <= 33554432 ? need * 8 : need >= 262144 && need <= 33554432 ? need * 4 : need < 1000000000 ? need * 2 : need;
     let block: *u8 = realloc(a - 16, __sf_str_held(room));
     let made = block as *int;
     made[3] = room;
@@ -2498,7 +2499,7 @@ fn __sf_low_zeros(v: u64) -> int {
 
 // The text of the 64-bit number at `a` as it is, in base ten, written to `out` (24 bytes or more), which is returned.
 fn __sf_wide_plain(a: *int, with_sign: int, out: *u8) -> *u8 {
-    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+    if sizeof(*u8) == 8 {
         out[__sf_digits(*(a as *u64), with_sign, out)] = 0;
         return out;
     }
@@ -2510,7 +2511,7 @@ fn __sf_fmt_wide(b: *u8, a: *int, with_sign: int) -> *u8 {
     let to = __sf_fmt_room(b, 24);
     let head = to as *int;
     let text = to + 8 + head[1];
-    if __sf_speed() != 0 && sizeof(*u8) == 8 {
+    if sizeof(*u8) == 8 {
         head[1] = head[1] + __sf_digits(*(a as *u64), with_sign, text);
         return to;
     }

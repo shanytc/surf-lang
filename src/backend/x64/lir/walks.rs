@@ -4,7 +4,7 @@
 use super::*;
 
 /// The blocks of the loop entered through `head`, and those outside it that go there.
-fn loop_at(f: &Func, head: B) -> (HashSet<B>, Vec<B>) {
+pub(super) fn loop_at(f: &Func, head: B) -> (HashSet<B>, Vec<B>) {
     let mut preds: HashMap<B, Vec<B>> = HashMap::default();
     for &b in &f.order {
         for to in f.blocks[b].term.targets() {

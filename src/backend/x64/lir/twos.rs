@@ -55,7 +55,8 @@ impl Graph2 {
 
     /// The graph of `ins`, `live` read after it, if it's all of the kind this is for.
     /// `from`: the pointers that are another place and a number (see `starts`).
-    fn of(ins: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>) -> Option<Graph2> {
+    /// `others`: pairs of pointers to different elements, and the bytes of one (see `others`).
+    fn of(ins: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>, others: &[(V, V, i64)]) -> Option<Graph2> {
         let mut g = Graph2::default();
         let mut held: HashMap<V, N> = HashMap::default();
         let mut memory: HashMap<(Base, i64), N> = HashMap::default();
@@ -122,8 +123,12 @@ impl Graph2 {
         // (places that may be the same one: only those reached the same way are sure not to be)
         let mut places: Vec<(Base, i64)> = g.nodes.iter().filter_map(|n| if let Node::Load(base, at) = n { Some((base.clone(), *at)) } else { None }).collect();
         places.extend(g.stores.iter().map(|(at, _)| at.clone()));
+        let inside = |at: i64, bytes: i64| at >= 0 && at + 8 <= bytes;
+        let apart = |(a, x): (&Base, i64), (b, y): (&Base, i64)| {
+            matches!((a, b), (Base::Reg(a), Base::Reg(b)) if others.iter().any(|(i, j, bytes)| ((i, j) == (a, b) || (i, j) == (b, a)) && inside(x, *bytes) && inside(y, *bytes)))
+        };
         for ((base, at), _) in &g.stores {
-            if places.iter().any(|(other, to)| other != base || (to != at && (to - at).abs() < 8)) {
+            if places.iter().any(|(other, to)| if other != base { !apart((other, *to), (base, *at)) } else { to != at && (to - at).abs() < 8 }) {
                 return None;
             }
         }
@@ -615,16 +620,28 @@ fn within(f: &mut Func, ins: Vec<Ins>, most: usize, after: &HashSet<V>, inside: 
     out
 }
 
-/// Straight code on doubles written two at a time (see the top of this file), but for blocks in `without`.
+/// Straight code on doubles written two at a time (see the top of this file), but for blocks in `without`
+/// (for the shorter code, that of loops alone: it isn't always shorter in twos).
 pub(super) fn in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>) {
-    if f.small {
-        return;
+    // (first the code with roots in it; then, if some of a loop's is in twos, the function's other loops: what
+    // they write is read two at a time, which waits long for two written one at a time)
+    if code_in_twos(f, without, paired, true) {
+        code_in_twos(f, without, paired, false);
     }
+}
+
+/// The code with roots (`roots`), or that of loops without; whether any of a loop with one root is in twos now.
+fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: bool) -> bool {
     let live_out = liveness(f);
     let from = starts(f);
+    let mut any = false;
     for b in f.order.clone() {
-        if without.contains(&b) || paired.contains(&b) {
+        let loops = f.blocks[b].weight > 1;
+        if without.contains(&b) || paired.contains(&b) || f.small && !loops {
             continue;
+        }
+        if loops {
+            places_first(&mut f.blocks[b].ins);
         }
         let kind = |ins: &Ins| {
             matches!(
@@ -641,7 +658,10 @@ pub(super) fn in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>) {
             }
             let start = f.blocks[b].ins[..end].iter().rposition(|i| !kind(i)).map_or(0, |i| i + 1);
             let code = f.blocks[b].ins[start..end].to_vec();
-            if code.iter().filter(|i| matches!(i, Ins::FSqrt { .. })).count() >= 2 {
+            // (one is enough in a loop: `x` and `y` in twos, `z` alone)
+            let least = if loops { 1 } else { 2 };
+            let there = code.iter().filter(|i| matches!(i, Ins::FSqrt { .. })).count();
+            if if roots { there >= least } else { loops && there == 0 && code.iter().any(|i| matches!(i, Ins::FStore { .. })) } {
                 let mut live = live_out[b].clone();
                 f.blocks[b].term.uses().into_iter().for_each(|v| put(&mut live, v));
                 for ins in f.blocks[b].ins[end..].iter().rev() {
@@ -650,10 +670,15 @@ pub(super) fn in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>) {
                 }
                 let live: Vec<V> = ones(&live).filter(|v| *v < f.float.len() && f.float[*v]).collect();
                 f.pairing = b;
+                let others = others(f, b);
                 // (a loop of this one block: what a round leaves for the next)
-                let round = matches!(f.blocks[b].term, Term::Br { yes, no, .. } if yes == b || no == b);
-                if let Some((new, before)) = rewritten(f, &code, &live, &from, round) {
+                // (not where a place is worked out in the round: what's read there can't be read before the loop)
+                let made = |v: V| f.blocks[b].ins.iter().any(|i| i.defs().contains(&v));
+                let moves = code.iter().any(|i| matches!(i, Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } if matches!(addr.base, Base::Reg(v) if made(v))));
+                let round = !moves && matches!(f.blocks[b].term, Term::Br { yes, no, .. } if yes == b || no == b);
+                if let Some((new, before)) = rewritten(f, &code, &live, &from, &others, round) {
                     f.blocks[b].ins.splice(start..end, new);
+                    any |= there == 1;
                     if !before.is_empty() {
                         enter(f, b, before);
                     }
@@ -661,6 +686,75 @@ pub(super) fn in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>) {
             }
             end = start;
         }
+    }
+    any
+}
+
+/// The pointers of block `b` that are different elements of an array, `(b[i], b[j], an element's bytes)`: in a
+/// loop where `j` starts from more than `i` and only goes up, to a limit, and `i` stays (`for j in i + 1..n`),
+/// `j` is never `i`.
+fn others(f: &Func, b: B) -> Vec<(V, V, i64)> {
+    let (_, writes) = counts(f);
+    // element `index` of the array at `array`, elements of `bytes` bytes: (index, array, bytes)
+    let element = |ins: &[Ins], pointer: V| -> Option<(V, V, i64)> {
+        let made = |v: V| if writes[v] == 1 { ins.iter().find(|i| i.defs().contains(&v)) } else { None };
+        let Ins::Bin { op: BinOp::Add, wide: true, a: array, b: Op::R(offset), .. } = made(pointer)? else { return None };
+        let Ins::Bin { op: BinOp::Mul, wide: true, a: index, b: Op::I(bytes), .. } = made(*offset)? else { return None };
+        let Ins::Range { src, checked: false, .. } = made(*index)? else { return None };
+        (writes[*array] == 1 && *bytes > 0).then_some((*src, *array, *bytes))
+    };
+    let pointers = |ins: &[Ins]| -> Vec<(V, (V, V, i64))> { ins.iter().filter_map(|i| if let Ins::Bin { op: BinOp::Add, wide: true, dst, .. } = i { element(ins, *dst).map(|e| (*dst, e)) } else { None }).collect() };
+    let mut found = Vec::new();
+    for &head in &f.heads {
+        if !f.order.contains(&head) {
+            continue;
+        }
+        let (body, into) = walks::loop_at(f, head);
+        let [before] = into[..] else { continue };
+        if !body.contains(&b) {
+            continue;
+        }
+        let (first, rounds) = (&f.blocks[before].ins, &f.blocks[b].ins);
+        // (`i` is the same in all of the loop and the block before it)
+        let stays = |i: V| body.iter().chain([&before]).all(|x| f.blocks[*x].ins.iter().all(|ins| !ins.defs().contains(&i)));
+        let above = |j: V, i: V| {
+            let starts = first.iter().filter(|ins| ins.defs().contains(&j)).count() == 1 && first.iter().any(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1..=1_000_000) } if *dst == j && *a == i));
+            let mut steps = body.iter().flat_map(|x| &f.blocks[*x].ins).filter(|ins| ins.defs().contains(&j));
+            let goes_up = steps.next().is_some_and(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1) } if dst == a)) && steps.next().is_none();
+            // (and stops before it could come round to `i` again)
+            starts && goes_up && matches!(f.blocks[head].term, Term::Br { cc: Cc::L, wide: false, cmp: Cmp::Regs(v, _), yes, no } if v == j && body.contains(&yes) && !body.contains(&no))
+        };
+        for (p, (i, array, bytes)) in pointers(first) {
+            for (q, (j, other, size)) in pointers(rounds) {
+                if array == other && bytes == size && stays(i) && above(j, i) {
+                    found.push((p, q, bytes));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Where places are worked out (`b[j]`'s address) between the operations on doubles of `ins`, that's done
+/// before them, so that they're one run of code: what each reads is the same there.
+fn places_first(ins: &mut [Ins]) {
+    if !ins.iter().any(|i| matches!(i, Ins::FSqrt { .. })) {
+        return;
+    }
+    for at in 1..ins.len() {
+        if !matches!(ins[at], Ins::Mov { .. } | Ins::Lea { .. } | Ins::Bin { .. } | Ins::Ext { .. } | Ins::Range { checked: false, .. }) {
+            continue;
+        }
+        let (defs, uses) = (ins[at].defs(), ins[at].uses());
+        let mut to = at;
+        while to > 0
+            && matches!(ins[to - 1], Ins::FLoad { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FConst { .. })
+            && !ins[to - 1].uses().iter().any(|v| defs.contains(v))
+            && !ins[to - 1].defs().iter().any(|v| defs.contains(v) || uses.contains(v))
+        {
+            to -= 1;
+        }
+        ins[to..=at].rotate_right(1);
     }
 }
 
@@ -705,8 +799,8 @@ fn starts(f: &Func) -> HashMap<V, (Base, i64)> {
     from
 }
 
-fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>, round: bool) -> Option<(Vec<Ins>, Vec<Ins>)> {
-    let g = Graph2::of(code, live, from)?;
+fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>, others: &[(V, V, i64)], round: bool) -> Option<(Vec<Ins>, Vec<Ins>)> {
+    let g = Graph2::of(code, live, from, others)?;
     let mut users = vec![Vec::new(); g.nodes.len()];
     for n in 0..g.nodes.len() {
         let mut parts = g.parts(n);
@@ -756,7 +850,9 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i6
             p.pair(*n, *m);
         }
     }
-    if !p.pairs.iter().any(|[a, _]| slow(a)) {
+    // (with one root there's no other to pair it with: two pairs of what's around it then)
+    let roots = needed.iter().filter(|n| matches!(g.nodes[**n], Node::Sqrt(_))).count();
+    if !p.pairs.iter().any(|[a, _]| slow(a)) && (roots > 1 || p.pairs.len() < 2) {
         return None;
     }
     p.onwards();

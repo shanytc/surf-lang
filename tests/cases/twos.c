@@ -82,6 +82,72 @@ double lengths(Body *b) {
     return last;
 }
 
+// Two elements that are never the same one (`apart`), and those that may be.
+void pairs_apart(Body *b, int n, double dt) {
+    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {{
+        double dx = b[i].x - b[j].x; double dy = b[i].y - b[j].y; double dz = b[i].z - b[j].z;
+        double mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+    } }
+}
+
+void pairs_same(Body *b, int n, double dt) {
+    for (int i = 0; i < n; i++) for (int j = i; j < n; j++) {{
+        double dx = b[i].x - b[j].x; double dy = b[i].y - b[j].y; double dz = b[i].z - b[j].z;
+        double mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+    } }
+}
+
+void pairs_all(Body *b, int n, double dt) {
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {{
+        double dx = b[i].x - b[j].x; double dy = b[i].y - b[j].y; double dz = b[i].z - b[j].z;
+        double mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+    } }
+}
+
+void pairs_down(Body *b, int n, double dt) {
+    for (int i = 0; i < n; i++) { int j = i + 1; while (j > 0) { if (j >= n) { j -= 1; continue; }
+        double dx = b[i].x - b[j].x; double dy = b[i].y - b[j].y; double dz = b[i].z - b[j].z;
+        double mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+        j -= 1;
+    } }
+}
+
+void pairs_moved(Body *b, int n, double dt) {
+    for (int k = 0; k < n; k++) { int i = k; int j = i + 1; while (j < n) {
+        double dx = b[i].x - b[j].x; double dy = b[i].y - b[j].y; double dz = b[i].z - b[j].z;
+        double mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+        if (i < 2) { i += 1; }
+        j += 1;
+    } }
+}
+
+void pairs_hops(Body *b, int n, double dt) {
+    for (int i = 0; i < n; i++) { int j = i + 1; while (j < n) {
+        double dx = b[i].x - b[j].x; double dy = b[i].y - b[j].y; double dz = b[i].z - b[j].z;
+        double mag = dt / (1.0 + sqrt(dx * dx + dy * dy + dz * dz + 0.5));
+        b[i].vx -= dx * mag; b[i].vy -= dy * mag; b[i].vz -= dz * mag;
+        b[j].vx += dx * mag; b[j].vy += dy * mag; b[j].vz += dz * mag;
+        b[j].x += b[i].vx * 0.01; b[j].y += b[i].vy * 0.01;
+        j += 1;
+        if (j == n - 1 && i > 0) { j = i; dt = dt * 0.5; if (dt < 0.001) { j = n; } }
+    } }
+}
+
 void show(Body *b) {
     for (int i = 0; i < 5; i++) {
         printf("%.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", b[i].x, b[i].y, b[i].z, b[i].vx, b[i].vy, b[i].vz, b[i].mass);
@@ -107,6 +173,18 @@ int main(void) {
     }
     show(b);
     printf("%.17g %.17g\n", total, lengths(b));
+    show(b);
+    pairs_apart(b, 5, 0.03);
+    show(b);
+    pairs_same(b, 5, 0.03);
+    show(b);
+    pairs_all(b, 5, 0.03);
+    show(b);
+    pairs_down(b, 5, 0.03);
+    show(b);
+    pairs_moved(b, 5, 0.03);
+    show(b);
+    pairs_hops(b, 5, 0.03);
     show(b);
     return 0;
 }

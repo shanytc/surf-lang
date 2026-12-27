@@ -182,8 +182,8 @@ def main():
                 sys.exit(f"{work}: not the same results: {said}")
             times[work] = {n: {"median": statistics.median(t), "best": min(t)} for n, t in took.items()}
         results[cpu] = {"times": times, "memory": memories, "build": seconds, "size": sizes}
-        print(f"\n{cpu}: milliseconds a pass, the median of {a.runs} (in brackets the best)\n")
-        print("| Task | " + " | ".join(made) + " |\n|---|" + "---:|" * len(made))
+        print(f"\nEvery program made for {cpu.upper()}: milliseconds a pass, the median of {a.runs} (in brackets the best)\n")
+        print("| Task | " + " | ".join(f"{name}, {cpu.upper()}" for name in made) + " |\n|---|" + "---:|" * len(made))
         for work, _, _ in WORK:
             t = times[work]
             least = min(v["median"] for v in t.values())

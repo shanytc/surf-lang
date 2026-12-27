@@ -205,10 +205,13 @@ def compare(surf, programs, level, cpu, times_run):
                 for table, row in zip((times, memories, sizes, build_times), rows):
                     table.append(row)
                 print(" | ".join(rows[0]), file=sys.stderr, flush=True)
-    heading = "| Program | " + " | ".join(name for name, _ in made) + " |\n|---|" + "---:|" * len(made)
+    # (the CPU at the head of each column too: every program of a table is made for the same)
+    heading = "| Program | " + " | ".join(f"{name}, {cpu.upper()}" for name, _ in made) + " |\n|---|" + "---:|" * len(made)
     for title, table in (("Milliseconds", times), ("Most memory held, MB", memories), ("Executable file, KB", sizes), ("Milliseconds to build", build_times)):
-        print(f"{title}, {level}, {cpu}:\n\n{heading}")
+        print(f"{title}, -{level}, every program made for {cpu.upper()}:\n\n{heading}")
         print("\n".join("| " + " | ".join(row) + " |" for row in table) + "\n")
+    if cpu == "sse2" and any(name.startswith("MSVC") for name, _ in made):
+        print("(MSVC's own library looks for AVX2 as it runs, to copy memory with; the program's code is SSE2's.)\n")
 
 
 if __name__ == "__main__":

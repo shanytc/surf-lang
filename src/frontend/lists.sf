@@ -51,7 +51,7 @@ impl<T> List<T> {
         // (one of 1 MB or more: see `__sf_grown`)
         let had = (self.room * sizeof(T)) as *u8;
         let wanted = (room * sizeof(T)) as *u8;
-        if had >= 4096 as *u8 && wanted >= 1048576 as *u8 {
+        if had >= 4096 as *u8 && wanted >= 65536 as *u8 {
             self.items = __sf_grown(self.items as *u8, had, (self.count * sizeof(T)) as *u8, wanted, __sf_held(&self.items[0]) != 0) as *T;
             self.room = room;
             return;
