@@ -271,7 +271,7 @@ impl Four {
 
 /// The inner loops of `f` that can be, done four rounds of the loop around them at once.
 pub(super) fn abreast(f: &mut Func, without: &HashSet<B>) {
-    if f.small {
+    if f.cold {
         return;
     }
     for head in f.heads.clone() {

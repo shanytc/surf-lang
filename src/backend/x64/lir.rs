@@ -1917,8 +1917,13 @@ struct Func {
     /// known to run at least once, else its test; outer loops before those inside them (see
     /// `hoist`)
     heads: Vec<B>,
+    /// whether it calls itself: run again and again
+    again: bool,
     /// whether the shorter code is chosen where the faster is longer (`-Os`)
     small: bool,
+    /// what's run once or never, and with `-Os` Surf's own functions: not worth more code for speed, as the
+    /// program's own loops are even with `-Os` (see `twos`, `abreast`, and where loops are aligned)
+    cold: bool,
     /// whether a loop may be made much longer to be faster (`-O3`)
     long: bool,
     /// the registers a `Set` makes whose bits above the low byte may be anything (see `low_bytes`)
@@ -3717,7 +3722,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let function = name.to_string();
         let windows = cg.d.target.os == Os::Windows;
         let cg_reads_result = cg.results_read.contains(name);
-        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), small: cg.opt == Opt::Os || cg.cold(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0 };
+        let f = Func { wide: Vec::new(), float: Vec::new(), unspillable: Vec::new(), blocks: Vec::new(), order: Vec::new(), slots: Vec::new(), outgoing: 0, calls: false, heads: Vec::new(), again: cg.recursive.contains(name), small: cg.opt == Opt::Os || cg.cold(name), cold: cg.cold(name) || cg.opt == Opt::Os && runtime::is_runtime(name), long: cg.opt == Opt::O3 && !cg.cold(name), low: HashSet::default(), pairs: HashMap::default(), pairing: 0 };
         let mut lower = Lower {
             cg,
             f,
@@ -7281,7 +7286,8 @@ impl<'c, 'a> Lower<'c, 'a> {
             Op::I(c) => Some(c),
             Op::R(_) => None,
         };
-        // (by any other number, for speed: a multiplication, 3 cycles or 4 where `div` takes 7 to 18)
+        // (by any other number, for speed: a multiplication, 3 cycles or 4 where `div` takes 7 to 18. For
+        // the shorter code it's `div`: measured, the eight instructions are slower in a loop with much else in it)
         if let Some(c) = known
             && !self.f.small
             && c != 0
@@ -10534,7 +10540,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // (but a loop that runs once is its body, for the shorter code too: `for round in
                 // 0..ROUNDS` with ROUNDS 1, its `round == ROUNDS - 1` a number)
                 let (wide, small) = (self.f.wide.len(), self.f.small);
-                self.unroll = self.unrolled(&starts, cond, body, step).filter(|(.., rounds, _)| (wide < BUDGET && !small) || *rounds == 1);
+                self.unroll = self.unrolled(&starts, cond, body, step).filter(|(.., rounds, _)| (wide < BUDGET && !small) || *rounds == 1 || (wide < BUDGET && !self.f.cold && self.cg.opt == Opt::Os && self.roots(body, 0)));
                 // (done several elements at a time first, if that's worth it: if there are at
                 // least two rounds' worth)
                 // (with the calls whose code goes in their place written out: `put(a, k, v)` is
@@ -20401,8 +20407,12 @@ impl Emit<'_, '_, '_> {
         let at: HashMap<B, usize> = f.order.iter().enumerate().map(|(i, b)| (*b, i)).collect();
         let mut heads = vec![false; f.blocks.len()];
         // (a block out of the way that goes back to where it's from makes no loop)
-        if !f.small {
-            for (i, &b) in f.order.iter().enumerate().filter(|(_, b)| !rare(&f.blocks[**b])) {
+        if !f.cold {
+            // (for the shorter code, only one whose end is a number that says it runs long, or in a function
+            // that calls itself: the `nop`s of the others are more than they give)
+            const LONG: i64 = 1000;
+            let long = |b: B| !f.small || f.again || matches!(f.blocks[b].term, Term::Br { cmp: Cmp::Regs(_, Op::I(n)), .. } if n >= LONG);
+            for (i, &b) in f.order.iter().enumerate().filter(|(_, b)| !rare(&f.blocks[**b]) && long(**b)) {
                 for to in f.blocks[b].term.targets() {
                     if at.get(&to).is_some_and(|&j| j <= i) {
                         heads[to] = true;
@@ -20423,7 +20433,7 @@ impl Emit<'_, '_, '_> {
         // (where each loop's blocks end, laid out from its first: the last that goes back to it)
         let mut aligned_to: Option<usize> = None;
         let mut loop_end: Vec<usize> = (0..f.order.len()).collect();
-        if !f.small {
+        if !f.cold {
             for (k, &b) in f.order.iter().enumerate().filter(|(_, b)| !rare(&f.blocks[**b])) {
                 for to in f.blocks[b].term.targets() {
                     if let Some(&i) = at.get(&to)
@@ -20478,7 +20488,7 @@ impl Emit<'_, '_, '_> {
             };
             if let Some(whole) = whole {
                 self.emit(&format!("align {whole}"));
-            } else if heads[b] && !into && !inside {
+            } else if heads[b] && !into && !inside && !f.small {
                 self.emit("align 16");
             }
             if let Some(label) = &labels[b] {

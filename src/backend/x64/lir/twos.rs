@@ -637,7 +637,7 @@ fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: 
     let mut any = false;
     for b in f.order.clone() {
         let loops = f.blocks[b].weight > 1;
-        if without.contains(&b) || paired.contains(&b) || f.small && !loops {
+        if without.contains(&b) || paired.contains(&b) || f.cold && !loops {
             continue;
         }
         if loops {

@@ -341,8 +341,14 @@ fn __sf_sort_nearly<T>(a: *T, spare: *T, n: int, flip: T) -> bool {
             i -= 8;
             out -= 8;
             row = 0;
-            let least = a[i] ^ flip;
-            while kept > 0 && (a[kept - 1] ^ flip) > least {
+            // (than the greatest of the eight: one of them may be far less than its neighbours)
+            let most = a[i] ^ flip;
+            for k in 1..8 {
+                if (a[i + k] ^ flip) > most {
+                    most = a[i + k] ^ flip;
+                }
+            }
+            while kept > 0 && (a[kept - 1] ^ flip) > most {
                 kept -= 1;
                 spare[out] = a[kept];
                 out += 1;
