@@ -102,6 +102,63 @@ pub(super) fn four_rounds(f: &mut Func) {
     }
 }
 
+/// In a loop, `h = h * 31 + x` as `(h << 5) + (x - h)`, and `h = h * 33 + x` as `(h << 5) + (x + h)` (any power of two
+/// less or more one): the shift and the other wait for nothing but the round before, so a round takes two steps
+/// after it, where a multiplication and an addition take four and the shift, subtraction and addition three.
+pub(super) fn two_steps(f: &mut Func) {
+    let (reads, _) = counts(f);
+    for b in f.order.clone() {
+        if f.blocks[b].weight <= 1 {
+            continue;
+        }
+        let mut at = 0;
+        while at < f.blocks[b].ins.len() {
+            if let Some((last, new)) = in_two_steps(f, &f.blocks[b].ins, at, &reads) {
+                let (h, x, left, wide, dst, count) = new;
+                let (shifted, rest) = (f.fresh(wide, false), f.fresh(wide, false));
+                let op = if left { BinOp::Sub } else { BinOp::Add };
+                let steps = [
+                    Ins::Bin { op, wide, dst: rest, a: x, b: Op::R(h) },
+                    Ins::Shift { left: true, wide, dst: shifted, a: h, count: Op::I(count) },
+                    Ins::Bin { op: BinOp::Add, wide, dst, a: shifted, b: Op::R(rest) },
+                ];
+                f.blocks[b].ins.splice(last..=last, steps);
+                f.blocks[b].ins.remove(at);
+                continue;
+            }
+            at += 1;
+        }
+    }
+}
+
+/// Whether instruction `at` is the multiplication of such a step: where its addition is, and (the sum, what's added,
+/// whether the number is a power of two less one, 64 bits, where the result goes, the power).
+#[allow(clippy::type_complexity)]
+fn in_two_steps(f: &Func, ins: &[Ins], at: usize, reads: &[u32]) -> Option<(usize, (V, V, bool, bool, V, i64))> {
+    let Ins::Bin { op: BinOp::Mul, wide, dst: product, a: h, b: Op::I(by) } = ins[at] else { return None };
+    let less = by > 2 && (by + 1).count_ones() == 1;
+    if !less && !(by > 2 && (by - 1).count_ones() == 1) || reads[product] != 1 || product == h || f.wide[h] != wide {
+        return None;
+    }
+    for (k, one) in ins.iter().enumerate().skip(at + 1) {
+        if one.uses().contains(&product) {
+            let Ins::Bin { op: BinOp::Add, wide: same, dst, a, b: Op::R(b) } = *one else { return None };
+            let x = if a == product { b } else { a };
+            // (the sum itself: what a round leaves for the next)
+            let goes_on = dst == h || ins[k + 1..].iter().any(|i| matches!(i, Ins::Mov { dst: to, src: Op::R(from) } if *to == h && *from == dst));
+            if same != wide || x == product || x == h || f.wide[x] != wide || !goes_on {
+                return None;
+            }
+            let power = if less { by + 1 } else { by - 1 };
+            return Some((k, (h, x, less, wide, dst, i64::from(power.trailing_zeros()))));
+        }
+        if one.defs().contains(&h) || one.defs().contains(&product) {
+            return None;
+        }
+    }
+    None
+}
+
 /// What round `round` adds to `sum`, in register `x`, put together with the others' (see the top of this
 /// file): `held` are the sum as the four rounds found it, the first of two rounds' and the first two's.
 fn put(f: &mut Func, ins: &mut Vec<Ins>, sum: &Sum, held: &[V], powers: &[Op; 2], round: i64, x: V) {

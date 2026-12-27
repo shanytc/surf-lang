@@ -21627,6 +21627,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     if together {
         sums::four_rounds(&mut f);
     }
+    if cg.opt >= Opt::O1 {
+        sums::two_steps(&mut f);
+    }
     // (two rounds of a loop at once, if the registers they need are there)
     let alone = f.clone();
     let mut without: HashSet<B> = HashSet::default();

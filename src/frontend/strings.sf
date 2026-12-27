@@ -2477,7 +2477,8 @@ fn __sf_digits_few(v: u64, out: *u8) -> int {
 // The eight digits of `v`, below 100,000,000, each in a byte, the first in the lowest: `v` in two
 // halves of four digits, both of those in two of two, all four of those in two of one.
 fn __sf_digits_eight(v: u64) -> u64 {
-    let q = v div 10000;
+    // (v div 10000, for what's below 100,000,000)
+    let q = (v * 109951163) >> 40;
     let x = q + ((v - q * 10000) << 32);
     let h = ((x * 10486) >> 20) & 0x0000007F0000007Fu64;
     let y = h + ((x - h * 100) << 16);

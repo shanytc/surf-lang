@@ -1,0 +1,61 @@
+// Sums kept as `h * (a power of two, less or more one) + x` in loops (see lir/sums.rs), and numbers of
+// every length written.
+fn less(a: *u8, n: int) -> u64 {
+    let h: u64 = 7;
+    for i in 0..n { h = h * 31 + a[i] as u64; }
+    return h;
+}
+
+fn more(a: *u8, n: int) -> u64 {
+    let h: u64 = 5381;
+    let lines = 0;
+    for i in 0..n { h = h * 33 + a[i] as u64; if a[i] == 10 { lines += 1; } }
+    return h + lines as u64;
+}
+
+fn whole(a: *int, n: int) -> int {
+    let h = 17;
+    for i in 0..n { h = h * 127 + a[i]; }
+    return h;
+}
+
+// (what's added is made from the sum, and the sum is read again in the round)
+fn itself(a: *int, n: int) -> int {
+    let h = 3;
+    let all = 0;
+    for i in 0..n { h = h * 15 + (h ^ a[i]); all ^= h; }
+    return all + h;
+}
+
+fn twice(n: int) -> int {
+    let h = 1;
+    for i in 0..n { h = h * 7 + h; h = h * 9 + i; }
+    return h;
+}
+
+fn main() {
+    let bytes: [u8; 300];
+    let ints: [int; 300];
+    for i in 0..300 {
+        bytes[i] = (i * 37 + 10) as u8;
+        ints[i] = i * 1234567 - 100000000;
+    }
+    for n in [0, 1, 2, 3, 4, 5, 7, 8, 9, 64, 299, 300] {
+        printf("%llu %llu %d %d %d\n", less(bytes, n), more(bytes, n), whole(ints, n), itself(ints, n), twice(n));
+    }
+    let v: u64 = 1;
+    for i in 0..20 {
+        let text = f"{v - 1} {v} {v + 1} {v * 7 + 3}";
+        print(text);
+        if i < 19 { v *= 10; }
+    }
+    let sum: u64 = 0;
+    for i in 0..10001 {
+        let near = (i as u64) * 10000;
+        let text = "";
+        text += f"{near}";
+        text += f"{near + 9999}";
+        for c in text { sum = sum * 31 + c as u64; }
+    }
+    printf("%llu\n", sum);
+}
