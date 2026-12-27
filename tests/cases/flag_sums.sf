@@ -24,6 +24,17 @@ fn bytes_bare(l: list[u8], n: int) -> i64 {
     for i in 0..n { if l[i] { t += i; } }
     return t;
 }
+fn bytes_int(l: list[u8], n: int) -> int {
+    let t = 0;
+    for i in 0..n { if l[i] { t += i; } }
+    return t;
+}
+fn bytes_at(p: *u8, n: int, by: int) -> int {
+    let t = 0;
+    let i = 0;
+    while i < n { if p[i] { t = t + by; } i += 1; }
+    return t;
+}
 fn below(l: list[bool], n: int, by: i64) -> i64 {
     let t: i64 = 0;
     for i in 0..n { if l[i] { t += by; } }
@@ -44,6 +55,12 @@ fn main() {
     for i in 0..1000 { l.append(i % 3 == 0 || i % 7 == 2); b.append((i * 37 % 11) as u8); }
     print(bools(l, 1000), " ", bools_int(l, 1000), " ", not_bools(l, 1000));
     print(bytes(b, 1000), " ", bytes_bare(b, 1000));
+    let a: [u8; 1000];
+    let whole: i64 = 0;
+    let part: u64 = 0;
+    for i in 0..1000 { a[i] = b[i]; }
+    for i in 0..1000 { if a[i] { whole += i; } if b[i] && i > 500 { part += i as u64; } }
+    print(bytes_int(b, 1000), " ", bytes_at(a, 1000, 3), " ", whole, " ", part);
     print(below(l, 1000, -5000000000), " ", below(l, 0, 3));
     print(through(1, 2, 4), " ", through(1, 2, 5));
 }

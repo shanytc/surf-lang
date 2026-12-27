@@ -3376,6 +3376,30 @@ fn wide_marked(e: &Expr) -> bool {
     matches!(e, Expr::Cast { ty: Type::Pointer(to), .. } if **to == Type::Float)
 }
 
+/// The address of the 64-bit number that `e` reads whole, as the 8-byte value a function is given or gives
+/// back (see `frontend::by_value`).
+fn handed(e: &Expr) -> Option<&Expr> {
+    match e {
+        Expr::Unary { op: Token::Star, expr } => match &**expr {
+            Expr::Cast { expr, ty: Type::Pointer(to) } if matches!(&**to, Type::Pointer(_)) && wide_marked(expr) => Some(expr),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where a copy of a 64-bit number (`memcpy(to, from, 8)`, marked by `lower`) goes, and where it's from.
+fn wide_copy(e: &Expr) -> Option<(&Expr, &Expr)> {
+    match e {
+        Expr::Cast { expr, ty: Type::Pointer(_) } => wide_copy(expr),
+        Expr::Call { name, args } if name == COPY => match &args[..] {
+            [to, from, Expr::Literal(Literal::Int(8))] if wide_marked(from) => Some((to, from)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// How many of the runtime's function `name`'s first arguments are 64-bit numbers' addresses it
 /// only reads the numbers from.
 fn wide_reads(name: &str) -> usize {
@@ -3447,6 +3471,11 @@ fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<String, usize>, HashMap<S
                 return;
             }
             match e {
+                e if wide_copy(e).is_some() => {
+                    let (to, from) = wide_copy(e).expect("checked");
+                    self.value(to);
+                    self.value(from);
+                }
                 Expr::Cast { expr, ty: Type::Pointer(_) } => self.value(expr),
                 Expr::Call { name, args } if wide_name(e) => self.operation(name, args, true),
                 Expr::Ternary { cond, then, otherwise } => {
@@ -3480,12 +3509,12 @@ fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<String, usize>, HashMap<S
             {
                 return self.other(address);
             }
-            if let Some(x) = low_half(e) {
+            if let Some(x) = low_half(e).or_else(|| handed(e)) {
                 return self.value(x);
             }
             match e {
                 Expr::Call { name, args } if wide_name(e) => self.operation(name, args, false),
-                Expr::Call { name, args } if name == "__sf_wide_truth" => args.iter().for_each(|a| self.value(a)),
+                Expr::Call { name, args } if name == "__sf_wide_truth" || name == "__sf_low_zeros" => args.iter().for_each(|a| self.value(a)),
                 // (`return x`: copied to where the caller wants it)
                 Expr::Call { name, args } if self.named && name == COPY && matches!(args[..], [_, _, Expr::Literal(Literal::Int(8))]) => {
                     self.other(&args[0]);
@@ -6520,6 +6549,20 @@ impl<'c, 'a> Lower<'c, 'a> {
                 self.compare(Cc::E, wide, value, Op::I(0))
             }
             // (a 64-bit number just worked out, as an int: its low half)
+            Expr::Unary { op: Token::Star, .. } if handed(e).is_some() => {
+                let value = self.wide_value(handed(e).expect("checked"));
+                // (a copy: the variable it's from may be given another number before this one is used)
+                match value {
+                    Op::R(from) => {
+                        let copy = self.v(true);
+                        self.emit(Ins::Mov { dst: copy, src: Op::R(from) });
+                        Op::R(copy)
+                    }
+                    // (one an instruction can't hold: an argument may go to memory)
+                    Op::I(c) if !fits(c) => Op::R(self.reg(value, true)),
+                    number => number,
+                }
+            }
             Expr::Unary { op: Token::Star, .. } if low_half(e).is_some_and(|x| self.held_whole(x)) => {
                 let value = self.wide_value(low_half(e).expect("checked"));
                 let (src, dst) = (self.reg(value, true), self.v(false));
@@ -7124,6 +7167,10 @@ impl<'c, 'a> Lower<'c, 'a> {
     /// `e`'s value and where its call puts it, if it's a call made here (see `wide_result`).
     fn wide_call<'e>(&mut self, e: &'e Expr) -> Option<(Op, &'e Expr)> {
         match e {
+            e if wide_copy(e).is_some() => {
+                let (to, from) = wide_copy(e).expect("checked");
+                Some((self.wide_value(from), to))
+            }
             Expr::Cast { expr, ty: Type::Pointer(_) } => self.wide_call(expr),
             Expr::Call { name, args } => self.wide_result(name, args),
             _ => None,

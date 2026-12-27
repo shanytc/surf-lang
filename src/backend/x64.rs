@@ -3058,6 +3058,19 @@ impl CodeGen<'_> {
             self.emit(&format!("lea rax, [{}]", self.d.function_symbol(function)));
             return;
         }
+        // a 64-bit number a function gave or was given (see `by_value`), put where it's kept: the call's
+        // value is where that is
+        if name == "__sf_wide_from_pointer"
+            && let [to, value] = args
+        {
+            self.expr(value, frame);
+            self.push("rax");
+            self.expr(to, frame);
+            self.pop("rcx");
+            let at = self.qword("[rax]");
+            self.emit(&format!("mov {at}, rcx"));
+            return;
+        }
         // a call through a function value: the code whose address is where the first argument
         // points, called with every argument (see `lower::CALL`)
         let through = match args.first() {

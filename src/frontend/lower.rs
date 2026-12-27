@@ -363,9 +363,19 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     let mut ahead = l.ahead(&nodes, |name| name == GLOBALS_FUNCTION || (name == "main" && !made_new.is_empty()));
     crate::fast::done("lowering: functions ahead");
     let mut out = Vec::with_capacity(nodes.len());
+    // (the functions that take or give back 64-bit numbers: see `by_value`)
+    let mut wide = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
         match n {
             IRNode::Function { name, params, return_type, body } => {
+                if pointer == 8 {
+                    let kind = |ty: Ty| if matches!(ty, Ty::I64 | Ty::U64) { ty.declared() } else { Type::Void };
+                    let given: Vec<(String, Type)> = params.iter().map(|(p, _)| (p.clone(), kind(types.var(&param_var(name, p))))).collect();
+                    let gives = kind(types.returns(name));
+                    if gives != Type::Void || given.iter().any(|(_, ty)| *ty != Type::Void) {
+                        wide.push((super::by_value::written(name), (given, gives)));
+                    }
+                }
                 let kept: Vec<IRNode>;
                 let body = if name == GLOBALS_FUNCTION {
                     kept = body.iter().filter(|s| !matches!(s, IRNode::Assign { name, .. } if constants.contains_key(name))).cloned().collect();
@@ -484,6 +494,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             IRNode::Function { name, params, return_type, .. } => Some((name.clone(), (params.clone(), return_type.clone()))),
             _ => None,
         })
+        .chain(wide)
         .collect();
     // (what it was made from isn't waited for)
     drop(l);
@@ -1551,6 +1562,10 @@ impl Lowering<'_> {
         } else if ty.is_wide() {
             let value = self.expr(e);
             self.wide("truth", &ty, vec![value])
+        } else if ty == Ty::U8 {
+            // (compared with 0: a byte alone is a bool to the generators, which may count with its 0 or 1)
+            let value = self.expr(e);
+            bin(value, Token::BangEqual, int(0))
         } else {
             self.expr(e)
         }
