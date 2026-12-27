@@ -1,0 +1,29 @@
+// Long sums of numbers that start anywhere: the first ones are added one at a time until a vector starts where
+// one should (`to_a_boundary`), those of an odd address never do.
+fn sum32(a: *u32, n: int) -> u32 { let s: u32 = 5; for i in 0..n { s += a[i]; } return s; }
+fn sum64(a: *u64, n: int) -> u64 { let s: u64 = 5; for i in 0..n { s += a[i]; } return s; }
+fn signed(a: *int, from: int, to: int) -> int { let s = 0; for i in from..to { s += a[i]; } return s; }
+fn listed(a: list[int]) -> int { let s = 0; for x in a { s += x; } return s; }
+
+fn main() {
+    let room: *u8 = malloc(40000);
+    let base = room + (64 - ((room as i64) % 64) as int);
+    for i in 0..36000 { base[i] = ((i * 7919) % 251) as u8; }
+    let all: u64 = 0;
+    for at in 0..66 {
+        let row: u64 = 0;
+        for n in [0, 1, 7, 31, 1000, 1023, 1024, 1025, 1048, 1055, 1056, 1057, 1063, 1064, 1088, 2047, 4096] {
+            row = row * 31 + sum32((base + at) as *u32, n) as u64;
+            row = row * 31 + sum64((base + at) as *u64, n);
+            row = row * 31 + signed((base + at + 4000) as *int, -900, n) as u32 as u64;
+            row = row * 31 + signed((base + at) as *int, 3, n) as u32 as u64;
+        }
+        if at % 6 == 0 { print(at, " ", row); }
+        all = all * 1000003 + row;
+    }
+    print(all);
+    let l: list[int] = [];
+    let t = 0;
+    for i in 0..3000 { l.push(i * i - 70000); if i % 37 == 0 { t = t * 31 + listed(l); } }
+    print(t);
+}

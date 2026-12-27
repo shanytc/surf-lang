@@ -18668,6 +18668,58 @@ impl Emit<'_, '_, '_> {
         self.cg.place_label(&done);
     }
 
+    /// Before the rounds of a long sum of numbers read one vector of 32 bytes after another: the first numbers one
+    /// at a time (7 at most), until a vector is where one starts. A list's numbers start 16 bytes past that, and each
+    /// second vector would be in two of the cache's lines (measured: 6% slower where they're in the second cache).
+    /// r11 is the counter, `ahead` further, the only register used but xmm13. (Not where the last round is a number:
+    /// the rounds may then be known to leave nothing over, and be all that's done.)
+    fn to_a_boundary(&mut self, k: &Kernel, size: u8, ahead: i64, ends: &[String], sum: usize, alone: bool) {
+        const LONG: i64 = 1024;
+        let size = i64::from(size);
+        let ([Lanes::Load(n)], [end], [fold]) = (&k.values[..], ends, &k.folds[..]) else { return };
+        if alone || k.lanes * size != 32 || !matches!(size, 4 | 8) || fold.how != Fold::Sum {
+            return;
+        }
+        if !matches!(k.lasts[..], [Op::R(_)]) {
+            return;
+        }
+        let addr = &k.arrays[*n];
+        let (base, disp) = match &addr.base {
+            Base::Reg(v) => (self.r(*v, 8).to_string(), addr.disp),
+            Base::Slot(slot) => ("rsp".to_string(), addr.disp + self.place_of(*slot)),
+            Base::Incoming(_) | Base::Symbol(_) => return,
+        };
+        let disp = disp - ahead * size;
+        let (step, ready, short) = (self.cg.new_label(), self.cg.new_label(), self.cg.new_label());
+        let at = CodeGen::memory(&base, Some(("r11", size)), disp);
+        let back = |emit: &mut Self| {
+            // (from the address to the counter again)
+            emit.emit(&format!("sub r11, {base}"));
+            if disp != 0 {
+                emit.emit(&format!("sub r11, {disp}"));
+            }
+            emit.emit(&format!("sar r11, {}", size.trailing_zeros()));
+        };
+        self.emit(&format!("add r11, {LONG}"));
+        self.emit(&format!("cmp r11, {end}"));
+        self.emit(&format!("lea r11, [r11-{LONG}]"));
+        self.emit(&format!("jg {short}"));
+        // (numbers that aren't where numbers of their size are never get there)
+        self.emit(&format!("lea r11, {at}"));
+        self.emit(&format!("test r11, {}", size - 1));
+        self.emit(&format!("jne {ready}"));
+        self.cg.place_label(&step);
+        self.emit("test r11, 31");
+        self.emit(&format!("je {ready}"));
+        self.emit(&format!("{} xmm13, {}", if size == 4 { "vmovd" } else { "vmovq" }, self.sized(size as u8, "[r11]")));
+        self.emit(&format!("{} ymm{sum}, ymm{sum}, ymm13", if size == 4 { "vpaddd" } else { "vpaddq" }));
+        self.emit(&format!("add r11, {size}"));
+        self.emit(&format!("jmp {step}"));
+        self.cg.place_label(&ready);
+        back(self);
+        self.cg.place_label(&short);
+    }
+
     /// A pass of bubble sort's (`Kernel::pass`), counted in r11: the one of each two neighbours
     /// that goes on is carried in xmm0 from round to round (the greater for `Cc::G`), the other
     /// written where the first was; xmm2 adds up the swaps (each round's comparison, -1 where
@@ -18911,6 +18963,7 @@ impl Emit<'_, '_, '_> {
             for line in std::mem::take(&mut code.lines) {
                 self.emit(&line);
             }
+            self.to_a_boundary(k, size, ahead, &ends, first_fold, alone);
             self.emit(if alone { "align 32" } else { "align 64" });
             self.cg.place_label(&big);
             // (the lines this turn's will be 512 bytes on: the processor fetches ahead on its own, but
@@ -21681,8 +21734,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (with each value read once, tests of the same register are seen to be the same)
     known_tests(&mut f);
     byte_tests(&mut f);
-    // (`-O1`: a loop is made as it's written, a round at a time)
-    let together = cg.opt >= Opt::O2;
+    // (rounds of a loop done at once: from `-O1`, as it's these few loops that are many times faster)
+    let together = cg.opt >= Opt::O1;
     // (four rounds of a loop that waits for a sum multiplied in each)
     if together {
         sums::four_rounds(&mut f);
