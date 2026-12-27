@@ -29,6 +29,7 @@
 //! sign-extended; floats go as doubles, in the registers each system's convention says.
 
 mod abreast;
+mod ahead;
 mod sums;
 mod held;
 mod walks;
@@ -21809,6 +21810,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     // (with each value read once, tests of the same register are seen to be the same)
     known_tests(&mut f);
     byte_tests(&mut f);
+    if cg.opt >= Opt::O2 {
+        ahead::ahead(&mut f, &cg.d.extern_symbol("memset"));
+    }
     // (rounds of a loop done at once: from `-O1`, as it's these few loops that are many times faster)
     let together = cg.opt >= Opt::O1;
     // (four rounds of a loop that waits for a sum multiplied in each)

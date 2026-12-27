@@ -1,0 +1,93 @@
+// Loops that put each value where a table says, by what the value is: from 65,536 values on, each
+// round of theirs asks for the place of one 64 rounds further on (see lir/ahead.rs). What they do
+// must be the same, however many values there are.
+let x: u64 = 88172645463325252;
+fn next() -> u64 {
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    return x;
+}
+
+fn sort64(v: *u64, spare: *u64, many: int, counts: *u32) {
+    let shift = 0;
+    while shift < 64 {
+        memset(counts, 0, 65536 * 4);
+        for i in 0..many { counts[(v[i] >> shift) & 65535] += 1; }
+        let at: u32 = 0;
+        for d in 0..65536 { let n = counts[d]; counts[d] = at; at += n; }
+        for i in 0..many {
+            let y = v[i];
+            let d = ((y >> shift) & 65535) as int;
+            let to = counts[d];
+            counts[d] = to + 1;
+            spare[to] = y;
+        }
+        let t = v; v = spare; spare = t;
+        shift += 16;
+    }
+}
+// (32-bit values, 12 bits of them at a time, and what goes with each)
+fn sort32(v: *u32, tags: *int, spare: *u32, moved: *int, many: int, counts: *int) {
+    for shift in range(0, 24, 12) {
+        memset(counts, 0, 4096 * 4);
+        for i in 0..many { counts[(v[i] >> shift) & 4095]++; }
+        let at = 0;
+        for d in 0..4096 { let n = counts[d]; counts[d] = at; at += n; }
+        for i in 0..many {
+            let d = (v[i] >> shift) & 4095;
+            spare[counts[d]] = v[i];
+            moved[counts[d]] = tags[i];
+            counts[d] += 1;
+        }
+        let t = v; v = spare; spare = t;
+        let u = tags; tags = moved; moved = u;
+    }
+}
+// (a table of all that 16 bits can be, and one of its own places written over as it goes)
+fn followed(keys: *u16, many: int, last: *int, before: *int) -> int {
+    memset(last, 0, 65536 * 4);
+    for i in 0..many {
+        let k = keys[i];
+        before[last[k]] = i;
+        last[k] = i;
+    }
+    let sum = 0;
+    for i in 0..many { sum = sum * 31 + before[i]; }
+    return sum;
+}
+
+fn main() {
+    let most = 140000;
+    let v: *u64 = malloc(most as i64 * 8);
+    let spare: *u64 = malloc(most as i64 * 8);
+    let counts: *u32 = malloc(65536 * 4);
+    let w: *u32 = malloc(most as i64 * 4);
+    let w2: *u32 = malloc(most as i64 * 4);
+    let tags: *int = malloc(most as i64 * 4);
+    let tags2: *int = malloc(most as i64 * 4);
+    let keys: *u16 = malloc(most as i64 * 2);
+    for many in [0, 1, 63, 64, 65, 1000, 65535, 65536, 65537, 65600, 140000] {
+        for i in 0..many {
+            v[i] = next();
+            w[i] = (next() & 0xFFFFFF) as u32;
+            tags[i] = i;
+            keys[i] = (next() >> 40) as u16;
+            tags2[i] = 0;
+        }
+        sort64(v, spare, many, counts);
+        let sum: u64 = 0;
+        let wrong = 0;
+        for i in 0..many {
+            sum = sum * 31 + v[i];
+            if i > 0 && v[i] < v[i - 1] { wrong += 1; }
+        }
+        sort32(w, tags, w2, tags2, many, counts as *int);
+        let both: u64 = 0;
+        for i in 0..many {
+            both = both * 31 + w[i];
+            both = both * 31 + tags[i];
+            if i > 0 && w[i] < w[i - 1] { wrong += 1; }
+        }
+        for i in 0..many { tags2[i] = 0; }
+        print(many, " ", wrong, " ", sum, " ", both, " ", followed(keys, many, counts as *int, tags2));
+    }
+}
