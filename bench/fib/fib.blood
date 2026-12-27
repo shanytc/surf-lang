@@ -1,0 +1,27 @@
+// See fib.sf. (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+@overflow(wrap)
+fn fib(n: i32) -> i32 {
+    if n < 2 { return n }
+    fib(n - 1) + fib(n - 2)
+}
+
+@overflow(wrap)
+fn ack(m: i32, n: i32) -> i32 {
+    if m == 0 { return n + 1 }
+    if n == 0 { return ack(m - 1, 1) }
+    ack(m - 1, ack(m, n - 1))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if VARIANT {
+        let total: i32 = 0
+        for i in 0..36 { total += ack(3, 7 + (total + i.to_i32()) % 4) }
+        std.sys.Stdio.write_out("${total}\n")?
+    } else {
+        std.sys.Stdio.write_out("${fib(42)}\n")?
+    }
+}

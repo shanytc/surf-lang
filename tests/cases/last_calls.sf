@@ -1,0 +1,64 @@
+// Functions that end by calling themselves, what they add up on the way (loops with
+// optimizations: see `recursion.rs`), and those that must stay calls.
+struct Node { left: *Node, right: *Node, value: int }
+fn make(depth: int, v: int) -> *Node {
+    if depth == 0 { return new Node { left: null, right: null, value: v }; }
+    return new Node { left: make(depth - 1, v * 2), right: make(depth - 1, v * 2 + 1), value: v };
+}
+fn count(n: *Node) -> int { return n.left == null ? 1 : 1 + count(n.left) + count(n.right); }
+fn sum(n: *Node) -> i64 {
+    if n == null { return 0; }
+    return (n.value as i64) + sum(n.left) + sum(n.right);
+}
+fn drop_tree(n: *Node) { if n.left != null { drop_tree(n.left); drop_tree(n.right); } delete n; }
+fn gcd(a: int, b: int) -> int { return b == 0 ? a : gcd(b, a % b); }
+fn swap(a: int, b: int, n: int) -> int { if n == 0 { return a * 10 + b; } return swap(b, a, n - 1); }
+fn turn(a: int, b: int, c: int, n: int) -> int { if n == 0 { return a * 100 + b * 10 + c; } return turn(b + c, c - a, a, n - 1); }
+fn down(n: int) -> int { if n == 0 { return 7; } return down(n - 1) + 1; }
+fn plus(n: int, k: int) -> int { if n == 0 { return k; } return n + plus(n - 1, k + 1) + k; }
+fn fib(n: int) -> int { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+fn wrap(n: int) -> int { return n == 0 ? 0 : 1000000007 + wrap(n - 1); }
+fn power(n: int) -> int { return n == 0 ? 1 : 2 * power(n - 1); }
+fn less(n: int) -> int { return n == 0 ? 0 : less(n - 1) - n; }
+fn far(n: i64, s: u64) -> u64 { if n == 0 { return s; } return 4294967296u64 + far(n - 1, s * 3u64); }
+fn said(n: int) -> int { print("at ", n); return n; }
+fn order(n: int) -> int { if n == 0 { return said(100); } return said(n) + order(said(n * 10) div 10 - 1); }
+fn from_loop(n: int) -> int {
+    let i = 0;
+    while true {
+        i += 1;
+        for k in 0..5 { if k == 3 && i == 2 { if n == 0 { return 5; } return i + from_loop(n - 1); } }
+    }
+    return 0;
+}
+fn fresh(n: int) -> int { let seen: int; let had = seen; seen = n; if n == 0 { return had; } return had + fresh(n - 1); }
+fn pointed(n: int, before: *int) -> int { let x = n; if n == 0 { return *before; } return pointed(n - 1, &x) + *before; }
+fn bits(n: int, on: bool) -> bool { if n == 0 { return on; } return bits(n - 1, !on); }
+fn halves(x: float, n: int) -> float { if n == 0 { return x; } return 1.5 + halves(x / 2.0, n - 1); }
+fn ack(m: int, n: int) -> int { if m == 0 { return n + 1; } if n == 0 { return ack(m - 1, 1); } return ack(m - 1, ack(m, n - 1)); }
+fn mc91(n: int) -> int { if n > 100 { return n - 10; } return mc91(mc91(n + 11)); }
+fn both(n: int, k: int) -> int {
+    if n <= 0 { return k; }
+    let a = both(n - 2, k + 1); let b = both(n - 3, a % 7);
+    for i in 0..3 { if (a + b + i) % 5 == 0 { return i + both(n - 4, i) + a; } }
+    return a * 3 + b;
+}
+fn ways(n: i64, most: i64) -> i64 { if n == 0 { return 1; } if n < 0 || most == 0 { return 0; } return ways(n - most, most) + ways(n, most - 1); }
+fn show(n: int) { if n == 0 { return; } print(n); show(n - 1); }
+fn steps(n: int) { if n > 0 { print("step ", n); if n % 2 == 0 { steps(n div 2); } else { steps(n - 1); } } }
+fn mixed(n: int) -> int {
+    let a = [n, n * 2, n * 3];
+    if n == 0 { return a[0]; }
+    return a[n % 3] + mixed(n - 1);
+}
+fn main() {
+    let t = make(10, 1);
+    print(count(t), " ", sum(t)); drop_tree(t);
+    print(gcd(1071, 462), " ", swap(1, 2, 5), " ", swap(1, 2, 6), " ", turn(1, 2, 3, 9));
+    print(down(5000), " ", plus(100, 3), " ", fib(24), " ", wrap(9), " ", power(20), " ", less(100));
+    print(far(20, 7u64), " ", order(3), " ", from_loop(6), " ", fresh(9));
+    let z = 40;
+    print(pointed(6, &z), " ", bits(7, false), " ", halves(3.0, 4), " ", mixed(10));
+    print(ack(2, 9), " ", ack(3, 5), " ", mc91(7), " ", both(23, 2), " ", ways(60, 20));
+    show(4); steps(11);
+}

@@ -824,23 +824,18 @@ fn __sf_new(n: int) -> *u8 {
     return malloc(n);
 }
 
-// The same in a small block (see `__sf_block` in `strings.sf`), where the program is made for
-// speed and gives back all it makes with `new` by `delete`; and one of `n` bytes given back.
+// The same in a small block (see `__sf_block` in `strings.sf`), where the program gives back all
+// it makes with `new` by `delete`; and one of `n` bytes given back. (Code of its own at every level:
+// with the system's heap, a program that makes and drops many small things spends most of its
+// time there.)
 fn __sf_new_small(n: int) -> *u8 {
-    if __sf_speed() != 0 {
-        return __sf_block(n as *u8);
-    }
-    return malloc(n);
+    return __sf_block(n as *u8);
 }
 
 fn __sf_delete_small(p: *u8, n: int) {
-    if __sf_speed() != 0 {
-        if p != 0 {
-            __sf_block_free(p, n as *u8);
-        }
-        return;
+    if p != 0 {
+        __sf_block_free(p, n as *u8);
     }
-    free(p);
 }
 
 // Write which class the value at `dst` is (a class made from another, or that others are made

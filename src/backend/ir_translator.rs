@@ -282,6 +282,12 @@ impl IRTranslator {
         crate::incremental::functions(&chosen);
         crate::fast::done("who calls whom kept");
         let mut types = Types::infer(&chosen);
+        if opt >= Opt::O1 {
+            crate::frontend::recursion::loops(&mut chosen, &mut types, target.is_64_bit(), match opt {
+                Opt::Os | Opt::O1 => crate::frontend::recursion::FOR_SIZE,
+                _ => crate::frontend::recursion::FOR_SPEED,
+            });
+        }
         types.share();
         crate::fast::done("types");
         // (bytes compared eight at a time: see `byte_loops`)

@@ -19,6 +19,7 @@ pub mod tuples;
 mod lending;
 pub mod preprocess;
 pub mod optimize;
+pub mod recursion;
 pub mod list_loops;
 pub mod fields;
 pub mod layout;

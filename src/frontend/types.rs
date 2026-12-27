@@ -940,7 +940,8 @@ impl Types {
         }
     }
 
-    fn declare(&mut self, var: &str, declared: &Type) {
+    /// Variable `var` is of type `declared`.
+    pub(super) fn declare(&mut self, var: &str, declared: &Type) {
         let ty = Ty::from_declared(declared);
         if ty != Ty::Unknown {
             self.vars.insert(var.to_string(), ty);

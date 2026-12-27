@@ -1,0 +1,23 @@
+// Fibonacci numbers the slow way: nothing but calls. VARIANT: Ackermann's function, whose calls go deep
+// and give their results to other calls.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+
+fn fib(n: int) -> int { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+
+fn ack(m: int, n: int) -> int {
+    if m == 0 { return n + 1; }
+    if n == 0 { return ack(m - 1, 1); }
+    return ack(m - 1, ack(m, n - 1));
+}
+
+fn main() {
+#if VARIANT
+    let total = 0;
+    for i in 0..36 { total += ack(3, 7 + (total + i) % 4); }
+    print(total);
+#else
+    print(fib(42));
+#endif
+}
