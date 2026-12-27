@@ -1,0 +1,31 @@
+name: Hang hunt
+
+# Started by hand: runs one test program thousands of times on a CI machine until it hangs, and shows
+# what its threads were doing (scripts/hang_hunt.py).
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        default: atomics
+      minutes:
+        default: "10"
+
+jobs:
+  hunt:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          cargo build --release
+          ./target/release/surf.exe --setup fasm
+      - name: Hunt
+        shell: pwsh
+        env:
+          CASE: ${{ inputs.case }}
+          MINUTES: ${{ inputs.minutes }}
+        run: python scripts/hang_hunt.py --surf target/release/surf.exe --case $env:CASE --minutes $env:MINUTES

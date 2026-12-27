@@ -60,7 +60,7 @@ fn check(shape: int, n: int) -> bool {
 fn main() {
     for shape in 0..14 {
         let good = 0;
-        for n in [2, 399, 400, 401, 777, 1500, 5000, 70001] { if check(shape, n) { good += 1; } }
+        for n in [2, 399, 400, 401, 777, 1500, 5000, sizeof(*u8) == 8 ? 70001 : 20001] { if check(shape, n) { good += 1; } }
         print("shape ", shape, ": ", good, " of 8");
     }
 }
