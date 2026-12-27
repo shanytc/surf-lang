@@ -118,7 +118,7 @@ def command(line, where, env=None):
 
 def builders(surf, level, files, jobs):
     """(heading, the program, clean build, build after `part{middle}` changed or None), the builds functions of the folder."""
-    surf_level, gcc_level, cl_level, rust_level = LEVELS[level]
+    surf_level, gcc_level, cl_level, rust_level, _ = LEVELS[level]
     names = [f"part{f}" for f in range(files)] + ["main"]
     made = []
     surf_build = lambda *how: lambda where: command([surf, surf_level, *how, "-o", f"surf{EXE}", "main.sf"], where)

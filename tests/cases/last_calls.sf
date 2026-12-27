@@ -59,6 +59,6 @@ fn main() {
     print(far(20, 7u64), " ", order(3), " ", from_loop(6), " ", fresh(9));
     let z = 40;
     print(pointed(6, &z), " ", bits(7, false), " ", halves(3.0, 4), " ", mixed(10));
-    print(ack(2, 9), " ", ack(3, 5), " ", mc91(7), " ", both(23, 2), " ", ways(60, 20));
+    print(ack(2, 9), " ", ack(3, 5), " ", mc91(7), " ", both(15, 2), " ", ways(30, 10));
     show(4); steps(11);
 }

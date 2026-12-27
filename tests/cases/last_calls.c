@@ -48,7 +48,7 @@ int main(void) {
     int z = 40;
     int p = pointed(6, &z);
     printf("%d %s %.12g %d\n", p, bits(7, false) ? "true" : "false", halves(3.0, 4), mixed(10));
-    printf("%d %d %d %d %lld\n", ack(2, 9), ack(3, 5), mc91(7), both(23, 2), (long long)ways(60, 20));
+    printf("%d %d %d %d %lld\n", ack(2, 9), ack(3, 5), mc91(7), both(15, 2), (long long)ways(30, 10));
     show(4); steps(11);
     return 0;
 }

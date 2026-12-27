@@ -96,8 +96,9 @@ def builds(surf, cpu):
             db = OUT / "blood_db"
             shutil.rmtree(db, ignore_errors=True)
             return [str(blood), "build", "tasks.main" if p == "tasks" else "json_task.main", "--release", "--db", str(db), "-o", out]
-        # (Blood has no setting for the CPU: the same program in both tables)
-        made["Blood"] = (blood_build, msvc[1] if WINDOWS else None, {"tasks": HERE / "blood", "json": HERE / "blood_json"})
+        # (it builds for CPUs with AVX2 unless told otherwise)
+        env = {k: x for k, x in (msvc[1] if WINDOWS else os.environ).items() if k != "BLOOD_CPU"}
+        made["Blood"] = (blood_build, env if cpu == "avx2" else {**env, "BLOOD_CPU": "generic"}, {"tasks": HERE / "blood", "json": HERE / "blood_json"})
     return made
 
 

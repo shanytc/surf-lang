@@ -7,9 +7,9 @@ case), it measures the time a run takes (milliseconds, the median of RUNS, pinne
 builds run in turns), the most memory it holds, and the size of the executable file, for each
 compiler at the same level and for the same kind of CPU: a table for each pair of those. Rust's
 second build is "adjusted": what a Rust programmer would change for speed, as each .rs file says. A build that prints something else
-than the others, fails or takes longer than LIMIT seconds is shown as such. Blood (looked for in
-target/rivals_src/blood/bin) has two levels, --dev and --release, and always builds for CPUs with AVX2:
-it's the same program in every table but -O0's.
+than the others, fails or takes longer than LIMIT seconds is shown as such. Blood is looked for in
+target/rivals_src/blood/bin; it builds for CPUs with AVX2 unless BLOOD_CPU=generic is set, as it is here for
+the tables of SSE2.
 
     python3 scripts/rivals.py                    # every program
     python3 scripts/rivals.py --only intmap,sort # some of them
@@ -58,24 +58,24 @@ def msvc():
 # each level: Surf's and gcc's own flag, MSVC's nearest and Rust's. (MSVC has no /O3: /O2 is its
 # fastest, and /O1 its smallest, so each stands for two of the others'.)
 LEVELS = {
-    "O0": ("-O0", "-O0", "/Od", "0"),
-    "O1": ("-O1", "-O1", "/O1", "1"),
-    "O2": ("-O2", "-O2", "/O2", "2"),
-    "O3": ("-O3", "-O3", "/O2", "3"),
-    "Os": ("-Os", "-Os", "/O1", "z"),
+    "O0": ("-O0", "-O0", "/Od", "0", ["--dev"]),
+    "O1": ("-O1", "-O1", "/O1", "1", ["--release", "--opt=1"]),
+    "O2": ("-O2", "-O2", "/O2", "2", ["--release", "--opt=2"]),
+    "O3": ("-O3", "-O3", "/O2", "3", ["--release"]),
+    "Os": ("-Os", "-Os", "/O1", "z", ["--release", "--opt=s"]),
 }
-# each kind of CPU: Surf's flags, gcc's, MSVC's and Rust's. (gcc would round a multiplication and an
+# each kind of CPU: Surf's flags, gcc's, MSVC's and Rust's, and what Blood finds in its environment. (gcc would round a multiplication and an
 # addition once where the CPU can, which prints other last digits than the rest: not here)
 CPUS = {
-    "sse2": ([], [], [], []),
-    "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3", "-ffp-contract=off"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"]),
+    "sse2": ([], [], [], [], {"BLOOD_CPU": "generic"}),
+    "avx2": (["--cpu", "avx2"], ["-march=x86-64-v3", "-ffp-contract=off"], ["/arch:AVX2"], ["-Ctarget-cpu=x86-64-v3"], {}),
 }
 
 
 def builds(surf, level, cpu):
     """The builds to compare at `level` for `cpu`: (heading, function giving the command and its environment)."""
     made = []
-    (surf_level, gcc_level, cl_level, rust_level), (surf_cpu, gcc_cpu, cl_cpu, rust_cpu) = LEVELS[level], CPUS[cpu]
+    (surf_level, gcc_level, cl_level, rust_level, blood_level), (surf_cpu, gcc_cpu, cl_cpu, rust_cpu, blood_cpu) = LEVELS[level], CPUS[cpu]
     made.append((f"Surf {surf_level}", lambda p, v, out: ([surf, surf_level, "--clean", *surf_cpu, "-D", f"VARIANT={v}", "-o", out, f"{p}.sf"], None)))
     gcc = os.environ.get("MINGW_CC") or (next((c for c in (r"C:\msys64\ucrt64\bin\gcc.exe", r"C:\msys64\mingw64\bin\gcc.exe") if Path(c).exists()), None) if WINDOWS else None) or shutil.which("gcc")
     if gcc:
@@ -90,7 +90,7 @@ def builds(surf, level, cpu):
         made += [(f"Rust {rust_level}", r()), (f"Rust {rust_level} adjusted", r("--cfg", "adjusted"))]
     blood = ROOT / "target" / "rivals_src" / "blood" / "bin" / f"blood{EXE}"
     if blood.exists() and (cl or not WINDOWS):
-        blood_level = "--dev" if level == "O0" else "--release"
+        blood_env = {**{k: x for k, x in (cl[1] if WINDOWS else os.environ).items() if k != "BLOOD_CPU"}, **blood_cpu}
 
         def blood_build(p, v, out):
             # (a package of its own for each program: Blood has no settings from outside, so the variation's is
@@ -100,8 +100,8 @@ def builds(surf, level, cpu):
             (package / "package.blood").write_text('Package { name: "bench" }\n')
             text = (ROOT / "bench" / p / f"{p}.blood").read_text(encoding="utf-8")
             (package / "src" / "main.blood").write_text(text.replace("const VARIANT: bool = false", f"const VARIANT: bool = {'true' if v else 'false'}"), encoding="utf-8")
-            return [str(blood), "build", "bench.main", blood_level, "--db", str(package / "db"), "-o", out], cl[1] if WINDOWS else None, package
-        made.append((f"Blood {blood_level}", blood_build))
+            return [str(blood), "build", "bench.main", *blood_level, "--db", str(package / "db"), "-o", out], blood_env, package
+        made.append((f"Blood {blood_level[-1]}", blood_build))
     return made
 
 
