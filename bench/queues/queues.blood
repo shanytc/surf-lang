@@ -1,0 +1,107 @@
+// See queues.sf. Blood's library has no queue: a ring written by hand, twice as big each time it's full.
+// (VARIANT: written as true by scripts/rivals.py for the variation.)
+namespace bench
+
+const VARIANT: bool = false
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+
+struct Queue { items: Vec<i32>, front: u64, back: u64, mask: u64 }
+
+fn queue() -> Queue {
+    let items: Vec<i32> = []
+    for i in 0..8 { items.push(0) }
+    Queue { items: items, front: 0, back: 0, mask: 7 }
+}
+
+fn grow(mut q: Queue) {
+    let size = q.mask + 1
+    let items: Vec<i32> = Vec.with_capacity<i32>(2 * size)
+    for i in 0..size { items.push(q.items[(q.front + i) & q.mask]) }
+    for i in 0..size { items.push(0) }
+    q.items = items
+    q.front = 0
+    q.back = size
+    q.mask = 2 * size - 1
+}
+
+fn append(mut q: Queue, v: i32) {
+    if q.back - q.front > q.mask { grow(mut q) }
+    q.items[q.back & q.mask] = v
+    q.back += 1
+}
+
+fn flood(mut random: u64, w: i32, h: i32) -> i64 {
+    let far: Vec<i32> = []
+    for i in 0..(w * h) { far.push(if next(mut random) % 100 < 30 { -2 } else { -1 }) }
+    let q = queue()
+    far[0] = 0
+    append(mut q, 0)
+    let sum: i64 = 0
+    while q.front != q.back {
+        let at = q.items[q.front & q.mask]
+        q.front += 1
+        let d = far[at.to_u64()] + 1
+        sum += d.to_i64()
+        let x = at % w
+        if x > 0 && far[(at - 1).to_u64()] == -1 {
+            far[(at - 1).to_u64()] = d
+            append(mut q, at - 1)
+        }
+        if x + 1 < w && far[(at + 1).to_u64()] == -1 {
+            far[(at + 1).to_u64()] = d
+            append(mut q, at + 1)
+        }
+        if at >= w && far[(at - w).to_u64()] == -1 {
+            far[(at - w).to_u64()] = d
+            append(mut q, at - w)
+        }
+        if at + w < w * h && far[(at + w).to_u64()] == -1 {
+            far[(at + w).to_u64()] = d
+            append(mut q, at + w)
+        }
+    }
+    sum
+}
+
+fn greatest(mut random: u64, n: i32, k: i32) -> i64 {
+    let v: Vec<i32> = []
+    for i in 0..n { v.push((next(mut random) >> 40).to_i32()) }
+    let q = queue()
+    let sum: i64 = 0
+    for i in 0..n {
+        while q.front != q.back && v[q.items[(q.back - 1) & q.mask].to_u64()] <= v[i.to_u64()] { q.back -= 1 }
+        append(mut q, i)
+        if q.items[q.front & q.mask] <= i - k { q.front += 1 }
+        if i >= k - 1 { sum += v[q.items[q.front & q.mask].to_u64()].to_i64() }
+    }
+    sum
+}
+
+fn around(n: i32, times: i32) -> i64 {
+    let q = queue()
+    for i in 0..n { append(mut q, i) }
+    let sum: i64 = 0
+    for i in 0..times {
+        let one = q.items[q.front & q.mask]
+        q.front += 1
+        sum += one.to_i64()
+        append(mut q, (one + i) & 1048575)
+    }
+    sum
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let random: u64 = 88172645463325252
+    if VARIANT {
+        std.sys.Stdio.write_out("${around(1000, 30000000)}\n")?
+    } else {
+        std.sys.Stdio.write_out("${flood(mut random, 3000, 2000)}\n")?
+        std.sys.Stdio.write_out("${greatest(mut random, 5000000, 1000)}\n")?
+    }
+}

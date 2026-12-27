@@ -17276,6 +17276,32 @@ fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
     false
 }
 
+/// An int read from memory and wanted as 64 bits too (`sum += x` of a 64-bit sum, and `x` again): read sign-extended,
+/// one instruction, its low half being the int. (Where it's wanted as 64 bits only, `fuse` does it.)
+fn extended_loads(f: &mut Func) {
+    let (reads, writes) = counts(f);
+    for &b in &f.order {
+        for i in 0..f.blocks[b].ins.len() {
+            let ins = &f.blocks[b].ins;
+            let Ins::Load { dst: v, size: 4, .. } = ins[i] else { continue };
+            if f.wide[v] || writes[v] != 1 || reads[v] < 2 {
+                continue;
+            }
+            let Some(j) = (i + 1..ins.len()).find(|j| matches!(ins[*j], Ins::Ext { src, .. } if src == v)) else { continue };
+            let Ins::Ext { dst: whole, .. } = ins[j] else { continue };
+            // (those 64 bits may be read between the two: what they were the round before)
+            if writes[whole] != 1 || ins[i + 1..j].iter().any(|ins| ins.uses().contains(&whole)) {
+                continue;
+            }
+            let Ins::Load { addr, .. } = ins[i].clone() else { continue };
+            let ins = &mut f.blocks[b].ins;
+            ins.remove(j);
+            ins[i] = Ins::Load { dst: whole, addr, size: 4, signed: true };
+            ins.insert(i + 1, Ins::Mov { dst: v, src: Op::R(whole) });
+        }
+    }
+}
+
 fn fuse(f: &mut Func) {
     let (reads, writes) = counts(f);
     let once = |v: V| reads[v] == 1 && writes[v] == 1;
@@ -17632,7 +17658,7 @@ impl Graph {
         for &b in &f.order {
             let block = &f.blocks[b];
             // (in a loop, what's hardly ever done is no reason to keep a value in a register all through it)
-            let weight = if rare(block) { 1 } else { block.weight };
+            let weight = if rare(block) || matches!(block.term, Term::Never) { 1 } else { block.weight };
             let mut live = live_out[b].clone();
             for v in block.term.uses() {
                 put(&mut live, v);
@@ -18526,10 +18552,12 @@ fn hardly_ever(symbol: &str) -> bool {
 }
 
 /// The blocks that call what's hardly ever called (a list's index from its end or out of range, a
-/// list that grows) go after the others, out of the way of what runs again and again.
+/// list that grows), and those the program ends in (a value taken from an empty queue), go after the others, out of
+/// the way of what runs again and again.
 fn rare_last(f: &mut Func) {
+    let seldom = |b: &Block| rare(b) || matches!(b.term, Term::Never);
     // (for the shorter code only those in loops: the jump back takes room)
-    let (last, rest): (Vec<B>, Vec<B>) = f.order.iter().copied().partition(|b| *b != f.order[0] && rare(&f.blocks[*b]) && (!f.small || f.blocks[*b].weight > 1));
+    let (last, rest): (Vec<B>, Vec<B>) = f.order.iter().copied().partition(|b| *b != f.order[0] && seldom(&f.blocks[*b]) && (!f.small || f.blocks[*b].weight > 1));
     if !last.is_empty() {
         f.order = rest.into_iter().chain(last).collect();
     }
@@ -20802,7 +20830,8 @@ impl Emit<'_, '_, '_> {
             self.emit(&format!("movups {}, {}", name(r, 8), CodeGen::memory("rsp", None, at)));
         }
         if self.frame == 8 {
-            self.emit("pop rcx"); // (shorter than adding 8 to rsp; nothing is in rcx)
+            // (shorter than adding 8 to rsp; nothing is in rdx, and a `quiet` call may change it on every system)
+            self.emit("pop rdx");
         } else if self.frame > 0 {
             self.emit(&format!("add rsp, {}", self.frame));
         }
@@ -21989,6 +22018,7 @@ fn finish(f: &mut Func) {
         sums_of_products(f);
         steps_by_bools(f);
     }
+    extended_loads(f);
     fuse(f);
     bit_tests(f);
     forward_stores(f);
@@ -22342,6 +22372,28 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a `quiet` call changes is what its callers count on, down to the last instruction: read from the code
+    /// itself, for each system.
+    #[test]
+    fn quiet_calls_change_nothing_else() {
+        use crate::backend::{Backend, Format, Target};
+        let source = "fn at(xs: list[int], i: int) -> int { return xs[i]; }\nfn main() { let xs = [1, 2, 3]; print(at(xs, -1)); }";
+        for target in [Target::WINDOWS_X64, Target::LINUX_X64, Target::MACOS_X64] {
+            let allowed = quiet_registers(target.os) | bit(RSP);
+            let (code, _) = crate::compile_for(source, Backend::NASM, target, Format::Object);
+            let from = code.lines().position(|l| l.trim_end().ends_with("__sf_list_back_slow:")).expect("it's in the program");
+            let body: Vec<&str> = code.lines().skip(from + 1).take_while(|l| l.trim() != "ret").collect();
+            assert!((3..20).contains(&body.len()), "{body:#?}");
+            for line in body {
+                let words: Vec<&str> = line.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+                for r in 0..16u8 {
+                    let named = [8, 4, 2, 1].iter().any(|size| words.contains(&name(r, *size)));
+                    assert!(!named || allowed & bit(r) != 0, "{line} on {:?}", target.os);
+                }
+            }
+        }
+    }
 
     /// Dividing by multiplying gives what `idiv` does, for every divisor that isn't a power of two
     /// from -1000 to 1000 and some larger ones, and numbers from all over the ints.

@@ -1,0 +1,57 @@
+// Big blocks one after another, each of another size: those kept to be used again are given back when they'd make the
+// program bigger than it has been (see `__sf_big_more_slow` in strings.sf), and what's in use stays as it is.
+
+struct Pair { a: int, b: i64 }
+
+fn total(xs: &Vec<int>) -> i64 {
+    let mut sum: i64 = 0;
+    for x in xs { sum += x; }
+    return sum;
+}
+
+fn numbers(n: int, step: int) -> Vec<int> {
+    let mut xs: Vec<int> = Vec::new();
+    for i in 0..n { xs.push(i * step % 1000); }
+    return xs;
+}
+
+fn main() {
+    // (in use all along: nothing given back may touch it)
+    let stays = numbers(300000, 7);
+
+    let mut sum: i64 = 0;
+    for n in [200000, 1500000, 90000, 700000, 2500000, 40000] {
+        sum += total(numbers(n, 3));
+        let mut pairs: Vec<Pair> = Vec::new();
+        for i in 0..n div 4 { pairs.push(Pair { a: i, b: i % 10 }); }
+        sum += pairs[n div 8].a + pairs[n div 4 - 1].b;
+    }
+    print(sum);
+
+    // the same sizes again and again
+    for round in 0..6 {
+        let xs = numbers(400000 + round % 2 * 200000, 11);
+        let ys = xs.clone();
+        sum += ys[399999] + total(ys);
+    }
+    print(sum);
+
+    // a map and a set grow the same way
+    let mut seen: HashMap<int, int> = HashMap::new();
+    let mut set: HashSet<int> = HashSet::new();
+    for i in 0..300000 {
+        seen.insert(i * 17, i);
+        set.insert(i % 70000);
+    }
+    print("{} {} {}", seen[17 * 299999], seen.len(), set.len());
+
+    // two that grow in turns
+    let mut left: Vec<int> = Vec::new();
+    let mut right: Vec<i64> = Vec::new();
+    for i in 0..1000000 {
+        left.push(i);
+        if i % 3 == 0 { right.push(i); }
+    }
+    print("{} {} {} {}", left[999999], right[333333], left.len(), right.len());
+    print("{} {}", total(&stays), stays.len());
+}

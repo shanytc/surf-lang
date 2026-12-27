@@ -3110,7 +3110,7 @@ fn main() {
 
 prints
 
-```
+```bash
 deque(["bob", "cid", "ann", "dan"])
 bob dan 3
 5 home

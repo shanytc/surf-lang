@@ -1,0 +1,68 @@
+// A queue open at both ends, at three jobs: the shortest ways through a grid of 6 million places with 30% walls,
+// from a corner (breadth first: a queue that grows and shrinks); the greatest of each 1,000 numbers in a row, of 5
+// million (a queue used at both ends). VARIANT: 30 million times the first of 1,000 goes to the end of the queue.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+from collections import deque
+
+let x: u64 = 88172645463325252;
+fn next() -> u64 {
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    return x;
+}
+
+fn flood(w: int, h: int) -> i64 {
+    let far: list[int] = [];
+    for i in 0..w * h { far.push(next() % 100 < 30 ? -2 : -1); }
+    let q = deque();
+    far[0] = 0;
+    q.append(0);
+    let sum: i64 = 0;
+    while q {
+        let at = q.popleft();
+        let d = far[at] + 1;
+        sum += d;
+        let x = at % w;
+        if x > 0 && far[at - 1] == -1 { far[at - 1] = d; q.append(at - 1); }
+        if x + 1 < w && far[at + 1] == -1 { far[at + 1] = d; q.append(at + 1); }
+        if at >= w && far[at - w] == -1 { far[at - w] = d; q.append(at - w); }
+        if at + w < w * h && far[at + w] == -1 { far[at + w] = d; q.append(at + w); }
+    }
+    return sum;
+}
+
+fn greatest(n: int, k: int) -> i64 {
+    let v: list[int] = [];
+    for i in 0..n { v.push((next() >> 40) as int); }
+    let q = deque();
+    let sum: i64 = 0;
+    for i in 0..n {
+        while q && v[q[-1]] <= v[i] { q.pop(); }
+        q.append(i);
+        if q[0] <= i - k { q.popleft(); }
+        if i >= k - 1 { sum += v[q[0]]; }
+    }
+    return sum;
+}
+
+fn round(n: int, times: int) -> i64 {
+    let q = deque();
+    for i in 0..n { q.append(i); }
+    let sum: i64 = 0;
+    for i in 0..times {
+        let first = q.popleft();
+        sum += first;
+        q.append((first + i) & 1048575);
+    }
+    return sum;
+}
+
+fn main() {
+#if VARIANT
+    print(round(1000, 30000000));
+#else
+    print(flood(3000, 2000));
+    print(greatest(5000000, 1000));
+#endif
+}

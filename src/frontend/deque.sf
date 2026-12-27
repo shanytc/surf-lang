@@ -146,8 +146,8 @@ impl<T> __sf_Ring<T> {
     // (the value at place `at` of the block, which is free then: moved byte by byte, so what it holds is neither let go
     // of nor counted again)
     fn taken(&mut self, at: int) -> T {
-        if __sf_held(&self.items[at]) == 0 {
-            return self.items[at];
+        if __sf_held(&self.items[at as u32]) == 0 {
+            return self.items[at as u32];
         }
         let x: T;
         memcpy(&x, &self.items[at], sizeof(T));

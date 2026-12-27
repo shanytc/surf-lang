@@ -29,9 +29,16 @@ let __sf_runs: *u8;         // the last run made: each starts with the one befor
 // again and again (in a loop, or each time a function runs) grows through the same sizes each
 // time, a matrix made by each step of a loop is of the same size each time, and the system's heap
 // would give the pages of one freed back to the system, to be had again (zeroed) for the next.
-// A block is had again by one of the same size; kept while there's room.
+// A block is had again by one of the same size, or by a list that grows (see `__sf_big_kept`); kept while there's
+// room, and while the program takes hardly more memory for it (see `__sf_big_more_slow`).
 let __sf_bigs: [*u8; 32];
 let __sf_big_sizes: [*u8; 32];
+// How many bytes the big blocks in use take, the most they took at any time, and how many those kept do (see
+// `__sf_big_more_slow`).
+let __sf_big_used: i64;
+let __sf_big_most: i64;
+let __sf_big_spare: i64;
+let __sf_big_given_back: int;
 
 // A block of at least `size` bytes; it holds `__sf_block_size(size)`. (A size is as wide as an address
 // here, as C's `size_t` is: a list may take more bytes than an int counts.)
@@ -73,6 +80,7 @@ fn __sf_grown(old: *u8, size: *u8, used: *u8, room: *u8, clear: bool) -> *u8 {
             __sf_big(old, size, null, false);
             return kept;
         }
+        __sf_big_more_slow((room as i64) - (size as i64));
     }
     if !clear {
         return realloc(old, room);
@@ -81,6 +89,33 @@ fn __sf_grown(old: *u8, size: *u8, used: *u8, room: *u8, clear: bool) -> *u8 {
     memcpy(made, old, used);
     free(old);
     return made;
+}
+
+// `bytes` more wanted of the system for a big block: those kept are given back if they and those in use would take
+// more than an eighth (and 256 KB) above the most the program had in use at any time. So what's kept to be quick doesn't
+// make a program that does one thing after another much bigger than it is by itself. One that does the same again and
+// again would give back what it wants the next time round: once they've been given back, twice as much may be kept.
+fn __sf_big_more_slow(bytes: i64) {
+    if __sf_blocks_off == 0 {
+        __sf_big_used += bytes;
+        if __sf_big_used > __sf_big_most {
+            __sf_big_most = __sf_big_used;
+        }
+        if __sf_big_spare + __sf_big_used - __sf_big_most > ((__sf_big_most >> 3) + 262144) << __sf_big_given_back {
+            __sf_bigs_free_slow();
+            __sf_big_given_back = 1;
+        }
+    }
+}
+
+// The big blocks kept, freed.
+fn __sf_bigs_free_slow() {
+    for i in 0..32 {
+        free(__sf_bigs[i]);
+        __sf_bigs[i] = 0;
+        __sf_big_sizes[i] = null;
+    }
+    __sf_big_spare = 0;
 }
 
 // 1 where the program is made for speed, 0 where it's made for size (`-Os`): code generation puts
@@ -126,11 +161,32 @@ fn __sf_big_kept(room: *u8) -> *u8 {
                 let made = __sf_bigs[at];
                 __sf_bigs[at] = null;
                 __sf_big_sizes[at] = null;
+                __sf_big_spare -= room as i64;
+                __sf_big_used += room as i64;
                 return made;
             }
         }
     }
     return null;
+}
+
+// How many times `room` bytes a list that grows had best have: 1, or 2 or 4 where one of those kept is of that size and
+// none is of `room` bytes. (A list made again grows through the same sizes: it has the last of them at once, and
+// neither copies its values nor has pages of the system's for those between.)
+fn __sf_big_times(room: *u8) -> int {
+    let times = 1;
+    for at in 0..32 {
+        let size = __sf_big_sizes[at] as i64;
+        if size == room as i64 {
+            return 1;
+        }
+        if size == (room as i64) * 2 {
+            times = 2;
+        } else if size == (room as i64) * 4 && times == 1 {
+            times = 4;
+        }
+    }
+    return times;
 }
 
 // A set's or map's values or slots made room for (see `__sf_bigs`), where the program is made for
@@ -145,6 +201,9 @@ fn __sf_big(old: *u8, size: *u8, room: *u8, copy: bool) -> *u8 {
     if room != null {
         made = __sf_big_kept(room);
         if made == null {
+            if room >= 4096 as *u8 {
+                __sf_big_more_slow(room as i64);
+            }
             made = malloc(room);
         }
         if copy && old != null {
@@ -154,10 +213,12 @@ fn __sf_big(old: *u8, size: *u8, room: *u8, copy: bool) -> *u8 {
     if old != null {
         let kept = false;
         if size >= 4096 as *u8 && __sf_blocks_off == 0 {
+            __sf_big_used -= size as i64;
             for at in 0..32 {
                 if __sf_bigs[at] == null {
                     __sf_bigs[at] = old;
                     __sf_big_sizes[at] = size;
+                    __sf_big_spare += size as i64;
                     kept = true;
                     break;
                 }
@@ -250,11 +311,7 @@ fn __sf_blocks_free() {
     for class in 1..17 {
         __sf_blocks[class] = 0;
     }
-    for i in 0..32 {
-        free(__sf_bigs[i]);
-        __sf_bigs[i] = 0;
-        __sf_big_sizes[i] = null;
-    }
+    __sf_bigs_free_slow();
     let run = __sf_runs;
     while run != 0 {
         let next = *(run as **u8);

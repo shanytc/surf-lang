@@ -50,6 +50,11 @@ fn __sf_list_grow(list: *__sf_ListRoom, more: int, size: int, held: bool) {
     let used = (list.count * size) as *u8;
     list.room = room;
     if had >= 4096 as *u8 && wanted >= 65536 as *u8 {
+        if __sf_speed() != 0 && !held && room < 268435456 {
+            let times = __sf_big_times(wanted);
+            list.room = room * times;
+            wanted = (list.room * size) as *u8;
+        }
         list.items = __sf_grown(items, had, used, wanted, held) as *u8;
         return;
     }
