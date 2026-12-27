@@ -21,6 +21,7 @@ mod lending;
 mod loop_loans;
 mod room_ahead;
 pub mod preprocess;
+pub mod algorithms;
 pub mod optimize;
 pub mod recursion;
 pub mod list_loops;

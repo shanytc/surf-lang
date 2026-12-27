@@ -2988,6 +2988,24 @@ fn harmless(e: &Expr) -> bool {
     }
 }
 
+/// Whether `cond ? then : otherwise` is where a search by halves goes on: `a[from + half] < x ? from + half : from`,
+/// a place `from` or one a step after it, by a comparison with what's in memory at a place told by
+/// `from`. Each round halves what's left, so its answer is as good as chance.
+fn halves(cond: &Expr, then: &Expr, otherwise: &Expr) -> bool {
+    let from = match (bare(then), bare(otherwise)) {
+        (Expr::Binary { left, op: Token::Plus, .. }, Expr::Variable(v)) | (Expr::Variable(v), Expr::Binary { left, op: Token::Plus, .. }) if matches!(bare(left), Expr::Variable(l) if l == v) => v,
+        _ => return false,
+    };
+    let Expr::Binary { left, right, .. } = cond else { return false };
+    let named = |e: &Expr| crate::backend::common::mentions(&[IRNode::Eval(e.clone())], from);
+    let told = |e: &Expr| match bare(e) {
+        Expr::Unary { op: Token::Star, expr } => named(expr),
+        Expr::Call { name, args } if name == "__sf_wide_cmp" => args.iter().take(2).any(named),
+        _ => false,
+    };
+    told(left) || told(right)
+}
+
 /// How much there is in `nodes`: its statements and the parts of their expressions (but for
 /// the arguments `unused(function, i)` says are never worked out: see `Lower::inline`).
 fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
@@ -6607,9 +6625,10 @@ impl<'c, 'a> Lower<'c, 'a> {
             Expr::Binary { left, op, right } => self.binary(left, op, right, None),
             // (for the shorter code, a choice by a comparison of ints between two values neither of
             // which can fail or change anything (`n == 200 ? 9 : n % 9`): both worked out, and a
-            // `cmov` picks one, with no jumps)
+            // `cmov` picks one, with no jumps; and at every level a search by halves' next place,
+            // which no processor can foresee, see `halves`)
             Expr::Ternary { cond, then, otherwise }
-                if self.f.small
+                if (self.f.small || halves(cond, then, otherwise))
                     && harmless(then)
                     && harmless(otherwise)
                     && !self.is_float(e)

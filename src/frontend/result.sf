@@ -1,0 +1,84 @@
+// `Result<T, E>` (Rust's): a value, `Ok(v)`, or what went wrong, `Err(e)`. Added to a program that names one
+// (`Result`, `Ok(...)`, `Err(...)`) or calls what gives one (`xs.binary_search(&x)`), and has no `Result` of its own.
+
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+impl<T, E> Result<T, E> {
+    fn is_ok(&self) -> bool {
+        match self {
+            Ok(v) => { return true; }
+            Err(e) => { return false; }
+        }
+    }
+
+    fn is_err(&self) -> bool {
+        return !self.is_ok();
+    }
+
+    // The value; the program stops if there's none.
+    fn unwrap(&self) -> T {
+        match self {
+            Ok(v) => { return v; }
+            Err(e) => {
+                fflush(0);
+                __sf_say("error: `unwrap()` of an `Err`\n");
+                exit(1);
+            }
+        }
+    }
+
+    fn expect(&self, message: string) -> T {
+        match self {
+            Ok(v) => { return v; }
+            Err(e) => {
+                fflush(0);
+                __sf_say("error: ");
+                __sf_say(message.bytes());
+                __sf_say("\n");
+                exit(1);
+            }
+        }
+    }
+
+    fn unwrap_err(&self) -> E {
+        match self {
+            Err(e) => { return e; }
+            Ok(v) => {
+                fflush(0);
+                __sf_say("error: `unwrap_err()` of an `Ok`\n");
+                exit(1);
+            }
+        }
+    }
+
+    fn unwrap_or(&self, other: T) -> T {
+        match self {
+            Ok(v) => { return v; }
+            Err(e) => { return other; }
+        }
+    }
+
+    fn unwrap_or_else(&self, f: fn(E) -> T) -> T {
+        match self {
+            Ok(v) => { return v; }
+            Err(e) => { return f(e); }
+        }
+    }
+
+    fn ok(&self) -> Option<T> {
+        match self {
+            Ok(v) => { return Some(v); }
+            Err(e) => { return None; }
+        }
+    }
+
+    fn err(&self) -> Option<E> {
+        match self {
+            Ok(v) => { return None; }
+            Err(e) => { return Some(e); }
+        }
+    }
+}

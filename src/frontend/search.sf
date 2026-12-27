@@ -1,0 +1,166 @@
+// Searches by halves: where a value is, or would go, among values in order, a list's or an array's. Added to a
+// program that calls one, by any language's name for it (see `algorithms.rs`).
+
+// The first place whose value isn't less than `x`, `n` if every one is. (Each round leaves half of the
+// places, whatever the comparison says: which half is picked without a jump, see `halves` in `lir.rs`.)
+fn __sf_lower<T>(a: *T, n: int, x: T) -> int {
+    if n == 0 {
+        return 0;
+    }
+    let from = 0;
+    while n > 1 {
+        let half = n div 2;
+        from = a[from + half - 1] < x ? from + half : from;
+        n -= half;
+    }
+    return a[from] < x ? from + 1 : from;
+}
+
+// The first place whose value is greater than `x`, `n` if none is.
+fn __sf_upper<T>(a: *T, n: int, x: T) -> int {
+    if n == 0 {
+        return 0;
+    }
+    let from = 0;
+    while n > 1 {
+        let half = n div 2;
+        from = x < a[from + half - 1] ? from : from + half;
+        n -= half;
+    }
+    return x < a[from] ? from : from + 1;
+}
+
+// The first place whose value `f` says no of (it says yes of those before it), `n` if there's none.
+fn __sf_partition<T>(a: *T, n: int, f: fn(T) -> bool) -> int {
+    let from = 0;
+    while n > 0 {
+        let half = n div 2;
+        if f(a[from + half]) {
+            from += half + 1;
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
+    return from;
+}
+
+// `Ok` of the place of a value equal to `x`, or `Err` of the place where it would go (Rust's).
+fn __sf_binary<T>(a: *T, n: int, x: T) -> Result<int, int> {
+    let at = __sf_lower<T>(a, n, x);
+    if at < n && !(x < a[at]) {
+        return Result<int, int>::Ok(at);
+    }
+    return Result<int, int>::Err(at);
+}
+
+// The place of a value equal to `x`, or the place where it would go, turned round, `-at - 1` (Java's and C#'s).
+fn __sf_binary_turned<T>(a: *T, n: int, x: T) -> int {
+    let at = __sf_lower<T>(a, n, x);
+    return at < n && !(x < a[at]) ? at : -at - 1;
+}
+
+// A list's.
+fn list_lower_bound<T>(xs: List<T>, x: T) -> int { return __sf_lower<T>(xs.items, xs.count, x); }
+fn list_upper_bound<T>(xs: List<T>, x: T) -> int { return __sf_upper<T>(xs.items, xs.count, x); }
+fn list_partition_point<T>(xs: List<T>, f: fn(T) -> bool) -> int { return __sf_partition<T>(xs.items, xs.count, f); }
+fn list_binary_search<T>(xs: List<T>, x: T) -> Result<int, int> { return __sf_binary<T>(xs.items, xs.count, x); }
+fn list_binary_search_turned<T>(xs: List<T>, x: T) -> int { return __sf_binary_turned<T>(xs.items, xs.count, x); }
+
+// Python's `bisect_left(a, x, lo, hi)`: the places from `lo` up to `hi` only.
+fn list_lower_bound_in<T>(xs: List<T>, x: T, lo: int, hi: int) -> int {
+    let (from, to) = __sf_part(xs.count, lo, hi);
+    return from + __sf_lower<T>(xs.items + from, to - from, x);
+}
+fn list_upper_bound_in<T>(xs: List<T>, x: T, lo: int, hi: int) -> int {
+    let (from, to) = __sf_part(xs.count, lo, hi);
+    return from + __sf_upper<T>(xs.items + from, to - from, x);
+}
+
+// The part from `lo` up to `hi` of `n` places; the program stops if they aren't all there.
+fn __sf_part(n: int, lo: int, hi: int) -> (int, int) {
+    if lo < 0 || hi > n {
+        fflush(0);
+        let text: *u8 = malloc(300);
+        sprintf(text, "error: places %d up to %d aren't all in a list of length %d\n", lo, hi, n);
+        __sf_say(text);
+        exit(1);
+    }
+    return (lo, hi < lo ? lo : hi);
+}
+
+// Python's `bisect_left(a, x, key=f)`: by what `f` gives for each value, `x` being such a one.
+fn __sf_lower_by<T, K>(a: *T, n: int, x: K, f: fn(T) -> K) -> int {
+    let from = 0;
+    while n > 0 {
+        let half = n div 2;
+        if f(a[from + half]) < x {
+            from += half + 1;
+            n -= half + 1;
+        } else {
+            n = half;
+        }
+    }
+    return from;
+}
+fn __sf_upper_by<T, K>(a: *T, n: int, x: K, f: fn(T) -> K) -> int {
+    let from = 0;
+    while n > 0 {
+        let half = n div 2;
+        if x < f(a[from + half]) {
+            n = half;
+        } else {
+            from += half + 1;
+            n -= half + 1;
+        }
+    }
+    return from;
+}
+fn list_lower_bound_by<T, K>(xs: List<T>, x: K, f: fn(T) -> K) -> int { return __sf_lower_by<T, K>(xs.items, xs.count, x, f); }
+fn list_upper_bound_by<T, K>(xs: List<T>, x: K, f: fn(T) -> K) -> int { return __sf_upper_by<T, K>(xs.items, xs.count, x, f); }
+fn array_lower_bound_by<T, K>(a: *T, n: int, x: K, f: fn(T) -> K) -> int { return __sf_lower_by<T, K>(a, n, x, f); }
+fn array_upper_bound_by<T, K>(a: *T, n: int, x: K, f: fn(T) -> K) -> int { return __sf_upper_by<T, K>(a, n, x, f); }
+
+// Python's `insort(a, x)`: `x` put in its place, after the values equal to it (`insort_left`: before them).
+fn list_insort<T>(xs: List<T>, x: T) { xs.insert(__sf_upper<T>(xs.items, xs.count, x), x); }
+fn list_insort_left<T>(xs: List<T>, x: T) { xs.insert(__sf_lower<T>(xs.items, xs.count, x), x); }
+
+// An array's.
+fn array_lower_bound<T>(a: *T, n: int, x: T) -> int { return __sf_lower<T>(a, n, x); }
+fn array_upper_bound<T>(a: *T, n: int, x: T) -> int { return __sf_upper<T>(a, n, x); }
+fn array_partition_point<T>(a: *T, n: int, f: fn(T) -> bool) -> int { return __sf_partition<T>(a, n, f); }
+fn array_binary_search<T>(a: *T, n: int, x: T) -> Result<int, int> { return __sf_binary<T>(a, n, x); }
+fn array_binary_search_turned<T>(a: *T, n: int, x: T) -> int { return __sf_binary_turned<T>(a, n, x); }
+fn array_lower_bound_in<T>(a: *T, n: int, x: T, lo: int, hi: int) -> int {
+    let (from, to) = __sf_part(n, lo, hi);
+    return from + __sf_lower<T>(a + from, to - from, x);
+}
+fn array_upper_bound_in<T>(a: *T, n: int, x: T, lo: int, hi: int) -> int {
+    let (from, to) = __sf_part(n, lo, hi);
+    return from + __sf_upper<T>(a + from, to - from, x);
+}
+
+// Go's `sort.Search(n, f)`: the least place `f` says yes of (it says yes of every one after it), or `n`.
+fn __sf_search(n: int, f: fn(int) -> bool) -> int {
+    let from = 0;
+    while n > 0 {
+        let half = n div 2;
+        if f(from + half) {
+            n = half;
+        } else {
+            from += half + 1;
+            n -= half + 1;
+        }
+    }
+    return from;
+}
+
+// Go's `slices.BinarySearch(a, x)`: where `x` is or would go, and whether it's there.
+fn list_go_binary_search<T>(xs: List<T>, x: T) -> (int, bool) {
+    let at = __sf_lower<T>(xs.items, xs.count, x);
+    return (at, at < xs.count && !(x < xs.items[at]));
+}
+fn array_go_binary_search<T>(a: *T, n: int, x: T) -> (int, bool) {
+    let at = __sf_lower<T>(a, n, x);
+    return (at, at < n && !(x < a[at]));
+}

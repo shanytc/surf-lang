@@ -38,6 +38,11 @@ const MAPS: &str = include_str!("maps.sf");
 /// Sets, written in Surf (added to a program that uses them).
 const SETS: &str = include_str!("sets.sf");
 
+/// Searches by halves, written in Surf (added to a program that calls one, see `algorithms.rs`).
+const SEARCH: &str = include_str!("search.sf");
+/// Rust's `Result`, written in Surf (added to a program that uses it).
+const RESULT: &str = include_str!("result.sf");
+
 /// Tuples, written in Surf (added to a program that may write them: see `tuples::may_tuple`).
 const TUPLES: &str = include_str!("tuples.sf");
 
@@ -62,7 +67,7 @@ const ARGS: &str = include_str!("args.sf");
 const CLONGS: &str = include_str!("clongs.sf");
 
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
-const BUILT_IN_MODULES: [&str; 12] = ["sys", "threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
+const BUILT_IN_MODULES: [&str; 14] = ["bisect", "heapq", "sys", "threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
 
 /// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
 /// lists and maps: `java.util.HashMap`, `java.util.*`).
@@ -72,7 +77,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 13] = ["args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 15] = ["result.sf", "search.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -1071,7 +1076,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::default();
-        for text in [LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -1095,7 +1100,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::default();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -3193,6 +3198,15 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     });
     // the end of the file is after its last token (or at its start)
     let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
+    // a program that searches by halves, any language's way, gets the file those are written in
+    let (searches, gives) = if found.has(&p.out, SEARCHES) { super::algorithms::searches(&mut p.out, &p.imports) } else { (false, false) };
+    if gives || found.has(&p.out, RESULTS) && super::algorithms::uses_result(&p.out) {
+        p.file("result.sf", RESULT, &dir, None);
+    }
+    if searches {
+        p.file("search.sf", SEARCH, &dir, None);
+    }
+    found.stale = true;
     // a program that uses matrices gets the file they're written in (see `matrix.sf`), unless it
     // has a `Matrix` of its own; then one that uses complex numbers (as matrices do), theirs
     let declares = |k: &str| matches!(k, "struct" | "class" | "enum" | "type" | "union");
@@ -3339,6 +3353,10 @@ const TUPLED: u32 = 1 << 14;
 const TUPLE_NAMES: u32 = 1 << 15;
 const MATRICES: u32 = 1 << 16;
 const LISTING: u32 = 1 << 17;
+/// searches by halves, see `algorithms.rs`
+const SEARCHES: u32 = 1 << 18;
+/// Rust's `Result`
+const RESULTS: u32 = 1 << 19;
 
 /// Which of the other languages' spellings a program's tokens may have, found in one look through
 /// them: each pass that writes some of them Surf's way is run only if there's a word (or a number,
@@ -3439,6 +3457,9 @@ fn kinds_of(w: &str) -> u32 {
         "tuple" => TUPLED,
         "Matrix" | "Vector" => MATRICES,
         "List" => LISTING,
+        "bisect" | "bisect_left" | "bisect_right" | "insort" | "insort_left" | "insort_right" | "binary_search" | "binarySearch" | "BinarySearch" | "partition_point" | "lower_bound" | "upper_bound" | "Search"
+        | "SearchInts" | "SearchStrings" | "SearchFloat64s" => SEARCHES,
+        "Result" => RESULTS,
         _ if w.starts_with("Tuple") => TUPLED | TUPLE_NAMES,
         _ if ["atomic", "Atomic", "pthread_", "thrd_", "mtx_"].iter().any(|p| w.starts_with(p)) => THREADING,
         _ => 0,
@@ -4509,6 +4530,8 @@ struct Pre {
     /// files being read (an include of one of them would never end)
     reading: Vec<PathBuf>,
     modules: HashSet<String>,
+    /// what it imports from Python's modules of algorithms (see `algorithms.rs`)
+    imports: super::algorithms::Imports,
     /// the main file's folder: other files are named from it
     root: PathBuf,
     /// the same, as the system names it (asked once)
@@ -5263,6 +5286,8 @@ impl Pre {
                         if let Some(alias) = ident(k + 1) {
                             if numpy {
                                 self.numpy.push(alias);
+                            } else if built_in {
+                                self.imports.modules.push((alias, names.join(".")));
                             } else {
                                 self.modules.insert(alias);
                             }
@@ -5270,6 +5295,8 @@ impl Pre {
                         k += 2;
                     } else if numpy {
                         self.numpy.push("numpy".to_string());
+                    } else if built_in {
+                        self.imports.modules.push((names.join("."), names.join(".")));
                     }
                     let base = names.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
                     if !built_in {
@@ -5305,6 +5332,16 @@ impl Pre {
                 let span = Span::new(at.start, tokens[k.min(end) - 1].1.end);
                 if built_in_module(&names.join(".")) {
                     self.collections |= names.join(".") == "collections";
+                    // (`from bisect import insort as put, bisect`)
+                    let mut n = k + 1;
+                    while n < end {
+                        if let Some(name) = ident(n) {
+                            let alias = if n + 2 < end && is_word(&tokens[n + 1].0, "as") { ident(n + 2) } else { None };
+                            n += if alias.is_some() { 2 } else { 0 };
+                            self.imports.names.push((alias.unwrap_or_else(|| name.clone()), names.join("."), name));
+                        }
+                        n += 1;
+                    }
                     // (`from numpy import zeros, ones`: those names, numpy's)
                     if names.join(".") == "numpy" {
                         for n in k + 1..end {
