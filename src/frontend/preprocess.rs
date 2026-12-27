@@ -3183,6 +3183,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     let main = p.file(name, text, &dir, canonical);
     crate::fast::done("files read");
     p.sources.main = main;
+    p.sources.files[main].library = false;
     drop_c_static(&mut p.out);
     // (a program with its own `set` or `Set` has no Python's sets: asked before the library's
     // files are added, some of which have a `set` or `Set` method: maps', JavaScript's `m.set`)
@@ -3300,7 +3301,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     crate::fast::done("tokens: maps, sets, tuples, lists");
     p.out.push((Token::EOF, Span::at(eof)));
     // (generics are written out here, a copy for each use: see `generics`)
-    let library: Vec<bool> = p.sources.files.iter().map(|f| LIBRARIES.contains(&f.name.as_str())).collect();
+    let library: Vec<bool> = p.sources.files.iter().map(|f| f.library).collect();
     let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, &|at| library.get(p.sources.file_at(at)) == Some(&true));
     if let Some(generics) = generics.as_mut() {
         p.errors.append(&mut generics.errors);
@@ -4624,11 +4625,13 @@ fn is_word(token: &Token, word: &str) -> bool {
 impl Pre {
     /// Read file `name` (its `text`; `path` if it's a file), in folder `dir`; returns its number.
     fn file(&mut self, name: &str, text: &str, dir: &Path, path: Option<PathBuf>) -> usize {
+        let library = path.is_none() && LIBRARIES.contains(&name);
         let ahead = path.as_ref().and_then(|p| self.ahead.remove(p)).filter(|ahead| ahead.errors.is_empty() && ahead.text == text);
         let index = match &ahead {
             Some(ahead) => self.sources.add_read(name, &ahead.chars, &ahead.ends),
             None => self.sources.add(name, text),
         };
+        self.sources.files[index].library = library;
         let (start, end) = (self.sources.files[index].start, self.sources.files[index].end);
         let known = |name: &String| self.macros.contains_key(name) || self.modules.contains(name) || self.rules.contains_key(name);
         let (mut tokens, errors, unterminated) = match ahead {

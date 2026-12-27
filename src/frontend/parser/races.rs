@@ -146,8 +146,7 @@ impl Parser {
     /// Whether `span` is in one of Surf's libraries (`threads.sf`, ...), whose own lambdas are
     /// left alone.
     pub(super) fn in_library(&self, span: Span) -> bool {
-        let sources = &self.lexer.sources;
-        sources.files.get(sources.file_at(span.start)).is_some_and(|f| crate::frontend::preprocess::LIBRARIES.contains(&f.name.as_str()))
+        self.lexer.sources.in_library(span.start)
     }
 
     /// The error for variable `var`, changed at `span` by a thread started in function `func`.

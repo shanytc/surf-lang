@@ -256,6 +256,8 @@ pub struct SourceFile {
     pub name: String,
     pub start: usize,
     pub end: usize,
+    /// one of Surf's libraries (a program's own file may be named as one is: `lists.sf`)
+    pub library: bool,
 }
 
 /// The text of every file of a program (and of the names defined on the command line), one after
@@ -288,6 +290,11 @@ impl Sources {
         Arc::make_mut(&mut self.text).reserve(more);
     }
 
+    /// Whether what's at `offset` is in one of Surf's libraries.
+    pub fn in_library(&self, offset: usize) -> bool {
+        self.files.get(self.file_at(offset)).is_some_and(|f| f.library)
+    }
+
     /// Add file `name` with `text` (and a line ending after it); returns its number.
     pub fn add(&mut self, name: &str, text: &str) -> usize {
         let mut chars: Vec<char> = Vec::with_capacity(text.len() + 1);
@@ -301,7 +308,7 @@ impl Sources {
         let start = self.text.len();
         Arc::make_mut(&mut self.text).extend_from_slice(chars);
         self.lines.extend(ends.iter().map(|at| start + at));
-        self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len() });
+        self.files.push(SourceFile { name: name.to_string(), start, end: self.text.len(), library: false });
         self.files.len() - 1
     }
 

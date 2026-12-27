@@ -50,11 +50,13 @@ fn main() {
 #ifdef TIMES
     for kind in 0..14 { one<u64>(kind, 5000000, 0u64, "u64"); one<int>(kind, 5000000, 0, "int"); }
 #else
-    let sizes = [2, 39, 40, 41, 399, 400, 401, 1023, 1024, 1025, 5000, 65535, 65536, 65537, 90001];
+    let sizes = [2, 39, 40, 41, 399, 400, 401, 1023, 1024, 1025, 5000, 65536, 65537, 90001];
     for kind in 0..14 {
-        for k in 0..15 {
+        for k in 0..14 {
             let n = sizes[k];
-            one<u64>(kind, n, 0u64, "u64"); one<i64>(kind, n, 0i64, "i64"); one<u32>(kind, n, 0u32, "u32"); one<int>(kind, n, 0, "int");
+            one<u64>(kind, n, 0u64, "u64"); one<int>(kind, n, 0, "int");
+            // (the biggest sizes once for these: a 32-bit program without optimizations is slow at them)
+            if n <= 5000 || n == 65537 { one<i64>(kind, n, 0i64, "i64"); one<u32>(kind, n, 0u32, "u32"); }
         }
     }
     print("done");

@@ -1112,12 +1112,13 @@ fn __sf_wide_neg(a: *int, out: *int) -> *int {
     return out;
 }
 
+// (the low halves' product with the processor's own multiply, see `limbs.sf`)
 fn __sf_wide_mul(a: *int, b: *int, out: *int) -> *int {
-    let high = 0;
-    let low = __sf_u32_mul(a[0], b[0], &high);
-    high += a[0] * b[1] + a[1] * b[0];
-    out[0] = low;
-    out[1] = high;
+    let across = a[0] * b[1] + a[1] * b[0];
+    let low: u32 = 0;
+    let high = int(__sf_limb_mul1(&low, a as *u32, 1, *(b as *u32)));
+    out[0] = int(low);
+    out[1] = high + across;
     return out;
 }
 
@@ -1205,50 +1206,42 @@ fn __sf_wide_cmp_mixed(a: *int, b: *int) -> int {
     return __sf_wide_cmp(a, b, 0);
 }
 
-// a / b and a % b for unsigned 64-bit numbers (b isn't 0), into `q` and `r`: a bit of the answer
-// at a time, as long division does.
+// a / b and a % b for unsigned 64-bit numbers (b isn't 0), into `q` and `r` (none of them the
+// same place), with the processor's own 64 / 32-bit divide (see `limbs.sf`).
 fn __sf_wide_divide(a: *int, b: *int, q: *int, r: *int) {
-    let a0 = a[0];
-    let a1 = a[1];
-    let b0 = b[0];
-    let b1 = b[1];
-    if a1 == 0 and b1 == 0 {
-        q[0] = __sf_u32_div(a0, b0, "");
-        q[1] = 0;
-        r[0] = a0 - q[0] * b0;
+    if b[1] == 0 {
+        r[0] = int(__sf_limb_div1(q as *u32, a as *u32, 2, *(b as *u32)));
         r[1] = 0;
         return;
     }
-    let q0 = 0;
-    let q1 = 0;
-    let r0 = 0;
-    let r1 = 0;
-    for i in (0..64).rev() {
-        // the rest so far, doubled, with a's next bit (`over`: a bit went off its top)
-        let over = r1 < 0;
-        let bit = i >= 32 ? __sf_u32_shr(a1, i - 32) & 1 : __sf_u32_shr(a0, i) & 1;
-        r1 = (r1 << 1) | __sf_u32_shr(r0, 31);
-        r0 = (r0 << 1) | bit;
-        // b goes into it: take b away, and the answer has this bit
-        let fits = over;
-        if not fits {
-            fits = r1 == b1 ? not __sf_u32_less(r0, b0) : __sf_u32_less(b1, r1);
-        }
-        if fits {
-            let borrow = __sf_u32_less(r0, b0);
-            r0 = r0 - b0;
-            r1 = r1 - b1 - borrow;
-            if i >= 32 {
-                q1 = q1 | (1 << (i - 32));
-            } else {
-                q0 = q0 | (1 << i);
-            }
-        }
+    // b's top 32 bits from its first one, and half of a divided by those: from its top bits, the
+    // answer or one more; so one less than that is the answer or one less
+    let shift = 0;
+    let top = b[1];
+    while top > 0 {
+        top = top << 1;
+        shift += 1;
     }
-    q[0] = q0;
-    q[1] = q1;
-    r[0] = r0;
-    r[1] = r1;
+    if shift > 0 {
+        top = top | __sf_u32_shr(b[0], 32 - shift);
+    }
+    let half: [int; 2];
+    __sf_wide_shr(a, 1, half, 0);
+    let whole: [int; 2];
+    __sf_limb_div1(whole as *u32, half as *u32, 2, top as u32);
+    let guess = __sf_u32_shr(whole[0], 31 - shift);
+    if guess != 0 {
+        guess -= 1;
+    }
+    q[0] = guess;
+    q[1] = 0;
+    let taken: [int; 2];
+    __sf_wide_mul(q, b, taken);
+    __sf_wide_sub(a, taken, r);
+    if __sf_wide_cmp(r, b, 0) >= 0 {
+        q[0] = guess + 1;
+        __sf_wide_sub(r, b, r);
+    }
 }
 
 // `a div b` (or, with `rest`, `a % b`) for 64-bit numbers, signed as C divides (toward zero, the

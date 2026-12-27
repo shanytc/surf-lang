@@ -1,0 +1,31 @@
+// 64-bit `*`, `div` and `%` on values at the edges of each half (a 32-bit processor does them in
+// parts), each with each, and on many others.
+fn main() {
+    let edges: list[u64] = [];
+    let parts: list[u64] = [0u64, 1u64, 2u64, 3u64, 7u64, 10u64, 100u64, 65535u64, 65536u64, 1000000007u64, 2147483647u64, 2147483648u64, 2147483649u64, 4294967294u64, 4294967295u64];
+    for h in 0..15 { for l in 0..15 { edges.append(parts[h] << 32 | parts[l]); } }
+    let sum: u64 = 0; let mix: u64 = 0;
+    for i in 0..225 {
+        let a = edges[i];
+        for k in 0..225 {
+            let b = edges[k];
+            sum = sum * 31 + a * b;
+            if b != 0 {
+                let q = a div b; let r = a % b;
+                if r >= b || q * b + r != a { print("WRONG ", a, " ", b, " ", q, " ", r); }
+                mix = mix * 1000003 + q; mix = mix * 31 + r;
+                let c = a as i64; let d = b as i64;
+                if d != -1 { mix = mix * 31 + ((c div d) as u64); mix = mix * 31 + ((c % d) as u64); }
+            }
+        }
+        print(i, " ", sum, " ", mix);
+    }
+    let x: u64 = 88172645463325252;
+    for i in 0..200000 {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17; let a = x >> (i % 7);
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17; let b = x >> (i % 64);
+        if b == 0 { b = 1; }
+        mix = mix * 31 + a div b; mix = mix * 31 + a % b; mix ^= a * b;
+    }
+    print(mix);
+}

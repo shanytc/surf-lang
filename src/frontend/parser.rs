@@ -798,7 +798,7 @@ impl Parser {
         }
         crate::fast::done("tokens made, generics found");
         self.written_out = self.probing
-            && self.lexer.sources.files.iter().all(|f| !super::preprocess::LIBRARIES.contains(&f.name.as_str()) || super::generics::WRITTEN_OUT.contains(&f.name.as_str()))
+            && self.lexer.sources.files.iter().all(|f| !f.library || super::generics::WRITTEN_OUT.contains(&f.name.as_str()))
             && !self.lexer.generics.as_ref().is_some_and(|g| g.has_operators());
         self.prescan();
         if !self.first_pass && !self.struct_names.is_empty() {
@@ -1022,7 +1022,7 @@ impl Parser {
     fn check_reserved(&mut self, name: &str, span: Span) {
         // (Surf's libraries written in Surf may use them: `threads.sf`)
         let sources = &self.lexer.sources;
-        let library = sources.files.get(sources.file_at(span.start)).is_some_and(|f| super::preprocess::LIBRARIES.contains(&f.name.as_str()));
+        let library = sources.in_library(span.start);
         if runtime::is_runtime(name) && !self.is_runtime && !library {
             self.report(
                 Diagnostic::error(format!("names starting with `{}` are reserved", runtime::PREFIX))
