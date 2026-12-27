@@ -1,0 +1,41 @@
+// What `main` still holds as it ends is left to the system where letting go of it would only free
+// memory; what a program sees happen then (a destructor, a `defer`) happens still, in the same order.
+struct Loud { name: string }
+impl Drop for Loud { fn drop(&mut self) { print("gone: ", self.name); } }
+
+struct Quiet { name: string, more: list[string], next: list[Quiet] }
+struct Holds { quiet: Quiet, loud: Loud }
+
+let kept: string = "a global text long enough to have a block";
+
+fn part(n: int) -> int {
+    let l = Loud { name: "in part " + str(n) };
+    let m: dict[string, list[int]] = {};
+    m["some longer key, number " + str(n)] = [n, n + 1];
+    return len(m) + n;
+}
+
+fn main() {
+    let texts: list[string] = [];
+    let seen: dict[string, int] = {};
+    let some: set[string] = {"one"};
+    for i in 0..2000 {
+        let t = "text number " + str(i);
+        seen[t] = i;
+        some.add(t);
+        texts.append(t);
+        if i == 700 { let l = Loud { name: "in the loop" }; }
+    }
+    defer print("deferred, with ", len(texts), " texts");
+    let quiet = Quiet { name: texts[3] + "!", more: ["x" + texts[4]], next: [] };
+    let first = Loud { name: "first" };
+    let both = Holds { quiet: Quiet { name: "q", more: [], next: [] }, loud: Loud { name: "held" } };
+    kept = kept + "!";
+    print(part(5), " ", quiet.name, " ", quiet.more[0], " ", len(seen), " ", len(some), " ", kept, " ", both.quiet.name);
+    if len(texts) > 1000 {
+        let last = Loud { name: "at the return" };
+        print("returning");
+        return;
+    }
+    print("never");
+}

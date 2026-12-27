@@ -82,6 +82,12 @@ fn compile_reading(read: &dyn Fn(&frontend::preprocess::Options) -> Parser, opti
     compile_parser(read(&options), backend, target, format, opt, cpu).map(|made| made.expect("a program read whole"))
 }
 
+/// Whether programs free all they got before they end, at every level (`SURF_FREE_ALL=1`, for a check for leaks), not
+/// only at `-O0`: `main` otherwise leaves to the system what it still holds.
+pub fn free_all() -> bool {
+    std::env::var_os("SURF_FREE_ALL").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<Option<(String, Vec<String>)>, CompileError> {
     let mut ir = p.parse_program().map_err(|errors| CompileError::in_sources(p.sources().clone(), errors))?;
     // (lists of structs in two parts, where that's quicker: see `layout`)
@@ -92,7 +98,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
     if opt != Opt::O0 {
         frontend::fields::read(&mut ir, &p.defs);
     }
-    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os);
+    let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !free_all());
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
     let unknown = frontend::clib::unknown(&ir, &functions);
     if !unknown.is_empty() {

@@ -1,0 +1,66 @@
+// A loop's variable stays what it was while its round lasts, whatever the loop does to the list: seen
+// where the list keeps it only if nothing can take it out (see frontend/loop_loans.rs).
+struct P { name: string, n: int }
+struct Box2 { items: list[P], count: int }
+impl Box2 {
+    fn wipe(&mut self) { self.items.clear(); }
+    fn total(&self) -> int { let t = 0; for p in self.items { t += len(p.name) + p.n; } return t; }
+}
+let kept: string = "";
+
+fn text(n: int) -> string { return "a text with a block of its own, number " + str(n); }
+fn over() -> int { let w: list[string] = []; for j in 0..9 { w.append("what is written over the memory freed, " + str(j)); } return len(w); }
+fn empty(v: list[P]) { v.clear(); }
+fn deeper(v: list[P], n: int) { if n > 0 { deeper(v, n - 1); } else { empty(v); } }
+fn looks(p: P) -> int { return len(p.name) * 2 + p.n; }
+fn change(v: list[string], at: int) { v[at] = "changed " + str(at); }
+fn five() -> list[P] { let v: list[P] = []; for i in 0..5 { v.append(P { name: text(i), n: i }); } return v; }
+
+fn main() {
+    // emptied by a function, two calls down, and by the loop itself
+    let v = five();
+    for p in v { deeper(v, 2); print(over(), " ", p.name, " ", p.n); }
+    let w = five();
+    for p in w { w.clear(); print(over(), " ", p.name, " ", p.n); }
+    // a method of a struct that has the list
+    let b = Box2 { items: five(), count: 5 };
+    for p in b.items { if p.n == 1 { b.wipe(); } print(over(), " ", p.name); if p.n == 1 { break; } }
+    // strings: replaced, taken out, replaced through another name for the list
+    let s: list[string] = [text(1), text(2), text(3)];
+    for t in s { change(s, 0); change(s, 1); print(over(), " ", t); }
+    let other = s;
+    for t in s { other[2] = "short"; other[1] = text(7); print(over(), " ", t); }
+    for t in s { if len(s) > 1 { s.pop(); } print(over(), " ", t); }
+    // a lambda that does it
+    let l: list[string] = [text(4), text(5)];
+    let wipe = || { l.clear(); };
+    for t in l { wipe(); print(over(), " ", t); }
+    // nothing taken out: added to while gone through, kept elsewhere, returned to another variable
+    let many: list[string] = [text(10), "x"];
+    let copies: list[string] = [];
+    let seen: dict[string, int] = {};
+    for t in many {
+        if len(many) < 40 { many.append(t + "+"); many.append(text(len(many))); }
+        copies.append(t);
+        seen[t] = seen.get(t, 0) + 1;
+        kept = t;
+    }
+    many.clear();
+    print(over(), " ", len(copies), " ", copies[39], " ", copies[1], " ", len(seen), " ", kept);
+    // read by functions only
+    let total = 0;
+    for p in five() { total += looks(p); }
+    let c = Box2 { items: five(), count: 5 };
+    print(total, " ", c.total());
+    // lists of lists of strings
+    let one: list[string] = [text(20), "b"];
+    let two: list[string] = [text(21)];
+    let rows: Vec<Vec<string>> = [];
+    rows.append(one);
+    rows.append(two);
+    for row in rows { for t in row { rows[1] = one; print(over(), " ", t); } }
+    let last = "";
+    for t in copies { last = t; if t.ends_with("+") { break; } }
+    copies.clear();
+    print(over(), " ", last);
+}

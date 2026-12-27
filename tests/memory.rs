@@ -18,7 +18,7 @@ use surf_lang::backend::Cpu;
 
 /// The cases run under valgrind (in tests/cases) that give back everything they get: strings in
 /// variables, structs, classes, arrays and globals.
-const CASES: &[&str] = &["strings", "enums", "matching", "optionals", "lambdas", "generics", "lists", "lists_again", "fixed_arrays", "pipes", "classes", "inheritance", "globals", "global_values", "order", "cleanup", "bigints", "decimals", "fractions", "maps", "maps_holes", "sets", "keys", "tuples", "numpy"];
+const CASES: &[&str] = &["strings", "enums", "matching", "optionals", "lambdas", "generics", "lists", "lists_again", "fixed_arrays", "pipes", "classes", "inheritance", "globals", "global_values", "order", "cleanup", "bigints", "decimals", "fractions", "maps", "maps_holes", "sets", "keys", "tuples", "numpy", "never_held", "loop_loans", "left_to_system"];
 /// Cases that leave blocks of their own unfreed (a `malloc` or a `new` without its `free` or
 /// `delete`, as their C twins have): checked for reads and writes of memory they don't hold.
 const LEAVE_THEIR_OWN: &[&str] = &["structs", "class_lifetimes", "traits", "inner_functions"];
@@ -38,6 +38,9 @@ fn programs_free_every_string_and_touch_nothing_freed() {
         eprintln!("note: skipping the memory check: valgrind isn't installed");
         return;
     }
+    // (`main` would leave what it still holds to the system, but for `-O0`)
+    // SAFETY: no other thread is running yet but the other test's, which reads no variable of Surf's
+    unsafe { std::env::set_var("SURF_FREE_ALL", "1") };
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("cases");
     let runs: Vec<(&str, common::Config)> = CASES
         .iter()

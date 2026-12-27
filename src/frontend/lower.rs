@@ -186,7 +186,7 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
 
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
-pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool) -> (Vec<IRNode>, Functions) {
+pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool) -> (Vec<IRNode>, Functions) {
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
@@ -279,6 +279,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         set_ways,
         collections,
         small_blocks,
+        leave,
         types: &types,
         pointer,
         layouts: HashMap::default(),
@@ -324,6 +325,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         lends: HashMap::default(),
         self_readers: HashSet::default(),
         fresh: HashSet::default(),
+        loans: std::sync::Arc::new(super::loop_loans::loans(&nodes, &types, defs)),
     };
     (l.lends, l.self_readers) = super::lending::lent(&nodes, &types, defs, &l.closures);
     l.lends = crate::incremental::settle_flags("lent", std::mem::take(&mut l.lends));
@@ -548,6 +550,8 @@ struct Lowering<'a> {
     collections: bool,
     /// whether `new` has its memory from the small blocks (see `new_in_blocks`)
     small_blocks: bool,
+    /// whether `main` leaves to the system, as it ends, what the program would only free (see `leaves`)
+    leave: bool,
     types: &'a Types,
     pointer: i64,
     layouts: HashMap<String, Layout>,
@@ -648,6 +652,8 @@ struct Lowering<'a> {
     /// struct variables that only hold strings, declared just before the statement that gives
     /// them their first value: there's nothing in them to clean up first
     fresh: HashSet<String>,
+    /// what loops' variables see in their lists, or hold (see `loop_loans`)
+    loans: std::sync::Arc<super::loop_loans::Loans>,
 }
 
 /// A scope's variables to clean up, newest last.
@@ -2190,6 +2196,9 @@ impl Lowering<'_> {
         let mut out = Vec::new();
         for name in self.global_order.clone().iter().rev() {
             let ty = self.types.var(name);
+            if self.leave && self.only_frees(&ty, &mut Vec::new()) {
+                continue;
+            }
             if ty.counted() {
                 out.push(statement(call(STR_RELEASE, vec![Expr::Variable(name.clone())])));
             } else if ty.in_memory() && self.types.needs_drop(&ty) && !self.types.has_destructor(&ty) {
@@ -2198,7 +2207,9 @@ impl Lowering<'_> {
             }
         }
         // (and the small blocks kept for reuse are freed: see `__sf_block` in `strings.sf`)
-        out.push(statement(call("__sf_blocks_free", Vec::new())));
+        if !self.leave {
+            out.push(statement(call("__sf_blocks_free", Vec::new())));
+        }
         out
     }
 
@@ -2300,9 +2311,8 @@ impl Lowering<'_> {
         self.drop_scopes = vec![DropScope { owned, is_loop: false }];
         let mut out = set_flags;
         out.extend(self.statements(body));
-        out.extend(self.clean_up_scope());
-        out.extend(self.release_held());
-        out.extend(self.release_globals());
+        let owned = self.drop_scopes.last().map(|s| s.owned.clone()).unwrap_or_default();
+        out.extend(self.clean_up_function(&owned));
         self.drop_scopes.clear();
         for (i, empty) in std::mem::take(&mut self.empty_first).into_iter().enumerate() {
             out.insert(i, empty);
@@ -2388,7 +2398,7 @@ impl Lowering<'_> {
             || super::structs::method_parts(name).is_some_and(|(owner, _)| super::preprocess::library_struct(owner.split("_of_").next().unwrap_or(owner)));
         let once = assigned_times(body, &first) <= 1;
         let plain = numbers && quiet && !self.types.needs_drop(&ty);
-        (declared && (plain || (library && once)) && ty == self.returns && !self.defs.borrowed.contains(&first)).then_some(first)
+        (declared && (plain || (library && once)) && ty == self.returns && !self.borrowed(&first)).then_some(first)
     }
 
     /// The statements of a block that's a scope of its own (a branch, or a loop's body if
@@ -2445,7 +2455,7 @@ impl Lowering<'_> {
             && (self.types.needs_drop(&ty) || ty.counted())
             && !self.types.has_destructor(&ty)
             && !self.flags.contains_key(v)
-            && !self.defs.borrowed.contains(v)
+            && !self.borrowed(v)
             && !self.globals.contains(v)
             && self.drop_scopes.iter().any(|s| s.owned.iter().any(|(n, _)| n == v));
         movable.then(|| v.clone())
@@ -2485,12 +2495,70 @@ impl Lowering<'_> {
             }
         }
         let owned: Vec<(String, Ty)> = self.drop_scopes[first..].iter().flat_map(|s| s.owned.iter().cloned()).collect();
-        let mut out = self.clean_up(&owned);
-        if loops.is_none() {
+        if loops.is_none() { self.clean_up_function(&owned) } else { self.clean_up(&owned) }
+    }
+
+    /// What a function does as it ends: `owned` cleaned up, and the strings in its hidden places let go of. `main`
+    /// lets go of the globals too, or leaves all that to the system, which takes a program's memory back whole
+    /// (quicker than a block at a time, and no code).
+    fn clean_up_function(&mut self, owned: &[(String, Ty)]) -> Vec<IRNode> {
+        if self.func == "main" && self.leave {
+            let seen: Vec<(String, Ty)> = owned.iter().filter(|(var, ty)| self.deferred.contains_key(var) || !self.only_frees(ty, &mut Vec::new())).cloned().collect();
+            let mut out = self.clean_up(&seen);
             out.extend(self.release_held());
             out.extend(self.release_globals());
+            return out;
         }
+        let mut out = self.clean_up(owned);
+        out.extend(self.release_held());
+        out.extend(self.release_globals());
         out
+    }
+
+    /// Whether variable `var` is a loop's that sees a value where its list keeps it.
+    fn borrowed(&self, var: &str) -> bool {
+        self.defs.borrowed.contains(var) && !self.loans.kept.contains(var)
+    }
+
+    /// Whether `name` is one of Surf's own lists, maps and sets.
+    fn surfs_own(&self, name: &str) -> bool {
+        !self.defs.own_collections && ["List<", "Map<", "Set<"].iter().any(|own| name.starts_with(own))
+    }
+
+    /// Whether cleaning up a value of type `t` does nothing but free memory: a string, a list, a map or a set, an
+    /// array or a struct of such. (Not what has a destructor of the program's own, or may hold something that has:
+    /// a lambda, a shared variable.)
+    fn only_frees(&self, t: &Ty, seen: &mut Vec<String>) -> bool {
+        match t {
+            Ty::Fn(..) => false,
+            // (a list, a map or a set that variables share; of a class, it might hold one made from it)
+            Ty::Cell(inner) => matches!(&**inner, Ty::Struct(s) if self.surfs_own(s)) && self.only_frees(inner, seen),
+            Ty::Array(elem, _) => self.only_frees(elem, seen),
+            Ty::Struct(s) => {
+                if seen.contains(s) {
+                    return true;
+                }
+                seen.push(s.clone());
+                if let Some(e) = self.defs.enum_def(s) {
+                    return e.variants.iter().flat_map(|v| &v.fields).all(|f| self.only_frees(&Ty::from_declared(&f.ty), seen));
+                }
+                let Some(def) = self.defs.strukt(s) else { return false };
+                // (what a list, a map or a set holds is cleaned up with it)
+                let holds = self.surfs_own(s);
+                if !holds && self.defs.lineage(s).iter().any(|class| self.defs.methods.contains_key(&(class.to_string(), DESTRUCTOR.to_string()))) {
+                    return false;
+                }
+                self.defs.lineage(s).iter().all(|class| self.defs.strukt(class).is_some())
+                    && def.fields.iter().all(|f| {
+                        let mut ty = Ty::from_declared(&f.ty);
+                        while holds && let Ty::Ptr(to) = ty {
+                            ty = *to;
+                        }
+                        self.only_frees(&ty, seen)
+                    })
+            }
+            _ => true,
+        }
     }
 
     /// `copy` (the address of a value of type `t`, just copied) with the number of its class
@@ -2633,7 +2701,7 @@ impl Lowering<'_> {
                 && !self.types.has_destructor(&ty)
             {
                 self.fresh.insert(name.clone());
-                if self.copied_and_kept(value, &ty) && !self.defs.borrowed.contains(name) {
+                if self.copied_and_kept(value, &ty) && !self.borrowed(name) {
                     self.filled.insert(name.clone());
                 }
             }
@@ -2772,7 +2840,7 @@ impl Lowering<'_> {
                         // a value with a destructor is cleaned up where its scope ends, once it has
                         // one; one that only holds strings, always (it starts out empty, and
                         // cleaning up an empty one does nothing)
-                        if self.types.needs_drop(&ty) && !self.defs.borrowed.contains(&local.name) {
+                        if self.types.needs_drop(&ty) && !self.borrowed(&local.name) {
                             if self.types.has_destructor(&ty) {
                                 let flag = self.temp(Type::Int);
                                 self.flags.insert(local.name.clone(), flag.clone());
@@ -2831,7 +2899,10 @@ impl Lowering<'_> {
                             }
                             _ => zeroes.push(IRNode::Assign { name: local.name.clone(), value: cast(int(0), bytes()) }),
                         }
-                        if let Some(scope) = self.drop_scopes.last_mut() {
+                        // (a loop's string, seen where the list keeps it: not held)
+                        if let Some(scope) = self.drop_scopes.last_mut()
+                            && !self.loans.lent.contains(&local.name)
+                        {
                             scope.owned.push((local.name.clone(), ty.clone()));
                         }
                     } else {
@@ -2889,6 +2960,9 @@ impl Lowering<'_> {
                 {
                     // (a global, or a variable whose address is taken)
                     out.extend(statements);
+                } else if self.loans.lent.contains(name) {
+                    let value = self.string_value(value);
+                    out.push(IRNode::Assign { name: name.clone(), value });
                 } else if ty.counted() {
                     // the new string is made (held once for the variable), then the one it held is let go of
                     self.list_wanted = list_name(&ty);
@@ -2904,7 +2978,7 @@ impl Lowering<'_> {
                     }
                 } else if let Some(made) = self.array_in_place(name, value, &ty) {
                     out.push(statement(made));
-                } else if self.fresh.contains(name) && self.copied_and_kept(value, &ty) && !self.defs.borrowed.contains(name) {
+                } else if self.fresh.contains(name) && self.copied_and_kept(value, &ty) && !self.borrowed(name) {
                     // `let s = t.field` for a struct that only holds strings: copied into the
                     // variable's own place, and each string it holds held once more there
                     self.fresh.remove(name);
@@ -2914,7 +2988,7 @@ impl Lowering<'_> {
                     let copied = call(COPY, vec![self.var_address(name), from, int(size)]);
                     out.push(statement(call(&keep, vec![cast(self.stamped(copied, &ty), bytes())])));
                 } else if ty.in_memory() {
-                    self.borrowing = self.defs.borrowed.contains(name);
+                    self.borrowing = self.borrowed(name);
                     let value = self.value_into(value, &ty);
                     self.borrowing = false;
                     let size = self.size(&ty);

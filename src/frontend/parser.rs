@@ -879,6 +879,9 @@ impl Parser {
         }
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
         crate::fast::done("parsed");
+        // (a list, a map or a set of the program's own, not Surf's: it may do anything as it's cleaned up)
+        let theirs = |s: &super::structs::StructDef| ["List<", "Map<", "Set<"].iter().any(|name| s.name.starts_with(name)) && !self.in_library(s.span);
+        self.defs.own_collections = self.defs.structs.iter().any(theirs);
         if self.trusted {
             self.defs.vectors = Some(super::vectors::used(&nodes, &self.defs));
             return Ok(nodes);

@@ -18,6 +18,7 @@ pub mod maps;
 pub mod matrices;
 pub mod tuples;
 mod lending;
+mod loop_loans;
 pub mod preprocess;
 pub mod optimize;
 pub mod recursion;

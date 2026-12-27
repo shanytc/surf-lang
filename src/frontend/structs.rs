@@ -222,6 +222,8 @@ pub struct Defs {
     /// whether the program itself (not Surf's libraries) names C's `malloc`, `free` and the like
     /// (see `lower::new_in_blocks`)
     pub c_heap: bool,
+    /// whether a `List`, `Map` or `Set` is one the program itself defines, not Surf's (see `lower::only_frees`)
+    pub own_collections: bool,
     /// whether the program has vectors, once that's been looked for (see `vectors::used`)
     pub vectors: Option<bool>,
 }

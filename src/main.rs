@@ -584,7 +584,8 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
 fn build_key(o: &Options) -> String {
     let compiler = std::env::current_exe().ok().and_then(|exe| incremental::state(&exe));
     let folder = std::env::current_dir().unwrap_or_default();
-    format!("{} {compiler:?} {folder:?} {:?}", env!("CARGO_PKG_VERSION"), Options { run: false, clean: false, output: None, ..o.clone() })
+    let free = if surf_lang::free_all() { " free all" } else { "" };
+    format!("{} {compiler:?} {folder:?}{free} {:?}", env!("CARGO_PKG_VERSION"), Options { run: false, clean: false, output: None, ..o.clone() })
 }
 
 /// Remove the files of the `parts` parts of a big program `made` starts with, but the first's: that and the
@@ -642,7 +643,7 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
         if opt != Opt::O0 {
             surf_lang::frontend::fields::read(&mut ir, &parser.defs);
         }
-        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os);
+        let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !surf_lang::free_all());
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         surf_lang::fast::done("lowered");
         let unknown = surf_lang::frontend::clib::unknown(&ir, &functions);
