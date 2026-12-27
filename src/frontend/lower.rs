@@ -2705,6 +2705,9 @@ impl Lowering<'_> {
                     self.filled.insert(name.clone());
                 }
             }
+            for room in super::room_ahead::before(s, self.types, self.defs) {
+                self.stmt(&room, &mut out);
+            }
             self.stmt(s, &mut out);
             if let IRNode::Assign { name, .. } = s {
                 self.fresh.remove(name);

@@ -19,6 +19,7 @@ pub mod matrices;
 pub mod tuples;
 mod lending;
 mod loop_loans;
+mod room_ahead;
 pub mod preprocess;
 pub mod optimize;
 pub mod recursion;

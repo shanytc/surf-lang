@@ -26,6 +26,14 @@ impl<T> List<T> {
         }
     }
 
+    // Room for `more` values at once, where a loop is seen to add as many (see `room_ahead`): not past
+    // 256 MB, which a loop that ends the program half-way would have had for nothing.
+    fn __room__(&mut self, more: int) {
+        if more <= 268435456 div (sizeof(T) | 1) {
+            self.reserve(more);
+        }
+    }
+
     // (a place of its own, so that `push` is short where it's used)
     fn grow_slow(&mut self, more: int) {
         // (no `max` here: a program may have a `max` of its own)

@@ -1,0 +1,66 @@
+// Numbers in order but for some: taken out, put in order and put back (`__sf_sort_nearly` in arrays.sf).
+// Each list is checked: in order, and the same numbers as before (their sum, and that of their mixed bits).
+fn mixed(x: u64) -> u64 { let y = x * 0x9E3779B97F4A7C15u64; return (y >> 29) ^ y; }
+
+let seed: u64 = 88172645463325252;
+fn next() -> u64 { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return seed; }
+
+// The shape's `i`th number of `n`.
+fn number(shape: int, i: int, n: int) -> u64 {
+    let x = next();
+    let at = (i as u64) * 1000 + 5000000;
+    if shape == 0 { return at; }
+    if shape == 1 { return x % 100 == 0 ? x >> 40 : at; }                          // some anywhere
+    if shape == 2 { return x % 50 == 0 ? at + x % 900000 : at; }                   // some too great
+    if shape == 3 { return x % 50 == 0 ? at - x % 900000 : at; }                   // some too small
+    if shape == 4 { return i < 20 ? 0xFFFFFFFFFFFFFF00u64 - (i as u64) : at; }     // the first ones the greatest
+    if shape == 5 { return i >= n - 3 ? (n - i) as u64 : at; }                     // the last ones the least
+    if shape == 6 { return i % 300 < 12 ? at + 7000000 : at; }                     // twelve too great in a row
+    if shape == 7 { return i % 300 < 12 ? at - 4000000 : at; }                     // twelve too small in a row
+    if shape == 8 { return i < n div 2 ? at : x; }                                 // in order up to the middle
+    if shape == 9 { return at div 64000; }                                         // many the same
+    if shape == 10 { return i == 0 ? 0xFFFFFFFFFFFFFFFFu64 : i == n - 1 ? 0u64 : at; }
+    if shape == 11 { return (n - i) as u64; }                                      // the other way round
+    if shape == 12 { return i % 9 == 8 ? 0u64 : at; }                              // one in nine: too many
+    return x;
+}
+
+fn check(shape: int, n: int) -> bool {
+    let a: list[u64] = [];
+    let b: list[i64] = [];
+    let c: list[u32] = [];
+    let d: list[int] = [];
+    let (sa, sb, sc, sd) = (0u64, 0u64, 0u64, 0u64);
+    for i in 0..n {
+        let x = number(shape, i, n);
+        a.append(x);
+        b.append((x as i64) - 6000000i64);
+        c.append(x as u32);
+        d.append((x as int) - 6000000);
+        sa += mixed(a[i]);
+        sb += mixed(b[i] as u64);
+        sc += mixed(c[i] as u64);
+        sd += mixed(d[i] as u32 as u64);
+    }
+    a.sort();
+    b.sort();
+    c.sort();
+    d.sort();
+    let good = true;
+    for i in 0..n {
+        if i > 0 && (a[i - 1] > a[i] || b[i - 1] > b[i] || c[i - 1] > c[i] || d[i - 1] > d[i]) { good = false; }
+        sa -= mixed(a[i]);
+        sb -= mixed(b[i] as u64);
+        sc -= mixed(c[i] as u64);
+        sd -= mixed(d[i] as u32 as u64);
+    }
+    return good && sa == 0 && sb == 0 && sc == 0 && sd == 0;
+}
+
+fn main() {
+    for shape in 0..14 {
+        let good = 0;
+        for n in [2, 399, 400, 401, 777, 1500, 5000, 70001] { if check(shape, n) { good += 1; } }
+        print("shape ", shape, ": ", good, " of 8");
+    }
+}

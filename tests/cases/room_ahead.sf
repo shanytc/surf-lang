@@ -1,0 +1,98 @@
+// Lists filled by loops whose rounds are known before they start are given their room at once: whatever the
+// count, and where the loop ends early, empties the list or fills two, they hold what they should.
+struct P { x: int, name: string }
+
+fn squares(n: int) -> list[int] {
+    let a: list[int] = [];
+    for i in 0..n { a.push(i * i); }
+    return a;
+}
+
+fn from_to(from: int, to: int) -> int {
+    let a: list[u64] = [];
+    for i in from..=to { a.push(i as u64); a.push(7); }
+    return a.len();
+}
+
+fn stops(n: int) -> int {
+    let a: list[int] = [];
+    for i in 0..n {
+        if i == 11 { break; }
+        a.push(i);
+    }
+    return a.len();
+}
+
+fn skips(n: int) -> int {
+    let a: list[int] = [];
+    for i in 0..n {
+        if i % 3 == 0 { continue; }
+        a.push(i);
+    }
+    return a.len();
+}
+
+fn gives(n: int) -> int {
+    let a: list[int] = [];
+    for i in 0..n {
+        a.push(i);
+        if i == 20 { return a.len() * 1000; }
+    }
+    return a.len();
+}
+
+fn batches(n: int) -> int {
+    let a: list[int] = [];
+    let sum = 0;
+    for i in 0..n {
+        a.push(i);
+        if a.len() == 10 {
+            for x in a { sum += x; }
+            a.clear();
+        }
+    }
+    return sum + a.len();
+}
+
+fn moves(n: int) -> int {
+    let a: list[int] = [];
+    let end = n;
+    for (int i = 0; i < end; i++) {
+        a.push(i);
+        if i % 4 == 0 && end > 10 { end -= 1; }
+    }
+    return a.len();
+}
+
+fn grid(rows: int, columns: int) -> int {
+    let all: list[int] = [];
+    for r in 0..rows {
+        for c in 0..columns { all.push(r * c); }
+    }
+    let sum = 0;
+    for x in all { sum += x; }
+    return sum + all.len();
+}
+
+fn main() {
+    for n in [0, 1, 7, 8, 9, 100, 5000] {
+        let a = squares(n);
+        let last = n > 0 ? a[n - 1] : -1;
+        print(n, " ", a.len(), " ", last, " ", from_to(3, n), " ", stops(n), " ", skips(n), " ", gives(n), " ", batches(n), " ", moves(n), " ", grid(n % 50, 13));
+    }
+    print(squares(-5).len(), " ", squares(-2147483647 - 1).len(), " ", from_to(5, -5));
+    let words: list[string] = [];
+    let people: list[P] = [];
+    for i in 0..40 {
+        words.push("word number " + str(i));
+        people.push(P { x: i, name: "n" + str(i) });
+    }
+    print(words[39], " ", words.len(), " ", people[17].name, " ", people[39].x);
+    let twice: list[string] = [];
+    for w in words { twice.push(w + "!"); }
+    for i in 0..twice.len() { words.push(twice[i]); }
+    print(words.len(), " ", words[79], " ", twice[0]);
+    let same = words;
+    for i in 0..30 { same.push("s"); }
+    print(words.len());
+}

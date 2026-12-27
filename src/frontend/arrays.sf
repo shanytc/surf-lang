@@ -187,16 +187,18 @@ fn __sf_sort_small<T>(a: *T, n: int) {
 
 // The same as `array_radix` where the program is made small, with a third of its code.
 fn __sf_sort_digits<T>(a: *T, n: int, flip: T) {
-    let varied = flip ^ flip;
-    for i in 1..n {
-        varied |= a[i] ^ a[0];
-    }
-    let high = 0;
-    while high < sizeof(T) as int * 8 && (varied >> high) != 0 {
-        high += 1;
-    }
     let spare: *T = malloc(n * sizeof(T));
-    __sf_sort_part<T>(a, spare, n, flip, high);
+    if n < 400 || !__sf_sort_nearly<T>(a, spare, n, flip) {
+        let varied = flip ^ flip;
+        for i in 1..n {
+            varied |= a[i] ^ a[0];
+        }
+        let high = 0;
+        while high < sizeof(T) as int * 8 && (varied >> high) != 0 {
+            high += 1;
+        }
+        __sf_sort_part<T>(a, spare, n, flip, high);
+    }
     free(spare);
 }
 
@@ -313,11 +315,82 @@ fn array_sort_whole<T>(a: *T, n: int, spare: *T) -> bool {
     return false;
 }
 
+// Numbers in order already but for a few: those few are taken out as they're come to (to `spare`), put in
+// order and put back, two walks through the numbers in all. False, with the numbers all there still, once
+// more than one in eight is out of place, as is soon seen in numbers in no order.
+fn __sf_sort_nearly<T>(a: *T, spare: *T, n: int, flip: T) -> bool {
+    let kept = 1;
+    let out = 0;
+    let row = 0;
+    let i = 1;
+    while i < n {
+        let v = a[i];
+        if kept == 0 || (a[kept - 1] ^ flip) <= (v ^ flip) {
+            a[kept] = v;
+            kept += 1;
+            row = 0;
+        } else if out * 8 > i + 512 {
+            break;
+        } else if row == 0 && kept > 1 && (a[kept - 2] ^ flip) <= (v ^ flip) {
+            // (the one before it was too great, not this one too small)
+            spare[out] = a[kept - 1];
+            out += 1;
+            a[kept - 1] = v;
+        } else if row == 8 {
+            // (eight too small one after another: those kept before them were too great)
+            i -= 8;
+            out -= 8;
+            row = 0;
+            let least = a[i] ^ flip;
+            while kept > 0 && (a[kept - 1] ^ flip) > least {
+                kept -= 1;
+                spare[out] = a[kept];
+                out += 1;
+            }
+            continue;
+        } else {
+            spare[out] = v;
+            out += 1;
+            row += 1;
+        }
+        i += 1;
+    }
+    // (too many as well where the last of them had all before them taken out; so there's room for twice
+    // those out at `spare`)
+    if out * 8 > i + 512 {
+        for k in 0..out {
+            a[kept + k] = spare[k];
+        }
+        return false;
+    }
+    if __sf_speed() != 0 {
+        array_radix<T>(spare, spare + out, out, flip);
+    } else {
+        __sf_sort_digits<T>(spare, out, flip);
+    }
+    // (from the greatest down: each goes behind those not yet moved)
+    let to = n;
+    while out > 0 {
+        to -= 1;
+        if kept > 0 && (a[kept - 1] ^ flip) > (spare[out - 1] ^ flip) {
+            kept -= 1;
+            a[to] = a[kept];
+        } else {
+            out -= 1;
+            a[to] = spare[out];
+        }
+    }
+    return true;
+}
+
 // The `n` numbers at `a` in order, each seen with the bits of `flip` turned over (the sign's, for
 // signed ones), with room for as many at `spare`. No two are compared but to put right what little
 // their digits leave: more than the processor's cache holds are split in place first, by their
 // highest bits, and each part sorted there.
 fn array_radix<T>(a: *T, spare: *T, n: int, flip: T) {
+    if n >= 400 && __sf_sort_nearly<T>(a, spare, n, flip) {
+        return;
+    }
     let done = 1;
     while done < n && (a[done - 1] ^ flip) <= (a[done] ^ flip) {
         done += 1;

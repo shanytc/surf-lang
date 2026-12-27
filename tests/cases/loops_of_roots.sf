@@ -1,0 +1,93 @@
+// Loops with a root in each round (see `twos`): any count of rounds, written in the program or not, and rounds
+// that write what another reads.
+struct Body { x: float, y: float, vx: float, vy: float, mass: float }
+
+fn pulls(b: *Body, n: int, dt: float) {
+    for i in 0..n {
+        for j in i + 1..n {
+            let dx = b[i].x - b[j].x;
+            let dy = b[i].y - b[j].y;
+            let d2 = dx * dx + dy * dy + 0.01;
+            let mag = dt / (d2 * sqrt(d2));
+            b[i].vx -= dx * b[j].mass * mag;
+            b[i].vy -= dy * b[j].mass * mag;
+            b[j].vx += dx * b[i].mass * mag;
+            b[j].vy += dy * b[i].mass * mag;
+        }
+    }
+    for i in 0..n {
+        b[i].x += dt * b[i].vx;
+        b[i].y += dt * b[i].vy;
+    }
+}
+
+fn five(b: *Body) -> float {
+    let e = 0.0;
+    for i in 0..5 {
+        for j in i + 1..5 {
+            let dx = b[i].x - b[j].x;
+            let dy = b[i].y - b[j].y;
+            e -= b[i].mass * b[j].mass / sqrt(dx * dx + dy * dy + 0.01);
+        }
+    }
+    return e;
+}
+
+// each round reads what the one before it wrote
+fn chain(a: *double, n: int) {
+    for j in 1..n {
+        a[j] = sqrt(a[j - 1] + a[j] * 3.0) / (a[j - 1] + 1.0);
+    }
+}
+
+// each writes what the next reads
+fn forward(a: *double, n: int) {
+    let j = 0;
+    while j < n - 1 {
+        a[j + 1] += sqrt(a[j]) / 7.0;
+        j += 1;
+    }
+}
+
+// one place written by all the rounds
+fn same(a: *double, k: int, n: int) {
+    for j in 0..n {
+        a[k] = a[k] / 2.0 + sqrt(a[j] + 2.0);
+    }
+}
+
+fn total(a: *double, n: int) -> double {
+    let t = 0.0;
+    for j in 0..n {
+        t += sqrt(a[j]) / (a[j] + 0.5);
+    }
+    return t;
+}
+
+fn main() {
+    let b: [Body; 9];
+    for n in 0..10 {
+        for i in 0..9 {
+            b[i].x = i * 1.5 - 3.0;
+            b[i].y = (i * i % 7) * 0.75;
+            b[i].vx = 0.0;
+            b[i].vy = i * 0.125;
+            b[i].mass = 1.0 + i * 0.5;
+        }
+        for step in 0..20 { pulls(b, n, 0.01); }
+        printf("%d %.12f %.12f %.12f\n", n, b[0].x + b[1].vy, b[n div 2].vx, five(b));
+    }
+    let a: [double; 12];
+    for n in 0..13 {
+        for i in 0..12 { a[i] = i * 1.25 + 0.5; }
+        chain(a, n);
+        printf("%.12f ", total(a, n));
+        forward(a, n);
+        printf("%.12f ", total(a, n));
+        for k in 0..3 { same(a, k, n); }
+        printf("%.12f\n", total(a, 12));
+    }
+    let least = -2147483647 - 1;
+    printf("%.1f %.1f\n", total(a, least), total(a, -1));
+    pulls(b, least, 1.0);
+}

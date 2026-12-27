@@ -632,8 +632,8 @@ pub(super) fn in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>) {
 
 /// The code with roots (`roots`), or that of loops without; whether any of a loop with one root is in twos now.
 fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: bool) -> bool {
-    let live_out = liveness(f);
-    let from = starts(f);
+    let mut live_out = liveness(f);
+    let mut from = starts(f);
     let mut any = false;
     for b in f.order.clone() {
         let loops = f.blocks[b].weight > 1;
@@ -682,6 +682,9 @@ fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: 
                     if !before.is_empty() {
                         enter(f, b, before);
                     }
+                    // (with the values just made)
+                    live_out = liveness(f);
+                    from = starts(f);
                 }
             }
             end = start;
