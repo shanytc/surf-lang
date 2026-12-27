@@ -841,7 +841,7 @@ fn text_word_stop(s: string, n: int, from: int) -> int {
 }
 
 fn text_word_next(s: string, n: int, end: int) -> int {
-    if __sf_speed() != 0 && sizeof(*u8) == 8 && end + 8 <= n {
+    if sizeof(*u8) == 8 && end + 8 <= n {
         // (a blank is at `end`; if it's of more than one byte, the next is 128 or more)
         let b = *(*(&s as **u8) + end + 1) as int;
         if b > 32 && b < 128 {
@@ -852,7 +852,7 @@ fn text_word_next(s: string, n: int, end: int) -> int {
 }
 
 fn text_word_taken(s: string, n: int, from: int, to: int) -> string {
-    if __sf_speed() != 0 && sizeof(*u8) == 8 && to - from <= 7 && from + 8 <= n {
+    if sizeof(*u8) == 8 && to - from <= 7 && from + 8 <= n {
         let part = "";
         *(&part as *u64) = ((*((*(&s as **u8) + from) as *u64) << 8) & (0xFFFFFFFFFFFFFFFFu64 >> (56 - 8 * (to - from)))) | (2 * (to - from) + 1) as u64;
         return part;

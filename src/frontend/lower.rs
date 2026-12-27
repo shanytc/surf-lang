@@ -1046,23 +1046,40 @@ fn is_nothing(e: &Expr) -> bool {
     }
 }
 
-/// The variables whose address `stmts` take (`&p`), added to `found`.
+/// The variables whose address `stmts` take (`&p`), added to `found`: not where it's only to read what's in the
+/// variable there and then, as the libraries do with a string's value (`*(&s as **u8)`, `__sf_str_bytes(&s as **u8)`).
 fn addressed(stmts: &[IRNode], found: &mut HashSet<String>) {
-    fn expr(e: &Expr, found: &mut HashSet<String>) {
+    fn any(e: &Expr, found: &mut HashSet<String>) {
         if let Expr::Unary { op: Token::Ampersand, expr } = e
             && let Expr::Variable(v) = &**expr
         {
             found.insert(v.clone());
         }
         for inner in super::optimize::children(e) {
-            expr(inner, found);
+            any(inner, found);
+        }
+    }
+    fn of_variable(e: &Expr) -> bool {
+        match e {
+            Expr::Unary { op: Token::Ampersand, expr } => matches!(**expr, Expr::Variable(_)),
+            Expr::At { expr, .. } | Expr::Cast { expr, .. } => of_variable(expr),
+            _ => false,
+        }
+    }
+    fn expr(e: &Expr, found: &mut HashSet<String>) {
+        match e {
+            Expr::Unary { op: Token::Star, expr } if of_variable(expr) => {}
+            Expr::Call { name, args } if name == "__sf_str_bytes" && args.iter().all(of_variable) => {}
+            // (what a method or a write is given may change, however it's reached)
+            Expr::Unary { op: Token::Ampersand, .. } | Expr::Method { .. } | Expr::Binary { op: Token::Assign, .. } => any(e, found),
+            _ => super::optimize::children(e).into_iter().for_each(|inner| expr(inner, found)),
         }
     }
     for s in stmts {
         match s {
             IRNode::Assign { value, .. } | IRNode::Eval(value) | IRNode::Return(Some(value)) => expr(value, found),
             IRNode::Store { dst, value } => {
-                expr(dst, found);
+                any(dst, found);
                 expr(value, found);
             }
             IRNode::Call { args, .. } => args.iter().for_each(|a| expr(a, found)),
