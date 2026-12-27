@@ -82,7 +82,11 @@ fn bind(mut nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     if methods.is_empty() {
         return nodes;
     }
+    // (Surf's libraries take none of their own methods as values, but have fields named as some methods are)
     let any = crate::fast::any(&nodes, |n| {
+        if matches!(n, IRNode::Function { name, .. } if super::runtime::is_runtime(name) || super::preprocess::library_function(name)) {
+            return false;
+        }
         let mut any = false;
         visit(std::slice::from_ref(n), &mut |_| {}, &mut |e| any |= matches!(e, Expr::Field { field, .. } if methods.contains(field)));
         any

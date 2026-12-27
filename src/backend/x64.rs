@@ -1405,28 +1405,36 @@ impl CodeGen<'_> {
         let functions: HashMap<&str, &IRNode> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some((name.as_str(), n)) } else { None }).collect();
         let own = nodes.iter().filter(|n| matches!(n, IRNode::Function { name, .. } if !runtime::is_runtime(name)));
         let threads = crate::fast::threads(own.clone().count(), 10);
+        // (few functions of its own, but many of the runtime's: those it may call are begun before what's made
+        // of `main` says it does)
+        let (threads, guess) = if threads < 2 { (crate::fast::threads(functions.len(), 8).min(8), true) } else { (threads, false) };
         if threads < 2 {
             return HashMap::default();
         }
         struct Work<'n> {
             /// those to be made next, the last first
             left: Vec<&'n IRNode>,
+            /// those that may be asked for yet, for a thread with nothing else to do
+            maybe: Vec<(&'n str, &'n IRNode)>,
             asked: HashSet<&'n str>,
             /// how many threads are making one, which may ask for more
             busy: usize,
         }
-        let mut work = Work { left: Vec::new(), asked: HashSet::default(), busy: 0 };
-        match wanted {
-            Some(first) => work.left.extend(functions.get(first)),
-            None => work.left.extend(own),
+        let mut work = Work { left: Vec::new(), maybe: Vec::new(), asked: HashSet::default(), busy: 0 };
+        if wanted.is_none() {
+            work.left.extend(own);
         }
         work.left.extend(self.called.iter().filter(|f| wanted.is_some_and(|first| first != f.as_str())).filter_map(|f| functions.get(f.as_str())));
         work.left.extend(self.runtime.iter().filter_map(|f| functions.get(f.as_str())));
+        work.left.extend(wanted.and_then(|first| functions.get(first)));
         for n in &work.left {
             let IRNode::Function { name, .. } = n else { unreachable!("a function") };
             work.asked.insert(name);
         }
         work.left.retain(|n| !matches!(n, IRNode::Function { name, .. } if crate::incremental::has_code(name)));
+        if guess {
+            work.maybe.extend(functions.iter().filter(|(name, _)| !work.asked.contains(*name) && !crate::incremental::has_code(name)).map(|(name, n)| (*name, *n)));
+        }
         let work = Mutex::new(work);
         let more = std::sync::Condvar::new();
         let types: Vec<Types> = (0..threads).map(|_| self.types.another()).collect();
@@ -1452,7 +1460,13 @@ impl CodeGen<'_> {
             loop {
                 let mut now = work.lock().unwrap();
                 while now.left.is_empty() && now.busy > 0 {
-                    now = more.wait(now).unwrap();
+                    if let Some((name, n)) = now.maybe.pop() {
+                        if now.asked.insert(name) {
+                            now.left.push(n);
+                        }
+                    } else {
+                        now = more.wait(now).unwrap();
+                    }
                 }
                 // (a few at once where there are many)
                 let few = (now.left.len() / (threads * 4)).clamp(1, 8).min(now.left.len());

@@ -518,6 +518,9 @@ pub struct Parser {
     class_members: HashMap<String, items::ClassMembers>,
     /// set while the program is read the first time, to find `class_members`
     first_pass: bool,
+    /// Whether the bodies of the libraries' functions say nothing a read for the generics' copies looks for
+    /// (see `generics::WRITTEN_OUT`).
+    written_out: bool,
     /// fields made by assigning to them in a constructor (Python's `self.x = x`): (struct, field,
     /// where), in order; each becomes a field unless the struct declares it (see `resolve_defs`)
     assigned_fields: Vec<(String, String, Span)>,
@@ -706,6 +709,7 @@ impl Parser {
             self_var: None,
             class_members: HashMap::default(),
             first_pass: false,
+            written_out: false,
             assigned_fields: Vec::new(),
             flows: Pieces::default(),
             pending_indent: None,
@@ -793,6 +797,9 @@ impl Parser {
             }
         }
         crate::fast::done("tokens made, generics found");
+        self.written_out = self.probing
+            && self.lexer.sources.files.iter().all(|f| !super::preprocess::LIBRARIES.contains(&f.name.as_str()) || super::generics::WRITTEN_OUT.contains(&f.name.as_str()))
+            && !self.lexer.generics.as_ref().is_some_and(|g| g.has_operators());
         self.prescan();
         if !self.first_pass && !self.struct_names.is_empty() {
             self.find_class_members();
@@ -2371,6 +2378,22 @@ impl Parser {
             return Err(self.unexpected_labelled(&format!("{what} to start the body of `{shown}`"), &format!("expected {what}")));
         } else {
             self.advance();
+            // (what others need to know of a library's function is before the `{`)
+            if (self.first_pass || self.written_out) && !return_type.has_holes() && self.in_library(name_span) {
+                let mut depth = 1usize;
+                while depth > 0 && self.cur_token != Token::EOF {
+                    match self.cur_token {
+                        Token::LBrace => depth += 1,
+                        Token::RBrace => depth -= 1,
+                        _ => {}
+                    }
+                    self.advance();
+                }
+                self.pop_scope(self.prev_end);
+                self.return_unwritten = false;
+                let node = IRNode::Function { name, params, return_type: return_type.clone(), body: Vec::new() };
+                return Ok(items::FnDef { node: Some(node), params: others, returns: return_type, receiver });
+            }
         }
         // the body's top level shares the parameters' scope: `let x` can't hide parameter `x`
         let mut body = inits;

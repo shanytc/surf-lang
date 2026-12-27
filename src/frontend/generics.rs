@@ -734,6 +734,11 @@ pub struct Generics {
 /// program that turns out to come to one is compiled again, with all of them (see `optimize::drop_unreached`).
 pub const UNWRITTEN: &str = "__sf_unwritten";
 
+/// The libraries whose functions call generic ones with their types only (`list_sort<T>(xs)`, never
+/// `list_sort(xs)`): which copies those need is plain from their tokens. The bodies needn't be read to find out,
+/// as the program's own have to be (see `Parser::function_def`).
+pub const WRITTEN_OUT: [&str; 6] = ["args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
+
 /// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
 const FORESEEN: &[&str] = &[
     "new", "drop", "from", "len", "push", "append", "filled", "value_at", "from_list", "deref", "try_send", "__index__", "__setitem__", "__getitem__", "__made__", "__hole__", "__key_eq__",
@@ -860,6 +865,12 @@ impl Generics {
     /// Whether `name` is a generic struct or function (`Set`).
     pub fn is_template(&self, name: &str) -> bool {
         self.templates.contains_key(name)
+    }
+
+    /// Whether an operator is written as a generic function (`fn __add__<T>(...)`): any function that uses the
+    /// operator may need a copy of it.
+    pub fn has_operators(&self) -> bool {
+        self.templates.iter().any(|(name, t)| t.function && name.starts_with("__") && !name.starts_with("__sf_"))
     }
 
     /// Whether `name` is a generic function.
@@ -1630,4 +1641,35 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
         out.extend(write(&item[from..], names, None));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn libraries_write_out_types() {
+        let texts = [include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
+        let lines = || texts.iter().flat_map(|text| text.lines()).map(|line| line.split("//").next().unwrap_or_default());
+        // (each generic function, and the short name of one of a list's, a map's, ...: `sorted(xs)`)
+        let mut names: Vec<&str> = Vec::new();
+        for line in lines() {
+            if let Some((name, _)) = line.strip_prefix("fn ").and_then(|rest| rest.split_once('<'))
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            {
+                names.push(name);
+                names.extend(["list_", "map_", "set_", "vector_", "matrix_"].iter().filter_map(|of| name.strip_prefix(of)));
+            }
+        }
+        assert!(names.contains(&"list_sort") && names.contains(&"sorted"));
+        for (file, text) in super::WRITTEN_OUT.iter().zip(texts) {
+            for (i, line) in text.lines().enumerate() {
+                let line = line.split("//").next().unwrap_or_default();
+                for (at, _) in line.match_indices('(') {
+                    let before = &line[..at];
+                    let word = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
+                    let ahead = before[..before.len() - word.len()].trim_end();
+                    assert!(!names.contains(&word) || ahead.ends_with('.') || ahead.ends_with("fn") || ahead.ends_with("::"), "{file}:{}: `{word}` is called without its types", i + 1);
+                }
+            }
+        }
+    }
 }

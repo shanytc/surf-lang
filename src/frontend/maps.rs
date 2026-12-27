@@ -73,6 +73,18 @@ struct Ctx<'a> {
     types: &'a Types,
     returns: Ty,
     before: Vec<IRNode>,
+    /// the function, and how many hidden variables it has so far
+    function: String,
+    made: usize,
+}
+
+impl Ctx<'_> {
+    /// A name for a hidden variable no other has: the function's, as its other variables' are (one that isn't
+    /// is taken for a global, which every function may change: see `Types::apart`).
+    fn unique(&mut self) -> String {
+        self.made += 1;
+        format!("{}_.map{}{}", self.function, self.made, crate::shared::VAR_NAME_EXTENSION)
+    }
 }
 
 /// Program `nodes` with the brackets of its maps made calls of their methods.
@@ -86,7 +98,7 @@ pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
         .into_iter()
         .map(|node| match node {
             IRNode::Function { name, params, return_type, body } => {
-                let mut ctx = Ctx { types: &types, returns: Ty::from_declared(&return_type), before: Vec::new() };
+                let mut ctx = Ctx { types: &types, returns: Ty::from_declared(&return_type), before: Vec::new(), function: name.clone(), made: 0 };
                 IRNode::Function { name, params, return_type, body: stmts(body, &mut ctx) }
             }
             other => other,
@@ -111,7 +123,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             && same(also, at)
         {
             let (first, second) = (first.clone(), second.clone());
-            let tuple = unique();
+            let tuple = ctx.unique();
             ctx.types.made_var(&tuple, element);
             let mut value = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Binary { left: Part::new(all.clone()), op: Token::Plus, right: Part::new(at.clone()) }) };
             expr(&mut value, ctx);
@@ -151,7 +163,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
                 expr(&mut slot, ctx);
                 let mut right = (**right).clone();
                 expr(&mut right, ctx);
-                let place = unique();
+                let place = ctx.unique();
                 let at = Expr::Unary { op: Token::Star, expr: Part::new(Expr::Variable(place.clone())) };
                 out.append(&mut ctx.before);
                 out.push(IRNode::VarDecl(vec![Local { name: place.clone(), ty: Type::Infer, init: None, data: None }]));
@@ -172,7 +184,7 @@ fn stmts(nodes: Vec<IRNode>, ctx: &mut Ctx) -> Vec<IRNode> {
             && let [marks @ .., IRNode::Return(Some(value))] = &then_branch[..]
             && marks.iter().all(|m| matches!(m, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_))))
         {
-            let (entry, read) = (unique(), unique());
+            let (entry, read) = (ctx.unique(), ctx.unique());
             let mut value = value.clone();
             let mut found = false;
             replace_reads(&mut value, map, key, &read, &mut found, ctx.types);
@@ -462,7 +474,7 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
     let ty = if set_type(wanted).is_some() { wanted.clone() } else { ctx.types.of(written) };
     let owner = set_type(&ty)?.to_string();
     let element = ctx.types.set_element(&ty).unwrap_or(Ty::Unknown);
-    let name = unique();
+    let name = ctx.unique();
     ctx.types.made_var(&name, ty.clone());
     let new = |function: &str, args: Vec<Expr>| Expr::Call { name: super::structs::method_function(&owner, function), args };
     let mut made = vec![IRNode::VarDecl(vec![Local { name: name.clone(), ty: ty.declared(), init: None, data: None }])];
@@ -540,7 +552,7 @@ fn is_empty_braces(e: &Expr) -> bool {
 fn made(literal: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
     let owner = map_type(wanted)?;
     let pairs = pairs(literal);
-    let name = unique();
+    let name = ctx.unique();
     ctx.types.made_var(&name, wanted.clone());
     let mut made = vec![
         IRNode::VarDecl(vec![Local { name: name.clone(), ty: wanted.declared(), init: None, data: None }]),
@@ -586,13 +598,6 @@ fn same(a: &Expr, b: &Expr) -> bool {
         out
     }
     written(a) == written(b)
-}
-
-/// A name for a hidden variable no other has (types are worked out by variables' names).
-fn unique() -> String {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("map_.made{n}{}", crate::shared::VAR_NAME_EXTENSION)
 }
 
 /// The map and the key of `e`, if it's `m[k]` of a map `m`.

@@ -234,7 +234,9 @@ pub fn threads(items: usize, least: usize) -> usize {
         let wanted = std::env::var("SURF_THREADS").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
         wanted.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
     });
-    (items / least.max(1)).clamp(1, cores.min(share))
+    // (up to eight are worth it for much less: a small program's few milliseconds are its whole build)
+    let (many, few) = (items / least.max(1), items.saturating_mul(16) / least.max(1));
+    many.max(few.min(8)).clamp(1, cores.min(share))
 }
 
 /// Something for a thread to do: a part of what `abreast` does, or something of its own.

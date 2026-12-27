@@ -14350,7 +14350,6 @@ fn zeros_by_itself(f: &mut Func) {
 /// with `n` then.) And the pointer moves once in the four rounds, each reading further on from it.
 fn products_apart(f: &mut Func) {
     for b in f.order.clone() {
-        let (reads, writes) = counts(f);
         let Term::Br { yes, no, .. } = f.blocks[b].term else { continue };
         if (yes == b) == (no == b) {
             continue;
@@ -14360,6 +14359,10 @@ fn products_apart(f: &mut Func) {
         if ins.len() > 16 || !ins.iter().all(|i| (i.pure() || matches!(i, Ins::Load { .. })) && i.defs().iter().chain(&i.uses()).all(|v| !f.float[*v])) {
             continue;
         }
+        if !ins.iter().any(|ins| matches!(ins, Ins::Bin { op: BinOp::Mul, b: Op::I(_), .. })) {
+            continue;
+        }
+        let (reads, writes) = counts(f);
         // the product, and what's made of it by adding alone, to the variable it's of
         let Some((at, wide, n, k)) = ins.iter().enumerate().find_map(|(i, ins)| match ins {
             Ins::Bin { op: BinOp::Mul, wide, dst, a, b: Op::I(k @ 3..=215) } if dst != a && reads[*a] > 0 => Some((i, *wide, *a, *k)),
