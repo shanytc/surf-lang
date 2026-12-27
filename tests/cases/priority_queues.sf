@@ -1,0 +1,147 @@
+// Heaps, each language's way: Python's heapq, Rust's BinaryHeap (and Reverse), Java's PriorityQueue, C++'s
+// std::priority_queue.
+import heapq
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+struct Job {
+    cost: int,
+    name: string,
+}
+impl Job {
+    fn __lt__(&self, other: Job) -> bool { return self.cost < other.cost; }
+}
+
+fn python() {
+    let h = [5, 1, 4, 9, 2, 8, 3];
+    heapq.heapify(h);
+    print(h);
+    heapq.heappush(h, 0);
+    print(h);
+    print(heapq.heappop(h), " ", heapq.heappop(h));
+    print(h);
+    print(heapq.heapreplace(h, 7), " ", heapq.heappushpop(h, 1), " ", heapq.heappushpop(h, 6));
+    print(h);
+    print(heapq.nsmallest(3, h), heapq.nlargest(2, h));
+    let jobs = [];
+    heapq.heappush(jobs, (2, "write the longer text"));
+    heapq.heappush(jobs, (1, "read"));
+    heapq.heappush(jobs, (2, "a job"));
+    while len(jobs) > 0 {
+        let (cost, name) = heapq.heappop(jobs);
+        print(cost, " ", name);
+    }
+}
+
+fn rust() {
+    let mut heap = BinaryHeap::new();
+    for x in [3, 9, 1, 7, 9, 2] {
+        heap.push(x);
+    }
+    print(heap.len(), " ", heap.peek().unwrap());
+    while let Some(x) = heap.pop() {
+        print(x);
+    }
+    print(heap.is_empty());
+    let mut least = BinaryHeap::new();
+    least.push(Reverse(3));
+    least.push(Reverse(1));
+    least.push(Reverse(2));
+    while let Some(Reverse(x)) = least.pop() {
+        print(x);
+    }
+    // (the least first by cost, then by name: a shortest path's queue)
+    let mut paths = BinaryHeap::new();
+    paths.push(Reverse((3, "to the far end of town")));
+    paths.push(Reverse((1, "next door")));
+    paths.push(Reverse((3, "to school")));
+    let Reverse((cost, place)) = paths.pop().unwrap();
+    print(cost, " ", place, " ", paths.len());
+    while let Some(Reverse((cost, place))) = paths.pop() {
+        print(cost, " ", place);
+    }
+    let few = BinaryHeap::from([Reverse(4), Reverse(8), Reverse(1)]);
+    print(few.peek().unwrap().0, " ", few.into_sorted_vec()[0].0, " ", few.iter().len());
+    let mut words: BinaryHeap<string> = BinaryHeap::new();
+    for w in ["pear", "a longer fruit's name", "kiwi", "zebra crossing", "apple", "b"] {
+        words.push(w);
+    }
+    while let Some(w) = words.pop() {
+        print(w);
+    }
+    let sorted = BinaryHeap::from([4, 8, 1, 6, 5]);
+    print(sorted.into_sorted_vec());
+}
+
+fn java() {
+    PriorityQueue<Integer> q = new PriorityQueue<>();
+    q.add(3);
+    q.add(1);
+    q.offer(2);
+    print(q.size(), " ", q.contains(2), " ", q.contains(5));
+    print(q.remove());
+    while (!q.isEmpty()) {
+        int x = q.poll();
+        print(x);
+    }
+    print(q.poll().is_none());
+    PriorityQueue<Job> jobs = new PriorityQueue<>();
+    jobs.add(Job { cost: 5, name: "last of them all" });
+    jobs.add(Job { cost: 1, name: "first" });
+    jobs.add(Job { cost: 3, name: "middle" });
+    while (!jobs.isEmpty()) {
+        Job j = jobs.poll();
+        print(j.cost, " ", j.name);
+    }
+}
+
+fn cpp() {
+    std::priority_queue<int> most;
+    std::priority_queue<int, std::vector<int>, std::greater<int>> least;
+    for (int i = 0; i < 10; i++) {
+        most.push(i * 7 % 10);
+        least.push(i * 7 % 10);
+    }
+    print(most.top(), " ", least.top(), " ", most.size());
+    most.pop();
+    least.pop();
+    print(most.top(), " ", least.top(), " ", least.empty());
+}
+
+// Every size there is a last row of fewer than four for, values that are equal, and numbers of each kind.
+fn sizes() {
+    let x: u64 = 88172645463325252;
+    let check: u64 = 0;
+    for n in 0..70 {
+        let mut ints = BinaryHeap::new();
+        let mut floats: BinaryHeap<float> = BinaryHeap::new();
+        let mut texts: BinaryHeap<string> = BinaryHeap::new();
+        for i in 0..n {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            ints.push((x % 50) as int);
+            floats.push((x % 1000) as float / 8.0);
+            texts.push(f"text number {x % 40}");
+        }
+        for i in 0..n {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            let (a, b, c) = (ints.pop().unwrap(), floats.pop().unwrap(), texts.pop().unwrap());
+            check = check * 31 + a as u64;
+            check = check * 31 + (b * 8.0) as u64;
+            check = check * 31 + len(c) as u64;
+            if i > 0 && ints.len() > 0 && ints.peek().unwrap() > a { print("out of order"); }
+            if i % 3 == 0 {
+                ints.push((x % 50) as int);
+                ints.pop();
+            }
+        }
+    }
+    print(check);
+}
+
+fn main() {
+    python();
+    rust();
+    java();
+    cpp();
+    sizes();
+}

@@ -40,6 +40,8 @@ const SETS: &str = include_str!("sets.sf");
 
 /// Searches by halves, written in Surf (added to a program that calls one, see `algorithms.rs`).
 const SEARCH: &str = include_str!("search.sf");
+/// Heaps, written in Surf (added to a program that uses one).
+const HEAP: &str = include_str!("heap.sf");
 /// Rust's `Result`, written in Surf (added to a program that uses it).
 const RESULT: &str = include_str!("result.sf");
 
@@ -77,7 +79,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 15] = ["result.sf", "search.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 16] = ["result.sf", "search.sf", "heap.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -1076,7 +1078,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::default();
-        for text in [RESULT, SEARCH, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -1100,7 +1102,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::default();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [RESULT, SEARCH, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -3206,6 +3208,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if searches {
         p.file("search.sf", SEARCH, &dir, None);
     }
+    if found.has(&p.out, HEAPS) && super::algorithms::heaps(&mut p.out, &p.imports) {
+        p.file("heap.sf", HEAP, &dir, None);
+    }
     found.stale = true;
     // a program that uses matrices gets the file they're written in (see `matrix.sf`), unless it
     // has a `Matrix` of its own; then one that uses complex numbers (as matrices do), theirs
@@ -3357,6 +3362,8 @@ const LISTING: u32 = 1 << 17;
 const SEARCHES: u32 = 1 << 18;
 /// Rust's `Result`
 const RESULTS: u32 = 1 << 19;
+/// heaps, see `algorithms.rs`
+const HEAPS: u32 = 1 << 20;
 
 /// Which of the other languages' spellings a program's tokens may have, found in one look through
 /// them: each pass that writes some of them Surf's way is run only if there's a word (or a number,
@@ -3460,6 +3467,7 @@ fn kinds_of(w: &str) -> u32 {
         "bisect" | "bisect_left" | "bisect_right" | "insort" | "insort_left" | "insort_right" | "binary_search" | "binarySearch" | "BinarySearch" | "partition_point" | "lower_bound" | "upper_bound" | "Search"
         | "SearchInts" | "SearchStrings" | "SearchFloat64s" => SEARCHES,
         "Result" => RESULTS,
+        "heapq" | "heapify" | "heappush" | "heappop" | "heapreplace" | "heappushpop" | "nsmallest" | "nlargest" | "BinaryHeap" | "PriorityQueue" | "priority_queue" => HEAPS,
         _ if w.starts_with("Tuple") => TUPLED | TUPLE_NAMES,
         _ if ["atomic", "Atomic", "pthread_", "thrd_", "mtx_"].iter().any(|p| w.starts_with(p)) => THREADING,
         _ => 0,

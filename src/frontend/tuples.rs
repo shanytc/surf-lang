@@ -105,6 +105,11 @@ pub fn size_of(ty: &Ty) -> Option<usize> {
     }
 }
 
+/// How many values the fields of struct `name` are numbered for: a tuple's, and the one of Rust's `Reverse` (see `heap.sf`).
+pub fn numbered(name: &str) -> Option<usize> {
+    if name.starts_with("Reverse<") { Some(1) } else { size(name) }
+}
+
 /// The field of a tuple of `n` values that `field` names, by any language's name for it: Rust's
 /// `t.0` (`"0"`), C#'s `t.Item1`, C++'s `p.first` and `p.second`, and its own `_0`.
 pub fn field(field: &str, n: usize) -> Option<String> {

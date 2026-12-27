@@ -737,7 +737,7 @@ pub const UNWRITTEN: &str = "__sf_unwritten";
 /// The libraries whose functions call generic ones with their types only (`list_sort<T>(xs)`, never
 /// `list_sort(xs)`): which copies those need is plain from their tokens. The bodies needn't be read to find out,
 /// as the program's own have to be (see `Parser::function_def`).
-pub const WRITTEN_OUT: [&str; 8] = ["result.sf", "search.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
+pub const WRITTEN_OUT: [&str; 9] = ["result.sf", "search.sf", "heap.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
 
 /// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
 const FORESEEN: &[&str] = &[
@@ -841,7 +841,58 @@ fn bodies(item: &[Tok]) -> Vec<Body> {
     found
 }
 
+/// What a generic struct's methods say of its types: each method's parameters after `self` that are of one
+/// alone (`x: T`: which one) or a list of them (`xs: List<T>`).
+pub type Says = Vec<(String, Vec<Option<(usize, bool)>>)>;
+
 impl Generics {
+    /// How many types generic struct `name` takes, and what its methods say of them (see `Types::new_generic`);
+    /// nothing if it isn't one.
+    pub fn says(&self, name: &str) -> Option<(usize, Says)> {
+        let template = self.templates.get(name).filter(|t| !t.function)?;
+        let mut says = Says::new();
+        for (params, item, _) in &template.impls {
+            for (i, tok) in item.iter().enumerate() {
+                if word(Some(tok)) != Some("fn") || !matches!(item.get(i + 2), Some((Token::LParen, _))) {
+                    continue;
+                }
+                let Some(method) = word(item.get(i + 1)) else { continue };
+                // (each parameter: its tokens, up to a `,` or the `)`)
+                let (mut depth, mut k, mut given, mut part) = (0i32, i + 2, Vec::new(), Vec::new());
+                while let Some((token, _)) = item.get(k) {
+                    match token {
+                        Token::LParen | Token::Less | Token::LBracket => depth += 1,
+                        Token::RParen | Token::Greater | Token::RBracket => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 || (depth == 1 && *token == Token::Comma) {
+                        given.push(std::mem::take(&mut part));
+                        if depth == 0 {
+                            break;
+                        }
+                    } else if k > i + 2 {
+                        part.push(token);
+                    }
+                    k += 1;
+                }
+                let own = |part: &&Vec<&Token>| !part.iter().any(|t| matches!(t, Token::Identifier(w) if w == "self"));
+                let which = |t: &Token| if let Token::Identifier(w) = t { params.iter().position(|p| p == w) } else { None };
+                let parts = given
+                    .iter()
+                    .filter(own)
+                    .filter(|part| !part.is_empty())
+                    .map(|part| match &part[..] {
+                        [_, Token::Colon, one] => which(one).map(|n| (n, false)),
+                        [_, Token::Colon, Token::Identifier(list), Token::Less, one, Token::Greater] if list == "List" => which(one).map(|n| (n, true)),
+                        _ => None,
+                    })
+                    .collect();
+                says.push((method.to_string(), parts));
+            }
+        }
+        Some((template.params.len(), says))
+    }
+
     /// Whether methods may have been left without their bodies.
     pub fn abridged(&self) -> bool {
         self.kept.is_some()
@@ -1455,6 +1506,21 @@ fn types_of(name: &str) -> (&str, Vec<String>) {
 /// after it.
 fn instance(name: &str, templates: &HashMap<String, Template>, kept: Option<&HashSet<String>>) -> Vec<Tok> {
     let (base, types) = types_of(name);
+    // (a `BinaryHeap` of `Reverse(x)`s has a template of its own, for the `x`s: see `heap.sf`)
+    if base == "BinaryHeap"
+        && let [reversed] = &types[..]
+        && let ("Reverse", [_]) = (types_of(reversed).0, &types_of(reversed).1[..])
+        && let Some(template) = templates.get("__sf_LeastHeap")
+    {
+        let mut copy = written(template, "__sf_LeastHeap", name, &types_of(reversed).1, kept);
+        // (its methods are the copy's: `impl __sf_LeastHeap<int> {`)
+        while let Some(at) = copy.iter().position(|t| word(Some(t)) == Some("__sf_LeastHeap")) {
+            let open = (at..copy.len()).find(|&k| copy[k].0 == Token::LBrace).unwrap_or(copy.len());
+            let span = copy[at].1;
+            copy.splice(at..open, [(Token::Identifier(name.to_string()), span)]);
+        }
+        return numpy_types(copy);
+    }
     let Some(template) = templates.get(base) else { return Vec::new() };
     numpy_types(written(template, base, name, &types, kept))
 }
@@ -1647,8 +1713,9 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
 mod tests {
     #[test]
     fn libraries_write_out_types() {
-        let texts = [include_str!("result.sf"), include_str!("search.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
+        let texts = [include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
         let lines = || texts.iter().flat_map(|text| text.lines()).map(|line| line.split("//").next().unwrap_or_default());
+        // (a name in a message, `heappop()`, is no call)
         // (each generic function, and the short name of one of a list's, a map's, ...: `sorted(xs)`)
         let mut names: Vec<&str> = Vec::new();
         for line in lines() {
@@ -1667,7 +1734,7 @@ mod tests {
                     let before = &line[..at];
                     let word = before.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
                     let ahead = before[..before.len() - word.len()].trim_end();
-                    assert!(!names.contains(&word) || ahead.ends_with('.') || ahead.ends_with("fn") || ahead.ends_with("::"), "{file}:{}: `{word}` is called without its types", i + 1);
+                    assert!(!names.contains(&word) || ahead.ends_with('.') || ahead.ends_with("fn") || ahead.ends_with("::") || ahead.ends_with('`'), "{file}:{}: `{word}` is called without its types", i + 1);
                 }
             }
         }

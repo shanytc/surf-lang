@@ -220,6 +220,8 @@ impl Parser {
         match self.peek().clone() {
             Token::Identifier(name) if name == "Some" => *self.peek_nth(1) == Token::LParen,
             Token::Identifier(name) if self.enum_type(&name).is_some() && self.lookup(&name).is_none() => matches!(self.peek_nth(1), Token::ColonColon | Token::Dot),
+            // (`let Point { x, y } = p;`: a struct's, which always fits)
+            Token::Identifier(name) if *self.peek_nth(1) == Token::LBrace && self.struct_named(&name) => true,
             Token::Identifier(name) => self.bare_variant(&name).is_some() && matches!(self.peek_nth(1), Token::LParen | Token::LBrace),
             _ => false,
         }
@@ -238,6 +240,12 @@ impl Parser {
         let pat = self.let_pattern(&subject)?;
         self.expect(Token::Assign, "`=` and the value to look at")?;
         let value = self.parse_logic()?;
+        if !self.at_keyword("else") && pat.cond.is_none() {
+            self.optional_semicolon();
+            let mut out = vec![IRNode::VarDecl(vec![local(&kept, None)]), assign(&kept, value)];
+            out.extend(bound(pat.binds));
+            return Ok(out);
+        }
         if !self.at_keyword("else") {
             return Err(self.unexpected("`else`").help("say what to do when the value doesn't fit: `let Some(x) = opt else { return; };`"));
         }
@@ -906,6 +914,29 @@ impl Parser {
         vec![(var, value)]
     }
 
+    /// Whether `name` is a struct's, or a generic one's without its types.
+    fn struct_named(&self, name: &str) -> bool {
+        self.lookup(name).is_none() && (self.struct_here(name).is_some() || self.lexer.generics.as_ref().is_some_and(|g| g.says(name).is_some()))
+    }
+
+    /// Whether the `(` here is a tuple's: there's a `,` in it that's in no other brackets.
+    fn tuple_ahead(&mut self) -> bool {
+        let (mut depth, mut k) = (1, 0);
+        loop {
+            match self.peek_nth(k) {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                Token::Comma if depth == 1 => return true,
+                Token::EOF | Token::SemiColon => return false,
+                _ => {}
+            }
+            if depth == 0 {
+                return false;
+            }
+            k += 1;
+        }
+    }
+
     /// One pattern for `subject`.
     fn pattern(&mut self, subject: &Expr, style: Style) -> PResult<Pat> {
         let start = self.cur_span;
@@ -943,6 +974,26 @@ impl Parser {
                 }
                 self.expect_closing(Token::RBracket, open, "`,` or `]`")?;
                 self.checks.push(Check::ArrayPattern { subject: subject.clone(), count: i as usize, rest, span: Span::new(open.start, self.prev_end) });
+                pat.all = pat.cond.is_none();
+                Ok(pat)
+            }
+            // `(first, _)`: a tuple's values
+            Token::LParen if style.binds() && self.tuple_ahead() => {
+                let open = self.cur_span;
+                self.advance();
+                let mut pat = Pat::default();
+                let mut names = 0;
+                while self.cur_token != Token::RParen {
+                    let item = Expr::Field { base: Part::new(subject.clone()), field: format!("_{names}") };
+                    pat = pat.and(self.patterns(&item, style)?);
+                    names += 1;
+                    if self.cur_token != Token::Comma {
+                        break;
+                    }
+                    self.advance();
+                }
+                self.expect_closing(Token::RParen, open, "`,` or `)`")?;
+                self.checks.push(Check::Unpacked { value: subject.clone(), names, span: Span::new(open.start, self.prev_end) });
                 pat.all = pat.cond.is_none();
                 Ok(pat)
             }
@@ -1012,6 +1063,11 @@ impl Parser {
                 if let Some(strukt) = self.struct_here(&name).filter(|_| matches!(self.peek(), Token::LBrace | Token::LParen)) {
                     self.advance();
                     return self.struct_pattern(&strukt, subject, style);
+                }
+                // `Pair { a, b }`: a generic struct's, of whichever types the value's are
+                if *self.peek() == Token::LBrace && self.struct_named(&name) {
+                    self.advance();
+                    return self.struct_pattern(&name, subject, style);
                 }
                 // `true`, a constant, or a name for the value
                 let constant = matches!(name.as_str(), "true" | "false" | "True" | "False")

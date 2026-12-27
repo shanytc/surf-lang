@@ -257,7 +257,7 @@ impl Look<'_> {
             const KNOWN: &[&str] = &[
                 tuples::EACH_PART, tuples::LITERAL, GO_RANGE, GO_VALUE, CPP_EACH, CPP_PLACE, maps::LITERAL, maps::MADE, maps::SET_LITERAL, maps::SET_FROM, matrices::INDEX, matrices::SLICE, structs::VALUE, structs::ENUM_TAG,
             ];
-            seen.noisy |= !KNOWN.contains(&name);
+            seen.noisy |= !KNOWN.contains(&name) && structs::new_generic(name).is_none();
             return;
         }
         if matches!(name, "str" | "repr" | "format") || name.starts_with("__sf_to_string") || name.starts_with("__sf_format") {

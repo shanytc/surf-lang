@@ -143,8 +143,12 @@ fn linux_x86_libc() -> bool {
     })
 }
 
-/// How long a compiled program may run before it counts as hung.
+/// How long a compiled program may run before it counts as hung: of processor time, where that can be asked (one
+/// that a busy machine keeps waiting for a processor isn't hung).
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one may take by the clock that hasn't had `RUN_TIMEOUT` of processor time: it waits for something.
+const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Lines of tool or program output kept in error messages.
 const MAX_LINES: usize = 15;
@@ -350,14 +354,14 @@ fn run_exe(exe: &Path, dir: &Path) -> Result<String, String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() > RUN_TIMEOUT => {
+            Ok(None) if start.elapsed() > RUN_TIMEOUT && (start.elapsed() > WAIT_TIMEOUT || processor_time(&child).is_none_or(|used| used > RUN_TIMEOUT)) => {
                 let doing = what_it_does(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 let partial = normalise(&reader.join().unwrap_or_default());
                 return Err(format!(
                     "program timed out after {}s (infinite loop?); {doing}last output:\n{}",
-                    RUN_TIMEOUT.as_secs(),
+                    start.elapsed().as_secs(),
                     last_lines(&partial)
                 ));
             }
@@ -371,6 +375,25 @@ fn run_exe(exe: &Path, dir: &Path) -> Result<String, String> {
         return Err(format!("program {}; last output:\n{}", describe_exit(status), last_lines(&output)));
     }
     Ok(output)
+}
+
+/// The processor time `child` has used, all its threads together (none where it can't be asked).
+#[cfg(windows)]
+fn processor_time(child: &std::process::Child) -> Option<Duration> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcessTimes(process: *mut std::ffi::c_void, made: *mut u64, ended: *mut u64, system: *mut u64, user: *mut u64) -> i32;
+    }
+    // (in tenths of a microsecond)
+    let (mut made, mut ended, mut system, mut user) = (0u64, 0u64, 0u64, 0u64);
+    let told = unsafe { GetProcessTimes(child.as_raw_handle(), &mut made, &mut ended, &mut system, &mut user) };
+    (told != 0).then(|| Duration::from_nanos((system + user) * 100))
+}
+
+#[cfg(not(windows))]
+fn processor_time(_: &std::process::Child) -> Option<Duration> {
+    None
 }
 
 /// What a program that didn't end in time is doing: the processor time it has used (seconds: it goes round and

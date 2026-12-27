@@ -1,0 +1,41 @@
+// Patterns in patterns: a tuple's values, a struct's fields (a generic one's too), in an optional or in another
+// tuple; and `let` with one that always fits.
+struct Point { x: int, y: int, }
+struct Pair<A, B> { a: A, b: B, }
+
+fn named(p: (int, string)) -> string {
+    return match p {
+        (1, s) => s,
+        (2, _) => "two",
+        (n, s) if n > 5 => "big " + s,
+        _ => "none",
+    };
+}
+
+fn corner(p: Point) -> string {
+    return match p {
+        Point { x: 0, y: 0 } => "the origin",
+        Point { x: 0, y } => f"on the axis at {y}",
+        Point { x, y } => f"at {x}, {y}",
+    };
+}
+
+fn main() {
+    print(named((1, "one")));
+    print(named((2, "x")));
+    print(named((9, "a longer name than most")));
+    print(named((3, "z")));
+    let o: Option<(int, (int, string))> = Some((1, (2, "three")));
+    if let Some((a, (b, c))) = o { print(a + b, " ", c); }
+    let steps = [(1, 'a'), (2, 'b')];
+    let i = 2;
+    while i > 0 {
+        i -= 1;
+        match steps[i] { (1, c) => print("1 ", c), (n, c) => print(n, " ", c) }
+    }
+    print(corner(Point { x: 0, y: 0 }), ", ", corner(Point { x: 0, y: 4 }), ", ", corner(Point { x: 3, y: 5 }));
+    let Point { x, y } = Point { x: 7, y: 8 };
+    print(x * y);
+    let Pair { a, b: (c, d) } = Pair<int, (int, string)> { a: 1, b: (2, "and three") };
+    print(a + c, " ", d);
+}

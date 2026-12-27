@@ -224,8 +224,20 @@ pub struct Defs {
     pub c_heap: bool,
     /// whether a `List`, `Map` or `Set` is one the program itself defines, not Surf's (see `lower::only_frees`)
     pub own_collections: bool,
+    /// the generic structs the program makes a value of without its types (`BinaryHeap::new()`): how many types each
+    /// takes, and what its methods say of them (see `Types::new_generic`)
+    pub says: HashMap<String, (usize, super::generics::Says)>,
     /// whether the program has vectors, once that's been looked for (see `vectors::used`)
     pub vectors: Option<bool>,
+}
+
+/// How the name of a call that makes a generic struct's value starts, its types not written: `BinaryHeap::new()` is
+/// `#new:BinaryHeap:new()`, of the type of where it goes, or of what's first put in it (see `Types::new_generic`).
+pub const NEW: &str = "#new:";
+
+/// The generic struct and the function of it that `name` (see `NEW`) stands for.
+pub fn new_generic(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix(NEW)?.split_once(':')
 }
 
 /// The method `Point(...)` and `new Point(...)` run when a struct has one (TypeScript's

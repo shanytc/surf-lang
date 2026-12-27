@@ -387,6 +387,27 @@ impl Checker<'_> {
                     None => error,
                 })
             }
+            // a generic struct's value made without its types (`BinaryHeap::new()`): given to one of that struct
+            Check::IntoVar { var, value: Expr::Call { name, .. }, span } if super::structs::new_generic(name).is_some() => {
+                let (template, _) = super::structs::new_generic(name).expect("checked");
+                let expected = self.var_type(var);
+                let wanted = expected.as_ref().map(|e| e.ty.clone()).unwrap_or_else(|| self.types.var(var));
+                if matches!(&wanted, super::types::Ty::Struct(s) if s.strip_prefix(template).is_some_and(|rest| rest.starts_with('<'))) {
+                    return None;
+                }
+                if wanted == Ty::Unknown {
+                    return Some(
+                        Diagnostic::error(format!("can't tell what this `{template}` holds"))
+                            .label(*span, "of what?")
+                            .help(format!("write its type where it's declared, such as `let x: {template}<int> = {template}::new();`, or put something in it")),
+                    );
+                }
+                let error = Diagnostic::error("mismatched types").label(*span, format!("expected `{}`, found a `{template}`", wanted.name()));
+                Some(match expected {
+                    Some(expected) => error.secondary(expected.span, expected.label),
+                    None => error,
+                })
+            }
             Check::IntoVar { var, value, span } => {
                 let expected = self.var_type(var)?;
                 self.mismatch(&expected.ty, value, *span).map(|e| e.secondary(expected.span, expected.label))
@@ -614,7 +635,9 @@ impl Checker<'_> {
             Check::VariantParts { enum_name, variant, parts, rest, span } => self.variant_parts(enum_name, variant, parts, *rest, *span),
             Check::StructPattern { subject, strukt, span } => {
                 let ty = self.types.of(subject);
-                (ty != Ty::Unknown && ty.record() != Some(Ty::Struct(strukt.clone()))).then(|| {
+                // (a generic struct's, by its name alone: any copy of it)
+                let is_one = |found: &str| found == strukt || found.strip_prefix(strukt.as_str()).is_some_and(|types| types.starts_with('<'));
+                (ty != Ty::Unknown && !matches!(ty.record(), Some(Ty::Struct(found)) if is_one(&found))).then(|| {
                     Diagnostic::error(format!("a `{}` is never a `{strukt}`", ty.name())).label(*span, format!("a `{strukt}`'s pattern"))
                 })
             }
@@ -855,6 +878,10 @@ impl Checker<'_> {
             && fits(&element, &self.types.of(value), value)
         {
             return self.mismatch(&element, value, span);
+        }
+        // Java's `int x = queue.poll()`: what's there, which there must be
+        if self.types.unboxed(value, expected).is_some() {
+            return None;
         }
         // an optional takes nothing, itself, or what it holds (which is wrapped)
         if let Some(holds) = self.types.optional_inner(expected) {
@@ -1837,7 +1864,7 @@ impl Checker<'_> {
             return None;
         }
         // (a tuple's value, by any language's name for it: `t.0`, `t.Item1`, `p.first`)
-        if super::tuples::size(&owner).is_some_and(|n| super::tuples::field(field, n).is_some()) {
+        if super::tuples::numbered(&owner).is_some_and(|n| super::tuples::field(field, n).is_some()) {
             return None;
         }
         // (a method's name alone: the method, as a value that keeps the struct)

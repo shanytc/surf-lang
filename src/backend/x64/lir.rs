@@ -3006,6 +3006,21 @@ fn halves(cond: &Expr, then: &Expr, otherwise: &Expr) -> bool {
     told(left) || told(right)
 }
 
+/// Whether `cond ? then : otherwise` is by which of two values comes first, neither of them a number written
+/// in the code, and each choice is a variable, a number or one step from a variable to work out: such a
+/// comparison is as good as chance more often than not, and both choices cost less than one wrong guess.
+fn by_order(cond: &Expr, then: &Expr, otherwise: &Expr) -> bool {
+    fn at_hand(e: &Expr) -> bool {
+        match bare(e) {
+            Expr::Variable(_) | Expr::Literal(Literal::Int(_)) => true,
+            Expr::Binary { left, op: Token::Plus | Token::Minus, right } => matches!(bare(left), Expr::Variable(_)) && CodeGen::constant(right).is_some(),
+            _ => false,
+        }
+    }
+    let Expr::Binary { left, op: Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual, right } = cond else { return false };
+    CodeGen::constant(left).is_none() && CodeGen::constant(right).is_none() && at_hand(then) && at_hand(otherwise)
+}
+
 /// How much there is in `nodes`: its statements and the parts of their expressions (but for
 /// the arguments `unused(function, i)` says are never worked out: see `Lower::inline`).
 fn size(nodes: &[IRNode], unused: &dyn Fn(&str, usize) -> bool) -> usize {
@@ -6628,7 +6643,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             // `cmov` picks one, with no jumps; and at every level a search by halves' next place,
             // which no processor can foresee, see `halves`)
             Expr::Ternary { cond, then, otherwise }
-                if (self.f.small || halves(cond, then, otherwise))
+                if (self.f.small || halves(cond, then, otherwise) || by_order(cond, then, otherwise))
                     && harmless(then)
                     && harmless(otherwise)
                     && !self.is_float(e)

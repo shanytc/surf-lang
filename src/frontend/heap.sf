@@ -1,0 +1,335 @@
+// Heaps: values of which the first, by an order, is always at hand. Rust's `BinaryHeap` (the greatest first), Java's
+// `PriorityQueue` (the least first) and C++'s `std::priority_queue` (the greatest first, or the least with
+// `std::greater`). Added to a program that uses one (see `algorithms.rs`).
+//
+// The values are in a list, each place `i` with up to four below it, at `4 * i + 1` and on: half the levels two would
+// make. The one to go up of four is picked without a jump, which no processor could foresee. The order is a
+// type (`O::before(a, b)`: whether `a` comes before `b`), so each comparison is put in place.
+
+struct __sf_Least<T> {}
+impl<T> __sf_Least<T> {
+    fn before(a: T, b: T) -> bool { return a < b; }
+}
+struct __sf_Most<T> {}
+impl<T> __sf_Most<T> {
+    fn before(a: T, b: T) -> bool { return b < a; }
+}
+
+// `x` put at place `i`, or higher where it comes before those above it. (A value that holds others is moved byte by
+// byte, so what it holds is neither let go of nor counted again.)
+fn __sf_heap_up<T, O>(a: *T, i: int, x: T) {
+    while i > 0 {
+        let above = (i - 1) >> 2;
+        if !O::before(x, a[above]) {
+            break;
+        }
+        a[i] = a[above];
+        i = above;
+    }
+    a[i] = x;
+}
+fn __sf_heap_up_held<T, O>(a: *T, i: int) {
+    while i > 0 {
+        let above = (i - 1) >> 2;
+        if !O::before(a[i], a[above]) {
+            return;
+        }
+        __sf_heap_swap<T>(a, i, above);
+        i = above;
+    }
+}
+
+fn __sf_heap_swap<T>(a: *T, i: int, j: int) {
+    let spare: T;
+    memcpy(&spare, &a[i], sizeof(T));
+    memcpy(&a[i], &a[j], sizeof(T));
+    memcpy(&a[j], &spare, sizeof(T));
+    memset(&spare, 0, sizeof(T));
+}
+
+// The place, of those from `c` up to `n` (four at most), whose value comes first.
+fn __sf_heap_first<T, O>(a: *T, c: int, n: int) -> int {
+    let first = c;
+    for k in c + 1..(n - c > 4 ? c + 4 : n) {
+        if O::before(a[k], a[first]) {
+            first = k;
+        }
+    }
+    return first;
+}
+
+// The first value's place is free: those below move up into it, all the way down, and `x` goes where that ends (or
+// higher: it was one of the last, so seldom far). The four below the one at address `m` are at `a + 4 * (m - a) + 1`,
+// which is `4 * m` and a number that's the same all the way: one instruction.
+fn __sf_heap_down<T, O>(a: *T, n: int, x: T) {
+    let i = 0;
+#ifdef __x86_64__
+    let (free, four, last) = (a, a + 1, a + (n - 3));
+    let on: i64 = sizeof(T) - 3 * (a as i64);
+    while four < last {
+        let m = four;
+        if __sf_number(a) != 0 {
+            let (v, w, y, z) = (four[0], four[1], four[2], four[3]);
+            m = O::before(w, v) ? four + 1 : four;
+            let first = O::before(w, v) ? w : v;
+            let k = O::before(z, y) ? four + 3 : four + 2;
+            let other = O::before(z, y) ? z : y;
+            m = O::before(other, first) ? k : m;
+            *free = O::before(other, first) ? other : first;
+        } else {
+            m = O::before(four[1], four[0]) ? four + 1 : four;
+            let k = O::before(four[3], four[2]) ? four + 3 : four + 2;
+            m = O::before(*k, *m) ? k : m;
+            memcpy(free, m, sizeof(T));
+        }
+        free = m;
+        four = (4 * (m as i64) + on) as *T;
+    }
+    i = free - a;
+#endif
+    while i <= (n - 2) >> 2 {
+        let m = __sf_heap_first<T, O>(a, 4 * i + 1, n);
+        memcpy(&a[i], &a[m], sizeof(T));
+        i = m;
+    }
+    __sf_heap_up<T, O>(a, i, x);
+}
+
+// The value at `i` moved down to where none below it comes before it.
+fn __sf_heap_sink<T, O>(a: *T, n: int, i: int) {
+    while i <= (n - 2) >> 2 {
+        let m = __sf_heap_first<T, O>(a, 4 * i + 1, n);
+        if !O::before(a[m], a[i]) {
+            return;
+        }
+        __sf_heap_swap<T>(a, i, m);
+        i = m;
+    }
+}
+
+fn __sf_heap_push<T, O>(xs: List<T>, x: T) {
+    xs.push(x);
+    if __sf_held(&xs.items[0]) == 0 {
+        __sf_heap_up<T, O>(xs.items, xs.count - 1, x);
+    } else {
+        __sf_heap_up_held<T, O>(xs.items, xs.count - 1);
+    }
+}
+
+// The first value, taken out: there must be one.
+fn __sf_heap_pop<T, O>(xs: List<T>) -> T {
+    let n = xs.count - 1;
+    if __sf_held(&xs.items[0]) == 0 {
+        let top = xs.items[0];
+        xs.count = n;
+        if n > 0 {
+            __sf_heap_down<T, O>(xs.items, n, xs.items[n]);
+        }
+        return top;
+    }
+    __sf_heap_swap<T>(xs.items, 0, n);
+    __sf_heap_sink<T, O>(xs.items, n, 0);
+    return xs.pop();
+}
+
+// A list's values made a heap where they are.
+fn __sf_heap_made<T, O>(xs: List<T>) -> List<T> {
+    let i = (xs.count - 2) >> 2;
+    while i >= 0 {
+        __sf_heap_sink<T, O>(xs.items, xs.count, i);
+        i -= 1;
+    }
+    return xs;
+}
+
+fn __sf_heap_none(what: *u8) {
+    fflush(0);
+    __sf_say("error: ");
+    __sf_say(what);
+    __sf_say(" of an empty queue\n");
+    exit(1);
+}
+
+// Rust's: the greatest first.
+struct BinaryHeap<T> { xs: List<T>, }
+impl<T> BinaryHeap<T> {
+    fn new() -> BinaryHeap<T> { return BinaryHeap<T> { xs: List<T>::new() }; }
+    fn with_capacity(n: int) -> BinaryHeap<T> {
+        let xs = List<T>::new();
+        xs.reserve(n);
+        return BinaryHeap<T> { xs: xs };
+    }
+    fn from(xs: List<T>) -> BinaryHeap<T> { return BinaryHeap<T> { xs: __sf_heap_made<T, __sf_Most<T>>(xs.copy()) }; }
+    fn push(&mut self, x: T) { __sf_heap_push<T, __sf_Most<T>>(self.xs, x); }
+    fn pop(&mut self) -> Option<T> {
+        if self.xs.count == 0 { return None; }
+        return Some(__sf_heap_pop<T, __sf_Most<T>>(self.xs));
+    }
+    fn peek(&self) -> Option<T> {
+        if self.xs.count == 0 { return None; }
+        return Some(self.xs.items[0]);
+    }
+    fn len(&self) -> int { return self.xs.count; }
+    fn is_empty(&self) -> bool { return self.xs.count == 0; }
+    fn clear(&mut self) { self.xs.clear(); }
+    fn into_vec(&self) -> List<T> { return self.xs; }
+    fn iter(&self) -> List<T> { return self.xs; }
+    fn into_sorted_vec(&self) -> List<T> { return list_sorted<T>(self.xs); }
+}
+
+// One of `Reverse(x)`s, which a `BinaryHeap<Reverse<T> >` is made from instead (see `instance` in `generics.rs`): it holds
+// the `x`s, the least first.
+struct __sf_LeastHeap<T> { xs: List<T>, }
+impl<T> __sf_LeastHeap<T> {
+    fn new() -> BinaryHeap<Reverse<T> > { return BinaryHeap<Reverse<T> > { xs: List<T>::new() }; }
+    fn with_capacity(n: int) -> BinaryHeap<Reverse<T> > {
+        let xs = List<T>::new();
+        xs.reserve(n);
+        return BinaryHeap<Reverse<T> > { xs: xs };
+    }
+    fn from(xs: List<Reverse<T> >) -> BinaryHeap<Reverse<T> > {
+        let all = List<T>::new();
+        for x in xs { all.push(x._0); }
+        return BinaryHeap<Reverse<T> > { xs: __sf_heap_made<T, __sf_Least<T>>(all) };
+    }
+    fn push(&mut self, x: Reverse<T>) { __sf_heap_push<T, __sf_Least<T>>(self.xs, x._0); }
+    fn pop(&mut self) -> Option<Reverse<T> > {
+        if self.xs.count == 0 { return None; }
+        return Some(Reverse<T> { _0: __sf_heap_pop<T, __sf_Least<T>>(self.xs) });
+    }
+    fn peek(&self) -> Option<Reverse<T> > {
+        if self.xs.count == 0 { return None; }
+        return Some(Reverse<T> { _0: self.xs.items[0] });
+    }
+    fn len(&self) -> int { return self.xs.count; }
+    fn is_empty(&self) -> bool { return self.xs.count == 0; }
+    fn clear(&mut self) { self.xs.clear(); }
+    fn into_vec(&self) -> List<Reverse<T> > {
+        let all = List<Reverse<T> >::new();
+        for x in self.xs { all.push(Reverse<T> { _0: x }); }
+        return all;
+    }
+    fn iter(&self) -> List<Reverse<T> > { return self.into_vec(); }
+    fn into_sorted_vec(&self) -> List<Reverse<T> > {
+        let all = List<Reverse<T> >::new();
+        for x in list_sorted_desc<T>(self.xs) { all.push(Reverse<T> { _0: x }); }
+        return all;
+    }
+}
+
+// Java's: the least first.
+struct PriorityQueue<T> { xs: List<T>, }
+impl<T> PriorityQueue<T> {
+    fn new() -> PriorityQueue<T> { return PriorityQueue<T> { xs: List<T>::new() }; }
+    fn add(&mut self, x: T) -> bool { __sf_heap_push<T, __sf_Least<T>>(self.xs, x); return true; }
+    fn offer(&mut self, x: T) -> bool { __sf_heap_push<T, __sf_Least<T>>(self.xs, x); return true; }
+    fn poll(&mut self) -> Option<T> {
+        if self.xs.count == 0 { return None; }
+        return Some(__sf_heap_pop<T, __sf_Least<T>>(self.xs));
+    }
+    fn peek(&self) -> Option<T> {
+        if self.xs.count == 0 { return None; }
+        return Some(self.xs.items[0]);
+    }
+    fn remove(&mut self) -> T {
+        if self.xs.count == 0 { __sf_heap_none("`remove()`"); }
+        return __sf_heap_pop<T, __sf_Least<T>>(self.xs);
+    }
+    fn element(&self) -> T {
+        if self.xs.count == 0 { __sf_heap_none("`element()`"); }
+        return self.xs.items[0];
+    }
+    fn size(&self) -> int { return self.xs.count; }
+    fn isEmpty(&self) -> bool { return self.xs.count == 0; }
+    fn contains(&self, x: T) -> bool { return self.xs.contains(x); }
+    fn clear(&mut self) { self.xs.clear(); }
+}
+
+// C++'s: the greatest first, and with `std::greater` the least.
+struct __sf_PriorityQueue<T, O> { xs: List<T>, }
+impl<T, O> __sf_PriorityQueue<T, O> {
+    fn new() -> __sf_PriorityQueue<T, O> { return __sf_PriorityQueue<T, O> { xs: List<T>::new() }; }
+    fn push(&mut self, x: T) { __sf_heap_push<T, O>(self.xs, x); }
+    fn emplace(&mut self, x: T) { __sf_heap_push<T, O>(self.xs, x); }
+    fn pop(&mut self) {
+        if self.xs.count == 0 { __sf_heap_none("`pop()`"); }
+        __sf_heap_pop<T, O>(self.xs);
+    }
+    fn top(&self) -> T {
+        if self.xs.count == 0 { __sf_heap_none("`top()`"); }
+        return self.xs.items[0];
+    }
+    fn size(&self) -> int { return self.xs.count; }
+    fn empty(&self) -> bool { return self.xs.count == 0; }
+}
+
+// Python's `heapq`: the least first, in a list, whose values go where Python puts them (two below each place).
+fn __sf_heapq_up<T>(a: *T, from: int, i: int) {
+    while i > from {
+        let above = (i - 1) >> 1;
+        if !(a[i] < a[above]) {
+            return;
+        }
+        __sf_heap_swap<T>(a, i, above);
+        i = above;
+    }
+}
+fn __sf_heapq_down<T>(a: *T, n: int, i: int) {
+    let from = i;
+    let c = 2 * i + 1;
+    while c < n {
+        if c + 1 < n && !(a[c] < a[c + 1]) {
+            c += 1;
+        }
+        __sf_heap_swap<T>(a, i, c);
+        i = c;
+        c = 2 * i + 1;
+    }
+    __sf_heapq_up<T>(a, from, i);
+}
+fn list_heapify<T>(xs: List<T>) {
+    let i = (xs.count >> 1) - 1;
+    while i >= 0 {
+        __sf_heapq_down<T>(xs.items, xs.count, i);
+        i -= 1;
+    }
+}
+fn list_heappush<T>(xs: List<T>, x: T) {
+    xs.push(x);
+    __sf_heapq_up<T>(xs.items, 0, xs.count - 1);
+}
+fn list_heappop<T>(xs: List<T>) -> T {
+    if xs.count == 0 { __sf_heap_none("`heappop()`"); }
+    let n = xs.count - 1;
+    if n > 0 {
+        __sf_heap_swap<T>(xs.items, 0, n);
+        __sf_heapq_down<T>(xs.items, n, 0);
+    }
+    return xs.pop();
+}
+fn list_heapreplace<T>(xs: List<T>, x: T) -> T {
+    if xs.count == 0 { __sf_heap_none("`heapreplace()`"); }
+    let top = xs.items[0];
+    xs.items[0] = x;
+    __sf_heapq_down<T>(xs.items, xs.count, 0);
+    return top;
+}
+fn list_heappushpop<T>(xs: List<T>, x: T) -> T {
+    if xs.count == 0 || !(xs.items[0] < x) { return x; }
+    return list_heapreplace<T>(xs, x);
+}
+fn list_nsmallest<T>(xs: List<T>, n: int) -> List<T> {
+    let all = list_sorted<T>(xs);
+    return all.slice(0, n < 0 ? 0 : n);
+}
+fn list_nlargest<T>(xs: List<T>, n: int) -> List<T> {
+    let all = list_sorted_desc<T>(xs);
+    return all.slice(0, n < 0 ? 0 : n);
+}
+
+// Rust's `Reverse(x)`: `x`, in the other order (a `BinaryHeap` of them has the least first). Its value is `r.0`.
+struct Reverse<T> { _0: T, }
+impl<T> Reverse<T> {
+    fn __lt__(&self, other: Reverse<T>) -> bool { return other._0 < self._0; }
+}
+fn __sf_reverse<T>(x: T) -> Reverse<T> { return Reverse<T> { _0: x }; }

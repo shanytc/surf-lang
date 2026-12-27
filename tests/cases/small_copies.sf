@@ -1,0 +1,15 @@
+struct P3 { a: int, b: int, c: int, }
+struct P40 { a: [i64; 5], }
+fn main() {
+    let a: [int; 20]; let b: [int; 20];
+    for i in 0..20 { a[i] = i * 3 + 1; b[i] = 0; }
+    let p = &a[0]; let q = &b[0];
+    memcpy(q, p, 8); print(b[0], " ", b[1], " ", b[2]);
+    memcpy(q + 2, p + 2, 12); print(b[2], " ", b[3], " ", b[4], " ", b[5]);
+    memcpy(&b[5], &a[5], sizeof(P3)); print(b[5], " ", b[7], " ", b[8]);
+    memcpy(q, p + 1, 40); for i in 0..12 { print(b[i], " "); } print("");
+    memset(q, 0, 4); memset(q + 1, 0, 24); for i in 0..12 { print(b[i], " "); } print("");
+    memset(q, 255, 8); print(b[0], " ", b[1], " ", b[2]);
+    memcpy(q, p, 13); memcpy(q + 9, p, 44); for i in 0..20 { print(b[i], " "); } print("");
+    let s: *u8 = malloc(16); let t = memcpy(s, p, 1); print(s[0]);
+}

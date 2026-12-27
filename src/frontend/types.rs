@@ -626,6 +626,9 @@ pub struct Types {
     /// variables given an empty set (`set()`, see `maps::SET_LITERAL`) of no type written: of
     /// the type of what's added to them first (see `new_set`)
     new_sets: HashSet<String>,
+    /// variables given a generic struct's value made without its types (`BinaryHeap::new()`, see `structs::NEW`),
+    /// and which struct's: of the type of what's first put in it (see `new_generic`)
+    new_generics: HashMap<String, String>,
     /// the maps' structs (`Map<string,int>`) such variables turn out to be, made or not yet
     wanted_maps: std::cell::RefCell<Vec<String>>,
 }
@@ -889,6 +892,7 @@ impl Types {
                 self.hinted.extend(t.hinted);
                 self.new_maps.extend(t.new_maps);
                 self.new_sets.extend(t.new_sets);
+                self.new_generics.extend(t.new_generics);
             }
             crate::fast::together(functions.len(), 2, |at_once| {
                 let all = &mut self.fixed;
@@ -1239,7 +1243,7 @@ impl Types {
     /// list's struct (`List<int>`), which the program may not have a copy of yet.
     pub fn grows(&self, receiver: &Ty, method: &str, args: &[Expr]) -> Option<String> {
         // (and what goes through one in parallel, rayon's: a `vec![...]` is a list there)
-        const GROWING: [&str; 15] = ["push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort", "par_iter", "par_iter_mut", "into_par_iter"];
+        const GROWING: [&str; 22] = ["heapify", "heappush", "heappop", "heapreplace", "heappushpop", "insort", "insort_left", "push", "append", "add", "push_back", "insert", "pop", "pop_at", "remove", "clear", "extend", "reserve", "sort", "par_iter", "par_iter_mut", "into_par_iter"];
         let Ty::Array(element, n) = receiver else { return None };
         // (a list's function standing for the method: `v.list_par_iter<int>()`)
         let method = method.split('<').next().unwrap_or(method);
@@ -1336,6 +1340,60 @@ impl Types {
         Some((v.clone(), self.set_of(&self.of(&args[0]))?))
     }
 
+    /// The variable that a generic struct's value made without its types was given to (see `new_generics`), and the
+    /// struct it turns out to be (`BinaryHeap<int>`) when method `method` is called on it with `args`: `h.push(x)` says
+    /// the type of what it holds, as `push`'s parameters do.
+    fn new_generic(&self, receiver: &Expr, method: &str, args: &[Expr]) -> Option<(String, String)> {
+        let Expr::Variable(v) = super::maps::unmarked(receiver) else { return None };
+        let template = self.new_generics.get(v).filter(|_| self.var(v) == Ty::Unknown)?;
+        Some((v.clone(), self.generic_of(template, method, args)?))
+    }
+
+    /// Java's `queue.poll()` and `queue.peek()` (see `heap.sf`) where a value of type `wanted` goes, not one that may be
+    /// nothing: the method that gives it, and stops the program if there's none (Java's throws).
+    pub fn unboxed(&self, value: &Expr, wanted: &Ty) -> Option<&'static str> {
+        let Expr::Method { receiver, method, args } = super::maps::unmarked(value) else { return None };
+        let sure = match method.as_str() {
+            "poll" => "remove",
+            "peek" => "element",
+            _ => return None,
+        };
+        let Some(Ty::Struct(queue)) = self.of(receiver).record() else { return None };
+        (args.is_empty()
+            && queue.starts_with("PriorityQueue<")
+            && self.defs.method(&queue, sure).is_some()
+            && self.optional_inner(&self.of(value)).is_some_and(|holds| holds == *wanted))
+        .then_some(sure)
+    }
+
+    /// The copy of generic struct `template` whose `method` takes `args`, if they say each of its types.
+    fn generic_of(&self, template: &str, method: &str, args: &[Expr]) -> Option<String> {
+        let (n, says) = self.defs.says.get(template)?;
+        let (_, parts) = says.iter().find(|(name, parts)| name == method && parts.len() == args.len())?;
+        let mut types = vec![Ty::Unknown; *n];
+        for (part, arg) in parts.iter().zip(args) {
+            let Some((which, list)) = part else { continue };
+            let ty = self.by_value(arg);
+            types[*which] = if *list { self.list_element(&ty).or_else(|| ty.array().map(|(e, _)| e)).unwrap_or(Ty::Unknown) } else { ty };
+        }
+        if types.iter().any(|t| matches!(t, Ty::Unknown | Ty::Void)) {
+            return None;
+        }
+        Some(format!("{template}<{}>", types.iter().map(generic_arg).collect::<Vec<_>>().join(",")))
+    }
+
+    /// The type of `struct_name`, if the program has it (else it's asked for: see `wanted_maps`).
+    fn generic_made(&self, struct_name: String) -> Ty {
+        if self.defs.strukt(&struct_name).is_some() {
+            return Ty::Struct(struct_name);
+        }
+        let mut wanted = self.wanted_maps.borrow_mut();
+        if !wanted.contains(&struct_name) {
+            wanted.push(struct_name);
+        }
+        Ty::Unknown
+    }
+
     pub fn list_element(&self, ty: &Ty) -> Option<Ty> {
         match ty {
             Ty::Cell(inner) => match &**inner {
@@ -1429,7 +1487,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         }
         // a tuple's value, by any language's name for it (`t.0`, `t.Item1`, `p.first`)
         if let Some(Ty::Struct(tuple)) = self.of(base).record()
-            && let Some(n) = super::tuples::size(&tuple)
+            && let Some(n) = super::tuples::numbered(&tuple)
             && let Some(canonical) = super::tuples::field(field, n)
         {
             return self.defs.field_type(&tuple, &canonical).map(|t| Ty::from_declared(&t));
@@ -2074,6 +2132,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 Some(first) => self.set_of(&self.of(first)).unwrap_or(Ty::Unknown),
                 None => Ty::Unknown,
             },
+            // a generic struct's value made without its types: of what it's made of, if that says (`BinaryHeap::from(xs)`)
+            Expr::Call { name, args } if structs::new_generic(name).is_some() => {
+                let (template, function) = structs::new_generic(name).expect("checked");
+                self.generic_of(template, function, args).map_or(Ty::Unknown, |made| self.generic_made(made))
+            }
             // `set(xs)`: a set of the values of `xs`
             Expr::Call { name, args } if super::maps::set_from(name).is_some() => match args.first().and_then(|xs| self.values_of(&self.of(xs))) {
                 Some(element) => self.set_of(&element).unwrap_or(Ty::Unknown),
@@ -2244,6 +2307,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             vectors: self.vectors,
             new_maps: self.new_maps.clone(),
             new_sets: self.new_sets.clone(),
+            new_generics: self.new_generics.clone(),
             ..Types::default()
         }
     }
@@ -2465,7 +2529,7 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 }
                 let _ = self.tuple_of(args);
             }
-            Expr::Call { name, args } if name == super::maps::LITERAL || super::maps::set_literal(name).is_some() || super::maps::set_from(name).is_some() => {
+            Expr::Call { name, args } if name == super::maps::LITERAL || super::maps::set_literal(name).is_some() || super::maps::set_from(name).is_some() || structs::new_generic(name).is_some() => {
                 for a in args {
                     self.expr(a);
                 }
@@ -2519,6 +2583,13 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                 // and an empty set without one of what's added to it first
                 if let Some((v, set)) = self.new_set(receiver, method, args) {
                     self.set(&v, set);
+                }
+                // and a generic struct's value made without its types (see `new_generic`)
+                if let Some((v, made)) = self.new_generic(receiver, method, args) {
+                    match self.generic_made(made) {
+                        Ty::Unknown => {}
+                        ty => self.set(&v, ty),
+                    }
                 }
                 // the method's parameters after `self` get the arguments' types
                 let receiver_ty = self.of(receiver);
@@ -2629,6 +2700,15 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                         let map = self.map_named(&key, &value);
                         self.become_map(name, map);
                     }
+                }
+                // a generic struct's value, its types not written: of what's put in it first (see `new_generic`)
+                if let Expr::Call { name: made, .. } = super::maps::unmarked(value)
+                    && let Some((template, _)) = structs::new_generic(made)
+                    && !self.is_fixed(name)
+                    && self.var(name) == Ty::Unknown
+                {
+                    self.found_here |= self.new_generics.insert(name.clone(), template.to_string()).is_none();
+                    self.unsure = true;
                 }
                 // an empty set, its type not written: of what's added to it first (see `new_set`)
                 if let Expr::Call { name: literal, args } = super::maps::unmarked(value)

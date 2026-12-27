@@ -46,6 +46,8 @@ struct Read {
     flows: Pieces<Flow>,
     optionals: Vec<&'static super::super::structs::EnumDef>,
     float_texts: HashMap<u64, Option<String>>,
+    /// what the generic structs made without their types say (see `Defs::says`)
+    says: HashMap<String, (usize, super::super::generics::Says)>,
     c_heap: bool,
 }
 
@@ -270,6 +272,7 @@ impl Parser {
             flows: std::mem::take(&mut self.flows),
             optionals: known,
             float_texts: std::mem::take(&mut self.defs.float_texts),
+            says: std::mem::take(&mut self.defs.says),
             c_heap: std::mem::take(&mut self.defs.c_heap),
         };
         let ordered = self.lambda_count > 0 || !self.lifted.is_empty() || !self.lambda_values.is_empty() || !self.lambda_writes.is_empty();
@@ -332,6 +335,7 @@ impl Parser {
             self.global_uses.extend(read.global_uses);
             self.constants.extend(read.constants);
             self.flows.append(read.flows);
+            self.defs.says.extend(read.says);
             for (bits, text) in read.float_texts {
                 self.defs.float_texts.entry(bits).and_modify(|t| if *t != text { *t = None }).or_insert(text);
             }
@@ -403,6 +407,7 @@ impl Parser {
                 known.push(optional);
             }
         }
+        self.defs.says.extend(read.says);
         for (bits, text) in read.float_texts {
             self.defs.float_texts.entry(bits).and_modify(|t| if *t != text { *t = None }).or_insert(text);
         }

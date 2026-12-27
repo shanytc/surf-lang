@@ -90,7 +90,7 @@ impl Ctx<'_> {
 /// Program `nodes` with the brackets of its maps made calls of their methods.
 pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> Vec<IRNode> {
     // (lists too, for their `==`)
-    if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || s.name.starts_with("List<") || super::tuples::size(&s.name).is_some()) {
+    if !defs.structs.iter().any(|s| s.name.starts_with("Map<") || s.name.starts_with("Set<") || s.name.starts_with("List<") || super::tuples::size(&s.name).is_some()) && defs.says.is_empty() {
         return nodes;
     }
     let types = Types::infer_with(&nodes, HashMap::default(), defs);
@@ -414,6 +414,24 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
 /// `value`, going where a value of type `wanted` goes, rewritten: a map written out as it, a map
 /// of that type.
 fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
+    // a generic struct's value made without its types (`BinaryHeap::new()`, see `structs::NEW`): the function of the
+    // copy that's wanted
+    if made_generic(value, wanted, ctx) {
+        return;
+    }
+    // Java's `int x = queue.poll()`, where there must be one
+    if let Some(sure) = ctx.types.unboxed(value, wanted)
+        && let Expr::Method { method, .. } = unmarked_mut(value)
+    {
+        *method = sure.to_string();
+    }
+    if let Expr::ArrayLit { elems, .. } = value
+        && let Some(element) = ctx.types.list_element(wanted).or_else(|| wanted.array().map(|(element, _)| element))
+    {
+        for one in elems {
+            made_generic(one, &element, ctx);
+        }
+    }
     // a tuple written out where one of as many values is wanted: of that type (`(1, 2)` where a
     // `(float, int)` goes), each value given its own
     if let Expr::Call { name, args } = unmarked(value)
@@ -444,6 +462,66 @@ fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
         return;
     }
     expr(value, ctx);
+}
+
+/// `value`, if it's a generic struct's made without its types (see `structs::NEW`), made a call of the copy `wanted` is (or, where
+/// that's no copy of it, of the one its own arguments say).
+fn made_generic(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) -> bool {
+    let Expr::Call { name, args } = unmarked(value) else { return false };
+    let Some((template, function)) = super::structs::new_generic(name) else { return false };
+    let copy = |ty: &Ty| match ty {
+        Ty::Struct(s) if s.strip_prefix(template).is_some_and(|rest| rest.starts_with('<')) => Some(s.clone()),
+        _ => None,
+    };
+    let Some(owner) = copy(wanted).or_else(|| copy(&ctx.types.of(value))) else { return false };
+    let (name, mut args) = (super::structs::method_function(&owner, function), args.clone());
+    for arg in &mut args {
+        expr(arg, ctx);
+    }
+    *value = Expr::Call { name, args };
+    true
+}
+
+/// The values given to call `e` (or a struct's fields written out) that are generic structs' made without their types
+/// (`f(BinaryHeap::new())`): of the types its parameters are.
+fn generics_in(e: &mut Expr, ctx: &mut Ctx) {
+    let is_new = |e: &Expr| matches!(unmarked(e), Expr::Call { name, .. } if super::structs::new_generic(name).is_some());
+    let own = |ty: &super::Type| Ty::from_declared(ty);
+    match e {
+        Expr::Call { name, args } if args.iter().any(is_new) => {
+            let wanted = ctx.types.param_types(name).unwrap_or_default();
+            for (arg, wanted) in args.iter_mut().zip(wanted) {
+                made_generic(arg, &wanted, ctx);
+            }
+        }
+        Expr::Method { receiver, method, args } if args.iter().any(is_new) => {
+            let receiver = ctx.types.of(receiver);
+            let named = ctx.types.method_named(&receiver, method, args.len(), args.first());
+            let (function, before) = match ctx.types.method_target(&receiver, &named) {
+                MethodTarget::Struct { method, .. } => (method.function.clone(), 1),
+                MethodTarget::Function(function) => (function, 1),
+                MethodTarget::Array(function) => (function, 2),
+                _ => return,
+            };
+            let wanted = ctx.types.param_types(&function).unwrap_or_default();
+            for (arg, wanted) in args.iter_mut().zip(wanted.into_iter().skip(before)) {
+                made_generic(arg, &wanted, ctx);
+            }
+        }
+        Expr::StructLit { name: Some(name), fields, .. } if fields.iter().any(|(_, value)| is_new(value)) => {
+            let types: Vec<(String, Ty)> = ctx.types.defs().strukt(name).map(|s| s.fields.iter().map(|f| (f.name.clone(), own(&f.ty))).collect()).unwrap_or_default();
+            for (i, (field, value)) in fields.iter_mut().enumerate() {
+                let wanted = match field {
+                    Some(field) => types.iter().find(|(name, _)| name == field),
+                    None => types.get(i),
+                };
+                if let Some((_, wanted)) = wanted {
+                    made_generic(value, wanted, ctx);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether `e` is a set written out (`#set(...)`, `#set_from(xs)`, or values in braces that
@@ -623,6 +701,13 @@ pub(crate) fn unmarked(e: &Expr) -> &Expr {
     }
 }
 
+fn unmarked_mut(e: &mut Expr) -> &mut Expr {
+    match e {
+        Expr::At { expr, .. } => unmarked_mut(expr),
+        e => e,
+    }
+}
+
 /// Condition `cond` (an `if`'s) with its last part, `x not in s` (or `k not in m`), the adding
 /// itself, if the `if`'s first statement `first` adds `x` to set `s` (`s.add(x)`) or gives `k` a
 /// value in map `m` that calls nothing (`m[k] = v`): `s.add(x)`, `m.__add_new__(k, v)`, true if
@@ -791,6 +876,7 @@ fn rust_ways(e: &mut Expr, types: &Types) {
 
 /// `e` with each of its maps' brackets made a call, and each map written out made (see the top).
 fn expr(e: &mut Expr, ctx: &mut Ctx) {
+    generics_in(e, ctx);
     // a tuple written out: its struct, of its values' types (see `tuples`)
     if let Expr::Call { name, args } = unmarked(e)
         && name == super::tuples::LITERAL
@@ -825,7 +911,8 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
     // a tuple's value, by any language's name for it (`t.0`, `t.Item1`, `p.first`): its field
     // (see `tuples::field`); and Python's `t[0]`, a number written in the code
     if let Expr::Field { base, field } = e
-        && let Some(n) = super::tuples::size_of(&ctx.types.of(base))
+        && let Some(Ty::Struct(tuple)) = ctx.types.of(base).record()
+        && let Some(n) = super::tuples::numbered(&tuple)
         && let Some(canonical) = super::tuples::field(field, n)
     {
         *field = canonical;
@@ -856,6 +943,9 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
             Some(_) => method(value, "__kept__", Vec::new()),
             None => value,
         };
+        return;
+    }
+    if made_generic(e, &Ty::Unknown, ctx) {
         return;
     }
     // a set written out where no type says what it is: of its own

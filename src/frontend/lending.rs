@@ -106,6 +106,86 @@ pub fn lent(nodes: &[IRNode], types: &Types, defs: &Defs, captured: &HashMap<Str
     (lends, readers)
 }
 
+/// The functions that only work out a value: one `return`, of what reads places and works out numbers, and calls only
+/// functions that do no more. Nothing changes while one runs, so a struct it's lent may be any place at all (`a[i]`, a
+/// field of what a pointer sees), not only a variable no one else can change.
+pub fn still(nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
+    let given: HashMap<&str, &Expr> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, body, .. } => {
+                // (what only says where the statement after it is written isn't one)
+                let mut own = body.iter().filter(|s| !matches!(s, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_))));
+                match (own.next(), own.next()) {
+                    (Some(IRNode::Return(Some(value))), None) => Some((name.as_str(), value)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let mut still: HashSet<String> = given.keys().filter(|f| crate::incremental::stub_is("still", f) != Some(false)).map(|f| f.to_string()).collect();
+    loop {
+        let loud: Vec<String> = still.iter().filter(|f| crate::incremental::stub_is("still", f).is_none() && !only_reads(given[f.as_str()], types, defs, &still)).cloned().collect();
+        if loud.is_empty() {
+            return still;
+        }
+        for f in loud {
+            still.remove(&f);
+        }
+    }
+}
+
+/// Whether working out `e` only reads places, and calls none but functions of `still`.
+fn only_reads(e: &Expr, types: &Types, defs: &Defs, still: &HashSet<String>) -> bool {
+    let plain = |e: &Expr| {
+        let ty = types.of(e);
+        ty.is_number() || matches!(ty, Ty::Bool | Ty::Char | Ty::Ptr(_))
+    };
+    let each = |list: &[Expr]| list.iter().all(|e| only_reads(e, types, defs, still));
+    match e {
+        Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+        Expr::At { expr, .. } => only_reads(expr, types, defs, still),
+        Expr::Field { base, field } => matches!(types.of(base).record(), Some(Ty::Struct(s)) if defs.field_type(&s, field).is_some()) && only_reads(base, types, defs, still),
+        Expr::Unary { op: Token::Minus | Token::Tilde | Token::Bang, expr } => plain(expr) && only_reads(expr, types, defs, still),
+        Expr::Unary { op: Token::Star, expr } => matches!(types.of(expr), Ty::Ptr(_)) && only_reads(expr, types, defs, still),
+        Expr::Binary { left, right, .. } => plain(left) && plain(right) && only_reads(left, types, defs, still) && only_reads(right, types, defs, still),
+        Expr::Ternary { cond, then, otherwise } => plain(then) && plain(otherwise) && [cond, then, otherwise].iter().all(|e| only_reads(e, types, defs, still)),
+        Expr::Call { name, args } => still.contains(name) && each(args),
+        Expr::Method { receiver, method, args } => {
+            matches!(types.method_target(&types.of(receiver), method), MethodTarget::Struct { method: m, .. } if m.receiver && still.contains(&m.function)) && only_reads(receiver, types, defs, still) && each(args)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `e` is a place (`v`, `a[i]`, `p->next.job`), found by reading alone.
+pub fn place(e: &Expr) -> bool {
+    fn reads(e: &Expr) -> bool {
+        match e {
+            Expr::Literal(_) | Expr::Variable(_) | Expr::Sizeof(_) => true,
+            Expr::At { expr, .. } | Expr::Cast { expr, .. } => reads(expr),
+            Expr::Bounds { index, .. } => reads(index),
+            Expr::Field { base, .. } => reads(base),
+            Expr::Unary { op: Token::Minus | Token::Tilde | Token::Bang | Token::Star, expr } => reads(expr),
+            Expr::Binary { left, right, .. } => reads(left) && reads(right),
+            _ => false,
+        }
+    }
+    match e {
+        Expr::At { expr, .. } => place(expr),
+        Expr::Variable(_) => true,
+        Expr::Field { base, .. } => reads(base),
+        Expr::Unary { op: Token::Star, expr } => reads(expr),
+        _ => false,
+    }
+}
+
+/// Whether `e` calls nothing and makes nothing: no other value's working out is changed by it.
+pub fn calls_nothing(e: &Expr) -> bool {
+    !matches!(e, Expr::Call { .. } | Expr::Method { .. } | Expr::StructLit { .. } | Expr::ArrayLit { .. } | Expr::Variant { .. } | Expr::Bind { .. }) && super::optimize::children(e).into_iter().all(calls_nothing)
+}
+
 /// The functions `nodes` use as values (`#function`, `#closure`), added to `found`.
 fn values(nodes: &[IRNode], found: &mut HashSet<String>) {
     super::operators::each_expr(nodes, &mut |e| {

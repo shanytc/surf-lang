@@ -6661,6 +6661,33 @@ impl Parser {
             {
                 self.rust_set()?
             }
+            // a generic struct's value, its types not written, Rust's way: `BinaryHeap::new()` (see `new_generic`)
+            Token::Identifier(id)
+                if *self.peek() == Token::ColonColon
+                    && matches!(self.peek_nth(1), Token::Identifier(_))
+                    && *self.peek_nth(2) == Token::LParen
+                    && self.lookup(&id).is_none()
+                    && self.lexer.generics.as_ref().is_some_and(|g| g.is_template(&id) && !g.is_function(&id)) =>
+            {
+                self.advance(); // its name
+                self.advance(); // `::`
+                let (function, _) = self.identifier("a function's name")?;
+                self.new_generic(&id, &function)?
+            }
+            // and Java's: `new PriorityQueue<>()`
+            Token::Identifier(id)
+                if id == "new"
+                    && matches!(self.peek_nth(1), Token::Less)
+                    && *self.peek_nth(2) == Token::Greater
+                    && *self.peek_nth(3) == Token::LParen
+                    && self.generic_ahead() =>
+            {
+                self.advance(); // `new`
+                let (name, _) = self.identifier("a class")?;
+                self.advance(); // `<`
+                self.advance(); // `>`
+                self.new_generic(&name, "new")?
+            }
             // a set JavaScript's way, `new Set(...)`, and Java's, `new HashSet<>(...)` (see `new_set`)
             Token::Identifier(id)
                 if id == "new"
@@ -7263,6 +7290,25 @@ impl Parser {
             return Ok(args.fold(first, |all, next| Expr::Call { name: name.clone(), args: vec![all, next] }));
         }
         Ok(Expr::Call { name, args })
+    }
+
+    /// Whether the next token names a generic struct (but for the library's lists, maps and sets, made their own ways).
+    fn generic_ahead(&mut self) -> bool {
+        let Token::Identifier(w) = self.peek().clone() else { return false };
+        !matches!(w.as_str(), "Set" | "Map" | "List") && self.lexer.generics.as_ref().is_some_and(|g| g.is_template(&w) && !g.is_function(&w))
+    }
+
+    /// The call of `function` of generic struct `name`, its types not written, after the function's name (see
+    /// `structs::NEW`).
+    fn new_generic(&mut self, name: &str, function: &str) -> PResult<Expr> {
+        if let Some(says) = self.lexer.generics.as_ref().and_then(|g| g.says(name))
+            && !self.defs.says.contains_key(name)
+        {
+            self.defs.says.insert(name.to_string(), says);
+        }
+        let function = format!("{}{name}:{function}", super::structs::NEW);
+        let args = self.arguments(&function)?;
+        Ok(Expr::Call { name: function, args })
     }
 
     /// `(a, b, ...)`, the arguments of a call to `func`; the current token is `(`.

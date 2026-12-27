@@ -324,12 +324,17 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
         lone_return: false,
         lends: HashMap::default(),
         self_readers: HashSet::default(),
+        still: HashSet::default(),
         fresh: HashSet::default(),
         loans: std::sync::Arc::new(super::loop_loans::loans(&nodes, &types, defs)),
     };
     (l.lends, l.self_readers) = super::lending::lent(&nodes, &types, defs, &l.closures);
     l.lends = crate::incremental::settle_flags("lent", std::mem::take(&mut l.lends));
     l.self_readers = crate::incremental::settle_functions("self readers", std::mem::take(&mut l.self_readers));
+    if !l.lends.is_empty() {
+        l.still = super::lending::still(&nodes, &types, defs);
+    }
+    l.still = crate::incremental::settle_functions("still", std::mem::take(&mut l.still));
     // globals that start with constants are data (see `constant_globals`): what sets them is left
     // out of `GLOBALS_FUNCTION`
     let constants = constant_globals(&mut l, &nodes, &types);
@@ -648,6 +653,8 @@ struct Lowering<'a> {
     lends: HashMap<String, Vec<bool>>,
     /// the methods that only read `self` (see `lending`)
     self_readers: HashSet<String>,
+    /// functions that only work out a value (see `lending::still`)
+    still: HashSet<String>,
     /// struct variables that only hold strings, declared just before the statement that gives
     /// them their first value: there's nothing in them to clean up first
     fresh: HashSet<String>,
@@ -4508,7 +4515,7 @@ impl Lowering<'_> {
         let said = Expr::Literal(Literal::String(self.here.clone()));
         let function = if super::runtime::is_runtime(&self.func) { function } else { call(NONNULL, vec![function, said]) };
         let mut lowered = vec![function];
-        lowered.extend(self.args(&params, args, &[], None, false));
+        lowered.extend(self.args(&params, args, (&[], false), None, false));
         let result = if returns.in_memory() {
             let place = self.temp_record(&returns);
             lowered.push(place.clone());
@@ -5199,13 +5206,17 @@ impl Lowering<'_> {
     }
 
     /// Arguments `args` for parameters of types `params`: a struct goes as the address of a copy
-    /// (unless it's a new one already), a struct for a trait as a view of it.
-    fn args(&mut self, params: &[Ty], args: &[Expr], lent: &[bool], receiver: Option<&Expr>, fixed: bool) -> Vec<Expr> {
+    /// (unless it's a new one already), a struct for a trait as a view of it. `lent`: those lent to the function, and
+    /// whether nothing changes while it runs (see `lending::still`).
+    fn args(&mut self, params: &[Ty], args: &[Expr], (lent, still): (&[bool], bool), receiver: Option<&Expr>, fixed: bool) -> Vec<Expr> {
         args.iter()
             .enumerate()
             .map(|(i, a)| match params.get(i) {
                 Some(p) if p.in_memory() && lent.get(i) == Some(&true) => {
                     let others: Vec<&Expr> = receiver.into_iter().chain(args.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| o)).collect();
+                    if still && self.types.of(a) == *p && super::lending::place(a) && others.iter().all(|o| super::lending::calls_nothing(o)) {
+                        return self.expr(a);
+                    }
                     self.lent_arg(a, p, &others)
                 }
                 Some(p) if p.in_memory() => {
@@ -5422,6 +5433,32 @@ impl Lowering<'_> {
                 _ => 0,
             });
         }
+        // `__sf_number(&place)` (in `heap.sf`): 1 if a place holds a number, a character or a bool, which a register holds
+        if name == "__sf_number"
+            && let [place] = args
+        {
+            let held = self.types.of(place).pointee();
+            return int(i64::from(held.is_number() || matches!(held, Ty::Bool | Ty::Char)));
+        }
+        // `memcpy(to, from, sizeof(T))`, `memset(at, 0, 8)`: a few bytes, as many as told here, are moved
+        // where they are, as a struct's are, with no call (where that takes a move or two of up to 16)
+        if let ("memcpy", [to, from, size]) | ("memset", [to, from, size]) = (name, args)
+            && !self.made_by_program(name)
+            && self.types.of(to).is_ptr()
+            && (if name == "memcpy" { self.types.of(from).is_ptr() } else { int_literal(from) == Some(0) })
+            && let Some(size) = match size {
+                Expr::Sizeof(t) => Some(self.size_align(t).0),
+                size => int_literal(size),
+            }
+            && (matches!(size, 1..=6 | 8..=10 | 12) || (16..=64).contains(&size))
+        {
+            let to = cast(self.expr(to), bytes());
+            if name == "memset" {
+                return call(ZERO, vec![to, int(size)]);
+            }
+            let from = cast(self.expr(from), bytes());
+            return call(COPY, vec![to, from, int(size)]);
+        }
         // `__sf_forget(&place)` (in `lists.sf`): what's at a place of any type is let go of
         if name == "__sf_forget"
             && let [place] = args
@@ -5480,7 +5517,7 @@ impl Lowering<'_> {
             Some(p) => {
                 let lent = self.lends.get(name).cloned().unwrap_or_default();
                 let fixed = fixed(name, p);
-                self.args(p, args, &lent, None, fixed)
+                self.args(p, args, (&lent, self.still.contains(name)), None, fixed)
             }
             None => {
                 let mut lowered = Vec::new();
@@ -5571,7 +5608,7 @@ impl Lowering<'_> {
         };
         let lent = self.lends.get(&function).map(|l| l.get(1..).unwrap_or_default().to_vec()).unwrap_or_default();
         let mut lowered = vec![first];
-        lowered.extend(self.args(&params, args, &lent, Some(receiver), false));
+        lowered.extend(self.args(&params, args, (&lent, self.still.contains(&function)), Some(receiver), false));
         if returns.in_memory() {
             let result = self.temp_record(&returns);
             lowered.push(result.clone());
@@ -5698,7 +5735,7 @@ impl Lowering<'_> {
             let params = self.types.param_types(&m.function).unwrap_or_default();
             let function = self.constructor_function(strukt, &m.function);
             let mut args = vec![target];
-            args.extend(self.args(params.get(1..).unwrap_or_default(), &values, &[], None, false));
+            args.extend(self.args(params.get(1..).unwrap_or_default(), &values, (&[], false), None, false));
             return call(&function, args);
         }
         let def = self.defs.strukt(strukt).expect("a struct literal's struct").clone();

@@ -227,6 +227,19 @@ fn drop_calls(program: &mut [IRNode], empty: &HashSet<String>) {
     }
 }
 
+/// `args` where `e` reads the variables `params`.
+fn put_in(e: &mut Expr, params: &[String], args: &[Expr]) {
+    if let Expr::Variable(name) = e
+        && let Some(i) = params.iter().position(|p| p == name)
+    {
+        *e = args[i].clone();
+        return;
+    }
+    for inner in children_mut(e) {
+        put_in(inner, params, args);
+    }
+}
+
 /// The functions of `program` that are put in place of their calls: those that only return a
 /// small expression that calls nothing (so its parts can be worked out in any order, wherever
 /// the call was), of the type the function returns, and that don't take a parameter's address.
@@ -255,10 +268,20 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
             _ => children(e).into_iter().any(|c| address_taken(c, names)),
         }
     }
-    program
+    // (a comparison, or some put together: 0 or 1, which a function that gives a `bool` may return; only put in place
+    // where it's tested, see `Optimizer::tested`)
+    fn truth_of(e: &Expr) -> bool {
+        match e {
+            Expr::Binary { op: Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual | Token::EqualEqual | Token::BangEqual | Token::AndAnd | Token::OrOr, .. } => true,
+            Expr::Unary { op: Token::Bang, .. } => true,
+            _ => false,
+        }
+    }
+    let mut found: HashMap<String, (Vec<String>, Expr)> = program
         .iter()
         .filter_map(|n| match n {
-            IRNode::Function { name, params, body, .. } if name != "main" && !super::runtime::is_runtime(name) => {
+            // (a method's name begins as the runtime's do)
+            IRNode::Function { name, params, body, .. } if name != "main" && (!super::runtime::is_runtime(name) || name.starts_with("__sf_m") && name[6..].starts_with(|c: char| c.is_ascii_digit())) => {
                 let [IRNode::Return(Some(value))] = &body[..] else { return None };
                 if params.last().is_some_and(|(p, _)| p == "__sf_ret") {
                     return None;
@@ -267,12 +290,44 @@ fn inlinable(program: &[IRNode], types: &Types) -> HashMap<String, (Vec<String>,
                 let fits = size(value) <= 16
                     && !calls(value)
                     && !address_taken(value, &names)
-                    && types.of(value).resolved() == types.returns(name).resolved();
-                fits.then(|| (name.clone(), (names, value.clone())))
+                    && (types.of(value).resolved() == types.returns(name).resolved() || matches!(types.returns(name).resolved(), Ty::Bool | Ty::U8) && truth_of(value));
+                // (`b < a` of parameters `a` and `b`, the greatest first: `a > b`, which reads them in their order)
+                let value = match value {
+                    Expr::Binary { left, op: op @ (Token::Less | Token::Greater), right }
+                        if matches!((&**left, &**right, &names[..]), (Expr::Variable(l), Expr::Variable(r), [a, b]) if l == b && r == a) =>
+                    {
+                        Expr::Binary { left: right.clone(), op: if *op == Token::Less { Token::Greater } else { Token::Less }, right: left.clone() }
+                    }
+                    value => value.clone(),
+                };
+                fits.then(|| (name.clone(), (names, value)))
             }
             _ => None,
         })
-        .collect()
+        .collect();
+    // (one that only passes its parameters on to one of these, as a heap's order does to a struct's own `__lt__`: what
+    // that one works out)
+    let passed: Vec<(String, (Vec<String>, Expr))> = program
+        .iter()
+        .filter_map(|n| match n {
+            IRNode::Function { name, params, body, .. } if name != "main" && (!super::runtime::is_runtime(name) || super::structs::method_parts(name).is_some()) => {
+                let [IRNode::Return(Some(Expr::Call { name: to, args }))] = &body[..] else { return None };
+                let (given, value) = found.get(to)?;
+                let names: Vec<String> = params.iter().map(|(p, _)| format!("{name}_{p}{}", crate::shared::VAR_NAME_EXTENSION)).collect();
+                let on = args.len() == given.len()
+                    && args.iter().zip(given).all(|(arg, param)| matches!(arg, Expr::Variable(v) if names.contains(v)) && types.of(arg).resolved() == types.var(param).resolved())
+                    && types.returns(name).resolved() == types.returns(to).resolved();
+                on.then(|| {
+                    let mut value = value.clone();
+                    put_in(&mut value, given, args);
+                    (name.clone(), (names, value))
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    found.extend(passed);
+    found
 }
 
 /// Calls of C's math functions call Surf's own (`exp` is `__sf_exp`, see `runtime::own_math`),
@@ -740,6 +795,7 @@ impl Optimizer<'_> {
         match node {
             IRNode::If { mut cond, then_branch, else_branch } => {
                 self.expr(&mut cond);
+                self.tested(&mut cond);
                 match truth(&cond) {
                     Some(true) => {
                         self.changed = true;
@@ -766,6 +822,7 @@ impl Optimizer<'_> {
             IRNode::Loop { mut cond, body, step } => {
                 if let Some(cond) = &mut cond {
                     self.expr(cond);
+                    self.tested(cond);
                 }
                 match cond.as_ref().and_then(truth) {
                     // never runs
@@ -847,7 +904,16 @@ impl Optimizer<'_> {
         for inner in children_mut(e) {
             self.expr(inner);
         }
-        if let Some(inlined) = self.inlined(e) {
+        match e {
+            Expr::Ternary { cond, .. } => self.tested(cond),
+            Expr::Binary { left, op: Token::AndAnd | Token::OrOr, right } => {
+                self.tested(left);
+                self.tested(right);
+            }
+            Expr::Unary { op: Token::Bang, expr } => self.tested(expr),
+            _ => {}
+        }
+        if let Some(inlined) = self.inlined(e).filter(|inlined| self.types.of(inlined).resolved() == self.types.of(e).resolved()) {
             *e = inlined;
             self.changed = true;
             // (what's put in may be worked out further: `sign(5)` is `1`)
@@ -858,6 +924,18 @@ impl Optimizer<'_> {
         if let Some(folded) = self.fold(e) {
             *e = folded;
             self.changed = true;
+        }
+    }
+
+    /// `e`, which is only tested: the call of a small function that gives a `bool` put in place, whose expression
+    /// gives an int's 0 or 1.
+    fn tested(&mut self, e: &mut Expr) {
+        if let Some(inlined) = self.inlined(e) {
+            *e = inlined;
+            self.changed = true;
+            for inner in children_mut(e) {
+                self.expr(inner);
+            }
         }
     }
 
@@ -889,25 +967,22 @@ impl Optimizer<'_> {
         fn uses(e: &Expr, name: &str) -> usize {
             usize::from(matches!(e, Expr::Variable(v) if v == name)) + children(e).into_iter().map(|c| uses(c, name)).sum::<usize>()
         }
+        // (a comparison of its two values, `a < b`: they may be read from memory, in the same order as before)
+        let in_order = matches!((body, &params[..]), (Expr::Binary { left, op: Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual, right }, [a, b])
+            if matches!((&**left, &**right), (Expr::Variable(l), Expr::Variable(r)) if l == a && r == b));
+        let read = |e: &Expr| match e {
+            Expr::Unary { op: Token::Star, expr } => in_order && free(expr),
+            Expr::At { expr, .. } => in_order && matches!(&**expr, Expr::Unary { op: Token::Star, expr } if free(expr)),
+            _ => false,
+        };
         let fits = args.iter().zip(params).all(|(arg, param)| {
-            free(arg) && self.types.of(arg).resolved() == self.types.var(param).resolved() && (simple(arg) || uses(body, param) <= 1)
+            (free(arg) || read(arg)) && self.types.of(arg).resolved() == self.types.var(param).resolved() && (simple(arg) || uses(body, param) <= 1)
         });
         if !fits {
             return None;
         }
-        fn put(e: &mut Expr, params: &[String], args: &[Expr]) {
-            if let Expr::Variable(name) = e
-                && let Some(i) = params.iter().position(|p| p == name)
-            {
-                *e = args[i].clone();
-                return;
-            }
-            for inner in children_mut(e) {
-                put(inner, params, args);
-            }
-        }
         let mut inlined = body.clone();
-        put(&mut inlined, params, args);
+        put_in(&mut inlined, params, args);
         Some(inlined)
     }
 

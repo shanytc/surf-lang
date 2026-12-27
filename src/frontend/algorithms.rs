@@ -218,3 +218,161 @@ pub fn uses_result(tokens: &[Tok]) -> bool {
     let own = tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && word(w, 1) == Some("Result"));
     !own && (0..tokens.len()).any(|i| word(tokens, i) == Some("Result") && is(tokens, i + 1, &Token::Less))
 }
+
+/// Heaps made Surf's (see `heap.sf`): Python's `heapq` functions, methods of the list they're given; C++'s
+/// `std::priority_queue<T>`, `__sf_PriorityQueue<T, ...>` with its order as a type, one declared with no value made an
+/// empty one. Rust's `BinaryHeap` and Java's `PriorityQueue` have their own names there. Whether the program uses any.
+pub fn heaps(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
+    let own = |name: &str| tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union")) && word(w, 1) == Some(name));
+    let mine = ["BinaryHeap", "PriorityQueue", "priority_queue"].map(|name| !own(name));
+    let std_names = tokens.windows(3).any(|w| word(w, 0) == Some("using") && word(w, 1) == Some("namespace") && word(w, 2) == Some("std"));
+    let mut any = false;
+    if mine[0] && !own("Reverse") && tokens.iter().any(|t| t.0 == Token::Identifier("BinaryHeap".to_string())) {
+        reverses(tokens);
+    }
+    // (whether each `{` open is a struct's or a class's, whose fields are given no value here)
+    let (mut braces, mut declares): (Vec<bool>, bool) = (Vec::new(), false);
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i].0 {
+            Token::Identifier(w) if matches!(w.as_str(), "struct" | "class" | "union") => declares = true,
+            Token::LBrace => braces.push(std::mem::take(&mut declares)),
+            Token::RBrace => {
+                braces.pop();
+            }
+            Token::SemiColon => declares = false,
+            _ => {}
+        }
+        if let Some(("heapq", function, open)) = imports.called(tokens, i) {
+            let function = function.to_string();
+            let Some((given, close)) = values(tokens, open) else { break };
+            let made = match (function.as_str(), &given[..]) {
+                ("heapify" | "heappop" | "heappush" | "heapreplace" | "heappushpop", [xs, rest @ ..]) => method(tokens, i, close, &function, xs, rest),
+                ("nsmallest" | "nlargest", [n, xs]) => method(tokens, i, close, &function, xs, std::slice::from_ref(n)),
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+            tokens.splice(i..=close, made);
+            any = true;
+            i += 1;
+            continue;
+        }
+        let Some(name) = word(tokens, i) else {
+            i += 1;
+            continue;
+        };
+        any |= (name == "BinaryHeap" && mine[0]) || (name == "PriorityQueue" && mine[1]);
+        if name != "priority_queue" || !mine[2] || !is(tokens, i + 1, &Token::Less) {
+            i += 1;
+            continue;
+        }
+        let qualified = i >= 2 && tokens[i - 1].0 == Token::ColonColon && word(tokens, i - 2) == Some("std");
+        if !qualified && !std_names {
+            i += 1;
+            continue;
+        }
+        // (its types: the values', what holds them, and their order)
+        let (mut depth, mut k, mut types) = (1i32, i + 2, vec![Vec::<Tok>::new()]);
+        while k < tokens.len() && depth > 0 {
+            let span = tokens[k].1;
+            match tokens[k].0 {
+                Token::Less => depth += 1,
+                Token::Greater => depth -= 1,
+                // (`>>`, two closed)
+                Token::Shr => {
+                    tokens[k].0 = Token::Greater;
+                    tokens.insert(k + 1, (Token::Greater, span));
+                    depth -= 1;
+                }
+                Token::SemiColon | Token::LBrace | Token::EOF => break,
+                Token::Comma if depth == 1 => {
+                    types.push(Vec::new());
+                    k += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if depth > 0 {
+                types.last_mut().expect("one at least").push(tokens[k].clone());
+            }
+            k += 1;
+        }
+        let least = types.get(2).is_some_and(|order| (0..order.len()).any(|n| word(order, n) == Some("greater")));
+        let known = least || types.get(2).is_none_or(|order| (0..order.len()).any(|n| word(order, n) == Some("less")));
+        if depth != 0 || !known {
+            i += 1;
+            continue;
+        }
+        let at = tokens[i].1;
+        let named = |w: &str| (Token::Identifier(w.to_string()), at);
+        let mut ty = vec![named("__sf_PriorityQueue"), (Token::Less, at)];
+        ty.extend(types[0].iter().cloned());
+        ty.extend([(Token::Comma, at), named(if least { "__sf_Least" } else { "__sf_Most" }), (Token::Less, at)]);
+        ty.extend(types[0].iter().cloned());
+        ty.extend([(Token::Greater, at), (Token::Greater, at)]);
+        let start = if qualified { i - 2 } else { i };
+        let (mut made, mut end) = (ty.clone(), k);
+        // `std::priority_queue<int> q;`: an empty one
+        if !braces.last().copied().unwrap_or(false) && word(tokens, k).is_some() && is(tokens, k + 1, &Token::SemiColon) {
+            made.extend([tokens[k].clone(), (Token::Assign, at)]);
+            made.extend(ty);
+            made.extend([(Token::ColonColon, at), named("new"), (Token::LParen, at), (Token::RParen, at)]);
+            end = k + 1;
+        }
+        i = start + made.len();
+        tokens.splice(start..end, made);
+        any = true;
+    }
+    any
+}
+
+/// Rust's `Reverse(x)`: `__sf_reverse(x)` where it's a value, and `Reverse { _0: x }` where it's a pattern, which is what
+/// comes before a `=` or a `=>`, by itself or in another's brackets (`while let Some(Reverse(x)) = heap.pop()`).
+fn reverses(tokens: &mut Vec<Tok>) {
+    let mut i = 0;
+    while i < tokens.len() {
+        let named = word(tokens, i) == Some("Reverse") && is(tokens, i + 1, &Token::LParen) && (i == 0 || tokens[i - 1].0 != Token::Dot);
+        let close = if named { values(tokens, i + 1).map(|(_, close)| close) } else { None };
+        let Some(close) = close else {
+            i += 1;
+            continue;
+        };
+        let mut after = close + 1;
+        let pattern = loop {
+            match tokens.get(after).map(|t| &t.0) {
+                // (`=>` is read as `=` and `>`)
+                Some(Token::Assign) => break true,
+                Some(Token::RParen) => after += 1,
+                // (another value beside it in the same brackets: where those close)
+                Some(Token::Comma) => {
+                    let mut depth = 0;
+                    while let Some((t, _)) = tokens.get(after) {
+                        match t {
+                            Token::LParen | Token::LBracket => depth += 1,
+                            Token::RParen | Token::RBracket if depth == 0 => break,
+                            Token::RParen | Token::RBracket => depth -= 1,
+                            Token::SemiColon | Token::LBrace | Token::RBrace | Token::EOF => break,
+                            _ => {}
+                        }
+                        after += 1;
+                    }
+                    if !is(tokens, after, &Token::RParen) {
+                        break false;
+                    }
+                }
+                _ => break false,
+            }
+        };
+        let at = tokens[i].1;
+        if pattern {
+            tokens[close].0 = Token::RBrace;
+            tokens[i + 1].0 = Token::LBrace;
+            tokens.splice(i + 2..i + 2, [(Token::Identifier("_0".to_string()), at), (Token::Colon, at)]);
+        } else {
+            tokens[i].0 = Token::Identifier("__sf_reverse".to_string());
+        }
+        i += 2;
+    }
+}
