@@ -892,3 +892,38 @@ fn programs_read_their_arguments() {
     assert!(!jobs.is_empty());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// What a program printed is written out where it ends, though threads that nothing waits for are
+/// still using the output just then. (Windows stops them before msvcrt writes out the rest, which
+/// it doesn't if one held its lock: one run in seven of this program printed nothing.)
+#[test]
+fn threads_still_running_lose_no_output() {
+    let source = r#"fn main() {
+    let started = 0;
+    for k in 0..4 {
+        go func() {
+            atomic.AddInt32(&started, 1);
+            loop { fflush(0); }
+        }();
+    }
+    while atomic.LoadInt32(&started) < 4 { }
+    print("all of it");
+}
+"#;
+    for target in Target::ALL.into_iter().filter(|t| common::target_usable(*t)) {
+        let dir = workspace(&format!("still-running-{target}"), source);
+        let exe = exe_name(target);
+        let built = surf(&["prog.sf", "-t", target.name(), "-o", &exe], &dir);
+        assert_eq!(built.code, 0, "{}", built.stderr);
+        let runs: Vec<usize> = (0..60).collect();
+        let lost: Vec<String> = common::parallel_map(&runs, |_| {
+            let ran = Command::new(dir.join(&exe)).output().expect("run the program");
+            let stdout = common::normalise(&ran.stdout);
+            (stdout != "all of it\n" || ran.status.code() != Some(0)).then(|| format!("{:?}, printed {stdout:?}", ran.status.code()))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        assert!(lost.is_empty(), "{target}: {} of {} runs: {}", lost.len(), runs.len(), lost[0]);
+    }
+}

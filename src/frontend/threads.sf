@@ -1469,6 +1469,11 @@ fn __sf_thread_start(body: fn()) -> *u8 {
     if !__sf_threads_started {
         __sf_lock_init(&__sf_print_mutex as *u8);
         __sf_threads_started = true;
+#ifdef _WIN32
+        // (Windows stops the other threads before msvcrt writes out what was printed, and writes
+        // nothing if one of them was using it just then: it's written before that)
+        atexit(__sf_write_out);
+#endif
         // (from now on blocks come from the system's heap, which threads may share)
         __sf_blocks_shared();
     }
@@ -1481,6 +1486,15 @@ fn __sf_thread_start(body: fn()) -> *u8 {
     }
     return os;
 }
+
+#ifdef _WIN32
+
+// Writes out everything printed so far (where a program with threads ends, however it does).
+fn __sf_write_out() {
+    fflush(0);
+}
+
+#endif
 
 // What a new thread does (`slot` is where its function is): runs the function, then lets go of it.
 fn __sf_thread_body(slot: *u8) {
