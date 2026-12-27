@@ -1,0 +1,54 @@
+// A `*u8` and text where one value or the other is wanted: `c ? "text" : p` is C's, one of two
+// addresses; a string that's given what a `*u8` points at has a copy of its own. Nothing before
+// the bytes a `*u8` points at is touched (a string's count would be there).
+fn block(text: *u8) -> *u8 {
+    let p: *u8 = malloc(96);
+    memset(p, 35, 96);
+    strcpy(p + 32, text);
+    return p + 32;
+}
+
+// how many of the 32 bytes before it are as they were
+fn untouched(p: *u8) -> int {
+    let n = 0;
+    for i in 1..=32 { if p[0 - i] == 35 { n += 1; } }
+    return n;
+}
+
+fn name_of(why: *u8, k: int) -> int {
+    let said = why == 0 ? "nothing where a value is needed" : why;
+    let other: *u8 = k > 1 ? why : "a text that is longer than seven";
+    let third = k == 0 ? "no" : k == 1 ? "one that is longer" : why;
+    printf("%s|%s|%s\n", said, other, third);
+    return (said == why ? 1 : 0) + (other == why ? 2 : 0) + (third == why ? 4 : 0);
+}
+
+fn main() {
+    let p = block("0123456789abcdefghijklmnopqrstuvwxyz");
+    let odd = block("odd") + 1;
+    for k in 0..3 { print(name_of(p, k), " ", name_of(odd, k), " ", name_of(0, k == 2 ? 1 : k)); }
+    print(untouched(p), " ", untouched(odd - 1));
+
+    // the pointer itself: what's written there is seen
+    let same = p != 0 ? p : "none";
+    same[0] = 'X';
+    printf("%c %s\n", p[0], same);
+
+    // a string's own copy
+    let kept = "a string that is long";
+    kept = p;
+    p[0] = 'Y';
+    print(kept, " ", kept.len());
+    let q = p;
+    if untouched(p) == 32 { q = "written in the code, and long"; }
+    print(q);
+    q = p;
+    print(q);
+    let m = match untouched(p) { 31 => "nothing where a value", _ => p };
+    print(m);
+    for i in 0..5 {
+        kept = i % 2 == 0 ? p : "or this one, which is long";
+        print(kept);
+    }
+    print(untouched(p));
+}

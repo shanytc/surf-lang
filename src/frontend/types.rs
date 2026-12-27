@@ -472,6 +472,16 @@ impl Ty {
     }
 }
 
+/// Whether `e` can only be text written in the code: that, or one of several.
+pub(crate) fn all_written(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(Literal::String(_)) => true,
+        Expr::At { expr, .. } => all_written(expr),
+        Expr::Ternary { then, otherwise, .. } => all_written(then) && all_written(otherwise),
+        _ => false,
+    }
+}
+
 /// Whether `e` is nothing written in the code: `null`, `None`, `nullptr`, `nil`.
 pub fn is_nothing(e: &Expr) -> bool {
     match e {
@@ -2121,7 +2131,12 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             Expr::Ternary { then, otherwise, .. } => match (is_nothing(then), is_nothing(otherwise)) {
                 (false, true) => self.maybe(&self.of(then)),
                 (true, false) => self.maybe(&self.of(otherwise)),
-                _ => self.of(then).join(&self.of(otherwise)),
+                _ => match (self.of(then), self.of(otherwise)) {
+                    // (`p ? p : "none"`, of a `*u8` and text written in the code: C's, the address of one of them)
+                    (Ty::Str, p @ Ty::Ptr(_)) if p.is_text() && all_written(then) => p,
+                    (p @ Ty::Ptr(_), Ty::Str) if p.is_text() && all_written(otherwise) => p,
+                    (a, b) => a.join(&b),
+                },
             },
             // a map written out: of the type of the variable it's given to (see `maps`)
             Expr::Call { name, .. } if name == super::maps::LITERAL => Ty::Unknown,

@@ -3632,11 +3632,13 @@ impl Lowering<'_> {
                 then: Part::new(self.value_into_place(then, &ty)),
                 otherwise: Part::new(self.value_into_place(otherwise, &ty)),
             },
-            Expr::Ternary { cond, then, otherwise } => Expr::Ternary {
-                cond: Part::new(self.condition(cond)),
-                then: Part::new(self.expr(then)),
-                otherwise: Part::new(self.expr(otherwise)),
-            },
+            Expr::Ternary { cond, then, otherwise } => {
+                let text = ty.is_ptr() && ty.is_text();
+                let cond = self.condition(cond);
+                let mut side = |e: &Expr| if text { self.c_side(e) } else { self.expr(e) };
+                let (then, otherwise) = (side(then), side(otherwise));
+                Expr::Ternary { cond: Part::new(cond), then: Part::new(then), otherwise: Part::new(otherwise) }
+            }
             Expr::Chain { operands, ops } => Expr::Chain { operands: operands.iter().map(|o| self.expr(o)).collect(), ops: ops.clone() },
             Expr::Sizeof(t) => Expr::Sizeof(self.lower_type(t)),
             Expr::Bind { name, value, body } => self.bind(name, value, body),
@@ -3950,6 +3952,7 @@ impl Lowering<'_> {
         }
         match e {
             Expr::At { expr, .. } => self.new_string(expr),
+            _ if !matches!(e, Expr::Literal(_)) && self.copied_text(&self.types.of(e)) => true,
             // (a function written in the program, as a value: data, never let go of)
             Expr::Call { name, .. } if name == structs::FUNCTION => false,
             // (an enum's `c.name` is made each time; the text an enum of strings stands for is written in the code)
@@ -4126,6 +4129,25 @@ impl Lowering<'_> {
         let lowered = made(self);
         self.ahead = ahead;
         lowered
+    }
+
+    /// `e` where a `*u8` is wanted: text written in the code is C's text, not a string.
+    fn c_side(&mut self, e: &Expr) -> Expr {
+        match e {
+            Expr::Literal(Literal::String(_)) => e.clone(),
+            Expr::At { expr, .. } => self.c_side(expr),
+            Expr::Ternary { cond, then, otherwise } => {
+                let cond = self.condition(cond);
+                Expr::Ternary { cond: Part::new(cond), then: Part::new(self.c_side(then)), otherwise: Part::new(self.c_side(otherwise)) }
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    /// Whether `e` is a `*u8` where a string is wanted (`s = p`, where nothing says what `s` is): what it points at is copied,
+    /// as it has no count before it. (In the runtime's own functions a `*u8` is a string.)
+    fn copied_text(&self, ty: &Ty) -> bool {
+        ty.is_ptr() && ty.is_text() && !super::runtime::is_runtime(&self.func)
     }
 
     /// String `e` to look at.
@@ -4366,6 +4388,9 @@ impl Lowering<'_> {
             }
             _ => {
                 let ty = self.types.of(e);
+                if self.copied_text(&ty) {
+                    return self.as_string(e, &ty);
+                }
                 self.plain_expr(e, if ty.counted() { &ty } else { &Ty::Str })
             }
         }

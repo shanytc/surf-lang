@@ -19,6 +19,10 @@ __sf_c_ends db 8 dup(?)
 __sf_c_end db 256 dup(?)
 __sf_c_buffer db 8208 dup(?)
 
+; (with threads: held from where a function starts to use what's above to where it's done)
+;; lock:
+__sf_c_lock db 8 dup(?)
+
 ;; words:
 .data
 __sf_c_null db "(null)",0
@@ -143,17 +147,25 @@ __sf_c_no_end:
     call ExitProcess
 exit endp
 
-;; fflush: __sf_c_room
+;; fflush: __sf_c_room fflush_out fflush_end
 fflush proc
     push rdi
     push rbp
     sub rsp, 40
+;; fflush_lock:
+    lea rcx, [__sf_c_lock]
+    call AcquireSRWLockExclusive
+;; fflush_out:
     mov rdi, qword ptr [__sf_c_at]
     test rdi, rdi
     jz __sf_c_nothing
     call __sf_c_room
     mov qword ptr [__sf_c_at], rdi
 __sf_c_nothing:
+;; fflush_unlock:
+    lea rcx, [__sf_c_lock]
+    call ReleaseSRWLockExclusive
+;; fflush_end:
     xor eax, eax
     add rsp, 40
     pop rbp
@@ -211,9 +223,15 @@ __sf_c_not_line:
     ret
 putchar endp
 
-;; __sf_c_open: state
+;; __sf_c_open: state open_out
 ; rdi: where the next byte goes. The first time: where that is, and whether a person sees it there
 __sf_c_open proc
+;; open_lock:
+    sub rsp, 40
+    lea rcx, [__sf_c_lock]
+    call AcquireSRWLockExclusive
+    add rsp, 40
+;; open_out:
     mov rdi, qword ptr [__sf_c_at]
     test rdi, rdi
     jnz __sf_c_opened
@@ -231,7 +249,7 @@ __sf_c_opened:
     ret
 __sf_c_open endp
 
-;; __sf_c_close: __sf_c_room
+;; __sf_c_close: __sf_c_room close_end
 ; keeps what's in the buffer up to rdi, or writes it where a person looks on, or it's full
 __sf_c_close proc
     sub rsp, 40
@@ -244,6 +262,10 @@ __sf_c_write:
     call __sf_c_room
 __sf_c_keep:
     mov qword ptr [__sf_c_at], rdi
+;; close_unlock:
+    lea rcx, [__sf_c_lock]
+    call ReleaseSRWLockExclusive
+;; close_end:
     add rsp, 40
     ret
 __sf_c_close endp

@@ -893,6 +893,36 @@ fn programs_read_their_arguments() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// What several threads print at once, more than any buffer holds, comes out whole, each line once.
+#[test]
+fn what_threads_print_at_once_comes_out_whole() {
+    let source = r#"fn work(k: int) {
+    for i in 0..3000 { printf("thread %d says line %d, and there's no more to say\n", k, i); }
+}
+fn main() {
+    var wg sync.WaitGroup;
+    for k in 0..8 {
+        wg.Add(1);
+        go func() { work(k); wg.Done(); }();
+    }
+    wg.Wait();
+    puts("done");
+}
+"#;
+    let mut all: Vec<String> = (0..8).flat_map(|k| (0..3000).map(move |i| format!("thread {k} says line {i}, and there's no more to say"))).collect();
+    all.sort();
+    for target in Target::ALL.into_iter().filter(|t| common::target_usable(*t)) {
+        let dir = workspace(&format!("threads-print-{target}"), source);
+        for level in ["-O0", "-O2", "-Os"] {
+            let r = surf(&["prog.sf", "-t", target.name(), level, "--run"], &dir);
+            let mut lines: Vec<&str> = r.stdout.lines().collect();
+            assert_eq!((r.code, lines.pop()), (0, Some("done")), "{target} {level}: {}", r.stderr);
+            lines.sort();
+            assert!(lines == all, "{target} {level}: {} lines, not {}", lines.len(), all.len());
+        }
+    }
+}
+
 /// What a program printed is written out where it ends, though threads that nothing waits for are
 /// still using the output just then. (Windows stops them before msvcrt writes out the rest, which
 /// it doesn't if one held its lock: one run in seven of this program printed nothing.)

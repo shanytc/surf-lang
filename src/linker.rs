@@ -152,8 +152,9 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> Str
     let own_c = if let Some(every_form) = small_c {
         let has: crate::fast::HashSet<&str> = read.iter().flat_map(|o| &o.symbols).filter(|(_, section, _, outside)| *outside && *section > 0).map(|(name, ..)| *name).collect();
         let named: crate::fast::HashSet<&str> = read.iter().flat_map(|o| wanted(o).into_iter().zip(&o.symbols)).filter(|(wanted, (name, ..))| *wanted && !has.contains(name)).map(|(_, (name, ..))| *name).collect();
+        let threads = named.contains("CreateThread");
         let functions: Vec<&str> = named.into_iter().filter(|name| library(name) == "msvcrt.dll").collect();
-        crate::small_c::object(&functions, every_form)
+        crate::small_c::object(&functions, every_form, threads)
     } else {
         None
     };

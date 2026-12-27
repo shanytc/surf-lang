@@ -12,7 +12,9 @@ const SYSTEM: [&str; 16] = [
 ];
 
 /// Windows' functions that `small_c.asm` calls.
-const CALLED: [&str; 8] = ["GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "GetStdHandle", "GetConsoleMode", "WriteFile", "ExitProcess"];
+const CALLED: [&str; 10] = [
+    "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "GetStdHandle", "GetConsoleMode", "WriteFile", "ExitProcess", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
+];
 
 /// Among a program's libraries: it has to have C's library whole. (It gives `printf` a float, or it's made to be
 /// small: the functions here take some bytes.)
@@ -50,8 +52,9 @@ pub fn dll_of(name: &str) -> Option<&'static str> {
 }
 
 /// The assembly of what a program that calls `functions` of C's library needs; None if that's another too.
-/// (`putchar` is here as well.) `every_form` is whether `printf` has to know every one.
-fn text(functions: &[&str], every_form: bool) -> Option<String> {
+/// (`putchar` is here as well.) `every_form` is whether `printf` has to know every one, `threads` whether the program
+/// starts any: one of them at a time prints.
+fn text(functions: &[&str], every_form: bool, threads: bool) -> Option<String> {
     let own = |f: &&str| OWN.contains(f) || *f == "putchar";
     if !functions.iter().all(|f| own(f) || SYSTEM.contains(f)) {
         return None;
@@ -75,6 +78,16 @@ fn text(functions: &[&str], every_form: bool) -> Option<String> {
         }
         if ["printf", "puts", "putchar", "fflush"].iter().any(|f| has(&wanted, f)) {
             wanted.extend(["exit_flush", "fflush"]);
+        }
+    }
+    let prints = ["printf", "puts", "putchar"].iter().any(|f| has(&wanted, f));
+    if threads && (prints || has(&wanted, "fflush")) {
+        wanted.push("lock");
+        if has(&wanted, "fflush") {
+            wanted.extend(["fflush_lock", "fflush_unlock"]);
+        }
+        if prints {
+            wanted.extend(["open_lock", "close_unlock"]);
         }
     }
     let mut at = 0;
@@ -103,8 +116,8 @@ fn text(functions: &[&str], every_form: bool) -> Option<String> {
 }
 
 /// The object file of what a program that calls `functions` of C's library needs (see `text`).
-pub fn object(functions: &[&str], every_form: bool) -> Option<Vec<u8>> {
-    crate::assembler::assemble(&text(functions, every_form)?).ok()
+pub fn object(functions: &[&str], every_form: bool, threads: bool) -> Option<Vec<u8>> {
+    crate::assembler::assemble(&text(functions, every_form, threads)?).ok()
 }
 
 #[cfg(test)]
@@ -115,14 +128,17 @@ mod tests {
     #[test]
     fn each_function_is_whole() {
         for f in OWN.iter().chain(&["putchar"]) {
-            for every_form in [false, true] {
-                let text = text(&[f, "exit"], every_form).expect("it has it");
+            for (every_form, threads) in [(false, false), (true, false), (false, true), (true, true)] {
+                let text = text(&[f, "exit"], every_form, threads).expect("it has it");
                 crate::assembler::assemble(&text).unwrap_or_else(|e| panic!("{f}: {e:?}"));
             }
         }
-        assert!(!text(&["malloc", "exit"], true).unwrap().contains("printf"));
-        assert!(text(&["malloc", "qsort"], true).is_none());
-        assert!(object(&["memcpy", "exit", "printf", "atexit"], false).is_some());
+        assert!(!text(&["malloc", "exit"], true, true).unwrap().contains("printf"));
+        assert!(text(&["malloc", "qsort"], true, false).is_none());
+        assert!(object(&["memcpy", "exit", "printf", "atexit"], false, false).is_some());
+        // (a program with one thread has nothing for more)
+        let calls = |threads| text(&["printf", "exit"], false, threads).unwrap().matches("call AcquireSRWLockExclusive").count();
+        assert_eq!((calls(false), calls(true)), (0, 2));
     }
 
     #[test]

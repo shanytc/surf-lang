@@ -49,5 +49,5 @@ int main(void) {
     printf("%d\n", (int)strlen(text));
     for (int i = 0; i < 3000; i++) { printf("%d,%s\n", i * 7919, "abc"); }
     free(text);
-    return 3;
+    return 0;
 }
