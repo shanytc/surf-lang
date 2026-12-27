@@ -1394,6 +1394,12 @@ impl Types {
         Ty::Unknown
     }
 
+    /// Whether brackets with `parts` (see `matrices::INDEX`) of a value of type `ty` are a slice of a string's
+    /// or a list's: another of the same type.
+    pub fn sliced(&self, ty: &Ty, parts: &[Expr]) -> bool {
+        matches!(parts, [part] if super::matrices::is_slice(part)) && (*ty == Ty::Str || self.list_element(ty).is_some())
+    }
+
     pub fn list_element(&self, ty: &Ty) -> Option<Ty> {
         match ty {
             Ty::Cell(inner) => match &**inner {
@@ -2206,6 +2212,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             // numpy's brackets, `m[i, j]`, `m[:, 1]`, `v[::2]` (see `matrices`)
             Expr::Method { receiver, method, args } if method == super::matrices::INDEX => {
                 let ty = self.of(receiver);
+                // (Python's `text[::-1]`, `xs[1::2]`)
+                if self.sliced(&ty, args) {
+                    return ty;
+                }
                 let Some((kind, element)) = super::matrices::kind(&ty) else { return Ty::Unknown };
                 let parts: Vec<bool> = args.iter().map(super::matrices::is_slice).collect();
                 match super::matrices::indexed(kind, element, &parts) {

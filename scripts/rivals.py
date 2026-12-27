@@ -180,6 +180,10 @@ def compare(surf, programs, level, cpu, times_run):
                     else:
                         results[name] = "doesn't build"
                         print(f"{p} ({name}): {(done.stderr or done.stdout).strip()[:400]}", file=sys.stderr)
+                # (once before: a virus scanner looks at a new program the first time it runs, in the program's own
+                # time and memory)
+                for exe in exes.values():
+                    run(exe)
                 runs = {name: [] for name in exes}
                 for _ in range(times_run):
                     for name, exe in exes.items():
@@ -199,7 +203,7 @@ def compare(surf, programs, level, cpu, times_run):
                     if name in results:
                         cells = [results[name]] * 4
                     else:
-                        cells = [f"{statistics.median(r[0] for r in runs[name]):,.0f}", f"{max(r[1] for r in runs[name]):,.0f}", f"{Path(exes[name]).stat().st_size / 1000:,.0f}", f"{took[name] * 1000:,.0f}"]
+                        cells = [f"{statistics.median(r[0] for r in runs[name]):,.0f}", f"{statistics.median(r[1] for r in runs[name]):,.1f}", f"{Path(exes[name]).stat().st_size / 1000:,.0f}", f"{took[name] * 1000:,.0f}"]
                     for row, cell in zip(rows, cells):
                         row.append(cell)
                 for table, row in zip((times, memories, sizes, build_times), rows):

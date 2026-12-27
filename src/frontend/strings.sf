@@ -1021,6 +1021,69 @@ fn __sf_str_slice(s: *u8, from_char: int, to_char: int) -> *u8 {
     return __sf_str_part(__sf_str_bytes(&s) + a, b - a);
 }
 
+// Python's `x[from:to:step]` of `n` values or characters: how many it gives, and at `first` the first's place. A
+// bound is from the end if it's negative, and the least int where it's left out; backwards by a negative step.
+fn __sf_sliced(n: int, from: int, to: int, step: int, first: *int) -> int {
+    if step == 0 {
+        fflush(0);
+        __sf_say("error: a slice's step can't be 0\n");
+        exit(1);
+    }
+    let missing = -2147483648;
+    let low = step < 0 ? -1 : 0;
+    let high = low + n;
+    let a = from == missing ? (step < 0 ? high : low) : from < 0 ? from + n : from;
+    let b = to == missing ? (step < 0 ? low : high) : to < 0 ? to + n : to;
+    a = a < low ? low : a > high ? high : a;
+    b = b < low ? low : b > high ? high : b;
+    *first = a;
+    if step < 0 {
+        return a > b ? (a - b - 1) div (0 - step) + 1 : 0;
+    }
+    return b > a ? (b - a - 1) div step + 1 : 0;
+}
+
+fn __sf_str_sliced(s: *u8, from: int, to: int, step: int) -> *u8 {
+    let chars = __sf_str_len(s);
+    let size = __sf_str_size(s);
+    let first = 0;
+    let count = __sf_sliced(chars, from, to, step, &first);
+    if count == 0 {
+        return 0 as *u8;
+    }
+    let kept: [*u8; 2];
+    let b = __sf_str_ended(s, &kept[0]);
+    if chars == size {
+        let out = __sf_str_new(count);
+        for i in 0..count {
+            out[i] = b[first + i * step];
+        }
+        return __sf_str_fit(out);
+    }
+    // (a character's bytes found from those of the one before it, either way)
+    let out = __sf_str_new(size);
+    let at = __sf_str_offset(s, first);
+    let o = 0;
+    for i in 0..count {
+        let bytes = __sf_str_step(b[at]);
+        for k in 0..bytes {
+            out[o + k] = b[at + k];
+        }
+        o += bytes;
+        if i + 1 < count {
+            let left = step < 0 ? 0 - step : step;
+            while left > 0 {
+                at += step < 0 ? -1 : 1;
+                while (b[at] & 0xC0) == 0x80 {
+                    at += step < 0 ? -1 : 1;
+                }
+                left -= 1;
+            }
+        }
+    }
+    return __sf_str_done(out, o);
+}
+
 // JavaScript's `substring(a, b)`: a negative position is 0, and the two may be either way round.
 fn __sf_str_substring(s: *u8, a: int, b: int) -> *u8 {
     let first = a < 0 ? 0 : a;

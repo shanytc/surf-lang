@@ -313,6 +313,18 @@ impl<T> List<T> {
         return List<T>::from(&self.items[first], last - first);
     }
 
+    // Python's `xs[from:to:step]` (see `__sf_sliced` in `strings.sf`)
+    fn __sliced__(&self, from: int, to: int, step: int) -> List<T> {
+        let first = 0;
+        let count = __sf_sliced(self.count, from, to, step, &first);
+        let made = List<T>::new();
+        made.reserve(count);
+        for i in 0..count {
+            made.push(self.items[first + i * step]);
+        }
+        return made;
+    }
+
     fn reverse(&mut self) {
         let i = 0;
         let j = self.count - 1;

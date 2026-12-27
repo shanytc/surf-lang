@@ -7168,6 +7168,7 @@ impl Parser {
     /// `open`): `base.#index(part, ...)`, each part an index or `#slice(start, stop, step)` (see
     /// `matrices::INDEX`).
     fn numpy_index(&mut self, base: Expr, open: Span) -> PResult<Expr> {
+        super::matrices::SEEN.store(true, std::sync::atomic::Ordering::Relaxed);
         self.advance(); // `[`
         let missing = || int(super::matrices::MISSING);
         let ends = |t: &Token| matches!(t, Token::Comma | Token::RBracket);

@@ -95,6 +95,7 @@ pub fn string_method(name: &str) -> Option<TextMethod> {
         "repeat" => method("__sf_str_repeat", &[Number], &[], Str),
         "reverse" | "reversed" => method("__sf_str_reverse", &[], &[], Str),
         "slice" => TextMethod { optional: 1, defaults: &[TO_THE_END], ..method("__sf_str_slice", &[Number, Number], &[], Str) },
+        "__sliced__" => method("__sf_str_sliced", &[Number, Number, Number], &[], Str),
         "substring" => TextMethod { optional: 1, defaults: &[TO_THE_END], ..method("__sf_str_substring", &[Number, Number], &[], Str) },
         "at" | "char_at" | "charAt" => TextMethod { at: true, ..method("__sf_str_at", &[Number], &[], Char) },
         "rjust" | "padStart" | "pad_start" => TextMethod { optional: 1, defaults: &[BLANK], ..method("__sf_str_pad", &[Number, Fill], &[1], Str) },

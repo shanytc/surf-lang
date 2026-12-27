@@ -86,9 +86,13 @@ pub struct Brackets {
     pub shared: HashSet<String>,
 }
 
-/// Program `nodes` with the brackets of its matrices and vectors made calls of their methods.
+/// Whether the program read has brackets with commas or a step (see `INDEX`): `text[::-1]` needs no matrix.
+pub static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Program `nodes` with the brackets of its matrices and vectors made calls of their methods, and those of a
+/// string's or list's slice with a step.
 pub fn brackets(nodes: Vec<IRNode>, defs: &Defs) -> (Vec<IRNode>, Brackets) {
-    if !defs.structs.iter().any(|s| s.name.starts_with("Vector<") || s.name.starts_with("Matrix<")) {
+    if !defs.structs.iter().any(|s| s.name.starts_with("Vector<") || s.name.starts_with("Matrix<")) && !SEEN.load(std::sync::atomic::Ordering::Relaxed) {
         return (nodes, Brackets::default());
     }
     let types = Types::infer_with(&nodes, HashMap::default(), defs);
@@ -422,6 +426,14 @@ fn expr(e: &mut Expr, ctx: &Ctx) {
         && kind(&ctx.types.of(x)).is_some()
     {
         *e = method(x.clone(), "__len__", Vec::new());
+        return;
+    }
+    // (Python's `text[::-1]`, `xs[1::2]`)
+    if let Expr::Method { receiver, method: name, args } = e
+        && name == INDEX
+        && ctx.types.sliced(&ctx.types.of(receiver), args)
+    {
+        *e = method((**receiver).clone(), "__sliced__", side(&args[0]).into_iter().collect());
         return;
     }
     // `m[i, j]`, `m[:, 1]`, `v[::2]`
