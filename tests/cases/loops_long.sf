@@ -1,0 +1,76 @@
+// Loops made faster with `-Os` too: a sum multiplied in each round done four rounds at a time, its counter
+// kept as 64 bits (`sums.rs`), and texts built in loops that say they run long (`builders.rs`).
+fn folded(text: string) -> u64 {
+    let h: u64 = 7;
+    for b in text.bytes() { h = h * 31 + b as u64; }
+    return h;
+}
+
+fn part(a: *int, from: int, to: int) -> int {
+    let h = 1;
+    for i in from..to { h = h * 31 + a[i]; }
+    return h;
+}
+
+// (the counter read for something else too)
+fn with_place(a: *int, from: int, to: int) -> int {
+    let h = 1;
+    for i in from..to { h = h * 33 + a[i] * i; }
+    return h;
+}
+
+// (the counter read after the loop, and a limit that changes in it)
+fn until(a: *int, n: int) -> int {
+    let h = 0;
+    let i = 0;
+    while i < n { h = h * 31 + a[i]; i += 1; }
+    let m = n;
+    let k = 0;
+    while k < m { h = h * 31 + a[k]; if a[k] == 5 { m -= 1; } k += 1; }
+    return h * 100 + i * 10 + k;
+}
+
+fn main() {
+    int numbers[40];
+    for i in 0..40 { numbers[i] = (i * 7919) % 101 - 50 + (i % 7 == 3 ? 5 - ((i * 7919) % 101 - 50) : 0); }
+    let middle: *int = &numbers[20];
+    let text = "";
+    for n in 0..13 {
+        print(n, " ", folded(text), " ", part(middle, 0, n), " ", part(middle, -n, n), " ", part(middle, -n, -1), " ", part(middle, n, 0), " ", with_place(middle, -n, n), " ", until(middle, n));
+        text += (97 + n) as char;
+    }
+    let fixed = 3;
+    for i in 0..19 { fixed = fixed * 31 + middle[i]; }
+    print(fixed);
+
+    // built a character at a time: now and then one that isn't ASCII, and one held elsewhere as well
+    let built = "";
+    let held = "";
+    for i in 0..5000 {
+        built += i % 1000 == 999 ? 'é' : (97 + i % 26) as char;
+    }
+    print(len(built), " ", folded(built));
+    for i in 0..5000 {
+        built += (48 + i % 10) as char;
+        if i == 2500 { held = built; }
+    }
+    print(len(built), " ", folded(built), " ", len(held), " ", folded(held));
+
+    // of pieces: numbers, short texts, long ones, wide numbers, in a loop in a loop, with a way on and out
+    let pieces = "";
+    let long = "a piece of text that's longer than a short string holds, and one that isn't ASCII: ü";
+    for i in 0..3000 {
+        pieces += str(i - 1500);
+        pieces += ", ";
+        if i % 100 == 0 { pieces += long; }
+        if i % 7 == 0 { continue; }
+        for k in 0..i % 3 { pieces += str(k); pieces += str((i as i64) * 1000000007); }
+        if i == 2900 { break; }
+        pieces += "\n";
+    }
+    print(len(pieces), " ", folded(pieces));
+    let none = "";
+    let zero = 0;
+    for i in zero..1000 { if i < 0 { none += "x"; } }
+    print(len(none), " [", none, "]");
+}

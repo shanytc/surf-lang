@@ -87,19 +87,80 @@ fn sums(f: &Func, ins: &[Ins], latch: &[V]) -> Vec<Sum> {
 
 /// Each loop of one block with such a sum that counts up by 1 to a number, four rounds at a time.
 pub(super) fn four_rounds(f: &mut Func) {
-    if f.small {
+    if f.cold {
         return;
     }
     let mut any = false;
     for head in f.heads.clone() {
         if f.order.contains(&head) {
-            any |= four(f, head).is_some();
+            any |= four(f, head).is_some() || f.small && turned(f, head).is_some();
         }
     }
     // (a loop entered by the same test needs it once)
     if any {
         known_tests(f);
     }
+}
+
+/// The same for a loop as the shorter code has it, a block of nothing but its test and one that goes back to that:
+/// made a loop of one block, its test after it as well, which counts in 64 bits if the counter only says where things
+/// are (so it's part of their addresses: see `four`). The test before it, run once now, makes those 64 bits.
+fn turned(f: &mut Func, test: B) -> Option<()> {
+    let Term::Br { cc: Cc::L, wide: false, cmp: Cmp::Regs(i, n), yes: round, no } = f.blocks[test].term else { return None };
+    if !f.blocks[test].ins.is_empty() || round == test || no == round || !matches!(f.blocks[round].term, Term::Jmp(to) if to == test) {
+        return None;
+    }
+    if f.order.iter().any(|b| *b != test && f.blocks[*b].term.targets().contains(&round)) {
+        return None;
+    }
+    let sum = sums(f, &f.blocks[round].ins, &[i]);
+    if sum.is_empty() {
+        return None;
+    }
+    let (reads, writes) = counts(f);
+    let ins = &f.blocks[round].ins;
+    let up = ins.iter().position(|ins| matches!(ins, Ins::Bin { op: BinOp::Add, wide: false, dst, a, b: Op::I(1) } if *dst == i && *a == i))?;
+    // (all else that reads the counter makes it 64 bits, before it's one more, for this round alone)
+    let longer: Vec<(usize, V)> = ins.iter().enumerate().filter_map(|(at, ins)| if let Ins::Ext { dst, src } = ins && *src == i { Some((at, *dst)) } else { None }).collect();
+    let here = |v: V| ins.iter().map(|ins| ins.uses().iter().filter(|u| **u == v).count() as u32).sum::<u32>();
+    if longer.is_empty() || here(i) as usize != longer.len() + 1 || ins.iter().enumerate().any(|(at, ins)| at != up && ins.defs().contains(&i)) {
+        return None;
+    }
+    if reads[i] != here(i) + 1 || longer.iter().any(|(at, v)| *at > up || writes[*v] != 1 || reads[*v] != here(*v)) {
+        return None;
+    }
+    if longer.iter().any(|(_, v)| ins.iter().enumerate().any(|(at, ins)| at > up && ins.uses().contains(v))) {
+        return None;
+    }
+    let end = match n {
+        Op::R(n) if !ins.iter().any(|ins| ins.defs().contains(&n)) => Some(n),
+        Op::I(_) => None,
+        _ => return None,
+    };
+    let before = (f.blocks[test].clone(), f.blocks[round].clone(), f.heads.clone());
+    let j = f.fresh(true, false);
+    f.blocks[test].ins.push(Ins::Ext { dst: j, src: i });
+    let limit = match end {
+        Some(n) => {
+            let m = f.fresh(true, false);
+            f.blocks[test].ins.push(Ins::Ext { dst: m, src: n });
+            Op::R(m)
+        }
+        None => n,
+    };
+    let block = &mut f.blocks[round];
+    block.ins[up] = Ins::Bin { op: BinOp::Add, wide: true, dst: j, a: j, b: Op::I(1) };
+    for (at, v) in longer.iter().rev() {
+        block.ins.remove(*at);
+        block.ins.iter_mut().flat_map(Ins::uses_mut).filter(|u| **u == *v).for_each(|u| *u = j);
+    }
+    block.term = Term::Br { cc: Cc::L, wide: true, cmp: Cmp::Regs(j, limit), yes: round, no };
+    f.heads.iter_mut().filter(|h| **h == test).for_each(|h| *h = round);
+    let done = four(f, round);
+    if done.is_none() {
+        (f.blocks[test], f.blocks[round], f.heads) = before;
+    }
+    done
 }
 
 /// In a loop, `h = h * 31 + x` as `(h << 5) + (x - h)`, and `h = h * 33 + x` as `(h << 5) + (x + h)` (any power of two

@@ -483,10 +483,9 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     // text written in the code that's used as a string: data, with a string's header before it
     out.extend(std::mem::take(&mut l.text_data).into_iter().map(|local| IRNode::VarDecl(vec![local])));
     crate::fast::parts_mut(&mut out, stored_types);
-    // (a loop that only adds to a text keeps where the next piece goes: strings of 64-bit programs, but
-    // for the shorter code)
-    if pointer == 8 && !small {
-        super::builders::builders(&mut out);
+    // (a loop that only adds to a text keeps where the next piece goes: strings of 64-bit programs)
+    if pointer == 8 {
+        super::builders::builders(&mut out, small);
     }
     // (a program that starts threads counts atomically and prints each `print` whole)
     super::threads::prepare(&mut out);
@@ -2919,8 +2918,13 @@ impl Lowering<'_> {
                 let ty = self.types.var(name);
                 // (what it's given is worked out first: `p = p.next` uses the `p` known so far)
                 if ty.is_ptr() {
+                    // (a string's bytes are somewhere, an empty one's too: `for b in text.bytes()`)
+                    let bytes = matches!(unmarked(value), Expr::Method { receiver, method, args } if matches!(method.as_str(), "bytes" | "as_bytes") && args.is_empty() && self.types.of(receiver) == Ty::Str);
                     let value = self.value_into(value, &ty);
                     self.nonnull.remove(name);
+                    if bytes && self.keeps_its_value(name) {
+                        self.nonnull.insert(name.clone());
+                    }
                     out.push(IRNode::Assign { name: name.clone(), value });
                 } else if ty == Ty::Str && matches!(unmarked(value), Expr::Call { name: f, args } if f == super::strings::RESET && matches!(args.as_slice(), [Expr::Variable(v)] if v == name)) {
                     // (a string variable kept from round to round, made empty: see `strings::reused`)

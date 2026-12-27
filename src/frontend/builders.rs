@@ -58,15 +58,24 @@ fn adds(node: &IRNode) -> Option<&String> {
     (ADDS.contains(&way.as_str()) && matches!(args.first(), Some(Expr::Variable(v)) if v == name)).then_some(name)
 }
 
-/// The program's functions in lowered program `nodes` with their loops that build texts made so.
-pub fn builders(nodes: &mut [IRNode]) {
+/// The rounds from which a loop runs long enough for the shorter code to be made so too.
+const LONG: i64 = 1000;
+
+/// Whether loop `node` says it runs long: `i < 60000000`.
+fn runs_long(node: &IRNode) -> bool {
+    matches!(node, IRNode::Loop { cond: Some(Expr::Binary { op: Token::Less | Token::LessEqual, right, .. }), .. } if matches!(&**right, Expr::Literal(Literal::Int(n)) if *n >= LONG))
+}
+
+/// The program's functions in lowered program `nodes` with their loops that build texts made so (for the
+/// shorter code, `small`, only those that say they run long).
+pub fn builders(nodes: &mut [IRNode], small: bool) {
     crate::fast::parts_mut(nodes, |part| {
         for node in part {
             if let IRNode::Function { name, body, .. } = node
                 && !super::runtime::is_runtime(name)
             {
                 let mut made = 0;
-                *body = loops(std::mem::take(body), name, &HashSet::default(), &mut made);
+                *body = loops(std::mem::take(body), name, &HashSet::default(), &mut made, small);
             }
         }
     });
@@ -74,17 +83,20 @@ pub fn builders(nodes: &mut [IRNode]) {
 
 /// `stmts` with each loop that builds texts made so, but for those in `done` (whose loop around has
 /// it already).
-fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut usize) -> Vec<IRNode> {
+fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut usize, small: bool) -> Vec<IRNode> {
     let mut out = Vec::with_capacity(stmts.len());
     for stmt in stmts {
         match stmt {
             IRNode::If { cond, then_branch, else_branch } => {
-                let then_branch = loops(then_branch, function, done, made);
-                let else_branch = else_branch.map(|b| loops(b, function, done, made));
+                let then_branch = loops(then_branch, function, done, made, small);
+                let else_branch = else_branch.map(|b| loops(b, function, done, made, small));
                 out.push(IRNode::If { cond, then_branch, else_branch });
             }
             IRNode::Loop { .. } => {
                 let mut built: Vec<String> = built_in(&stmt).into_iter().filter(|s| !done.contains(s)).collect();
+                if small && !runs_long(&stmt) {
+                    built.clear();
+                }
                 built.sort();
                 let IRNode::Loop { cond, body, step } = stmt else { unreachable!() };
                 let mut places: HashMap<String, (String, String)> = HashMap::default();
@@ -98,7 +110,7 @@ fn loops(stmts: Vec<IRNode>, function: &str, done: &HashSet<String>, made: &mut 
                 }
                 let mut done = done.clone();
                 done.extend(built.iter().cloned());
-                let body = added(loops(body, function, &done, made), &places, function, made);
+                let body = added(loops(body, function, &done, made, small), &places, function, made);
                 let step = added(step, &places, function, made);
                 out.push(IRNode::Loop { cond, body, step });
                 for s in &built {
