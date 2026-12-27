@@ -1921,7 +1921,7 @@ fn built(folder: &Path, exe: &Path) -> Option<()> {
 
 /// Make the program `exe` again after a change, if it has a record with `key` and the change is one that can be:
 /// `compile` compiles the small program. How many functions were made again; None if it's all to be built.
-pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[&[u8]]) -> Option<()>) -> Option<usize> {
+pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String, Vec<String>)>, link: impl FnOnce(&[&[u8]], &[String]) -> Option<()>) -> Option<usize> {
     let folder = folder(exe);
     let mut record = Record::read(&folder, key)?;
     crate::fast::done("again: record read");
@@ -1978,7 +1978,7 @@ pub fn again(exe: &Path, key: &str, compile: impl FnOnce(&str) -> Option<(String
     crate::fast::done("again: parts written");
     let written = std::thread::scope(|at_once| {
         let written = at_once.spawn(|| record.write(&folder));
-        let linked = link(&objects);
+        let linked = link(&objects, &record.libraries);
         let written = written.join().is_ok_and(|w| w.is_ok());
         (linked.is_some() && written).then_some(())
     });

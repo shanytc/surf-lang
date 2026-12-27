@@ -187,6 +187,8 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool) -> (Vec<IRNode>, Functions) {
+    crate::small_c::FLOATS.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::small_c::UNKNOWN_FORMAT.store(false, std::sync::atomic::Ordering::Relaxed);
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
@@ -1920,6 +1922,9 @@ impl Lowering<'_> {
     fn c_argument(&mut self, name: &str, a: &Expr, out: &mut Vec<Expr>) {
         let ty = self.types.of(a);
         let whole = |at: Expr| deref(cast(at, pointer_to(bytes())));
+        if ty.is_float() && matches!(name, "printf" | "sprintf") {
+            crate::small_c::FLOATS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if (ty.is_wide() || ty == Ty::U32) && c_double_function(name).is_some() {
             out.push(self.convert(a, &Ty::Float));
         } else if ty.is_wide() {
@@ -5530,6 +5535,15 @@ impl Lowering<'_> {
                 let mut lowered = Vec::new();
                 for a in args {
                     self.c_argument(name, a, &mut lowered);
+                }
+                if name == "printf" && !super::runtime::is_runtime(&self.func) {
+                    let mut format = args.first();
+                    while let Some(Expr::At { expr, .. }) = format {
+                        format = Some(expr);
+                    }
+                    if !matches!(format, Some(Expr::Literal(_))) {
+                        crate::small_c::UNKNOWN_FORMAT.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 lowered
             }

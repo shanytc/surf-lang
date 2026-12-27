@@ -3,8 +3,9 @@
 //
 // A document is one array of 8-byte words, in the order the input has them. A value is one word: its kind (3 bits), its size (28)
 // and a place (33); a number is in the word after its own. A list's or an object's values come right after it (an object's keys and
-// values in turn), and its place says where the next value after them all is. Texts stay in a copy of the input, their escapes
-// undone in place. (So a text has less than 256 MB, a list less than 256 million values, the input less than 8 GB.)
+// values in turn), and its place says where the next value after them all is. A text stays where it is in the input, which isn't
+// copied; only one with escapes is, without them. (So a text has less than 256 MB, a list less than 256 million values, the
+// input less than 8 GB.)
 
 #ifdef _WIN32
 fn now() -> f64 {
@@ -63,11 +64,15 @@ const OBJECT: int = 7;
 
 fn word(kind: int, size: int, place: i64) -> u64 { return (kind as u64) | ((size as u64) << 3) | ((place as u64) << 31); }
 
-// the document's words, where the next goes, and how far there's room; the input's copy
+// the document's words, where the next goes, and how far there's room; the input, and where it ends
 let words: *u64;
 let top: *u64;
 let last: *u64;
 let input: *u8;
+let input_end: *u8;
+// the texts that had escapes, one after another: where the next goes (none: null)
+let undone: *u8;
+let undone_to: *u8;
 // what was wrong, if something was
 let wrong: *u8;
 
@@ -130,12 +135,19 @@ fn text_rest(from: *u8, p: *u8, v: *u64) -> *u8 {
         *v = word(PLAIN, (p - from) as int, from - input);
         return p + 1;
     }
-    // (an escape: from here on, the text moves down over what the escapes took)
-    let to = p;
+    // (an escape: the text without them is no longer than the rest of the input. Room nothing is written to takes no memory)
+    if undone == null {
+        undone = malloc((input_end - from) + 16);
+        undone_to = undone;
+    }
+    let kept = undone_to;
+    let to = kept + (p - from);
+    memcpy(kept, from, p - from);
     loop {
         let c = *p;
         if c == 34 {
-            *v = word(TEXT, (to - from) as int, from - input);
+            *v = word(TEXT, (to - kept) as int, kept - undone);
+            undone_to = to;
             return p + 1;
         }
         if c == 92 {
@@ -329,29 +341,28 @@ fn value(p: *u8, depth: int) -> *u8 {
     return number(p, v);
 }
 
-struct Document { root: *u64, input: *u8 }
+struct Document { root: *u64, input: *u8, undone: *u8 }
 
-// the document in the `size` bytes at `from`, or none (root null)
+// the document in the `size` bytes at `from`, or none (root null). It reads them where they are: they're to stay as they are
+// while it's used, with 16 zeros after them (nothing reads past those, and a text with no end stops there)
 fn parse(from: *u8, size: i64) -> Document {
-    // (16 zeros after the end: nothing reads past them, and a text with no end stops there)
-    let copy: *u8 = malloc(size + 16);
-    memcpy(copy, from, size);
-    memset(copy + size, 0, 16);
-    input = copy;
+    input = from;
+    input_end = from + size;
+    undone = null;
     // (a value takes two bytes of input at least, one of two words four)
     let most = size div 2 + 4;
     let root: *u64 = malloc(most * 8);
     words = root;
     top = root;
     last = root + most - 2;
-    let end = value(copy, 0);
+    let end = value(from, 0);
     if end != null { end = space(end); }
-    if end != copy + size {
+    if end != from + size {
         free(root);
-        free(copy);
-        return Document { root: null, input: null };
+        free(undone);
+        return Document { root: null, input: null, undone: null };
     }
-    return Document { root: root, input: copy };
+    return Document { root: root, input: from, undone: undone };
 }
 
 // ---- written ----
@@ -517,6 +528,7 @@ const MARGIN: i64 = 8192;
 fn write(d: Document) -> *u8 {
     let v = d.root;
     let from = d.input;
+    let undone = d.undone;
     let p = start;
     let depth = 0;
     let many = 1;
@@ -530,7 +542,7 @@ fn write(d: Document) -> *u8 {
         if named {
             if size > LONGEST { p = grown(p, (size as i64) * 6 + MARGIN); }
             if (w & 7) == PLAIN { p = put_plain(p, from + ((w >> 31) as i64), size); }
-            else { p = put_text(p, from + ((w >> 31) as i64), size); }
+            else { p = put_text(p, undone + ((w >> 31) as i64), size); }
             *p = 58;
             p += 1;
             w = *v;
@@ -541,7 +553,7 @@ fn write(d: Document) -> *u8 {
         if kind == PLAIN || kind == TEXT {
             if size > LONGEST { p = grown(p, (size as i64) * 6 + MARGIN); }
             if kind == PLAIN { p = put_plain(p, from + ((w >> 31) as i64), size); }
-            else { p = put_text(p, from + ((w >> 31) as i64), size); }
+            else { p = put_text(p, undone + ((w >> 31) as i64), size); }
         } else {
             if kind == SMALL { p = put_whole(p, w >> 31); }
             else if kind == FLOAT { p = put_float(p, *(v as *f64)); v += 1; }
@@ -634,7 +646,7 @@ fn make(many: int) -> *u8 {
         say(",\"note\":null}");
     }
     say("]");
-    *made = 0;
+    memset(made, 0, 16);
     return text;
 }
 
@@ -661,7 +673,7 @@ fn main(argc: int, argv: **u8) -> int {
         same = end - start == size && memcmp(start, text, size) == 0;
         free(start);
         free(d.root);
-        free(d.input);
+        free(d.undone);
     }
     print("bytes=", size, " same=", same);
     printf("%.3f ms (%.3f read, %.3f written)\n", (reading + writing) / (passes as f64), reading / (passes as f64), writing / (passes as f64));

@@ -18169,7 +18169,7 @@ fn rare(b: &Block) -> bool {
 /// The runtime's functions that a loop hardly ever calls: a list's index from its end or out of
 /// range, a list that grows.
 fn hardly_ever(symbol: &str) -> bool {
-    symbol.ends_with("__sf_list_back_slow") || symbol.ends_with("__grow_slow")
+    ["__sf_list_back_slow", "__grow_slow", "__sf_list_grow"].iter().any(|name| symbol.ends_with(name))
 }
 
 /// The blocks that call what's hardly ever called (a list's index from its end or out of range, a

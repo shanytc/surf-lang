@@ -18,6 +18,9 @@ pub enum Syntax {
     Fasm,
 }
 
+/// How the code's section starts in 64-bit MASM assembly, and in that of a small program nothing in is aligned.
+pub const MASM_CODE: [&str; 2] = ["\nsurf_text segment align(64) alias(\".text$mn\") 'CODE'\n", "\nsurf_text segment align(1) alias(\".text$mn\") 'CODE'\n"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dialect {
     pub syntax: Syntax,
@@ -326,10 +329,16 @@ impl Dialect {
         text
     }
 
+    /// `code_section` for `code` of a program made `small`: it starts wherever it comes, unless something in it is
+    /// where 64 bytes start.
+    pub fn code_section_of(self, code: &str, small: bool) -> &'static str {
+        if small && self.x64() && self.syntax == Syntax::Masm && !code.contains("align ") { MASM_CODE[1] } else { self.code_section() }
+    }
+
     pub fn code_section(self) -> &'static str {
         match self.syntax {
             // (`.code`, but aligned by 64: a loop can start a line the processor caches instructions by)
-            Syntax::Masm if self.x64() => "\nsurf_text segment align(64) alias(\".text$mn\") 'CODE'\n",
+            Syntax::Masm if self.x64() => MASM_CODE[0],
             Syntax::Masm => "\n.code\n",
             Syntax::Nasm => "\nsection .text\n",
             // (an object's section is only 4-aligned unless it says so: loops are aligned by up to 64)

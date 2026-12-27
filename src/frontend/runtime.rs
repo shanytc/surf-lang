@@ -333,7 +333,7 @@ pub fn is_runtime(name: &str) -> bool {
 /// Whether `name` is one of the runtime's functions that seldom run: the engine of Surf's math
 /// (`math.sf`'s `__sf_e_...` and its fixed-point numbers' `__sf_fx_...`), which a result needs
 /// once in hundreds of thousands, and the second stages that one result in a hundred or fewer comes to;
-/// what says why a program stops, and what takes its command line apart, once.
+/// what says why a program stops, and what takes its command line apart, once; a list that's full, made twice as big.
 /// Each is made for the shortest code at every level, with nothing put in place of its calls but
 /// what's no bigger than a call, and isn't put in place of calls of it: its speed doesn't show, its
 /// size would.
@@ -344,7 +344,7 @@ pub fn cold(name: &str) -> bool {
             name,
             "__sf_pow_slower" | "__sf_pow_exact" | "__sf_hypot_slower" | "__sf_cbrt_slower" | "__sf_hyperbolic" | "__sf_exp_parts" | "__sf_expm1_parts"
                 | "__sf_exp_slower" | "__sf_exp2_slower" | "__sf_expm1_slower" | "__sf_log_quick" | "__sf_log1p_quick" | "__sf_log_any" | "__sf_asinh_slower"
-                | "__sf_command_line" | "__sf_acosh_slower" | "__sf_atan2_slower" | "__sf_atan_tiny" | "__sf_trig" | "__sf_trig_quick" | "__sf_trig_near" | "__sf_sincos_part"
+                | "__sf_command_line" | "__sf_list_grow" | "__sf_acosh_slower" | "__sf_atan2_slower" | "__sf_atan_tiny" | "__sf_trig" | "__sf_trig_quick" | "__sf_trig_near" | "__sf_sincos_part"
         )
 }
 

@@ -12,6 +12,70 @@ struct List<T> {
     room: int,
 }
 
+// (a list of any type, for what's the same in all)
+struct __sf_ListRoom {
+    items: *u8,
+    count: int,
+    room: int,
+}
+
+// Room for `more` values of `size` bytes each at the end of `list`; `held` where they hold others. (One for lists
+// of all types: a program has it once.)
+fn __sf_list_grow(list: *__sf_ListRoom, more: int, size: int, held: bool) {
+    // (no `max` here: a program may have a `max` of its own)
+    let room = list.room * 2 > 8 ? list.room * 2 : 8;
+    more += list.count;
+    if room < more {
+        room = more;
+    }
+    // (a list's length is an int: past 1,073,741,823 values, room for as many as it can hold)
+    if list.room >= 1073741824 {
+        room = 2147483647;
+    }
+    if more < 0 {
+        fflush(0);
+        __sf_say("error: a list holds 2147483647 values at most\n");
+        exit(1);
+    }
+    // (where addresses are 32 bits, no more bytes than they count; `| 1`: a struct of nothing takes none)
+    if sizeof(*u8) == 4 && room > 2147483647 div (size | 1) {
+        fflush(0);
+        __sf_say("error: out of memory\n");
+        exit(1);
+    }
+    // (one of 1 MB or more: see `__sf_grown`)
+    let items = list.items;
+    let had = (list.room * size) as *u8;
+    let wanted = (room * size) as *u8;
+    let used = (list.count * size) as *u8;
+    list.room = room;
+    if had >= 4096 as *u8 && wanted >= 65536 as *u8 {
+        list.items = __sf_grown(items, had, used, wanted, held) as *u8;
+        return;
+    }
+    // (a small block may be one given back before: see `__sf_block` in `strings.sf`; and a
+    // big one, where the program is made for speed, see `__sf_list_block`)
+    let bigger: *u8 = null;
+    if __sf_speed() != 0 {
+        bigger = __sf_list_block(wanted) as *u8;
+    } else {
+        bigger = __sf_block(wanted) as *u8;
+    }
+    list.items = bigger;
+    // (a value written where another was lets go of that one: a place not used yet holds none)
+    if held {
+        memset(bigger, 0, wanted);
+    }
+    if items != null {
+        memcpy(bigger, items, used);
+        if __sf_speed() != 0 {
+            __sf_list_block_free(items, had);
+        } else {
+            __sf_block_free(items, had);
+        }
+    }
+}
+
 impl<T> List<T> {
     // An empty list.
     fn new() -> List<T> {
@@ -36,56 +100,7 @@ impl<T> List<T> {
 
     // (a place of its own, so that `push` is short where it's used)
     fn grow_slow(&mut self, more: int) {
-        // (no `max` here: a program may have a `max` of its own)
-        let room = self.room * 2 > 8 ? self.room * 2 : 8;
-        if room < self.count + more {
-            room = self.count + more;
-        }
-        // (a list's length is an int: past 1,073,741,823 values, room for as many as it can hold)
-        if self.room >= 1073741824 {
-            room = 2147483647;
-        }
-        if self.count + more < 0 {
-            fflush(0);
-            __sf_say("error: a list holds 2147483647 values at most\n");
-            exit(1);
-        }
-        // (where addresses are 32 bits, no more bytes than they count; `| 1`: a struct of nothing takes none)
-        if sizeof(*u8) == 4 && room > 2147483647 div (sizeof(T) | 1) {
-            fflush(0);
-            __sf_say("error: out of memory\n");
-            exit(1);
-        }
-        // (one of 1 MB or more: see `__sf_grown`)
-        let had = (self.room * sizeof(T)) as *u8;
-        let wanted = (room * sizeof(T)) as *u8;
-        if had >= 4096 as *u8 && wanted >= 65536 as *u8 {
-            self.items = __sf_grown(self.items as *u8, had, (self.count * sizeof(T)) as *u8, wanted, __sf_held(&self.items[0]) != 0) as *T;
-            self.room = room;
-            return;
-        }
-        // (a small block may be one given back before: see `__sf_block` in `strings.sf`; and a
-        // big one, where the program is made for speed, see `__sf_list_block`)
-        let bigger: *T = null;
-        if __sf_speed() != 0 {
-            bigger = __sf_list_block(wanted) as *T;
-        } else {
-            bigger = __sf_block(wanted) as *T;
-        }
-        // (a value written where another was lets go of that one: a place not used yet holds none)
-        if __sf_held(&bigger[0]) != 0 {
-            memset(bigger, 0, room * sizeof(T));
-        }
-        if self.items != null {
-            memcpy(bigger, self.items, self.count * sizeof(T));
-            if __sf_speed() != 0 {
-                __sf_list_block_free(self.items, had);
-            } else {
-                __sf_block_free(self.items, had);
-            }
-        }
-        self.items = bigger;
-        self.room = room;
+        __sf_list_grow(&self.items as *u8 as *__sf_ListRoom, more, sizeof(T), __sf_held(&self.items[0]) != 0);
     }
 
     fn push(&mut self, value: T) {

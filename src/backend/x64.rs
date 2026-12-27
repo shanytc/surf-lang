@@ -664,6 +664,11 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
+    if dialect.target.os == Os::Windows && (cg.opt == Opt::Os || crate::small_c::FLOATS.load(std::sync::atomic::Ordering::Relaxed)) {
+        libraries.push(crate::small_c::WHOLE.to_string());
+    } else if dialect.target.os == Os::Windows && (crate::small_c::other_forms(&cg.literals) || cg.runtime.contains(runtime::PRINTF) || crate::small_c::UNKNOWN_FORMAT.load(std::sync::atomic::Ordering::Relaxed)) {
+        libraries.push(crate::small_c::EVERY_FORM.to_string());
+    }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };
     if cg.lane_numbers {
         let data: Vec<u8> = (0..16u32).flat_map(u32::to_le_bytes).collect();
@@ -696,7 +701,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         section.push_str(&traps);
     }
     asm.push_str(&section);
-    asm.push_str(dialect.code_section());
+    asm.push_str(dialect.code_section_of(&cg.out, cg.opt == Opt::Os));
     asm.push_str(&cg.out);
     asm.push_str(&dialect.file_footer(&externs));
     asm.push_str(&dialect.library_footer());
@@ -706,7 +711,7 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
         let program: Vec<String> = own.iter().cloned().chain((!dialect.library).then(|| dialect.function_symbol("main"))).collect();
         asm.push_str(&dialect.imports(&program, &data));
         asm.push_str(&dialect.exports(&runtime_symbols));
-        asm.push_str(dialect.code_section());
+        asm.push_str(dialect.code_section_of(&runtime_code, cg.opt == Opt::Os));
         asm.push_str(&runtime_code);
         asm.push_str(&dialect.file_footer(&externs));
     }

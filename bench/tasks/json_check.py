@@ -12,10 +12,11 @@ MAIN = r"""fn main(argc: int, argv: **u8) -> int {
     let size: i64 = 0;
     loop { let n = getchar(); if n < 0 || n == 1 {
         if size > 0 {
+            memset(text + size, 0, 16);
             let d = parse(text, size);
             if d.root == null { puts("refused"); } else {
                 start = malloc(16500); room = start + 16500;
-                let end = write(d); *end = 0; puts(start); free(start); free(d.root); free(d.input);
+                let end = write(d); *end = 0; puts(start); free(start); free(d.root); free(d.undone);
             }
         }
         size = 0; if n < 0 { break; } }

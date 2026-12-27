@@ -119,9 +119,25 @@ enum Place {
     Unused,
 }
 
+/// Which of `object`'s names its code (or data) has an address of, and are another's.
+fn wanted(object: &Object) -> Vec<bool> {
+    let mut wanted = vec![false; object.symbols.len()];
+    for section in object.sections.iter().flatten() {
+        for address in section.addresses.chunks_exact(10) {
+            let symbol = u32::from_le_bytes([address[4], address[5], address[6], address[7]]) as usize;
+            if let Some((_, 0, ..)) = object.symbols.get(symbol) {
+                wanted[symbol] = true;
+            }
+        }
+    }
+    wanted
+}
+
 /// The program made of `objects`, which starts at its function `main`; or, with `exports`, the DLL of that name
-/// that has those functions for programs. `library` says which DLL a function that none of them has is from.
-pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>) -> Done<Vec<u8>> {
+/// that has those functions for programs. `library` says which DLL a function that none of them has is from. With
+/// `small_c`, a program that uses no more of C's library than `small_c` has gets that, and not `msvcrt.dll` (its
+/// `printf` the whole one, or not).
+pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>, small_c: Option<bool>) -> Done<Vec<u8>> {
     let mut read: Vec<Object> = crate::fast::abreast(crate::fast::threads(objects.len(), 2).min(objects.len()).max(1), |i| {
         let threads = crate::fast::threads(objects.len(), 2).min(objects.len()).max(1);
         objects.iter().enumerate().skip(i).step_by(threads).map(|(n, o)| (n, read(o.as_ref()))).collect::<Vec<_>>()
@@ -131,6 +147,23 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> Str
     .collect::<std::collections::BTreeMap<_, _>>()
     .into_values()
     .collect::<Done<_>>()?;
+
+    // (what the program needs of C's library, if that's all there)
+    let own_c = if let Some(every_form) = small_c {
+        let has: crate::fast::HashSet<&str> = read.iter().flat_map(|o| &o.symbols).filter(|(_, section, _, outside)| *outside && *section > 0).map(|(name, ..)| *name).collect();
+        let named: crate::fast::HashSet<&str> = read.iter().flat_map(|o| wanted(o).into_iter().zip(&o.symbols)).filter(|(wanted, (name, ..))| *wanted && !has.contains(name)).map(|(_, (name, ..))| *name).collect();
+        let functions: Vec<&str> = named.into_iter().filter(|name| library(name) == "msvcrt.dll").collect();
+        crate::small_c::object(&functions, every_form)
+    } else {
+        None
+    };
+    if let Some(object) = &own_c {
+        read.push(self::read(object)?);
+    }
+    let library = |name: &str| match crate::small_c::dll_of(name) {
+        Some(dll) if own_c.is_some() => dll.to_string(),
+        _ => library(name),
+    };
 
     // where each section goes in its part, one after another
     let mut sizes = [0usize; 3];
@@ -156,19 +189,7 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> Str
     }
 
     // the functions the program's code calls that none of them has: only these are imported
-    let wanted: Vec<Vec<bool>> = crate::fast::abreast(read.len(), |i| {
-        let object = &read[i];
-        let mut wanted = vec![false; object.symbols.len()];
-        for section in object.sections.iter().flatten() {
-            for address in section.addresses.chunks_exact(10) {
-                let symbol = u32::from_le_bytes([address[4], address[5], address[6], address[7]]) as usize;
-                if let Some((_, 0, ..)) = object.symbols.get(symbol) {
-                    wanted[symbol] = true;
-                }
-            }
-        }
-        wanted
-    });
+    let wanted: Vec<Vec<bool>> = crate::fast::abreast(read.len(), |i| wanted(&read[i]));
     let mut imports: Vec<(&str, bool)> = Vec::new();
     let mut numbers: HashMap<&str, u32> = HashMap::default();
     for (object, wanted) in read.iter().zip(&wanted) {
@@ -184,7 +205,7 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], library: &(dyn Fn(&str) -> Str
             imports[number as usize].1 |= function.len() == name.len();
         }
     }
-    let table = imported(&imports, library);
+    let table = imported(&imports, &library);
 
     // the program's layout: its code, the jumps to what it imports, the table of that; its data
     let jumps_at = sizes[0].next_multiple_of(2);
@@ -532,7 +553,7 @@ mod tests {
     fn joins_objects() {
         let first = object("extrn other:proc\nextrn puts:proc\n.data\nword1 dq main\n.code\npublic main\nmain proc\n    call other\n    call puts\n    ret\nmain endp\nend\n");
         let second = object(".code\npublic other\nother proc\n    ret\nother endp\nend\n");
-        let out = link(&[first, second], &|_| "msvcrt.dll".to_string(), None).unwrap();
+        let out = link(&[first, second], &|_| "msvcrt.dll".to_string(), None, None).unwrap();
         assert_eq!(out.len() % PIECE, 0);
         let to = |at: usize| PIECE + at + 5 + u32_at(&out, PIECE + at + 1).unwrap() as usize;
         assert_eq!((out[PIECE], out[to(0)]), (0xe8, 0xc3), "the other object's function");
@@ -546,15 +567,15 @@ mod tests {
     #[test]
     fn says_what_it_does_not_know() {
         let none = |_: &str| String::new();
-        assert!(link(&[vec![1, 2, 3]], &none, None).is_err());
+        assert!(link(&[vec![1, 2, 3]], &none, None, None).is_err());
         let main = object(".code\npublic main\nmain proc\n    ret\nmain endp\nend\n");
-        assert!(link(&[main.clone(), main.clone()], &none, None).unwrap_err().contains("twice"));
+        assert!(link(&[main.clone(), main.clone()], &none, None, None).unwrap_err().contains("twice"));
         let mut other = main.clone();
         let at = other.windows(5).position(|w| w == b".text").unwrap();
         other[at..at + 5].copy_from_slice(b".tls$");
-        assert!(link(&[other], &none, None).unwrap_err().contains(".tls$"));
+        assert!(link(&[other], &none, None, None).unwrap_err().contains(".tls$"));
         for cut in 0..main.len() {
-            let _ = link(&[main[..cut].to_vec()], &none, None);
+            let _ = link(&[main[..cut].to_vec()], &none, None, None);
         }
     }
 }

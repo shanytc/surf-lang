@@ -496,6 +496,8 @@ struct Assembler<'t> {
     zeros: u32,
     /// whether the code's section is aligned by 64, not by 16
     lines: bool,
+    /// whether it isn't at all
+    close: bool,
 }
 
 const UNKNOWN: &str = "the built-in assembler doesn't know this";
@@ -559,6 +561,11 @@ impl<'t> Assembler<'t> {
                 self.section = Some(Section::Code);
                 self.lines = true;
             }
+            // (the same of a program made small: only what's in it asks for more)
+            ("surf_text", "segment align(1) alias(\".text$mn\") 'CODE'") => {
+                self.section = Some(Section::Code);
+                self.close = true;
+            }
             ("surf_text", "ends") => self.section = None,
             (".data", "") => self.section = Some(Section::Data),
             (".data?", "") => self.section = Some(Section::Zeros),
@@ -603,6 +610,7 @@ impl<'t> Assembler<'t> {
         match self.section {
             Some(Section::Code) => {
                 self.point(What::Align(n));
+                self.close &= n == 1;
             }
             Some(Section::Data) => self.data.resize(self.data.len().next_multiple_of(n as usize), 0),
             Some(Section::Zeros) => self.zeros = self.zeros.next_multiple_of(n),
@@ -1306,7 +1314,7 @@ impl<'t> Assembler<'t> {
         }
 
         let sections: [(&[u8; 8], &[u8], u32, &[(u32, u32, u16)], u32); 3] = [
-            (b".text$mn", &code, code.len() as u32, &relocations, if self.lines { 0x6070_0020 } else { 0x6050_0020 }),
+            (b".text$mn", &code, code.len() as u32, &relocations, if self.lines { 0x6070_0020 } else if self.close { 0x6010_0020 } else { 0x6050_0020 }),
             (b".data\0\0\0", &self.data, self.data.len() as u32, &addresses, 0xC050_0040),
             (b".bss\0\0\0\0", &[], self.zeros, &[], 0xC050_0080),
         ];

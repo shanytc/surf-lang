@@ -394,8 +394,8 @@ pub fn code_parts(backend: Backend, target: Target, own: &str) -> Vec<String> {
     if n < 2 || !target.is_64_bit() || !(masm || backend == Backend::NASM) || target.os == Os::MacOs {
         return whole();
     }
-    let section = if masm { "\nsurf_text segment align(64) alias(\".text$mn\") 'CODE'\n" } else { "\nsection .text\n" };
-    let Some(start) = own.find(section).map(|at| at + section.len()) else { return whole() };
+    let sections = if masm { crate::backend::dialect::MASM_CODE } else { ["\nsection .text\n"; 2] };
+    let Some((section, start)) = sections.iter().find_map(|section| own.find(section).map(|at| (section, at + section.len()))) else { return whole() };
     let end = if masm { own.rfind("\nsurf_text ends\nend\n").map(|at| at + 1) } else { own.rfind("\nsection .note").or(Some(own.len())) };
     let Some(end) = end.filter(|end| *end > start) else { return whole() };
     let (header, code, footer) = (&own[..start], &own[start..end], &own[end..]);
@@ -516,13 +516,20 @@ pub fn objects_of(texts: &[String], runtime: Option<&str>) -> Option<Vec<Vec<u8>
 }
 
 /// Link `objects` into the program `exe` with the linker built into the compiler.
-pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], exe: &Path) -> Result<(), String> {
-    link_here(objects, None, exe)
+pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], libs: &[String], exe: &Path) -> Result<(), String> {
+    link_here(objects, None, small_c(libs), exe)
 }
 
-fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], exports: Option<&[String]>, exe: &Path) -> Result<(), String> {
+/// Whether a program with libraries `libs` can have the small C library, and then whether its `printf` has to be the
+/// whole one (see `small_c`).
+fn small_c(libs: &[String]) -> Option<bool> {
+    let can = !libs.iter().any(|lib| lib == crate::small_c::WHOLE || is_shared_library(lib));
+    can.then(|| libs.iter().any(|lib| lib == crate::small_c::EVERY_FORM))
+}
+
+fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], exports: Option<&[String]>, small_c: Option<bool>, exe: &Path) -> Result<(), String> {
     let name = file_name(exe).to_string();
-    let program = crate::linker::link(objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e))).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
+    let program = crate::linker::link(objects, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e)), small_c).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
     std::fs::write(exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()))
 }
 
@@ -561,7 +568,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
         let read = crate::fast::abreast(threads, |thread| objs.iter().enumerate().skip(thread).step_by(threads).map(|(i, o)| (i, std::fs::read(o).map_err(|e| format!("cannot read {}: {e}", o.display())))).collect::<Vec<_>>());
         let read: std::collections::BTreeMap<usize, Result<Vec<u8>, String>> = read.into_iter().flatten().collect();
         let objects = read.into_values().collect::<Result<Vec<_>, String>>()?;
-        return link_here(&objects, exports, &exe);
+        return link_here(&objects, exports, if matches!(product, Product::Program) { small_c(libs) } else { None }, &exe);
     }
     let mut names: Vec<std::ffi::OsString> = objs.iter().map(|o| std::ffi::OsString::from(file_name(o))).collect();
     let mut cmd = Command::new(&tools.linker);
@@ -585,7 +592,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
                 cmd.args(implibs?);
             }
             // (the shared runtime's import library is made here, with the others)
-            cmd.args(libs.iter().filter(|lib| !is_shared_library(lib)).map(|lib| lib_dir.join(lib)));
+            cmd.args(libs.iter().filter(|lib| !is_shared_library(lib) && ![crate::small_c::WHOLE, crate::small_c::EVERY_FORM].contains(&lib.as_str())).map(|lib| lib_dir.join(lib)));
             entry_options(&mut cmd, exports);
             cmd.arg(format!("/OUT:{}", exe.display()));
         }

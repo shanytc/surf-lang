@@ -424,7 +424,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
     let key = if recorded { build_key(o) } else { String::new() };
     if recorded && !o.clean {
         let compiled = |source: &str| compile(source, &file, &o.input, &o.defines, backend, target, format, o.opt, o.cpu, o.checks, o.math_from(), true, false).ok().map(|(_, asm, libs)| (asm, libs));
-        let linked = |objects: &[&[u8]]| toolchain::link_objects(objects, &output).ok();
+        let linked = |objects: &[&[u8]], libs: &[String]| toolchain::link_objects(objects, libs, &output).ok();
         if let Some(count) = incremental::again(&output, &key, compiled, linked) {
             let what = match count {
                 0 => "nothing changed".to_string(),
@@ -517,7 +517,7 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             let linked = made.map(|objects| {
                 let tools = toolchain::find_linker(linker, target)?;
                 shared(linker, Some(&tools))?;
-                toolchain::link_objects(objects, output)
+                toolchain::link_objects(objects, libs, output)
             });
             surf_lang::fast::done("linked");
             let kept = kept.join().ok().flatten().is_some();
