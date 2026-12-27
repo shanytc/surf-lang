@@ -1228,7 +1228,7 @@ fn __sf_wide_divide(a: *int, b: *int, q: *int, r: *int) {
     let half: [int; 2];
     __sf_wide_shr(a, 1, half, 0);
     let whole: [int; 2];
-    __sf_limb_div1(whole as *u32, half as *u32, 2, top as u32);
+    __sf_limb_div1(&whole[0] as *u32, &half[0] as *u32, 2, top as u32);
     let guess = __sf_u32_shr(whole[0], 31 - shift);
     if guess != 0 {
         guess -= 1;
