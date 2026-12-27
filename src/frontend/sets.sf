@@ -186,7 +186,7 @@ impl<T> Set<T> {
         self.items[e] = __sf_kept(value);
         self.slots[at] = e | tag;
         self.used += 1;
-        if self.used * 3 >= (self.mask + 1) * 2 {
+        if self.used * 2 > self.mask {
             // (four times as many slots, as Python's small dicts grow:
             // made again half as often, and a value looked for found in fewer steps)
             self.index_slow((self.mask + 1) * 4);

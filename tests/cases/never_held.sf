@@ -1,0 +1,48 @@
+// Functions that hold strings on some ways through them and not on others: each let go once, on the
+// ways that made them (see backend/x64/lir/held.rs). The strings are long ones, that have a block each.
+fn line_of(n: int) -> string { return "a text of some length, number " + str(n); }
+
+fn early(n: int) -> int {
+    if n % 3 == 0 { return 1; }
+    if n % 3 == 1 { return len(line_of(n) + " and more of it"); }
+    let t = 0;
+    for i in 0..n % 5 { t += len(line_of(i) + line_of(n)); if t > 200 { return t; } }
+    return t;
+}
+
+fn late(n: int, m: dict[string, int]) -> int {
+    let k = n % 7;
+    while k > 0 {
+        k -= 1;
+        if k == 2 { continue; }
+        if k == 1 && n % 2 == 0 { return -k; }
+        if line_of(k) + "!" in m { return m[line_of(k) + "!"]; }
+    }
+    return k;
+}
+
+fn either(a: string, n: int) -> string {
+    if n < 0 { return a; }
+    if n == 0 { return a + "."; }
+    let s = n % 2 == 0 ? a + line_of(n) : a;
+    return n % 4 == 0 ? s : s + "," + a;
+}
+
+fn counted(m: dict[string, int], word: string) -> int { m[word] = m.get(word, 0) + 1; return m[word]; }
+
+fn main() {
+    let m: dict[string, int] = {};
+    m[line_of(3) + "!"] = 33;
+    m[line_of(0) + "!"] = 5;
+    let sum = 0;
+    let sizes = 0;
+    let words: list[string] = [];
+    for i in 0..40 { words.append(line_of(i)); }
+    let seen: dict[string, int] = {};
+    for i in 0..20000 {
+        sum = (sum * 31 + early(i) + 7 * late(i, m)) % 1000003;
+        sizes = (sizes + len(either(words[i % 40], i % 9 - 1))) % 1000003;
+        sum += counted(seen, words[i * 7 % 40]);
+    }
+    print(sum, " ", sizes, " ", len(seen), " ", seen[line_of(39)], " ", either("x", 3), " ", either(line_of(1), 0));
+}

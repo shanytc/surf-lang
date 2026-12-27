@@ -30,6 +30,7 @@
 
 mod abreast;
 mod sums;
+mod held;
 mod walks;
 mod twos;
 
@@ -21607,6 +21608,8 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
         }
         f.clean();
     }
+    // (strings let go on a way that never held any)
+    held::never_held(&mut f, &["__sf_str_release_all", "__sf_str_release_all_mt"].map(|name| cg.d.function_symbol(name)));
     addresses_not_null(&mut f);
     counts_unmasked(&mut f);
     hoist(&mut f);

@@ -825,7 +825,7 @@ fn text_word_end(s: string, from: int) -> int {
 // (most are), and the next one a byte after that end, are found without a call or a loop, whatever
 // the word's length. (Eight bytes there: the text is no short one, so its value is where they are.)
 fn text_word_stop(s: string, n: int, from: int) -> int {
-    if __sf_speed() != 0 && sizeof(*u8) == 8 && from + 8 <= n {
+    if sizeof(*u8) == 8 && from + 8 <= n {
         let text = *(&s as **u8);
         let eight = *((text + from) as *u64);
         let others = ((eight - 0x2121212121212121u64) | eight) & 0x8080808080808080u64;

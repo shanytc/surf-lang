@@ -12,7 +12,7 @@
 // the bits of the key's hash there, up to the 30th (the sign bit is set only in an empty slot,
 // the 31st only in a slot whose key was taken out), so a key looked for is compared only with
 // the keys whose slots have its hash's bits: the entries of the others aren't read. The index is
-// made again, four times as large, when two thirds full (each key's hash worked out again).
+// made again, four times as large, when half full (each key's hash worked out again).
 //
 // A key taken out leaves a hole where its entry was (marked in `hole`), which loops pass over,
 // and its slot is 0x40000000: not empty, so a key looked for goes on past it, as past another
@@ -241,10 +241,11 @@ impl<K, V> Map<K, V> {
         memset(&self.entries[e].second, 0, sizeof(V));
         self.slots[at] = e | tag;
         self.used += 1;
-        if self.used * 3 >= (self.mask + 1) * 2 {
+        if self.used * 2 > self.mask {
             // (holes squeezed out then move this entry down, but it's still the last)
-            // (four times as many slots, as Python's small dicts grow:
-            // made again half as often, and a key looked for found in fewer steps)
+            // (four times as many slots, as Python's small dicts grow: made again half as often. From
+            // half full on, not two thirds: a key is at the first slot looked at more often, and it's
+            // the second look that costs, as the processor can't tell there'll be one)
             self.index_slow((self.mask + 1) * 4);
             return self.used - 1;
         }
