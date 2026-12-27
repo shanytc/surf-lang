@@ -1,0 +1,51 @@
+// Texts with characters of more than one byte, of every size around those where a text's block changes (59 to 64 bytes,
+// 4 KB): their length, their characters by number, made at once, piece by piece, in place, emptied and made again.
+fn shown(s: string) -> string {
+    let n = len(s);
+    let last = n > 0 ? s[n - 1] as int : 0;
+    let middle = n > 0 ? s[n div 2] as int : 0;
+    return f"{n} {last} {middle}";
+}
+
+fn main() {
+    // one wide character after, before and between ASCII ones
+    for n in 0..70 {
+        let a = "x" * n + "é";
+        let b = "日" + "y" * n;
+        let c = a + b;
+        print(n, " ", shown(a), " ", shown(b), " ", shown(c), " ", c.find("日"), " ", c[n:n + 2]);
+    }
+    // piece by piece, in place: ASCII after a wide one, and wide ones after ASCII
+    let s = "";
+    for i in 0..3000 {
+        s += i % 97 == 50 ? "ß" : "ab";
+        if i % 500 == 0 { print(i, " ", shown(s)); }
+    }
+    print(shown(s), " ", s[100] as int, " ", s[2000] as int, " ", s[99] as int);
+    // numbers and characters after a wide one
+    let t = "€";
+    for i in 0..300 { t += str(i); t += ','; t += i % 2 == 0 ? 'z' : 'ñ'; }
+    print(shown(t), " ", t[-20:]);
+    // emptied and made again
+    let total = 0;
+    for round in 0..50 {
+        let line = "";
+        for i in 0..round { line += round % 3 == 0 ? "ü" : "u"; line += "-"; }
+        total += len(line);
+        if round % 10 == 9 { print(round, " ", shown(line)); }
+    }
+    print(total);
+    // written in the code
+    let short_one = "naïve";
+    let just = "0123456789012345678901234567890123456789012345678901234567é";
+    let long_one = "à la carte, à la mode, à la folie, à la rigueur, à la française, à la minute, voilà";
+    print(shown(short_one), " ", shown(just), " ", shown(long_one), " ", long_one.count("à"));
+    for i in 0..5 { print(long_one[i * 17] as int, " ", long_one[-1 - i * 9] as int); }
+    let copy = long_one;
+    copy += "!";
+    print(shown(copy), " ", shown(long_one), " ", copy == long_one, " ", copy > long_one);
+    // changed as a whole
+    print(long_one.upper(), " ", len(long_one.upper()), " ", shown(long_one.replace("à", "a")), " ", shown(long_one.replace("a", "é")));
+    let words = long_one.split(" ");
+    print(len(words), " ", shown("·".join(words)), " ", shown(words[0] * 40));
+}

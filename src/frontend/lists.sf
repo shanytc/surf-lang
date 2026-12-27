@@ -959,8 +959,7 @@ fn list_join(words: List<string>, separator: string) -> string {
             at = at + more;
         }
     }
-    let head = made as *int;
-    head[-2] = chars;
+    __sf_str_counted(made, chars);
     *(&out as **u8) = __sf_str_fit(made);
     return out;
 }

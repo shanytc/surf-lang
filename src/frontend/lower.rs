@@ -84,7 +84,7 @@ const STR_TEXT: &str = "__sf_str_c";
 /// How many bytes a short string holds, on a 64-bit target (see `strings.sf`).
 const SHORT: usize = 7;
 /// The bytes before a string's own: who holds it, its sizes (see `strings.sf`)
-const STR_HEADER: usize = 16;
+const STR_HEADER: usize = 12;
 /// The same before a list, a lambda's object or a shared variable (see `__sf_fn_new` in `strings.sf`).
 const OBJECT_HEADER: usize = 24;
 
@@ -4225,14 +4225,21 @@ impl Lowering<'_> {
                 let text_bytes = crate::backend::common::string_bytes(text);
                 let chars = text_bytes.iter().filter(|b| **b & 0xC0 != 0x80).count();
                 let mut data = Vec::new();
-                // (long text with characters of more than one byte has a place at its end for the last
-                // one looked up, as a string of its size made by the program: see `strings.sf`)
-                let placed = chars < text_bytes.len() && text_bytes.len() >= 64;
-                for part in [-1, text_bytes.len() as i32, chars as i32, if placed { text_bytes.len() as i32 } else { 0 }] {
+                // (text with characters of more than one byte says so by the highest bit of its room, and
+                // long text has a place at its end for the last one looked up and their number, as a string of
+                // its size made by the program: see `strings.sf`)
+                let wider = chars < text_bytes.len();
+                let placed = wider && text_bytes.len() >= 60;
+                let room = if placed { text_bytes.len() as i32 } else { 0 };
+                for part in [-1, text_bytes.len() as i32, if wider { room | i32::MIN } else { 0 }] {
                     data.extend(part.to_le_bytes());
                 }
                 data.extend(&text_bytes);
-                data.extend(vec![0; if placed { 9 } else { 1 }]);
+                data.push(0);
+                if placed {
+                    data.extend([0; 8]);
+                    data.extend((chars as i32).to_le_bytes());
+                }
                 self.text_data.push(Local { name: name.clone(), ty: Type::Array(Box::new(Type::U8), data.len()), init: None, data: Some(Data::Bytes(data)) });
                 self.texts.insert(text.to_string(), name.clone());
                 name
@@ -4375,7 +4382,7 @@ impl Lowering<'_> {
             self.function_values.push(name.to_string());
             // (the header says nothing holds it; the code's address is written when it's first used)
             let mut data = Vec::new();
-            for part in [0i32, 0, -1, 0, 0, 0] {
+            for part in [0i32, 0, 0, -1, 0, 0] {
                 data.extend(part.to_le_bytes());
             }
             data.extend(vec![0; self.pointer as usize]);
