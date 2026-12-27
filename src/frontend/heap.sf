@@ -10,11 +10,22 @@ struct __sf_Least<T> {}
 impl<T> __sf_Least<T> {
     fn before(a: T, b: T) -> bool { return a < b; }
     fn least() -> bool { return true; }
+    fn first_of_equals() -> bool { return false; }
 }
 struct __sf_Most<T> {}
 impl<T> __sf_Most<T> {
     fn before(a: T, b: T) -> bool { return b < a; }
     fn least() -> bool { return false; }
+    fn first_of_equals() -> bool { return false; }
+}
+// By their priorities (C#'s). One moved down stays above those equal to it, as in .NET, so equal ones come out in the
+// same order as there.
+struct __sf_Ranked<E, P> { element: E, priority: P }
+struct __sf_ByRank<E, P> {}
+impl<E, P> __sf_ByRank<E, P> {
+    fn before(a: __sf_Ranked<E, P>, b: __sf_Ranked<E, P>) -> bool { return a.priority < b.priority; }
+    fn least() -> bool { return true; }
+    fn first_of_equals() -> bool { return true; }
 }
 
 // `x` put at place `i`, or higher where it comes before those above it. (A value that holds others is moved byte by
@@ -110,6 +121,14 @@ fn __sf_heap_down<T, O>(a: *T, n: int, x: T) {
         let m = __sf_heap_first<T, O>(a, 4 * i + 1, n);
         memcpy(&a[i], &a[m], sizeof(T));
         i = m;
+    }
+    if O::first_of_equals() {
+        while i > 0 && !O::before(a[(i - 1) >> 2], x) {
+            a[i] = a[(i - 1) >> 2];
+            i = (i - 1) >> 2;
+        }
+        a[i] = x;
+        return;
     }
     __sf_heap_up<T, O>(a, i, x);
 }
@@ -262,6 +281,47 @@ impl<T> PriorityQueue<T> {
     fn isEmpty(&self) -> bool { return self.xs.count == 0; }
     fn contains(&self, x: T) -> bool { return self.xs.contains(x); }
     fn clear(&mut self) { self.xs.clear(); }
+}
+
+// C#'s: values that have a priority each, the least first.
+struct PriorityQueue2<E, P> { xs: List<__sf_Ranked<E, P> >, }
+impl<E, P> PriorityQueue2<E, P> {
+    fn new() -> PriorityQueue2<E, P> { return PriorityQueue2<E, P> { xs: List<__sf_Ranked<E, P> >::new() }; }
+    fn Enqueue(&mut self, x: E, priority: P) {
+        __sf_heap_push<__sf_Ranked<E, P>, __sf_ByRank<E, P> >(self.xs, __sf_Ranked<E, P> { element: x, priority: priority });
+    }
+    fn Dequeue(&mut self) -> E {
+        if self.xs.count == 0 { __sf_heap_none("`Dequeue()`"); }
+        let first = __sf_heap_pop<__sf_Ranked<E, P>, __sf_ByRank<E, P> >(self.xs);
+        return first.element;
+    }
+    fn Peek(&self) -> E {
+        if self.xs.count == 0 { __sf_heap_none("`Peek()`"); }
+        return self.xs.items[0].element;
+    }
+    fn TryDequeue(&mut self, x: *E, priority: *P) -> bool {
+        if self.xs.count == 0 { return false; }
+        let first = __sf_heap_pop<__sf_Ranked<E, P>, __sf_ByRank<E, P> >(self.xs);
+        *x = first.element;
+        *priority = first.priority;
+        return true;
+    }
+    fn TryPeek(&self, x: *E, priority: *P) -> bool {
+        if self.xs.count == 0 { return false; }
+        *x = self.xs.items[0].element;
+        *priority = self.xs.items[0].priority;
+        return true;
+    }
+    // (`x` in, then the first out: `x` itself if it would be that)
+    fn EnqueueDequeue(&mut self, x: E, priority: P) -> E {
+        if self.xs.count == 0 || !(self.xs.items[0].priority < priority) { return x; }
+        let first = self.xs.items[0].element;
+        self.xs.items[0] = __sf_Ranked<E, P> { element: x, priority: priority };
+        __sf_heap_sink<__sf_Ranked<E, P>, __sf_ByRank<E, P> >(self.xs.items, self.xs.count, 0);
+        return first;
+    }
+    fn Count(&self) -> int { return self.xs.count; }
+    fn Clear(&mut self) { self.xs.clear(); }
 }
 
 // C++'s: the greatest first, and with `std::greater` the least.

@@ -1274,7 +1274,7 @@ impl Parser {
             self.advance(); // the name
             let args = self.arguments(&function)?;
             let from = self.current_func.clone().unwrap_or_default();
-            self.calls.push(CallSite { name: function.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len() });
+            self.calls.push(CallSite { name: function.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
             return Ok(Some(Expr::Call { name: function, args }));
         }
         let Some(base) = self.bare_receiver(name) else { return Ok(None) };
@@ -1564,7 +1564,7 @@ impl Parser {
                 let name = structs::method_function(&strukt, &method);
                 let args = self.arguments(&name)?;
                 let from = self.current_func.clone().unwrap_or_default();
-                self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len() });
+                self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
                 Ok(Expr::Call { name, args })
             }
         }

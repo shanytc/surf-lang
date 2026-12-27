@@ -1,0 +1,49 @@
+// C#'s `PriorityQueue<E, P>`: values with a priority each, the least first; equal ones in the order .NET gives them.
+
+struct Task { name: string, minutes: int }
+
+fn drained(q: PriorityQueue<string, int>) -> string {
+    let mut all = "";
+    while (q.TryDequeue(out string name, out int at)) { all += f"{name}{at} "; }
+    return all;
+}
+
+fn main() {
+    var q = new PriorityQueue<string, int>();
+    print(q.Count);
+    q.Enqueue("cook", 3);
+    q.Enqueue("wake", 1);
+    q.Enqueue("eat", 4);
+    q.Enqueue("wash", 2);
+    print(q.Count, " ", q.Peek());
+    print(q.Dequeue(), " ", q.Dequeue(), " ", q.Count);
+    print(q.EnqueueDequeue("first", 0), " ", q.EnqueueDequeue("later", 9), " ", q.Count);
+    print(drained(q));
+    if (!q.TryDequeue(out string none, out int nothing)) { print("empty"); }
+
+    // equal priorities
+    PriorityQueue<string, int> same = new PriorityQueue<string, int>();
+    foreach (var c in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]) { same.Enqueue(c, 5); }
+    print(drained(same));
+    for (int i = 0; i < 12; i++) { same.Enqueue(f"n{i}", i % 3); }
+    print(drained(same));
+    for (int i = 0; i < 9; i++) { same.Enqueue(f"m{i}", i % 2); }
+    print(same.EnqueueDequeue("x", 1), " ", same.EnqueueDequeue("y", 1), " ", same.EnqueueDequeue("z", 0));
+    print(drained(same));
+
+    // whole numbers both, and structs with a fraction
+    PriorityQueue<int, int> numbers = new();
+    let mut x = 7;
+    for (int i = 0; i < 2000; i++) { x = (x * 1103 + 12345) % 65536; numbers.Enqueue(i, x % 50); }
+    let mut sum: i64 = 0;
+    let mut at = 0;
+    while (numbers.Count > 0) { sum += (numbers.Dequeue() as i64) * at; at += 1; }
+    print(sum);
+    let tasks = new PriorityQueue<Task, float>();
+    tasks.Enqueue(Task { name: "long", minutes: 90 }, 1.5);
+    tasks.Enqueue(Task { name: "short", minutes: 5 }, 0.25);
+    tasks.TryPeek(out Task t, out float p);
+    print(t.name, " ", p, " ", tasks.Count);
+    tasks.Clear();
+    print(tasks.Count);
+}

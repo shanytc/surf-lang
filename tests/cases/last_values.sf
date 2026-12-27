@@ -1,0 +1,114 @@
+// What a function gives is what its body ends with, without a `;` (Rust): a value, a call, an `if`, a `match`, each
+// branch's own; and `if ... else ...` as a value.
+
+struct Shape { name: string, w: int, h: int }
+enum Kind { Small, Large(int), Odd { at: int } }
+
+struct Stack<T> { xs: List<T>, most: int }
+impl<T> Stack<T> {
+    fn new(most: int) -> Stack<T> { Stack<T> { xs: [], most: most } }
+    fn push(&mut self, x: T) -> bool {
+        if self.xs.len() >= self.most { return false; }
+        self.xs.push(x);
+        true
+    }
+    fn len(&self) -> int { self.xs.len() }
+    fn full(&self) -> bool { self.len() == self.most }
+}
+
+fn five() -> int { 5 }
+fn made() -> Stack<int> { Stack<int>::new(2) }
+fn add(a: int, b: int) -> int { a + b }
+fn through(a: int) -> int { add(a, five()) }
+fn half(x: float) -> float { x / 2.0 }
+fn wide(x: int) -> i64 { (x as i64) * 4000000000 }
+fn shape(n: int) -> Shape { Shape { name: f"s{n}", w: n, h: n * 2 } }
+fn area(s: &Shape) -> int { s.w * s.h }
+fn numbers(n: int) -> Vec<int> {
+    let mut xs = Vec::new();
+    for i in 0..n { xs.push(i * i); }
+    xs
+}
+fn pair(n: int) -> (int, string) { (n, f"p{n}") }
+
+fn size(x: int) -> string { if x > 10 { "big" } else if x > 5 { "middling" } else { "small" } }
+fn steps(x: int) -> int {
+    let mut n = x;
+    if x < 0 { return -1; }
+    while n > 100 { n -= 100; }
+    if n % 2 == 0 {
+        let h = n / 2;
+        n += h as int;
+        n * 10
+    } else {
+        add(n, 1)
+    }
+}
+fn word(x: int) -> string {
+    match x {
+        1 => "one",
+        2 | 3 => "few",
+        n if n < 0 => { let m = -n; f"minus {m}" }
+        _ => { if x > 100 { return "lots"; } "many" }
+    }
+}
+fn worth(k: Kind) -> int {
+    match k {
+        Kind::Small => 1,
+        Kind::Large(n) => n * 100,
+        Kind::Odd { at } => at + five(),
+    }
+}
+fn first(xs: &Vec<int>, over: int) -> Option<int> {
+    for x in xs { if x > over { return Some(x); } }
+    None
+}
+fn or_zero(x: Option<int>) -> int { if let Some(n) = x { n } else { 0 } }
+fn forever(n: int) -> int {
+    let mut i = n;
+    loop { i += 7; if i % 5 == 0 { return i; } }
+}
+fn fail(why: string) { print(f"failed: {why}"); exit(0); }
+fn at(xs: &Vec<int>, i: int) -> int {
+    if i < xs.len() { return xs[i]; }
+    fail(f"no {i}")
+}
+fn tell(x: int) { print(f"told {x}"); }
+// (calls without a `;` that aren't what it gives)
+fn told(x: int) -> int {
+    if x > 1 { tell(x) } else { add(x, 1) }
+    match x { 1 => tell(100), _ => tell(200) }
+    if x > 5 { tell(6) }
+    x + 1
+}
+fn fact(n: int) -> int { if n < 2 { 1 } else { n * fact(n - 1) } }
+fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+
+fn main() {
+    print(five(), " ", through(2), " ", half(5.0), " ", wide(3));
+    let mut s = made();
+    print(s.push(1), " ", s.push(2), " ", s.push(3), " ", s.len(), " ", s.full());
+    let t = shape(4);
+    print(t.name, " ", area(&t));
+    print(numbers(5));
+    let (n, p) = pair(3);
+    print(n, " ", p);
+    for x in [3, 7, 11] { print(size(x), " ", steps(x), " ", steps(x * 50)); }
+    for x in [1, 2, 3, -4, 50, 500] { print(word(x)); }
+    print(worth(Kind::Small), " ", worth(Kind::Large(3)), " ", worth(Kind::Odd { at: 2 }));
+    print(or_zero(first(&numbers(6), 10)), " ", or_zero(first(&numbers(6), 100)));
+    print(forever(1), " ", told(1), " ", told(7), " ", fact(6), " ", apply(|x| if x > 2 { x * 2 } else { 0 }, 9));
+
+    // an `if` as a value
+    let a = 7;
+    let m = if a > 5 { a * 2 } else { a };
+    let grade = if m >= 90 { "A" } else if m >= 10 { "B" } else { "C" };
+    let longer = if m > 10 { let k = m + 1; k * k } else { 0 };
+    let most = if (a > m) a else m;
+    let some = if let Some(x) = first(&numbers(4), 3) { x + 1 } else { -1 };
+    print(m, " ", grade, " ", longer, " ", most, " ", some, " ", 1 + if a == 7 { 10 } else { 20 });
+    let kind = match a { 7 => { if m > 13 { "seven, big" } else { "seven" } } _ => "other" };
+    print(kind);
+    print(at(&numbers(4), 3));
+    print(at(&numbers(4), 9));
+}

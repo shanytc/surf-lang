@@ -1,0 +1,30 @@
+// what a function ends with, where it gives a value
+
+fn sign(x: int) -> int {
+    if x > 0 { return 1; }
+    if x < 0 { return -1; }
+}
+
+fn thrown(x: int) -> int {
+    if x > 0 { 5 } else { 6 }
+    print("on");
+    7
+}
+
+fn wrong() -> int { "five" }
+
+fn tell(x: int) { print(x); }
+fn nothing(x: int) -> int { tell(x) }
+
+int in_c(int x) {
+    while (x > 3) { x -= 1; if (x == 5) break; }
+}
+
+def inferred(x):
+    if x > 3:
+        return 1
+
+fn main() {
+    let a = if sign(1) > 0 { 1 };
+    print(a + thrown(1) + wrong() + nothing(2) + in_c(3) + inferred(4));
+}

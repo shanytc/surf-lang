@@ -453,7 +453,7 @@ impl Parser {
             params.push((param, Type::Infer));
         }
         self.functions.insert(name.clone(), (params.clone(), Type::Infer));
-        self.function_info.insert(name.clone(), FuncInfo { params: vars, returns_span: None });
+        self.function_info.insert(name.clone(), FuncInfo { params: vars, returns_span: None, runs_out: None });
         self.lifted_flows.push(Flow::Function);
         let node = IRNode::Function { name: name.clone(), params, return_type: Type::Infer, body: vec![IRNode::Return(Some(call))] };
         self.closure_of(name, node)
@@ -487,7 +487,7 @@ impl Parser {
         let params = vec![(structs::ENV.to_string(), Type::Pointer(Box::new(Type::U8)))];
         let vars = vec![format!("{name}_{}{VAR_NAME_EXTENSION}", structs::ENV)];
         self.functions.insert(name.clone(), (params.clone(), Type::Void));
-        self.function_info.insert(name.clone(), FuncInfo { params: vars, returns_span: None });
+        self.function_info.insert(name.clone(), FuncInfo { params: vars, returns_span: None, runs_out: None });
         self.lifted_flows.push(Flow::Function);
         let stmt = match call {
             Expr::Call { name, args } => IRNode::Call { name, args },
@@ -528,7 +528,7 @@ impl Parser {
         }
         let return_type = result.as_ref().map_or(Type::Void, |(ty, _)| ty.clone());
         self.functions.insert(name.to_string(), (all.clone(), return_type));
-        self.function_info.insert(name.to_string(), FuncInfo { params: vars, returns_span: result.map(|(_, at)| at) });
+        self.function_info.insert(name.to_string(), FuncInfo { params: vars, returns_span: result.map(|(_, at)| at), runs_out: None });
         let body = if self.cur_token == Token::LBrace {
             let open = self.cur_span;
             self.advance();
@@ -601,9 +601,9 @@ impl Parser {
             }
             // an expression: the lambda's value if the `}` follows, else a statement
             let at = self.cur_span.start;
-            self.want_value = true;
+            let outer = std::mem::replace(&mut self.want_value, true);
             let node = self.parse_simple();
-            self.want_value = false;
+            self.want_value = outer;
             let node = node?;
             if let Some(value) = self.block_value.take() {
                 let span = Span::new(at, self.prev_end);

@@ -79,7 +79,7 @@ error: this block gives no value
    |
    = help: end it with the value, without a `;`: `{ let n = f(); n * 2 }`
 
-error: a `match` whose cases are blocks can't be in a loop's header
+error: a `match` or `if` whose cases are blocks can't be in a loop's header
   --> matching.sf:42:5
    |
 42 |     while match n { 1 => { let t = 2; t } _ => 0 } > 0 {

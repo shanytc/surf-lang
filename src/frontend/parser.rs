@@ -213,6 +213,124 @@ struct CallSite {
     /// how many checks were noted when the call had been read: those of its values are the
     /// last ones before that
     checks: usize,
+    /// it's what the function it's in ends with, without a `;`: what that gives (see `last_value`)
+    last: bool,
+}
+
+/// The functions that end the program: they never come back.
+const NEVER_BACK: [&str; 7] = ["exit", "abort", "_exit", "_Exit", "quick_exit", "ExitProcess", "__sf_exit"];
+
+/// Whether function `name` never comes back: it ends with one that doesn't, and has no `return`.
+fn never_back(name: &str, nodes: &[IRNode], seen: &mut Vec<String>) -> bool {
+    if NEVER_BACK.contains(&name) {
+        return true;
+    }
+    if seen.iter().any(|s| s == name) {
+        return false;
+    }
+    seen.push(name.to_string());
+    let body = nodes.iter().find_map(|node| match node {
+        IRNode::Function { name: n, body, .. } if n == name => Some(body),
+        _ => None,
+    });
+    // (a function's body isn't there where it's compiled already: nothing is said of it)
+    body.is_some_and(|body| body.is_empty() || (!returns_somewhere(body) && ends(body, &mut |called| never_back(called, nodes, seen))))
+}
+
+fn returns_somewhere(body: &[IRNode]) -> bool {
+    body.iter().any(|node| match node {
+        IRNode::Return(_) => true,
+        IRNode::If { then_branch, else_branch, .. } => returns_somewhere(then_branch) || else_branch.as_ref().is_some_and(|b| returns_somewhere(b)),
+        IRNode::Loop { body, .. } => returns_somewhere(body),
+        _ => false,
+    })
+}
+
+/// Whether what follows `body` is never come to: it ends with a `return`, a call that never comes back (`never`
+/// says which functions' don't), a loop nothing leaves, or an `if` whose branches both do.
+fn ends(body: &[IRNode], never: &mut dyn FnMut(&str) -> bool) -> bool {
+    body.iter().enumerate().any(|(at, node)| match node {
+        IRNode::Return(_) | IRNode::Break(_) | IRNode::Continue(_) => true,
+        // (a library's method, left without its body: nothing is said of it)
+        IRNode::Call { name, .. } => name.starts_with(super::generics::UNWRITTEN) || never(name),
+        // (the last case of a `match` with conditions, taken if no other was: they end too, see `arms_chain`)
+        IRNode::If { cond: Expr::Binary { left, op: Token::EqualEqual, .. }, then_branch, else_branch: None } => {
+            matches!(&**left, Expr::Variable(done) if done.contains(&format!("_.{CASE_TAKEN}")) && ends(then_branch, never) && cases_end(&body[..at], done, never))
+        }
+        IRNode::If { then_branch, else_branch: Some(other), .. } => ends(then_branch, never) && ends(other, never),
+        IRNode::Loop { cond, body, .. } => cond.as_ref().is_none_or(always) && !left(body, 0, never),
+        _ => false,
+    })
+}
+
+/// The hidden variable that says whether a case of a `match` has run.
+const CASE_TAKEN: &str = "done";
+
+/// Whether each case of a `match` that says in `done` that it has run ends (see `ends`).
+fn cases_end(nodes: &[IRNode], done: &str, never: &mut dyn FnMut(&str) -> bool) -> bool {
+    nodes.iter().all(|node| match node {
+        IRNode::If { then_branch, .. } if then_branch.iter().any(|n| matches!(n, IRNode::Assign { name, .. } if name == done)) => ends(then_branch, never),
+        IRNode::If { then_branch, .. } => cases_end(then_branch, done, never),
+        _ => true,
+    })
+}
+
+/// Whether condition `e` is always true: `while true`, `while (1)`.
+fn always(e: &Expr) -> bool {
+    match e {
+        Expr::At { expr, .. } | Expr::Cast { expr, .. } => always(expr),
+        Expr::Literal(Literal::Int(n)) => *n != 0,
+        _ => false,
+    }
+}
+
+/// Whether the loop `depth` loops around `body` can be left from it.
+fn left(body: &[IRNode], depth: usize, never: &mut dyn FnMut(&str) -> bool) -> bool {
+    for node in body {
+        let leaves = match node {
+            IRNode::Break(n) => *n >= depth,
+            IRNode::Continue(n) => *n > depth,
+            IRNode::If { then_branch, else_branch, .. } => left(then_branch, depth, never) || else_branch.as_ref().is_some_and(|b| left(b, depth, never)),
+            IRNode::Loop { body, .. } => left(body, depth + 1, never),
+            _ => false,
+        };
+        if leaves {
+            return true;
+        }
+        if ends(std::slice::from_ref(node), never) {
+            return false;
+        }
+    }
+    false
+}
+
+/// `return f();` made `f();` in `body`, for each such call of function `called`.
+fn calls_as_statements(body: &mut [IRNode], called: &str) {
+    for node in body {
+        match node {
+            IRNode::Return(Some(Expr::Call { name, args })) if name == called => *node = IRNode::Call { name: std::mem::take(name), args: std::mem::take(args) },
+            IRNode::If { then_branch, else_branch, .. } => {
+                calls_as_statements(then_branch, called);
+                if let Some(other) = else_branch {
+                    calls_as_statements(other, called);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn unused_value(span: Span) -> Diagnostic {
+    Diagnostic::error("this value isn't used").label(span, "computed, then thrown away").help("assign it (`x = ...;`), print it (`print(...);`) or remove it")
+}
+
+/// What a function may give: a call at the end of a block that may be its last (see `last_value`).
+#[derive(Debug, Clone)]
+struct LastCall {
+    value: Expr,
+    span: Span,
+    /// its number in `calls`
+    site: Option<usize>,
 }
 
 /// A variable in scope: its IR name and where it was declared.
@@ -451,6 +569,13 @@ pub struct Parser {
     /// value, kept in `block_value`
     want_value: bool,
     block_value: Option<Expr>,
+    /// the block or statement about to be read is the last of a function written `-> T`: an expression it ends
+    /// with, without a `;`, is what the function gives (Rust)
+    last: bool,
+    /// the calls such blocks end with, each followed by its number here (see `settle_last`), and where the
+    /// other values are
+    last_calls: Vec<LastCall>,
+    last_values: Vec<Span>,
     /// reading a case's value where `->` may follow it (Java's `case RED -> ...`, Kotlin's
     /// `1 -> ...`): it's not C's `p->field` there
     case_value: bool,
@@ -477,6 +602,9 @@ pub struct Parser {
     lambda_values: Vec<(usize, String)>,
     /// the lambdas made so
     void_lambdas: HashSet<String>,
+    /// the functions that end with the call of one that gives nothing, where what they give is expected: the
+    /// two, and where the call is written
+    void_lasts: Vec<(String, String, Span)>,
     /// C11's `_Atomic int` variables (C++'s `std::atomic<int>`): each use one atomic step (see
     /// `rewrite_atomics`)
     atomic_vars: HashSet<String>,
@@ -681,6 +809,9 @@ impl Parser {
             narrowed: Vec::new(),
             want_value: false,
             block_value: None,
+            last: false,
+            last_calls: Vec::new(),
+            last_values: Vec::new(),
             method_names: HashSet::default(),
             self_type: None,
             impl_methods: Vec::new(),
@@ -690,6 +821,7 @@ impl Parser {
             lambda_count: 0,
             lambda_values: Vec::new(),
             void_lambdas: HashSet::default(),
+            void_lasts: Vec::new(),
             atomic_vars: HashSet::default(),
             lifted: Vec::new(),
             lifted_flows: Pieces::default(),
@@ -892,6 +1024,8 @@ impl Parser {
         self.check_calls();
         crate::fast::done("calls checked");
         self.make_void_lambdas(&mut nodes);
+        self.make_void_lasts(&mut nodes);
+        self.check_ends(&nodes);
         let type_errors = self.type_errors(&nodes);
         self.errors.extend(type_errors);
         crate::fast::done("types checked");
@@ -1977,6 +2111,63 @@ impl Parser {
         self.checks.retain(|c| !matches!(c, Check::Return { func, .. } if lambdas.contains(func)));
     }
 
+    /// The functions that end with the call of one that gives nothing (see `check_calls`): fine if that never comes
+    /// back (`fn at(i: int) -> int { if i < 3 { return i; } fail("too big") }`), else there's nothing to give.
+    fn make_void_lasts(&mut self, nodes: &mut [IRNode]) {
+        for (func, called, span) in std::mem::take(&mut self.void_lasts) {
+            if !never_back(&called, nodes, &mut Vec::new()) {
+                let (shown, name) = (structs::display_name(&func), structs::display_name(&called));
+                let gives = self.functions.get(&func).map_or_else(String::new, |(_, returns)| format!(" returns `{}`, but it", returns.name()));
+                self.errors.push(
+                    Diagnostic::error(format!("`{shown}`{gives} ends with `{name}`, which gives nothing"))
+                        .label(span, "gives nothing")
+                        .help("end the function with its value, or `return` one"),
+                );
+                continue;
+            }
+            let body = nodes.iter_mut().find_map(|node| match node {
+                IRNode::Function { name, body, .. } if *name == func => Some(body),
+                _ => None,
+            });
+            if let Some(body) = body {
+                calls_as_statements(body, &called);
+            }
+            self.checks.retain(|c| !matches!(c, Check::Return { func: f, value: Expr::Call { name, .. }, .. } if *f == func && *name == called));
+        }
+    }
+
+    /// The functions that give a value but may end without one (see `FuncInfo::runs_out`): what they'd give is whatever
+    /// was in the register.
+    fn check_ends(&mut self, nodes: &[IRNode]) {
+        let mut out: Vec<(Span, &String, Option<Span>)> = Vec::new();
+        for (name, info) in &self.function_info {
+            let Some((span, always)) = info.runs_out else { continue };
+            // (one that calls something there may never come back from it)
+            let body = || nodes.iter().find_map(|node| match node {
+                IRNode::Function { name: n, body, .. } if n == name => Some(body),
+                _ => None,
+            });
+            if always || body().is_some_and(|body| !ends(body, &mut |called| never_back(called, nodes, &mut Vec::new()))) {
+                out.push((span, name, info.returns_span));
+            }
+        }
+        out.sort_by_key(|(span, ..)| (span.start, span.end));
+        out.dedup_by_key(|(span, ..)| (span.start, span.end));
+        let errors: Vec<Diagnostic> = out
+            .into_iter()
+            .map(|(span, name, returns)| {
+                let shown = structs::display_name(name);
+                let error = Diagnostic::error(format!("`{shown}` can end without giving its value")).label(span, "comes here with nothing to give");
+                let error = match (returns, self.functions.get(name)) {
+                    (Some(at), Some((_, ty))) => error.secondary(at, format!("it's declared to return `{}`", ty.name())),
+                    _ => error.note(format!("`{shown}` returns a value elsewhere")),
+                };
+                error.help("end it with the value (`return x;`, or `x` without a `;`)")
+            })
+            .collect();
+        self.errors.extend(errors);
+    }
+
     fn check_calls(&mut self) {
         let lambda_values: HashMap<usize, String> = std::mem::take(&mut self.lambda_values).into_iter().collect();
         let calls = std::mem::take(&mut self.calls);
@@ -2072,6 +2263,10 @@ impl Parser {
                 && let Some(lambda) = lambda_values.get(&index)
             {
                 self.void_lambdas.insert(lambda.clone());
+                continue;
+            }
+            if call.last && call.used && *returns == Type::Void {
+                self.void_lasts.push((call.from.clone(), call.name.clone(), call.span));
                 continue;
             }
             if call.used && *returns == Type::Void {
@@ -2328,6 +2523,7 @@ impl Parser {
         // `-> int` (Rust), or `: int` after a method's parameters (TypeScript), not `:` opening the
         // body (Python)
         let arrow = self.cur_token == Token::Arrow || (self.cur_token == Token::Colon && !self.colon_opens_block());
+        let c_returns_none = c_returns.is_none() && self.cur_token == Token::Arrow;
         let (return_type, returns_span) = match c_returns {
             Some((_, span)) if arrow => {
                 return Err(Diagnostic::error(format!("the return type of `{shown}` is written twice"))
@@ -2364,12 +2560,16 @@ impl Parser {
         if first.is_none() {
             self.functions.insert(name.clone(), (params.clone(), return_type.clone()));
             self.function_spans.insert(name.clone(), name_span);
-            self.function_info.insert(name.clone(), FuncInfo { params: param_vars, returns_span });
+            self.function_info.insert(name.clone(), FuncInfo { params: param_vars, returns_span, runs_out: None });
         }
         self.return_type = return_type.clone();
         self.return_unwritten = unwritten && returns_span.is_none() && return_type == Type::Void && !arrow && name != "main";
 
         let open = self.cur_span;
+        // Rust's: what the body ends with is what the function gives
+        let gives_last = arrow && c_returns_none && return_type != Type::Void && self.cur_token == Token::LBrace;
+        let (last_calls, last_values) = (self.last_calls.len(), self.last_values.len());
+        let mistakes = self.errors.len();
         // (a constructor may make its struct's fields)
         let apart = method.is_none_or(|m| !m.in_trait && m.method != super::structs::CONSTRUCTOR && !m.owner.contains('<'));
         let braces = (self.cur_token == Token::LBrace || (self.cur_token == Token::Colon && self.colon_ends_line())) && first.is_none() && apart;
@@ -2409,7 +2609,15 @@ impl Parser {
             self.expect(Token::RBrace, "`}`")?;
             body.push(IRNode::Call { name, args: Vec::new() });
         } else {
-            let block = self.parse_block_in_scope(open)?;
+            self.last = gives_last;
+            let block = self.parse_block_in_scope(open);
+            self.last = false;
+            let mut block = block?;
+            if self.last_calls.len() > last_calls {
+                self.settle_last(&mut block, true);
+                self.last_calls.truncate(last_calls);
+            }
+            self.last_values.truncate(last_values);
             if body.is_empty() {
                 body = block;
             } else {
@@ -2422,6 +2630,18 @@ impl Parser {
         }
         // a `return` with a value may have made it return something
         let return_type = self.return_type.clone();
+        // (after a mistake in it, a statement may be missing)
+        if return_type != Type::Void
+            && name != "main"
+            && self.errors.len() == mistakes
+            && !ends(&body, &mut |called| NEVER_BACK.contains(&called))
+            && !crate::incremental::is_stub(&name)
+        {
+            let always = !ends(&body, &mut |_| true);
+            if let Some(info) = self.function_info.get_mut(&name) {
+                info.runs_out = Some((Span::new(self.prev_end.saturating_sub(1), self.prev_end), always));
+            }
+        }
         self.return_unwritten = false;
         let node = IRNode::Function { name, params, return_type: return_type.clone(), body };
         Ok(items::FnDef { node: Some(node), params: others, returns: return_type, receiver })
@@ -3212,6 +3432,73 @@ impl Parser {
         Ok((Type::Vector(Box::new(lane), lanes), whole))
     }
 
+    /// `value`, which a block that may be the last of its function ends with (without a `;`): the function's
+    /// value, unless more follows the statement the block is in. That's an error of any value but a call's, which
+    /// is a statement then; `node` is the call as one, and a mark after it says which of `last_calls` it is.
+    fn last_value(&mut self, value: Expr, span: Span) -> PResult<Vec<IRNode>> {
+        let mut call = &value;
+        while let Expr::At { expr: inner, .. } | Expr::Bind { body: inner, .. } = call {
+            call = inner;
+        }
+        let site = match call {
+            // (it never comes back)
+            Expr::Call { name, .. } if NEVER_BACK.contains(&name.as_str()) => return Ok(vec![self.parse_simple_from(value, span)?]),
+            Expr::Call { name, .. } => self.calls.len().checked_sub(1).filter(|&at| self.calls[at].name == *name),
+            Expr::Method { .. } => None,
+            _ => {
+                let func = self.current_func.clone().unwrap_or_default();
+                self.checks.push(Check::Return { func, value: value.clone(), span });
+                self.moving(&value, span, Into::Other);
+                self.flows.push(Flow::Exit { next_round: false });
+                self.last_values.push(span);
+                return Ok(vec![IRNode::Return(Some(value))]);
+            }
+        };
+        let node = self.parse_simple_from(value.clone(), span)?;
+        self.last_calls.push(LastCall { value, span, site });
+        Ok(vec![node, IRNode::Eval(int(self.last_calls.len() as i64 - 1))])
+    }
+
+    /// The calls that end the blocks of a statement (see `last_value`): what the function gives, if it `gives`
+    /// them (nothing follows the statement), else statements like any other.
+    fn settle_last(&mut self, block: &mut Vec<IRNode>, gives: bool) {
+        if let Some(IRNode::Eval(Expr::Literal(Literal::Int(at)))) = block.last() {
+            let at = *at as usize;
+            block.pop();
+            if gives {
+                block.pop();
+                let LastCall { value, span, site } = self.last_calls[at].clone();
+                if let Some(site) = site {
+                    (self.calls[site].used, self.calls[site].last) = (true, true);
+                }
+                let func = self.current_func.clone().unwrap_or_default();
+                self.checks.push(Check::Return { func, value: value.clone(), span });
+                block.push(IRNode::Return(Some(value)));
+            }
+            return;
+        }
+        for node in block {
+            if let IRNode::If { then_branch, else_branch, .. } = node {
+                self.settle_last(then_branch, gives);
+                if let Some(other) = else_branch {
+                    self.settle_last(other, gives);
+                }
+            }
+        }
+    }
+
+    /// The statement `nodes`, read as if it were its function's last, isn't: `calls` and `values` had been noted
+    /// before it.
+    fn not_the_last(&mut self, nodes: &mut Vec<IRNode>, calls: usize, values: usize) {
+        if self.last_calls.len() > calls {
+            self.settle_last(nodes, false);
+            self.last_calls.truncate(calls);
+        }
+        for span in self.last_values.split_off(values) {
+            self.report(unused_value(span));
+        }
+    }
+
     /// A block whose `{` (at `open`) was just read, in a scope of its own.
     fn parse_block(&mut self, open: Span) -> PResult<Vec<IRNode>> {
         self.push_scope();
@@ -3264,6 +3551,7 @@ impl Parser {
 
     fn braced_block(&mut self, open: Span) -> PResult<Vec<IRNode>> {
         let mut stmts = Vec::new();
+        let last = std::mem::take(&mut self.last);
         loop {
             if self.at_c_function() && !self.at_construction() {
                 // `int f(...) {` inside a function: most likely a missing `}`, as with `fn`
@@ -3291,8 +3579,17 @@ impl Parser {
                 }
                 _ => {}
             }
-            match self.parse_statement() {
-                Ok(mut nodes) => stmts.append(&mut nodes),
+            let (calls, values) = (self.last_calls.len(), self.last_values.len());
+            self.last = last;
+            let parsed = self.parse_statement();
+            self.last = false;
+            match parsed {
+                Ok(mut nodes) => {
+                    if last && self.cur_token != Token::RBrace {
+                        self.not_the_last(&mut nodes, calls, values);
+                    }
+                    stmts.append(&mut nodes)
+                }
                 Err(error) => {
                     self.report(error);
                     self.synchronize();
@@ -3356,8 +3653,9 @@ impl Parser {
         if before.is_empty() {
             return Ok(nodes);
         }
-        if loops {
-            return Err(Diagnostic::error("a `match` whose cases are blocks can't be in a loop's header")
+        // (a variable only declared, C#'s `while (q.TryDequeue(out int x))`, may be before the loop)
+        if loops && !before.iter().all(|node| matches!(node, IRNode::VarDecl(_))) {
+            return Err(Diagnostic::error("a `match` or `if` whose cases are blocks can't be in a loop's header")
                 .label(start, "this loop's header is worked out each time around")
                 .help("give each case a single expression, or work the value out inside the loop"));
         }
@@ -3372,6 +3670,7 @@ impl Parser {
     }
 
     fn statement(&mut self) -> PResult<Vec<IRNode>> {
+        let last = std::mem::take(&mut self.last);
         // (nothing is piped across statements: a statement that failed leaves none of it behind)
         self.pipes.clear();
         self.pipe_first = None;
@@ -3440,9 +3739,11 @@ impl Parser {
             _ => String::new(),
         };
         if self.at_match() {
+            self.last = last;
             return self.parse_match(); // `match x { ... }`, `switch (x) { ... }`, `when (x) { ... }`
         }
         if self.at_keyword("if") && self.let_follows() {
+            self.last = last;
             return self.parse_if_let(); // `if let Some(x) = opt { ... }`
         }
         if self.at_keyword("while") && self.let_follows() {
@@ -3481,7 +3782,10 @@ impl Parser {
             "delete" if self.lookup("delete").is_none() && matches!(self.peek(), Token::Identifier(_) | Token::LBracket | Token::Star | Token::LParen) => {
                 Ok(vec![self.parse_delete()?])
             }
-            "if" => self.parse_if(),
+            "if" => {
+                self.last = last;
+                self.parse_if()
+            }
             // Go's `go f(x)`: the call on a new thread (see `threads.sf`)
             "go" if self.lookup("go").is_none() && self.current_func.is_some() && matches!(self.peek(), Token::Identifier(_)) => self.parse_go(),
             // Python's `with lock:`
@@ -3495,7 +3799,14 @@ impl Parser {
             "break" | "continue" => Ok(vec![self.parse_break()?]),
             "else" => Err(Diagnostic::error("`else` without an `if`").label(self.cur_span, "this `else` doesn't follow an `if` block")),
             _ => {
-                let node = self.parse_simple()?;
+                let start = self.cur_span.start;
+                self.want_value = last;
+                let node = self.parse_simple();
+                self.want_value = false;
+                let node = node?;
+                if let Some(value) = self.block_value.take() {
+                    return self.last_value(value, Span::new(start, self.prev_end));
+                }
                 self.optional_semicolon();
                 Ok(vec![node])
             }
@@ -3793,7 +4104,7 @@ impl Parser {
     /// The rest of a simple statement whose first expression, `target`, has been read.
     fn parse_simple_from(&mut self, target: Expr, target_span: Span) -> PResult<IRNode> {
         // the last line of a block that's a value: the value
-        if self.want_value && self.cur_token == Token::RBrace {
+        if self.want_value && (self.cur_token == Token::RBrace || (self.in_arm && self.cur_token == Token::Comma)) {
             self.block_value = Some(target);
             return Ok(IRNode::Eval(int(0)));
         }
@@ -3886,9 +4197,7 @@ impl Parser {
                         }
                         Ok(IRNode::Eval(target))
                     }
-                    _ if matches!(self.cur_token, Token::SemiColon | Token::RBrace | Token::EOF) => Err(Diagnostic::error("this value isn't used")
-                        .label(target_span, "computed, then thrown away")
-                        .help("assign it (`x = ...;`), print it (`print(...);`) or remove it")),
+                    _ if matches!(self.cur_token, Token::SemiColon | Token::RBrace | Token::EOF) => Err(unused_value(target_span)),
                     _ => Err(self.unexpected("`=`")),
                 };
             }
@@ -4557,6 +4866,7 @@ impl Parser {
     }
 
     fn parse_if(&mut self) -> PResult<Vec<IRNode>> {
+        let last = std::mem::take(&mut self.last);
         self.advance(); // `if`
         // Go's `if v, ok := m[k]; ok { ... }`: the names belong to the `if` (and its `else`)
         let mut nodes = Vec::new();
@@ -4573,6 +4883,7 @@ impl Parser {
         let outside = self.narrowed.len();
         let inside = self.narrows(&cond, true);
         self.narrowed.extend(inside);
+        self.last = last && open.is_some();
         let then_branch = match open {
             Some(open) => self.parse_block(open),
             None => self.single_statement(),
@@ -4586,7 +4897,10 @@ impl Parser {
                 self.advance(); // `else`
             }
             self.flows.push(Flow::Else);
-            if self.at_keyword("if") || self.at_keyword("elif") {
+            self.last = last;
+            if self.at_keyword("if") && self.let_follows() {
+                self.parse_if_let().map(Some)
+            } else if self.at_keyword("if") || self.at_keyword("elif") {
                 self.parse_if().map(Some)
             } else if matches!(self.cur_token, Token::LBrace | Token::Colon) {
                 self.block_start("`else`").and_then(|open| self.parse_block(open)).map(Some)
@@ -6330,7 +6644,7 @@ impl Parser {
             self.moving(value, *span, Into::Arg(name.clone(), index));
         }
         let from = self.current_func.clone().unwrap_or_default();
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: name_span, used: true, from, checks: self.checks.len() });
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: name_span, used: true, from, checks: self.checks.len(), last: false });
         Expr::Call { name, args: args.into_iter().map(|(value, _)| value).collect() }
     }
 
@@ -6604,6 +6918,8 @@ impl Parser {
             }
             // `match x { 1 => "one", _ => "many" }` as a value
             Token::Identifier(_) if self.at_match() => self.match_value()?,
+            // `if a > b { a } else { b }` as a value
+            Token::Identifier(id) if id == "if" => self.if_value()?,
             // f"{name} is {age}", `${name} is ${age}`: a string with values in it
             Token::Format => {
                 self.advance();
@@ -7272,7 +7588,7 @@ impl Parser {
         let args = args?;
         if !holes.is_empty() {
             let from = self.current_func.clone().unwrap_or_default();
-            self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len() });
+            self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
             return Ok(self.partial(Expr::Call { name, args }, holes));
         }
         // Python's `round(x, digits)`: the method of `x` for it, a decimal's or a fraction's
@@ -7295,7 +7611,7 @@ impl Parser {
             return Ok(Expr::Method { receiver: Part::new(value), method, args: vec![places] });
         }
         let from = self.current_func.clone().unwrap_or_default();
-        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len() });
+        self.calls.push(CallSite { name: name.clone(), args: args.len(), span: Span::new(name_span.start, self.prev_end), used: true, from, checks: self.checks.len(), last: false });
         if (name == "min" || name == "max") && args.len() > 2 {
             let mut args = args.into_iter();
             let first = args.next().unwrap();

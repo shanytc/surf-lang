@@ -219,9 +219,50 @@ pub fn uses_result(tokens: &[Tok]) -> bool {
     !own && (0..tokens.len()).any(|i| word(tokens, i) == Some("Result") && is(tokens, i + 1, &Token::Less))
 }
 
+/// C#'s `Queue<int> q = new();`: the type written before the name, after the `new` too.
+pub fn new_of_type(tokens: &mut Vec<Tok>) {
+    let mut i = 3;
+    while i + 1 < tokens.len() {
+        if tokens[i + 1].0 != Token::LParen || word(tokens, i) != Some("new") || tokens[i - 1].0 != Token::Assign || word(tokens, i - 2).is_none() {
+            i += 1;
+            continue;
+        }
+        let end = i - 2;
+        // (a type and a name: not Go's `var r *big.Rat = new(big.Rat)`)
+        if !matches!(tokens[end - 1].0, Token::Identifier(_) | Token::Greater | Token::Shr) {
+            i += 1;
+            continue;
+        }
+        let (mut from, mut depth) = (end - 1, 0i32);
+        loop {
+            match tokens[from].0 {
+                Token::Greater => depth += 1,
+                Token::Shr => depth += 2,
+                Token::Less => depth -= 1,
+                Token::SemiColon | Token::LBrace | Token::RBrace => break,
+                _ => {}
+            }
+            // (`Queue<int>`: its name is before the `<`)
+            if from == 0 || (depth == 0 && matches!(tokens[from].0, Token::Identifier(_))) {
+                break;
+            }
+            from -= 1;
+        }
+        if depth == 0 && word(tokens, from).is_some_and(|w| !matches!(w, "let" | "var" | "auto" | "mut" | "const" | "dim" | "in" | "return")) {
+            let ty = tokens[from..end].to_vec();
+            let many = ty.len();
+            tokens.splice(i + 1..i + 1, ty);
+            i += many;
+        }
+        i += 1;
+    }
+}
+
 /// The types between the `<` at `open` and its `>`, and where what's after that is. (`>>`, two closed, is made two.)
 fn types_written(tokens: &mut Vec<Tok>, open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
     let (mut depth, mut k, mut types) = (1i32, open + 1, vec![Vec::<Tok>::new()]);
+    // (a tuple's type, `(int, string)`, has commas of its own)
+    let mut brackets = 0i32;
     while k < tokens.len() && depth > 0 {
         let span = tokens[k].1;
         match tokens[k].0 {
@@ -233,7 +274,9 @@ fn types_written(tokens: &mut Vec<Tok>, open: usize) -> Option<(Vec<Vec<Tok>>, u
                 depth -= 1;
             }
             Token::SemiColon | Token::LBrace | Token::EOF => return None,
-            Token::Comma if depth == 1 => {
+            Token::LParen | Token::LBracket => brackets += 1,
+            Token::RParen | Token::RBracket => brackets -= 1,
+            Token::Comma if depth == 1 && brackets == 0 => {
                 types.push(Vec::new());
                 k += 1;
                 continue;
@@ -494,7 +537,15 @@ pub fn heaps(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
             continue;
         };
         any |= (name == "BinaryHeap" && mine[0]) || (name == "PriorityQueue" && mine[1]);
-        if name != "priority_queue" || !mine[2] || !is(tokens, i + 1, &Token::Less) {
+        // (C#'s: a value's type and its priority's)
+        let java = name == "PriorityQueue" && mine[1];
+        let cpp = name == "priority_queue" && mine[2] && is(tokens, i + 1, &Token::Less);
+        if java && types_written(tokens, i + 1).is_some_and(|(types, _)| types.len() == 2) {
+            tokens[i].0 = Token::Identifier("PriorityQueue2".to_string());
+            i += 1;
+            continue;
+        }
+        if !cpp {
             i += 1;
             continue;
         }

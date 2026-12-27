@@ -1,0 +1,74 @@
+error: `sign` can end without giving its value
+ --> last_values.sf:6:1
+  |
+3 | fn sign(x: int) -> int {
+  |                    --- it's declared to return `int`
+...
+6 | }
+  | ^ comes here with nothing to give
+  |
+  = help: end it with the value (`return x;`, or `x` without a `;`)
+
+error: this value isn't used
+ --> last_values.sf:9:16
+  |
+9 |     if x > 0 { 5 } else { 6 }
+  |                ^ computed, then thrown away
+  |
+  = help: assign it (`x = ...;`), print it (`print(...);`) or remove it
+
+error: this value isn't used
+ --> last_values.sf:9:27
+  |
+9 |     if x > 0 { 5 } else { 6 }
+  |                           ^ computed, then thrown away
+  |
+  = help: assign it (`x = ...;`), print it (`print(...);`) or remove it
+
+error: mismatched types
+  --> last_values.sf:14:21
+   |
+14 | fn wrong() -> int { "five" }
+   |               ---   ^^^^^^ expected `int`, found `string`
+   |               |
+   |               `wrong` is declared to return `int`
+   |
+   = help: for the whole number it spells, write `int("five")`
+
+error: `nothing` returns `int`, but it ends with `tell`, which gives nothing
+  --> last_values.sf:17:29
+   |
+17 | fn nothing(x: int) -> int { tell(x) }
+   |                             ^^^^^^^ gives nothing
+   |
+   = help: end the function with its value, or `return` one
+
+error: `in_c` can end without giving its value
+  --> last_values.sf:21:1
+   |
+19 | int in_c(int x) {
+   | --- it's declared to return `int`
+...
+21 | }
+   | ^ comes here with nothing to give
+   |
+   = help: end it with the value (`return x;`, or `x` without a `;`)
+
+error: `inferred` can end without giving its value
+  --> last_values.sf:25:16
+   |
+25 |         return 1
+   |                ^ comes here with nothing to give
+   |
+   = note: `inferred` returns a value elsewhere
+   = help: end it with the value (`return x;`, or `x` without a `;`)
+
+error: an `if` used as a value needs an `else`
+  --> last_values.sf:28:13
+   |
+28 |     let a = if sign(1) > 0 { 1 };
+   |             ^^ gives nothing when its condition is false
+   |
+   = help: say what it is then: `if a > b { a } else { b }`
+
+error: could not compile `last_values.sf` due to 8 previous errors

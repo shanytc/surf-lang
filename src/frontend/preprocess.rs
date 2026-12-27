@@ -3219,6 +3219,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     });
     // the end of the file is after its last token (or at its start)
     let eof = p.out.last().map_or(p.sources.files[main].start, |(_, s)| s.end);
+    if found.has(&p.out, NEWS) {
+        super::algorithms::new_of_type(&mut p.out);
+    }
     // a program that searches by halves, any language's way, gets the file those are written in
     let (searches, gives) = if found.has(&p.out, SEARCHES) { super::algorithms::searches(&mut p.out, &p.imports) } else { (false, false) };
     if gives || found.has(&p.out, RESULTS) && super::algorithms::uses_result(&p.out) {
@@ -3391,6 +3394,7 @@ const RESULTS: u32 = 1 << 19;
 const HEAPS: u32 = 1 << 20;
 /// queues and stacks, see `algorithms.rs`
 const QUEUES: u32 = 1 << 21;
+const NEWS: u32 = 1 << 22;
 
 /// Which of the other languages' spellings a program's tokens may have, found in one look through
 /// them: each pass that writes some of them Surf's way is run only if there's a word (or a number,
@@ -3497,6 +3501,7 @@ fn kinds_of(w: &str) -> u32 {
         "bisect" | "bisect_left" | "bisect_right" | "insort" | "insort_left" | "insort_right" | "binary_search" | "binarySearch" | "BinarySearch" | "partition_point" | "lower_bound" | "upper_bound" | "Search"
         | "SearchInts" | "SearchStrings" | "SearchFloat64s" => SEARCHES,
         "Result" => RESULTS,
+        "new" => NEWS,
         "heapq" | "heapify" | "heappush" | "heappop" | "heapreplace" | "heappushpop" | "nsmallest" | "nlargest" | "BinaryHeap" | "PriorityQueue" | "priority_queue" => HEAPS,
         _ if w.starts_with("Tuple") => TUPLED | TUPLE_NAMES,
         _ if ["atomic", "Atomic", "pthread_", "thrd_", "mtx_"].iter().any(|p| w.starts_with(p)) => THREADING,

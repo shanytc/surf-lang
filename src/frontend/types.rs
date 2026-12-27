@@ -1517,6 +1517,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         if self.queue_element(ty).is_some() {
             return (field == "Count").then_some(("len", true));
         }
+        if matches!(ty.record(), Some(Ty::Struct(s)) if s.starts_with("PriorityQueue2<")) {
+            return (field == "Count").then_some(("Count", true));
+        }
         // a list's (JavaScript's and Java's `xs.length`, C#'s `xs.Count` and `args.Length`)
         if self.list_element(ty).is_some() {
             return matches!(field, "length" | "Length" | "Count").then_some(("len", true));

@@ -46,6 +46,9 @@ pub(crate) struct FuncInfo {
     pub params: Vec<String>,
     /// where the return type is written (`-> int`, or the `int` in `int add(...)`)
     pub returns_span: Option<Span>,
+    /// the `}` a function that gives a value may run into without having given one: always (`true`), or if none of
+    /// the functions it calls there ends the program
+    pub runs_out: Option<(Span, bool)>,
 }
 
 #[derive(Debug, Clone)]

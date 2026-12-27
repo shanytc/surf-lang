@@ -274,6 +274,38 @@ Python: welcome
 price: 8
 ```
 
+### What a block gives
+`if ... else ...` is a value too (Rust; Kotlin's `if (a > b) a else b`), as `match` is: each branch
+gives an expression, or a block that ends with one, without a `;`. A function written `-> T { ... }`
+gives what its body ends with in the same way, and `return` leaves it earlier; an `if` or a `match`
+that ends it gives each branch's. A function that may end without giving its value is an error, in
+every style.
+
+```c
+fn size(n: int) -> string {
+    if n < 0 { return "none"; }
+    let half = n div 2;
+    if half > 10 { "large" } else if half > 2 { "medium" } else { "small" }
+}
+
+fn area(w: int, h: int) -> int { w * h }
+
+fn main() {
+    for n in [-1, 4, 9, 50] { print(size(n)); }
+    let a = area(3, 4);
+    let most = if a > 10 { let more = a + 1; more * 2 } else { a };
+    print(a, " ", most);
+}
+```
+
+```bash
+none
+small
+medium
+large
+12 26
+```
+
 ### Bit operators
 `&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Surf asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`); one with all 32 bits set is the int those bits make (`0xFFFFFFFF` is -1), and next to a `u32` or a 64-bit number the number it spells (4294967295).
 ```c
@@ -3085,6 +3117,8 @@ when nothing holds it. A priority queue gives the least (or the greatest) value 
 - Heaps: Python's `heapq` on a list (the values end up in the same places as Python's), Rust's `BinaryHeap` (and
   `Reverse`), Java's `PriorityQueue`, C++'s `std::priority_queue`. Values may be numbers, strings, tuples (`(cost,
   place)`: by the first, then by the second) or structs with an order of their own.
+- C#'s `PriorityQueue<E, P>`, whose values have a priority each: `Enqueue(x, 3)`, `Dequeue`, `Peek`,
+  `TryDequeue(out var x, out var p)`, `EnqueueDequeue`, `Count`; equal priorities come out in the order .NET gives them.
 - The work is compared with C's written by hand in [Queues](examples/queues), in the tables below.
 
 ```c

@@ -147,6 +147,7 @@ impl Parser {
     }
 
     fn if_let_in_scope(&mut self) -> PResult<Vec<IRNode>> {
+        let last = std::mem::take(&mut self.last);
         let kept = self.hidden("on");
         let subject = Expr::Variable(kept.clone());
         let pat = self.let_pattern(&subject)?;
@@ -154,12 +155,14 @@ impl Parser {
         let value = self.parse_logic()?;
         let open = self.block_start("the value")?;
         self.flows.push(Flow::If);
+        self.last = last;
         let then_branch = self.parse_block(open);
         let else_branch = if then_branch.is_ok() && (self.at_keyword("else") || self.at_keyword("elif")) {
             if self.at_keyword("else") {
                 self.advance();
             }
             self.flows.push(Flow::Else);
+            self.last = last;
             if self.at_keyword("if") && self.let_follows() {
                 self.parse_if_let().map(Some)
             } else if self.at_keyword("if") || self.at_keyword("elif") {
@@ -281,6 +284,7 @@ impl Parser {
     /// `match x { ... }`, `switch (x) { ... }` and the rest (see the top of this file), as a
     /// statement; the current token is the keyword.
     pub(super) fn parse_match(&mut self) -> PResult<Vec<IRNode>> {
+        let last = std::mem::take(&mut self.last);
         let (style, subject, kept, span) = self.match_head()?;
         // the value is worked out once
         let mut out = Vec::new();
@@ -291,11 +295,11 @@ impl Parser {
         match style {
             Style::C | Style::Go => out.extend(self.switch_body(&subject, style)?),
             _ => {
-                let (arms, covers, all) = self.match_arms(&subject, style)?;
+                let (arms, covers, all) = self.match_arms(&subject, style, last)?;
                 if style != Style::Kotlin {
                     self.checks.push(Check::Covers { subject: subject.clone(), span, variants: covers, all });
                 }
-                out.extend(self.arms_chain(arms));
+                out.extend(self.arms_chain(arms, style != Style::Kotlin));
             }
         }
         Ok(out)
@@ -387,6 +391,12 @@ impl Parser {
             return Err(Diagnostic::error("a `match` used as a value needs a case").label(span, "no cases"));
         }
         self.checks.push(Check::Covers { subject: subject.clone(), span, variants: covers, all });
+        Ok(self.arms_value(arms, kept))
+    }
+
+    /// The value the cases `arms` choose, the last of which is taken if no other is; `kept` is the variable they look
+    /// at and its value, if it's not one already.
+    fn arms_value(&mut self, arms: Vec<ValueArm>, kept: Option<(String, Expr)>) -> Expr {
         if arms.iter().all(|a| a.before.is_empty()) {
             // (the last case is what's left when no other is taken)
             let mut chain: Option<Expr> = None;
@@ -403,10 +413,10 @@ impl Parser {
                 });
             }
             let chain = chain.unwrap();
-            return Ok(match kept {
+            return match kept {
                 Some((kept, value)) => Expr::Bind { name: kept, value: Part::new(value), body: Part::new(chain) },
                 None => chain,
-            });
+            };
         }
         let result = self.hidden("value");
         let mut out = vec![IRNode::VarDecl(vec![local(&result, None)])];
@@ -422,9 +432,9 @@ impl Parser {
                 Arm { cond: arm.cond, binds: bound(arm.binds), guard: arm.guard, body }
             })
             .collect();
-        out.extend(self.arms_chain(arms));
+        out.extend(self.arms_chain(arms, true));
         self.hoisted.extend(out);
-        Ok(Expr::Variable(result))
+        Expr::Variable(result)
     }
 
     /// One case of a `match` used as a value.
@@ -466,14 +476,85 @@ impl Parser {
         } else {
             self.expect(Token::Arrow, "`->` after the case's value")?;
         }
-        let (before, value) = if self.cur_token == Token::LBrace {
+        let (before, value) = self.case_worth()?;
+        Ok((ValueArm { cond: pat.cond, binds: pat.binds, guard, before, value }, pat.covers, pat.all))
+    }
+
+    /// A case's value, or a branch's: an expression, or a block that ends with one; with what's done before it.
+    fn case_worth(&mut self) -> PResult<(Vec<IRNode>, Expr)> {
+        let outer = std::mem::take(&mut self.hoisted);
+        let worth = if self.cur_token == Token::LBrace {
             let open = self.cur_span;
             self.advance();
-            self.value_block(open)?
+            self.value_block(open)
         } else {
-            (Vec::new(), self.parse_logic()?)
+            self.parse_logic().map(|value| (Vec::new(), value))
         };
-        Ok((ValueArm { cond: pat.cond, binds: pat.binds, guard, before, value }, pat.covers, pat.all))
+        let own = std::mem::replace(&mut self.hoisted, outer);
+        let (mut before, value) = worth?;
+        before.extend(own);
+        Ok((before, value))
+    }
+
+    /// `if a > b { a } else { b }` as a value (Rust; Kotlin's `if (a > b) a else b`): a `match` of two cases. The
+    /// current token is the `if`.
+    pub(super) fn if_value(&mut self) -> PResult<Expr> {
+        let start = self.cur_span;
+        self.push_scope();
+        let outside = self.narrowed.len();
+        let read = self.if_value_in_scope(start);
+        self.narrowed.truncate(outside);
+        self.pop_scope(self.prev_end);
+        read
+    }
+
+    fn if_value_in_scope(&mut self, start: Span) -> PResult<Expr> {
+        let outside = self.narrowed.len();
+        let mut kept = None;
+        let (cond, binds, after) = if self.let_follows() {
+            self.advance(); // `if`
+            self.advance(); // `let`
+            let on = self.hidden("on");
+            let pat = self.let_pattern(&Expr::Variable(on.clone()))?;
+            self.expect(Token::Assign, "`=` and the value to look at")?;
+            let value = self.parse_logic()?;
+            kept = Some((on, value));
+            (pat.cond, pat.binds, Vec::new())
+        } else {
+            self.advance(); // `if`
+            let cond = self.condition_before_body()?;
+            self.single_body = false;
+            let (inside, after) = (self.narrows(&cond, true), self.narrows(&cond, false));
+            self.narrowed.extend(inside);
+            (Some(cond), Vec::new(), after)
+        };
+        if self.cur_token == Token::Colon {
+            return Err(Diagnostic::error("this kind of `if` is a statement, not a value")
+                .label(start, "used as a value")
+                .help("as a value, write it Python's way, `a if a > b else b`, or Rust's: `if a > b { a } else { b }`"));
+        }
+        let read = |parser: &mut Self| {
+            let (before, value) = parser.case_worth()?;
+            parser.narrowed.truncate(outside);
+            parser.narrowed.extend(after.iter().cloned());
+            if !parser.at_keyword("else") {
+                return Err(Diagnostic::error("an `if` used as a value needs an `else`")
+                    .label(start, "gives nothing when its condition is false")
+                    .help("say what it is then: `if a > b { a } else { b }`"));
+            }
+            parser.advance();
+            parser.flows.push(Flow::Else);
+            Ok((before, value, parser.case_worth()?))
+        };
+        self.flows.push(Flow::If);
+        let both = read(self);
+        self.flows.push(Flow::EndIf);
+        let (before, value, (else_before, otherwise)) = both?;
+        let arms = vec![
+            ValueArm { cond, binds, guard: None, before, value },
+            ValueArm { cond: None, binds: Vec::new(), guard: None, before: else_before, value: otherwise },
+        ];
+        Ok(self.arms_value(arms, kept))
     }
 
     /// A block that's a value, whose `{` (at `open`) was just read: its statements, and its last
@@ -483,6 +564,30 @@ impl Parser {
         let block = self.value_block_in_scope(open);
         self.pop_scope(self.prev_end);
         block
+    }
+
+    /// Whether the `if` or `match` that starts here, with all its branches, is the last thing in its block.
+    fn ends_block(&mut self) -> bool {
+        let (mut depth, mut n) = (0usize, 0usize);
+        loop {
+            match self.peek_nth(n) {
+                Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+                Token::RBrace | Token::RParen | Token::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && *self.peek_nth(n) == Token::RBrace {
+                        match self.peek_nth(n + 1) {
+                            Token::RBrace => return true,
+                            Token::Identifier(word) if word == "else" => {}
+                            _ => return false,
+                        }
+                    }
+                }
+                Token::SemiColon if depth == 0 => return false,
+                Token::EOF => return false,
+                _ => {}
+            }
+            n += 1;
+        }
     }
 
     fn value_block_in_scope(&mut self, open: Span) -> PResult<(Vec<IRNode>, Expr)> {
@@ -513,15 +618,18 @@ impl Parser {
                 || self.at_match()
                 || matches!(word.as_str(), "print" | "if" | "return" | "while" | "for" | "loop" | "do" | "break" | "continue" | "delete" | "pass")
                 || matches!(self.cur_token, Token::SemiColon | Token::PlusPlus | Token::MinusMinus | Token::Label(_));
-            if statement {
+            if statement && !((word == "if" || self.at_match()) && self.ends_block()) {
                 stmts.extend(self.parse_statement()?);
                 continue;
             }
             // an expression: the block's value if the `}` follows, else a statement
-            self.want_value = true;
+            let outer = std::mem::replace(&mut self.want_value, true);
             let node = self.parse_simple();
-            self.want_value = false;
+            self.want_value = outer;
             let node = node?;
+            if self.block_value.is_none() {
+                stmts.append(&mut self.hoisted);
+            }
             if let Some(value) = self.block_value.take() {
                 self.advance(); // `}`
                 return Ok((stmts, value));
@@ -534,7 +642,7 @@ impl Parser {
     /// The cases of a `match` (Rust's, Python's) or a `when` on `subject`: each one's pattern,
     /// condition and body; with the enum values they cover between them, and whether one takes
     /// anything.
-    fn match_arms(&mut self, subject: &Expr, style: Style) -> PResult<(Vec<Arm>, Vec<String>, bool)> {
+    fn match_arms(&mut self, subject: &Expr, style: Style, last: bool) -> PResult<(Vec<Arm>, Vec<String>, bool)> {
         let open = self.cur_span;
         // Python: the cases are the lines indented under `match x:`
         let indent = if style == Style::Python {
@@ -572,7 +680,7 @@ impl Parser {
             }
             self.push_scope();
             self.flows.push(Flow::If);
-            let arm = self.match_arm(subject, style);
+            let arm = self.match_arm(subject, style, last);
             self.flows.push(Flow::EndIf);
             self.pop_scope(self.prev_end);
             let (arm, pat_covers, pat_all) = match arm {
@@ -594,7 +702,7 @@ impl Parser {
     }
 
     /// One case of a `match` or `when`: its pattern, maybe a condition, and its body.
-    fn match_arm(&mut self, subject: &Expr, style: Style) -> PResult<(Arm, Vec<String>, bool)> {
+    fn match_arm(&mut self, subject: &Expr, style: Style, last: bool) -> PResult<(Arm, Vec<String>, bool)> {
         let pat = if style == Style::Kotlin && self.at_keyword("else") {
             self.advance();
             Pat::anything()
@@ -619,7 +727,7 @@ impl Parser {
             }
             Style::Kotlin => {
                 self.expect(Token::Arrow, "`->` after the pattern")?;
-                self.arm_body()?
+                self.arm_body(last)?
             }
             _ => {
                 // `=>` (read as `=` and `>`: `macro_rules!` has it too)
@@ -628,7 +736,7 @@ impl Parser {
                 }
                 self.advance();
                 self.advance();
-                self.arm_body()?
+                self.arm_body(last)?
             }
         };
         Ok((Arm { cond: pat.cond, binds: bound(pat.binds), guard, body }, pat.covers, pat.all))
@@ -667,9 +775,10 @@ impl Parser {
     }
 
     /// What a case runs, after its `=>` or `->`: a block, or one statement (ended by a `,`, a
-    /// `;` or the next case).
-    fn arm_body(&mut self) -> PResult<Vec<IRNode>> {
+    /// `;` or the next case). It may be the `last` its function does (see `Parser::last_value`).
+    fn arm_body(&mut self, last: bool) -> PResult<Vec<IRNode>> {
         let nested = self.at_match();
+        self.last = last;
         if self.cur_token == Token::LBrace {
             let open = self.cur_span;
             self.advance();
@@ -686,8 +795,18 @@ impl Parser {
             Token::Identifier(w) if w == "return" => self.parse_return().map(|n| vec![n]),
             Token::Identifier(w) if matches!(w.as_str(), "break" | "continue") => self.parse_break().map(|n| vec![n]),
             Token::Identifier(_) if nested => self.parse_match(),
-            _ => self.parse_simple().map(|n| vec![n]),
+            _ => {
+                let start = self.cur_span.start;
+                let outer = std::mem::replace(&mut self.want_value, last);
+                let node = self.parse_simple();
+                self.want_value = outer;
+                match (node, self.block_value.take()) {
+                    (Ok(_), Some(value)) => self.last_value(value, Span::new(start, self.prev_end)),
+                    (node, _) => node.map(|n| vec![n]),
+                }
+            }
         };
+        self.last = false;
         self.in_arm = outer;
         let mut before = std::mem::replace(&mut self.hoisted, outer_hoisted);
         before.extend(body?);
@@ -699,8 +818,31 @@ impl Parser {
     }
 
     /// The cases as an `if` chain. If a case has a condition of its own, the next ones are tried
-    /// when it fails: a hidden variable says whether a case has run.
-    fn arms_chain(&mut self, arms: Vec<Arm>) -> Vec<IRNode> {
+    /// when it fails: a hidden variable says whether a case has run. If one of them is always taken (`covered`),
+    /// it's the last when no other is.
+    fn arms_chain(&mut self, mut arms: Vec<Arm>, covered: bool) -> Vec<IRNode> {
+        if covered
+            && let Some(last) = arms.last_mut()
+            && last.guard.is_none()
+        {
+            last.cond = None;
+        }
+        // (cases that leave: the next ones are only come to when they aren't taken)
+        if arms.iter().any(|a| a.guard.is_some()) && arms.split_last().is_some_and(|(_, before)| before.iter().all(|a| leaves(&a.body))) {
+            let mut out = Vec::new();
+            for arm in arms {
+                let mut body = arm.binds;
+                match arm.guard {
+                    Some(guard) => body.push(IRNode::If { cond: guard, then_branch: arm.body, else_branch: None }),
+                    None => body.extend(arm.body),
+                }
+                match arm.cond {
+                    Some(cond) => out.push(IRNode::If { cond, then_branch: body, else_branch: None }),
+                    None => out.extend(body),
+                }
+            }
+            return out;
+        }
         if arms.iter().all(|a| a.guard.is_none()) {
             let mut chain: Option<Vec<IRNode>> = None;
             for arm in arms.into_iter().rev() {
@@ -713,7 +855,7 @@ impl Parser {
             }
             return chain.unwrap_or_default();
         }
-        let done = self.hidden("done");
+        let done = self.hidden(CASE_TAKEN);
         let mut out = vec![IRNode::VarDecl(vec![local(&done, Some(0))])];
         for (i, arm) in arms.into_iter().enumerate() {
             let mut run = vec![assign(&done, int(1))];
@@ -754,6 +896,7 @@ impl Parser {
             let start = self.hidden("case");
             let last = cases.len() as i64;
             let default = cases.iter().position(|(cond, ..)| cond.is_none()).map_or(last, |i| i as i64);
+            let has_default = default < last;
             before.push(IRNode::VarDecl(vec![local(&start, Some(default))]));
             let mut chain: Option<Vec<IRNode>> = None;
             for (i, (cond, ..)) in cases.iter().enumerate().rev() {
@@ -763,6 +906,11 @@ impl Parser {
             }
             before.extend(chain.unwrap_or_default());
             for (i, (_, body, _)) in cases.into_iter().enumerate() {
+                // (the last one is run by every value, if there's a `default`)
+                if has_default && i as i64 == last - 1 {
+                    inside.extend(body);
+                    break;
+                }
                 let from_here = bin(Expr::Variable(start.clone()), Token::LessEqual, int(i as i64));
                 inside.push(IRNode::If { cond: from_here, then_branch: body, else_branch: None });
             }
@@ -843,7 +991,7 @@ impl Parser {
             }
             self.push_scope();
             self.flows.push(Flow::If);
-            let body = if arrow { self.arm_body() } else { self.case_statements() };
+            let body = if arrow { self.arm_body(false) } else { self.case_statements() };
             self.flows.push(Flow::EndIf);
             self.pop_scope(self.prev_end);
             let mut body = body?;
