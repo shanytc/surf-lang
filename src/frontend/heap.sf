@@ -9,10 +9,12 @@
 struct __sf_Least<T> {}
 impl<T> __sf_Least<T> {
     fn before(a: T, b: T) -> bool { return a < b; }
+    fn least() -> bool { return true; }
 }
 struct __sf_Most<T> {}
 impl<T> __sf_Most<T> {
     fn before(a: T, b: T) -> bool { return b < a; }
+    fn least() -> bool { return false; }
 }
 
 // `x` put at place `i`, or higher where it comes before those above it. (A value that holds others is moved byte by
@@ -58,6 +60,14 @@ fn __sf_heap_first<T, O>(a: *T, c: int, n: int) -> int {
     return first;
 }
 
+// Two ints side by side, `(cost, place)`, as one number: of two such numbers, the less is the one of the pair that comes
+// first.
+fn __sf_pair_number<O>(at: *u8) -> i64 {
+    let two = at as *int;
+    let number = ((two[0] as i64) << 32) | ((two[1] ^ (1 << 31)) as u32 as i64);
+    return O::least() ? number : ~number;
+}
+
 // The first value's place is free: those below move up into it, all the way down, and `x` goes where that ends (or
 // higher: it was one of the last, so seldom far). The four below the one at address `m` are at `a + 4 * (m - a) + 1`,
 // which is `4 * m` and a number that's the same all the way: one instruction.
@@ -76,6 +86,15 @@ fn __sf_heap_down<T, O>(a: *T, n: int, x: T) {
             let other = O::before(z, y) ? z : y;
             m = O::before(other, first) ? k : m;
             *free = O::before(other, first) ? other : first;
+        } else if __sf_pair(a) != 0 {
+            let (v, w) = (__sf_pair_number<O>(four as *u8), __sf_pair_number<O>((four + 1) as *u8));
+            let (y, z) = (__sf_pair_number<O>((four + 2) as *u8), __sf_pair_number<O>((four + 3) as *u8));
+            m = w < v ? four + 1 : four;
+            let first = w < v ? w : v;
+            let k = z < y ? four + 3 : four + 2;
+            let other = z < y ? z : y;
+            m = other < first ? k : m;
+            memcpy(free, m, sizeof(T));
         } else {
             m = O::before(four[1], four[0]) ? four + 1 : four;
             let k = O::before(four[3], four[2]) ? four + 3 : four + 2;
@@ -287,20 +306,80 @@ fn __sf_heapq_down<T>(a: *T, n: int, i: int) {
     }
     __sf_heapq_up<T>(a, from, i);
 }
+// `x` put at place `i`, whose own value is elsewhere, or higher where it comes before those above it (up to `from`).
+fn __sf_heapq_risen<T>(a: *T, from: int, i: int, x: T) {
+    while i > from {
+        let above = (i - 1) >> 1;
+        if !(x < a[above]) {
+            break;
+        }
+        a[i] = a[above];
+        i = above;
+    }
+    a[i] = x;
+}
+// `x` put in the heap below place `i`, whose own value is elsewhere: those below move up into it, all the way down, and
+// `x` goes where that ends, or higher. Every value ends where `__sf_heapq_down` puts it, written once; which of two goes
+// up is picked without a jump.
+fn __sf_heapq_sunk<T>(a: *T, n: int, i: int, x: T) {
+    let from = i;
+#ifdef __x86_64__
+    let (free, two, last) = (a + i, a + (2 * i + 1), a + (n - 1));
+    let on: i64 = sizeof(T) - (a as i64);
+    while two < last {
+        let m = two[0] < two[1] ? two : two + 1;
+        if __sf_number(a) != 0 {
+            let (v, w) = (two[0], two[1]);
+            *free = v < w ? v : w;
+        } else {
+            memcpy(free, m, sizeof(T));
+        }
+        free = m;
+        two = (2 * (m as i64) + on) as *T;
+    }
+    i = free - a;
+#endif
+    let c = 2 * i + 1;
+    while c < n {
+        if c + 1 < n && !(a[c] < a[c + 1]) {
+            c += 1;
+        }
+        memcpy(&a[i], &a[c], sizeof(T));
+        i = c;
+        c = 2 * i + 1;
+    }
+    __sf_heapq_risen<T>(a, from, i, x);
+}
 fn list_heapify<T>(xs: List<T>) {
     let i = (xs.count >> 1) - 1;
     while i >= 0 {
-        __sf_heapq_down<T>(xs.items, xs.count, i);
+        if __sf_held(&xs.items[0]) == 0 {
+            __sf_heapq_sunk<T>(xs.items, xs.count, i, xs.items[i]);
+        } else {
+            __sf_heapq_down<T>(xs.items, xs.count, i);
+        }
         i -= 1;
     }
 }
 fn list_heappush<T>(xs: List<T>, x: T) {
     xs.push(x);
-    __sf_heapq_up<T>(xs.items, 0, xs.count - 1);
+    if __sf_held(&xs.items[0]) == 0 {
+        __sf_heapq_risen<T>(xs.items, 0, xs.count - 1, x);
+    } else {
+        __sf_heapq_up<T>(xs.items, 0, xs.count - 1);
+    }
 }
 fn list_heappop<T>(xs: List<T>) -> T {
     if xs.count == 0 { __sf_heap_none("`heappop()`"); }
     let n = xs.count - 1;
+    if __sf_held(&xs.items[0]) == 0 {
+        let top = xs.items[0];
+        xs.count = n;
+        if n > 0 {
+            __sf_heapq_sunk<T>(xs.items, n, 0, xs.items[n]);
+        }
+        return top;
+    }
     if n > 0 {
         __sf_heap_swap<T>(xs.items, 0, n);
         __sf_heapq_down<T>(xs.items, n, 0);
@@ -310,8 +389,12 @@ fn list_heappop<T>(xs: List<T>) -> T {
 fn list_heapreplace<T>(xs: List<T>, x: T) -> T {
     if xs.count == 0 { __sf_heap_none("`heapreplace()`"); }
     let top = xs.items[0];
-    xs.items[0] = x;
-    __sf_heapq_down<T>(xs.items, xs.count, 0);
+    if __sf_held(&xs.items[0]) == 0 {
+        __sf_heapq_sunk<T>(xs.items, xs.count, 0, x);
+    } else {
+        xs.items[0] = x;
+        __sf_heapq_down<T>(xs.items, xs.count, 0);
+    }
     return top;
 }
 fn list_heappushpop<T>(xs: List<T>, x: T) -> T {

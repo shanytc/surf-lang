@@ -57,6 +57,7 @@ PROGRAMS = [
     ("Maps", "examples/maps/maps.c", "examples/maps/maps.sf", 3, False),
     ("Sets", "examples/sets/sets.c", "examples/sets/sets.sf", 3, False),
     ("Keys", "examples/keys/keys.c", "examples/keys/keys.sf", 3, False),
+    ("Queues", "examples/queues/queues.c", "examples/queues/queues.sf", 3, False),
     ("Arrays", "examples/arrays/arrays.c", "examples/arrays/arrays.sf", 3, False),
     ("Numpy", "examples/numpy/numpy.c", "examples/numpy/numpy.sf", 10, False),
     ("Math", "examples/math/math.c", "examples/math/math.sf", 10, False),

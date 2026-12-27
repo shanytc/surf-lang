@@ -449,6 +449,12 @@ impl<T> Set<T> {
     // `set_collect`, and `.count()` is `len`).
     fn insert(&mut self, value: T) -> bool { return self.add(value); }
     fn clone(&self) -> Set<T> { return self.copy(); }
+    // (Rust's `*xs = ys;`, `xs` lent: what `ys` holds, or a copy of it where others hold it too)
+    fn __become__(&mut self, other: Set<T>) {
+        let taken = other;
+        if __sf_cell_held(&other.items as *u8) > 2 { taken = other.copy(); }
+        __sf_cells_swapped(&self.items as *u8, &taken.items as *u8);
+    }
     fn is_empty(&self) -> bool { return self.len() == 0; }
     fn is_subset(&self, other: Set<T>) -> bool { return self.issubset(other); }
     fn is_superset(&self, other: Set<T>) -> bool { return self.issuperset(other); }

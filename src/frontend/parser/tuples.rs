@@ -79,6 +79,7 @@ impl Parser {
             }
             if declare {
                 let var = self.declare(&name, span);
+                self.defs.lent.insert(var.clone());
                 self.vars.insert(var.clone(), VarInfo { source: name, declared: Declared::No, readonly: readonly.clone(), span });
                 nodes.push(IRNode::VarDecl(vec![local(&var, None)]));
                 nodes.push(assign(&var, part));

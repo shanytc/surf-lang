@@ -1,0 +1,22 @@
+// Python's types of lists of tuples, of lists and of maps: `list[(int, str)]`, `list[list[int]]`, `list[dict[str, int]]`
+fn total(rows: list[list[int]]) -> int {
+    let sum = 0;
+    for row in rows { for x in row { sum += x; } }
+    return sum;
+}
+fn main() {
+    let h: list[(int, string)] = [];
+    h.append((3, "three"));
+    h.append((1, "one, and more than seven"));
+    for (n, word) in h { print(n, " ", word); }
+    let grid: list[list[int]] = [];
+    grid.append([1, 2]);
+    grid.append([3]);
+    print(grid, " ", grid[0][1], " ", len(grid[1]), " ", total(grid));
+    let maps: list[dict[string, int]] = [];
+    maps.append({"a": 1});
+    maps.append({"b": 2, "c": 3});
+    print(maps[0]["a"], " ", len(maps[1]), " ", maps);
+    let list = [5, 6, 7];
+    print(list[(0 + 1)], " ", list[2], " ", list[(1)]);
+}

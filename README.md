@@ -53,6 +53,7 @@ What works today:
 - [Generics](#generics) in Rust's, C++'s, Java's, Go's and Python's styles: a copy per type, the types written or worked out from a call's values, with defaults, numbers as parameters and generic enums
 - [Lists](#lists) that grow, in Python's, Rust's, C++'s, Java's and Go's styles: shared and freed automatically, with `map`/`filter`/`reduce`, comprehensions, slices, `split` and `join`
 - [Maps](#maps) and [sets](#sets) in Python's, Rust's, C++'s, Java's, C#'s and JavaScript's styles (maps in Go's too): their keys kept in the order they were added, shared and freed automatically; sets with union, intersection, difference, subsets, power sets and products; keys and values of any type (structs, lists, sets, big numbers, tuples)
+- [Queues, stacks and heaps](#queues-stacks-and-heaps) in Python's, Rust's, C++'s, Java's and C#'s styles: `deque`, `VecDeque`, `ArrayDeque`, `Queue`, `Stack`, `heapq`, `BinaryHeap`, `PriorityQueue`
 - [Tuples](#tuples) in Python's, Rust's, C#'s, C++'s and Go's styles: `(1, "a")`, `return a, b`, `a, b = b, a`, `let (q, r) = divmod(17, 5)`, `for i, (a, b) in enumerate(pairs)`, ordered as Python orders them
 - [Classes](#classes) in C++'s, Java's, TypeScript's and Python's styles, with `private` and `protected` members, [inheritance](#inheritance) whose overridden methods run through pointers and views, and [`new`, `delete`, destructors and values cleaned up where their block ends](#making-and-freeing-objects), as in Rust
 - Blocks in braces or, as in Python, [indented after a `:`](#blocks-braces-or-indentation)
@@ -3065,6 +3066,58 @@ true false 1
 Set(3) { 'new', 'sale', 'hot' } 3 true true
 ```
 
+### Queues, stacks and heaps
+
+A queue open at both ends is a ring of values in one block of memory: putting one in or taking one out at either end
+takes the same time however many there are, and `q[i]` is as quick as a list's. As lists are, it's shared, and freed
+when nothing holds it. A priority queue gives the least (or the greatest) value first.
+
+- Python's `deque`: `deque()`, `deque(xs)`, `deque(xs, maxlen=3)` (which lets go of a value at the other end when it's
+  full); `append`, `appendleft`, `pop`, `popleft`, `extend`, `extendleft`, `insert`, `remove`, `rotate`, `reverse`,
+  `count`, `index`, `copy`, `clear`; `q[0]`, `q[-1]`, `len(q)`, `x in q`, `while q`, `for x in q`; its type is
+  `deque[int]`.
+- Rust's `VecDeque<T>`: `push_back`, `push_front`, `pop_front`, `pop_back`, `front`, `back`, `get` (Options, as in
+  Rust: `while let Some(x) = q.pop_front()`), `extend`, `insert`, `remove`, `rotate_left`, `rotate_right`, `swap`,
+  `truncate`, `contains`, `len`, `is_empty`, `iter`.
+- Java's `Queue`, `Deque`, `ArrayDeque`, `LinkedList` and `Stack`; C#'s `Queue<T>` (`Enqueue`, `Dequeue`, `Peek`,
+  `TryDequeue`) and `Stack<T>` (`Push`, `Pop`, `Peek`, `TryPop`), gone through from the top; C++'s `std::queue`,
+  `std::stack` and `std::deque`.
+- Heaps: Python's `heapq` on a list (the values end up in the same places as Python's), Rust's `BinaryHeap` (and
+  `Reverse`), Java's `PriorityQueue`, C++'s `std::priority_queue`. Values may be numbers, strings, tuples (`(cost,
+  place)`: by the first, then by the second) or structs with an order of their own.
+- The work is compared with C's written by hand in [Queues](examples/queues), in the tables below.
+
+```c
+from collections import deque
+
+fn main() {
+    let turns = deque(["ann", "bob", "cid"]);
+    turns.rotate(-1);
+    turns.append("dan");
+    print(turns);
+    print(turns.popleft(), " ", turns[-1], " ", len(turns));
+
+    let roads = new PriorityQueue<(int, string)>();
+    roads.add((30, "to the coast"));
+    roads.add((5, "home"));
+    roads.add((12, "to town"));
+    while !roads.isEmpty() {
+        let (minutes, place) = roads.remove();
+        print(minutes, " ", place);
+    }
+}
+```
+
+prints
+
+```
+deque(["bob", "cid", "ann", "dan"])
+bob dan 3
+5 home
+12 to town
+30 to the coast
+```
+
 ### Tuples
 A few values of any types together, `(1, "a")`: Python's, Rust's and C#'s tuples, C++'s
 `std::pair` and `std::tuple`. A tuple is a value, as a struct is: assigning one or giving it to a
@@ -3845,6 +3898,7 @@ and Surf make of one program can be compared: its size, its speed, and what it p
 | [Fractions](examples/fractions) | exact rational numbers: the Bernoulli numbers to B(90) (Akiyama–Tanigawa), the harmonic number H(1500) and the 400th convergent of e's continued fraction, each shown by its numerator's and denominator's digits; C's written by hand (base 10^9 digits, Knuth's long division, Euclid's algorithm, kept reduced as Python's), Surf's its own fractions | `surf examples/fractions/fractions.sf -r` |
 | [Maps](examples/maps) | keys and their values: the frequencies of a generated text's 300,000 words and the ten most frequent, the Collatz chains below 100,000 remembered in a map, and a breadth-first search of a 20,000-node graph kept as a map of lists; C's written by hand (an insertion-ordered open-addressing table), Surf's its own dictionaries | `surf examples/maps/maps.sf -r` |
 | [Sets](examples/sets) | values each held once: the primes below 200,000 in a set (twin primes, Goldbach's sums), two generated texts' words (what both have, either has, only one has), a breadth-first search of a 30,000-node graph a level at a time, and the numbers below 300,000 reached from 1, taken from a set of those to do one at a time; C's written by hand (an insertion-ordered open-addressing table), Surf's its own (Python's) sets | `surf examples/sets/sets.sf -r` |
+| [Queues](examples/queues) | values taken out in the order they went in, from both ends, or the least first: the distances in a 1,200 x 800 maze (a queue), the greatest and least of each 500 of a million numbers (two queues used at both ends), 200,000 people in a circle counted out, the cheapest ways through a hilly grid (a priority queue of costs and places), and the middle one of a million numbers so far (two priority queues); C's ring and four-children heap written by hand, Surf's its own: Python's `deque`, Java's `PriorityQueue` | `surf examples/queues/queues.sf -r` |
 | [Keys](examples/keys) | maps and sets whose keys are tuples: Conway's game of life on a board without edges for 150 generations (the live cells a set of points, their neighbours counted in a map), a 320 x 320 maze searched breadth first (each open cell's distance in a map), the edit distance of two made-up sequences of 420 worked out by a function that remembers what it has worked out (in a map keyed by the two places), and every state three jugs of water can be brought to, for four sets of jugs (a set of triples); C's written by hand (each tuple packed into one 64-bit number, insertion-ordered open-addressing tables), Surf's its own (Python's) tuples, dictionaries and sets | `surf examples/keys/keys.sf -r` |
 | [Arrays](examples/arrays) | arrays' own functions, on the arrays themselves: 40 shuffling machines that cut a deck of 52 cards (`rotate_left`), swap cards a gap apart (`swap`) and turn it over (`reverse`), until it's back in order (`==`), card 0 found each round (`index`); 500 made-up numbers sorted 600 times (`sort`) and looked for (`in`, `index`, `count`); and 400 players' records sorted by score and by age (`sort_by_key`) over 120 seasons; C's written by hand (its numbers sorted by the C library's `qsort`, its records by a merge sort that keeps equal keys in order), Surf's its own arrays' functions | `surf examples/arrays/arrays.sf -r` |
 | [Matrix](examples/matrix) | linear algebra on doubles: sums, products, transposes, the determinant, LU, solving `A x = b`, the inverse, eigenvalues and eigenvectors (power iteration, Jacobi), QR, Cholesky, the rank and the singular values (SVD), each checked by putting it back together | `surf examples/matrix/matrix.sf -r` |

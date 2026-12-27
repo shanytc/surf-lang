@@ -1307,6 +1307,34 @@ impl Types {
         }
     }
 
+    /// Whether a value of type `ty` is a list, a map, a set or a queue, held by its address: Rust's `&mut Vec<int>` is the
+    /// list itself.
+    pub fn holds_values(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Cell(_)) && (self.list_element(ty).is_some() || self.map_types(ty).is_some() || self.set_element(ty).is_some() || self.queue_element(ty).is_some())
+    }
+
+    /// The type of the values of a queue or a stack that's gone through and indexed as a list is: a struct of `deque.sf`
+    /// (Python's `deque`, Rust's `VecDeque`, ...). Its loops, brackets and conditions are calls of its methods (see `maps`).
+    pub fn queue_element(&self, ty: &Ty) -> Option<Ty> {
+        let name = match ty {
+            Ty::Cell(inner) => match &**inner {
+                Ty::Struct(name) => name,
+                _ => return None,
+            },
+            Ty::Struct(name) => name,
+            _ => return None,
+        };
+        let of = name.split_once('<')?.0;
+        if !super::algorithms::QUEUES.contains(&of) || self.defs.method(name, "value_at").is_none() {
+            return None;
+        }
+        // (kept in a ring, or in a list)
+        if let Some(Type::Struct(ring)) = self.defs.field_type(name, "ring") {
+            return Some(Ty::from_declared(&self.defs.field_type(&ring, "items")?).pointee());
+        }
+        self.list_element(&Ty::from_declared(&self.defs.field_type(name, "xs")?))
+    }
+
     /// The type of a set of values of type `element`, if the program has a copy of `Set` for
     /// them (the parser's first reading finds which it needs: see `wanted_maps`).
     pub fn set_of(&self, element: &Ty) -> Option<Ty> {
@@ -1364,13 +1392,15 @@ impl Types {
     pub fn unboxed(&self, value: &Expr, wanted: &Ty) -> Option<&'static str> {
         let Expr::Method { receiver, method, args } = super::maps::unmarked(value) else { return None };
         let sure = match method.as_str() {
-            "poll" => "remove",
-            "peek" => "element",
+            "poll" | "pollFirst" => "remove",
+            "pollLast" => "removeLast",
+            "peek" | "peekFirst" => "element",
+            "peekLast" => "getLast",
             _ => return None,
         };
         let Some(Ty::Struct(queue)) = self.of(receiver).record() else { return None };
         (args.is_empty()
-            && queue.starts_with("PriorityQueue<")
+            && (queue.starts_with("PriorityQueue<") || queue.starts_with("ArrayDeque<"))
             && self.defs.method(&queue, sure).is_some()
             && self.optional_inner(&self.of(value)).is_some_and(|holds| holds == *wanted))
         .then_some(sure)
@@ -1395,7 +1425,7 @@ impl Types {
     /// The type of `struct_name`, if the program has it (else it's asked for: see `wanted_maps`).
     fn generic_made(&self, struct_name: String) -> Ty {
         if self.defs.strukt(&struct_name).is_some() {
-            return Ty::Struct(struct_name);
+            return if super::algorithms::counted_queue(&struct_name) { Ty::Cell(Box::new(Ty::Struct(struct_name))) } else { Ty::Struct(struct_name) };
         }
         let mut wanted = self.wanted_maps.borrow_mut();
         if !wanted.contains(&struct_name) {
@@ -1482,6 +1512,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
         // a set's (JavaScript's `s.size`, C#'s `s.Count`: see `sets.sf`)
         if self.set_element(ty).is_some() {
             return matches!(field, "size" | "Count").then_some(("len", true));
+        }
+        // (C#'s `queue.Count`)
+        if self.queue_element(ty).is_some() {
+            return (field == "Count").then_some(("len", true));
         }
         // a list's (JavaScript's and Java's `xs.length`, C#'s `xs.Count` and `args.Length`)
         if self.list_element(ty).is_some() {
@@ -1660,7 +1694,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             Expr::Variable(v) => {
                 // (not a struct whose `deref` gives what it holds: a lock's guard, `*num += 1`)
                 let ty = self.var(v);
-                v.starts_with("__sf_lambda") && !matches!(ty, Ty::Ptr(_) | Ty::Unknown) && !matches!(&ty, Ty::Struct(s) if self.defs.method(s, "deref").is_some())
+                // (Rust's `*xs` of an `xs: &mut Vec<int>`, which is the list)
+                if self.holds_values(&ty) && !super::runtime::is_runtime(v) {
+                    return true;
+                }
+                (v.starts_with("__sf_lambda") || self.defs.lent.contains(v)) && !matches!(ty, Ty::Ptr(_) | Ty::Unknown) && !matches!(&ty, Ty::Struct(s) if self.defs.method(s, "deref").is_some())
             }
             Expr::Unary { op: Token::Star, expr } => self.lent_value(expr),
             _ => false,
@@ -1745,8 +1783,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     // a lane: `v[i]` is written `*(v + i)`
                     (Ty::Vector(lane, _), Expr::Bounds { .. }) if *op == Token::Plus => Ty::ptr_to((**lane).clone()),
                     // a map's value, `m[k]`, written `*(m + k)` (or its key number `i`), whatever
-                    // its keys are: a struct key's operators have nothing to do with it
-                    _ if *op == Token::Plus && self.map_types(&l).is_some() => with(&[(&**left, l.clone()), (&**right, r.clone())]),
+                    // its keys are: a struct key's operators have nothing to do with it (and a
+                    // queue's value number `i`)
+                    _ if *op == Token::Plus && (self.map_types(&l).is_some() || self.queue_element(&l).is_some()) => with(&[(&**left, l.clone()), (&**right, r.clone())]),
                     // (and a tuple's value, `t[k]`)
                     (_, Expr::Bounds { .. }) if *op == Token::Plus && super::tuples::size_of(&l).is_some() => with(&[(&**left, l.clone()), (&**right, r.clone())]),
                     _ if vector(&l) || vector(&r) => {
@@ -1834,9 +1873,9 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
     /// `&x` (Rust's `&a + &b`, `a.modpow(&e, &m)`) is the number itself (see `operators::coerce`).
     pub fn by_value(&self, e: &Expr) -> Ty {
         let t = self.of(e);
-        // (and a set's: Rust's `&a | &b` is of the sets, see `maps`)
+        // (and a set's: Rust's `&a | &b` is of the sets, see `maps`; a list's, a map's or a queue's, `f(&mut xs)`)
         if let (Expr::Unary { op: Token::Ampersand, .. }, Ty::Ptr(inner)) = (e, &t)
-            && self.set_element(inner).is_some()
+            && self.holds_values(inner)
         {
             return (**inner).clone();
         }
@@ -1847,6 +1886,11 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             return (**inner).clone();
         }
         t
+    }
+
+    /// Whether `e` lends a text where one is wanted: Rust's `f(&name)`, the text itself.
+    pub fn text_lent(&self, e: &Expr, expected: &Ty) -> bool {
+        *expected == Ty::Str && matches!(super::maps::unmarked(e), Expr::Unary { op: Token::Ampersand, expr } if self.of(expr) == Ty::Str)
     }
 
     pub fn operator_method(&self, l: &Ty, r: &Ty, op: &Token) -> Option<(String, String)> {
@@ -2037,6 +2081,12 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
                     && let Some((key, value)) = self.map_types(&l)
                 {
                     return Ty::ptr_to(if matches!(**right, Expr::Bounds { .. }) { value } else { key });
+                }
+                // (a queue's value number `i`, in a loop through it or by its index)
+                if *op == Token::Plus
+                    && let Some(element) = self.queue_element(&l)
+                {
+                    return Ty::ptr_to(element);
                 }
                 // a struct's operator without a method (an error): taken as giving the struct
                 if let Some(s) = [&l, &r].into_iter().find(|t| matches!(t, Ty::Struct(_))) {
@@ -2496,6 +2546,14 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             for (p, a) in params.iter().zip(args) {
                 let wanted = self.var(p);
                 self.expect(a, &wanted);
+                // (an array lent where a list goes, Rust's `let mut v = vec![1, 2]; fill(&mut v);`: a list)
+                if let Expr::Unary { op: Token::Ampersand, expr } = super::maps::unmarked(a)
+                    && let Expr::Variable(v) = &**expr
+                    && let Some(element) = self.list_element(&wanted)
+                    && matches!(self.var(v), Ty::Array(held, _) if *held == element || *held == Ty::Unknown)
+                {
+                    self.set(v, wanted.clone());
+                }
                 // (an argument left out of a call, `add(5, _)`: what the lambda made of the call
                 // takes for it is what the function does)
                 if let Expr::Variable(v) = a
@@ -2518,9 +2576,15 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             Expr::Unary { op: Token::Star, expr } => {
                 // (not a lambda's own variable: its type is what the function it's given to says,
                 // and Rust's `|x| *x > 1` puts `*` before a value, see `lent_value`)
-                // (nor a map written out without a type, `d[k]`: see `new_map`)
-                let map_place = matches!(&**expr, Expr::Binary { left, op: Token::Plus, right } if matches!((&**left, &**right), (Expr::Variable(v), Expr::Bounds { .. }) if self.new_maps.contains(v)));
-                if !lambda_own(expr) && !map_place {
+                // (nor a map written out without a type, `d[k]`, or a queue: see `new_map`, `new_generic`)
+                let map_place = matches!(&**expr, Expr::Binary { left, op: Token::Plus, right } if matches!((&**left, &**right), (Expr::Variable(v), Expr::Bounds { .. }) if self.new_maps.contains(v) || self.new_generics.contains_key(v)));
+                // (nor a loop's or a pattern's variable: see `Defs::lent`)
+                let mut root = &**expr;
+                while let Expr::Unary { op: Token::Star, expr } = root {
+                    root = expr;
+                }
+                let lent = matches!(root, Expr::Variable(v) if self.defs.lent.contains(v));
+                if !lambda_own(expr) && !map_place && !lent {
                     self.points_to(expr, Ty::Unknown);
                 }
                 self.expr(expr);

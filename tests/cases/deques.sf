@@ -1,0 +1,171 @@
+// Queues open at both ends, Python's, Rust's and C++'s way (`deque.sf`): each spelling's methods, then thousands of
+// operations drawn at random, on numbers, strings and structs, against a plain array in the C twin.
+from collections import deque
+import collections
+use std::collections::VecDeque;
+#include <queue>
+#include <stack>
+
+struct Job { id: int, name: string }
+struct Work { ready: VecDeque<int>, later: std::queue<int>, done: std::stack<int>, last: deque[int], n: int }
+
+fn total(q: deque[int]) -> int {
+    let s = 0;
+    for x in q { s += x; }
+    q.append(100);
+    return s;
+}
+
+fn drained(q: &mut VecDeque<int>) -> int {
+    let mut s = 0;
+    while let Some(x) = q.pop_front() { s = s * 10 + x; }
+    return s;
+}
+
+fn python() {
+    let q = deque();
+    q.append(1); q.append(2); q.appendleft(0);
+    print(q, " ", len(q));
+    print(q.popleft(), " ", q.pop());
+    while q { print(q.pop()); }
+    if not q { print("empty"); }
+    let d = deque([3, 4, 5, 6, 7]);
+    d.rotate(2); print(d);
+    d.rotate(-1); print(d);
+    d.rotate(); print(d);
+    print(d[0], " ", d[-1], " ", d[1]);
+    d[1] = 42; d[-1] += 10;
+    print(d, " ", 42 in d, " ", 43 in d, " ", total(d), " ", len(d));
+    d.extend([1, 2]); d.extendleft([8, 9]); print(d);
+    d.insert(1, 77); d.remove(42); print(d, " ", d.count(77), " ", d.index(77));
+    d.reverse(); print(d);
+    let e = d.copy(); e.clear(); print(e, " ", len(d), " ", d == d.copy(), " ", d == e);
+    let last = deque(maxlen=3);
+    for i in 0..10 { last.append(i); }
+    print(last);
+    last.appendleft(5); print(last);
+    let w = deque(["b", "a longer text than seven", "c"], maxlen=4);
+    w.append("d"); w.append("e"); print(w, " ", w[1]);
+    for i, x in enumerate(w) { print(i, " ", x); }
+    let g: deque[string] = collections.deque();
+    g.append("x"); g.extend(w); print(g, " ", len(g));
+    let t = deque([(1, 2), (3, 4)]);
+    while len(t) > 0 { let (a, b) = t.popleft(); print(a + b); if a == 1 { t.append((5, 6)); } }
+}
+
+fn rust() {
+    let mut q: VecDeque<int> = VecDeque::new();
+    q.push_back(1); q.push_back(2); q.push_front(0);
+    print("{:?} {}", q, q.len());
+    print("{:?} {:?}", q.front(), q.back());
+    q.extend([5, 6]);
+    let mut s = 0;
+    for x in &q { s = s * 10 + x; }
+    for x in q.iter() { s += x; }
+    print(s, " ", q[1]);
+    q[1] = 4;
+    print("{} {} {}", q.contains(&4), q.is_empty(), drained(&mut q));
+    print("{} {:?}", q.is_empty(), q.pop_back());
+    let mut j = VecDeque::new();
+    j.push_back(Job { id: 1, name: "first".to_string() });
+    j.push_back(Job { id: 2, name: "second, a longer one".to_string() });
+    while let Some(x) = j.pop_front() {
+        print("{} {}", x.id, x.name);
+        if x.id < 3 { j.push_back(Job { id: x.id + 2, name: x.name + "!" }); }
+    }
+    let mut r = VecDeque::from(vec![1, 2, 3, 4, 5]);
+    r.rotate_left(2); print("{:?}", r);
+    r.rotate_right(1); print("{:?}", r);
+    r.swap(0, 4); r.truncate(4); print("{:?}", r);
+    r.insert(2, 9); print("{:?}", r.remove(0)); print("{:?}", r);
+    if let Some(x) = r.get(1) { print(x); }
+    r.clear(); print(r.len());
+    let mut all: Vec<VecDeque<int>> = Vec::new();
+    all.push(VecDeque::new());
+    all[0].push_back(5);
+    print(all.len(), " ", all[0].len());
+    let m: dict[str, VecDeque<int>] = {};
+    m["a"] = VecDeque::from(vec![1, 2]);
+    print(m["a"].len());
+}
+
+fn cpp() {
+    std::queue<int> q;
+    q.push(1); q.push(2); q.push(3);
+    printf("%d %d %d\n", q.front(), q.back(), (int)q.size());
+    while (!q.empty()) { printf("%d ", q.front()); q.pop(); }
+    printf("\n");
+    std::stack<int> s;
+    for (int i = 0; i < 5; i++) { s.push(i * i); }
+    while (!s.empty()) { printf("%d ", s.top()); s.pop(); }
+    printf("\n");
+    std::deque<int> d = {4, 5, 6};
+    d.push_front(3); d.push_back(7);
+    for (int x : d) { printf("%d ", x); }
+    for (size_t i = 0; i < d.size(); i++) { d[i] *= 2; }
+    for (auto x : d) { printf("%d ", x); }
+    d.pop_front(); d.pop_back();
+    printf("| %d %d %d %d\n", d.front(), d.back(), d[1], d.at(2));
+    std::queue<std::pair<int,int>> pairs;
+    pairs.push({1, 2}); pairs.push({3, 4}); pairs.pop();
+    auto top = pairs.front(); printf("%d %d\n", top.first, top.second);
+}
+
+// (queues given no value in a struct are empty ones)
+fn fields() {
+    let w = Work { n: 1 };
+    w.ready.push_back(1); w.ready.push_back(2);
+    w.later.push(3); w.done.push(4); w.last.append(5);
+    print(w.ready.len(), " ", w.later.front(), " ", w.done.top(), " ", w.last);
+}
+
+let seed: u32 = 1;
+fn draw(n: int) -> int {
+    seed = seed * 1664525 + 1013904223;
+    return ((seed >> 8) % (n as u32)) as int;
+}
+
+fn random(most: int) {
+    let q: deque[int] = deque();
+    let words: VecDeque<string> = VecDeque::new();
+    let h: u32 = 0;
+    for i in 0..6000 {
+        // (more put in than taken out, then the other way about)
+        let what = draw(20);
+        if (i div 1000) % 2 == 1 { what = 19 - what; }
+        let n = len(q);
+        if what < 4 || n == 0 {
+            q.append(i); words.push_back("word number " + str(i));
+        } else if what < 8 && n < most {
+            q.appendleft(i); words.push_front("w" + str(i));
+        } else if what == 8 {
+            let at = draw(n); q.insert(at, i); words.insert(at, str(i));
+        } else if what == 9 {
+            let k = draw(2 * n) - n; q.rotate(k);
+            if k > 0 { words.rotate_right(k % n); } else { words.rotate_left(-k % n); }
+        } else if what == 10 {
+            let at = draw(n); h = h * 31 + (q[at] as u32); q.remove(q[at]); let gone = words.remove(at); h += (len(gone!) as u32);
+        } else if what == 11 {
+            let a = draw(n); let b = draw(n);
+            let x = q[a]; q[a] = q[b]; q[b] = x; words.swap(a, b);
+        } else if what < 16 {
+            h = h * 31 + (q.pop() as u32); let gone = words.pop_back(); h += (len(gone!) as u32);
+        } else {
+            h = h * 31 + (q.popleft() as u32); let gone = words.pop_front(); h += (len(gone!) as u32);
+        }
+        if i % 500 == 0 {
+            for x in q { h = h * 33 + (x as u32); }
+            for w in &words { h = h * 33 + (len(w) as u32) + (ord(w[len(w) - 1]) as u32); }
+            print(i, " ", len(q), " ", words.len(), " ", h);
+        }
+    }
+}
+
+fn main() {
+    python();
+    rust();
+    cpp();
+    fields();
+    random(1000000);
+    random(8);
+}

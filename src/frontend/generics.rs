@@ -507,7 +507,9 @@ fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             i += 1;
             continue;
         }
-        if name == Some("list") && next(1) == Some(&Token::LBracket) && builtin(tokens.get(i + 2)) && matches!(next(3), Some(Token::RBracket | Token::LBracket | Token::Less)) {
+        // (and of lists and maps, `list[list[int]]`)
+        let inside = word(tokens.get(i + 2)).is_some_and(|w| matches!(w, "list" | "dict" | "set" | "tuple" | "deque")) && next(3) == Some(&Token::LBracket);
+        if name == Some("list") && next(1) == Some(&Token::LBracket) && (inside || builtin(tokens.get(i + 2)) && matches!(next(3), Some(Token::RBracket | Token::LBracket | Token::Less))) {
             any = true;
             out.push(list(span));
             i += 1;
@@ -737,13 +739,13 @@ pub const UNWRITTEN: &str = "__sf_unwritten";
 /// The libraries whose functions call generic ones with their types only (`list_sort<T>(xs)`, never
 /// `list_sort(xs)`): which copies those need is plain from their tokens. The bodies needn't be read to find out,
 /// as the program's own have to be (see `Parser::function_def`).
-pub const WRITTEN_OUT: [&str; 9] = ["result.sf", "search.sf", "heap.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
+pub const WRITTEN_OUT: [&str; 10] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
 
 /// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
 const FORESEEN: &[&str] = &[
     "new", "drop", "from", "len", "push", "append", "filled", "value_at", "from_list", "deref", "try_send", "__index__", "__setitem__", "__getitem__", "__made__", "__hole__", "__key_eq__",
     "__added_at__", "__at__", "__add__", "__coerce__", "__ends__", "__key_hash__", "__str__", "add", "discard", "remove_out", "count_of",
-    "key_at", "get_some", "get_ok", "__entry__", "__slot__", "__kept__", "__add_new__", "__delitem__", "__next__sf", "__room__",
+    "key_at", "get_some", "get_ok", "__entry__", "__slot__", "__kept__", "__add_new__", "__delitem__", "__next__sf", "__room__", "to_list",
 ];
 
 /// The names in `tokens` that could be a method's: those of the program (what isn't in `library`), those the
@@ -755,6 +757,10 @@ fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> Has
     for tokens in lists {
         let mut current: Option<&'t str> = None;
         for (k, tok) in tokens.iter().enumerate() {
+            // (Rust's `*xs = vec![];`: see `maps::stmt`)
+            if tok.0 == Token::Star && matches!(tokens.get(k + 2), Some((Token::Assign, _))) && !library(tok.1.start) {
+                todo.push("__become__");
+            }
             let Some(w) = word(Some(tok)) else { continue };
             if !library(tok.1.start) {
                 todo.push(w);
@@ -1713,7 +1719,7 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
 mod tests {
     #[test]
     fn libraries_write_out_types() {
-        let texts = [include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
+        let texts = [include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
         let lines = || texts.iter().flat_map(|text| text.lines()).map(|line| line.split("//").next().unwrap_or_default());
         // (a name in a message, `heappop()`, is no call)
         // (each generic function, and the short name of one of a list's, a map's, ...: `sorted(xs)`)

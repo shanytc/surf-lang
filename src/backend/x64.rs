@@ -664,9 +664,9 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
-    if dialect.target.os == Os::Windows && (cg.opt == Opt::Os || crate::small_c::FLOATS.load(std::sync::atomic::Ordering::Relaxed)) {
+    if dialect.target.os == Os::Windows && (cg.opt == Opt::Os || functions.contains_key(crate::small_c::FLOATS)) {
         libraries.push(crate::small_c::WHOLE.to_string());
-    } else if dialect.target.os == Os::Windows && (crate::small_c::other_forms(&cg.literals) || cg.runtime.contains(runtime::PRINTF) || crate::small_c::UNKNOWN_FORMAT.load(std::sync::atomic::Ordering::Relaxed)) {
+    } else if dialect.target.os == Os::Windows && (crate::small_c::other_forms(&cg.literals) || cg.runtime.contains(runtime::PRINTF) || functions.contains_key(crate::small_c::UNKNOWN_FORMAT)) {
         libraries.push(crate::small_c::EVERY_FORM.to_string());
     }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };

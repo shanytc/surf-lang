@@ -1,0 +1,18 @@
+// A list, a map, a set and a queue as a condition: whether it has any values (Python's), in every place a condition can be.
+from collections import deque
+fn main() {
+    let xs: list[int] = [];
+    let ys: list[int] = [1];
+    let m: dict[str, int] = {};
+    let s: set[int] = set();
+    let q = deque([1]);
+    let z = deque(); z.append(1); z.pop();
+    print("1 ", "y" if xs else "n", "y" if ys else "n", "y" if m else "n", "y" if s else "n", "y" if q else "n", "y" if z else "n");
+    print("2 ", "y" if not xs else "n", "y" if not ys else "n", "y" if not m else "n", "y" if not s else "n", "y" if not q else "n", "y" if not z else "n");
+    print("3 ", "y" if xs and ys else "n", "y" if xs or ys else "n", "y" if q and ys else "n", "y" if q and not z else "n", "y" if z or m or s else "n");
+    let n = 0;
+    if not xs { n += 1; } if not ys { n += 10; } if not m { n += 100; } if not s { n += 1000; } if not q { n += 10000; } if not z { n += 100000; }
+    print("4 ", n);
+    while q and n > 0 { q.pop(); n = 5; }
+    print("5 ", n);
+}

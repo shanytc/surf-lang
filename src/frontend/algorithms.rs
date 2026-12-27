@@ -219,6 +219,236 @@ pub fn uses_result(tokens: &[Tok]) -> bool {
     !own && (0..tokens.len()).any(|i| word(tokens, i) == Some("Result") && is(tokens, i + 1, &Token::Less))
 }
 
+/// The types between the `<` at `open` and its `>`, and where what's after that is. (`>>`, two closed, is made two.)
+fn types_written(tokens: &mut Vec<Tok>, open: usize) -> Option<(Vec<Vec<Tok>>, usize)> {
+    let (mut depth, mut k, mut types) = (1i32, open + 1, vec![Vec::<Tok>::new()]);
+    while k < tokens.len() && depth > 0 {
+        let span = tokens[k].1;
+        match tokens[k].0 {
+            Token::Less => depth += 1,
+            Token::Greater => depth -= 1,
+            Token::Shr => {
+                tokens[k].0 = Token::Greater;
+                tokens.insert(k + 1, (Token::Greater, span));
+                depth -= 1;
+            }
+            Token::SemiColon | Token::LBrace | Token::EOF => return None,
+            Token::Comma if depth == 1 => {
+                types.push(Vec::new());
+                k += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if depth > 0 {
+            types.last_mut().expect("one at least").push(tokens[k].clone());
+        }
+        k += 1;
+    }
+    (depth == 0).then_some((types, k))
+}
+
+/// Whether the program declares a struct, a class, ... called `name`.
+fn declared(tokens: &[Tok], name: &str) -> bool {
+    tokens.windows(2).any(|w| matches!(&w[0].0, Token::Identifier(k) if matches!(k.as_str(), "struct" | "class" | "enum" | "type" | "union" | "interface" | "trait")) && word(w, 1) == Some(name))
+}
+
+/// The structs of `deque.sf` that are gone through and indexed as lists are.
+pub const QUEUES: [&str; 6] = ["deque", "VecDeque", "__sf_cpp_deque", "ArrayDeque", "Stack", "__sf_net_stack"];
+
+/// Whether struct `name` is a queue's of `deque.sf`, which a program holds the address of, as it does a list's (`VecDeque<int>`).
+pub fn counted_queue(name: &str) -> bool {
+    name.split_once('<').is_some_and(|(of, _)| matches!(of, "deque" | "VecDeque" | "ArrayDeque" | "__sf_cpp_deque" | "__sf_cpp_queue"))
+}
+
+/// Queues and stacks made Surf's (see `deque.sf`): Python's `collections.deque(xs, maxlen=n)`, C++'s `std::queue<T>`,
+/// `std::stack<T>` and `std::deque<T>`, Java's `Deque`, `Queue` and `LinkedList` (`ArrayDeque` there, or
+/// `PriorityQueue` where it's one), C#'s `Queue` and `Stack`. Rust's `VecDeque` has its own name. Whether the
+/// program uses any.
+pub fn queues(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
+    let own = ["deque", "Deque", "VecDeque", "ArrayDeque", "Queue", "Stack", "queue", "stack", "LinkedList"].map(|name| (name, declared(tokens, name)));
+    let own = |name: &str| own.iter().any(|(n, mine)| *n == name && *mine);
+    let std_names = tokens.windows(3).any(|w| word(w, 0) == Some("using") && word(w, 1) == Some("namespace") && word(w, 2) == Some("std"));
+    let calls = |tokens: &[Tok], names: &[&str]| tokens.windows(3).any(|w| w[0].0 == Token::Dot && w[2].0 == Token::LParen && word(w, 1).is_some_and(|name| names.contains(&name)));
+    let net_stack = calls(tokens, &["Push", "Pop", "TryPop"]);
+    // (Java's `LinkedList` is a list, unless it's used as a queue)
+    let linked = calls(tokens, &["addFirst", "addLast", "removeFirst", "removeLast", "offer", "offerFirst", "offerLast", "poll", "pollFirst", "pollLast", "peek", "peekFirst", "peekLast", "getFirst", "getLast", "push"]);
+    let mut any = false;
+    // (Python's `q.rotate()`: one place)
+    if imports.names.iter().any(|(_, module, name)| module == "collections" && name == "deque") || tokens.iter().any(|t| t.0 == Token::Identifier("collections".to_string())) {
+        let mut k = 0;
+        while k + 3 < tokens.len() {
+            if tokens[k].0 == Token::Dot && word(tokens, k + 1) == Some("rotate") && tokens[k + 2].0 == Token::LParen && tokens[k + 3].0 == Token::RParen {
+                let span = tokens[k + 3].1;
+                tokens.insert(k + 3, (Token::NumberLiteral("1".to_string()), span));
+            }
+            k += 1;
+        }
+    }
+    // (whether each `{` open is a struct's or a class's, whose fields are given no value here)
+    let (mut braces, mut declares): (Vec<bool>, bool) = (Vec::new(), false);
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i].0 {
+            Token::Identifier(w) if matches!(w.as_str(), "struct" | "class" | "union") => declares = true,
+            Token::LBrace => braces.push(std::mem::take(&mut declares)),
+            Token::RBrace => {
+                braces.pop();
+            }
+            Token::SemiColon => declares = false,
+            _ => {}
+        }
+        // Python's `deque()`, `deque(xs)`, `deque(xs, maxlen=3)`
+        if let Some(("collections", "deque", open)) = imports.called(tokens, i) {
+            let Some((mut given, close)) = values(tokens, open) else { break };
+            let (at, end) = (tokens[i].1, tokens[close].1);
+            let most = named(&mut given, "maxlen").filter(|most| word(most, 0) != Some("None"));
+            let function = match (given.len(), &most) {
+                (0, None) => "new",
+                (0, Some(_)) => "bounded",
+                (_, None) => "from",
+                (_, Some(_)) => "from_bounded",
+            };
+            given.extend(most);
+            let mut made = vec![(Token::Identifier("deque".to_string()), at), (Token::ColonColon, at)];
+            made.extend(call(function, &given, at, end));
+            tokens.splice(i..=close, made);
+            any = true;
+            i += 3;
+            continue;
+        }
+        let Some(name) = word(tokens, i).map(str::to_string) else {
+            i += 1;
+            continue;
+        };
+        let at = tokens[i].1;
+        let named = |w: &str| (Token::Identifier(w.to_string()), at);
+        // its type, `deque[int]`, `collections.deque[int]`, `Deque[int]`
+        if matches!(name.as_str(), "deque" | "Deque") && !own(&name) && is(tokens, i + 1, &Token::LBracket) {
+            if let Some((_, close)) = values(tokens, i + 1) {
+                tokens[i].0 = Token::Identifier("deque".to_string());
+                tokens[i + 1].0 = Token::Less;
+                tokens[close].0 = Token::Greater;
+                if i >= 2 && tokens[i - 1].0 == Token::Dot && word(tokens, i - 2) == Some("collections") {
+                    tokens.drain(i - 2..i);
+                    i -= 2;
+                }
+                any = true;
+            }
+            i += 1;
+            continue;
+        }
+        let qualified = i >= 2 && tokens[i - 1].0 == Token::ColonColon && word(tokens, i - 2) == Some("std");
+        if matches!(name.as_str(), "queue" | "stack" | "deque") && (qualified || std_names) && !own(&name) && is(tokens, i + 1, &Token::Less) {
+            let Some((types, k)) = types_written(tokens, i + 1) else {
+                i += 1;
+                continue;
+            };
+            let mut ty = vec![named(&format!("__sf_cpp_{name}")), (Token::Less, at)];
+            ty.extend(types[0].iter().cloned());
+            ty.push((Token::Greater, at));
+            let start = if qualified { i - 2 } else { i };
+            let (mut made, mut end) = (ty.clone(), k);
+            let of = |function: &str| {
+                let mut out = ty.clone();
+                out.extend([(Token::ColonColon, at), named(function)]);
+                out
+            };
+            if !braces.last().copied().unwrap_or(false) && word(tokens, k).is_some() {
+                // `std::queue<int> q;`: an empty one; `std::deque<int> d = {1, 2};`, `d{1, 2};`: of those values
+                let written = if is(tokens, k + 1, &Token::Assign) { k + 2 } else { k + 1 };
+                if is(tokens, k + 1, &Token::SemiColon) {
+                    made.extend([tokens[k].clone(), (Token::Assign, at)]);
+                    made.extend(of("new"));
+                    made.extend([(Token::LParen, at), (Token::RParen, at)]);
+                    end = k + 1;
+                } else if is(tokens, written, &Token::LBrace)
+                    && let Some((given, close)) = values(tokens, written)
+                {
+                    made.extend([tokens[k].clone(), (Token::Assign, at)]);
+                    if given.is_empty() {
+                        made.extend(of("new"));
+                        made.extend([(Token::LParen, at), (Token::RParen, at)]);
+                    } else {
+                        made.extend(of("from"));
+                        made.extend([(Token::LParen, at), (Token::LBracket, at)]);
+                        made.extend(tokens[written + 1..close].iter().cloned());
+                        made.extend([(Token::RBracket, at), (Token::RParen, at)]);
+                    }
+                    end = close + 1;
+                }
+            }
+            i = start + made.len();
+            tokens.splice(start..end, made);
+            any = true;
+            continue;
+        }
+        let generic = is(tokens, i + 1, &Token::Less);
+        let made = match name.as_str() {
+            "VecDeque" if !own(&name) => "VecDeque",
+            "ArrayDeque" | "Deque" if generic && !own(&name) => "ArrayDeque",
+            "LinkedList" if generic && linked && !own(&name) => "ArrayDeque",
+            "Stack" if generic && !own(&name) => {
+                if net_stack {
+                    "__sf_net_stack"
+                } else {
+                    "Stack"
+                }
+            }
+            // (Java's `Queue<Integer> q = new PriorityQueue<>();` too)
+            "Queue" if generic && !own(&name) => {
+                let line = tokens[i..].iter().take_while(|t| !matches!(t.0, Token::SemiColon | Token::LBrace | Token::EOF));
+                if line.clone().any(|t| t.0 == Token::Identifier("PriorityQueue".to_string())) {
+                    "PriorityQueue"
+                } else {
+                    // (`= new LinkedList<>()`)
+                    let many = line.count();
+                    for t in &mut tokens[i..i + many] {
+                        if t.0 == Token::Identifier("LinkedList".to_string()) {
+                            t.0 = Token::Identifier("ArrayDeque".to_string());
+                        }
+                    }
+                    "ArrayDeque"
+                }
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        any |= made != "PriorityQueue";
+        tokens[i].0 = Token::Identifier(made.to_string());
+        // `new ArrayDeque<Integer>(xs)`, `new Queue<int>(xs)`: of a list's values; `(100)`: room for so many
+        if i > 0
+            && word(tokens, i - 1) == Some("new")
+            && generic
+            && let Some((_, k)) = types_written(tokens, i + 1)
+            && is(tokens, k, &Token::LParen)
+            && let Some((mut given, close)) = values(tokens, k)
+        {
+            if let [size] = &given[..]
+                && let [(Token::NumberLiteral(_), _)] = &size[..]
+            {
+                tokens.drain(k + 1..close);
+                given.clear();
+            }
+            // (`new ArrayDeque<>()` stays: its type is found where it's used)
+            let empty = k == i + 3;
+            if !given.is_empty() || !empty {
+                let function = if given.is_empty() { "new" } else { "from" };
+                tokens.splice(k..k, [(Token::ColonColon, at), (Token::Identifier(function.to_string()), at)]);
+                if empty {
+                    tokens.drain(i + 1..i + 3);
+                }
+                tokens.remove(i - 1);
+                i -= 1;
+            }
+        }
+        i += 1;
+    }
+    any
+}
+
 /// Heaps made Surf's (see `heap.sf`): Python's `heapq` functions, methods of the list they're given; C++'s
 /// `std::priority_queue<T>`, `__sf_PriorityQueue<T, ...>` with its order as a type, one declared with no value made an
 /// empty one. Rust's `BinaryHeap` and Java's `PriorityQueue` have their own names there. Whether the program uses any.
@@ -274,34 +504,13 @@ pub fn heaps(tokens: &mut Vec<Tok>, imports: &Imports) -> bool {
             continue;
         }
         // (its types: the values', what holds them, and their order)
-        let (mut depth, mut k, mut types) = (1i32, i + 2, vec![Vec::<Tok>::new()]);
-        while k < tokens.len() && depth > 0 {
-            let span = tokens[k].1;
-            match tokens[k].0 {
-                Token::Less => depth += 1,
-                Token::Greater => depth -= 1,
-                // (`>>`, two closed)
-                Token::Shr => {
-                    tokens[k].0 = Token::Greater;
-                    tokens.insert(k + 1, (Token::Greater, span));
-                    depth -= 1;
-                }
-                Token::SemiColon | Token::LBrace | Token::EOF => break,
-                Token::Comma if depth == 1 => {
-                    types.push(Vec::new());
-                    k += 1;
-                    continue;
-                }
-                _ => {}
-            }
-            if depth > 0 {
-                types.last_mut().expect("one at least").push(tokens[k].clone());
-            }
-            k += 1;
-        }
+        let Some((types, k)) = types_written(tokens, i + 1) else {
+            i += 1;
+            continue;
+        };
         let least = types.get(2).is_some_and(|order| (0..order.len()).any(|n| word(order, n) == Some("greater")));
         let known = least || types.get(2).is_none_or(|order| (0..order.len()).any(|n| word(order, n) == Some("less")));
-        if depth != 0 || !known {
+        if !known {
             i += 1;
             continue;
         }

@@ -20,8 +20,8 @@ use surf_lang::toolchain;
 
 /// The programs: falling blocks, mines, text tools, number work, twelve ways to sort, matrices,
 /// work shared by threads, big integers, decimals, fractions, maps, sets, keys of any type,
-/// arrays' functions, numpy's way with matrices, and C's math functions.
-const DEMOS: [&str; 16] = ["blocks", "mines", "words", "crunch", "sorts", "matrix", "threads", "bignum", "decimals", "fractions", "maps", "sets", "keys", "arrays", "numpy", "math"];
+/// arrays' functions, numpy's way with matrices, C's math functions, and queues.
+const DEMOS: [&str; 17] = ["blocks", "mines", "words", "crunch", "sorts", "matrix", "threads", "bignum", "decimals", "fractions", "maps", "sets", "keys", "arrays", "numpy", "math", "queues"];
 
 fn source(name: &str, extension: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join(name).join(format!("{name}.{extension}"))

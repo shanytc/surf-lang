@@ -42,6 +42,7 @@ const SETS: &str = include_str!("sets.sf");
 const SEARCH: &str = include_str!("search.sf");
 /// Heaps, written in Surf (added to a program that uses one).
 const HEAP: &str = include_str!("heap.sf");
+const DEQUE: &str = include_str!("deque.sf");
 /// Rust's `Result`, written in Surf (added to a program that uses it).
 const RESULT: &str = include_str!("result.sf");
 
@@ -79,7 +80,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 16] = ["result.sf", "search.sf", "heap.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 17] = ["result.sf", "search.sf", "heap.sf", "deque.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -137,6 +138,24 @@ fn tuple_spellings(tokens: &mut Vec<Tok>) {
                     continue;
                 }
                 open.push(false);
+            }
+            // (and Python's `list[(int, str)]`: `list[Tuple2<int, str>]`)
+            Token::LParen
+                if i > 1
+                    && tokens[i - 1].0 == Token::LBracket
+                    && is_word(&tokens[i - 2].0, "list")
+                    && matches!(tokens.get(i + 1), Some((Token::Identifier(w), _)) if super::parser::type_named(w).is_some() || w.chars().next().is_some_and(char::is_uppercase))
+                    && matches!(tokens.get(i + 2), Some((Token::Comma | Token::Less | Token::LBracket, _)))
+                    && closing(tokens, i).is_some_and(|(_, n)| (2..=super::tuples::MOST).contains(&n)) =>
+            {
+                let Some((close, n)) = closing(tokens, i) else { unreachable!("looked at above") };
+                tokens[close].0 = Token::Greater;
+                tokens[i].0 = Token::Less;
+                let span = tokens[i].1;
+                tokens.insert(i, (Token::Identifier(format!("Tuple{n}")), span));
+                open.push(true);
+                i += 2;
+                continue;
             }
             Token::LParen | Token::LBracket | Token::LBrace => open.push(false),
             Token::RParen | Token::RBracket | Token::RBrace => {
@@ -1078,7 +1097,7 @@ pub fn library_struct(name: &str) -> bool {
     static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
         let mut names = HashSet::default();
-        for text in [RESULT, SEARCH, HEAP, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, DEQUE, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
                 if let Some(rest) = line.strip_prefix("struct ") {
@@ -1102,7 +1121,7 @@ pub fn library_function(name: &str) -> bool {
         let mut names = HashSet::default();
         // (the functions written at the top level: not the methods in an `impl`, whose IR names
         // are their struct's, as a program's own functions can be named the same)
-        for text in [RESULT, SEARCH, HEAP, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
+        for text in [RESULT, SEARCH, HEAP, DEQUE, LISTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
                     let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -3211,6 +3230,12 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if found.has(&p.out, HEAPS) && super::algorithms::heaps(&mut p.out, &p.imports) {
         p.file("heap.sf", HEAP, &dir, None);
     }
+    if found.has(&p.out, QUEUES) && super::algorithms::queues(&mut p.out, &p.imports) {
+        // (no `maxlen` in the program: nothing asks whether a queue is full)
+        let most = p.out.iter().any(|(t, _)| matches!(t, Token::Identifier(w) if w == "bounded" || w == "from_bounded"));
+        let text = if most { std::borrow::Cow::from(DEQUE) } else { std::borrow::Cow::from(DEQUE.replace("self.maxlen >= 0", "false           ")) };
+        p.file("deque.sf", &text, &dir, None);
+    }
     found.stale = true;
     // a program that uses matrices gets the file they're written in (see `matrix.sf`), unless it
     // has a `Matrix` of its own; then one that uses complex numbers (as matrices do), theirs
@@ -3364,6 +3389,8 @@ const SEARCHES: u32 = 1 << 18;
 const RESULTS: u32 = 1 << 19;
 /// heaps, see `algorithms.rs`
 const HEAPS: u32 = 1 << 20;
+/// queues and stacks, see `algorithms.rs`
+const QUEUES: u32 = 1 << 21;
 
 /// Which of the other languages' spellings a program's tokens may have, found in one look through
 /// them: each pass that writes some of them Surf's way is run only if there's a word (or a number,
@@ -3436,6 +3463,7 @@ fn kinds_of_run(tokens: &[Tok], run: std::ops::Range<usize>) -> u32 {
             Token::Less if matches!(before, Token::Identifier(w) if w.chars().next().is_some_and(char::is_uppercase) || matches!(w.as_str(), "vector" | "list" | "set" | "map" | "unordered_map" | "unordered_set" | "deque" | "optional")) => {
                 kinds |= TUPLED;
             }
+            Token::LBracket if is_word(before, "list") => kinds |= TUPLED,
             _ => {}
         }
         before = token;
@@ -3446,7 +3474,9 @@ fn kinds_of_run(tokens: &[Tok], run: std::ops::Range<usize>) -> u32 {
 /// The kinds of spellings the word `w` is in (see `Found`).
 fn kinds_of(w: &str) -> u32 {
     match w {
-        "chan" | "queue" => CHANNELS,
+        "queue" => CHANNELS | QUEUES,
+        "chan" => CHANNELS,
+        "deque" | "Deque" | "VecDeque" | "ArrayDeque" | "Queue" | "stack" | "Stack" | "LinkedList" => QUEUES,
         "mpsc" => CHANNELS | THREADING,
         "__sf_omp" | "par_iter" | "into_par_iter" | "par_iter_mut" | "ThreadPoolExecutor" | "ProcessPoolExecutor" | "multiprocessing" => PARALLEL,
         "std" => STD | PARALLEL | THREADING,

@@ -1,0 +1,45 @@
+// Java's and C#'s queues and stacks (`deque.sf`): `ArrayDeque`, `LinkedList` and `PriorityQueue` as a `Queue`, C#'s `Queue` and
+// `Stack` (gone through from the top). Java's own `Stack` is in `stacks.sf`: C#'s has the name here.
+import java.util.*;
+
+fn java() {
+    Deque<Integer> d = new ArrayDeque<>();
+    d.addLast(1); d.addFirst(0); d.offer(2); d.push(-1);
+    print(d);
+    print(d.peekFirst(), " ", d.peekLast(), " ", d.size());
+    int a = d.poll(); int b = d.pop(); int c = d.pollLast();
+    print(a, " ", b, " ", c, " ", d.isEmpty());
+    Queue<Integer> q = new LinkedList<>();
+    q.add(5); q.offer(6); q.add(7);
+    while (!q.isEmpty()) { int x = q.remove(); print(x); if (x == 5) { q.add(8); } }
+    Queue<Integer> p = new PriorityQueue<>();
+    p.add(3); p.add(1); p.add(2);
+    print(p.poll());
+    Deque<String> names = new ArrayDeque<>(10);
+    names.add("ann"); names.addFirst("a name of many letters");
+    for (String n : names) { print(n); }
+    print(names.contains("ann"));
+    d.poll();
+    print(d.poll() == null);
+}
+
+fn cs() {
+    var q = new Queue<int>();
+    q.Enqueue(1); q.Enqueue(2); q.Enqueue(3);
+    print(q.Count, " ", q.Peek(), " ", q.Dequeue());
+    foreach (int x in q) { print(x); }
+    while (q.Count > 0) { print(q.Dequeue()); }
+    if (!q.TryDequeue(out int none)) { print("nothing"); }
+    var s = new Stack<string>();
+    s.Push("a"); s.Push("b, a long enough text"); s.Push("c");
+    foreach (var x in s) { print(x); }
+    print(s.Pop(), " ", s.Peek(), " ", s.Count, " ", s.Contains("a"));
+    if (s.TryPop(out string t)) { print(t); }
+    Queue<int> z = new Queue<int>([4, 5]);
+    z.Clear(); print(z.Count);
+}
+
+fn main() {
+    java();
+    cs();
+}

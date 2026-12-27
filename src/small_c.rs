@@ -36,11 +36,27 @@ pub fn other_forms(literals: &[String]) -> bool {
     })
 }
 
-/// Whether the program gives C's `printf` a format that isn't written there (set by `lower`).
-pub static UNKNOWN_FORMAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Among the functions `lower` gives: the program gives C's `printf` a format that isn't written there. (No function
+/// has such a name.)
+pub const UNKNOWN_FORMAT: &str = "printf of an unknown format";
 
-/// Whether the program gives C's `printf` or `sprintf` a float (set by `lower`).
-pub static FLOATS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Among the functions `lower` gives: the program gives C's `printf` or `sprintf` a float.
+pub const FLOATS: &str = "printf of a float";
+
+/// What `lower` finds of those as it goes, on all its threads. (One program's: another may be compiled at the same time.)
+#[derive(Default)]
+pub struct Printed {
+    pub unknown_format: std::sync::atomic::AtomicBool,
+    pub floats: std::sync::atomic::AtomicBool,
+}
+
+impl Printed {
+    /// The names for what was found.
+    pub fn names(&self) -> impl Iterator<Item = String> {
+        let found = |of: &std::sync::atomic::AtomicBool, name: &str| of.load(std::sync::atomic::Ordering::Relaxed).then(|| name.to_string());
+        [found(&self.unknown_format, UNKNOWN_FORMAT), found(&self.floats, FLOATS)].into_iter().flatten()
+    }
+}
 
 /// The DLL that has C function `name` in a program with this library.
 pub fn dll_of(name: &str) -> Option<&'static str> {
@@ -139,6 +155,33 @@ mod tests {
         // (a program with one thread has nothing for more)
         let calls = |threads| text(&["printf", "exit"], false, threads).unwrap().matches("call AcquireSRWLockExclusive").count();
         assert_eq!((calls(false), calls(true)), (0, 2));
+    }
+
+    /// Programs compiled at the same time each get the library they need: one's floats aren't another's.
+    #[test]
+    fn programs_at_once_get_their_own() {
+        use crate::backend::{Backend, Format, Target};
+        let libraries = |source: &str| crate::compile_for(source, Backend::MASM32, Target::WINDOWS_X64, Format::Object).1;
+        let programs = [
+            // (a width among the values: C's own `printf` gets the format whole, and the float)
+            ("fn main() { let x = 1.5; printf(\"%*d|%.1f\\n\", 6, 5, x); }", Some(WHOLE)),
+            ("fn main() { let x = 5; printf(\"%5d\\n\", x); }", Some(EVERY_FORM)),
+            ("fn main() { let x = 5; printf(\"%d\\n\", x); }", None),
+        ];
+        std::thread::scope(|threads| {
+            for (source, wanted) in programs {
+                for _ in 0..2 {
+                    threads.spawn(move || {
+                        for _ in 0..60 {
+                            let had = libraries(source);
+                            for library in [WHOLE, EVERY_FORM] {
+                                assert_eq!(had.iter().any(|l| l == library), wanted == Some(library), "{source}: {had:?}");
+                            }
+                        }
+                    });
+                }
+            }
+        });
     }
 
     #[test]

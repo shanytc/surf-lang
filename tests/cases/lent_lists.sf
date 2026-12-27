@@ -1,0 +1,70 @@
+// Rust's references to lists, maps, sets and queues (`&mut Vec<int>`, `&HashMap<K, V>`): the list itself, whose address
+// it's held by; and `*x` of what a loop or a pattern lends (`for x in &v`, `if let Some(x) = m.get(&k)`): `x`, unless
+// that's a pointer.
+use std::collections::{HashMap, HashSet, VecDeque};
+
+struct Shelf { names: Vec<string>, counts: Vec<int> }
+
+fn more(v: &mut Vec<int>) { v.push(4); v[0] = 9; }
+fn sum_of(v: &Vec<int>) -> int {
+    let mut s = 0;
+    for x in v { s += *x; }
+    return s + (*v)[0] + v.len();
+}
+fn most(m: &HashMap<int, int>) -> int { return m.len() + m[&1]; }
+fn many(s: &mut HashSet<int>) { s.insert(3); s.insert(3); }
+fn wait(q: &mut VecDeque<string>, name: &string) { q.push_back(name.to_string()); }
+fn both(a: &mut Vec<int>, b: &Vec<int>) { a.extend(b); more(a); }
+fn renew(v: &mut Vec<int>) { *v = vec![7, 7, 7]; }
+fn swapped(a: &mut Vec<int>, b: &mut Vec<int>) { let kept = a.clone(); *a = b.clone(); *b = kept; }
+fn empty(m: &mut HashMap<int, int>) { *m = HashMap::new(); }
+fn shout(name: &str, times: int) -> string { let mut s = name.to_string(); for i in 1..times { s += name; } return s + "!"; }
+fn fill(s: &mut Shelf) { s.names.push("one, and a longer name"); more(&mut s.counts); }
+
+fn main() {
+    let mut v = vec![1, 2];
+    more(&mut v);
+    print("{:?} {}", v, sum_of(&v));
+    let mut m: HashMap<int, int> = HashMap::new();
+    m.insert(1, 2);
+    print(most(&m));
+    let mut s: HashSet<int> = HashSet::new();
+    many(&mut s);
+    print(s.len());
+    let mut q: VecDeque<string> = VecDeque::new();
+    wait(&mut q, "a name longer than seven"); wait(&mut q, "b");
+    print("{:?}", q);
+    let w: Vec<int> = Vec::new();
+    both(&mut v, &w);
+    both(&mut v, &vec![5]);
+    print("{:?}", v);
+    let mut other = vec![1];
+    swapped(&mut v, &mut other);
+    print("{:?} {:?}", v, other);
+    renew(&mut v);
+    v.push(8);
+    print("{:?} {:?}", v, other);
+    let mut shelf = Shelf { names: Vec::new(), counts: vec![5] };
+    fill(&mut shelf);
+    print("{:?} {:?}", shelf.names, shelf.counts);
+
+    let mut t = 0;
+    for x in v.iter() { t += *x; }
+    for x in &v { t += *x; if *x > 7 { t += 10; } let y = *x; t += y; }
+    for (i, x) in v.iter().enumerate() { t += i * *x; }
+    print(t);
+    for (k, x) in &m { print(*k + *x); }
+    if let Some(x) = m.get(&1) { print(*x); }
+    match m.get(&1) { Some(x) => print(*x + 1), None => print("none") }
+    empty(&mut m);
+    print(m.len());
+    let words = vec!["a", "bc"];
+    let kept = "a text longer than seven, ";
+    print(shout(&kept, 2), shout("b", 3), shout(&words[1], 1), shout(&(kept + "c"), 1), shout(&kept[2..6], 1));
+    for word in &words { print(*word, " ", word.len()); }
+    let mut a = 1;
+    let mut b = 2;
+    let pointers = [&a, &b];
+    for p in pointers { *p += 5; }
+    print(a, " ", b);
+}

@@ -1,0 +1,22 @@
+// Java's `Stack` (`deque.sf`): a list whose end is the top, gone through from the bottom.
+import java.util.*;
+
+fn balanced(text: string) -> bool {
+    Stack<char> open = new Stack<>();
+    for c in text {
+        if c == '(' || c == '[' { open.push(c); }
+        else if c == ')' || c == ']' {
+            if open.isEmpty() || open.pop() != (c == ')' ? '(' : '[') { return false; }
+        }
+    }
+    return open.empty();
+}
+
+fn main() {
+    Stack<Integer> s = new Stack<>();
+    s.push(1); s.push(2); s.push(3);
+    print(s.peek(), " ", s.pop(), " ", s.size(), " ", s.empty());
+    for (int x : s) { print(x); }
+    print(s);
+    print(balanced("([()])"), " ", balanced("([)]"), " ", balanced("(("));
+}

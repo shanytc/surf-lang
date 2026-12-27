@@ -334,6 +334,14 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
     match node {
         IRNode::Store { dst, mut value } => {
             let wanted = ctx.types.of(&dst);
+            // Rust's `*xs = vec![];` of an `xs: &mut Vec<int>`, which is the list: its values another's from here
+            if let Expr::Unary { op: Token::Star, expr: list } = unmarked(&dst)
+                && matches!(unmarked(list), Expr::Variable(_))
+                && ctx.types.holds_values(&ctx.types.of(list))
+            {
+                given(&mut value, &wanted, ctx);
+                return IRNode::Eval(method((**list).clone(), "__become__", vec![value]));
+            }
             given(&mut value, &wanted, ctx);
             // `m[k] = v`
             if let Some((map, mut key)) = lookup(&dst, ctx.types) {
@@ -469,8 +477,8 @@ fn given(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) {
 fn made_generic(value: &mut Expr, wanted: &Ty, ctx: &mut Ctx) -> bool {
     let Expr::Call { name, args } = unmarked(value) else { return false };
     let Some((template, function)) = super::structs::new_generic(name) else { return false };
-    let copy = |ty: &Ty| match ty {
-        Ty::Struct(s) if s.strip_prefix(template).is_some_and(|rest| rest.starts_with('<')) => Some(s.clone()),
+    let copy = |ty: &Ty| match ty.record() {
+        Some(Ty::Struct(s)) if s.strip_prefix(template).is_some_and(|rest| rest.starts_with('<')) => Some(s),
         _ => None,
     };
     let Some(owner) = copy(wanted).or_else(|| copy(&ctx.types.of(value))) else { return false };
@@ -988,7 +996,8 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
     if let Expr::Binary { left, op: op @ (Token::EqualEqual | Token::BangEqual | Token::Pipe | Token::Plus), right } = e
         && let left_type = ctx.types.of(left)
         && let Some(shared) = super::lower::shared_name(&left_type)
-        && (shared.starts_with("List<") && *op != Token::Pipe || shared.starts_with("Map<") && *op != Token::Plus)
+        && let queues = (matches!(op, Token::EqualEqual | Token::BangEqual) && ctx.types.queue_element(&left_type).is_some())
+        && (shared.starts_with("List<") && *op != Token::Pipe || shared.starts_with("Map<") && *op != Token::Plus || queues)
         && (super::lower::shared_name(&ctx.types.of(right)).as_deref() == Some(shared.as_str())
             || shared.starts_with("Map<") && (is_literal(right) || is_empty_braces(right))
             // (a list and an array of its values' type: the array's values as a list)
@@ -998,6 +1007,7 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         let name = match op {
             Token::Pipe => "__or__",
             Token::Plus => "__add__",
+            _ if queues => "__eq__",
             _ => "__key_eq__",
         };
         let opposite = *op == Token::BangEqual;
@@ -1043,6 +1053,32 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
         expr(&mut set, ctx);
         expr(&mut number, ctx);
         *e = method(set, "value_at", vec![number]);
+        return;
+    }
+    // Rust's `q.iter()` of a queue: itself
+    if let Expr::Method { receiver, method, args } = unmarked(e)
+        && matches!(method.as_str(), "iter" | "into_iter")
+        && args.is_empty()
+        && ctx.types.queue_element(&ctx.types.of(receiver)).is_some()
+    {
+        let mut queue = (**receiver).clone();
+        expr(&mut queue, ctx);
+        *e = queue;
+        return;
+    }
+    // a queue's value number `i`: a loop's, or `q[i]`, which may be counted from the end, and given another value
+    if let Expr::Unary { op: Token::Star, expr: inner } = unmarked(e)
+        && let Expr::Binary { left, op: Token::Plus, right } = unmarked(inner)
+        && ctx.types.queue_element(&ctx.types.of(left)).is_some()
+    {
+        let looped = matches!(&**left, Expr::Variable(v) if v.contains("_.items"));
+        let (mut queue, mut number) = ((**left).clone(), (**right).clone());
+        if let Expr::Bounds { index, .. } = number {
+            number = (*index).clone();
+        }
+        expr(&mut queue, ctx);
+        expr(&mut number, ctx);
+        *e = if looped { method(queue, "value_at", vec![number]) } else { Expr::Unary { op: Token::Star, expr: Part::new(method(queue, "__at__", vec![number])) } };
         return;
     }
     // a struct written out: a field that's a set given values in braces
@@ -1123,6 +1159,9 @@ fn expr(e: &mut Expr, ctx: &mut Ctx) {
                 *arg = made;
             } else if wanted.get(i).is_some_and(|w| ctx.types.list_element(w).is_some()) && is_set(arg, ctx.types) {
                 // a set's values where a list goes (C#'s `new HashSet<int>(other)`): a list of them
+                *arg = method(arg.clone(), "to_list", Vec::new());
+            } else if wanted.get(i).is_some_and(|w| ctx.types.list_element(w).is_some()) && ctx.types.queue_element(&ctx.types.of(arg)).is_some() {
+                // (and a queue's: Python's `q.extend(other)`)
                 *arg = method(arg.clone(), "to_list", Vec::new());
             } else if let Some(owner) = wanted.get(i).and_then(|w| set_type(w))
                 && !is_set(arg, ctx.types)

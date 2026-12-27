@@ -880,7 +880,7 @@ impl Parser {
         self.defs.borrowed = self.loop_vars.keys().cloned().collect();
         crate::fast::done("parsed");
         // (a list, a map or a set of the program's own, not Surf's: it may do anything as it's cleaned up)
-        let theirs = |s: &super::structs::StructDef| ["List<", "Map<", "Set<"].iter().any(|name| s.name.starts_with(name)) && !self.in_library(s.span);
+        let theirs = |s: &super::structs::StructDef| (["List<", "Map<", "Set<"].iter().any(|name| s.name.starts_with(name)) || super::algorithms::counted_queue(&s.name)) && !self.in_library(s.span);
         self.defs.own_collections = self.defs.structs.iter().any(theirs);
         if self.trusted {
             self.defs.vectors = Some(super::vectors::used(&nodes, &self.defs));
@@ -2580,7 +2580,7 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        let shared = ["List<", "Map<", "Set<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
+        let shared = ["List<", "Map<", "Set<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || super::algorithms::counted_queue(name) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
         if self.struct_names.contains(name) && shared {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)
@@ -2809,6 +2809,15 @@ impl Parser {
             let span = Span::new(start, self.prev_end);
             // (`&BigInt`: a number, which can't be changed through it, is passed as it is)
             if shared && !double && matches!(&inner, Type::Struct(s) if super::operators::NUMBER_STRUCTS.contains(&s.as_str())) {
+                return Ok((inner, span));
+            }
+            // (`&str`, `&String`: the text, which can't be changed through it)
+            if shared && !self.is_runtime && inner == Type::String {
+                return Ok((inner, span));
+            }
+            // (`&mut Vec<int>`, `&HashMap<K, V>`: the list or the map itself, whose address it's held by)
+            let held = |s: &str| ["List<", "Map<", "Set<"].iter().any(|of| s.starts_with(of)) || super::algorithms::counted_queue(s);
+            if !self.is_runtime && matches!(&inner, Type::Cell(of) if matches!(&**of, Type::Struct(s) if held(s))) {
                 return Ok((inner, span));
             }
             let pointer = |t: Type| if matches!(t, Type::Trait(_)) { t } else { Type::Pointer(Box::new(t)) };
@@ -5351,6 +5360,7 @@ impl Parser {
             self.in_for_header = true;
             let var = self.declare(name, *name_span);
             self.in_for_header = false;
+            self.defs.lent.insert(var.clone());
             if !cpp.is_some_and(|c| !c.read_only) {
                 self.loop_vars.insert(var.clone(), (name.clone(), *name_span));
             }
@@ -6541,8 +6551,9 @@ impl Parser {
                 }
                 // (Rust's `&5`, `&"ann"` given to a function or as an index: a value written in the
                 // code, lent, is the value: `m.get(&"ann")`, `m[&"bob"]`; and so are values
-                // written in brackets, `m[&vec![1, 2]]`, a list's, shared as it is)
-                if lent && matches!(inner, Expr::Literal(_) | Expr::ArrayLit { .. }) {
+                // written in brackets, `m[&vec![1, 2]]`, a list's, shared as it is; and what's worked out
+                // where it's lent, `f(&(a + b))`, `f(&s[1..3])`, which has no place of its own)
+                if lent && !matches!(inner, Expr::Variable(_) | Expr::Unary { op: Token::Star, .. } | Expr::Field { .. }) {
                     return Ok(inner);
                 }
                 if !matches!(inner, Expr::Variable(_) | Expr::Unary { op: Token::Star, .. } | Expr::Field { .. }) {

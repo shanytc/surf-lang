@@ -612,6 +612,12 @@ impl<K, V> Map<K, V> {
     }
 
     // A map of its own with the same keys and values.
+    // (Rust's `*xs = ys;`, `xs` lent: what `ys` holds, or a copy of it where others hold it too)
+    fn __become__(&mut self, other: Map<K, V>) {
+        let taken = other;
+        if __sf_cell_held(&other.entries as *u8) > 2 { taken = other.copy(); }
+        __sf_cells_swapped(&self.entries as *u8, &taken.entries as *u8);
+    }
     fn copy(&self) -> Map<K, V> {
         let other = Map<K, V>::new();
         for e in 0..self.used {

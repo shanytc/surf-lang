@@ -318,6 +318,12 @@ impl<T> List<T> {
         return List<T>::from(self.items, self.count);
     }
     fn clone(&self) -> List<T> { return List<T>::from(self.items, self.count); }
+    // (Rust's `*xs = ys;`, `xs` lent: what `ys` holds, or a copy of it where others hold it too)
+    fn __become__(&mut self, other: List<T>) {
+        let taken = other;
+        if __sf_cell_held(&other.items as *u8) > 2 { taken = other.copy(); }
+        __sf_cells_swapped(&self.items as *u8, &taken.items as *u8);
+    }
 
     // The values from `from` up to (not with) `to`, as a new list; either may count from the end.
     fn slice(&self, from: int, to: int) -> List<T> {

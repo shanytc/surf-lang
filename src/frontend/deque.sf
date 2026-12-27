@@ -1,0 +1,766 @@
+// Queues open at both ends: Python's `collections.deque`, Rust's `VecDeque`, C++'s `std::deque`, `std::queue` and
+// `std::stack`, Java's `ArrayDeque` (and `Deque`, `Queue`, `Stack`), C#'s `Queue` and `Stack`. Added to a program that
+// uses one (see `algorithms.rs`).
+//
+// The values are in a ring: a block with room for 8, 16, 32, ... of them, value number `i` at place `i` of it counted
+// round and round (`i & mask`). `front` is the first one's number and `back` the one after the last's: putting one in
+// or taking one out moves one of these two, and what's in between stays where it is. A ring that's full is made twice
+// as big where it is, if there's room behind it: then at most half of its values move, and none of a queue's that has
+// only grown.
+//
+// A queue as a program holds it is the address of a counted place with its ring in it, as a list is (see `lists.sf`):
+// one given to a variable or a function is the same queue.
+
+struct __sf_Ring<T> {
+    items: *T,
+    front: int,
+    back: int,
+    mask: int,          // how many it has room for, less 1
+}
+
+// (a ring of any type, for what's the same in all)
+struct __sf_RingRoom {
+    items: *u8,
+    front: int,
+    back: int,
+    mask: int,
+}
+
+// Room in `ring` for `most` values of `size` bytes each; `held` where they hold others. (One for rings of all types.)
+fn __sf_list_ring_grow(ring: *__sf_RingRoom, most: int, size: int, held: bool) {
+    while ring.mask < most - 1 || ring.mask < 0 {
+        let room = ring.mask + 1;
+        let more = 8;
+        if room > 0 {
+            more = room * 2;
+        } else {
+            while more < most && more < 1073741824 { more *= 2; }
+        }
+        if room >= 1073741824 {
+            fflush(0);
+            __sf_say("error: a queue holds 1073741824 values at most\n");
+            exit(1);
+        }
+        if sizeof(*u8) == 4 && more > 2147483647 div (size | 1) {
+            fflush(0);
+            __sf_say("error: out of memory\n");
+            exit(1);
+        }
+        let items = ring.items;
+        let had = (room * size) as *u8;
+        let wanted = (more * size) as *u8;
+        if had >= 4096 as *u8 && wanted >= 65536 as *u8 {
+            ring.items = __sf_grown(items, had, had, wanted, held) as *u8;
+        } else {
+            let bigger: *u8 = null;
+            if __sf_speed() != 0 {
+                bigger = __sf_list_block(wanted) as *u8;
+            } else {
+                bigger = __sf_block(wanted) as *u8;
+            }
+            if held {
+                memset(bigger, 0, wanted);
+            }
+            if items != null {
+                memcpy(bigger, items, had);
+                if __sf_speed() != 0 {
+                    __sf_list_block_free(items, had);
+                } else {
+                    __sf_block_free(items, had);
+                }
+            }
+            ring.items = bigger;
+        }
+        ring.mask = more - 1;
+        if room == 0 {
+            continue;
+        }
+        // (those from `first` to the end of the old room, then, if there are more, `around` of them from its start: the
+        // fewer go up into the new half, where counting on puts them. Both numbers may have `room` added or taken away)
+        let first = ring.front & (room - 1);
+        let around = first + (ring.back - ring.front) - room;
+        let up = around > room - first;
+        if ((ring.front & room) != 0) != up {
+            ring.front += room;
+            ring.back += room;
+        }
+        if around > 0 {
+            let from = ring.items + (up ? first as i64 * size : 0);
+            let bytes = (up ? room - first : around) as i64 * size;
+            memcpy(from + room as i64 * size, from, bytes);
+            if held {
+                memset(from, 0, bytes);
+            }
+        }
+    }
+}
+
+fn __sf_queue_none_slow(what: *u8) {
+    fflush(0);
+    __sf_say("error: ");
+    __sf_say(what);
+    __sf_say(" of an empty queue\n");
+    exit(1);
+}
+
+// The program stopped: there's no value number `i` of `n`.
+fn __sf_queue_out_slow(i: int, n: int) {
+    fflush(0);
+    let text: *u8 = malloc(300);
+    sprintf(text, "error: index %d is out of range for a queue of length %d\n", i, n);
+    __sf_say(text);
+    exit(1);
+}
+
+// Index `i` of `n` values, counted from the end if it's negative; the program stops if there's no such one.
+fn __sf_queue_place(i: int, n: int) -> int {
+    let at = i < 0 ? i + n : i;
+    if at as u32 >= n as u32 { __sf_queue_out_slow(i, n); }
+    return at;
+}
+
+impl<T> __sf_Ring<T> {
+    fn reserve(&mut self, most: int) {
+        if most - 1 > self.mask {
+            self.grow_slow(most);
+        }
+    }
+    fn grow_slow(&mut self, most: int) {
+        __sf_list_ring_grow(&self.items as *u8 as *__sf_RingRoom, most, sizeof(T), __sf_held(&self.items[0]) != 0);
+    }
+
+    fn put_last(&mut self, x: T) {
+        if self.back - self.front > self.mask {
+            self.grow_slow(self.mask + 2);
+        }
+        self.items[(self.back & self.mask) as u32] = x;
+        self.back += 1;
+    }
+    fn put_first(&mut self, x: T) {
+        if self.back - self.front > self.mask {
+            self.grow_slow(self.mask + 2);
+        }
+        self.front -= 1;
+        self.items[(self.front & self.mask) as u32] = x;
+    }
+    // (the value at place `at` of the block, which is free then: moved byte by byte, so what it holds is neither let go
+    // of nor counted again)
+    fn taken(&mut self, at: int) -> T {
+        if __sf_held(&self.items[at]) == 0 {
+            return self.items[at];
+        }
+        let x: T;
+        memcpy(&x, &self.items[at], sizeof(T));
+        memset(&self.items[at], 0, sizeof(T));
+        return x;
+    }
+    fn take_first(&mut self) -> T {
+        let at = self.front & self.mask;
+        self.front += 1;
+        return self.taken(at);
+    }
+    fn take_last(&mut self) -> T {
+        self.back -= 1;
+        return self.taken(self.back & self.mask);
+    }
+
+    fn count(&self) -> int { return self.back - self.front; }
+    fn none(&self) -> bool { return self.back == self.front; }
+    fn at(&self, i: int) -> *T { return &self.items[((self.front + i) & self.mask) as u32]; }
+    fn place(&self, i: int) -> *T { return self.at(__sf_queue_place(i, self.back - self.front)); }
+
+    fn swap(&mut self, i: int, j: int) {
+        let spare: T;
+        memcpy(&spare, self.at(i), sizeof(T));
+        memcpy(self.at(i), self.at(j), sizeof(T));
+        memcpy(self.at(j), &spare, sizeof(T));
+        memset(&spare, 0, sizeof(T));
+    }
+    // `x` put before value number `i` (0 up to as many as there are): those on the shorter side make room.
+    fn insert_at(&mut self, i: int, x: T) {
+        let n = self.count();
+        self.reserve(n + 1);
+        if i < n - i {
+            self.front -= 1;
+            for k in 0..i { memcpy(self.at(k), self.at(k + 1), sizeof(T)); }
+        } else {
+            self.back += 1;
+            for k in 0..n - i { memcpy(self.at(n - k), self.at(n - k - 1), sizeof(T)); }
+        }
+        memset(self.at(i), 0, sizeof(T));
+        *self.at(i) = x;
+    }
+    // Value number `i`, taken out.
+    fn take_at(&mut self, i: int) -> T {
+        let n = self.count();
+        let x = self.taken((self.front + i) & self.mask);
+        if i < n - 1 - i {
+            for k in 0..i { memcpy(self.at(i - k), self.at(i - k - 1), sizeof(T)); }
+            memset(self.at(0), 0, sizeof(T));
+            self.front += 1;
+        } else {
+            for k in i..n - 1 { memcpy(self.at(k), self.at(k + 1), sizeof(T)); }
+            memset(self.at(n - 1), 0, sizeof(T));
+            self.back -= 1;
+        }
+        return x;
+    }
+    // The last `k` values put first, in their order (the first `-k` last): none moves in a ring that's full.
+    fn turn(&mut self, k: int) {
+        let n = self.count();
+        if n < 2 {
+            return;
+        }
+        k = k % n;
+        if k < 0 { k += n; }
+        if n > self.mask {
+            self.front -= k;
+            self.back -= k;
+        } else if k <= n - k {
+            for i in 0..k {
+                self.front -= 1;
+                self.back -= 1;
+                memcpy(&self.items[(self.front & self.mask) as u32], &self.items[(self.back & self.mask) as u32], sizeof(T));
+                memset(&self.items[(self.back & self.mask) as u32], 0, sizeof(T));
+            }
+        } else {
+            for i in k..n {
+                memcpy(&self.items[(self.back & self.mask) as u32], &self.items[(self.front & self.mask) as u32], sizeof(T));
+                memset(&self.items[(self.front & self.mask) as u32], 0, sizeof(T));
+                self.front += 1;
+                self.back += 1;
+            }
+        }
+    }
+    fn index_of(&self, x: T) -> int {
+        for i in 0..self.count() {
+            if __sf_same(self.at(i), &x) { return i; }
+        }
+        return -1;
+    }
+    fn count_of(&self, x: T) -> int {
+        let n = 0;
+        for i in 0..self.count() {
+            if __sf_same(self.at(i), &x) { n += 1; }
+        }
+        return n;
+    }
+    fn clear(&mut self) {
+        self.cut(0);
+        self.front = 0;
+        self.back = 0;
+    }
+    // Those after the first `n` let go.
+    fn cut(&mut self, n: int) {
+        if __sf_held(&self.items[0]) == 0 {
+            if self.count() > n { self.back = self.front + n; }
+            return;
+        }
+        while self.count() > n { self.take_last(); }
+    }
+    fn reversed(&mut self) {
+        let n = self.count();
+        for i in 0..n >> 1 { self.swap(i, n - 1 - i); }
+    }
+    fn list(&self) -> List<T> {
+        let xs = List<T>::new();
+        xs.reserve(self.count());
+        for i in 0..self.count() { xs.push(*self.at(i)); }
+        return xs;
+    }
+    fn add_list(&mut self, xs: List<T>) {
+        self.reserve(self.count() + xs.count);
+        for i in 0..xs.count { self.put_last(xs.items[i]); }
+    }
+    fn same(&self, other: *__sf_Ring<T>) -> bool {
+        if self.count() != other.count() { return false; }
+        for i in 0..self.count() {
+            if !__sf_same(self.at(i), other.at(i)) { return false; }
+        }
+        return true;
+    }
+    fn copy_to(&self, other: *__sf_Ring<T>) {
+        other.reserve(self.count());
+        for i in 0..self.count() { other.put_last(*self.at(i)); }
+    }
+}
+
+impl<T> Drop for __sf_Ring<T> {
+    fn drop(&mut self) {
+        for i in 0..self.back - self.front {
+            __sf_forget(&self.items[((self.front + i) & self.mask) as u32]);
+        }
+        if self.items != null {
+            if __sf_speed() != 0 {
+                __sf_list_block_free(self.items, ((self.mask + 1) * sizeof(T)) as *u8);
+            } else {
+                __sf_block_free(self.items, ((self.mask + 1) * sizeof(T)) as *u8);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------ Python's
+
+struct deque<T> { ring: __sf_Ring<T>, maxlen: int, }
+impl<T> deque<T> {
+    fn new() -> deque<T> {
+        let q: deque<T> = __sf_cell(sizeof(deque<T>));
+        q.ring.mask = -1;
+        q.maxlen = -1;
+        return q;
+    }
+    fn from(xs: List<T>) -> deque<T> {
+        let q = deque<T>::new();
+        q.ring.add_list(xs);
+        return q;
+    }
+    // (`deque(xs, maxlen=n)`: the last `n` of them)
+    fn bounded(n: int) -> deque<T> {
+        let q = deque<T>::new();
+        q.maxlen = n;
+        return q;
+    }
+    fn from_bounded(xs: List<T>, n: int) -> deque<T> {
+        let q = deque<T>::bounded(n);
+        q.extend(xs);
+        return q;
+    }
+    fn append(&mut self, x: T) {
+        if self.maxlen >= 0 && self.full_slow(true) { return; }
+        self.ring.put_last(x);
+    }
+    fn appendleft(&mut self, x: T) {
+        if self.maxlen >= 0 && self.full_slow(false) { return; }
+        self.ring.put_first(x);
+    }
+    // (one that holds `maxlen` at most, before one more is put `last` or first: that at the other end goes. Whether it
+    // holds none at all)
+    fn full_slow(&mut self, last: bool) -> bool {
+        if self.ring.count() >= self.maxlen {
+            if self.maxlen == 0 { return true; }
+            if last { self.ring.take_first(); } else { self.ring.take_last(); }
+        }
+        return false;
+    }
+    fn pop(&mut self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`pop()`"); }
+        return self.ring.take_last();
+    }
+    fn popleft(&mut self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`popleft()`"); }
+        return self.ring.take_first();
+    }
+    fn extend(&mut self, xs: List<T>) { for i in 0..xs.count { self.append(xs.items[i]); } }
+    fn extendleft(&mut self, xs: List<T>) { for i in 0..xs.count { self.appendleft(xs.items[i]); } }
+    fn rotate(&mut self, k: int) { self.ring.turn(k); }
+    fn insert(&mut self, i: int, x: T) {
+        let n = self.ring.count();
+        if self.maxlen >= 0 && n >= self.maxlen {
+            fflush(0);
+            __sf_say("error: deque already at its maximum size\n");
+            exit(1);
+        }
+        i = i < 0 ? i + n : i;
+        self.ring.insert_at(i < 0 ? 0 : i > n ? n : i, x);
+    }
+    fn remove(&mut self, x: T) {
+        let at = self.ring.index_of(x);
+        if at < 0 {
+            fflush(0);
+            __sf_say("error: `remove(x)`: x isn't in the deque\n");
+            exit(1);
+        }
+        self.ring.take_at(at);
+    }
+    fn index(&self, x: T) -> int {
+        let at = self.ring.index_of(x);
+        if at < 0 {
+            fflush(0);
+            __sf_say("error: `index(x)`: x isn't in the deque\n");
+            exit(1);
+        }
+        return at;
+    }
+    fn count(&self, x: T) -> int { return self.ring.count_of(x); }
+    fn clear(&mut self) { self.ring.clear(); }
+    fn reverse(&mut self) { self.ring.reversed(); }
+    fn copy(&self) -> deque<T> {
+        let q = deque<T>::bounded(self.maxlen);
+        self.ring.copy_to(&q.ring);
+        return q;
+    }
+    fn len(&self) -> int { return self.ring.count(); }
+    fn contains(&self, x: T) -> bool { return self.ring.index_of(x) >= 0; }
+    fn value_at(&self, i: int) -> T { return *self.ring.at(i); }
+    fn __at__(&self, i: int) -> *T {
+        let n = self.ring.back - self.ring.front;
+        if (i < 0 ? i + n : i) as u32 >= n as u32 { __sf_queue_out_slow(i, n); }
+        return &self.ring.items[(((i < 0 ? self.ring.back : self.ring.front) + i) & self.ring.mask) as u32];
+    }
+    fn __delitem__(&mut self, i: int) { self.ring.take_at(__sf_queue_place(i, self.ring.count())); }
+    fn __eq__(&self, other: deque<T>) -> bool { return self.ring.same(&other.ring); }
+    fn to_list(&self) -> List<T> { return self.ring.list(); }
+}
+
+// ------------------------------------------------------------------------------------------ Rust's
+
+struct VecDeque<T> { ring: __sf_Ring<T>, }
+impl<T> VecDeque<T> {
+    fn new() -> VecDeque<T> {
+        let q: VecDeque<T> = __sf_cell(sizeof(VecDeque<T>));
+        q.ring.mask = -1;
+        return q;
+    }
+    fn with_capacity(n: int) -> VecDeque<T> {
+        let q = VecDeque<T>::new();
+        q.ring.reserve(n);
+        return q;
+    }
+    fn from(xs: List<T>) -> VecDeque<T> {
+        let q = VecDeque<T>::new();
+        q.ring.add_list(xs);
+        return q;
+    }
+    fn push_back(&mut self, x: T) { self.ring.put_last(x); }
+    fn push_front(&mut self, x: T) { self.ring.put_first(x); }
+    fn pop_front(&mut self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(self.ring.take_first());
+    }
+    fn pop_back(&mut self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(self.ring.take_last());
+    }
+    fn front(&self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(*self.ring.at(0));
+    }
+    fn back(&self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(*self.ring.at(self.ring.count() - 1));
+    }
+    fn get(&self, i: int) -> Option<T> {
+        if i < 0 || i >= self.ring.count() { return None; }
+        return Some(*self.ring.at(i));
+    }
+    fn insert(&mut self, i: int, x: T) {
+        if i < 0 || i > self.ring.count() { __sf_queue_place(i, self.ring.count()); }
+        self.ring.insert_at(i, x);
+    }
+    fn remove(&mut self, i: int) -> Option<T> {
+        if i < 0 || i >= self.ring.count() { return None; }
+        return Some(self.ring.take_at(i));
+    }
+    fn swap(&mut self, i: int, j: int) { self.ring.swap(__sf_queue_place(i, self.ring.count()), __sf_queue_place(j, self.ring.count())); }
+    fn rotate_left(&mut self, k: int) { self.ring.turn(0 - k); }
+    fn rotate_right(&mut self, k: int) { self.ring.turn(k); }
+    fn truncate(&mut self, n: int) { self.ring.cut(n); }
+    fn reserve(&mut self, more: int) { self.ring.reserve(self.ring.count() + more); }
+    fn extend(&mut self, xs: List<T>) { self.ring.add_list(xs); }
+    fn append(&mut self, other: VecDeque<T>) {
+        self.ring.add_list(other.ring.list());
+        other.ring.clear();
+    }
+    fn clear(&mut self) { self.ring.clear(); }
+    fn len(&self) -> int { return self.ring.count(); }
+    fn is_empty(&self) -> bool { return self.ring.none(); }
+    fn contains(&self, x: T) -> bool { return self.ring.index_of(x) >= 0; }
+    fn clone(&self) -> VecDeque<T> {
+        let q = VecDeque<T>::new();
+        self.ring.copy_to(&q.ring);
+        return q;
+    }
+    // (`q.iter()` is `q` itself: see `maps::brackets`)
+    fn iter(&self) -> VecDeque<T> { return self.clone(); }
+    // (Rust's `*xs = ys;`, `xs` lent: what `ys` holds, or a copy of it where others hold it too)
+    fn __become__(&mut self, other: VecDeque<T>) {
+        let taken = other;
+        if __sf_cell_held(&other.ring as *u8) > 2 { taken = other.clone(); }
+        __sf_cells_swapped(&self.ring as *u8, &taken.ring as *u8);
+    }
+    fn into_iter(&self) -> VecDeque<T> { return self.clone(); }
+    fn value_at(&self, i: int) -> T { return *self.ring.at(i); }
+    fn __at__(&self, i: int) -> *T {
+        let n = self.ring.back - self.ring.front;
+        if (i < 0 ? i + n : i) as u32 >= n as u32 { __sf_queue_out_slow(i, n); }
+        return &self.ring.items[(((i < 0 ? self.ring.back : self.ring.front) + i) & self.ring.mask) as u32];
+    }
+    fn __eq__(&self, other: VecDeque<T>) -> bool { return self.ring.same(&other.ring); }
+    fn to_list(&self) -> List<T> { return self.ring.list(); }
+}
+
+// ------------------------------------------------------------------------------------------ C++'s
+
+struct __sf_cpp_deque<T> { ring: __sf_Ring<T>, }
+impl<T> __sf_cpp_deque<T> {
+    fn new() -> __sf_cpp_deque<T> {
+        let q: __sf_cpp_deque<T> = __sf_cell(sizeof(__sf_cpp_deque<T>));
+        q.ring.mask = -1;
+        return q;
+    }
+    fn from(xs: List<T>) -> __sf_cpp_deque<T> {
+        let q = __sf_cpp_deque<T>::new();
+        q.ring.add_list(xs);
+        return q;
+    }
+    fn push_back(&mut self, x: T) { self.ring.put_last(x); }
+    fn push_front(&mut self, x: T) { self.ring.put_first(x); }
+    fn emplace_back(&mut self, x: T) { self.ring.put_last(x); }
+    fn emplace_front(&mut self, x: T) { self.ring.put_first(x); }
+    fn pop_front(&mut self) {
+        if self.ring.none() { __sf_queue_none_slow("`pop_front()`"); }
+        self.ring.take_first();
+    }
+    fn pop_back(&mut self) {
+        if self.ring.none() { __sf_queue_none_slow("`pop_back()`"); }
+        self.ring.take_last();
+    }
+    fn front(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`front()`"); }
+        return *self.ring.at(0);
+    }
+    fn back(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`back()`"); }
+        return *self.ring.at(self.ring.count() - 1);
+    }
+    fn at(&self, i: int) -> T { return *self.ring.place(i); }
+    fn size(&self) -> int { return self.ring.count(); }
+    fn empty(&self) -> bool { return self.ring.none(); }
+    fn clear(&mut self) { self.ring.clear(); }
+    fn len(&self) -> int { return self.ring.count(); }
+    fn contains(&self, x: T) -> bool { return self.ring.index_of(x) >= 0; }
+    fn value_at(&self, i: int) -> T { return *self.ring.at(i); }
+    fn __at__(&self, i: int) -> *T {
+        let n = self.ring.back - self.ring.front;
+        if (i < 0 ? i + n : i) as u32 >= n as u32 { __sf_queue_out_slow(i, n); }
+        return &self.ring.items[(((i < 0 ? self.ring.back : self.ring.front) + i) & self.ring.mask) as u32];
+    }
+    fn __eq__(&self, other: __sf_cpp_deque<T>) -> bool { return self.ring.same(&other.ring); }
+    fn to_list(&self) -> List<T> { return self.ring.list(); }
+}
+
+struct __sf_cpp_queue<T> { ring: __sf_Ring<T>, }
+impl<T> __sf_cpp_queue<T> {
+    fn new() -> __sf_cpp_queue<T> {
+        let q: __sf_cpp_queue<T> = __sf_cell(sizeof(__sf_cpp_queue<T>));
+        q.ring.mask = -1;
+        return q;
+    }
+    fn push(&mut self, x: T) { self.ring.put_last(x); }
+    fn emplace(&mut self, x: T) { self.ring.put_last(x); }
+    fn pop(&mut self) {
+        if self.ring.none() { __sf_queue_none_slow("`pop()`"); }
+        self.ring.take_first();
+    }
+    fn front(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`front()`"); }
+        return *self.ring.at(0);
+    }
+    fn back(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`back()`"); }
+        return *self.ring.at(self.ring.count() - 1);
+    }
+    fn size(&self) -> int { return self.ring.count(); }
+    fn empty(&self) -> bool { return self.ring.none(); }
+}
+
+struct __sf_cpp_stack<T> { xs: List<T>, }
+impl<T> __sf_cpp_stack<T> {
+    fn new() -> __sf_cpp_stack<T> { return __sf_cpp_stack<T> { xs: List<T>::new() }; }
+    fn push(&mut self, x: T) { self.xs.push(x); }
+    fn emplace(&mut self, x: T) { self.xs.push(x); }
+    fn pop(&mut self) {
+        if self.xs.count == 0 { __sf_queue_none_slow("`pop()`"); }
+        __sf_list_last<T>(self.xs);
+    }
+    fn top(&self) -> T {
+        if self.xs.count == 0 { __sf_queue_none_slow("`top()`"); }
+        return self.xs.items[self.xs.count - 1];
+    }
+    fn size(&self) -> int { return self.xs.count; }
+    fn empty(&self) -> bool { return self.xs.count == 0; }
+}
+
+// The last value of a list that has some, taken out.
+fn __sf_list_last<T>(xs: List<T>) -> T {
+    xs.count -= 1;
+    if __sf_held(&xs.items[0]) == 0 {
+        return xs.items[xs.count];
+    }
+    let x: T;
+    memcpy(&x, &xs.items[xs.count], sizeof(T));
+    memset(&xs.items[xs.count], 0, sizeof(T));
+    return x;
+}
+
+// ------------------------------------------------------------------------------------------ Java's, and C#'s `Queue`
+
+struct ArrayDeque<T> { ring: __sf_Ring<T>, }
+impl<T> ArrayDeque<T> {
+    fn new() -> ArrayDeque<T> {
+        let q: ArrayDeque<T> = __sf_cell(sizeof(ArrayDeque<T>));
+        q.ring.mask = -1;
+        return q;
+    }
+    fn from(xs: List<T>) -> ArrayDeque<T> {
+        let q = ArrayDeque<T>::new();
+        q.ring.add_list(xs);
+        return q;
+    }
+    fn add(&mut self, x: T) -> bool { self.ring.put_last(x); return true; }
+    fn addLast(&mut self, x: T) { self.ring.put_last(x); }
+    fn addFirst(&mut self, x: T) { self.ring.put_first(x); }
+    fn offer(&mut self, x: T) -> bool { self.ring.put_last(x); return true; }
+    fn offerLast(&mut self, x: T) -> bool { self.ring.put_last(x); return true; }
+    fn offerFirst(&mut self, x: T) -> bool { self.ring.put_first(x); return true; }
+    fn push(&mut self, x: T) { self.ring.put_first(x); }
+    fn addAll(&mut self, xs: List<T>) -> bool { self.ring.add_list(xs); return xs.count > 0; }
+    fn poll(&mut self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(self.ring.take_first());
+    }
+    fn pollFirst(&mut self) -> Option<T> { return self.poll(); }
+    fn pollLast(&mut self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(self.ring.take_last());
+    }
+    fn peek(&self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(*self.ring.at(0));
+    }
+    fn peekFirst(&self) -> Option<T> { return self.peek(); }
+    fn peekLast(&self) -> Option<T> {
+        if self.ring.none() { return None; }
+        return Some(*self.ring.at(self.ring.count() - 1));
+    }
+    fn removeFirst(&mut self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`removeFirst()`"); }
+        return self.ring.take_first();
+    }
+    fn removeLast(&mut self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`removeLast()`"); }
+        return self.ring.take_last();
+    }
+    fn remove(&mut self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`remove()`"); }
+        return self.ring.take_first();
+    }
+    fn pop(&mut self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`pop()`"); }
+        return self.ring.take_first();
+    }
+    fn getFirst(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`getFirst()`"); }
+        return *self.ring.at(0);
+    }
+    fn getLast(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`getLast()`"); }
+        return *self.ring.at(self.ring.count() - 1);
+    }
+    fn element(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`element()`"); }
+        return *self.ring.at(0);
+    }
+    fn get(&self, i: int) -> T { return *self.ring.place(i); }
+    fn size(&self) -> int { return self.ring.count(); }
+    fn isEmpty(&self) -> bool { return self.ring.none(); }
+    fn contains(&self, x: T) -> bool { return self.ring.index_of(x) >= 0; }
+    fn clear(&mut self) { self.ring.clear(); }
+    fn len(&self) -> int { return self.ring.count(); }
+    fn value_at(&self, i: int) -> T { return *self.ring.at(i); }
+    fn to_list(&self) -> List<T> { return self.ring.list(); }
+
+    fn Enqueue(&mut self, x: T) { self.ring.put_last(x); }
+    fn Dequeue(&mut self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`Dequeue()`"); }
+        return self.ring.take_first();
+    }
+    fn Peek(&self) -> T {
+        if self.ring.none() { __sf_queue_none_slow("`Peek()`"); }
+        return *self.ring.at(0);
+    }
+    fn TryDequeue(&mut self, x: *T) -> bool {
+        if self.ring.none() { return false; }
+        *x = self.ring.take_first();
+        return true;
+    }
+    fn TryPeek(&self, x: *T) -> bool {
+        if self.ring.none() { return false; }
+        *x = *self.ring.at(0);
+        return true;
+    }
+    fn Count(&self) -> int { return self.ring.count(); }
+    fn Contains(&self, x: T) -> bool { return self.ring.index_of(x) >= 0; }
+    fn Clear(&mut self) { self.ring.clear(); }
+    fn ToArray(&self) -> List<T> { return self.ring.list(); }
+}
+
+// ------------------------------------------------------------------------------------------ Java's `Stack`, and C#'s
+
+struct Stack<T> { xs: List<T>, }
+impl<T> Stack<T> {
+    fn new() -> Stack<T> { return Stack<T> { xs: List<T>::new() }; }
+    fn push(&mut self, x: T) -> T { self.xs.push(x); return x; }
+    fn pop(&mut self) -> T {
+        if self.xs.count == 0 { __sf_queue_none_slow("`pop()`"); }
+        return __sf_list_last<T>(self.xs);
+    }
+    fn peek(&self) -> T {
+        if self.xs.count == 0 { __sf_queue_none_slow("`peek()`"); }
+        return self.xs.items[self.xs.count - 1];
+    }
+    fn empty(&self) -> bool { return self.xs.count == 0; }
+    fn isEmpty(&self) -> bool { return self.xs.count == 0; }
+    fn size(&self) -> int { return self.xs.count; }
+    fn get(&self, i: int) -> T { return self.xs.items[__sf_queue_place(i, self.xs.count)]; }
+    // (counted from the top, 1 for the last put in; -1 for one that isn't there)
+    fn search(&self, x: T) -> int {
+        for i in 0..self.xs.count {
+            if __sf_same(&self.xs.items[self.xs.count - 1 - i], &x) { return i + 1; }
+        }
+        return -1;
+    }
+    fn contains(&self, x: T) -> bool { return self.xs.contains(x); }
+    fn clear(&mut self) { self.xs.clear(); }
+    fn len(&self) -> int { return self.xs.count; }
+    fn value_at(&self, i: int) -> T { return self.xs.items[i]; }
+    fn to_list(&self) -> List<T> { return self.xs; }
+}
+
+// (gone through from the top)
+struct __sf_net_stack<T> { xs: List<T>, }
+impl<T> __sf_net_stack<T> {
+    fn new() -> __sf_net_stack<T> { return __sf_net_stack<T> { xs: List<T>::new() }; }
+    fn from(xs: List<T>) -> __sf_net_stack<T> { return __sf_net_stack<T> { xs: xs.copy() }; }
+    fn Push(&mut self, x: T) { self.xs.push(x); }
+    fn Pop(&mut self) -> T {
+        if self.xs.count == 0 { __sf_queue_none_slow("`Pop()`"); }
+        return __sf_list_last<T>(self.xs);
+    }
+    fn Peek(&self) -> T {
+        if self.xs.count == 0 { __sf_queue_none_slow("`Peek()`"); }
+        return self.xs.items[self.xs.count - 1];
+    }
+    fn TryPop(&mut self, x: *T) -> bool {
+        if self.xs.count == 0 { return false; }
+        *x = __sf_list_last<T>(self.xs);
+        return true;
+    }
+    fn TryPeek(&self, x: *T) -> bool {
+        if self.xs.count == 0 { return false; }
+        *x = self.xs.items[self.xs.count - 1];
+        return true;
+    }
+    fn Count(&self) -> int { return self.xs.count; }
+    fn Contains(&self, x: T) -> bool { return self.xs.contains(x); }
+    fn Clear(&mut self) { self.xs.clear(); }
+    fn ToArray(&self) -> List<T> { return self.to_list(); }
+    fn len(&self) -> int { return self.xs.count; }
+    fn value_at(&self, i: int) -> T { return self.xs.items[self.xs.count - 1 - i]; }
+    fn to_list(&self) -> List<T> {
+        let all = List<T>::new();
+        for i in 0..self.xs.count { all.push(self.value_at(i)); }
+        return all;
+    }
+}

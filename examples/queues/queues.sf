@@ -1,0 +1,170 @@
+// Queues: values taken out in the order they went in, from both ends, or the least first, in Surf, whose queues are
+// Python's (`deque()`, `q.append(x)`, `q.popleft()`, `q[-1]`) and Java's (`PriorityQueue<int>`, `h.add(x)`,
+// `h.remove()`, `h.element()`). The same work as queues.c, which writes the ring and the heap by hand in C, to compare
+// the two in size and speed: the places of a maze by their distance from a corner (a queue), the greatest and the
+// least of each run of numbers (two queues used at both ends), people in a circle counted out (first to last again and
+// again), the cheapest ways through a hilly grid (a heap of costs and places), and the middle one of all numbers so far
+// (two heaps).
+//
+//   run it:            surf queues.sf -r
+//   for timing:        surf -D ROUNDS=5 queues.sf   (all of it 5 times, printed once)
+//
+// What it prints must be exactly what queues.c's does (tests/demos.rs checks it, with DEMO defined: the same work,
+// smaller).
+from collections import deque
+
+#ifdef DEMO
+#define WIDTH 200
+#define HEIGHT 120
+#define MANY 20000
+#define RUN 100
+#define PEOPLE 500
+#else
+#define WIDTH 1200
+#define HEIGHT 800
+#define MANY 1000000
+#define RUN 500
+#define PEOPLE 200000
+#endif
+#ifndef ROUNDS
+#define ROUNDS 1
+#endif
+
+let seed: u32 = 2024;
+
+fn next() -> int {
+    seed = seed * 1664525 + 1013904223;
+    return (seed >> 8) as int;
+}
+
+// how far each open place of a maze is from its corner, step by step: those reached first go on first
+fn maze(show: bool) -> i64 {
+    let far: list[int] = [];
+    for i in 0..WIDTH * HEIGHT { far.append(next() % 100 < 30 ? -2 : -1); }
+    let q = deque();
+    far[0] = 0;
+    q.append(0);
+    let reached = 0;
+    let farthest = 0;
+    let sum: i64 = 0;
+    while q {
+        let at = q.popleft();
+        let d = far[at];
+        reached += 1;
+        sum += d;
+        farthest = d;
+        let x = at % WIDTH;
+        if x > 0 && far[at - 1] == -1 { far[at - 1] = d + 1; q.append(at - 1); }
+        if x + 1 < WIDTH && far[at + 1] == -1 { far[at + 1] = d + 1; q.append(at + 1); }
+        if at >= WIDTH && far[at - WIDTH] == -1 { far[at - WIDTH] = d + 1; q.append(at - WIDTH); }
+        if at + WIDTH < WIDTH * HEIGHT && far[at + WIDTH] == -1 { far[at + WIDTH] = d + 1; q.append(at + WIDTH); }
+    }
+    if show { print(f"Maze: {reached} places reached, the farthest {farthest} steps away, {sum} steps in all"); }
+    return sum;
+}
+
+// the greatest less the least of each RUN numbers in a row: each queue holds the places of those that may still be
+// it, the best first
+fn runs(show: bool) -> i64 {
+    let v: list[int] = [];
+    for i in 0..MANY { v.append(next() % 1000000); }
+    let most = deque();
+    let least = deque();
+    let sum: i64 = 0;
+    let widest = 0;
+    for i in 0..MANY {
+        let x = v[i];
+        while most && v[most[-1]] <= x { most.pop(); }
+        most.append(i);
+        if most[0] <= i - RUN { most.popleft(); }
+        while least && v[least[-1]] >= x { least.pop(); }
+        least.append(i);
+        if least[0] <= i - RUN { least.popleft(); }
+        if i >= RUN - 1 {
+            let apart = v[most[0]] - v[least[0]];
+            sum += apart;
+            if apart > widest { widest = apart; }
+        }
+    }
+    if show { print(f"Runs of {RUN}: the widest spans {widest}, {sum} in all"); }
+    return sum;
+}
+
+// people in a circle: every 7th leaves, until one is left
+fn circle(show: bool) -> i64 {
+    let q = deque();
+    for i in 0..PEOPLE { q.append(i); }
+    let sum: i64 = 0;
+    while len(q) > 1 {
+        for k in 0..6 { q.append(q.popleft()); }
+        sum = (sum * 31 + q.popleft()) & 1073741823;
+    }
+    if show { print(f"Circle: number {q[0]} of {PEOPLE} is left ({sum})"); }
+    return sum;
+}
+
+// the cheapest way from a corner to every place, each entered at its own cost (Dijkstra's): the cheapest known so
+// far goes on first
+fn hills(show: bool) -> i64 {
+    let cost: list[int] = [];
+    let best: list[int] = [];
+    for i in 0..WIDTH * HEIGHT div 4 { cost.append(next() % 9 + 1); best.append(1000000000); }
+    let wide = WIDTH div 2;
+    let all = len(cost);
+    let h = new PriorityQueue<(int, int)>();
+    best[0] = 0;
+    h.add((0, 0));
+    let sum: i64 = 0;
+    let taken = 0;
+    while !h.isEmpty() {
+        let (d, at) = h.remove();
+        taken += 1;
+        if d > best[at] { continue; }
+        sum += d;
+        let x = at % wide;
+        if x > 0 && d + cost[at - 1] < best[at - 1] { best[at - 1] = d + cost[at - 1]; h.add((best[at - 1], at - 1)); }
+        if x + 1 < wide && d + cost[at + 1] < best[at + 1] { best[at + 1] = d + cost[at + 1]; h.add((best[at + 1], at + 1)); }
+        if at >= wide && d + cost[at - wide] < best[at - wide] { best[at - wide] = d + cost[at - wide]; h.add((best[at - wide], at - wide)); }
+        if at + wide < all && d + cost[at + wide] < best[at + wide] { best[at + wide] = d + cost[at + wide]; h.add((best[at + wide], at + wide)); }
+    }
+    if show { print(f"Hills: the far corner costs {best[all - 1]}, all of them {sum} ({taken} taken from the heap)"); }
+    return sum;
+}
+
+// the middle one of the numbers so far, after each: the lower half in a heap, the greatest first (as numbers below
+// 0, the least of which it is), the upper in another, the least first
+fn middles(show: bool) -> i64 {
+    let low = new PriorityQueue<int>();
+    let high = new PriorityQueue<int>();
+    let sum: i64 = 0;
+    for i in 0..MANY div 4 {
+        let x = next() % 1000000;
+        if !low.isEmpty() && x > -low.element() {
+            high.add(x);
+        } else {
+            low.add(-x);
+        }
+        if low.size() > high.size() + 1 {
+            high.add(-low.remove());
+        } else if high.size() > low.size() {
+            low.add(-high.remove());
+        }
+        sum += -low.element();
+    }
+    if show { print(f"Middles: the last {-low.element()}, {sum} in all"); }
+    return sum;
+}
+
+fn main() {
+    for round in 0..ROUNDS {
+        let show = round == ROUNDS - 1;
+        seed = 2024;
+        let checksum: i64 = 0;
+        checksum = (checksum * 31 + maze(show)) & 1073741823;
+        checksum = (checksum * 31 + runs(show)) & 1073741823;
+        checksum = (checksum * 31 + circle(show)) & 1073741823;
+        checksum = (checksum * 31 + hills(show)) & 1073741823;
+        checksum = (checksum * 31 + middles(show)) & 1073741823;
+        if show { print(f"Checksum: {checksum}"); }
+    }
+}

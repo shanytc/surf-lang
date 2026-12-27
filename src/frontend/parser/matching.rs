@@ -910,6 +910,7 @@ impl Parser {
     /// A new variable `name` holding `value`: what a pattern's name is.
     fn bind(&mut self, name: &str, span: Span, value: Expr) -> Vec<(String, Expr)> {
         let var = self.declare(name, span);
+        self.defs.lent.insert(var.clone());
         self.vars.insert(var.clone(), VarInfo { source: name.to_string(), declared: Declared::No, readonly: None, span });
         vec![(var, value)]
     }

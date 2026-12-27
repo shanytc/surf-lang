@@ -212,6 +212,9 @@ pub struct Defs {
     /// variables (IR names) that see values others own: `for x in a` (`a`'s values aren't cleaned
     /// up through `x`, see `lower`)
     pub borrowed: crate::fast::HashSet<String>,
+    /// variables that Rust would lend what they see (`for x in &xs`, `if let Some(x) = m.get(&k)`), and which hold the
+    /// value itself here: `*x` is `x`, unless that's a pointer (see `Types::lent_value`)
+    pub lent: crate::fast::HashSet<String>,
     /// the lambdas written with Rust's `move`: the shared values they use (a list, a channel's
     /// `Sender`, ...) are theirs, the variables outside them no longer hold them (see `lower`)
     pub moving: crate::fast::HashSet<String>,

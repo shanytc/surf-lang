@@ -187,8 +187,7 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool) -> (Vec<IRNode>, Functions) {
-    crate::small_c::FLOATS.store(false, std::sync::atomic::Ordering::Relaxed);
-    crate::small_c::UNKNOWN_FORMAT.store(false, std::sync::atomic::Ordering::Relaxed);
+    let printed = crate::small_c::Printed::default();
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
     // (a loop through a channel receives its values, see `threads`)
@@ -278,10 +277,12 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     crate::fast::done("lowering: types");
     let mut l = Lowering {
         defs,
+        printed: &printed,
         set_ways,
         collections,
         small_blocks,
         leave,
+        small,
         types: &types,
         pointer,
         layouts: HashMap::default(),
@@ -503,6 +504,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             _ => None,
         })
         .chain(wide)
+        .chain(printed.names().map(|name| (name, (Vec::new(), Type::Void))))
         .collect();
     // (what it was made from isn't waited for)
     drop(l);
@@ -544,11 +546,15 @@ enum Seg {
     /// the values of a set (its address, of struct `owner`), of type `elem`; `frozen` if it's
     /// another set's value or a map's key (Python shows such a set as a `frozenset`)
     Set { set: Expr, owner: String, elem: Ty, frozen: bool },
+    /// the values of a queue (at this address, a struct `owner` of `deque.sf`), of type `elem`
+    Queue { queue: Expr, owner: String, elem: Ty },
 }
 
 #[derive(Clone)]
 struct Lowering<'a> {
     defs: &'a Defs,
+    /// what the program gives C's `printf`
+    printed: &'a crate::small_c::Printed,
     /// which ways of making sets the program has, for `print` (see `set_shown`): Python's, Rust's,
     /// Java's, JavaScript's
     set_ways: [bool; 4],
@@ -558,6 +564,8 @@ struct Lowering<'a> {
     small_blocks: bool,
     /// whether `main` leaves to the system, as it ends, what the program would only free (see `leaves`)
     leave: bool,
+    /// whether the shortest code is wanted (`-Os`)
+    small: bool,
     types: &'a Types,
     pointer: i64,
     layouts: HashMap<String, Layout>,
@@ -1033,11 +1041,17 @@ fn surely_reached(nodes: &[IRNode], t: &str) -> bool {
 
 /// Whether function `name`, which takes `params`, can't change a string or list a struct field
 /// holds while it runs: one of Surf's libraries' functions (which never change a program's
-/// globals) given only numbers, strings and lists (no pointer, struct or function), so it can't
-/// reach the field. Such a field is passed to it as it is, not held for the call.
-fn fixed(name: &str, params: &[Ty]) -> bool {
+/// globals) given only numbers, strings and lists, or tuples of those (no pointer, other struct
+/// or function), so it can't reach the field. Such a field is passed to it as it is, not held for the call.
+fn fixed(name: &str, params: &[Ty], defs: &Defs) -> bool {
+    let tuple = |p: &Ty| match p {
+        Ty::Struct(s) if super::tuples::size(s).is_some() => defs.strukt(s).is_some_and(|def| {
+            def.fields.iter().all(|f| matches!(f.ty, Type::Int | Type::Char | Type::Bool | Type::Float | Type::F32 | Type::I8 | Type::U8 | Type::I16 | Type::U16 | Type::U32 | Type::I64 | Type::U64 | Type::String))
+        }),
+        _ => false,
+    };
     super::preprocess::library_function(name)
-        && params.iter().all(|p| matches!(p, Ty::Str | Ty::Cell(_)) || (!p.is_ptr() && !p.in_memory() && !p.counted() && !matches!(p, Ty::View(_) | Ty::Struct(_) | Ty::Array(..))))
+        && params.iter().all(|p| matches!(p, Ty::Str | Ty::Cell(_)) || tuple(p) || (!p.is_ptr() && !p.in_memory() && !p.counted() && !matches!(p, Ty::View(_) | Ty::Struct(_) | Ty::Array(..))))
 }
 
 /// What `e` adds to what's in `place`, one after the other, if that's what it is: `t` and `u` of
@@ -1566,6 +1580,11 @@ impl Lowering<'_> {
         deref(cast(moved, pointer_to(to)))
     }
 
+    /// Whether a value of type `ty` is a list, a map, a set or a queue: true, as a condition, if it has any values.
+    fn holds_values(&self, ty: &Ty) -> bool {
+        self.types.list_element(ty).is_some() || self.types.map_types(ty).is_some() || self.types.set_element(ty).is_some() || self.types.queue_element(ty).is_some()
+    }
+
     /// `e` as a condition: something that's zero or not.
     fn condition(&mut self, e: &Expr) -> Expr {
         let ty = self.types.of(e);
@@ -1576,6 +1595,9 @@ impl Lowering<'_> {
         } else if ty.is_wide() {
             let value = self.expr(e);
             self.wide("truth", &ty, vec![value])
+        } else if self.holds_values(&ty) {
+            // Python's `while queue:`: whether it has any values
+            bin(self.method(e, "len", &[]), Token::BangEqual, int(0))
         } else if ty == Ty::U8 {
             // (compared with 0: a byte alone is a bool to the generators, which may count with its 0 or 1)
             let value = self.expr(e);
@@ -1923,7 +1945,7 @@ impl Lowering<'_> {
         let ty = self.types.of(a);
         let whole = |at: Expr| deref(cast(at, pointer_to(bytes())));
         if ty.is_float() && matches!(name, "printf" | "sprintf") {
-            crate::small_c::FLOATS.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.printed.floats.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if (ty.is_wide() || ty == Ty::U32) && c_double_function(name).is_some() {
             out.push(self.convert(a, &Ty::Float));
@@ -3484,7 +3506,7 @@ impl Lowering<'_> {
                 if name == "len"
                     && !self.made_by_program("len")
                     && args.len() == 1
-                    && (self.types.list_element(&self.types.of(&args[0])).is_some() || self.types.map_types(&self.types.of(&args[0])).is_some() || self.types.set_element(&self.types.of(&args[0])).is_some()) =>
+                    && (self.types.list_element(&self.types.of(&args[0])).is_some() || self.types.map_types(&self.types.of(&args[0])).is_some() || self.types.set_element(&self.types.of(&args[0])).is_some() || self.types.queue_element(&self.types.of(&args[0])).is_some()) =>
             {
                 self.method(&args[0], "len", &[])
             }
@@ -3601,6 +3623,9 @@ impl Lowering<'_> {
             Expr::Binary { left, op: op @ (Token::Less | Token::LessEqual | Token::Greater | Token::GreaterEqual), right } if super::tuples::size_of(&self.types.of(left)).is_some() => {
                 let Ty::Struct(tuple) = self.types.of(left) else { unreachable!("a tuple's type is a struct") };
                 let (a, b) = (self.expr(left), self.expr(right));
+                if let Some(f) = self.tuples_as_numbers(&tuple, op) {
+                    return bin(call(&f, vec![a, b]), Token::BangEqual, int(0));
+                }
                 let f = self.tuple_order(&tuple);
                 bin(call(&f, vec![a, b]), op.clone(), int(0))
             }
@@ -3704,6 +3729,8 @@ impl Lowering<'_> {
             Expr::At { expr, .. } => self.pointer_root(expr),
             // (a list's value: found, and checked to be there, by the runtime)
             Expr::Binary { left, op: Token::Plus, .. } if self.types.list_element(&self.types.of(left)).is_some() => None,
+            // (a map's or a queue's value: found, or the program stopped, by its `__at__`)
+            Expr::Method { receiver, method, .. } if method == "__at__" && !self.defs.own_collections && self.types.holds_values(&self.types.of(receiver)) => None,
             // (a shared variable's place is made where the variable is declared)
             Expr::Cast { expr, .. } if matches!(self.types.of(expr), Ty::Cell(_)) => None,
             Expr::Variable(v) if self.types.var(v).is_ptr() && !self.pointer_params.contains(v) => Some(Some(v.clone())),
@@ -4804,6 +4831,10 @@ impl Lowering<'_> {
     /// comparison, `len(s)`, a string as a condition, `int(s)`, ...
     fn text_expr(&mut self, e: &Expr) -> Option<Expr> {
         let is_string = |l: &Self, e: &Expr| l.types.of(e) == Ty::Str;
+        let holds = |l: &Self, e: &Expr| {
+            let ty = l.types.of(e);
+            ty == Ty::Str || l.holds_values(&ty)
+        };
         Some(match e {
             // `s[i]` (written `*(s + i)`): a character
             Expr::Unary { op: Token::Star, expr } if matches!(&**expr, Expr::Binary { left, op: Token::Plus, .. } if is_string(self, left)) => {
@@ -4858,7 +4889,7 @@ impl Lowering<'_> {
                 all.unwrap_or(int(1))
             }
             // a string as a condition: whether it has any text
-            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } if is_string(self, left) || is_string(self, right) => {
+            Expr::Binary { left, op: op @ (Token::AndAnd | Token::OrOr), right } if holds(self, left) || holds(self, right) => {
                 let (a, b) = (self.condition(left), self.condition(right));
                 bin(a, op.clone(), b)
             }
@@ -4866,6 +4897,8 @@ impl Lowering<'_> {
                 let text = self.string(expr);
                 bin(call("__sf_str_size", vec![text]), Token::EqualEqual, int(0))
             }
+            // (and a list, a map, a set or a queue: whether it has any values)
+            Expr::Unary { op: Token::Bang, expr } if holds(self, expr) => Expr::Unary { op: Token::Bang, expr: Part::new(self.condition(expr)) },
             Expr::Call { name, args } if name == "len" && !self.made_by_program("len") && args.len() == 1 && is_string(self, &args[0]) => {
                 let text = self.string(&args[0]);
                 call("__sf_str_len", vec![text])
@@ -5042,8 +5075,13 @@ impl Lowering<'_> {
     fn value_into(&mut self, e: &Expr, expected: &Ty) -> Expr {
         // Rust's `f(&n)`, for a number that's a struct: the number itself (see `Types::by_value`)
         if let Expr::Unary { op: Token::Ampersand, expr } = e
-            && matches!(expected, Ty::Struct(_))
+            && matches!(expected, Ty::Struct(_) | Ty::Cell(_))
             && self.types.by_value(e) == *expected
+        {
+            return self.value_into(expr, expected);
+        }
+        if self.types.text_lent(e, expected)
+            && let Expr::Unary { expr, .. } = super::maps::unmarked(e)
         {
             return self.value_into(expr, expected);
         }
@@ -5477,6 +5515,17 @@ impl Lowering<'_> {
             let held = self.types.of(place).pointee();
             return int(i64::from(held.is_number() || matches!(held, Ty::Bool | Ty::Char)));
         }
+        // `__sf_pair(&place)` (in `heap.sf`): 1 if a place holds a tuple of two ints (or characters), compared quickest as
+        // one number of 64 bits (not for the shortest code)
+        if name == "__sf_pair"
+            && let [place] = args
+        {
+            let fields = match self.types.of(place).pointee() {
+                Ty::Struct(held) if super::tuples::size(&held) == Some(2) => self.defs.strukt(&held).map(|def| def.fields.iter().filter(|f| matches!(f.ty, Type::Int | Type::Char)).count()),
+                _ => None,
+            };
+            return int(i64::from(fields == Some(2) && self.pointer == 8 && !self.small));
+        }
         // `memcpy(to, from, sizeof(T))`, `memset(at, 0, 8)`: a few bytes, as many as told here, are moved
         // where they are, as a struct's are, with no call (where that takes a move or two of up to 16)
         if let ("memcpy", [to, from, size]) | ("memset", [to, from, size]) = (name, args)
@@ -5553,7 +5602,7 @@ impl Lowering<'_> {
         let mut lowered = match &params {
             Some(p) => {
                 let lent = self.lends.get(name).cloned().unwrap_or_default();
-                let fixed = fixed(name, p);
+                let fixed = fixed(name, p, self.defs);
                 self.args(p, args, (&lent, self.still.contains(name)), None, fixed)
             }
             None => {
@@ -5567,7 +5616,7 @@ impl Lowering<'_> {
                         format = Some(expr);
                     }
                     if !matches!(format, Some(Expr::Literal(_))) {
-                        crate::small_c::UNKNOWN_FORMAT.store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.printed.unknown_format.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
                 lowered
@@ -5751,7 +5800,7 @@ impl Lowering<'_> {
         if list_name(ty).is_some() {
             return Some(Expr::ArrayLit { elems: Vec::new(), len: 0, repeat: false, elem: None, at: 0 });
         }
-        if let Some(name) = shared_name(ty).filter(|name| name.starts_with("Map<") || name.starts_with("Set<")) {
+        if let Some(name) = shared_name(ty).filter(|name| name.starts_with("Map<") || name.starts_with("Set<") || super::algorithms::counted_queue(name)) {
             let new = self.defs.method(&name, "new")?;
             return Some(call(&new.function, Vec::new()));
         }
@@ -6712,6 +6761,81 @@ impl Lowering<'_> {
         made
     }
 
+    /// The function saying whether tuple `a` of struct `tuple` is before `b` (or `op` says else), both at addresses,
+    /// if their values are whole numbers that fit in 64 bits together: each tuple is one number, and two such numbers
+    /// are in the order of their tuples. One comparison says which comes first, where a value at a time takes up to
+    /// three, each a jump that's hard to foresee (`(cost, place)` in a heap).
+    ///
+    /// The last values are the number's low half, those before them its high half, with the sign of the first. All but
+    /// that one are counted from the least they can be, so that none takes anything from the ones above.
+    fn tuples_as_numbers(&mut self, tuple: &str, op: &Token) -> Option<String> {
+        let def = self.defs.strukt(tuple)?;
+        let whole = |t: &Type| match t {
+            // (a character is its number, an int)
+            Type::Int | Type::Char => Some((32, true)),
+            Type::I16 => Some((16, true)),
+            Type::I8 => Some((8, true)),
+            Type::U16 => Some((16, false)),
+            Type::U8 | Type::Bool => Some((8, false)),
+            _ => None,
+        };
+        let fields: Vec<(String, Type, u32, bool)> = def.fields.iter().map(|f| whole(&f.ty).map(|(bits, signed)| (f.name.clone(), f.ty.clone(), bits, signed))).collect::<Option<_>>()?;
+        let bits = |fields: &[(String, Type, u32, bool)]| fields.iter().map(|f| f.2).sum::<u32>();
+        if self.pointer != 8 || self.small || fields.len() < 2 {
+            return None;
+        }
+        // (all in 32 bits, or as many of the last as are)
+        let split = if bits(&fields) <= 32 { fields.len() } else { (1..fields.len()).find(|k| bits(&fields[*k..]) <= 32)? };
+        if bits(&fields[..split]) > 32 {
+            return None;
+        }
+        let key = format!("{op:?} {tuple}");
+        if let Some(name) = self.array_functions.get(&key) {
+            return Some(name.clone());
+        }
+        let name = format!("__sf_a{}", self.array_functions.len());
+        self.array_functions.insert(key, name.clone());
+        let (made, tuple, op) = (name.clone(), tuple.to_string(), op.clone());
+        self.generate(&made, vec![("a".to_string(), bytes()), ("b".to_string(), bytes())], Type::Int, move |l| {
+            // (some of a tuple's values as one int: a signed one's order if they're the first, else an unsigned one's)
+            let mut half = |of: &str, first: bool| {
+                let part = if first { &fields[..split] } else { &fields[split..] };
+                let mut number: Option<Expr> = None;
+                for (field, ty, size, signed) in part {
+                    let offset = l.offset(&tuple, field);
+                    let lowered = l.lower_type(ty);
+                    let value = deref(cast(l.at_offset(Expr::Variable(param_var(&name, of)), offset, ty), pointer_to(lowered)));
+                    let least = if *signed { -(1i64 << (size - 1)) } else { 0 };
+                    let counted = |value: Expr| match (least, size) {
+                        (0, _) => value,
+                        (least, 32) => bin(value, Token::Caret, int(least)),
+                        _ => bin(value, Token::Minus, int(least)),
+                    };
+                    number = Some(match number {
+                        // (an unsigned one that takes the sign's bit: moved to where a signed one's are)
+                        None if first && !signed && bits(part) == 32 => bin(value, Token::Minus, int(1i64 << (size - 1))),
+                        None if first => value,
+                        None => counted(value),
+                        Some(above) => bin(bin(above, Token::Shl, int(i64::from(*size))), Token::Plus, counted(value)),
+                    });
+                }
+                number.expect("some of its values")
+            };
+            let (a, b) = (half("a", true), half("b", true));
+            if split == fields.len() {
+                return vec![IRNode::Return(Some(bin(a, op, b)))];
+            }
+            let (low_a, low_b) = (half("a", false), half("b", false));
+            let area = l.area(&Ty::I64);
+            let places = ["x", "y"].map(|n| param_var(&name, n));
+            let at = |n: usize| Some(address_of(Expr::Variable(places[n].clone())));
+            let (a, b) = (l.wide_set(low_a, a, at(0)), l.wide_set(low_b, b, at(1)));
+            let holds = bin(l.wide("cmp", &Ty::I64, vec![a, b, int(1)]), op, int(0));
+            vec![IRNode::VarDecl(places.map(|name| Local { name, ty: area.clone(), init: None, data: None }).to_vec()), IRNode::Return(Some(holds))]
+        });
+        Some(made)
+    }
+
     /// The function ordering two tuples of struct `tuple` (at its arguments, addresses), as
     /// Python orders them: by their first values, then (where those are equal) their second, ...:
     /// -1 if the first tuple comes first, 1 if the second does, 0 if they're equal. Numbers,
@@ -6945,7 +7069,7 @@ impl Lowering<'_> {
         let pieces = template.as_deref().map(format::parse).unwrap_or_default();
         let debug = pieces.iter().any(|p| matches!(p, Piece::Hole(h) if h.conversion == Some('?')));
         // (a struct, an array, a list or a map is shown piece by piece)
-        let whole = |ty: &Ty| ty.is_record() || self.types.list_element(ty).is_some() || self.types.map_types(ty).is_some() || self.types.set_element(ty).is_some();
+        let whole = |ty: &Ty| ty.is_record() || self.types.list_element(ty).is_some() || self.types.map_types(ty).is_some() || self.types.set_element(ty).is_some() || self.types.queue_element(ty).is_some();
         if !types.iter().any(whole) && !debug {
             // (a bool is shown as `true` or `false`, but by C's `%d` as 1 or 0)
             let mut holes = pieces.iter().filter_map(|p| match p {
@@ -7074,6 +7198,12 @@ impl Lowering<'_> {
             segs.push(Seg::Set { set: value, owner: owner.clone(), elem, frozen: false });
             return;
         }
+        if let (Some(elem), Ty::Cell(inner)) = (self.types.queue_element(ty), ty)
+            && let Ty::Struct(owner) = &**inner
+        {
+            segs.push(Seg::Queue { queue: value, owner: owner.clone(), elem });
+            return;
+        }
         match ty {
             Ty::Struct(s) => self.show_struct(s, value, segs),
             Ty::View(t) => segs.push(Seg::View(value, t.clone())),
@@ -7106,6 +7236,10 @@ impl Lowering<'_> {
     fn show_struct(&mut self, strukt: &str, at: Expr, segs: &mut Vec<Seg>) {
         if self.defs.enum_def(strukt).is_some() {
             segs.push(Seg::Enum(at, strukt.to_string()));
+            return;
+        }
+        if let Some(elem) = self.types.queue_element(&Ty::Struct(strukt.to_string())) {
+            segs.push(Seg::Queue { queue: at, owner: strukt.to_string(), elem });
             return;
         }
         let def = self.defs.strukt(strukt).unwrap().clone();
@@ -7163,6 +7297,12 @@ impl Lowering<'_> {
             && let Ty::Struct(owner) = &**inner
         {
             segs.push(Seg::Set { set: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), elem, frozen: false });
+            return;
+        }
+        if let (Some(elem), Ty::Cell(inner)) = (self.types.queue_element(ty), ty)
+            && let Ty::Struct(owner) = &**inner
+        {
+            segs.push(Seg::Queue { queue: deref(cast(at, pointer_to(bytes()))), owner: owner.clone(), elem });
             return;
         }
         match ty {
@@ -7280,7 +7420,7 @@ impl Lowering<'_> {
     /// The statements printing `segs` (ending the line if `newline`): for a view among them, a
     /// `print` for each struct it may see; for an array, its values printed in a loop.
     fn expand(&mut self, segs: Vec<Seg>, newline: bool) -> Vec<IRNode> {
-        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } | Seg::Map { .. } | Seg::Set { .. })) {
+        if let Some(i) = segs.iter().position(|s| matches!(s, Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } | Seg::Map { .. } | Seg::Set { .. } | Seg::Queue { .. })) {
             // a set: `{`, each value (`, ` between them), `}`, and `set()` if it has none, as
             // Python shows one (`{}` if it was made Rust's way); `[a, b]` if made Java's way, and
             // `Set(2) { 'a', 'b' }` JavaScript's (see `made` in `sets.sf`)
@@ -7481,6 +7621,59 @@ impl Lowering<'_> {
                 nodes.extend(self.expand(after, newline));
                 return nodes;
             }
+            // a queue: its values from the front (a C# stack's from the top) as a list's, inside Python's
+            // `deque(...)`, with the most it holds if that's written
+            if let Seg::Queue { queue, owner, elem } = segs[i].clone() {
+                let at = |base: Expr, offset: i64, ty: Type| deref(cast(bin(base, Token::Plus, int(offset)), pointer_to(ty)));
+                let python = owner.starts_with("deque<");
+                let ring = match self.defs.field_type(&owner, "ring") {
+                    Some(Type::Struct(ring)) => Some(ring),
+                    _ => None,
+                };
+                let mut before = segs[..i].to_vec();
+                before.push(Seg::Text(if python { "deque([" } else { "[" }.to_string()));
+                let mut nodes = self.expand(before, false);
+                let (whole, held, k) = (self.temp(bytes()), self.temp(bytes()), self.temp(Type::Int));
+                nodes.push(IRNode::Assign { name: whole.clone(), value: queue });
+                // (the ring's in the queue, a stack's list a place of its own)
+                let place = match &ring {
+                    Some(_) => bin(Expr::Variable(whole.clone()), Token::Plus, int(self.offset(&owner, "ring"))),
+                    None => at(Expr::Variable(whole.clone()), self.offset(&owner, "xs"), bytes()),
+                };
+                nodes.push(IRNode::Assign { name: held.clone(), value: place });
+                nodes.push(IRNode::Assign { name: k.clone(), value: int(0) });
+                let (held, at_k) = (Expr::Variable(held), Expr::Variable(k.clone()));
+                let items = deref(cast(held.clone(), pointer_to(bytes())));
+                let (count, place) = match &ring {
+                    Some(ring) => {
+                        let field = |l: &mut Self, name: &str| at(held.clone(), l.offset(ring, name), Type::Int);
+                        let (front, back, mask) = (field(self, "front"), field(self, "back"), field(self, "mask"));
+                        (bin(back, Token::Minus, front.clone()), bin(bin(front, Token::Plus, at_k.clone()), Token::Ampersand, mask))
+                    }
+                    None => {
+                        let count = at(held.clone(), self.pointer, Type::Int);
+                        let from_top = bin(bin(count.clone(), Token::Minus, int(1)), Token::Minus, at_k.clone());
+                        (count, if owner.starts_with("__sf_net") { from_top } else { at_k.clone() })
+                    }
+                };
+                let lowered = if elem.in_memory() { self.area(&elem) } else { self.capture_type(&elem) };
+                let mut shown = Vec::new();
+                self.show_at(bin(cast(items, pointer_to(lowered)), Token::Plus, place), &elem, None, &mut shown);
+                let separator = self.expand(vec![Seg::Text(", ".to_string())], false);
+                let mut body = vec![IRNode::If { cond: bin(at_k.clone(), Token::Greater, int(0)), then_branch: separator, else_branch: None }];
+                body.extend(self.expand(shown, false));
+                nodes.push(IRNode::Loop { cond: Some(bin(at_k.clone(), Token::Less, count)), body, step: vec![IRNode::Assign { name: k, value: bin(at_k, Token::Plus, int(1)) }] });
+                nodes.extend(self.expand(vec![Seg::Text("]".to_string())], false));
+                if python {
+                    let most = at(Expr::Variable(whole), self.offset(&owner, "maxlen"), Type::Int);
+                    let said = self.expand(vec![Seg::Text(", maxlen=".to_string()), Seg::Hole("{}".to_string(), most.clone())], false);
+                    nodes.push(IRNode::If { cond: bin(most, Token::GreaterEqual, int(0)), then_branch: said, else_branch: None });
+                }
+                let mut after = vec![Seg::Text(if python { ")" } else { "" }.to_string())];
+                after.extend(segs[i + 1..].iter().cloned());
+                nodes.extend(self.expand(after, newline));
+                return nodes;
+            }
             // an enum's value: a `print` for each variant it may be, as Rust's `{:?}` shows it
             // (`Circle(2.5)`, `Rect { w: 3, h: 4 }`, `Empty`)
             if let Seg::Enum(at, name) = segs[i].clone() {
@@ -7564,7 +7757,7 @@ impl Lowering<'_> {
                     template.push_str(&hole);
                     values.push(PrintArg::Expr(value));
                 }
-                Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } | Seg::Map { .. } | Seg::Set { .. } => unreachable!(),
+                Seg::View(..) | Seg::Array { .. } | Seg::Enum(..) | Seg::List { .. } | Seg::Map { .. } | Seg::Set { .. } | Seg::Queue { .. } => unreachable!(),
             }
         }
         if values.is_empty() {

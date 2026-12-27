@@ -1,0 +1,76 @@
+// tuples of small whole numbers are compared as one number, and heaps of pairs pick the next of four that way: the
+// same answers as value by value, at the ends of what each type holds too
+import heapq
+
+let seed: u32 = 7;
+fn next(n: int) -> int { seed = seed * 1664525 + 1013904223; return ((seed >> 8) as int) % n; }
+
+fn tuples() {
+    let ints = [-2147483647 - 1, -65537, -1, 0, 1, 65535, 2147483647];
+    let wrong = 0;
+    let less = 0;
+    for a in ints { for b in ints { for c in ints { for d in ints {
+        let (s, t) = ((a, b), (c, d));
+        let l1 = a < c || a == c && b < d;
+        let m1 = a > c || a == c && b > d;
+        if (s < t) != l1 || (s > t) != m1 || (s <= t) != !m1 || (s >= t) != !l1 { wrong += 1; }
+        less += l1 as int;
+        let (u, v) = ((a as i16, b as u8, c as i8), (d as i16, c as u8, a as i8));
+        let l2 = u.0 < v.0 || u.0 == v.0 && (u.1 < v.1 || u.1 == v.1 && u.2 < v.2);
+        if (u < v) != l2 || (v > u) != l2 || (u >= v) == l2 { wrong += 1; }
+        let (e, f) = ((a as u16, b as u16), (c as u16, d as u16));
+        let l3 = e.0 < f.0 || e.0 == f.0 && e.1 < f.1;
+        if (e < f) != l3 || (f > e) != l3 || (e >= f) == l3 { wrong += 1; }
+        let (g, h) = ((a as u8, b as i16, c), (d as u8, a as i16, b));
+        let l4 = g.0 < h.0 || g.0 == h.0 && (g.1 < h.1 || g.1 == h.1 && g.2 < h.2);
+        if (g < h) != l4 || (h > g) != l4 || (g >= h) == l4 { wrong += 1; }
+        let (i, j) = ((a, b < 0), (c, d < 0));
+        let l5 = i.0 < j.0 || i.0 == j.0 && !i.1 && j.1;
+        if (i < j) != l5 || (j > i) != l5 || (i >= j) == l5 { wrong += 1; }
+        let (k, m) = ((a, (b & 127) as char), (c, (d & 127) as char));
+        let l6 = k.0 < m.0 || k.0 == m.0 && k.1 < m.1;
+        if (k < m) != l6 || (m > k) != l6 || (k >= m) == l6 { wrong += 1; }
+    } } } }
+    print(wrong, " ", less);
+}
+
+fn heaps(n: int, range: int) {
+    let least = new PriorityQueue<(int, int)>();
+    let most: BinaryHeap<(int, int)> = BinaryHeap::new();
+    let python: list[(int, int)] = [];
+    let numbers: list[int] = [];
+    let sum: u32 = 0;
+    for i in 0..n {
+        let x = (next(range) - range div 2, next(range) - range div 2);
+        least.add(x);
+        most.push(x);
+        heapq.heappush(python, x);
+        heapq.heappush(numbers, x.0);
+        if i % 3 == 2 {
+            let (a, b) = least.remove();
+            let (c, d) = most.pop().unwrap();
+            let (e, f) = heapq.heappop(python);
+            sum = sum * 31 + ((a ^ b * 3) + (c ^ d * 5) + (e ^ f * 7)) as u32;
+            sum = sum * 31 + heapq.heappop(numbers) as u32;
+        }
+    }
+    // (where Python's puts each is seen: the list is the program's)
+    for (a, b) in python { sum = sum * 31 + (a * 3 + b) as u32; }
+    for a in numbers { sum = sum * 31 + a as u32; }
+    heapq.heapreplace(python, (range, -range));
+    heapq.heapify(numbers);
+    print(python[0].0, " ", python[0].1, " ", numbers[0], " ", python[len(python) - 1].0);
+    while !least.isEmpty() {
+        let (a, b) = least.remove();
+        let (c, d) = most.pop().unwrap();
+        sum = sum * 31 + ((a ^ b * 3) + (c ^ d * 5)) as u32;
+    }
+    print(sum);
+}
+
+fn main() {
+    tuples();
+    heaps(30, 5);
+    heaps(5000, 40);
+    heaps(20000, 1000000);
+}

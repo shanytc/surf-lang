@@ -392,7 +392,7 @@ impl Checker<'_> {
                 let (template, _) = super::structs::new_generic(name).expect("checked");
                 let expected = self.var_type(var);
                 let wanted = expected.as_ref().map(|e| e.ty.clone()).unwrap_or_else(|| self.types.var(var));
-                if matches!(&wanted, super::types::Ty::Struct(s) if s.strip_prefix(template).is_some_and(|rest| rest.starts_with('<'))) {
+                if matches!(wanted.record(), Some(super::types::Ty::Struct(s)) if s.strip_prefix(template).is_some_and(|rest| rest.starts_with('<'))) {
                     return None;
                 }
                 if wanted == Ty::Unknown {
@@ -467,7 +467,7 @@ impl Checker<'_> {
             }
             Check::Arg { value, span, func, .. } if func == "len" && !self.functions.contains_key(func) => {
                 let ty = self.types.of(value);
-                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.set_element(&ty).is_none() && self.types.channel_element(&ty).is_none() && super::matrices::kind(&ty).is_none()).then(|| {
+                (ty.array().is_none() && ty != Ty::Unknown && ty != Ty::Str && self.types.list_element(&ty).is_none() && self.types.map_types(&ty).is_none() && self.types.set_element(&ty).is_none() && self.types.queue_element(&ty).is_none() && self.types.channel_element(&ty).is_none() && super::matrices::kind(&ty).is_none()).then(|| {
                     let error = Diagnostic::error("`len` gives the length of an array or a string").label(*span, format!("this is `{}`", ty.name()));
                     if ty.is_text() { error.help("for the length of C's text, write `strlen(p)`; `str(p)` makes a string of it") } else { error }
                 })
@@ -818,9 +818,9 @@ impl Checker<'_> {
         {
             return def.fields.iter().zip(args).find_map(|(f, value)| self.mismatch(&Ty::from_declared(&f.ty), value, span));
         }
-        // a set's values where a list of them goes (C#'s `new HashSet<int>(other)`: a list of them, see `maps`)
+        // a set's or a queue's values where a list of them goes (C#'s `new HashSet<int>(other)`: a list of them, see `maps`)
         if let Some(element) = self.types.list_element(expected)
-            && self.types.set_element(&self.types.of(value)).is_some_and(|e| e == element)
+            && (self.types.set_element(&self.types.of(value)).is_some_and(|e| e == element) || self.types.queue_element(&self.types.of(value)).is_some_and(|e| e == element))
         {
             return None;
         }
@@ -832,7 +832,7 @@ impl Checker<'_> {
             return None;
         }
         // Rust's `a.modpow(&e, &m)`: a number passed by its reference is the number itself
-        if matches!(expected, Ty::Struct(_)) && self.types.by_value(value) == *expected {
+        if matches!(expected, Ty::Struct(_) | Ty::Cell(_)) && self.types.by_value(value) == *expected || self.types.text_lent(value, expected) {
             return None;
         }
         // a float written in the code where a decimal is wanted: the decimal its digits write; a
@@ -1122,6 +1122,8 @@ impl Checker<'_> {
             Ty::Struct(s) if index && super::tuples::size(s).is_some() => return None,
             // (a matrix's row, a vector's value: see `matrices`)
             Ty::Struct(_) if index && super::matrices::kind(&ty).is_some() => return None,
+            // (a queue's value: see `maps::brackets`)
+            Ty::Struct(_) if index && self.types.queue_element(&ty).is_some() => return None,
             Ty::Str => Diagnostic::error("can't dereference a string")
                 .label(span, "a string, not a pointer")
                 .help(format!("`{0}[0]` is its first character, and `{0}.bytes` its bytes as C reads them", self.text(span))),
@@ -2634,7 +2636,8 @@ impl Checker<'_> {
                     .help(format!("compare it with one of its values: `{} == {name}::...`", self.text(span))),
             });
         }
-        if !ty.is_record() {
+        // (a queue: whether it has any values)
+        if !ty.is_record() || matches!(op, None | Some(Token::Bang)) && self.types.queue_element(&ty).is_some() {
             return None;
         }
         // `-a` on a struct with that operator (see `operators`)
@@ -2911,7 +2914,7 @@ impl Checker<'_> {
         // (a channel: each value received, until it's closed and empty)
         // (a map: each of its keys, in the order they were added)
         // (a matrix: each of its rows; a vector: each of its values)
-        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.set_element(&ty).is_some() || self.types.channel_element(&ty).is_some() || super::matrices::kind(&ty).is_some() {
+        if ty.array().is_some() || ty == Ty::Unknown || ty == Ty::Str || self.types.list_element(&ty).is_some() || self.types.map_types(&ty).is_some() || self.types.set_element(&ty).is_some() || self.types.queue_element(&ty).is_some() || self.types.channel_element(&ty).is_some() || super::matrices::kind(&ty).is_some() {
             return None;
         }
         let error = Diagnostic::error(format!("can't loop through a `{}`", ty.name())).label(span, "not an array, a list, a map, a string, a channel or a range");

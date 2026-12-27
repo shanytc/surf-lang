@@ -766,6 +766,22 @@ fn __sf_cell_new(size: int, drop: *u8) -> *u8 {
     return start + 24;
 }
 
+// What two places of one type hold (two lists', say) given to each other.
+fn __sf_cells_swapped(a: *u8, b: *u8) {
+    let x = a as *int;
+    let y = b as *int;
+    for i in 0..(x[-1] - 24) >> 2 {
+        let kept = x[i];
+        x[i] = y[i];
+        y[i] = kept;
+    }
+}
+
+// How many hold the place at `at`.
+fn __sf_cell_held(at: *u8) -> int {
+    return (at as *int)[-3];
+}
+
 // One place fewer holds `s`: it's freed when none does. (A lambda's object lets go of what it
 // holds first: its function for that is called with where its address is kept.)
 fn __sf_str_release(s: *u8) {
