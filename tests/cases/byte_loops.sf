@@ -64,4 +64,27 @@ fn main() {
         }
     }
     print(prefix(&x[0] as *u8, &y[0] as *u8, 5, -2147483647));
+
+    // (longer ones, past where memory's pages end, wherever each starts)
+    let big: *u8 = malloc(30000);
+    let other: *u8 = malloc(30000);
+    for m in 0..30000 { big[m] = (m * 11 + (m >> 8)) as u8; }
+    for start in 0..34 {
+        for m in 0..12001 { other[m + start * 3] = big[m + start]; }
+        for bad in [4070, 4080, 4096, 4097, 8191, 9999, 12000] {
+            let p = big + start;
+            let q = other + start * 3;
+            let was = q[bad];
+            q[bad] = was ^ 1;
+            sum = (sum * 31 + prefix(p, q, 0, 12000)) & 0xFFFFFF;
+            sum = (sum * 31 + prefix(p, q, 13, bad)) & 0xFFFFFF;
+            sum = (sum * 31 + found(p as *i8, q as *i8, 11999)) & 0xFFFFFF;
+            sum = (sum * 31 + eights(p, q, 12000, true)) & 0xFFFFFF;
+            sum = (sum * 31 + eights(p, q, bad, false)) & 0xFFFFFF;
+            sum = (sum * 31 + (same(p, q, bad + 1) ? 5 : 3)) & 0xFFFFFF;
+            q[bad] = was;
+        }
+        print(start, " ", sum);
+    }
+    print(same(null, null, 0), " ", eights(null, null, 0, true));
 }

@@ -1,0 +1,62 @@
+// Loops that go through a text and multiply in each round, whose rounds are put four together at
+// -O3: they must stop at the same byte, with the same values, wherever that is.
+fn mixed(p: *u8, end: int, length: *int) -> u64 {
+    let start = p;
+    let hash: u64 = 0;
+    while *p != end {
+        hash = (hash ^ *p) * 0x9E3779B97F4A7C15;
+        p += 1;
+    }
+    *length = (p - start) as int;
+    return hash;
+}
+fn fnv(p: *u8) -> u32 {
+    let hash: u32 = 2166136261;
+    while *p != 0 {
+        hash = (hash ^ *p) * 16777619;
+        p += 1;
+    }
+    return hash;
+}
+// (two sums, the last byte and how many: all read after the loop)
+fn several(p: *u8) -> u64 {
+    let a: u64 = 7;
+    let b: u64 = 1;
+    let last = 0;
+    let many = 0;
+    let c = *p as int;
+    while c > 32 {
+        a = a * 1000003 + c;
+        b = (b + a) ^ (b >> 7);
+        last = c;
+        many += 1;
+        p += 1;
+        c = *p;
+    }
+    return a * 31 + b * 7 + last * 1000 + many + *p;
+}
+// (every other byte)
+fn stepped(p: *u8) -> u64 {
+    let hash: u64 = 5;
+    while p[0] != 46 {
+        hash = (hash ^ p[1]) * 0x100000001B3;
+        p += 2;
+    }
+    return hash;
+}
+
+fn main() {
+    let text: [u8; 64];
+    let p = &text[0] as *u8;
+    let length = 0;
+    for n in 0..41 {
+        for i in 0..64 { text[i] = (97 + (i * 7 + n) % 26) as u8; }
+        text[n] = 0;
+        let a = mixed(p, 0, &length);
+        print(n, " ", a, " ", length, " ", fnv(p), " ", several(p));
+        text[n] = 59;
+        print(mixed(p, 59, &length), " ", length);
+        text[n & 62] = 46;
+        print(stepped(p));
+    }
+}

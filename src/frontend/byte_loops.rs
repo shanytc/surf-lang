@@ -1,16 +1,19 @@
-//! Loops that go through two runs of bytes as long as they're the same, made to step over eight at
-//! a time (`-O2`, `-O3`).
+//! Loops that go through two runs of bytes as long as they're the same, made to step over sixteen
+//! at a time (`-O2`, `-O3`).
 //!
 //! `while i < n { if a[i] != b[i] { return false; } i += 1; }` (and `while i < n && a[i] == b[i] {
-//! i += 1; }`, and as a `for`) does nothing but add to `i` where the bytes are the same. So before
-//! it goes a loop that compares eight at a time and adds 8, and then, of the four to seven left,
-//! the first four and the last four at once. The loop as written goes on from there: it finds
-//! which byte differs, or the few left, and does what it does.
+//! i += 1; }`, and as a `for`) does nothing but add to `i` where the bytes are the same. So once a
+//! round has found one the same, it goes over as many of the next sixteen as are, all looked at at
+//! once. The loop as written goes on from there: it finds which byte differs, and does what it does.
+//! Two that differ in their first byte cost no more than before.
+//!
+//! Where a loop of eight bytes at a time as written by hand (`while i + 8 <= n { if *((a + i) as
+//! *u64) != *((b + i) as *u64) { return false; } i += 8; }`) stands before it, neither is gone
+//! through if it's sixteen bytes or fewer and they're the same: only one jump then depends on `n`.
 //!
 //! The loop as written reads nothing after the first difference, and what's there may not be the
-//! program's to read. But memory is a program's by whole pages, of 4096 bytes at least: eight
-//! bytes that lie in the page of the first, which the loop does read, can be read. (The four to
-//! seven left are in those eight.)
+//! program's to read. But memory is a program's by whole pages, of 4096 bytes at least: sixteen
+//! bytes that lie in the page of the first, which the loop does read, can be read.
 
 use super::{Expr, IRNode, Literal, Part, Token, Type};
 use super::lower::NONNULL;
@@ -19,14 +22,16 @@ use super::types::{Ty, Types};
 /// How two 64-bit numbers compare (see `runtime.sf`), below 0, 0 or above.
 pub const WIDE_CMP: &str = "__sf_wide_cmp";
 
+/// How many of the sixteen bytes at two places are the same before the first that differs, or the
+/// number it's told if that's less (see `runtime.sf`).
+pub const ALIKE: &str = "__sf_alike";
+
 /// What a loop compares: the bytes at `a` and `b`, from number `i` up to `n`.
 struct Same {
     a: Expr,
     b: Expr,
     i: Expr,
     n: Expr,
-    /// the checks that neither is null
-    checks: Vec<Expr>,
 }
 
 /// The loops of the program's functions `nodes` that compare bytes, with quicker ones before them.
@@ -43,18 +48,18 @@ pub fn byte_loops(nodes: &mut [IRNode], types: &Types) {
 fn block(nodes: &mut Vec<IRNode>, types: &Types) {
     let mut at = 0;
     while at < nodes.len() {
-        let mut before = None;
+        let mut from = None;
         let (done, rest) = nodes.split_at_mut(at);
         match &mut rest[0] {
-            IRNode::Loop { cond: Some(cond), body, step } => {
-                before = same(cond, body, step, types).map(|same| {
-                    let few = done.iter().rev().find(|n| written(n)).is_some_and(|n| few_left(n, &same));
-                    quick(same, few)
-                });
-                if before.is_none() {
-                    block(body, types);
+            IRNode::Loop { cond: Some(cond), body, step } => match same(cond, body, step, types) {
+                Some(same) => {
+                    // (a loop's own step is taken to be all that changes its counter)
+                    body.append(step);
+                    body.push(over(&same));
+                    from = done.iter().rposition(written).filter(|k| eights(&done[*k], &same)).map(|k| (k, same));
                 }
-            }
+                None => block(body, types),
+            },
             IRNode::Loop { cond: None, body, .. } => block(body, types),
             IRNode::If { then_branch, else_branch, .. } => {
                 block(then_branch, types);
@@ -64,9 +69,11 @@ fn block(nodes: &mut Vec<IRNode>, types: &Types) {
             }
             _ => {}
         }
-        if let Some(node) = before {
-            nodes.insert(at, node);
-            at += 1;
+        // (the two loops only where they aren't the same, or there's more)
+        if let Some((k, same)) = from {
+            let loops = nodes.drain(k..=at).collect();
+            nodes.insert(k, at_once(&same, loops));
+            at = k;
         }
         at += 1;
     }
@@ -77,25 +84,37 @@ fn written(node: &IRNode) -> bool {
     !matches!(node, IRNode::Eval(Expr::At { expr, .. }) if matches!(**expr, Expr::Literal(_)))
 }
 
-/// Whether fewer than 8 bytes are left after `node`: it's a loop that goes on while there are
-/// that many (`while i + 8 <= n`, whose way out is there alone).
-fn few_left(node: &IRNode, same: &Same) -> bool {
-    fn leaves(nodes: &[IRNode], depth: usize) -> bool {
-        nodes.iter().any(|n| match n {
-            IRNode::Break(loops) => *loops >= depth,
-            IRNode::Loop { body, step, .. } => leaves(body, depth + 1) || leaves(step, depth + 1),
-            IRNode::If { then_branch, else_branch, .. } => leaves(then_branch, depth) || else_branch.as_ref().is_some_and(|nodes| leaves(nodes, depth)),
-            _ => false,
-        })
-    }
+/// Whether the loop `node` compares the same two of `same`, eight bytes at a time.
+fn eights(node: &IRNode, same: &Same) -> bool {
     let is = |e: &Expr, wanted: &Expr| match (e, wanted) {
         (Expr::Variable(a), Expr::Variable(b)) => a == b,
         (Expr::Literal(Literal::Int(a)), Expr::Literal(Literal::Int(b))) => a == b,
         _ => false,
     };
+    // (`i + 8`)
+    let further = |e: &Expr| matches!(e, Expr::Binary { left, op: Token::Plus, right } if is(left, &same.i) && matches!(**right, Expr::Literal(Literal::Int(8))));
+    let place = |e: &Expr, p: &Expr| matches!(e, Expr::Cast { expr, .. } if matches!(&**expr, Expr::Binary { left, op: Token::Plus, right } if is(left, p) && is(right, &same.i)));
     let IRNode::Loop { cond: Some(Expr::Binary { left, op: Token::LessEqual, right }), body, step } = node else { return false };
-    let Expr::Binary { left: i, op: Token::Plus, right: by } = &**left else { return false };
-    is(i, &same.i) && is(right, &same.n) && matches!(**by, Expr::Literal(Literal::Int(1..=8))) && !leaves(body, 0) && !leaves(step, 0)
+    let check = |n: &IRNode| matches!(n, IRNode::Eval(Expr::Call { name, args }) if name == NONNULL && args.first().is_some_and(|p| is(p, &same.a) || is(p, &same.b)));
+    let nodes: Vec<&IRNode> = body.iter().chain(step).filter(|n| written(n)).skip_while(|n| check(n)).collect();
+    // (what it does where eight differ doesn't matter: it's gone through as written then)
+    let [IRNode::If { cond: test, else_branch: None, .. }, IRNode::Assign { name, value }] = &nodes[..] else { return false };
+    let Some((Expr::Call { name: compare, args }, Expr::Literal(Literal::Int(0)))) = equal(test, &Token::BangEqual) else { return false };
+    let both = matches!(&args[..], [x, y, _] if (place(x, &same.a) && place(y, &same.b)) || (place(x, &same.b) && place(y, &same.a)));
+    further(left) && is(right, &same.n) && compare == WIDE_CMP && both && is(&Expr::Variable(name.clone()), &same.i) && further(value)
+}
+
+/// `loops`, which compare the two of `same`, gone through only if there are more than sixteen bytes
+/// or some differ.
+fn at_once(same: &Same, loops: Vec<IRNode>) -> IRNode {
+    let Expr::Variable(counter) = &same.i else { unreachable!("a counter is a variable") };
+    // (a null pointer is told of by the loops, and only if there's a byte to compare)
+    let there = |p: &Expr| binary(p.clone(), Token::BangEqual, int(0));
+    let some = binary(same.i.clone(), Token::Less, same.n.clone());
+    // (what's left as an unsigned number: from far below 0, more than an int holds)
+    let more = Expr::Call { name: "__sf_u32_less".to_string(), args: vec![alike(same, int(16)), left(same)] };
+    let whole = vec![some, there(&same.a), there(&same.b), in_page(&same.a, same), in_page(&same.b, same), binary(more, Token::EqualEqual, int(0))];
+    IRNode::If { cond: all(whole), then_branch: vec![IRNode::Assign { name: counter.clone(), value: same.n.clone() }], else_branch: Some(loops) }
 }
 
 /// What the loop compares, if it does nothing but add 1 to its counter where two bytes are the same.
@@ -145,6 +164,12 @@ fn same(cond: &Expr, body: &[IRNode], step: &[IRNode], types: &Types) -> Option<
         (bytes && matches!(index, Expr::Variable(v) if v == counter)).then(|| pointer.clone())
     };
     let (a, b) = (byte(compared.0)?, byte(compared.1)?);
+    // (the loop's step comes to stand in its body: nothing may go on to it from within)
+    if let Some(IRNode::If { then_branch, .. }) = nodes.first()
+        && goes_on(then_branch)
+    {
+        return None;
+    }
     // (where the two that differ are looked at again, `return a[i] < b[i];`, it's which comes first
     // that's asked, as when sorting: most differ in the first byte or two)
     if let Some(IRNode::If { then_branch, .. }) = nodes.first() {
@@ -158,7 +183,17 @@ fn same(cond: &Expr, body: &[IRNode], step: &[IRNode], types: &Types) -> Option<
     if !checks.iter().all(known) {
         return None;
     }
-    Some(Same { a, b, i: (**i).clone(), n: (**n).clone(), checks })
+    Some(Same { a, b, i: (**i).clone(), n: (**n).clone() })
+}
+
+/// Whether a `continue` is anywhere in `nodes`.
+fn goes_on(nodes: &[IRNode]) -> bool {
+    nodes.iter().any(|n| match n {
+        IRNode::Continue(_) => true,
+        IRNode::Loop { body, step, .. } => goes_on(body) || goes_on(step),
+        IRNode::If { then_branch, else_branch, .. } => goes_on(then_branch) || else_branch.as_ref().is_some_and(|nodes| goes_on(nodes)),
+        _ => false,
+    })
 }
 
 /// The two sides of comparison `e`, if its operator is `wanted`.
@@ -181,41 +216,34 @@ fn all(tests: Vec<Expr>) -> Expr {
     tests.into_iter().reduce(|a, b| binary(a, Token::AndAnd, b)).expect("a test")
 }
 
-/// What goes before the loop; without the loop of eight bytes at a time if there are `few` left.
-fn quick(Same { a, b, i, n, checks }: Same, few: bool) -> IRNode {
-    let place = |p: &Expr| binary(p.clone(), Token::Plus, i.clone());
-    let read = |place: Expr| Expr::Unary { op: Token::Star, expr: Part::new(Expr::Cast { expr: Part::new(place), ty: Type::Pointer(Box::new(Type::Int)) }) };
-    let left = || binary(n.clone(), Token::Minus, i.clone());
-    // (the eight bytes there are in one page)
-    let whole = |p: &Expr| {
-        let address = Expr::Cast { expr: Part::new(place(p)), ty: Type::Int };
-        binary(binary(address, Token::Ampersand, int(4095)), Token::LessEqual, int(4088))
-    };
-    let alike = |at: &dyn Fn(&Expr) -> Expr| binary(read(at(&a)), Token::EqualEqual, read(at(&b)));
-    // (64-bit numbers, as `lower` compares them: by where they are)
-    let wide = |p: &Expr| Expr::Cast { expr: Part::new(place(p)), ty: Type::Pointer(Box::new(Type::Array(Box::new(Type::U8), 8))) };
-    let eight = binary(Expr::Call { name: WIDE_CMP.to_string(), args: vec![wide(&a), wide(&b), int(0)] }, Token::EqualEqual, int(0));
-    let last = |p: &Expr| binary(binary(p.clone(), Token::Plus, n.clone()), Token::Minus, int(4));
-    let Expr::Variable(counter) = &i else { unreachable!("a counter is a variable") };
-    let eights = IRNode::Loop {
-        cond: Some(all(vec![binary(left(), Token::GreaterEqual, int(8)), whole(&a), whole(&b), eight])),
-        body: vec![IRNode::Assign { name: counter.clone(), value: binary(i.clone(), Token::Plus, int(8)) }],
-        step: Vec::new(),
-    };
-    // (4 to 7 left: with more, where a difference ended the loop above, those between wouldn't
-    // be looked at)
-    let some = binary(binary(left(), Token::Ampersand, int(-4)), Token::EqualEqual, int(4));
-    let rest = IRNode::If {
-        cond: all(vec![some.clone(), whole(&a), whole(&b), alike(&place), alike(&last)]),
-        then_branch: vec![IRNode::Assign { name: counter.clone(), value: n.clone() }],
-        else_branch: None,
-    };
-    // (`n - i` is what's left only where `i < n`: else it may be too far below 0 for an int)
-    let any = binary(i.clone(), Token::Less, n.clone());
-    let checks = checks.into_iter().map(IRNode::Eval);
-    if few {
-        IRNode::If { cond: all(vec![some, any]), then_branch: checks.chain([rest]).collect(), else_branch: None }
-    } else {
-        IRNode::If { cond: any, then_branch: checks.chain([eights, rest]).collect(), else_branch: None }
-    }
+/// Where in `p` the counter is.
+fn place(p: &Expr, same: &Same) -> Expr {
+    binary(p.clone(), Token::Plus, same.i.clone())
+}
+
+/// How many bytes are left.
+fn left(same: &Same) -> Expr {
+    binary(same.n.clone(), Token::Minus, same.i.clone())
+}
+
+/// How many of the next sixteen are the same, or `most` if that's less.
+fn alike(same: &Same, most: Expr) -> Expr {
+    Expr::Call { name: ALIKE.to_string(), args: vec![place(&same.a, same), place(&same.b, same), most] }
+}
+
+/// Whether the sixteen bytes there are in one page: 16 further on isn't in the first 16 of the next
+/// one. (Those that end where the page does are taken not to be: one place of 4096.)
+fn in_page(p: &Expr, same: &Same) -> Expr {
+    let further = Expr::Cast { expr: Part::new(binary(place(p, same), Token::Plus, int(16))), ty: Type::Int };
+    binary(binary(further, Token::Ampersand, int(4080)), Token::BangEqual, int(0))
+}
+
+/// What goes at the end of a round, `i` one more by then: as many of the next sixteen gone over as
+/// are the same.
+fn over(same: &Same) -> IRNode {
+    let Expr::Variable(counter) = &same.i else { unreachable!("a counter is a variable") };
+    // (none left, or more than an int holds: from far below 0)
+    let some = binary(left(same), Token::Greater, int(0));
+    let further = binary(same.i.clone(), Token::Plus, alike(same, left(same)));
+    IRNode::If { cond: all(vec![some, in_page(&same.a, same), in_page(&same.b, same)]), then_branch: vec![IRNode::Assign { name: counter.clone(), value: further }], else_branch: None }
 }

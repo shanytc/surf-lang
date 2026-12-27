@@ -617,6 +617,9 @@ enum Ins {
     PairOf { dst: V, first: V, second: V },
     /// `dst` = the doubles at two addresses: `movsd`, `movhpd`
     PairLoad { dst: V, first: Addr, second: Addr },
+    /// `dst` = which of the 16 bytes at two places are the same: bit 0 for the first, up to bit 15
+    /// (through xmm0 and xmm1).
+    Alike { dst: V, first: Addr, second: Addr },
     /// `dst` = the second of the pair `a`, as one double: `pshufd`
     PairSecond { dst: V, a: V },
     /// `dst` = the first or the second of `a` (the low bit of `pick`) and of `b` (the next): `unpckhpd`, `shufpd`
@@ -742,6 +745,7 @@ impl Ins {
             | Ins::PairPick { dst, .. }
             | Ins::PairMask { dst, .. }
             | Ins::PairLoad { dst, .. }
+            | Ins::Alike { dst, .. }
             | Ins::ExponentRow { dst, .. }
             | Ins::PairSecond { dst, .. } => vec![*dst],
             Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
@@ -809,6 +813,7 @@ impl Ins {
             | Ins::PairPick { dst, .. }
             | Ins::PairMask { dst, .. }
             | Ins::PairLoad { dst, .. }
+            | Ins::Alike { dst, .. }
             | Ins::ExponentRow { dst, .. }
             | Ins::PairSecond { dst, .. } => vec![dst],
             Ins::DivRem { quot, rem, .. } => vec![quot, rem],
@@ -889,7 +894,7 @@ impl Ins {
             Ins::PairConst { .. } => {}
             Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } | Ins::PairMask { a: first, b: second, .. } => out.extend([*first, *second]),
             Ins::PairZero { src, .. } => out.push(*src),
-            Ins::PairLoad { first, second, .. } => {
+            Ins::PairLoad { first, second, .. } | Ins::Alike { first, second, .. } => {
                 first.uses(&mut out);
                 second.uses(&mut out);
             }
@@ -1006,7 +1011,7 @@ impl Ins {
             Ins::PairConst { .. } => {}
             Ins::PairOf { first, second, .. } | Ins::PairPick { a: first, b: second, .. } | Ins::PairMask { a: first, b: second, .. } => out.extend([first, second]),
             Ins::PairZero { src, .. } => out.push(src),
-            Ins::PairLoad { first, second, .. } => {
+            Ins::PairLoad { first, second, .. } | Ins::Alike { first, second, .. } => {
                 first.uses_mut(&mut out);
                 second.uses_mut(&mut out);
             }
@@ -1063,7 +1068,7 @@ impl Ins {
             Ins::Lea { addr, .. } | Ins::Prefetch { addr } | Ins::Load { addr, .. } | Ins::Store { addr, .. } | Ins::BinMem { addr, .. } | Ins::MemBin { addr, .. } | Ins::FLoad { addr, .. } | Ins::PairStore { addr, .. } | Ins::FStore { addr, .. } | Ins::ExponentRow { at: addr, .. } => vec![addr],
             Ins::Set { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Cmov { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } | Ins::Adc { cmp: Cmp::Left(addr, ..) | Cmp::Right(_, addr), .. } => vec![addr],
             Ins::Move16 { to, from } => std::iter::once(to).chain(from.as_mut()).collect(),
-            Ins::PairLoad { first, second, .. } => vec![first, second],
+            Ins::PairLoad { first, second, .. } | Ins::Alike { first, second, .. } => vec![first, second],
             Ins::FBinMem { b: FMem::At(addr), .. } | Ins::FMulSubMem { c: FMem::At(addr), .. } | Ins::FMulMemSub { b: FMem::At(addr), .. } => vec![addr],
             _ => Vec::new(),
         }
@@ -3092,6 +3097,7 @@ fn few_instructions(name: &str) -> bool {
     matches!(
         name,
         "__sf_short" | "__sf_u32_less" | "__sf_u32_shr" | "__sf_wide_add" | "__sf_wide_sub" | "__sf_wide_mul" | "__sf_wide_and" | "__sf_wide_or" | "__sf_wide_xor"
+
             | "__sf_wide_shl" | "__sf_wide_shr" | "__sf_wide_cmp" | "__sf_wide_set" | "__sf_wide_from_int" | "__sf_wide_from_pointer"
     )
 }
@@ -7718,6 +7724,30 @@ impl<'c, 'a> Lower<'c, 'a> {
             let dst = self.v(false);
             self.emit(Ins::Ctz { wide: true, dst, a });
             return Op::R(dst);
+        }
+        // (how many bytes are the same, of 16 at most: the 0s that the mask of those that differ ends
+        // with, whose bits past the 16th are all 1)
+        if name == crate::frontend::byte_loops::ALIKE
+            && let [first, second, most] = args
+        {
+            let mut place = |e: &Expr| {
+                let at = self.expr(e);
+                let at = self.reg(at, true);
+                Addr::at(Base::Reg(at), 0)
+            };
+            let (first, second) = (place(first), place(second));
+            let (same, differ, count) = (self.v(false), self.v(false), self.v(false));
+            self.emit(Ins::Alike { dst: same, first, second });
+            self.emit(Ins::Un { neg: false, dst: differ, a: same });
+            self.emit(Ins::Ctz { wide: false, dst: count, a: differ });
+            if CodeGen::constant(most) == Some(16) {
+                return Op::R(count);
+            }
+            let most = self.expr(most);
+            let most = self.reg(most, false);
+            let least = self.v(false);
+            self.emit(Ins::Cmov { cc: Cc::L, wide: false, cmp: Cmp::Regs(count, Op::R(most)), dst: least, yes: count, no: most, long: false });
+            return Op::R(least);
         }
         // (a short string's hash, `strings.sf`'s `__sf_short_hash`, with its value as a 64-bit
         // number: its halves, the high one the value shifted right by 32, each multiplied, added, and the high half of that folded into the low)
@@ -14438,7 +14468,8 @@ fn zeros_by_itself(f: &mut Func) {
 /// what they add to `n` worked out by itself from 0 (`t = c`, `t = t * 10 + c`, ...) and `n = n * 10000 + t` after the fourth, wait
 /// for one product in four; the loop left after the first, second or third puts `n` right on the way out. The same number, whatever
 /// overflows: all of it is modulo 2^32 or 2^64. (Not where a product is two quick address steps, as 10's is: each round goes on
-/// with `n` then.) And the pointer moves once in the four rounds, each reading further on from it.
+/// with `n` then.) And the pointer moves once in the four rounds, each reading further on from it: that alone where the product
+/// can't be taken apart, as a hash's, `while *p != 0 { h = (h ^ *p) * k; p += 1; }`.
 fn products_apart(f: &mut Func) {
     for b in f.order.clone() {
         let Term::Br { yes, no, .. } = f.blocks[b].term else { continue };
@@ -14450,54 +14481,56 @@ fn products_apart(f: &mut Func) {
         if ins.len() > 16 || !ins.iter().all(|i| (i.pure() || matches!(i, Ins::Load { .. })) && i.defs().iter().chain(&i.uses()).all(|v| !f.float[*v])) {
             continue;
         }
-        if !ins.iter().any(|ins| matches!(ins, Ins::Bin { op: BinOp::Mul, b: Op::I(_), .. })) {
+        if !ins.iter().any(|ins| matches!(ins, Ins::Bin { op: BinOp::Mul, .. })) {
             continue;
         }
         let (reads, writes) = counts(f);
         // the product, and what's made of it by adding alone, to the variable it's of
-        let Some((at, wide, n, k)) = ins.iter().enumerate().find_map(|(i, ins)| match ins {
+        let product = ins.iter().enumerate().find_map(|(i, ins)| match ins {
             Ins::Bin { op: BinOp::Mul, wide, dst, a, b: Op::I(k @ 3..=215) } if dst != a && reads[*a] > 0 => Some((i, *wide, *a, *k)),
             _ => None,
-        }) else {
-            continue;
-        };
-        let mut carried: Vec<V> = Vec::new();
-        let mut ended = false;
-        let mut fine = f.wide[n] == wide && !f.blocks[b].term.uses().contains(&n);
-        for (i, ins) in ins.iter().enumerate() {
-            let uses = ins.uses();
-            let through = uses.iter().filter(|v| carried.contains(v)).count();
-            if i == at {
-                fine &= uses == [n];
-            } else if uses.contains(&n) || through > 1 {
-                fine = false;
-            } else if through == 1 {
-                fine &= match ins {
-                    Ins::Mov { src: Op::R(_), .. } => true,
-                    Ins::Bin { op: BinOp::Add, wide: w, .. } => *w == wide,
-                    Ins::Bin { op: BinOp::Sub, wide: w, a, .. } => *w == wide && carried.contains(a),
-                    _ => false,
-                };
-            }
-            if i == at || through == 1 {
-                let Some(&d) = ins.defs().first() else {
+        });
+        let sum = |(at, wide, n, _): &(usize, bool, V, i64)| {
+            let (at, wide, n) = (*at, *wide, *n);
+            let mut carried: Vec<V> = Vec::new();
+            let mut ended = false;
+            let mut fine = f.wide[n] == wide && !f.blocks[b].term.uses().contains(&n);
+            for (i, ins) in ins.iter().enumerate() {
+                let uses = ins.uses();
+                let through = uses.iter().filter(|v| carried.contains(v)).count();
+                if i == at {
+                    fine &= uses == [n];
+                } else if uses.contains(&n) || through > 1 {
                     fine = false;
-                    break;
-                };
-                fine &= f.wide[d] == wide && !ended;
-                if d == n {
-                    ended = true;
-                } else {
-                    fine &= reads[d] == 1 && writes[d] == 1;
-                    carried.push(d);
+                } else if through == 1 {
+                    fine &= match ins {
+                        Ins::Mov { src: Op::R(_), .. } => true,
+                        Ins::Bin { op: BinOp::Add, wide: w, .. } => *w == wide,
+                        Ins::Bin { op: BinOp::Sub, wide: w, a, .. } => *w == wide && carried.contains(a),
+                        _ => false,
+                    };
                 }
-            } else if ins.defs().contains(&n) {
-                fine = false;
+                if i == at || through == 1 {
+                    let Some(&d) = ins.defs().first() else {
+                        fine = false;
+                        break;
+                    };
+                    fine &= f.wide[d] == wide && !ended;
+                    if d == n {
+                        ended = true;
+                    } else {
+                        fine &= reads[d] == 1 && writes[d] == 1;
+                        carried.push(d);
+                    }
+                } else if ins.defs().contains(&n) {
+                    fine = false;
+                }
             }
-        }
-        if !fine || !ended || f.blocks[b].term.uses().iter().any(|v| carried.contains(v)) {
-            continue;
-        }
+            fine && ended && !f.blocks[b].term.uses().iter().any(|v| carried.contains(v))
+        };
+        // (any other, a hash's `h = (h ^ c) * k` say: each round goes on from the last one's, and the pointer alone is moved once)
+        let product = product.filter(sum);
+        let (at, wide, n, k) = product.unwrap_or((usize::MAX, false, usize::MAX, 0));
         // what's made in a round for that round alone: a register of its own in each
         let mut inside: HashMap<V, u32> = HashMap::default();
         let mut early: HashSet<V> = HashSet::default();
@@ -14529,7 +14562,7 @@ fn products_apart(f: &mut Func) {
             }
             _ => None,
         });
-        let apart = !matches!(k, 3 | 5 | 9) && ![3, 5, 9].iter().any(|q| [2, 4, 8].iter().any(|by| q * by == k));
+        let apart = product.is_some() && !matches!(k, 3 | 5 | 9) && ![3, 5, 9].iter().any(|q| [2, 4, 8].iter().any(|by| q * by == k));
         if !apart && moved.is_none() {
             continue;
         }
@@ -15523,7 +15556,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -17370,6 +17403,7 @@ impl Graph {
                     // (a loop done in vector registers uses them all; a 16-byte move goes through xmm0)
                     Ins::Vector(_) => changed = ALL_XMM,
                     Ins::Move16 { .. } => changed = bit(XMM),
+                    Ins::Alike { .. } => changed = 0b11 << XMM,
                     Ins::Fill { to, from, .. } => {
                         changed = bit(RAX) | bit(RCX) | bit(RDI) | if from.is_some() { bit(RSI) } else { 0 };
                         g.hints[*to].push(Hint::Reg(RDI));
@@ -20020,6 +20054,13 @@ impl Emit<'_, '_, '_> {
                 let (x, y) = (self.mem(first), self.mem(second));
                 self.emit(&format!("movsd {}, {}", self.r(*dst, 8), self.sized(8, &x)));
                 self.emit(&format!("movhpd {}, {}", self.r(*dst, 8), self.sized(8, &y)));
+            }
+            Ins::Alike { dst, first, second } => {
+                let (x, y) = (self.mem(first), self.mem(second));
+                self.emit(&format!("movups xmm0, {}", self.sized(16, &x)));
+                self.emit(&format!("movups xmm1, {}", self.sized(16, &y)));
+                self.emit("pcmpeqb xmm0, xmm1");
+                self.emit(&format!("pmovmskb {}, xmm0", self.r(*dst, 4)));
             }
             Ins::ExponentRow { dst, a, by, at } => {
                 let d = self.r(*dst, 8).to_string();

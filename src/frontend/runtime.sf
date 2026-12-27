@@ -1182,6 +1182,16 @@ fn __sf_wide_shr(a: *int, n: int, out: *int, with_sign: int) -> *int {
     return out;
 }
 
+// How many of the 16 bytes at `a` and at `b` are the same before the first that differs, or `most`
+// if that's less (see `byte_loops`: code generation looks at all of them at once).
+fn __sf_alike(a: *u8, b: *u8, most: int) -> int {
+    let i = 0;
+    while i < 16 && i < most && a[i] == b[i] {
+        i += 1;
+    }
+    return i;
+}
+
 // -1, 0 or 1: `a` is less than, the same as or more than `b` (both signed, or both not).
 fn __sf_wide_cmp(a: *int, b: *int, with_sign: int) -> int {
     if a[1] != b[1] {
