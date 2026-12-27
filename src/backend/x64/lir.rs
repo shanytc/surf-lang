@@ -3235,9 +3235,9 @@ pub(super) fn inlined<'n>(cg: &CodeGen, nodes: &'n [IRNode]) -> (HashMap<String,
                 let shorter = once || (k > 1 && (k - 1) * size <= k * cg.inline_call);
                 // (one of the program's own with a loop in it, called in a loop from the only two places
                 // that call it, a heap's sifting down: one copy more, for every register it needs saved and given back
-                // in every round)
+                // in every round; not in a function that calls itself, which has saved them: quicksort's `compare`)
                 let loops = |body: &[IRNode]| body.iter().any(|n| matches!(n, IRNode::Loop { .. }));
-                let twice = k == 2 && size <= HOT && loops(body) && !crate::frontend::preprocess::library_code(name) && !crate::frontend::runtime::is_runtime(name);
+                let twice = k == 2 && size <= HOT && loops(body) && !callers.iter().any(|c| cg.recursive.contains(*c)) && !crate::frontend::preprocess::library_code(name) && !crate::frontend::runtime::is_runtime(name);
                 return (shorter || twice).then(|| (name.clone(), (node, shorter)));
             }
             // (a first stage of Surf's math goes in place of a call in a loop up to a bigger size: saving
@@ -20461,11 +20461,11 @@ impl Emit<'_, '_, '_> {
         let mut heads = vec![false; f.blocks.len()];
         // (a block out of the way that goes back to where it's from makes no loop)
         if !f.cold {
-            // (for the shorter code, only one whose end is a number that says it runs long, or in a function
-            // that calls itself: the `nop`s of the others are more than they give)
-            const LONG: i64 = 1000;
-            let long = |b: B| !f.small || f.again || matches!(f.blocks[b].term, Term::Br { cmp: Cmp::Regs(_, Op::I(n)), .. } if n >= LONG);
-            for (i, &b) in f.order.iter().enumerate().filter(|(_, b)| !rare(&f.blocks[**b]) && long(**b)) {
+            // (for the shorter code, only those of a function that calls itself and does little else, `fib`:
+            // the `nop`s of the others are more than they give)
+            const LITTLE: usize = 40;
+            let aligned = !f.small || f.again && f.order.iter().map(|b| f.blocks[*b].ins.len()).sum::<usize>() <= LITTLE;
+            for (i, &b) in f.order.iter().enumerate().filter(|(_, b)| aligned && !rare(&f.blocks[**b])) {
                 for to in f.blocks[b].term.targets() {
                     if at.get(&to).is_some_and(|&j| j <= i) {
                         heads[to] = true;
