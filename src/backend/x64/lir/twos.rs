@@ -8,14 +8,17 @@
 //! what's read before anything's written, and what each place holds in the end. Operations are paired in
 //! it, and the code is written again from it: what the roots and divisions need first, as they take the
 //! longest and the processor goes on with others meanwhile, then the rest, a result at a time.
+//!
+//! With AVX2, two pairs of roots neither of which waits for the other are done at once, with the divisions by them
+//! (see `fours`): the processor takes as long for four as for two.
 
 use super::*;
 
 /// A value in the graph.
-type N = usize;
+pub(super) type N = usize;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Node {
+pub(super) enum Node {
     /// what a register holds before the code
     In(V),
     /// what's at an address before the code
@@ -27,14 +30,14 @@ enum Node {
 
 /// The places and registers the code gives values, the divisors it checks, and all its values.
 #[derive(Default)]
-struct Graph2 {
-    nodes: Vec<Node>,
+pub(super) struct Graph2 {
+    pub(super) nodes: Vec<Node>,
     known: HashMap<Node, N>,
     /// what each address holds in the end, in the order they're first written
-    stores: Vec<((Base, i64), N)>,
+    pub(super) stores: Vec<((Base, i64), N)>,
     /// the registers read after it, and what's in each
     outs: Vec<(V, N)>,
-    checks: Vec<(N, String)>,
+    pub(super) checks: Vec<(N, String)>,
 }
 
 impl Graph2 {
@@ -45,7 +48,7 @@ impl Graph2 {
         })
     }
 
-    fn parts(&self, n: N) -> Vec<N> {
+    pub(super) fn parts(&self, n: N) -> Vec<N> {
         match self.nodes[n] {
             Node::Op(_, a, b) => vec![a, b],
             Node::Sqrt(a) => vec![a],
@@ -56,7 +59,9 @@ impl Graph2 {
     /// The graph of `ins`, `live` read after it, if it's all of the kind this is for.
     /// `from`: the pointers that are another place and a number (see `starts`).
     /// `others`: pairs of pointers to different elements, and the bytes of one (see `others`).
-    fn of(ins: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>, others: &[(V, V, i64)]) -> Option<Graph2> {
+    /// `numbers`: the registers that hold a number written in the program (see `numbers`). `slots`: the bytes of each
+    /// place in the frame.
+    pub(super) fn of(ins: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>, others: &[(V, V, i64)], numbers: &HashMap<V, u64>, slots: &[i64]) -> Option<Graph2> {
         let mut g = Graph2::default();
         let mut held: HashMap<V, N> = HashMap::default();
         let mut memory: HashMap<(Base, i64), N> = HashMap::default();
@@ -74,7 +79,7 @@ impl Graph2 {
             fits(disp).then_some((base, disp))
         };
         for ins in ins {
-            let read = |g: &mut Graph2, held: &HashMap<V, N>, v: V| held.get(&v).copied().unwrap_or_else(|| g.add(Node::In(v)));
+            let read = |g: &mut Graph2, held: &HashMap<V, N>, v: V| held.get(&v).copied().unwrap_or_else(|| g.add(numbers.get(&v).map_or(Node::In(v), |bits| Node::Number(*bits))));
             match ins {
                 Ins::FLoad { dst, addr, single: false } => {
                     let at = place(addr)?;
@@ -125,7 +130,9 @@ impl Graph2 {
         places.extend(g.stores.iter().map(|(at, _)| at.clone()));
         let inside = |at: i64, bytes: i64| at >= 0 && at + 8 <= bytes;
         let apart = |(a, x): (&Base, i64), (b, y): (&Base, i64)| {
-            matches!((a, b), (Base::Reg(a), Base::Reg(b)) if others.iter().any(|(i, j, bytes)| ((i, j) == (a, b) || (i, j) == (b, a)) && inside(x, *bytes) && inside(y, *bytes)))
+            // (two places in the frame, or two elements)
+            matches!((a, b), (Base::Slot(a), Base::Slot(b)) if a != b && inside(x, slots[*a]) && inside(y, slots[*b]))
+                || matches!((a, b), (Base::Reg(a), Base::Reg(b)) if others.iter().any(|(i, j, bytes)| ((i, j) == (a, b) || (i, j) == (b, a)) && inside(x, *bytes) && inside(y, *bytes)))
         };
         for ((base, at), _) in &g.stores {
             if places.iter().any(|(other, to)| if other != base { !apart((other, *to), (base, *at)) } else { to != at && (to - at).abs() < 8 }) {
@@ -260,9 +267,117 @@ impl Paired<'_> {
     }
 }
 
+/// A pair of roots, and what's done with them if that's all: each times what it's the root of (`cube`), and what's
+/// divided by that or by the root itself (`over`: the pair of quotients, and what they're made from).
+#[derive(Clone)]
+struct Roots {
+    of: (N, N),
+    root: usize,
+    cube: Option<usize>,
+    over: Option<(usize, (N, N))>,
+    /// whether the divisors are checked not to be 0
+    checked: bool,
+}
+
+impl Roots {
+    fn pairs(&self) -> impl Iterator<Item = usize> {
+        [Some(self.root), self.cube, self.over.map(|(q, _)| q)].into_iter().flatten()
+    }
+
+    /// The pair of what the code after it reads.
+    fn result(&self) -> usize {
+        self.over.map_or(self.root, |(q, _)| q)
+    }
+
+    fn needs(&self) -> Vec<N> {
+        let over = self.over.map(|(_, n)| n);
+        [Some(self.of), over].into_iter().flatten().flat_map(|(a, b)| [a, b]).collect()
+    }
+}
+
+/// The pairs of roots done two pairs at a time. `same`: the divisors' checks all say the same.
+fn fours(p: &Paired, same: bool) -> Vec<[Roots; 2]> {
+    let g = p.g;
+    let kept: HashSet<N> = g.stores.iter().map(|(_, n)| *n).chain(g.outs.iter().map(|(_, n)| *n)).collect();
+    // the pair of the only ones that need the pair `q`, one of each
+    let only = |q: usize| -> Option<usize> {
+        let [a, b] = p.pairs[q];
+        let ([u], [w]) = (&p.users[a][..], &p.users[b][..]) else { return None };
+        (!kept.contains(&a) && !kept.contains(&b) && p.together(*u, *w)).then(|| p.of[u].0)
+    };
+    let checks = |q: usize| p.pairs[q].map(|n| g.checks.iter().any(|(m, _)| *m == n));
+    let op = |q: usize| if let Node::Op(op, ..) = g.nodes[p.pairs[q][0]] { Some(op) } else { None };
+    let chain = |root: usize| -> Option<Roots> {
+        let [a, b] = p.pairs[root];
+        if !matches!(g.nodes[a], Node::Sqrt(_)) {
+            return None;
+        }
+        let of = p.parts(root)[0];
+        let alone = Roots { of, root, cube: None, over: None, checked: false };
+        let Some(next) = only(root) else { return Some(alone) };
+        let itself = (a, b);
+        let parts = p.parts(next);
+        let cube = op(next) == Some(FOp::Mul) && (parts[..] == [of, itself] || parts[..] == [itself, of]);
+        // (a root that's checked itself is read by that)
+        if cube && checks(root) != [false, false] {
+            return Some(alone);
+        }
+        let by = if cube { next } else { root };
+        let quotients = if cube { only(next) } else { Some(next) };
+        let Some(q) = quotients.filter(|q| op(*q) == Some(FOp::Div)) else { return Some(alone) };
+        let [_, divisor] = p.parts(q)[..] else { return Some(alone) };
+        let (seen, [x, y]) = (checks(by), p.pairs[by]);
+        if divisor != (x, y) || seen[0] != seen[1] || seen[0] && !same {
+            return Some(alone);
+        }
+        let over = p.parts(q)[0];
+        Some(Roots { cube: cube.then_some(next), over: Some((q, over)), checked: seen[0], ..alone })
+    };
+    let mut left: Vec<Roots> = (0..p.pairs.len()).filter_map(chain).collect();
+    left.sort_by_key(|r| p.pairs[r.root][0]);
+    let mut found: Vec<[Roots; 2]> = Vec::new();
+    while !left.is_empty() {
+        let first = left.remove(0);
+        // whether what the two need is made from either
+        let waits = |other: &Roots, found: &[[Roots; 2]]| {
+            let theirs: HashSet<N> = first.pairs().chain(other.pairs()).flat_map(|q| p.pairs[q]).collect();
+            let mut todo = first.needs();
+            todo.extend(other.needs());
+            let mut seen: HashSet<N> = HashSet::default();
+            while let Some(n) = todo.pop() {
+                if theirs.contains(&n) {
+                    return true;
+                }
+                if !seen.insert(n) {
+                    continue;
+                }
+                todo.extend(g.parts(n));
+                if let Some((q, _)) = p.of.get(&n) {
+                    todo.extend(p.pairs[*q]);
+                    if let Some(four) = found.iter().find(|four| four.iter().any(|r| r.pairs().any(|x| x == *q))) {
+                        four.iter().for_each(|r| todo.extend(r.needs()));
+                    }
+                }
+            }
+            false
+        };
+        let like = |r: &Roots| (r.cube.is_some(), r.over.is_some(), r.checked) == (first.cube.is_some(), first.over.is_some(), first.checked);
+        if let Some(at) = left.iter().position(|r| like(r) && !waits(r, &found)) {
+            let second = left.remove(at);
+            found.push([first, second]);
+        }
+    }
+    found
+}
+
 /// The code being written.
 struct Writer<'g, 'p> {
     p: &'p Paired<'g>,
+    /// the pairs of roots done two at a time, and which each pair in them is in
+    fours: Vec<[Roots; 2]>,
+    four_of: HashMap<usize, usize>,
+    /// a pair that isn't 0 where a divisor is, and which divisors it's for
+    zeros: Vec<(Vec<N>, V)>,
     out: Vec<Ins>,
     /// the register each value worked out by itself is in, and each pair
     one: HashMap<N, V>,
@@ -362,6 +477,10 @@ impl Writer<'_, '_> {
         }
         let v = if self.p.together(a, b) {
             let p = self.p.of[&a].0;
+            if let Some(four) = self.four_of.get(&p) {
+                self.four(f, *four);
+                return self.two[&(a, b)];
+            }
             let parts = self.p.parts(p);
             let v = match (&self.p.g.nodes[a], &parts[..]) {
                 (Node::Op(op, ..), [x, y]) => {
@@ -435,6 +554,31 @@ impl Writer<'_, '_> {
         };
         self.two.insert((a, b), v);
         v
+    }
+
+    /// The two pairs of roots `four`, with what's divided by them.
+    fn four(&mut self, f: &mut Func, four: usize) {
+        let [x, y] = self.fours[four].clone();
+        let (a, b) = self.each(f, x.of, y.of, |w, f, (a, b)| w.both(f, a, b));
+        let over = x.over.zip(y.over).map(|((_, n), (_, m))| {
+            [n, m].map(|(a, b)| match (&self.p.g.nodes[a], &self.p.g.nodes[b]) {
+                (Node::Number(p), Node::Number(q)) if p == q => Two::Bits(*p),
+                _ => Two::Reg(self.both(f, a, b)),
+            })
+        });
+        let (first, second) = (f.fresh_pair(), f.fresh_pair());
+        let zero = x.checked.then(|| f.fresh_pair());
+        self.out.push(Ins::FourRoots { first, second, a, b, cubed: x.cube.is_some(), over, zero });
+        let mut all = Vec::new();
+        for (roots, v) in [(&x, first), (&y, second)] {
+            let [a, b] = self.p.pairs[roots.result()];
+            self.two.insert((a, b), v);
+            all.extend(roots.pairs().flat_map(|q| self.p.pairs[q]));
+            if let Some(zero) = zero {
+                self.zeros.push((self.p.pairs[roots.cube.unwrap_or(roots.root)].to_vec(), zero));
+            }
+        }
+        self.finished(f, &all);
     }
 
     /// `all` are worked out: a place no longer read can be written.
@@ -558,7 +702,11 @@ fn within(f: &mut Func, ins: Vec<Ins>, most: usize, after: &HashSet<V>, inside: 
             Ins::PairOf { first: a, .. } | Ins::PairPick { a, .. } | Ins::PairSqrt { a, .. } | Ins::FSqrt { a, .. } | Ins::PairSecond { a, .. } | Ins::FMov { src: a, .. } => next(*a, i + 1) == usize::MAX,
             _ => false,
         };
-        let room = need.len() + if over { 0 } else { defs.len() };
+        let mut room = need.len() + if over { 0 } else { defs.len() };
+        // (four roots: where each pair was, if that's read no more)
+        if let Ins::FourRoots { a, b, .. } = &one {
+            room -= [a, b].into_iter().filter(|v| next(**v, i + 1) == usize::MAX).count();
+        }
         while held.len() + room > most {
             let Some(out_of) = held.iter().copied().filter(|v| !uses.contains(v)).max_by_key(|v| (next(*v, i), *v)) else { break };
             held.retain(|v| *v != out_of);
@@ -622,16 +770,16 @@ fn within(f: &mut Func, ins: Vec<Ins>, most: usize, after: &HashSet<V>, inside: 
 
 /// Straight code on doubles written two at a time (see the top of this file), but for blocks in `without`
 /// (for the shorter code, that of loops alone: it isn't always shorter in twos).
-pub(super) fn in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>) {
+pub(super) fn in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, cpu: Cpu) {
     // (first the code with roots in it; then, if some of a loop's is in twos, the function's other loops: what
     // they write is read two at a time, which waits long for two written one at a time)
-    if code_in_twos(f, without, paired, true) {
-        code_in_twos(f, without, paired, false);
+    if code_in_twos(f, without, paired, true, cpu) {
+        code_in_twos(f, without, paired, false, cpu);
     }
 }
 
 /// The code with roots (`roots`), or that of loops without; whether any of a loop with one root is in twos now.
-fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: bool) -> bool {
+fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: bool, cpu: Cpu) -> bool {
     let mut live_out = liveness(f);
     let mut from = starts(f);
     let mut any = false;
@@ -676,7 +824,7 @@ fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: 
                 let made = |v: V| f.blocks[b].ins.iter().any(|i| i.writes(v));
                 let moves = code.iter().any(|i| matches!(i, Ins::FLoad { addr, .. } | Ins::FStore { addr, .. } if matches!(addr.base, Base::Reg(v) if made(v))));
                 let round = !moves && matches!(f.blocks[b].term, Term::Br { yes, no, .. } if yes == b || no == b);
-                if let Some((new, before)) = rewritten(f, &code, &live, &from, &others, round) {
+                if let Some((new, before)) = rewritten(f, &code, &live, &from, &others, round, cpu) {
                     f.blocks[b].ins.splice(start..end, new);
                     any |= there == 1;
                     if !before.is_empty() {
@@ -696,7 +844,7 @@ fn code_in_twos(f: &mut Func, without: &HashSet<B>, paired: &HashSet<B>, roots: 
 /// The pointers of block `b` that are different elements of an array, `(b[i], b[j], an element's bytes)`: in a
 /// loop where `j` starts from more than `i` and only goes up, to a limit, and `i` stays (`for j in i + 1..n`),
 /// `j` is never `i`.
-fn others(f: &Func, b: B) -> Vec<(V, V, i64)> {
+pub(super) fn others(f: &Func, b: B) -> Vec<(V, V, i64)> {
     let (_, writes) = counts(f);
     // element `index` of the array at `array`, elements of `bytes` bytes: (index, array, bytes)
     let element = |ins: &[Ins], pointer: V| -> Option<(V, V, i64)> {
@@ -783,8 +931,14 @@ fn enter(f: &mut Func, b: B, ins: Vec<Ins>) {
     f.order.insert(at, before);
 }
 
+/// The registers written once that hold a number: read from the program's data they're in no register's way.
+pub(super) fn numbers(f: &Func) -> HashMap<V, u64> {
+    let (_, writes) = counts(f);
+    f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter_map(|ins| if let Ins::FConst { dst, bits } = ins { (writes[*dst] == 1).then_some((*dst, *bits)) } else { None }).collect()
+}
+
 /// The pointers written once that are a number of bytes from another place: from which, and how many.
-fn starts(f: &Func) -> HashMap<V, (Base, i64)> {
+pub(super) fn starts(f: &Func) -> HashMap<V, (Base, i64)> {
     let (_, writes) = counts(f);
     let given = |v: V| f.order.iter().flat_map(|b| &f.blocks[*b].ins).filter(|i| i.writes(v)).count() == 1;
     let mut from = HashMap::default();
@@ -802,8 +956,9 @@ fn starts(f: &Func) -> HashMap<V, (Base, i64)> {
     from
 }
 
-fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>, others: &[(V, V, i64)], round: bool) -> Option<(Vec<Ins>, Vec<Ins>)> {
-    let g = Graph2::of(code, live, from, others)?;
+fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i64)>, others: &[(V, V, i64)], round: bool, cpu: Cpu) -> Option<(Vec<Ins>, Vec<Ins>)> {
+    let numbers = numbers(f);
+    let g = Graph2::of(code, live, from, others, &numbers, &f.slots)?;
     let mut users = vec![Vec::new(); g.nodes.len()];
     for n in 0..g.nodes.len() {
         let mut parts = g.parts(n);
@@ -867,7 +1022,9 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i6
             waiting[part] += 1;
         }
     }
-    let mut w = Writer { p: &p, out: Vec::new(), one: HashMap::default(), two: HashMap::default(), waiting, done: HashSet::default(), left: stores };
+    let fours = if cpu >= Cpu::Avx2 { fours(&p, same) } else { Vec::new() };
+    let four_of = fours.iter().enumerate().flat_map(|(i, four)| four.iter().flat_map(Roots::pairs).map(move |q| (q, i))).collect();
+    let mut w = Writer { p: &p, fours, four_of, zeros: Vec::new(), out: Vec::new(), one: HashMap::default(), two: HashMap::default(), waiting, done: HashSet::default(), left: stores };
     // (what comes in or is read from memory is there)
     w.done.extend((0..g.nodes.len()).filter(|n| !matches!(g.nodes[*n], Node::Op(..) | Node::Sqrt(_))));
     // in a loop, what a root or a division needs of the round before stays in a register: written to
@@ -904,8 +1061,18 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i6
     }
     let mut zeros: Option<V> = None;
     let mut checked: HashSet<N> = HashSet::default();
+    let or = |f: &mut Func, out: &mut Vec<Ins>, zeros: Option<V>, is: V| match zeros {
+        None => is,
+        Some(before) => {
+            let dst = f.fresh_pair();
+            out.push(Ins::Pair { op: "orpd", dst, a: is, b: Two::Reg(before) });
+            dst
+        }
+    };
     for n in divisions {
         match p.of.get(&n) {
+            _ if w.done.contains(&n) => {}
+            Some((at, _)) if w.four_of.contains_key(at) => w.four(f, w.four_of[at]),
             Some((at, 0)) => {
                 let [a, b] = p.pairs[*at];
                 w.both(f, a, b);
@@ -918,6 +1085,15 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i6
         if !same {
             continue;
         }
+        // (four at a time: theirs are looked at with them)
+        let mut last = None;
+        for (divisors, is) in std::mem::take(&mut w.zeros) {
+            checked.extend(divisors);
+            if last != Some(is) {
+                zeros = Some(or(f, &mut w.out, zeros, is));
+            }
+            last = Some(is);
+        }
         for (at, _) in &g.checks {
             let Some((q, 0)) = p.of.get(at) else { continue };
             let [a, b] = p.pairs[*q];
@@ -928,14 +1104,7 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i6
             let src = w.both(f, a, b);
             let is = f.fresh_pair();
             w.out.push(Ins::Pair { op: "cmpeqpd", dst: is, a: src, b: Two::Bits(0) });
-            zeros = Some(match zeros {
-                None => is,
-                Some(before) => {
-                    let dst = f.fresh_pair();
-                    w.out.push(Ins::Pair { op: "orpd", dst, a: is, b: Two::Reg(before) });
-                    dst
-                }
-            });
+            zeros = Some(or(f, &mut w.out, zeros, is));
         }
     }
     for (n, at) in &g.checks {
@@ -993,6 +1162,11 @@ fn rewritten(f: &mut Func, code: &[Ins], live: &[V], from: &HashMap<V, (Base, i6
     // the registers there are, but for those that hold something all through
     let mut through: HashSet<V> = live.iter().copied().filter(|v| !inside.contains(v)).collect();
     through.extend(out.iter().flat_map(|i| i.uses()).filter(|v| f.float[*v] && !inside.contains(v)));
+    // (nor for a number only this code read, which is in the program's data now)
+    let (all, _) = counts(f);
+    let mut here: HashMap<V, u32> = HashMap::default();
+    code.iter().for_each(|ins| ins.each_use(|v| *here.entry(v).or_default() += 1));
+    through.retain(|v| !(numbers.contains_key(v) && here.get(v) == Some(&all[*v])));
     let registers = float_allocatable(f).count_ones() as usize;
     let most = registers.checked_sub(through.len()).filter(|n| *n >= 6)?;
     let after: HashSet<V> = live.iter().copied().collect();
