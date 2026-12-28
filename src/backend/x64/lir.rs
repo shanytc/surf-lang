@@ -12681,52 +12681,101 @@ fn table_number(addr: &Addr, size: u8, signed: bool, known: &HashMap<V, i64>, sy
 /// whose every mention in the code is a read through their address (`*(t + i)`, `t[i]`), never
 /// written, nor their address given anywhere; and floats (a `const` too) only ever read by name. By symbol: the bytes each starts with, and its size.
 pub(super) fn read_only_tables(cg: &CodeGen, nodes: &[IRNode]) -> HashMap<String, (Vec<u8>, i64)> {
-    // whether `e` uses global `g` only to read it
-    fn reads(e: &Expr, g: (&str, bool)) -> bool {
-        match e {
-            Expr::Unary { op: Token::Star, expr } => at(expr, g),
-            Expr::Variable(v) => v != g.0 || g.1,
-            Expr::Unary { op: Token::Ampersand, expr } if mentions(expr, g) => false,
-            _ => children(e).into_iter().all(|c| reads(c, g)),
+    /// The tables asked about, by name (and whether a mention by name alone reads it), and those used otherwise:
+    /// the program is walked once for all of them.
+    struct Asked<'a> {
+        tables: HashMap<&'a str, bool>,
+        others: std::cell::RefCell<HashSet<String>>,
+    }
+    impl Asked<'_> {
+        fn no(&self, v: &str) {
+            if self.tables.contains_key(v) {
+                self.others.borrow_mut().insert(v.to_string());
+            }
+        }
+        // (a mention by name alone)
+        fn named(&self, v: &str) {
+            if self.tables.get(v) == Some(&false) {
+                self.others.borrow_mut().insert(v.to_string());
+            }
+        }
+        // `e`'s uses of the tables: each has to only read it
+        fn reads(&self, e: &Expr) {
+            match e {
+                Expr::Unary { op: Token::Star, expr } => self.at(expr),
+                Expr::Variable(v) => self.named(v),
+                Expr::Unary { op: Token::Ampersand, expr } => self.mentions(expr),
+                _ => children(e).into_iter().for_each(|c| self.reads(c)),
+            }
+        }
+        // address `e`: a table's (or moved from it) is fine, with nothing else of the table's in it
+        fn at(&self, e: &Expr) {
+            match e {
+                Expr::Variable(_) => {}
+                Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(_)) => {}
+                Expr::Cast { expr, .. } => self.at(expr),
+                Expr::Binary { left, op: Token::Plus | Token::Minus, right } => {
+                    self.at(left);
+                    self.reads(right);
+                }
+                _ => self.reads(e),
+            }
+        }
+        // `e` may give the address of what's in it, or write it
+        fn mentions(&self, e: &Expr) {
+            match e {
+                Expr::Variable(v) => self.no(v),
+                _ => children(e).into_iter().for_each(|c| self.mentions(c)),
+            }
+        }
+        fn look(&self, nodes: &[IRNode]) {
+            for n in nodes {
+                match n {
+                    IRNode::Function { body, .. } => self.look(body),
+                    IRNode::Assign { name, value } => {
+                        self.no(name);
+                        self.reads(value);
+                    }
+                    IRNode::Store { dst, value } => {
+                        self.mentions(dst);
+                        self.reads(value);
+                    }
+                    IRNode::Eval(e) | IRNode::Return(Some(e)) => self.reads(e),
+                    IRNode::Call { args, .. } => args.iter().for_each(|a| self.reads(a)),
+                    IRNode::Print { args, .. } => args.iter().for_each(|a| match a {
+                        PrintArg::Expr(e) => self.reads(e),
+                        PrintArg::Variable(v) => self.named(v),
+                        PrintArg::Literal(_) => {}
+                    }),
+                    IRNode::If { cond, then_branch, else_branch } => {
+                        self.reads(cond);
+                        self.look(then_branch);
+                        self.look(else_branch.as_deref().unwrap_or_default());
+                    }
+                    IRNode::Loop { cond, body, step } => {
+                        cond.iter().for_each(|c| self.reads(c));
+                        self.look(body);
+                        self.look(step);
+                    }
+                    IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Break(_) | IRNode::Continue(_) => {}
+                }
+            }
         }
     }
-    // whether address `e` is `g`'s (or moved from it) with nothing else of `g`'s in it
-    fn at(e: &Expr, g: (&str, bool)) -> bool {
-        match e {
-            Expr::Variable(v) if v == g.0 => true,
-            Expr::Unary { op: Token::Ampersand, expr } if matches!(&**expr, Expr::Variable(v) if v == g.0) => true,
-            Expr::Cast { expr, .. } => at(expr, g),
-            Expr::Binary { left, op: Token::Plus | Token::Minus, right } => at(left, g) && reads(right, g),
-            _ => reads(e, g),
-        }
+    let tables = || cg.globals.iter().filter_map(|g| if let Some(crate::frontend::Data::Bytes(bytes)) = &g.data { Some((g, bytes)) } else { None });
+    let asked: HashMap<&str, bool> = tables().map(|(g, _)| (g.name.as_str(), g.kind == VarKind::Float || g.name.starts_with("__sf_short"))).collect();
+    if asked.is_empty() {
+        return HashMap::default();
     }
-    fn mentions(e: &Expr, g: (&str, bool)) -> bool {
-        matches!(e, Expr::Variable(v) if v == g.0) || children(e).into_iter().any(|c| mentions(c, g))
-    }
-    fn fine(nodes: &[IRNode], g: (&str, bool)) -> bool {
-        nodes.iter().all(|n| match n {
-            IRNode::Function { body, .. } => fine(body, g),
-            IRNode::Assign { name, value } => name != g.0 && reads(value, g),
-            IRNode::Store { dst, value } => !mentions(dst, g) && reads(value, g),
-            IRNode::Eval(e) | IRNode::Return(Some(e)) => reads(e, g),
-            IRNode::Call { args, .. } => args.iter().all(|a| reads(a, g)),
-            IRNode::Print { args, .. } => args.iter().all(|a| match a {
-                PrintArg::Expr(e) => reads(e, g),
-                PrintArg::Variable(v) => v != g.0 || g.1,
-                PrintArg::Literal(_) => true,
-            }),
-            IRNode::If { cond, then_branch, else_branch } => reads(cond, g) && fine(then_branch, g) && else_branch.as_ref().is_none_or(|b| fine(b, g)),
-            IRNode::Loop { cond, body, step } => cond.as_ref().is_none_or(|c| reads(c, g)) && fine(body, g) && fine(step, g),
-            IRNode::VarDecl(_) | IRNode::Return(None) | IRNode::Break(_) | IRNode::Continue(_) => true,
-        })
-    }
-    cg.globals
-        .iter()
-        .filter_map(|g| match &g.data {
-            Some(crate::frontend::Data::Bytes(bytes)) if fine(nodes, (&g.name, g.kind == VarKind::Float || g.name.starts_with("__sf_short"))) => Some((g.symbol.clone(), (bytes.clone(), g.bytes))),
-            _ => None,
-        })
-        .collect()
+    let others: HashSet<String> = crate::fast::parts(nodes, |part| {
+        let asked = Asked { tables: asked.clone(), others: Default::default() };
+        asked.look(part);
+        asked.others.into_inner()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    tables().filter(|(g, _)| !others.contains(&g.name)).map(|(g, bytes)| (g.symbol.clone(), (bytes.clone(), g.bytes))).collect()
 }
 
 /// A block that ends by testing a bool a comparison just set (seen through copies of it, as a

@@ -3225,6 +3225,48 @@ fn drop_c_static(tokens: &mut Vec<Tok>) {
     }
 }
 
+/// The tokens of the runtime's text `text`, Surf's own and written its way: none of what `preprocess` looks for in a
+/// program is in it (see the test `runtime::tests::the_runtime_has_no_errors`), so it isn't looked for, and the text
+/// is read once.
+pub(super) fn own(name: &str, text: &str) -> TokenStream {
+    let options = Options::default();
+    let mut p = Pre { root: options.dir.clone(), ..Pre::default() };
+    let built_in: String = predefined(options.target).iter().map(|(n, v)| format!("#define {n} {v}\n")).collect();
+    p.file("<built-in>", &built_in, &options.dir, None);
+    let main = p.sources.add(name, text);
+    p.sources.main = main;
+    let (start, end) = (p.sources.files[main].start, p.sources.files[main].end);
+    // (cut where a function starts, each part made tokens on a thread)
+    let chars = &p.sources.text[..end];
+    let threads = crate::fast::threads(end - start, 32_000);
+    let mut cuts = vec![start];
+    for k in 1..threads {
+        let from = (start + (end - start) * k / threads).max(cuts[k - 1] + 1);
+        cuts.push((from..end).find(|&i| chars[i - 1] == '\n' && chars[i..].starts_with(&['f', 'n', ' '])).unwrap_or(end));
+    }
+    cuts.push(end);
+    let mut pieces = Vec::with_capacity(threads);
+    for (tokens, errors, unterminated) in crate::fast::abreast(threads, |k| lexed(&chars[..cuts[k + 1]], cuts[k])) {
+        pieces.push(tokens);
+        p.errors.extend(errors);
+        p.hit_unterminated_string |= unterminated;
+    }
+    p.out = crate::fast::joined(pieces, 1, |_, _| {});
+    let eof = p.out.last().map_or(start, |(_, s)| s.end);
+    p.out.push((Token::EOF, Span::at(eof)));
+    TokenStream {
+        generics: None,
+        input: p.sources.text.clone(),
+        end: p.out.len().saturating_sub(1),
+        tokens: Arc::new(p.out),
+        next: 0,
+        errors: p.errors,
+        hit_unterminated_string: p.hit_unterminated_string,
+        sources: Arc::new(p.sources),
+        modules: Arc::new(p.modules),
+    }
+}
+
 pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options) -> TokenStream {
     let dir = path.and_then(Path::parent).map(Path::to_path_buf).filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| options.dir.clone());
     let mut p = Pre { root: dir.clone(), ..Pre::default() };

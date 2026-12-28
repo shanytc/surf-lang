@@ -764,6 +764,9 @@ impl Types {
         // (a function is looked at again only if that may find something: see `Visits`)
         let names: HashSet<&str> = nodes.iter().filter_map(|n| match n { IRNode::Function { name, .. } => Some(name.as_str()), _ => None }).collect();
         let alone = !names.iter().any(|n| n.starts_with("__sf_lambda"));
+        // (the runtime's own functions, whose types are all written, have nothing to learn from others, nor of the
+        // program's lambdas: each is looked at on its own whatever else is found)
+        let own: Vec<bool> = nodes.iter().map(|n| matches!(n, IRNode::Function { name, .. } if super::runtime::is_runtime(name) && super::runtime::written(name))).collect();
         let mut visits = vec![Visits::default(); nodes.len()];
         for hints in [false, true] {
             t.hints = hints;
@@ -773,20 +776,24 @@ impl Types {
                     let ty = t.of(init);
                     t.set(var, ty);
                 }
-                for (n, visit) in nodes.iter().zip(&mut visits) {
+                for ((n, visit), own) in nodes.iter().zip(&mut visits).zip(&own) {
                     match n {
                         IRNode::Function { name, body, .. } => {
-                            if visit.done && visit.shared == t.found_shared && !(hints && visit.hintable) {
+                            if visit.done && (*own || visit.shared == t.found_shared) && !(hints && visit.hintable) {
                                 continue;
                             }
-                            t.current = alone.then(|| name.clone());
+                            t.current = (alone || *own).then(|| name.clone());
                             t.found_here = false;
+                            t.unsure = false;
+                            t.asked.borrow_mut().clear();
                             t.hintable.set(false);
                             visit.shared = t.found_shared;
                             for stmt in body {
                                 t.stmt(name, stmt);
                             }
-                            *visit = Visits { done: !t.found_here, hintable: !hints && t.hintable.get(), ..*visit };
+                            // (once is enough if what it says of each variable was found before any other asked)
+                            let done = !t.found_here || t.current.is_some() && !t.unsure;
+                            *visit = Visits { done, hintable: !hints && t.hintable.get(), ..*visit };
                             t.current = None;
                         }
                         IRNode::VarDecl(_) => t.stmt("", n),

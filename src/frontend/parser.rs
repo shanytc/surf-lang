@@ -1015,7 +1015,7 @@ impl Parser {
         let theirs = |s: &super::structs::StructDef| (["List<", "Map<", "Set<"].iter().any(|name| s.name.starts_with(name)) || super::algorithms::counted_queue(&s.name)) && !self.in_library(s.span);
         self.defs.own_collections = self.defs.structs.iter().any(theirs);
         if self.trusted {
-            self.defs.vectors = Some(super::vectors::used(&nodes, &self.defs));
+            self.defs.vectors = Some(runtime::VECTORS);
             return Ok(nodes);
         }
         self.rewrite_atomics(&mut nodes);
@@ -1087,7 +1087,15 @@ impl Parser {
     /// what they take and give; and whether it has vectors. Its errors are looked for only if it isn't `trusted`: it's
     /// the same in every program (see the test `the_runtime_has_no_errors`).
     pub(crate) fn runtime(source: &str, trusted: bool) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>, bool) {
-        let mut runtime = Parser::from_source(runtime::FILE, source, None, &preprocess::Options::default()).named(runtime::FILE);
+        // (its text is Surf's own: nothing of other languages' to look for in it)
+        let mut runtime = if trusted {
+            let mut quick = Parser::from_stream(preprocess::own(runtime::FILE, source));
+            quick.defs.windows = preprocess::Options::default().target.os == crate::backend::Os::Windows;
+            quick
+        } else {
+            Parser::from_source(runtime::FILE, source, None, &preprocess::Options::default())
+        }
+        .named(runtime::FILE);
         runtime.is_runtime = true;
         runtime.trusted = trusted;
         if trusted {

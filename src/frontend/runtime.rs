@@ -423,6 +423,9 @@ pub const SOURCE: &str = concat!(include_str!("runtime.sf"), include_str!("strin
 /// can't come to call it either (see `text_wants_math`).
 pub const SOURCE_WITHOUT_MATH: &str = concat!(include_str!("runtime.sf"), include_str!("strings.sf"), include_str!("limbs.sf"));
 
+/// Whether the runtime has vectors in it.
+pub const VECTORS: bool = false;
+
 /// Whether `name` is a math function's.
 fn names_math(name: &str) -> bool {
     own_shared(name).is_some() || (name.starts_with(PREFIX) && math(name))
