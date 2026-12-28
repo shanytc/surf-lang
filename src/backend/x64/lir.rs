@@ -17629,7 +17629,8 @@ fn shared_tails(f: &mut Func) {
 /// For the faster code, a block that ends by jumping to a small block laid out elsewhere (Crunch's
 /// `n = 3 * n + 1`, then the halving that follows every step) takes a copy of that block's code
 /// and its end: the jump goes, and the copy goes on where the block would. (For the shorter code only a block
-/// that's nothing but a test, 4 bytes more: the copy is more code. Nor outside loops, where one jump doesn't show.)
+/// that's nothing but a test, 4 bytes more, and only for a jump made as often as the block runs, not one into a loop: the
+/// copy is more code. Nor outside loops, where one jump doesn't show.)
 fn tail_copies(f: &mut Func) {
     let most = if f.small { 0 } else { 3 };
     for i in 0..f.order.len() {
@@ -17637,7 +17638,7 @@ fn tail_copies(f: &mut Func) {
         let Term::Jmp(b) = f.blocks[a].term else { continue };
         let next = f.order.get(i + 1).copied();
         let small = f.blocks[b].weight > 1 && f.blocks[b].ins.len() <= most && f.blocks[b].ins.iter().all(|ins| !matches!(ins, Ins::Call { .. } | Ins::Vector(_) | Ins::Wide(_) | Ins::Params(_) | Ins::Fill { .. } | Ins::Utf8 { .. }));
-        if b == a || Some(b) == next || b == f.order[0] || !small || !matches!(f.blocks[b].term, Term::Br { .. }) {
+        if b == a || Some(b) == next || b == f.order[0] || !small || f.small && f.blocks[a].weight < f.blocks[b].weight || !matches!(f.blocks[b].term, Term::Br { .. }) {
             continue;
         }
         let (ins, term) = (f.blocks[b].ins.clone(), f.blocks[b].term.clone());
