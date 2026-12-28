@@ -309,7 +309,7 @@ large
 ```
 
 ### Bit operators
-`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Surf asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`); one with all 32 bits set is the int those bits make (`0xFFFFFFFF` is -1), and next to a `u32` or a 64-bit number the number it spells (4294967295).
+`&`, `|`, `^`, `<<`, `>>` (keeps the sign) and `~`, with C's precedence, plus `&=`, `|=`, `^=`, `<<=`, `>>=`. C reads `flags & 4 != 0` as `flags & (4 != 0)` while Rust and Python read `(flags & 4) != 0`, so Surf asks for parentheses there. Numbers can be written in hexadecimal, binary or octal as C, Rust, Python and JavaScript write them (`0xFF`, `0b1010`, `0o17`), and their digits parted where that reads better (`1_000_000`, `0xffff_0000`, C++'s `1'000'000`); one with all 32 bits set is the int those bits make (`0xFFFFFFFF` is -1), and next to a `u32` or a 64-bit number the number it spells (4294967295).
 ```c
 fn main() {
     let flags = 0b101;
@@ -3260,6 +3260,42 @@ Ann 31, Bob 31, Cid 19, Dan 45
 Cid 19, Ann 31, Bob 31, Dan 45
 Dan 45, Cid 19, Bob 31, Ann 31
 [3, 2, 1] true
+```
+
+### Counting and turning bits
+
+The bits of a whole number are counted and moved as in the language you know. Each is one instruction where the
+processor has it (`tzcnt`, `lzcnt`, `popcnt`, `ror`), and so is a turn written by hand, `(x << 7) | (x >> 25)`:
+
+| | zeros above | zeros below | ones | bits it takes | turned left |
+|---|---|---|---|---|---|
+| Rust | `x.leading_zeros()` | `x.trailing_zeros()` | `x.count_ones()` | `x.ilog2() + 1` | `x.rotate_left(7)` |
+| C (gcc) | `__builtin_clz(x)` | `__builtin_ctz(x)` | `__builtin_popcount(x)` | | `_rotl(x, 7)` |
+| C++ | `std::countl_zero(x)` | `std::countr_zero(x)` | `std::popcount(x)` | `std::bit_width(x)` | `std::rotl(x, 7)` |
+| Java | `Integer.numberOfLeadingZeros(x)` | `Integer.numberOfTrailingZeros(x)` | `Integer.bitCount(x)` | | `Integer.rotateLeft(x, 7)` |
+| C# | `BitOperations.LeadingZeroCount(x)` | `BitOperations.TrailingZeroCount(x)` | `BitOperations.PopCount(x)` | `BitOperations.Log2(x) + 1` | `BitOperations.RotateLeft(x, 7)` |
+| Go | `bits.LeadingZeros32(x)` | `bits.TrailingZeros32(x)` | `bits.OnesCount32(x)` | `bits.Len32(x)` | `bits.RotateLeft32(x, 7)` |
+| Python | | | `x.bit_count()` | `x.bit_length()` | |
+| JavaScript | `Math.clz32(x)` | | | | |
+
+Also `leading_ones`, `trailing_ones`, `count_zeros`, `is_power_of_two`, `next_power_of_two`, `swap_bytes` and
+`reverse_bits` (Rust), `std::bit_ceil`, `std::bit_floor`, `std::has_single_bit`, `std::byteswap` (C++),
+`Integer.highestOneBit`, `lowestOneBit`, `reverse`, `reverseBytes` and the same of `Long` (Java), `bits.Reverse32`,
+`bits.ReverseBytes32` (Go). A 0 has as many zeros above and below as it has bits.
+
+```c
+fn main() {
+    let x = 0x00f0_0100u32;
+    print(x.leading_zeros(), " ", x.trailing_zeros(), " ", x.count_ones(), " ", bits.Len32(x));
+    print(std::rotl(x, 12) == x.rotate_right(20), " ", Integer.bitCount(255), " ", Math.clz32(1));
+    print(40u32.next_power_of_two(), " ", std::bit_floor(40u32), " ", (0x1234u16).swap_bytes() == 0x3412u16);
+}
+```
+
+```bash
+8 8 5 24
+true 8 31
+64 32 true
 ```
 
 ### Tuples

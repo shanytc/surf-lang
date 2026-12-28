@@ -49,6 +49,7 @@ pub(super) const RANGES: &str = include_str!("ranges.sf");
 const VECTORS: &str = include_str!("vectors.sf");
 /// what compares two values, and Rust's `Ordering` (see `orders.rs`)
 const ORDERS: &str = include_str!("orders.sf");
+const BITS_FILE: &str = include_str!("bits.sf");
 const ORDERING: &str = include_str!("ordering.sf");
 /// Rust's `Result`, written in Surf (added to a program that uses it).
 const RESULT: &str = include_str!("result.sf");
@@ -79,6 +80,9 @@ const CLONGS: &str = include_str!("clongs.sf");
 /// Python's modules that are Surf's own (`import threading`, `import queue`): nothing to read.
 const BUILT_IN_MODULES: [&str; 15] = ["functools", "bisect", "heapq", "sys", "threading", "queue", "concurrent.futures", "multiprocessing", "java.math", "java.math.BigInteger", "decimal", "fractions", "itertools", "collections", "numpy"];
 
+/// Go's packages whose functions Surf has: there's nothing to read for them.
+const GO_MODULES: [&str; 9] = ["math/big", "os", "math/bits", "sort", "slices", "cmp", "strings", "sync", "sync/atomic"];
+
 /// Whether module `name` is Surf's own: one of `BUILT_IN_MODULES`, or Java's `java.util` (its
 /// lists and maps: `java.util.HashMap`, `java.util.*`).
 fn built_in_module(name: &str) -> bool {
@@ -87,7 +91,7 @@ fn built_in_module(name: &str) -> bool {
 
 /// The names of Surf's libraries written in Surf, as files of a program they're added to: they
 /// may name things as the runtime does (`__sf_...`).
-pub const LIBRARIES: [&str; 21] = ["orders.sf", "ordering.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
+pub const LIBRARIES: [&str; 22] = ["bits.sf", "orders.sf", "ordering.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "clongs.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf", "complex.sf", "matrix.sf", "threads.sf", "bignum.sf", "decimal.sf", "fraction.sf"];
 
 /// Tuples as other languages write them, made Surf's `TupleN<...>` (see `tuples.sf`): Python's
 /// `tuple[int, str]` and `Tuple[int, str]`, C++'s `std::pair<A, B>` and `std::tuple<...>`;
@@ -3250,6 +3254,10 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     if found.has(&p.out, NEWS) {
         super::algorithms::new_of_type(&mut p.out);
     }
+    // a program that asks something of a number's bits gets the file that's written in
+    if found.has(&p.out, BITS) && super::bits::bits(&mut p.out) {
+        p.file("bits.sf", BITS_FILE, &dir, None);
+    }
     // a program that searches by halves, any language's way, gets the file those are written in
     let orders = if found.has(&p.out, ORDERED) { super::orders::orders(&mut p.out, &p.imports) } else { Default::default() };
     if orders.compares {
@@ -3443,6 +3451,8 @@ const QUEUES: u32 = 1 << 21;
 const NEWS: u32 = 1 << 22;
 /// sorts by an order of the program's own, and what compares two values
 const ORDERED: u32 = 1 << 23;
+/// what's asked of a number's bits, see `bits.rs`
+const BITS: u32 = 1 << 24;
 
 /// Which of the other languages' spellings a program's tokens may have, found in one look through
 /// them: each pass that writes some of them Surf's way is run only if there's a word (or a number,
@@ -3558,6 +3568,7 @@ fn kinds_of(w: &str) -> u32 {
         "heapq" | "heapify" | "heappush" | "heappop" | "heapreplace" | "heappushpop" | "nsmallest" | "nlargest" | "BinaryHeap" | "PriorityQueue" | "priority_queue" => HEAPS,
         _ if w.starts_with("Tuple") => TUPLED | TUPLE_NAMES,
         _ if ["atomic", "Atomic", "pthread_", "thrd_", "mtx_"].iter().any(|p| w.starts_with(p)) => THREADING,
+        _ if super::bits::asks(w) => BITS,
         _ => 0,
     }
 }
@@ -5454,7 +5465,7 @@ impl Pre {
                 end
             }
             // Go's `import "math/big"`: Surf's own (see `bignum.sf`); and `import "os"` (see `args.sf`)
-            _ if matches!(tokens.get(i + 1), Some((Token::StringLiteral(path), _)) if path == "math/big" || path == "os") => {
+            _ if matches!(tokens.get(i + 1), Some((Token::StringLiteral(path), _)) if GO_MODULES.contains(&path.as_str())) => {
                 self.go_big |= matches!(tokens.get(i + 1), Some((Token::StringLiteral(path), _)) if path == "math/big");
                 let next = i + 2;
                 if tokens.get(next).is_some_and(|(t, _)| *t == Token::SemiColon) { next + 1 } else { next }

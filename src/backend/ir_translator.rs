@@ -290,7 +290,7 @@ impl IRTranslator {
         }
         // (64-bit numbers handed over in registers: see `by_value`; a library's functions are others' to call)
         let by_value = if opt >= Opt::O1 && target.is_64_bit() && shared.is_none() && functions.contains_key("main") {
-            crate::frontend::by_value::plan(&chosen, functions, &mut types, |name| matches!(name, "__sf_low_zeros" | "__sf_hash_wide"))
+            crate::frontend::by_value::plan(&chosen, functions, &mut types, |name| matches!(name, "__sf_low_zeros" | "__sf_hash_wide") || name.starts_with("__sf_bits_"))
         } else {
             Default::default()
         };

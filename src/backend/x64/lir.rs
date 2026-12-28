@@ -33,8 +33,10 @@ mod ahead;
 mod choices;
 mod sums;
 mod held;
+mod lanes;
 mod own;
 mod walks;
+mod turns;
 mod twos;
 
 use super::{is_comparison, CodeGen, SYSV_ARGS, WIN_ARGS};
@@ -477,6 +479,19 @@ impl BinOp {
     }
 }
 
+/// What `Ins::Count` counts of a number's bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counted {
+    /// the 0s it ends with
+    Low,
+    /// the 0s it begins with (`lzcnt`, on what has AVX2; others run it as `bsr`, which gives something else)
+    High,
+    /// not a count: the place of its highest 1, of one that isn't 0
+    Highest,
+    /// the 1s in it (`popcnt`, on what has AVX2)
+    Ones,
+}
+
 /// An operation. `dst` is written after everything else is read (the code written for each sees
 /// to that, whatever registers they're in). `wide` ones work on 64 bits, the others on 32.
 #[derive(Clone, Debug)]
@@ -504,8 +519,8 @@ enum Ins {
     /// `dst` = `-a` (`neg`) or `~a`, 32 bits
     Un { neg: bool, dst: V, a: V },
     /// `dst` = how many 0 bits `a` ends with, 32 bits (`tzcnt`, which processors without it run as
-    /// `bsf`: the same for what isn't 0; see `halving`)
-    Ctz { wide: bool, dst: V, a: V },
+    /// `bsf`: the same for what isn't 0; see `halving`), or another count of its bits
+    Count { what: Counted, wide: bool, dst: V, a: V },
     /// `dst` = `a << count` (`left`) or `a >> count` (keeping the sign)
     Shift { left: bool, wide: bool, dst: V, a: V, count: Op },
     /// `dst` = `a / b` or (`rem`) `a % b`, 32 bits, toward zero
@@ -720,7 +735,7 @@ impl Ins {
             | Ins::Bin { dst, .. }
             | Ins::BinMem { dst, .. }
             | Ins::Un { dst, .. }
-            | Ins::Ctz { dst, .. }
+            | Ins::Count { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
             | Ins::DivWide { dst, .. }
@@ -789,7 +804,7 @@ impl Ins {
             | Ins::Bin { dst, .. }
             | Ins::BinMem { dst, .. }
             | Ins::Un { dst, .. }
-            | Ins::Ctz { dst, .. }
+            | Ins::Count { dst, .. }
             | Ins::Shift { dst, .. }
             | Ins::Div { dst, .. }
             | Ins::DivWide { dst, .. }
@@ -893,7 +908,7 @@ impl Ins {
                 out.push(*a);
                 op(count, &mut out);
             }
-            Ins::Un { a, .. } | Ins::Ctz { a, .. } | Ins::Turn { a, .. } => out.push(*a),
+            Ins::Un { a, .. } | Ins::Count { a, .. } | Ins::Turn { a, .. } => out.push(*a),
             Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(*a);
                 out.push(*b);
@@ -1010,7 +1025,7 @@ impl Ins {
                 out.push(a);
                 op(count, &mut out);
             }
-            Ins::Un { a, .. } | Ins::Ctz { a, .. } | Ins::Turn { a, .. } => out.push(a),
+            Ins::Un { a, .. } | Ins::Count { a, .. } | Ins::Turn { a, .. } => out.push(a),
             Ins::Div { a, b, .. } | Ins::DivWide { a, b, .. } | Ins::MulHigh { a, b, .. } | Ins::DivRem { a, b, .. } => {
                 out.push(a);
                 out.push(b);
@@ -1124,7 +1139,7 @@ impl Ins {
                 | Ins::Lea { .. }
                 | Ins::Bin { .. }
                 | Ins::Un { .. }
-                | Ins::Ctz { .. }
+                | Ins::Count { .. }
                 | Ins::Shift { .. }
                 | Ins::ShiftZeros { .. }
                 | Ins::Turn { .. }
@@ -1224,6 +1239,20 @@ impl Term {
 
 // ---- loops done several elements at a time ----
 
+/// What `bits.sf`'s function `name` counts with one instruction on `cpu`, and whether of a 64-bit number.
+fn counted_bits(name: &str, cpu: Cpu) -> Option<(Counted, bool)> {
+    let (what, size) = name.strip_prefix("__sf_bits_")?.rsplit_once('_')?;
+    let what = match what {
+        "low" => Counted::Low,
+        "top" => Counted::Highest,
+        "high" if cpu == Cpu::Sse2 => Counted::Highest,
+        "high" => Counted::High,
+        "ones" if cpu >= Cpu::Avx2 => Counted::Ones,
+        _ => return None,
+    };
+    Some((what, size == "64"))
+}
+
 /// The bytes of a vector register on `cpu`: SSE2's xmm, AVX2's ymm or AVX-512's zmm.
 /// Which values of a kernel change from round to round: elements read, and what's worked out
 /// from them.
@@ -1315,6 +1344,8 @@ enum VBin {
     Xor,
     Max,
     Min,
+    /// the second where the first's bits are 0
+    AndNot,
 }
 
 /// A value of a kernel, worked out in every lane of a vector register: `S` is what a value that's
@@ -1329,8 +1360,8 @@ enum LanesOf<S> {
     /// the counter, the counter + 1, ...
     Counter,
     Bin(VBin, usize, usize),
-    /// shifted left, or right keeping the sign, by a number of bits
-    Shift { left: bool, a: usize, by: u8 },
+    /// shifted by a number of bits
+    Shift { way: lanes::Way, a: usize, by: u8 },
     /// every bit flipped
     Not(usize),
     /// -1 in the lanes where the comparison holds, 0 in the others (as signed ints)
@@ -3676,7 +3707,7 @@ fn wide_uses(body: &[IRNode], named: bool) -> (HashMap<String, usize>, HashMap<S
             }
             match e {
                 Expr::Call { name, args } if wide_name(e) => self.operation(name, args, false),
-                Expr::Call { name, args } if name == "__sf_wide_truth" || name == "__sf_low_zeros" => args.iter().for_each(|a| self.value(a)),
+                Expr::Call { name, args } if name == "__sf_wide_truth" || name == "__sf_low_zeros" || name.starts_with("__sf_bits_") => args.iter().for_each(|a| self.value(a)),
                 // (`return x`: copied to where the caller wants it)
                 Expr::Call { name, args } if self.named && name == COPY && matches!(args[..], [_, _, Expr::Literal(Literal::Int(8))]) => {
                     self.other(&args[0]);
@@ -5778,7 +5809,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         let value = self.read(&halving.n);
         let a = self.reg(value, false);
         let zeros = self.v(false);
-        self.emit(Ins::Ctz { wide: false, dst: zeros, a });
+        self.emit(Ins::Count { what: Counted::Low, wide: false, dst: zeros, a });
         let shifted = self.v(false);
         self.emit(Ins::Shift { left: false, wide: false, dst: shifted, a, count: Op::R(zeros) });
         self.assign(&halving.n, Op::R(shifted));
@@ -7874,6 +7905,21 @@ impl<'c, 'a> Lower<'c, 'a> {
             self.emit(Ins::Prefetch { addr: Addr::at(base, disp) });
             return Op::I(0);
         }
+        // (counts of a number's bits: `bits.sf`'s functions, whose own code is for the other generators)
+        if let Some((what, wide)) = counted_bits(name, self.cg.cpu)
+            && let [x] = args
+        {
+            let v = if wide { self.wide_value(x) } else { self.expr(x) };
+            let a = self.reg(v, wide);
+            let dst = self.v(false);
+            self.emit(Ins::Count { what, wide, dst, a });
+            if what != Counted::Highest || name.starts_with("__sf_bits_top") {
+                return Op::R(dst);
+            }
+            let zeros = self.v(false);
+            self.emit(Ins::Bin { op: BinOp::Xor, wide: false, dst: zeros, a: dst, b: Op::I(if wide { 63 } else { 31 }) });
+            return Op::R(zeros);
+        }
         // (the 0s a 64-bit number ends with: `strings.sf`'s `__sf_low_zeros`)
         if name == "__sf_low_zeros"
             && let [x] = args
@@ -7881,7 +7927,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             let v = self.wide_value(x);
             let a = self.reg(v, true);
             let dst = self.v(false);
-            self.emit(Ins::Ctz { wide: true, dst, a });
+            self.emit(Ins::Count { what: Counted::Low, wide: true, dst, a });
             return Op::R(dst);
         }
         // (how many bytes are the same, of 16 at most: the 0s that the mask of those that differ ends
@@ -7898,7 +7944,7 @@ impl<'c, 'a> Lower<'c, 'a> {
             let (same, differ, count) = (self.v(false), self.v(false), self.v(false));
             self.emit(Ins::Alike { dst: same, first, second });
             self.emit(Ins::Un { neg: false, dst: differ, a: same });
-            self.emit(Ins::Ctz { wide: false, dst: count, a: differ });
+            self.emit(Ins::Count { what: Counted::Low, wide: false, dst: count, a: differ });
             if CodeGen::constant(most) == Some(16) {
                 return Op::R(count);
             }
@@ -8880,6 +8926,12 @@ impl<'c, 'a> Lower<'c, 'a> {
             return self.float_lanes(e, plan, changed);
         }
         let ints = |plan: &Plan| plan.size != 1;
+        // (a variable of the loop's own: the value it was last given)
+        if let Expr::Variable(v) = e
+            && let Some((_, at)) = plan.temps.iter().find(|(t, _)| *t == v.as_str())
+        {
+            return Some(*at);
+        }
         let value = match e {
             Expr::Unary { op: Token::Star, expr } => {
                 let array = self.array_ref(expr, plan, changed)?;
@@ -8899,6 +8951,12 @@ impl<'c, 'a> Lower<'c, 'a> {
             _ if !self.is_ptr(e) && self.invariant(e, changed) => {
                 if !small_int(&self.cg.types.of(e).resolved()) {
                     return None;
+                }
+                // (a number there already)
+                if let Some(c) = CodeGen::constant(e)
+                    && let Some(found) = plan.values.iter().position(|v| matches!(v, LanesOf::Splat(e) if CodeGen::constant(e) == Some(c)))
+                {
+                    return Some(found);
                 }
                 LanesOf::Splat(e)
             }
@@ -8922,8 +8980,9 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if *op == Token::Shr && self.cg.types.of(left).resolved() != Ty::Int {
                     return None;
                 }
-                LanesOf::Shift { left: *op == Token::Shl, a: self.lanes(left, plan, changed)?, by: by as u8 }
+                LanesOf::Shift { way: if *op == Token::Shl { lanes::Way::Left } else { lanes::Way::Right }, a: self.lanes(left, plan, changed)?, by: by as u8 }
             }
+            Expr::Ternary { cond, then, otherwise } => return self.choice_lanes((cond, then, otherwise), plan, changed),
             // (a comparison as a number, `n += a[i] > 30`: 1 in the lanes where it holds, else 0)
             Expr::Binary { op, .. } if is_comparison(op) || matches!(op, Token::AndAnd | Token::OrOr) => {
                 let mask = self.mask(e, plan, changed)?;
@@ -8943,6 +9002,12 @@ impl<'c, 'a> Lower<'c, 'a> {
                 if self.is_ptr(left) || self.is_ptr(right) {
                     return None;
                 }
+                // (an unsigned number moved right, its upper bits then taken away)
+                if op == VBin::And
+                    && let Some(value) = self.bare_lanes(left, right, plan, changed)
+                {
+                    return value;
+                }
                 let a = self.lanes(left, plan, changed)?;
                 let b = self.lanes(right, plan, changed)?;
                 LanesOf::Bin(op, a, b)
@@ -8961,8 +9026,7 @@ impl<'c, 'a> Lower<'c, 'a> {
         if matches!(value, LanesOf::Counter) && !ints(plan) {
             return None;
         }
-        plan.values.push(value);
-        Some(plan.values.len() - 1)
+        Some(lanes::valued(plan, value))
     }
 
     /// `nodes` with each call of a function whose code goes in its place (see `inline`) written
@@ -9179,6 +9243,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         let mut folded = HashSet::default();
         // (the double variables the body declares)
         let mut declared: HashSet<&'e str> = HashSet::default();
+        // (and the ints)
+        let mut own: HashSet<&'e str> = HashSet::default();
         // (the 64-bit variables it writes)
         let mut written: HashSet<&String> = HashSet::default();
         for node in body {
@@ -9201,6 +9267,22 @@ impl<'c, 'a> Lower<'c, 'a> {
                 // that value, in the lanes)
                 IRNode::VarDecl(locals) if locals.iter().all(|l| matches!(l.ty, Type::Float)) => {
                     declared.extend(locals.iter().map(|l| l.name.as_str()));
+                    true
+                }
+                IRNode::VarDecl(locals) if locals.iter().all(|l| l.init.is_none() && l.data.is_none() && self.cg.types.of(&Expr::Variable(l.name.clone())).resolved() == Ty::Int) => {
+                    own.extend(locals.iter().map(|l| l.name.as_str()));
+                    true
+                }
+                IRNode::Assign { name, value } if own.contains(name.as_str()) => {
+                    let value = self.lanes(value, &mut plan, &changed)?;
+                    match plan.temps.iter_mut().find(|(t, _)| *t == name.as_str()) {
+                        Some((_, was)) => *was = value,
+                        None => plan.temps.push((name.as_str(), value)),
+                    }
+                    true
+                }
+                IRNode::If { cond, then_branch, else_branch } if then_branch.iter().any(|n| matches!(n, IRNode::Assign { name, .. } if own.contains(name.as_str()))) => {
+                    self.branch_lanes(cond, (then_branch, else_branch.as_deref().unwrap_or_default()), &own, &mut plan, &changed)?;
                     true
                 }
                 IRNode::Assign { name, value } if declared.contains(name.as_str()) && !plan.temps.iter().any(|(t, _)| *t == name.as_str()) => {
@@ -9354,7 +9436,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 plan.values.truncate(by);
             }
         }
-        if plan.refs.is_empty() || (plan.stores.is_empty() && plan.folds.is_empty()) {
+        if plan.refs.is_empty() || (plan.stores.is_empty() && plan.folds.is_empty()) || !own.is_empty() && (plan.float || plan.size == 8) {
             return None;
         }
         // (bytes are written only with what takes nothing from higher bits, and added up only as
@@ -9395,7 +9477,8 @@ impl<'c, 'a> Lower<'c, 'a> {
         if plan.late.iter().any(|&(read, before)| plan.stores[..before].iter().any(|&(array, _)| array == read || self.may_overlap(&plan, array, read))) {
             return None;
         }
-        if plan.values.len() + plan.folds.len() > KERNEL_REGISTERS {
+        let ends: Vec<usize> = plan.stores.iter().map(|(_, v)| *v).chain(plan.folds.iter().map(|(.., v)| *v)).collect();
+        if lanes::registers(&plan.values, &lane_rounds(&plan.values), &ends).1 + plan.folds.len() > KERNEL_REGISTERS {
             return None;
         }
         // arrays written that may overlap others: if they start from the same place, by as much
@@ -9410,7 +9493,10 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 if a.root == b.root && format!("{:?}", a.plus) == format!("{:?}", b.plus) {
                     let apart = (a.bytes + a.by * i64::from(plan.size)) - (b.bytes + b.by * i64::from(plan.size));
-                    if apart != 0 && apart.abs() < reach {
+                    // (elements further on than those written, only read: `s[i] = s[i + 1] ^ ..` reads them
+                    // before any is written, one at a time or several)
+                    let ahead = apart > 0 && !written.contains(&i) || apart < 0 && !written.contains(&j);
+                    if apart != 0 && apart.abs() < reach && !ahead {
                         return None;
                     }
                 }
@@ -9933,7 +10019,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                 }
                 LanesOf::Counter => Lanes::Counter,
                 LanesOf::Bin(op, a, b) => Lanes::Bin(*op, *a, *b),
-                LanesOf::Shift { left, a, by } => Lanes::Shift { left: *left, a: *a, by: *by },
+                LanesOf::Shift { way, a, by } => Lanes::Shift { way: *way, a: *a, by: *by },
                 LanesOf::Not(a) => Lanes::Not(*a),
                 LanesOf::Mask { cc, a, b } => Lanes::Mask { cc: *cc, a: *a, b: *b },
                 LanesOf::Ones { cc, a, b, one } => Lanes::Ones { cc: *cc, a: *a, b: *b, one: *one },
@@ -10851,6 +10937,7 @@ impl<'c, 'a> Lower<'c, 'a> {
                     return kept_after;
                 }
                 let written = if self.f.small { None } else { self.written_out(body, 0) };
+                let written = if self.f.small { None } else { self.values_written_out(written.as_deref().unwrap_or(body)).or(written) };
                 let planned: &[IRNode] = written.as_deref().unwrap_or(body);
                 let plan = self.vector_plan(cond, planned, step);
                 if self.f.small
@@ -15802,7 +15889,7 @@ fn dead_stores(f: &mut Func) {
                     | Ins::Lea { .. }
                     | Ins::Bin { .. }
                     | Ins::Un { .. }
-                    | Ins::Ctz { .. }
+                    | Ins::Count { .. }
                     | Ins::Shift { .. }
                     | Ins::Set { cmp: Cmp::Regs(..), .. }
                     | Ins::Cmov { cmp: Cmp::Regs(..), .. }
@@ -16177,7 +16264,7 @@ fn forward_stores(f: &mut Func) {
                 stored = next;
                 continue;
             }
-            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Ctz { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
+            let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Count { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
             if let Some((addr, src, ..)) = &stored {
                 let mut named = Vec::new();
                 addr.uses(&mut named);
@@ -17310,7 +17397,7 @@ fn reuse(f: &mut Func) {
                     | Ins::Lea { .. }
                     | Ins::Bin { .. }
                     | Ins::Un { .. }
-                    | Ins::Ctz { .. }
+                    | Ins::Count { .. }
                     | Ins::Shift { .. }
                     | Ins::Set { cmp: Cmp::Regs(..), .. }
                     | Ins::Cmov { cmp: Cmp::Regs(..), .. }
@@ -19014,16 +19101,42 @@ impl VectorCode {
             // (a register by its number: `ymm1` and `xmm1` are one, `ymm12` another)
             let number = &register[3..];
             let names = |line: &str| line.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.get(1..3) == Some("mm") && w[3..] == *number).count();
-            let users: Vec<usize> = (start..self.lines.len()).filter(|j| *j != i && names(&self.lines[*j]) > 0).collect();
-            let last = format!(", {register}");
-            match users[..] {
-                [j] if j > i && names(&self.lines[j]) == 1 && self.lines[j].starts_with("vp") && self.lines[j].matches(", ").count() == 2 && self.lines[j].ends_with(&last) => {
+            // (the instruction that uses it, which may put its result there too: then what's in it from there
+            // on is something else, as it is where the next one that names it only writes it)
+            let writes = |line: &str| {
+                let to = line.split_once(' ').map_or("", |(_, operands)| operands.split(", ").next().unwrap_or(""));
+                to.get(1..3) == Some("mm") && to[3..] == *number
+            };
+            // (one it's the first number of, that's the same the other way round: as the second)
+            if let Some(user) = (i + 1..self.lines.len()).find(|j| names(&self.lines[*j]) > 0)
+                && let Some((word, operands)) = self.lines[user].split_once(' ')
+                && let [to, a, b] = operands.split(", ").collect::<Vec<_>>()[..]
+                && ["vpadd", "vpand", "vpor", "vpxor", "vpmull", "vpmax", "vpmin", "vpcmpeq"].iter().any(|w| word.starts_with(w))
+                && !word.starts_with("vpandn")
+                && a == register
+                && b != register
+                && !b.ends_with(']')
+            {
+                self.lines[user] = format!("{word} {to}, {b}, {a}");
+            }
+            let mut users = (i + 1..self.lines.len()).filter(|j| names(&self.lines[*j]) > 0);
+            let used = users.next().filter(|j| {
+                let line = &self.lines[*j];
+                let given = writes(line);
+                line.starts_with("vp")
+                    && line.matches(", ").count() == 2
+                    && line.ends_with(&format!(", {register}"))
+                    && names(line) == 1 + usize::from(given)
+                    && (given || users.next().is_none_or(|n| writes(&self.lines[n]) && names(&self.lines[n]) == 1))
+            });
+            match used {
+                Some(j) => {
                     let line = &mut self.lines[j];
                     line.truncate(line.len() - register.len());
                     line.push_str(&place);
                     self.lines.remove(i);
                 }
-                _ => i += 1,
+                None => i += 1,
             }
         }
     }
@@ -19076,6 +19189,7 @@ impl VectorCode {
                         VBin::Sub => format!("psub{s}"),
                         VBin::And => "pand".to_string(),
                         VBin::Or => "por".to_string(),
+                        VBin::AndNot => "pandn".to_string(),
                         _ => "pxor".to_string(),
                     };
                     self.copy(d, a);
@@ -19092,6 +19206,7 @@ impl VectorCode {
             VBin::And => if evex { "vpandd" } else { "vpand" }.to_string(),
             VBin::Or => if evex { "vpord" } else { "vpor" }.to_string(),
             VBin::Xor => if evex { "vpxord" } else { "vpxor" }.to_string(),
+            VBin::AndNot => if evex { "vpandnd" } else { "vpandn" }.to_string(),
             VBin::Max => "vpmaxsd".to_string(),
             VBin::Min => "vpminsd".to_string(),
         };
@@ -19635,16 +19750,11 @@ impl Emit<'_, '_, '_> {
         let reg = |n: usize| VectorCode::reg(width, n);
         let mut code = VectorCode { cpu, lines: Vec::new() };
         // which values change from round to round
-        let mut rounds = vec![false; k.values.len()];
-        for (i, value) in k.values.iter().enumerate() {
-            rounds[i] = match value {
-                Lanes::Load(_) | Lanes::Counter => true,
-                Lanes::Splat(_) => false,
-                Lanes::Bin(_, a, b) | Lanes::Mask { a, b, .. } | Lanes::Ones { a, b, .. } => rounds[*a] || rounds[*b],
-                Lanes::Shift { a, .. } | Lanes::Not(a) => rounds[*a],
-            };
-        }
-        let value = |emit: &Self, code: &mut VectorCode, i: usize| match &k.values[i] {
+        let rounds = lane_rounds(&k.values);
+        // (each value's register, and those after them, the folds')
+        let ends: Vec<usize> = k.stores.iter().map(|(_, v)| *v).chain(k.folds.iter().map(|f| f.value)).collect();
+        let (place, first_fold) = lanes::registers(&k.values, &rounds, &ends);
+        let value = |emit: &Self, code: &mut VectorCode, v: usize| { let i = place[v]; match &k.values[v] {
             Lanes::Load(array) => code.line(format!("{moving} {}, {}", reg(i), element(emit, *array))),
             Lanes::Splat(Op::I(0)) => code.zero(i),
             Lanes::Splat(Op::I(c)) if size == 8 => {
@@ -19682,24 +19792,32 @@ impl Emit<'_, '_, '_> {
                     _ => code.line(format!("vpaddd {0}, {0}, {1}", reg(i), sized("[r11]".to_string()))),
                 }
             }
-            Lanes::Bin(op, a, b) => code.bin(*op, size, width, i, *a, *b),
-            Lanes::Shift { left, a, by } => {
-                let word = if *left { "pslld" } else { "psrad" };
+            Lanes::Bin(op, a, b) => {
+                // (in the register of the second, those that are the same either way round)
+                let (a, b) = if place[*b] == i { (place[*b], place[*a]) } else { (place[*a], place[*b]) };
+                code.bin(*op, size, width, i, a, b);
+            }
+            Lanes::Shift { way, a, by } => {
+                let word = match way {
+                    lanes::Way::Left => "pslld",
+                    lanes::Way::Right => "psrad",
+                    lanes::Way::Bare => "psrld",
+                };
                 match cpu {
                     Cpu::Sse2 => {
-                        code.copy(i, *a);
+                        code.copy(i, place[*a]);
                         code.line(format!("{word} xmm{i}, {by}"));
                     }
-                    _ => code.line(format!("v{word} {}, {}, {by}", reg(i), reg(*a))),
+                    _ => code.line(format!("v{word} {}, {}, {by}", reg(i), reg(place[*a]))),
                 }
             }
             Lanes::Not(a) => {
                 code.ones(width);
-                code.bin(VBin::Xor, size, width, i, *a, 15);
+                code.bin(VBin::Xor, size, width, i, place[*a], 15);
             }
-            Lanes::Mask { cc, a, b } => code.mask(*cc, width, i, *a, *b),
-            Lanes::Ones { cc, a, b, one } => code.byte_ones(*cc, width, i, *a, *b, *one),
-        };
+            Lanes::Mask { cc, a, b } => code.mask(*cc, width, i, place[*a], place[*b]),
+            Lanes::Ones { cc, a, b, one } => code.byte_ones(*cc, width, i, place[*a], place[*b], place[*one]),
+        } };
         // before the rounds: what stays the same, the counter's step, and the folds' first values
         // (a sum starts from the variable's value in its first lane)
         for i in 0..k.values.len() {
@@ -19711,7 +19829,6 @@ impl Emit<'_, '_, '_> {
             code.line(format!("mov r11d, {}", k.lanes));
             code.splat(width, 13, "r11d");
         }
-        let first_fold = k.values.len();
         for (n, fold) in k.folds.iter().enumerate() {
             let acc = first_fold + n;
             match fold.how {
@@ -19737,14 +19854,14 @@ impl Emit<'_, '_, '_> {
                     // (each 8 bytes' sum, below 2^12, in the lower of two lanes)
                     code.zero(15);
                     match cpu {
-                        Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", fold.value)),
-                        _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(fold.value))),
+                        Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", place[fold.value])),
+                        _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(place[fold.value]))),
                     }
                     code.bin(op, 4, width, acc, acc, 15);
                     continue;
                 }
                 let op = if fold.how == Fold::Count { VBin::Sub } else { op };
-                code.bin(op, lane, width, acc, acc, fold.value);
+                code.bin(op, lane, width, acc, acc, place[fold.value]);
             }
             code.read_in_place(start);
         };
@@ -19758,7 +19875,7 @@ impl Emit<'_, '_, '_> {
         let turns = if alone {
             4
         } else if !self.f.small && k.stores.is_empty() && !k.folds.is_empty() && !k.values.contains(&Lanes::Counter) {
-            ((KERNEL_REGISTERS - k.values.len()) / k.folds.len()).min(4)
+            ((KERNEL_REGISTERS - first_fold) / k.folds.len()).min(4)
         } else {
             1
         };
@@ -19848,29 +19965,31 @@ impl Emit<'_, '_, '_> {
             if k.stores.is_empty() {
                 folding(self, &mut code, 0);
             } else {
+                let start = code.lines.len();
                 for i in 0..k.values.len() {
                     if rounds[i] && k.values[i] != Lanes::Counter {
                         value(self, &mut code, i);
                     }
                 }
                 for &(array, v) in &k.stores {
-                    code.line(format!("{moving} {}, {}", element(self, array), reg(v)));
+                    code.line(format!("{moving} {}, {}", element(self, array), reg(place[v])));
                 }
                 for (n, fold) in k.folds.iter().enumerate() {
                     let acc = first_fold + n;
                     if fold.how == Fold::Bytes {
                         code.zero(15);
                         match cpu {
-                            Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", fold.value)),
-                            _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(fold.value))),
+                            Cpu::Sse2 => code.line(format!("psadbw xmm15, xmm{}", place[fold.value])),
+                            _ => code.line(format!("vpsadbw {0}, {0}, {1}", reg(15), reg(place[fold.value]))),
                         }
                     }
-                    let (from, lane) = if fold.how == Fold::Bytes { (15, 4) } else { (fold.value, lane) };
+                    let (from, lane) = if fold.how == Fold::Bytes { (15, 4) } else { (place[fold.value], lane) };
                     let op = if fold.how == Fold::Count { VBin::Sub } else { fold_op(fold.how) };
                     code.bin(op, lane, width, acc, acc, from);
                 }
+                code.read_in_place(start);
             }
-            if let Some(i) = k.values.iter().position(|v| *v == Lanes::Counter) {
+            if let Some(i) = k.values.iter().position(|v| *v == Lanes::Counter).map(|v| place[v]) {
                 code.bin(VBin::Add, 4, width, i, i, 13);
             }
             code.line(format!("add r11, {}", k.lanes));
@@ -20321,9 +20440,15 @@ impl Emit<'_, '_, '_> {
                     (_, Op::R(src)) => self.emit(&format!("{} {mem}, {}", op.word(), self.r(*src, *size))),
                 }
             }
-            Ins::Ctz { wide, dst, a } => {
+            Ins::Count { what, wide, dst, a } => {
                 let size = if *wide { 8 } else { 4 };
-                self.emit(&format!("tzcnt {}, {}", self.r(*dst, size), self.r(*a, size)));
+                let op = match what {
+                    Counted::Low => "tzcnt",
+                    Counted::Highest => "bsr",
+                    Counted::High => "lzcnt",
+                    Counted::Ones => "popcnt",
+                };
+                self.emit(&format!("{op} {}, {}", self.r(*dst, size), self.r(*a, size)));
             }
             Ins::Un { neg, dst, a } => {
                 let size = if self.f.wide[*dst] && self.f.wide[*a] { 8 } else { 4 };
@@ -22464,6 +22589,7 @@ fn finish(f: &mut Func) {
     if parity(f) {
         f.clean();
     }
+    turns::turns(f);
     divisible(f);
     carries(f);
     or_tests(f);

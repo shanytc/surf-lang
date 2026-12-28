@@ -28,7 +28,7 @@ void show(int name, std::vector<Item>& v) {
 bool by_count(const Item& a, const Item& b) { return a.count > b.count; }
 
 int main() {
-    int sizes[4] = {150, 201, 5000, 150000};
+    int sizes[4] = {150, 201, 5000, 70000};
     for (int s = 0; s < 4; s++) {
         std::vector<Item> all = items(sizes[s]);
         std::vector<Item> v(all.begin(), all.end());

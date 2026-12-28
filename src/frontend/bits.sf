@@ -1,0 +1,195 @@
+// What's asked of a whole number's bits: how many of them are 1, the 0s it begins and ends with, its bits turned round.
+// Added to a program that asks any, by the names other languages have for them (see `bits.rs`).
+//
+// `__sf_bits_low_32` and the others by such names are one instruction each on 64-bit processors, `..._ones_...` on those
+// with AVX2, where alone it's called (see `counted_bits` in `lir.rs`: their numbers are handed over in registers); their
+// code here is for the others.
+
+fn __sf_bits_low_32(x: u32) -> int {
+    if x == 0u32 { return 32; }
+    let n = 0;
+    let v = x;
+    while (v & 1u32) == 0u32 {
+        v = v >> 1;
+        n += 1;
+    }
+    return n;
+}
+
+fn __sf_bits_low_64(x: u64) -> int {
+    if x as u32 != 0u32 { return __sf_bits_low_32(x as u32); }
+    return 32 + __sf_bits_low_32((x >> 32) as u32);
+}
+
+fn __sf_bits_high_32(x: u32) -> int {
+    let n = 32;
+    let v = x;
+    if v >= 65536u32 { n -= 16; v = v >> 16; }
+    if v >= 256u32 { n -= 8; v = v >> 8; }
+    if v >= 16u32 { n -= 4; v = v >> 4; }
+    while v != 0u32 { n -= 1; v = v >> 1; }
+    return n;
+}
+
+fn __sf_bits_high_64(x: u64) -> int {
+    let high = (x >> 32) as u32;
+    if high != 0u32 { return __sf_bits_high_32(high); }
+    return 32 + __sf_bits_high_32(x as u32);
+}
+
+// The place of the highest 1 of a number that isn't 0.
+fn __sf_bits_top_64(x: u64) -> int { return 63 - __sf_bits_high_64(x); }
+
+// (the 1s of each two bits added up, then of each four, each eight, and all)
+fn __sf_ones_32(x: u32) -> int {
+    let v = x - ((x >> 1) & 0x55555555u32);
+    v = (v & 0x33333333u32) + ((v >> 2) & 0x33333333u32);
+    return ((((v + (v >> 4)) & 0x0f0f0f0fu32) * 0x01010101u32) >> 24) as int;
+}
+
+fn __sf_ones_64(x: u64) -> int {
+    if sizeof(*u8) == 4 {
+        return __sf_ones_32(x as u32) + __sf_ones_32((x >> 32) as u32);
+    }
+    let v = x - ((x >> 1) & 0x5555555555555555u64);
+    v = (v & 0x3333333333333333u64) + ((v >> 2) & 0x3333333333333333u64);
+    return ((((v + (v >> 4)) & 0x0f0f0f0f0f0f0f0fu64) * 0x0101010101010101u64) >> 56) as int;
+}
+
+fn __sf_bits_ones_32(x: u32) -> int { return __sf_ones_32(x); }
+fn __sf_bits_ones_64(x: u64) -> int { return __sf_ones_64(x); }
+
+// A number of 32 bits or fewer, with 0s above its own.
+fn __sf_number_of<T>(x: T) -> u32 {
+    if sizeof(T) == 1 { return x as u32 & 255u32; }
+    if sizeof(T) == 2 { return x as u32 & 65535u32; }
+    return x as u32;
+}
+
+// (what processors without AVX2 count with gives nothing for a 0: it's asked of twice the number and 1, or of the number
+// with a 1 above its bits, where there's room for one)
+fn __sf_number_leading_zeros<T>(x: T) -> int {
+    if sizeof(T) == 8 {
+        if __sf_fma() == 0 && x as u64 == 0u64 { return 64; }
+        return __sf_bits_high_64(x as u64);
+    }
+    if __sf_fma() == 0 { return 8 * sizeof(T) - __sf_number_width<T>(x); }
+    return __sf_bits_high_32(__sf_number_of<T>(x)) - (32 - 8 * sizeof(T));
+}
+
+// How many bits it takes (Go's `bits.Len`, C++'s `bit_width`): 0 for 0.
+fn __sf_number_width<T>(x: T) -> int {
+    if sizeof(T) == 8 {
+        if __sf_fma() == 0 {
+            if x as u64 == 0u64 { return 0; }
+            return __sf_bits_top_64(x as u64) + 1;
+        }
+        return 64 - __sf_bits_high_64(x as u64);
+    }
+    if __sf_fma() == 0 { return __sf_bits_top_64(__sf_number_of<T>(x) as u64 * 2u64 + 1u64); }
+    return 32 - __sf_bits_high_32(__sf_number_of<T>(x));
+}
+
+fn __sf_number_trailing_zeros<T>(x: T) -> int {
+    if sizeof(T) == 8 {
+        if __sf_fma() == 0 && x as u64 == 0u64 { return 64; }
+        return __sf_bits_low_64(x as u64);
+    }
+    if sizeof(T) < 4 { return __sf_bits_low_32(x as u32 | 1u32 << (8 * sizeof(T))); }
+    if __sf_fma() == 0 { return __sf_bits_low_64(__sf_number_of<T>(x) as u64 | 0x100000000u64); }
+    return __sf_bits_low_32(x as u32);
+}
+
+fn __sf_number_count_ones<T>(x: T) -> int {
+    if sizeof(T) == 8 {
+        if __sf_fma() == 0 { return __sf_ones_64(x as u64); }
+        return __sf_bits_ones_64(x as u64);
+    }
+    if __sf_fma() == 0 { return __sf_ones_32(__sf_number_of<T>(x)); }
+    return __sf_bits_ones_32(__sf_number_of<T>(x));
+}
+
+fn __sf_number_count_zeros<T>(x: T) -> int { return 8 * sizeof(T) - __sf_number_count_ones<T>(x); }
+fn __sf_number_leading_ones<T>(x: T) -> int { return __sf_number_leading_zeros<T>(~x as T); }
+fn __sf_number_trailing_ones<T>(x: T) -> int { return __sf_number_trailing_zeros<T>(~x as T); }
+
+// Python's: of the number without its sign.
+fn __sf_number_bit_length<T>(x: T) -> int {
+    let zero = 0 as T;
+    return __sf_number_width<T>(x < zero ? zero - x : x);
+}
+fn __sf_number_bit_count<T>(x: T) -> int {
+    let zero = 0 as T;
+    return __sf_number_count_ones<T>(x < zero ? zero - x : x);
+}
+
+// Rust's `x.ilog2()`: the place of its highest 1.
+fn __sf_number_ilog2<T>(x: T) -> int {
+    if x <= 0 as T {
+        fflush(0);
+        __sf_say("error: `ilog2` of a number that isn't above 0\n");
+        exit(1);
+    }
+    return __sf_number_width<T>(x) - 1;
+}
+
+fn __sf_number_is_power_of_two<T>(x: T) -> bool { return x > 0 as T && (x & (x - 1 as T)) == 0 as T; }
+
+// The least power of two that isn't below `x`.
+fn __sf_number_next_power_of_two<T>(x: T) -> T {
+    if x <= 1 as T { return 1 as T; }
+    return (1 as T) << __sf_number_width<T>(x - 1 as T);
+}
+
+// The greatest power of two that isn't above `x`, 0 for 0 (C++'s `bit_floor`, Java's `highestOneBit`).
+fn __sf_number_floor<T>(x: T) -> T {
+    if x == 0 as T { return x; }
+    return (1 as T) << (__sf_number_width<T>(x) - 1);
+}
+fn __sf_number_lowest<T>(x: T) -> T { return x & (0 as T - x); }
+
+// The bits moved `n` places up, those that fall out at the top put in at the bottom; by any `n`, back by one below 0.
+fn __sf_number_rotate_left<T>(x: T, n: int) -> T {
+    if sizeof(T) == 8 {
+        let v = x as u64;
+        return ((v << (n & 63)) | (v >> ((0 - n) & 63))) as T;
+    }
+    let v = __sf_number_of<T>(x);
+    if sizeof(T) == 4 {
+        return ((v << (n & 31)) | (v >> ((0 - n) & 31))) as T;
+    }
+    let most = 8 * sizeof(T) - 1;
+    return ((v << (n & most)) | (v >> ((0 - n) & most))) as T;
+}
+fn __sf_number_rotate_right<T>(x: T, n: int) -> T { return __sf_number_rotate_left<T>(x, 0 - n); }
+
+fn __sf_number_swap_32(x: u32) -> u32 {
+    return (x << 24) | ((x & 0xff00u32) << 8) | ((x >> 8) & 0xff00u32) | (x >> 24);
+}
+
+// The bytes the other way round.
+fn __sf_number_swap_bytes<T>(x: T) -> T {
+    if sizeof(T) == 8 {
+        let v = x as u64;
+        return ((__sf_number_swap_32(v as u32) as u64 << 32) | __sf_number_swap_32((v >> 32) as u32) as u64) as T;
+    }
+    if sizeof(T) == 1 { return x; }
+    if sizeof(T) == 2 { return (__sf_number_swap_32(x as u32) >> 16) as T; }
+    return __sf_number_swap_32(x as u32) as T;
+}
+
+fn __sf_number_reversed(x: u32) -> u32 {
+    let v = __sf_number_swap_32(x);
+    v = ((v >> 4) & 0x0f0f0f0fu32) | ((v & 0x0f0f0f0fu32) << 4);
+    v = ((v >> 2) & 0x33333333u32) | ((v & 0x33333333u32) << 2);
+    return ((v >> 1) & 0x55555555u32) | ((v & 0x55555555u32) << 1);
+}
+
+// And the bits.
+fn __sf_number_reverse_bits<T>(x: T) -> T {
+    if sizeof(T) == 8 {
+        let v = x as u64;
+        return ((__sf_number_reversed(v as u32) as u64 << 32) | __sf_number_reversed((v >> 32) as u32) as u64) as T;
+    }
+    return (__sf_number_reversed(__sf_number_of<T>(x)) >> (32 - 8 * sizeof(T))) as T;
+}

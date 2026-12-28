@@ -595,31 +595,40 @@ impl<'a> Lexer<'a> {
         Ok((format, tokens))
     }
 
-    /// A number: digits with at most one `.` and maybe an exponent (`42`, `3.14`, `1e9`,
-    /// `2.5e-3`), or a whole number in hexadecimal, binary or octal (`0x1F`, `0b1010`, `0o17`, as
-    /// C, Rust, Python and JavaScript write them). Letters right after it (`12px`) or a second `.`
-    /// are an error.
-    fn number(&mut self, start: usize) -> Token {
-        while self.peek().is_ascii_digit() {
-            self.next_char();
-        }
-        if self.pos == start + 1
-            && self.input[start] == '0'
-            && let Some(radix) = radix(self.peek())
-            && self.peek_next().is_digit(radix)
-        {
-            self.next_char();
+    /// Digits in base `radix`, and what parts them.
+    fn digits(&mut self, radix: u32) {
+        loop {
             while self.peek().is_digit(radix) {
                 self.next_char();
             }
+            let parted = self.input[self.pos..].iter().take_while(|c| **c == '_').count().max(usize::from(self.peek() == '\''));
+            if parted == 0 || !self.input.get(self.pos + parted).is_some_and(|c| c.is_digit(radix)) {
+                return;
+            }
+            self.pos += parted;
+        }
+    }
+
+    /// A number: digits with at most one `.` and maybe an exponent (`42`, `3.14`, `1e9`,
+    /// `2.5e-3`), or a whole number in hexadecimal, binary or octal (`0x1F`, `0b1010`, `0o17`, as
+    /// C, Rust, Python and JavaScript write them), its digits parted by `_` or C++'s `'` wherever that
+    /// reads better (`1_000_000`, `0xffff_0000`, `1'000'000`). Letters right after it (`12px`) or a
+    /// second `.` are an error.
+    fn number(&mut self, start: usize) -> Token {
+        self.digits(10);
+        if self.pos == start + 1
+            && self.input[start] == '0'
+            && let Some(radix) = radix(self.peek())
+            && (self.peek_next().is_digit(radix) || self.peek_next() == '_' && self.input.get(self.pos + 2).is_some_and(|c| c.is_digit(radix)))
+        {
+            self.next_char();
+            self.digits(radix);
         }
         // a `.` and a letter is a method call (`2.0.sqrt()`), not part of the number
         let method = |c: char| c.is_alphabetic() || c == '_';
         if self.peek() == '.' && self.peek_next() != '.' && !method(self.peek_next()) {
             self.next_char();
-            while self.peek().is_ascii_digit() {
-                self.next_char();
-            }
+            self.digits(10);
         }
         // an exponent: e or E, maybe a sign, then digits
         if matches!(self.peek(), 'e' | 'E') {
@@ -637,11 +646,13 @@ impl<'a> Lexer<'a> {
         while self.peek().is_alphanumeric() || self.peek() == '_' || (self.peek() == '.' && self.peek_next() != '.' && !method(self.peek_next())) {
             self.next_char();
         }
-        let text: String = self.input[start..number_end].iter().collect();
+        let text: String = self.input[start..number_end].iter().filter(|c| !matches!(c, '_' | '\'')).collect();
         if self.pos == number_end {
             return Token::NumberLiteral(text);
         }
-        let all: String = self.input[start..self.pos].iter().collect();
+        // (`0xff_u8`, Rust: parted from its type too)
+        let after: String = self.input[number_end..self.pos].iter().collect();
+        let all = format!("{text}{}", after.strip_prefix('_').filter(|a| NUMBER_SUFFIXES.contains(a)).unwrap_or(&after));
         // `10u`, `10L` (C), `10u64` (Rust): a whole number and its type
         let fraction = !other_base(&text) && text.contains(['.', 'e', 'E']);
         // `4j`, `2.5j` (Python): an imaginary number (see `complex.sf`)
@@ -659,7 +670,8 @@ impl<'a> Lexer<'a> {
         if !fraction && NUMBER_SUFFIXES.contains(&all[text.len()..].to_ascii_lowercase().as_str()) {
             return Token::NumberLiteral(all);
         }
-        let error = Diagnostic::error(format!("invalid number `{all}`")).label(Span::new(start, self.pos), "not a number");
+        let written: String = self.input[start..self.pos].iter().collect();
+        let error = Diagnostic::error(format!("invalid number `{written}`")).label(Span::new(start, self.pos), "not a number");
         let error = if text.len() > 2 && radix(text.chars().nth(1).unwrap_or_default()).is_some() {
             error.help(format!("`{}` holds only the digits of base {}", &text[..2], radix(text.chars().nth(1).unwrap_or_default()).unwrap_or(10)))
         } else if all[text.len()..].starts_with('.') {

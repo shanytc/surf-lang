@@ -1,0 +1,299 @@
+//! What a loop done several elements at a time (`Kernel`) works out, and in which vector registers.
+//!
+//! Each value has a register from where it's worked out to its last use, and takes that of an operand
+//! whose last use it is (`pxor xmm1, xmm2`, no copy first): so a loop may have far more values than there
+//! are registers, as those that mix a number's bits in many steps do. What's the same in every round, and
+//! the counter's lanes, keep theirs all through.
+//!
+//! ```text
+//! for i in 0..624 {
+//!     let y = s[i];                      // a variable of the loop's own: the value it was last given
+//!     y = y ^ (y >> 11);
+//!     if y & 1 { y = y ^ KEY; }          // both ways worked out, and one taken in each lane
+//!     to[i] = y;
+//! }
+//! ```
+use super::*;
+use crate::frontend::Local;
+
+/// How a value's bits are moved: left, right keeping the sign, right with zeros coming in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Way {
+    Left,
+    Right,
+    Bare,
+}
+
+/// The vector registers of a kernel's values, and how many those are, `ends` being the values still needed when
+/// all are worked out (written, folded). Registers go to values from 0 up.
+pub(super) fn registers<S>(values: &[LanesOf<S>], rounds: &[bool], ends: &[usize]) -> (Vec<usize>, usize) {
+    let n = values.len();
+    let mut last: Vec<usize> = (0..n).collect();
+    for (i, value) in values.iter().enumerate() {
+        match value {
+            LanesOf::Bin(_, a, b) | LanesOf::Mask { a, b, .. } => {
+                last[*a] = i;
+                last[*b] = i;
+            }
+            LanesOf::Ones { a, b, one, .. } => {
+                last[*a] = i;
+                last[*b] = i;
+                last[*one] = i;
+            }
+            LanesOf::Shift { a, .. } | LanesOf::Not(a) => last[*a] = i,
+            LanesOf::Load(_) | LanesOf::Splat(_) | LanesOf::Counter => {}
+        }
+    }
+    for end in ends {
+        last[*end] = n;
+    }
+    let stays = |i: usize| !rounds[i] || matches!(values[i], LanesOf::Counter);
+    let mut reg = vec![0; n];
+    let mut taken: Vec<bool> = Vec::new();
+    let lowest = |taken: &mut Vec<bool>| {
+        let r = taken.iter().position(|t| !t).unwrap_or(taken.len());
+        if r == taken.len() {
+            taken.push(true);
+        }
+        taken[r] = true;
+        r
+    };
+    for i in (0..n).filter(|i| stays(*i)) {
+        reg[i] = lowest(&mut taken);
+    }
+    for i in (0..n).filter(|i| !stays(*i)) {
+        // (an operand this is the last use of)
+        let done = |a: usize| !stays(a) && last[a] == i;
+        let given = match &values[i] {
+            LanesOf::Bin(op, a, b) => match op {
+                _ if done(*a) => Some(*a),
+                VBin::Sub | VBin::AndNot => None,
+                _ => Some(*b).filter(|b| done(*b)),
+            },
+            // (greater: compared as it stands; less: with the sides swapped)
+            LanesOf::Mask { cc: Cc::E | Cc::Ne | Cc::G | Cc::Le, a, .. } => Some(*a).filter(|a| done(*a)),
+            LanesOf::Mask { b, .. } => Some(*b).filter(|b| done(*b)),
+            LanesOf::Shift { a, .. } | LanesOf::Not(a) => Some(*a).filter(|a| done(*a)),
+            _ => None,
+        };
+        reg[i] = match given {
+            Some(a) => reg[a],
+            None => lowest(&mut taken),
+        };
+        let mut over = |v: usize| {
+            if done(v) && reg[v] != reg[i] {
+                taken[reg[v]] = false;
+            }
+        };
+        match &values[i] {
+            LanesOf::Bin(_, a, b) | LanesOf::Mask { a, b, .. } | LanesOf::Ones { a, b, .. } => {
+                over(*a);
+                over(*b);
+            }
+            LanesOf::Shift { a, .. } | LanesOf::Not(a) => over(*a),
+            _ => {}
+        }
+        // (one nothing uses)
+        if last[i] == i {
+            taken[reg[i]] = false;
+        }
+    }
+    (reg, taken.len())
+}
+
+/// Of `e`, moved right by a number of bits, then `mask`ed, what's moved and by how much: where the mask takes away
+/// what a sign would bring in (an unsigned number's `>>` comes as that).
+fn moved_bare(e: &Expr, mask: i64) -> Option<(&Expr, u8)> {
+    match e {
+        Expr::At { expr, .. } | Expr::Cast { expr, ty: Type::Int | Type::U32 } => moved_bare(expr, mask),
+        Expr::Binary { left, op: Token::Shr, right } => {
+            let by = CodeGen::constant(right)?;
+            ((1..32).contains(&by) && mask as u32 >> (32 - by) == 0).then(|| (&**left, by as u8))
+        }
+        _ => None,
+    }
+}
+
+/// How many of `e`'s calls are where they're made whatever else holds: not in an arm of a choice.
+fn always_called(e: &mut Expr, each: &mut impl FnMut(&mut Expr) -> Option<()>) -> Option<()> {
+    match e {
+        Expr::Binary { left, op, right } if !matches!(op, Token::AndAnd | Token::OrOr) => {
+            always_called(left, each)?;
+            always_called(right, each)
+        }
+        Expr::Cast { expr, .. } | Expr::At { expr, .. } | Expr::Unary { op: Token::Minus | Token::Tilde, expr } => always_called(expr, each),
+        Expr::Call { .. } => {
+            if let Expr::Call { args, .. } = e {
+                for arg in args {
+                    always_called(arg, each)?;
+                }
+            }
+            each(e)
+        }
+        _ => Some(()),
+    }
+}
+
+/// Whether loop body `nodes` is short, and calls a function in the value of an assignment.
+fn asks_for_values(nodes: &[IRNode]) -> bool {
+    let calls = |e: &Expr| {
+        let mut any = false;
+        crate::backend::common::walk_expr(e, &mut |e| any |= matches!(e, Expr::Call { .. }));
+        any
+    };
+    nodes.len() <= 24 && nodes.iter().any(|n| matches!(n, IRNode::Assign { value, .. } | IRNode::Store { value, .. } if calls(value)))
+}
+
+impl Lower<'_, '_> {
+    /// `nodes`, a loop's body, with each call of a function whose code goes in its place (see `inline`) and that gives
+    /// an int worked out from ints, in a few variables of its own, written out before the statement that makes it:
+    /// for `vector_plan`, to which those variables, and the parameters, are the loop's own. None if there's none.
+    pub(super) fn values_written_out(&self, nodes: &[IRNode]) -> Option<Vec<IRNode>> {
+        if !asks_for_values(nodes) {
+            return None;
+        }
+        let int = |ty: &Type| matches!(ty, Type::Int | Type::U32);
+        let mut out = Vec::new();
+        let mut calls = 0;
+        for node in nodes {
+            let mut node = node.clone();
+            if let IRNode::Assign { value, .. } | IRNode::Store { value, .. } = &mut node {
+                always_called(value, &mut |e| {
+                    let Expr::Call { name, args } = e else { return Some(()) };
+                    let name = callee(self.cg, name).to_string();
+                    let Some((IRNode::Function { params, return_type, body, .. }, _)) = self.goes_here(&name).or_else(|| self.cg.put_in_place(&name)) else { return Some(()) };
+                    if !int(return_type) || args.len() != params.len() || !params.iter().all(|(_, ty)| int(ty)) || self.inlining.contains(&name) {
+                        return Some(());
+                    }
+                    let Some((IRNode::Return(Some(given)), steps)) = body.split_last() else { return Some(()) };
+                    if !steps.iter().all(|n| marker(n) || matches!(n, IRNode::VarDecl(_) | IRNode::Assign { .. } | IRNode::If { .. })) {
+                        return Some(());
+                    }
+                    self.cg.looked.borrow_mut().insert(name.clone());
+                    calls += 1;
+                    let result = format!("{name}.given{calls}{VAR_NAME_EXTENSION}");
+                    let local = |name: &str| Local { name: name.to_string(), ty: Type::Infer, init: None, data: None };
+                    let vars: Vec<String> = params.iter().map(|(param, _)| format!("{name}_{param}{VAR_NAME_EXTENSION}")).collect();
+                    out.push(IRNode::VarDecl(vars.iter().chain([&result]).map(|v| local(v)).collect()));
+                    out.extend(vars.into_iter().zip(std::mem::take(args)).map(|(name, value)| IRNode::Assign { name, value }));
+                    out.extend(steps.iter().cloned());
+                    out.push(IRNode::Assign { name: result.clone(), value: given.clone() });
+                    *e = Expr::Variable(result);
+                    Some(())
+                })?;
+            }
+            out.push(node);
+        }
+        (calls > 0).then_some(out)
+    }
+
+    /// `x >> by & mask` of an unsigned number, in every lane: its value's place in the plan (see `Lower::lanes`).
+    pub(super) fn bare_lanes<'e>(&self, left: &'e Expr, mask: &'e Expr, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<Option<usize>> {
+        let m = CodeGen::constant(mask)?;
+        let (x, by) = moved_bare(left, m)?;
+        if plan.size == 1 || self.cg.types.of(x).resolved() != Ty::Int {
+            return None;
+        }
+        let Some(a) = self.lanes(x, plan, changed) else { return Some(None) };
+        let shifted = valued(plan, LanesOf::Shift { way: Way::Bare, a, by });
+        if m as u32 == u32::MAX >> by {
+            return Some(Some(shifted));
+        }
+        let Some(b) = self.lanes(mask, plan, changed) else { return Some(None) };
+        Some(Some(valued(plan, LanesOf::Bin(VBin::And, shifted, b))))
+    }
+
+    /// `then` in the lanes where `mask` is set, `otherwise` in the others.
+    pub(super) fn picked<'e>(&self, plan: &mut Plan<'e>, mask: usize, then: usize, otherwise: usize) -> usize {
+        let zero = |plan: &Plan<'e>, v: usize| matches!(plan.values[v], LanesOf::Splat(e) if CodeGen::constant(e) == Some(0));
+        if then == otherwise {
+            return then;
+        }
+        // (the greater of the two compared, or the less)
+        if let LanesOf::Mask { cc, a, b } = plan.values[mask] {
+            let how = match cc {
+                Cc::G | Cc::Ge => Some((VBin::Max, VBin::Min)),
+                Cc::L | Cc::Le => Some((VBin::Min, VBin::Max)),
+                _ => None,
+            };
+            if let Some((same, other)) = how {
+                if (a, b) == (then, otherwise) {
+                    return valued(plan, LanesOf::Bin(same, a, b));
+                }
+                if (a, b) == (otherwise, then) {
+                    return valued(plan, LanesOf::Bin(other, a, b));
+                }
+            }
+        }
+        if zero(plan, otherwise) {
+            return valued(plan, LanesOf::Bin(VBin::And, mask, then));
+        }
+        let rest = valued(plan, LanesOf::Bin(VBin::AndNot, mask, otherwise));
+        if zero(plan, then) {
+            return rest;
+        }
+        let most = valued(plan, LanesOf::Bin(VBin::And, mask, then));
+        valued(plan, LanesOf::Bin(VBin::Or, most, rest))
+    }
+
+    /// Whether what a branch works out, the values from `from` on, may be worked out in every lane: it reads nothing
+    /// there but arrays read already, or whose length is known (the rounds stop where one would be past its end).
+    fn harmless(plan: &Plan, from: usize) -> bool {
+        plan.values[from..].iter().all(|v| match v {
+            LanesOf::Load(array) => plan.refs[*array].len.is_some(),
+            _ => true,
+        })
+    }
+
+    /// `cond ? then : otherwise` in every lane.
+    pub(super) fn choice_lanes<'e>(&self, (cond, then, otherwise): (&'e Expr, &'e Expr, &'e Expr), plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<usize> {
+        if [then, otherwise].iter().any(|e| self.cg.types.of(e).resolved() != Ty::Int) {
+            return None;
+        }
+        let mask = self.mask(cond, plan, changed)?;
+        let (from, nulls) = (plan.values.len(), plan.nulls.len());
+        let a = self.lanes(then, plan, changed)?;
+        let b = self.lanes(otherwise, plan, changed)?;
+        (Self::harmless(plan, from) && plan.nulls.len() == nulls && plan.size != 1).then(|| self.picked(plan, mask, a, b))
+    }
+
+    /// `if cond { y = ..; }` of variables of the loop's own (`own`), each given a value before: the value each has then.
+    pub(super) fn branch_lanes<'e>(&self, cond: &'e Expr, (then, otherwise): (&'e [IRNode], &'e [IRNode]), own: &HashSet<&'e str>, plan: &mut Plan<'e>, changed: &HashSet<String>) -> Option<()> {
+        let mask = self.mask(cond, plan, changed)?;
+        let (from, nulls, before) = (plan.values.len(), plan.nulls.len(), plan.temps.clone());
+        let mut ways = Vec::new();
+        for branch in [then, otherwise] {
+            plan.temps.clone_from(&before);
+            for node in branch.iter().filter(|n| !marker(n)) {
+                let IRNode::Assign { name, value } = node else { return None };
+                let place = plan.temps.iter().position(|(t, _)| *t == name.as_str()).filter(|_| own.contains(name.as_str()))?;
+                plan.temps[place].1 = self.lanes(value, plan, changed)?;
+            }
+            ways.push(plan.temps.clone());
+        }
+        if !Self::harmless(plan, from) || plan.nulls.len() != nulls || plan.size == 1 {
+            return None;
+        }
+        for (n, (_, was)) in before.iter().enumerate() {
+            let (a, b) = (ways[0][n].1, ways[1][n].1);
+            plan.temps[n].1 = if a == *was && b == *was { *was } else { self.picked(plan, mask, a, b) };
+        }
+        Some(())
+    }
+}
+
+/// The place of `value` in the plan, one worked out already if that's the same.
+pub(super) fn valued<'e>(plan: &mut Plan<'e>, value: LanesOf<&'e Expr>) -> usize {
+    let same = |v: &LanesOf<&'e Expr>| match (v, &value) {
+        (LanesOf::Bin(op, a, b), LanesOf::Bin(p, c, d)) => op == p && a == c && b == d,
+        (LanesOf::Shift { way, a, by }, LanesOf::Shift { way: w, a: c, by: k }) => way == w && a == c && by == k,
+        (LanesOf::Not(a), LanesOf::Not(b)) => a == b,
+        (LanesOf::Mask { cc, a, b }, LanesOf::Mask { cc: k, a: c, b: d }) => cc == k && a == c && b == d,
+        _ => false,
+    };
+    if let Some(found) = plan.values.iter().position(same) {
+        return found;
+    }
+    plan.values.push(value);
+    plan.values.len() - 1
+}

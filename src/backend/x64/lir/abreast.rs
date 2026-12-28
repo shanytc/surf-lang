@@ -484,7 +484,7 @@ fn four(f: &mut Func, head: B) -> Option<()> {
         let done = block(f, weight);
         let (round, less) = (f.fresh(false, false), f.fresh(false, false));
         let place = f.fresh(true, false);
-        let mut ins = vec![Ins::Ctz { wide: false, dst: round, a: which }, Ins::Ext { dst: place, src: round }];
+        let mut ins = vec![Ins::Count { what: Counted::Low, wide: false, dst: round, a: which }, Ins::Ext { dst: place, src: round }];
         for (value, to) in values[way].iter().zip(&places) {
             let to = Addr { base: Base::Slot(*to), index: Some((place, 8)), disp: 0 };
             match *value {

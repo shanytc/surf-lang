@@ -1,0 +1,170 @@
+// Loops done several elements at a time whose rounds have variables of their own, choices, functions, and read
+// ahead in the array they write (see src/backend/x64/lir/lanes.rs): each gives what one element at a time does.
+fn mix(a: u32, b: u32) -> u32 {
+    let y = (a & 0x80000000u32) | (b & 0x7fffffffu32);
+    return (y >> 1) ^ ((0u32 - (y & 1u32)) & 0x9908b0dfu32);
+}
+
+fn kept(x: int, low: int, high: int) -> int {
+    let v = x;
+    if v < low { v = low; }
+    if v > high { v = high; }
+    return v;
+}
+
+fn fill(s: *u32, n: int, seed: u32) {
+    let x = seed;
+    for i in 0..n {
+        x = x * 1664525u32 + 1013904223u32;
+        s[i] = x ^ (x >> 15);
+    }
+}
+
+fn shown(name: str, s: *u32, n: int) {
+    let sum = 17u32;
+    for i in 0..n { sum = sum * 31u32 + s[i]; }
+    print(name, " ", n, " ", sum);
+}
+
+fn tempered(s: *u32, to: *u32, n: int) {
+    for i in 0..n {
+        let y = s[i];
+        y = y ^ (y >> 11);
+        y = y ^ ((y << 7) & 0x9d2c5680u32);
+        y = y ^ ((y << 15) & 0xefc60000u32);
+        to[i] = y ^ (y >> 18);
+    }
+}
+
+fn twisted(s: *u32, n: int) {
+    for i in 0..n {
+        s[i] = mix(s[i], s[i + 1]) ^ s[i + 40];
+    }
+}
+
+// (the element before was written just before: one at a time)
+fn behind(s: *u32, n: int) {
+    for i in 1..n {
+        s[i] = s[i] ^ (s[i - 1] >> 1);
+    }
+}
+
+fn further_behind(s: *u32, n: int) {
+    for i in 40..n {
+        let a = s[i - 40];
+        let b = s[i] + a;
+        s[i] = b ^ (a >> 7) ^ (b << 3);
+    }
+}
+
+// (written twice, at places one apart)
+fn both(s: *u32, to: *u32, n: int) {
+    for i in 0..n {
+        to[i] = s[i];
+        to[i + 1] = s[i] ^ 5u32;
+    }
+}
+
+fn chosen(a: *int, b: *int, to: *int, n: int) {
+    for i in 0..n {
+        let x = a[i];
+        let y = b[i];
+        if x > y { x = x - y; } else { y = y - x; x = y * 3; }
+        if (x & 64) != 0 { x ^= 0x5555; }
+        to[i] = x + y;
+    }
+}
+
+fn choices(a: *int, b: *int, to: *int, n: int) {
+    for i in 0..n {
+        let x = a[i];
+        let y = b[i];
+        let least = x < y ? x : y;
+        let most = x >= y ? x : y;
+        to[i] = (x & 1) == 0 ? most - least : (y == 7 ? 0 : least);
+    }
+}
+
+fn within(a: *int, to: *int, n: int) {
+    for i in 0..n {
+        to[i] = kept(a[i], -1000000, 77777777) + kept(i, 3, 20);
+    }
+}
+
+fn signed(a: *int, to: *int, n: int) {
+    for i in 0..n {
+        let x = a[i];
+        to[i] = ((x >> 3) & 0x3fffffff) + ((x >> 4) & 255) - (x >> 31) + (((x as u32) >> 5) as int);
+    }
+}
+
+fn many(a: *u32, b: *u32, to: *u32, n: int) {
+    for i in 0..n {
+        let p = a[i] * 3u32;
+        let q = b[i] ^ 0x12345678u32;
+        let r = p + (q << 9);
+        q = q ^ (r >> 13);
+        p = p - (q | 0x0f0f0f0fu32);
+        r = r ^ (p << 17);
+        q = q + (r & 0x00ff00ffu32);
+        p = p ^ (q >> 5) ^ r;
+        r = ~r + (p | q);
+        to[i] = p * q + r;
+    }
+}
+
+fn summed(a: *int, b: *int, n: int) -> int {
+    let s = 5;
+    for i in 0..n {
+        let x = a[i] ^ b[i];
+        x = x + (x >> 2);
+        s += x & 0xffff;
+    }
+    return s;
+}
+
+// (what's read only where the test holds is read only there: a pointer to nothing where it doesn't)
+fn maybe(a: *int, b: *int, to: *int, n: int) {
+    for i in 0..n {
+        to[i] = a[i] > 3 ? b[i] : 9;
+    }
+}
+
+fn main() -> int {
+    let s: [u32; 800];
+    let t: [u32; 800];
+    let u: [u32; 800];
+    for n in [0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 50, 100, 333, 624] {
+        fill(&s[0], 800, 42u32 + n as u32);
+        fill(&t[0], 800, 77u32);
+        tempered(&s[0], &t[0], n);
+        shown("tempered", &t[0], n + 3);
+        twisted(&s[0], n);
+        shown("twisted", &s[0], n + 3);
+        behind(&s[0], n);
+        shown("behind", &s[0], n + 3);
+        further_behind(&s[0], n);
+        shown("further", &s[0], n + 3);
+        both(&s[0], &t[0], n);
+        shown("both", &t[0], n + 3);
+        // (into the numbers read, one further on: each is what the round before wrote)
+        tempered(&s[0], &s[1], n);
+        shown("onto", &s[0], n + 3);
+        many(&s[0], &t[0], &u[0], n);
+        shown("many", &u[0], n);
+        for i in 0..800 { s[i] = i % 5 == 0 ? t[i] & 15u32 : s[i]; }
+        chosen(&s[0] as *int, &t[0] as *int, &u[0] as *int, n);
+        shown("chosen", &u[0], n);
+        choices(&s[0] as *int, &t[0] as *int, &u[0] as *int, n);
+        shown("choices", &u[0], n);
+        within(&s[0] as *int, &u[0] as *int, n);
+        shown("within", &u[0], n);
+        signed(&s[0] as *int, &u[0] as *int, n);
+        shown("signed", &u[0], n);
+        print("summed ", summed(&s[0] as *int, &t[0] as *int, n));
+        for i in 0..n { s[i] = 2u32; }
+        maybe(&s[0] as *int, null, &u[0] as *int, n);
+        shown("maybe", &u[0], n);
+    }
+    return 0;
+}

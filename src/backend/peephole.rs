@@ -142,6 +142,19 @@ fn register32(operand: &str) -> bool {
         || operand.strip_prefix('r').and_then(|r| r.strip_suffix('d')).and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (8..=15).contains(&n))
 }
 
+/// The lowest `size` bytes (2 or 1) of a 32-bit register: `ax` or `al` of `eax`, `r8w` or `r8b` of `r8d`.
+fn low_part(register: &str, size: u32) -> String {
+    if let Some(numbered) = register.strip_prefix('r').and_then(|r| r.strip_suffix('d')) {
+        return format!("r{numbered}{}", if size == 2 { "w" } else { "b" });
+    }
+    let two = &register[1..];
+    match (size, two) {
+        (2, _) => two.to_string(),
+        (_, "si" | "di" | "bp") => format!("{two}l"),
+        _ => format!("{}l", &two[..1]),
+    }
+}
+
 /// `mnemonic` and its operands (`mov`, [`rax`, `qword [rbp-8]`]).
 fn parts(instruction: &str) -> (&str, Operands<'_>) {
     let mut operands = Operands { count: 0, all: [""; 8] };
@@ -336,6 +349,34 @@ fn pairs<'a>(lines: Vec<Line<'a>>, wide: bool) -> Vec<Line<'a>> {
                 && flags_dead(&lines, i + 2)
             {
                 out.push(format!("    shr {}, {k}", oa[0]).into());
+                i += 2;
+                continue;
+            }
+            // shl R, 32 / shr R, 32 (64 bits): the lower half of it alone, `mov eax, eax`; of what was copied to it just before,
+            // `mov eax, ecx` in place of all three
+            if ma == "shl" && mb == "shr" && oa.len() == 2 && ob.len() == 2 && oa[0] == ob[0] && oa[1] == "32" && ob[1] == "32"
+                && let Some(half) = low_half(oa[0])
+                && flags_dead(&lines, i + 2)
+            {
+                let copied = out.last().and_then(|line| {
+                    let (m, o) = parts(line.trim());
+                    (m == "mov" && o.len() == 2 && o[0] == oa[0]).then(|| low_half(o[1])).flatten()
+                });
+                if let Some(from) = copied {
+                    out.pop();
+                    out.push(format!("    mov {half}, {from}").into());
+                } else {
+                    out.push(format!("    mov {half}, {half}").into());
+                }
+                i += 2;
+                continue;
+            }
+            // (and by 16 or 24, what's left of it taken alone: `movzx eax, ax`)
+            if ma == "sar" && mb == "movzx" && oa.len() == 2 && ob.len() == 2 && oa[0] == ob[0] && register32(oa[0])
+                && ((oa[1] == "16" && ob[1] == low_part(oa[0], 2)) || (oa[1] == "24" && ob[1] == low_part(oa[0], 1)))
+                && flags_dead(&lines, i + 2)
+            {
+                out.push(format!("    shr {}, {}", oa[0], oa[1]).into());
                 i += 2;
                 continue;
             }

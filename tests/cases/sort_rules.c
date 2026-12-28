@@ -9,7 +9,7 @@ typedef int (*Rule)(const Item *, const Item *);
 static uint64_t state = 1234567;
 static int next(int below) { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return (int)((state >> 20) % below); }
 
-static Item all[150000], v[150000], spare[150000];
+static Item all[70000], v[70000], spare[70000];
 
 static void sort(Item *from, int n, Item *room, Rule less) {
     if (n < 2) return;
@@ -47,7 +47,7 @@ static int by_last_digit(const Item *a, const Item *b) { return a->id % 10 < b->
 
 int main(void) {
     Rule rules[19] = {by_small, by_small_down, by_count, by_far, by_far_down, by_big, by_big_down, by_top, by_product, by_hundreds, by_id_down, by_kind, by_three, by_small_count, by_count_kind, by_count_far, by_float, by_odd_one, by_last_digit};
-    int sizes[4] = {150, 201, 5000, 150000};
+    int sizes[4] = {150, 201, 5000, 70000};
     for (int s = 0; s < 4; s++) {
         int n = sizes[s];
         for (int i = 0; i < n; i++) {

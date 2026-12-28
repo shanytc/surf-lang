@@ -1944,6 +1944,7 @@ impl Parser {
                 && !self.functions.contains_key(method)
                 && types.grows(&ty, method, &args.iter().map(|(value, _)| value.clone()).collect::<Vec<_>>()).is_none();
             let library = super::types::Types::library_prefix(&ty);
+            let of_number = ty.is_integer() && !matches!(ty, super::types::Ty::I128 | super::types::Ty::U128) && !self.functions.contains_key(method) && !generics.is_function(method);
             let listed = match (method.as_str(), &ty) {
                 ("join", super::types::Ty::Str) => "list_join_py".to_string(),
                 // (Python's `s.split()`: its words)
@@ -1958,6 +1959,8 @@ impl Parser {
                 _ if of_map => format!("map_{method}"),
                 _ if of_array => format!("array_{method}"),
                 _ if library.is_some() => format!("{}{method}", library.unwrap_or_default()),
+                // (a number's: `x.leading_zeros()`, see `bits.sf`)
+                _ if of_number => format!("__sf_number_{method}"),
                 _ => String::new(),
             };
             // (settled as an array's before it turned out to be a list, by something else done to it: `v.push(x)` or `v =
@@ -2663,6 +2666,10 @@ impl Parser {
             if let Some(info) = self.function_info.get_mut(&name) {
                 info.runs_out = Some((Span::new(self.prev_end.saturating_sub(1), self.prev_end), always));
             }
+        }
+        // (C's and C++'s `int main() { .. }` gives 0 where it ends without a `return`)
+        if name == "main" && return_type != Type::Void && !ends(&body, &mut |called| NEVER_BACK.contains(&called)) {
+            body.push(IRNode::Return(Some(Expr::Literal(Literal::Int(0)))));
         }
         self.return_unwritten = false;
         let node = IRNode::Function { name, params, return_type: return_type.clone(), body };

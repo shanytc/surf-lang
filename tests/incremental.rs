@@ -155,12 +155,12 @@ impl Random {
 }
 
 /// Another program than `text`: a number in a function, or a `+` or `-`, is another. (Not in a loop's head: it may
-/// never end.)
+/// never end. Nor the 0 that ends a text, `line[10] = 0`: it would be read past its end.)
 fn edited(text: &str, random: &mut Random) -> Option<String> {
     let mut places: Vec<(usize, usize)> = Vec::new();
     let mut at = 0;
     for line in text.split_inclusive('\n') {
-        let inside = line.starts_with("    ") && !["for", "while", "\"", "//", "case", "do"].iter().any(|w| line.contains(w));
+        let inside = line.starts_with("    ") && !["for", "while", "\"", "//", "case", "do", "] = 0;"].iter().any(|w| line.contains(w));
         let bytes = line.as_bytes();
         for i in 1..bytes.len().saturating_sub(1) {
             if !inside {

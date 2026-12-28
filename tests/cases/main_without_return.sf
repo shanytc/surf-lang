@@ -1,0 +1,12 @@
+// C's and C++'s `int main()` that ends without a `return` gives 0, whatever was worked out last.
+int count(int n) {
+    return n * 7;
+}
+
+int main() {
+    int last = count(6);
+    if (last > 100) {
+        return 3;
+    }
+    printf("%d numbers\n", last);
+}

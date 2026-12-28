@@ -21,7 +21,7 @@ for level in "$@"; do
     [ -f $case.$level.o ] || continue
     gcc -no-pie $case.$level.o $(ls $case.$level.runtime.o 2>/dev/null) -o $case.$level -lm -lpthread 2> $case.$level.log || { echo "$case $level: NOT LINKED: $(head -c 300 $case.$level.log)"; continue; }
     timeout 60 ./$case.$level < /dev/null > $case.$level.got 2>&1; code=$?
-    if cmp -s $case.want $case.$level.got; then echo "ok"; else echo "$case $level: DIFFERS (exit $code): $(diff $case.want $case.$level.got | head -c 300)"; fi
+    if [ $code = 0 ] && cmp -s $case.want $case.$level.got; then echo "ok"; else echo "$case $level: DIFFERS (exit $code): $(diff $case.want $case.$level.got | head -c 300)"; fi
 done
 """
 

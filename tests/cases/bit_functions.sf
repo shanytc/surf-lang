@@ -1,0 +1,43 @@
+// What's asked of a number's bits, by Rust's, C's, C++'s, Java's, C#'s, Go's, JavaScript's and Python's names.
+#include <bit>
+import "math/bits"
+
+fn small(x: u32) {
+    let b = x as u8;
+    let w = x as u16;
+    print(b.leading_zeros(), " ", b.trailing_zeros(), " ", b.count_ones(), " ", b.rotate_left(3), " ", b.reverse_bits(), " ", w.leading_zeros(), " ", w.trailing_zeros(), " ", w.count_ones(), " ", w.rotate_left(5), " ", w.swap_bytes(), " ", w.reverse_bits());
+}
+
+fn java(i: int) {
+    let up = i;
+    print(up.bit_length(), " ", up.bit_count(), " ", Integer.bitCount(i), " ", Integer.numberOfLeadingZeros(i), " ", Integer.numberOfTrailingZeros(i), " ", Integer.highestOneBit(i), " ", Integer.lowestOneBit(i), " ", Integer.rotateLeft(i, 5), " ", Integer.rotateRight(i, 5), " ", Integer.reverse(i), " ", Integer.reverseBytes(i));
+}
+
+fn main() -> int {
+    let ints: [u32; 15] = [0u32, 1u32, 2u32, 3u32, 255u32, 256u32, 65535u32, 65536u32, 0x7fffffffu32, 0x80000000u32, 0xffffffffu32, 0x12345678u32, 0xdeadbeefu32, 40u32, 96u32];
+    let longs: [u64; 10] = [0u64, 1u64, 0xffffffffu64, 0x100000000u64, 0x7fffffffffffffffu64, 0x8000000000000000u64, 0xffffffffffffffffu64, 0x123456789abcdef0u64, 1u64 << 40, 0xf000u64];
+    for x in ints {
+        print(x.leading_zeros(), " ", x.trailing_zeros(), " ", x.count_ones(), " ", x.count_zeros(), " ", x.leading_ones(), " ", x.trailing_ones(), " ", bits.Len32(x));
+        print(x.rotate_left(7), " ", x.rotate_right(7), " ", x.rotate_left((x % 32u32) as int), " ", _rotr(x, (x % 32u32) as int), " ", x.swap_bytes(), " ", x.reverse_bits(), " ", x.is_power_of_two());
+        // (the same written out)
+        print((x << 16) | (x >> 16), " ", x ^ (x >> 16), " ", (x * 31u32) >> 24);
+    }
+    for x in longs {
+        print(__builtin_clzll(x) , " ", x.trailing_zeros(), " ", __builtin_popcountll(x), " ", std::bit_width(x), " ", (x << 13) ^ (x >> 51), " ", x.rotate_left((x % 64u64) as int), " ", std::rotr(x, (x % 64u64) as int), " ", __builtin_bswap64(x), " ", bits.Reverse64(x));
+    }
+    for x in ints { small(x); }
+    for x in ints { java(x as int); }
+    for x in longs {
+        let i = x as i64;
+        print(Long.bitCount(i), " ", Long.numberOfLeadingZeros(i), " ", Long.numberOfTrailingZeros(i), " ", Long.rotateLeft(i, 5), " ", bits.Len64(x), " ", BitOperations.LeadingZeroCount(x), " ", bits.OnesCount32(x as u32));
+    }
+    for n in [1, 2, 3, 5, 64, 65, 1000, 1073741824] {
+        let u = n as u32;
+        print(BitOperations.Log2(u), " ", std::has_single_bit(u), " ", u.next_power_of_two(), " ", 32 - Math.clz32(n), " ", std::bit_ceil(u), " ", std::bit_floor(u));
+    }
+    // (a list's and a vector's own go on being theirs)
+    let xs = [3, 5, 8];
+    xs.rotate_left(1);
+    print(xs[0], " ", xs[1], " ", xs[2]);
+    return 0;
+}

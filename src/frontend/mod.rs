@@ -23,6 +23,7 @@ mod loop_loans;
 mod room_ahead;
 pub mod preprocess;
 pub mod algorithms;
+mod bits;
 mod orders;
 pub mod optimize;
 pub mod recursion;
