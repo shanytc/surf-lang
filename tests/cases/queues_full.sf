@@ -1,0 +1,132 @@
+// Queues that are just full: one taken out and one put in needs no more room, two put in does; taken and put at either
+// end, with a turn between, in one way of two, and in loops.
+from collections import deque
+
+fn filled(n: int) -> deque<int> {
+    let q = deque();
+    for i in 0..n { q.append(i * 3 + 1); }
+    return q;
+}
+
+fn show(what: int, q: deque<int>) {
+    let sum: i64 = 0;
+    for x in q { sum = sum * 31 % 1000003 + x; }
+    printf("%d: %d %lld\n", what, len(q), sum);
+}
+
+fn from_elsewhere(n: int, times: int) {
+    let q = filled(n);
+    for i in 0..times { q.append((q.popleft() * 5 + i) & 1023); }
+    show(0, q);
+}
+
+fn one_each(n: int, times: int) {
+    let q = deque();
+    for i in 0..n { q.append(i * 3 + 1); }
+    for i in 0..times { q.append((q.popleft() + i) & 1023); }
+    show(1, q);
+    for i in 0..times { q.appendleft((q.pop() + i) & 1023); }
+    show(2, q);
+    for i in 0..times { q.append((q.pop() ^ i) & 1023); }
+    show(3, q);
+    for i in 0..times { q.appendleft((q.popleft() ^ i) & 1023); }
+    show(4, q);
+}
+
+fn two_for_one(n: int, times: int) {
+    let q = deque();
+    for i in 0..n { q.append(i * 3 + 1); }
+    for i in 0..times {
+        let x = q.popleft();
+        q.append(x + 1);
+        q.append(x + i);
+    }
+    show(5, q);
+    for i in 0..times {
+        let x = q.pop();
+        q.appendleft(x - 1);
+        q.append(x - i);
+    }
+    show(6, q);
+}
+
+fn turned(n: int, times: int) {
+    let q = deque();
+    for i in 0..n { q.append(i * 3 + 1); }
+    for i in 0..times {
+        q.rotate(1);
+        q.append(i);
+        q.rotate(-1);
+        q.appendleft(i + 7);
+    }
+    show(7, q);
+    let r = deque();
+    for i in 0..n { r.append(i * 3 + 1); }
+    for i in 0..times {
+        let x = r.popleft();
+        r.rotate(1);
+        r.append(x + i);
+        r.rotate(-1);
+        r.append(x);
+    }
+    show(8, r);
+}
+
+fn some(n: int, times: int) {
+    let q = deque();
+    for i in 0..n { q.append(i * 3 + 1); }
+    for i in 0..times {
+        if i % 3 == 0 { q.popleft(); }
+        q.append(i * 5);
+        if i % 4 == 1 { q.pop(); q.appendleft(i); } else { q.appendleft(-i); }
+    }
+    show(9, q);
+    while len(q) > n {
+        let x = q.popleft();
+        if x % 2 == 0 { q.append((x div 2) + 1); q.pop(); }
+    }
+    show(10, q);
+}
+
+fn neighbours(n: int) {
+    let q = deque();
+    let seen = [0; 4096];
+    q.append(1);
+    seen[1] = 1;
+    let sum: i64 = 0;
+    while q {
+        let x = q.popleft();
+        sum += x;
+        if x * 2 < n && seen[x * 2] == 0 { seen[x * 2] = 1; q.append(x * 2); }
+        if x * 2 + 1 < n && seen[x * 2 + 1] == 0 { seen[x * 2 + 1] = 1; q.append(x * 2 + 1); }
+        if x > 2 && seen[x - 2] == 0 { seen[x - 2] = 1; q.append(x - 2); }
+    }
+    printf("11: %lld\n", sum);
+}
+
+fn words(n: int, times: int) {
+    let q: deque<string> = deque();
+    for i in 0..n { q.append("word " + str(i)); }
+    for i in 0..times { let w = q.popleft(); q.append(w); if i % 7 == 0 { q.append("more " + str(i)); } }
+    let sum = 0;
+    for w in q { sum = (sum * 33 + len(w)) & 1048575; }
+    printf("13: %d %d %s %s\n", len(q), sum, q[0], q[-1]);
+}
+
+fn main() {
+    // (each called from two places, so it stays a function of its own)
+    one_each(8, 40);
+    two_for_one(8, 30);
+    turned(8, 30);
+    some(8, 30);
+    words(8, 30);
+    for n in [1, 7, 8, 9, 16, 64] {
+        from_elsewhere(n, 100);
+        one_each(n, 200);
+        two_for_one(n, 90);
+        turned(n, 70);
+        some(n, 100);
+        words(n, 50);
+    }
+    neighbours(4096);
+}

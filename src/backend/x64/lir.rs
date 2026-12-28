@@ -35,6 +35,7 @@ mod sums;
 mod held;
 mod lanes;
 mod own;
+mod rooms;
 mod walks;
 mod threes;
 mod turns;
@@ -23475,6 +23476,9 @@ pub(super) fn function(cg: &mut CodeGen, name: &str, params: &[(String, Type)], 
     reuse(&mut f);
     // (with a list's count read once, more checks are seen to be the same)
     checked_again(&mut f);
+    if rooms::room_known(&mut f) {
+        tidy(&mut f);
+    }
     // (and again, for the faster code: a pointer read from a place that `promote` or
     // `direct_places` found no pointer reaches is the same in every round now, and so are its
     // checks)

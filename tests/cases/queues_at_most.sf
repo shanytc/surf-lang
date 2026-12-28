@@ -1,0 +1,29 @@
+// Queues that hold only so many: one more put in at an end throws out that at the other.
+from collections import deque
+
+fn show(what: int, q: deque<int>) {
+    let sum: i64 = 0;
+    for x in q { sum = sum * 31 % 1000003 + x; }
+    printf("%d: %d %lld\n", what, len(q), sum);
+}
+
+fn at_most(n: int, times: int) {
+    let q: deque<int> = deque(maxlen=n);
+    for i in 0..times { q.append(i); if i % 5 == 2 { q.appendleft(-i); } }
+    show(12, q);
+}
+
+fn around(n: int, times: int) {
+    let q: deque<int> = deque(maxlen=n);
+    for i in 0..n { q.append(i * 3 + 1); }
+    for i in 0..times { q.append((q.popleft() + i) & 1023); q.append(i); }
+    show(1, q);
+    for i in 0..times { q.appendleft((q.pop() + i) & 1023); q.appendleft(i); }
+    show(2, q);
+}
+
+fn main() {
+    at_most(8, 30);
+    around(8, 30);
+    for n in [1, 7, 8, 9, 16, 64] { at_most(n, 100); around(n, 100); }
+}
