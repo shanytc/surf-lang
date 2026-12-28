@@ -765,6 +765,43 @@ fn list_range_step<T>(start: T, stop: T, step: T) -> List<T> {
     return out;
 }
 
+// `x in range(...)`, and `sum(range(...))`, with no list made of it.
+struct __sf_Range {
+    from: i64,
+    to: i64,
+    step: i64,
+}
+impl __sf_Range {
+    fn contains(&self, x: i64) -> bool {
+        if self.step > 0i64 {
+            return x >= self.from && x < self.to && (self.step == 1i64 || (x - self.from) % self.step == 0i64);
+        }
+        return x <= self.from && x > self.to && (self.from - x) % self.step == 0i64;
+    }
+}
+fn __sf_range_to(to: i64) -> __sf_Range { return __sf_Range { from: 0i64, to: to, step: 1i64 }; }
+fn __sf_range_from(from: i64, to: i64) -> __sf_Range { return __sf_Range { from: from, to: to, step: 1i64 }; }
+fn __sf_range_step(from: i64, to: i64, step: i64) -> __sf_Range {
+    __sf_range_count(from, to, step);
+    return __sf_Range { from: from, to: to, step: step };
+}
+// How many numbers it has.
+fn __sf_range_count(from: i64, to: i64, step: i64) -> i64 {
+    if step == 0i64 {
+        fflush(0);
+        __sf_say("error: range() arg 3 must not be zero\n");
+        exit(1);
+    }
+    if step > 0i64 { return from < to ? (to - from - 1i64) div step + 1i64 : 0i64; }
+    return from > to ? (from - to - 1i64) div (0i64 - step) + 1i64 : 0i64;
+}
+fn __sf_range_sum_to(to: i64) -> i64 { return to > 0i64 ? to * (to - 1i64) div 2i64 : 0i64; }
+fn __sf_range_sum_from(from: i64, to: i64) -> i64 { return from < to ? (from + to - 1i64) * (to - from) div 2i64 : 0i64; }
+fn __sf_range_sum_step(from: i64, to: i64, step: i64) -> i64 {
+    let n = __sf_range_count(from, to, step);
+    return n * from + n * (n - 1i64) div 2i64 * step;
+}
+
 // ---------------------------------------------------------------------------------- strings
 
 // The parts of `s` between each `separator`: found in one go through its bytes (a character's

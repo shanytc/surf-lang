@@ -1837,6 +1837,11 @@ impl Parser {
                 found.push((call.from.clone(), call.span.start, "text_counter".to_string(), vec!["string".to_string()]));
                 continue;
             }
+            // (Python's `list("text")`: its characters, a text each)
+            if call.name == "list" && values.first().cloned().flatten().is_some_and(|v| types.of(&v) == super::types::Ty::Str) && self.functions.contains_key("list_chars") {
+                found.push((call.from.clone(), call.span.start, "list_chars".to_string(), Vec::new()));
+                continue;
+            }
             // (numpy's `np.array(x)` of a list, a list of lists, a matrix or a vector: see
             // `preprocess::numpy_spellings`)
             if call.name == "numpy_array" {
@@ -1950,6 +1955,7 @@ impl Parser {
                 // (Python's `s.split()`: its words)
                 ("split", super::types::Ty::Str) if args.is_empty() => "list_split_whitespace".to_string(),
                 ("splitlines", super::types::Ty::Str) => "list_lines".to_string(),
+                ("random_choice", super::types::Ty::Str) => "text_random_choice".to_string(),
                 ("split" | "split_whitespace" | "lines" | "chars", super::types::Ty::Str) => format!("list_{method}"),
                 // (a matrix's: `m.det()` is `matrix_det(m)`, see `matrix.sf`)
                 _ if of_matrix => format!("matrix_{method}"),
@@ -2829,7 +2835,7 @@ impl Parser {
             return Some(ty);
         }
         let name = self.struct_aliases.get(name).map_or(name, String::as_str);
-        let shared = ["List<", "Map<", "Set<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || super::algorithms::counted_queue(name) || matches!(name, "WaitGroup" | "Lock" | "Atomic");
+        let shared = ["List<", "Map<", "Set<", "Thread<", "Mutex<", "Channel<", "Sender<"].iter().any(|p| name.starts_with(p)) || super::algorithms::counted_queue(name) || matches!(name, "WaitGroup" | "Lock" | "Atomic" | "__sf_Random");
         if self.struct_names.contains(name) && shared {
             // a list: the address of a counted place that holds its struct (see `lists.sf`); and
             // so a thread (see `threads.sf`)

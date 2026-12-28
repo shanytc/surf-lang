@@ -1,0 +1,476 @@
+// Random numbers as other languages make them, number for number: Python's `random` (the Mersenne Twister, MT19937).
+// Added to a program that uses it (see `random.rs`).
+//
+// The generator makes its 624 numbers all at once, in loops that go four or eight at a time: `state` is
+// what the next ones are made of, `made` are those given out, `at` the next one's place from the end of them (-624 for
+// the first; 0, as it is before any are made: more are to be).
+
+struct __sf_Twister {
+    state: [u32; 624],
+    made: [u32; 624],
+    at: int,
+    seeded: bool,
+    // (`gauss` makes two numbers at once: the second one, until it's asked for)
+    holds: bool,
+    held: float,
+}
+
+// The one Python's `random.random()` and the others share.
+let __sf_twister: __sf_Twister;
+
+// `state` after one number, of this one and the next and the one 397 further on.
+fn __sf_twisted(a: u32, b: u32, far: u32) -> u32 {
+    let y = (a & 0x80000000u32) | (b & 0x7fffffffu32);
+    return far ^ (y >> 1) ^ ((0u32 - (y & 1u32)) & 0x9908b0dfu32);
+}
+
+fn __sf_twister_more(g: *__sf_Twister) {
+    if !g.seeded {
+        __sf_twister_any(g);
+    }
+    let s: *u32 = &g.state[0];
+    for k in 0..227 {
+        s[k] = __sf_twisted(s[k], s[k + 1], s[k + 397]);
+    }
+    for k in 227..623 {
+        s[k] = __sf_twisted(s[k], s[k + 1], s[k - 227]);
+    }
+    s[623] = __sf_twisted(s[623], s[0], s[396]);
+    let to: *u32 = &g.made[0];
+    for i in 0..624 {
+        let y = s[i];
+        y = y ^ (y >> 11);
+        y = y ^ ((y << 7) & 0x9d2c5680u32);
+        y = y ^ ((y << 15) & 0xefc60000u32);
+        to[i] = y ^ (y >> 18);
+    }
+}
+
+// The next 32 bits.
+fn __sf_bits32(g: *__sf_Twister) -> u32 {
+    let at = g.at;
+    if at == 0 {
+        __sf_twister_more(g);
+        at = -624;
+    }
+    g.at = at + 1;
+    let end: *u32 = &g.made[0] + 624;
+    return end[at];
+}
+
+// Started from one number, as C++'s is (and the start of the one below).
+fn __sf_twister_from(g: *__sf_Twister, seed: u32) {
+    let x = seed;
+    g.state[0] = x;
+    for i in 1..624 {
+        x = 1812433253u32 * (x ^ (x >> 30)) + i as u32;
+        g.state[i] = x;
+    }
+    g.at = 0;
+    g.seeded = true;
+    g.holds = false;
+}
+
+// Started from a few, as Python does it.
+fn __sf_twister_from_all(g: *__sf_Twister, key: *u32, n: int) {
+    __sf_twister_from(g, 19650218u32);
+    let s: *u32 = &g.state[0];
+    let i = 1;
+    let j = 0;
+    for _ in 0..(n > 624 ? n : 624) {
+        s[i] = (s[i] ^ ((s[i - 1] ^ (s[i - 1] >> 30)) * 1664525u32)) + key[j] + j as u32;
+        i += 1;
+        if i == 624 {
+            s[0] = s[623];
+            i = 1;
+        }
+        j = j + 1 == n ? 0 : j + 1;
+    }
+    for _ in 0..623 {
+        s[i] = (s[i] ^ ((s[i - 1] ^ (s[i - 1] >> 30)) * 1566083941u32)) - i as u32;
+        i += 1;
+        if i == 624 {
+            s[0] = s[623];
+            i = 1;
+        }
+    }
+    s[0] = 0x80000000u32;
+}
+
+// Not started from a number: other ones each time the program runs.
+fn __sf_twister_any(g: *__sf_Twister) {
+    let key: [u32; 4];
+    __sf_random_key(&key[0]);
+    __sf_twister_from_all(g, &key[0], 4);
+}
+
+// Bits that differ from run to run: the time, and where memory is.
+fn __sf_random_key(key: *u32) {
+    let ticks: i64 = 0i64;
+#ifdef _WIN32
+    QueryPerformanceCounter(&ticks);
+#else
+    let now: [i64; 2];
+    clock_gettime(0, &now[0]);
+    ticks = now[0] * 1000000000i64 + now[1];
+#endif
+    key[0] = ticks as u32;
+    key[1] = (ticks >> 32) as u32;
+    key[2] = time(0) as u32;
+    let place = malloc(16) as *u8;
+    key[3] = place as u32;
+    free(place);
+}
+
+fn __sf_random_seed(g: *__sf_Twister, seed: i64) {
+    let x = (seed < 0i64 ? 0i64 - seed : seed) as u64;
+    let key: [u32; 2];
+    key[0] = x as u32;
+    key[1] = (x >> 32) as u32;
+    __sf_twister_from_all(g, &key[0], key[1] != 0u32 ? 2 : 1);
+}
+
+// From 0 up to 1, 53 bits of it.
+fn __sf_random(g: *__sf_Twister) -> float {
+    let a = __sf_bits32(g) >> 5;
+    let b = __sf_bits32(g) >> 6;
+    return (a as float * 67108864.0 + b as float) * (1.0 / 9007199254740992.0);
+}
+
+// `k` bits, 64 at most: the first number's are the lowest.
+fn __sf_bits(g: *__sf_Twister, k: int) -> u64 {
+    if k <= 32 {
+        return k <= 0 ? 0u64 : (__sf_bits32(g) >> (32 - k)) as u64;
+    }
+    let low = __sf_bits32(g) as u64;
+    return low | ((__sf_bits32(g) >> (64 - k)) as u64) << 32;
+}
+
+// One of 0, 1, ... n - 1 (`n` 1 at least): as many bits as `n` has, until they're less than it.
+fn __sf_below(g: *__sf_Twister, n: u64) -> u64 {
+    if n <= 0xffffffffu64 {
+        let m = n as u32;
+        let shift = __sf_number_leading_zeros<u32>(m);
+        let r = __sf_bits32(g) >> shift;
+        while r >= m {
+            r = __sf_bits32(g) >> shift;
+        }
+        return r as u64;
+    }
+    let k = 64 - __sf_number_leading_zeros<u64>(n);
+    let r = __sf_bits(g, k);
+    while r >= n {
+        r = __sf_bits(g, k);
+    }
+    return r;
+}
+
+// ---- Python's `random` ----
+//
+// Each takes as many numbers from the generator, and does as much with them, as CPython 3.12's does, so that a
+// program gets the same ones from the same seed.
+
+// A generator of its own, `random.Random(42)`: shared by the variables that have it.
+struct __sf_Random {
+    g: __sf_Twister,
+}
+impl __sf_Random {
+    fn new() -> __sf_Random {
+        let r: __sf_Random = __sf_cell(sizeof(__sf_Random));
+        return r;
+    }
+    fn from(seed: i64) -> __sf_Random {
+        let r = __sf_Random::new();
+        __sf_random_seed(&r.g, seed);
+        return r;
+    }
+    fn place(&self) -> *__sf_Twister { return &self.g; }
+}
+
+fn __sf_random_wrong(text: string) {
+    fflush(0);
+    __sf_say(text);
+    exit(1);
+}
+
+fn __sf_random_fresh(g: *__sf_Twister) { __sf_twister_any(g); }
+
+fn __sf_random_uniform(g: *__sf_Twister, a: float, b: float) -> float { return a + (b - a) * __sf_random(g); }
+
+// `randrange(n)`; `randrange(a, b)`; `randint(a, b)`, `b` among them.
+fn __sf_random_to<T>(g: *__sf_Twister, n: T) -> T {
+    if n <= 0 as T { __sf_random_wrong("error: `randrange` of an empty range\n"); }
+    return __sf_below(g, n as u64) as T;
+}
+fn __sf_random_from<T>(g: *__sf_Twister, a: T, b: T) -> T {
+    if b <= a { __sf_random_wrong("error: `randrange` of an empty range\n"); }
+    return (a as i64 + __sf_below(g, (b as i64 - a as i64) as u64) as i64) as T;
+}
+fn __sf_random_between<T>(g: *__sf_Twister, a: T, b: T) -> T {
+    if b < a { __sf_random_wrong("error: `randint` of an empty range\n"); }
+    return (a as i64 + __sf_below(g, (b as i64 - a as i64) as u64 + 1u64) as i64) as T;
+}
+fn __sf_random_step<T>(g: *__sf_Twister, a: T, b: T, step: T) -> T {
+    let n = __sf_random_steps(a as i64, b as i64, step as i64);
+    if n <= 0i64 { __sf_random_wrong("error: `randrange` of an empty range\n"); }
+    return (a as i64 + __sf_below(g, n as u64) as i64 * step as i64) as T;
+}
+// How many numbers `range(a, b, step)` has.
+fn __sf_random_steps(a: i64, b: i64, step: i64) -> i64 {
+    if step > 0i64 { return b > a ? (b - a - 1i64) div step + 1i64 : 0i64; }
+    if step < 0i64 { return a > b ? (a - b - 1i64) div (0i64 - step) + 1i64 : 0i64; }
+    return 0i64;
+}
+
+fn __sf_random_bits(g: *__sf_Twister, k: int) -> i64 {
+    if k < 0 || k > 63 { __sf_random_wrong("error: `getrandbits` gives from 0 to 63 bits\n"); }
+    return __sf_bits(g, k) as i64;
+}
+
+fn __sf_random_triangular(g: *__sf_Twister, low: float, high: float, mode: float) -> float {
+    let u = __sf_random(g);
+    if high == low { return low; }
+    let c = (mode - low) / (high - low);
+    if u > c { return high + (low - high) * sqrt((1.0 - u) * (1.0 - c)); }
+    return low + (high - low) * sqrt(u * c);
+}
+
+fn __sf_random_gauss(g: *__sf_Twister, mu: float, sigma: float) -> float {
+    if g.holds {
+        g.holds = false;
+        return mu + g.held * sigma;
+    }
+    let turn = __sf_random(g) * 6.283185307179586;
+    let far = sqrt(-2.0 * log(1.0 - __sf_random(g)));
+    g.held = sin(turn) * far;
+    g.holds = true;
+    return mu + cos(turn) * far * sigma;
+}
+
+fn __sf_random_normal(g: *__sf_Twister, mu: float, sigma: float) -> float {
+    while true {
+        let a = __sf_random(g);
+        let b = 1.0 - __sf_random(g);
+        let z = 1.7155277699214135 * (a - 0.5) / b;
+        if z * z / 4.0 <= -log(b) { return mu + z * sigma; }
+    }
+    return 0.0;
+}
+fn __sf_random_lognormal(g: *__sf_Twister, mu: float, sigma: float) -> float { return exp(__sf_random_normal(g, mu, sigma)); }
+fn __sf_random_exponential(g: *__sf_Twister, rate: float) -> float { return -log(1.0 - __sf_random(g)) / rate; }
+fn __sf_random_pareto(g: *__sf_Twister, alpha: float) -> float { return pow(1.0 - __sf_random(g), -1.0 / alpha); }
+fn __sf_random_weibull(g: *__sf_Twister, alpha: float, beta: float) -> float {
+    return alpha * pow(-log(1.0 - __sf_random(g)), 1.0 / beta);
+}
+
+fn __sf_random_gamma(g: *__sf_Twister, alpha: float, beta: float) -> float {
+    if alpha <= 0.0 || beta <= 0.0 { __sf_random_wrong("error: `gammavariate` takes numbers above 0\n"); }
+    if alpha > 1.0 {
+        let root = sqrt(2.0 * alpha - 1.0);
+        let b = alpha - 1.3862943611198906;
+        let c = alpha + root;
+        while true {
+            let u = __sf_random(g);
+            if !(1e-7 < u && u < 0.9999999) { continue; }
+            let w = 1.0 - __sf_random(g);
+            let v = log(u / (1.0 - u)) / root;
+            let x = alpha * exp(v);
+            let z = u * u * w;
+            let r = b + c * v - x;
+            if r + 2.504077396776274 - 4.5 * z >= 0.0 || r >= log(z) { return x * beta; }
+        }
+    }
+    if alpha == 1.0 { return -log(1.0 - __sf_random(g)) * beta; }
+    let x = 0.0;
+    while true {
+        let p = (2.718281828459045 + alpha) / 2.718281828459045 * __sf_random(g);
+        if p <= 1.0 { x = pow(p, 1.0 / alpha); } else { x = -log(((2.718281828459045 + alpha) / 2.718281828459045 - p) / alpha); }
+        let u = __sf_random(g);
+        if p > 1.0 {
+            if u <= pow(x, alpha - 1.0) { break; }
+        } else if u <= exp(-x) {
+            break;
+        }
+    }
+    return x * beta;
+}
+fn __sf_random_beta(g: *__sf_Twister, alpha: float, beta: float) -> float {
+    let y = __sf_random_gamma(g, alpha, 1.0);
+    return y != 0.0 ? y / (y + __sf_random_gamma(g, beta, 1.0)) : 0.0;
+}
+fn __sf_random_mises(g: *__sf_Twister, mu: float, kappa: float) -> float {
+    if kappa <= 1e-6 { return 6.283185307179586 * __sf_random(g); }
+    let s = 0.5 / kappa;
+    let r = s + sqrt(1.0 + s * s);
+    let z = 0.0;
+    while true {
+        z = cos(3.141592653589793 * __sf_random(g));
+        let d = z / (r + z);
+        let u = __sf_random(g);
+        if u < 1.0 - d * d || u <= (1.0 - d) * exp(d) { break; }
+    }
+    let q = 1.0 / r;
+    let turn = acos((q + z) / (1.0 + q * z));
+    let x = __sf_random(g) > 0.5 ? mu + turn : mu - turn;
+    // (Python's `%`: the sign of what's divided by)
+    let left = fmod(x, 6.283185307179586);
+    return left < 0.0 ? left + 6.283185307179586 : left;
+}
+
+fn array_random_choice<T>(a: *T, n: int, g: *__sf_Twister) -> T {
+    if n == 0 { __sf_random_wrong("error: `choice` from an empty list\n"); }
+    return a[__sf_below(g, n as u64) as int];
+}
+fn list_random_choice<T>(xs: List<T>, g: *__sf_Twister) -> T { return array_random_choice<T>(xs.items, xs.count, g); }
+
+fn array_random_shuffle<T>(a: *T, n: int, g: *__sf_Twister) {
+    let i = n - 1;
+    while i > 0 {
+        array_exchange<T>(a, i, __sf_below(g, (i + 1) as u64) as int);
+        i -= 1;
+    }
+}
+fn list_random_shuffle<T>(xs: List<T>, g: *__sf_Twister) { array_random_shuffle<T>(xs.items, xs.count, g); }
+
+// `k` places of `n`, none twice: from all of them, each taken out, or, where they're few of many, any, asked again
+// where it was one before (which those were is in `spare`, a table with twice the room).
+fn __sf_random_places(g: *__sf_Twister, n: int, k: int) -> *int {
+    if k < 0 || k > n { __sf_random_wrong("error: `sample` of more values than there are\n"); }
+    let size = 21i64;
+    if k > 5 {
+        let four = 1i64;
+        while four < 3i64 * k as i64 { four *= 4i64; }
+        size += four;
+    }
+    let out = malloc(k as i64 * 4i64 + 4i64) as *int;
+    if n as i64 <= size {
+        let pool = malloc(n as i64 * 4i64 + 4i64) as *int;
+        for i in 0..n { pool[i] = i; }
+        for i in 0..k {
+            let j = __sf_below(g, (n - i) as u64) as int;
+            out[i] = pool[j];
+            pool[j] = pool[n - i - 1];
+        }
+        free(pool);
+        return out;
+    }
+    let bits = 4;
+    while (1 << bits) < 2 * k { bits += 1; }
+    let spare = calloc((1i64 << bits), 4i64) as *int;
+    for i in 0..k {
+        let j = 0;
+        let at = 0;
+        while true {
+            j = __sf_below(g, n as u64) as int;
+            at = ((j as u32 * 2654435769u32) >> (32 - bits)) as int;
+            while spare[at] != 0 && spare[at] != j + 1 { at = (at + 1) & ((1 << bits) - 1); }
+            if spare[at] == 0 { break; }
+        }
+        spare[at] = j + 1;
+        out[i] = j;
+    }
+    free(spare);
+    return out;
+}
+fn array_random_sample<T>(a: *T, n: int, g: *__sf_Twister, k: int) -> List<T> {
+    let places = __sf_random_places(g, n, k);
+    let out = List<T>::new();
+    out.reserve(k);
+    for i in 0..k { out.push(a[places[i]]); }
+    free(places);
+    return out;
+}
+fn list_random_sample<T>(xs: List<T>, g: *__sf_Twister, k: int) -> List<T> { return array_random_sample<T>(xs.items, xs.count, g, k); }
+// `random.sample(range(a, b, step), k)`: with no list of them made.
+fn __sf_random_sample_range(g: *__sf_Twister, a: int, b: int, step: int, k: int) -> List<int> {
+    let places = __sf_random_places(g, __sf_random_steps(a as i64, b as i64, step as i64) as int, k);
+    let out = List<int>::new();
+    out.reserve(k);
+    for i in 0..k { out.push(a + places[i] * step); }
+    free(places);
+    return out;
+}
+fn __sf_random_choice_range(g: *__sf_Twister, a: int, b: int, step: int) -> int { return __sf_random_step<int>(g, a, b, step); }
+
+fn array_random_choices<T>(a: *T, n: int, g: *__sf_Twister, k: int) -> List<T> {
+    if n == 0 { __sf_random_wrong("error: `choices` from an empty list\n"); }
+    let out = List<T>::new();
+    out.reserve(k);
+    for i in 0..k { out.push(a[floor(__sf_random(g) * n as float) as int]); }
+    return out;
+}
+fn list_random_choices<T>(xs: List<T>, g: *__sf_Twister, k: int) -> List<T> { return array_random_choices<T>(xs.items, xs.count, g, k); }
+
+// Each as often as its weight says; or `sums`, the weights added up to each.
+fn array_random_choices_summed<T, W>(a: *T, n: int, sums: List<W>, g: *__sf_Twister, k: int) -> List<T> {
+    if sums.count != n || n == 0 { __sf_random_wrong("error: `choices` takes a weight for each value\n"); }
+    let total = sums.items[n - 1] as float;
+    if !(total > 0.0) { __sf_random_wrong("error: `choices` takes weights that add up to more than 0\n"); }
+    let out = List<T>::new();
+    out.reserve(k);
+    let at: *W = sums.items;
+    for i in 0..k {
+        let x = __sf_random(g) * total;
+        let from = 0;
+        let to = n - 1;
+        while from < to {
+            let half = (from + to) >> 1;
+            if x < at[half] as float { to = half; } else { from = half + 1; }
+        }
+        out.push(a[from]);
+    }
+    return out;
+}
+fn list_random_choices_summed<T, W>(xs: List<T>, sums: List<W>, g: *__sf_Twister, k: int) -> List<T> {
+    return array_random_choices_summed<T, W>(xs.items, xs.count, sums, g, k);
+}
+fn list_random_sums<W>(weights: List<W>) -> List<W> {
+    let out = List<W>::new();
+    out.reserve(weights.count);
+    let sum = 0 as W;
+    for w in weights {
+        sum += w;
+        out.push(sum);
+    }
+    return out;
+}
+fn array_random_sums<W>(a: *W, n: int) -> List<W> {
+    let out = List<W>::new();
+    out.reserve(n);
+    let sum = 0 as W;
+    for i in 0..n {
+        sum += a[i];
+        out.push(sum);
+    }
+    return out;
+}
+
+fn text_random_choice(s: string, g: *__sf_Twister) -> string {
+    let n = strlen(s);
+    if n == 0 { __sf_random_wrong("error: `choice` from an empty text\n"); }
+    let i = __sf_below(g, n as u64) as int;
+    return s[i..i + 1];
+}
+
+// ---- numbers with no seed ----
+//
+// JavaScript's `Math.random()` and Java's: other ones each time, made by xoroshiro128+ in 16 bytes of memory.
+let __sf_quick: [u64; 2];
+
+fn __sf_quick_bits() -> u64 {
+    if (__sf_quick[0] | __sf_quick[1]) == 0u64 {
+        let key: [u32; 4];
+        __sf_random_key(&key[0]);
+        __sf_quick[0] = (key[0] as u64 | (key[1] as u64) << 32) * 0x9e3779b97f4a7c15u64;
+        __sf_quick[1] = (key[2] as u64 | (key[3] as u64) << 32) * 0xbf58476d1ce4e5b9u64 | 1u64;
+        for _ in 0..16 { __sf_quick_bits(); }
+    }
+    let a = __sf_quick[0];
+    let b = __sf_quick[1];
+    let sum = a + b;
+    b ^= a;
+    __sf_quick[0] = ((a << 24) | (a >> 40)) ^ b ^ (b << 16);
+    __sf_quick[1] = (b << 37) | (b >> 27);
+    return sum;
+}
+fn __sf_quick_random() -> float { return (__sf_quick_bits() >> 11) as i64 as float * (1.0 / 9007199254740992.0); }

@@ -1,0 +1,57 @@
+// Python's ranges and generators as values, and sets made in the middle of something (the expected lines were printed by it).
+def small(xs: list[int], on: bool) -> bool:
+    return on and len(set(xs)) < 3
+
+def main():
+    let c = list(range(1, 11))
+    c.reverse()
+    print(c)
+    print(list(range(4)))
+    print(list(range(10, 0, -3)))
+    print(sum(range(5)))
+    print(sum(range(3, 10)))
+    print(sum(range(10, 0, -3)))
+    print(sum(range(0)))
+    print(sum(range(100000)))
+    print(5 in range(3, 9), " ", 9 in range(3, 9), " ", 4 in range(0, 9, 3), " ", 6 in range(0, 9, 3), " ", 4 in range(10, 0, -3), " ", 7 not in range(5))
+    print([x for x in range(5) if x in range(2, 4)])
+    print(max(range(3)), " ", min(range(4, 9)), " ", len(range(3, 10)))
+    print(sorted(range(3)))
+    print(list(reversed(range(4))))
+    print(sum(x * x for x in range(4)), " ", sum(x for x in range(10) if x % 2 == 1))
+    print(any(x > 2 for x in range(4)), " ", all(x > 2 for x in range(4)), " ", all(x > 2 for x in range(9) if x > 5), " ", any(x > 2 for x in range(9) if x < 2))
+    print(max(x % 5 for x in range(8)), " ", min(x * x - 6 * x for x in range(8)))
+    print(sorted(x % 3 for x in range(5)))
+    print(", ".join(str(x) for x in range(4)))
+    for i, x in enumerate(range(3, 6)):
+        print(i, " ", x)
+    for a, b in zip(range(3), range(5, 8)):
+        print(a, " ", b)
+    for i in reversed(range(3)):
+        print(i)
+    let r = range(4)
+    for i in r:
+        print(i)
+    let xs = [1, 2, 2]
+    print(any(x == 2 for x in xs), " ", all(x in range(1, 4) for x in xs))
+    # a set made in the middle of something
+    print(len(set(xs)), " ", sum(set(xs)))
+    print(sorted(set(xs)))
+    print(list(set(xs)))
+    print(set(xs) == set([2, 1]), " ", len(set(x % 3 for x in range(9))), " ", len({1, 2, 2}))
+    if len(set(xs)) == len(xs):
+        print("all different")
+    else:
+        print("some the same")
+    if 2 in set(xs):
+        print("two")
+    let n = 0
+    while n in range(3) or n in set(xs):
+        n += 1
+    print(n)
+    while len(set(xs)) < 5:
+        xs.append(len(xs) * 10)
+    print(xs)
+    print(small(xs, true), " ", small([1, 1], true), " ", small([1, 1], false))
+    print(len(set("hello")), " ", sorted(set("banana")))
+    print(list("abc"))

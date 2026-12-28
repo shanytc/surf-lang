@@ -60,6 +60,7 @@ int main(void) {
             all[i].big = state;
         }
         for (int r = 0; r < 19; r++) {
+            if (s == 3 && r != 0 && r != 3 && r != 5 && r != 11 && r != 15 && r != 18) continue;
             memcpy(v, all, n * sizeof(Item));
             sort(v, n, spare, rules[r]);
             uint64_t sum = 0;

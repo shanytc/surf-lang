@@ -558,8 +558,10 @@ pub fn read(path: &Path) -> std::io::Result<String> {
 /// Type `ty` in letters `read_type` reads; None for the few a signature that isn't written seldom has.
 fn write_type(ty: &Type) -> Option<String> {
     Some(match ty {
-        Type::Infer | Type::Auto | Type::Function(..) | Type::Cell(_) | Type::Trait(_) | Type::Vector(..) => return None,
+        Type::Infer | Type::Auto | Type::Function(..) | Type::Trait(_) | Type::Vector(..) => return None,
         Type::Pointer(to) => format!("*{}", write_type(to)?),
+        // (a list, a map, an object: shared)
+        Type::Cell(of) => format!("cell {}", write_type(of)?),
         Type::Struct(name) => format!("struct {name}"),
         Type::Enum(name) => format!("enum {name}"),
         Type::Array(of, n) => format!("[{n}]{}", write_type(of)?),
@@ -570,6 +572,9 @@ fn write_type(ty: &Type) -> Option<String> {
 fn read_type(text: &str) -> Option<Type> {
     if let Some(to) = text.strip_prefix('*') {
         return Some(Type::Pointer(Box::new(read_type(to)?)));
+    }
+    if let Some(of) = text.strip_prefix("cell ") {
+        return Some(Type::Cell(Box::new(read_type(of)?)));
     }
     if let Some((n, of)) = text.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
         return Some(Type::Array(Box::new(read_type(of)?), n.parse().ok()?));
@@ -587,13 +592,23 @@ fn read_type(text: &str) -> Option<Type> {
 /// The type of parameter `at` (or of the result) of function `name`, where it isn't written: as it was worked out
 /// for the whole program, whose calls and code the small one hasn't.
 pub fn signature(name: &str, at: Option<usize>) -> Option<Type> {
-    let Mode::Given(given, _) = &*MODE.read().unwrap() else { return None };
-    let mut types = given.facts.get("signatures", name)?.split(';');
-    let result = types.next()?;
-    read_type(match at {
-        Some(at) => types.nth(at)?,
-        None => result,
-    })
+    let known = {
+        let Mode::Given(given, _) = &*MODE.read().unwrap() else { return None };
+        let mut types = given.facts.get("signatures", name)?.split(';');
+        let result = types.next()?;
+        read_type(match at {
+            Some(at) => types.nth(at)?,
+            None => result,
+        })
+    };
+    // (one that couldn't be written down: what calls it can't be made again alone)
+    if known.is_none()
+        && let Mode::Given(_, otherwise) = &mut *MODE.write().unwrap()
+    {
+        crate::fast::done(&format!("otherwise: the types of {name} aren't known"));
+        *otherwise = true;
+    }
+    known
 }
 
 /// What's worked out of the types that aren't written: each such function's signature, and what each function says of
@@ -1308,7 +1323,10 @@ impl Record {
             }
         }
         // (one that had no code, as nothing called it or it's in place of all its calls, is made if it's called now)
-        let whole = |w: &Written| again.contains(&w.name) || inline.contains(w.name.as_str()) || !made.contains(symbol(&w.name).as_str());
+        // (and one whose types aren't written and are a list's or another copy's, `List<int>`, says with its body which
+        // copies are needed: its code isn't made again)
+        let tells = |w: &Written| self.facts.get("signatures", &w.name).is_some_and(|types| types.contains(['<', '?']));
+        let whole = |w: &Written| again.contains(&w.name) || inline.contains(w.name.as_str()) || !made.contains(symbol(&w.name).as_str()) || tells(w);
         let mut left: Vec<&str> = Vec::new();
         // (a file's name in a line that names it is no function's)
         let outside = |text: &'_ str| -> Vec<(usize, usize)> {

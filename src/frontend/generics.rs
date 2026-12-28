@@ -278,6 +278,8 @@ fn go_fields(item: &mut Vec<Tok>, input: &[char]) {
 ///
 /// Whether there's any sign of a list in them (the file lists are written in is added if so).
 pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
+    // (a `range` of the program's own is left alone)
+    let own_range = tokens.windows(2).any(|w| super::algorithms::declares(&w[0].0) && word(Some(&w[1])) == Some("range"));
     // (a big program's functions, on several threads: nothing written of a list goes on after a `}`
     // that ends one, outside every other)
     let threads = crate::fast::threads(tokens.len(), 50_000);
@@ -285,7 +287,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
         return (tokens, false);
     }
     if threads < 2 {
-        let (tokens, any) = lists_written(tokens);
+        let (tokens, any) = lists_written(tokens, own_range);
         return if any { (new_lists(tokens), true) } else { (tokens, false) };
     }
     let (each, mut depth, mut from) = (tokens.len() / (threads * 4), 0i32, 0);
@@ -319,7 +321,7 @@ pub fn list_spellings(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let Some(part) = parts.get(at) else { return made };
             let own: Vec<Tok> = part.lock().unwrap().iter_mut().map(taken).collect();
-            let (own, any) = lists_written(own);
+            let (own, any) = lists_written(own, own_range);
             made.push((at, own, any));
         }
     });
@@ -349,7 +351,7 @@ fn may_be_list(tokens: &[Tok], i: usize) -> bool {
     let next = tokens.get(i + 1).map(|(t, _)| t);
     match &tokens[i].0 {
         Token::Identifier(w) => {
-            matches!(w.as_str(), "List" | "Arrays" | "std" | "vec" | "Vec" | "vector" | "list" | "ArrayList" | "LinkedList") || (next == Some(&Token::LParen) && takes_lists(w))
+            matches!(w.as_str(), "List" | "Arrays" | "std" | "vec" | "Vec" | "vector" | "list" | "ArrayList" | "LinkedList") || (next == Some(&Token::LParen) && (takes_lists(w) || takes_generated(w) || w == "range"))
         }
         Token::LBracket => next == Some(&Token::RBracket) || comprehension(tokens, i).is_some(),
         Token::Dot => word(tokens.get(i + 1)).is_some_and(lists_method),
@@ -362,6 +364,21 @@ fn takes_lists(f: &str) -> bool {
     matches!(f, "sum" | "sorted" | "zip" | "sorted_by" | "sorted_desc" | "sorted_by_desc" | "min_by" | "max_by" | "min_or" | "max_or" | "min_by_or" | "max_by_or" | "enumerate")
 }
 
+/// Whether `f` is one of Python's functions that go through what a generator gives, `f(x * x for x in xs)`.
+fn takes_generated(f: &str) -> bool {
+    matches!(f, "sum" | "any" | "all" | "min" | "max" | "sorted" | "list" | "set" | "tuple" | "join")
+}
+
+/// Whether what comes after `before` is what a `for` goes through: `for i in`, `for (a, b) in`.
+fn after_for(before: &[Tok]) -> bool {
+    word(before.last()) == Some("in")
+        && before[..before.len() - 1]
+            .iter()
+            .rev()
+            .find(|(t, _)| !matches!(t, Token::Comma | Token::LParen | Token::RParen) && !matches!(t, Token::Identifier(w) if !matches!(w.as_str(), "for" | "if" | "while" | "and" | "or" | "not" | "return" | "elif" | "in")))
+            .is_some_and(|(t, _)| matches!(t, Token::Identifier(w) if w == "for"))
+}
+
 /// Whether `method` is one of a list's (or gives one).
 fn lists_method(method: &str) -> bool {
     matches!(method, "push" | "append" | "push_back" | "add" | "insert" | "pop" | "pop_at" | "remove" | "clear" | "extend" | "reserve" | "sort" | "split" | "split_whitespace" | "splitlines" | "lines" | "join")
@@ -369,7 +386,7 @@ fn lists_method(method: &str) -> bool {
 
 /// The first half of `list_spellings`: the types made `List<...>` and the values `[...]`, and whether
 /// there may be any list.
-fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
+fn lists_written(mut tokens: Vec<Tok>, own_range: bool) -> (Vec<Tok>, bool) {
     let builtin = |t: Option<&Tok>| word(t).is_some_and(|w| super::parser::type_named(w).is_some() || w.chars().next().is_some_and(char::is_uppercase));
     let list = |span: Span| (Token::Identifier("List".to_string()), span);
     let mut any = false;
@@ -431,15 +448,98 @@ fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
                 out.extend(body.iter().cloned());
                 out.push((Token::RParen, at));
             };
-            out.push((Token::LParen, span));
-            out.extend(source);
-            out.push((Token::RParen, span));
+            let mut made = vec![(Token::LParen, span)];
+            made.extend(source);
+            made.push((Token::RParen, span));
             if let (Some(condition), Some(at)) = (&condition, at_if) {
-                lambda(&mut out, "filter", at, condition);
+                lambda(&mut made, "filter", at, condition);
             }
-            lambda(&mut out, "map", at_for, &value);
-            i = close + 1;
+            lambda(&mut made, "map", at_for, &value);
+            // (and on to what's in it)
+            tokens.splice(i..=close, made);
             continue;
+        }
+        // Python's `sum(x * x for x in xs)`: of the list `[x * x for x in xs]`. `any(x > 2 for x in xs if x < 9)`
+        // stops at the first that is: `(xs).some(|x| (x < 9) && (x > 2))`, and `all` at the first that isn't
+        if *token == Token::LParen
+            && let Some(f) = word(out.last()).filter(|f| takes_generated(f)).map(str::to_string)
+            && let Some((close, value, variable, mut source, condition, at_for, _)) = comprehension(&tokens, i)
+        {
+            any = true;
+            let of = out.len() >= 2 && matches!(out[out.len() - 2].0, Token::Dot | Token::ColonColon);
+            if of || !matches!(f.as_str(), "any" | "all") {
+                let end = tokens[close].1;
+                tokens.insert(close, (Token::RBracket, end));
+                tokens.insert(i + 1, (Token::LBracket, span));
+                out.push(taken(&mut tokens[i]));
+                i += 1;
+                continue;
+            }
+            if !own_range && word(source.first()) == Some("range") && source.get(1).is_some_and(|(t, _)| *t == Token::LParen) {
+                source[0].0 = Token::Identifier(range_list(&source, 1).to_string());
+            }
+            out.pop();
+            let mut made = vec![(Token::LParen, span)];
+            made.extend(source);
+            let method = if f == "any" { "some" } else { "every" };
+            made.extend([(Token::RParen, span), (Token::Dot, at_for), (Token::Identifier(method.to_string()), at_for), (Token::LParen, at_for), (Token::Pipe, at_for), variable, (Token::Pipe, at_for)]);
+            if let Some(condition) = condition {
+                if f == "all" {
+                    made.push((Token::Bang, at_for));
+                }
+                made.push((Token::LParen, at_for));
+                made.extend(condition);
+                made.extend([(Token::RParen, at_for), (if f == "any" { Token::AndAnd } else { Token::OrOr }, at_for)]);
+            }
+            made.push((Token::LParen, at_for));
+            made.extend(value);
+            made.extend([(Token::RParen, at_for), (Token::RParen, tokens[close].1)]);
+            tokens.splice(i..=close, made);
+            continue;
+        }
+        // Python's `range(...)` where it isn't what a `for` goes through: the list of its numbers, and with no list
+        // made, `sum(range(n))` and `x in range(a, b)`
+        if name == Some("range") && !own_range && next(1) == Some(&Token::LParen) {
+            let before = out.last().map(|(t, _)| t);
+            let summed = before == Some(&Token::LParen) && word(out.len().checked_sub(2).and_then(|k| out.get(k))) == Some("sum") && !(out.len() >= 3 && out[out.len() - 3].0 == Token::Dot);
+            let alone = || {
+                let mut depth = 0;
+                let close = (i + 1..tokens.len()).find(|&k| {
+                    match tokens[k].0 {
+                        Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                        Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                });
+                close.is_some_and(|k| tokens.get(k + 1).is_some_and(|(t, _)| *t == Token::RParen))
+            };
+            let made = match before {
+                Some(Token::Identifier(w)) if w == "in" => (!after_for(&out)).then(|| match range_list(&tokens, i + 1) {
+                    "list_range" => "__sf_range_to",
+                    "list_range_from" => "__sf_range_from",
+                    _ => "__sf_range_step",
+                }),
+                Some(Token::LParen) if summed && alone() => Some(match range_list(&tokens, i + 1) {
+                    "list_range" => "__sf_range_sum_to",
+                    "list_range_from" => "__sf_range_sum_from",
+                    _ => "__sf_range_sum_step",
+                }),
+                Some(Token::LParen) if word(out.len().checked_sub(2).and_then(|k| out.get(k))) == Some("reversed") && after_for(&out[..out.len() - 2]) => None,
+                Some(Token::LParen | Token::Comma | Token::Assign | Token::LBracket | Token::LBrace | Token::Colon) => Some(range_list(&tokens, i + 1)),
+                Some(Token::Identifier(w)) if w == "return" => Some(range_list(&tokens, i + 1)),
+                _ => None,
+            };
+            if let Some(made) = made {
+                any = true;
+                if summed && made.starts_with("__sf_range_sum") {
+                    // (`sum(...)` around it stays as brackets)
+                    out.remove(out.len() - 2);
+                }
+                out.push((Token::Identifier(made.to_string()), span));
+                i += 1;
+                continue;
+            }
         }
         // `std::vector<`: the `std::` goes
         if name == Some("std") && next(1) == Some(&Token::ColonColon) && word(tokens.get(i + 2)) == Some("vector") {
@@ -492,6 +592,10 @@ fn lists_written(mut tokens: Vec<Tok>) -> (Vec<Tok>, bool) {
             out.push((Token::RBracket, span));
             i += if name == Some("Vec") { 5 } else { 3 };
             continue;
+        }
+        // `list(s)`: a function of `lists.sf`
+        if name == Some("list") && next(1) == Some(&Token::LParen) && !out.last().is_some_and(|(t, _)| *t == Token::Dot || super::algorithms::declares(t)) {
+            any = true;
         }
         // Java's `new ArrayList<>()`: an empty list (`[]`), of the type where it goes
         if matches!(name, Some("ArrayList" | "LinkedList"))
@@ -874,7 +978,7 @@ pub const UNWRITTEN: &str = "__sf_unwritten";
 /// The libraries whose functions call generic ones with their types only (`list_sort<T>(xs)`, never
 /// `list_sort(xs)`): which copies those need is plain from their tokens. The bodies needn't be read to find out,
 /// as the program's own have to be (see `Parser::function_def`).
-pub const WRITTEN_OUT: [&str; 14] = ["bits.sf", "orders.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
+pub const WRITTEN_OUT: [&str; 15] = ["bits.sf", "random.sf", "orders.sf", "result.sf", "search.sf", "heap.sf", "deque.sf", "ranges.sf", "vectors.sf", "args.sf", "lists.sf", "arrays.sf", "maps.sf", "sets.sf", "tuples.sf"];
 
 /// The methods of the libraries' structs that the compiler itself has calls of, where the program names none.
 const FORESEEN: &[&str] = &[
@@ -1273,8 +1377,8 @@ impl Generics {
                     // (an array's function, once what it's of is a list)
                     || w.strip_prefix("array_").and_then(|rest| rest.split_once('<')).is_some_and(|(rest, _)| target.strip_prefix("list_") == Some(rest))
                     || target.strip_prefix("list_").is_some_and(|rest| rest == w || rest == format!("{w}_py"))
-                    // (Python's `s.split()` and `s.splitlines()`)
-                    || matches!((w, target.as_str()), ("split", "list_split_whitespace") | ("splitlines", "list_lines"))
+                    // (Python's `s.split()`, `s.splitlines()` and `list(s)`)
+                    || matches!((w, target.as_str()), ("split", "list_split_whitespace") | ("splitlines", "list_lines") | ("list", "list_chars"))
                     || target.strip_prefix("set_").is_some_and(|rest| rest == w)
                     || target.strip_prefix("map_").is_some_and(|rest| rest == w)
                     || target.strip_prefix("matrix_").is_some_and(|rest| rest == w)
@@ -1856,7 +1960,7 @@ fn written(template: &Template, base: &str, name: &str, types: &[String], kept: 
 mod tests {
     #[test]
     fn libraries_write_out_types() {
-        let texts = [include_str!("bits.sf"), include_str!("orders.sf"), include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("ranges.sf"), include_str!("vectors.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
+        let texts = [include_str!("bits.sf"), include_str!("random.sf"), include_str!("orders.sf"), include_str!("result.sf"), include_str!("search.sf"), include_str!("heap.sf"), include_str!("deque.sf"), include_str!("ranges.sf"), include_str!("vectors.sf"), include_str!("args.sf"), include_str!("lists.sf"), include_str!("arrays.sf"), include_str!("maps.sf"), include_str!("sets.sf"), include_str!("tuples.sf")];
         let lines = || texts.iter().flat_map(|text| text.lines()).map(|line| line.split("//").next().unwrap_or_default());
         // (a name in a message, `heappop()`, is no call)
         // (each generic function, and the short name of one of a list's, a map's, ...: `sorted(xs)`)

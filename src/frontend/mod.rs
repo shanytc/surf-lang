@@ -24,6 +24,7 @@ mod room_ahead;
 pub mod preprocess;
 pub mod algorithms;
 mod bits;
+mod random;
 mod orders;
 pub mod optimize;
 pub mod recursion;

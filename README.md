@@ -397,6 +397,9 @@ variable is where the value is: `for (auto& x : xs) { x *= 2; }` changes `xs`, a
 
 ### Ranges
 `a..b` stops before `b`, `a..=b` includes it; `.rev()` and `.step_by(n)` chain in any order. Python's `range()` and `reversed()` work too.
+Anywhere else a `range()` is the list of its numbers, `list(range(1, 11))`, `sorted(range(3))`; `x in range(a, b)` and
+`sum(range(n))` make no list. A generator goes where a list would, `sum(x * x for x in xs)`, `max(..)`, `sorted(..)`,
+`set(..)`, `", ".join(..)`, and `any(..)` and `all(..)` stop at the first value that says.
 ```c
 fn main() {
     for i in 1..=3 {
@@ -3260,6 +3263,37 @@ Ann 31, Bob 31, Cid 19, Dan 45
 Cid 19, Ann 31, Bob 31, Dan 45
 Dan 45, Cid 19, Bob 31, Ann 31
 [3, 2, 1] true
+```
+
+### Random numbers
+
+Python's `random` gives the numbers CPython gives for the same seed, to the last digit: `random.seed(42)`, `random()`,
+`randint`, `randrange`, `uniform`, `choice`, `choices` (with `weights` or `cum_weights`), `shuffle`, `sample`, `getrandbits`,
+`gauss`, `normalvariate`, `lognormvariate`, `expovariate`, `triangular`, `gammavariate`, `betavariate`, `paretovariate`,
+`weibullvariate` and `vonmisesvariate`, and generators of their own, `rng = random.Random(7)`. The generator is the Mersenne
+Twister, 624 numbers made at a time in vector registers. (A seed is a whole number; `getrandbits` gives up to 63 bits.)
+
+JavaScript's and Java's `Math.random()` gives other numbers each time, from a generator of 16 bytes.
+
+```c
+import random
+
+fn main() {
+    random.seed(42);
+    print(random.randint(1, 6), " ", random.random(), " ", random.choice(["red", "green", "blue"]));
+    let cards = list(range(1, 11));
+    random.shuffle(cards);
+    print(cards);
+    print(random.sample(range(1000000), 3), " ", random.gauss(0, 1));
+    print(Math.random() < 1.0);
+}
+```
+
+```bash
+6 0.11133106816568039 blue
+[8, 7, 3, 10, 1, 6, 2, 9, 4, 5]
+[33326, 31244, 98246] 0.23229773690672087
+true
 ```
 
 ### Counting and turning bits

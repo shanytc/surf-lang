@@ -1,0 +1,39 @@
+// Python's random numbers, the Mersenne Twister's, at three jobs: pi from 20 million points, 30 million dice, a million
+// numbers shuffled five times. VARIANT: 5 million numbers drawn from a list, 16 million bits' words, a list of 4 million
+// shuffled. The numbers are CPython's own for the seed.
+#ifndef VARIANT
+#define VARIANT 0
+#endif
+import random
+
+fn main() {
+    random.seed(42);
+    if VARIANT == 0 {
+        let inside = 0;
+        for _ in range(20000000) {
+            let x = random.random();
+            let y = random.random();
+            if x * x + y * y < 1.0 { inside += 1; }
+        }
+        print(inside);
+
+        let counts: [int; 7];
+        for _ in range(30000000) { counts[random.randint(1, 6)] += 1; }
+        print(counts[1], " ", counts[2], " ", counts[3], " ", counts[4], " ", counts[5], " ", counts[6]);
+
+        let xs = list(range(1000000));
+        for _ in range(5) { random.shuffle(xs); }
+        print(xs[0], " ", xs[500000], " ", xs[999999]);
+    } else {
+        let xs = [x * 7 % 1000 for x in range(10000)];
+        let sum = 0i64;
+        for _ in range(5000000) { sum += random.choice(xs); }
+        print(sum);
+        let mixed = 0i64;
+        for _ in range(16000000) { mixed ^= random.getrandbits(32); }
+        print(mixed);
+        let ys = list(range(4000000));
+        random.shuffle(ys);
+        print(ys[0], " ", ys[2000000], " ", ys[3999999]);
+    }
+}

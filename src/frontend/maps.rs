@@ -377,8 +377,12 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
                 then_branch.remove(at);
             }
             expr(&mut cond, ctx);
+            // (what the test needs made first goes before the `if`, not into it)
+            let before = std::mem::take(&mut ctx.before);
             let then_branch = stmts(then_branch, ctx);
-            IRNode::If { cond, then_branch, else_branch: else_branch.map(|b| stmts(b, ctx)) }
+            let else_branch = else_branch.map(|b| stmts(b, ctx));
+            ctx.before = before;
+            IRNode::If { cond, then_branch, else_branch }
         }
         IRNode::Loop { mut cond, mut body, step } => {
             // a `for` loop through a map's keys or a set's values (see `Parser::for_each`): through
@@ -407,7 +411,16 @@ fn stmt(node: IRNode, ctx: &mut Ctx) -> IRNode {
             if let Some(cond) = &mut cond {
                 expr(cond, ctx);
             }
-            let body = stmts(body, ctx);
+            // (what the test needs made first is made anew for each round's: `loop { ...; if !test { break } ... }`)
+            let mut before = std::mem::take(&mut ctx.before);
+            let mut body = stmts(body, ctx);
+            if !before.is_empty()
+                && let Some(test) = cond.take()
+            {
+                before.push(IRNode::If { cond: Expr::Unary { op: Token::Bang, expr: Part::new(test) }, then_branch: vec![IRNode::Break(0)], else_branch: None });
+                before.append(&mut body);
+                body = before;
+            }
             IRNode::Loop { cond, body, step: stmts(step, ctx) }
         }
         other => {
@@ -574,11 +587,17 @@ fn made_set(written: &Expr, wanted: &Ty, ctx: &mut Ctx) -> Option<Expr> {
                 method(xs, "copy", Vec::new())
             } else if ctx.types.map_types(&of).is_some() {
                 new("from_list", vec![method(xs, "keys", Vec::new())])
+            } else if of == Ty::Str {
+                new("from_list", vec![Expr::Call { name: "list_chars".to_string(), args: vec![xs] }])
             } else if let Ty::Array(_, n) = of {
                 new("from", vec![xs, Expr::Literal(Literal::Int(n as i64))])
             } else {
                 new("from_list", vec![xs])
             };
+            // (a value like a call's, made when it's come to: `ok && len(set(xs)) > 2`)
+            if set_from(from) == Some(0) {
+                return Some(value);
+            }
             made.push(IRNode::Assign { name: name.clone(), value });
         }
         other => {

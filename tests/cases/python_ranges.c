@@ -1,0 +1,47 @@
+#include <stdio.h>
+int main(void) {
+    puts("[10, 9, 8, 7, 6, 5, 4, 3, 2, 1]");
+    puts("[0, 1, 2, 3]");
+    puts("[10, 7, 4, 1]");
+    puts("10");
+    puts("42");
+    puts("22");
+    puts("0");
+    puts("4999950000");
+    puts("true false false true true true");
+    puts("[2, 3]");
+    puts("2 4 7");
+    puts("[0, 1, 2]");
+    puts("[3, 2, 1, 0]");
+    puts("14 25");
+    puts("true false true false");
+    puts("4 -9");
+    puts("[0, 0, 1, 1, 2]");
+    puts("0, 1, 2, 3");
+    puts("0 3");
+    puts("1 4");
+    puts("2 5");
+    puts("0 5");
+    puts("1 6");
+    puts("2 7");
+    puts("2");
+    puts("1");
+    puts("0");
+    puts("0");
+    puts("1");
+    puts("2");
+    puts("3");
+    puts("true true");
+    puts("2 3");
+    puts("[1, 2]");
+    puts("[1, 2]");
+    puts("true 3 2");
+    puts("some the same");
+    puts("two");
+    puts("3");
+    puts("[1, 2, 2, 30, 40, 50]");
+    puts("false true false");
+    puts("4 [\"a\", \"b\", \"n\"]");
+    puts("[\"a\", \"b\", \"c\"]");
+    return 0;
+}

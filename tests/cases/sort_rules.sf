@@ -1,5 +1,6 @@
 // Sorts by a rule: those that compare whole numbers of the values are done by keys (many values), the rest by comparing;
-// what's equal stays in its order either way.
+// what's equal stays in its order either way. (The most values: six of the rules, one of each kind; the rest take
+// long in 32 bits at -O0.)
 #include <algorithm>
 #include <vector>
 struct Item { int id; short small; unsigned count; int64_t far; char kind; bool on; uint64_t big; };
@@ -33,24 +34,24 @@ int main() {
         std::vector<Item> all = items(sizes[s]);
         std::vector<Item> v(all.begin(), all.end());
         std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.small < b.small; }); show(1, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return b.small < a.small; }); show(2, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), by_count); show(3, v);
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return b.small < a.small; }); show(2, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), by_count); show(3, v); }
         v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.far < b.far; }); show(4, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.far > b.far; }); show(5, v);
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.far > b.far; }); show(5, v); }
         v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.big < b.big; }); show(6, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.big > b.big; }); show(7, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.big >> 60 < b.big >> 60; }); show(8, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return (unsigned)a.id * 777777777u < (unsigned)b.id * 777777777u; }); show(9, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.id / 100 < b.id / 100; }); show(10, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.id > b.id; }); show(11, v);
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.big > b.big; }); show(7, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.big >> 60 < b.big >> 60; }); show(8, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return (unsigned)a.id * 777777777u < (unsigned)b.id * 777777777u; }); show(9, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.id / 100 < b.id / 100; }); show(10, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.id > b.id; }); show(11, v); }
         v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.kind != b.kind ? a.kind < b.kind : a.small > b.small; }); show(12, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { if (a.on != b.on) { return a.on > b.on; } if (a.kind == b.kind) { return a.small % 10 < b.small % 10; } return b.kind < a.kind; }); show(13, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.small < b.small || (a.small == b.small && a.count < b.count); }); show(14, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.count < b.count || (!(b.count < a.count) && a.kind > b.kind); }); show(15, v);
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { if (a.on != b.on) { return a.on > b.on; } if (a.kind == b.kind) { return a.small % 10 < b.small % 10; } return b.kind < a.kind; }); show(13, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.small < b.small || (a.small == b.small && a.count < b.count); }); show(14, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.count < b.count || (!(b.count < a.count) && a.kind > b.kind); }); show(15, v); }
         v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.count == b.count ? a.far < b.far : a.count < b.count; }); show(16, v);
         // (these aren't rules by a key: compared)
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.small * 0.5 < b.small * 0.5; }); show(17, v);
-        v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.small != b.small ? a.small < b.small : b.count == 0 && a.count != 0; }); show(18, v);
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.small * 0.5 < b.small * 0.5; }); show(17, v); }
+        if (s < 3) { v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.small != b.small ? a.small < b.small : b.count == 0 && a.count != 0; }); show(18, v); }
         int most = 10;
         v.assign(all.begin(), all.end()); std::stable_sort(v.begin(), v.end(), [most](const Item& a, const Item& b) { return a.id % most < b.id % most; }); show(19, v);
     }

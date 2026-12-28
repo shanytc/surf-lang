@@ -1,0 +1,42 @@
+// Python's `random`: the numbers are those CPython 3.12 gives for the same seeds, to the last digit (the expected lines
+// were printed by it).
+import random
+from random import randint, shuffle as mix, Random
+
+class Dice:
+    def __init__(self, seed):
+        self.rng = random.Random(seed)
+    def roll(self, n):
+        return [self.rng.randint(1, 6) for _ in range(n)]
+
+def main():
+    random.seed(42)
+    print(random.random(), " ", random.random())
+    print(random.randint(1, 6), " ", random.randrange(10), " ", random.randrange(5, 50), " ", random.randrange(0, 100, 7), " ", random.randrange(10, 0, -3))
+    print(random.uniform(1, 10), " ", random.getrandbits(16), " ", random.getrandbits(48), " ", randint(-5, 5))
+    print(random.gauss(0, 1), " ", random.gauss(10.0, 2.5), " ", random.gauss())
+    print(random.normalvariate(0, 1), " ", random.expovariate(1.5), " ", random.triangular(1, 5, 2), " ", random.triangular())
+    print(random.lognormvariate(0, 0.25), " ", random.gammavariate(2.5, 1.0), " ", random.gammavariate(0.5, 2.0), " ", random.gammavariate(1.0, 1.0))
+    print(random.betavariate(2, 3), " ", random.paretovariate(3), " ", random.weibullvariate(1, 1.5), " ", random.vonmisesvariate(1.0, 4.0))
+    let xs = [10, 20, 30, 40, 50, 60, 70]
+    print(random.choice(xs), " ", random.choice("hello"), " ", random.choice(range(5, 90, 5)))
+    random.shuffle(xs)
+    print(xs)
+    print(random.sample(xs, 3), " ", random.sample(xs, k=7), " ", random.sample(range(1000000), 6), " ", random.sample(range(0, 300, 3), 40))
+    let names = ["ann", "bob", "cid", "dan"]
+    mix(names)
+    print(names)
+    print(random.choice(names), " ", random.choices(names, k=5), " ", random.choices(names, weights=[1, 5, 1, 3], k=6))
+    print(random.choices(names, [0.5, 0.25, 0.125, 0.125], k=4), " ", random.choices(names, cum_weights=[1, 2, 5, 10], k=3), " ", random.choices(xs))
+    let rng = random.Random(7)
+    let other = Random(7)
+    print(rng.random() == other.random(), " ", rng.randint(1, 100), " ", rng.choice(names), " ", rng.sample(xs, 2), " ", rng.gauss(0, 1))
+    rng.seed(-12345678901)
+    print(rng.randint(1, 10 ** 9), " ", rng.uniform(-1, 1))
+    print(Dice(3).roll(12))
+    let total = 0
+    for i in range(100000):
+        total += random.randint(0, 1000)
+    print(total)
+    random.seed()
+    print(0.0 <= random.random() < 1.0, " ", 1 <= random.randint(1, 3) <= 3)

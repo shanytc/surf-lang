@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROGRAMS = ["bytes", "fib", "intmap", "sort", "strings", "wordcount", "trees", "sieve", "mandelbrot", "nbody", "heapsort", "sum", "text", "records", "queues", "algorithms", "hello"]
+PROGRAMS = ["bytes", "fib", "intmap", "sort", "strings", "wordcount", "trees", "sieve", "mandelbrot", "nbody", "heapsort", "sum", "text", "records", "queues", "algorithms", "random", "hello"]
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
 LIMIT = 60

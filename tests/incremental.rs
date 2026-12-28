@@ -144,6 +144,35 @@ fn changes_one_after_another() {
     assert!(again * 10 >= all * 8, "only {again} of {all} changes didn't build it all");
 }
 
+/// A function whose types aren't written and are a list's, a set's or a text's: what calls it is made again alone, and
+/// knows them.
+#[test]
+fn types_that_are_not_written() {
+    let functions = [
+        "def made(n):\n    return [x + 1 for x in range(n)]\n",
+        "def made(n) -> list[int]:\n    return [x + 1 for x in range(n)]\n",
+        "def made(n):\n    return set(x % 3 for x in range(n))\n",
+        "def made(n):\n    return \"a\" * n\n",
+        "def made(n):\n    return n * 0.5\n",
+        "class Dice:\n    def __init__(self, seed):\n        self.at = seed\n    def roll(self, n):\n        return [self.at * x for x in range(n)]\n\ndef made(n):\n    return Dice(n).roll(3)\n",
+    ];
+    let jobs: Vec<(usize, &str)> = (0..functions.len()).flat_map(|n| LEVELS.iter().map(move |level| (n, *level))).collect();
+    let made = common::parallel_map(&jobs, |(n, level)| {
+        let dir = folder(&format!("unwritten{level}-{n}"));
+        let text = |k: i32| format!("{}\ndef main():\n    print(made({k}))\n    print(made({k}), \" \", {k})\n", functions[*n]);
+        std::fs::write(dir.join("p.sf"), text(4)).unwrap();
+        let (good, said) = build(&dir.join("p.sf"), &dir.join("again.exe"), level, true);
+        assert!(good, "{said}");
+        match changed(&dir, "p.sf", &text(5), level) {
+            Ok(made) => made.expect("a program"),
+            Err(why) => panic!("{level}: {}: {why}", functions[*n]),
+        }
+    });
+    // (at -O0, where nothing is put in place of a call, none needs all of it)
+    let whole: Vec<&(usize, &str)> = jobs.iter().zip(&made).filter(|((_, level), made)| *level == "-O0" && !**made).map(|(job, _)| job).collect();
+    assert!(whole.is_empty(), "built from the start: {whole:?}");
+}
+
 /// Numbers that look random, the same each time.
 struct Random(u64);
 

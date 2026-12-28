@@ -1353,7 +1353,7 @@ impl Types {
     }
 
     /// The type of the values `set(xs)` takes from `xs`: a list's, an array's, a set's, a map's
-    /// keys.
+    /// keys, a text's characters.
     pub fn values_of(&self, xs: &Ty) -> Option<Ty> {
         if let Some(e) = self.list_element(xs).or_else(|| self.set_element(xs)) {
             return Some(e);
@@ -1363,6 +1363,8 @@ impl Types {
         }
         match xs {
             Ty::Array(element, _) => Some((**element).clone()),
+            // (`set("hello")`: its characters, a text each, as Python's)
+            Ty::Str => Some(Ty::Str),
             _ => None,
         }
     }
@@ -2625,6 +2627,10 @@ pub fn library_prefix(ty: &Ty) -> Option<&'static str> {
             Expr::Call { name, args } if name == super::maps::LITERAL || super::maps::set_literal(name).is_some() || super::maps::set_from(name).is_some() || structs::new_generic(name).is_some() => {
                 for a in args {
                     self.expr(a);
+                }
+                // (a set in the middle of something, `len(set(xs))`: its copy of `Set` asked for, see `set_of`)
+                if name != super::maps::LITERAL && structs::new_generic(name).is_none() {
+                    let _ = self.of(e);
                 }
             }
             Expr::Call { name, args } => self.call(name, args),
