@@ -35,8 +35,9 @@ use crate::shared::VAR_NAME_EXTENSION;
 
 /// The functions of `program` that end by calling themselves made loops; `types` are the program's, which
 /// get the variables this adds. `wide`: the processor has 64-bit numbers; calls that are left are put
-/// in place `deep` deep, where a function becomes no more than `room` big for it (see `size`).
-pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room): (usize, usize)) {
+/// in place `deep` deep, where a function becomes no more than `room` big for it (see `size`), and no more than `whole` where
+/// it doesn't end by one (see `within`).
+pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room, whole): (usize, usize, usize)) {
     for node in program {
         let IRNode::Function { name, params, return_type, body } = node else { continue };
         if name == "main" || !calls_itself(body, name) || params.last().is_some_and(|(p, _)| p == "__sf_ret") {
@@ -62,8 +63,8 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room)
             r.block(&mut round, 0, true);
         }
         let (jumps, fine, adds) = (r.jumps, r.fine, r.adds);
-        if jumps == 0 && deep == FOR_SPEED.0 && !super::runtime::is_runtime(name) {
-            within(name, &vars, &kinds, &gives, body, types);
+        if jumps == 0 && whole > 0 && !super::runtime::is_runtime(name) {
+            within(name, &vars, &kinds, &gives, body, types, whole);
         }
         if jumps == 0 || !fine {
             continue;
@@ -92,11 +93,13 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room)
     }
 }
 
-/// How deep calls are put in place, and how much of the program (statements and what's in them) a function may
-/// become for it: made for speed, and else (`-O1`). (For the shorter code too, `-Os`: some 300 bytes make `fib` faster
-/// by an eighth and Ackermann's function by a fifth.)
-pub const FOR_SPEED: (usize, usize) = (7, 400);
-pub const FOR_SIZE: (usize, usize) = (3, 120);
+/// How deep calls are put in place, how much of the program (statements and what's in them) a function that ends by calling
+/// itself may become for it, and one that doesn't: made for speed; for the shorter code (`-Os`); and else (`-O1`). (For the
+/// shorter code some 300 bytes make `fib` faster by an eighth and Ackermann's function by a fifth, and 60 parts a tree made
+/// and freed by an eighth; the 320 for speed made a program that opens a mine field's empty places a third bigger.)
+pub const FOR_SPEED: (usize, usize, usize) = (7, 400, 320);
+pub const FOR_SHORT: (usize, usize, usize) = (7, 400, 60);
+pub const FOR_SIZE: (usize, usize, usize) = (3, 120, 0);
 
 /// How many statements and expressions `nodes` are.
 fn size(nodes: &[IRNode]) -> usize {
@@ -105,13 +108,12 @@ fn size(nodes: &[IRNode]) -> usize {
     statements + values
 }
 
-/// How big (see `size`) a function that calls itself, but not last, may be with what it does put in place of its calls,
-/// and how deep.
-const WITHIN: (usize, usize) = (320, 3);
+/// How deep what a function does is put in place of its calls of itself where it doesn't end by one.
+const WITHIN: usize = 3;
 
 /// Function `name`, which calls itself but not as its last step, with what it does in place of those calls, as deep as it
-/// gets no bigger than `WITHIN` says: fewer calls are left, one for each few of a tree's nodes.
-fn within(name: &str, vars: &[String], kinds: &[Ty], gives: &Ty, body: &mut Vec<IRNode>, types: &mut Types) {
+/// gets no bigger than `whole` (see `size`): fewer calls are left, one for each few of a tree's nodes.
+fn within(name: &str, vars: &[String], kinds: &[Ty], gives: &Ty, body: &mut Vec<IRNode>, types: &mut Types, whole: usize) {
     let mut once = body.clone();
     let mut apart = Apart { name, vars, kinds, gives, types: &mut *types, made: Vec::new(), calls: 0 };
     apart.block(&mut once);
@@ -127,10 +129,10 @@ fn within(name: &str, vars: &[String], kinds: &[Ty], gives: &Ty, body: &mut Vec<
     visit(&once, &mut |n| if let IRNode::VarDecl(locals) = n { own.extend(locals.iter().map(|l| (l.name.clone(), types.var(&l.name).declared()))) }, &mut |_| {});
     // (all that's called at one depth is put in place, or none of it)
     let (each, mut copies, mut all, mut deep) = (size(&once), 1, 0, 0);
-    while deep < WITHIN.1 {
+    while deep < WITHIN {
         copies *= calls;
         all += copies * each;
-        if all > WITHIN.0 {
+        if all > whole {
             break;
         }
         deep += 1;

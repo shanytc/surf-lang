@@ -253,7 +253,7 @@ fn kernels_registers(cg: &mut CodeGen, f: &Func, reg: &[u8], slot_at: &[i64]) ->
         let Ins::Vector(k) = ins else { continue };
         let (start, labels) = (cg.out.len(), cg.labels);
         let (unclean, natural, bytes) = (vec![true; f.wide.len()], vec![false; f.wide.len()], vec![false; f.wide.len()]);
-        Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, often: false, bytes }.kernel(k);
+        Emit { cg, f, reg, unclean, natural, slot_at: slot_at.to_vec(), frame: 0, saved: Vec::new(), saved_xmm: Vec::new(), compared: None, windows: true, tail: false, in_tail: false, xmm0_zero: false, bytes }.kernel(k);
         cg.labels = labels;
         // (`xmm7`, `ymm7` and `zmm7` are one)
         for (at, _) in cg.out[start..].match_indices("mm") {
@@ -17628,10 +17628,13 @@ fn shared_tails(f: &mut Func) {
 
 /// For the faster code, a block that ends by jumping to a small block laid out elsewhere (Crunch's
 /// `n = 3 * n + 1`, then the halving that follows every step) takes a copy of that block's code
-/// and its end: the jump goes, and the copy goes on where the block would. (For the shorter code only a block
-/// that's nothing but a test, 4 bytes more, and only for a jump made as often as the block runs, not one into a loop: the
-/// copy is more code. Nor outside loops, where one jump doesn't show.)
+/// and its end: the jump goes, and the copy goes on where the block would. (For the shorter code only in a
+/// function that calls itself, a block that's nothing but a test, 4 bytes more, and for a jump made as often as the block
+/// runs, not one into a loop: the copy is more code. Nor outside loops, where one jump doesn't show.)
 fn tail_copies(f: &mut Func) {
+    if f.small && !f.again {
+        return;
+    }
     let most = if f.small { 0 } else { 3 };
     for i in 0..f.order.len() {
         let a = f.order[i];
@@ -20052,8 +20055,6 @@ struct Emit<'c, 'a, 'f> {
     in_tail: bool,
     /// xmm0 holds 0: the instruction before cleared 16 bytes with it
     xmm0_zero: bool,
-    /// the block being written is in a loop
-    often: bool,
     /// the ints only ever read as their lowest byte (see `byte_only`)
     bytes: Vec<bool>,
 }
@@ -20937,7 +20938,7 @@ impl Emit<'_, '_, '_> {
             // (for the shorter code, -1 is `or` with -1: 3 or 4 bytes where `mov` takes 5 to 7; the
             // flags it sets are read by nothing, as `xor`'s aren't)
             self.emit(&format!("or {}, -1", name(r, if whole { 8 } else { 4 })));
-        } else if self.f.small && !self.often && ((1..=127).contains(&c) || (whole && (-128..0).contains(&c))) {
+        } else if self.f.small && ((1..=127).contains(&c) || (whole && (-128..0).contains(&c))) {
             // (and a small number by way of the stack: `push 5` / `pop rcx`, 3 bytes where `mov
             // ecx, 5` takes 5 and `mov rcx, -11` 7; sign-extended to 64 bits, so below 0 only where
             // all 64 are wanted. Not in a loop: what's just been written there is waited for, 5 cycles)
@@ -22263,7 +22264,6 @@ impl Emit<'_, '_, '_> {
             // (a call the function returns from is a jump, and the block ends there)
             let tail = tails[b];
             self.xmm0_zero = false;
-            self.often = block.weight > 1;
             let mut done = false;
             for (k, ins) in block.ins.iter().enumerate() {
                 if std::mem::take(&mut done) {
@@ -23720,7 +23720,7 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     let unclean = unclean(&f);
     let natural = not_negative(&f);
     let bytes = if f.small { byte_only(&f) } else { vec![false; f.wide.len()] };
-    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, often: false, bytes }.body();
+    Emit { cg, f: &f, reg: &reg, unclean, natural, slot_at, frame, saved, saved_xmm, compared: None, windows, tail, in_tail: false, xmm0_zero: false, bytes }.body();
     cg.range_errors();
     cg.out.push_str(&cg.d.function_end(&symbol));
 }

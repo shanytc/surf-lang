@@ -294,6 +294,7 @@ impl IRTranslator {
         if opt >= Opt::O1 {
             crate::frontend::recursion::loops(&mut chosen, &mut types, target.is_64_bit(), match opt {
                 Opt::O1 => crate::frontend::recursion::FOR_SIZE,
+                Opt::Os => crate::frontend::recursion::FOR_SHORT,
                 _ => crate::frontend::recursion::FOR_SPEED,
             });
         }

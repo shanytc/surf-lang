@@ -145,7 +145,7 @@ pub fn code_of(object: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<(String, i16, u32)>) {
 /// `small_c`, a program that uses no more of C's library than `small_c` has gets that, and not `msvcrt.dll` (its
 /// `printf` the whole one, or not).
 /// `ready` is the code of the runtime's functions made ahead that it calls (see `crate::ready`).
-pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>, small_c: Option<bool>) -> Done<Vec<u8>> {
+pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, library: &(dyn Fn(&str) -> String + Sync), exports: Option<(&str, &[String])>, small_c: Option<crate::small_c::Forms>) -> Done<Vec<u8>> {
     let mut read: Vec<Object> = crate::fast::abreast(crate::fast::threads(objects.len(), 2).min(objects.len()).max(1), |i| {
         let threads = crate::fast::threads(objects.len(), 2).min(objects.len()).max(1);
         objects.iter().enumerate().skip(i).step_by(threads).map(|(n, o)| (n, read(o.as_ref()))).collect::<Vec<_>>()
@@ -161,12 +161,12 @@ pub fn link<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::L
     }
 
     // (what the program needs of C's library, if that's all there)
-    let own_c = if let Some(every_form) = small_c {
+    let own_c = if let Some(forms) = small_c {
         let has: crate::fast::HashSet<&str> = read.iter().flat_map(|o| &o.symbols).filter(|(_, section, _, outside)| *outside && *section > 0).map(|(name, ..)| *name).collect();
         let named: crate::fast::HashSet<&str> = read.iter().flat_map(|o| wanted(o).into_iter().zip(&o.symbols)).filter(|(wanted, (name, ..))| *wanted && !has.contains(name)).map(|(_, (name, ..))| *name).collect();
         let threads = named.contains("CreateThread");
         let functions: Vec<&str> = named.into_iter().filter(|name| library(name) == "msvcrt.dll").collect();
-        crate::small_c::object(&functions, every_form, threads)
+        crate::small_c::object(&functions, forms, threads)
     } else {
         None
     };

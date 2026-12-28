@@ -525,14 +525,16 @@ pub fn link_objects<O: AsRef<[u8]> + Sync>(objects: &[O], libs: &[String], exe: 
     link_here(objects, crate::ready::linked().as_ref(), None, small_c(libs), exe)
 }
 
-/// Whether a program with libraries `libs` can have the small C library, and then whether its `printf` has to be the
-/// whole one (see `small_c`).
-fn small_c(libs: &[String]) -> Option<bool> {
-    let can = !libs.iter().any(|lib| lib == crate::small_c::WHOLE || is_shared_library(lib));
-    can.then(|| libs.iter().any(|lib| lib == crate::small_c::EVERY_FORM))
+/// Whether a program with libraries `libs` can have the small C library, and then what its `printf` has to know (see
+/// `small_c`).
+fn small_c(libs: &[String]) -> Option<crate::small_c::Forms> {
+    use crate::small_c::{EVERY_FORM, Forms, SYSTEM_FORMS, WHOLE};
+    let has = |library: &str| libs.iter().any(|lib| lib == library);
+    let forms = if has(EVERY_FORM) { Forms::Every } else if has(SYSTEM_FORMS) { Forms::System } else { Forms::Plain };
+    (!has(WHOLE) && !libs.iter().any(|lib| is_shared_library(lib))).then_some(forms)
 }
 
-fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, exports: Option<&[String]>, small_c: Option<bool>, exe: &Path) -> Result<(), String> {
+fn link_here<O: AsRef<[u8]> + Sync>(objects: &[O], ready: Option<&crate::ready::Linked>, exports: Option<&[String]>, small_c: Option<crate::small_c::Forms>, exe: &Path) -> Result<(), String> {
     let name = file_name(exe).to_string();
     let program = crate::linker::link(objects, ready, &|f| library_for(f).trim_end_matches(".lib").to_string() + ".dll", exports.map(|e| (name.as_str(), e)), small_c).map_err(|what| format!("the built-in linker doesn't know {what}"))?;
     std::fs::write(exe, program).map_err(|e| format!("cannot write {}: {e}", exe.display()))
@@ -597,7 +599,7 @@ fn link_product(linker: Linker, target: Target, tools: &LinkerTools, objs: &[&Pa
                 cmd.args(implibs?);
             }
             // (the shared runtime's import library is made here, with the others)
-            cmd.args(libs.iter().filter(|lib| !is_shared_library(lib) && ![crate::small_c::WHOLE, crate::small_c::EVERY_FORM].contains(&lib.as_str())).map(|lib| lib_dir.join(lib)));
+            cmd.args(libs.iter().filter(|lib| !is_shared_library(lib) && ![crate::small_c::WHOLE, crate::small_c::EVERY_FORM, crate::small_c::SYSTEM_FORMS].contains(&lib.as_str())).map(|lib| lib_dir.join(lib)));
             entry_options(&mut cmd, exports);
             cmd.arg(format!("/OUT:{}", exe.display()));
         }

@@ -232,6 +232,18 @@ fn run_returns_the_programs_exit_code() {
     }
 }
 
+/// `%hhd` and its like take a value's low 8 bits, as in C: Surf's own `printf`, and Linux's. (On Windows the one of
+/// `ntdll.dll`, which other forms are left to at -Os, and that of `msvcrt.dll`, which 32-bit programs have, take 16.)
+#[test]
+fn small_forms_of_printf_are_c_s() {
+    let source = "int main(void) {\n    int x = -300;\n    printf(\"%hhd %hhu %hhx %hhi\\n\", x, x, x, 127);\n    printf(\"%5hhd|%-5hhu|%02hhx|%d\\n\", 200, 300, 10, 5);\n    return 0;\n}\n";
+    let dir = workspace("small-forms", source);
+    for config in common::every_level().into_iter().filter(|c| c.target.is_64_bit()) {
+        let r = surf(&["prog.sf", "-t", config.target.name(), "-b", config.backend.name(), config.opt.name(), "--cpu", config.cpu.name(), "--run"], &dir);
+        assert_eq!((r.code, r.stdout.as_str()), (0, "-44 212 d4 127\n  -56|44   |0a|5\n"), "{}: {}", config.label(), r.stderr);
+    }
+}
+
 #[test]
 fn division_by_zero_stops_the_program_with_its_location() {
     let cases = [

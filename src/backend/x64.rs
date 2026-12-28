@@ -835,10 +835,18 @@ fn whole<'a>(mut cg: CodeGen<'a>, nodes: &'a [IRNode], mut ahead: HashMap<&str, 
     for f in &cg.c_functions {
         common::add_extern(f, dialect.target, &mut externs, &mut libraries);
     }
-    if dialect.target.os == Os::Windows && functions.contains_key(crate::small_c::FLOATS) {
-        libraries.push(crate::small_c::WHOLE.to_string());
-    } else if dialect.target.os == Os::Windows && (crate::small_c::other_forms(&cg.literals) || cg.runtime.contains(runtime::PRINTF) || functions.contains_key(crate::small_c::UNKNOWN_FORMAT)) {
-        libraries.push(crate::small_c::EVERY_FORM.to_string());
+    if dialect.target.os == Os::Windows {
+        use crate::small_c::{EVERY_FORM, FLOATS, Forms, SYSTEM_FORMS, UNKNOWN_FORMAT, WHOLE, forms};
+        // (the runtime's `printf` gives C's the forms of the program's own text)
+        let others = if cg.runtime.contains(runtime::PRINTF) { Forms::System } else { Forms::Plain };
+        let library = match forms(&cg.literals).max(others) {
+            _ if functions.contains_key(FLOATS) => Some(WHOLE),
+            _ if functions.contains_key(UNKNOWN_FORMAT) => Some(EVERY_FORM),
+            Forms::Every => Some(EVERY_FORM),
+            Forms::System => Some(if cg.opt == Opt::Os { SYSTEM_FORMS } else { EVERY_FORM }),
+            Forms::Plain => None,
+        };
+        libraries.extend(library.map(str::to_string));
     }
     let globals: Vec<String> = if console { vec![dialect.function_symbol(common::CODE_PAGE_GLOBAL)] } else { Vec::new() };
     if cg.lane_numbers {

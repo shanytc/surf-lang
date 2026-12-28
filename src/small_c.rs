@@ -11,10 +11,10 @@ const SYSTEM: [&str; 16] = [
     "memcpy", "memmove", "memset", "memcmp", "strlen", "sprintf", "strcmp", "strncmp", "strcpy", "strcat", "strncpy", "strchr", "strrchr", "strstr", "abs", "labs",
 ];
 
-/// Windows' functions that `small_c.asm` calls.
-const CALLED: [&str; 11] = [
+/// Windows' functions that `small_c.asm` calls (`_vsnprintf` is `ntdll.dll`'s, as `SYSTEM`'s are).
+const CALLED: [&str; 12] = [
     "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "GetStdHandle", "GetConsoleMode", "WriteFile", "ExitProcess", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
-    "GetSystemTimeAsFileTime",
+    "GetSystemTimeAsFileTime", "_vsnprintf",
 ];
 
 /// Among a program's libraries: it has to have C's library whole. (It gives `printf` a float.)
@@ -23,17 +23,40 @@ pub const WHOLE: &str = "whole-c";
 /// Among a program's libraries: its `printf` has to know more than `%d`, `%s` and `%%`.
 pub const EVERY_FORM: &str = "whole-printf";
 
-/// Whether text `literals`, as the assembly has them, may be formats with more than `%d`, `%s` and `%%`.
-pub fn other_forms(literals: &[String]) -> bool {
-    literals.iter().any(|text| {
-        let mut bytes = text.bytes();
-        while let Some(b) = bytes.next() {
-            if b == b'%' && !matches!(bytes.next(), Some(b'd' | b's' | b'%')) {
-                return true;
+/// Among a program's libraries: its `printf` has to know more than that, but no form Windows' own `_vsnprintf` doesn't, and
+/// its code is to be short.
+pub const SYSTEM_FORMS: &str = "system-printf";
+
+/// What a program's `printf` has to know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Forms {
+    /// `%d`, `%s` and `%%`
+    Plain,
+    /// others, all of which Windows' own `_vsnprintf` makes as C does
+    System,
+    /// any
+    Every,
+}
+
+/// What text `literals`, as the assembly has them, may have in them if they're formats. (Windows' own takes no notice of
+/// the second `h` of `%hhd`.)
+pub fn forms(literals: &[String]) -> Forms {
+    let form = |text: &String| {
+        let (mut most, mut left) = (Forms::Plain, text.as_str());
+        while let Some(at) = left.find('%') {
+            left = &left[at + 1..];
+            if let Some(next) = left.strip_prefix(['d', 's', '%']) {
+                left = next;
+                continue;
             }
+            // (a sign that's no form is printed as it is: `%@`. But the text may end there, or go on in numbers)
+            let form = left.trim_start_matches(|c: char| " +-#0123456789.*".contains(c));
+            let sign = form.len() == left.len() && !form.starts_with(|c: char| c.is_ascii_alphabetic() || c == '"');
+            most = most.max(if sign && !form.is_empty() { Forms::Plain } else if form.starts_with("hh") { Forms::Every } else { Forms::System });
         }
-        false
-    })
+        most
+    };
+    literals.iter().map(form).max().unwrap_or(Forms::Plain)
 }
 
 /// Among the functions `lower` gives: the program gives C's `printf` a format that isn't written there. (No function
@@ -61,16 +84,16 @@ impl Printed {
 /// The DLL that has C function `name` in a program with this library.
 pub fn dll_of(name: &str) -> Option<&'static str> {
     match name {
-        _ if SYSTEM.contains(&name) => Some("ntdll.dll"),
+        _ if SYSTEM.contains(&name) || name == "_vsnprintf" => Some("ntdll.dll"),
         _ if CALLED.contains(&name) => Some("kernel32.dll"),
         _ => None,
     }
 }
 
 /// The assembly of what a program that calls `functions` of C's library needs; None if that's another too.
-/// (`putchar` is here as well.) `every_form` is whether `printf` has to know every one, `threads` whether the program
-/// starts any: one of them at a time prints.
-fn text(functions: &[&str], every_form: bool, threads: bool) -> Option<String> {
+/// (`putchar` is here as well.) `forms` is what `printf` has to know, `threads` whether the program starts any: one of
+/// them at a time prints.
+fn text(functions: &[&str], forms: Forms, threads: bool) -> Option<String> {
     let own = |f: &&str| OWN.contains(f) || *f == "putchar";
     if !functions.iter().all(|f| own(f) || SYSTEM.contains(f)) {
         return None;
@@ -106,6 +129,13 @@ fn text(functions: &[&str], every_form: bool, threads: bool) -> Option<String> {
             wanted.extend(["open_lock", "close_unlock"]);
         }
     }
+    if has(&wanted, "printf") || has(&wanted, "puts") {
+        wanted.extend(match forms {
+            Forms::Plain => ["printf_text", "printf_plain_after", "printf_plain_spec"].as_slice(),
+            Forms::System => &["printf_text", "printf_plain_after", "printf_system_spec"],
+            Forms::Every => &["printf_text", "printf_whole_limit", "printf_whole_after", "printf_whole_spec", "printf_whole_fill"],
+        });
+    }
     let mut at = 0;
     while at < wanted.len() {
         if let Some((_, needs, _)) = all.iter().find(|(name, ..)| *name == wanted[at]) {
@@ -116,10 +146,6 @@ fn text(functions: &[&str], every_form: bool, threads: bool) -> Option<String> {
             }
         }
         at += 1;
-    }
-    if has(&wanted, "printf") {
-        wanted.push("printf_text");
-        wanted.extend(if every_form { ["printf_whole_limit", "printf_whole_after", "printf_whole_spec", "printf_whole_fill"].as_slice() } else { &["printf_plain_after", "printf_plain_spec"] });
     }
     let mut s = String::new();
     for (name, _, text) in all.iter().filter(|(name, ..)| wanted.contains(name)) {
@@ -132,8 +158,8 @@ fn text(functions: &[&str], every_form: bool, threads: bool) -> Option<String> {
 }
 
 /// The object file of what a program that calls `functions` of C's library needs (see `text`).
-pub fn object(functions: &[&str], every_form: bool, threads: bool) -> Option<Vec<u8>> {
-    crate::assembler::assemble(&text(functions, every_form, threads)?).ok()
+pub fn object(functions: &[&str], forms: Forms, threads: bool) -> Option<Vec<u8>> {
+    crate::assembler::assemble(&text(functions, forms, threads)?).ok()
 }
 
 #[cfg(test)]
@@ -144,16 +170,16 @@ mod tests {
     #[test]
     fn each_function_is_whole() {
         for f in OWN.iter().chain(&["putchar"]) {
-            for (every_form, threads) in [(false, false), (true, false), (false, true), (true, true)] {
-                let text = text(&[f, "exit"], every_form, threads).expect("it has it");
-                crate::assembler::assemble(&text).unwrap_or_else(|e| panic!("{f}: {e:?}"));
+            for (forms, threads) in [Forms::Plain, Forms::System, Forms::Every].into_iter().flat_map(|f| [(f, false), (f, true)]) {
+                let text = text(&[f, "exit"], forms, threads).expect("it has it");
+                crate::assembler::assemble(&text).unwrap_or_else(|e| panic!("{f}, {forms:?}: {e:?}"));
             }
         }
-        assert!(!text(&["malloc", "exit"], true, true).unwrap().contains("printf"));
-        assert!(text(&["malloc", "qsort"], true, false).is_none());
-        assert!(object(&["memcpy", "exit", "printf", "atexit"], false, false).is_some());
+        assert!(!text(&["malloc", "exit"], Forms::Every, true).unwrap().contains("printf proc"));
+        assert!(text(&["malloc", "qsort"], Forms::Every, false).is_none());
+        assert!(object(&["memcpy", "exit", "printf", "atexit"], Forms::Plain, false).is_some());
         // (a program with one thread has nothing for more)
-        let calls = |threads| text(&["printf", "exit"], false, threads).unwrap().matches("call AcquireSRWLockExclusive").count();
+        let calls = |threads| text(&["printf", "exit"], Forms::Plain, threads).unwrap().matches("call AcquireSRWLockExclusive").count();
         assert_eq!((calls(false), calls(true)), (0, 2));
     }
 
@@ -186,10 +212,16 @@ mod tests {
 
     #[test]
     fn forms_are_told() {
-        let forms = |text: &str| other_forms(&[text.to_string()]);
-        assert!(!forms("\"%d of %s: 100%%\",10"));
-        for text in ["\"%5d\"", "\"%\",10", "\"%s%c\"", "\"%%%x\"", "\"%"] {
-            assert!(forms(text), "{text}");
+        let of = |text: &str| forms(&["\"%d\"".to_string(), text.to_string()]);
+        for (wanted, texts) in [
+            (Forms::Plain, ["\"%d of %s: 100%%\",10", "\"\"", "\" .:-=+*#%@\"", "\"%%hhd\"", "\"%%%d\""]),
+            (Forms::System, ["\"%5d\"", "\"%s%c\"", "\"%%%x\"", "\"%-*.3lld|\"", "\"%hd %zu\""]),
+            (Forms::System, ["\"%\",10", "\"%\"", "\"%5@\"", "\"%5.\",10", "\"%@ %u\""]),
+            (Forms::Every, ["\"%hhd\"", "\"%5d %02hhx\"", "\"%.*hhu\"", "\"%s%hhd\"", "\"%@%-3hhi\""]),
+        ] {
+            for text in texts {
+                assert_eq!(of(text), wanted, "{text}");
+            }
         }
     }
 }

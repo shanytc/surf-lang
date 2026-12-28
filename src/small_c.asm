@@ -294,7 +294,8 @@ __sf_c_keep:
 __sf_c_close endp
 
 ;; printf: __sf_c_open __sf_c_close __sf_c_room words printf_int printf_end
-; (the plain one knows %d, %s and %%: the whole one is for programs with others)
+; (the plain one knows %d, %s and %%: the whole one is for programs with others, and the system's, which has Windows make
+; what they say, for the shorter code)
 ; rsi: the format; rbx: the next value; rdi: where the next byte goes, up to r12; rdi + rbp: how many characters
 ; so far; r13 up to r14: a value's text; r15: how many spaces come after it
 printf proc
@@ -453,6 +454,51 @@ __sf_p_digit:
 ;; printf_plain_spec:
 __sf_p_spec:
     jmp __sf_p_put
+
+;; printf_system_spec: malloc free
+    ; any other: what's left of the format is made by Windows' own, in a block as big as it says that takes
+__sf_p_spec:
+    sub rsi, 2
+    xor ecx, ecx
+    xor edx, edx
+    mov r8, rsi
+    mov r9, rbx
+    call _vsnprintf
+    test eax, eax
+    jle __sf_p_end
+    mov r14d, eax
+    lea ecx, [rax+1]
+    call malloc
+    test rax, rax
+    jz __sf_p_end
+    mov r13, rax
+    mov rcx, rax
+    lea edx, [r14+1]
+    mov r8, rsi
+    mov r9, rbx
+    call _vsnprintf
+    mov rsi, r13
+    add r14, r13
+__sf_p_rest:
+    mov al, byte ptr [rsi]
+    inc rsi
+    cmp al, 10
+    jne __sf_p_rest_put
+    mov byte ptr [rdi], 13
+    inc rdi
+    dec rbp
+__sf_p_rest_put:
+    mov byte ptr [rdi], al
+    inc rdi
+    cmp rdi, r12
+    jb __sf_p_rest_room
+    call __sf_c_room
+__sf_p_rest_room:
+    cmp rsi, r14
+    jb __sf_p_rest
+    mov rcx, r13
+    call free
+    jmp __sf_p_end
 
 ;; printf_whole_spec:
     ; any other: r8d its flags (each at its character's place after the space), 20 set where it has a precision,
