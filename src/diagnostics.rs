@@ -50,9 +50,15 @@ pub struct Diagnostic {
     silent: bool,
 }
 
+/// `message` with functions' names as the program writes them (see `clib::OWN`).
+fn shown(message: impl Into<String>) -> String {
+    let message = message.into();
+    if message.contains(crate::frontend::clib::OWN) { message.replace(crate::frontend::clib::OWN, "") } else { message }
+}
+
 impl Diagnostic {
     pub fn error(message: impl Into<String>) -> Diagnostic {
-        Diagnostic { message: message.into(), labels: Vec::new(), notes: Vec::new(), silent: false }
+        Diagnostic { message: shown(message), labels: Vec::new(), notes: Vec::new(), silent: false }
     }
 
     /// An error that was already reported some other way; parsing still has to stop and recover.
@@ -62,23 +68,23 @@ impl Diagnostic {
 
     /// Underline `span` with `^^^` and `message`: the place the error is about.
     pub fn label(mut self, span: Span, message: impl Into<String>) -> Diagnostic {
-        self.labels.push(Label { span, message: message.into(), primary: true });
+        self.labels.push(Label { span, message: shown(message), primary: true });
         self
     }
 
     /// Underline `span` with `---` and `message`: a related place, for context.
     pub fn secondary(mut self, span: Span, message: impl Into<String>) -> Diagnostic {
-        self.labels.push(Label { span, message: message.into(), primary: false });
+        self.labels.push(Label { span, message: shown(message), primary: false });
         self
     }
 
     pub fn help(mut self, message: impl Into<String>) -> Diagnostic {
-        self.notes.push(format!("help: {}", message.into()));
+        self.notes.push(format!("help: {}", shown(message)));
         self
     }
 
     pub fn note(mut self, message: impl Into<String>) -> Diagnostic {
-        self.notes.push(format!("note: {}", message.into()));
+        self.notes.push(format!("note: {}", shown(message)));
         self
     }
 

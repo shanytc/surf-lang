@@ -742,9 +742,15 @@ impl Parser {
         parser
     }
 
-    /// Whether methods of the libraries' may have been left without their bodies (see `generics::UNWRITTEN`).
+    /// Whether methods of the libraries' may have been left without their bodies (see `generics::UNWRITTEN`): what's wrong
+    /// with the program may be told by what's in them.
     pub fn abridged(&self) -> bool {
         self.lexer.generics.as_ref().is_some_and(|g| g.abridged())
+    }
+
+    /// Whether those of the runtime are: the program may have to be read again, but has no other errors for it.
+    pub fn runtime_abridged(&self) -> bool {
+        self.lexer.runtime_abridged
     }
 
     /// The text of the program's files.
@@ -906,10 +912,10 @@ impl Parser {
         // (and once more for the calls in the copies that makes, until none is left)
         // (the runtime is read meanwhile: with the math in it, if the program's text says it may be used)
         let runtime = (!self.is_runtime && !self.probing).then(|| {
-            let sources = self.lexer.sources.clone();
+            let (sources, abridged) = (self.lexer.sources.clone(), self.lexer.runtime_abridged);
             crate::fast::begin(move || {
                 let math = runtime::text_wants_math(&sources.text);
-                (math, Parser::runtime(if math { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH }, true))
+                (math, Parser::runtime_for(math, abridged))
             })
         });
         if !self.probing && !self.first_pass {
@@ -1030,7 +1036,7 @@ impl Parser {
         self.errors.extend(type_errors);
         crate::fast::done("types checked");
         let runtime = runtime.map(|begun| match begun.get() {
-            (false, _) if runtime::nodes_want_math(&nodes) => Parser::runtime(runtime::SOURCE, true),
+            (false, _) if runtime::nodes_want_math(&nodes) => Parser::runtime_for(true, self.lexer.runtime_abridged),
             (_, runtime) => runtime,
         });
         // (done with, and no longer the other holders of the program's expressions: see `ast::Part`)
@@ -1081,6 +1087,21 @@ impl Parser {
     /// The errors in what the program's values are used for.
     fn type_errors(&mut self, nodes: &[IRNode]) -> Vec<Diagnostic> {
         typecheck::check(nodes, &self.checks, &self.vars, &self.functions, &self.function_info, &mut self.defs, &self.flows, &self.lexer.input)
+    }
+
+    /// The runtime's functions for a program, the math's too if `math`; without their bodies if `abridged`.
+    fn runtime_for(math: bool, abridged: bool) -> (Vec<IRNode>, HashMap<String, (Vec<(String, Type)>, Type)>, bool) {
+        if abridged {
+            let mut functions = runtime::heads(math);
+            let (mut nodes, mut signatures, vectors) = Parser::runtime(&runtime::variables(math), true);
+            signatures.extend(functions.iter().filter_map(|n| match n {
+                IRNode::Function { name, params, return_type, .. } => Some((name.clone(), (params.clone(), return_type.clone()))),
+                _ => None,
+            }));
+            nodes.append(&mut functions);
+            return (nodes, signatures, vectors);
+        }
+        Parser::runtime(if math { runtime::SOURCE } else { runtime::SOURCE_WITHOUT_MATH }, true)
     }
 
     /// The runtime's functions (its text: `source`), which the code generators emit only if they're used, and
@@ -2389,9 +2410,19 @@ impl Parser {
         matches!(self.peek_nth(n), Token::Identifier(name) if !KEYWORDS.contains(&name.as_str())) && *self.peek_nth(n + 1) == Token::LParen
     }
 
+    /// The name here of the function written `name` at `span`: another one if it's the program's own, and named as one of
+    /// C's that the runtime calls (see `clib::OWN`).
+    fn own_name(&self, name: String, span: Span) -> String {
+        match super::clib::own(&name) {
+            Some(own) if !self.is_runtime && self.function_names.contains(&own) && !self.in_library(span) => own,
+            _ => name,
+        }
+    }
+
     /// A function after its name: parameters, return type (unless C style gave it before the
     /// name) and body.
     fn function_rest(&mut self, name: String, name_span: Span, c_returns: Option<(Type, Span)>) -> PResult<IRNode> {
+        let name = self.own_name(name, name_span);
         let parsed = self.function_def(name, name_span, c_returns, None)?;
         Ok(parsed.node.expect("a function outside a trait has a body"))
     }
@@ -6679,6 +6710,7 @@ impl Parser {
 
     /// A call of `name` (written at `name_span`) with `args`, each with where it's written.
     fn call_with(&mut self, name: String, name_span: Span, args: Vec<(Expr, Span)>) -> Expr {
+        let name = self.own_name(name, name_span);
         if super::vectors::lanewise_function(&name) && self.lookup(&name).is_none() {
             self.checks.push(Check::Lanes { func: name.clone(), args: args.clone() });
         }
@@ -7304,7 +7336,7 @@ impl Parser {
                 } else if self.lookup(&id).is_none() && !self.global_names.contains(&id) && self.function_names.contains(&id) {
                     // a function's name alone: the function, as a value
                     self.advance();
-                    Expr::Call { name: structs::FUNCTION.to_string(), args: vec![Expr::Literal(Literal::String(id))] }
+                    Expr::Call { name: structs::FUNCTION.to_string(), args: vec![Expr::Literal(Literal::String(self.own_name(id, span)))] }
                 } else {
                     let name = self.variable(&id, span);
                     self.advance();
@@ -7624,6 +7656,7 @@ impl Parser {
     }
 
     fn parse_call(&mut self, name: String, name_span: Span) -> PResult<Expr> {
+        let name = self.own_name(name, name_span);
         self.advance(); // the name
         let outer = self.holes.replace(Vec::new());
         let args = self.arguments(&name);

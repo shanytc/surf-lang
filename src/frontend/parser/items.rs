@@ -298,6 +298,7 @@ impl Parser {
                     };
                     if w == "fn" {
                         if let Some(name) = named(i + 1) {
+                            self.function_names.extend(super::super::clib::own(&name));
                             self.function_names.insert(name);
                         }
                     } else if type_named(w).is_some() || self.struct_names.contains(w) || self.aliases.contains_key(w) {
@@ -306,6 +307,7 @@ impl Parser {
                             j += 1;
                         }
                         if let Some(name) = named(j) {
+                            self.function_names.extend(super::super::clib::own(&name));
                             self.function_names.insert(name);
                         }
                     }

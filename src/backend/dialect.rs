@@ -159,6 +159,7 @@ impl Dialect {
                 '<' => "_of_".to_string(),
                 '>' => "_".to_string(),
                 '*' => "ptr_".to_string(),
+                crate::frontend::clib::OWN => String::new(),
                 '[' | ']' | ';' | ' ' | ',' | '(' | ')' | '-' => "_".to_string(),
                 c => c.to_string(),
             })

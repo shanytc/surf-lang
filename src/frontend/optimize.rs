@@ -531,6 +531,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     };
     use super::runtime;
     // (a program built again has the code of the runtime's already: see `incremental`)
+    let pointer = target.pointer_size();
     if !crate::incremental::roots().is_empty() {
         for node in program.iter_mut() {
             if let IRNode::Function { name, body, .. } = node
@@ -540,16 +541,7 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
             }
         }
     }
-    // (C's names of the runtime's functions, `abs`: see `runtime::stand_in`)
-    let also = |name: &str, mention: &mut dyn FnMut(&str)| {
-        if let Some(other) = runtime::stand_in(name, target) {
-            mention(other);
-        }
-        if runtime::typed_builtin(name) {
-            mention(runtime::typed_builtin_for(name, true));
-            mention(runtime::typed_builtin_for(name, false));
-        }
-    };
+    let also = |name: &str, mention: &mut dyn FnMut(&str)| stands_for(name, target, mention);
     let again = crate::incremental::roots();
     let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).chain(again.iter().map(String::as_str)).collect();
     let mut others: HashMap<String, Vec<String>> = HashMap::default();
@@ -568,6 +560,16 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     }
     for node in program.iter() {
         let IRNode::Function { name, body, .. } = node else { continue };
+        if !found.contains(name)
+            && let Some(fact) = runtime::stub(name, body)
+        {
+            for called in fact.calls(pointer) {
+                if found.contains(called) || runtime::stand_in(called, target).is_some() || runtime::typed_builtin(called) {
+                    others.entry(called.to_string()).or_default().push(name.clone());
+                }
+            }
+            continue;
+        }
         if !found.contains(name)
             && let Some(calls) = stub(body)
         {
@@ -601,6 +603,70 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     found.insert(super::lower::COLLECTIONS_MADE.to_string());
     program.retain(|n| !matches!(n, IRNode::Function { name, .. } if !found.contains(name)));
     (!program.iter().any(unwritten)).then_some(others)
+}
+
+/// The functions of the runtime that `name`, one of C's in a program for `target`, may be (see `runtime::stand_in`, `abs`).
+fn stands_for(name: &str, target: crate::backend::Target, mention: &mut dyn FnMut(&str)) {
+    use super::runtime;
+    if let Some(other) = runtime::stand_in(name, target) {
+        mention(other);
+    }
+    if runtime::typed_builtin(name) {
+        mention(runtime::typed_builtin_for(name, true));
+        mention(runtime::typed_builtin_for(name, false));
+    }
+}
+
+/// The functions of the runtime that lowered `program`, where they have no bodies (see `runtime::heads`), comes to call,
+/// those they call too; or that the code generators may call themselves. All of them for one without `main`.
+pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static str> {
+    use super::runtime;
+    use crate::backend::Target;
+    let stubs = || program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::stub(name, body).is_some() { Some(name.as_str()) } else { None });
+    if stubs().next().is_none() {
+        return HashSet::default();
+    }
+    let also = |name: &str, mention: &mut dyn FnMut(&str)| {
+        // (whatever system it's for, and C's math functions Surf's own)
+        [Target::WINDOWS_X64, Target::LINUX_X64].into_iter().for_each(|target| stands_for(name, target, mention));
+        if let Some(own) = runtime::own_math(name) {
+            mention(own);
+        }
+    };
+    let again = crate::incremental::roots();
+    let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).chain(again.iter().map(String::as_str)).collect();
+    let found = reached(program, &from, &also);
+    let mut todo: Vec<&'static str> = stubs().filter(|name| found.as_ref().is_none_or(|found| found.contains(*name))).filter_map(runtime::name_of).collect();
+    let threads = super::threads::starts_threads(program);
+    let mut wanted: HashSet<&'static str> = todo.iter().copied().collect();
+    let mut math = false;
+    while let Some(name) = todo.pop() {
+        let fact = runtime::fact(name).expect("one of the runtime's");
+        if fact.math && !math {
+            // (all of the math's, where any is called: see `drop_unreached`)
+            math = true;
+            todo.extend(stubs().filter(|name| runtime::fact(name).is_some_and(|f| f.math)).filter_map(runtime::name_of).filter(|name| wanted.insert(name)));
+        }
+        for called in fact.calls(pointer) {
+            let mut mention = |name: &str| {
+                if let Some(name) = runtime::name_of(name)
+                    && wanted.insert(name)
+                {
+                    todo.push(name);
+                }
+            };
+            mention(called);
+            if threads {
+                mention(super::threads::threaded_name(called));
+            }
+            also(called, &mut mention);
+        }
+    }
+    // (a program built again has the code of some already)
+    if !again.is_empty() {
+        wanted.retain(|name| !crate::incremental::is_saved(name));
+    }
+    wanted
 }
 
 /// The functions of `program` that those named `from` can reach, themselves among them: through calls, or their

@@ -391,6 +391,8 @@ fn index_out_of_range_stops_the_program_with_its_location() {
         ("read", "fn main() {\n    let a = [1, 2, 3];\n    let i = 3;\n    print(\"before\");\n    print(a[i]);\n}\n", 3, 3, "prog.sf:5:12"),
         ("write", "int table[4];\n\nfn main() {\n    let i = -1;\n    print(\"before\");\n    table[i] = 5;\n}\n", -1, 4, "prog.sf:6:10"),
         ("grid", "fn main() {\n    int m[2][3];\n    let j = 3;\n    print(\"before\");\n    m[1][j] += 1;\n}\n", 3, 3, "prog.sf:5:9"),
+        // functions of the program's own named as C's that write the error
+        ("named-like-c", "fn write(a: int) -> int { return a * 2; }\nfn exit(a: int) -> int { return a + 1; }\nfn malloc(a: int) -> int { return a; }\n\nfn main() {\n    let a = [1, 2, 3];\n    let i = malloc(exit(write(2)));\n    print(\"before\");\n    print(a[i]);\n}\n", 5, 3, "prog.sf:9:12"),
         // an index that changes while the program runs (kept in a register when optimizing)
         ("loop", "fn main() {\n    let a = [1, 2, 3];\n    let total = 0;\n    print(\"before\");\n    for i in 0..5 {\n        total += a[i];\n    }\n    print(total);\n}\n", 3, 3, "prog.sf:6:19"),
         // checked once, changed, and used again: checked again

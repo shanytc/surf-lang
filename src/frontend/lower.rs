@@ -186,9 +186,61 @@ fn runtime_back(mut nodes: Vec<IRNode>, mut aside: HashMap<String, Vec<IRNode>>)
     nodes
 }
 
+/// The runtime's functions that lowered program `out` comes to call, where they're without their bodies (see
+/// `runtime::heads`), read and lowered on their own: their types are all written, so what the program does changes
+/// nothing in them. Gives what's said of what they print (see `small_c::Printed`).
+fn write_runtime(out: &mut [IRNode], defs: &Defs, pointer: i64, small: bool, copies: bool) -> Vec<String> {
+    use super::runtime;
+    let wanted = super::optimize::wanted_of_runtime(out, pointer);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let math = wanted.iter().any(|name| runtime::fact(name).is_some_and(|f| f.math));
+    crate::fast::done("lowering: the runtime's functions called");
+    let (mut nodes, mut signatures, _) = super::parser::Parser::runtime(&runtime::text_of(math, |name| wanted.contains(name)), true);
+    // (those it has the code of already, that these call: see `incremental::is_saved`)
+    let called: HashSet<&str> = wanted.iter().filter_map(|name| runtime::fact(name)).flat_map(|f| f.calls(pointer)).filter(|name| !wanted.contains(name)).collect();
+    for name in called {
+        if let Some(head @ IRNode::Function { params, return_type, .. }) = &runtime::fact(name).map(|f| f.head(name)) {
+            signatures.insert(name.to_string(), (params.clone(), return_type.clone()));
+            nodes.push(head.clone());
+        }
+    }
+    crate::fast::done("lowering: those read");
+    let own = Defs { windows: defs.windows, vectors: Some(runtime::VECTORS), ..Defs::default() };
+    let (mut written, functions) = crate::incremental::aside(|| lower_nodes(nodes, &signatures, &own, pointer, small, false, copies, false));
+    if super::threads::starts_threads(out) {
+        super::threads::counting_atomic(&mut written);
+    }
+    let mut bodies: HashMap<String, IRNode> = HashMap::default();
+    for node in written {
+        if let IRNode::Function { name, .. } = &node
+            && wanted.contains(name.as_str())
+        {
+            bodies.insert(name.clone(), node);
+        }
+    }
+    for node in out.iter_mut() {
+        if let IRNode::Function { name, body, .. } = node
+            && runtime::is_stub(body)
+            && let Some(written) = bodies.remove(name)
+        {
+            *node = written;
+        }
+    }
+    crate::fast::done("lowering: those lowered");
+    [crate::small_c::UNKNOWN_FORMAT, crate::small_c::FLOATS].iter().filter(|name| functions.contains_key(**name)).map(|name| name.to_string()).collect()
+}
+
 /// Lower the structs and traits of program `nodes` (with structs and traits `defs`) for a target
 /// whose pointers take `pointer` bytes; returns the program and its functions' signatures.
 pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool, copies: bool) -> (Vec<IRNode>, Functions) {
+    lower_nodes(nodes, functions, defs, pointer, small, leave, copies, true)
+}
+
+/// `lower`; the runtime's functions `nodes` calls are given their bodies if it's a `program`.
+#[allow(clippy::too_many_arguments)]
+fn lower_nodes(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i64, small: bool, leave: bool, copies: bool, program: bool) -> (Vec<IRNode>, Functions) {
     let printed = crate::small_c::Printed::default();
     // (vectors are arrays from here on, see `vectors`)
     // (and a struct's operators calls of their methods, see `operators`)
@@ -503,6 +555,8 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
     }
     // (a program that starts threads counts atomically and prints each `print` whole)
     super::threads::prepare(&mut out);
+    let mut said = if program { write_runtime(&mut out, defs, pointer, small, copies) } else { Vec::new() };
+    said.extend(printed.names());
     let functions = out
         .iter()
         .filter_map(|n| match n {
@@ -510,7 +564,7 @@ pub fn lower(nodes: Vec<IRNode>, functions: &Functions, defs: &Defs, pointer: i6
             _ => None,
         })
         .chain(wide)
-        .chain(printed.names().map(|name| (name, (Vec::new(), Type::Void))))
+        .chain(said.into_iter().map(|name| (name, (Vec::new(), Type::Void))))
         .collect();
     // (what it was made from isn't waited for)
     drop(l);

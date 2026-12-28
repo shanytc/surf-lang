@@ -1,0 +1,79 @@
+// Functions of the program's own with the names of C's that Surf's runtime and libraries call: each of them calls C's,
+// and the program its own.
+import random
+
+fn write(a: int) -> int { return a * 2 + 0; }
+fn free(a: int) -> int { return a * 2 + 1; }
+fn malloc(a: int) -> int { return a * 2 + 2; }
+fn memcpy(a: int) -> int { return a * 2 + 3; }
+fn memset(a: int) -> int { return a * 2 + 4; }
+fn realloc(a: int) -> int { return a * 2 + 5; }
+fn sprintf(a: int) -> int { return a * 2 + 6; }
+fn memcmp(a: int) -> int { return a * 2 + 7; }
+fn memmove(a: int) -> int { return a * 2 + 8; }
+fn calloc(a: int) -> int { return a * 2 + 9; }
+fn fflush(a: int) -> int { return a * 2 + 10; }
+fn exit(a: int) -> int { return a * 2 + 11; }
+fn strlen(a: int) -> int { return a * 2 + 12; }
+fn time(a: int) -> int { return a * 2 + 13; }
+fn printf(a: int) -> int { return a * 2 + 14; }
+fn getchar(a: int) -> int { return a * 2 + 15; }
+fn atexit(a: int) -> int { return a * 2 + 16; }
+fn sin(a: int) -> int { return a * 2 + 17; }
+fn cos(a: int) -> int { return a * 2 + 18; }
+fn exp(a: int) -> int { return a * 2 + 19; }
+fn log(a: int) -> int { return a * 2 + 20; }
+fn sqrt(a: int) -> int { return a * 2 + 21; }
+fn pow(a: int) -> int { return a * 2 + 22; }
+fn floor(a: int) -> int { return a * 2 + 23; }
+fn ceil(a: int) -> int { return a * 2 + 24; }
+fn fabs(a: int) -> int { return a * 2 + 25; }
+fn abs(a: int) -> int { return a * 2 + 26; }
+fn hypot(a: int) -> int { return a * 2 + 27; }
+fn fmod(a: int) -> int { return a * 2 + 28; }
+fn modf(a: int) -> int { return a * 2 + 29; }
+fn acos(a: int) -> int { return a * 2 + 30; }
+fn atan2(a: int) -> int { return a * 2 + 31; }
+fn strtod(a: int) -> int { return a * 2 + 32; }
+fn sched_yield(a: int) -> int { return a * 2 + 33; }
+fn sysconf(a: int) -> int { return a * 2 + 34; }
+fn Sleep(a: int) -> int { return a * 2 + 35; }
+fn WriteFile(a: int) -> int { return a * 2 + 36; }
+fn CloseHandle(a: int) -> int { return a * 2 + 37; }
+
+struct File { name: string, size: int }
+
+impl File {
+    // (a method has a name of its own)
+    fn write(self, more: int) -> int { return self.size + more; }
+    fn free(self) -> int { return self.size - 1; }
+}
+
+fn apply(f: fn(int) -> int, x: int) -> int { return f(x); }
+
+fn main() {
+    print(write(1), free(1), malloc(1), memcpy(1), memset(1), realloc(1), sprintf(1), memcmp(1), memmove(1), calloc(1), fflush(1), exit(1), strlen(1), time(1), printf(1), getchar(1), atexit(1), sin(1), cos(1), exp(1));
+    print(log(1), sqrt(1), pow(1), floor(1), ceil(1), fabs(1), abs(1), hypot(1), fmod(1), modf(1), acos(1), atan2(1), strtod(1), sched_yield(1), sysconf(1), Sleep(1), WriteFile(1), CloseHandle(1));
+    let v: list[int] = [];
+    for k in 0..200 { v.append(write(k) - k); }
+    v.insert(3, 7);
+    v.remove(7);
+    let m: dict[string, int] = {};
+    let s = "a text of some length";
+    for k in 0..30 {
+        s += str(k);
+        m[s] = k;
+    }
+    print(len(v), v[7], sum(v), len(s), len(m), m[s], 2.5, 1.0 / 3.0);
+    let words = "one two three".split(" ");
+    words.sort();
+    print(words[0], words == ["one", "three", "two"], f"{len(words)} words");
+    let f = File { name: "a", size: 10 };
+    print(f.write(5), f.free());
+    print(apply(write, 5), apply(free, 5), 4 |> write, 4 |> free |> write);
+    random.seed(1);
+    let r = random.gauss(0.0, 1.0);
+    print(r > -10.0 && r < 10.0);
+    let time = 3;
+    print(time + 1);
+}

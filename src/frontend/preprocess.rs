@@ -3129,6 +3129,9 @@ pub struct TokenStream {
     pub modules: Arc<HashSet<String>>,
     /// the program's generics, if it has any (see `generics`)
     pub(crate) generics: Option<Arc<super::generics::Generics>>,
+    /// whether the runtime's functions are read without their bodies, and then those the program comes to call with them
+    /// (see `lower::write_runtime`)
+    pub(crate) runtime_abridged: bool,
 }
 
 impl TokenStream {
@@ -3258,6 +3261,7 @@ pub(super) fn own(name: &str, text: &str) -> TokenStream {
     p.out.push((Token::EOF, Span::at(eof)));
     TokenStream {
         generics: None,
+        runtime_abridged: false,
         input: p.sources.text.clone(),
         end: p.out.len().saturating_sub(1),
         tokens: Arc::new(p.out),
@@ -3468,6 +3472,7 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     TokenStream {
         generics: generics.map(Arc::new),
+        runtime_abridged: !options.whole,
         input: p.sources.text.clone(),
         end: tokens.len().saturating_sub(1),
         tokens: Arc::new(tokens),

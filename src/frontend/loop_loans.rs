@@ -46,11 +46,30 @@ pub fn loans(nodes: &[IRNode], types: &Types, defs: &Defs) -> Loans {
         return Loans::default();
     }
 
-    // the functions that can't take anything out of a list: each by its own code, then by what it calls
+    let functions: HashSet<&str> = nodes.iter().filter_map(|n| if let IRNode::Function { name, .. } = n { Some(name.as_str()) } else { None }).collect();
+    let quiet = quiet(found.iter().filter(|f| !f.noisy).flat_map(|f| f.calls.iter().cloned()).collect(), nodes, types, defs);
+    let quiet = crate::incremental::settle_functions("quiet", quiet);
+    let is_quiet = |name: &String| quiet.contains(name) || !functions.contains(name.as_str()) && crate::incremental::stub_is("quiet", name).is_none() && !stirs(name);
+
+    let mut loans = Loans::default();
+    for f in found {
+        let safe = !f.noisy && f.calls.iter().all(is_quiet);
+        match (f.text, safe) {
+            (true, true) => drop(loans.lent.insert(f.var)),
+            (false, false) => drop(loans.kept.insert(f.var)),
+            _ => {}
+        }
+    }
+    loans
+}
+
+/// The functions among `to_see`, and those they call, that can't take anything out of a list: each by its own code, then by
+/// what it calls.
+pub fn quiet(mut to_see: Vec<String>, nodes: &[IRNode], types: &Types, defs: &Defs) -> HashSet<String> {
+    let look = Look { types, defs };
     let functions: HashMap<&str, &[IRNode]> = nodes.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n { Some((name.as_str(), &body[..])) } else { None }).collect();
     let mut quiet: HashMap<String, bool> = HashMap::default();
     let mut callers: HashMap<String, Vec<String>> = HashMap::default();
-    let mut to_see: Vec<String> = found.iter().filter(|f| !f.noisy).flat_map(|f| f.calls.iter().cloned()).collect();
     while let Some(name) = to_see.pop() {
         if quiet.contains_key(&name) {
             continue;
@@ -65,6 +84,10 @@ pub fn loans(nodes: &[IRNode], types: &Types, defs: &Defs) -> Loans {
             quiet.insert(name.clone(), !stirs(&name));
             continue;
         };
+        if let Some(fact) = super::runtime::stub(&name, body) {
+            quiet.insert(name, fact.quiet);
+            continue;
+        }
         let mut seen = Seen::default();
         look.stmts(body, &mut seen);
         quiet.insert(name.clone(), !seen.noisy);
@@ -83,20 +106,7 @@ pub fn loans(nodes: &[IRNode], types: &Types, defs: &Defs) -> Loans {
             }
         }
     }
-    let quiet: HashSet<String> = quiet.into_iter().filter(|(name, quiet)| *quiet && (functions.contains_key(name.as_str()) || crate::incremental::stub_is("quiet", name).is_some())).map(|(name, _)| name).collect();
-    let quiet = crate::incremental::settle_functions("quiet", quiet);
-    let is_quiet = |name: &String| quiet.contains(name) || !functions.contains_key(name.as_str()) && crate::incremental::stub_is("quiet", name).is_none() && !stirs(name);
-
-    let mut loans = Loans::default();
-    for f in found {
-        let safe = !f.noisy && f.calls.iter().all(is_quiet);
-        match (f.text, safe) {
-            (true, true) => drop(loans.lent.insert(f.var)),
-            (false, false) => drop(loans.kept.insert(f.var)),
-            _ => {}
-        }
-    }
-    loans
+    quiet.into_iter().filter(|(name, quiet)| *quiet && (functions.contains_key(name.as_str()) || crate::incremental::stub_is("quiet", name).is_some())).map(|(name, _)| name).collect()
 }
 
 /// Whether a function that isn't the program's may run other code of the program's, or let go of what a list holds.

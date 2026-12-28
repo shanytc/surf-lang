@@ -45,9 +45,13 @@ pub fn starts_threads(nodes: &[IRNode]) -> bool {
 /// Lowered program `nodes` made ready for threads, if it starts any: its counting atomic, and
 /// each `print` whole.
 pub fn prepare(nodes: &mut [IRNode]) {
-    if !starts_threads(nodes) {
-        return;
+    if starts_threads(nodes) {
+        counting_atomic(nodes);
     }
+}
+
+/// The functions `nodes` of a program that starts threads made ready for them.
+pub fn counting_atomic(nodes: &mut [IRNode]) {
     for node in nodes.iter_mut() {
         if let IRNode::Function { name, body, .. } = node {
             // (the functions that take and let go of the lock print nothing themselves)
@@ -55,6 +59,11 @@ pub fn prepare(nodes: &mut [IRNode]) {
             *body = threaded(std::mem::take(body), locking);
         }
     }
+}
+
+/// The runtime's function that a program with threads calls where others call `name`.
+pub fn threaded_name(name: &str) -> &str {
+    THREADED.iter().find(|(plain, _)| *plain == name).map_or(name, |(_, threaded)| threaded)
 }
 
 /// `stmts` with the runtime's calls in place for threads, and each `print` locked if `locking`.

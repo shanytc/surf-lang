@@ -173,6 +173,8 @@ impl Parser {
 
     /// Whether the program has a function `name` of its own, above what's being read.
     pub(super) fn defined(&self, name: &str) -> bool {
+        let own = super::super::clib::own(name);
+        let name = own.as_deref().unwrap_or(name);
         self.functions.contains_key(name) || self.before.as_ref().is_some_and(|(before, from)| before.get(name).is_some_and(|at| at <= from))
     }
 

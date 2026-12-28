@@ -23,7 +23,7 @@ pub(super) fn two_numbers(f: &mut Func) -> bool {
     }
     for b in f.order.clone() {
         let Term::Br { cc, wide, cmp, yes, no } = f.blocks[b].term.clone() else { continue };
-        let mut read = Vec::new();
+        let mut read = Few::new();
         match &cmp {
             Cmp::Regs(..) | Cmp::Test(..) | Cmp::Byte(..) => cmp.uses(&mut read),
             _ => continue,

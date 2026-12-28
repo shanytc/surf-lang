@@ -73,11 +73,11 @@ pub fn try_compile_source(
 fn compile_reading(read: &dyn Fn(&frontend::preprocess::Options) -> Parser, options: frontend::preprocess::Options, backend: Backend, target: Target, format: Format, opt: Opt, cpu: Cpu) -> Result<(String, Vec<String>), CompileError> {
     let options = frontend::preprocess::Options { whole: false, ..options };
     let parser = read(&options);
-    if !parser.abridged() {
-        return compile_parser(parser, backend, target, format, opt, cpu).map(|made| made.expect("a program read whole"));
-    }
-    if let Ok(Some(made)) = compile_parser(parser, backend, target, format, opt, cpu) {
-        return Ok(made);
+    let abridged = parser.abridged();
+    match compile_parser(parser, backend, target, format, opt, cpu) {
+        Ok(Some(made)) => return Ok(made),
+        Err(errors) if !abridged => return Err(errors),
+        _ => {}
     }
     let options = frontend::preprocess::Options { whole: true, ..options };
     compile_parser(read(&options), backend, target, format, opt, cpu).map(|made| made.expect("a program read whole"))

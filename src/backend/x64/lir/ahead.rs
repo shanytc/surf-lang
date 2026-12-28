@@ -108,7 +108,7 @@ fn asked(f: &Func, head: B, i: V, end: Op, wide: bool, whole: &[(V, i64)]) -> Op
         // what makes the address: each register's last value before it, back to the counter and what stays the same
         let mut needed: Vec<usize> = Vec::new();
         let mut todo: Vec<(V, usize)> = Vec::new();
-        let mut regs = Vec::new();
+        let mut regs = Few::new();
         addr.uses(&mut regs);
         todo.extend(regs.iter().map(|v| (*v, at)));
         let mut fine = true;

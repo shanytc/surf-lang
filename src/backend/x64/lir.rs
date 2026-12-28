@@ -55,6 +55,104 @@ use crate::fast::{HashMap, HashSet};
 
 /// A virtual register.
 type V = usize;
+
+/// The registers an instruction reads or writes, or the blocks a block goes on to: up to six are kept right here
+/// (they're asked for again and again, by every step of making a function's code), more (a call's arguments) on the
+/// heap.
+#[derive(Clone, Default)]
+struct Few {
+    count: usize,
+    here: [usize; 6],
+    more: Vec<usize>,
+}
+
+impl Few {
+    fn new() -> Few {
+        Few::default()
+    }
+
+    fn one(v: usize) -> Few {
+        Few { count: 1, here: [v, 0, 0, 0, 0, 0], more: Vec::new() }
+    }
+
+    fn two(a: usize, b: usize) -> Few {
+        Few { count: 2, here: [a, b, 0, 0, 0, 0], more: Vec::new() }
+    }
+
+    fn push(&mut self, v: usize) {
+        if self.count < self.here.len() {
+            self.here[self.count] = v;
+        } else {
+            if self.more.is_empty() {
+                self.more.extend(self.here);
+            }
+            self.more.push(v);
+        }
+        self.count += 1;
+    }
+}
+
+impl std::ops::Deref for Few {
+    type Target = [usize];
+
+    fn deref(&self) -> &[usize] {
+        if self.more.is_empty() { &self.here[..self.count] } else { &self.more }
+    }
+}
+
+impl<const N: usize> PartialEq<[usize; N]> for Few {
+    fn eq(&self, other: &[usize; N]) -> bool {
+        **self == *other
+    }
+}
+
+impl Extend<usize> for Few {
+    fn extend<I: IntoIterator<Item = usize>>(&mut self, all: I) {
+        all.into_iter().for_each(|v| self.push(v));
+    }
+}
+
+impl FromIterator<usize> for Few {
+    fn from_iter<I: IntoIterator<Item = usize>>(all: I) -> Few {
+        let mut few = Few::new();
+        few.extend(all);
+        few
+    }
+}
+
+impl<'a> IntoIterator for &'a Few {
+    type Item = &'a usize;
+    type IntoIter = std::slice::Iter<'a, usize>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// `Few`'s values, one after another.
+struct FewEach {
+    few: Few,
+    at: usize,
+}
+
+impl Iterator for FewEach {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let v = self.few.get(self.at).copied();
+        self.at += 1;
+        v
+    }
+}
+
+impl IntoIterator for Few {
+    type Item = usize;
+    type IntoIter = FewEach;
+
+    fn into_iter(self) -> FewEach {
+        FewEach { few: self, at: 0 }
+    }
+}
 /// A block.
 type B = usize;
 
@@ -265,7 +363,7 @@ impl Addr {
         Addr::at(Base::Slot(slot), 0)
     }
 
-    fn uses(&self, out: &mut Vec<V>) {
+    fn uses(&self, out: &mut Few) {
         if let Base::Reg(v) = self.base {
             out.push(v);
         }
@@ -411,7 +509,7 @@ enum Cmp {
 }
 
 impl Cmp {
-    fn uses(&self, out: &mut Vec<V>) {
+    fn uses(&self, out: &mut Few) {
         match self {
             Cmp::Regs(a, b) => {
                 out.push(*a);
@@ -747,7 +845,7 @@ enum Term {
 }
 
 impl Ins {
-    fn defs(&self) -> Vec<V> {
+    fn defs(&self) -> Few {
         match self {
             Ins::Params(list) => list.iter().map(|(v, _)| *v).collect(),
             Ins::Mov { dst, .. }
@@ -808,11 +906,11 @@ impl Ins {
             | Ins::PairLoad { dst, .. }
             | Ins::Alike { dst, .. }
             | Ins::ExponentRow { dst, .. }
-            | Ins::PairSecond { dst, .. } => vec![*dst],
-            Ins::DivRem { quot, rem, .. } => vec![*quot, *rem],
+            | Ins::PairSecond { dst, .. } => Few::one(*dst),
+            Ins::DivRem { quot, rem, .. } => Few::two(*quot, *rem),
             Ins::Call { ret, .. } => ret.iter().copied().collect(),
             Ins::Vector(k) => k.defs(),
-            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Vec::new(),
+            Ins::Store { .. } | Ins::MemBin { .. } | Ins::Zero { .. } | Ins::Null { .. } | Ins::Prefetch { .. } | Ins::Move16 { .. } | Ins::FStore { .. } | Ins::PairStore { .. } | Ins::PairZero { .. } | Ins::FZero { .. } | Ins::Fill { .. } => Few::new(),
         }
     }
 
@@ -885,9 +983,9 @@ impl Ins {
         }
     }
 
-    fn uses(&self) -> Vec<V> {
-        let mut out = Vec::new();
-        let op = |o: &Op, out: &mut Vec<V>| {
+    fn uses(&self) -> Few {
+        let mut out = Few::new();
+        let op = |o: &Op, out: &mut Few| {
             if let Op::R(v) = o {
                 out.push(*v);
             }
@@ -1215,7 +1313,7 @@ enum FMem {
 }
 
 impl FMem {
-    fn uses(&self, out: &mut Vec<V>) {
+    fn uses(&self, out: &mut Few) {
         if let FMem::At(addr) = self {
             addr.uses(out);
         }
@@ -1229,8 +1327,8 @@ impl FMem {
 }
 
 impl Term {
-    fn uses(&self) -> Vec<V> {
-        let mut out = Vec::new();
+    fn uses(&self) -> Few {
+        let mut out = Few::new();
         match self {
             Term::Br { cmp, .. } => cmp.uses(&mut out),
             Term::Ret(Some(v)) => out.push(*v),
@@ -1249,11 +1347,11 @@ impl Term {
         out
     }
 
-    fn targets(&self) -> Vec<B> {
+    fn targets(&self) -> Few {
         match self {
-            Term::Jmp(to) => vec![*to],
-            Term::Br { yes, no, .. } => vec![*yes, *no],
-            Term::Open | Term::Never | Term::Ret(_) => Vec::new(),
+            Term::Jmp(to) => Few::one(*to),
+            Term::Br { yes, no, .. } => Few::two(*yes, *no),
+            Term::Open | Term::Never | Term::Ret(_) => Few::new(),
         }
     }
 }
@@ -1453,7 +1551,7 @@ struct Kernel {
 }
 
 impl Kernel {
-    fn uses(&self, out: &mut Vec<V>) {
+    fn uses(&self, out: &mut Few) {
         out.push(self.counter);
         for last in &self.lasts {
             if let Op::R(v) = last {
@@ -1489,7 +1587,7 @@ impl Kernel {
         out.extend(self.folds.iter_mut().map(|f| &mut f.from));
     }
 
-    fn defs(&self) -> Vec<V> {
+    fn defs(&self) -> Few {
         std::iter::once(self.counter_out).chain(self.folds.iter().map(|f| f.to)).collect()
     }
 
@@ -13344,7 +13442,7 @@ fn read_before(f: &mut Func) {
             let found = match &ins {
                 // (a byte or two, which take an instruction to read: an int is read where it's compared or added, for nothing)
                 Ins::Load { dst, addr, size: size @ (1 | 2), signed } if writes[*dst] == 1 && !f.float[*dst] => {
-                    let mut registers = Vec::new();
+                    let mut registers = Few::new();
                     addr.uses(&mut registers);
                     if registers.contains(dst) || registers.iter().any(|r| set.contains(r)) {
                         None
@@ -13550,7 +13648,7 @@ fn folded_addresses(f: &mut Func) {
                 }
             };
             let user = (i + 1..ins.len()).find(|j| ins[*j].uses().contains(&t));
-            let mut registers: Vec<V> = Vec::new();
+            let mut registers = Few::new();
             place.uses(&mut registers);
             // (the comparison the block ends with reads what's there)
             if user.is_none()
@@ -13608,7 +13706,7 @@ fn rows_read(f: &mut Func) {
         while i < f.blocks[b].ins.len() {
             i += 1;
             let Ins::Lea { dst: t, addr: place } = f.blocks[b].ins[i - 1].clone() else { continue };
-            let mut registers = Vec::new();
+            let mut registers = Few::new();
             place.uses(&mut registers);
             if place.index.is_none() || !(2..=4).contains(&reads[t]) || writes[t] != 1 || registers.iter().any(|r| writes[*r] != 1) || !matches!(place.base, Base::Reg(_)) {
                 continue;
@@ -16063,7 +16161,7 @@ fn dead_stores(f: &mut Func) {
                 // (a call reads no place no pointer reaches, but those it's given)
                 let defs = one.defs();
                 stored.retain(|(addr, ..)| {
-                    let mut made_of = Vec::new();
+                    let mut made_of = Few::new();
                     addr.uses(&mut made_of);
                     private(addr) && !kept.iter().flatten().any(|(slot, ..)| addr.base == Base::Slot(*slot)) && !defs.iter().any(|d| made_of.contains(d))
                 });
@@ -16072,7 +16170,7 @@ fn dead_stores(f: &mut Func) {
             } else {
                 let defs = one.defs();
                 stored.retain(|(addr, ..)| {
-                    let mut made_of = Vec::new();
+                    let mut made_of = Few::new();
                     addr.uses(&mut made_of);
                     !defs.iter().any(|d| made_of.contains(d))
                 });
@@ -16357,7 +16455,7 @@ fn known_zero(f: &mut Func) {
                 _ => {}
             }
             // (a place's address anywhere but in an address: it's somewhere else now)
-            let mut addressing = Vec::new();
+            let mut addressing = Few::new();
             for addr in ins.clone().addrs_mut() {
                 addr.uses(&mut addressing);
             }
@@ -16420,7 +16518,7 @@ fn forward_stores(f: &mut Func) {
             }
             let writes_memory = !matches!(&*ins, Ins::Mov { .. } | Ins::Lea { .. } | Ins::Load { .. } | Ins::FLoad { .. } | Ins::Bin { .. } | Ins::Un { .. } | Ins::Count { .. } | Ins::Shift { .. } | Ins::ShiftZeros { .. } | Ins::Turn { .. } | Ins::MulHigh { .. } | Ins::Set { .. } | Ins::Ext { .. } | Ins::Narrow { .. } | Ins::FConst { .. } | Ins::FMov { .. } | Ins::FBin { .. } | Ins::FNeg { .. } | Ins::FAbs { .. } | Ins::FHead { .. } | Ins::FSteps { .. } | Ins::FPower { .. } | Ins::FSqrt { .. } | Ins::FFromInt { .. } | Ins::FToInt { .. } | Ins::FBits { .. } | Ins::FWords { .. } | Ins::FMulSub { .. } | Ins::FMantissa { .. } | Ins::FExponent { .. } | Ins::AddWide { .. } | Ins::FRaw { .. } | Ins::FOfRaw { .. } | Ins::FBinMem { .. } | Ins::FMulSubMem { .. } | Ins::FMulMemSub { .. } | Ins::FRound { .. } | Ins::FSet { .. } | Ins::FSelect { .. } | Ins::FSigned { .. } | Ins::Pair { .. } | Ins::PairMulSub { .. } | Ins::PairSqrt { .. } | Ins::PairConst { .. } | Ins::PairOf { .. } | Ins::PairPick { .. } | Ins::PairMask { .. } | Ins::PairZero { .. } | Ins::PairSecond { .. } | Ins::PairLoad { .. } | Ins::Alike { .. });
             if let Some((addr, src, ..)) = &stored {
-                let mut named = Vec::new();
+                let mut named = Few::new();
                 addr.uses(&mut named);
                 named.push(*src);
                 if writes_memory || ins.defs().iter().any(|d| named.contains(d)) {
@@ -17377,24 +17475,24 @@ fn number_in(numbers: &HashMap<V, i64>, op: Op) -> Op {
 }
 
 /// The registers what's known is made of.
-fn known_reads(k: &Known) -> Vec<V> {
+fn known_reads(k: &Known) -> Few {
     match k {
-        Known::Number(..) | Known::FNumber(_) => Vec::new(),
-        Known::FBin(_, _, a, b) => vec![*a, *b],
-        Known::FDivBy(_, a, _) => vec![*a],
+        Known::Number(..) | Known::FNumber(_) => Few::new(),
+        Known::FBin(_, _, a, b) => Few::two(*a, *b),
+        Known::FDivBy(_, a, _) => Few::one(*a),
         Known::Math(_, args) => args.iter().filter_map(|a| if let Op::R(v) = a { Some(*v) } else { None }).collect(),
-        Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => vec![*src],
+        Known::Ext(src) | Known::Range(src, _) | Known::Null(src) => Few::one(*src),
         Known::Pick(_, _, a, b, picked, _) => [*a].into_iter().chain(*picked).chain(if let Op::R(b) = b { Some(*b) } else { None }).collect(),
-        Known::Div(a, Divisor::Reg(b), ..) => vec![*a, *b],
-        Known::Div(a, Divisor::Number(_), ..) => vec![*a],
+        Known::Div(a, Divisor::Reg(b), ..) => Few::two(*a, *b),
+        Known::Div(a, Divisor::Number(_), ..) => Few::one(*a),
         Known::Load(addr, ..) | Known::Lea(addr) | Known::FLoad(addr, _) => {
-            let mut used = Vec::new();
+            let mut used = Few::new();
             addr.uses(&mut used);
             used
         }
         Known::Bin(_, _, a, b) | Known::Shift(_, _, a, b) | Known::ShiftZeros(_, a, b) | Known::High(_, b, a) => match b {
-            Op::R(b) => vec![*a, *b],
-            Op::I(_) => vec![*a],
+            Op::R(b) => Few::two(*a, *b),
+            Op::I(_) => Few::one(*a),
         },
     }
 }
@@ -17583,7 +17681,7 @@ fn reuse(f: &mut Func) {
                 // (a place whose address is made of a register written here is another place now)
                 let defs = ins.defs();
                 stored.retain(|(addr, ..)| {
-                    let mut made_of = Vec::new();
+                    let mut made_of = Few::new();
                     addr.uses(&mut made_of);
                     !defs.iter().any(|d| made_of.contains(d))
                 });
@@ -17826,7 +17924,7 @@ fn fuse_compare(cc: Cc, wide: bool, compare: &mut Cmp, value: V, addr: &Addr, si
 /// worked out after `seen[k]` is read). Nothing in between may write to memory, or change what the address or the other operand is
 /// made of.
 fn changed_in_place(ins: &[Ins], at: usize, value: V, addr: &Addr, size: u8, once: &impl Fn(V) -> bool) -> Option<(usize, usize, BinOp, Op)> {
-    let mut fixed = Vec::new();
+    let mut fixed = Few::new();
     addr.uses(&mut fixed);
     let mut change: Option<(usize, V, BinOp, Op)> = None;
     for (i, next) in ins.iter().enumerate().skip(at + 1) {
@@ -17867,7 +17965,7 @@ fn changed_in_place(ins: &[Ins], at: usize, value: V, addr: &Addr, size: u8, onc
 /// (its only reader, in this block, with nothing written on the way if it's at an address):
 /// whether it could be.
 fn fuse_double(ins: &mut [Ins], at: usize, value: V, mem: FMem) -> bool {
-    let mut made_of = Vec::new();
+    let mut made_of = Few::new();
     mem.uses(&mut made_of);
     for next in &mut ins[at + 1..] {
         if !next.uses().contains(&value) {
@@ -18025,7 +18123,7 @@ fn fuse(f: &mut Func) {
             }
             // the instruction that reads it, if what's between changes neither memory nor the
             // registers the address is made of
-            let mut made_of = Vec::new();
+            let mut made_of = Few::new();
             addr.uses(&mut made_of);
             let mut reader = None;
             for j in i + 1..=block.ins.len() {
@@ -18134,7 +18232,16 @@ fn take(bits: &mut Bits, i: usize) {
 }
 
 fn ones(bits: &Bits) -> impl Iterator<Item = usize> + '_ {
-    bits.iter().enumerate().flat_map(|(w, word)| (0..64).filter(move |b| word & (1 << b) != 0).map(move |b| w * 64 + b))
+    bits.iter().enumerate().filter(|(_, word)| **word != 0).flat_map(|(w, word)| {
+        let mut left = *word;
+        std::iter::from_fn(move || {
+            (left != 0).then(|| {
+                let at = left.trailing_zeros() as usize;
+                left &= left - 1;
+                w * 64 + at
+            })
+        })
+    })
 }
 
 /// The virtual registers whose values are still needed at the end of each block.
@@ -20582,7 +20689,7 @@ impl Emit<'_, '_, '_> {
                 let size = if *wide { 8 } else { 4 };
                 let mem = self.sized(size, &self.mem(addr));
                 let (d, word) = (self.r(*dst, size), op.word());
-                let mut made_of = Vec::new();
+                let mut made_of = Few::new();
                 addr.uses(&mut made_of);
                 if self.reg[*dst] == self.reg[*a] {
                     self.emit(&format!("{word} {d}, {mem}"));
@@ -20732,7 +20839,7 @@ impl Emit<'_, '_, '_> {
             }
             Ins::Set { cc, wide, dst, cmp } => {
                 // (cleared first where that's possible: shorter than widening the byte after)
-                let mut compared = Vec::new();
+                let mut compared = Few::new();
                 cmp.uses(&mut compared);
                 let apart = compared.iter().all(|v| self.reg[*v] != self.reg[*dst]);
                 let low = self.f.low.contains(dst);
@@ -21975,7 +22082,7 @@ fn exponents(f: &mut Func) {
         let Some(Ins::FExponent { a, .. }) = of(one.2) else { continue };
         let first = one.0.min(two.0);
         // (the row's address is there before the first of the two)
-        let mut needs = Vec::new();
+        let mut needs = Few::new();
         one.4.uses(&mut needs);
         if one.4.disp % 16 != 0 || needs.iter().any(|v| writes[*v] != 1 || made.get(v).is_some_and(|at| *at > first)) {
             continue;
@@ -22401,7 +22508,7 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
     let mut waits: Vec<Vec<usize>> = Vec::with_capacity(2 * n);
     for (i, step) in all.iter().enumerate() {
         let (round, at) = (i / n, i % n);
-        let mut uses = Vec::new();
+        let mut uses = Few::new();
         match step {
             Some(Step::Do(ins)) => uses = ins.uses(),
             Some(Step::Unless { cmp, .. }) => cmp.uses(&mut uses),
@@ -22629,7 +22736,7 @@ fn pair_rounds(f: &mut Func, head: B, usual: Usual) {
     let copy = |f: &Func, dst: V, src: V| if f.float[dst] { Ins::FMov { dst, src } } else { Ins::Mov { dst, src: Op::R(src) } };
     let over: HashSet<V> = kept.iter().map(|(v, _)| *v).collect();
     let tested: Vec<V> = last.iter().flat_map(|(_, _, cmp)| {
-        let mut uses = Vec::new();
+        let mut uses = Few::new();
         cmp.uses(&mut uses);
         uses
     }).collect();

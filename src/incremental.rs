@@ -165,8 +165,27 @@ pub fn left(nodes: &[IRNode]) {
     }
 }
 
+/// Whether functions of the runtime are being lowered, apart from the program (see `aside`).
+static ASIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `work` done with nothing kept in the record, nor asked of it: what's found of the runtime's functions on their own is the
+/// same in every program.
+pub fn aside<T>(work: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::Ordering;
+    // (compiled by itself, where several programs may be at once, there's no record)
+    let recorded = !is_off();
+    if recorded {
+        ASIDE.store(true, Ordering::Relaxed);
+    }
+    let done = work();
+    if recorded {
+        ASIDE.store(false, Ordering::Relaxed);
+    }
+    done
+}
+
 fn is_off() -> bool {
-    matches!(*MODE.read().unwrap(), Mode::Off)
+    ASIDE.load(std::sync::atomic::Ordering::Relaxed) || matches!(*MODE.read().unwrap(), Mode::Off)
 }
 
 /// Start to keep the facts and files of a build.
@@ -285,6 +304,9 @@ pub fn settle_flags(what: &str, now: HashMap<String, Vec<bool>>) -> HashMap<Stri
 /// A fact about the whole program as bits, each something that is so somewhere in it: the small program may
 /// have no other.
 pub fn settle_bits(what: &str, now: u64) -> u64 {
+    if is_off() {
+        return now;
+    }
     let mut mode = MODE.write().unwrap();
     match &mut *mode {
         Mode::Off => now,
@@ -382,6 +404,9 @@ const INLINE: [&str; 4] = ["ir inline", "empty", "inline", "leaves"];
 
 /// Whether the record says `what` of function `name`, which has no body here.
 pub fn stub_is(what: &str, name: &str) -> Option<bool> {
+    if is_off() {
+        return None;
+    }
     match &*MODE.read().unwrap() {
         Mode::Given(given, _) if given.stubs.contains(name) => Some(given.facts.has(what, name)),
         _ => None,

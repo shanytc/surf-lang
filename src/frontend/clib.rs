@@ -96,6 +96,27 @@ pub const BUILT_INS: &[&str] = &[
     "tuple", "zip",
 ];
 
+/// C's functions that Surf's runtime and libraries call by name (see the test `whats_called_of_c_is_known`).
+const CALLED: &[&str] = &[
+    "AcquireSRWLockExclusive", "CloseHandle", "CreateThread", "ExitThread", "GetActiveProcessorCount", "GetCommandLineW", "GetCurrentThreadId",
+    "GetStdHandle", "QueryPerformanceCounter", "ReleaseSRWLockExclusive", "Sleep", "SleepConditionVariableSRW", "TryAcquireSRWLockExclusive",
+    "WaitForSingleObject", "WakeAllConditionVariable", "WakeConditionVariable", "WideCharToMultiByte", "WriteFile", "_vscprintf", "_vsnprintf", "abs",
+    "acos", "atan2", "atexit", "calloc", "ceil", "clock_gettime", "cos", "exit", "exp", "fabs", "fflush", "floor", "fmod", "free", "getchar", "hypot",
+    "log", "malloc", "memcmp", "memcpy", "memmove", "memset", "modf", "pow", "printf", "pthread_cond_broadcast", "pthread_cond_destroy",
+    "pthread_cond_init", "pthread_cond_signal", "pthread_cond_wait", "pthread_create", "pthread_detach", "pthread_join", "pthread_mutex_destroy",
+    "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_self", "realloc", "sched_yield", "sin",
+    "sprintf", "sqrt", "strlen", "strtod", "sysconf", "time", "write",
+];
+
+/// What's after the name of a program's own function that has the name of one of those: the runtime's `write(2, text, n)` is
+/// C's, whatever the program calls `write`. (No name has it in a program; what's shown is without it.)
+pub const OWN: char = '\u{E000}';
+
+/// The name a program's own function `name` has here, if it's another (see `OWN`).
+pub fn own(name: &str) -> Option<String> {
+    CALLED.contains(&name).then(|| format!("{name}{OWN}"))
+}
+
 /// Whether `name` is a function of the C library a program may call without declaring it.
 pub fn known(name: &str) -> bool {
     STANDARD.contains(&name)
@@ -194,4 +215,37 @@ fn called(nodes: &[IRNode], wanted: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Strin
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The functions of C's that the runtime and the libraries call are those in `CALLED`, and none of the libraries' own
+    /// has the name of one.
+    #[test]
+    fn whats_called_of_c_is_known() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/frontend");
+        let mut found = std::collections::BTreeSet::new();
+        for file in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "sf")) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for line in text.lines() {
+                // (not what's in a text)
+                let line: String = line.split("//").next().unwrap().split('"').step_by(2).collect::<Vec<_>>().join("\"\"");
+                if let Some(rest) = line.strip_prefix("fn ") {
+                    let name = rest.split(['(', '<']).next().unwrap();
+                    assert!(!CALLED.contains(&name), "{name} in {}", file.display());
+                }
+                for (at, _) in line.match_indices('(') {
+                    let before = &line[..at];
+                    let start = before.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
+                    if known(&before[start..]) && !before[..start].ends_with('.') && !before[..start].ends_with("fn ") {
+                        found.insert(before[start..].to_string());
+                    }
+                }
+            }
+        }
+        let missing: Vec<&String> = found.iter().filter(|name| !CALLED.contains(&name.as_str())).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 }

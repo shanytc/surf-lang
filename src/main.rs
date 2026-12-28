@@ -605,9 +605,11 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
     // (without the bodies of the libraries' methods nothing in it seems to call; if one turns out to be called,
     // or the program has errors, which may be told by what's in them, it's read again with all)
     let mut parser = Parser::from_source(file, source, Some(path), &options(dump)).named(file);
-    if parser.abridged() {
+    let abridged = parser.abridged();
+    if abridged || parser.runtime_abridged() {
         match compile_read(parser, file, target, backend, format, opt, cpu, checks, math, need_main, dump) {
             Ok(Some(made)) => return Ok(made),
+            Err(errors @ BuildError::Compile(_)) if !abridged => return Err(errors),
             _ => surf_lang::fast::done("to be read again, whole"),
         }
         parser = Parser::from_source(file, source, Some(path), &options(true)).named(file);

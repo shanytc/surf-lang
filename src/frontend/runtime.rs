@@ -389,27 +389,16 @@ pub fn small(name: &str) -> bool {
     matches!(made_from(name), "__sf_small_sin" | "__sf_small_cos" | "__sf_small_tan")
 }
 
-/// The names of the functions written in `source`.
-fn function_names(source: &str) -> crate::fast::HashSet<String> {
-    source
-        .lines()
-        .filter_map(|line| line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")))
-        .map(|rest| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
-        .collect()
-}
-
 /// Whether `name` is one of the functions written in the runtime's source (not one made for the
 /// program, as a vector's lanes divided: see `vectors`).
 pub fn written(name: &str) -> bool {
-    static NAMES: std::sync::OnceLock<crate::fast::HashSet<String>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(|| function_names(SOURCE)).contains(name)
+    fact(name).is_some()
 }
 
 /// Whether `name` is one of the functions of Surf's math (`math.sf`): made as `-O3` makes them at
 /// `-O1` and `-O2` too, as C's library is compiled once, at its best (see `x64::generate`).
 pub fn math(name: &str) -> bool {
-    static NAMES: std::sync::OnceLock<crate::fast::HashSet<String>> = std::sync::OnceLock::new();
-    NAMES.get_or_init(|| function_names(include_str!("math.sf"))).contains(made_from(name))
+    fact(made_from(name)).is_some_and(|f| f.math)
 }
 
 /// The name the runtime's text is read under (its errors' file).
@@ -425,6 +414,166 @@ pub const SOURCE_WITHOUT_MATH: &str = concat!(include_str!("runtime.sf"), includ
 
 /// Whether the runtime has vectors in it.
 pub const VECTORS: bool = false;
+
+/// What's known of a function of the runtime without looking at its body (`runtime.facts`, a line for each, which the
+/// test `what_the_runtime_calls_is_known` writes with `SURF_BLESS=1`, and compares with what's so).
+#[derive(Clone, Copy)]
+pub struct Fact {
+    pub math: bool,
+    /// see `lending::still`
+    pub still: bool,
+    /// see `loop_loans::loans`
+    pub quiet: bool,
+    /// what it takes (`name:type`, `,` between them) and gives (nothing: no type)
+    takes: &'static str,
+    gives: &'static str,
+    calls: &'static str,
+    calls_32: &'static str,
+}
+
+/// What starts a line of `runtime.facts` that isn't a function's: a variable of the runtime's, as it's written there (but
+/// for the math's, whose tables are long: see `variables`).
+const VARIABLE: &str = "=";
+
+impl Fact {
+    /// The function's name, what it takes and what it gives, and nothing for its body (see `is_stub`).
+    pub fn head(&self, name: &str) -> super::IRNode {
+        let params = self.takes.split(',').filter_map(|p| p.split_once(':')).map(|(p, ty)| (p.to_string(), type_of(ty))).collect();
+        let body = vec![super::IRNode::Call { name: super::generics::UNWRITTEN.to_string(), args: Vec::new() }];
+        super::IRNode::Function { name: name.to_string(), params, return_type: if self.gives.is_empty() { super::Type::Void } else { type_of(self.gives) }, body }
+    }
+
+    /// The functions it calls once it's lowered for pointers of `pointer` bytes, each as often as it does: the runtime's, and
+    /// those one of the runtime's may stand in for (see `stand_in`, `typed_builtin`).
+    pub fn calls(self, pointer: i64) -> impl Iterator<Item = &'static str> {
+        if pointer == 8 { self.calls } else { self.calls_32 }.split_ascii_whitespace()
+    }
+}
+
+/// The type written `text`, one of those the runtime's functions take and give.
+fn type_of(text: &str) -> super::Type {
+    use super::Type;
+    match text {
+        "int" => Type::Int,
+        "float" => Type::Float,
+        "f32" => Type::F32,
+        "bool" => Type::Bool,
+        "u8" => Type::U8,
+        "u32" => Type::U32,
+        "i64" => Type::I64,
+        "u64" => Type::U64,
+        _ => Type::Pointer(Box::new(type_of(text.strip_prefix('*').expect("a type `runtime::type_of` knows")))),
+    }
+}
+
+/// The runtime's functions without their bodies (see `is_stub`), the math's too if `math`, in order.
+pub fn heads(math: bool) -> Vec<super::IRNode> {
+    let functions = FACTS.lines().filter(|line| !line.starts_with(VARIABLE)).filter_map(fact_in);
+    functions.filter(|(_, fact)| math || !fact.math).map(|(name, fact)| fact.head(name)).collect()
+}
+
+/// The text of the runtime's variables, the math's too if `math`.
+pub fn variables(math: bool) -> String {
+    // (they're first)
+    let mut variables = String::new();
+    for variable in FACTS.lines().map_while(|line| line.strip_prefix(VARIABLE)) {
+        variables.push_str(variable);
+        variables.push('\n');
+    }
+    if math {
+        for part in items(&SOURCE[SOURCE_WITHOUT_MATH.len()..]).filter(|part| is_variable(part)) {
+            variables.push_str(part);
+        }
+    }
+    variables
+}
+
+/// The parts of `source`, the runtime's text or some of it, one after another: each function, each variable, and each line
+/// between them.
+fn items(source: &str) -> impl Iterator<Item = &str> {
+    let mut rest = source;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let line_end = rest.find('\n').map_or(rest.len(), |n| n + 1);
+        let line = &rest[..line_end];
+        // (a function's last line is a `}` where lines start, a table's a `];`, if it isn't all on one)
+        let end = |last: &str| rest.find(last).map_or(rest.len(), |n| n + 1 + rest[n + 1..].find('\n').map_or(rest.len() - n - 1, |m| m + 1));
+        let end = match line.trim_end() {
+            whole if whole.starts_with("fn ") && !whole.ends_with('}') => end("\n}"),
+            whole if is_variable(whole) && whole.ends_with('[') => end("\n]"),
+            _ => line_end,
+        };
+        let (item, after) = rest.split_at(end);
+        rest = after;
+        Some(item)
+    })
+}
+
+/// Whether `item`, one of `items`, is a variable's.
+fn is_variable(item: &str) -> bool {
+    item.starts_with("let ") || item.starts_with("const ")
+}
+
+const FACTS: &str = include_str!("runtime.facts");
+
+/// The function a line of `runtime.facts` is of, and what it says.
+fn fact_in(line: &'static str) -> Option<(&'static str, Fact)> {
+    let mut parts = line.splitn(6, ';');
+    let (name, flags, takes, gives, calls) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let has = |flag: char| flags.contains(flag);
+    Some((name, Fact { math: has('m'), still: has('s'), quiet: has('q'), takes, gives, calls, calls_32: parts.next().unwrap_or(calls) }))
+}
+
+/// What's known of function `name` if it's written in the runtime.
+pub fn fact(name: &str) -> Option<Fact> {
+    facts().get(name).copied()
+}
+
+/// The runtime's own text of `name`, if it's one of its functions'.
+pub fn name_of(name: &str) -> Option<&'static str> {
+    facts().get_key_value(name).map(|(name, _)| *name)
+}
+
+fn facts() -> &'static crate::fast::HashMap<&'static str, Fact> {
+    static KNOWN: std::sync::OnceLock<crate::fast::HashMap<&'static str, Fact>> = std::sync::OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let mut facts = crate::fast::HashMap::with_capacity_and_hasher(1024, Default::default());
+        facts.extend(FACTS.lines().filter(|line| !line.starts_with(VARIABLE)).filter_map(fact_in));
+        facts
+    })
+}
+
+/// What's known of function `name` with this `body`, if it's one of the runtime's left without its own (see `heads`).
+pub fn stub(name: &str, body: &[super::IRNode]) -> Option<Fact> {
+    if is_stub(body) { fact(name) } else { None }
+}
+
+/// Whether `body` is what stands for the body of a function of the runtime's left out.
+pub fn is_stub(body: &[super::IRNode]) -> bool {
+    matches!(body, [super::IRNode::Call { name, .. } | super::IRNode::Eval(Expr::Call { name, .. })] if name == super::generics::UNWRITTEN)
+}
+
+/// The runtime's text with only the functions `wanted` and its variables, the math's looked at too if `math`: a program uses
+/// few of them, so only those are read (see `lower::write_runtime`). Each is on the line it's on in the whole text, which
+/// an error in it names.
+pub fn text_of(math: bool, wanted: impl Fn(&str) -> bool) -> String {
+    let source = if math { SOURCE } else { SOURCE_WITHOUT_MATH };
+    let mut text = String::with_capacity(32 << 10);
+    for part in items(source) {
+        let kept = match part.strip_prefix("fn ") {
+            Some(rest) => wanted(&rest[..rest.find('(').expect("a function's parameters")]),
+            None => is_variable(part),
+        };
+        if kept {
+            text.push_str(part);
+        } else {
+            text.extend(part.bytes().filter(|b| *b == b'\n').map(char::from));
+        }
+    }
+    text
+}
 
 /// Whether `name` is a math function's.
 fn names_math(name: &str) -> bool {
@@ -465,6 +614,75 @@ pub const ENUM_NO_VALUE: &str = "__sf_enum_no_value";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each part of the runtime's text is a function, a variable or a comment, and together they're all of it.
+    #[test]
+    fn the_runtime_is_taken_apart_whole() {
+        assert_eq!(items(SOURCE).collect::<String>(), SOURCE);
+        for part in items(SOURCE) {
+            assert!(part.starts_with("fn ") || is_variable(part) || part.starts_with("//") || part.trim().is_empty(), "{part}");
+            assert_eq!(part.matches("\nfn ").count() + part.matches("\nlet ").count(), 0, "{part}");
+        }
+        assert_eq!(text_of(true, |_| true).lines().count(), SOURCE.lines().count());
+    }
+
+    /// What `runtime.facts` says of each function of the runtime is so (`SURF_BLESS=1` writes it).
+    #[test]
+    fn what_the_runtime_calls_is_known() {
+        use super::super::{lending, loop_loans, lower, optimize, parser::Parser, structs::Defs, types::Types, IRNode, Type};
+        let named: Vec<(String, bool)> = [(SOURCE_WITHOUT_MATH, false), (&SOURCE[SOURCE_WITHOUT_MATH.len()..], true)]
+            .into_iter()
+            .flat_map(|(text, math)| text.lines().filter_map(move |l| l.strip_prefix("fn ").map(|rest| (rest[..rest.find('(').unwrap()].to_string(), math))))
+            .collect();
+        let known: std::collections::HashSet<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
+        // (what's said of 64-bit programs is so at every level)
+        let [calls, small, calls_32] = [(8, false), (8, true), (4, false)].map(|(pointer, small)| {
+            let (nodes, functions, _) = Parser::runtime(SOURCE, true);
+            let (lowered, _) = lower::lower(nodes, &functions, &Defs::default(), pointer, small, false, true);
+            let mut all: std::collections::HashMap<String, Vec<String>> = Default::default();
+            for n in &lowered {
+                let IRNode::Function { name, body, .. } = n else { continue };
+                let calls = std::cell::RefCell::new(Vec::new());
+                let add = |called: &String| {
+                    if known.contains(called.as_str()) || typed_builtin(called) || [Target::WINDOWS_X64, Target::LINUX_X64].iter().any(|t| stand_in(called, *t).is_some()) {
+                        calls.borrow_mut().push(called.clone());
+                    }
+                };
+                optimize::visit(body, &mut |n| if let IRNode::Call { name, .. } = n { add(name) }, &mut |e| if let Expr::Call { name, .. } = e { add(name) });
+                let mut calls = calls.into_inner();
+                calls.sort();
+                all.insert(name.clone(), calls);
+            }
+            all
+        });
+        assert_eq!(calls, small);
+        let (nodes, ..) = Parser::runtime(SOURCE, true);
+        let defs = Defs::default();
+        let types = Types::infer_with(&nodes, Default::default(), &defs);
+        let still = lending::still(&nodes, &types, &defs);
+        let quiet = loop_loans::quiet(named.iter().map(|(name, _)| name.clone()).collect(), &nodes, &types, &defs);
+        let mut text = String::new();
+        for part in items(SOURCE_WITHOUT_MATH).filter(|part| is_variable(part)) {
+            text += &format!("{VARIABLE}{}\n", part.split("  //").next().unwrap().trim_end());
+        }
+        let head = |name: &str| nodes.iter().find_map(|n| if let IRNode::Function { name: n, params, return_type, .. } = n && n == name { Some((params, return_type)) } else { None }).unwrap();
+        for (name, math) in &named {
+            let (params, gives) = head(name);
+            let takes: Vec<String> = params.iter().map(|(p, ty)| format!("{p}:{}", ty.name())).collect();
+            let gives = if *gives == Type::Void { String::new() } else { gives.name() };
+            let flags: String = [('m', *math), ('s', still.contains(name)), ('q', quiet.contains(name))].iter().filter(|(_, on)| *on).map(|(flag, _)| *flag).collect();
+            text += &format!("{name};{flags};{};{gives};{}", takes.join(","), calls[name].join(" "));
+            if calls_32[name] != calls[name] {
+                text += &format!(";{}", calls_32[name].join(" "));
+            }
+            text += "\n";
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/frontend/runtime.facts");
+        if std::env::var_os("SURF_BLESS").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        assert!(std::fs::read_to_string(&path).unwrap().replace('\r', "") == text, "the runtime's functions have changed: run this test with SURF_BLESS=1, and build again");
+    }
 
     /// A program isn't told of the runtime's errors, nor are they looked for as it's compiled: here they are. And
     /// what's read of it is the same either way.
