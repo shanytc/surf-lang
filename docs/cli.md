@@ -40,20 +40,20 @@ as `win64`, `linux` and `macos`.
 - With no `FILE`, the compiler builds `src/main.sf`.
 - The output is named after the input and written to the **current directory**:
   `surf src\demo.sf` makes `demo.exe` on Windows, `demo` on Linux and macOS.
-- Intermediate files are kept next to the output, with the same name: `demo.asm` (always) and the
-  object file when a linker is used (`demo.obj` on Windows, `demo.o` elsewhere). A 64-bit program
-  that uses Surf's runtime (printing floats, strings, lists, the console set up on Windows...) has
-  it in an object of its own, linked with the program's as C's library is with a C program:
-  `demo.runtime.asm` and `demo.runtime.obj` beside them.
+- With the default backend and linker for 64-bit Windows, the program is the only file written: Surf
+  assembles and links it in memory. `--emit asm` and `--emit obj` write the other two.
+- Otherwise the intermediate files are kept next to the output, with the same name: `demo.asm`
+  (always) and the object file when a linker is used (`demo.obj` on Windows, `demo.o` elsewhere). A
+  64-bit program that uses Surf's runtime (printing floats, strings, lists, the console set up on
+  Windows...) has it in an object of its own, linked with the program's as C's library is with a C
+  program: `demo.runtime.asm` and `demo.runtime.obj` beside them.
 - `-o` picks the output path; folders are created as needed:
 
 ```console
 > surf hello.sf -o build/hello.exe
 built build/hello.exe (windows-x64, masm backend, surf linker)
 > dir /b build
-hello.asm
 hello.exe
-hello.obj
 ```
 
 `-o` can't name a file the build would overwrite with an intermediate, e.g. `-o hello.asm` while

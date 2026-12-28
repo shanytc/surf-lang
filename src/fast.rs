@@ -201,7 +201,7 @@ pub fn done(what: &str) {
     if let Some(last) = LAST.get_or_init(|| std::env::var_os("SURF_TIMES").map(|_| Mutex::new(std::time::Instant::now()))) {
         let mut last = last.lock().unwrap();
         let now = std::time::Instant::now();
-        eprintln!("{:8.1} ms {what} ({} MB)", (now - *last).as_secs_f64() * 1000.0, TAKEN.load(Ordering::Relaxed) >> 20);
+        eprintln!("{:9.2} ms {what} ({} MB)", (now - *last).as_secs_f64() * 1000.0, TAKEN.load(Ordering::Relaxed) >> 20);
         *last = now;
     }
 }

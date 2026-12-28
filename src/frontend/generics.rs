@@ -975,6 +975,8 @@ pub struct Generics {
     /// the names a method of a library's struct may be called by, if they've been looked for: the copies' other
     /// methods have no body (see `UNWRITTEN`)
     kept: Option<HashSet<String>>,
+    /// what's read of the libraries, if not all
+    reading: Option<std::sync::Arc<super::libraries::Reading>>,
 }
 
 /// The body of a method of a library's struct written out with none, as nothing seen may call it: a call of this, with
@@ -994,6 +996,12 @@ const FORESEEN: &[&str] = &[
     "key_at", "get_some", "get_ok", "__entry__", "__slot__", "__kept__", "__add_new__", "__delitem__", "__next__sf", "__room__", "to_list",
 ];
 
+/// Those of a matrix (`m[i, j]`, `m[1:3]`: see `matrices`).
+const OF_MATRICES: &[&str] = &[
+    "get", "set", "of", "copy", "slice", "transpose", "__len__", "__eq__", "__lt__", "__gt__", "__neg__", "__matrix__", "__vector__", "__row__", "__rows__", "__column__", "__block__", "__part__", "__set_row__",
+    "__set_column__", "__set_block__", "__set_part__", "__fill_row__", "__fill_column__", "__fill_block__", "__fill_part__",
+];
+
 /// The names in `tokens` that could be a method's: those of the program (what isn't in `library`), those the
 /// libraries' functions of such names use in turn, and so on.
 fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> HashSet<String> {
@@ -1008,6 +1016,9 @@ fn names_needed<'t>(lists: &[&'t [Tok]], library: &dyn Fn(usize) -> bool) -> Has
                 todo.push("__become__");
             }
             let Some(w) = word(Some(tok)) else { continue };
+            if w == "Matrix" {
+                todo.extend(OF_MATRICES);
+            }
             if !library(tok.1.start) {
                 todo.push(w);
             } else if w == "fn" && word(tokens.get(k + 1)).is_some() {
@@ -1150,6 +1161,22 @@ impl Generics {
         self.kept.is_some()
     }
 
+    /// What's `read` of the libraries: a generic function of theirs that's asked for and wasn't is remembered.
+    pub fn read_in_part(&mut self, reading: Option<std::sync::Arc<super::libraries::Reading>>) {
+        self.reading = reading;
+    }
+
+    /// The template of generic `name`.
+    fn template(&self, name: &str) -> Option<&Template> {
+        let found = self.templates.get(name);
+        if found.is_none()
+            && let Some(reading) = &self.reading
+        {
+            reading.is_unread("", name);
+        }
+        found
+    }
+
     /// What to add to an error at `at` in the text, if that's inside a generic: which copies of
     /// it there are, since the error is in one of them.
     pub fn note_for(&self, at: usize) -> Option<String> {
@@ -1178,7 +1205,7 @@ impl Generics {
 
     /// Whether `name` is a generic function.
     pub fn is_function(&self, name: &str) -> bool {
-        self.templates.get(name).is_some_and(|t| t.function)
+        self.template(name).is_some_and(|t| t.function)
     }
 
     /// The generic functions an operator's free function `python` may also be written as, for
@@ -1430,8 +1457,9 @@ impl Generics {
 /// The program's tokens with its generics written out, a copy for each use (see the module's
 /// description), and what's kept of the generics if it has any. `input` is the program's text.
 /// The methods of Surf's libraries' structs whose names, and so whose bodies (see `Generics::kept`), aren't seen to be
-/// needed are written without one unless `whole`; `library` says which places in the text are the libraries'.
-pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
+/// needed are written without one unless `whole`; `library` says which places in the text are the libraries', and `all` which
+/// of those are of one that's all there (see `libraries`).
+pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn Fn(usize) -> bool, all: &dyn Fn(usize) -> bool) -> (Vec<Tok>, Option<Generics>) {
     // (most programs have none: nothing to do)
     let maybe = crate::fast::any_at(tokens.len().saturating_sub(2), |i| {
         let w = &tokens[i..i + 3];
@@ -1599,7 +1627,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
     for (name, own, item) in pending_impls {
         match templates.get_mut(&name) {
             Some(template) => {
-                let bodies = if item.first().is_some_and(|(_, span)| library(span.start)) { bodies(&item) } else { Vec::new() };
+                let bodies = if item.first().is_some_and(|(_, span)| all(span.start)) { bodies(&item) } else { Vec::new() };
                 template.impls.push((own, item, bodies))
             }
             None => {
@@ -1624,7 +1652,7 @@ pub fn expand(mut tokens: Vec<Tok>, input: &[char], whole: bool, library: &dyn F
     let mut made: Vec<String> = Vec::new();
     let mut errors = Vec::new();
     let mut out = uses(rest, &templates, &mut made, &mut errors);
-    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false, kept };
+    let mut generics = Generics { templates, made, done: 0, copies: Vec::new(), base: out.len(), errors, grown: false, kept, reading: None };
     generics.write_out(&mut out);
     out.extend(eof);
     (out, Some(generics))

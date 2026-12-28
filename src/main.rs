@@ -159,11 +159,32 @@ static MEMORY: surf_lang::fast::Blocks = surf_lang::fast::Blocks;
 /// thread has 1 MB. What isn't used is only addresses, which a 32-bit compiler has fewer of.
 fn main() -> ExitCode {
     let room = if cfg!(target_pointer_width = "64") { 512 << 20 } else { 128 << 20 };
+    if room_here() >= room {
+        return started();
+    }
     match std::thread::Builder::new().stack_size(room).spawn(started).map(|thread| thread.join()) {
         Ok(Ok(code)) => code,
         Ok(Err(_)) => ExitCode::FAILURE,
         Err(_) => started(),
     }
+}
+
+/// The room the thread it's called on has in all, where it can be asked: as much as a thread would be started for, if
+/// the compiler was linked to have it at once (see `build.rs`).
+fn room_here() -> usize {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        }
+        let (mut low, mut high) = (0, 0);
+        // SAFETY: it writes the two numbers it's given places for
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        high - low
+    }
+    #[cfg(not(all(windows, target_pointer_width = "64")))]
+    0
 }
 
 fn started() -> ExitCode {
@@ -532,6 +553,18 @@ fn build(o: &Options) -> Result<Option<PathBuf>, BuildError> {
             return Ok(Some(output.clone()));
         }
     }
+    // (a small one's: its objects needn't be files either)
+    if recorded
+        && parts.len() == 1
+        && let Some(objects) = toolchain::objects_of(&parts, runtime)
+    {
+        surf_lang::fast::done("assembled");
+        if toolchain::link_objects(&objects, &libs, &output).is_ok() {
+            surf_lang::fast::done("linked");
+            eprintln!("built {} ({target}, {} backend, {} linker)", output.display(), backend.name(), linker.name());
+            return Ok(Some(output));
+        }
+    }
     let made = toolchain::assemble_parts(backend, target, assembler, &parts, runtime, &asm_path, &obj_path)?;
     let runtime_obj = toolchain::runtime_object(&obj_path);
     surf_lang::fast::done("assembled");
@@ -610,7 +643,12 @@ fn compile(source: &str, file: &str, path: &Path, defines: &[(String, String)], 
         match compile_read(parser, file, target, backend, format, opt, cpu, checks, math, need_main, dump) {
             Ok(Some(made)) => return Ok(made),
             Err(errors @ BuildError::Compile(_)) if !abridged => return Err(errors),
-            _ => surf_lang::fast::done("to be read again, whole"),
+            other => {
+                if let Err(BuildError::Compile(why) | BuildError::Message(why)) = other {
+                    surf_lang::fast::done(&format!("not read: {}", why.lines().next().unwrap_or_default()));
+                }
+                surf_lang::fast::done("to be read again, whole");
+            }
         }
         parser = Parser::from_source(file, source, Some(path), &options(true)).named(file);
     }
@@ -648,6 +686,9 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
         let (mut ir, functions) = surf_lang::frontend::lower::lower(ir, &parser.functions, &parser.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !surf_lang::free_all(), opt != Opt::O0);
         // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
         surf_lang::fast::done("lowered");
+        if parser.asked_for_more() {
+            return Ok(None);
+        }
         let unknown = surf_lang::frontend::clib::unknown(&ir, &functions);
         if !unknown.is_empty() {
             return Err(parser.unknown_calls(&unknown));
@@ -658,6 +699,7 @@ fn compile_read(mut parser: Parser, file: &str, target: Target, backend: Backend
                 return Err(parser.unknown_calls(&missing));
             }
         }
+        parser.stand_ins(&mut ir);
         if !checks {
             surf_lang::frontend::optimize::remove_checks(&mut ir);
         }

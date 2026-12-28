@@ -145,10 +145,13 @@ fn defaults_build_an_executable_named_after_the_input() {
         assert_eq!(r.code, 0, "{}: {}", config.label(), r.stderr);
         let exe = dir.join(exe_name(target));
         assert!(r.stderr.contains(&format!("built {}", exe_name(target))), "{}: {}", config.label(), r.stderr);
-        assert!(exe.exists() && dir.join("prog.asm").exists(), "{}: missing outputs", config.label());
+        assert!(exe.exists(), "{}: missing outputs", config.label());
+        // where Surf assembles and links itself, the program is all it writes
+        let alone = target == Target::WINDOWS_X64 && backend == Backend::MASM32;
+        assert_eq!(dir.join("prog.asm").exists(), !alone, "{}: assembly", config.label());
         // the object file is kept, except when FASM writes the executable itself
         let obj = dir.join(format!("prog.{}", target.obj_extension()));
-        assert_eq!(obj.exists(), config.linker != Linker::Direct, "{}: object file", config.label());
+        assert_eq!(obj.exists(), !alone && config.linker != Linker::Direct, "{}: object file", config.label());
 
         let out = Command::new(&exe).output().unwrap();
         assert_eq!(common::normalise(&out.stdout), EXPECTED, "{}", config.label());

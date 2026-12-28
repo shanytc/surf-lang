@@ -337,7 +337,9 @@ pub fn scalar(t: &Ty) -> bool {
 
 /// Whether any struct of `defs` has an operator.
 pub fn used(defs: &Defs) -> bool {
-    defs.methods.keys().any(|(_, m)| (m.starts_with("__") && m.ends_with("__") && m.len() > 4) || matches!(m.as_str(), "toString" | "to_string" | "ToString" | "deref") || FUNCTIONS.contains(&m.as_str()))
+    let operator = |m: &str| (m.starts_with("__") && m.ends_with("__") && m.len() > 4) || matches!(m, "toString" | "to_string" | "ToString" | "deref") || FUNCTIONS.contains(&m);
+    defs.methods.keys().any(|(_, m)| operator(m))
+        || defs.structs.iter().any(|s| defs.methods.has_unread(&s.name, operator))
         || defs.impls.iter().any(|(_, t, _)| rust_trait(t))
 }
 

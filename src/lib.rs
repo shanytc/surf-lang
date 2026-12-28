@@ -74,9 +74,10 @@ fn compile_reading(read: &dyn Fn(&frontend::preprocess::Options) -> Parser, opti
     let options = frontend::preprocess::Options { whole: false, ..options };
     let parser = read(&options);
     let abridged = parser.abridged();
-    match compile_parser(parser, backend, target, format, opt, cpu) {
-        Ok(Some(made)) => return Ok(made),
-        Err(errors) if !abridged => return Err(errors),
+    // (code that calls a function that wasn't read can't be made: with all of them it can)
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compile_parser(parser, backend, target, format, opt, cpu))) {
+        Ok(Ok(Some(made))) => return Ok(made),
+        Ok(Err(errors)) if !abridged => return Err(errors),
         _ => {}
     }
     let options = frontend::preprocess::Options { whole: true, ..options };
@@ -100,6 +101,9 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
         frontend::fields::read(&mut ir, &p.defs);
     }
     let (mut ir, functions) = frontend::lower::lower(ir, &p.functions, &p.defs, target.pointer_size(), opt == Opt::Os, opt != Opt::O0 && !free_all(), opt != Opt::O0);
+    if p.asked_for_more() {
+        return Ok(None);
+    }
     // (a function that's neither the program's, Surf's, nor the C library's: see `clib`)
     let unknown = frontend::clib::unknown(&ir, &functions);
     if !unknown.is_empty() {
@@ -111,6 +115,7 @@ fn compile_parser(mut p: Parser, backend: Backend, target: Target, format: Forma
             return Err(CompileError::in_sources(p.sources().clone(), p.unknown_calls(&missing)));
         }
     }
+    p.stand_ins(&mut ir);
     frontend::optimize::own_math(&mut ir, target, frontend::runtime::MathFrom::Own);
     Ok(IR::translate_all(ir, &functions, backend, target, format, opt, cpu))
 }

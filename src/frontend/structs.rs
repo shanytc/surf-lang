@@ -203,7 +203,7 @@ pub struct Defs {
     /// (shared by every copy of these definitions: the type checker's and `lower`'s see the same)
     pub optionals: std::sync::Arc<std::sync::RwLock<Vec<&'static EnumDef>>>,
     /// (struct, method name) -> the method; a constructor is named `constructor`
-    pub methods: HashMap<(String, String), Method>,
+    pub methods: Methods,
     /// (struct, trait, where it's said): `impl Shape for Circle`, `class Circle implements Shape`
     pub impls: Vec<(String, String, Span)>,
     /// the class each class is made from (`class Cpu extends Base`, `class Cpu : public Base`,
@@ -234,6 +234,48 @@ pub struct Defs {
     pub known: HashMap<String, String>,
     /// whether the program has vectors, once that's been looked for (see `vectors::used`)
     pub vectors: Option<bool>,
+}
+
+/// The methods of a program's structs, by the struct's name and theirs. Those of Surf's libraries' that it seems to have
+/// no use for aren't read: asking for one of them is remembered, and the program read again (see `libraries::Reading`).
+#[derive(Debug, Clone, Default)]
+pub struct Methods {
+    all: HashMap<(String, String), Method>,
+    pub reading: Option<std::sync::Arc<super::libraries::Reading>>,
+}
+
+impl Methods {
+    pub fn get(&self, of: &(String, String)) -> Option<&Method> {
+        let found = self.all.get(of);
+        if found.is_none()
+            && let Some(reading) = &self.reading
+        {
+            reading.is_unread(&of.0, &of.1);
+        }
+        found
+    }
+
+    pub fn contains_key(&self, of: &(String, String)) -> bool {
+        self.get(of).is_some()
+    }
+
+    /// Whether one of the methods of struct `strukt` that weren't read is `such`.
+    pub fn has_unread(&self, strukt: &str, such: impl Fn(&str) -> bool) -> bool {
+        self.reading.as_ref().is_some_and(|reading| reading.has_unread(strukt, such))
+    }
+}
+
+impl std::ops::Deref for Methods {
+    type Target = HashMap<(String, String), Method>;
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
+impl std::ops::DerefMut for Methods {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.all
+    }
 }
 
 /// How the name of a call that makes a generic struct's value starts, its types not written: `BinaryHeap::new()` is

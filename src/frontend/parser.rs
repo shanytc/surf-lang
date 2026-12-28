@@ -745,7 +745,27 @@ impl Parser {
     /// Whether methods of the libraries' may have been left without their bodies (see `generics::UNWRITTEN`): what's wrong
     /// with the program may be told by what's in them.
     pub fn abridged(&self) -> bool {
-        self.lexer.generics.as_ref().is_some_and(|g| g.abridged())
+        self.lexer.reading.is_some() || self.lexer.generics.as_ref().is_some_and(|g| g.abridged())
+    }
+
+    /// Whether something was asked of the libraries that wasn't read: the program is to be read again, whole.
+    pub fn asked_for_more(&self) -> bool {
+        self.lexer.reading.as_ref().is_some_and(|r| r.asked())
+    }
+
+    /// `ir`, the lowered program, with a function for each struct of the libraries' that says what its methods that weren't
+    /// read call: what's put in place of its calls doesn't depend on what the program at hand came to read (see
+    /// `optimize::drop_unreached`).
+    pub fn stand_ins(&self, ir: &mut Vec<IRNode>) {
+        // (without a `main`, all there is is made)
+        let Some(reading) = self.lexer.reading.as_ref().filter(|_| self.functions.contains_key("main")) else { return };
+        for s in &self.defs.structs {
+            let said = reading.said(s.name.split('<').next().unwrap_or(&s.name));
+            if !said.is_empty() {
+                let body = vec![IRNode::Call { name: format!("{}{said}", super::generics::UNWRITTEN), args: Vec::new() }];
+                ir.push(IRNode::Function { name: super::structs::method_function(&s.name, "__unread__"), params: Vec::new(), return_type: Type::Void, body });
+            }
+        }
     }
 
     /// Whether those of the runtime are: the program may have to be read again, but has no other errors for it.
@@ -760,6 +780,8 @@ impl Parser {
 
     fn from_stream(mut lexer: TokenStream) -> Self {
         let (cur_token, cur_span) = lexer.next_token();
+        let mut defs = Defs::default();
+        defs.methods.reading = lexer.reading.clone();
         Parser {
             lexer,
             cur_token,
@@ -798,7 +820,7 @@ impl Parser {
             errors: Vec::new(),
             unclosed_reported: false,
             misaligned: None,
-            defs: Defs::default(),
+            defs,
             struct_names: HashSet::default(),
             trait_names: HashSet::default(),
             struct_aliases: HashMap::default(),

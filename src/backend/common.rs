@@ -62,6 +62,39 @@ pub fn function_named<'a>(nodes: &'a [IRNode], name: &str) -> &'a IRNode {
         .unwrap_or_else(|| panic!("the runtime has no function `{name}`"))
 }
 
+/// The functions of `functions` that those named `from` can come to call, going by the names in them, themselves among
+/// them: the nearest last.
+pub fn named_from<'n>(functions: &HashMap<&'n str, &'n IRNode>, from: impl Iterator<Item = impl AsRef<str>>, target: Target) -> Vec<&'n str> {
+    let mut found: Vec<&'n str> = Vec::new();
+    let mut seen: HashSet<&'n str> = HashSet::default();
+    let add = |name: &str, found: &mut Vec<&'n str>, seen: &mut HashSet<&'n str>| {
+        let name = crate::frontend::runtime::stand_in(name, target).unwrap_or(name);
+        if let Some((name, _)) = functions.get_key_value(name)
+            && seen.insert(name)
+        {
+            found.push(name);
+        }
+    };
+    from.for_each(|name| add(name.as_ref(), &mut found, &mut seen));
+    let mut at = 0;
+    while let Some(name) = found.get(at) {
+        at += 1;
+        let IRNode::Function { body, .. } = functions[name] else { continue };
+        let named = std::cell::RefCell::new((&mut found, &mut seen));
+        let mention = |name: &str| {
+            let (found, seen) = &mut *named.borrow_mut();
+            add(name, found, seen);
+        };
+        crate::frontend::optimize::visit(
+            body,
+            &mut |n| if let IRNode::Call { name, .. } = n { mention(name) },
+            &mut |e| if let Expr::Call { name, .. } | Expr::Variable(name) = e { mention(name) },
+        );
+    }
+    found.reverse();
+    found
+}
+
 /// The name of C function `name` on `target`: POSIX's `write` is `_write` in Windows' C runtime, and `strtoll`
 /// `_strtoi64`. (`msvcrt.dll`, which every Windows has: a program that imports a name it hasn't got doesn't start.)
 pub fn c_function(name: &str, target: Target) -> &str {

@@ -1120,47 +1120,8 @@ fn cpp_pairs(tokens: &[Tok], open: usize, close: usize) -> Option<Vec<Tok>> {
     Some(out)
 }
 
-/// Whether struct `name` is one of Surf's libraries' (`BigInt`, `List`, `Matrix`, ...).
-pub fn library_struct(name: &str) -> bool {
-    static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
-    let names = NAMES.get_or_init(|| {
-        let mut names = HashSet::default();
-        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, TEXTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
-            for line in text.lines() {
-                let line = line.trim_start().strip_prefix("pub ").unwrap_or(line.trim_start());
-                if let Some(rest) = line.strip_prefix("struct ") {
-                    let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                    names.insert(word);
-                }
-            }
-        }
-        names
-    });
-    names.contains(name)
-}
-
-/// Whether function `name` (an IR name; a generic's copy, `list_map<int,int>`, by its own) is one
-/// of Surf's libraries' (`lists.sf`, `bignum.sf`, ...). Their code goes in the runtime's object,
-/// as C's library's code is outside a C program's (see `x64::generate`); a method's already is,
-/// by its name (see `runtime::is_runtime`).
-pub fn library_function(name: &str) -> bool {
-    static NAMES: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
-    let names = NAMES.get_or_init(|| {
-        let mut names = HashSet::default();
-        // (the functions written at the top level: not the methods in an `impl`, whose IR names
-        // are their struct's, as a program's own functions can be named the same)
-        for text in [RESULT, SEARCH, HEAP, DEQUE, RANGES, VECTORS, LISTS, TEXTS, ARRAYS, MAPS, SETS, TUPLES, COMPLEX, MATRIX, THREADS, BIGNUM, DECIMAL, FRACTION] {
-            for line in text.lines() {
-                if let Some(rest) = line.strip_prefix("fn ").or_else(|| line.strip_prefix("pub fn ")) {
-                    let word: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                    names.insert(word);
-                }
-            }
-        }
-        names
-    });
-    names.contains(name.split('<').next().unwrap_or(name))
-}
+/// (see `libraries`)
+pub use super::libraries::{function as library_function, strukt as library_struct};
 
 /// `tokens` with each language's way of writing decimals made Surf's (see `decimal.sf`): C#'s
 /// `decimal` and Python's `decimal.Decimal` made `Decimal`; `Decimal(x)` made `(x as Decimal)`,
@@ -3132,6 +3093,8 @@ pub struct TokenStream {
     /// whether the runtime's functions are read without their bodies, and then those the program comes to call with them
     /// (see `lower::write_runtime`)
     pub(crate) runtime_abridged: bool,
+    /// what's read of the libraries, if not all
+    pub(crate) reading: Option<Arc<super::libraries::Reading>>,
 }
 
 impl TokenStream {
@@ -3262,6 +3225,7 @@ pub(super) fn own(name: &str, text: &str) -> TokenStream {
     TokenStream {
         generics: None,
         runtime_abridged: false,
+        reading: None,
         input: p.sources.text.clone(),
         end: p.out.len().saturating_sub(1),
         tokens: Arc::new(p.out),
@@ -3291,6 +3255,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     crate::fast::done("files read");
     p.sources.main = main;
     p.sources.files[main].library = false;
+    // (a big program's own names take longer to look through than a few functions more to compile)
+    const FEW: usize = 50_000;
+    p.in_part = (!options.whole && p.out.len() < FEW).then(Default::default);
     drop_c_static(&mut p.out);
     // (a program with its own `set` or `Set` has no Python's sets: asked before the library's
     // files are added, some of which have a `set` or `Set` method: maps', JavaScript's `m.set`)
@@ -3306,6 +3273,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     // a program that asks something of a number's bits gets the file that's written in
     // (and one that uses random numbers theirs, which asks that too)
     let random = found.has(&p.out, RANDOM) && super::random::random(&mut p.out, &p.imports);
+    if random {
+        p.expect(&["random.sf"]);
+    }
     if found.has(&p.out, BITS) && super::bits::bits(&mut p.out) || random {
         p.file("bits.sf", BITS_FILE, &dir, None);
     }
@@ -3329,6 +3299,9 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     }
     // (C++'s functions that go from one place to another)
     let ranges = found.has(&p.out, STD) && super::algorithms::ranges(&mut p.out) || orders.ranges;
+    if ranges {
+        p.expect(&["ranges.sf", "vectors.sf"]);
+    }
     if searches || ranges {
         p.file("search.sf", SEARCH, &dir, None);
     }
@@ -3452,6 +3425,12 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
                     && matches!(w[1].0, Token::Less | Token::LBracket)
                     && matches!(&w[2].0, Token::Identifier(t) if matches!(t.as_str(), "string" | "str" | "String"))
             });
+        if texts {
+            p.expect(&["texts.sf"]);
+        }
+        if arrays {
+            p.expect(&["arrays.sf"]);
+        }
         if any || listing {
             p.file("lists.sf", LISTS, &dir, None);
         }
@@ -3466,13 +3445,18 @@ pub fn preprocess(name: &str, text: &str, path: Option<&Path>, options: &Options
     p.out.push((Token::EOF, Span::at(eof)));
     // (generics are written out here, a copy for each use: see `generics`)
     let library: Vec<bool> = p.sources.files.iter().map(|f| f.library).collect();
-    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, &|at| library.get(p.sources.file_at(at)) == Some(&true));
+    // (of the libraries read in part, all that's there is wanted)
+    let reading = p.in_part.take().filter(|r| r.in_part()).map(Arc::new);
+    let in_part: Vec<bool> = p.sources.files.iter().map(|f| f.library && !(reading.is_some() && super::libraries::read_in_part(&f.name))).collect();
+    let (tokens, mut generics) = super::generics::expand(p.out, &p.sources.text, options.whole, &|at| library.get(p.sources.file_at(at)) == Some(&true), &|at| in_part.get(p.sources.file_at(at)) == Some(&true));
     if let Some(generics) = generics.as_mut() {
         p.errors.append(&mut generics.errors);
+        generics.read_in_part(reading.clone());
     }
     TokenStream {
         generics: generics.map(Arc::new),
         runtime_abridged: !options.whole,
+        reading,
         input: p.sources.text.clone(),
         end: tokens.len().saturating_sub(1),
         tokens: Arc::new(tokens),
@@ -4725,6 +4709,8 @@ struct Pre {
     /// from it alone (`from numpy import zeros`): see `numpy_spellings`
     numpy: Vec<String>,
     numpy_names: Vec<String>,
+    /// what's read of the libraries, if not all of each
+    in_part: Option<super::libraries::Reading>,
 }
 
 /// A file read ahead of its import: its text, and its tokens as if the program were this file alone.
@@ -4820,6 +4806,13 @@ fn is_word(token: &Token, word: &str) -> bool {
 }
 
 impl Pre {
+    /// Libraries soon to be read (see `libraries::Reading::expect`).
+    fn expect(&mut self, files: &[&str]) {
+        if let Some(reading) = &mut self.in_part {
+            reading.expect(files);
+        }
+    }
+
     /// Read file `name` (its `text`; `path` if it's a file), in folder `dir`; returns its number.
     fn file(&mut self, name: &str, text: &str, dir: &Path, path: Option<PathBuf>) -> usize {
         let library = path.is_none() && LIBRARIES.contains(&name);
@@ -4840,6 +4833,21 @@ impl Pre {
             Some(mut ahead) => {
                 ahead.tokens.iter_mut().for_each(|(_, at)| *at = Span::new(at.start + start, at.end + start));
                 (ahead.tokens, ahead.errors, ahead.hit_unterminated_string)
+            }
+            // (of a library, what the program can come to)
+            None if library && self.in_part.is_some() && super::libraries::read_in_part(name) => {
+                let sources = &self.sources;
+                let theirs: Vec<bool> = sources.files.iter().map(|f| f.library && super::libraries::read_in_part(&f.name)).collect();
+                let own = self.out.iter().filter(|(_, at)| !theirs[sources.file_at(at.start)]);
+                let parts = self.in_part.as_mut().expect("asked above").parts(name, end - start, own);
+                let (mut tokens, mut errors, mut unterminated) = (Vec::new(), Vec::new(), false);
+                for (from, to) in parts {
+                    let part = lexed(&sources.text[..start + to], start + from);
+                    tokens.extend(part.0);
+                    errors.extend(part.1);
+                    unterminated |= part.2;
+                }
+                (tokens, errors, unterminated)
             }
             None => lexed(&self.sources.text[..end], start),
         };

@@ -1,0 +1,4 @@
+# On Windows the compiler has C's library in it, not beside it: it starts sooner, and on machines without
+# Visual C++'s DLLs.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

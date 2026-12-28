@@ -87,13 +87,13 @@ built hello.exe (windows-x64, masm backend, surf linker)
 3 squared is 9
 ```
 
-That built a 64-bit program, the default. That made three files next to each other:
+That built a 64-bit program, the default: `hello.exe` (`hello` on Linux and macOS). To see what's in
+between, ask for it:
 
-| File | What it is |
+| Command | What it writes |
 |---|---|
-| `hello.asm` | the assembly Surf generated (MASM syntax here) |
-| `hello.obj` | the object file the assembler made from it (`hello.o` on Linux and macOS) |
-| `hello.exe` | the program (`hello` on Linux and macOS) |
+| `surf hello.sf --emit asm` | `hello.asm`, the assembly Surf generated (MASM syntax here) |
+| `surf hello.sf --emit obj` | `hello.obj`, the object file made from it (`hello.o` on Linux and macOS) |
 
 Run it again any time without rebuilding. Status lines such as `built hello.exe ...` go to
 stderr, so `surf hello.sf --run > out.txt` captures only the program's own output.

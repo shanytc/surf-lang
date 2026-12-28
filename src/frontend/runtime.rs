@@ -59,6 +59,9 @@ pub const ASKED: &[&str] = &[
     super::lower::INDEX, super::lower::NONNULL, super::list_loops::INDEX_OF, "__sf_list_in", super::byte_loops::WIDE_CMP, super::byte_loops::ALIKE,
 ];
 
+/// Those of `ASKED` that only a float printed comes to (see `optimize::prints_floats`).
+pub const OF_FLOATS: &[&str] = &[FLOAT_TEXT, FLOAT_SPEC, PRINTF];
+
 /// What `FLOAT_SPEC` is told, if it fits: the conversion in the lowest byte, then whether it's an
 /// f32's value and the flags (4 bits), the precision plus 1 in the third byte, the width in the
 /// fourth (below 128).
@@ -441,6 +444,11 @@ impl Fact {
         let params = self.takes.split(',').filter_map(|p| p.split_once(':')).map(|(p, ty)| (p.to_string(), type_of(ty))).collect();
         let body = vec![super::IRNode::Call { name: super::generics::UNWRITTEN.to_string(), args: Vec::new() }];
         super::IRNode::Function { name: name.to_string(), params, return_type: if self.gives.is_empty() { super::Type::Void } else { type_of(self.gives) }, body }
+    }
+
+    /// Whether what it gives is a float, or where one is.
+    pub fn gives_float(&self) -> bool {
+        self.gives.ends_with("float") || self.gives.ends_with("f32")
     }
 
     /// The functions it calls once it's lowered for pointers of `pointer` bytes, each as often as it does: the runtime's, and

@@ -5904,6 +5904,8 @@ impl Lowering<'_> {
             }
             // `super()` for a class made from one without a constructor: nothing to run
             MethodTarget::Missing if method == CONSTRUCTOR => return int(0),
+            // (a library's that wasn't read: the program is read again, with it)
+            MethodTarget::Missing if self.defs.methods.reading.is_some() => std::panic::resume_unwind(Box::new(format!("`{method}` of `{}` wasn't read", ty.name()))),
             MethodTarget::Missing => panic!("no method `{method}` on `{}` reached `lower`", ty.name()),
         };
         let lent = self.lends.get(&function).map(|l| l.get(1..).unwrap_or_default().to_vec()).unwrap_or_default();

@@ -1412,7 +1412,13 @@ impl CodeGen<'_> {
         let threads = crate::fast::threads(own.clone().count(), 10);
         // (few functions of its own, but many of the runtime's: those it may call are begun before what's made
         // of `main` says it does)
-        let (threads, guess) = if threads < 2 { (crate::fast::threads(functions.len(), 8).min(8), true) } else { (threads, false) };
+        let likely = if threads < 2 && crate::fast::threads(functions.len(), 8) > 1 {
+            let from = wanted.into_iter().chain(self.called.iter().map(String::as_str)).chain(self.runtime.iter().map(String::as_str));
+            common::named_from(&functions, from, self.d.target)
+        } else {
+            Vec::new()
+        };
+        let (threads, guess) = if threads < 2 { (crate::fast::threads(likely.len().saturating_sub(4), 8).min(8), true) } else { (threads, false) };
         if threads < 2 {
             return HashMap::default();
         }
@@ -1438,7 +1444,7 @@ impl CodeGen<'_> {
         }
         work.left.retain(|n| !matches!(n, IRNode::Function { name, .. } if crate::incremental::has_code(name)));
         if guess {
-            work.maybe.extend(functions.iter().filter(|(name, _)| !work.asked.contains(*name) && !crate::incremental::has_code(name)).map(|(name, n)| (*name, *n)));
+            work.maybe.extend(likely.into_iter().filter(|name| !work.asked.contains(name) && !crate::incremental::has_code(name)).map(|name| (name, functions[name])));
         }
         let work = Mutex::new(work);
         let more = std::sync::Condvar::new();

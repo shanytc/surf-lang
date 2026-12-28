@@ -543,7 +543,10 @@ pub fn drop_unreached(program: &mut Vec<IRNode>, target: crate::backend::Target)
     }
     let also = |name: &str, mention: &mut dyn FnMut(&str)| stands_for(name, target, mention);
     let again = crate::incremental::roots();
-    let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).chain(again.iter().map(String::as_str)).collect();
+    // (a function of floats' texts still without its body: see `prints_floats`)
+    let left_out: HashSet<&str> = program.iter().filter_map(|n| if let IRNode::Function { name, body, .. } = n && runtime::is_stub(body) { Some(name.as_str()) } else { None }).collect();
+    let asked = runtime::ASKED.iter().copied().filter(|name| !(runtime::OF_FLOATS.contains(name) && left_out.contains(name)));
+    let from: Vec<&str> = std::iter::once("main").chain(asked).chain(again.iter().map(String::as_str)).collect();
     let mut others: HashMap<String, Vec<String>> = HashMap::default();
     let Some(mut found) = reached(program, &from, &also) else { return (!program.iter().any(unwritten)).then_some(others) };
     if found.iter().any(|name| runtime::math(name)) {
@@ -634,7 +637,9 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
         }
     };
     let again = crate::incremental::roots();
-    let from: Vec<&str> = std::iter::once("main").chain(runtime::ASKED.iter().copied()).chain(again.iter().map(String::as_str)).collect();
+    let floats = !again.is_empty() || prints_floats(program);
+    let asked = runtime::ASKED.iter().copied().filter(|name| floats || !runtime::OF_FLOATS.contains(name));
+    let from: Vec<&str> = std::iter::once("main").chain(asked).chain(again.iter().map(String::as_str)).collect();
     let found = reached(program, &from, &also);
     let mut todo: Vec<&'static str> = stubs().filter(|name| found.as_ref().is_none_or(|found| found.contains(*name))).filter_map(runtime::name_of).collect();
     let threads = super::threads::starts_threads(program);
@@ -667,6 +672,65 @@ pub fn wanted_of_runtime(program: &[IRNode], pointer: i64) -> HashSet<&'static s
         wanted.retain(|name| !crate::incremental::is_saved(name));
     }
     wanted
+}
+
+/// Whether lowered `program` may print a float: it prints a value, and there's a float somewhere in it. (If one is printed
+/// after all, the code generator finds the function for it missing, and the program is read again, whole: see
+/// `Parser::runtime_abridged`.)
+fn prints_floats(program: &[IRNode]) -> bool {
+    use super::runtime;
+    fn is_float(ty: &super::Type) -> bool {
+        match ty {
+            super::Type::Float | super::Type::F32 => true,
+            super::Type::Pointer(to) => is_float(to),
+            _ => false,
+        }
+    }
+    let own = |n: &&IRNode| !matches!(n, IRNode::Function { name, .. } if runtime::written(name));
+    // (a big program's few milliseconds aren't these functions')
+    if program.iter().filter(own).count() > 500 {
+        return true;
+    }
+    let (values, floats) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let float = |ty: &super::Type| if is_float(ty) { floats.set(true) };
+    let called = |name: &str| {
+        if super::types::c_double_function(name).is_some() || runtime::typed_builtin(name) || runtime::fact(name).is_some_and(|f| f.gives_float()) {
+            floats.set(true);
+        }
+    };
+    for node in program.iter().filter(own) {
+        if let IRNode::Function { params, return_type, .. } = node {
+            params.iter().for_each(|(_, ty)| float(ty));
+            float(return_type);
+        }
+        visit(
+            std::slice::from_ref(node),
+            &mut |n| match n {
+                IRNode::Print { args, .. } => {
+                    for arg in args {
+                        match arg {
+                            super::PrintArg::Literal(Literal::Float(_)) => (values.set(true), floats.set(true)).0,
+                            super::PrintArg::Literal(_) => {}
+                            _ => values.set(true),
+                        }
+                    }
+                }
+                IRNode::VarDecl(locals) => locals.iter().for_each(|l| float(&l.ty)),
+                IRNode::Call { name, .. } => called(name),
+                _ => {}
+            },
+            &mut |e| match e {
+                Expr::Literal(Literal::Float(_)) | Expr::Binary { op: Token::Slash, .. } => floats.set(true),
+                Expr::Cast { ty, .. } => float(ty),
+                Expr::Call { name, .. } => called(name),
+                _ => {}
+            },
+        );
+        if values.get() && floats.get() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The functions of `program` that those named `from` can reach, themselves among them: through calls, or their
