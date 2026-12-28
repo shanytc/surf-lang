@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="Surf" src="https://github.com/user-attachments/assets/4e7cfd9d-b0b7-4d3e-b99e-743672514e03" />
+  <img alt="Surf" src="docs/images/logo.png" width="180" />
 </p>
 
 <h1 align="center">Surf Programming Language</h1>
