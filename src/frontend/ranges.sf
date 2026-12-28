@@ -124,9 +124,13 @@ fn __sf_key_of<T>(less: fn(T, T) -> bool, x: T) -> u64 {
 
 // Values in the order of a rule that's known to compare whole numbers of theirs: each has a number, its key
 // (`__sf_key_of`, see `rules.rs`), less for one that goes before another and the same for two as good, and they're
-// put in order by its digits. Many are first split in two, those with the lower highest digits and the others, near
-// the middle (how many there are of each digit says where that is): then there's room taken for no more than the
-// bigger part, and each is in the nearer caches longer.
+// put in order by its digits. Many are first put in 256 parts by the highest one, where they are: then each part is
+// in the nearer caches while it's put in order, and there's room taken for no more than one of them, not for all.
+//
+// They're put in parts a block at a time. Each part has room for one block, and each value goes to its part's; a full
+// one goes to the front of the values, over those read by then. Those blocks are then put in the order of their parts,
+// each part's in the order they were filled in, by where each goes; and the parts from the last to the first, each its
+// blocks and what's left in its room, go where they end up, in order.
 fn __sf_sort_keyed<T>(a: *T, n: int, less: fn(T, T) -> bool) {
     let first: u64 = __sf_key_of<T>(less, a[0]);
     let varied: u64 = 0;
@@ -147,29 +151,85 @@ fn __sf_sort_keyed<T>(a: *T, n: int, less: fn(T, T) -> bool) {
         free(spare);
         return;
     }
-    let shift = 53;
-    while (varied >> shift) < 1024 && shift > 0 { shift -= 1; }
-    let counts: [int; 2048];
-    memset(&counts[0], 0, 4 * 2048);
-    for i in 0..n { counts[(__sf_key_of<T>(less, a[i]) >> shift) as int & 2047] += 1; }
-    let (m, digit) = (counts[0], 1);
-    while m == 0 || m + counts[digit] <= n - n div 2 {
-        m += counts[digit];
-        digit += 1;
-    }
-    let spare: *T = malloc(((m > n - m ? m : n - m) + 1) * sizeof(T));
-    let l = 0;
-    let r = 0;
+    let shift = 0;
+    while (varied >> shift) > 255 { shift += 1; }
+    // (a block: 512 bytes, or four values; bigger where there would be more of them than a u16 counts)
+    let bits = 2;
+    while sizeof(T) << bits < 512 || n >> bits > 65535 { bits += 1; }
+    let size = 1 << bits;
+    let bytes = size * sizeof(T);
+    let rooms: *T = malloc(257 * bytes);
+    let counts: [int; 256];
+    memset(&counts[0], 0, 4 * 256);
+    let blocks = 0;
     for i in 0..n {
-        let second = ((__sf_key_of<T>(less, a[i]) >> shift) as int & 2047) >= digit;
-        memcpy(&spare[r], &a[i], sizeof(T));
-        memcpy(&a[l], &a[i], sizeof(T));
-        r += second as int;
-        l += 1 - second as int;
+        let k = (__sf_key_of<T>(less, a[i]) >> shift) as int & 255;
+        let count = counts[k];
+        let at = count & (size - 1);
+        counts[k] = count + 1;
+        let room = rooms + (k << bits);
+        memcpy(&room[at], &a[i], sizeof(T));
+        if at == size - 1 {
+            memcpy(a + (blocks << bits), room, bytes);
+            blocks += 1;
+        }
     }
-    __sf_sort_keys<T>(spare, a + m, a + m, n - m, varied, 0, less);
-    __sf_sort_keys<T>(a, spare, a, m, varied, 0, less);
-    free(spare);
+    // the blocks in order: `from` says which goes to each place
+    let from: *u16 = malloc((blocks + 1) * 2);
+    let places: [int; 256];
+    let sum = 0;
+    let most = 0;
+    for k in 0..256 {
+        places[k] = sum;
+        sum += counts[k] >> bits;
+        if counts[k] > most && counts[k] <= 65536 { most = counts[k]; }
+    }
+    for i in 0..blocks {
+        let k = (__sf_key_of<T>(less, a[i << bits]) >> shift) as int & 255;
+        from[places[k]] = i as u16;
+        places[k] += 1;
+    }
+    let spare = rooms + (256 << bits);
+    for i in 0..blocks {
+        if from[i] as int == i { continue; }
+        memcpy(spare, a + (i << bits), bytes);
+        let to = i;
+        while from[to] as int != i {
+            let next = from[to] as int;
+            memcpy(a + (to << bits), a + (next << bits), bytes);
+            from[to] = to as u16;
+            to = next;
+        }
+        memcpy(a + (to << bits), spare, bytes);
+        from[to] = to as u16;
+    }
+    free(from);
+    // each part where it ends up (nothing there is still wanted: the blocks of those before it are further down)
+    let sorted: *T = malloc((most + 1) * sizeof(T));
+    let end = n;
+    let block = blocks;
+    let k = 256;
+    while k > 0 {
+        k -= 1;
+        let count = counts[k];
+        let whole = count >> bits;
+        block -= whole;
+        end -= count;
+        let into = count <= 65536 ? sorted : a + end;
+        memmove(into, a + (block << bits), whole * bytes);
+        memcpy(into + (whole << bits), rooms + (k << bits), (count & (size - 1)) * sizeof(T));
+        if count > 0 && count <= 65536 {
+            __sf_sort_keys<T>(sorted, a + end, a + end, count, varied & ((1u64 << shift) - 1), 0, less);
+        }
+    }
+    free(sorted);
+    free(rooms);
+    // (a part that's many still: the same again, by its keys' next digits)
+    end = 0;
+    for k in 0..256 {
+        if counts[k] > 65536 { __sf_sort_keyed<T>(a + end, counts[k], less); }
+        end += counts[k];
+    }
 }
 
 // The `n` values at `from` in order at `home`, which is `from` or `to`, room for as many. Only the digits that aren't

@@ -1,0 +1,41 @@
+// Many values sorted by a rule that compares whole numbers: put in parts where they are, a block at a time.
+struct Small { key: int, at: int }
+struct Wide { key: u64, at: int, a: f64, b: i64, c: f64, d: i64, e: u8 }
+
+let state: u64 = 88172645463325252;
+fn next() -> u64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state; }
+
+fn main() {
+    let sum: u64 = 0;
+    // a few hundred different keys, one of them most of all
+    let v: list[Small] = [];
+    for i in 0..150000 { let r = next() >> 40; v.append(Small { key: r % 10 < 7 ? 77 : (r >> 8) as int % 500 - 250, at: i }); }
+    v.sort((a, b) => a.key - b.key);
+    let wrong = 0;
+    for i in 1..150000 { wrong += (v[i - 1].key > v[i].key || v[i - 1].key == v[i].key && v[i - 1].at > v[i].at) as int; }
+    for i in 0..150000 { sum = sum * 31 + v[i].at as u64; }
+    print(wrong, " ", v[0].key, " ", v[149999].key, " ", sum);
+    // down, and by all 64 bits, most with the same high ones
+    let w: list[Wide] = [];
+    for i in 0..100000 { let k = next(); w.append(Wide { key: i % 9 == 0 ? k : 5u64 << 61 | k >> 40, at: i, a: i as f64, b: i as i64 * 3, c: 1.5, d: 0 - i as i64, e: (i % 200) as u8 }); }
+    w.sort_by(|a, b| b.key.cmp(&a.key));
+    wrong = 0;
+    for i in 0..100000 {
+        wrong += (i > 0 && (w[i - 1].key < w[i].key || w[i - 1].key == w[i].key && w[i - 1].at > w[i].at)) as int;
+        let o = w[i];
+        wrong += (o.a != o.at as f64 || o.b != o.at as i64 * 3 || o.c != 1.5 || o.d + o.at as i64 != 0 || o.e as int != o.at % 200) as int;
+        sum = sum * 31 + o.at as u64;
+    }
+    print(wrong, " ", w[0].key, " ", w[99999].key, " ", sum);
+    // numbers alone, in two values' order; those in order already, and turned round
+    let x: list[int] = [];
+    for i in 0..100000 { x.append((next() >> 33) as int); }
+    std::sort(x.begin(), x.end(), [](int a, int b) { return a % 1000 != b % 1000 ? a % 1000 < b % 1000 : a < b; });
+    for i in 0..100000 { sum = sum * 31 + x[i] as u64; }
+    print(x[0], " ", x[50000], " ", x[99999], " ", sum);
+    std::sort(x.begin(), x.end(), [](int a, int b) { return a < b; });
+    std::sort(x.begin(), x.end(), [](int a, int b) { return a < b; });
+    std::sort(x.begin(), x.end(), [](int a, int b) { return a > b; });
+    for i in 0..100000 { sum = sum * 31 + x[i] as u64; }
+    print(x[0], " ", x[50000], " ", x[99999], " ", sum);
+}

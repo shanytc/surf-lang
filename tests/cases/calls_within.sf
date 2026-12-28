@@ -1,0 +1,76 @@
+// Functions that call themselves more than once, or not last: what they do goes in place of those calls (-O2, -O3).
+struct Node { left: *Node, right: *Node, value: int }
+
+let made = 0;
+let steps = 0;
+
+fn make(depth: int, value: int) -> *Node {
+    made += 1;
+    if depth == 0 { return new Node { left: null, right: null, value: value }; }
+    return new Node { left: make(depth - 1, value * 2), right: make(depth - 1, value * 2 + 1), value: value };
+}
+fn count(n: *Node) -> int { return n.left == null ? 1 : 1 + count(n.left) + count(n.right); }
+fn total(n: *Node) -> i64 {
+    if n == null { return 0; }
+    return total(n.left) + total(n.right) * 3 - n.value as i64;
+}
+fn deepest(n: *Node) -> int {
+    if n == null { return 0; }
+    let l = deepest(n.left);
+    let r = deepest(n.right);
+    return (l > r ? l : r) + 1;
+}
+fn free_tree(n: *Node) {
+    if n.left != null { free_tree(n.left); free_tree(n.right); }
+    steps += n.value % 3;
+    delete n;
+}
+// (what it reads before the call, the call changes)
+fn counted(n: int) -> int {
+    steps += 1;
+    if n <= 0 { return steps; }
+    return steps * 2 + counted(n - 1) - steps;
+}
+fn power(x: int, n: int) -> int { return n == 0 ? 1 : n % 2 == 1 ? x * power(x, n - 1) : power(x * x, n div 2); }
+fn times(n: int) -> int { return n < 2 ? 1 : times(n - 1) * times(n - 2) + n; }
+fn hanoi(n: int, a: int, b: int, c: int) {
+    if n == 0 { return; }
+    hanoi(n - 1, a, c, b);
+    steps = (steps * 31 + a * 7 + c) % 1000003;
+    hanoi(n - 1, b, a, c);
+    steps += 1;
+}
+// (calls in a loop, a way out in the middle of it)
+fn ways(left: int, most: int) -> int {
+    if left == 0 { return 1; }
+    let found = 0;
+    for i in 1..most + 1 {
+        if i > left { return found; }
+        found += ways(left - i, i) * 1;
+    }
+    return found;
+}
+fn halves(x: f64, n: int) -> f64 { return n == 0 ? x : halves(x / 2.0, n - 1) - halves(x / 3.0, n - 1) * 0.5; }
+fn taken(n: int) -> int { return n < 1 ? 7 : taken(taken(n - 1) - 8 + n % 2 - n) + n; }
+fn first(n: int, m: int) -> bool { return n > 20 || m > 5 && first(n + 3, m - 1) || n % 7 == 3 && first(n + 1, m); }
+fn ack(m: int, n: int) -> int {
+    if m == 0 { return n + 1; }
+    if n == 0 { return ack(m - 1, 1); }
+    return ack(m - 1, ack(m, n - 1));
+}
+
+fn main() {
+    let t = make(9, 1);
+    print(made, " ", count(t), " ", total(t), " ", deepest(t));
+    free_tree(t);
+    print(steps);
+    print(counted(9), " ", steps);
+    print(power(3, 13), " ", times(9));
+    hanoi(9, 1, 2, 3);
+    print(steps);
+    print(ways(24, 24), " ", ways(7, 3));
+    print(halves(100.0, 9));
+    print(taken(12));
+    for i in 0..6 { print(first(i * 3, i + 5)); }
+    print(ack(2, 9), " ", ack(3, 5));
+}

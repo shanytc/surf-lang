@@ -4,7 +4,7 @@
 //! every process has. (See `linker::link`, which puts it in.)
 
 /// The functions written in `small_c.asm`.
-const OWN: [&str; 9] = ["malloc", "calloc", "realloc", "free", "atexit", "exit", "fflush", "puts", "printf"];
+const OWN: [&str; 10] = ["malloc", "calloc", "realloc", "free", "atexit", "exit", "fflush", "puts", "printf", "time"];
 
 /// The functions that `ntdll.dll` has as `msvcrt.dll` does. (Its `sprintf` knows no floats: see `WHOLE`.)
 const SYSTEM: [&str; 16] = [
@@ -12,8 +12,9 @@ const SYSTEM: [&str; 16] = [
 ];
 
 /// Windows' functions that `small_c.asm` calls.
-const CALLED: [&str; 10] = [
+const CALLED: [&str; 11] = [
     "GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "GetStdHandle", "GetConsoleMode", "WriteFile", "ExitProcess", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
+    "GetSystemTimeAsFileTime",
 ];
 
 /// Among a program's libraries: it has to have C's library whole. (It gives `printf` a float, or it's made to be

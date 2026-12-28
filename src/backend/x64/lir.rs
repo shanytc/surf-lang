@@ -19204,6 +19204,25 @@ fn rare_last(f: &mut Func) {
     }
 }
 
+/// In a function that calls itself, made for speed: what's done where a whole number is 0, a call's end mostly (`if n ==
+/// 0 { return m; }`), goes after the rest, so the way down from call to call goes straight on. (Not where a pointer is
+/// null: half of a tree's nodes have nothing below them.)
+fn ends_last(f: &mut Func) {
+    let mut last: Vec<B> = Vec::new();
+    let mut i = 0;
+    while i + 2 < f.order.len() {
+        if let Term::Br { cc, wide: false, cmp: Cmp::Regs(_, Op::I(0)), yes, no } = f.blocks[f.order[i]].term
+            && let Some((zero, other)) = match cc { Cc::E => Some((yes, no)), Cc::Ne => Some((no, yes)), _ => None }
+            && f.order[i + 1] == zero
+            && let Some(on) = f.order[i + 2..].iter().position(|b| *b == other)
+        {
+            last.extend(f.order.drain(i + 1..i + 2 + on));
+        }
+        i += 1;
+    }
+    f.order.extend(last);
+}
+
 // ---- the code ----
 
 /// How a value gets to a register.
@@ -23140,6 +23159,9 @@ fn emitted(cg: &mut CodeGen, mut f: Func, reg: Vec<u8>, name: &str, windows: boo
     }
     for (r, at) in &saved_xmm {
         cg.emit(&format!("movups {}, {}", CodeGen::memory("rsp", None, *at), self::name(*r, 8)));
+    }
+    if !f.small && cg.recursive.contains(name) {
+        ends_last(&mut f);
     }
     rare_last(&mut f);
     let unclean = unclean(&f);

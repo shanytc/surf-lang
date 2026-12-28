@@ -199,6 +199,29 @@ puts proc
     jmp printf
 puts endp
 
+;; time:
+; (Windows counts in tenths of a millionth of a second, from 1601)
+time proc
+    push rbx
+    sub rsp, 48
+    mov rbx, rcx
+    lea rcx, [rsp+40]
+    call GetSystemTimeAsFileTime
+    mov rax, qword ptr [rsp+40]
+    mov rcx, -116444736000000000
+    add rax, rcx
+    xor edx, edx
+    mov ecx, 10000000
+    div rcx
+    test rbx, rbx
+    je __sf_c_time_told
+    mov qword ptr [rbx], rax
+__sf_c_time_told:
+    add rsp, 48
+    pop rbx
+    ret
+time endp
+
 ;; putchar: __sf_c_open __sf_c_close
 putchar proc
     push rbx

@@ -15,6 +15,13 @@
 //! inside the other's, which adds to the same total. (`fib(n - 1) + fib(n - 2)` is then a handful of
 //! numbers `n`, each in a register, and a total: a call is made once in some tens of times.)
 //!
+//! A small function that calls itself, but not as its last step (one that makes a tree, or frees one), has what
+//! it does put in place of those calls too, for speed (see `within`):
+//!
+//! ```text
+//! fn free_tree(n: *Node) { if n.left != null { free_tree(n.left); free_tree(n.right); } delete n; }
+//! ```
+//!
 //! Only where the values of one round can't be looked at by another: every parameter and variable is a
 //! number or a pointer, and none has its address taken.
 
@@ -55,6 +62,9 @@ pub fn loops(program: &mut [IRNode], types: &mut Types, wide: bool, (deep, room)
             r.block(&mut round, 0, true);
         }
         let (jumps, fine, adds) = (r.jumps, r.fine, r.adds);
+        if jumps == 0 && deep == FOR_SPEED.0 && !super::runtime::is_runtime(name) {
+            within(name, &vars, &kinds, &gives, body, types);
+        }
         if jumps == 0 || !fine {
             continue;
         }
@@ -92,6 +102,256 @@ fn size(nodes: &[IRNode]) -> usize {
     let (mut statements, mut values) = (0, 0);
     visit(nodes, &mut |_| statements += 1, &mut |_| values += 1);
     statements + values
+}
+
+/// How big (see `size`) a function that calls itself, but not last, may be with what it does put in place of its calls,
+/// and how deep.
+const WITHIN: (usize, usize) = (320, 3);
+
+/// Function `name`, which calls itself but not as its last step, with what it does in place of those calls, as deep as it
+/// gets no bigger than `WITHIN` says: fewer calls are left, one for each few of a tree's nodes.
+fn within(name: &str, vars: &[String], kinds: &[Ty], gives: &Ty, body: &mut Vec<IRNode>, types: &mut Types) {
+    let mut once = body.clone();
+    let mut apart = Apart { name, vars, kinds, gives, types: &mut *types, made: Vec::new(), calls: 0 };
+    apart.block(&mut once);
+    let (calls, mut own) = (apart.calls, apart.made);
+    if calls == 0 {
+        return;
+    }
+    for (var, ty) in &own {
+        types.declare(var, ty);
+    }
+    let own_calls = own.clone();
+    own.extend(vars.iter().zip(kinds).map(|(v, t)| (v.clone(), t.declared())));
+    visit(&once, &mut |n| if let IRNode::VarDecl(locals) = n { own.extend(locals.iter().map(|l| (l.name.clone(), types.var(&l.name).declared()))) }, &mut |_| {});
+    // (all that's called at one depth is put in place, or none of it)
+    let (each, mut copies, mut all, mut deep) = (size(&once), 1, 0, 0);
+    while deep < WITHIN.1 {
+        copies *= calls;
+        all += copies * each;
+        if all > WITHIN.0 {
+            break;
+        }
+        deep += 1;
+    }
+    let to = own_calls.first().map(|(v, _)| v.clone()).unwrap_or_default();
+    if deep == 0 || tailed(once.clone(), Some(&to)).is_none() {
+        return;
+    }
+    let mut within = Within { name, vars, once: &once, own: &own, types, made: own_calls, copies: 0, deep };
+    let mut whole = once.clone();
+    within.block(&mut whole, 0);
+    let made = std::mem::take(&mut within.made);
+    if !made.is_empty() {
+        whole.insert(0, IRNode::VarDecl(made.into_iter().map(|(name, ty)| Local { name, ty, init: None, data: None }).collect()));
+    }
+    *body = whole;
+}
+
+/// A function's calls of itself, each being made a statement of its own: `v = f(..);`, or `f(..);` where it gives nothing.
+struct Apart<'a> {
+    name: &'a str,
+    vars: &'a [String],
+    kinds: &'a [Ty],
+    gives: &'a Ty,
+    types: &'a mut Types,
+    /// the variables they give their results to
+    made: Vec<(String, Type)>,
+    calls: usize,
+}
+
+impl Apart<'_> {
+    fn block(&mut self, list: &mut Vec<IRNode>) {
+        let mut out = Vec::with_capacity(list.len());
+        for mut node in std::mem::take(list) {
+            match &mut node {
+                IRNode::If { cond, then_branch, else_branch } => {
+                    self.pull(cond, &mut out, &mut true);
+                    self.block(then_branch);
+                    if let Some(other) = else_branch {
+                        self.block(other);
+                    }
+                }
+                IRNode::Loop { body, .. } => self.block(body),
+                IRNode::Return(Some(Expr::Ternary { cond, then, otherwise })) if [&**then, &**otherwise].iter().any(|e| calls_itself(&[IRNode::Eval((*e).clone())], self.name)) => {
+                    let mut both = IRNode::If {
+                        cond: (**cond).clone(),
+                        then_branch: vec![IRNode::Return(Some((**then).clone()))],
+                        else_branch: Some(vec![IRNode::Return(Some((**otherwise).clone()))]),
+                    };
+                    let mut list = vec![std::mem::replace(&mut both, IRNode::Return(None))];
+                    self.block(&mut list);
+                    out.extend(list);
+                    continue;
+                }
+                IRNode::Assign { value, .. } | IRNode::Return(Some(value)) | IRNode::Eval(value) => self.pull(value, &mut out, &mut true),
+                // (where it goes says where that is by itself: nothing a call changes)
+                IRNode::Store { dst, value } if still(dst) => self.pull(value, &mut out, &mut true),
+                IRNode::Call { name, args } => {
+                    let mut clean = true;
+                    for arg in args.iter_mut() {
+                        self.pull(arg, &mut out, &mut clean);
+                    }
+                    if name == self.name && *self.gives == Ty::Void && self.fine(args) {
+                        self.calls += 1;
+                    }
+                }
+                _ => {}
+            }
+            out.push(node);
+        }
+        *list = out;
+    }
+
+    fn fine(&self, args: &[Expr]) -> bool {
+        args.len() == self.vars.len() && args.iter().zip(self.kinds).all(|(a, t)| fits(self.types, a, t))
+    }
+
+    /// The calls in `e` that nothing else is worked out before (`clean`: so far) but numbers of the function's own
+    /// variables, made statements of `out`, a variable in the place of each.
+    fn pull(&mut self, e: &mut Expr, out: &mut Vec<IRNode>, clean: &mut bool) {
+        match e {
+            Expr::Literal(_) | Expr::Sizeof(_) => {}
+            Expr::Variable(v) => *clean &= v.starts_with(self.name) && !v.starts_with(super::parser::GLOBAL_PREFIX),
+            Expr::At { expr, .. } | Expr::Cast { expr, .. } | Expr::Unary { op: Token::Minus | Token::Tilde | Token::Bang, expr } => self.pull(expr, out, clean),
+            Expr::Binary { left, op: Token::Plus | Token::Minus | Token::Star | Token::Ampersand | Token::Pipe | Token::Caret, right } => {
+                self.pull(left, out, clean);
+                self.pull(right, out, clean);
+            }
+            Expr::Call { name, args } => {
+                for arg in args.iter_mut() {
+                    self.pull(arg, out, clean);
+                }
+                if *clean && name == self.name && *self.gives != Ty::Void && self.fine(args) {
+                    self.calls += 1;
+                    let to = format!("{}_.call{}{VAR_NAME_EXTENSION}", self.name, self.calls);
+                    self.made.push((to.clone(), self.gives.declared()));
+                    out.push(IRNode::Assign { name: to.clone(), value: std::mem::replace(e, Expr::Variable(to)) });
+                } else {
+                    *clean = false;
+                }
+            }
+            _ => *clean = false,
+        }
+    }
+}
+
+/// Whether `dst`, where something is stored, is where one of the function's own variables points, or near it.
+fn still(dst: &Expr) -> bool {
+    fn near(e: &Expr) -> bool {
+        match e {
+            Expr::Literal(_) => true,
+            Expr::Variable(v) => !v.starts_with(super::parser::GLOBAL_PREFIX),
+            Expr::Binary { left, op: Token::Plus | Token::Minus, right } => near(left) && near(right),
+            Expr::Cast { expr, .. } | Expr::At { expr, .. } => near(expr),
+            _ => false,
+        }
+    }
+    match dst {
+        Expr::Unary { op: Token::Star, expr } | Expr::Field { base: expr, .. } | Expr::At { expr, .. } => near(expr),
+        _ => near(dst),
+    }
+}
+
+/// What a function does, being put in place of its calls of itself: `v = f(..);` and `f(..);`.
+struct Within<'a> {
+    name: &'a str,
+    vars: &'a [String],
+    once: &'a [IRNode],
+    own: &'a [(String, Type)],
+    types: &'a mut Types,
+    made: Vec<(String, Type)>,
+    copies: usize,
+    deep: usize,
+}
+
+impl Within<'_> {
+    fn block(&mut self, list: &mut Vec<IRNode>, level: usize) {
+        if level == self.deep {
+            return;
+        }
+        let mut out = Vec::with_capacity(list.len());
+        for mut node in std::mem::take(list) {
+            let call = match &mut node {
+                IRNode::If { then_branch, else_branch, .. } => {
+                    self.block(then_branch, level);
+                    if let Some(other) = else_branch {
+                        self.block(other, level);
+                    }
+                    None
+                }
+                IRNode::Loop { body, .. } => {
+                    self.block(body, level);
+                    None
+                }
+                IRNode::Assign { name: to, value: Expr::Call { name, args } } if name == self.name && args.len() == self.vars.len() => Some((Some(to.clone()), std::mem::take(args))),
+                IRNode::Call { name, args } if name == self.name && args.len() == self.vars.len() => Some((None, std::mem::take(args))),
+                _ => None,
+            };
+            match call {
+                Some((to, args)) => self.put(to.as_deref(), args, level, &mut out),
+                None => out.push(node),
+            }
+        }
+        *list = out;
+    }
+
+    /// What the function does with `args`, what it gives given to `to`.
+    fn put(&mut self, to: Option<&str>, args: Vec<Expr>, level: usize, out: &mut Vec<IRNode>) {
+        self.copies += 1;
+        let names: HashMap<String, String> =
+            self.own.iter().enumerate().map(|(i, (v, _))| (v.clone(), format!("{}_.in{}x{i}{VAR_NAME_EXTENSION}", self.name, self.copies))).collect();
+        for (v, ty) in self.own {
+            self.types.declare(&names[v], ty);
+            self.made.push((names[v].clone(), ty.clone()));
+        }
+        for (arg, v) in args.into_iter().zip(self.vars) {
+            out.push(IRNode::Assign { name: names[v].clone(), value: arg });
+        }
+        let mut body = self.once.to_vec();
+        renamed(&mut body, &names);
+        let (mut body, _) = tailed(body, to).expect("looked at before");
+        self.block(&mut body, level + 1);
+        out.extend(body);
+    }
+}
+
+/// `list` with what it returns given to `to` instead, and nothing done after; and whether it always returns. None where
+/// it returns out of a loop, or in one of several ways that go on.
+fn tailed(list: Vec<IRNode>, to: Option<&str>) -> Option<(Vec<IRNode>, bool)> {
+    fn returns(list: &[IRNode]) -> bool {
+        let mut any = false;
+        visit(list, &mut |n| any |= matches!(n, IRNode::Return(_)), &mut |_| {});
+        any
+    }
+    let mut out = Vec::with_capacity(list.len());
+    let mut rest = list.into_iter();
+    while let Some(node) = rest.next() {
+        match node {
+            IRNode::Return(value) => {
+                if let (Some(value), Some(to)) = (value, to) {
+                    out.push(IRNode::Assign { name: to.to_string(), value });
+                }
+                return Some((out, true));
+            }
+            IRNode::If { cond, then_branch, else_branch } if returns(&then_branch) || else_branch.as_ref().is_some_and(|b| returns(b)) => {
+                let other = else_branch.unwrap_or_default();
+                let (some, others) = (returns(&then_branch), returns(&other));
+                let (mut a, a_ends) = tailed(then_branch, to)?;
+                let (mut b, b_ends) = tailed(other, to)?;
+                if some != a_ends || others != b_ends {
+                    return None;
+                }
+                let (after, ends) = if a_ends && b_ends { (Vec::new(), true) } else { tailed(rest.collect(), to)? };
+                if a_ends { b.extend(after) } else { a.extend(after) }
+                out.push(IRNode::If { cond, then_branch: a, else_branch: (!b.is_empty()).then_some(b) });
+                return Some((out, ends));
+            }
+            IRNode::Loop { ref body, .. } if returns(body) => return None,
+            node => out.push(node),
+        }
+    }
+    Some((out, false))
 }
 
 /// A function's rounds, being put in place of its calls of itself.
@@ -373,13 +633,29 @@ impl Rounds<'_> {
         if let Some((added, args)) = self.last_call(value) {
             for e in added {
                 self.adds = true;
-                out.push(IRNode::Assign { name: self.total.to_string(), value: self.with_total(e) });
+                let mut terms = Vec::new();
+                self.terms(e, &mut terms);
+                for e in terms {
+                    out.push(IRNode::Assign { name: self.total.to_string(), value: self.with_total(e) });
+                }
             }
             self.round(args, depth, out);
             return;
         }
         self.fine &= !self.adds || self.addable(value);
         out.push(IRNode::Return(Some(if self.adds { self.with_total(value) } else { value.clone() })));
+    }
+
+    /// What `e` adds up, where a call of the function is among it: added one by one, so the call's result is all of what
+    /// one of them adds (see `Inside::call`): `1 + count(n.left)`.
+    fn terms<'e>(&self, e: &'e Expr, terms: &mut Vec<&'e Expr>) {
+        match e {
+            Expr::Binary { left, op: Token::Plus, right } if self.addable(left) && self.addable(right) && calls_itself(&[IRNode::Eval(e.clone())], self.name) => {
+                self.terms(left, terms);
+                self.terms(right, terms);
+            }
+            _ => terms.push(e),
+        }
     }
 
     fn with_total(&self, e: &Expr) -> Expr {

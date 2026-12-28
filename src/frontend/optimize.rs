@@ -27,6 +27,9 @@ use super::lower::{COPY, INDEX, NONNULL, ZERO};
 use super::types::{Ty, Types};
 use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
 
+/// Where the runtime's `__sf_blocks_off` is (see `strings.sf`).
+const BLOCKS_OFF: &str = "__sf_g___sf_blocks_off";
+
 /// Program `nodes` with each call of `__sf_speed()` (see `strings.sf`) the number it is: 1 where the
 /// code is made for speed, else 0 (for size, `-Os`), so the code the libraries choose for the
 /// other is left out (with the functions only it calls).
@@ -35,10 +38,16 @@ use super::{Expr, IRNode, Literal, PrintArg, Token, Type};
 /// (And each call of `__sf_fma()` 1 where the code may multiply and add in one step, `fused`, else 0;
 /// of `__sf_shared()` 1 in the shared runtime, whose functions are only ever called, `shared`, else 0.)
 /// (And each size of a pointer, `pointer` bytes: what the libraries do for the other processors is left out too.)
+/// (And whether small blocks are the system's heap's, `__sf_blocks_off`, 0 in a program that never starts a thread:
+/// it has nothing else that sets it.)
 pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, pointer: i64) {
-    fn expr(e: &mut Expr, fast: bool, fused: bool, shared: bool, collections: bool, pointer: i64) {
+    fn expr(e: &mut Expr, fast: bool, fused: bool, shared: bool, collections: bool, threads: bool, pointer: i64) {
         if matches!(e, Expr::Sizeof(super::Type::Pointer(_))) {
             *e = Expr::Literal(Literal::Int(pointer));
+            return;
+        }
+        if !threads && matches!(e, Expr::Variable(v) if v.starts_with(BLOCKS_OFF)) {
+            *e = Expr::Literal(Literal::Int(0));
             return;
         }
         if let Expr::Call { name, args } = e
@@ -59,14 +68,16 @@ pub fn speed(nodes: &mut [IRNode], fast: bool, fused: bool, shared: bool, pointe
         // (a function called through a value says what it gives as `sizeof` that type: see `lower::CALL`)
         let typed = usize::from(matches!(e, Expr::Call { name, .. } if name == super::lower::CALL));
         for c in children_mut(e).into_iter().skip(typed) {
-            expr(c, fast, fused, shared, collections, pointer);
+            expr(c, fast, fused, shared, collections, threads, pointer);
         }
     }
     let collections = super::lower::makes_collections(nodes);
+    let threads = nodes.iter().any(|n| matches!(n, IRNode::Function { name, .. } if name == "__sf_blocks_shared"));
+    let threads = crate::incremental::settle_flag("threads", threads);
     crate::fast::parts_mut(nodes, |part| {
         for node in part {
             if let IRNode::Function { body, .. } = node {
-                super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections, pointer));
+                super::cells::exprs_mut(body, &mut |e| expr(e, fast, fused, shared, collections, threads, pointer));
             }
         }
     });
