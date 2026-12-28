@@ -208,7 +208,8 @@ fn functions_without_a_frame_pointer_keep_the_stack_balanced() {
                 let mut undo: Vec<String> = saved.iter().map(|r| format!("pop {r}")).collect();
                 undo.extend(match frame {
                     0 => None,
-                    8 => Some("pop rcx".to_string()),
+                    // (not rcx, which `__sf_list_back_slow` promises to leave alone)
+                    8 => Some("pop rdx".to_string()),
                     n => Some(format!("add rsp, {n}")),
                 });
                 undo.reverse();
